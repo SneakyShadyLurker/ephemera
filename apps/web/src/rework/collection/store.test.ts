@@ -30,6 +30,7 @@ import {
   type GalleryFilter,
   heldCount,
   inFlight,
+  maySend,
   remaining,
   totals,
 } from "./store.ts";
@@ -600,7 +601,7 @@ describe("collection rework store", () => {
         () => {},
       ),
     });
-    const context = setup(NAMES.slice(0, 4), undefined, signIn.signedIn);
+    const context = setup(NAMES.slice(0, 4), undefined, maySend(signIn));
     const { store, idOf } = context;
     followSignIn(store, signIn);
     signIn.signedOut();
@@ -637,7 +638,7 @@ describe("collection rework store", () => {
           saved.release = resolve;
         }),
     );
-    const context = setup(NAMES.slice(0, 4), undefined, signIn.signedIn);
+    const context = setup(NAMES.slice(0, 4), undefined, maySend(signIn));
     const { store, idOf } = context;
     followSignIn(store, signIn);
     signIn.signedOut();
@@ -649,6 +650,9 @@ describe("collection rework store", () => {
       await vi.advanceTimersByTimeAsync(RENEWAL_PASS_MS);
       expect(signIn.store.getState().phase).toBe("renewed");
       expect(signIn.savesSettled()).toBe(false);
+      expect(context.fetches).toHaveLength(0);
+      // A card ending now asks the queue again: it still waits for the saves.
+      store.getState().resume();
       expect(context.fetches).toHaveLength(0);
       saved.release();
       await vi.advanceTimersByTimeAsync(0);

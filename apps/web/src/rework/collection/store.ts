@@ -249,7 +249,7 @@ export interface CollectionDeps {
   ) => Promise<SaveResult<{ revision: number }>>;
   /** After a card is saved or restored: the list, its sheet and its cast sheet reload. */
   refresh: (id: string) => void;
-  /** False while the app's sign-in is gone. */
+  /** Whether a request may go out now (`maySend`): false while the app's sign-in is gone or its renewal still saves. */
   signedIn: () => boolean;
   /** Told whether any card is in flight, for the navigation lamp. */
   writing: (writing: boolean) => void;
@@ -873,17 +873,26 @@ export function createCollectionStore(deps: CollectionDeps) {
 
 export type CollectionStore = ReturnType<typeof createCollectionStore>;
 
+/**
+ * Whether the collection may send a request now: signed in, and the last
+ * renewal's saves ended, so a card never reads settings a pending save is
+ * about to change. Every start of a card asks it, a card's end included.
+ */
+export const maySend =
+  (signIn: Pick<ReturnType<typeof createSignIn>, "signedIn" | "savesSettled">) => (): boolean =>
+    signIn.signedIn() && signIn.savesSettled();
+
 /** Signed in again: the cards the sign-in held are read once more, after the saves. */
 export function followSignIn(
   collection: CollectionStore,
-  signIn: Pick<ReturnType<typeof createSignIn>, "store" | "onRenewed" | "savesSettled">,
+  signIn: Pick<ReturnType<typeof createSignIn>, "store" | "onRenewed">,
 ) {
   signIn.onRenewed(() => collection.getState().resume(), "resume");
   // The renewal's listeners run before the tab counts as signed in, and a run submitted while
-  // signed out holds no card: the queue starts on the move to signed in itself, once the
-  // renewal's saves have ended; a save stage still under way resumes it through the listener.
+  // signed out holds no card: the queue is asked again on the move to signed in itself. While
+  // the renewal's saves are still under way `maySend` holds it, and the listener resumes it.
   signIn.store.subscribe((state, previous) => {
-    if (isSignedInPhase(state.phase) && !isSignedInPhase(previous.phase) && signIn.savesSettled()) {
+    if (isSignedInPhase(state.phase) && !isSignedInPhase(previous.phase)) {
       collection.getState().resume();
     }
   });

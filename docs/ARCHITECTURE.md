@@ -2259,12 +2259,12 @@ AI Rework:
   views and the lorebook and greetings reviews read the store of their
   card through a React context (`ReworkStoreContext` in `session.ts`),
   whose default is the sheet's store. At most three cards are in flight
-  (`COLLECTION_PARALLEL`); each is read fresh through the character query
-  (`staleTime: 0`, under the save deadline `SAVE_TIMEOUT_MS`), its revision
+  (`COLLECTION_PARALLEL`); each is read by a request of the run's own (`fetchCharacter`, apart from
+  the query cache, under the save deadline `SAVE_TIMEOUT_MS`), its revision
   kept, and built into a `ReworkCard`
   (`card.ts`). A card refused by the sign-in waits for the renewal, and the
-  queue starts again once the sign-in store reports signed in
-  (`followSignIn`). Stop
+  queue starts again once the sign-in store reports signed in and the
+  renewal's saves have ended (`followSignIn`, `maySend`). Stop
   aborts the reads and streams under way, and an epoch drops late events
   of a stopped, discarded or rerun attempt. Apply validates every card's
   accepted result against the rework schema first and saves nothing when
