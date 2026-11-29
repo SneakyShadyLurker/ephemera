@@ -13,12 +13,12 @@ import { SAVE_TIMEOUT_MS } from "../../sheet/saving.ts";
  * remaining reads again.
  */
 export function createCardRead(
-  fetch: typeof fetchCharacter = fetchCharacter,
+  request: typeof fetchCharacter = fetchCharacter,
   deadline: () => AbortSignal = () => AbortSignal.timeout(SAVE_TIMEOUT_MS),
 ) {
   return async (id: string, signal: AbortSignal): Promise<StoredCharacter | null> => {
     try {
-      return await fetch(id, AbortSignal.any([signal, deadline()]));
+      return await request(id, AbortSignal.any([signal, deadline()]));
     } catch (error) {
       if (isNotFound(error)) return null;
       throw error;
