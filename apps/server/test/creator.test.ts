@@ -28,10 +28,12 @@ import {
   imageCardPrompt,
   MEMORY_LIMITS,
   REWORK_LIMITS,
+  REWORK_PRECISE_SYSTEM_PROMPT,
   REWORK_SYSTEM_PROMPT,
   type ReworkCard,
   type ReworkEvent,
   reworkEventSchema,
+  reworkPrompt,
 } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CleanupTiming } from "../src/comfyui/client.ts";
@@ -2134,6 +2136,68 @@ describe("POST /api/creator/rework", () => {
     expect(upstream.records).toEqual([]);
     expect(lines.some((line) => line.includes('"errorClass":"PromptTooLarge"'))).toBe(true);
     expectContentFree(lines, drafts);
+  });
+
+  it("sends the precise prompt for a precise request and the ordinary one otherwise", async () => {
+    const { app, upstream, characterId } = reworkSetup({ upstream: { chunks: [REWORK_ANSWER] } });
+    for (const extra of [{ precise: true }, {}]) {
+      const all = await reworkEvents(
+        await app.request("/api/creator/rework", postJson(reworkRequest(characterId, extra))),
+      );
+      expect(all.at(-1)).toEqual({ type: "result", problems: [] });
+    }
+    const systems = upstream.records.map(
+      (record) => (record.body as { messages: { role: string; content: unknown }[] }).messages[0],
+    );
+    expect(systems).toEqual([
+      { role: "system", content: REWORK_PRECISE_SYSTEM_PROMPT },
+      { role: "system", content: REWORK_SYSTEM_PROMPT },
+    ]);
+  });
+
+  it.each([
+    ["a persona", { personaId: crypto.randomUUID() }],
+    ["the portrait", { portrait: true }],
+  ])("rejects a precise request with %s before any upstream call", async (_, extra) => {
+    const { app, lines, upstream, characterId } = reworkSetup({ portrait: true });
+    const response = await app.request(
+      "/api/creator/rework",
+      postJson(reworkRequest(characterId, { precise: true, ...extra })),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_request" });
+    expect(upstream.records).toEqual([]);
+    expectContentFree(lines, drafts);
+  });
+
+  it("measures the window with the prompt the request is sent with", async () => {
+    const text = reworkPrompt(reworkCard, REQUEST, null, false);
+    // Room for the precise prompt, the card and the answer's reserve, and no more.
+    const window =
+      helperInputTokens([REWORK_PRECISE_SYSTEM_PROMPT, text]) + MEMORY_LIMITS.replyReserve;
+    expect(
+      helperInputTokens([REWORK_SYSTEM_PROMPT, text]) + MEMORY_LIMITS.replyReserve,
+    ).toBeGreaterThan(window);
+    const { app, upstream, characterId } = reworkSetup({
+      upstream: {
+        chunks: [REWORK_ANSWER],
+        catalog: [{ ...catalogEntry("fake-model"), context_window: window }],
+      },
+    });
+    // The refused request first: a finished call may calibrate the model's ratio.
+    const ordinary = await reworkEvents(
+      await app.request("/api/creator/rework", postJson(reworkRequest(characterId))),
+    );
+    expect(ordinary).toEqual([{ type: "error", code: "too_large" }]);
+    expect(upstream.records).toEqual([]);
+    const precise = await reworkEvents(
+      await app.request(
+        "/api/creator/rework",
+        postJson(reworkRequest(characterId, { precise: true })),
+      ),
+    );
+    expect(precise.at(-1)).toEqual({ type: "result", problems: [] });
+    expect(upstream.records).toHaveLength(1);
   });
 
   it("refuses a model without a context window", async () => {

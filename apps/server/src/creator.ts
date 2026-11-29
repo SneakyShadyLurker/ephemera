@@ -51,6 +51,7 @@ import {
   parseBrainstormKind,
   parseReworkAnswer,
   REWORK_LIMITS,
+  REWORK_PRECISE_SYSTEM_PROMPT,
   REWORK_SYSTEM_PROMPT,
   type ReasoningEffort,
   type ReworkEvent,
@@ -1180,10 +1181,14 @@ export function createCreatorApi(deps: CreatorDeps) {
               persona,
               portrait !== undefined,
             );
+            // The collection's rework makes only the requested edits (schema.ts).
+            const instructions = request.precise
+              ? REWORK_PRECISE_SYSTEM_PROMPT
+              : REWORK_SYSTEM_PROMPT;
             const room = promptRoom(
               window.tokens,
               calibration.get(model) ?? 1,
-              [REWORK_SYSTEM_PROMPT, text],
+              [instructions, text],
               portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens,
             );
             if (room === null) return refuse("too_large");
@@ -1191,7 +1196,7 @@ export function createCreatorApi(deps: CreatorDeps) {
             // The whole answer stays in this request's memory for the final check.
             const call = await writeCard({
               model,
-              instructions: REWORK_SYSTEM_PROMPT,
+              instructions,
               messages: [userTurn(text, portrait)],
               info: resolved.info,
               settings: effortSettings(resolved.info, request.reasoning),

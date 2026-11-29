@@ -70,6 +70,17 @@ export const MATRIX_ROWS = {
     row: "rework drafts: Apply with a rejected change",
     owner: "rework-retention.spec.ts",
   },
+  rcok: {
+    row: "collection rework drafts: review before Apply",
+    owner: "rework-retention.spec.ts",
+  },
+  rcdiscard: { row: "collection rework drafts: Discard", owner: "rework-retention.spec.ts" },
+  rcnav: { row: "collection rework drafts: navigation away", owner: "rework-retention.spec.ts" },
+  rcreload: { row: "collection rework drafts: reload", owner: "rework-retention.spec.ts" },
+  rcapply: {
+    row: "collection rework drafts: Apply with a rejected change",
+    owner: "rework-retention.spec.ts",
+  },
   icok: { row: "image card: kept", owner: "image-card-retention.spec.ts" },
   icerr: { row: "image card: upstream error", owner: "image-card-retention.spec.ts" },
   icinvalid: { row: "image card: unusable answer", owner: "image-card-retention.spec.ts" },

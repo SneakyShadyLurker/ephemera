@@ -1,7 +1,7 @@
 import type { CharacterSummary } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
 import { fold } from "@/lib/find";
-import { filterCharacters, repeatedNames, tagCounts } from "./filter.ts";
+import { filterCharacters, isFiltering, repeatedNames, tagCounts } from "./filter.ts";
 
 const summary = (name: string, extra: Partial<CharacterSummary> = {}): CharacterSummary => ({
   id: name,
@@ -81,5 +81,14 @@ describe("gallery filter", () => {
     const repeated = repeatedNames([...cast, summary("seraphina", { creator: "Other" })]);
     expect(repeated.has(fold("Seraphina"))).toBe(true);
     expect(repeated.has(fold("Inès Laurent"))).toBe(false);
+  });
+});
+
+describe("isFiltering", () => {
+  it("is on with a search that has words or any tag, off otherwise", () => {
+    expect(isFiltering({ query: "", tags: [] })).toBe(false);
+    expect(isFiltering({ query: "   ", tags: [] })).toBe(false);
+    expect(isFiltering({ query: "mara", tags: [] })).toBe(true);
+    expect(isFiltering({ query: "", tags: ["noir"] })).toBe(true);
   });
 });

@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { CARD_LIMITS } from "../../card/limits.ts";
 import type { Lorebook, LorebookEntry } from "../../card/schema.ts";
 import { newEntry } from "../../lorebook/rules.ts";
+import {
+  SCENARIO_LAYOUT,
+  SCENARIO_OPENING_SHAPE,
+  SUBJECT_LAYOUT,
+  SUBJECT_OPENING_SHAPE,
+} from "../prompts.ts";
 import { parseFieldKey, TEXT_KEYS } from "./fields.ts";
 import {
   applyChanges,
@@ -13,6 +19,7 @@ import {
   placeChanges,
   type RawChange,
   REWORK_LIMITS,
+  REWORK_PRECISE_SYSTEM_PROMPT,
   REWORK_SYSTEM_PROMPT,
   type ReworkCard,
   type ReworkField,
@@ -23,6 +30,7 @@ import {
   reworkPrompt,
   reworkRequestSchema,
 } from "./index.ts";
+import { CHANGE_BLOCKS, FIELD_KEYS } from "./prompt.ts";
 
 const ID = "4b0d3c2e-8f1a-4c5b-9d6e-7f8a9b0c1d2e";
 
@@ -96,6 +104,21 @@ describe("rework schemas", () => {
     expect(reworkRequestSchema.safeParse(request({ request: "  " })).success).toBe(false);
     expect(reworkRequestSchema.safeParse(request({ characterId: "42" })).success).toBe(false);
     expect(reworkRequestSchema.safeParse(request({ personaId: "42" })).success).toBe(false);
+  });
+
+  it("accepts a precise request only without persona and portrait", () => {
+    const precise = request({ precise: true, portrait: false });
+    expect(reworkRequestSchema.parse(precise)).toEqual(precise);
+    expect(
+      reworkRequestSchema.safeParse(request({ precise: true, portrait: false, personaId: ID }))
+        .success,
+    ).toBe(false);
+    expect(reworkRequestSchema.safeParse(request({ precise: true, portrait: true })).success).toBe(
+      false,
+    );
+    expect(
+      reworkRequestSchema.safeParse(request({ precise: false, portrait: false })).success,
+    ).toBe(false);
   });
 
   it("reads each stream event and refuses others", () => {
@@ -1017,6 +1040,22 @@ describe("rework prompt", () => {
       "stays as it is, and the summary says it still names them",
     );
     expect(REWORK_SYSTEM_PROMPT).not.toContain("moved into the description");
+  });
+
+  it("carries the collection's precise prompt, sharing the answer format", () => {
+    for (const part of [
+      SUBJECT_LAYOUT,
+      SCENARIO_LAYOUT,
+      SUBJECT_OPENING_SHAPE,
+      SCENARIO_OPENING_SHAPE,
+      `${CHANGE_BLOCKS}\n${FIELD_KEYS}\n- why: `,
+    ]) {
+      expect(REWORK_PRECISE_SYSTEM_PROMPT).toContain(part);
+    }
+    expect(REWORK_SYSTEM_PROMPT).toContain(`${CHANGE_BLOCKS}\n${FIELD_KEYS}\n- why: `);
+    expect(REWORK_PRECISE_SYSTEM_PROMPT).toContain("Make exactly the edits the request asks for");
+    expect(REWORK_PRECISE_SYSTEM_PROMPT).not.toContain("beyond repair");
+    expect(REWORK_PRECISE_SYSTEM_PROMPT).not.toContain("${");
   });
 
   it("sends every key the parser accepts for a full card", () => {

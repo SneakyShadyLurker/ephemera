@@ -34,18 +34,29 @@ export const reworkCardSchema = sheetFieldsSchema
 export type ReworkCard = z.infer<typeof reworkCardSchema>;
 
 /** `POST /api/creator/rework`: propose changes to a saved character from the owner's request. */
-export const reworkRequestSchema = z.strictObject({
-  characterId: z.uuid(),
-  model: modelIdSchema,
-  /** How long the model thinks before writing; absent, its default. */
-  reasoning: creatorReasoningSchema,
-  request: z.string().trim().min(1).max(R.requestLength),
-  /** The persona {{user}} is; absent, the card's {{user}} stays as it is. */
-  personaId: z.uuid().optional(),
-  /** Whether to show the model the stored portrait, when it reads images. */
-  portrait: z.boolean(),
-  card: reworkCardSchema,
-});
+export const reworkRequestSchema = z
+  .strictObject({
+    characterId: z.uuid(),
+    model: modelIdSchema,
+    /** How long the model thinks before writing; absent, its default. */
+    reasoning: creatorReasoningSchema,
+    request: z.string().trim().min(1).max(R.requestLength),
+    /** The persona {{user}} is; absent, the card's {{user}} stays as it is. */
+    personaId: z.uuid().optional(),
+    /** Whether to show the model the stored portrait, when it reads images. */
+    portrait: z.boolean(),
+    card: reworkCardSchema,
+    /**
+     * The collection's rework: only the edits the request asks for, under the
+     * precise prompt, with neither persona nor portrait.
+     */
+    precise: z.literal(true).exactOptional(),
+  })
+  .refine(
+    (request) =>
+      request.precise === undefined || (request.personaId === undefined && !request.portrait),
+    "precise takes neither persona nor portrait",
+  );
 export type ReworkRequest = z.infer<typeof reworkRequestSchema>;
 
 /** Why a rework request stopped; content-free, the web app explains each one. */

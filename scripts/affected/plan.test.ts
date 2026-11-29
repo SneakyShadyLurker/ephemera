@@ -52,6 +52,7 @@ describe("the plan for a change", () => {
   it("takes the specs of the areas a source change serves, and the page-wide one", () => {
     expect(plan("apps/web/src/rework/tracked.ts")).toEqual([
       "csp.spec.ts",
+      "rework-collection.spec.ts",
       "rework-retention.spec.ts",
       "rework.spec.ts",
     ]);

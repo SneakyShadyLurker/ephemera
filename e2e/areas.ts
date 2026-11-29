@@ -57,6 +57,7 @@ export const SPEC_AREAS: Record<string, readonly Area[]> = {
   "prompt.spec.ts": ["chat", "presets", "personas"],
   "restart.spec.ts": ["chat"],
   "retention.spec.ts": ["chat", "lorebook", "events", "memory", "personas", "presets", "signin"],
+  "rework-collection.spec.ts": ["rework", "characters"],
   "rework-retention.spec.ts": ["rework"],
   "rework.spec.ts": ["rework"],
   "sampler-choice.spec.ts": ["presets"],

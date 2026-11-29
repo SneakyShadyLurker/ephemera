@@ -258,6 +258,17 @@ describe("rework store", () => {
     expect(acceptedChanges(store.getState()).map((change) => change.at)).toEqual([0, 1, 2]);
   });
 
+  it("decides every placed change at once, leaving unplaced ones rejected", async () => {
+    const context = setup();
+    await reviewed(context);
+    const { store } = context;
+    store.getState().decideAll("rejected");
+    expect(acceptedChanges(store.getState())).toEqual([]);
+    store.getState().decideAll("accepted");
+    expect(acceptedChanges(store.getState()).map((change) => change.at)).toEqual([0, 1, 2, 3, 4]);
+    expect(store.getState().changes[5]?.decision).toBe("rejected");
+  });
+
   it("a new entry's parts that arrive after its group was decided take that decision", async () => {
     const { store, stream, start } = setup();
     start();

@@ -3,7 +3,7 @@ import { cn } from "@/lib/cn";
 import { COMPACT_LABEL } from "@/sheet/fields.ts";
 import { ChangeDecision, type Decision } from "./ChangeRuns.tsx";
 import type { ReviewItem } from "./ReviewField.tsx";
-import { reworkStore } from "./session.ts";
+import { useReworkStore } from "./session.ts";
 
 /*
  * A list of short items under review, the card's tags or an entry's
@@ -93,6 +93,7 @@ export function TrackedKeys({
   /** Drawn as the tags field's box; bare inside a lorebook row. */
   framed?: boolean;
 }) {
+  const store = useReworkStore();
   const whyId = useId();
   const at = item.change.at;
   return (
@@ -115,8 +116,8 @@ export function TrackedKeys({
         why={item.change.why}
         whyId={whyId}
         decision={item.decision}
-        onAccept={() => reworkStore.getState().accept(at)}
-        onReject={() => reworkStore.getState().reject(at)}
+        onAccept={() => store.getState().accept(at)}
+        onReject={() => store.getState().reject(at)}
       />
     </div>
   );

@@ -23,6 +23,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CloseIcon,
+  EditIcon,
   ImportIcon,
   LampFlameIcon,
   PlusIcon,
@@ -54,7 +55,7 @@ import { cn } from "@/lib/cn";
 import { fold } from "@/lib/find";
 import { useStartChat } from "../chat/StartChat.tsx";
 import { KeptNote } from "../creator/KeptNote.tsx";
-import { filterCharacters, type Order, repeatedNames, tagCounts } from "./filter.ts";
+import { filterCharacters, isFiltering, type Order, repeatedNames, tagCounts } from "./filter.ts";
 import {
   clearFilters,
   filtersOf,
@@ -87,6 +88,7 @@ export function GalleryScreen() {
   };
   const newCharacter = () => void navigate({ to: "/characters/$id", params: { id: "new" } });
   const createWithAi = () => void navigate({ to: "/characters/create" });
+  const rework = () => void navigate({ to: "/characters/rework" });
   // One start for every tile's Chat, and one confirmation.
   const { start, dialog } = useStartChat();
 
@@ -94,6 +96,8 @@ export function GalleryScreen() {
 
   const list = characters.data ?? [];
   const empty = characters.isSuccess && list.length === 0;
+  // AI Rework needs a collection: only once the list loaded with a character in it.
+  const reworkable = characters.isSuccess && list.length > 0;
   // The header sits on what the body shows: the cast and an empty library share one frame.
   const frame = characters.isError ? PAGE_FRAME : BROWSE_FRAME;
 
@@ -141,6 +145,9 @@ export function GalleryScreen() {
           icon={LampFlameIcon}
           onClick={createWithAi}
         />
+        {reworkable && !phone && (
+          <HeaderAction label="AI Rework" icon={EditIcon} data-rework-entry="" onClick={rework} />
+        )}
       </ScreenHeader>
       <div
         data-skip-target=""
@@ -163,7 +170,7 @@ export function GalleryScreen() {
         ) : (
           // A container, so the cards' minimum grows with the space (`cqi`).
           <div className={cn(BROWSE_BODY, BROWSE_FRAME, BROWSE_BODY)}>
-            <Toolbar list={list} phone={phone} />
+            <Toolbar list={list} phone={phone} onRework={reworkable ? rework : null} />
             <KeptNote />
             <ImportReport />
             <Cast list={list} pending={characters.isPending} onChat={start} />
@@ -184,7 +191,7 @@ export function GalleryScreen() {
 function GalleryTitle({ list }: { list: CharacterSummary[] }) {
   const { query, tags, order } = useGallery(useShallow(filtersOf));
   const shown = filterCharacters(list, { query, tags, order }).length;
-  const filtering = query.trim() !== "" || tags.length > 0;
+  const filtering = isFiltering({ query, tags });
   const count = filtering ? `${shown} of ${list.length}` : String(list.length);
   return (
     <span className="flex items-baseline gap-2">
@@ -199,7 +206,16 @@ function GalleryTitle({ list }: { list: CharacterSummary[] }) {
   );
 }
 
-function Toolbar({ list, phone }: { list: CharacterSummary[]; phone: boolean }) {
+function Toolbar({
+  list,
+  phone,
+  onRework,
+}: {
+  list: CharacterSummary[];
+  phone: boolean;
+  /** AI Rework, on phones beside Filter and order; null while there is nothing to rework. */
+  onRework: (() => void) | null;
+}) {
   const query = useGallery((state) => state.query);
   const tags = useGallery((state) => state.tags);
   return (
@@ -214,7 +230,15 @@ function Toolbar({ list, phone }: { list: CharacterSummary[]; phone: boolean }) 
           className="flex-1 basis-full tablet:max-w-sm tablet:basis-0"
         />
         {phone ? (
-          <FilterSheet list={list} />
+          <>
+            <FilterSheet list={list} />
+            {onRework !== null && (
+              <Button variant="outline" data-rework-entry="" onClick={onRework}>
+                <EditIcon size={16} />
+                AI Rework
+              </Button>
+            )}
+          </>
         ) : (
           <>
             <TagPopover list={list} />

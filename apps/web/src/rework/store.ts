@@ -89,7 +89,7 @@ export interface Applied {
 }
 
 /** Why Apply refused the accepted changes: the field they would take past its schema. */
-interface ApplyProblem {
+export interface ApplyProblem {
   /** The field's name as the sheet shows it. */
   field: string;
   /** Left empty where it must have text, or past a length or count limit. */
@@ -173,6 +173,8 @@ export interface ReworkState {
   reject: (at: number) => void;
   /** Accepts or rejects every placed change of a group (a new entry's parts). */
   setGroup: (group: string, decision: ReviewChange["decision"]) => void;
+  /** Accepts or rejects every placed change at once (a card's "Reject all changes"). */
+  decideAll: (decision: ReviewChange["decision"]) => void;
   /** Drops the run and its changes; the request is kept. */
   discard: () => void;
   /**
@@ -204,6 +206,12 @@ interface ReworkDeps {
   signedIn?: () => boolean;
   /** Told whether the model is writing, for the navigation lamp's pace. */
   writing?: (writing: boolean) => void;
+  /**
+   * Forgets the tab's word diffs when the run's drafts are dropped. A store
+   * among several (the collection's cards) leaves that to its owner, so one
+   * card starting does not cost the open reviews their diffs.
+   */
+  clearWordDiffs?: () => void;
 }
 
 /** While the model works or its changes are under review, the sheet takes no edits. */
@@ -342,6 +350,7 @@ const EMPTY: Run &
 
 export function createReworkStore(deps: ReworkDeps) {
   const signedIn = deps.signedIn ?? (() => true);
+  const forgetDiffs = deps.clearWordDiffs ?? clearWordDiffs;
 
   const store = createStore<ReworkState>()((set, get) => {
     let controller: AbortController | undefined;
@@ -356,7 +365,7 @@ export function createReworkStore(deps: ReworkDeps) {
       controller = undefined;
       sent = undefined;
       raw = [];
-      clearWordDiffs();
+      forgetDiffs();
       return get().epoch + 1;
     };
 
@@ -507,6 +516,12 @@ export function createReworkStore(deps: ReworkDeps) {
           ),
         })),
 
+      decideAll: (decision) =>
+        set((state) => ({
+          applyProblem: null,
+          changes: state.changes.map((change) => (change.ok ? { ...change, decision } : change)),
+        })),
+
       discard: () => {
         const { phase } = get();
         if (phase === "working" || phase === "waiting" || phase === "review") end();
@@ -593,3 +608,6 @@ export function createReworkStore(deps: ReworkDeps) {
 
   return store;
 }
+
+/** One rework session's store: the tab's (the sheet) or one card's of the collection. */
+export type ReworkStore = ReturnType<typeof createReworkStore>;

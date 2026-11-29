@@ -4,7 +4,7 @@ import { cn } from "@/lib/cn";
 import { countOf } from "@/lib/text";
 import { ChangeDecision, ChangeRuns } from "./ChangeRuns.tsx";
 import type { ReviewItem } from "./ReviewField.tsx";
-import { reworkStore } from "./session.ts";
+import { useReworkStore } from "./session.ts";
 import { type Segment, segmentField } from "./tracked.ts";
 
 /*
@@ -42,6 +42,7 @@ export function TrackedText({
   /** Drawn as the field's box; off inside a lorebook row, which is the box. */
   framed?: boolean;
 }) {
+  const store = useReworkStore();
   /** Offsets of the original the owner opened, as [start, end). */
   const [opened, setOpened] = useState<readonly (readonly [number, number])[]>([]);
   /** A run opened from its summary: focus follows into the text it revealed. */
@@ -143,8 +144,8 @@ export function TrackedText({
                 why={item.change.why}
                 whyId={`${ids}-${item.change.at}`}
                 decision={item.decision}
-                onAccept={() => reworkStore.getState().accept(item.change.at)}
-                onReject={() => reworkStore.getState().reject(item.change.at)}
+                onAccept={() => store.getState().accept(item.change.at)}
+                onReject={() => store.getState().reject(item.change.at)}
                 reasonFor={item.change.at}
               />
             </ChangeRuns>

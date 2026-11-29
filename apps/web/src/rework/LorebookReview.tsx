@@ -14,7 +14,7 @@ import { FIELD_LABEL, GROUP_HEADING } from "@/sheet/fields.ts";
 import { percent } from "../lorebook/copy.ts";
 import { ChangeDecision, Deleted, Inserted } from "./ChangeRuns.tsx";
 import { type ReviewItem, useReview } from "./ReviewField.tsx";
-import { reworkStore } from "./session.ts";
+import { useReworkStore } from "./session.ts";
 import { TrackedChips, TrackedKeys } from "./TrackedKeys.tsx";
 import { TrackedText } from "./TrackedText.tsx";
 
@@ -163,6 +163,7 @@ function RemovedRow({
   entry: LorebookEntry;
   item: ReviewItem;
 }) {
+  const store = useReworkStore();
   const whyId = useId();
   const at = item.change.at;
   const title = entryTitle(entry, index);
@@ -202,8 +203,8 @@ function RemovedRow({
         why={item.change.why}
         whyId={whyId}
         decision={item.decision}
-        onAccept={() => reworkStore.getState().accept(at)}
-        onReject={() => reworkStore.getState().reject(at)}
+        onAccept={() => store.getState().accept(at)}
+        onReject={() => store.getState().reject(at)}
       />
     </div>
   );
@@ -223,6 +224,7 @@ function NewRow({
   number: number;
   items: ReviewItem[];
 }) {
+  const store = useReworkStore();
   const whyId = useId();
   const [first] = items;
   if (first === undefined) return null;
@@ -295,8 +297,8 @@ function NewRow({
         why={why}
         whyId={whyId}
         decision={decision}
-        onAccept={() => reworkStore.getState().setGroup(first.group, "accepted")}
-        onReject={() => reworkStore.getState().setGroup(first.group, "rejected")}
+        onAccept={() => store.getState().setGroup(first.group, "accepted")}
+        onReject={() => store.getState().setGroup(first.group, "rejected")}
       />
     </div>
   );

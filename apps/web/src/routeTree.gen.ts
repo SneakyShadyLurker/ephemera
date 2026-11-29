@@ -14,6 +14,7 @@ import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as CharactersIndexRouteImport } from './routes/characters.index'
 import { Route as CharactersIdRouteImport } from './routes/characters.$id'
 import { Route as CharactersCreateRouteImport } from './routes/characters.create'
+import { Route as CharactersReworkRouteImport } from './routes/characters.rework'
 import { Route as LorebooksIndexRouteImport } from './routes/lorebooks.index'
 import { Route as LorebooksIdRouteImport } from './routes/lorebooks.$id'
 import { Route as PersonasIndexRouteImport } from './routes/personas.index'
@@ -47,6 +48,11 @@ const CharactersIdRoute = CharactersIdRouteImport.update({
 const CharactersCreateRoute = CharactersCreateRouteImport.update({
   id: '/characters/create',
   path: '/characters/create',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CharactersReworkRoute = CharactersReworkRouteImport.update({
+  id: '/characters/rework',
+  path: '/characters/rework',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LorebooksIndexRoute = LorebooksIndexRouteImport.update({
@@ -100,6 +106,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/characters/$id': typeof CharactersIdRoute
   '/characters/create': typeof CharactersCreateRoute
+  '/characters/rework': typeof CharactersReworkRoute
   '/lorebooks/$id': typeof LorebooksIdRoute
   '/personas/$id': typeof PersonasIdRoute
   '/characters/': typeof CharactersIndexRoute
@@ -116,6 +123,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/characters/$id': typeof CharactersIdRoute
   '/characters/create': typeof CharactersCreateRoute
+  '/characters/rework': typeof CharactersReworkRoute
   '/lorebooks/$id': typeof LorebooksIdRoute
   '/personas/$id': typeof PersonasIdRoute
   '/characters': typeof CharactersIndexRoute
@@ -133,6 +141,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/characters/$id': typeof CharactersIdRoute
   '/characters/create': typeof CharactersCreateRoute
+  '/characters/rework': typeof CharactersReworkRoute
   '/lorebooks/$id': typeof LorebooksIdRoute
   '/personas/$id': typeof PersonasIdRoute
   '/characters/': typeof CharactersIndexRoute
@@ -151,6 +160,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/characters/$id'
     | '/characters/create'
+    | '/characters/rework'
     | '/lorebooks/$id'
     | '/personas/$id'
     | '/characters/'
@@ -167,6 +177,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/characters/$id'
     | '/characters/create'
+    | '/characters/rework'
     | '/lorebooks/$id'
     | '/personas/$id'
     | '/characters'
@@ -183,6 +194,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/characters/$id'
     | '/characters/create'
+    | '/characters/rework'
     | '/lorebooks/$id'
     | '/personas/$id'
     | '/characters/'
@@ -200,6 +212,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   CharactersIdRoute: typeof CharactersIdRoute
   CharactersCreateRoute: typeof CharactersCreateRoute
+  CharactersReworkRoute: typeof CharactersReworkRoute
   LorebooksIdRoute: typeof LorebooksIdRoute
   PersonasIdRoute: typeof PersonasIdRoute
   CharactersIndexRoute: typeof CharactersIndexRoute
@@ -247,6 +260,13 @@ declare module '@tanstack/react-router' {
       path: '/characters/create'
       fullPath: '/characters/create'
       preLoaderRoute: typeof CharactersCreateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/characters/rework': {
+      id: '/characters/rework'
+      path: '/characters/rework'
+      fullPath: '/characters/rework'
+      preLoaderRoute: typeof CharactersReworkRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/lorebooks/': {
@@ -320,6 +340,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   CharactersIdRoute: CharactersIdRoute,
   CharactersCreateRoute: CharactersCreateRoute,
+  CharactersReworkRoute: CharactersReworkRoute,
   LorebooksIdRoute: LorebooksIdRoute,
   PersonasIdRoute: PersonasIdRoute,
   CharactersIndexRoute: CharactersIndexRoute,

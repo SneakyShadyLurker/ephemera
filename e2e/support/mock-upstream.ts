@@ -6,7 +6,9 @@
  * for the user. AI card creation's two calls, a brainstorm's classifier and
  * list calls and a scene's image prompt are answered from the marks and
  * scripts in their input (e2e/support/creator-fixtures.ts),
- * as is an AI rework (e2e/support/rework-fixtures.ts). A memory, chapter or
+ * as is an AI rework (e2e/support/rework-fixtures.ts) and the collection's
+ * precise rework of a card that names its script
+ * (e2e/support/collection-rework-fixtures.ts). A memory, chapter or
  * opening call gets a fixed synthetic object that holds nothing of its input
  * (e2e/support/memory-fixtures.ts). A cast keeper or sheet call is
  * answered from e2e/support/cast-fixtures.ts: with the cast on `mock-cast`
@@ -35,7 +37,10 @@ import {
   CARD_SYSTEM_PROMPTS,
   SCENE_METAPROMPTS,
 } from "../../packages/core/src/creator/prompts.ts";
-import { REWORK_SYSTEM_PROMPT } from "../../packages/core/src/creator/rework/prompt.ts";
+import {
+  REWORK_PRECISE_SYSTEM_PROMPT,
+  REWORK_SYSTEM_PROMPT,
+} from "../../packages/core/src/creator/rework/prompt.ts";
 import {
   creatorArtCompositionSchema,
   creatorKindSchema,
@@ -51,6 +56,12 @@ import {
   EMPTY_SHEET_ANSWER,
   SHEET_RETRY_EMPTY,
 } from "./cast-fixtures.ts";
+import {
+  COLLECTION_GATE,
+  collectionAnswer,
+  collectionScriptOf,
+  sentName,
+} from "./collection-rework-fixtures.ts";
 import {
   baseOf,
   brainstormAnswer,
@@ -194,12 +205,14 @@ const bodySchema = (
 
 /**
  * The creator call a request is, by its system prompt: a card of one kind, an
- * image prompt for a card's portraits or for a chat's scene, a rework, or a
- * brainstorm's classifier or list of one kind.
+ * image prompt for a card's portraits or for a chat's scene, a rework (the
+ * collection's precise one or not), or a brainstorm's classifier or list of
+ * one kind.
  */
 function creatorCall(messages: { role: string; content: string }[]) {
   const system = messages.find((message) => message.role === "system")?.content;
-  if (system === REWORK_SYSTEM_PROMPT) return { call: "rework" as const };
+  if (system === REWORK_SYSTEM_PROMPT) return { call: "rework" as const, precise: false };
+  if (system === REWORK_PRECISE_SYSTEM_PROMPT) return { call: "rework" as const, precise: true };
   if (system === BRAINSTORM_CLASSIFY_PROMPT) return { call: "brainstorm.classify" as const };
   for (const kind of creatorKindSchema.options) {
     if (system === CARD_SYSTEM_PROMPTS[kind]) return { call: "card" as const, kind };
@@ -302,6 +315,20 @@ function held(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
+/** Collection gates the spec opened, and the calls each closed one holds (`/__release`). */
+const openGates = new Set<string>();
+const gateWaiters = new Map<string, (() => void)[]>();
+
+/** Waits until the gate `key` opens, or less when `signal` aborts first: true when it opened. */
+function gate(key: string, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (openGates.has(key)) return resolve(true);
+    if (signal.aborted) return resolve(false);
+    gateWaiters.set(key, [...(gateWaiters.get(key) ?? []), () => resolve(true)]);
+    signal.addEventListener("abort", () => resolve(false));
+  });
+}
+
 /** The corrective turns a brainstorm list call may end on. */
 const BRAINSTORM_RETRIES = new Set(
   Array.from({ length: CREATOR_LIMITS.brainstormOptions }, (_, count) =>
@@ -362,6 +389,13 @@ Bun.serve({
     }
     if (url.pathname === "/__script" && request.method === "POST") {
       scripted = (await request.json()) as string[];
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/__release" && request.method === "POST") {
+      const { key } = (await request.json()) as { key: string };
+      openGates.add(key);
+      for (const open of gateWaiters.get(key) ?? []) open();
+      gateWaiters.delete(key);
       return new Response(null, { status: 204 });
     }
     if (url.pathname.startsWith("/__beacon/")) {
@@ -492,6 +526,26 @@ Bun.serve({
     if (creator?.call === "rework" && lastUser.includes(CONVERSION_REQUEST_START)) {
       return completionResponse(
         { chunks: split(conversionAnswer(), 8), delayMs: 5 },
+        request.signal,
+        record,
+      );
+    }
+    const script =
+      creator?.call === "rework" && creator.precise ? collectionScriptOf(lastUser) : null;
+    if (script !== null) {
+      const bases = requestBases(lastUser) ?? { requestBase: "unmarked", keptBase: "unmarked" };
+      if (lastUser.includes(COLLECTION_GATE) && !(await gate(bases.requestBase, request.signal))) {
+        record.aborted = true;
+        return new Response(null, { status: 499 });
+      }
+      const blocks = collectionAnswer(script, { ...bases, name: sentName(lastUser) });
+      // A stalled card's first attempt holds the stream open after its first change.
+      const stalled =
+        script === "stall" && records.filter((one) => one.input === lastUser).length === 1;
+      return completionResponse(
+        stalled
+          ? { chunks: split(`${blocks[0]}\n`, 8), delayMs: 5, hang: true }
+          : { chunks: split(blocks.join("\n"), 8), delayMs: 5 },
         request.signal,
         record,
       );

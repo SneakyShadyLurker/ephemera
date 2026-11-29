@@ -1,6 +1,6 @@
 import { andList, countOf, MODEL_BUSY, MODEL_SIGNED_OUT } from "@/lib/text";
 import { isFailure, type SaveStatus, saveStatusText } from "../sheet/autosave.ts";
-import { invalidField, type ReworkView } from "./store.ts";
+import { type ApplyProblem, invalidField, type ReworkView } from "./store.ts";
 
 /*
  * What the rework's dock says in its one line, for each phase and ending.
@@ -12,6 +12,10 @@ export const changes = (n: number) => countOf(n, "change");
 
 /** "Stopped. 3 changes arrived." and its kin. */
 const arrived = (n: number) => (n === 0 ? "No changes arrived." : `${changes(n)} arrived.`);
+
+/** Why Apply refused a card's accepted changes, naming the field. */
+export const applyProblemText = ({ field, kind }: ApplyProblem): string =>
+  `Apply would ${kind === "empty" ? `leave ${field} empty` : `make ${field} too long`}. Restore or reject a change in it.`;
 
 /** What the dock's line says, and whether it is a failure. */
 export interface Line {
@@ -79,8 +83,7 @@ export function lineOf(
       break;
   }
   if (state.applyProblem !== null) {
-    const { field, kind } = state.applyProblem;
-    const text = `Apply would ${kind === "empty" ? `leave ${field} empty` : `make ${field} too long`}. Restore or reject a change in it.`;
+    const text = applyProblemText(state.applyProblem);
     return { text, announce: text, failure: true };
   }
   if (state.ended === "stopped") {
