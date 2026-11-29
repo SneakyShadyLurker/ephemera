@@ -10,7 +10,7 @@ import { type CollectionState, createCollectionStore, followSignIn, maySend } fr
 
 /** The tab's one collection rework; the screen clears it on leaving. */
 export const collectionStore = createCollectionStore({
-  fetchCard: createCardRead(queryClient),
+  fetchCard: createCardRead(),
   streamRework,
   saveCharacter,
   refresh: (id) => void refreshCharacters(queryClient, id),

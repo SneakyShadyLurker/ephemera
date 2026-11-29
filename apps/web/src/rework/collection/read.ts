@@ -1,39 +1,27 @@
 import type { StoredCharacter } from "@ephemera/core";
-import type { QueryClient } from "@tanstack/react-query";
-import { entityRetry, isNotFound } from "../../api.ts";
-import { characterQuery, fetchCharacter } from "../../characters/queries.ts";
+import { isNotFound } from "../../api.ts";
+import { fetchCharacter } from "../../characters/queries.ts";
 import { SAVE_TIMEOUT_MS } from "../../sheet/saving.ts";
 
 /*
- * The collection rework's read of one stored character: fresh, since the
- * revision its save goes against is the one read here; null for a character
- * that is gone. It runs under a key of the run's own beside the character's,
- * so Stop and its deadline (a stalled card must not hold the run) cancel no
- * other reader of that character, while the character query's retry rule
- * still rides out a brief outage. Nothing of it stays in the cache.
+ * The collection rework's read of one stored character: one request of the
+ * run's own, outside the query cache, since the revision its save goes
+ * against is the one read here; null for a character that is gone. Stop and
+ * its deadline (a stalled card must not hold the run) end only this request.
+ * It is tried once: a refusal by the sign-in reaches the run as it is, which
+ * holds the card, and any other failure ends the card as one Rework
+ * remaining reads again.
  */
-export function createCardRead(queryClient: QueryClient, fetch = fetchCharacter) {
+export function createCardRead(
+  fetch: typeof fetchCharacter = fetchCharacter,
+  deadline: () => AbortSignal = () => AbortSignal.timeout(SAVE_TIMEOUT_MS),
+) {
   return async (id: string, signal: AbortSignal): Promise<StoredCharacter | null> => {
-    const queryKey = [...characterQuery(id).queryKey, "collection-rework"];
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(SAVE_TIMEOUT_MS)]);
-    const cancel = () => void queryClient.cancelQueries({ queryKey, exact: true });
-    bounded.addEventListener("abort", cancel, { once: true });
     try {
-      const stored = await queryClient.fetchQuery({
-        queryKey,
-        queryFn: ({ signal: own }) => fetch(id, own),
-        retry: entityRetry,
-        staleTime: 0,
-        gcTime: 0,
-      });
-      // A cancelled query may answer with what it held, which is not a fresh read.
-      bounded.throwIfAborted();
-      return stored;
+      return await fetch(id, AbortSignal.any([signal, deadline()]));
     } catch (error) {
       if (isNotFound(error)) return null;
       throw error;
-    } finally {
-      bounded.removeEventListener("abort", cancel);
     }
   };
 }
