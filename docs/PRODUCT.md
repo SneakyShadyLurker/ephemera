@@ -153,10 +153,10 @@ Version 1.0 holds everything below.
     names them, and no secrets, goals or conflicts are invented that the
     owner did not ask for. The way of speaking says how the voice is
     spelled, since play is text alone: an accent or dialect as it sounds,
-    a speech impediment, a non-native speaker's mispronunciations and
-    grammar mistakes. Speech holds no words from another language; an
-    origin shows only in how the character pronounces and builds the
-    story's language.
+    a speech impediment the owner gives them, a non-native speaker's
+    mispronunciations and grammar mistakes. Speech holds no words from
+    another language unless the owner asks for them; an origin shows
+    only in how the character pronounces and builds the story's language.
   - Multiple Subjects: two or three people, one such block each.
   - A Subject or Multiple Subjects description holds the people alone,
     never a current place, time or scene: only the opening sets where
@@ -380,10 +380,13 @@ Version 1.0 holds everything below.
   fixes inconsistencies, deepens flat or generic characters into
   believable people without adding secrets, goals or named people the
   card lacks, adds what the card's layout lacks and moves misplaced
-  material. Foreign words and phrases in a character's speech become
-  the card's language, the origin carried by the accent,
-  mispronunciations and grammar mistakes its way of speaking spells
-  out. On a subject card, a side character named only in the
+  material. Foreign words and phrases in what a character says, or is
+  told to say, become the card's language, the origin carried by the
+  accent, mispronunciations and grammar mistakes its way of speaking
+  spells out, while written text nobody says stays; a phrase a lorebook
+  keyword matches stays word for word and the summary says so. Spelled
+  accents, impediments and non-native grammar are never corrected as
+  errors. On a subject card, a side character named only in the
   description, and not by the request, becomes a
   short unnamed line; what the card already establishes stays. A scenario card ends up with no fixed characters: each named
   one becomes the faction or kind of people they stand for, in general
@@ -1006,7 +1009,8 @@ Version 1.0 holds everything below.
   consequence), and the reply format (a location line, then narration
   and speech, actions and thoughts prefixed with name and age, each
   voice spelled as it sounds, accent, impediment and non-native grammar
-  included, with no words from another language). They
+  included, with no words from another language unless the player asks
+  for them). They
   read the tags the AI card creator writes. Its persona source template
   labels the persona as `<persona>`, the tag the main prompt names, and says it
   describes the player's character, whatever its pronouns, as fact the
