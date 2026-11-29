@@ -63,7 +63,7 @@ const EUROPEAN_UNITS = `Always use European units. Height in centimetres, weight
 
 /** How the people a card holds talk, unless it gives `whom` another manner. */
 const realVoice = (whom: string) =>
-  `Unless the description or canon gives ${whom} a formal or poetic manner, they talk like a real person of their age, background and temperament: everyday words, contractions, fragments and filler, slang and swearing where they fit, never lyrical or literary lines.`;
+  `Unless the description or canon gives ${whom} a formal or poetic manner, they talk like a real person of their age, background and temperament: everyday words, contractions, fragments and filler, slang and swearing where they fit, never lyrical or literary lines. Their speech holds no words from another language, endearments, oaths and exclamations included: an origin shows only through an accent spelled as it sounds and a non-native speaker's grammar mistakes.`;
 
 /* Colons and semicolons serve the notation only. */
 const PUNCTUATION_RULE = `Use colons and semicolons only inside the description's blocks and in the Location line that opens firstMessage.`;
@@ -84,7 +84,7 @@ Each subject is one XML block named after them in lowercase with underscores, as
 
 <personality> Temperament and how it shows. Manner with strangers, friends, rivals and people they want. Values, beliefs, blind spots. What drives them, as tendencies; invent no set goals or plans the player did not give. Fears, shames, insecurities. Habits, tastes, skills, flaws, firm opinions. Humour. Tells: what hands, face and posture do when nervous, bored, lying, embarrassed, angry or attracted; a comfort habit. Touch and personal space. How trust is won and lost, what draws and repels them, how affection and jealousy show. Sexuality: orientation, desires, kinks, limits, behaviour when aroused and in intimacy. Conflict and stress. What they feel versus what they show; self-image versus reality.
 
-<vocabulary> How they speak: register, word choice, rhythm, accent or dialect, verbal habits and filler, oaths, what they avoid saying, shifts under anger, fear or desire. What they call strangers, friends and lovers; nicknames and endearments and how they warm with closeness; the name only intimates use; a name they hate. First-language words that slip out, if any. How they sound in intimacy. ${realVoice("them")} Two or three short sample phrases in quotation marks, one intimate, each something they would say aloud.`;
+<vocabulary> How they speak: register, word choice, rhythm, accent or dialect, verbal habits and filler, oaths, what they avoid saying, shifts under anger, fear or desire. What they call strangers, friends and lovers; nicknames and endearments and how they warm with closeness; the name only intimates use; a name they hate. How they sound in intimacy. How their voice is spelled so a reader hears it in text alone: an accent or dialect as it sounds, a speech impediment such as a lisp or stutter, a non-native speaker's mispronunciations and typical grammar mistakes, each with a short example. ${realVoice("them")} Two or three short sample phrases in quotation marks, one intimate, each something they would say aloud, spelled as they sound.`;
 
 export const SCENARIO_LAYOUT = `The description holds exactly four XML blocks, in this order, with no blocks nested inside them. It sets a bare frame and leaves the rest open for play: the narrator invents every person, place and event as play needs them. It holds no fixed characters: no named or individual people, no profiles and no cast or role list. The exceptions are a franchise's canon figures, any real person the source names and any person the player explicitly asks the scenario to hold, each as one line in <Setting>: who they are and where they stand, never a profile or a scripted part unless the player asks for one.
 
@@ -92,7 +92,7 @@ export const SCENARIO_LAYOUT = `The description holds exactly four XML blocks, i
 
 <Setting> Era and place, or the franchise and the point in its timeline; for a franchise, only what departs from its canon, which the narrator already knows. Otherwise the places that define the world, who holds power, and the rules of anything unusual, such as magic, technology or creatures, as limits and costs.
 
-<People> Who lives here, in general terms, never an individual: origins, looks and dress by origin, class and trade, and how they talk. ${realVoice("its people")}
+<People> Who lives here, in general terms, never an individual: origins, looks and dress by origin, class and trade, and how they talk, accents and dialects spelled as they sound. ${realVoice("its people")}
 
 <Tone> Genre and mood, point of view and tense, and how explicit sexual and violent content is.`;
 
