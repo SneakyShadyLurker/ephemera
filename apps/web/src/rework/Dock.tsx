@@ -291,7 +291,7 @@ function DockPresenter({
       below = (
         <>
           {nothing && view.summary !== null && (
-            <p className="text-pretty break-words text-note text-reed">{view.summary}</p>
+            <p className="text-pretty wrap-anywhere text-note text-reed">{view.summary}</p>
           )}
           <Unplaceable
             key={view.epoch}

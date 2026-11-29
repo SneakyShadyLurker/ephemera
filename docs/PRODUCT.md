@@ -495,8 +495,7 @@ Version 1.0 holds everything below.
   in how many characters. A card edited elsewhere after the run read it
   is skipped and left as it is ("Edited since, skipped"); a card that
   could not be reached offers Try again. Undo restores each saved card,
-  except one edited elsewhere since it was read or since Apply, which it
-  leaves and names. Done returns
+  except one edited since Apply, which it leaves and names. Done returns
   to the gallery.
 - Nothing of the run is kept before Apply, and after it only the accepted
   changes as part of each character. The request, the answers, the

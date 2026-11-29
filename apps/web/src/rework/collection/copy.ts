@@ -209,7 +209,8 @@ export function dockLine(
  */
 export function dockView(state: CollectionState) {
   const words = dockLine(state);
-  const result = appliedTotals(state);
+  // Only the applied bar offers Try again and Undo: no other phase scans the saves.
+  const result = state.phase === "applied" ? appliedTotals(state) : null;
   return {
     epoch: state.epoch,
     phase: state.phase,
@@ -222,8 +223,8 @@ export function dockView(state: CollectionState) {
     held: inFlight(state) === 0 && heldCount(state) > 0,
     empty: emptyResult(state) !== null,
     canApply: canApply(state),
-    retryable: result.retryable > 0,
-    undoable: result.undoable > 0,
+    retryable: result !== null && result.retryable > 0,
+    undoable: result !== null && result.undoable > 0,
   };
 }
 

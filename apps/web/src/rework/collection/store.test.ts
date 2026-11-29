@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SaveResult } from "../../sheet/saving.ts";
 import { createIdentity } from "../../signin/identity.ts";
 import { RENEWAL_MESSAGE } from "../../signin/renewal.ts";
-import { createSignIn, SignedOut } from "../../signin/signin.ts";
+import { createSignIn, RENEWAL_PASS_MS, SignedOut } from "../../signin/signin.ts";
 import { controlled, tick } from "../../testing.ts";
 import { ReworkRefused } from "../store.ts";
 import { dockLine, dockView } from "./copy.ts";
@@ -615,6 +615,65 @@ describe("collection rework store", () => {
     expect(context.fetches.map((fetch) => fetch.id)).toEqual(["Ada", "Bea", "Cy"].map(idOf));
   });
 
+  it("starts nothing at the move to signed in while the renewal's saves are still pending", async () => {
+    const renewal: { post: (data: unknown) => void } = { post: () => {} };
+    const signIn = createSignIn({
+      open: () => {},
+      channel: () => ({
+        listen: (handler) => {
+          renewal.post = handler;
+        },
+        close: () => {},
+      }),
+      identity: createIdentity(
+        () => undefined,
+        () => {},
+      ),
+    });
+    const saved: { release: () => void } = { release: () => {} };
+    signIn.onRenewed(
+      () =>
+        new Promise<void>((resolve) => {
+          saved.release = resolve;
+        }),
+    );
+    const context = setup(NAMES.slice(0, 4), undefined, signIn.signedIn);
+    const { store, idOf } = context;
+    followSignIn(store, signIn);
+    signIn.signedOut();
+    expect(context.start()).toBe(true);
+    vi.useFakeTimers();
+    try {
+      renewal.post(RENEWAL_MESSAGE);
+      // The pass's bound ends with a save still under way: signed in, the queue still waits.
+      await vi.advanceTimersByTimeAsync(RENEWAL_PASS_MS);
+      expect(signIn.store.getState().phase).toBe("renewed");
+      expect(signIn.savesSettled()).toBe(false);
+      expect(context.fetches).toHaveLength(0);
+      saved.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(context.fetches.map((fetch) => fetch.id)).toEqual(["Ada", "Bea", "Cy"].map(idOf));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the model as sent for the run, and drops it with the run", () => {
+    const context = setup(["Ada"]);
+    const { store } = context;
+    expect(store.getState().sentModel).toBeNull();
+    context.start();
+    // The composer may follow another model since; the run keeps the one it sent.
+    store.getState().setModel("model-b");
+    expect(store.getState().sentModel).toBe("model-a");
+    store.getState().discard();
+    expect(store.getState().sentModel).toBeNull();
+    context.start();
+    expect(store.getState().sentModel).toBe("model-a");
+    store.getState().clear();
+    expect(store.getState().sentModel).toBeNull();
+  });
+
   it("says when no card could be reworked at all", async () => {
     const context = setup(["Ada"]);
     context.db.clear();
@@ -634,13 +693,6 @@ describe("collection rework store", () => {
       await drive(context, () => older("Ada"));
       expect(context.store.getState().filter).toBe(touch === "filter" ? "failed" : "all");
     }
-    // Choosing the segment already checked counts as choosing.
-    const again = setup(["Ada"]);
-    again.start();
-    again.store.getState().setFilter("all");
-    expect(again.store.getState().touched).toBe(true);
-    await drive(again, () => older("Ada"));
-    expect(again.store.getState().filter).toBe("all");
   });
 
   it("counts exactly what Apply writes for every mix of decisions", async () => {
@@ -876,14 +928,29 @@ describe("collection rework store", () => {
     await settle();
     saves[1]?.resolve({ ok: true, saved: { revision: 2 } });
     await settle();
-    expect(store.getState().cards.map((row) => row.save?.outcome)).toEqual(["saved", "saved"]);
-    expect(appliedTotals(store.getState())).toMatchObject({ characters: 2, undoable: 1 });
+    // Not this run's write: an edited-since skip, its queries refreshed all the same.
+    expect(store.getState().cards.map((row) => row.save?.outcome)).toEqual(["conflict", "saved"]);
+    expect(context.refreshed).toEqual([ada, bea]);
+    expect(appliedTotals(store.getState())).toMatchObject({
+      changes: 1,
+      characters: 1,
+      skipped: 1,
+      retryable: 0,
+      undoable: 1,
+    });
+    expect(dockLine(store.getState())).toMatchObject({
+      line: "Saved 1 change in 1 character.",
+      meta: "1 edited since, skipped.",
+    });
+    store.getState().retry();
+    await settle();
+    expect(saves).toHaveLength(2);
     store.getState().undo();
     await settle();
     expect(saves.slice(2).map(({ id, revision }) => [id, revision])).toEqual([[bea, 2]]);
     saves[2]?.resolve({ ok: true, saved: { revision: 3 } });
     await settle();
-    expect(context.cardOf(ada ?? "")?.save?.undo).toBe("conflict");
+    expect(context.cardOf(ada ?? "")?.save?.undo).toBeNull();
     expect(context.cardOf(bea ?? "")?.save?.undo).toBe("restored");
     expect(saves.filter((save) => save.id === ada)).toHaveLength(1);
   });

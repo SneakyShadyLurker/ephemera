@@ -444,11 +444,17 @@ test("at 360px every phase fits the screen and passes axe", async ({ page }) => 
     expect(box?.x ?? -1).toBeGreaterThanOrEqual(0);
     expect((box?.x ?? 0) + (box?.width ?? Infinity)).toBeLessThanOrEqual(360);
     expect(await axeSettled(page)).toEqual([]);
+    // Choosing the filter already checked still counts as choosing.
+    await expect(showFilter(page, "All 2")).toBeChecked();
+    await showFilter(page, "All 2").click();
   });
 
   await releaseGate(base);
   await test.step("review with an open card", async () => {
     await expect(dockLine(page)).toHaveText("4 changes in 2 characters to apply");
+    // A card changed, and the owner's choice of All stays.
+    await expect(showFilter(page, "Changed 2")).toBeVisible();
+    await expect(showFilter(page, "All 2")).toBeChecked();
     await rowButton(page, "Moss").click();
     await expect(review(page, "Moss")).toContainText(`Summary ${base}-sum.`);
     await expectNarrow(page);

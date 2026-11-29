@@ -118,7 +118,7 @@ function Review({ card }: { card: CollectionCard }) {
       {(summary !== null || (ended !== null && placed > 0)) && (
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
           {summary !== null && (
-            <p className="min-w-0 flex-1 basis-64 text-pretty break-words text-note text-reed">
+            <p className="min-w-0 flex-1 basis-64 text-pretty wrap-anywhere text-note text-reed">
               {summary}
             </p>
           )}

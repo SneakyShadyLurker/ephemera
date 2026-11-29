@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import { ListLoadFailed } from "@/app/Browse.tsx";
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { SCROLL_GUTTERS, ScreenHeader } from "@/app/Screen.tsx";
@@ -108,21 +108,23 @@ export function CollectionScreen() {
 function LeaveGuard({ finishing }: { finishing: RefObject<boolean> }) {
   const saving = useCollection(writing);
   const open = useCollection(unsettled);
+  // What held the navigation, decided where it is held: a pass may end before the blocked render.
+  const by = useRef<LeaveBlock | null>(null);
   const blocker = useBlocker({
-    shouldBlockFn: ({ current, next }) =>
-      current.pathname !== next.pathname && !finishing.current && guarded(),
+    shouldBlockFn: ({ current, next }) => {
+      if (current.pathname === next.pathname || finishing.current || !guarded()) return false;
+      by.current = writing(collectionStore.getState()) ? "write" : "run";
+      return true;
+    },
     enableBeforeUnload: identity.guard(guarded),
     withResolver: true,
   });
   const blocked = blocker.status === "blocked";
   const proceed = blocker.proceed;
-  // What held this navigation, as it was held: only a write pass lets it go on by itself.
-  const [by, setBy] = useState<LeaveBlock | null>(null);
-  if (!blocked && by !== null) setBy(null);
-  if (blocked && by === null) setBy(saving ? "write" : "run");
+  // Only a navigation a write pass held goes on by itself.
   useEffect(() => {
-    if (leavesOnItsOwn({ blocked, by, saving, open })) proceed?.();
-  }, [blocked, by, saving, open, proceed]);
+    if (leavesOnItsOwn({ blocked, by: by.current, saving, open })) proceed?.();
+  }, [blocked, saving, open, proceed]);
   return (
     <AlertDialog open={blocked} onOpenChange={(next) => !next && blocker.reset?.()}>
       <AlertDialogContent

@@ -116,10 +116,7 @@ export const isRetryable = (outcome: SaveOutcome | UndoOutcome | null): boolean 
 export interface CardSave {
   /** The accepted result to write; null once saved or final. */
   patch: Partial<ReworkCard> | null;
-  /**
-   * The written fields as read, which Undo writes back; null once restored,
-   * final, or when the save was not this batch's own write (Undo then leaves the card).
-   */
+  /** The written fields as read, which Undo writes back; null once restored or never needed. */
   previous: Partial<ReworkCard> | null;
   /** The revision the next write goes against: the one read, then the one each save returned. */
   revision: number;
@@ -209,6 +206,8 @@ export interface CollectionState {
   progress: { pass: WritePass; done: number; total: number } | null;
   /** The write pass that ran last: the applied bar describes it. */
   lastPass: WritePass | null;
+  /** The model the run was sent with, from submit until the run is dropped; a setting, not a draft. */
+  sentModel: string | null;
   /** Advances with every clear, so the dock drops what it kept for its exit. */
   clears: number;
 
@@ -456,6 +455,7 @@ const NO_RUN = {
   applyProblem: null,
   progress: null,
   lastPass: null,
+  sentModel: null,
 } as const satisfies Partial<CollectionState>;
 
 const COMPOSER = {
@@ -620,19 +620,15 @@ export function createCollectionStore(deps: CollectionDeps) {
         if (get().epoch !== epoch) return;
         if (result.ok) {
           // A write stores exactly one revision past the one sent against; any other answer is
-          // the server's no-op reply with a row someone else wrote, which Undo must not revert.
+          // the server's no-op reply with a row edited elsewhere: skipped, as a conflict is.
           const own = result.saved.revision === save.revision + 1;
           patchCard(
             id,
             kind === "apply"
               ? {
-                  save: {
-                    ...save,
-                    patch: null,
-                    previous: own ? save.previous : null,
-                    outcome: "saved",
-                    revision: result.saved.revision,
-                  },
+                  save: own
+                    ? { ...save, patch: null, outcome: "saved", revision: result.saved.revision }
+                    : { ...save, patch: null, previous: null, outcome: "conflict" },
                 }
               : {
                   save: {
@@ -700,7 +696,7 @@ export function createCollectionStore(deps: CollectionDeps) {
           );
         const epoch = dropAll();
         sent = { request, model, reasoning };
-        set({ ...NO_RUN, epoch, phase: "running", cards });
+        set({ ...NO_RUN, epoch, phase: "running", cards, sentModel: model });
         pump();
         return true;
       },
@@ -841,16 +837,7 @@ export function createCollectionStore(deps: CollectionDeps) {
         const ids = state.cards.flatMap((card) =>
           card.save?.outcome === "saved" && card.save.previous !== null ? [card.id] : [],
         );
-        if (ids.length === 0) return;
-        // A saved card that was not this batch's own write stays as another edit left it.
-        set((current) => ({
-          cards: current.cards.map((card) =>
-            card.save?.outcome === "saved" && card.save.previous === null && card.save.undo === null
-              ? { ...card, save: { ...card.save, undo: "conflict" } }
-              : card,
-          ),
-        }));
-        void pass("undo", ids);
+        if (ids.length > 0) void pass("undo", ids);
       },
 
       resume: () => {
@@ -889,13 +876,14 @@ export type CollectionStore = ReturnType<typeof createCollectionStore>;
 /** Signed in again: the cards the sign-in held are read once more, after the saves. */
 export function followSignIn(
   collection: CollectionStore,
-  signIn: Pick<ReturnType<typeof createSignIn>, "store" | "onRenewed">,
+  signIn: Pick<ReturnType<typeof createSignIn>, "store" | "onRenewed" | "savesSettled">,
 ) {
   signIn.onRenewed(() => collection.getState().resume(), "resume");
   // The renewal's listeners run before the tab counts as signed in, and a run submitted while
-  // signed out holds no card: the queue starts on the move to signed in itself.
+  // signed out holds no card: the queue starts on the move to signed in itself, once the
+  // renewal's saves have ended; a save stage still under way resumes it through the listener.
   signIn.store.subscribe((state, previous) => {
-    if (isSignedInPhase(state.phase) && !isSignedInPhase(previous.phase)) {
+    if (isSignedInPhase(state.phase) && !isSignedInPhase(previous.phase) && signIn.savesSettled()) {
       collection.getState().resume();
     }
   });

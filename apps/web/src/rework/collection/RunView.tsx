@@ -7,7 +7,6 @@ import { RadioSegment, RadioSegments } from "@/components/ui/radio-group";
 import { rowLayout } from "@/components/ui/row-layout";
 import { cn } from "@/lib/cn";
 import { COLUMN } from "../../creator/Choose.tsx";
-import { useModelChoice } from "../../creator/Describe.tsx";
 import { PortraitLeaf } from "../../portraits/Portrait.tsx";
 import { WindowLink } from "../../settings/window-link.tsx";
 import { CardReview } from "./CardReview.tsx";
@@ -123,10 +122,11 @@ function WindowNotice() {
   const unknown = useCollection((state) =>
     state.cards.some((card) => cardFailure(card) === "context_window_unknown"),
   );
-  const { model } = useModelChoice(useCollection((state) => state.model));
+  // The model the run was sent with, which a later model choice does not re-resolve.
+  const model = useCollection((state) => state.sentModel);
   if (!unknown || model === null) return null;
   return (
-    <p className="text-pretty break-words text-ember text-note">
+    <p className="text-pretty wrap-anywhere text-ember text-note">
       {model} reports no context window. Set one in <WindowLink model={model}>Settings</WindowLink>.
     </p>
   );
