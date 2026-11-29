@@ -662,6 +662,64 @@ describe("collection rework store", () => {
     }
   });
 
+  it("holds a refused read and a refused stream until the renewal's saves end", async () => {
+    const renewal: { post: (data: unknown) => void } = { post: () => {} };
+    const signIn = createSignIn({
+      open: () => {},
+      channel: () => ({
+        listen: (handler) => {
+          renewal.post = handler;
+        },
+        close: () => {},
+      }),
+      identity: createIdentity(
+        () => undefined,
+        () => {},
+      ),
+    });
+    const saved: { release: () => void } = { release: () => {} };
+    signIn.onRenewed(
+      () =>
+        new Promise<void>((resolve) => {
+          saved.release = resolve;
+        }),
+    );
+    const context = setup(NAMES.slice(0, 4), undefined, maySend(signIn));
+    const { store, idOf } = context;
+    followSignIn(store, signIn);
+    context.start();
+    await settle();
+    // The sign-in goes: Ada is refused at its read, Cy at its stream, Bea's stream stays open.
+    signIn.signedOut();
+    context.fetches[0]?.reject(new SignedOut());
+    context.serve(idOf("Bea"));
+    context.serve(idOf("Cy"));
+    await settle();
+    context.streamsOf(idOf("Cy"))[0]?.finish(new SignedOut());
+    await settle();
+    expect(heldCount(store.getState())).toBe(2);
+    vi.useFakeTimers();
+    try {
+      renewal.post(RENEWAL_MESSAGE);
+      await vi.advanceTimersByTimeAsync(RENEWAL_PASS_MS);
+      // Signed in with a save still under way: neither held card goes again.
+      expect(signIn.store.getState().phase).toBe("renewed");
+      expect(signIn.savesSettled()).toBe(false);
+      expect(heldCount(store.getState())).toBe(2);
+      expect(context.fetches).toHaveLength(3);
+      expect(context.streamsOf(idOf("Cy"))).toHaveLength(1);
+      saved.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(heldCount(store.getState())).toBe(0);
+      expect(context.fetches.map((fetch) => fetch.id)).toEqual(
+        ["Ada", "Bea", "Cy", "Ada"].map(idOf),
+      );
+      expect(context.streamsOf(idOf("Cy"))).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the model as sent for the run, and drops it with the run", () => {
     const context = setup(["Ada"]);
     const { store } = context;

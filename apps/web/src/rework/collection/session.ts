@@ -1,30 +1,16 @@
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
-import { isNotFound } from "../../api.ts";
 import { queryClient } from "../../app/query.ts";
-import { fetchCharacter, refreshCharacters, saveCharacter } from "../../characters/queries.ts";
+import { refreshCharacters, saveCharacter } from "../../characters/queries.ts";
 import { setCreatorWriting } from "../../creator/writing.ts";
-import { SAVE_TIMEOUT_MS } from "../../sheet/saving.ts";
 import { signIn } from "../../signin/signin.ts";
 import { streamRework } from "../stream.ts";
+import { createCardRead } from "./read.ts";
 import { type CollectionState, createCollectionStore, followSignIn, maySend } from "./store.ts";
 
 /** The tab's one collection rework; the screen clears it on leaving. */
 export const collectionStore = createCollectionStore({
-  // A request of the run's own, apart from the query cache: the revision the saves go against
-  // is the one read here, and its deadline (a stalled card must not hold the run) cancels no
-  // other reader of that character.
-  fetchCard: async (id, signal) => {
-    try {
-      return await fetchCharacter(
-        id,
-        AbortSignal.any([signal, AbortSignal.timeout(SAVE_TIMEOUT_MS)]),
-      );
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
-  },
+  fetchCard: createCardRead(queryClient),
   streamRework,
   saveCharacter,
   refresh: (id) => void refreshCharacters(queryClient, id),

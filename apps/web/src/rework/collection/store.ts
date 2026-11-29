@@ -842,7 +842,8 @@ export function createCollectionStore(deps: CollectionDeps) {
 
       resume: () => {
         const state = get();
-        if (state.phase !== "running") return;
+        // A held card goes again only when a request may: after the renewal's saves, as a new one.
+        if (state.phase !== "running" || !deps.signedIn()) return;
         for (const card of state.cards) {
           if (card.step !== "held") continue;
           if (card.store === null) read(card.id);
