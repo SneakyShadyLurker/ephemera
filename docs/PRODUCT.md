@@ -1013,7 +1013,9 @@ Version 1.0 holds everything below.
   and speech, actions and thoughts prefixed with name and age, each
   voice spelled as it sounds, accent, impediment and non-native grammar
   included, with no words from another language unless the player asks
-  for them). They
+  for them; a lorebook entry whose only keyword is a foreign phrase an
+  NPC used to say needs a keyword in the story's language to keep
+  activating). They
   read the tags the AI card creator writes. Its persona source template
   labels the persona as `<persona>`, the tag the main prompt names, and says it
   describes the player's character, whatever its pronouns, as fact the
