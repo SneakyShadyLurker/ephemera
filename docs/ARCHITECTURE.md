@@ -1460,7 +1460,7 @@ reload and `pagehide` drop the tab's ledger with the chat.
 
 "Create with AI" writes a card with a chosen model and paints its portraits
 through the owner's ComfyUI; "AI Rework" asks a chosen model for changes to
-a saved character, or to each character of the collection in turn. Their creation drafts (PRINCIPLES.md 1) take chat
+a saved character, or to each character of the collection, three at a time. Their creation drafts (PRINCIPLES.md 1) take chat
 content's path: the tab's memory and one request in the server.
 
 - **Core.** `packages/core/src/creator/` owns the three kinds and their bounds
@@ -2261,16 +2261,22 @@ AI Rework:
   whose default is the sheet's store. At most three cards are in flight
   (`COLLECTION_PARALLEL`); each is read fresh through the character query
   (`staleTime: 0`), its revision kept, and built into a `ReworkCard`
-  (`card.ts`). A card refused by the sign-in waits for the renewal, Stop
+  (`card.ts`). A card refused by the sign-in waits for the renewal, and the
+  queue starts again once the sign-in store reports signed in
+  (`followSignIn`). Stop
   aborts the reads and streams under way, and an epoch drops late events
   of a stopped, discarded or rerun attempt. Apply validates every card's
   accepted result against the rework schema first and saves nothing when
   one fails; then it writes each card in turn through the character
   `PATCH` (`saveCharacter`) with the revision read, keeping the returned
-  revision and the previous values of the fields written. A 409 leaves the
+  revision and the previous values of the fields written only when the
+  answer is the read revision plus one, the run's own write: a save
+  answered at another revision changed nothing and takes no Undo. A 409 leaves the
   card as it is. Undo writes those previous values back against the
-  returned revision, so a card edited since is left. Each save refreshes
-  the gallery list and the card's cached sheet. Everything lives in tab
+  returned revision, so a card edited since is left. Each save invalidates
+  the gallery list, the lorebook library, the card's cached sheet and its
+  cast sheet (`refreshCharacters`). The dock keeps only words and counts
+  for its exit, and a clear replaces its motion boundary. Everything lives in tab
   memory: leaving the screen, a reload and `pagehide` empty the store,
   every card store and the word diff memo.
 

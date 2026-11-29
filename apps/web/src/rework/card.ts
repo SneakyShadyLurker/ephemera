@@ -24,15 +24,12 @@ export const reworkCardOf = (fields: SheetFields & { lorebook: Lorebook | null }
  * schema (legacy text past a write bound), which the model is then never sent.
  */
 export function storedReworkCard(card: StoredCharacterCard): ReworkCard | null {
-  const parsed = reworkCardSchema.safeParse({
-    name: card.name,
-    description: card.description,
-    firstMessage: card.firstMessage,
-    alternateGreetings: card.alternateGreetings,
-    creatorNotes: card.creatorNotes,
-    tags: card.tags,
-    characterNote: card.characterNote ?? null,
-    lorebook: card.lorebook ?? null,
-  });
+  const parsed = reworkCardSchema.safeParse(
+    reworkCardOf({
+      ...card,
+      characterNote: card.characterNote ?? null,
+      lorebook: card.lorebook ?? null,
+    }),
+  );
   return parsed.success ? parsed.data : null;
 }

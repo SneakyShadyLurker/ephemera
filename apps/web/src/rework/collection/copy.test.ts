@@ -36,12 +36,16 @@ const save = (extra: Partial<CardSave> = {}): CardSave => ({
   ...extra,
 });
 
-type DockState = Pick<CollectionState, "phase" | "cards" | "applyProblem" | "progress">;
+type DockState = Pick<
+  CollectionState,
+  "phase" | "cards" | "applyProblem" | "progress" | "lastPass"
+>;
 const dock = (extra: Partial<DockState>): DockState => ({
   phase: "review",
   cards: [],
   applyProblem: null,
   progress: null,
+  lastPass: null,
   ...extra,
 });
 
@@ -155,6 +159,7 @@ describe("dockLine", () => {
     const applied = dockLine(
       dock({
         phase: "applied",
+        lastPass: "apply",
         cards: [
           card({ save: save() }),
           card({ save: save({ outcome: "conflict" }) }),
@@ -169,6 +174,7 @@ describe("dockLine", () => {
     const undone = dockLine(
       dock({
         phase: "applied",
+        lastPass: "undo",
         cards: [
           card({ save: save({ undo: "restored" }) }),
           card({ save: save({ undo: "conflict" }) }),

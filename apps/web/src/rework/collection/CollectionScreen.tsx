@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { ListLoadFailed } from "@/app/Browse.tsx";
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { SCROLL_GUTTERS, ScreenHeader } from "@/app/Screen.tsx";
@@ -12,6 +12,7 @@ import { COLUMN } from "../../creator/Choose.tsx";
 import { identity } from "../../signin/identity.ts";
 import { CollectionComposer } from "./CollectionComposer.tsx";
 import { CollectionDock } from "./CollectionDock.tsx";
+import { type LeaveBlock, leavesOnItsOwn } from "./leave.ts";
 import { RunView } from "./RunView.tsx";
 import { collectionStore, useCollection } from "./session.ts";
 import { type CollectionState, emptyResult } from "./store.ts";
@@ -115,9 +116,13 @@ function LeaveGuard({ finishing }: { finishing: RefObject<boolean> }) {
   });
   const blocked = blocker.status === "blocked";
   const proceed = blocker.proceed;
+  // What held this navigation, as it was held: only a write pass lets it go on by itself.
+  const [by, setBy] = useState<LeaveBlock | null>(null);
+  if (!blocked && by !== null) setBy(null);
+  if (blocked && by === null) setBy(saving ? "write" : "run");
   useEffect(() => {
-    if (blocked && !saving && !open) proceed?.();
-  }, [blocked, saving, open, proceed]);
+    if (leavesOnItsOwn({ blocked, by, saving, open })) proceed?.();
+  }, [blocked, by, saving, open, proceed]);
   return (
     <AlertDialog open={blocked} onOpenChange={(next) => !next && blocker.reset?.()}>
       <AlertDialogContent

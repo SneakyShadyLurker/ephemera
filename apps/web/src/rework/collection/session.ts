@@ -6,7 +6,7 @@ import { characterQuery, refreshCharacters, saveCharacter } from "../../characte
 import { setCreatorWriting } from "../../creator/writing.ts";
 import { signIn } from "../../signin/signin.ts";
 import { streamRework } from "../stream.ts";
-import { type CollectionState, createCollectionStore } from "./store.ts";
+import { type CollectionState, createCollectionStore, followSignIn } from "./store.ts";
 
 /** The tab's one collection rework; the screen clears it on leaving. */
 export const collectionStore = createCollectionStore({
@@ -37,8 +37,7 @@ export function useCollection<T>(selector: (state: CollectionState) => T): T {
   return useStore(collectionStore, selector);
 }
 
-// Signed in again: the cards the sign-in held are read once more, after the saves.
-signIn.onRenewed(() => collectionStore.getState().resume(), "resume");
+followSignIn(collectionStore, signIn);
 
 // `pagehide` empties the collection synchronously, DOM included, so the back/forward cache
 // cannot restore a request, an answer, a change or an Undo snapshot.

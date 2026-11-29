@@ -7,12 +7,15 @@ import { RadioSegment, RadioSegments } from "@/components/ui/radio-group";
 import { rowLayout } from "@/components/ui/row-layout";
 import { cn } from "@/lib/cn";
 import { COLUMN } from "../../creator/Choose.tsx";
+import { useModelChoice } from "../../creator/Describe.tsx";
 import { PortraitLeaf } from "../../portraits/Portrait.tsx";
+import { WindowLink } from "../../settings/window-link.tsx";
 import { CardReview } from "./CardReview.tsx";
 import { rowStatus, runSummary } from "./copy.ts";
 import { collectionStore, useCollection } from "./session.ts";
 import {
   type CollectionCard,
+  cardFailure,
   filterCounts,
   type ReviewFilter,
   remaining,
@@ -36,6 +39,7 @@ export function RunView() {
     <div className={cn(COLUMN, "grid gap-5 pt-6 pb-10 tablet:pt-10")}>
       <RequestText />
       <Summary />
+      <WindowNotice />
       <Filter />
       <Rows />
     </div>
@@ -114,6 +118,20 @@ function Summary() {
   );
 }
 
+/** A model without a context window refuses every card: the way to its window field, as every such refusal gives. */
+function WindowNotice() {
+  const unknown = useCollection((state) =>
+    state.cards.some((card) => cardFailure(card) === "context_window_unknown"),
+  );
+  const { model } = useModelChoice(useCollection((state) => state.model));
+  if (!unknown || model === null) return null;
+  return (
+    <p className="text-pretty break-words text-ember text-note">
+      {model} reports no context window. Set one in <WindowLink model={model}>Settings</WindowLink>.
+    </p>
+  );
+}
+
 function Filter() {
   const filter = useCollection((state) => state.filter);
   const counts = useCollection(useShallow(filterCounts));
@@ -125,7 +143,13 @@ function Filter() {
       className="w-full grid-cols-2 tablet:w-fit tablet:grid-cols-4"
     >
       {FILTERS.map(({ value, label }) => (
-        <RadioSegment key={value} value={value} className="tablet:px-4">
+        <RadioSegment
+          key={value}
+          value={value}
+          className="tablet:px-4"
+          // The checked segment fires no change: choosing it again still counts as choosing.
+          onClick={() => collectionStore.getState().setFilter(value)}
+        >
           <span>
             {label} <span className="tabular-nums">{counts[value]}</span>
           </span>

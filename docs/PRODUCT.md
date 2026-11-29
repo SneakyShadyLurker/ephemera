@@ -450,7 +450,7 @@ Version 1.0 holds everything below.
   shown; Apply, leaving the sheet, a reload or closing the tab clears it.
 
 **AI Rework for the whole collection**
-- The Characters gallery offers **AI Rework** once it lists at least one
+- The Characters gallery offers **AI Rework** once the collection holds at least one
   character: in the header after Create with AI on tablet and desktop,
   beside Filter and order on phones. It opens its own screen, which says
   there is nothing to rework when the collection is empty. The owner
@@ -463,17 +463,17 @@ Version 1.0 holds everything below.
   repeat, each row adds its creator.
 - Each character gets a model call of its own, three at a time, on the
   card as it is stored at that moment, without a persona or the portrait.
-  This call makes only the edits the request asks for: each one as small
+  This call asks for only the edits the request names: each one as small
   as it can be, carried through every place in the card and its lorebook
-  it makes wrong, and nothing else, the card keeping its layout. A card
-  the request does not apply to keeps every word, and the model says so
-  in its summary.
+  it makes wrong, and nothing else, the card keeping its layout. Where the
+  request does not apply to a card, it asks for no change and a summary
+  that says so.
 - Each row shows its status as answers arrive, out of order or not, without
   moving: Waiting, Reading, the number of changes, No changes suggested,
   or why it failed (too long for the model, deleted, provider busy, cut
   off and the like). One failure never stops the others. A filter shows
   All, Changed, Unchanged and Failed with their counts, and moves to
-  Changed once the run ends, unless the owner already chose a filter or
+  Changed once the run ends with a changed card, unless the owner already chose a filter or
   opened a row. Results arriving never move focus or the scroll position.
 - A row with something to show opens to the model's summary, Reject all
   changes (Restore all changes once rejected) and each changed field as
@@ -483,8 +483,11 @@ Version 1.0 holds everything below.
   counts the changes to apply and the rejected ones, and offers Discard
   and Apply.
 - Stop ends the calls under way and keeps what each card received;
-  "Rework remaining N" sends the stopped, cut and unread cards again with
-  the same request, replacing what they held.
+  "Rework remaining N" reads the unread cards and sends the stopped, cut
+  and failed ones again with the same request, replacing what they held.
+  A card that cannot succeed as it is (deleted, too long for the model,
+  no change matched) is left out. A model that reports no context window
+  fails every card, and the screen links to its window field.
 - Apply first checks every card as selected. When a selection would leave a
   field empty or too long, nothing is saved: the first such card opens,
   naming the field. Otherwise Apply saves each card's accepted changes in
@@ -492,15 +495,16 @@ Version 1.0 holds everything below.
   in how many characters. A card edited elsewhere after the run read it
   is skipped and left as it is ("Edited since, skipped"); a card that
   could not be reached offers Try again. Undo restores each saved card,
-  except one edited since Apply, which it leaves and names. Done returns
+  except one edited elsewhere since it was read or since Apply, which it
+  leaves and names. Done returns
   to the gallery.
 - Nothing of the run is kept before Apply, and after it only the accepted
   changes as part of each character. The request, the answers, the
   changes, the review and what Undo restores live in the open tab, and in
   the server for one request per character. Discard and Edit request keep
   the request; Apply clears it. Leaving the screen asks first while a run
-  works or waits for review, and drops it; a reload or closing the tab
-  drops it too.
+  works or waits for review, waits for a save under way, and drops the
+  run; a reload or closing the tab drops it too.
 
 **New art for a saved character**
 - A saved character's sheet offers **New art** under its portrait. It opens

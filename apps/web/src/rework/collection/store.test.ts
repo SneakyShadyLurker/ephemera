@@ -8,11 +8,14 @@ import {
   type ReworkRequest,
   type StoredCharacter,
 } from "@ephemera/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SaveResult } from "../../sheet/saving.ts";
-import { SignedOut } from "../../signin/signin.ts";
+import { createIdentity } from "../../signin/identity.ts";
+import { RENEWAL_MESSAGE } from "../../signin/renewal.ts";
+import { createSignIn, SignedOut } from "../../signin/signin.ts";
 import { controlled, tick } from "../../testing.ts";
 import { ReworkRefused } from "../store.ts";
+import { dockLine, dockView } from "./copy.ts";
 import {
   appliedTotals,
   type CardFailure,
@@ -23,6 +26,7 @@ import {
   cardState,
   createCollectionStore,
   emptyResult,
+  followSignIn,
   type GalleryFilter,
   heldCount,
   inFlight,
@@ -82,7 +86,7 @@ const older = (name: string) =>
 
 type Saved = SaveResult<{ revision: number }>;
 
-function setup(names: string[] = NAMES, list?: CharacterSummary[]) {
+function setup(names: string[] = NAMES, list?: CharacterSummary[], signedIn?: () => boolean) {
   const characters = list ?? names.map((name, index) => summary(`id-${index}`, name));
   const db = new Map<string, { card: ReworkCard; revision: number }>(
     characters.map((character) => [character.id, { card: card(character.name), revision: 1 }]),
@@ -110,7 +114,7 @@ function setup(names: string[] = NAMES, list?: CharacterSummary[]) {
     saveCharacter: (id, patch, revision) =>
       new Promise((resolve) => saves.push({ id, patch, revision, resolve })),
     refresh: (id) => refreshed.push(id),
-    signedIn: () => signed.now,
+    signedIn: signedIn ?? (() => signed.now),
     writing: (now) => writing.push(now),
   });
   const idOf = (name: string) => characters.find((character) => character.name === name)?.id ?? "";
@@ -581,6 +585,36 @@ describe("collection rework store", () => {
     expect(emptyResult(store.getState())).toBe("unchanged");
   });
 
+  it("starts the queue on the move to signed in, with no card held, a run submitted signed out", async () => {
+    const renewal: { post: (data: unknown) => void } = { post: () => {} };
+    const signIn = createSignIn({
+      open: () => {},
+      channel: () => ({
+        listen: (handler) => {
+          renewal.post = handler;
+        },
+        close: () => {},
+      }),
+      identity: createIdentity(
+        () => undefined,
+        () => {},
+      ),
+    });
+    const context = setup(NAMES.slice(0, 4), undefined, signIn.signedIn);
+    const { store, idOf } = context;
+    followSignIn(store, signIn);
+    signIn.signedOut();
+    expect(context.start()).toBe(true);
+    await settle();
+    expect(context.fetches).toHaveLength(0);
+    expect(heldCount(store.getState())).toBe(0);
+    // The renewal's resume listeners run before the tab counts as signed in.
+    renewal.post(RENEWAL_MESSAGE);
+    await vi.waitFor(() => expect(signIn.store.getState().phase).toBe("renewed"));
+    expect(store.getState().phase).toBe("running");
+    expect(context.fetches.map((fetch) => fetch.id)).toEqual(["Ada", "Bea", "Cy"].map(idOf));
+  });
+
   it("says when no card could be reworked at all", async () => {
     const context = setup(["Ada"]);
     context.db.clear();
@@ -600,6 +634,13 @@ describe("collection rework store", () => {
       await drive(context, () => older("Ada"));
       expect(context.store.getState().filter).toBe(touch === "filter" ? "failed" : "all");
     }
+    // Choosing the segment already checked counts as choosing.
+    const again = setup(["Ada"]);
+    again.start();
+    again.store.getState().setFilter("all");
+    expect(again.store.getState().touched).toBe(true);
+    await drive(again, () => older("Ada"));
+    expect(again.store.getState().filter).toBe("all");
   });
 
   it("counts exactly what Apply writes for every mix of decisions", async () => {
@@ -822,6 +863,90 @@ describe("collection rework store", () => {
     expect(db.get(id)?.card).toEqual(read);
     expect(context.cardOf(id)?.save?.undo).toBe("restored");
     expect(appliedTotals(store.getState()).undoable).toBe(0);
+  });
+
+  it("Undo owns only the cards whose save was this batch's own write", async () => {
+    const context = await reviewed(["Ada", "Bea"]);
+    const { store, saves, idOf } = context;
+    const [ada, bea] = ["Ada", "Bea"].map(idOf);
+    store.getState().apply();
+    await settle();
+    // Read at 1: another tab made the same edit first, so the server answers with its row.
+    saves[0]?.resolve({ ok: true, saved: { revision: 3 } });
+    await settle();
+    saves[1]?.resolve({ ok: true, saved: { revision: 2 } });
+    await settle();
+    expect(store.getState().cards.map((row) => row.save?.outcome)).toEqual(["saved", "saved"]);
+    expect(appliedTotals(store.getState())).toMatchObject({ characters: 2, undoable: 1 });
+    store.getState().undo();
+    await settle();
+    expect(saves.slice(2).map(({ id, revision }) => [id, revision])).toEqual([[bea, 2]]);
+    saves[2]?.resolve({ ok: true, saved: { revision: 3 } });
+    await settle();
+    expect(context.cardOf(ada ?? "")?.save?.undo).toBe("conflict");
+    expect(context.cardOf(bea ?? "")?.save?.undo).toBe("restored");
+    expect(saves.filter((save) => save.id === ada)).toHaveLength(1);
+  });
+
+  it("a retried save that finds its own lost write stays undoable", async () => {
+    const context = await reviewed(["Ada"]);
+    const { store, saves, idOf } = context;
+    const ada = idOf("Ada");
+    store.getState().apply();
+    await settle();
+    // The write landed, its answer did not.
+    saves[0]?.resolve({ ok: false, reason: "unreachable" });
+    await settle();
+    store.getState().retry();
+    await settle();
+    expect(saves[1]?.revision).toBe(1);
+    saves[1]?.resolve({ ok: true, saved: { revision: 2 } });
+    await settle();
+    expect(appliedTotals(store.getState())).toMatchObject({ characters: 1, undoable: 1 });
+    store.getState().undo();
+    await settle();
+    expect(saves.slice(2).map(({ id, revision }) => [id, revision])).toEqual([[ada, 2]]);
+  });
+
+  it("says the pass that finished last: Try again after Undo reports its saves", async () => {
+    const context = await reviewed(["Ada", "Bea"]);
+    const { store, saves } = context;
+    store.getState().apply();
+    await settle();
+    context.commit(0);
+    await settle();
+    saves[1]?.resolve({ ok: false, reason: "unreachable" });
+    await settle();
+    store.getState().undo();
+    await settle();
+    context.commit(2);
+    await settle();
+    expect(dockLine(store.getState()).line).toBe("Undo restored 1 change in 1 character.");
+    store.getState().retry();
+    await settle();
+    context.commit(3);
+    await settle();
+    expect(store.getState().phase).toBe("applied");
+    expect(dockLine(store.getState()).line).toBe("Saved 1 change in 1 character.");
+  });
+
+  it("the dock keeps only content-free values, and a clear replaces its boundary", async () => {
+    const context = await reviewed(["Ada"]);
+    const { store } = context;
+    const request = "Make them older.";
+    expect(JSON.stringify(dockView(store.getState()))).not.toContain("Ada is");
+    store.getState().apply();
+    await settle();
+    context.commit(0);
+    await settle();
+    const view = dockView(store.getState());
+    for (const value of Object.values(view))
+      expect(value === null || typeof value !== "object").toBe(true);
+    const text = JSON.stringify(view);
+    for (const draft of [request, "Ada is 34", "Ada is 24"]) expect(text).not.toContain(draft);
+    const { clears } = store.getState();
+    store.getState().clear();
+    expect(store.getState().clears).toBe(clears + 1);
   });
 
   it("a clear during Apply or Undo starts no further write and records nothing", async () => {

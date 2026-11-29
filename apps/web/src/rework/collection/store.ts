@@ -11,7 +11,7 @@ import { createStore } from "zustand/vanilla";
 import { byName, fold } from "@/lib/find";
 import { filterCharacters, isFiltering, repeatedNames } from "../../characters/filter.ts";
 import type { SaveFailure, SaveResult } from "../../sheet/saving.ts";
-import { SignedOut } from "../../signin/signin.ts";
+import { type createSignIn, isSignedInPhase, SignedOut } from "../../signin/signin.ts";
 import { storedReworkCard } from "../card.ts";
 import {
   type ApplyProblem,
@@ -105,8 +105,8 @@ export interface CardRun {
 /** A write pass's outcome for one card: pending, saved, or why not (`SaveFailure`). */
 export type SaveOutcome = "pending" | "saved" | SaveFailure;
 
-/** Undo's outcome for one card: pending, restored, or why not (`SaveFailure`). */
-export type UndoOutcome = "pending" | "restored" | SaveFailure;
+/** Undo's outcome for one card: restored, or why not (`SaveFailure`). */
+export type UndoOutcome = "restored" | SaveFailure;
 
 /** Not reached or signed out: worth sending again. */
 export const isRetryable = (outcome: SaveOutcome | UndoOutcome | null): boolean =>
@@ -116,7 +116,10 @@ export const isRetryable = (outcome: SaveOutcome | UndoOutcome | null): boolean 
 export interface CardSave {
   /** The accepted result to write; null once saved or final. */
   patch: Partial<ReworkCard> | null;
-  /** The written fields as read, which Undo writes back; null once restored or never needed. */
+  /**
+   * The written fields as read, which Undo writes back; null once restored,
+   * final, or when the save was not this batch's own write (Undo then leaves the card).
+   */
   previous: Partial<ReworkCard> | null;
   /** The revision the next write goes against: the one read, then the one each save returned. */
   revision: number;
@@ -157,6 +160,9 @@ export interface ApplyRefusal extends ApplyProblem {
   /** The failing cards, in row order; the first is opened. */
   ids: string[];
 }
+
+/** Apply's writes (Try again included) or Undo's. */
+export type WritePass = "apply" | "undo";
 
 /** The request, model and reasoning as sent; a rerun sends them again. */
 interface Sent {
@@ -200,7 +206,11 @@ export interface CollectionState {
   /** Set when Apply refused; cleared by the next decision, Apply or Discard. */
   applyProblem: ApplyRefusal | null;
   /** The write pass under way: cards done of the cards it writes. */
-  progress: { pass: "apply" | "undo"; done: number; total: number } | null;
+  progress: { pass: WritePass; done: number; total: number } | null;
+  /** The write pass that ran last: the applied bar describes it. */
+  lastPass: WritePass | null;
+  /** Advances with every clear, so the dock drops what it kept for its exit. */
+  clears: number;
 
   setRequest: (request: string) => void;
   setModel: (model: string) => void;
@@ -383,7 +393,7 @@ export function appliedTotals(state: Pick<CollectionState, "cards">) {
     if (save.outcome === "saved") {
       result.changes += save.count;
       result.characters += 1;
-      if (save.undo === null || isRetryable(save.undo)) result.undoable += 1;
+      if (save.previous !== null) result.undoable += 1;
       if (save.undo === "restored") {
         result.restored += 1;
         result.restoredChanges += save.count;
@@ -445,6 +455,7 @@ const NO_RUN = {
   open: [],
   applyProblem: null,
   progress: null,
+  lastPass: null,
 } as const satisfies Partial<CollectionState>;
 
 const COMPOSER = {
@@ -593,9 +604,14 @@ export function createCollectionStore(deps: CollectionDeps) {
     };
 
     /** One write pass, a card at a time; a clear or another pass during it ends it. */
-    const pass = async (kind: "apply" | "undo", ids: string[]) => {
+    const pass = async (kind: WritePass, ids: string[]) => {
       const epoch = get().epoch + 1;
-      set({ epoch, phase: "saving", progress: { pass: kind, done: 0, total: ids.length } });
+      set({
+        epoch,
+        phase: "saving",
+        progress: { pass: kind, done: 0, total: ids.length },
+        lastPass: kind,
+      });
       for (const id of ids) {
         const save = cardOf(id)?.save;
         const write = kind === "apply" ? save?.patch : save?.previous;
@@ -603,11 +619,20 @@ export function createCollectionStore(deps: CollectionDeps) {
         const result = await deps.saveCharacter(id, write, save.revision);
         if (get().epoch !== epoch) return;
         if (result.ok) {
+          // A write stores exactly one revision past the one sent against; any other answer is
+          // the server's no-op reply with a row someone else wrote, which Undo must not revert.
+          const own = result.saved.revision === save.revision + 1;
           patchCard(
             id,
             kind === "apply"
               ? {
-                  save: { ...save, patch: null, outcome: "saved", revision: result.saved.revision },
+                  save: {
+                    ...save,
+                    patch: null,
+                    previous: own ? save.previous : null,
+                    outcome: "saved",
+                    revision: result.saved.revision,
+                  },
                 }
               : {
                   save: {
@@ -648,6 +673,7 @@ export function createCollectionStore(deps: CollectionDeps) {
       ...COMPOSER,
       ...NO_RUN,
       epoch: 0,
+      clears: 0,
 
       setRequest: (request) => set({ request }),
       setModel: (model) => set({ model }),
@@ -813,11 +839,18 @@ export function createCollectionStore(deps: CollectionDeps) {
         const state = get();
         if (state.phase !== "applied") return;
         const ids = state.cards.flatMap((card) =>
-          card.save?.outcome === "saved" && (card.save.undo === null || isRetryable(card.save.undo))
-            ? [card.id]
-            : [],
+          card.save?.outcome === "saved" && card.save.previous !== null ? [card.id] : [],
         );
-        if (ids.length > 0) void pass("undo", ids);
+        if (ids.length === 0) return;
+        // A saved card that was not this batch's own write stays as another edit left it.
+        set((current) => ({
+          cards: current.cards.map((card) =>
+            card.save?.outcome === "saved" && card.save.previous === null && card.save.undo === null
+              ? { ...card, save: { ...card.save, undo: "conflict" } }
+              : card,
+          ),
+        }));
+        void pass("undo", ids);
       },
 
       resume: () => {
@@ -834,7 +867,7 @@ export function createCollectionStore(deps: CollectionDeps) {
       clear: () => {
         const epoch = dropAll();
         sent = null;
-        set({ ...COMPOSER, ...NO_RUN, epoch });
+        set((state) => ({ ...COMPOSER, ...NO_RUN, epoch, clears: state.clears + 1 }));
       },
     };
   });
@@ -852,3 +885,18 @@ export function createCollectionStore(deps: CollectionDeps) {
 }
 
 export type CollectionStore = ReturnType<typeof createCollectionStore>;
+
+/** Signed in again: the cards the sign-in held are read once more, after the saves. */
+export function followSignIn(
+  collection: CollectionStore,
+  signIn: Pick<ReturnType<typeof createSignIn>, "store" | "onRenewed">,
+) {
+  signIn.onRenewed(() => collection.getState().resume(), "resume");
+  // The renewal's listeners run before the tab counts as signed in, and a run submitted while
+  // signed out holds no card: the queue starts on the move to signed in itself.
+  signIn.store.subscribe((state, previous) => {
+    if (isSignedInPhase(state.phase) && !isSignedInPhase(previous.phase)) {
+      collection.getState().resume();
+    }
+  });
+}

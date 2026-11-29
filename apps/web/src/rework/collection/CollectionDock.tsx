@@ -1,19 +1,12 @@
 import { AnimatePresence, useIsPresent } from "motion/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/shallow";
 import { MotionScope } from "@/app/motion.tsx";
 import { StopIcon, UndoIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DockFrame, TARGET } from "../DockFrame.tsx";
-import { dockLine } from "./copy.ts";
+import { type DockView, dockView } from "./copy.ts";
 import { collectionStore, useCollection } from "./session.ts";
-import {
-  appliedTotals,
-  type CollectionState,
-  canApply,
-  emptyResult,
-  heldCount,
-  inFlight,
-} from "./store.ts";
 
 /*
  * The collection rework's dock, under the screen's scroller: one phase at a
@@ -29,8 +22,10 @@ const COLUMN_WIDTH =
 
 export function CollectionDock({ onDone }: { onDone: () => void }) {
   const shown = useCollection((state) => state.phase !== "composing");
+  const clears = useCollection((state) => state.clears);
   return (
-    <MotionScope>
+    // A clear replaces the whole boundary, immediately dropping what the exiting bar kept.
+    <MotionScope key={clears}>
       <AnimatePresence>{shown && <Bar key="dock" onDone={onDone} />}</AnimatePresence>
     </MotionScope>
   );
@@ -38,11 +33,12 @@ export function CollectionDock({ onDone }: { onDone: () => void }) {
 
 function Bar({ onDone }: { onDone: () => void }) {
   const present = useIsPresent();
-  const live = useCollection((state) => state);
+  // Content-free: the bar never holds the request, a card's text or an Undo snapshot.
+  const live = useCollection(useShallow(dockView));
   // Leaving, the bar keeps its last words while it fades.
   const [kept, setKept] = useState(live);
   if (live.phase !== "composing" && live !== kept) setKept(live);
-  const state: CollectionState = live.phase === "composing" ? kept : live;
+  const state: DockView = live.phase === "composing" ? kept : live;
 
   const line = useRef<HTMLParagraphElement>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
@@ -68,59 +64,55 @@ function Bar({ onDone }: { onDone: () => void }) {
     target?.focus();
   }, [state.phase, present]);
 
-  const words = dockLine(state);
   const store = collectionStore.getState;
 
   let actions: ReactNode = null;
   switch (state.phase) {
     case "running":
-      actions =
-        inFlight(state) === 0 && heldCount(state) > 0 ? (
+      actions = state.held ? (
+        <Button className={TARGET} onClick={() => store().discard()}>
+          Discard
+        </Button>
+      ) : (
+        <Button variant="outline" className={TARGET} onClick={() => store().stop()}>
+          <StopIcon size={16} />
+          Stop
+        </Button>
+      );
+      break;
+    case "review":
+      actions = state.empty ? (
+        <>
+          <Button className={TARGET} onClick={() => store().discard()}>
+            Edit request
+          </Button>
+          <Button ref={doneButton} variant="outline" className={TARGET} onClick={onDone}>
+            Done
+          </Button>
+        </>
+      ) : (
+        <>
           <Button className={TARGET} onClick={() => store().discard()}>
             Discard
           </Button>
-        ) : (
-          <Button variant="outline" className={TARGET} onClick={() => store().stop()}>
-            <StopIcon size={16} />
-            Stop
+          <Button
+            variant="primary"
+            className={TARGET}
+            disabled={!state.canApply}
+            onClick={() => {
+              after.current = "apply";
+              store().apply();
+            }}
+          >
+            Apply
           </Button>
-        );
-      break;
-    case "review":
-      actions =
-        emptyResult(state) !== null ? (
-          <>
-            <Button className={TARGET} onClick={() => store().discard()}>
-              Edit request
-            </Button>
-            <Button ref={doneButton} variant="outline" className={TARGET} onClick={onDone}>
-              Done
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button className={TARGET} onClick={() => store().discard()}>
-              Discard
-            </Button>
-            <Button
-              variant="primary"
-              className={TARGET}
-              disabled={!canApply(state)}
-              onClick={() => {
-                after.current = "apply";
-                store().apply();
-              }}
-            >
-              Apply
-            </Button>
-          </>
-        );
+        </>
+      );
       break;
     case "applied": {
-      const result = appliedTotals(state);
       actions = (
         <>
-          {result.retryable > 0 && (
+          {state.retryable && (
             <Button
               className={TARGET}
               onClick={() => {
@@ -131,7 +123,7 @@ function Bar({ onDone }: { onDone: () => void }) {
               Try again
             </Button>
           )}
-          {result.undoable > 0 && (
+          {state.undoable && (
             <Button
               ref={undoButton}
               variant="outline"
@@ -161,17 +153,17 @@ function Bar({ onDone }: { onDone: () => void }) {
       stacked
       column={COLUMN_WIDTH}
       lineRef={line}
-      failure={words.failure}
-      working={state.phase === "running" && inFlight(state) > 0}
-      line={words.line}
-      meta={words.meta}
+      failure={state.failure}
+      working={state.working}
+      line={state.line}
+      meta={state.meta}
       controls={
         actions && (
           <div className="flex shrink-0 items-center gap-1 max-tablet:ml-auto">{actions}</div>
         )
       }
-      announce={words.failure ? "" : words.announce}
-      alert={words.failure ? words.announce : ""}
+      announce={state.failure ? "" : state.announce}
+      alert={state.failure ? state.announce : ""}
     />
   );
 }
