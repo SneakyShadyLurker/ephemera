@@ -720,6 +720,24 @@ describe("collection rework store", () => {
     }
   });
 
+  it("ends a card whose read is refused by an old sign-in twice, for Rework remaining", async () => {
+    const context = setup(["Ada"]);
+    const { store, idOf } = context;
+    context.start();
+    await settle();
+    // Signed in all along: a refusal older than the last renewal is read once more.
+    context.fetches[0]?.reject(new SignedOut(true));
+    await settle();
+    expect(context.fetches).toHaveLength(2);
+    context.fetches[1]?.reject(new SignedOut(true));
+    await settle();
+    // Nothing would wake a held card now: it ends, and the run reaches review.
+    expect(heldCount(store.getState())).toBe(0);
+    expect(store.getState().phase).toBe("review");
+    expect(store.getState().cards.map(cardFailure)).toEqual(["unavailable"]);
+    expect(remaining(store.getState()).map((card) => card.id)).toEqual([idOf("Ada")]);
+  });
+
   it("keeps the model as sent for the run, and drops it with the run", () => {
     const context = setup(["Ada"]);
     const { store } = context;

@@ -596,8 +596,9 @@ export function createCollectionStore(deps: CollectionDeps) {
           if (!current()) return;
           fetches.delete(id);
           if (!(error instanceof SignedOut)) return end("unavailable");
-          // A refusal older than the last renewal says nothing about the session now: once more.
-          if (error.stale && deps.signedIn() && !retried) return read(id, true);
+          // A refusal older than the last renewal says nothing about the session now: once more,
+          // then the card ends for Rework remaining, since no renewal is left to wake a held one.
+          if (error.stale && deps.signedIn()) return retried ? end("unavailable") : read(id, true);
           patchCard(id, { step: "held" });
         },
       );
