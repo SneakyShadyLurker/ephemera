@@ -39,17 +39,20 @@ export const charactersQuery = queryOptions({
   },
 });
 
+/** One stored character, read now: an `entityError` for a failed read. */
+export async function fetchCharacter(id: string, signal: AbortSignal): Promise<StoredCharacter> {
+  const response = await api.characters[":id"].$get({ param: { id } }, { init: { signal } });
+  if (!response.ok) throw entityError(response.status);
+  // Validated at the boundary; core owns the native response schema.
+  return storedCharacterSchema.parse(await response.json());
+}
+
 export const characterQuery = (id: string) =>
   queryOptions({
     queryKey: ["characters", id],
     // A missing character is final; only other failures are worth a retry.
     retry: entityRetry,
-    queryFn: async ({ signal }): Promise<StoredCharacter> => {
-      const response = await api.characters[":id"].$get({ param: { id } }, { init: { signal } });
-      if (!response.ok) throw entityError(response.status);
-      // Validated at the boundary; core owns the native response schema.
-      return storedCharacterSchema.parse(await response.json());
-    },
+    queryFn: ({ signal }) => fetchCharacter(id, signal),
   });
 
 /** A download link's address for one card file. */

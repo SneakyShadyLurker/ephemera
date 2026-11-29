@@ -449,6 +449,62 @@ Version 1.0 holds everything below.
   The request survives Discard and closing the composer while the sheet is
   shown; Apply, leaving the sheet, a reload or closing the tab clears it.
 
+**AI Rework for the whole collection**
+- The Characters gallery offers **AI Rework** once the collection holds at least one
+  character: in the header after Create with AI on tablet and desktop,
+  beside Filter and order on phones. It opens its own screen, which says
+  there is nothing to rework when the collection is empty. The owner
+  writes one request ("Write every height in centimetres"), picks a model
+  and its reasoning as the sheet's composer offers them, and starts the
+  run with "Rework N characters".
+- Without a search or tag filter in the gallery the run reads every
+  character. With one, the screen offers All and Shown, Shown chosen, each
+  with its count. The run lists its characters in name order; where names
+  repeat, each row adds its creator.
+- Each character gets a model call of its own, three at a time, on the
+  card as it is stored at that moment, without a persona or the portrait.
+  This call asks for only the edits the request names: each one as small
+  as it can be, carried through every place in the card and its lorebook
+  it makes wrong, and nothing else, the card keeping its layout. Where the
+  request does not apply to a card, it asks for no change and a summary
+  that says so.
+- Each row shows its status as answers arrive, out of order or not, without
+  moving: Waiting, Reading, the number of changes, No changes suggested,
+  or why it failed (too long for the model, deleted, provider busy, cut
+  off and the like). One failure never stops the others. A filter shows
+  All, Changed, Unchanged and Failed with their counts, and moves to
+  Changed once the run ends with a changed card, unless the owner already chose a filter or
+  opened a row. Results arriving never move focus or the scroll position.
+- A row with something to show opens to the model's summary, Reject all
+  changes (Restore all changes once rejected) and each changed field as
+  the sheet's review shows it, Reject and Restore included; changes that
+  could not be matched wait behind "N changes won't apply". Every change
+  starts accepted, and opening rows is optional. The bar under the list
+  counts the changes to apply and the rejected ones, and offers Discard
+  and Apply.
+- Stop ends the calls under way and keeps what each card received;
+  "Rework remaining N" reads the unread cards and sends the stopped, cut
+  and failed ones again with the same request, replacing what they held.
+  A card that cannot succeed as it is (deleted, too long for the model,
+  no change matched) is left out. A model that reports no context window
+  fails every card, and the screen links to its window field.
+- Apply first checks every card as selected. When a selection would leave a
+  field empty or too long, nothing is saved: the first such card opens,
+  naming the field. Otherwise Apply saves each card's accepted changes in
+  turn, "Saving K of M", and the bar then says how many changes it saved
+  in how many characters. A card edited elsewhere after the run read it
+  is skipped and left as it is ("Edited since, skipped"); a card that
+  could not be reached offers Try again. Undo restores each saved card,
+  except one edited since Apply, which it leaves and names. Done returns
+  to the gallery.
+- Nothing of the run is kept before Apply, and after it only the accepted
+  changes as part of each character. The request, the answers, the
+  changes, the review and what Undo restores live in the open tab, and in
+  the server for one request per character. Discard and Edit request keep
+  the request; Apply clears it. Leaving the screen asks first while a run
+  works or waits for review, waits for a save under way, and drops the
+  run; a reload or closing the tab drops it too.
+
 **New art for a saved character**
 - A saved character's sheet offers **New art** under its portrait. It opens
   a studio, a dialog on tablet and desktop and a drawer on phones, that

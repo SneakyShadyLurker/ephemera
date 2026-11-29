@@ -1,12 +1,10 @@
 import { fieldLabel, type ReworkCard, type Unplaced } from "@ephemera/core";
 import { AnimatePresence, useIsPresent } from "motion/react";
-import * as m from "motion/react-m";
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { fade, MotionScope, spring } from "@/app/motion.tsx";
-import { motionPx } from "@/app/motion-tokens.ts";
-import { scrollBehavior, useReducedMotion } from "@/app/reduced-motion.ts";
-import { LampFlameIcon, NextIcon, PreviousIcon, StopIcon, UndoIcon } from "@/components/icons";
+import { MotionScope } from "@/app/motion.tsx";
+import { scrollBehavior } from "@/app/reduced-motion.ts";
+import { NextIcon, PreviousIcon, StopIcon, UndoIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
 import { cn } from "@/lib/cn";
@@ -14,6 +12,7 @@ import { useModelChoice } from "../creator/Describe.tsx";
 import type { SaveStatus } from "../sheet/autosave.ts";
 import { useFirstChangeScroll } from "./arrival.ts";
 import { isRefusal } from "./Composer.tsx";
+import { DockFrame, ICON_TARGET, TARGET } from "./DockFrame.tsx";
 import { changes, lineOf } from "./line.ts";
 import { reviewOrder } from "./order.ts";
 import { reworkStore, useRework } from "./session.ts";
@@ -46,7 +45,7 @@ const UNPLACED: Record<Unplaced, string> = {
 };
 
 /** The changes that could not be placed, as a disclosure: field, reason and the proposed text. */
-function Unplaceable({
+export function Unplaceable({
   changes: all,
   base,
   allUnplaced,
@@ -83,10 +82,6 @@ function Unplaceable({
     </details>
   );
 }
-
-/** Buttons on phones reach 44px; the bar's two rows keep them apart. */
-const TARGET = "max-tablet:h-11 max-tablet:px-4";
-const ICON_TARGET = "max-tablet:size-11";
 
 type DockProps = {
   /** The sheet's fields as they stand: whether Undo leaves fields typed in since Apply. */
@@ -131,7 +126,6 @@ function DockPresenter({
   model,
 }: DockProps & { live: ReworkView; model: ReturnType<typeof useModelChoice>["model"] }) {
   const present = useIsPresent();
-  const reduced = useReducedMotion();
   const view = live;
 
   // Previous and Next: an index into the review order, reset for every run.
@@ -297,7 +291,7 @@ function DockPresenter({
       below = (
         <>
           {nothing && view.summary !== null && (
-            <p className="text-pretty text-note text-reed">{view.summary}</p>
+            <p className="text-pretty wrap-anywhere text-note text-reed">{view.summary}</p>
           )}
           <Unplaceable
             key={view.epoch}
@@ -359,78 +353,44 @@ function DockPresenter({
   }
 
   return (
-    <m.div
-      role="region"
-      aria-label="AI Rework"
-      inert={!present}
-      aria-hidden={!present || undefined}
-      data-leaving={present ? undefined : ""}
-      initial={{
-        height: reduced ? "auto" : 0,
-        opacity: 0,
-        y: reduced ? 0 : motionPx("--panel-shift"),
-      }}
-      animate={{ height: "auto", opacity: 1, y: 0 }}
-      exit={{
-        height: reduced ? "auto" : 0,
-        opacity: 0,
-        y: reduced ? 0 : motionPx("--panel-shift"),
-      }}
-      transition={{
-        height: spring(present ? "--duration-panel-in" : "--duration-panel-out"),
-        y: spring(present ? "--duration-panel-in" : "--duration-panel-out"),
-        opacity: fade(present ? "--duration-panel-in" : "--duration-panel-out"),
-      }}
-      className="shrink-0 overflow-clip"
-    >
-      <div className="w-full border-rush border-t bg-canvas pb-[env(safe-area-inset-bottom)]">
-        <div className="mx-auto grid w-full max-w-measure gap-2 py-3 pr-[max(1.25rem,env(safe-area-inset-right))] pl-[max(1.25rem,env(safe-area-inset-left))]">
-          <div className="flex min-h-9 items-center gap-3 max-tablet:min-h-11">
-            {view.phase === "working" && <LampFlameIcon size={16} className="shrink-0 text-reed" />}
-            <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-0.5">
-              <p
-                ref={status}
-                id={lineId}
-                tabIndex={-1}
-                className={cn(
-                  "min-w-0 text-pretty font-medium text-ui outline-none",
-                  line.failure ? "text-ember" : "text-ink",
-                )}
-              >
-                {view.phase === "review" &&
-                view.ended === "complete" &&
-                !line.failure &&
-                view.changes.length > 0
-                  ? applyLine
-                  : line.text}
-                {view.phase === "review" &&
-                  (view.ended !== "complete" || line.failure) &&
-                  view.changes.length > 0 && (
-                    <span className="mt-0.5 block font-normal text-meta text-reed">
-                      {applyLine}
-                    </span>
-                  )}
-              </p>
-              {meta && <span className="text-meta text-reed tabular-nums">{meta}</span>}
-            </div>
-            {navigation}
-            {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
-          </div>
-          {below}
-          <p role="status" className="sr-only">
-            {!present || line.failure
-              ? ""
-              : view.phase === "review" && order.length > 0
-                ? current === null
-                  ? applyLine
-                  : `${applyLine}. ${current}`
-                : line.announce}
-          </p>
-          <p role="alert" className="sr-only">
-            {present && line.failure ? line.announce : ""}
-          </p>
-        </div>
-      </div>
-    </m.div>
+    <DockFrame
+      lineRef={status}
+      lineId={lineId}
+      failure={line.failure}
+      working={view.phase === "working"}
+      line={
+        <>
+          {view.phase === "review" &&
+          view.ended === "complete" &&
+          !line.failure &&
+          view.changes.length > 0
+            ? applyLine
+            : line.text}
+          {view.phase === "review" &&
+            (view.ended !== "complete" || line.failure) &&
+            view.changes.length > 0 && (
+              <span className="mt-0.5 block font-normal text-meta text-reed">{applyLine}</span>
+            )}
+        </>
+      }
+      meta={meta}
+      controls={
+        <>
+          {navigation}
+          {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
+        </>
+      }
+      below={below}
+      announce={
+        line.failure
+          ? ""
+          : view.phase === "review" && order.length > 0
+            ? current === null
+              ? applyLine
+              : `${applyLine}. ${current}`
+            : line.announce
+      }
+      alert={line.failure ? line.announce : ""}
+    />
   );
 }

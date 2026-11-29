@@ -1,5 +1,16 @@
 import type { Page } from "@playwright/test";
 import { expectUpstreamAborted, upstreamRecords } from "./support/chat.ts";
+import {
+  review as cardReview,
+  collectionDock,
+  createCollectionCharacter,
+  dockLine,
+  openCollectionRework,
+  rowButton,
+  rows,
+  storedCharacter,
+  submitCollection,
+} from "./support/collection-rework.ts";
 import { CANARY_MARKER, canary } from "./support/env.ts";
 import { matrixRow, type RowLabel } from "./support/retention.ts";
 import {
@@ -192,4 +203,130 @@ matrixRow(
     expect(stored).not.toContain(`${base}-rej`);
   },
   REWORK,
+);
+
+/*
+ * The collection rework's drafts: the same marks from one canary of the
+ * row's label, on one saved card the mock answers with a name change that
+ * writes `kept-<label>-acc` and a description change holding `-rej`
+ * (e2e/support/collection-rework-fixtures.ts). A row proves the request
+ * reached the upstream and the reasons, the rejected-to-be change and the
+ * summary reached the screen, then runs the browser cells.
+ */
+
+/** The collection screen or the gallery shows nothing a run held: no dock, no canary in any field. */
+async function expectCollectionEmpty(page: Page) {
+  await expect(page.locator("main")).toBeVisible();
+  await expect(collectionDock(page)).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(0);
+  const values = await page
+    .locator("textarea, input")
+    .evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value));
+  expect(values.filter((value) => value.includes(CANARY_MARKER))).toEqual([]);
+}
+
+const COLLECTION = { ...REWORK, expectEmpty: expectCollectionEmpty };
+
+/** The one card's name in every collection row. */
+const ROOK = "Rook";
+
+/**
+ * A saved card, a collection rework of it answered in full and its row open
+ * under review. Returns the canary and the character.
+ */
+async function collectionReview(page: Page, label: RowLabel) {
+  const base = canary(label);
+  const id = await createCollectionCharacter(page.request, { name: ROOK, script: "two" });
+  await page.goto("/characters");
+  await openCollectionRework(page);
+  await submitCollection(page, {
+    request: ownerRequest(base, keptBase(label)),
+    model: "mock-fast",
+    count: 1,
+  });
+  await expect.poll(async () => (await upstreamRecords(`${base}-req`)).length).toBe(1);
+  await expect(dockLine(page)).toHaveText("2 changes in 1 character to apply");
+  await rowButton(page, ROOK).click();
+  const card = cardReview(page, ROOK);
+  await expect(card).toContainText(`${base}-sum`);
+  await expect(card).toContainText(`${base}-rej`);
+  await expect(card).toContainText(`${base}-why`);
+  return { base, id };
+}
+
+matrixRow(
+  "rcok",
+  async ({ page }) => {
+    await collectionReview(page, "rcok");
+  },
+  COLLECTION,
+);
+
+matrixRow(
+  "rcdiscard",
+  async ({ page }) => {
+    const { base } = await collectionReview(page, "rcdiscard");
+    await collectionDock(page).getByRole("button", { name: "Discard" }).click();
+    await expect(collectionDock(page)).toHaveCount(0);
+    for (const mark of ["rej", "why", "sum"]) {
+      expect(await page.content()).not.toContain(`${base}-${mark}`);
+    }
+    // The request stays in tab memory while the screen is shown: the one draft Discard keeps.
+    await expect(page.getByRole("textbox", { name: "What should change?" })).toHaveValue(
+      ownerRequest(base, keptBase("rcdiscard")),
+    );
+  },
+  COLLECTION,
+);
+
+matrixRow(
+  "rcnav",
+  async ({ page }) => {
+    const { base } = await collectionReview(page, "rcnav");
+    await page.locator("main header").getByRole("link", { name: "Characters" }).click();
+    await page
+      .getByRole("alertdialog", { name: "Leave and drop this rework?" })
+      .getByRole("button", { name: "Leave" })
+      .click();
+    await expect(page).toHaveURL(/\/characters$/);
+    await expect(page.getByRole("heading", { level: 1, name: /Characters/ })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("textbox", { name: "What should change?" })).toBeVisible();
+    // Leaving the screen ended the run: nothing of it comes back with the screen.
+    await expectCollectionEmpty(page);
+    for (const mark of ["req", "rej", "why", "sum"]) {
+      expect(await page.content()).not.toContain(`${base}-${mark}`);
+    }
+  },
+  COLLECTION,
+);
+
+matrixRow(
+  "rcreload",
+  async ({ page }) => {
+    const { base } = await collectionReview(page, "rcreload");
+    // The leave guard asks through beforeunload; the profile accepts.
+    await page.reload();
+    await expect(page.getByRole("textbox", { name: "What should change?" })).toBeVisible();
+    await expectCollectionEmpty(page);
+    expect(await page.content()).not.toContain(base);
+  },
+  { ...COLLECTION, skip: { bf: true } },
+);
+
+matrixRow(
+  "rcapply",
+  async ({ page }) => {
+    const { base, id } = await collectionReview(page, "rcapply");
+    await cardReview(page, ROOK).getByRole("button", { name: "Reject change 2 of 2" }).click();
+    await collectionDock(page).getByRole("button", { name: "Apply" }).click();
+    await expect(dockLine(page)).toHaveText("Saved 1 change in 1 character.");
+    // Positive control: the accepted change persisted; the rejected one did not.
+    const { card } = await storedCharacter(page.request, id);
+    expect(card.name).toBe(`${ROOK} ${keptBase("rcapply")}-acc`);
+    const stored = await (await page.request.get(`/api/characters/${id}`)).text();
+    expect(stored).not.toContain(CANARY_MARKER);
+    expect(stored).not.toContain(`${base}-rej`);
+  },
+  COLLECTION,
 );

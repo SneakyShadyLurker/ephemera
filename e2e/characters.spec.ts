@@ -915,7 +915,8 @@ test("an empty library invites an import on the populated gallery's edges", asyn
   const header = page.locator("main header");
   const edges = async () => {
     const title = await header.getByRole("heading", { level: 1 }).boundingBox();
-    const last = await header.getByRole("button", { name: "Create with AI" }).boundingBox();
+    // The last action: AI Rework with a character to rework, Create with AI without one.
+    const last = await header.getByRole("button").last().boundingBox();
     return { left: title?.x ?? Number.NaN, right: (last?.x ?? 0) + (last?.width ?? 0) };
   };
   await page.goto("/characters");

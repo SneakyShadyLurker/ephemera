@@ -41,6 +41,7 @@ import { LorebookSection } from "../lorebook/SheetSection.tsx";
 import { MemorySection } from "../memory/MemorySection.tsx";
 import { personasQuery } from "../personas/queries.ts";
 import { PortraitField } from "../portraits/PortraitField.tsx";
+import { reworkCardOf } from "../rework/card.ts";
 import { Dock } from "../rework/Dock.tsx";
 import { LegacyBlocksNotice } from "../rework/LegacyBlocksNotice.tsx";
 import { LorebookReview } from "../rework/LorebookReview.tsx";
@@ -123,18 +124,6 @@ const editable = (card: CharacterCard): SheetDraft => {
     lorebook: card.lorebook ?? null,
   };
 };
-
-/** What an AI Rework reads and changes of the sheet, as it stands; values pass through unchanged. */
-const reworkCardOf = (fields: SheetDraft): ReworkCard => ({
-  name: fields.name,
-  description: fields.description,
-  firstMessage: fields.firstMessage,
-  alternateGreetings: fields.alternateGreetings,
-  creatorNotes: fields.creatorNotes,
-  tags: fields.tags,
-  characterNote: fields.characterNote ?? null,
-  lorebook: fields.lorebook,
-});
 
 /** `/characters/$id`, where the id "new" opens an empty sheet. */
 export function SheetScreen({ id }: { id: string }) {

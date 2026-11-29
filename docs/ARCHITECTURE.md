@@ -68,7 +68,7 @@ Major versions are architectural choices; exact versions live in
 | Styling | Tailwind CSS 4 | CSS-first design tokens and utilities. Each colour palette defines every colour token once as a `light-dark()` pair, so the theme picks the scheme and `data-palette` on `<html>` (or on each half of a Settings swatch, beside that half's `color-scheme`, since the production build rewrites `light-dark()` into variables that resolve where a token is declared) only the colours; core's `PALETTES` lists them. The default, Tokyo Night (core's `DEFAULT_PALETTE`), needs no attribute: its block also carries `:root` and comes first, so every other palette overrides it by source order. Up to three custom palettes (`custom-1`..`custom-3`) are the same token set as hex pairs, which core's `customPaletteCss` writes as rules for both the server's `/api/palettes.css` and the browser's constructed stylesheet; the editor previews a draft the same way over the whole app, and core's `CONTRAST_FLOORS` are both the built-ins' test and the editor's warnings. Layout widths and container query thresholds are `--container-*` theme tokens; the three breakpoints (tablet, desktop, dock) are defined once in the theme, and the form-factor hook reads them from there; Session docks only past the dock breakpoint when the window also holds the story's readable width, the rail and the dock (their container and inset tokens), and is a sheet otherwise. Above full HD the root font size scales with the window's width and height, whichever allows less, to a quarter larger at 4K, so type, spacing and icons grow together. Corners, layers and type sizes are theme tokens too: `rounded-*` steps by role (written beside the radius tokens), named `--z-*` layers and the `text-*` scale; one `:focus-visible` outline draws keyboard focus, with `focus-ring-inset` (and the `row` utility) where a clip would cut it; field faces and the sheets' label grammar have one owner (`sheet/fields.ts`), and a unit test fails on an arbitrary corner, layer or type size, or an icon scaled off the set's drawn sizes |
 | Components | shadcn/ui on Base UI | Accessible primitives owned in the repo; the shadcn CLI runs on demand, not as a dependency. `components/ui/editor-shell.tsx` owns responsive dialog/drawer editors and their header, scrolling body and footer, also used by working popovers; close comes last, and footer actions stay outside the scroller and above the safe area. `app/Header.tsx` owns screen and sheet header frames, back controls, titles and action slots. `components/ui/row-layout.ts` owns collection, entry and diagnostic row layouts and separate action columns; `row` owns interaction and inset focus. `InlineStatus` in `app/NoticeCard.tsx` owns compact feedback and error lines, with optional adjacent actions. Menus scroll within the height their positioner finds. The AI Rework, Events and responsive editor phone sheets opt into Base UI's virtual keyboard handling, which keeps the focused field in view above a software keyboard. Every Find (the gallery, the lorebook library, a book's entries and the checklists) matches each word of the query anywhere in what it searches, ignoring case and accents, and every name order reads case and accents aside and numbers by value, in the reader's locale (`apps/web/src/lib/find.ts`) |
 | Chat UI | AI Elements, Streamdown, remark-breaks, remark-smartypants, micromark-extension-directive | Thread scroll owner (Conversation); streaming Markdown rendered inert, a single newline a line break, straight quotes, dashes and ellipses set as typographic ones; word-level fade-in while streaming. Highlights are text directives (only the text form of the directive syntax is parsed) named by core's `HIGHLIGHT_TONES`, rendered as `<span data-tone>` (the sanitizer admits that attribute with those values only), so assistive technology reads the words alone, every other text directive restored as written, and `:thought[words]` (core's `THOUGHT_MARK`) rendered as `<span data-voice="thought">`; a remend handler closes an open highlight or thought while it streams and holds back a cue still arriving (core's `opensCue`); after sanitizing, a rehype plugin sets apart a story paragraph's cue (core's `splitCue`) and quoted speech and marks character lines for CSS |
-| Motion | Native CSS and View Transitions; Motion 13 for presence, gestures and layout | `styles.css` owns every duration, curve, delay and stagger as tokens; script reads them as they apply (`app/motion-tokens.ts`) and keeps no copy, and a unit test fails on a raw motion time elsewhere. Base UI owns its surfaces' presence through public render state and starting and ending styles; retained closing popups receive native `inert`. Drawers and their backdrops close on `--duration-panel-out`; under reduced motion drawers transition opacity alone, with no animated travel, height or filter. Docked Session uses a measured Collapsible panel to resize its layout slot. `NoticeSlot`, the AI Rework dock and Events Undo use Motion's `AnimatePresence` and `useIsPresent` to retain outgoing content and make it inert immediately. Dwell and Undo deadlines remain domain timers, separate from animation completion. Normal motion folds these measured layout slots away; reduced motion holds their full size through the closing fade. Expansion has one owner: a native `details` with `interpolate-size` and discrete `content-visibility`, or a Base UI Collapsible panel on the same timing (`components/ui/disclosure.tsx`). Critical `NoticeSlot` uses synchronous lean `domAnimation`; drag and layout scopes keep the cached lazy `domMax` bundle through `MotionScope` and `LazyMotion`. The character gallery's order and tag filters apply inside `startTransition` with a transition type, so React's `<ViewTransition>` glides the cards; a search applies at once. The creator's states and the portrait viewer start their view transitions by hand, since their state lives in an external store or their element stays mounted; the creator's completion carries the `creator-complete` transition type, under which the old page fades out before the new one fades in while the named frame and heading glide beneath the header's own group, and the viewer's carries the `portrait-viewer` type, under which the portrait is the only named element, so no other named part of the page lifts above the veil or the travelling art; Motion's drag swipes a reply on touch and slides alternates, holding the previous height until the replacement has laid out, and its layout animation glides reordered greetings and prompt blocks (reorders apply at once, never inside a transition), never in `AnimatePresence`'s `popLayout` mode or its view helpers, which inject `<style>` elements. A sheet's header title rises in once the sheet's own title has scrolled out of view: an `IntersectionObserver` on the sheet's scroller, watching that title, sets an attribute that drives an interruptible timed transition, never a scroll-linked one, so it never rests half faded (Chromium's compositor `timeline-trigger` crashed the tab when a block expanded while focus scrolled the sheet). Streamdown's animate plugin tags newly streamed words with CSS variables and Ephemera's own keyframes fade them in. Activity (Lamplight) is one `styles.css` section: an inline SVG rim whose rects measure 100 along the frame, so its dashes lap any frame at one speed, animated through a registered custom property; a hairline pass; and the mark's drip, whose playback rate changes in place through the Web Animations API while anything is written, so the loop never restarts. The rim's closure and fade on a finished piece of work also run through the Web Animations API, from `components/lamplight.tsx` |
+| Motion | Native CSS and View Transitions; Motion 13 for presence, gestures and layout | `styles.css` owns every duration, curve, delay and stagger as tokens; script reads them as they apply (`app/motion-tokens.ts`) and keeps no copy, and a unit test fails on a raw motion time elsewhere. Base UI owns its surfaces' presence through public render state and starting and ending styles; retained closing popups receive native `inert`. Drawers and their backdrops close on `--duration-panel-out`; under reduced motion drawers transition opacity alone, with no animated travel, height or filter. Docked Session uses a measured Collapsible panel to resize its layout slot. `NoticeSlot`, the AI Rework docks (`rework/DockFrame.tsx`) and Events Undo use Motion's `AnimatePresence` and `useIsPresent` to retain outgoing content and make it inert immediately. Dwell and Undo deadlines remain domain timers, separate from animation completion. Normal motion folds these measured layout slots away; reduced motion holds their full size through the closing fade. Expansion has one owner: a native `details` with `interpolate-size` and discrete `content-visibility`, or a Base UI Collapsible panel on the same timing (`components/ui/disclosure.tsx`). Critical `NoticeSlot` uses synchronous lean `domAnimation`; drag and layout scopes keep the cached lazy `domMax` bundle through `MotionScope` and `LazyMotion`. The character gallery's order and tag filters apply inside `startTransition` with a transition type, so React's `<ViewTransition>` glides the cards; a search applies at once. The creator's states and the portrait viewer start their view transitions by hand, since their state lives in an external store or their element stays mounted; the creator's completion carries the `creator-complete` transition type, under which the old page fades out before the new one fades in while the named frame and heading glide beneath the header's own group, and the viewer's carries the `portrait-viewer` type, under which the portrait is the only named element, so no other named part of the page lifts above the veil or the travelling art; Motion's drag swipes a reply on touch and slides alternates, holding the previous height until the replacement has laid out, and its layout animation glides reordered greetings and prompt blocks (reorders apply at once, never inside a transition), never in `AnimatePresence`'s `popLayout` mode or its view helpers, which inject `<style>` elements. A sheet's header title rises in once the sheet's own title has scrolled out of view: an `IntersectionObserver` on the sheet's scroller, watching that title, sets an attribute that drives an interruptible timed transition, never a scroll-linked one, so it never rests half faded (Chromium's compositor `timeline-trigger` crashed the tab when a block expanded while focus scrolled the sheet). Streamdown's animate plugin tags newly streamed words with CSS variables and Ephemera's own keyframes fade them in. Activity (Lamplight) is one `styles.css` section: an inline SVG rim whose rects measure 100 along the frame, so its dashes lap any frame at one speed, animated through a registered custom property; a hairline pass; and the mark's drip, whose playback rate changes in place through the Web Animations API while anything is written, so the loop never restarts. The rim's closure and fade on a finished piece of work also run through the Web Animations API, from `components/lamplight.tsx` |
 | Extras | Own icon set, Geist, Marcellus, Atkinson Hyperlegible Next | Icons drawn for Ephemera, variable typeface, inscriptional capitals for the wordmark only, Atkinson Hyperlegible Next, a variable reading sans drawn for legibility with a true italic, for the character's prose only; notices are inline or float over the content column, never toasts. The mark (a crescent and its amber lamp) is plain SVG in `apps/web/brand`; the favicon in `apps/web/public` is a heavier small-size cut whose own `prefers-color-scheme` rule switches it to the dark palette (the interface draws the same cut as `MarkIcon`, and the brand's full cut where the mark is shown large), with ICO and touch icon fallbacks. Illustrations: ten engraved pieces in `apps/web/src/assets/illustrations`, each a night file (the lit lines) and a day file (the ink of a print), bundled as WebP and used as luminance masks (`mask-mode: luminance`) by one `Illustration` component (`components/illustration.tsx`) and the `illustration` utility in `styles.css`; the fill is palette roles only (reed lines by day; ink lines and a soft dusk glow at the lamp by night), so every built-in and custom palette recolours the art, and the `dark` variant picks the file, so only the shown scheme's file loads. Portrait tint (the Atmosphere setting, off by default; it also follows the creator's chosen portrait): the chat character's thumb drawn to a 24 by 36 canvas in the browser, a chroma-weighted OKLab hue from its colourful mid-light pixels (none when under 8 % are), and the surface tokens mixed in OKLCH toward that hue at their own lightness by a registered `--tint-mix` (at most 10 % light, 14 % dark, then scaled by the square of how much the pixels' hues agree) that fades in and out on the root; a neutral surface (chroma under 0.002) has no hue of its own to keep, so it takes the portrait's; held in component state, nothing persisted or sent |
 | Tracked changes | jsdiff (`diff`) 8 | AI Rework's word diffs in the browser: `diffWordsWithSpace` per change, whitespace kept, memoized and cleared with the review |
 | Dates | dayjs with `utc`, `timezone`, `duration` and `relativeTime` | Date macros, UTC offsets and relative differences in `packages/core`; naive dates use the browser's zone, including DST. It reaches the browser in the shared API chunk |
@@ -1460,7 +1460,7 @@ reload and `pagehide` drop the tab's ledger with the chat.
 
 "Create with AI" writes a card with a chosen model and paints its portraits
 through the owner's ComfyUI; "AI Rework" asks a chosen model for changes to
-a saved character. Their creation drafts (PRINCIPLES.md 1) take chat
+a saved character, or to each character of the collection, three at a time. Their creation drafts (PRINCIPLES.md 1) take chat
 content's path: the tab's memory and one request in the server.
 
 - **Core.** `packages/core/src/creator/` owns the three kinds and their bounds
@@ -2154,8 +2154,11 @@ AI Rework:
   1,600 tokens; the answer has the creator's `maxOutputTokens` and no
   other bound), the
   request and event schemas (`schema.ts`: the card the browser sends,
-  without nickname, creator or version, and an optional reasoning effort
-  as Create's, which the composer leaves to the model's default), the
+  without nickname, creator or version, an optional reasoning effort
+  as Create's, which the composer offers from the model's levels starting
+  at its default, and an optional `precise: true` for the collection's
+  rework, which a `personaId` or `portrait: true` beside it makes an
+  invalid request), the
   field keys (`fields.ts`: `name`, `description`, `firstMessage`,
   `creatorNotes`, `characterNote` as the note's prompt, `tags`, `alternate_greeting_N`, `alternate_greeting_new`,
   `entry_N`, `entry_N_name`, `entry_N_keys` and `entry_new_K` with its
@@ -2164,7 +2167,15 @@ AI Rework:
   `CARD_STYLE`, the opening's
   `SUBJECT_OPENING_SHAPE` and `SCENARIO_OPENING_SHAPE` and the naming rules `ONE_SUBJECT_NAMING`,
   `CAST_NAMING` and `SCENARIO_NAMING`, so Rework brings every card into
-  them and turns a scenario card's fixed characters into roles) and the user message (`message.ts`: the persona, every field between its key's tags, the
+  them and turns a scenario card's fixed characters into roles; and
+  `REWORK_PRECISE_SYSTEM_PROMPT`, the collection's: exactly the edits the
+  request asks for, each as small as it can be and carried through every
+  place in the card and lorebook it makes wrong, the card's layout and
+  notation kept, the summary alone where the request does not apply; it
+  embeds the same layouts and opening shapes and shares the change-block
+  syntax and field-key list with the single-card prompt (`CHANGE_BLOCKS`,
+  `FIELD_KEYS`), but not its permission to remove a greeting or entry that
+  contradicts the card) and the user message (`message.ts`: the persona, every field between its key's tags, the
   lorebook with its settings and each entry's flags and applying secondary
   keywords as read-only context, the request), the parser
   (`parse.ts`: `<change>` blocks with `<field>`, `<why>`, `<find>` and
@@ -2186,7 +2197,8 @@ AI Rework:
   card JSON limit plus 64 KiB (`MAX_REWORK_BODY_BYTES`), since the body
   carries the sheet's fields and the whole lorebook. The character must
   exist and the model must have a window from `effectiveWindow`; the
-  system prompt, the user message, the portrait's 1,600 tokens
+  system prompt (the precise one for a `precise` request, the single-card
+  one otherwise), the user message, the portrait's 1,600 tokens
   must leave the answer its room (`promptRoom`), or the run ends with `not_found`,
   `context_window_unknown` or `too_large` before the model is called. With
   the switch on and a model that does not read text only, the stored full
@@ -2239,6 +2251,36 @@ AI Rework:
   accepted changes into the sheet's draft (the lorebook included) and the
   autosave saves them; Undo restores the fields Apply wrote, skipping any
   typed in since.
+- **Collection** (`apps/web/src/rework/collection/`, the
+  `/characters/rework` screen): one Zustand store without `persist`
+  coordinates a run over the characters the gallery's filter targets, in
+  name order. Each card gets its own single-card store (`createReworkStore`)
+  that sends `precise: true` with neither persona nor portrait; the tracked
+  views and the lorebook and greetings reviews read the store of their
+  card through a React context (`ReworkStoreContext` in `session.ts`),
+  whose default is the sheet's store. At most three cards are in flight
+  (`COLLECTION_PARALLEL`); each is read by one request of the run's own (`read.ts`: outside the
+  query cache, tried once, under the save deadline `SAVE_TIMEOUT_MS`), its
+  revision kept, and built into a `ReworkCard`
+  (`card.ts`). A card refused by the sign-in waits for the renewal, and the
+  queue starts again once the sign-in store reports signed in and the
+  renewal's saves have ended (`followSignIn`, `maySend`). Stop
+  aborts the reads and streams under way, and an epoch drops late events
+  of a stopped, discarded or rerun attempt. Apply validates every card's
+  accepted result against the rework schema first and saves nothing when
+  one fails; then it writes each card in turn through the character
+  `PATCH` (`saveCharacter`) with the revision read, keeping the returned
+  revision and the previous values of the fields written. Only an answer at
+  the read revision plus one is the run's own write; a save answered at
+  another revision found the card edited elsewhere and counts as skipped,
+  like a 409. A 409 leaves the
+  card as it is. Undo writes those previous values back against the
+  returned revision, so a card edited since is left. Each save invalidates
+  the gallery list, the lorebook library, the card's cached sheet and its
+  cast sheet (`refreshCharacters`). The dock keeps only words and counts
+  for its exit, and a clear replaces its motion boundary. Everything lives in tab
+  memory: leaving the screen, a reload and `pagehide` empty the store,
+  every card store and the word diff memo.
 
 ## Users and storage
 
@@ -2808,6 +2850,11 @@ each, one per test.
 | Rework drafts: navigation away | `rwnav` | W | W | W | W | W | S | S | S | S | S |
 | Rework drafts: reload | `rwreload` | W | W | n/a | W | W | S | S | S | S | S |
 | Rework drafts: Apply with a rejected change | `rwapply` | W | W | W | W | W | S | S | S | S | S |
+| Collection rework drafts: review before Apply | `rcok` | W | W | W | W | W | S | S | S | S | S |
+| Collection rework drafts: Discard | `rcdiscard` | W | W | W | W | W | S | S | S | S | S |
+| Collection rework drafts: navigation away | `rcnav` | W | W | W | W | W | S | S | S | S | S |
+| Collection rework drafts: reload | `rcreload` | W | W | n/a | W | W | S | S | S | S | S |
+| Collection rework drafts: Apply with a rejected change | `rcapply` | W | W | W | W | W | S | S | S | S | S |
 | Sheet art: candidates before Use | `saok` | SA | SA | SA | SA | SA | S | S | S | S | S |
 | Sheet art: Use as portrait | `sause` | SA | SA | SA | SA | SA | S | S | S | S | S |
 | Scene picture: painted | `scene` | P | P | P | P | P | S | S | S | S | S |
@@ -2936,7 +2983,13 @@ and for every row in a full run.
   proves the request at the mock upstream and, as far as the path reaches
   them, `-rej` and `-why` on the page and `-sum` in the stream the tab
   read; the `rwapply` row reads the character back through the API and
-  finds the accepted texts there. Then the steps `B-store`, `B-url`,
+  finds the accepted texts there. The "retention matrix: collection rework
+  drafts: <path>" rows run the same marks through AI Rework for the whole
+  collection, on one saved card whose answer renames it with a `kept-`
+  text and holds `-rej` in a second change: each proves the request at the
+  mock upstream and `-rej`, `-why` and `-sum` in the open card's review;
+  `rcapply` rejects the `-rej` change, applies, and finds only the `kept-`
+  name in the character read back. Then the steps `B-store`, `B-url`,
   `B-bf`, `B-clip` and `B-disk`.
 - **SA** `e2e/sheet-art-retention.spec.ts` › "retention matrix: sheet
   art: <path>", one test per row in its own persistent profile. A saved character from a non-canary `kept-` base; the row

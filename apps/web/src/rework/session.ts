@@ -1,8 +1,9 @@
+import { createContext, useContext } from "react";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
 import { setCreatorWriting } from "../creator/writing.ts";
 import { signIn } from "../signin/signin.ts";
-import { createReworkStore, isLocked, type ReworkState } from "./store.ts";
+import { createReworkStore, isLocked, type ReworkState, type ReworkStore } from "./store.ts";
 import { streamRework } from "./stream.ts";
 
 /** The tab's one rework session; the sheet binds it to its character and clears it on leaving. */
@@ -13,8 +14,18 @@ export const reworkStore = createReworkStore({
   writing: setCreatorWriting,
 });
 
+/**
+ * The rework store the review components under it read and decide through:
+ * the tab's session by default (the sheet), one card's store under a
+ * provider (the collection's review: `<ReworkStoreContext value={store}>`).
+ */
+export const ReworkStoreContext = createContext<ReworkStore>(reworkStore);
+
+/** The rework store in context. */
+export const useReworkStore = (): ReworkStore => useContext(ReworkStoreContext);
+
 export function useRework<T>(selector: (state: ReworkState) => T): T {
-  return useStore(reworkStore, selector);
+  return useStore(useReworkStore(), selector);
 }
 
 /** While the model works or its changes are under review, the sheet's fields are read-only. */

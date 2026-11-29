@@ -27,6 +27,10 @@ export function filterCharacters(
   );
 }
 
+/** Whether a search or a tag filter narrows the list. */
+export const isFiltering = ({ query, tags }: Pick<GalleryFilter, "query" | "tags">): boolean =>
+  query.trim() !== "" || tags.length > 0;
+
 /**
  * Every tag with the number of characters carrying it, most used first.
  * Spellings that differ only in case count as one tag, shown in its most

@@ -62,6 +62,8 @@ when an image backend is connected.
 ### ✦ AI Rework
 Tell the model what should change in an existing card. Its edits arrive as
 tracked changes, each with a reason, for you to accept or reject one by one.
+From Characters, one request reworks every card, or the ones your search and
+tags show, with the same review per card before anything is saved.
 
 <p align="center">
   <img src="docs/images/ai-rework.png" alt="AI Rework on Friday Abbams: proposed edits marked inline with reasons, and Discard and Apply controls below">

@@ -33,7 +33,8 @@ service Ephemera supports), the uploaded image, its notes,
 the owner's direction for it and the model's answer. Keeping a card turns it and the chosen portrait
 into ordinary character data, as Use as portrait does with the one
 portrait chosen for a saved character; applying a rework turns only the accepted
-changes into it, through the sheet's own save. For an image-born card, the
+changes into it, through the sheet's own save or, for the whole collection,
+through each character's ordinary save. For an image-born card, the
 click in Atelier is the user's Keep: the card and the image, as its
 portrait, become character data on arrival, and nothing of a request whose
 card is not kept persists. Everything else is dropped.

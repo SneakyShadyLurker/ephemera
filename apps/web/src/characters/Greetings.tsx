@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Unfold } from "@/components/ui/disclosure";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
-import { ReviewField, useReview, useSettled } from "../rework/ReviewField.tsx";
+import { ReviewField, type ReviewItem, useReview, useSettled } from "../rework/ReviewField.tsx";
 import { useReworkLocked } from "../rework/session.ts";
 import { TrackedText } from "../rework/TrackedText.tsx";
 import { AuthoringField } from "../sheet/FieldFeedback.tsx";
@@ -187,34 +187,26 @@ export function Greetings({
                 return (
                   <GreetingRow key={key} rowKey={key}>
                     {base !== null && tracked.length > 0 ? (
-                      <div className="grid gap-2 py-3">
-                        <div className="flex items-center gap-1">
-                          <span
-                            className={cn(
-                              FIELD_LABEL,
-                              "flex min-h-9 min-w-0 flex-1 items-center  touch:min-h-11",
-                            )}
-                          >
-                            {label}
-                          </span>
-                          <MoveButtons
-                            earlierLabel={`Move ${label} earlier`}
-                            laterLabel={`Move ${label} later`}
-                            canMoveEarlier={false}
-                            canMoveLater={false}
-                            onEarlier={() => {}}
-                            onLater={() => {}}
-                          />
-                          <Button size="icon" aria-label={`More for ${label}`} disabled>
-                            <MoreIcon />
-                          </Button>
-                        </div>
-                        <TrackedText
-                          text={base.alternateGreetings[index] ?? text}
-                          items={tracked}
-                          label={label}
-                        />
-                      </div>
+                      <TrackedAlternate
+                        label={label}
+                        text={base.alternateGreetings[index] ?? text}
+                        items={tracked}
+                        controls={
+                          <>
+                            <MoveButtons
+                              earlierLabel={`Move ${label} earlier`}
+                              laterLabel={`Move ${label} later`}
+                              canMoveEarlier={false}
+                              canMoveLater={false}
+                              onEarlier={() => {}}
+                              onLater={() => {}}
+                            />
+                            <Button size="icon" aria-label={`More for ${label}`} disabled>
+                              <MoreIcon />
+                            </Button>
+                          </>
+                        }
+                      />
                     ) : (
                       // Opening one folds its row away as its editor unfolds, so the height eases.
                       <>
@@ -311,27 +303,7 @@ export function Greetings({
             </AnimatePresence>
           </ol>
         </Glides>
-        {base !== null && added.length > 0 && (
-          <ol
-            aria-label="New alternates"
-            className={cn(
-              "grid grid-cols-[minmax(0,1fr)] border-rush",
-              alternates.length === 0 && "border-t",
-            )}
-          >
-            {added.map((item) => (
-              <li
-                key={item.change.at}
-                className="change-arrive grid gap-2 border-rush border-b py-3"
-              >
-                <span className={cn(FIELD_LABEL, "flex min-h-9 items-center  touch:min-h-11")}>
-                  New alternate
-                </span>
-                <TrackedText text="" items={[item]} label="New alternate" />
-              </li>
-            ))}
-          </ol>
-        )}
+        {base !== null && <NewAlternates items={added} ruled={alternates.length === 0} />}
         {removed !== null && (
           <InlineStatus
             as="p"
@@ -348,6 +320,60 @@ export function Greetings({
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * An alternate under review: its label, with the row's controls when it
+ * sits in the sheet's list, and its tracked view.
+ */
+export function TrackedAlternate({
+  label,
+  text,
+  items,
+  controls,
+}: {
+  label: string;
+  /** The alternate as sent. */
+  text: string;
+  items: ReviewItem[];
+  controls?: ReactNode;
+}) {
+  return (
+    <div className="grid gap-2 py-3">
+      <div className="flex items-center gap-1">
+        <span
+          className={cn(FIELD_LABEL, "flex min-h-9 min-w-0 flex-1 items-center touch:min-h-11")}
+        >
+          {label}
+        </span>
+        {controls}
+      </div>
+      <TrackedText text={text} items={items} label={label} />
+    </div>
+  );
+}
+
+/**
+ * The alternates a review adds, as rows after the list; `ruled` draws the
+ * line above the first when no list sits above it.
+ */
+export function NewAlternates({ items, ruled }: { items: ReviewItem[]; ruled: boolean }) {
+  if (items.length === 0) return null;
+  return (
+    <ol
+      aria-label="New alternates"
+      className={cn("grid grid-cols-[minmax(0,1fr)] border-rush", ruled && "border-t")}
+    >
+      {items.map((item) => (
+        <li key={item.change.at} className="change-arrive grid gap-2 border-rush border-b py-3">
+          <span className={cn(FIELD_LABEL, "flex min-h-9 items-center touch:min-h-11")}>
+            New alternate
+          </span>
+          <TrackedText text="" items={[item]} label="New alternate" />
+        </li>
+      ))}
+    </ol>
   );
 }
 

@@ -15,7 +15,7 @@ export {
   type RawChange,
   readChanges,
 } from "./parse.ts";
-export { REWORK_SYSTEM_PROMPT } from "./prompt.ts";
+export { REWORK_PRECISE_SYSTEM_PROMPT, REWORK_SYSTEM_PROMPT } from "./prompt.ts";
 export {
   type ReworkCard,
   type ReworkErrorCode,
