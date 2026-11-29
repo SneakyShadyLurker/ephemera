@@ -155,7 +155,7 @@ Version 1.0 holds everything below.
     spelled, since play is text alone: an accent or dialect as it sounds,
     a speech impediment the owner gives them, a non-native speaker's
     mispronunciations and grammar mistakes. Speech holds no words from
-    another language unless the owner asks for them; an origin shows
+    another language beyond those the owner asks for; an origin shows
     only in how the character pronounces and builds the story's language.
   - Multiple Subjects: two or three people, one such block each.
   - A Subject or Multiple Subjects description holds the people alone,
@@ -383,9 +383,11 @@ Version 1.0 holds everything below.
   material. Foreign words and phrases in what a character says, or is
   told to say, become the card's language, the origin carried by the
   accent, mispronunciations and grammar mistakes its way of speaking
-  spells out, and a direction to speak another language becomes one to
-  speak the card's language. Proper names, written text nobody says and
-  a phrase a lorebook keyword matches stay word for word. Spelled
+  spells out, and a direction to write a character's lines in another
+  language becomes one to write them in the card's language; which
+  languages a character speaks in the story, and who understands them,
+  stays a fact. Proper names, written text nobody says and a phrase a
+  lorebook keyword matches stay word for word. Spelled
   accents, impediments and non-native grammar are never corrected as
   errors. On a subject card, a side character named only in the
   description, and not by the request, becomes a
