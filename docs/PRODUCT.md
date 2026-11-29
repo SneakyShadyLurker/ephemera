@@ -383,10 +383,10 @@ Version 1.0 holds everything below.
   material. Foreign words and phrases in what a character says, or is
   told to say, become the card's language, the origin carried by the
   accent, mispronunciations and grammar mistakes its way of speaking
-  spells out, and a direction to write a character's lines in another
-  language becomes one to write them in the card's language; which
-  languages a character speaks in the story, and who understands them,
-  stays a fact. Proper names, written text nobody says and a phrase a
+  spells out. The rule is about how speech is written, never about the
+  story: which languages a character speaks there, and who understands
+  them, stay facts, and a direction to write lines in another language
+  keeps that and asks for the lines in the card's language. Proper names, written text nobody says and a phrase a
   lorebook keyword matches stay word for word. Spelled
   accents, impediments and non-native grammar are never corrected as
   errors. On a subject card, a side character named only in the
