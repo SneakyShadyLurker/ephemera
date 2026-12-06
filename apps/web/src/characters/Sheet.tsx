@@ -649,21 +649,22 @@ function CardDetails({
   const set = [fields.creator, fields.characterVersion && `version ${fields.characterVersion}`]
     .filter(Boolean)
     .join(", ");
+  const hasToolbar = toolbar !== undefined && toolbar !== null && toolbar !== false;
   return (
     <div
       className={cn(
         "grid min-w-0 items-center gap-x-1 border-rush border-y",
-        toolbar && "grid-cols-[auto_minmax(0,1fr)_auto]",
+        hasToolbar && "grid-cols-[auto_minmax(0,1fr)_auto]",
       )}
     >
       {toolbar}
       <details
-        className={cn("disclosure", toolbar && "contents [&::details-content]:col-span-full")}
+        className={cn("disclosure", hasToolbar && "contents [&::details-content]:col-span-full")}
       >
         <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 px-2 text-ink text-ui">
-          <span>{toolbar ? "Details" : "Card details"}</span>
+          <span>{hasToolbar ? "Details" : "Card details"}</span>
           <DisclosureChevron className="text-reed" />
-          {!toolbar && (
+          {!hasToolbar && (
             <span className="min-w-0 flex-1 truncate pl-1 text-meta text-reed">{set}</span>
           )}
         </summary>

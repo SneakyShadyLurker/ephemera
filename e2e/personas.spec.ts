@@ -400,6 +400,11 @@ test("a new chat starts as the bound persona, else the default; turns keep their
 
   // A gallery card offers its default action directly.
   await page.goto("/personas");
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      new URL(response.url()).pathname === "/api/settings",
+  );
   await card(page, fallback)
     .locator("..")
     .getByRole("button", { name: "Make default", exact: true })
@@ -407,6 +412,7 @@ test("a new chat starts as the bound persona, else the default; turns keep their
   await expect(
     card(page, fallback).locator("..").getByText("Default", { exact: true }),
   ).toBeVisible();
+  expect((await saved).ok()).toBe(true);
   // The sheet's switch reads the same setting.
   await page.goto(`/personas/${defaultId}`);
   await expect(page.getByRole("switch", { name: "Default persona" })).toBeChecked();

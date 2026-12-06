@@ -19,17 +19,19 @@ import { streamArt } from "./stream.ts";
  * cached; a sign-in refusal waits for the renewal, another failure knows none.
  */
 export async function modelInfo(model: string) {
-  const models = await queryClient.ensureQueryData(modelsQuery).catch((error: unknown) => {
-    if (error instanceof SignedOut) throw error;
-    return undefined;
-  });
+  const models = await queryClient
+    .query({ ...modelsQuery, staleTime: "static" })
+    .catch((error: unknown) => {
+      if (error instanceof SignedOut) throw error;
+      return undefined;
+    });
   return models?.find((info) => info.id === model);
 }
 
 export const artSessionDeps = {
   streamArt,
   // Asked when art is about to start, so a status changed in Settings meanwhile counts.
-  artStatus: (workflow) => queryClient.fetchQuery(artStatusQuery(workflow)),
+  artStatus: (workflow) => queryClient.query(artStatusQuery(workflow)),
   workflow: () => currentSettings().comfyuiWorkflow,
   imagePromptModel: () => currentSettings().imagePromptModel,
   // As the reasoning picker narrows it: an effort the model lacks goes as the nearest lower one

@@ -300,7 +300,7 @@ describe("saved entities an action reads", () => {
     queryClient.setQueryData(key, stored);
     const observed = queryClient.getQueryData<StoredCharacter>(key)?.card;
     const held = heldFetch();
-    const refreshing = queryClient.fetchQuery({ ...characterQuery(id), staleTime: 0 });
+    const refreshing = queryClient.query({ ...characterQuery(id), staleTime: 0 });
     const loading = greetingSubject(selectionOf({ characterId: id }));
     await held.answer(Response.json(stored));
     await refreshing;
@@ -473,10 +473,10 @@ describe("the chosen character's memory", () => {
         message?.role === "assistant" ? message.replies[message.shown] : undefined,
       ).toMatchObject({ text: "The reply finishes", status: "complete" });
       expect(signal?.aborted).toBe(false);
-      // A real fetch success is delivered to the session before fetchQuery resolves.
+      // A real fetch success is delivered to the session before query resolves.
       const loaded = { ...memory, state: { ...state, revision: 3 } };
       vi.stubGlobal("fetch", async () => Response.json(loaded));
-      await queryClient.fetchQuery({ ...memoryQuery(CHARACTER), staleTime: 0 });
+      await queryClient.query({ ...memoryQuery(CHARACTER), staleTime: 0 });
       expect(chatStore.getState().cast.memory?.revision).toBe(3);
     } finally {
       finish.resolve();
@@ -552,9 +552,9 @@ describe("the chosen character's memory", () => {
     });
 
     gone = true;
-    await expect(
-      queryClient.fetchQuery({ ...memoryQuery(CHARACTER), staleTime: 0 }),
-    ).rejects.toThrow("not_found");
+    await expect(queryClient.query({ ...memoryQuery(CHARACTER), staleTime: 0 })).rejects.toThrow(
+      "not_found",
+    );
     // The failed refetch keeps the memory it had loaded; the chat still reads it as gone.
     expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(stored([E1]));
     expect(chatStore.getState().memory).toEqual(NO_MEMORY);
@@ -605,7 +605,7 @@ describe("the chosen character's memory", () => {
     expect(chatStore.getState().memory.recap).toEqual([E1, E2]);
 
     vi.stubGlobal("fetch", async () => Response.json(stored([E1])));
-    await queryClient.fetchQuery({ ...memoryQuery(CHARACTER), staleTime: 0 });
+    await queryClient.query({ ...memoryQuery(CHARACTER), staleTime: 0 });
     expect(chatStore.getState().memory).toMatchObject({ recap: [E1], foldedLatest: null });
   });
 
@@ -624,7 +624,7 @@ describe("the chosen character's memory", () => {
     });
 
     vi.stubGlobal("fetch", async () => Response.json(stored([E1])));
-    await queryClient.fetchQuery({ ...memoryQuery(CHARACTER), staleTime: 0 });
+    await queryClient.query({ ...memoryQuery(CHARACTER), staleTime: 0 });
     expect(chatStore.getState().memory).toMatchObject({ horizon: 0, recap: [E1], held: [] });
   });
 
@@ -675,7 +675,7 @@ describe("the chosen character's memory", () => {
     });
 
     vi.stubGlobal("fetch", async () => Response.json(stored([])));
-    await queryClient.fetchQuery({ ...memoryQuery(CHARACTER), staleTime: 0 });
+    await queryClient.query({ ...memoryQuery(CHARACTER), staleTime: 0 });
     expect(chatStore.getState().memory).toEqual(NO_MEMORY);
   });
 });

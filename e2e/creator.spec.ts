@@ -1616,15 +1616,24 @@ test("the chosen portrait opens larger and lays back in its place by Close or a 
     Object.assign(window, { viewerMorphs: morphs });
     document.startViewTransition = (options) => {
       const transition = start(options);
-      void transition.ready.then(() => {
-        const groups = new Set<string>();
-        for (const animation of document.getAnimations()) {
-          const part = (animation.effect as KeyframeEffect | null)?.pseudoElement ?? "";
-          const group = /^::view-transition-(?:group|old|new|image-pair)\((.+)\)$/.exec(part)?.[1];
-          if (group !== undefined) groups.add(group);
-        }
-        morphs.push([...groups].sort());
-      });
+      void transition.ready.then(
+        () => {
+          const groups = new Set<string>();
+          for (const animation of document.getAnimations()) {
+            const part = (animation.effect as KeyframeEffect | null)?.pseudoElement ?? "";
+            const group = /^::view-transition-(?:group|old|new|image-pair)\((.+)\)$/.exec(
+              part,
+            )?.[1];
+            if (group !== undefined) groups.add(group);
+          }
+          morphs.push([...groups].sort());
+        },
+        (error: unknown) => {
+          // A newer transition took over before ready settled; keep other failures uncaught.
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          throw error;
+        },
+      );
       return transition;
     };
   });
@@ -1638,6 +1647,8 @@ test("the chosen portrait opens larger and lays back in its place by Close or a 
   await expect
     .poll(async () => (await art.boundingBox())?.height ?? 0)
     .toBeGreaterThan(frame?.height ?? Infinity);
+  // Wait for the opening transition to record before Close starts the next one and can skip it.
+  await expect.poll(async () => (await morphs()).length).toBe(1);
   await viewer.getByRole("button", { name: "Close the portrait" }).click();
   await expect(viewer).toHaveCount(0);
   await expect(trigger).toHaveCSS("visibility", "visible");

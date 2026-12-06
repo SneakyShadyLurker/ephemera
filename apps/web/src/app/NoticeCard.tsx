@@ -28,6 +28,7 @@ export function InlineStatus({
   tone?: "status" | "error";
   actions?: ReactNode;
 }) {
+  const hasActions = actions !== undefined && actions !== null && actions !== false;
   return createElement(
     as,
     {
@@ -35,12 +36,12 @@ export function InlineStatus({
       role: role ?? (tone === "error" ? "alert" : "status"),
       className: cn(
         "min-w-0 text-pretty text-note",
-        actions && "flex flex-wrap items-baseline gap-x-3 gap-y-1",
+        hasActions && "flex flex-wrap items-baseline gap-x-3 gap-y-1",
         tone === "error" ? "text-ember" : "text-reed",
         className,
       ),
     },
-    actions ? <span className="min-w-0 flex-1">{children}</span> : children,
+    hasActions ? <span className="min-w-0 flex-1">{children}</span> : children,
     actions,
   );
 }

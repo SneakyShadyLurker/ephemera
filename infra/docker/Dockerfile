@@ -6,9 +6,9 @@
 # unit test keeps `@types/bun` in package.json equal to BUN_VERSION. To bump:
 # `docker buildx imagetools inspect oven/bun:<version>-<variant>`, then update
 # the ARGs together.
-ARG BUN_VERSION=1.4.3
+ARG BUN_VERSION=1.4.5
 ARG BUN_VARIANT=alpine
-ARG BUN_DIGEST=sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373
+ARG BUN_DIGEST=sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b
 
 # The runtime account: the image's `bun` user. Every copied file belongs to it,
 # so a build context written under a restrictive umask stays readable.

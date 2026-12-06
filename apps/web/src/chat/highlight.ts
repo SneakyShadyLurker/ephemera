@@ -194,6 +194,22 @@ const LABEL: RemendOptions = { links: false, images: false };
 const MARKS: readonly string[] = [...HIGHLIGHT_TONES, THOUGHT_MARK];
 
 /**
+ * Completes a label's own Markdown while keeping an already-completed nested
+ * directive opaque to remend, so emphasis closed inside the inner label does
+ * not keep remend from closing emphasis opened in the outer one.
+ */
+function completeLabel(prefix: string, closed: string): string {
+  if (!closed) return remend(prefix, LABEL);
+  let token = "x";
+  while (prefix.includes(token)) token += "x";
+  const placeholder = `${token}]`;
+  const completed = remend(`${prefix}${placeholder}`, LABEL);
+  const at = completed.indexOf(placeholder);
+  if (at === -1) return completed;
+  return `${completed.slice(0, at)}${closed}${completed.slice(at + placeholder.length)}`;
+}
+
+/**
  * While a reply streams, open directive labels are closed from the inside
  * out, each after its own Markdown and brackets are completed, so a
  * highlight or thought shows from its first word and no `:rose[` flashes
@@ -227,7 +243,7 @@ function completeHighlight(text: string): string {
   let closed = "";
   let end = held.length;
   for (const label of [...labels].reverse()) {
-    const inner = remend(referenced(held, escapes, label.start, end) + closed, LABEL);
+    const inner = completeLabel(referenced(held, escapes, label.start, end), closed);
     if (!inner.trim()) {
       return completeHighlight(held.slice(0, held.lastIndexOf(":", label.start)).trimEnd());
     }

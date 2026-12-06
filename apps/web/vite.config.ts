@@ -54,7 +54,7 @@ export default defineConfig(({ command, mode }) => ({
     // logs the diagnostic, so one skipped component never fails a module load.
     react({
       compiler: {
-        logDiagnostics: true,
+        reportDiagnostics: true,
         panicThreshold: command === "build" ? "all_errors" : "none",
       },
     }),

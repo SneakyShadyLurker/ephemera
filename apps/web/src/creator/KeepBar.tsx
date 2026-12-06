@@ -83,7 +83,7 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
           await refreshCharacters(queryClient, run.snapshot.id);
           if (then === "gallery") {
             await Promise.all([
-              queryClient.fetchQuery(charactersQuery).catch(() => undefined),
+              queryClient.query(charactersQuery).catch(() => undefined),
               preloadPortrait(run.snapshot.id, run.portrait),
             ]);
           }

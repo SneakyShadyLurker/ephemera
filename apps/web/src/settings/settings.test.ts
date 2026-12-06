@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, type SettingsPatch, settingsPatchSchema } from "@ephemera/core";
+import { noop } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../app/query.ts";
 import { signIn } from "../signin/signin.ts";
@@ -118,7 +119,7 @@ describe("a change made before the settings loaded", () => {
   it("does not hide the server's settings: they load, and the change is laid over them", async () => {
     queryClient.removeQueries({ queryKey: settingsQuery.queryKey });
     vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
-    await queryClient.prefetchQuery(settingsQuery);
+    await queryClient.query(settingsQuery).catch(noop);
     expect(queryClient.getQueryState(settingsQuery.queryKey)?.status).toBe("error");
 
     const served = {

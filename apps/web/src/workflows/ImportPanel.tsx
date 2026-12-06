@@ -353,7 +353,7 @@ export function ImportPanel({
   const reload = async () => {
     const open = draftOf(state);
     if (open === null) return;
-    const fetched = await queryClient.fetchQuery({ ...workflowsQuery, staleTime: 0 }).then(
+    const fetched = await queryClient.query({ ...workflowsQuery, staleTime: 0 }).then(
       () => true,
       () => false,
     );

@@ -170,9 +170,7 @@ export function LibraryScreen() {
   ): Promise<CreateOutcome> => {
     let creation = held;
     if (creation === undefined) {
-      const character = await queryClient
-        .fetchQuery(characterQuery(book.characterId))
-        .catch(() => null);
+      const character = await queryClient.query(characterQuery(book.characterId)).catch(() => null);
       if (character === null) return { ok: false, reason: notReached() };
       const embedded = character.card.lorebook;
       if (embedded === undefined) return { ok: false, reason: "the card has no lorebook any more" };

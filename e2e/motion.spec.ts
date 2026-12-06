@@ -1980,29 +1980,36 @@ test("creator completion transitions the scrolled writing into the top of the sh
       state.calls++;
       const transition = start(options);
       // Once the pseudo-element tree is built: the type, and each animated part with its span.
-      void transition.ready.then(() => {
-        state.types = [...transition.types];
-        state.typed = document.documentElement.matches(
-          ":active-view-transition-type(creator-complete)",
-        );
-        // Each group's stacking as painted, not as the elements stood when captured.
-        for (const name of ["creator-header", "creator-frame", "creator-heading", "root"])
-          state.layers[name] = getComputedStyle(
-            document.documentElement,
-            `::view-transition-group(${name})`,
-          ).zIndex;
-        for (const animation of document.getAnimations()) {
-          const effect = animation.effect;
-          if (!(effect instanceof KeyframeEffect) || effect.pseudoElement === null) continue;
-          state.parts.push(effect.pseudoElement);
-          const timing = effect.getComputedTiming();
-          const start = Number(timing.delay ?? 0);
-          state.spans[effect.pseudoElement] = {
-            start,
-            end: start + Number(timing.activeDuration ?? 0),
-          };
-        }
-      });
+      void transition.ready.then(
+        () => {
+          state.types = [...transition.types];
+          state.typed = document.documentElement.matches(
+            ":active-view-transition-type(creator-complete)",
+          );
+          // Each group's stacking as painted, not as the elements stood when captured.
+          for (const name of ["creator-header", "creator-frame", "creator-heading", "root"])
+            state.layers[name] = getComputedStyle(
+              document.documentElement,
+              `::view-transition-group(${name})`,
+            ).zIndex;
+          for (const animation of document.getAnimations()) {
+            const effect = animation.effect;
+            if (!(effect instanceof KeyframeEffect) || effect.pseudoElement === null) continue;
+            state.parts.push(effect.pseudoElement);
+            const timing = effect.getComputedTiming();
+            const start = Number(timing.delay ?? 0);
+            state.spans[effect.pseudoElement] = {
+              start,
+              end: start + Number(timing.activeDuration ?? 0),
+            };
+          }
+        },
+        (error: unknown) => {
+          // A newer transition took over before ready settled; keep other failures uncaught.
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          throw error;
+        },
+      );
       return transition;
     };
   });
@@ -3066,7 +3073,9 @@ for (const reduced of [false, true]) {
             outgoingSafe: boolean;
           }[] = [];
           const start = performance.now();
-          const sample = () => {
+          // Sample after the frame's animation callbacks and layout so transitions settled in rAF are read at paint state.
+          const sample = new ResizeObserver(() => {
+            sample.disconnect();
             const frame = document.querySelector<HTMLElement>(
               '[data-message][data-role="assistant"]:last-of-type [data-swipe]:not([data-leaving])',
             );
@@ -3090,9 +3099,9 @@ for (const reduced of [false, true]) {
               });
             }
             if (performance.now() - start > 1500) resolve(frames);
-            else requestAnimationFrame(sample);
-          };
-          sample();
+            else requestAnimationFrame(() => sample.observe(document.documentElement));
+          });
+          sample.observe(document.documentElement);
         }),
     );
     await replyActions(page).getByRole("button", { name: "New reply" }).click();

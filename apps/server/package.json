@@ -1,16 +1,16 @@
 {
   "name": "@ephemera/server",
   "dependencies": {
-    "@ai-sdk/openai-compatible": "^3.0.71",
+    "@ai-sdk/openai-compatible": "^3.0.100",
     "@ephemera/core": "workspace:*",
     "@hono/bun": "^1.0.1",
     "@hono/zod-validator": "^0.9.1",
-    "ai": "^7.0.143",
-    "drizzle-orm": "^0.45.3",
-    "gpt-tokenizer": "4.0.0",
-    "hono": "^4.13.13",
-    "sharp": "^0.35.5",
-    "zod": "^4.6.5"
+    "ai": "^7.1.1",
+    "drizzle-orm": "^0.45.4",
+    "gpt-tokenizer": "4.1.2",
+    "hono": "^4.13.23",
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "fast-png": "^8.0.0"

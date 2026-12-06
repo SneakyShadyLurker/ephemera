@@ -1,3 +1,4 @@
+import { noop } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { modelsQuery } from "../api.ts";
 import { charactersQuery } from "../characters/queries.ts";
@@ -10,8 +11,8 @@ import { CollectionScreen } from "../rework/collection/CollectionScreen.tsx";
  */
 export const Route = createFileRoute("/characters/rework")({
   loader: ({ context }) => {
-    void context.queryClient.prefetchQuery(modelsQuery);
-    void context.queryClient.prefetchQuery(charactersQuery);
+    void context.queryClient.query(modelsQuery).catch(noop);
+    void context.queryClient.query(charactersQuery).catch(noop);
   },
   component: CollectionScreen,
 });

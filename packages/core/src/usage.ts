@@ -31,7 +31,16 @@ export const callRecordSchema = z.strictObject({
   model: modelIdSchema,
   status: z.enum(["completed", "failed", "aborted"]),
   finishReason: z
-    .enum(["stop", "length", "content-filter", "tool-calls", "error", "other", "unknown"])
+    .enum([
+      "stop",
+      "length",
+      "content-filter",
+      "tool-calls",
+      "error",
+      "interrupted",
+      "other",
+      "unknown",
+    ])
     .exactOptional(),
   durationMs: count.exactOptional(),
   usage: callUsageSchema,

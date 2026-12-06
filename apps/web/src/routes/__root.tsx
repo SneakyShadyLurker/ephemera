@@ -15,7 +15,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   // The saved selection and theme are there before the first render; a server that
   // cannot answer leaves the tab on the fallback settings instead of an error screen.
   loader: ({ context }) =>
-    context.queryClient.ensureQueryData(settingsQuery).catch(() => undefined),
+    context.queryClient.query({ ...settingsQuery, staleTime: "static" }).catch(() => undefined),
   component: AppShell,
   notFoundComponent: NotFoundScreen,
 });

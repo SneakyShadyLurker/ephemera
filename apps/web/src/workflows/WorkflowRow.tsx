@@ -439,12 +439,10 @@ export function WorkflowRow({
             placement="inline"
             onReload={async () => {
               // A failed fetch changes nothing: the change and the notice stay.
-              const fetched = await queryClient
-                .fetchQuery({ ...workflowsQuery, staleTime: 0 })
-                .then(
-                  () => true,
-                  () => false,
-                );
+              const fetched = await queryClient.query({ ...workflowsQuery, staleTime: 0 }).then(
+                () => true,
+                () => false,
+              );
               if (!fetched) return;
               setConflict(null);
               setPending(null);

@@ -9,7 +9,7 @@ import {
   replyReserve,
   type Settings,
 } from "@ephemera/core";
-import { type FetchQueryOptions, hashKey, type QueryKey } from "@tanstack/react-query";
+import { hashKey, noop, type QueryExecuteOptions, type QueryKey } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
 import { isCoarsePointer } from "@/app/form-factor.ts";
@@ -91,11 +91,11 @@ type Loaded<T> = { ok: true; value: T | null; moved: () => boolean } | { ok: fal
  * awaited rather than its older data, fetched when missing.
  */
 async function fetchCurrent<T, K extends QueryKey>(
-  options: FetchQueryOptions<T, Error, T, K>,
-  staleTime: FetchQueryOptions<T, Error, T, K>["staleTime"] = Number.POSITIVE_INFINITY,
+  options: QueryExecuteOptions<T, Error, T, T, K>,
+  staleTime: QueryExecuteOptions<T, Error, T, T, K>["staleTime"] = Number.POSITIVE_INFINITY,
 ): Promise<Read<T>> {
   const refreshing = queryClient.getQueryState(options.queryKey)?.fetchStatus === "fetching";
-  const loaded = await queryClient.fetchQuery({
+  const loaded = await queryClient.query({
     ...options,
     staleTime: refreshing ? 0 : staleTime,
   });
@@ -128,7 +128,7 @@ export const subjectQueries = (ids: SubjectIds) => ({
  * could not be loaded.
  */
 async function saved<T, K extends QueryKey>(
-  options: FetchQueryOptions<T, Error, T, K> | null,
+  options: QueryExecuteOptions<T, Error, T, T, K> | null,
 ): Promise<Loaded<T>> {
   if (options === null) return { ok: true, value: null, moved: unmoved };
   try {
@@ -303,7 +303,7 @@ export const chatStore = createChatStore(
     scene: {
       streamScene,
       // Asked when the button is pressed, so a status changed in Settings meanwhile counts.
-      artStatus: (workflow) => queryClient.fetchQuery(artStatusQuery(workflow)),
+      artStatus: (workflow) => queryClient.query(artStatusQuery(workflow)),
       workflow: () => currentSettings().comfyuiWorkflow,
       imagePromptModel: () => currentSettings().imagePromptModel,
       subject: sceneSubject,
@@ -370,7 +370,7 @@ function followMemory(): () => void {
       revisions = "";
       read = null;
       chatStore.getState().memoryReset();
-      if (chosen !== null) void queryClient.prefetchQuery(memoryQuery(chosen));
+      if (chosen !== null) void queryClient.query(memoryQuery(chosen)).catch(noop);
     }
     if (chosen === null) return;
     const { queryKey } = memoryQuery(chosen);
