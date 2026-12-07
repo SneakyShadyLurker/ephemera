@@ -1,24 +1,20 @@
 # Product
 
-Ephemera is a self-hosted roleplay chat for the people its operator admits:
-pick a character, pick who you are, and talk to an AI model through a
-polished web interface, with character cards, personas, prompt presets,
-swipes and lorebooks. Characters and settings
-are kept; conversations never are.
+Ephemera is a self-hosted roleplay chat. Choose a character, persona and
+model. Your library and settings persist. Your conversations end with the tab.
 
 ## Access
 
-Its users reach it at a hostname behind a trusted authentication proxy
-(for example SWAG with Authelia). For one person on one computer,
-`./ephemera setup` puts a local gateway in the proxy's place, which admits
-that one user from the same computer only. Every user the proxy's access rule admits
-gets a separate instance, created on their first visit: their own
-characters, personas, presets, lorebooks, events, memories, portraits, imported workflows and settings, which no other user can see,
-list or change. A new library starts with one example character, Friday
-Abbams, an ordinary card the user can edit or delete; a server set to
-`EPHEMERA_STARTER_CHARACTER=off` starts libraries empty. A server that
-names a default model (`EPHEMERA_DEFAULT_MODEL`, which `./ephemera setup`
-asks for) starts new libraries with it as the reply model. There are no local
+Access comes through the operator's authentication proxy. Local mode serves
+one configured library to callers on the same computer. Each admitted user with a supported proxy
+username gets a private library on first visit. The username starts with a
+lowercase ASCII letter or digit and holds up to 64 lowercase ASCII letters,
+digits, dots, underscores or hyphens. The library holds characters, personas,
+presets, lorebooks, events, memories, portraits, imported workflows and
+settings, which no other user can see, list or change. New libraries start
+with an editable example character, Friday Abbams, unless the operator
+disables it. The operator can also set their initial reply model. See
+[Get started](../README.md#get-started). There are no local
 accounts, sign-up, user administration or sharing: the proxy's identity is the only identity. When the sign-in
 expires, the open tab stays where it is: a notice offers Sign in in a new
 window, and once the user is back the tab carries on by itself, sending
@@ -31,7 +27,7 @@ and action.
 
 ## What persists and what vanishes
 
-| Kept on the server, per user and encrypted | Exists only in the open tab |
+| Kept on the server, per user and encrypted | Kept in the tab between requests |
 |---|---|
 | Characters, their avatars and embedded lorebooks | Messages, swipes and edits |
 | Personas | The composer draft |
@@ -50,12 +46,16 @@ and action.
 | | New art for a saved character before Use as portrait: the direction, the image prompt and the candidate portraits |
 | | Scene pictures and the source and image prompts written for them |
 
-A refresh, closing the tab or pressing **Clear** removes everything in the
-right column from the app, and Ephemera keeps no copy it could restore.
-After a reload the app comes back with the same theme, palette, model, character
-and persona, and an empty chat.
-Leaving a non-empty chat, or a card that has not been kept, asks for
-confirmation first, so loss is always intended. What lies outside Ephemera's control (model providers, browser and
+A reload or closing the tab drops its temporary work. Clear removes the
+current chat, including its draft, inspector, pictures and cast. Ephemera
+keeps no copy it could restore. Session's
+reasoning override and separate editor drafts follow the lifetimes below.
+After a reload the app comes back with the same theme, palette, model,
+character and persona, and an empty chat.
+Navigating within Ephemera preserves the open chat. Clearing or replacing a
+chat with user content asks first. Leaving an unkept card also asks first. On
+page exit, Ephemera requests a browser warning before losing user content. An
+identity change discards the old user's work immediately. What lies outside Ephemera's control (model providers, browser and
 OS internals) is named in `PRINCIPLES.md`.
 
 ## Saved data and native files
@@ -66,30 +66,29 @@ Character, lorebook, prompt-preset and sampler-preset files use the formats
 mixed native/foreign envelopes are refused. A malformed native PNG packet never
 falls through to foreign chunks.
 
-Startup upgrades older saved data transactionally to native version 2, preserving
-ids, relationships, portraits, notes and timestamps. Changed revisions fence old
-tabs. Each changed encrypted database is durably replaced before serving; a
-conversion or write failure refuses startup. Already upgraded files are safe to
-open again. Wider legacy text remains readable and reducible, while new writes,
+Startup upgrades existing libraries in place and preserves their records,
+links, portraits, notes and timestamps. If the upgrade cannot be saved,
+startup stops. Wider legacy text remains readable and reducible, while new writes,
 imports and exports keep public bounds. A blank event left after removing old
 no-op instructions remains disabled as "No instructions", editable and deletable;
 it cannot be enabled until valid instructions are supplied.
 
 ## Features
 
-Version 1.0 holds everything below.
-
 **Characters**
 - Import SillyTavern Character Card V2 and V3 from PNG (`ccv3` preferred over
   `chara`) and JSON, including embedded lorebooks. Recognized fields become
   native typed data; unknown extensions and transport metadata are discarded.
-  Imports report what was kept, changed and left out.
+  Imports report what was kept, changed and left out. Character, lorebook and
+  preset imports accept multiple files. They run one at a time and report each
+  result. You can leave the screen or add more files while a batch runs.
   Lorebook keywords, entry names and tags past Ephemera's limits are left
   out or shortened rather than refusing the card, and the import says so.
 - Create, edit, duplicate and delete characters. Fields are native:
   name, description, first message, alternate greetings, creator notes,
   tags, and the Character's Note (text sent in every chat at its depth and
-  role, saved in the card).
+  role, saved in the card). In the sheet, making an alternate the first message
+  swaps the two. Removing an alternate offers Undo.
 - A SillyTavern card's personality, scenario, example dialogue, system
   prompt and post-history instructions, and the same text in older saved
   cards, fold into the end of the description as tagged blocks
@@ -104,22 +103,20 @@ Version 1.0 holds everything below.
   unsaved, a rework runs or the portrait changes, and while the
   description is past Rework's limit, when the notice asks to shorten it.
   The notice goes once the blocks are gone.
-- Export and re-import native Ephemera character PNG or JSON files. Both
-  carry a strict `{ format, version, data }` envelope (characters and
-  prompt presets are version 2, lorebooks and sampler presets version 1;
-  an older native character or prompt-preset file is folded like a
-  SillyTavern import); PNG uses only an
-  `ephemera` text chunk. The embedded lorebook travels with the card; linked
-  books, memories and cast sheets stay in the instance.
+- Export a character as PNG to include its portrait, or as JSON for the card
+  data alone. Both include the embedded lorebook and can be imported again.
+  Linked books, memories and cast sheets stay in the instance.
 - Duplicating a character keeps its links to library lorebooks.
-- Gallery with search and tag filtering. Tags ignore case everywhere:
+- Gallery: search matches words across the name, nickname, creator and tags.
+  A card must have every selected tag. Sort by Recently edited (default) or
+  Name. Tags ignore case everywhere:
   "Noir" and "noir" are one tag, on a card, in the gallery and in event
   scopes. Every card names its character once, below the cover; a card
   without a portrait keeps a quiet cover with the mark's crescent and lamp.
-  The gallery is where a chat's character is chosen: a card itself starts
-  a chat with its character, asking first when that clears the open chat,
-  and the empty chat's Choose a character and Session's character row open
-  it. The portrait and name form the Chat target; Edit stays visible beside
+  Choose a gallery card to chat. Choosing the current character resumes the
+  open chat. Switching characters asks first if the open chat has content.
+  Both Choose a character in an empty chat and the character row in Session
+  open the gallery. The portrait and name form the Chat target; Edit stays visible beside
   the details below the name and opens the sheet. The name keeps the full
   caption width. Tags wrap to two lines in an equal-height row beside Edit.
   A persona's card opens its sheet.
@@ -131,9 +128,9 @@ Version 1.0 holds everything below.
   memories, the not-found and error screens, and Create with AI's three
   kinds. Populated views, settings, editors and notices have none.
 - The character sheet leads with the portrait, the name and the tags;
-  Nickname, Creator and Version wait in Card details. Under the portrait
-  one row holds New art and a menu with Replace and Remove; a persona's
-  holds Replace and Remove. On phones the portrait and its actions form a
+  Nickname, Creator and Version wait in Card details. An empty portrait slot offers Add portrait after the sheet is saved. An
+  existing character portrait has Replace and Remove in its actions menu
+  beside New art. Personas show the two actions directly. On phones the portrait and its actions form a
   compact group, with the name beside the portrait and tags across the
   sheet; Sections, Link a lorebook and Details share the toolbar beneath them.
 
@@ -142,7 +139,8 @@ Version 1.0 holds everything below.
   at a reasoning effort they pick from the levels it offers (its own
   default unless chosen), writes a new card from a description in the owner's words, for the
   current persona (also chosen there), so a description that mentions
-  `{{user}}` gets a card consistent with who the owner plays. Three kinds:
+  `{{user}}` gets a card consistent with who the owner plays. Describe accepts up to 20,000 characters. With no saved reply model, the
+  first listed model is selected if available. Three kinds:
   - Subject: one person. The card's description holds one block named
     after them (`<mara_voss>`), with their background, appearance,
     personality and way of speaking
@@ -175,14 +173,12 @@ Version 1.0 holds everything below.
     to factions and institutions. A franchise the owner names is used by
     name, the canon figures the premise needs, any real person named and
     any person the owner explicitly asks for only as one line each in
-    `<Setting>`. Every card rule is a default: what the owner explicitly
-    asks for wins, such as another language, an altered canon character,
-    named people in a scenario, secrets or deadlines, more pressures or a
-    longer opening, all but the sections, blocks, Location line and number
-    of subjects the app reads.
-  - A Subject card's text calls its person `{{char}}`, so the card's name
-    fills it in; Multiple Subjects name each person, and a Scenario
-    names no one.
+    `<Setting>`. Explicit requests override the writing defaults. The parser requires a
+    name, description, opening and the blocks for the chosen kind. The
+    Location line is a writing instruction.
+  - A Subject card calls its person `{{char}}`. A Multiple Subjects card
+    names each person. A Scenario describes groups, with the Setting
+    exceptions above.
   - The text the model reads is terse notation, the most detail in the
     fewest tokens: fragments and `label: value` lines, no filler, word
     limits as ceilings. Only the opening, the pitch, quoted speech and the
@@ -214,20 +210,16 @@ Version 1.0 holds everything below.
   the one below its feedback both say New ideas when feedback is empty,
   or Send adjustment when it is filled. Options holds Edit request,
   Start over and Adjust ideas.
-- The card fills in as the model writes, and Stop ends it. A finished card
-  also has an opening (a `> Location:` line, an empty line and one
-  sentence, set in that shape even when the model strays): on a Subject
-  or Multiple Subjects card the sentence places the subjects in the scene,
-  where they are and how they are, as in "{{char}} is seen tanning on a
-  plush sun lounger, unassuming and relaxed"; on a Scenario card it gives
-  one sensory detail. It also has a
-  one-line pitch shown as its tagline and no alternative openings. The model writes no tags: the card carries one,
-  Subject, Multiple Subjects or Scenario, after its kind. A block over its token cap
-  is reported, never cut.
+- The card fills in as the model writes, and Stop ends it. The model is asked for a Location line, a blank line and a short opening:
+  where the subjects are and how they appear, or one sensory detail for a
+  Scenario. Ephemera normalizes a recognized Location line. A browser-created
+  card can have a longer opening or an empty pitch. The model's pitch, when
+  present, becomes its tagline. The card has no alternate greetings and gets
+  one tag from its kind. A block over its token cap is reported and kept
+  intact.
 - While the model thinks before writing, the screen says so, and nothing
-  of its reasoning is shown. A finished card that lacks parts is written
-  once more at once, and the screen says the first draft is being written
-  again. When a card still ends incomplete, the screen names what is
+  of its reasoning is shown. After a completed but structurally incomplete draft, Ephemera retries once
+  if the correction fits the model's window and announces the retry. When a card still ends incomplete, the screen names what is
   wrong: sections missing or unfinished, or blocks out of shape. A
   card cut off at the model's output ceiling, one the provider's filter
   stopped and a description too long for the model's context window each
@@ -260,8 +252,8 @@ Version 1.0 holds everything below.
   Composition survives Rewrite, Discard or back to Describe, and visits to
   Settings in the same tab; clearing the session or choosing another kind
   resets it to regular.
-  Every portrait is an amateur capture in the place's own available light,
-  never flash or a staged shoot. Its Look, for Subject and Multiple
+  The image prompt asks for an amateur capture in available light, without
+  flash or staged lighting. Its Look, for Subject and Multiple
   Subjects before creation and under New art, is Auto by default: the
   model fits the capture to the card, an amateur snapshot unless the card
   calls for another, a mirror selfie for someone whose life is posting
@@ -323,9 +315,12 @@ Version 1.0 holds everything below.
   it sits beside it. Choices and mapping problems stay open. Changes and omissions wait under Import
   details and the nodes a refusal concerns under a disclosure; it
   saves the workflow under a name and a family (Krea 2, MOSS, MiniMax H3 or
-  General for any other model). Ephemera takes out the file's own prompt, scales the
-  picture to the requested size just before it is sent, and refuses any
-  node that could write to disk; every refusal says what to do instead.
+  General for any other model). Closing an unsaved import asks whether to
+  discard it. If you choose another file during mapping, you can replace the
+  current import or keep working on it. Ephemera replaces the source prompt,
+  fits the output to the requested size and converts supported image savers
+  into outputs that return the picture. It drops unused outputs and refuses a
+  graph that still needs a prohibited node.
   Each of the owner's workflows can be renamed, given another family,
   replaced with a new file or deleted; deleting the one in use returns
   portraits to the server's default. A workflow whose node the server later
@@ -335,11 +330,9 @@ Version 1.0 holds everything below.
   with or edit in its sheet. If only the portrait fails to save, the card is
   kept and the portrait can be tried again. Without a portrait, the card's
   text leads, with a quiet No portrait line and Set up pictures when pictures
-  are off; Keep still names the kind of card being kept.
-- Nothing is kept before Keep, and only the card and the one chosen
-  portrait after it. The description, the card, a direction for new art,
-  the image prompt and the four portraits live in the open tab, and in the server for one request.
-  The description survives Discard and a visit to Settings; a reload,
+  are off; Keep still names the kind of card being kept. Keep returns to the
+  gallery. More > Keep and edit saves the card and opens its sheet.
+- The description survives Discard and a visit to Settings; a reload,
   closing the tab or Keep clears it. A brainstorm's request, the feedback
   on its ideas and the ideas themselves, unsent text included, live the
   same way: Discard keeps them, while leaving the screen, a reload or
@@ -356,9 +349,9 @@ Version 1.0 holds everything below.
   so the description takes only the style of dress it suggests.
 
 **AI Rework**
-- From a saved character's sheet, **AI Rework** in the header (also named
-  in More actions) opens a composer: a popover on tablet
-  and desktop, a bottom drawer on phones. The owner writes what should change, picks a model
+- From a saved character's sheet, AI Rework in the header opens a popover on
+  tablet and desktop or a bottom drawer on phones. Phones also offer AI Rework
+  under More actions. The owner writes what should change, picks a model
   (the saved one by default), its reasoning effort and the persona `{{user}}`
   is. Reasoning offers the model's supported levels and starts at Model
   default; an unsupported choice falls back to the nearest lower level the
@@ -400,10 +393,9 @@ Version 1.0 holds everything below.
   daily life, role lists, plot hooks, narrator instructions and style
   samples leave its description. A card already in its layout keeps what
   it holds beyond the layout's defaults, such as secrets, deadlines, an
-  outfit or a longer opening, unless the request asks to trim it. Wordy prose in the fields the model reads is rewritten into
-  the creator's terse notation, every fact kept but a scenario card's trim. A card whose description is not in the creator's subject or
-  scenario layout is converted to it, the description replaced whole and
-  every fact kept but a scenario card's trim. Blocks folded in from an
+  outfit or a longer opening, unless the request asks to trim it. Rework uses the creator's terse notation and preserves established facts,
+  subject to the Scenario cuts above. For a card outside the creator's
+  layouts, it replaces the description in full. Blocks folded in from an
   older card format (`<scenario>`, `<personality>`, `<example_dialogue>`,
   `<instructions>`) convert into the layout and leave the description:
   the starting situation becomes each subject's current circumstances in
@@ -428,26 +420,16 @@ Version 1.0 holds everything below.
   enters the card. A single subject
   is called `{{char}}` in the card's text, everyone else by name. Speech
   it writes sounds like the character talking, not prose.
-- The model answers with changes, each naming its field, the
-  passage it replaces and a reason. They appear inline as tracked changes
-  while the model writes, in each field's place: Removed and Proposed
-  passages at reading size within the field's one frame, long removals folded
-  behind Show removed, and long unchanged stretches folded behind
-  "Show N unchanged words". Reject follows its reason in the same text flow,
-  or Restore once rejected, always visible. The action keeps the same width
-  in both states so the reason does not rewrap. Rejected changes label the original
-  Kept and the proposal Rejected, or Not added for a pure insertion. Rejected
-  proposals stay readable in full-strength struck reed; pure insertions fold
-  away. Reduced motion makes tint changes instant while retaining the fold fade. Lorebook
-  entries the changes touch, add or remove show above the lorebook's
-  summary; a new entry is accepted or rejected whole. A bar under the sheet
-  counts the changes to apply and the rejected changes separately,
-  steps through them with Previous and Next and a position counter that
-  appears after navigating. Before that, Next starts at the first change and
-  Previous at the last. A disclosure says how many changes won't apply
-  and lists the ones that could not be matched. It starts open when none
-  can be placed, otherwise closed. The bar offers Discard and Apply.
-  Stop keeps what arrived for review.
+- Proposals appear inline beside the passages they change as the model writes,
+  with a reason and Reject or Restore. Long removals and unchanged passages
+  fold. Reject keeps the original text. A rejected insertion folds away.
+  Reduced motion makes tint changes instant while keeping the fold fade.
+  Changed lorebook entries appear above their summary, and new entries are
+  accepted or rejected whole. The review bar counts accepted and rejected
+  changes. Next starts at the first change, Previous at the last. Unmatched
+  changes are listed separately, open by default if none could be placed. Stop
+  keeps partial results for review. Discard drops them and Apply saves the
+  accepted changes.
 - While the model works and under review the fields are read-only, and
   Chat, Duplicate, Delete, the portrait picker, New art, Open lorebook, the linked
   lorebooks' links and Add alternate wait; Export stays available. Every change starts accepted.
@@ -457,10 +439,7 @@ Version 1.0 holds everything below.
   Undo stays on offer until Done, another rework or leaving the sheet; it
   restores the fields Apply wrote, except any the owner typed in since,
   which it names.
-- Nothing of a rework is kept before Apply, and after it only the accepted
-  changes as part of the character. The request, the answer, the changes
-  and the review live in the open tab, and in the server for one request.
-  The request survives Discard and closing the composer while the sheet is
+- The request survives Discard and closing the composer while the sheet is
   shown; Apply, leaving the sheet, a reload or closing the tab clears it.
 
 **AI Rework for the whole collection**
@@ -485,7 +464,8 @@ Version 1.0 holds everything below.
 - Each row shows its status as answers arrive, out of order or not, without
   moving: Waiting, Reading, the number of changes, No changes suggested,
   or why it failed (too long for the model, deleted, provider busy, cut
-  off and the like). One failure never stops the others. A filter shows
+  off and the like). A failure on one card leaves the others running. If the app's sign-in
+  expires, the queue pauses and resumes after sign-in. A filter shows
   All, Changed, Unchanged and Failed with their counts, and moves to
   Changed once the run ends with a changed card, unless the owner already chose a filter or
   opened a row. Results arriving never move focus or the scroll position.
@@ -500,8 +480,8 @@ Version 1.0 holds everything below.
   "Rework remaining N" reads the unread cards and sends the stopped, cut
   and failed ones again with the same request, replacing what they held.
   A card that cannot succeed as it is (deleted, too long for the model,
-  no change matched) is left out. A model that reports no context window
-  fails every card, and the screen links to its window field.
+  no change matched) is left out. If neither the catalog nor Settings supplies a context window, every model
+  call is refused. The screen links to that model's window field.
 - Apply first checks every card as selected. When a selection would leave a
   field empty or too long, nothing is saved: the first such card opens,
   naming the field. Otherwise Apply saves each card's accepted changes in
@@ -511,13 +491,10 @@ Version 1.0 holds everything below.
   could not be reached offers Try again. Undo restores each saved card,
   except one edited since Apply, which it leaves and names. Done returns
   to the gallery.
-- Nothing of the run is kept before Apply, and after it only the accepted
-  changes as part of each character. The request, the answers, the
-  changes, the review and what Undo restores live in the open tab, and in
-  the server for one request per character. Discard and Edit request keep
-  the request; Apply clears it. Leaving the screen asks first while a run
-  works or waits for review, waits for a save under way, and drops the
-  run; a reload or closing the tab drops it too.
+- The request and review live in this tab. Discard and Edit request keep the
+  request. Apply clears it. Leaving during a run or review asks first, leaving
+  during a save waits for it, and leaving drops the run. A reload or closing
+  the tab drops the run.
 
 **New art for a saved character**
 - A saved character's sheet offers **New art** under its portrait. It opens
@@ -545,16 +522,15 @@ Version 1.0 holds everything below.
   with the chosen one through the portrait upload; the studio closes and
   the sheet shows it. A failed upload stays in the studio with Retry save.
   Close stops a paint in flight and keeps the four until the sheet is left.
-- Nothing is kept before Use as portrait, and after it only the chosen
-  portrait. The direction, the image prompt and the four live in the open
-  tab, and in the server for one request; leaving the sheet, a reload or
-  closing the tab clears them.
 
 **Personas**
-- Name, avatar and description. One default persona; optionally bind a
-  persona to a character. Avatars go through the same pipeline as character
+- A persona has a name, portrait and description. A new chat uses the
+  character's bound persona, then the optional default, then the current
+  persona. Avatars go through the same pipeline as character
   portraits. The gallery says who new chats write as and offers Make default
   under each other persona; its phone header keeps New below the full title.
+  Choosing another default or moving a character from another persona offers
+  Undo on the persona sheet.
 
 **Lorebooks**
 - A library of lorebooks beside the ones embedded in cards: create,
@@ -565,9 +541,8 @@ Version 1.0 holds everything below.
   character cards, which open in their card's editor and can be copied to
   the library as books of their own; then Events. One Find across the
   column covers book and character names. On phones the full title sits
-  above a labelled Import and New toolbar. Linkage sits on its own line
-  on phones; on wider rows its text shares the entry counts' baseline,
-  with the portrait leaves centred beside it.
+  above a labelled Import and New toolbar. Linked characters appear below the entry counts on phones and beside them on
+  wider screens.
 - Link a book to any number of characters, up to 8 books per character.
   A character's chats read its embedded book and its linked books together,
   in link order; deleting a book or a character removes its links. Links
@@ -585,7 +560,9 @@ Version 1.0 holds everything below.
   An entry's Text comes before its activation controls, so writing comes first.
   Folded rows group Placement and order, Timing, Event pool, Chaining and
   Matching; each entry's order is also named in its list row's description.
-  Matching names inherited scan depth as "Book's last N messages".
+  Matching names inherited scan depth as "Book's last N messages". Find
+  entries searches titles, keywords and text. When a keyword can never match,
+  the "to fix" filter shows the entries that need attention.
 - Import SillyTavern World Info files or standalone card lorebooks and
   convert them to native data. Export and re-import Ephemera lorebook JSON.
   Reports say what was kept, changed and left out.
@@ -606,22 +583,19 @@ Version 1.0 holds everything below.
   characters and cards carrying any chosen tag. A user keeps up to 200
   events, newest first, and one event names up to 100 characters. A new
   event leads with its instruction; chance, quiet replies and scope are
-  summarized below it and edited under Advanced. An open event shows Saving
+  summarized below it and edited under Advanced. A new event starts enabled
+  for all characters, with a 5% chance and 10 quiet replies after it fires. An open event shows Saving
   or Saved after an edit during that visit; untouched and closed rows omit
   that acknowledgement. Save failures keep their existing notice and recovery actions.
 - Each new reply for a character rolls the chance of every event that is
-  on, in scope and not cooling down. Of the events that hit, exactly one,
-  drawn at random, goes into that request as a system direction after the
-  latest turn: "[Direction for your next reply: ... Work it into the scene
+  on, in scope and not cooling down. One of the hits is drawn at random. If its filled instruction has text, it
+  goes after the latest turn as a system direction: "[Direction for your next reply: ... Work it into the scene
   naturally and do not mention this note.]". A cooldown of N keeps the
   event out of the N replies after the one it fired on. A swipe or a
   regenerate rolls again; Continue, Write for me and the inspector's
   preview never roll, and a chat without a character has no events.
 - The story shows nothing of a firing event; the prompt inspector shows
   the one a request carried as "Event".
-- The definitions are saved like characters; which event fired on which
-  reply is chat content, kept only in the open tab and forgotten with the
-  chat.
 - Events are separate from lorebook event pools, which select among entries.
 
 **Memory**
@@ -633,23 +607,18 @@ Version 1.0 holds everything below.
   deletes the memories and empties the notebook and the next chat's
   opening, leaves memory on or off as it was, and the open chat with the character shows every folded turn
   again. Changing persona continues the same character's story under the
-  new player name. Duplicating the character gives it independent memory.
+  new player name. A duplicate starts with an empty notebook and no memories of the original
+  character.
 - What a character remembers has two layers. The notebook says where the
   story stands: a situation in a few sentences (with the in-story time
   when the story gives it), where each pair of people stands with each
   other and what made it so, one line per pair, durable facts and open
-  threads, and Cast lines for recurring invented NPCs. Each Cast line is
-  stored as a JSON object with a name, gender and optional fixed anchor
-  fields, at most 32 lines of 1,200 characters each. The notebook shows
-  each as a person, the name and then the fixed details, and edits them
-  as fields in the same shape; a line that does not read as a person stays
-  as written text. It holds no ids or
-  scene state. The model is instructed to omit the player and card subjects;
-  owner lines stay editable, the player is excluded when seeding, and card
-  anchors win on overlap. Invalid owner
-  lines stay editable but cannot seed a chat. Model additions and changes
-  must validate; an invalid model cast edit is discarded while valid notebook
-  edits and the summary remain. Memories are the story scene by scene, each a title, a summary
+  threads, and Cast lines for recurring invented NPCs. The notebook holds up to 32 recurring NPCs, with 1,200 characters per line.
+  Each has a name, gender and optional fixed details. The notebook displays
+  and edits valid entries as fields; an unrecognized line stays editable as
+  text and cannot seed a chat. The player is excluded from seeding, and card
+  details take priority. Invalid model cast edits are discarded without losing
+  valid notebook edits or the memory summary. Memories are the story scene by scene, each a title, a summary
   in prose of what happened, opening with the in-story time when the
   story gives it, and a few cues (places, objects, people, named
   events). Beside the notebook, each memory call also writes the opening
@@ -665,13 +634,10 @@ Version 1.0 holds everything below.
   does not restate what the notebook already holds, while what the span
   established is told in it as events: a memory records only what the
   story added or changed.
-- Memory calls the persona `{{user}}`, never by name, so the notebook and
-  every memory hold whichever persona plays the next chat. The memory
-  model reads the story as it is, is told the persona's name and to write
-  `{{user}}` for them, and any whole-word mention left in its answer of
-  the name, or of its first word when that is not a title or an initial,
-  becomes `{{user}}`, unless the character's name holds it or another
-  capitalised word follows, as in someone else's full name. The
+- Memory asks the model to use `{{user}}` for the persona so a later chat can
+  fill the active name. Ephemera also replaces eligible whole-name mentions
+  and capitalized given names in the answer, protecting titles, articles,
+  initials, other full names and names shared with the character. The
   chat prompt fills in the name of the persona in play before memories
   are recalled or measured, and nothing else in memory is filled.
 - Once the unremembered part of a chat passes a size, after a reply, one
@@ -679,20 +645,20 @@ Version 1.0 holds everything below.
   it rewrites the situation and names only the lines it changes, drops or
   adds, every other line kept word for word. In a small context window it
   is told how much room the notebook has. The newest turns stay out of
-  it, so the scene in play is sent as it is. Remembered turns stay in what the model reads until the history
-  no longer fits; then the oldest memories replace their turns, oldest
-  first, and go in before the history with the notebook, so a memory
-  stands in only for what no longer fits. The memories still waiting are
+  it, so the scene in play is sent as it is. Remembered turns stay in the model's history while the history fits the
+  model's context and request limits. The oldest spans also fold when more
+  than 40 are held or the request would exceed its turn or byte limit. Their
+  summaries go before the retained history. The memories still waiting are
   never recalled. Up to four older memories whose cues match the latest
   turns are recalled into the chat near its end, and every memory marked
   Always in the prompt is as well, in story order. The notebook always
   goes in; this chat's memories and the recalled ones go in while all of
   it fits 12% of the context in use, a memory too large for what is left
   skipped for smaller ones.
-  Once this chat's memories pass the recap budget, the oldest half merges
-  into one chapter; once the story before the chat passes it, its oldest
-  half merges the same way, so a story told across many chats keeps
-  fitting, its oldest part ever more condensed. A memory and a chapter
+  When folded memories from this chat, or eligible memories from earlier
+  chats, exceed their recap budget or number more than 40, the oldest half can
+  merge into a chapter. At least two must merge, and the newest two stay
+  separate. A memory and a chapter
   that holds it are never recalled together. Once the episode and notebook are
   written, a failed chapter step leaves that success intact. Repeating the same
   kept attempt returns it without writing another episode, while it still exists.
@@ -721,7 +687,8 @@ Version 1.0 holds everything below.
   start new), which writes one last memory of every unremembered turn,
   the newest included, after a reply still being written has finished and
   a memory being written has landed. The dialog stays open while it is
-  written and says so; a failure says why and offers Try again. Clear without remembering (Start new without
+  written and says so; a failure says why and offers Try again. If a message in that span is being
+  edited, save or cancel the edit before remembering the ending. Clear without remembering (Start new without
   remembering) and Keep chatting stay. The chat itself is still never
   kept; its ending becomes a memory.
 - In the chat, a seam marks where the remembered turns end: the latest
@@ -731,8 +698,10 @@ Version 1.0 holds everything below.
   and read-only. Edit opens the latest memory; Forget deletes it and frees
   its turns, which return to the story when they were folded. The
   inspector says when a prompt folded memories, and a preview when it
-  would. While a memory is written the seam says so; a failure keeps the
-  turns live and offers Try again. Memory in the chat header says
+  would. While a memory is being written, the seam shows its progress. A refusal
+  leaves its turns editable. If the answer is lost, the affected turns stay
+  read-only until a retry resolves the attempt or the chat is cleared. Later
+  turns and the composer remain available. Memory in the chat header says
   memory is on, with the count of remembered turns from tablet up, and opens the memory
   screen, whose Back then returns to
   the chat; it shows once the character's memory has loaded, and no
@@ -746,8 +715,9 @@ Version 1.0 holds everything below.
   last one), and
   lists the memories newest first, a chapter folding the ones it gathers;
   each opens to edit its title, summary, cues and Always in the prompt, or
-  to delete it. Remember now writes a memory of the open chat with this
-  character whatever its size. The header names Memory and the character;
+  to delete it. Remember now bypasses the size threshold for this character's open chat. At
+  least one eligible turn must remain before the protected recent turns. A
+  memory already in progress or an open edit in that span must finish first. The header names Memory and the character;
   on phones the switch keeps one status line, with its explanation under
   What memory keeps. The character sheet uses that same disclosure at every
   width, including before the character is first saved. Notebook prose
@@ -766,7 +736,8 @@ Version 1.0 holds everything below.
   nearest lower level it offers, else its default), the size that starts a memory, how many
   recent turns stay out, and the recap budget: Automatic by default, the
   room memory has in the memory model's context window, or a number that
-  caps it.
+  caps it. Remember every defaults to 6,000 estimated tokens (1,500 to
+  32,000). Keep recent turns defaults to four (1 to 20).
 - Under Cast in the same category: the model the keeper and the cast sheet
   use (memory's by default) and its effort (memory's by default).
 - The notebook, the next chat's opening and the memories are character
@@ -811,15 +782,13 @@ Version 1.0 holds everything below.
   end with it; a concealed injury, feeling or other fact stays with them
   and returns when they do. Thoughts
   and motives stay with goals and knowledge.
-  The keeper and sheet reader are instructed to leave unknown details empty,
-  never invent missing anatomy, history or psychology. Development, continuity
-  and hidden updates require a quote from a shown turn, matched by its words
-  whatever the markup, typography, case or spacing. A quote with an elision
-  holds when every part beside it stands in the same turn in that order, and
-  a quote of six words or more holds with at most one word in ten missing,
-  added or different (one word below twenty words). Shorter quotes stay
-  exact, and words from two turns never make a quote. Matching a quote grounds
-  an update but does not prove its meaning. After each reply or
+  The sheet reader and the keeper leave unsupported details empty when
+  extracting facts. In a Scenario, the keeper also invents NPC details under
+  the role rules below. The keeper needs a quote from a single shown turn to
+  add a development, continuity cue, discovery or hidden fact. Ending a hidden
+  field needs no quote. Matching tolerates differences in typography and
+  wording and does not establish that the keeper interpreted the passage
+  correctly. After each reply or
   Continue that completes, a keeper call reads the turns since its last
   answer in chronological batches, covering the entire gap before publishing
   a snapshot, and answers with what changed. Each call carries the whole record
@@ -827,20 +796,15 @@ Version 1.0 holds everything below.
   gender of everyone else. It also carries the lorebook entries that are
   constant or keyed by its turns (the greeting for the opening), chosen as
   for memory calls: by the lorebook's own activation without chance or timed
-  effects, inside the lorebook budget. Lore goes whether or not a cast sheet
-  stands in for the card's description. A person a lore entry describes
-  takes fixed details from it once the turns bring them in, and nobody is
-  added for a lore person the turns do not show. Completed batches stay private and
-  retries resume at the first unfinished batch while their source and context
-  remain unchanged. Appended replies queue behind the active work. Changes to
-  the chat epoch, character, persona, model, effort, player name, sheet, notebook
-  seeds or corrections, or replacing any source message object, invalidate that
-  checkpoint. When helper context changes during active or queued work, the newest
-  valid target restarts once under the current context. Corrections and a newly
-  read sheet can still merge with an ordinary single-call answer. Editing history,
-  switching branches or changing character or persona cancels work without
-  automatically recomputing it. A context change with no active or queued work
-  starts nothing and leaves any failure visible for Try again. It fills empty baseline fields
+  effects, inside the lorebook budget. The keeper can use matching lore with or without a cast sheet. If expanding
+  lore exceeds its work limit, the keeper continues without that lore. A person
+  a lore entry describes takes fixed details from it once the turns bring them
+  in, and nobody is added for a lore person the turns do not show. A catch-up
+  appears only after all its batches succeed. Try again resumes compatible
+  work. New replies wait their turn. Changes to helper context restart pending
+  work when needed. Editing history or changing branch, character or persona
+  cancels it. With nothing pending, changing context leaves a failure
+  available for Try again. It fills empty baseline fields
   without rewriting set ones; developments are held separately. Every entry has
   a role, whatever the card's kind: a principal is a continuing figure (a subject
   of the card, a recurring relationship, someone with goals of their own), a
@@ -905,7 +869,7 @@ Version 1.0 holds everything below.
   volatile state and is never copied directly into persistence; only the
   validated memory answer can become character data.
 - Each character has a cast sheet: the people its card describes (a
-  Subject card's subject, a Group card's subjects; a Scenario has none,
+  Subject card's subject, a Multiple Subjects card's subjects; a Scenario has none,
   since its people are invented in play, unless an older card still
   describes some in full),
   read from the card alone by the cast model when a chat with it first
@@ -974,8 +938,6 @@ Version 1.0 holds everything below.
   header's cast control stays still. Under reduced motion the words alone
   say it, the band's included. A failure says so, with Try again, even before
   anyone is listed, and the fields the newest update changed wash briefly.
-- The register, its snapshots and the corrections are chat content:
-  Clear, a reload or leaving the page drops them with the chat.
 
 **Presets**
 - Prompt presets: main prompt, post-history instructions, order and
@@ -992,37 +954,23 @@ Version 1.0 holds everything below.
   as the chat shows it. On wide screens it stays beside the blocks, as the
   character sheet's index does; elsewhere it follows them, with the examples
   folded under Show the marks and the help line always visible.
-- The built-in default prompt preset carries Ephemera's own instructions
-  in four blocks: how to run every card as game master, a scenario's
-  people invented as play needs them and a subject card's subjects
-  played from the inside, with lean narration and outcomes judged without
-  plot armor, reading the player's quoted text as speech and asterisked
-  text as action whose wording no one answers as said and whose narrated
-  response of a non-player character stays that character's to give,
-  what every non-player character must have and how they act in
-  character: settled before each reply from the card, the cast register,
-  the story so far and the situation, they give agreement, trust and
-  attraction only when earned, never by default or for repetition
-  alone, answer pressure in character, hold grievances and turn dark
-  only for reasons, take initiative, pursue their own aims, deal with
-  one another, live on off the page and first meet `{{user}}` and one
-  another as strangers
-  unless the card, persona, lorebook or story so far says they know each
-  other, a world model of the scene (space, bodies, sex and
-  consequence), and the reply format (a location line, then narration
-  and speech, actions and thoughts prefixed with name and age, each
-  voice spelled as it sounds, accent, impediment and non-native grammar
-  included, with no words from another language unless the player asks
-  for them; a lorebook entry whose only keyword is a foreign phrase an
-  NPC used to say needs a keyword in the story's language to keep
-  activating). They
-  read the tags the AI card creator writes. Its persona source template
-  labels the persona as `<persona>`, the tag the main prompt names, and says it
-  describes the player's character, whatever its pronouns, as fact the
-  story stays consistent with.
+- The default preset has four instruction blocks. They cover the game
+  master's role, NPC behavior, physical consequences and reply format.
+  Outcomes follow from the scene without plot armor. The narrator treats the
+  player's quoted words as speech and asterisked text as action. The card's
+  kind guides play. NPCs act on their own knowledge and motives. Trust and
+  attraction must be earned. Relationships and grievances persist, and
+  characters start as strangers unless the story establishes otherwise.
+  Replies begin with a Location line and distinguish narration, speech, action
+  and thought. Speech reflects each character's voice in the story's language
+  unless the player requests another. A lorebook keyed only to a translated
+  phrase may need another keyword. The `<persona>` block identifies the
+  player's character and treats its description as fact. With the default
+  preset, put an out-of-character request in double parentheses, such as
+  `((recap the scene))`.
 - Sampler presets: model, max output tokens, temperature, top-p,
-  frequency and presence penalty, seed, reasoning effort (low to maximum,
-  as the model offers) where the model supports it. An effort the reply's
+  frequency and presence penalty, seed, reasoning effort (Model default, Off, or Minimal through Maximum, as
+  offered) where the model supports it. An effort the reply's
   model does not offer goes as the nearest lower level it offers, never
   Off, or as the model's default when it offers nothing lower; the preset
   keeps its own, and the sheet, Session and the inspector say what is sent. Session's Reasoning
@@ -1035,11 +983,11 @@ Version 1.0 holds everything below.
   and actions. The report names approximations and discarded settings. Valid
   unused prompt-library entries become disabled blocks.
 - Export and re-import prompt and sampler presets independently as Ephemera
-  JSON files. Native imports create only their own kind and retain their name,
-  Author's Note, actions and templates. Exports wait for pending edits to save;
-  a conflict or an oversized readable legacy item is explained inline.
-  The phone preset library keeps its full title above one labelled action
-  row: Import, New sampler and New prompt.
+  JSON files. Native imports create only the exported kind and keep its name. Prompt
+  presets retain their Author's Note, actions and source templates. Sampler
+  presets retain their model and sampling values. Exports wait for pending
+  edits to save; a conflict or an oversized readable legacy item is explained
+  inline. On phones, Import, New sampler and New prompt share a toolbar.
 - Characters, personas and presets autosave. When another tab saved the
   same one first, the save is refused and the sheet offers Reload or Keep
   mine. Authoring fields show their own Saved feedback, which stays while
@@ -1064,9 +1012,6 @@ Version 1.0 holds everything below.
   Remove character starts a chat without one through the usual confirmation.
   Session docks only when the story keeps its readable width beside it;
   otherwise it opens as a sheet.
-  The portrait and prose fill the chat column up to their natural combined
-  width, then centre together. The header, composer and notices share those
-  edges; the owner's slips follow the frame's trailing edge.
 - On phones the header names Cast, More and Session, with Memory directly
   available once loaded while memory is on; More holds Events, New event,
   Prompt and Clear chat. The
@@ -1081,17 +1026,21 @@ Version 1.0 holds everything below.
   attempt is discarded. Resuming a chat and touch navigation do not request
   this focus. Existing focus restoration remains independent.
 - Streaming replies with stop.
-- Regenerate, and swipes: step through alternate replies, swiping past the
-  last one generates a new one. New reply, Continue and More lead Previous
-  and Next in the action row directly below the latest reply's prose, above
-  scene pictures; the row keeps its place while the reply streams. A swipe
-  holds the turn's height until the replacement has laid out.
-- Edit or delete any message, delete a message and everything after it,
-  or delete one alternate reply, each with Undo; continue a reply;
-  impersonate (the model writes the user's next message into the composer).
+- New reply adds an alternate. More > Replace this reply requests a
+  replacement for the displayed reply. Continue extends a reply with text when
+  available. Previous and Next appear once there are two alternates. Stepping
+  beyond the last can generate another. The action row stays below the latest
+  prose and above any scene pictures. A swipe holds the turn's height until
+  the new text is laid out.
+- Edit or delete an unlocked message, delete it with everything after it, or
+  remove the displayed alternate of the latest reply when another remains.
+  Undo restores a deletion. Continue extends a reply. Write for me puts the
+  model's draft in the composer.
   Continuing an edited reply keeps the edit literal and fills macros only
   in the new model text. Continue joins the addition without repeating the
-  existing reply. An empty composer cannot Send.
+  existing reply. An empty composer cannot Send. Write for me requires an
+  empty draft and an available reply model. Its result stays in the composer
+  for you to edit or send.
 - Deletion and Undo preserve reading intent: a view following the newest
   text stays at the tail; a view reading history returns to the restored
   turn's position, unless the owner has moved elsewhere meanwhile. Undo
@@ -1120,27 +1069,25 @@ Version 1.0 holds everything below.
   `Kate (25):`, names its speaker as a play script does: the name in the
   reading sans, a step smaller and quieter than the turn's nameplate, so
   several speakers in one scene read apart at a glance, and the age as a
-  quiet aside. The cast panel under the portrait lists the women in the
-  scene, each name semibold in ink with her age as a quiet aside over a
-  line of her current state; an entry opens her full record. A present
+  quiet aside. A present
   block, from a preset that still asks for one, opens each woman's line
   with her name, upright and semibold in ink. A reply or greeting that
   opens with a Location line shows it as `> Location:` set apart by an
   empty line, even when the model wrote it without the quote mark or the
   empty line; the stored text is unchanged.
-- The chosen character is present beside the story: one portrait, their
-  prose in a reading sans across the page and yours in the interface sans on
-  a slip at the trailing edge, with Atmosphere on (off by default) a room
-  that leans faintly toward the portrait's colour, and the lamp's light
-  travelling the portrait's frame while they write. The portrait and Cast move to a new
+- The latest reply carries the character's portrait. Atmosphere, off by
+  default, tints the room toward the portrait. While the model writes, a light
+  travels around the floating portrait on larger screens or along the
+  nameplate on phones and when there is no portrait. The portrait and Cast move to a new
   reply as soon as it starts, in a band above it on phones, without replaying
   their entrance. The header title yields whenever the character's nameplate
   is visible in the story, including before it sticks. Replacing a portrait
   keeps the old image until the new one decodes; an image that cannot load
   shows a quiet unavailable face.
-- **Picture this scene**: with a ComfyUI address saved, a button under the
-  character's portrait, in the float and in the phone band (alone in its
-  place when there is no portrait), paints one 2:3 picture of the moment.
+- **Picture this scene**: with a character and a saved ComfyUI address,
+  Picture this scene appears below the portrait or in its place. It paints one
+  2:3 picture when a prompt model and a live turn are available. It waits
+  while a reply or another picture is being generated.
   The prompt model (the image prompt model from Settings, else the chat's,
   taken at the press and kept for Paint it again) writes an image prompt from the card, the looks and
   state of the people present as the cast register has them (each field
@@ -1149,25 +1096,30 @@ Version 1.0 holds everything below.
   it with the workflow last chosen for portraits, in a capture fitted to the era
   the card and the chat give, a selfie only when the chat has the
   character taking one. Only the character is shown,
-  never the persona: a Subject card's subject, the subjects of a Group card
-  the latest turns place in the scene, or the one person of a Scenario
-  card they focus on, who looks as the chat has described them. A Subject or Group card's stored portrait goes to a
-  prompt model that reads images, and on Atelier's private worker (an
-  optional hardened ComfyUI backend Ephemera supports), when the chosen
-  server workflow has a reference graph the worker can run, its top
-  third goes to that graph as the face to keep; a
-  Scenario card sends text only. One picture per press, laid into the
+  never the persona: a Subject card's subject, the subjects of a Multiple
+  Subjects card the latest turns place in the scene, or the one person of a
+  Scenario card they focus on, who looks as the chat has described them. For
+  Subject and Multiple Subjects cards, the stored portrait goes to the prompt
+  model when image support is confirmed or unreported, and on Atelier's
+  private worker (an optional hardened ComfyUI backend Ephemera supports),
+  when the chosen server workflow has a reference graph the worker can run,
+  its top third goes to that graph as the face to keep. Scenario cards use
+  text alone. One picture per press, laid into the
   story after the newest message, large and view only, with the stage
   while it paints, Stop, and Paint it again or Hide after a failure or a
   stop. It is never sent to the text model and lives in the open tab only:
   Clear, a reload, leaving the page or deleting the message it follows
   takes it.
-- Keyboard shortcuts: Left and Right swipe the last reply, Ctrl+Enter
-  regenerates, Alt+Enter continues; from an empty composer, Up edits the
-  last message and Ctrl+Up your last one.
-- Context meter that stays out of sight until the context in use is three
-  quarters full, then shows token use against it; the prompt inspector
-  always has the figures.
+- With an empty draft, Left and Right swipe the latest reply unless a
+  focused control owns the arrows. Ctrl+Enter or Command+Enter regenerates.
+  Alt+Enter continues. From an empty composer, Up edits the last message and
+  Ctrl+Up or Command+Up edits your last one, if that turn can be edited.
+  Ctrl+period or Command+period toggles Session. In the composer, Escape stops
+  generation. In a message edit, Ctrl+Enter or Command+Enter saves and Escape
+  cancels.
+- The context meter appears at 75% of the window and stays visible down to
+  70%. It shows Full whenever history has been trimmed. The inspector shows
+  the prompt estimate even when the meter is hidden.
 - Replies cut off at the output limit or stopped by the provider's content
   filter say why in the footer, including when reasoning used the output
   room before any reply. Continue clears the old reason while it writes and
@@ -1180,11 +1132,10 @@ Version 1.0 holds everything below.
   failed before any text is retried in place; one cut off mid-stream keeps
   its text and says why it
   stopped. A reply you stop says Stopped.
-- Prompt inspector: the exact prompt of the last request, with the model's
-  own count, how much of it the provider's prompt cache served, and what
-  the model wrote and how much of that was reasoning when the provider
-  says, plus a preview before sending that marks where it first differs
-  from the last prompt sent, which is as far as that cache can reach. It
+- Prompt inspector: the prompt sent and the provider's reported input,
+  output, cached and reasoning token counts when available. For the same
+  model, the preview marks where it first differs from this tab's last prompt.
+  Actual cache use comes from the provider's receipt. It
   names the Cast block and the Cast state line. Usage expands into this
   request's provider attempts and this tab's session totals by purpose:
   narration, cast keeper and sheet, memory and chapter, opening and scene
@@ -1196,16 +1147,18 @@ Version 1.0 holds everything below.
   server request or job at most 128, with a notice when accounting truncates.
   Clear, reload and `pagehide` drop the records. Without attempt receipts,
   attempt counts are unknown.
-- **Clear** with confirmation; it also closes the character, back to a
-  chat without one. A chat with nothing written yet, at most the untouched
-  greeting, clears without asking.
+- Clear closes the chat and its character. It skips confirmation only if the
+  chat is empty or has just its untouched greeting, with no draft, open edit,
+  pending Undo or scene picture.
 
 **Prompting**
 - Ordered prompt blocks, depth placements and history for Chat Completion models.
 - Macros: `{{char}}`, `{{user}}` (the chosen persona's name, or "User"
   without one), `{{time}}`, `{{date}}`, `{{weekday}}`, `{{isotime}}`,
-  `{{isodate}}`, `{{datetimeformat}}` (in the browser's timezone),
-  `{{random}}`, `{{pick}}` (stable within a chat), `{{roll}}`.
+  `{{isodate}}`, `{{datetimeformat::YYYY-MM-DD}}` (browser timezone),
+  `{{random::sun::rain}}`, `{{pick::sun::rain}}` (stable within a chat) and
+  `{{roll::d20}}`. Random draws uniformly from its choices. Pick stays the
+  same for the same chat seed, source text and position.
   Nested and scoped macros, whitespace, conditional branches, local/global
   variable functions and shorthand operators, indexed object/array values,
   card and history fields, runtime limits, reasoning delimiters, UTC offsets
@@ -1214,35 +1167,31 @@ Version 1.0 holds everything below.
   shared between tabs or saved on the server.
   If filling a model reply exceeds the macro limits, a notice explains
   why its text stays literal, and its partial variable changes are discarded.
-- Embedded character lorebook: keyword activation over a scan depth,
-  constant entries, insertion order, before/after-character placement and a
-  token budget.
-- History trimmed to fit the context in use: the oldest
-  messages go a block at a time (an eighth of the prompt budget), so the
-  retained start of the chat stays put between overflows and the
-  provider's prompt cache keeps the rest. If a block cannot fit, trimming
-  falls back to individual messages within it.
-- Each chat sends its own cache affinity id with every generation, so
-  providers that cache prompts keep it on one replica. A new chat or
-  **Clear** gets a new one; previews send none.
+- History is trimmed in blocks of about one eighth of the prompt budget. A
+  stable starting point helps providers reuse a cached prefix. If no block
+  fits, Ephemera trims individual messages within the newest block.
+- When supported and enabled, chat generations send an affinity ID to help the
+  provider reuse its cache. A new chat or Clear gets a new ID. Previews send
+  none.
 
 **Models**
-- Model list from the upstream's `/v1/models`, any OpenAI-compatible
-  provider's (README § Model providers), without the models its catalog
-  hides; pick per preset or per session. Session's Image model picks the
-  ComfyUI workflow pictures are painted with. Every model picker finds a model
-  by typing part of its ID, and takes a whole ID the provider does not
-  list. While the list loads or fails, typing an ID still works, and a
-  failed list offers Try again.
+- Ephemera lists visible models from the configured provider's models
+  endpoint. Pick a model per preset or in Session. See
+  [Model providers](../README.md#model-providers). The app's text-model pickers
+  find a model by typing part of its ID, and accept a whole ID the provider
+  does not list. A picker shows up to 200 matches. Type more of the ID to narrow
+  the list. A typed ID can contain up to 200 characters. While the first list
+  loads or if it fails, you can still type an ID. A failed initial load offers
+  Try again. A failed refresh keeps the last list.
 - Each model's limits come from the model catalog, in whichever field
   names the provider uses: its context window, the most it writes in one
   answer, its reasoning levels and whether it reads images. AI creation,
   rework and memory never ask a model for more output than it reports; the
   reasoning control is offered only for models that support it. Until the catalog reports reasoning support, the
-  control is offered for every model and says so. A model that reports no
-  context window is never sent a silently guessed budget: the owner sets
-  its window in Settings > Model setup, under Context, and until then nothing is sent to
-  it. Every place that refuses for that reason links to that model's
+  control is offered for every model and says so. Chat, memory, cast, AI Rework and cards created from an image require a
+  known context window. If the catalog omits it, enter it in Settings > Model
+  setup > Context. Create with AI and Brainstorm check fit when the window is
+  known. Writing an image prompt can also proceed without one. Every place that refuses for that reason links to that model's
   window field, and a model picker in Settings notes it under the choice.
 - Without a reply model, or with one whose context window is unknown, a
   notice above the composer says why nothing can be sent and holds the
@@ -1290,9 +1239,10 @@ entry settings stored in the card:
 - budget admission: entries staying in first, direct
   matches before recursed ones, highest orders first.
 
-The lorebook editor edits every one of these, and the inspector says why
-each entry went in or stayed out; when a request read several of a
-character's books, each entry it lists names its book and opens it there. Unsupported imported
+The lorebook editor exposes the supported settings. The inspector counts
+entries by outcome and lists up to 200 per outcome with their reasons. When
+several books are read, each listed entry identifies its book and opens it in
+the editor. Unsupported imported
 settings, including group scoring, automation ids, vector matching, character
 filters and unknown metadata, are omitted and named in the import report.
 Keys are matched against the chat and, with
@@ -1302,7 +1252,7 @@ notes are not scanned.
 **Settings**
 - Six categories: Appearance (theme and palettes, Tokyo Night by default,
   and Atmosphere, off by default),
-  Chat (default persona, reply model, character prompts, reasoning), Model
+  Chat (default persona, reply model and reasoning display), Model
   setup (context limits and windows, post-processing, model by model),
   Memory & cast, Pictures (image prompt model, ComfyUI address, workflows)
   and What is kept. From
@@ -1310,8 +1260,9 @@ notes are not scanned.
   phones a list opens each on a screen of its own, with a back control.
   The category is in the address (`/settings?section=memory`), so links
   open the right one. Every setting that changes behavior explains itself
-  in an infotip beside its label. Choices save at once; a save that fails
-  or is refused is shown above whichever category is open. The palette
+  in an infotip beside its label. Most settings save when changed. Custom palette edits preview
+  immediately and persist when you choose Save palette. Failed or refused
+  settings saves appear above the open category. The palette
   editor widens beside a sticky preview on desktop; smaller screens offer
   Preview, and phones and tablets also keep a compact sample. The sample uses the chat's
   nameplates, character prose and player slip. The full preview also shows
@@ -1319,8 +1270,6 @@ notes are not scanned.
 
 ### Prompt and lorebook behavior
 
-- **`{{random}}`**: options chosen uniformly from the platform's generator.
-- **`{{pick}}`**: stable within a chat and per position, from the chat's seed.
 - **Macro side effects**: only explicit chat actions commit variable changes.
   Greetings and user text are filled when created; model output is filled
   for display on receipt and its raw text again when a later generation uses
@@ -1339,37 +1288,22 @@ notes are not scanned.
   on bring in, or are brought in by, other entries. The books share one
   budget, the largest any of them allows. One request reads at most 10,000
   entries across the books and reports the rest unscanned.
-- **Event pools**: a pool is
-  settled once per request, by the first scan pass in which one of its
-  entries triggers or by an entry a sticky effect holds: the entry chosen
-  must still pass its chance, have its placement sent and fit the budget,
-  and when it does not, no other entry of the pool takes its place. A pool
-  name used in two of a character's books is one pool. Group scoring is
-  kept and not used.
+- **Event pools**: if a pool winner fails its chance, placement or budget
+  check, its place stays empty for the request.
 - **Highlights in lorebook scans**: keys match a message without its
   highlight markup (`:rose[` and its `]`), so a key such as "Rose" or
   "Mist" fires on the story, not on the tone names.
-- **Lorebook Match case and whole words**: an entry's own settings decide.
-  Without them, the card entry's Match case field applies, with
-  case-insensitive and whole-word matching as the defaults.
-- **A prompt that cannot fit**: when the fixed blocks alone exceed the
-  context in use, Ephemera sends nothing and says why.
-- **Block trimming**: history is left out a block at a time, so the
-  retained start of the chat holds for the provider's prompt cache.
-- **Memory**: memories are separate from lorebook entries. The remembered
-  turns fold out of the request by themselves and come back with Show, and
-  a notebook of where the story stands, rewritten by every memory, goes in
-  beside them.
-- **Prompt cache affinity**: Ephemera sends each chat's cache affinity id
-  with every generation, unless the deployment turns the upstream session
-  cache off for an upstream that rejects it.
-- **Reasoning effort**, as this document states above: sent where
-  the model catalog lists it.
+- **Lorebook Match case and whole words**: plain keywords ignore case by
+  default. Whole words is on by default for single-word keys. Keys that
+  contain whitespace match as phrases without a word-boundary check. Each
+  entry can override case and whole-word matching.
+- **A prompt that cannot fit**: if the fixed content and newest turn cannot fit
+  after reserving room for the reply, Ephemera explains why and sends nothing.
 
 ### Non-goals
 
-- Saving, exporting, importing or backing up chats in any form.
-- Local accounts, sign-up, user administration or sharing between users.
+- Saving, exporting, importing or backing up chat transcripts or restorable
+  chat sessions.
 - Extensions, plugins, scripting and slash commands.
 - Text Completion backends, image generation beyond card portraits and
   scene pictures, TTS and STT.

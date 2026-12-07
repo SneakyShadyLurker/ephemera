@@ -1584,26 +1584,6 @@ details[open] > summary .disclosure-chevron {
 }
 
 /*
- * Press feedback: a quick press, a spring release; colors, shadow and
- * brightness fade, so a control needs no transition of its own.
- */
-@utility press {
-  transition:
-    scale var(--duration-release) var(--ease-spring),
-    background-color var(--duration-tint) var(--ease-fade),
-    border-color var(--duration-tint) var(--ease-fade),
-    color var(--duration-tint) var(--ease-fade),
-    box-shadow var(--duration-tint) var(--ease-fade),
-    filter var(--duration-tint) var(--ease-fade);
-  &:active:not(:disabled, [data-disabled]) {
-    scale: var(--press-scale);
-    transition-duration:
-      var(--duration-press), var(--duration-tint), var(--duration-tint), var(--duration-tint),
-      var(--duration-tint), var(--duration-tint);
-  }
-}
-
-/*
  * An interactive row (a library book, a lorebook entry, an event, a preset,
  * the palette editor's disclosure): its hover and press grounds ease on
  * `--duration-tint` like a button's colours, and keyboard focus draws the
@@ -1641,6 +1621,26 @@ details[open] > summary .disclosure-chevron {
   &:focus-visible {
     outline: 2px solid var(--dusk-line);
     outline-offset: -2px;
+  }
+}
+
+/*
+ * Press feedback: a quick press, a spring release; colors, shadow and
+ * brightness fade, so a control needs no transition of its own.
+ */
+@utility press {
+  transition:
+    scale var(--duration-release) var(--ease-spring),
+    background-color var(--duration-tint) var(--ease-fade),
+    border-color var(--duration-tint) var(--ease-fade),
+    color var(--duration-tint) var(--ease-fade),
+    box-shadow var(--duration-tint) var(--ease-fade),
+    filter var(--duration-tint) var(--ease-fade);
+  &:active:not(:disabled, [data-disabled]) {
+    scale: var(--press-scale);
+    transition-duration:
+      var(--duration-press), var(--duration-tint), var(--duration-tint), var(--duration-tint),
+      var(--duration-tint), var(--duration-tint);
   }
 }
 

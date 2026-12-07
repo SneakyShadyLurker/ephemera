@@ -1,23 +1,21 @@
 # ComfyUI workflow fixtures
 
-Workflows built in a stock ComfyUI and downloaded through its own menus, for
-the UI-to-API conversion and the import tests. `../workflows.ts` loads them.
+`../workflows.ts` loads paired UI and API graphs for conversion and import
+tests. All UI files are stock exports except the root version 1 example.
 
 ## Source
 
 - ComfyUI commit `0df1646a9cd71d4c990a87014fb37797a2956ead`, no custom nodes.
 - Frontend package `comfyui-frontend-package` 1.57.6.
-- `<name>.ui.json`: Menu > File > Export. `<name>.api.json`: Menu > File >
-  Export (API), from the same graph with nothing changed in between.
-- `<name>.object_info.json`: that server's `/object_info` answer, keeping
-  only the classes the fixture's UI or API file names. Frontend-only nodes
-  (`Reroute`, `PrimitiveNode`) and subgraph instances have no entry.
-- `<name>.expect.json`, written by hand from the exports: `apiToUi` maps each
-  API node id to its UI execution id (the root node id, or
-  `<instance>:<inner>` inside a subgraph); `omitted` names each UI node
-  without an API node and why; `ui` and `api` give the expected outcome of
-  importing each file, a success or a refusal code and the stage that
-  refuses (`convert` for the conversion, `gate` for the node allowlist).
+- `<name>.ui.json`: Menu > File > Export, for stock exports. `<name>.api.json`:
+  Menu > File > Export (API), from the same graph with nothing changed in between.
+- `<name>.object_info.json`: server `/object_info` metadata only for classes
+  used by the graph. Frontend-only nodes (`Reroute`, `PrimitiveNode`) and
+  subgraph instances have no entry.
+- `<name>.expect.json`: maps API IDs to UI execution IDs (`node` or
+  `<instance>:<inner>`), explains omitted nodes, and gives each format's
+  outcome. A refusal names its code and stage: conversion (`convert`) or the
+  node allowlist (`gate`).
 
 Every API file was accepted by that server's `POST /prompt` with no node
 errors. Model files are generic placeholder names, prompts are generic text,
@@ -25,23 +23,21 @@ and every KSampler's `control_after_generate` is `randomize`.
 
 ## Edits to the exports
 
-- No exported file needed a value replaced. They were checked for absolute
-  paths, user, host and machine names, client ids and machine ids in
-  `extra` (which holds only the canvas offset, `frontendVersion` and, in
-  `reroute-primitive`, the native reroute). The workflow `id` values are
-  random UUIDs the frontend generates.
-- The repository formatter re-indented the JSON; the values are unchanged.
-- `sdxl-basic-v1.ui.json` is hand-converted, not exported. This frontend
-  writes version 0.4 with tuple links at the root and only writes version 1
-  (object links) for subgraph definitions, so the root version 1 format
-  comes from converting `sdxl-basic.ui.json`: `version` 1, `last_node_id`
-  and `last_link_id` moved into `state`, and each link tuple
-  `[id, origin_id, origin_slot, target_id, target_slot, type]` written as an
-  object with those keys, following the version 1 subgraph definitions in
-  `subgraph-promoted.ui.json`. Nodes are unchanged. Its API file is
-  `sdxl-basic.api.json`.
-- `qwen-edit-images` and `qwen21-dynamic` load `fixture.png`, a 16 by 16
-  image in that server's input folder. It is not part of the repository.
+No exported file needed a value replaced; the repository formatter only
+re-indented the JSON. Keep exports free of absolute paths, account or machine
+names, and client or machine IDs. Generated workflow UUIDs and canvas metadata
+(`ds` scale and offset, `frontendVersion`) are expected. The reroute example
+also has `extra.reroutes` and `extra.linkExtensions`.
+
+`sdxl-basic-v1.ui.json` derives from `sdxl-basic.ui.json` because frontend
+1.57.6 exports root graphs as 0.4. Its nodes and paired API graph
+(`sdxl-basic-v1.api.json`, matching `sdxl-basic.api.json`) are identical. Its
+root follows the subgraph version 1 format: camel-case counters in `state`
+and links as objects.
+
+The two image-input fixtures (`qwen-edit-images` and `qwen21-dynamic`) refer
+to `fixture.png`, a 16 by 16 image on the source server. The repository does
+not include that image.
 
 ## Fixtures
 
@@ -56,4 +52,4 @@ and every KSampler's `control_after_generate` is `randomize`.
 | `hires-two-samplers` | Two KSamplers with LatentUpscaleBy 1.5 between them, the second at denoise 0.5 |
 | `qwen-text` | TextEncodeQwenImageEdit with no image input and an empty latent; a success |
 | `qwen-edit-images` | A LoadImage into TextEncodeQwenImageEdit; refused `reference_only` in both formats |
-| `qwen21-dynamic` | TextEncodeQwenImage21 with growing image inputs `images.image_1` and `images.image_2` (and an empty `images.image_3` slot in the UI file); the UI file refuses `dynamic_inputs`, the API file succeeds |
+| `qwen21-dynamic` | TextEncodeQwenImage21 converts the two linked `images.image_N` sockets and omits the empty third. Both imports reach the node allowlist and fail with `reference_only` on `LoadImage`. |

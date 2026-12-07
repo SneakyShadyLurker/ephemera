@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { Markdown } from "./Markdown.tsx";
 
 const render = (text: string, streaming = false) =>
@@ -313,6 +317,22 @@ describe("Markdown highlights", () => {
       expect(textOf(streamed(partial))).toBe("leans in and");
     }
     expect(textOf(streamed("She grins :D"))).toBe("She grins :D");
+  });
+
+  it("pins remend to the exact version streamdown depends on", () => {
+    const manifest = z.object({ dependencies: z.object({ remend: z.string() }) });
+    const web = manifest.parse(
+      JSON.parse(readFileSync(join(import.meta.dirname, "../../package.json"), "utf8")),
+    );
+    const streamdown = manifest.parse(
+      JSON.parse(
+        readFileSync(
+          join(dirname(fileURLToPath(import.meta.resolve("streamdown"))), "../package.json"),
+          "utf8",
+        ),
+      ),
+    );
+    expect(web.dependencies.remend).toBe(streamdown.dependencies.remend);
   });
 });
 

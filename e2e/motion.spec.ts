@@ -1980,29 +1980,36 @@ test("creator completion transitions the scrolled writing into the top of the sh
       state.calls++;
       const transition = start(options);
       // Once the pseudo-element tree is built: the type, and each animated part with its span.
-      void transition.ready.then(() => {
-        state.types = [...transition.types];
-        state.typed = document.documentElement.matches(
-          ":active-view-transition-type(creator-complete)",
-        );
-        // Each group's stacking as painted, not as the elements stood when captured.
-        for (const name of ["creator-header", "creator-frame", "creator-heading", "root"])
-          state.layers[name] = getComputedStyle(
-            document.documentElement,
-            `::view-transition-group(${name})`,
-          ).zIndex;
-        for (const animation of document.getAnimations()) {
-          const effect = animation.effect;
-          if (!(effect instanceof KeyframeEffect) || effect.pseudoElement === null) continue;
-          state.parts.push(effect.pseudoElement);
-          const timing = effect.getComputedTiming();
-          const start = Number(timing.delay ?? 0);
-          state.spans[effect.pseudoElement] = {
-            start,
-            end: start + Number(timing.activeDuration ?? 0),
-          };
-        }
-      });
+      void transition.ready.then(
+        () => {
+          state.types = [...transition.types];
+          state.typed = document.documentElement.matches(
+            ":active-view-transition-type(creator-complete)",
+          );
+          // Each group's stacking as painted, not as the elements stood when captured.
+          for (const name of ["creator-header", "creator-frame", "creator-heading", "root"])
+            state.layers[name] = getComputedStyle(
+              document.documentElement,
+              `::view-transition-group(${name})`,
+            ).zIndex;
+          for (const animation of document.getAnimations()) {
+            const effect = animation.effect;
+            if (!(effect instanceof KeyframeEffect) || effect.pseudoElement === null) continue;
+            state.parts.push(effect.pseudoElement);
+            const timing = effect.getComputedTiming();
+            const start = Number(timing.delay ?? 0);
+            state.spans[effect.pseudoElement] = {
+              start,
+              end: start + Number(timing.activeDuration ?? 0),
+            };
+          }
+        },
+        (error: unknown) => {
+          // A newer transition took over before ready settled; keep other failures uncaught.
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          throw error;
+        },
+      );
       return transition;
     };
   });
@@ -2475,10 +2482,20 @@ test("a renewed notice can reopen during its exit and later removes its slot wit
     document.addEventListener("transitionend", (event) => event.stopImmediatePropagation(), true);
   });
   await openChat(page, "mock-fast");
-  await expire(context);
-  await page.getByLabel("Message", { exact: true }).fill("Keep this request through renewal.");
+  const draft = "Keep this request through renewal.";
+  // The draft's preview is answered while signed in, so the first refusal belongs to Send.
+  const previewed = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/chat/preview" &&
+      (response.request().postData() ?? "").includes(draft) &&
+      response.ok(),
+  );
+  await page.getByLabel("Message", { exact: true }).fill(draft);
+  await previewed;
+  const routes = await expire(context);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(notice(page)).toContainText("Your sign-in has expired");
+  expect(routes.chat()).toBe(1);
   await signInThroughPortal(page, context);
   await expect(notice(page)).toContainText("Signed in again");
   // Only the explicit theme action expires this renewal; background previews and retries proceed.
@@ -3066,7 +3083,9 @@ for (const reduced of [false, true]) {
             outgoingSafe: boolean;
           }[] = [];
           const start = performance.now();
-          const sample = () => {
+          // Sample after the frame's animation callbacks and layout so transitions settled in rAF are read at paint state.
+          const sample = new ResizeObserver(() => {
+            sample.disconnect();
             const frame = document.querySelector<HTMLElement>(
               '[data-message][data-role="assistant"]:last-of-type [data-swipe]:not([data-leaving])',
             );
@@ -3090,9 +3109,9 @@ for (const reduced of [false, true]) {
               });
             }
             if (performance.now() - start > 1500) resolve(frames);
-            else requestAnimationFrame(sample);
-          };
-          sample();
+            else requestAnimationFrame(() => sample.observe(document.documentElement));
+          });
+          sample.observe(document.documentElement);
         }),
     );
     await replyActions(page).getByRole("button", { name: "New reply" }).click();

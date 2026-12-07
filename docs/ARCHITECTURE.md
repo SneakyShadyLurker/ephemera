@@ -40,8 +40,8 @@ Bun workspace, strict TypeScript, ESM.
 
 | Path | Owns |
 |---|---|
-| `packages/core` | Pure domain logic with no I/O: card schemas and V2/V3 parsing, prompt assembly, macros, lorebook activation, token budgeting and the cheap token estimate (`src/tokens.ts`), AI card creation's and AI Rework's prompts, parsers and schemas, memory's schemas, prompts, answer repair, roll-up, recall and the memory blocks' placement (`src/memory/`), the cast register's schemas, the keeper's and the cast sheet's prompts, applying the keeper's changes and the narrator's cast texts (`src/cast/`), and the JSON response bodies server and web share (`src/responses.ts`). Shared by server and web |
-| `apps/server` | Hono API: persistence, model list, generation streaming, AI card creation and rework and the creation's ComfyUI client, memory calls, the cast keeper and cast sheet calls, auth boundary. Serves the built SPA in production. `src/persistence/` is the only code that opens the database or touches the file system; `drizzle/` holds its migrations |
+| `packages/core` | Pure domain logic shared by server and web. Owns cards and imports, prompts, macros, lorebooks, token budgets, AI authoring, memory, cast and shared JSON responses (`src/responses.ts`). Callers provide I/O |
+| `apps/server` | Hono API: persistence, model list, generation streaming, AI card creation and rework and the creation's ComfyUI client, memory calls, the cast keeper and cast sheet calls, auth boundary. Serves the built SPA in production. `src/persistence/` owns database and persisted user-file access; `drizzle/` holds its migrations |
 | `apps/web` | React SPA: screens, design system, in-memory chat store, which folds remembered turns |
 | `infra/docker` | The `@ephemera/infra` workspace: Dockerfile, Compose file, healthcheck and the container contract check |
 | `e2e` | Playwright flows and the retention matrix, against a synthetic mock upstream and a mock ComfyUI |
@@ -54,32 +54,33 @@ Bun workspace, strict TypeScript, ESM.
 
 ## Stack
 
-Major versions are architectural choices; exact versions live in
-`package.json` and `bun.lock`.
+Major versions are architectural choices; the workspace manifests declare
+dependency ranges, `bun.lock` records their resolutions and
+`infra/docker/Dockerfile` pins Bun.
 
 | Layer | Choice | Purpose |
 |---|---|---|
 | Runtime | Bun 1.4 | Server runtime, package manager, scripts |
 | Build | Vite 8, `@vitejs/plugin-react` 6 | Dev server with Fast Refresh, production build, native React Compiler (`oxc-transform-react`, marked experimental upstream) |
 | UI | React 19 with React Compiler | Components, native View Transitions, automatic memoization |
-| Routing | TanStack Router | Type-safe screens: chat, characters, personas, lorebooks, presets, settings. A lorebook's editor is one component for both of a book's sources, a character's card (`/characters/$id/lorebook`) and the library (`/lorebooks/$id`); its `entry` search parameter is the open entry's index in that book. Settings' `window` search parameter is a model ID (validated as one) whose window field Context scrolls to and focuses, then clears |
+| Routing | TanStack Router | Type-safe screens: chat, characters, personas, lorebooks, presets, settings. A lorebook's editor is one component for both of a book's sources, a character's card (`/characters/$id/lorebook`) and the library (`/lorebooks/$id`); its `entry` search parameter is the open entry's index in that book. Settings accepts a validated model ID in `window`, scrolls to its Context row, focuses the window or limit field when available and clears the parameter |
 | Server data | TanStack Query 5 | Fetching and caching persisted entities; UI settings read once per tab before the first render and saved through one serialized mutation |
 | Chat state | Zustand 5, no `persist` | In-memory chat tree with swipes. The thread subscribes to message ids; each turn reads its own message at its place in the thread, checked by id, so a store change costs a turn one lookup and a streaming reply re-renders only its turn. `createChatStore` (`apps/web/src/chat/store.ts`) owns the state's types, usage tracking, edits, deletions, greetings and Clear, and composes four slices that reach it through a host seam: generations and the next prompt's preview (`generation-slice.ts`), memory calls, held spans and the fold (`memory-slice.ts`), the cast register (`cast-slice.ts`) and scene pictures (`scene-slice.ts`). A slice imports only types from the store; the pure helpers they share at runtime live in leaf modules (`messages.ts`, `memory-span.ts`, `request.ts`, `shown-reply.ts`) |
 | Styling | Tailwind CSS 4 | CSS-first design tokens and utilities. Each colour palette defines every colour token once as a `light-dark()` pair, so the theme picks the scheme and `data-palette` on `<html>` (or on each half of a Settings swatch, beside that half's `color-scheme`, since the production build rewrites `light-dark()` into variables that resolve where a token is declared) only the colours; core's `PALETTES` lists them. The default, Tokyo Night (core's `DEFAULT_PALETTE`), needs no attribute: its block also carries `:root` and comes first, so every other palette overrides it by source order. Up to three custom palettes (`custom-1`..`custom-3`) are the same token set as hex pairs, which core's `customPaletteCss` writes as rules for both the server's `/api/palettes.css` and the browser's constructed stylesheet; the editor previews a draft the same way over the whole app, and core's `CONTRAST_FLOORS` are both the built-ins' test and the editor's warnings. Layout widths and container query thresholds are `--container-*` theme tokens; the three breakpoints (tablet, desktop, dock) are defined once in the theme, and the form-factor hook reads them from there; Session docks only past the dock breakpoint when the window also holds the story's readable width, the rail and the dock (their container and inset tokens), and is a sheet otherwise. Above full HD the root font size scales with the window's width and height, whichever allows less, to a quarter larger at 4K, so type, spacing and icons grow together. Corners, layers and type sizes are theme tokens too: `rounded-*` steps by role (written beside the radius tokens), named `--z-*` layers and the `text-*` scale; one `:focus-visible` outline draws keyboard focus, with `focus-ring-inset` (and the `row` utility) where a clip would cut it; field faces and the sheets' label grammar have one owner (`sheet/fields.ts`), and a unit test fails on an arbitrary corner, layer or type size, or an icon scaled off the set's drawn sizes |
-| Components | shadcn/ui on Base UI | Accessible primitives owned in the repo; the shadcn CLI runs on demand, not as a dependency. `components/ui/editor-shell.tsx` owns responsive dialog/drawer editors and their header, scrolling body and footer, also used by working popovers; close comes last, and footer actions stay outside the scroller and above the safe area. `app/Header.tsx` owns screen and sheet header frames, back controls, titles and action slots. `components/ui/row-layout.ts` owns collection, entry and diagnostic row layouts and separate action columns; `row` owns interaction and inset focus. `InlineStatus` in `app/NoticeCard.tsx` owns compact feedback and error lines, with optional adjacent actions. Menus scroll within the height their positioner finds. The AI Rework, Events and responsive editor phone sheets opt into Base UI's virtual keyboard handling, which keeps the focused field in view above a software keyboard. Every Find (the gallery, the lorebook library, a book's entries and the checklists) matches each word of the query anywhere in what it searches, ignoring case and accents, and every name order reads case and accents aside and numbers by value, in the reader's locale (`apps/web/src/lib/find.ts`) |
+| Components | shadcn/ui on Base UI | Accessible primitives owned in the repo; the shadcn CLI runs on demand, not as a dependency. `components/ui/editor-shell.tsx` owns responsive dialog/drawer editors and their header, scrolling body and footer, also used by working popovers; close comes last, and footer actions stay outside the scroller and above the safe area. `app/Header.tsx` owns screen and sheet header frames, back controls, titles and action slots. `components/ui/row-layout.ts` owns collection, entry and diagnostic row layouts and separate action columns; `row` owns interaction and inset focus. `InlineStatus` in `app/NoticeCard.tsx` owns compact feedback and error lines, with optional adjacent actions. Menus scroll within the height their positioner finds. The AI Rework, Events and responsive editor phone sheets opt into Base UI's virtual keyboard handling, which keeps the focused field in view above a software keyboard. Every Find (the gallery, the lorebook library, a book's entries and the checklists) matches each word of the query anywhere in what it searches, ignoring case and accents, and name sorting uses locale and numeric order (case and accents aside), with exact spelling breaking ties (`apps/web/src/lib/find.ts`) |
 | Chat UI | AI Elements, Streamdown, remark-breaks, remark-smartypants, micromark-extension-directive | Thread scroll owner (Conversation); streaming Markdown rendered inert, a single newline a line break, straight quotes, dashes and ellipses set as typographic ones; word-level fade-in while streaming. Highlights are text directives (only the text form of the directive syntax is parsed) named by core's `HIGHLIGHT_TONES`, rendered as `<span data-tone>` (the sanitizer admits that attribute with those values only), so assistive technology reads the words alone, every other text directive restored as written, and `:thought[words]` (core's `THOUGHT_MARK`) rendered as `<span data-voice="thought">`; a remend handler closes an open highlight or thought while it streams and holds back a cue still arriving (core's `opensCue`); after sanitizing, a rehype plugin sets apart a story paragraph's cue (core's `splitCue`) and quoted speech and marks character lines for CSS |
-| Motion | Native CSS and View Transitions; Motion 13 for presence, gestures and layout | `styles.css` owns every duration, curve, delay and stagger as tokens; script reads them as they apply (`app/motion-tokens.ts`) and keeps no copy, and a unit test fails on a raw motion time elsewhere. Base UI owns its surfaces' presence through public render state and starting and ending styles; retained closing popups receive native `inert`. Drawers and their backdrops close on `--duration-panel-out`; under reduced motion drawers transition opacity alone, with no animated travel, height or filter. Docked Session uses a measured Collapsible panel to resize its layout slot. `NoticeSlot`, the AI Rework docks (`rework/DockFrame.tsx`) and Events Undo use Motion's `AnimatePresence` and `useIsPresent` to retain outgoing content and make it inert immediately. Dwell and Undo deadlines remain domain timers, separate from animation completion. Normal motion folds these measured layout slots away; reduced motion holds their full size through the closing fade. Expansion has one owner: a native `details` with `interpolate-size` and discrete `content-visibility`, or a Base UI Collapsible panel on the same timing (`components/ui/disclosure.tsx`). Critical `NoticeSlot` uses synchronous lean `domAnimation`; drag and layout scopes keep the cached lazy `domMax` bundle through `MotionScope` and `LazyMotion`. The character gallery's order and tag filters apply inside `startTransition` with a transition type, so React's `<ViewTransition>` glides the cards; a search applies at once. The creator's states and the portrait viewer start their view transitions by hand, since their state lives in an external store or their element stays mounted; the creator's completion carries the `creator-complete` transition type, under which the old page fades out before the new one fades in while the named frame and heading glide beneath the header's own group, and the viewer's carries the `portrait-viewer` type, under which the portrait is the only named element, so no other named part of the page lifts above the veil or the travelling art; Motion's drag swipes a reply on touch and slides alternates, holding the previous height until the replacement has laid out, and its layout animation glides reordered greetings and prompt blocks (reorders apply at once, never inside a transition), never in `AnimatePresence`'s `popLayout` mode or its view helpers, which inject `<style>` elements. A sheet's header title rises in once the sheet's own title has scrolled out of view: an `IntersectionObserver` on the sheet's scroller, watching that title, sets an attribute that drives an interruptible timed transition, never a scroll-linked one, so it never rests half faded (Chromium's compositor `timeline-trigger` crashed the tab when a block expanded while focus scrolled the sheet). Streamdown's animate plugin tags newly streamed words with CSS variables and Ephemera's own keyframes fade them in. Activity (Lamplight) is one `styles.css` section: an inline SVG rim whose rects measure 100 along the frame, so its dashes lap any frame at one speed, animated through a registered custom property; a hairline pass; and the mark's drip, whose playback rate changes in place through the Web Animations API while anything is written, so the loop never restarts. The rim's closure and fade on a finished piece of work also run through the Web Animations API, from `components/lamplight.tsx` |
-| Extras | Own icon set, Geist, Marcellus, Atkinson Hyperlegible Next | Icons drawn for Ephemera, variable typeface, inscriptional capitals for the wordmark only, Atkinson Hyperlegible Next, a variable reading sans drawn for legibility with a true italic, for the character's prose only; notices are inline or float over the content column, never toasts. The mark (a crescent and its amber lamp) is plain SVG in `apps/web/brand`; the favicon in `apps/web/public` is a heavier small-size cut whose own `prefers-color-scheme` rule switches it to the dark palette (the interface draws the same cut as `MarkIcon`, and the brand's full cut where the mark is shown large), with ICO and touch icon fallbacks. Illustrations: ten engraved pieces in `apps/web/src/assets/illustrations`, each a night file (the lit lines) and a day file (the ink of a print), bundled as WebP and used as luminance masks (`mask-mode: luminance`) by one `Illustration` component (`components/illustration.tsx`) and the `illustration` utility in `styles.css`; the fill is palette roles only (reed lines by day; ink lines and a soft dusk glow at the lamp by night), so every built-in and custom palette recolours the art, and the `dark` variant picks the file, so only the shown scheme's file loads. Portrait tint (the Atmosphere setting, off by default; it also follows the creator's chosen portrait): the chat character's thumb drawn to a 24 by 36 canvas in the browser, a chroma-weighted OKLab hue from its colourful mid-light pixels (none when under 8 % are), and the surface tokens mixed in OKLCH toward that hue at their own lightness by a registered `--tint-mix` (at most 10 % light, 14 % dark, then scaled by the square of how much the pixels' hues agree) that fades in and out on the root; a neutral surface (chroma under 0.002) has no hue of its own to keep, so it takes the portrait's; held in component state, nothing persisted or sent |
-| Tracked changes | jsdiff (`diff`) 8 | AI Rework's word diffs in the browser: `diffWordsWithSpace` per change, whitespace kept, memoized and cleared with the review |
+| Motion | Native CSS and View Transitions; Motion 15 for presence, gestures and layout | `styles.css` owns every duration, curve, delay and stagger as tokens; script reads them as they apply (`app/motion-tokens.ts`) and keeps no copy, and a unit test fails on a raw motion time elsewhere. Base UI owns its surfaces' presence through public render state and starting and ending styles; retained closing popups receive native `inert`. Drawers and their backdrops close on `--duration-panel-out`; under reduced motion drawers transition opacity alone, with no animated travel, height or filter. Docked Session uses a measured Collapsible panel to resize its layout slot. `NoticeSlot`, the AI Rework docks (`rework/DockFrame.tsx`) and Events Undo use Motion's `AnimatePresence` and `useIsPresent` to retain outgoing content and make it inert immediately. Dwell and Undo deadlines remain domain timers, separate from animation completion. Normal motion folds these measured layout slots away; reduced motion holds their full size through the closing fade. Expansion has one owner: a native `details` with `interpolate-size` and discrete `content-visibility`, or a Base UI Collapsible panel on the same timing (`components/ui/disclosure.tsx`). Critical `NoticeSlot` uses synchronous lean `domAnimation`; drag and layout scopes keep the cached lazy `domMax` bundle through `MotionScope` and `LazyMotion`. The character gallery's order and tag filters apply inside `startTransition` with a transition type, so React's `<ViewTransition>` glides the cards; a search applies at once. The creator's states and the portrait viewer start their view transitions by hand, since their state lives in an external store or their element stays mounted; the creator's completion carries the `creator-complete` transition type, under which the old page fades out before the new one fades in while the named frame and heading glide beneath the header's own group, and the viewer's carries the `portrait-viewer` type, under which the portrait is the only named element, so no other named part of the page lifts above the veil or the travelling art; Motion's drag swipes a reply on touch and slides alternates, holding the previous height until the replacement has laid out, and its layout animation glides reordered greetings and prompt blocks (reorders apply at once, never inside a transition), never in `AnimatePresence`'s `popLayout` mode or its view helpers, which inject `<style>` elements. A sheet's header title rises in once the sheet's own title has scrolled out of view: an `IntersectionObserver` on the sheet's scroller, watching that title, sets an attribute that drives an interruptible timed transition, never a scroll-linked one, so it never rests half faded (Chromium's compositor `timeline-trigger` crashed the tab when a block expanded while focus scrolled the sheet). Streamdown's animate plugin tags newly streamed words with CSS variables and Ephemera's own keyframes fade them in. Activity (Lamplight) is one `styles.css` section: an inline SVG rim whose rects measure 100 along the frame, so its dashes lap any frame at one speed, animated through a registered custom property; a hairline pass; and the mark's drip, whose playback rate changes in place through the Web Animations API while anything is written, so the loop never restarts. The rim's closure and fade on a finished piece of work also run through the Web Animations API, from `components/lamplight.tsx` |
+| Extras | Own icon set, Geist, Marcellus, Atkinson Hyperlegible Next | Icons drawn for Ephemera, variable typeface, inscriptional capitals for the wordmark only, Atkinson Hyperlegible Next, a variable reading sans drawn for legibility with a true italic, for the character's prose only; notices are inline or float over the content column, never toasts. The mark (a crescent and its amber lamp) is plain SVG in `apps/web/brand`; the favicon in `apps/web/public` is a heavier small-size cut whose own `prefers-color-scheme` rule switches it to the dark palette (the interface draws the same cut as `MarkIcon`, and the brand's full cut where the mark is shown large), with ICO and touch icon fallbacks. Illustrations: ten engraved pieces in `apps/web/src/assets/illustrations`, each a night file (the lit lines) and a day file (the ink of a print), bundled as WebP and used as luminance masks (`mask-mode: luminance`) by one `Illustration` component (`components/illustration.tsx`) and the `illustration` utility in `styles.css`; the fill is palette roles only (reed lines by day; ink lines and a soft dusk glow at the lamp by night), so every built-in and custom palette recolours the art, and the `dark` variant picks the file, so only the shown scheme's file loads. Portrait tint (the Atmosphere setting, off by default; it also follows the creator's chosen portrait): the chat character's thumb drawn to a 24 by 36 canvas in the browser, a chroma-weighted OKLab hue from its colourful mid-light pixels (none when under 8 % are), and the surface tokens mixed in OKLCH toward that hue at their own lightness by a registered `--tint-mix` (at most 10 % light, 14 % dark, then scaled by the square of how much the pixels' hues agree) that fades in and out on the root; a neutral surface (chroma under 0.002) has no hue of its own to keep, so it takes the portrait's; thumbnail samples stay in the tab's query cache by portrait version, and the derived tint applies to the document root; nothing is persisted or sent |
+| Tracked changes | jsdiff (`diff`) 9 | AI Rework's word diffs in the browser: bounded, whitespace-preserving word diffs (`diffWordsWithSpace`), with direct insert/delete or passage rendering when diffing is unnecessary or exceeds its bound; results are memoized and cleared with the review |
 | Dates | dayjs with `utc`, `timezone`, `duration` and `relativeTime` | Date macros, UTC offsets and relative differences in `packages/core`; naive dates use the browser's zone, including DST. It reaches the browser in the shared API chunk |
 | API | Hono 4 with `@hono/bun`, Zod 4 | Validated routes, streaming, typed RPC client, static SPA |
 | LLM | AI SDK 7, `@ai-sdk/openai-compatible` | Streaming, abort, reasoning parts, provider quirks |
-| Storage | `bun:sqlite`, Drizzle ORM, `node:crypto` | One SQLite database per user, in memory while in use and encrypted at rest (§ Users and storage): characters, personas and their character bindings, prompt presets with their Author's Note (a nullable column; a row without one reads as the default) and sampler presets, library lorebooks (`lorebooks`: a name and the whole book in the embedded book's schema and limits, its compact JSON within the card limit, the book's own `name` mirroring the row's, and the counts the library lists, written with the book and brought up to date when the database opens, so listing never parses a book) and their links to characters (`character_lorebooks`: at most `LOREBOOK_LINKS`, 8, per character, each at a position; a link is appended after the last in one transaction, linking again changes nothing, unlinking leaves the others' positions, deleting either side removes the link, and duplicating a character copies its links), events (`events`: at most `EVENT_LIMITS.events`, 200, each a one-line text, a chance, a cooldown in replies, an on/off flag and a scope of all cards or chosen character ids and tags, the ids held without a reference so an unknown one matches nothing; definitions only, with no column for which event fired where), a character's memory (`memory_notebooks`: one row per character, keyed by it, with the on/off flag, the situation, relationships, facts and threads, and `opening`, the next chat's opening (at most `MEMORY_LIMITS.opening`, 600 characters, empty when there is none); a PATCH carries the notebook whole, and one without the notebook or the opening keeps the stored one; `memories`: at most `MEMORY_LIMITS.episodes`, 2,000, per character, each an episode or a chapter with a per-character `seq`, a title, a summary, cues, how many turns it covered, the chapter that absorbed it and a pinned flag; both cascade with their character, and neither has a column for the turns, the chat or the span a memory came from), characters' cast sheets (`cast_sheets`: one row per character, keyed by it and cascading with it, holding the card fingerprint it was read at, its entries' fixed records without any state, at most `CAST_LIMITS.sheetEntries`, 8, and a `revision` each write increments; a chat's register has no column), up to three custom palettes (`custom_palettes`: by slot 1 to 3, a name, the palette it started from, its colours and the base's by scheme, the roles set by hand; deleting the chosen one returns the setting to its built-in base, or Tokyo Night, the default, in the same transaction), the user's imported ComfyUI workflows (`workflows`: at most `WORKFLOW_LIMITS.workflows`, 24, each a name unique regardless of ASCII case, an image model family, the finalized API template with `{{prompt}}` in the prompt's place, its node count and a `revision`; deleting the one the settings choose returns them to the default workflow in the same transaction), one row of UI settings (theme, colour palette, model, image prompt model (null leaves each image prompt on its surface's default), chosen character and persona, default persona, chosen presets, context windows the owner set for models the provider reports none for, the owner's context limit per model, the ComfyUI address and workflow for card portraits, memory's model, effort and sizes, the cast calls' model and effort (null follows memory's), and `memoryOpening`, whether a new chat opens on the memory's opening, a column with SQL default true; references clear themselves when their target is deleted), and portraits of characters and personas in one table (each row belongs to exactly one owner and holds its dimensions, version and WebP thumbnail, and names the encrypted files under the user's folder that hold its PNG and its medium WebP), so an entity and its portrait row change in one transaction, and a portrait's file is durable before any database image that names it. One store per entity, each parsing its core schema on every write. Characters, personas, presets, lorebooks, events, notebooks, memories and workflows carry a `revision` that each update increments; a PATCH names the revision its sheet loaded, and a stale one is refused with 409 and the current revision, checked and written in one transaction, so a tab behind another never overwrites it unasked (the sheet offers Reload or Keep mine, which saves the tab's whole version). A stale PATCH that would change nothing, such as a retry after a lost answer, is answered as saved and writes nothing; after a save whose answer was lost, the sheet sends it again alone, as it was, before newer edits, so it learns the revision instead of meeting a false conflict. drizzle-kit runs on demand (`bun run db:generate`, from outside the workspace) to generate migrations; the server applies them when a user's database opens, with foreign keys off (Drizzle runs them in one transaction, where a migration's own `PRAGMA foreign_keys=OFF` does nothing, so a table rebuild would cascade), checks the result with `PRAGMA foreign_key_check` and only then turns enforcement on. A migration therefore never relies on a cascade. At start the server verifies migrations and the native data upgrade, then durably encrypts every changed database before listening; failure refuses startup. The deploy's pre-migration snapshot is the way back |
+| Storage | `bun:sqlite`, Drizzle ORM, `node:crypto` | One SQLite database per user, in memory while in use and encrypted at rest (§ Users and storage): characters, personas and their character bindings, prompt presets with their Author's Note (a nullable column; a row without one reads as the default) and sampler presets, library lorebooks (`lorebooks`: a name and the whole book in the embedded book's schema and limits, its compact JSON within the card limit, the book's own `name` mirroring the row's, and the counts the library lists, written with the book and brought up to date when the database opens, so listing never parses a book) and their links to characters (`character_lorebooks`: at most `LOREBOOK_LINKS`, 8, per character, each at a position; a link is appended after the last in one transaction, linking again changes nothing, unlinking leaves the others' positions, deleting either side removes the link, and duplicating a character copies its links), events (`events`: at most `EVENT_LIMITS.events`, 200, each a one-line text, a chance, a cooldown in replies, an on/off flag and a scope of all cards or chosen character ids and tags, the ids held without a reference so an unknown one matches nothing; definitions only, with no column for which event fired where), a character's memory (`memory_notebooks`: one row per character, keyed by it, with the on/off flag, situation, relationships, facts, threads and Cast lines, and `opening`, the next chat's opening (at most `MEMORY_LIMITS.opening`, 600 characters, empty when there is none); a PATCH carries the notebook whole, and one without the notebook or the opening keeps the stored one; `memories`: at most `MEMORY_LIMITS.episodes`, 2,000, per character, each an episode or a chapter with a per-character `seq`, a title, a summary, cues, how many turns it covered, the chapter that absorbed it and a pinned flag; both cascade with their character, and neither has a column for the turns, the chat or the span a memory came from), characters' cast sheets (`cast_sheets`: one row per character, keyed by it and cascading with it, holding the card fingerprint it was read at, its entries' fixed records without any state, at most `CAST_LIMITS.sheetEntries`, 8, and a `revision` each write increments; a chat's register has no column), up to three custom palettes (`custom_palettes`: by slot 1 to 3, a name, the palette it started from, its colours and the base's by scheme, the roles set by hand; deleting the chosen one returns the setting to its built-in base, or Tokyo Night, the default, in the same transaction), the user's imported ComfyUI workflows (`workflows`: at most `WORKFLOW_LIMITS.workflows`, 24, each a name unique regardless of ASCII case, an image model family, the finalized API template with `{{prompt}}` in the prompt's place, its node count and a `revision`; deleting the one the settings choose returns them to the default workflow in the same transaction), one row of UI settings (theme, colour palette, model, image prompt model (null leaves each image prompt on its surface's default), chosen character and persona, default persona, chosen presets, context windows the owner set for models the provider reports none for, the owner's context limit per model, the ComfyUI address and workflow for card portraits, memory's model, effort and sizes, the cast calls' model and effort (null follows memory's), and `memoryOpening`, whether a new chat opens on the memory's opening, a column with SQL default true; references clear themselves when their target is deleted), and portraits of characters and personas in one table (each row belongs to exactly one owner and holds its dimensions, version and WebP thumbnail, and names the encrypted files under the user's folder that hold its PNG and its medium WebP), so an entity and its portrait row change in one transaction, and a portrait's file is durable before any database image that names it. One store per entity, each parsing its core schema on every write. Characters, personas, presets, lorebooks, events, notebooks, memories and workflows carry a `revision` that each update increments; a PATCH names the revision its sheet loaded, and a stale one is refused with 409 and the current revision, checked and written in one transaction, so a tab behind another never overwrites it unasked (the sheet offers Reload or Keep mine, which writes the tab's version, or the pending change for workflow edits, at the current revision). A stale PATCH that would change nothing, such as a retry after a lost answer, is answered as saved and writes nothing; after a save whose answer was lost, the sheet sends it again alone, as it was, before newer edits, so it learns the revision instead of meeting a false conflict. `bun run db:generate` runs from the workspace root and its wrapper runs drizzle-kit in a temporary directory to generate migrations; the server applies them when a user's database opens, with foreign keys off (Drizzle runs them in one transaction, where a migration's own `PRAGMA foreign_keys=OFF` does nothing, so a table rebuild would cascade), checks the result with `PRAGMA foreign_key_check` and only then turns enforcement on. A migration therefore never relies on a cascade. See Users and storage for startup verification and snapshot recovery |
 | Cards | Own PNG chunk walker, own Zod schemas | Native character JSON uses a strict versioned envelope. Native PNG reads and writes one base64 `ephemera` text chunk. Import-only readers accept foreign V2/V3 `ccv3` then `chara` chunks. Native data takes precedence; duplicates, unsupported versions, mixed shapes and malformed native markers fail closed. Recognized foreign fields become typed camelCase data and unknown metadata is dropped with an import report. Import fits lorebook keywords, names and tags to their limits. Compact serialization and UTF-8 limits live in `packages/core`. The bounded PNG walker strips compressed text before portrait decoding and validates at most one ICC profile within a 1 MiB inflation limit; portrait output strips metadata |
 | Images | sharp | Portraits: only the PNG, JPEG and WebP loaders unblocked, header-checked pixel cap, re-encoded to PNG plus two WebPs (a thumbnail inside 256 x 384 and a medium covering 768 x 1152, neither enlarged, their boxes in core's `PORTRAIT_RENDITIONS`; a leaf asks for `?size=medium` when the thumbnail has fewer pixels than it draws, `portraits/Portrait.tsx`), metadata stripped; a JPEG vision copy for model calls; prebuilt for linux-arm64. A portrait upload or a card import takes one of two turns across all users before its body is read (`uploadTurn`, `routes.ts`), so a burst waits in line instead of buffering and decoding side by side |
-| Lorebook keys | re2js, `Intl.Segmenter` | A character book's regex keys run only on re2js, a linear-time RE2 port, never on the native `RegExp` (card patterns are untrusted; JavaScriptCore's backtracking limit answers "no match" instead of failing). Plain keys match with `includes`; whole words by `Intl.Segmenter` boundaries or punctuation beside the key, so scripts without spaces and possessives work. Every assembly's scan has a deterministic work bound, and entry text is filled and counted only up to the budget's cutoff, within a per-assembly allowance; entries past either are reported, not scanned. A request assembles at most `MEMORY_LIMITS.held` plus three times (Memory, step 9), each attempt with its own bounds so a fold never changes which entries activate. Secondary keys match on the same rules; recursive passes test each key against each chat or entry text once, charged to the same bound, and entries a bound kept a pass from reaching are reported unscanned. An entry's sparse native settings are read and written through one core owner (`entrySettings` and `withEntrySettings` in `lorebook/settings.ts`), and timed effects by another (`lorebook/timed.ts`), whose per-chat state names entries by their library book (absent for the book in the card), their index inside it and a digest of the entry (`Bun.hash`, injected by the server) so an edited entry loses its effect and an effect never moves to another book. re2js reaches the browser only in the lorebook editor's chunks, where the editor flags keys that never match |
+| Lorebook keys | re2js, `Intl.Segmenter` | A character book's regex keys run only on re2js, a linear-time RE2 port, never on the native `RegExp` (card patterns are untrusted; JavaScriptCore's backtracking limit answers "no match" instead of failing). Plain keys match with `includes`; whole words by `Intl.Segmenter` boundaries or punctuation beside the key, so scripts without spaces and possessives work. Every assembly's scan has a deterministic work bound, and entry text is filled and counted only up to the budget's cutoff, within a per-assembly allowance; entries past either are reported, not scanned. A request assembles at most `MEMORY_LIMITS.held` plus three times (Memory, step 9), each attempt with fresh bounds and the remaining history. Secondary keys match on the same rules; recursive passes test each key against each chat or entry text once, charged to the same bound, and entries a bound kept a pass from reaching are reported unscanned. An entry's sparse native settings are read and written through one core owner (`entrySettings` and `withEntrySettings` in `lorebook/settings.ts`), and timed effects by another (`lorebook/timed.ts`), whose per-chat state names entries by their library book (absent for the book in the card), their index inside it and a digest of the entry (`Bun.hash`, injected by the server) so an edited entry loses its effect and an effect never moves to another book. re2js reaches the browser only in the lorebook editor's chunks, where the editor flags keys that never match |
 | Evidence quotes | approx-string-match | The cast keeper's near-exact evidence quotes (Cast register, step 4): an approximate substring search by Myers' bit-parallel algorithm, run over words by giving each of the quote's words one symbol. Pure, without dependencies; it reaches the browser with core's cast module |
-| Tokens | gpt-tokenizer (server only) | Budget estimates against the context in use: each model's window as the upstream catalog reports it (or as the owner set it for a model it reports none for), capped by the owner's limit for that model (131,072 tokens unless set; `effectiveWindow` in `packages/core` is the one place the two meet), less the reply length and no margin, calibrated per model from streamed usage. History is trimmed in blocks, whose boundaries a byte estimate places (four UTF-8 bytes a token), so history left out is never tokenized; selection counts native messages and the reply primer. The final wire estimate counts each message's role and text, plus the global primer; the tokenizer's merge cache is off, and a request's fit attempts reuse counts by text only within that request, so no counted text outlives it |
+| Tokens | gpt-tokenizer (server only) | Budget estimates against the context in use: each model's window as the upstream catalog reports it (or as the owner set it for a model it reports none for), capped by the owner's limit for that model (131,072 tokens unless set; `effectiveWindow` in `packages/core` is the one place the two meet), less the reply length and no margin, calibrated per model from streamed usage. History is trimmed in blocks, whose boundaries a byte estimate places (four UTF-8 bytes a token), so finding block boundaries needs no tokenization; selection counts backward through the first turn that does not fit, counting native messages and the reply primer. The final wire estimate counts each message's role and text, plus the global primer; the tokenizer's merge cache is off, and a request's fit attempts reuse counts by text only within that request, so no counted text outlives it. The server counts text in 1,024 UTF-16-unit pieces to bound work on long unbroken strings; a piece boundary can change the estimate. Without an explicit reply length, reserve the smaller of 4,096 tokens and a quarter of the window. Calibration starts at 1 and clamps the reported-to-estimated ratio to 0.5 to 2. Samples need at least 1,024 uncalibrated estimated input tokens. Each user instance tracks at most 1,000 models |
 | Quality | TypeScript 7, Biome 2, Vitest 5, Playwright | Types, lint and format, unit tests, browser flows and the retention test matrix |
 
 ### Editor arrival and navigation
@@ -87,8 +88,9 @@ Major versions are architectural choices; exact versions live in
 `sheet/fields.ts` owns boxed, single-line, compact, title, request and open
 prose faces, their shared focus treatment, review passages and heading and
 label roles. A text limit counts characters (code points, core's
-`textLength`), the unit the schemas count. `charLimit` (`lib/text.ts`) gives
-a field the `maxLength` of the text it holds, in UTF-16 units, and fits an
+`textLength`), the unit the schemas count. `charLimit` (`lib/text.ts`) sets
+native `maxLength` to the code-point limit plus one UTF-16 unit for each
+surrogate pair already in the field, and fits an
 edit past the limit by cutting what the edit put in, before the field's own
 `onChange` reads it; the field wrappers and every bounded input use it. `sheet/FieldFeedback.tsx` gives authoring fields their own save
 state through the sheet's context; an edited field keeps its Saved note
@@ -108,10 +110,10 @@ Character tiles use the portrait and full-width name as the Chat target,
 with Edit always visible beside a reserved two-line metadata row below.
 Persona tiles show wrapping metadata only when present, without reserved
 caption height; Make default follows the name and metadata. The phone navigation
-sheet includes theme and Appearance controls. In chat, Memory is a direct
-header action and More holds Events, Prompt and Clear chat; Events opens
-`chat/EventsSheet.tsx`, reusing `events/EventsSection.tsx` in a side sheet or
-phone bottom sheet. Links open the same Events list in chat or Lorebooks.
+sheet includes theme and Appearance controls. Events (and New event on phones)
+opens `chat/EventsSheet.tsx` in a side sheet or phone bottom sheet, sharing
+`events/EventsSection.tsx` with Lorebooks. See PRODUCT.md for the chat header
+actions. Links open the same Events list in chat or Lorebooks.
 Closed event summaries show up to two lines; open summaries truncate to one
 line so typing does not move the editor below. The event editor leads with
 the instruction and folds timing and scope under Advanced. Character lorebook
@@ -125,10 +127,8 @@ reed at rest, ember on enabled hover or keyboard focus, with the existing
 focus ring. Native and focusable disabled controls retain disabled colours.
 The bordered danger role remains for actions that cannot be undone.
 
-Memory keeps its title and the character's name in the header; phones fold
-the switch's longer explanation under What memory keeps. `MemorySwitch`
-owns the state line and explanation on both surfaces; the character sheet
-folds the explanation at every width. The loaded Memory book latches Sections
+`MemorySwitch` supplies the state line and explanation to the Memory screen
+and character sheet. The loaded Memory book latches Sections
 eligibility for the visit; current memory-off state hides the menu. The trigger's
 visible Sections text also supplies its accessible name.
 `memory/Sections.tsx` owns its typed reading order and resolves current target
@@ -195,14 +195,11 @@ restores the tail or reading offset, respects newer upward input or an
 explicit rejoin, and returns focus only when Undo owned it. A refused Undo
 keeps the bookmark and leaves scroll and focus alone; the bookmark is never
 stored with the chat.
-`portraits/Portrait.tsx` retains the decoded image until its replacement
-decodes, including across sign-in renewal, and supplies an unavailable face
-instead of a broken image. A leaf draws the smallest WebP that has its
-device pixels (`portraits/fit.ts`): measured before its first paint and again
-when its size, the screen's density or zoom changes, it takes the medium
-where the thumbnail falls short, also for art of other proportions than 2:3,
-and never trades back down. Gallery tiles load lazily; the chat's portrait
-loads at once on every form factor.
+`portraits/Portrait.tsx` holds the decoded image through replacement and
+sign-in renewal. `portraits/fit.ts` measures the leaf before first paint and
+on size, density or zoom changes, upgrading from thumbnail to medium when
+needed (including non-2:3 art) and never trading back down. Gallery tiles load
+lazily and chat portraits eagerly. See Images for rendition sizes.
 
 ## Generation flow
 
@@ -221,15 +218,15 @@ loads at once on every form factor.
    override when Session sets one (`reasoningEffort`; previews carry it
    too), and the chat's cache affinity id (`cacheKey`, a UUID; previews
    carry none).
-   Model limits come from the upstream's model catalog. The server asks
-   `/v1/models?client_version=&detailed=true` first (CLIProxyAPI reads
-   `client_version` and answers its rich catalog, `{models:[{slug}]}`;
-   providers that read `detailed=true` add each model's limits; other
-   providers ignore both), and on a 4xx or a body that is no catalog asks
-   the plain `/v1/models` once within the same 8-second budget. A body
-   that stops arriving is the upstream failing, so nothing more is asked;
-   neither request follows a redirect; and a plain list never replaces a
-   rich catalog already held, also when two loads overlap. Core's
+   Model limits come from the upstream's model catalog. The server asks the
+   configured base URL for `/models?client_version=&detailed=true` first
+   (CLIProxyAPI reads `client_version` and answers its rich catalog,
+   `{models:[{slug}]}`; providers that read `detailed=true` add each
+   model's limits; other providers ignore both). A 4xx or invalid catalog
+   permits one plain `/models` request within the shared eight-second
+   deadline, unless a rich catalog is already cached. Redirects and
+   interrupted bodies fail without fallback, and a plain response cannot
+   overwrite a concurrently cached rich one. Core's
    `modelsFromCatalog` reads three envelopes, `{models:[...]}`,
    `{data:[...]}` and a bare array, preferring `models` when a body has
    both, and is the one place that knows each provider's field names. Each
@@ -243,13 +240,19 @@ loads at once on every form factor.
    `input_modalities`, `architecture.input_modalities`,
    `capabilities.vision` or a `vision` tag in `metadata.tags`; reasoning
    levels from `supported_reasoning_levels`, `effort.supported_levels`,
-   `reasoning.supported_efforts` or `capabilities.reasoning_effort`, with
-   `capabilities.reasoning: false` meaning none. Anything else reads as not
-   reported, and a body that is no catalog is invalid. Both requests log
+   `reasoning.supported_efforts`, `reasoning_efforts` or
+   `capabilities.reasoning_effort`, in order; with no list,
+   `capabilities.reasoning: false` means no efforts, otherwise support is
+   unknown. Anything else reads as not reported, and an unrecognized
+   envelope is invalid. Catalog reads are bounded to 8 MiB and 2,000
+   entries per accepted list; valid, visible models are sorted by ID, with
+   the first valid, visible entry for each ID winning. Both requests log
    operational fields only (`upstream.models` with status or error class)
-   and carry no `Authorization` header when no key is configured. The
-   server keeps the last catalog for a minute, and requests arriving
-   together share one refresh; it is model metadata, not chat content. A
+   and carry no `Authorization` header when no key is configured. Generation
+   reuses model metadata for one minute, shares pending refreshes and falls
+   back to the last successful catalog if a refresh fails (it is model
+   metadata, not chat content); the model-list endpoint loads fresh
+   metadata. A
    request whose client left while the catalog loaded is not assembled.
    For a model CLIProxyAPI has no registry metadata for, its catalog clones
    a template entry (v8.0.32: a 272k window, image input and efforts low to
@@ -315,9 +318,9 @@ loads at once on every form factor.
    prompt part as chat content, with the next timed state.
    Events (`packages/core/src/events/`) roll only for a reply that is sent,
    first send, swipe or regenerate, and only with a character: the server
-   reads the requester's events and keeps those that are on and whose
-   scope takes in the character (all cards, its id, or any tag its card
-   carries, matched exactly). The carried state is read against the
+   retains valid firing records for in-scope events, including disabled
+   ones, while only enabled events roll; scope matches all cards, a
+   character id or any whole card tag regardless of case. The carried state is read against the
    request's history: a record of another character, a deleted event or one
    out of scope is dropped, a record whose turn in the history is not an
    assistant reply (the reply it fired on is being regenerated, was
@@ -339,17 +342,17 @@ loads at once on every form factor.
    the standing records and adds one for the event only when the assembled
    prompt carries it, at the request's history length; it travels in the
    prompt part beside the timed lorebook state, left out when it holds no
-   record, which the store reads as no state. Continue and impersonate
-   roll nothing and return the carried state as it came; a preview draws no
-   random number for events and returns it unchanged too; a reply without
-   a character carries none. A request refused before its prompt is
+   record, which the store reads as no state. Continue, impersonate and
+   previews skip the event roll; their carried records still move with the
+   selected fold, and records outside live history are dropped without
+   memory state. A sent reply without a character returns no event state. A request refused before its prompt is
    delivered commits nothing.
    History that does not fit is left
    out a block at a time: a block holds an eighth of the prompt budget
    (`HISTORY_BLOCK_SHARE`), sized once per request so post-processing
    retries never move it. Boundaries run from the chat's start and are
-   placed by a byte estimate of the older turns alone (role, name and
-   content, four UTF-8 bytes a token), so a growing fixed block, a
+   placed by a byte estimate of the older turns alone (assembled role and
+   content, estimated at four UTF-8 bytes per token), so a growing fixed block, a
    calibration change, the draft or reasoning dropping off a newer reply
    moves none of them. The block size follows the prompt budget, so a new
    reply length in the sampler preset or a new context limit resizes the
@@ -378,7 +381,11 @@ loads at once on every form factor.
    lorebook delivery state. This bounded search does not prove feasibility
    for every intermediate selection under arbitrary nonmonotonic token
    counters. The inspected prompt's `trimming` says which happened
-   (`exact`, `blocks`, `blocks-fallback`).
+   (`exact`, `blocks`, `blocks-fallback`). Token selection counts native blocks
+   and history before provider role processing, so in-chat placement changes
+   message order, not their separate costs. Token fitting checks the final wire
+   cost separately because joining messages can increase their token count.
+   Both passes reuse request-local counts and preserve inspector provenance.
 3. AI SDK `streamText` calls the upstream through `upstream.ts`, the one
    owner of every model call (the provider, call settings, effort, cache
    key, retries, error logging and codes), with streamed usage enabled
@@ -417,58 +424,64 @@ loads at once on every form factor.
    `include_usage` gets it once more without `stream_options`; once that
    succeeds, the provider's `transformRequestBody` leaves the field out
    until the server restarts, the upstream logs
-   `upstream.stream_usage_off` once, and streamed calls report no usage.
+   `upstream.stream_usage_off` once and stops requesting streamed usage.
    One call drops each field at most once. An error that names none of
    the fields the call sent is not retried. `EPHEMERA_UPSTREAM_SESSION_CACHE`
    (`on` unless set to `off`) switches both off from the start; the key is
-   then left out of every call (`Upstream.settings`). A call
-   the provider answers with 408, 409, 429 or 5xx before any output is
-   retried twice by the AI SDK, after the provider's `Retry-After` (up to
-   60 s) or a backoff of 2 s then 4 s; the request's deadline ends any
-   wait. A provider that refused the sign-in or holds none that works ends
-   the stream with the error text `upstream_signed_out` and no wait, and
-   the reply says to check the provider's key or login: a 401, or any
-   status whose JSON error body has the `code`
+   then left out of every call (`Upstream.settings`). Before output, the AI
+   SDK retries 408, 409, 429 and 5xx twice; it honors `retry-after-ms` or
+   `Retry-After` below 60 seconds, otherwise waits 2 s then 4 s, subject to
+   the request's deadline. A 401 or recognized authentication error body
+   maps to `upstream_signed_out` without a suggested retry delay (a
+   retryable status may already have incurred SDK waits), and the reply
+   says to check the provider's key or login: any status whose JSON error
+   body has the `code`
    `upstream_authentication_required`, `auth_unavailable` or
    `auth_not_found`, or a `message` starting `auth_unavailable:` or
    `auth_not_found:` (CLIProxyAPI's answers when no credential is usable;
    `callFailure` in `upstream.ts` keeps only the verdict, never the body).
-   Another 429 or 503 after the retries ends it with `upstream_busy`, every
-   other failure with `generation_failed`, and the reply says the model is
-   busy. Every model call's route names the same two codes. The AI SDK's
+   A remaining 429 or 503 ends it with `upstream_busy` and displays the
+   busy note; other provider failures end it with `generation_failed` and
+   display a failure or partial-reply message. Every model call's route names the same two codes. The AI SDK's
    warnings are logged as `ai.warning` with the model, the warning's type
    and its feature or setting, never its message or details. The finish
    part's metadata carries the counts the provider reported, read by
    `reportedUsage` in `usage.ts` as every call's are: the model's
    `inputTokens`, and its `cachedTokens`, `outputTokens` and
-   `reasoningTokens` when the provider gives them; a reply without
-   `inputTokens` carries none and calibrates nothing. The response is an AI SDK UI message stream whose first
-   part carries the exact assembled prompt, its mode and the preset's
-   continue postfix; reasoning streams as its own parts. The server aborts upstream when
+   `reasoningTokens` when the provider gives them. Finish metadata and
+   calibration require a reported `inputTokens`; the separate `data-usage`
+   receipt carries any reported counters, including output-only usage (see
+   Usage accounting). The response is an AI SDK UI message stream that
+   begins with a `start` part, then a transient `data-prompt` part carrying
+   the exact assembled prompt and its mode; reasoning streams as its own
+   parts. The server aborts upstream when
    the client disconnects and releases all request data when the stream
    ends. While the stream is open the AI SDK writes an SSE comment frame
    (`: keep-alive`, no content) after every 20 s without a part
    (`keepAliveMs`), because Cloudflare ends a response after 125 s without
    bytes and a model can reason silently for longer; the client's
-   event-stream parser skips comments. A frame is skipped while the client
-   is not reading, and the request's deadline errors the stream, releasing
-   what it queued (`keepalive.ts`).
+   event-stream parser skips comments. A stalled reader queues no
+   keepalives and errors immediately at the request's deadline, releasing
+   what it queued; a draining reader gets up to five seconds to receive
+   the closing abort part (`keepalive.ts`).
 4. The web app reads the stream into the Zustand chat store, accepting parts
    only for the current session epoch. The store owns alternate replies,
    each with its reasoning, which is shown. A request carries only the
    reasoning the prompt preset's Add to Prompts sends back, for its latest
    replies (every reply's while the preset is not yet known), and the server
    adds exactly that to the prompt. `useChat` is not used because regenerate
-   would replace swipes. A continuation is
-   joined to its reply with the postfix from step 3; an impersonation fills
+   would replace swipes. The store joins a continuation with core's
+   `joinContinuation`, which removes a full echo and supplies spacing when
+   needed; an impersonation fills
    the composer's draft. The inspector's "last sent" view shows the prompt
    from step 3, so it is exact, with the model's count and `cachedTokens`
    once the reply finishes, and what it wrote and how much of that was
    reasoning, as given; a reasoning share of 0, which most providers
    report for none, is left out. The store keeps the timed lorebook state and
    the events state from a generation's prompt part beside the session
-   epoch, alongside local/global macro state; a preview never changes any
-   of them, and Clear, a reload and `pagehide` empty them with the chat.
+   epoch, alongside local/global macro state; a preview commits no model
+   output or macro changes, though building an oversized preview can fold a
+   held span locally and shift the existing timed and event records, and Clear, a reload and `pagehide` empty them with the chat.
    Deleting one message drops the record of an event that fired on it and
    moves later records down by one; deleting a message and everything after
    it drops the records from there on.
@@ -482,7 +495,7 @@ loads at once on every form factor.
    event pool draws and edits made in between can make it differ from what
    is later sent, and it never rolls events, so the UI labels it a preview.
    For the same model, the inspector compares the preview with the last
-   prompt sent on render, message by message on role, name and content,
+   prompt sent on render, message by message on role and content,
    and marks the first difference with a rule; the tokens shared before
    it, prorated within the differing message, are an estimate of the most
    the provider's prompt cache could serve. Nothing of it is kept.
@@ -540,10 +553,11 @@ assistant turns may carry that field. `scanTextOf` falls back to `content`
 for legacy turns and removes highlight and thought markup; recursive
 lorebook entry scanning uses the same normalization, so keys match the words
 rather than directive names.
-Unmarked legacy turns stay literal. Token fitting and retries
-reuse the filled assembly and never repeat macro effects. Each expansion is
-bounded, with separate 32 Mi-character aggregate macro-output and history
-bounds. One foreground action also shares a 32 Mi-unit macro-work bound
+Unmarked legacy turns stay literal. Token-selection trials reuse one filled
+assembly. A memory fold or fallback assembles afresh from request state and
+rewinds the random draws; only the chosen prompt returns macro state. Each
+expansion is bounded, with separate aggregate macro-output and history limits
+of 32 Mi UTF-16 code units each. One foreground action also shares a 32 Mi-unit macro-work bound
 across field preparation, prompt assembly, entry bodies and generated history,
 including intermediate indexed JSON and a weighted charge per variable each
 time a substitution or card field recounts the macro state. Lorebook key
@@ -552,13 +566,9 @@ exhaustion preserves candidates already found while body exhaustion leaves
 remaining candidates unscanned.
 Both also charge the action's shared bound. A greeting batch prepares the
 card's field context once, shares that bound across isolated candidates, keeps
-completed choices and stops on exhaustion. Background prompt recounts are
-intentionally absent (PRODUCT.md § Prompt and lorebook behavior).
-
-Token selection counts native blocks and history before provider role processing.
-In-chat placement changes order, not those separate costs. The final wire cost is
-checked independently because joins can increase token counts. Both passes reuse
-request-local counts and preserve inspector provenance.
+completed choices and stops on exhaustion. Debounced previews evaluate a copy
+of macro state and never advance the chat's variables (PRODUCT.md § Prompt and
+lorebook behavior).
 
 ## Memory
 
@@ -603,7 +613,10 @@ replay carries it.
    `memoryKeepTurns` and estimates their shown text with `estimateTokens`
    (four UTF-8 bytes a token, the estimate block trimming uses). At
    `memorySpanTokens` or more, and at least two turns with text, it calls
-   once; Remember now skips the size. A new span (`spanToRemember`, for the
+   once; Remember now skips the size. A lost answer retries its attempt.
+   After `memory_failed`, `upstream_busy`, `upstream_signed_out`, `timeout`
+   or `memory_off`, the next eligible reply may try again if memory is on.
+   Other confirmed refusals wait for Try again. A new span (`spanToRemember`, for the
    call and the screen alike) ends at its last turn with text: trailing
    messages no turn comes from (a blank slot waiting for a sign-in, a
    failed or empty reply) stay outside it and open; a lost answer's span
@@ -621,15 +634,11 @@ replay carries it.
    store subscription after the change is whole, while it is still the one
    waiting in the same chat, nothing else runs or loads, and the session is
    back with its saves ended. A reply a memory holds stays as it was. An
-   open message edit in the span (`editHolds` over
-   `spanToRemember`, a lost answer's own span on a retry) holds the call
-   before anything locks or goes out, so an unsaved correction is never
-   remembered as it was nor locked away: Remember now says why it waits,
-   and an automatic call held so is asked for again, from the same
-   subscription, whenever the open edit closes or changes (saved,
-   cancelled, deleted, ended by a swipe, Replace or Continue, or another
-   opened); another edit in the span holds it again, and once a reply is
-   streaming its settling asks instead. The ending (`rememberEnding`, offered by Clear's dialog and the
+   open edit inside the candidate span (`editHolds`), including a lost
+   attempt's span, prevents any lock or call so an unsaved correction is
+   neither remembered as it was nor locked away. Remember now explains the
+   hold. Automatic calls recheck when the open edit changes, unless a reply
+   is streaming, in which case its settling asks instead. The ending (`rememberEnding`, offered by Clear's dialog and the
    start-chat dialog while memory is on and a turn or more is
    unremembered) is the same call with no turn kept out, no size and a
    single turn enough (the remember route takes one turn or more). It
@@ -656,10 +665,9 @@ replay carries it.
    carries the character, persona, model, effort, the span as turns
    in their shown text (reasoning left out, macros already filled), this
    chat's folded episode ids in order (`episodes`), the ids of the
-   memories it holds (`held`) and an attempt id. The effort goes as the model offers it
-   (`effortFor`, as every creator call narrows it: one it lacks as the
-   nearest lower one it offers, the model default with nothing lower),
-   to both calls. Every reader of a chat's episode ids (this route, its
+   memories it holds (`held`) and an attempt id. The episode and chapter
+   calls share the model target and effort selected by `effortFor` (see
+   Generation flow). Every reader of a chat's episode ids (this route, its
    replay and prompt assembly) reconciles them with the book by one core
    rule (`reconcileRecap`): ids that still exist, a member a chapter
    absorbed replaced by its outermost chapter, in order, each once. Before
@@ -733,8 +741,8 @@ replay carries it.
    the chat has none),
    and the span as `Name: text` lines, each section in its own tag
    (`<canon>`, `<notebook>`, `<earlier_memories>`, `<span>`), and ends with
-   one line restating the task. Canon (core `memoryCanon`) is what
-   every reply already sends: the card's description and the persona's description (`Persona (name):`) with
+   one line restating the task. Canon (core `memoryCanon`) builds reference
+   material for the archivist from the card's description and the persona's description (`Persona (name):`) with
    `{{char}}` and `{{user}}` filled as names, and the entries
    of the card's book and its linked books that are constant or whose keys
    the whole span matches, found by the lorebook's own activation with
@@ -746,15 +754,15 @@ replay carries it.
    It carries effective anchors and voice/goals/knowledge continuity, without
    scene ids, aliases, roles, volatile or hidden state. The archivist reads it as
    context that may lag, never as a direct persistence write. Only the
-   validated memory answer can change the notebook. The answer is read by core's
-   `repairObject`: the last
-   balanced `{ … }` block that parses and validates, so a draft before the
-   final object or a stray brace in prose costs nothing (blocks inside one
-   that parsed are not candidates), and, when none validates, the answer's
-   first object with the one or two closing braces it lacks appended (never
-   an answer cut off inside a value), each brought within `MEMORY_LIMITS` by
-   core's clamp (strings cut at a word break, lists sliced, blank lines
-   and unknown keys dropped) before the strict parse. An answer that ends
+   validated memory answer can change the notebook. Core's `repairObject`
+   keeps the last candidate that parses and validates within a scan budget
+   of eight times the answer length; a parsed object owns its nested
+   objects. If none validates, the first object may be repaired with up to
+   two closing delimiters (never an answer cut off inside a value). Before
+   validation, the clamp brings values within `MEMORY_LIMITS`: it removes
+   unknown keys and blank lines, caps lists and trims long prose in UTF-16
+   units, preferring a word break and preserving complete placeholders and
+   surrogate pairs. An answer that ends
    at its output limit (`length`) is unusable even when it parses; an
    unusable answer runs the call a second time, then answers
    `memory_failed`. A failed call is
@@ -765,10 +773,11 @@ replay carries it.
    follows the same protocol with its own instructions, schema and clamp;
    its message carries canon matched against the members, the notebook as
    already kept, and the members, a chapter among them marked as such, in
-   `<canon>`, `<notebook>` and `<memories>`. A chapter's summary has its
-   own bound (core `chapterRoom`): a quarter of the recap budget it lives
-   in, four characters a token, within an episode's 4,000 characters and
-   `MEMORY_LIMITS.chapterSummary`, and its instructions state it.
+   `<canon>`, `<notebook>` and `<memories>`. A chapter's summary has its own
+   bound (core `chapterRoom`): a quarter of the recap budget it lives in, four
+   characters a token, within `MEMORY_LIMITS.summary` and
+   `MEMORY_LIMITS.chapterSummary` (both 4,000 now, so the room is 4,000), and
+   its instructions state it.
    A summary past it is not cut: the second call, when the window holds
    it, follows the answer with a correction asking for the same object
    compressed to the bound. Only a correction that overshoots too, or one
@@ -796,12 +805,13 @@ replay carries it.
    roll-up after the episode and notebook commit, is logged by class and leaves
    that committed success with its call accounting. Replaying the attempt returns
    that success without writing another episode; the next memory may try roll-up
-   again. Memory forgotten or turned
-   off during the chapter call writes no chapter, and the episode already
-   written is still the answer. The recap budget (core `recapBudget`) is
-   the memory blocks' 12% of the call's window, less the notebook's
-   estimate and a quarter left to recall, never under 1,000 tokens;
-   Settings' `memoryRecapTokens`, null (Automatic) by default, caps it.
+   again. Turning memory off or forgetting it during the chapter call
+   cancels the chapter write. The answer includes the committed episode
+   only while it still exists; Forget everything removes it and the request
+   answers `memory_off`. `recapBudget` sets aside a quarter of memory's 12%
+   window share for recall, then subtracts the estimated situation,
+   relationships, facts and threads. The result has a 1,000-token floor and
+   an optional `memoryRecapTokens` cap (Automatic by default).
    Held memories, the new one among them, are never members: their turns
    are still sent, and a fold brings them into the recap first, so roll-up
    lags the folds by one call while the story block's share keeps it
@@ -810,25 +820,25 @@ replay carries it.
    no chapter holds, in story order (core `bookStory`), but the chat's own
    (its folded and held ones and the new one), so a long story told across
    many chats keeps fitting, its oldest part merged again and again.
-   Members whose chapter call would leave less than the reply's reserve
-   are halved, oldest kept, two at least, until it fits, so a long book
-   in a small window still condenses a part on every call. The server
+   If chapter input leaves too little reply room, it tries the oldest half
+   of the proposed members, down to two. If two still do not fit, it keeps
+   the new episode and skips the chapter. The server
    knows only the requesting chat's memories, so a book roll-up may take
    another open chat's; that chat then tells the chapter in their place.
    One call writes at most one chapter. The answer carries the episode, the
-   notebook, the chat's folded list (`recapAfter`: the reconciled list, a
-   recap's chapter first in place of its members, never the book's,
-   without the new episode, which joins the held spans) and the chapter,
-   if any. A request without `held`, from a tab
-   built before held memories, folds its span at once, so its list ends
-   with the new episode.
+   notebook, the folded `recap` and any chapter. `recapAfter` reconciles
+   the supplied IDs and substitutes a chat chapter for its members (a book
+   chapter stays outside the recap); the new episode joins the tab's held
+   spans. Requests must supply `held`, even when empty.
 6. **Idempotent attempts.** The instance reserves each attempt id when
-   its call starts and keeps the last 16 settled outcomes in memory, never
-   evicting a running one: a repeat while the call runs awaits it, a repeat
+   its call starts and targets 16 entries per user instance in memory:
+   running attempts stay, and when total entries exceed 16, the oldest
+   inserted settled entries are evicted. A repeat while the call runs awaits it, a repeat
    after it gets the kept answer, and a refused attempt is dropped so a
    retry calls again. The call ends only once every request awaiting it
-   has ended, so a repeat outlives the lost connection that started it. An outcome holds the memory and the chapter only,
-   with the character; it is answered, the first time or kept, while its
+   has ended, so a repeat outlives the lost connection that started it. A
+   successful attempt retains its character ID, episode, notebook snapshot,
+   optional chapter and book-roll-up flag, and call accounting; it is answered, the first time or kept, while its
    episode still exists, without a chapter deleted since, whatever memory
    did meanwhile; once the episode is gone (Forget, a delete) it is
    dropped and answers `memory_off`. So `memory_off` always means nothing
@@ -848,7 +858,7 @@ replay carries it.
    holds the span (`held`, message indices `[from, to)`, oldest first,
    contiguous from the horizon) and takes the folded list; nothing folds
    yet. Requests and previews send the messages after the horizon, held
-   turns first, with `memoryState: { recap, folded, held }`, each held
+   turns first, with `memoryState: { recap, folded, foldedUsers, held, continued }`, each held
    span as its id and the turns it covers as the request sends them. The
    server assembles with nothing folded; only while the fit trims history
    does it fold the oldest held spans (step 9), and the prompt reports
@@ -896,8 +906,9 @@ replay carries it.
    "Relationships", "What holds true" and "Open threads" from the
    notebook, then "Before this chat" and this chat's "Earlier in this
    chat", goes as a system message right before the history, after every
-   preset block before it, so it changes only when a memory lands and the
-   provider's cache keeps it. In a chat with no memory of its own (recap,
+   preset block before it, so unchanged story text can share a provider
+   cache prefix; a changed persona, notebook, episode selection, fold or
+   token budget can change that prefix. In a chat with no memory of its own (recap,
    held spans and folded turns all empty) a line under the heading says it
    is a new scene set some time later, in which everyone keeps what they
    remember and an opening that reads as a first meeting of people who
@@ -907,12 +918,14 @@ replay carries it.
    opening, that line is core `CONTINUED_SCENE` instead: the chat opens on
    the day after the last scene ended, its opening message being that day
    as the ending left it, and the block goes in even when the notebook and the book are empty.
-   `continued` is chat state, defaults to false, and counts only in a
-   chat with no memory of its own. Recalled episodes go in-chat at
+   `continued` is required chat state when `memoryState` is present, is
+   false unless the memory greeting is in play, and counts only in a chat
+   with no memory of its own. Recalled episodes go in-chat at
    depth 4 as one user message (CLIProxyAPI hoists a mid-chat system
    message into Claude's system prompt, which would change the stable
-   prefix), ranked by `rankRecall` against the last
-   four turns: whole words in any case, a plural's "s" set aside; a cue's
+   prefix), ranked by `rankRecall`, which scans the last 4,000 words across
+   the last four turns, ignoring case and normalizing common plurals (`s`,
+   `ies`); a cue's
    words in a row, function words such as "the" at its edges left out;
    the last word of a longer cue that did not match, and title words that
    are not function words, of three or more letters, at half weight; one
@@ -927,10 +940,12 @@ replay carries it.
    directly or through chapters, its own when none is known. With no room for the recalled block's
    heading nothing is ranked. A preset
    without a history block gets the story block where the history would
-   be and the recalled block right after it. Memory
-   text is literal, never macro-filled.
-9. **Budget.** The notebook always goes in, within its own field bounds;
-   then this chat's episodes newest first and recall in rank order go in
+   be and the recalled block right after it. Before ranking or fitting, core
+   replaces the stored persona placeholder in memory prose and cues with the
+   current persona's name. Other macros remain literal.
+9. **Budget.** The story block retains nonempty notebook prose within its
+   field bounds. Notebook Cast anchors reach the narrator through the cast
+   register. Then this chat's episodes newest first and recall in rank order go in
    while both blocks together fit 12% of the context in use, counted with
    the request's calibrated estimate (the story before the chat fits after
    this chat's episodes, newest first; an episode left out joins the
@@ -964,16 +979,16 @@ replay carries it.
    (the notebook alone), and
    refused only when that does not fit either; an attempt that would only
    repeat the one before (nothing recalled, or neither recap nor recall)
-   is skipped. Every attempt reads the
-   first one's random draws (`replayableRandom`), so macros and lorebook
-   chances come out the same.
+   is skipped. Every attempt replays the same sequence of random draws from
+   the start (`replayableRandom`) and extends it as needed; changed history
+   can change which entries or macros consume a draw.
    The assembly reports the ids that went in, the story before the chat
    apart from this chat's recap.
-10. **The inspector.** Each memory message carries the source `memory`
-    with its part: `story`, whether the notebook is in, how many of this
-    chat's episodes and how many told before it, shown together as
-    "Memory: the story so far (n memories)"; `recalled`,
-    shown as "Memory: recalled (n memories)". A prompt that folded held
+10. **The inspector.** A memory message has source `memory`. A `story`
+    source carries the notebook flag and the combined episode count (the
+    prompt's separate `before` and `recap` lists identify which episodes
+    came from each), shown as "Memory: the story so far (n memories)";
+    `recalled`, shown as "Memory: recalled (n memories)". A prompt that folded held
     memories says "n memories folded for this prompt (t turns)", a preview
     "would fold". After a memory lands, is
     edited or forgotten the store asks for a new preview, whose note marks
@@ -982,7 +997,8 @@ replay carries it.
     /api/memory/characters/:id/opening` writes a new opening for the
     memory screen's Regenerate and stores nothing. It carries the persona,
     the memory model and its effort (core `openingRequestSchema`), and
-    reads only character data: canon (`memoryCanon` with no turns, so its
+    reads the saved character and selected persona without chat turns: canon
+    (`memoryCanon` with no turns, so its
     lorebook entries are the constant ones of the card's and the linked
     books, within the same budget; keyed entries need turns), the
     notebook and the newest of the book's story that the memory blocks'
@@ -990,8 +1006,9 @@ replay carries it.
     chat" is chosen. Before any call it refuses `memory_off`,
     `nothing_to_remember` (no notebook content and no memory),
     `context_window_unknown` and `prompt_too_long` as the remember route
-    does; then it answers 200 with `application/json` at once and sends
-    `{ opening }` or `{ error }` once the call settles. The call is the
+    does; then it responds 200 with `application/json` immediately and sends
+    the opening or refusal as JSON with available call accounting and any
+    suggested retry delay (see Usage accounting). The call is the
     remember route's (`objectCall`) with its own instructions
     (`openingInstructions`), which take the opening's rule from the same
     core function as the memory call's (`openingRule`); the answer is
@@ -1022,22 +1039,13 @@ section and the queries in `apps/web/src/cast/`. The register, its
 snapshots, the owner's corrections, the acknowledged sheet and every
 keeper request and answer are chat content.
 
-The panel edits each projected value in place: Enter or blur commits one
-correction, Escape cancels it, and touch offers Done. Empty fields wait
-under More details, with Looks and Intimate folded. A keeper update landing
-mid-edit leaves the draft intact and reports it. Each committed field shows
-local save feedback and its Revert action. The phone roster opens present
-people's records directly and folds the records of away people under their names.
-A record whose entry holds hidden state ends with a native disclosure,
-"Hidden from you" (`HiddenFromYou`), closed whenever the record mounts; its
-summary says while closed what opening shows. It lists each hidden field
-read only under its label, with End (`endCastHidden`), and an ended field
-as "Ended." with Undo (`restoreCastHidden`) until the ending yields. It
-reads the entry's hidden state as the newest snapshot recorded it
-(`recordedHidden`), apart from the panel's projection, and never washes a
-row as changed. Focus follows End to its Undo and back; when an update
-takes the line or the section the focus stood on, it moves to the
-section's next action, else its summary, else the surface's heading.
+The panel preserves an open draft across keeper updates and reports the
+update. `HiddenFromYou` reads `recordedHidden` separately from the panel's
+projection, excludes hidden rows from change highlighting, and ends or
+restores fields through `endCastHidden` and `restoreCastHidden`. End and
+Undo exchange focus; if an update removes the row or section holding
+focus, focus moves to a remaining action, the disclosure summary or the
+surface heading. See `PRODUCT.md` § Features (**Cast**) for the controls.
 
 1. **Entries.** An entry has an id assigned once by an injected id
    function, a role (`principal` or `minor`), a fixed anchor (the name,
@@ -1054,33 +1062,37 @@ section's next action, else its summary, else the surface's heading.
    baseline anchor stays fixed. `effectiveCastAnchor` overlays developments,
    then owner corrections, including explicit clearing. Chat entries also carry
    `introduced` and per-field `discovered` values (`seen`, `told` or
-   `demonstrated`, with evidence): the complete canonical profile stays intact,
-   while the in-chat panel reads a projection containing only introduced people
-   and discovered or owner-corrected fields. The narrator, scene and memory keep
-   canonical context. `hidden` reaches two readers alone, the narrator's Cast
-   now message and the keeper's register: the panel projection
-   (`discoveredCastEntry`), the scene notes (`castPeopleNotes`), the memory
-   context (`memoryCastContext`) and the sheet schema leave it out. The
-   owner alone may look at it, in the record's folded section, and end a
-   field there (step 2); no one edits one. Identity
+   `demonstrated`, with evidence): the complete canonical profile stays
+   intact, while the in-chat panel (`discoveredCastEntry`) shows introduced
+   people, their names, gender and visible scene state, with anchor text
+   from discoveries and owner corrections. Narration, scenes and memory use
+   their own canonical projections. In model input, `hidden` reaches only
+   the narrator's Cast now message and the keeper's register; the panel
+   projection (`discoveredCastEntry`), scene notes (`castPeopleNotes`),
+   memory context (`memoryCastContext`) and sheet schema leave it out. The
+   owner may inspect recorded hidden state separately in the record's
+   folded section and end a field there (step 2); no one edits one. Identity
    recovery strips discoveries, developments, continuity, `hidden` and `seen`
    so future-scene facts and knowledge cannot leak back. A register
-   holds at most `CAST_LIMITS.entries`, 40, in introduction order. A field
-   holds at most `CAST_LIMITS.field`, 240 characters, and `intimate`,
-   `outfit` and `disarray` at most `CAST_LIMITS.longField`, 480
-   (`castFieldLimit`, which every schema, clamp and input uses); evidence
-   quotes stay at 240. Names
+   holds at most `CAST_LIMITS.entries`, 40, in introduction order. Names
+   and aliases allow at most `CAST_LIMITS.name`, 80 characters; ordinary
+   text fields and evidence quotes allow `CAST_LIMITS.field`, 240,
+   knowledge items `CAST_LIMITS.knowledge`, 160, and `intimate`, `outfit`
+   and `disarray` `CAST_LIMITS.longField`, 480 (`castFieldLimit`, shared by
+   schemas, clamps and inputs). Names
    match by `castKey` (compatibility-decomposed, marks stripped, lower
    case, whitespace collapsed), never as ids.
-2. **The chain.** The slice keeps a snapshot per reply id, greetings and
-   alternates included, each the register a keeper call left after that
-   reply with its usage. The register before a message is the newest
-   snapshot before it, with the acknowledged sheet laid over it
-   (`withSheet`: a sheet entry matched by id, else by name or `aka`, takes
-   every anchor field the sheet set and the sheet's gender where the card
-   said which, keeping the chat's name; `other` is also what a card that
-   did not say reads as, so it never takes back a gender the keeper
-   established; an unmatched one is added away), then the owner's state
+2. **The chain.** The slice keeps one snapshot per target reply id,
+   greetings and alternates included, holding the register left after that
+   reply and the final batch's usage (the usage ledger records individual
+   attempt receipts for the run). The register before a message is the
+   newest snapshot before it, with the acknowledged sheet laid over it
+   (`withSheet` reserves exact id, name and `aka` matches first, then
+   accepts an unambiguous first-name match claimed by no other sheet entry;
+   the chat keeps its name, filled sheet fields overlay the anchor, only a
+   known sheet gender replaces the chat gender since `other` also marks an
+   unstated gender, and unmatched sheet entries start away while room
+   remains), then the owner's state
    corrections, then the anchor corrections, without the hidden fields the
    owner ended (`withoutEndedHidden`); removed entries are left
    out (`registerAt`, `currentRegister`). A snapshot never holds an anchor
@@ -1106,8 +1118,9 @@ section's next action, else its summary, else the surface's heading.
    consumes those recovery memberships; deletion removes them and Undo restores them.
 3. **The keeper.** After a reply or a continuation ends complete, the
    slice sends `POST /api/cast/update` with the character and persona,
-   the cast model and effort (`castModelOf`, `castReasoningOf`: the cast
-   setting, else memory's, else the reply's model), the mode (`seed` for
+   the cast model (`castModelOf`, falling back from cast to memory to
+   reply) and effort (`castReasoningOf`, falling back from cast to memory,
+   then to the model default), the mode (`seed` for
    a greeting, `update` otherwise), the fingerprint of the sheet the chat
    acknowledged, the register with every correction and without removed
    entries, the anchor fields the owner set to empty (`cleared`, by entry
@@ -1130,7 +1143,10 @@ section's next action, else its summary, else the surface's heading.
    if a refusal turns that call into multiple batches, context is checked again
    before dispatching the smaller batch. Context changes discard incompatible
    checkpoints without starting work when no target is active or queued, retaining
-   any failure and its Try again action. A provider failure never retries itself.
+   any failure and its Try again action. Once the server reports a provider
+   failure (after any provider SDK retries within the original request),
+   the browser keeps the failed target for a later eligible reply or
+   explicit retry rather than automatically starting a new keeper run.
    Targets are complete, non-empty shown replies without a partial finish reason;
    later empty, failed or unfinished replies do not hide them. Retry and the
    keeper failure control apply only to an uncovered eligible target, preserving
@@ -1148,58 +1164,61 @@ section's next action, else its summary, else the surface's heading.
    a single turn is refused, without skipping its prefix. The answer is
    applied only while the epoch, the call, the character and the reply's
    shown variant and `castVersion` are the ones it was built for; then
-   `applyCastChanges` writes it over the register sent and the snapshot
+   `applyCastChanges` merges it into the working register (reconciling
+   owner corrections as described under The chain) and the snapshot
    lands. Failures in a row are counted for the panel, which offers Try
    again.
-4. **The route.** Before any call it answers 404 for a character that is
-   gone, 422 for `prompt_too_long` and 409 for `context_window_unknown`;
-   then 200 with `application/json` at once, keepalives, and
-   `{ changes, usage }` or `{ error }` once the call settles. The call is
-   memory's (`objectCall` in `object-call.ts`) with the keeper's static
-   instructions, so the provider's prefix cache covers them, and a message
-   of canon, the batch's lore, the player, the register as compact JSON
-   (ids and empty fields left out, hidden state included), the turns and
-   the task. For a Scenario card the task gains one line when a principal
-   the register writes whole has empty anchor fields (`completionTask`): a
-   sentence per such principal naming them and those fields, closed by a
-   sentence that puts the turns' changes first. A principal left partial at
-   introduction, or read partial from the card, would otherwise stay so for
-   the whole chat, and a line built from the register does not depend on
-   the model noticing the gap. `applyCastChanges` needs nothing for it: an
-   empty field is fillable. A field the owner set to empty is not: it is
-   locked like every corrected field, and in the register it reads like one
-   never filled, so the request names such fields by entry id (`cleared`,
-   optional) and the line leaves them out; a principal with no other empty
-   field gets no sentence. The line's wording and place are measured: as a
-   request of its own it took the batch over, and a promotion the same
-   turns called for was missed.
+4. **The route.** Preflight returns 404 for a missing character, 422 for
+   `prompt_too_long`, 409 for `context_window_unknown` or 408
+   (`request_timeout`) if the request times out; after admission it opens a
+   200 `application/json` stream at once with keepalives, then answers
+   `{ changes, usage, accounting }` or `{ error, accounting }` (with
+   `retryAfterS` when supplied for a busy provider) once the call settles.
+   The call is memory's (`objectCall` in `object-call.ts`) with the
+   keeper's static instructions, so providers can reuse the instruction
+   prefix, and a message of canon, the batch's lore, the player, the
+   register as compact JSON (ids and empty fields left out, hidden state
+   included), the turns and the task. For a Scenario card, `completionTask`
+   appends a sentence for each principal written whole with empty anchor
+   fields, omitting fields the owner explicitly cleared (which stay locked
+   like other corrections and are named in the request's optional `cleared`
+   by entry id) and putting turn changes ahead of profile completion. A
+   principal left partial at introduction, or read partial from the card,
+   would otherwise stay so for the whole chat, and a line built from the
+   register does not depend on the model noticing the gap. The line's wording
+   and place are measured: as a request of its own it took the batch over,
+   and a promotion the same turns called for was missed.
    Lore is the lorebook entries that are constant or keyed by the batch's
    turns (`castLore` over `canonLore` in `memory/canon.ts`, the memory
    canon's own activation and budget for the call's window, less what canon
    takes), in a `<lore>` block of its own after `<canon>`: canon is the
    stable prefix, lore follows the batch. It goes whether or not a sheet
-   stands in for canon. The register goes out again with every
+   stands in for canon. If canon expansion exceeds the macro limit, the
+   route refuses the call; if lore expansion exceeds it, the keeper
+   proceeds without lore. The register goes out again with every
    call, so only an entry that is present or named in the batch's turns
    (`namedInTurns`) is written whole; every other entry goes by name, role,
    gender, `aka` and `introduced` alone, and the instructions say that such
    a record stands as kept. Canon (the card's description and the
    persona's description) goes in unless
    the request names the stored sheet's fingerprint, that sheet still
-   matches the card and it names someone; an empty sheet, as a Scenario
-   card's, sends canon. The answer is changes only (`castChangesSchema`: by
-   full name, fields to set, a `was` for a fuller name; `absent` names),
-   clamped to the limits (`clampCastChanges`) before it is validated; an
-   introduction, discovery, development, continuity or hidden item it cannot use,
-   or a gender it cannot read,
-   is dropped without losing the rest of the change, and a gender written in
-   another case or as "woman" or "man" is read as the schema names it. A
+   matches the card and it names someone; an empty sheet always sends
+   canon (a Scenario sheet can name people when the card gives them
+   individual profiles). The answer is changes only (`castChangesSchema`:
+   by full name, fields to set, a `was` for a fuller name; `absent`
+   names), clamped to the limits (`clampCastChanges`) before validation,
+   dropping unusable evidenced items and unrecognized genders while
+   preserving the rest (gender matching ignores case and accepts words
+   such as "woman" and "man"). A
    change's `continuity.knowledge` lists items to add, at most
    `CAST_LIMITS.knowledgeAdded`, 4 (one item written alone is read as a list
    of one), and its `hidden` fields are each a grounded value or `""` to end
-   one. Its
-   cache key is the instance's `cast:<characterId>`. Development, continuity,
-   hidden, introduction and discovery items each require a nonempty value and a
-   short quote found in one shown turn (`groundedCastChanges`). The quote is
+   one. Its cache scope is `cast:<characterId>` (an empty suffix without a
+   character), derived into a provider key with the instance's in-memory
+   salt. New development, continuity, discovery and hidden values each
+   require nonempty text and a short quote found in one shown turn
+   (`groundedCastChanges`); an introduction needs only a quote, and an
+   empty hidden value (`""`) ends that field without one. The quote is
    compared by its whole words: highlight markup, Markdown emphasis, the
    spelling of quotation marks, dashes and ellipses, case and spacing are
    set aside, as are the quote's own surrounding marks, and a quote that
@@ -1222,15 +1241,16 @@ section's next action, else its summary, else the surface's heading.
    task's completion line asks for. A rule of its own ties promotion to the
    role the register shows: the keeper checks it for everyone the turns
    involve and sends `"role":"principal"` for a minor who has become a
-   continuing figure, since without it a model saw the reason to promote
-   and left the role out. Public discoveries remain evidence-led. The role's
+   continuing figure, since without it a model saw the reason to promote and
+   left the role out. Public discoveries remain evidence-led. The role's
    definition (a principal is a continuing figure: a subject of the card, a
    recurring relationship, someone with goals of their own) and the promotion
    rule are part of the static instructions for every card kind; the message
-   names the kind. A register that can take no one new (`castAdmitsNew`:
-   full, with no away minor to retire) is told to add no one. The register
-   the route reads is the request's, which leaves out the entries the owner
-   removed, so one of those never makes it full. The
+   names the kind. The route tells the keeper to add no one when the
+   submitted register is full and has no away minor (`castAdmitsNew`). The
+   submitted register omits owner-removed entries, so those never fill it;
+   an away minor still permits a proposal, while the browser's correction,
+   sheet and batch protections govern whether it can be admitted. The
    introduction rule asks for what those turns show or tell the player
    under `discovered` in the same change, since a model otherwise tends to
    send the introduction alone.
@@ -1259,8 +1279,8 @@ section's next action, else its summary, else the surface's heading.
    snapshot keeps its entries. A name the owner gave it still finds it:
    the search through `previous` reads a corrected name as one more earlier
    name, for the search alone, so nothing is stored and no earlier name
-   gives way. Everyone present after the batch then takes the next `seen`
-   count. It drops the player's names, never
+   gives way. Present entries still in the cast then take the next `seen`
+   count; a removed entry keeps its last count. It drops the player's names, never
    rewrites a set baseline anchor field, applies grounded developments and
    continuity without overriding owner corrections (a knowledge item joins
    the list unless one with the same `castKey` text is there, and the oldest
@@ -1274,22 +1294,24 @@ section's next action, else its summary, else the surface's heading.
    for `activity`, an action that is over in a moment where a feeling
    lasts. Measured on two-batch fixtures: a concealed feeling survived a
    change of the shown mood in 16 of 27 answers under the one rule for all
-   fields, and in every answer with the split; a concealed action the
-   turns said nothing more of was ended after the next batch in 39 of 48
-   answers while a hidden `activity` outlasted the shown one, and in 41 of
-   48 once a write of the shown activity ends it (in the rest the keeper
-   recorded the action again with a quote of the new turns, which stands
-   as any hidden value of the same change does); a concealed position
-   was ended by the keeper's own `""` in every answer that had recorded
-   it, so `position` stays beside the shown one. The instructions still
-   name `activity` beside `position` and `mood`
-   (`KEEPER_HIDDEN_BESIDE_SHOWN`, `prompt.ts`): without the word the keeper
-   ended the stopped action in every answer, and sent a promotion the same
-   batch called for in 87 of 100 answers against 95, as with every other
-   edit tried in that paragraph, a harmless one included; a sentence added
-   to the last paragraph left 63 of 100. A hidden value needs a quote of
-   the batch's turns, so the keeper could carry a concealed action on only
-   where the turns show it again, and there it records it again. Whoever is away after the
+   fields, and in every answer with the split; a concealed action the turns
+   said nothing more of was ended after the next batch in 39 of 48 answers
+   while a hidden `activity` outlasted the shown one, and in 41 of 48 once a
+   write of the shown activity ends it (in the rest the keeper recorded the
+   action again with a quote of the new turns, which stands as any hidden
+   value of the same change does); a concealed position was ended by the
+   keeper's own `""` in every answer that had recorded it, so `position`
+   stays beside the shown one. The keeper instructions still name `activity`
+   beside `position` and `mood` (`KEEPER_HIDDEN_BESIDE_SHOWN`, `prompt.ts`):
+   without the word the keeper ended the stopped action in every answer, and
+   sent a promotion the same batch called for in 87 of 100 answers against
+   95, as with every other edit tried in that paragraph, a harmless one
+   included; a sentence added to the last paragraph left 63 of 100.
+   `applyCastChanges` still clears hidden `activity` on a shown `activity`
+   write unless the same change grounds it again. A hidden value needs a
+   quote of the batch's turns, so the keeper could carry a concealed action
+   on only where the turns show it again, and there it records it again.
+   Whoever is away after the
    batch, by `absent` or by `present`, keeps no hidden `position` or
    `activity` (`CAST_HIDDEN_OF_SCENE`): where someone stood and what they
    did unseen belong to the scene they left, while a concealed injury or
@@ -1305,10 +1327,9 @@ section's next action, else its summary, else the surface's heading.
    or the given name when no other entry's name and not the player's holds
    that word, read as written and as whole words in the text without its
    highlight markup. A hyphen joins a compound name, so "Ann-Marie" does not
-   name Ann. A capitalised everyday word that is someone's name too ("May I
-   come in?" with a May in the cast) counts as naming them: telling the two
-   apart would cost plain mentions such as "Rose smiles.", and what shows
-   early is a name, never a detail. The second rule needs
+   name Ann. A capitalised ordinary word that also names an entry can
+   reveal the name early, since filtering it out would miss plain
+   mentions; it never reveals an anchor detail. The second rule needs
    nothing from the model, so a card's subjects are listed as soon as the
    story names them. The slice counts an introduced entry as the chat's own,
    as it does one the keeper named, so a remembered person the story names
@@ -1330,25 +1351,30 @@ section's next action, else its summary, else the surface's heading.
    under its own lifetime rather than any caller's, keeps the instance in
    use until it settles and stores the clamped answer with ids and the
    fingerprint read before the call (nothing when the character was
-   deleted meanwhile), flushed before it answers; a caller that leaves
-   only stops waiting. An answer with fewer people than the card's kind
-   promises (none for a Subject card, fewer than two for Multiple Subjects)
-   is asked for once more in the same job, saying what is missing
-   (`sheetShortfall`); the second answer stands, and the first is kept
-   when the second is unusable. The sheet is never part of a card export, and its
+   deleted meanwhile). The job attempts to flush before writing the sheet
+   result, logging an initial flush failure; the streaming middleware
+   flushes pending writes again before EOF and errors the stream if that
+   fails. A caller that leaves only stops waiting. For a nonblank
+   description, `sheetShortfall` requests one correction in the same job
+   when a Subject sheet has no one or a Multiple Subjects sheet has fewer
+   than two people; the first valid sheet stands if the correction does
+   not fit or the second call fails to produce a usable answer. The sheet is never part of a card export, and its
    row cascades with the character.
 7. **The chat's sheet.** The slice asks for the sheet once per chat and
    character: at a chat's start, and before a request or a keeper call
-   when the chat's character changed. Once it lands for the same epoch
-   and character, a greeting that is the newest reply and has no snapshot
-   gets a seed call. Without a usable cast model (none chosen, or one whose
+   when the chat's character changed. After the available sheet and
+   notebook loads settle, either source can seed the newest greeting when
+   it lacks a snapshot, with no keeper call active or matching failure
+   awaiting retry. Without a usable cast model (none chosen, or one whose
    context window is not known yet, as the server requires;
-   `usableCastModel`, `apps/web/src/chat/session.ts`) the sheet waits
-   instead of failing, and is asked for as soon as one becomes usable. A sheet register starts with every entry away
-   (`withSheet` over an empty register). Saving a card or applying a rework refreshes
-   the character sheet's view of the stored sheet, which then shows it as
-   stale; its Cast section reads it now or regenerates it (`force`), and
-   the next chat's request reads it again.
+   `castWindowKnown` and `followCastModel` in `apps/web/src/chat/session.ts`)
+   the sheet waits instead of failing, and is asked for as soon as one
+   becomes usable. A sheet register starts with every entry away
+   (`withSheet` over an empty register). Saving a card or applying a
+   rework refreshes the character sheet's view of the stored sheet; a
+   changed name, description, card kind or sheet instruction text makes it
+   stale. Its Cast section can reread or regenerate it (`force`), and the
+   next chat checks it again.
    The existing memory query supplies notebook seeds through the session
    seam, with one load per chat and character and retry after failure.
    The opening keeper awaits both sources when available, in either completion
@@ -1374,11 +1400,9 @@ section's next action, else its summary, else the surface's heading.
    to a full register retires one (item 5).
    Memory updates fence older loads. Changes to cast entries, the player or
    memory availability replace the acknowledged overlay and fence keeper inputs
-   but never stop narration or scene painting already in progress. The keeper
-   interrupted by an overlay change is replaced once for the same currently
-   shown complete reply, coalescing changes before it starts. Epoch, character
-   and reply-version fences reject superseded starts; failures await a later
-   reply or explicit Try again. Unrelated revision advances preserve calls and snapshots.
+   but never stop narration or scene painting already in progress. Changes
+   to unrelated notebook revisions preserve calls and snapshots. Keeper
+   replacement and retries follow step 3.
    Deleted seed-only entries leave snapshots and the identity index;
    established current-chat identities remain. Epoch and character checks
    reject late completions. The narrator receives cast
@@ -1391,13 +1415,15 @@ section's next action, else its summary, else the surface's heading.
    block (labelled "Cast"), which the default preset holds after the
    description. A line is the name, then each filled field under its key,
    joined by "; " because values hold commas (`name; gender: female; age: 29
-   years old; hair: red bob`). A principal's line carries the whole baseline
-   anchor, a minor's the gender, age, build and hair: the block sits before
-   the chat history and goes out with every reply, so it stays small and
-   changes only when an entry does, which keeps a provider's prefix cache.
+   years old; hair: red bob`). A principal's line carries its baseline
+   fields, and a minor's carries age, build and hair; both include gender
+   only when known. The block sits before the chat history and goes out
+   with every reply, so it stays small and changes only when an entry
+   does, which permits provider prefix reuse.
    Its one-sentence header states the precedence of current durable
    overrides once. A preset without the block gets it after the description
-   when that is on, else before the lorebook's after block, else before the chat history
+   when that is on, else before the lorebook's after block, else before
+   the chat history, or at the end if none of those blocks exists
    (`castAnchorsPlace`); the preset editor adds it back at the same place. The state goes in as a user
    message, `[Cast now: ...]` with current durable overrides, continuity cues,
    a line per present entry (`name; present; outfit: ...`), after a present
@@ -1405,8 +1431,8 @@ section's next action, else its summary, else the surface's heading.
    (`name details: ...`), and the away
    ones by name, at depth 1, one order past the in-chat notes', so it
    follows the Author's Note at that depth; it is user, not system,
-   because CLIProxyAPI hoists a mid-chat system message into Claude's
-   system prompt. A preset without a history sends it after the memory
+   because some backends move mid-chat system messages into the system
+   prefix. A preset without a history sends it after the memory
    blocks. `castBehind` on the request says the register was read before
    the newest reply: the web sets it when a reply with text after the
    snapshot the register comes from has no snapshot of its own
@@ -1435,13 +1461,15 @@ error class and status only.
 
 ## Usage accounting
 
-Chat, scene, memory and cast calls always answer with bounded attempt receipts. Core's
-`CallAccounting` schema is shared by server and browser. Middleware in
+Chat, scene, memory and cast report bounded provider-attempt receipts when
+available. Core shares the `callAccountingSchema` validator and
+`CallAccounting` type between server and browser. Middleware in
 `apps/server/src/usage.ts` records actual provider attempts, including SDK
 retries and helper repair calls, with purpose, model, status, duration,
 finish reason and numeric reported counters only. Narration carries a
 `data-usage` stream part; memory/chapter, opening and cast update/sheet
-responses carry `accounting`, and scene prompt text carries it on SSE events.
+responses carry `accounting`, and the scene art stream carries it on the
+prompt-complete control frame or the first error frame.
 Image generation is excluded. Shared sheet jobs and memory retries reuse
 their receipt ids so the tab can deduplicate them.
 
@@ -1449,12 +1477,16 @@ The inspector's Usage section shows attempts for This request and totals by
 purpose for This session. `reportedUsage` uses raw numeric presence: omitted
 cache reads are unknown, an explicit zero is zero, and the Cached column
 appears only when a receipt reports it. Failed or aborted attempts may have
-used tokens. Without a receipt, the tab records a placeholder with unknown
-usage; it cannot infer how many provider attempts ran. No counter estimates a price.
-The server caps each request/job at 128 attempt records and the tab caps its
-ledger at 512, with explicit truncation notices. Records stay in request/job
-memory and the tab only, never entities, logs or browser storage. Clear,
-reload and `pagehide` drop the tab's ledger with the chat.
+used tokens. Without a receipt, a call that may have run gets one
+unknown-usage row (it cannot infer how many provider attempts ran), while
+a known pre-call refusal gets none; a later receipt replaces the
+placeholder. No counter estimates a price. The server retains up to 128
+attempts per job or request, and the tab tracks up to 64 running requests
+and 512 completed attempt records; reaching either tab bound sets the
+truncation notice when another row would be added. Attempt records live
+only in request or job memory and the chat's in-memory ledger, never
+entities, logs or browser storage; clearing the chat, a reload and
+`pagehide` drop the ledger with the chat.
 
 ## AI card creation and rework
 
@@ -1463,24 +1495,22 @@ through the owner's ComfyUI; "AI Rework" asks a chosen model for changes to
 a saved character, or to each character of the collection, three at a time. Their creation drafts (PRINCIPLES.md 1) take chat
 content's path: the tab's memory and one request in the server.
 
-- **Core.** `packages/core/src/creator/` owns the three kinds and their bounds
-  (`limits.ts`: the description's length, one `maxOutputTokens` of 100,000
-  for every creator call, lowered to the model's reported output limit by
-  `creatorOutputTokens`, 5,500 estimated tokens per subject
-  block and 10,000 per scenario description, a batch of four 1024 x 1536
-  portraits, how many subject blocks each character kind holds), the
-  prompts (a card system prompt per kind and an art metaprompt per kind for
-  each image model, Krea 2, MOSS Image, MiniMax H3 Image and General, each
-  in that model's own words (`ART_WORDS`: how it names the capture and the
-  anatomy, how it describes skin, its word ceilings and the form rules only
-  that model needs), the
-  look catalogue (`looks.ts`: each capture look's id, when Auto picks it
-  on a cover and in a scene, its wording per image model, its undated
-  wording and any framing that replaces the camera position, rendered into
-  every character and scene metaprompt; each look keeps step 4's available
-  light), the card prompts built on the two card layouts, the card style
-  (`CARD_STYLE`), the opening's shape and the naming rules Rework shares), the
-  request and event schemas, and one tolerant tag parser (`parse.ts`). It reads the model's tagged plain-text answer while
+- **Core.** `packages/core/src/creator/` owns the three kinds, request and
+  event schemas, the tolerant tag parser (`parse.ts`), limits
+  (`limits.ts`, including description length and subject counts) and
+  prompts (`prompts.ts`: a card system prompt per kind and an art metaprompt
+  per kind for each image model family). Every creator call requests up to 100,000
+  `maxOutputTokens`, lowered to the model's reported output limit by
+  `creatorOutputTokens`. Results report estimated block sizes against caps
+  of 5,500 estimated tokens per subject block or 10,000 per Scenario
+  description, and a portrait batch is four 1024 x 1536 images. Card
+  prompts share layouts, style (`CARD_STYLE`), openings and naming with
+  Rework; each image model family (Krea 2, MOSS Image, MiniMax H3 Image and
+  General) has its own vocabulary, ceilings and form rules in `ART_WORDS`.
+  The look catalogue (`looks.ts`) supplies cover and scene Auto selection,
+  per-model and undated wording, and any framing that replaces the camera
+  position, rendered into every character and scene metaprompt; each look
+  keeps the metaprompt's available light. `parse.ts` reads the model's tagged plain-text answer while
   it streams, each section absent, incomplete or complete, and validates
   the finished card: one subject block for a Subject, two or three for
   Multiple Subjects (`group`), each with `<backgroundstory>`,
@@ -1489,15 +1519,15 @@ content's path: the tab's memory and one request in the server.
   with no character block in them, since a Scenario holds no fixed
   characters; a name and an opening.
   Sections the format does not ask for, tags included, are ignored.
-  `artSource` takes from a card only what the art needs (each subject's
-  appearance, its background up to 6,000 characters, which the layout
-  opens with age, origin, home, work and the era when not the present
-  day, and
-  up to 12,000 characters of its personality for expression and posing;
-  for a Scenario its title,
-  which the cover letters like a movie poster, its premise, Setting up to
-  6,000 characters, and People and Tone whole, for era, place, genre, mood and the looks of the
-  people a cover or scene shows), and `toSheetFields` maps a card onto card fields with
+  `artSource` puts the opening's Location near the front when present.
+  Subject and Group send each subject's appearance, up to 6,000 characters
+  of background (opening with age, origin, home, work and, when not the
+  present day, the era) and up to
+  12,000 characters of personality for expression and posing. Scenario
+  covers lead with the title (lettered like a movie poster), then Location,
+  the first Roleplay line, up to 6,000 characters of Setting, People when
+  present and Tone. The assembled source is clipped to 65,536 characters,
+  and `toSheetFields` maps a card onto card fields with
   the kind's one tag (`CREATOR_TAGS`: Subject, Multiple Subjects or
   Scenario). For the brainstorm, `limits.ts` adds the ten ideas of a list
   (`brainstormOptions`) and the three earlier lists a round carries
@@ -1530,8 +1560,9 @@ content's path: the tab's memory and one request in the server.
   with `retryAfterS` when the provider said, and one without a working
   sign-in with `upstream_signed_out`; card, image card, rework and art
   alike.
-  Tagged plain text needs no structured-output support, so every model
-  behind the upstream can write cards. Card and rework calls go through
+  Card generation uses tagged plain text with streaming text output only,
+  needing no structured-output support, so every model behind the upstream can
+  write cards. Card and rework calls go through
   chat's Auto-Parse middleware (`reasoning.ts`) with the `think` tag, so a
   leading think block reaches the stream as reasoning, never as answer
   text the parser reads. While reasoning arrives, the stream says
@@ -1543,28 +1574,29 @@ content's path: the tab's memory and one request in the server.
   the run with `cut` and the provider's content filter with `filtered`,
   both unchecked; an in-stream error aborts the upstream call and ends the
   run at once. An answer that finished normally and fails validation is
-  written once more in the same request, when the request with that answer
-  sent back still fits a known window: the stream says `retry` with the
-  problems, and a second call carries the system prompt, the description,
-  the first answer as the assistant turn and core's `cardRetryPrompt`
-  listing what was wrong. The second answer gets the same checks; if it is
+  written once more in the same request when the retry fits a known
+  window: the stream says `retry` with the problems, and a second call
+  sends the first answer as the assistant turn with core's
+  `cardRetryPrompt` for a nonblank answer, or repeats the original request
+  without an empty assistant turn if the first answer was blank (the same
+  rule applies to brainstorm and image-card retries). The second answer gets the same checks; if it is
   also invalid, the result says so. Both answers live in the request's
   memory only; the log carries the finish reason and which attempt ended.
-  The answer has no byte bound, and `maxOutputTokens` is the shared 100,000
-  or the model's lower output limit (sent because a provider's default
-  when it is omitted can be far lower);
-  the request has chat's lifetime.
+  The answer has no separate byte cap; sending the shared output limit
+  avoids a lower provider default, and the request uses chat's deadline.
 - **`POST /api/creator/brainstorm`**: a request with no kind is classified
   first, a call of its own with the classifier prompt and the request
   alone; no kind word in the answer ends the run with `kind_unclear`, else
-  the stream says `kind`. The list call takes the kind's prompt and the
-  rebuilt conversation, refused first as `too_large` when it leaves too
-  little room in a known window, and streams NDJSON: `thinking`, each idea
+  the stream says `kind`. The classifier and list calls each check their
+  own prompt against a known window before dispatch (refusing as
+  `too_large`). The list call takes the kind's prompt and the
+  rebuilt conversation and streams NDJSON: `thinking`, each idea
   as `option` once its line completes, then one `result`. An answer short
-  of ten is written once more in the same request (`retry`, the first
-  answer and `brainstormRetryPrompt` sent back) when that still fits; the
-  result is the better attempt, never fewer ideas than the first gave, and
-  no idea at all is `unusable`. Both calls share one cache key, the card's
+  of ten is written once more in the same request (`retry`, using the card
+  retry rule above and `brainstormRetryPrompt` for a nonblank answer) when
+  that still fits; the result is the better attempt (keeping a nonempty
+  first list even if the retry errors), never fewer ideas than the first
+  gave, and no idea at all is `unusable`. Both calls share one cache key, the card's
   `maxOutputTokens` and its error codes. The server keeps nothing between
   rounds: the browser sends the request and the earlier lists each time,
   and the log carries operational fields only.
@@ -1607,10 +1639,10 @@ content's path: the tab's memory and one request in the server.
   art and scene routes share one run (`paint` in `creator.ts`). The
   ComfyUI client then runs the chosen
   workflow with a random seed. A one-picture workflow paints the batch as
-  one job per picture, one after another, from the same image prompt; the
-  route numbers the images across those jobs from 0, and each job's
-  progress events carry `picture` (its number and the batch's count), so
-  the tab can say "Developing portrait 2 of 4". The server answers with
+  serial single-picture jobs with the same image prompt and the next seed;
+  image frames use zero-based indices across the batch, while progress
+  events carry one-based `picture.number` and the batch total in
+  `picture.of`, so the tab can say "Developing portrait 2 of 4". The server answers with
   `application/vnd.ephemera.art-stream.v1`: each atomic frame has a
   one-byte kind and four-byte big-endian payload length. Kind 0 is an empty keepalive, kind 1 a validated JSON
   control event within 64 KiB, and kind 2 an image index followed by raw PNG
@@ -1618,21 +1650,26 @@ content's path: the tab's memory and one request in the server.
   and 24 MiB batch bounds. The browser holds PNG byte arrays directly.
   Decoding and output-node progress have their own phases; sampler steps
   come only from sampler nodes.
-  The batch is all or nothing: exactly
-  four 1024 x 1536 PNGs,
+  Single-picture jobs may deliver image frames before a later error; the
+  browser discards a partial batch and accepts exactly four 1024 x 1536
+  PNGs,
   8-bit RGB or RGBA without interlacing, palette, transparency key, ICC
   profile or compressed text, with distinct indices, within per-image and
   batch byte caps. Each one's image data is inflated in memory, stopping at
   its exact scanline size, so no candidate can expand past its pixels in the
   tab that decodes it. The request has its own 10-minute deadline. The
   server never writes the images or keeps their pixels.
-- **`GET /api/creator/art/status?workflow=`**: off without an address;
-  otherwise ComfyUI's `/object_info` says whether the instance answers and
-  which node classes and model files the named workflow lacks (absent, the
-  saved one; one without a graph is refused with 400). Settings asks it
-  for every workflow it lists and the describe screen for the tab's
-  workflow, one answer per workflow, so a choice made while an earlier
-  check runs gets its own.
+- **`GET /api/creator/art/status?workflow=`**: an unknown explicit
+  workflow returns 400 (absent uses the saved one). For a known workflow,
+  an empty address gives `off` and a disallowed origin gives `unavailable`
+  without an outbound request; otherwise the handshake and ComfyUI's
+  `/object_info` determine readiness and which node classes and model
+  files the workflow lacks. The missing-node and missing-model lists each
+  return up to 64 distinct display names, truncated to 256 characters
+  before deduplication, with an empty filename shown as `(no file chosen)`.
+  Settings asks it for every workflow it lists and the describe screen for
+  the tab's workflow, one answer per workflow, so a choice made while an
+  earlier check runs gets its own.
 - **`GET /api/creator/art/workflows`**: the request's workflow catalog,
   the user's own first, then the server's files, each by id and name with
   its family and `scope` (`user` or `server`); no call to ComfyUI.
@@ -1689,12 +1726,11 @@ content's path: the tab's memory and one request in the server.
   workflows and hosts the import panel (`apps/web/src/workflows/`), which
   holds the file, the inspection and the choices in component state and
   sends graphs through plain request functions, so no query cache holds
-  one. Its mounted presentation aligns the heading and first inspection
-  answer once per file when they are outside the settings scrollport,
-  waiting for the opening slot's scroll range and retaining only the trailing
-  canvas needed to align a short panel for that file. Wheel, touch, scroll keys,
-  scrollbar input or focus outside the panel relinquish that arrival;
-  replacements get a new opportunity, and saving never starts one.
+  one. Once per file, the panel brings its heading and first inspection
+  result into view if needed, waiting for the opening animation to provide
+  enough scroll range and retaining only the extra space required. Manual
+  scrolling or focus outside cancels alignment; replacing the file resets
+  it, while saving does not.
 - **`POST /api/scene`** (`apps/server/src/scene.ts`): Picture this scene.
   The tab sends the model (Settings' image prompt model, else the chat's,
   taken at the press; no effort), the workflow, the character's
@@ -1740,20 +1776,18 @@ content's path: the tab's memory and one request in the server.
   for each request into one catalog (`comfyui/catalog.ts`): the user's
   own, stored in their instance and named `user-<uuid>`, then the
   server's files. Nothing of a user's graph outlives the request, so a
-  replaced or deleted graph is never served stale. The bundled files in
-  `comfyui/workflows/` derive from Atelier's graphs: a file's name is its
-  id and gives its name on screen (`krea2-gonzalomo` is "Krea 2
-  Gonzalomo"), and the `user-` prefix is reserved. A file may carry a
-  reserved top-level `ephemera` key, `{ family?, name? }`, which never
-  reaches the graph and sets the family and the name on screen. Otherwise
-  the id's first word names the family whose metaprompts write the image
-  prompt: `krea2` or `moss`, and General for any other word, which the
-  `startup.workflows` log reports with the file name. Adding a workflow is
-  adding a file, up to 64 server workflows in all.
+  replaced or deleted graph is never served stale. For bundled files in
+  `comfyui/workflows/`, a file's basename supplies its id and default
+  display name, and the `user-` prefix is reserved. Optional top-level
+  `ephemera` metadata (`{ family?, name? }`) overrides family or name and
+  is stripped from the graph. Otherwise the first hyphen-separated word
+  selects `krea2`, `moss` or `h3`; other prefixes use General and are
+  reported at startup (`startup.workflows` with the file name). The
+  registry admits at most 64 server workflows.
   **Workflows directory.** `EPHEMERA_WORKFLOWS_DIR` names an optional
   directory of more graphs, read with the bundled ones once at startup in
-  `persistence/workflow-files.ts`, the only server code that touches the
-  file system; `index.ts` builds the one registry (`loadWorkflowRegistry`)
+  `persistence/workflow-files.ts`, the server's reader for workflow JSON
+  files; `index.ts` builds the one registry (`loadWorkflowRegistry`)
   and passes it to every route that paints. A file that is not readable
   JSON or not a valid template (one save node, every placeholder
   `fillWorkflow` needs and no other), a name with the reserved prefix, an
@@ -1761,11 +1795,12 @@ content's path: the tab's memory and one request in the server.
   the `startup.workflows` log names the file, never its content. A node class
   outside the allowlist (`comfyui/allowlist.ts`: the curated in-memory
   classes plus the operator's `EPHEMERA_COMFYUI_EXTRA_NODES`) stops it the
-  same way. No node may write to disk: save and preview classes (a refused
-  list and the `Save` and `Preview` name pattern, `SaveImageWebsocket`
-  excepted) are refused everywhere, and naming one in the env list stops
-  the start, so a `SaveImage` or `PreviewImage` node, whose PNG would carry
-  the prompt into ComfyUI's output folder, never reaches ComfyUI. An
+  same way. Workflows must use in-memory nodes: the allowlist rejects
+  known disk writers and save or preview class names (`SaveImage`,
+  `PreviewImage` and other `Save`/`Preview` patterns) except
+  `SaveImageWebsocket`, including in `EPHEMERA_COMFYUI_EXTRA_NODES` (which
+  stops the start). Operators must verify the behavior of any extra class
+  they admit. An
   imported graph meets the same allowlist, with `LoadImage` refused since
   it paints from text only; a stored graph whose class later leaves the
   list stays listed, reads `missing` and never runs. An
@@ -1780,8 +1815,8 @@ content's path: the tab's memory and one request in the server.
   `{{count}}`, the count, four for portraits or one for scenes. A template
   without `{{count}}` paints one picture per run: the client runs it once
   per picture in sequence, each run with the next seed, and refuses to
-  fill it for any other count; such a graph with a fixed `batch_size`
-  above 1 stops the start. The dimensions are 1024 x 1536, unless the
+  fill it for any other count; such a graph is refused at startup if any
+  numeric `batch_size` differs from 1. The dimensions are 1024 x 1536, unless the
   template has `{{scale}}`: it then renders at its family's render size
   for the picture's use (core's `renderSizeOf`: for MiniMax H3 Image
   2304 x 3456 for a cover and 1664 x 2496 for a scene picture, the portrait
@@ -1808,17 +1843,20 @@ content's path: the tab's memory and one request in the server.
   it `missing`, so portrait and scene consumers skip generation before
   sending the image prompt.
   A file `<id>.reference.json` is the reference graph of workflow `<id>`
-  (the registry's `referenceOf`), derived from Atelier's graphs like the text graph and never a
-  workflow of its own; one without its `<id>.json`, or without the
+  (the registry's `referenceOf`), registered separately from selectable
+  workflows; one without its `<id>.json`, or without the
   `{{referenceImage}}` placeholder, stops the start. A workflow may ship a
   companion reference graph; the bundled Krea 2 workflow has one. A family
   may bind the picture in words: the reference graph then runs core's
   `sceneReferencePrompt` text while the text graph runs the written prompt,
   since MiniMax H3 Image names the portrait `<Picture 1>` and needs the
-  prompt to say what the target image keeps from it. The reference graph runs only on Atelier's private
-  worker, and only when `/object_info` lists every node class and model
-  it needs and the handshake's allowlist permits the transformed graph.
-  Otherwise the text graph runs and `comfyui.reference` logs the reason.
+  prompt to say what the target image keeps from it. A leased worker can
+  use a supplied reference graph and image when its live `/object_info`
+  inventory and handshake allowlist admit the transformed graph; missing
+  reference dependencies log `comfyui.reference` and select the text
+  graph. Plain mode, a missing image or no companion graph select the text
+  graph without that warning, while an inventory request failure can fail
+  the run.
   The client uploads the image under
   the job's lease with `PUT /atelier/v1/jobs/<lease>/inputs/<asset>` as
   `application/octet-stream`, fills the placeholder with `<lease>:<asset>`
@@ -1826,42 +1864,43 @@ content's path: the tab's memory and one request in the server.
   input from the worker's memory; the lease's release removes it. A plain
   ComfyUI never receives the image, since its `/upload/image` writes to
   disk, and always runs the text graph. A failed upload fails the run as
-  `comfyui` with reason `upload`. Each run asks for its own count of
-  images, four for card art and one for a scene, and the batch must hold
-  exactly that many, a one-picture workflow's jobs one each, with the batch
-  byte cap over all of them. The address comes only
+  `comfyui` with reason `upload`. Each run asks for its own count of images,
+  four for card art and one for a scene (one per single-picture job), and the
+  client refuses any other number; across single-picture jobs the client
+  enforces the batch byte cap cumulatively. The address comes only
   from settings, redirects are refused, and failures carry a reason, never
   ComfyUI's text. Only concurrent `/object_info` reads for the same base URL
   share a request within one client and its credentials. Each caller can
   cancel its own wait; the last caller cancels the upstream read. The read
   has an eight-second cap, including its body, and is discarded when it ends.
   Handshakes, readiness results, prompts and portraits are never cached.
-  It opens the WebSocket first, submits under a prompt id it chose.
+  The client tries the WebSocket before submitting under its own prompt
+  id; native mode requires the socket, while leased mode can submit and
+  follow the job by status if the socket fails.
   Native output collects the `SaveImageWebsocket` node's ordered
   frames and finishes on either `execution_success` or `executing` with
   a null node, failing incomplete output immediately. UI-only `executed`
   events are unnecessary. Metadata PNG frames must name this prompt and
   its output node; sampler previews never become final images. The private
-  handshake, `GET /atelier/v1/privacy`, must return ready with protocol 2, all seven
-  capabilities (`job_status`, `image_outputs`, `preview_control`,
-  `lease_renewal`, `job_admission`, `execution_budget`, `residency_tracking`),
-  a SHA-256 `worker_build`, `allowed_nodes` and integer `limits`:
-  `max_jobs`, `max_payload_bytes`, `max_image_bytes`,
-  `max_images`, `pre_submit_seconds`, `terminal_idle_seconds`,
-  `terminal_max_seconds` and `max_execution_seconds`. A missing or malformed
-  field fails as `not_ready`;
-  an older private worker cannot select native mode. Only a handshake 404
-  selects plain native ComfyUI. A run whose handshake gets no answer, or a
+  handshake (`GET /atelier/v1/privacy`) must pass `privacySchema` in
+  `comfyui/client.ts`: protocol 2, readiness, all seven capabilities
+  (`job_status`, `image_outputs`, `preview_control`, `lease_renewal`,
+  `job_admission`, `execution_budget`, `residency_tracking`), a lowercase
+  SHA-256 `worker_build` digest, an `allowed_nodes` list and positive integral
+  `limits` (`max_jobs`, `max_payload_bytes`, `max_image_bytes`, `max_images`,
+  `pre_submit_seconds`, `terminal_idle_seconds`, `terminal_max_seconds` and
+  `max_execution_seconds`). Missing or
+  malformed metadata fails as `not_ready`; an older private worker cannot
+  select native mode. Only a handshake 404 selects plain native ComfyUI. A run whose handshake gets no answer, or a
   valid private answer with `ready: false`, says `starting` progress once and
   asks again every second for up to 60 seconds, then fails as `unreachable`
   or `not_ready`; any other answered failure fails at once. The readiness
   check does not wait. Private mode takes a job lease under that id
-  and releases it after every run. The worker expires terminal and
-  unsubmitted leases. Active work is released after 120 seconds without a
-  successful scoped status observation; validated submission starts a fresh
-  observation window. Released work still running 60 seconds later, or work
-  reaching its immutable admitted execution budget, restarts the worker.
-  Ephemera retries failed releases; a successful release is authoritative.
+  and releases it after every run. Ephemera retries failed releases,
+  reports an unconfirmed release, and treats a successful release as
+  authoritative; validated submission starts a fresh 120-second observation
+  window (see `PRINCIPLES.md` 1, **ComfyUI**, for worker retention
+  requirements).
   It creates that lease with `imageOutputs: true` and
   `previews: false`, plus `executionTimeoutSeconds`: the art routes' shared
   ten-minute `ART_TIMEOUT_MS` deadline rounded up to seconds, independent of
@@ -1869,13 +1908,14 @@ content's path: the tab's memory and one request in the server.
   worker's `max_execution_seconds` fails readiness and generation before lease allocation. Admission and
   preparation never extend the original request deadline. It replaces the output
   node with `AtelierSaveImages`, carrying the same images input and the lease's
-  `job_id`. A one-picture workflow's batch takes one lease per picture,
-  and the next job asks for its lease only once the last one's release has
-  ended, succeeded or given up, so the worker never calls the batch's own
-  next picture busy; a stop between two jobs submits no further one.
+  `job_id`. For serial single-picture jobs, each picture takes its own
+  lease and the client waits for the previous release attempt to finish
+  before requesting the next, so the worker never rejects the next picture
+  as busy; cancellation between jobs stops further submission.
   A private-worker contract change deploys the worker and every consumer
   together in a maintenance window. Rollback restores the worker and matching
-  consumer revisions together; there is no private-protocol compatibility window.
+  consumer revisions together; there is no private-protocol compatibility
+  window.
   Lease creation retries only an HTTP 429 with `{error:"worker_busy"}`.
   Numeric `Retry-After` seconds are clamped to 100 milliseconds through five
   seconds; missing, date or malformed values use one second. Every busy
@@ -1900,8 +1940,9 @@ content's path: the tab's memory and one request in the server.
   status reads fail the run once they persist for 30 seconds since the last
   answered read, below the worker's 120-second owner-silence bound. Other status
   errors fail at once.
-  Submission acknowledgement has a separate eight-second total deadline,
-  including its body. A network failure, timeout or HTTP 408, 429 or 5xx
+  In leased mode the submission acknowledgement, including its body, has a
+  separate eight-second total deadline; native submission uses the
+  enclosing request deadline. A network failure, timeout or HTTP 408, 429 or 5xx
   can hide an accepted POST: private mode reconciles that original lease,
   including while it remains leased before native admission, without ever
   submitting the graph again.
@@ -1915,11 +1956,12 @@ content's path: the tab's memory and one request in the server.
   connections have eight-second deadlines; each download attempt has sixty
   seconds, including its body. At most four downloads run concurrently, with
   ordered delivery and unchanged per-image and aggregate byte limits. One
-  failed download aborts its siblings. Downloads retry network failures,
-  timeouts and HTTP 408, 429 or 5xx at most three times. The client first
-  awaits a bodyless
-  `POST /atelier/v1/jobs/<lease>/renew` returning `{ok:true}`, then renews every
-  thirty seconds during retrieval. Each renewal attempt has four seconds and
+  failed download aborts its siblings. Each download gets up to three
+  attempts for network failures, timeouts or HTTP 408, 429 or 5xx. The
+  client first awaits a bodyless
+  `POST /atelier/v1/jobs/<lease>/renew` returning `{ok:true}`, then renews
+  at half the advertised `terminal_idle_seconds` interval, capped at 30
+  seconds. Each renewal attempt has four seconds and
   at most three transient attempts; missing leases cannot be recreated.
   The worker retains terminal outputs for 120 idle seconds, renewed only up
   to 600 seconds from its terminal snapshot, or tighter advertised limits.
@@ -1935,9 +1977,10 @@ content's path: the tab's memory and one request in the server.
   Native node state never substitutes for authoritative lease completion.
   Cancellation stops polling, downloads and reconnects before release.
   Plain native mode uses the WebSocket and cannot recover lost image delivery.
-  Ephemera and Atelier remain independently deployable: the private-worker
-  protocol is optional, with no shared package, peer-service call, coordinator
-  or host and hardware assumption.
+  Ephemera and Atelier remain independently deployable: the optional leased
+  backend communicates over HTTP and WebSocket (the handshake determines which
+  backend protocol is available), with no shared package, peer-service call,
+  coordinator or host and hardware assumption.
   A plain instance must support atomic `POST /api/jobs/<id>/cancel`.
   After validated normal completion, Ephemera first waits within the existing
   four-second cleanup poll for native `task_done` to retire the job, preferring
@@ -1946,37 +1989,35 @@ content's path: the tab's memory and one request in the server.
   observed. If queue reads fail, exceed their size cap or stall past the
   bounded wait, history deletion and `/free` are still attempted with their
   own deadlines. Success, failure and abort cleanup all use own history as
-  retirement evidence. Bounded follow-up repeats scoped history deletion
-  independently of queue availability, catching history inserted after an
-  earlier delete. A successful instance-wide cache release is reused across
-  these polls; only an earlier release failure or later observed retirement
-  calls for another release. A job still present after the initial phase moves
-  to follow-up cancellation. On abort or failure, Ephemera repeats safe
-  cancellation of its own id at one-second cleanup polls until that job leaves
-  pending and running state. HTTP 200, even with
-  `cancelled: true`, does not settle cleanup while the queue still lists the
-  job. The follow-up uses the same rule. Observed retirement allows final
-  history deletion and `POST /free` with
-  `{"unload_models": false, "free_memory": true}`, which drops the
-  instance-wide executor cache (ComfyUI unloads the models with it).
+  retirement evidence. Follow-up can repeat scoped history deletion even if
+  queue reads fail or history appeared after an earlier delete. A job still
+  queued after the initial wait (or pending/running on abort or failure)
+  receives scoped cancellation on one-second follow-up polls; a successful
+  cancel response alone cannot settle cleanup while the queue still lists
+  the job. After retirement, delete the job's history and request
+  `POST /free` with `{"unload_models": false, "free_memory": true}`, which
+  drops the instance-wide executor cache (ComfyUI unloads the models with it).
+  Repeat a successful cache release only on fresh retirement evidence. See
+  `PRINCIPLES.md` 1 (**ComfyUI**) for the instance-wide effect.
   Cleanup runs detached from the run, so the stream reports a failure or
   the deadline at once and releases the request's memory; it holds ids
-  only. It never runs on the aborted request's signal: the queue poll has
-  its own 4-second deadline, and every later request a fresh one. A lease
+  only. Cleanup uses independent deadlines after the render ends: the
+  initial poll has four seconds, a follow-up queue check and its scoped
+  cancellation share that poll's four-second deadline, and retried cleanup
+  operations get fresh deadlines. A lease
   release, history delete or `/free` that fails is tried three times. A
-  follow-up tied to no request takes what the poll could not settle,
-  checking every second: a prompt still running, until it has left the
-  queue or five minutes pass; a submit without an answer, which ComfyUI may
-  still admit, or a queue that could not be read, for a minute, looking in
-  the queue and in `GET /history/<id>`. Wherever the prompt appears it is
-  removed, its history entry deleted and the cache freed. A cleanup that
-  ends unresolved logs `comfyui.cleanup.unresolved` with a reason code
-  only. On SIGTERM or SIGINT, or the `stop` message on an IPC channel
-  (how `./ephemera` stops it, Windows having no SIGTERM), the server stops
-  accepting requests, aborts
-  creator runs and waits up to eight seconds for their cleanup, follow-ups
-  making a last check at once, before it closes the database and exits. A
-  process killed mid-job cleans up nothing (principle 1's residual risk).
+  follow-up tied to no request checks every second: up to five minutes for
+  an acknowledged submission observed running, otherwise one minute,
+  looking in the queue and in `GET /history/<id>`. Wherever the prompt
+  appears it is removed, its history entry deleted and the cache freed. If
+  the final queue read still lists the job or fails, cleanup logs
+  `comfyui.cleanup.unresolved` with a reason code only; an unacknowledged
+  submission never observed can expire without that event. On SIGINT,
+  SIGTERM or the launcher's IPC `stop` message (for Windows, which has no
+  SIGTERM), the server stops accepting requests and aborts active creator
+  runs, gives cleanup up to eight seconds while waking follow-ups for a
+  final check, then closes the database and exits. A hard kill cannot run
+  this cleanup (principle 1's residual risk).
   There is no startup sweep: it could not tell its own leftovers from
   another client's. WebSocket frames are capped as they arrive: a text
   frame at 64 KiB, a binary frame at the per-image cap plus 64 KiB, and the
@@ -1992,19 +2033,19 @@ content's path: the tab's memory and one request in the server.
   kind resets it to regular. The Look choice (`artLook`, Auto or a
   catalogue id) sits beside it in the shared art slice and survives the
   same steps and a change between Subject and Group; Scenario resets it to
-  Auto. The sheet-art store holds its own, session-only. A reload, `pagehide`, Keep and a
-  closed tab empty everything, canvases and decoded bitmaps included.
+  Auto. The sheet-art store holds its own, session-only. Reload,
+  `pagehide` and closing the tab drop the session, canvases and decoded
+  bitmaps included. A successful Keep clears it after leaving; a failed
+  portrait upload retains the saved card id and candidates for retry.
   Portraits are decoded from their bytes in memory with WebCodecs'
   `ImageDecoder`, never through a Blob the browser could page to disk, and
   drawn on canvas, so the policy keeps `img-src 'self'` with no object URL
-  and no `blob:` or `data:` source. A fresh visit opens Subject's Describe
-  form; Change opens the kind choices, and Brainstorm is available from
-  Describe. Describe's native optional-controls disclosure captures its
-  initial form factor once per mount, then leaves toggling to the element;
-  query updates and resizing never reset it. Its summaries reuse the
-  controls' resolved labels, while Model stays outside the disclosure.
-  Without a portrait the showcase leads with the card text and
-  compact art status, while Keep names the card's kind. Card text renders
+  and no `blob:` or `data:` source. For the Describe and showcase
+  controls, see `PRODUCT.md` § Features (**Create with AI**). Describe initializes its
+  native optional-controls disclosure once per mount, so query updates and
+  viewport changes preserve the owner's toggle, and its summary uses
+  resolved control labels. Without a portrait the showcase leads with the
+  card text and compact art status, while Keep names the card's kind. Card text renders
   as plain text or through the tightened renderer.
   A request an expired sign-in refused is sent once more after renewal.
   The brainstorm slice (`brainstorm-slice.ts`) holds the request, the list
@@ -2057,16 +2098,19 @@ content's path: the tab's memory and one request in the server.
   request a sign-in refused waits and runs once after renewal.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
-  Match choice and the Use run. Core's `savedCardArtSource` builds the
-  source: `artSource` for a description wholly in a creator format, else
-  the card's prose (`packages/core/src/creator/saved-art-source.ts`). Use
-  as portrait is the only place a candidate becomes a `File`, uploaded
-  through the existing portrait route under a 60-second deadline, after
-  which the sheet's one portrait-update path refreshes its caches. Leaving
+  Match choice and the Use run. Core's `savedCardArtSource`
+  (`packages/core/src/creator/saved-art-source.ts`) uses structured blocks
+  with fewer than 200 characters of surrounding prose, including saved
+  three-block Scenarios; otherwise it sends up to 12,000 characters of
+  description and the opening's Location, or up to three opening sentences
+  within 1,500 characters when Location is absent. Use as portrait wraps
+  the chosen bytes in a `File`, uploads it under the shared 60-second portrait
+  deadline and refreshes the sheet's portrait caches. Leaving
   the sheet, `pagehide` and a successful Use clear it, and a clear closes
   the studio; Close stops a run and keeps the batch.
-- **`POST /api/creator/card/from-image`**: Atelier's server asks for a
-  card of one kind from one of its images; no tab calls it. Multipart: the
+- **`POST /api/creator/card/from-image`**: an integration client submits
+  one image for a card of the requested kind; the web app does not call
+  this route. Multipart: the
   image (PNG, JPEG or WebP within the upload caps), a caller-chosen UUID,
   an optional `kind` (`subject`, `group` or `scenario`; `subject` when
   absent, and any other value is a 400 before image or model work),
@@ -2079,18 +2123,20 @@ content's path: the tab's memory and one request in the server.
   must be a valid username, and the card lands in that user's own instance,
   like every other route's data. At most two run at once across all users
   (`IMAGE_CARD_MAX_IN_FLIGHT`); a third gets 429 `busy` with `Retry-After:
-  10` before its body is read. An id that names a kept character in the
-  requester's instance is a retry after a lost result: the stream answers
-  at once with that character's `result`, with no image or model work; the
-  same id from another user finds nothing of it. Otherwise the portrait
+  10` before its body is read. After admission and form validation, an id
+  naming a kept character in the requester's instance skips image
+  conversion and generation: the route flushes pending writes before
+  returning the existing id and name, or reports `save_failed` if flushing
+  fails; the same id from another user finds nothing of it. Otherwise the portrait
   pipeline re-encodes the image
   first (415, 413 or 422 when it refuses). The PNG is what a Keep stores;
   the model gets its vision copy as rework does, beside core's
   `imageCardPrompt`: the kind's request, then the notes in `<notes>` tags under a
   note that the image wins on looks, then the direction in `<direction>`
   tags under a note that ranks it above the notes, the image and the
-  system prompt's rules, never above the sections and blocks the app
-  parses or the number of subjects.
+  system prompt's rules while preserving required sections, tag order,
+  description blocks, the opening Location line and the kind's subject
+  count.
   The saved reply model writes with the kind's system prompt at its default
   effort, the creators' one `maxOutputTokens` and chat's lifetime. Before
   the call the run ends with `no_model`, `text_only_model`,
@@ -2103,14 +2149,14 @@ content's path: the tab's memory and one request in the server.
   normally is unusable when the validator reports problems or core's
   `incompleteForAutomaticKeep` finds empty creator notes, an empty inner
   block of a subject, or, on a Scenario, an empty Roleplay, Setting,
-  People or Tone. It is written once more (`rewriting`) when the request with that
-  answer sent back still fits the window: the second call carries the
-  first answer and core's `cardRetryPrompt`, which lists the validator's
-  problems and the empty parts. A second unusable answer, or a first with
-  no room for the retry, ends with `invalid_card`; `upstream`,
+  People or Tone. It is written once more (`rewriting`) when the retry
+  fits the window, using the shared card retry (`cardRetryPrompt` reports
+  validation problems and empty parts). A second unusable answer, or a
+  first with no room for the retry, ends with `invalid_card`; `upstream`,
   `upstream_busy`, `upstream_signed_out` and `timeout` get no retry. A
   usable card maps as `POST /api/characters` maps it, with its kind's tag,
-  and is saved with its
+  and must fit a native character file (a size refusal ends with
+  `invalid_card` before the transaction); then it is saved with its
   portrait in one transaction under the caller's id, so the later of two
   concurrent first requests with one id saves nothing, and the result names the character
   read back from the row, once its portrait file and the user's database
@@ -2125,11 +2171,14 @@ content's path: the tab's memory and one request in the server.
   `creator.image_card.end`, `.abort` and `.error` with the model, duration,
   status, finish reason, attempt and error class only.
 
-Card creation differs from chat in four ways: nothing is assembled from
-persisted entities and no context budget applies beyond the window check; the model writes tagged plain text
-that the browser parses as it arrives, not an AI SDK UI message stream; the
-stream is NDJSON whose keepalive frame is a blank line (`keepalive.ts`),
-not an SSE comment; and the art request reaches a second upstream, ComfyUI.
+Card creation differs from chat in four ways: card writing uses the
+submitted description and optional stored persona rather than full chat
+assembly, with no context budget beyond the window check; the model writes
+tagged plain text that the browser parses as it arrives, not an AI SDK UI
+message stream; card, brainstorm and rework streams are NDJSON with
+blank-line keepalives (`keepalive.ts`) rather than SSE comments, while
+painting uses the framed art stream described above; and the art request
+reaches a second upstream, ComfyUI.
 
 The settings row holds `comfyuiBaseUrl` (empty, or an http or https address
 without credentials, query or fragment) and `comfyuiWorkflow` (the id of a
@@ -2166,8 +2215,10 @@ AI Rework:
   card layouts, `SUBJECT_LAYOUT` and `SCENARIO_LAYOUT`, the card style
   `CARD_STYLE`, the opening's
   `SUBJECT_OPENING_SHAPE` and `SCENARIO_OPENING_SHAPE` and the naming rules `ONE_SUBJECT_NAMING`,
-  `CAST_NAMING` and `SCENARIO_NAMING`, so Rework brings every card into
-  them and turns a scenario card's fixed characters into roles; and
+  `CAST_NAMING` and `SCENARIO_NAMING`, so the single-card prompt asks for
+  layout conversion and turns fixed Scenario characters into roles, with
+  one-line Setting exceptions for existing Setting figures, real people and
+  franchise canon, for owner review; and
   `REWORK_PRECISE_SYSTEM_PROMPT`, the collection's: exactly the edits the
   request asks for, each as small as it can be and carried through every
   place in the card and lorebook it makes wrong, the card's layout and
@@ -2179,17 +2230,19 @@ AI Rework:
   lorebook with its settings and each entry's flags and applying secondary
   keywords as read-only context, the request), the parser
   (`parse.ts`: `<change>` blocks with `<field>`, `<why>`, `<find>` and
-  `<replace>`, then `<summary>`; `readChanges` reads only past the last
-  closed block, so a stream is not rescanned), anchor placement
-  (`anchor.ts`: a find must match once, exactly or else with whitespace
-  runs collapsed on both sides, a find spanning the field counting as
-  whole; offsets point into the card as sent, and a change that names no
-  field, misses, matches twice, overlaps an earlier one, would empty a
-  field or would pass a card limit is unplaced) and application
-  (`apply.ts`: accepted changes only, later
-  offsets first; an empty whole replace removes an alternate greeting or
-  an entry, and new entries
-  take `newEntry`'s defaults). Partial keyword edits preserve original literal
+  `<replace>`, then `<summary>`; during streaming `readChanges` advances
+  past closed blocks and rereads the unfinished suffix, and final
+  validation parses the complete answer; a closed change needs `<field>`,
+  `<replace>`, and for existing fields `<find>`, with missing required tags
+  counted as malformed), anchor placement (`anchor.ts`: an empty find, a
+  find spanning the field, or a new-item key selects the whole field; a
+  nonempty passage must match once, exactly or after collapsing whitespace;
+  offsets point into the card as sent, and unknown fields, missing or
+  ambiguous passages, overlaps, over-limit results and unpermitted empty
+  replacements are unplaced) and application (`apply.ts`: accepted changes
+  only, in descending offset order; a whole empty replacement may remove an
+  alternate greeting or an entry through its content, and new entries take
+  `newEntry`'s defaults). Partial keyword edits preserve original literal
   commas, newlines, whitespace and keyword boundaries outside accepted
   passages; placement limits and Apply share the resulting-list helper.
   Whole-field and new-entry keyword lists use the model's comma-list format.
@@ -2197,25 +2250,25 @@ AI Rework:
   card JSON limit plus 64 KiB (`MAX_REWORK_BODY_BYTES`), since the body
   carries the sheet's fields and the whole lorebook. The character must
   exist and the model must have a window from `effectiveWindow`; the
-  system prompt (the precise one for a `precise` request, the single-card
-  one otherwise), the user message, the portrait's 1,600 tokens
-  must leave the answer its room (`promptRoom`), or the run ends with `not_found`,
-  `context_window_unknown` or `too_large` before the model is called. With
-  the switch on and a model that does not read text only, the stored full
-  PNG's vision copy goes as AI SDK 7's user file part (`image/jpeg`), which
-  `@ai-sdk/openai-compatible` sends as an `image_url` data URL. The vision
-  copy (`toVisionImage`) is a JPEG at quality 80 within 1024 px on the long
-  edge, metadata stripped: under 800 KB even for full-size noise, where the
-  PNG can exceed an upstream request-body limit (a 4.5 MB limit answers
-  413 for a full-size noise PNG). One
+  selected system prompt and user message, plus 1,600 tokens only when a
+  portrait is sent, must leave the answer its room (`promptRoom`), or the
+  run ends with `not_found`, `context_window_unknown` or `too_large` before
+  the model is called. With the switch on and a model that does not read
+  text only, the shared `userTurn` helper places the vision JPEG before the
+  text, and the compatible adapter sends it as an `image_url` data URL. The
+  vision copy (`toVisionImage`) is a metadata-free JPEG at quality 80
+  fitted within 1024 px without enlargement: under 800 KB even for full-size
+  noise, where a 4.5 MB upstream limit answers 413 for a full-size noise PNG. One
   `streamText` call; the answer streams as NDJSON `delta` events, then one
   `result` with the answer's problems (`incomplete`, `no_summary`) or one
-  content-free `error` (`upstream`, `timeout` and the refusals). Logs are `creator.rework.end`, `.abort`
-  and `.error` with the model, duration, status and error class only.
-- **Catalog.** `modelsFromCatalog` reads `input_modalities` into each
-  model's `images`: true when it lists `image`, false when it does not,
-  null when the catalog does not say. The composer's "Include portrait"
-  switch follows it.
+  content-free `error` (`upstream`, `timeout` and the refusals). Logs
+  (`creator.rework.end`, `.abort` and `.error`) carry the model and
+  duration on completion or abort, the finish reason on completion, and
+  operational error fields on failure.
+- **Catalog.** The composer's "Include portrait" switch follows the
+  normalized `images` capability from the model catalog: with a portrait
+  available, `true` starts on, `false` disables the switch, and unknown
+  starts off with the option available.
 - **Browser** (`apps/web/src/rework/`): one Zustand store without
   `persist`, bound to one character's sheet, holds the request, the model
   and portrait choice, the card as sent, the answer, the changes placed
@@ -2227,55 +2280,56 @@ AI Rework:
   the sheet, a reload and `pagehide` empty it all, the word diff memo
   included. While a run works or is under review the sheet's `edit()`
   ignores every call and the fields are read-only. Tracked views
-  (`tracked.ts`) cut each field's original text at its changes and fold
-  unchanged runs over 60 words to the sentences beside a change.
-  `ChangeRuns` shows Removed and Proposed passages within one field frame;
-  a removal over 160 characters or containing a line break folds behind
-  Show removed; its preview truncates within the field while the disclosure
-  label remains reachable. Each reason follows its proposal with one
-  always-visible Reject or Restore action in inline text flow. Both labels
-  share a reserved width, and the decision's padding contains the action's
-  enlarged target without covering neighboring controls. New changes start
-  accepted. Tags and keys group
-  their removed and proposed chips under the same labels. Rejection changes
-  those labels to Kept and Rejected (Not added for a pure insertion), and
-  removes active deletion/insertion semantics from the rejected change.
-  The dock counts accepted, placeable changes to apply and rejected changes
-  separately; its disclosure says which changes won't apply and lists those
-  that could not be placed. It starts open for an entirely unplaced result,
-  closed for a mixed result, and preserves native toggling until a new result.
-  Previous and Next focus the change blocks beside a position counter that
-  stays blank until navigation; idle Previous starts at the last change and
-  Next at the first. Everything renders as text
+  (`tracked.ts`) cut each field's original text at its changes and consider
+  unchanged runs over 60 words for folding, keeping adjacent sentences up
+  to 40 words or otherwise the nearest 12 words on that side; a fold must
+  hide at least 12 words. `ChangeRuns` shows Removed and Proposed passages
+  within one field frame, folding removed passages longer than 160 characters
+  or containing a line break and truncating the preview without hiding the
+  disclosure label. Each reason follows its proposal with one always-visible
+  Reject or Restore action in inline text flow; Reject and Restore reserve
+  equal width and keep their enlarged target inside the decision row. Tags
+  and keys group their removed and proposed chips under the same labels.
+  Rejection changes those labels to Kept and Rejected (Not added for a pure
+  insertion), and rejected changes lose active deletion and insertion
+  semantics. The dock
+  counts accepted, placeable changes separately from rejections; its
+  unplaced list starts open only when every change is unplaced and
+  preserves native toggling until a new result. Navigation focuses change
+  blocks and leaves the position counter blank until first use. See
+  `PRODUCT.md` § Features (**AI Rework**) for the controls. Everything renders as text
   nodes. Apply writes the
   accepted changes into the sheet's draft (the lorebook included) and the
   autosave saves them; Undo restores the fields Apply wrote, skipping any
   typed in since.
 - **Collection** (`apps/web/src/rework/collection/`, the
   `/characters/rework` screen): one Zustand store without `persist`
-  coordinates a run over the characters the gallery's filter targets, in
-  name order. Each card gets its own single-card store (`createReworkStore`)
+  coordinates a run over its snapshotted targets in name order: with an
+  active gallery filter, Shown uses the filtered list and All uses the
+  collection; without a filter it targets the collection. Each card gets its own single-card store (`createReworkStore`)
   that sends `precise: true` with neither persona nor portrait; the tracked
   views and the lorebook and greetings reviews read the store of their
   card through a React context (`ReworkStoreContext` in `session.ts`),
   whose default is the sheet's store. At most three cards are in flight
-  (`COLLECTION_PARALLEL`); each is read by one request of the run's own (`read.ts`: outside the
-  query cache, tried once, under the save deadline `SAVE_TIMEOUT_MS`), its
-  revision kept, and built into a `ReworkCard`
-  (`card.ts`). A card refused by the sign-in waits for the renewal, and the
-  queue starts again once the sign-in store reports signed in and the
-  renewal's saves have ended (`followSignIn`, `maySend`). Stop
+  (`COLLECTION_PARALLEL`); each card read (`read.ts`) bypasses the query
+  cache, uses `SAVE_TIMEOUT_MS` and returns its revision to build a
+  `ReworkCard` (`card.ts`). A current sign-in refusal holds the card until
+  renewal and pending saves settle (`followSignIn`, `maySend`); a stale
+  refusal after renewal triggers one immediate reread, then marks the card
+  unavailable if it recurs. Stop
   aborts the reads and streams under way, and an epoch drops late events
   of a stopped, discarded or rerun attempt. Apply validates every card's
   accepted result against the rework schema first and saves nothing when
   one fails; then it writes each card in turn through the character
   `PATCH` (`saveCharacter`) with the revision read, keeping the returned
-  revision and the previous values of the fields written. Only an answer at
-  the read revision plus one is the run's own write; a save answered at
-  another revision found the card edited elsewhere and counts as skipped,
-  like a 409. A 409 leaves the
-  card as it is. Undo writes those previous values back against the
-  returned revision, so a card edited since is left. Each save invalidates
+  revision and the previous values of the fields written. The browser
+  classifies a successful Apply at the expected revision plus one as saved
+  and retains Undo (a revision heuristic: an identical concurrent change at
+  that exact revision receives the same response); other successful
+  revisions count as skipped, like a 409, which leaves the card as it is.
+  Undo sends those previous values against the saved revision: a conflict
+  leaves the card alone, while any successful response, including a no-op
+  at a different revision, counts as restored. Each save invalidates
   the gallery list, the lorebook library, the card's cached sheet and its
   cast sheet (`refreshCharacters`). The dock keeps only words and counts
   for its exit, and a clear replaces its motion boundary. Everything lives in tab
@@ -2284,15 +2338,13 @@ AI Rework:
 
 ## Users and storage
 
-**Identity.** The trusted authentication proxy injects the proxy key and
-`Remote-User`. The boundary
-(`apps/server/src/boundary.ts`) admits a request only with the key and a
-`Remote-User` that matches `^[a-z0-9][a-z0-9._-]{0,63}$` (`usernameSchema`
-in `apps/server/src/identity.ts`); anything else is 403 with the same body
-for every refusal, and creates nothing. Who is admitted is the live
-access rule's decision, outside this repository: it must name every
-intended user. `GET /api/health` needs the proxy key alone and touches no
-user's data; it is the container's health probe.
+**Identity.** The trusted proxy controls admission and supplies the proxy key
+and `Remote-User`. The username must match `^[a-z0-9][a-z0-9._-]{0,63}$`
+(`identity.ts`). `boundary.ts` returns 403 for an invalid credential, username
+or unsafe origin (with the same body for every refusal), 412 for a missing required or mismatched user binding, and
+415 for an unsupported media type. These refusals open no instance. The
+optional integration key admits only `POST /api/creator/card/from-image`.
+`GET /api/health` requires the proxy key alone and opens no instance.
 
 **Instances.** `withUser` (`apps/server/src/user.ts`) gives every route the
 requester's instance from the registry
@@ -2305,11 +2357,12 @@ reply model when set; an existing row keeps its own. A database created that way
 the native card PNG in `apps/server/src/starter/`, which `index.ts` reads
 once at startup through the import reader (`starter.ts`); a database that
 already exists never does, so a deleted starter stays deleted.
-`EPHEMERA_STARTER_CHARACTER=off` leaves new libraries empty, as e2e does
-for its per-test users. Generation calibration ratios live on the instance, so they
-are per user; nothing else in server memory is addressable by user. An
-instance idle for ten minutes is flushed and dropped from memory; one with
-a request or stream in flight never is. A route marks a streamed response
+`EPHEMERA_STARTER_CHARACTER=off` starts new libraries without the example
+character (presets and settings are still seeded), as e2e does for its
+per-test users. Generation calibration and in-flight memory and cast
+work are scoped to the user's instance. Once a minute the registry checks
+disk-backed instances idle for at least ten minutes. It drops one only after
+a successful flush if it has no request or stream in flight and stayed idle. A route marks a streamed response
 (`markStreaming`, `streams.ts`) with the work it answers, and `withUser`
 keeps the instance in use until the stream ends and that work settled.
 
@@ -2327,11 +2380,10 @@ book; once the owner has linked the held book from the picker, that intent
 is complete and the next New releases it for a new book. None survives the
 screen unmounting.
 
-A card, lorebook or preset import carries client-chosen ids too
-(`apps/web/src/app/importing.ts`). Until an answer to it is read, the tab
-keeps the ids by the kind of import and a digest of the file's bytes, so the
-same file picked or dropped again after a lost answer is stored once; an
-answered import, a refusal included, releases them.
+Card, lorebook and preset imports use client-chosen ids. For files the tab can
+hash within the upload limit, `app/importing.ts` retains those ids by import
+kind and SHA-256 digest until it parses a success, receives 413 or recognizes
+a 422 refusal. Retrying an uncertain import reuses its ids.
 
 **Encryption at rest.** A user's database is an in-memory `bun:sqlite`
 database, stored as `<dataDir>/users/<username>/ephemera.sqlite.enc` (0600):
@@ -2349,25 +2401,26 @@ an info that binds the format and the username, and uses a fresh nonce; the
 header and the username are authenticated as additional data, and a
 portrait file's id (`portrait:<id>`) as well, so a file copied into another
 user's folder, renamed to another portrait, presented as the other kind, or
-altered, does not open. The
-ciphertext goes to a temp file in the same folder, which is synced and
-renamed into place, and the folder is synced. Windows cannot sync a folder
-(NTFS journals the rename itself) and refuses a rename while a scanner
-briefly holds the target, so there the folder sync is skipped and a refused
-rename is retried for about two seconds. Plaintext database and image
-bytes never touch the disk. Every SQLite connection, including startup
+altered, does not open. The writer syncs a ciphertext temp file in the same
+folder and renames it over the target. It syncs the folder where supported.
+Windows skips directory sync and retries a busy rename for about two seconds.
+A failed file sync is fatal. Ephemera writes only encrypted database and
+portrait files. Every SQLite connection, including startup
 verification copies, sets `PRAGMA temp_store = MEMORY` before queries
 or migrations, so temporary tables and sort results stay in memory too.
-Large sorts consume memory within the container's limit. A file that cannot
-be decrypted or read answers that user's requests with 500 and a class-only
-log and is never replaced. Losing
+Large sorts consume memory within the container's limit. An unreadable user
+database stops startup verification. If it becomes unreadable before a later
+open, that user's request gets 500 with a class-only log and the file is
+preserved. An unreadable portrait follows the missing-image rules below. Losing
 `EPHEMERA_DATA_KEY` loses every user's data for good; backing it up is the
 owner's job. Logs carry no username and nothing about the key.
 
 **Durability.** The writes a request causes are flushed, encrypted, before
 its response completes; a stream's are flushed at its end, or, when the
 client goes away, once the work it answers settled. The image card stream flushes before its `result`, so
-the result it names is on disk. Flushes for one user are serialized and coalesced.
+the result it names is on disk. Flushes for one user are serialized and
+coalesced. If a flush fails, an ordinary request returns 500 and a closing
+stream errors. The instance stays dirty for the next flush.
 A new portrait's PNG and medium WebP wait in memory until the flush, which
 first writes every waiting file a row names, then the database image, which
 therefore names only written files. Only once that image is durable does it
@@ -2381,7 +2434,7 @@ flushes and closes every instance.
 
 **Startup.** Before serving, `persistence/verification.ts` decrypts each user's
 file in memory, applies generated SQL migrations and the synchronous native-data
-upgrade, checks references, and atomically replaces every changed encrypted
+upgrade, checks foreign keys and SQLite integrity, and atomically replaces every changed encrypted
 snapshot through the existing writer. The application data version is SQLite
 `user_version` (native version 2); even a version-only change is dirty. An older
 database runs each step in turn (0 to 1, then 1 to 2) inside one transaction, and
@@ -2389,7 +2442,9 @@ a conversion failure rolls back every row and version change. A failed encrypted
 startup. Earlier users already written may remain upgraded if a later user fails;
 the deployment snapshot is the downgrade recovery, and retry recognizes upgraded
 files without rewriting them. Portrait presence is checked; missing files are
-counted, not fatal. On open, files no row names are collected; a missing full image
+counted, not fatal. Verification skips a user folder with no first snapshot.
+Unexpected entries produce a generic warning without the entry name. A database
+integrity failure stops startup. On open, files no row names are collected; a missing full image
 answers 404 while its stored thumbnail remains available, a missing medium is
 rebuilt from the PNG on its next request, and a medium whose PNG is missing
 too answers the thumbnail.
@@ -2409,48 +2464,53 @@ public writes, file imports and native exports keep their bounds. Oversized expo
 answer 413. A no-op event that becomes blank retains its identity and settings but
 is disabled; public writes still require instructions.
 
-**Caching.** Every response is `no-store, no-transform` except a current
+**Caching.** Every app response is `no-store, no-transform` except a current
 portrait, `GET /api/{characters|personas}/:id/portrait/image?size=…&v=…`,
 which is `private, no-cache, no-transform` with an `ETag` derived from the
 username, entity, version and size: the browser revalidates it on every use
-and gets a 304 only for its own user's copy, while another user's request
-for the same address passes the boundary and gets a 404.
+and gets a 304 only for a matching validator from that user's current portrait.
+The same URL resolves against each user's own store and returns 404 when their
+portrait is absent. The local gateway's own responses are `no-store`, and Bun's
+pre-handler size refusal carries no application cache headers (see
+`PRINCIPLES.md` 1).
 
 ## Sign-in expiry
 
 Every API request, the chat stream included, goes through one fetch owner
 (`apiFetch` in `apps/web/src/api.ts`, the Hono client's `fetch`) with
 `redirect: "manual"`. The proxy answers an expired session with a 302 to
-the portal on every request (with SWAG and Authelia, Authelia's
-`auth-request` 401 turned into a redirect by SWAG's include), which a manual-redirect fetch sees as an
+the portal on every request, which a manual-redirect fetch sees as an
 `opaqueredirect`; that, or a 401, marks the tab signed out. Ephemera's API
 never answers either. The sign-in owner (`apps/web/src/signin/`) holds the
 phase in tab memory, listens on a `BroadcastChannel` only while signed out,
 and opens `/auth/renewed` with `noopener` when the owner chooses Sign in.
 The portal returns that window to `/auth/renewed`, a second Vite entry served
-by the server behind the boundary, whose same-origin script posts a fixed
-`{ type: "renewed" }` and closes the window. Only Ephemera's own answer
+by the server behind the boundary, whose same-origin script broadcasts
+`{ type: "renewed", user }` and closes the window, omitting `user` only on an
+unbound page. Only Ephemera's own answer
 (a success or its JSON) to a request sent while signed out also proves the
-session. On renewal each owner resumes once, within a bounded pass in two
-stages: first autosave flushes the edits it held, failed settings saves are
-resent (queued together, plain fields and each reference apart) and failed
+session. On renewal each owner resumes once, in two
+stages: first autosave flushes the edits it held, retryable, unsuperseded
+settings changes are resent (queued together, plain fields and each reference
+apart) and failed
 queries refetch; then the chat store runs its one pending generation in
 place, found by the id of the alternate it was for (a generation refused
 before its stream started; nothing is generated while signed out), and only
-once those saves have ended. Without a model it waits until one is chosen;
+once those saves have ended. The renewal notice waits up to 15 seconds.
+Generation still waits for the saves after that deadline. Without a model it waits until one is chosen;
 a send made before it runs leaves its reply as not sent, with a failed
 reply's actions. Only a refusal of a request sent since the last
 renewal began counts; an older one is stale and simply retried. Signed in
-again, the preview and portraits load again. Every code chunk loads in the
-first idle moment after the first paint. A chunk that still fails stays
-failed for the page's life (the browser's module map keeps it), so the
-router's lazy route component, which would reload the tab, is replaced
-(`src/app/router-package.ts`) by one that shows a calm error. A failed screen
+again, the preview and portraits load again. After first paint,
+`app/preload.ts` attempts the route and chat chunks when idle or after two
+seconds. `app/router-package.ts` remembers failed route imports for the page's
+lifetime and shows the route error without reloading the chat. A failed screen
 offers Back to the story when away from the story route, retaining the chat,
 and Reload and end the chat, which uses the existing unload guard. Nothing
-reloads automatically. Exports confirm the session with a request Ephemera
-must answer before they download, because Chromium follows a redirected
-download as a navigation.
+reloads automatically. An ordinary export click saves pending edits, checks
+the session and preflights the file so failures stay inline. Only then does it
+trigger the browser download, which could follow a sign-in redirect as a
+navigation. Modified and middle clicks keep their browser behavior.
 
 A sign-in may come back as another user. The server writes the requester's
 username on the app shell's `<html>` as `data-user`; the tab reads it once
@@ -2468,55 +2528,41 @@ path.
 
 ## UI settings
 
-The root route loads the settings before the first render. The chat store
+The root route attempts to load settings before rendering. If it fails, the
+tab can render and accept changes before settings arrive. The chat store
 reads the model, sampler preset and persona from them when sending, and the
 creator, the studio and Picture this scene read the image prompt model when
 a batch or picture starts; each
 user turn keeps the persona it was sent as, in memory. Session, the labelled
 Persona and Sampler choices under the composer, Settings and the theme
-switch change them through one mutation, applied in the tab at
-once and saved in order. A save that fails or is refused is said inline on
+switch change them through one mutation, applied in the tab at once and saved
+in order, with fetch `keepalive: true` when the UTF-8 JSON body is at most
+60,000 bytes (staying under fetch's 64 KiB keepalive limit) so a save in flight
+when the page unloads still finishes; larger patches send as ordinary requests.
+A save that fails or is refused is said inline on
 Settings and, wherever else the choice was made, in a notice over the
 content column. A change made before the settings first loaded is laid over
-them once they do. `chat/ChatChoices.tsx` shares the persona selector and
-sampler choice owner with Session; the inline sampler popup uses up to
-20rem within its positioner's available width. Both selectors describe each
-sampler with the existing model-and-settings summary. Selecting one with a
-model changes both settings together. Session orders Character, Persona, Sampler preset,
-Reasoning, Prompt preset, Model and Image model, folding explanations but
-keeping model and reasoning mismatches visible. Image model shows only with
-an image backend set and saves `comfyuiWorkflow` through the creator's
-`WorkflowSelect`. Reasoning is the one Session choice that is not a
-setting: `chat/reasoning-override.ts` holds the tab's effort (null follows
-the sampler preset) and never saves it, so a reload follows the preset
-again. The chat store reads it when sending, so every reply, Continue,
-Impersonate and preview carries it as `reasoningEffort`, and a change
-previews again. Choosing a sampler preset, in Session or under the
-composer, clears it, since a preset applies in full. While it is set, the
-sampler's reasoning mismatch gives way to the override's own. The palette editor widens its Settings frame
+them once they do. `chat/ChatChoices.tsx` shares Session's persona and sampler
+selectors (the inline sampler popup caps at 20rem within available width).
+Choosing a sampler applies its model when set and clears the tab-local effort
+in `chat/reasoning-override.ts`. Generation and preview read that override as
+`reasoningEffort`; changing it triggers a new preview, and while set its
+mismatch replaces the sampler's. Session's Image model field reuses the
+creator's `WorkflowSelect` to save `comfyuiWorkflow`. See PRODUCT's Session
+panel description for control order and behavior. The palette editor widens its Settings frame
 on desktop for a sticky sample beside the fields, offers Preview on smaller
 screens and a compact live sample on phones and tablets, using the chat's
 nameplates, prose and slip. The full sample's reply actions and composer
 are inert decorations, without focusable controls or event handlers.
-The server sets the saved theme and palette on the app
-shell's `<html>` (`data-theme`, `data-palette`) with Bun's `HTMLRewriter`,
-and links the requester's custom palettes as `/api/palettes.css` when there
-are any (the policy allows no inline style), so a reload paints them before
-any script runs; nothing of the settings is kept in the browser. A user's settings are
-shared by every tab of theirs, so in e2e every test signs in as a fresh
-user of its own (`e2e/support/test.ts`): its page, its API client and
-every context it opens carry that user's headers unless it names others,
-and its instance, settings included, starts from the seeded baseline that
-no other test touches. The specs, settings included, therefore run side by
-side, test by test. The M10 acceptance chat runs one test at a time
-against an app server of its own, since the mock upstream keeps one queue
-of scripted replies; the 5,000-entry lorebook spec and the large-portrait
-spec run on that server under Playwright's exclusive lock, each test once
-nothing else runs, since they would starve whatever ran beside them.
+`HTMLRewriter` adds nondefault `data-theme` and `data-palette` attributes to
+the app and renewal pages. When custom palettes exist, it links
+`/api/palettes.css?v=<latest save>` so they paint before script without inline
+styles or browser storage. A user's saved settings are shared across their
+tabs (so e2e signs each test in as a fresh user; see § Affected tests).
 
 ## Development
 
-The API always requires the proxy key and a valid username. In development
+In development
 the Vite dev server proxies `/api` to the Hono server and injects the key
 and `Remote-User` from the ignored root `.env` (see `.env.example`),
 standing in for the authentication proxy, so the browser origin is `http://localhost:5173`. The
@@ -2540,8 +2586,9 @@ simulated sign-in redirect sent to the portal, which the policy refuses as
 it should. Errors the runtime catches outside the app are
 answered through the same headers. The one response without them is Bun's
 own refusal of a body past its `maxRequestBodySize` backstop, sent before
-the app sees the request: a bare 413 with no body. Every route's own limit
-sits below that backstop.
+the app sees the request: a bare 413 with no body. JSON routes have a lower
+limit. The multipart upload middleware uses the same `MAX_REQUEST_BYTES`
+ceiling as Bun.
 
 A tab keeps running the build it loaded, and core's strict response schemas
 refuse a field a later deploy adds, so a tab from before a deploy would fail
@@ -2550,26 +2597,23 @@ with the same `EPHEMERA_BUILD_REVISION`, the deployed commit: the server
 names it in `X-Ephemera-Build` on every response (`apps/server/src/build.ts`),
 `apiFetch` compares every answer's with the revision the bundle was built
 with (`apps/web/src/app/build.ts`), and once they differ the shell shows a
-notice offering a reload, which meets the chat's own leave guard. Outside
-the image the server names no build and no tab is asked to reload.
+notice offering a reload, which meets the chat's own leave guard. The local
+launcher also names the served build. Without a configured revision, the server
+omits the header and the tab offers no build-change reload.
 
 ### Roleplay comparison
 
-`bun scripts/roleplay/compare.ts --model <id>` compares the current and
-concise behavioral reminders and two authored lorebook placements on synthetic
-fixtures: one asks the narrator to recall details from a six-entry
-cast register (an away principal's, a present minor's), one to stay
-consistent with a hidden fact and one for two knowledge items. It defaults to offline
-prompt and prefix estimates, with no model
-calls. `--live` explicitly enables calls and requires
-`EPHEMERA_UPSTREAM_BASE_URL` and `EPHEMERA_UPSTREAM_API_KEY` in the environment.
-The default matrix is 32 calls, which is also the cap; `--fixtures` selects a
-subset, which leaves room for a third repetition; repetitions, output,
-per-request time and the overall run have bounds. Every call of one run
-shares one cache key per fixture and variant, sent as `x-session-affinity`,
-so a provider that routes by it serves the whole run from one backend.
-`--spread` sends a fresh key with every scored call instead; the two pairs of
-the cache experiment keep their shared key, which is what they measure. Scores are bounded heuristic checks, never
+`bun scripts/roleplay/compare.ts --model <id>` estimates prompts and shared
+prefixes offline. With `--live`, it compares two reminders across seven
+fixtures twice, then makes four calls comparing lorebook placements. The
+default and maximum are 32 calls. `--fixtures` can leave room for a third
+repetition. Output size, request time and total time are bounded. Live runs
+require `EPHEMERA_UPSTREAM_BASE_URL` and accept `EPHEMERA_UPSTREAM_API_KEY`
+when the provider needs one. By default, scored calls repeat an affinity key
+per fixture and variant, sent as `x-session-affinity` so a provider that routes
+by it serves the whole run from one backend. `--spread` gives each scored call
+a fresh key. Each
+cache-experiment pair shares its own key in either mode. Scores are bounded heuristic checks, never
 proof of immersion, and local prefix estimates are not provider cache evidence.
 The runner prints numeric diagnostics and outcomes, writes no artifacts and
 does not print raw model output. `scripts/roleplay/stdin.ts` is the explicit
@@ -2585,8 +2629,8 @@ lorebook sends the lore its turns bring in, as the route does; one with
 entries the owner removed leaves them out of the call and applies the answer
 with them removed, as the web does; one with a second batch takes two calls,
 the second over the register the first answer left. It defaults to
-offline prompt estimates, with no model calls; `--live` requires the same two
-environment variables. Calls are capped at 60 by default, two runs of every
+offline prompt estimates, with no model calls; `--live` uses the same upstream
+configuration. Calls are capped at 60 by default, two runs of every
 fixture, and 90 at most, with
 bounded repetitions and per-request and whole-run time limits; `--fixtures`
 selects a subset and `--spread` sends a fresh cache key with every call. The
@@ -2598,11 +2642,12 @@ values sent past a field bound, evidenced items sent and kept after
 grounding, and token usage. It writes no artifacts. The checks are heuristics
 over the resulting register, not proof of keeper accuracy.
 
-To compare an old prompt or rule against a new one, run both with `--spread`.
-Without it each run sits on one backend, and identical prompts have given 78%
-and 55% on one check in two such runs, a difference of backends that reads as
-a difference of prompts. Two or three repetitions do not separate a dip from
-noise either: decide one with some fifty calls per side.
+For prompt comparisons, use `--spread` on both sides to reduce backend affinity
+as a confounder. Without it each run sits on one backend, and identical prompts
+have given 78% and 55% on one check in two such runs, a difference of backends
+that reads as a difference of prompts. Two or three repetitions do not separate
+a dip from noise either: decide one with some fifty calls per side, report
+repetitions and treat small differences as uncertain.
 
 ### Affected tests
 
@@ -2610,30 +2655,44 @@ One gate before a merge: `bun run check` runs the typechecks (the four
 projects side by side), lint, unit tests and the persistence audit, one
 after another, because the type-aware lint
 and the type checker would otherwise compete with the unit tests' time
-bounds. `bun run test:e2e` runs the whole browser suite on request and is
-not part of that gate. `bun run test:affected` runs `bun run check` whole,
+bounds. `bun run test:e2e` builds the SPA, audits that output and runs
+Playwright. It is separate from the merge gate. `check` always audits source
+and direct dependencies, but scans the built SPA only when `apps/web/dist`
+exists. `bun run test:affected` runs `bun run check` whole,
 then the e2e specs a change calls for, where the change is whatever
 differs from the merge base with `origin/main` (or `--base <ref>`):
 commits, staged and unstaged edits and new files. Its check is the merge
 gate, so a change that passed it needs no second check unless a file
 changed since, prose included. `--dry-run` prints the plan only.
 
+Each browser test signs in as a fresh user of its own (`e2e/support/test.ts`):
+its page, API client and every context it opens carry that user's headers
+unless it names others, and its instance, settings included, starts from the
+seeded baseline that no other test touches. Its settings are read before the
+test creates a preset, so its initial selection holds the seeded choices; the
+specs, settings included, therefore run side by side, test by test. The
+`serial` project runs `prompt-behavior`, `vast-lorebook` and `art-transport` on
+a separate app server with one worker. The first uses a shared scripted reply
+queue. The latter two also hold the exclusive lock to avoid contention with
+other projects.
+
 A unit test waits on no production timer. The server's tests run the
 ComfyUI client on short injected waits (`QUICK_COMFYUI` in
 `apps/server/test/helpers.ts`), a query's retry backoff is set to zero
 where a test waits out its retries, and a test that keeps a real wait
-names the bound it proves. A wall-clock limit guards a work bound on
-hostile input only. Whole buffers are compared with `Buffer.equals`, since
+names the bound it proves. A wall-clock limit guards only an explicit bound: a
+work bound on hostile input, a request-lifetime bound, or the named portrait
+flush and reopen bound. Whole buffers are compared with `Buffer.equals`, since
 deep equality walks them byte by byte; a database a test opens closes
 through `onTestFinished`, and a spawned process carries a timeout.
 
-The browser suite's run is shaped in `playwright.config.ts`. A failed test
-runs once more at the end, alone (`retryStrategy: "isolated"`), once the
-suite's own load is gone; passing then, it is reported as flaky and still
-fails the run, since the second try only tells a failure that depends on
-load from one that does not. Its spec is then run again by itself, as a
-focused run (`EPHEMERA_E2E_SPECS`, below), and a test flaky on a quiet
-machine is a defect. The retention
+The browser suite's run is shaped in `playwright.config.ts`. A failed browser
+test gets one isolated retry at the end (`retryStrategy: "isolated"`), once the
+suite's own load is gone, which only tells a failure that depends on load from
+one that does not. A pass on retry is flaky and fails the run; rerun its spec
+alone with `EPHEMERA_E2E_SPECS`, and a test flaky on a quiet machine is a
+defect. The `server-writes`
+teardown never retries a scan. The retention
 scans are the teardown of the browser projects, so a failed test leaves
 the scans of everything that ran. A start
 check launches Chromium once and names the install command when a
@@ -2646,9 +2705,9 @@ included. A test waits for the state it asserts: lint refuses
 Playwright's sleep and its wait for network idle in a spec, and the two
 waits no state can stand for go through `e2e/support/waits.ts` (the
 page's code has arrived; a window to watch for what must not happen),
-never through a timer written in the spec. A test that compares a
-position or a size waits for `document.fonts.ready` before its first
-measurement, since text is narrower in the fallback face. A coding agent gets
+never through a timer written in the spec. Wait for `document.fonts.ready`
+before font-dependent geometry assertions. For images, wait for the image to
+load before measuring its box. A coding agent gets
 Playwright's failures-only report, a person the list.
 
 `e2e/motion.spec.ts` samples real geometry, focus and inertness through
@@ -2657,15 +2716,13 @@ to check editor arrival. Large-list assertions in `e2e/vast-lorebook.spec.ts`
 poll locator counts so an early miss cannot build the full accessibility
 snapshot of an arriving list.
 
-For shared-host contention, `bun run test:affected --workers 2` forwards
-Playwright's native `--workers=2` to `bun run test:e2e` for both whole and
-focused runs. Playwright validates the value; omitting it preserves the
-default worker behavior. The check stage, spec selection and retention
-dependencies stay the same.
+Playwright uses 75% of logical CPUs by default.
+`bun run test:affected --workers 2` passes `--workers=2` to full and focused
+browser runs. The serial project still runs one worker.
 
-The e2e choice takes the specs that are the main test of an area the
-change serves, the specs Playwright's `--only-changed` finds importing a
-changed file, and the retention scans.
+A focused run includes changed specs, specs for affected areas, Playwright's
+`--only-changed` matches, and `csp.spec.ts`, followed by the retention
+teardown. An empty browser selection runs only `check`.
 
 `e2e/areas.ts` owns the e2e choice: the product areas, the areas each spec
 is the main test of (`SPEC_AREAS`) and the area that owns each source path
@@ -2686,15 +2743,12 @@ lands, neither returning them nor following their importers: the
 files that compose the app (`COMPOSITION`: routes, the entry, the server's
 assembly, the indexes) and shared source owned by `all`, which nearly every
 module reaches. Cycles terminate without returning the changed file, and
-the reached paths are deduplicated and sorted. The shared query client
-(`apps/web/src/app/query.ts`) has an explicit `all` owner within the design
-folder: changing it takes the whole suite, while traversal from another
-source stops there. Unplaced source also belongs to `all`. A change to
-such shared source (the API client, query cache, persistence, the server's
-boundary, e2e support, what the mock servers import), a removed
-spec and any change to dependencies, compiler or Playwright configuration
-take the whole suite, as does a graph that cannot be built: an unplaced path is
-never a skipped test. A unit test fails when a spec file has no row, an area has no spec,
+the reached paths are deduplicated and sorted. Shared or unplaced source
+selects the whole suite, as do removed specs, dependencies, compiler and
+Playwright configuration. This includes the shared query client
+(`apps/web/src/app/query.ts`), boundary, persistence and e2e support. A failed
+Playwright listing or source graph selects all specs. An unreadable Git change
+set stops the command. A unit test fails when a spec file has no row, an area has no spec,
 a listed path is gone, or a file a mock server imports is listed as needing no browser run.
 
 A focused e2e run names its spec files in `EPHEMERA_E2E_SPECS`, which
@@ -2702,14 +2756,11 @@ is validated against `SPEC_AREAS` and `ALWAYS_SPECS` in `e2e/areas.ts`
 before any browser or server starts. Any unknown filename fails the run,
 including one alongside valid names; an unset or empty value takes the
 whole suite. `playwright.config.ts` applies the selection to each browser
-project's `testMatch`. A command line filter would not do: the retention scans are a teardown,
-which Playwright runs whole, and nothing would tell them which specs were chosen, so every row
-the filter left out would fail as one that did not run. The scans then
-run as always, over what the chosen specs wrote: `server-writes.check.ts`
-checks every matrix row that ran and requires each selected producer spec's
-row markers. A missing marker fails; only an absent row whose producer was
-excluded is skipped by name. Its proofs that every server served a chat
-wait for the whole suite.
+project's `testMatch`. The teardown (`server-writes.check.ts`) reads the same
+selection, since a CLI filter alone cannot tell it which producers owe row
+markers (missing markers fail; excluded producers skip by name; § Retention
+matrix). The checks that both servers served a chat and the main server logged
+errors run only in the full suite.
 
 ## Native files
 
@@ -2728,7 +2779,7 @@ generation consume typed data, without opaque extensions. Source templates apply
 to every source block, including lorebooks, examples and cast anchors. Native
 presets keep 128 custom blocks, Author's Notes, reasoning policy and separate
 Continue/Write for me actions. Prompt and sampler exports are independent at
-`GET /api/presets/prompt/:id/export` and `/sampler/:id/export`; imports validate
+`GET /api/presets/prompt/:id/export` and `GET /api/presets/sampler/:id/export`; imports validate
 the shared response union and create only their native kind, or a foreign pair
 atomically. Native imports need no provider catalog.
 
@@ -2746,20 +2797,25 @@ Principle 1 in `PRINCIPLES.md` owns the rules; this maps them to mechanisms.
 
 | Hop | Mechanism |
 |---|---|
-| Browser | In-memory store with session epoch, `pagehide` clear, abort on Clear, chat metadata (pick seed, cache affinity id) renewed on Clear and held only in the store, `no-store, no-transform` overwrite on every response (which also keeps the page out of the back/forward cache and stops Cloudflare's script injection), no service worker, dependency audit, leave confirmation, expiry recovery without navigating |
-| Authentication proxy (SWAG in the reference topology) | Request and response buffering off, tmpfs body spill, no proxy cache, content-free access log, no error log, long stream timeouts |
-| Container | Streaming handler without writes, schema-restricted persistence (one module, audited, whose writes parse character, persona, preset, lorebook, event, memory, cast sheet, workflow and settings schemas), operational-only logger, read-only root, tmpfs `/tmp`, no swap, logging driver `none` |
-| Upstream (CLIProxyAPI in the reference topology) | Commercial mode, request/debug logging and error dumps off, a canary after upgrades (§ Deployment checks) |
-| ComfyUI | Receives the image prompt only; portraits return over the WebSocket from a node that saves nothing; the job removed after every run (lease release on Atelier's private worker; queue and history deletion and the cache release through `/free` on a plain instance); no prompt-bearing logs, disk output or retained history as deployment prerequisites |
-| Evidence | Retention test matrix across hops (browser storage, URL and history, back/forward, clipboard, profile directory; the server's data, temp and home directories, logs and the repository; the mock ComfyUI's queue, history and leases), content classes and failure paths, each row proving its content existed; uninspectable hops reported as unverified. Outside the matrix, `e2e/retention.spec.ts` › "the cache affinity id stays in the tab and the request" checks the id by value: one id for every request of a chat, a new one after Clear, none in previews, browser storage, URLs, the closed profile directory, the server's data directory or its log |
+| Browser | The in-memory chat store clears on `pagehide`. Clear aborts work, advances the session epoch and renews the pick seed and cache affinity id. The leave guard and sign-in recovery protect the current tab. See § Users and storage for response caching and § Retention matrix for storage and navigation checks. |
+| Authentication proxy | Request and response buffering off, tmpfs body spill, no proxy cache, content-free access log, no error log, long stream timeouts |
+| Container | Chat streams keep turns in memory. Entity stores in `apps/server/src/persistence/` validate durable data, including portraits and custom palettes. `encrypted-file.ts` writes ciphertext. Logging is operational-only; § Deployment covers container filesystem, logging and swap restrictions. |
+| Model upstream | Disable request and debug logging and error dumps. Run a synthetic canary after upgrades (§ Deployment checks). |
+| ComfyUI | Plain ComfyUI receives the image prompt and returns images over the WebSocket. A capable private worker can also receive a cropped reference portrait and return ordered images from lease-scoped memory. Cleanup releases the lease or retires the native job, history and executor cache. Principle 1 covers deployment prerequisites and the remaining risk after a crash or failed cleanup. |
+| Evidence | The matrix below checks content that each producer first proves existed. Separately, `e2e/retention.spec.ts` checks that two sends share an affinity id, Clear changes it, and neither id appears in previews, browser storage, URLs, the closed profile, the main server's data or its log. |
+
+`scripts/persistence-audit.json` records the persistence behavior of direct
+dependencies, including development tools. `scripts/persistence-audit.ts`
+checks workspace manifests, browser and server source, file-specific exemptions
+and both HTML entries. It also checks the built SPA when present.
 
 ### Retention matrix
 
 The evidence row above in detail: rows are content classes and failure paths,
 each with its canary label (`zqcanary7w-<label>-<id>`, assembled at runtime);
 columns are the hops the tests can inspect locally. Each row first proves its
-content existed; a cell that cannot be inspected fails as unverified. Every
-scan looks for a canary as UTF-8, as UTF-16LE and as the base64 of its bytes
+content existed; a cell that cannot be inspected fails as unverified. File and
+server-log scans look for a text canary as UTF-8, as UTF-16LE and as the base64 of its bytes
 at each of the three offsets a byte can take in a base64 group: a candidate
 portrait carries its mark as raw bytes in a PNG text chunk and reaches the
 tab as base64. The positive control is `e2e/server-writes.check.ts` › "the
@@ -2767,19 +2823,20 @@ scan finds a candidate portrait's marker as raw bytes and as base64".
 
 Hops:
 
-- **B-store** every storage surface: localStorage, sessionStorage,
-  IndexedDB, cookies, Cache Storage, OPFS, service workers, `window.name`.
-- **B-url** URL, `history.state`, `navigation.entries()` URLs.
-- **B-bf** back/forward: after leaving and returning, nothing restored.
-  Chromium 153 never keeps the app's document in the back/forward cache,
-  because it is served `no-store`; the cell requires either a return from
-  the cache (then `pagehide` must have emptied it) or Chromium's
-  `notRestoredReasons` naming `response-cache-control-no-store`, so it never
-  passes without evidence. The `pagehide` clear itself is pinned by
-  `chat.spec.ts` › "pagehide empties the chat, DOM included, before the page is hidden".
+- **B-store** checks localStorage, sessionStorage, IndexedDB, cookies
+  including HttpOnly, Cache Storage, OPFS, named storage buckets, service
+  workers and `window.name`.
+- **B-url** checks the current URL, `history.state`, and each Navigation API
+  entry's URL and state.
+- **B-bf** leaves the page and returns. A restored document must already be
+  empty. Otherwise Chromium must report `response-cache-control-no-store`. Both
+  paths check the page for retained content. `e2e/chat.spec.ts` separately
+  checks that `pagehide` empties the chat and DOM.
 - **B-clip** clipboard: a sentinel written before the row is still there
   after it.
-- **B-disk** the persistent profile directory after the browser closes.
+- **B-disk** scans raw bytes in the closed persistent profile. Compressed
+  records are not decoded. Read this result alongside the browser storage API
+  checks.
 - **S-data** data directory: its raw bytes, and every user database
   (`users/<name>/ephemera.sqlite.enc`) and portrait file
   (`users/<name>/portraits/<id>.enc`), an unfinished write's temp file
@@ -2791,11 +2848,11 @@ Hops:
 - **S-tmp** the server's `TMPDIR`.
 - **S-log** stdout and stderr.
 - **S-home** the server's `HOME`.
-- **S-repo** files changed in the repository during the run.
+- **S-repo** scans repository files modified since the run began, excluding
+  `.git`, `node_modules`, `.e2e` and test reports, traces and results.
 
-Locally S-data, S-tmp, S-log and S-home cover every e2e app server, the
-parallel specs' and the serial specs', and S-data every user folder on
-each, one per test.
+The shared server cells cover both main and serial servers, including every
+user folder. The two restart rows inspect their own servers separately.
 
 | Row (class or failure path) | Label | B-store | B-url | B-bf | B-clip | B-disk | S-data | S-tmp | S-log | S-home | S-repo |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -2819,7 +2876,7 @@ each, one per test.
 | Oversized chat (413, and a prompt past the window) | `big` | M | M | M | M | M | S | S | S | S | S |
 | Back/forward | `bf` | M | M | M | n/a | M | S | S | S | S | S |
 | Reload | `reload` | M | M | n/a | M | M | S | S | S | S | S |
-| Session expiry mid-send (D2) | `expiry` | M | M | M | M | M | S | S | S | S | S |
+| Session expiry mid-send | `expiry` | M | M | M | M | M | S | S | S | S | S |
 | Server restart mid-stream | `rst` | R | R | R | R | R | R | R | R | R | S |
 | Malformed requests | `bad` | n/a | n/a | n/a | n/a | n/a | S | S | S | S | S |
 | Memory: the remembered span | `mem` | M | M | M | M | M | S | S | S | S | S |
@@ -2867,22 +2924,15 @@ each, one per test.
 | Image card: unusable answer | `icinvalid` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
 | Image card: caller disconnect | `icstop` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
 
-The timed state is numbers, not text, so the `timed` row also proves it gone by behavior: after Clear, a reload and `pagehide`, a message without the canary no longer brings its sticky entry in, at the mock upstream or in the inspector, though it is sent on the card greeting at a message count still inside the sticky span had the state survived. A sticky entry of a linked library book is checked beside the card's in every step, and a preview must not commit either.
-
-The event state is ids and numbers, so the `event` row proves it by
-behavior too: an event at 100% for the row's character, resting for 1,000
-replies after it fires, is absent from the reply after one it fired on, and
-fires again on the next reply after Clear, a reload and `pagehide`. The
-draft's preview carries no event and the send that follows it fires, so a
-preview neither rolls nor commits. The event's text, persisted as the
-template `Keep {{lastUserMessage}} in mind`, expands to the canary the chat
-sent; the row finds the expanded direction at the mock upstream and in the
-inspector, and the browser and server cells find it nowhere.
-
-The `macro` row sets synthetic local/global values through chat text and
-proves both reached the upstream prompt. A preview setter must not alter
-the next send; Clear, reload and `pagehide` must leave both namespaces empty.
-Only generic variable-reading templates are persisted, never their values.
+Byte scans cannot identify numeric lorebook or event state. `timed` checks
+that sticky activation from both the card and a linked book stops after Clear,
+reload and `pagehide`, even within the original span. `event` uses a guaranteed
+event with a long cooldown (suppressed on the next reply, firing again after
+the same resets). Previews leave both kinds of state untouched. The event
+template persists, while its expansion with the user's message reaches the
+inspector and upstream only. `macro` checks the same preview and reset
+boundaries for local and global variables; only their reading templates
+persist.
 
 The memory rows chat with a character whose memory is on and carry the
 canary in the first line, which with the four newest messages kept out is
@@ -2895,8 +2945,9 @@ is stored with `{{user}}` as written and found in S-data only. The chat
 is then cleared without remembering and opens on that opening, filled
 for the persona in play, and a message is sent on it: the filled
 sentence reaches the upstream and is found in no server hop, nor in
-browser storage, URLs or the profile on disk. `memerr` fails both attempts with the mock's
-error body, which echoes the span, and writes nothing. `memclear` holds
+browser storage, URLs or the profile on disk. `memerr` observes one failed
+upstream call whose error echoes the span, and verifies that no episode was
+written. `memclear` holds
 the mock's answer, clears the chat while the call runs, and finds the call
 aborted at the mock, never answered, and nothing written. `memfold` chats on
 `mock-fold`, whose window is small enough to trim, holds the remembered
@@ -2911,15 +2962,12 @@ Each row that ran leaves an empty file named by its label in `.e2e/classes/`.
 The shared row policy requires that marker for every selected producer,
 and for every row in a full run.
 
-- **M** `e2e/retention.spec.ts` › "retention matrix: <row>", one test per
-  row in its own persistent profile: the step "<label>: the content exists"
-  proves the canary was on the page or at the mock upstream, then one step
-  per browser cell, named `B-store`, `B-url`, `B-bf`, `B-clip` and `B-disk`.
-  Every browser row of **M**, **CA**, **C**, **W**, **SA** and **P** runs
-  through one harness, `matrixRow` in `e2e/support/retention.ts`, so each
-  gets the same cells.
-  The expiry row routes the app through `e2e/support/signin.ts`, shared with
-  `e2e/signin.spec.ts`.
+- **M** The browser rows in `e2e/retention.spec.ts` share `matrixRow` with
+  **CA**, **C**, **W**, **SA**, **P** and **WF**. The harness opens a
+  persistent profile, runs the content check and applicable browser cells,
+  closes and scans the profile, then records the label. The malformed-request
+  row uses the API alone. The expiry row uses `e2e/support/signin.ts`, shared
+  with `e2e/signin.spec.ts`.
 - **S** `e2e/server-writes.check.ts` › "<hop> holds no <label> canary", one
   test per server cell, failing as "row did not run" when the label is not in
   the manifest and as unverified when the hop cannot be read; beside them
@@ -2933,38 +2981,20 @@ and for every row in a full run.
   mid-stream, then a restart"; then the steps `B-store`, `B-url`, `B-bf`,
   `B-clip`, `B-disk`, `S-data`, `S-tmp`, `S-log` and `S-home`. Its S-repo
   cell is "S-repo holds no rst canary".
-- **CA** `e2e/cast-retention.spec.ts` › "retention matrix: cast register:
-  <path>", "retention matrix: cast sheet: character data" and "retention
-  matrix: memory cast: source and scene state", one test per
-  row in its own persistent profile. The mock keeper names a woman after the
-  newest turn's canary, `-in-` turned to `-cast-`. The step "<label>: the
-  content exists" proves the canary at the mock upstream's keeper call:
-  `cast` finds her in the panel, in the next request's `<cast>` block and
-  in the inspector, then gone after Clear; `casterr` fails the keeper with
-  the mock's echoing error body and finds the panel's failure line;
-  `castclear` clears the chat while `mock-slow` holds the keeper and finds
-  the call aborted, never answered; `castedit` corrects a field to the
-  canary and finds it in the preview and the next request. `castsheet`
-  leaves a sheet request mid-job, finds the sheet stored anyway, an entry's
-  id in S-data only and the next request answered from it without a new
-  call, then chats on the canary beside the sheet. `memcast` proves source
-  turns and a register correction existed, remembers them, and finds only
-  the validated derived cast anchor in S-data. Source turns, keeper output
-  and scene state remain forbidden at every inspected hop. Then the steps
-  `B-store`, `B-url`, `B-bf`, `B-clip` and `B-disk`.
-- **C** `e2e/creator-retention.spec.ts` › "retention matrix: creation
-  drafts: <path>", one test per row in its own persistent profile. A row's
-  description holds `zqcanary7w-<label>-<id>-desc`, and the mock upstream and
-  mock ComfyUI derive every later draft from it: the card holds `-card`, the
-  image prompt `-prompt` and the four portraits `-img0` to `-img3`; a
-  direction typed for new art holds `-steer`. The step
-  "<label>: the content exists" proves the description in its field and at
-  the mock upstream, the card on the page, the image prompt at the mock
-  ComfyUI and the four portraits' bytes in the framed art stream the
-  tab received, as far as the path reaches them. ComfyUI must then hold no
-  queued or running prompt, history entry or lease, after the abort and
-  failure paths too. Then the steps `B-store`, `B-url`, `B-bf`, `B-clip` and
-  `B-disk`.
+- **CA** `e2e/cast-retention.spec.ts` marks keeper output and owner
+  corrections, checks them in the panel, preview, inspector or next request,
+  and exercises echoing-error failure and Clear during a call (aborting it). A
+  disconnected cast-sheet job may finish and supply the next request without a
+  new call. Only the durable sheet id and validated memory anchor may appear in
+  S-data. Source turns, raw keeper output and corrected scene state must
+  disappear from the inspected hops.
+- **C** `e2e/creator-retention.spec.ts` derives separate marks for the
+  creation description, card, image prompt, four candidate portraits and art
+  direction. The brainstorm row instead marks the request, feedback and
+  generated ideas. Each row proves its marks at the furthest surface reached,
+  including portrait bytes in the tab's art stream. The mock image backend must
+  release its queue, history and leases after completion, cancellation or
+  failure.
 - **CR** `e2e/creator-retention.spec.ts` › "retention matrix: creation
   drafts: server restart mid-generation", its own server process under
   `.e2e/creator-restart/`, killed in the steps "crrst: SIGKILL while the
@@ -2974,23 +3004,11 @@ and for every row in a full run.
   After the SIGTERM the plain mock ComfyUI holds nothing of the run; after
   the SIGKILL it still holds the prompt of the run whose client was killed:
   the residual risk principle 1 states, shown rather than hidden.
-- **W** `e2e/rework-retention.spec.ts` › "retention matrix: rework
-  drafts: <path>", one test per row in its own persistent profile. A row's request holds
-  `zqcanary7w-<label>-<id>-req`, and the mock upstream derives the answer
-  from it: a change to reject holds `-rej`, every reason `-why` and the
-  summary `-sum`, while the changes an Apply keeps write `kept-<label>`
-  texts, which are not canaries. The step "<label>: the content exists"
-  proves the request at the mock upstream and, as far as the path reaches
-  them, `-rej` and `-why` on the page and `-sum` in the stream the tab
-  read; the `rwapply` row reads the character back through the API and
-  finds the accepted texts there. The "retention matrix: collection rework
-  drafts: <path>" rows run the same marks through AI Rework for the whole
-  collection, on one saved card whose answer renames it with a `kept-`
-  text and holds `-rej` in a second change: each proves the request at the
-  mock upstream and `-rej`, `-why` and `-sum` in the open card's review;
-  `rcapply` rejects the `-rej` change, applies, and finds only the `kept-`
-  name in the character read back. Then the steps `B-store`, `B-url`,
-  `B-bf`, `B-clip` and `B-disk`.
+- **W** `e2e/rework-retention.spec.ts` marks the request, rejected changes,
+  reasons and summary for a single card and a collection. It proves those
+  drafts reached the upstream, review or stream as applicable. The Apply rows
+  read the saved character back. Accepted text has a separate keep mark, while
+  rejected text and review-only data must disappear.
 - **SA** `e2e/sheet-art-retention.spec.ts` › "retention matrix: sheet
   art: <path>", one test per row in its own persistent profile. A saved character from a non-canary `kept-` base; the row
   types a direction holding `zqcanary7w-<label>-<id>-steer`, which outranks
@@ -2998,12 +3016,11 @@ and for every row in a full run.
   portraits `-img0` to `-img3`. The step "<label>: the content exists"
   proves the direction at the mock upstream, the image prompt at the mock
   ComfyUI and the four in the art stream the tab read; ComfyUI then holds
-  nothing of the run. `sause` paints four distinct candidates from a
-  character with a stored portrait, Uses the fourth, finds the stored
-  portrait equal to what the server makes of it, and scans fragments of
-  the other three and of the JPEG reference sent upstream across the
-  browser and server hops. Then the steps `B-store`, `B-url`, `B-bf`,
-  `B-clip` and `B-disk`.
+  nothing of the run. `sause` selects the fourth of four distinct candidates,
+  finds the stored PNG byte-equal to the server's re-encoding of it and its
+  fragments in S-data only, then scans fragments of the other three and of the
+  reference JPEG sent to the model across the server hops and the closed
+  browser profile.
 - **P** `e2e/scene-retention.spec.ts` › "retention matrix: scene
   picture: <path>", one test per row in its own persistent profile. A row
   chats with a saved character from a non-canary `kept-` base, on a line
@@ -3017,8 +3034,7 @@ and for every row in a full run.
   bytes across the server hops and the profile. `sceneerr` fails the run
   inside ComfyUI and finds the lease released; `scenestop` presses Stop the
   picture and `sceneclear` clears the chat while ComfyUI samples, each
-  finding the run interrupted. Then the steps `B-store`, `B-url`, `B-bf`,
-  `B-clip` and `B-disk`.
+  finding the run interrupted.
 - After Keep, `e2e/creator.spec.ts` › "Subject: written, four portraits,
   another picked, and Keep saves exactly one card and its portrait" finds
   exactly one new character with one portrait, the upload carrying the
@@ -3027,37 +3043,23 @@ and for every row in a full run.
   directories, its log or the profile directory; and the kept card's text in
   the data directory only. Its marks are not canaries, since a kept card
   persists by design.
-- **I** `e2e/image-card-retention.spec.ts` › "retention matrix: image card:
-  <path>", server cells only, checked as in **S**. Each row posts what
-  Atelier's server sends, with the integration key: notes holding
-  `zqcanary7w-<label>-<id>-desc`, a direction holding `-steer` and a PNG
-  whose text chunk holds `-src`, which the portrait pipeline strips; the mock upstream answers with
-  `-card`. The image's top rows are random pixels, so the JPEG vision copy
-  the server sends is unique to the row; the mock upstream records the data
-  URL it received, and fragments of its compressed noise, held in the test's
-  memory, are scanned for raw and as base64 across every server hop (a scan
-  of planted copies, raw and as the data URL, is the positive control). The
-  step "<label>: the content exists" proves the notes, the direction and
-  the image at the mock upstream (two calls for the unusable answer, each
-  answered with `-card`), a stream free of canaries, and no character and
-  no copy of the image after the error, unusable and disconnect paths. The
-  disconnect row's mock sends the answer up to its first `-card` chunk,
-  records it once flushed to the socket, holds the stream open and leaves
-  300 ms before the caller aborts: a flush plus a bound, not proof the
-  server read it. In `icok` the notes also carry a
-  `-keep` mark whose base is not a canary, and the card derives from it, so
-  the kept card persists by design; the row reads it back with its portrait,
-  finds no `-src` in the stored PNG, finds fragments of the stored PNG and
-  the card's base in the data directory only, and finds the JPEG sent
-  upstream, the `-keep` notes mark and the direction nowhere.
+- **I** `e2e/image-card-retention.spec.ts` sends integration-key requests
+  without a browser (server cells only). It marks the notes, direction and
+  source PNG, and checks that none appears in the response stream. Planted
+  copies verify the raw and base64 scan for fragments of the model's JPEG.
+  `icok` checks that only the kept card and re-encoded portrait persist (in
+  S-data alone, with the PNG text mark stripped), and never the vision JPEG,
+  notes or direction. Error, two unusable answers and caller disconnect must
+  leave no character or image draft. The disconnect test observes an upstream
+  chunk flushed to the socket, then waits 300 ms before aborting. That
+  establishes neither receipt by the server nor a completed model response.
 - **WF** `e2e/workflows-retention.spec.ts` › "retention matrix: imported
   workflow: the prompt place's text". The row imports a saved workflow
   whose prompt text holds `zqcanary7w-wf-<id>`, then replaces its file
   with an API export holding a second canary. The step "wf: the content
   exists" proves each in the tab, where the panel shows the file's prompt
   in its Prompt row, before Save stores the template with `{{prompt}}` in
-  that place and closes the panel. Then the steps `B-store`, `B-url`,
-  `B-bf`, `B-clip` and `B-disk`.
+  that place and closes the panel.
 - **n/a** the path does not reach the hop (a malformed request never comes
   from the page; an image card request comes from Atelier's server, never
   a tab; clipboard across back/forward and cache across reload are covered
@@ -3069,15 +3071,17 @@ swap, browser internals.
 ### Deployment checks
 
 The matrix runs locally. A deployment checks the hops beyond it by hand on
-its own stack, with synthetic canaries in the matrix's format sent from a
-signed-in tab and the cheapest fast models. As in the local matrix, each
+its own stack, with synthetic canaries in the matrix's format sent through the
+normal caller for each row: a signed-in tab for browser flows, the integration
+client for image cards and a direct API client for malformed requests. Use
+inexpensive models for synthetic checks. As in the local matrix, each
 row first shows its content exists (in the tab, the model's echo, the
 assembled prompt or the activated entry), so a clean scan means something;
 `stop` and `clear` run mid-stream, `rst` as a SIGTERM stop and a SIGKILL
 mid-stream. A model that copies no canary into its reasoning gets `think`
 traced with a fragment of the reasoning itself. Scans count matches of any
-canary or fragment and print nothing else. Run them after the first deploy
-and after any change to the proxy, the upstream or the ComfyUI setup.
+canary or fragment and print nothing else. Run these checks after the first deployment, after an upstream restart or
+upgrade, and after changes to the proxy, upstream or image service.
 
 | Hop | Inspect |
 |---|---|
@@ -3088,6 +3092,7 @@ and after any change to the proxy, the upstream or the ComfyUI setup.
 | Container | `/data`: its raw bytes, and every encrypted user database and portrait file under it (`users/<name>/` and `users/<name>/portraits/*.enc`, the deploy snapshots' `pre-deploy/<snapshot>/users/<name>/` and a failed restore's `users.failed-<timestamp>/<name>/` with their `portraits/`, unfinished writes' temp files included) decrypted for its user, and a portrait file for the id its name holds, with the deployment's `EPHEMERA_DATA_KEY` and scanned as plaintext, as **S-data** does for `users/` (a file that does not decrypt leaves the hop unverified); tmpfs `/tmp`, `docker diff` (only docker-init's mount point), health output; logging driver `none` leaves no log |
 | Host | the data volume outside the data directory, `/tmp`, the deploy checkout (only the docs naming the canary format) |
 | Upstream | its request, debug and error logs and any error dumps |
+| ComfyUI, when enabled | Check queue, history, output and temp directories, and logs for the synthetic image prompt and image marks after success, cancellation and failure. On a private worker also check removal of lease inputs and outputs. Record hard-kill or unresolved-cleanup residue and inaccessible surfaces separately. |
 
 Not inspectable, so never claimed clean: the memory and disks of any VM the
 containers run in (the proxy and the container run without swap), the
@@ -3097,38 +3102,34 @@ boundary).
 
 ## Deployment
 
-One container behind a trusted authentication proxy, its port published on
-the host's loopback only (§ Topology). The proxy terminates TLS, admits
-users, clears inbound identity headers and injects `Remote-User` and the
-proxy key; nothing else reaches the published port.
-
-**Values and their copies.** This section owns them; a deployment's proxy
-and host files repeat them and change together.
+§ Topology defines the proxy boundary. Keep the following settings in sync
+across the container and its callers.
 
 | Value | Owner | Copies |
 |---|---|---|
 | Public hostname | the deployment | the proxy's site and access rules, `EPHEMERA_ORIGIN` in the env file, `EPHEMERA_ORIGIN` in Atelier's env when used |
 | Published loopback port | the override's `ports` | the proxy's upstream address or tunnel, `EPHEMERA_BASE_URL` in Atelier's env when used |
-| Container port 8790 | `DEFAULT_PORT` in `apps/server/src/config.ts`, which Vite's dev proxy imports | the override's `ports` |
+| Container port 8790 | `DEFAULT_PORT` in `apps/server/src/config.ts`, which Vite's dev proxy imports | the override's `ports`, `Dockerfile`'s `EXPOSE` |
 | Proxy key header `X-Ephemera-Proxy-Key` | `apps/server/src/boundary.ts` | the proxy's header injection and its clearing of inbound copies |
 | Proxy key value | `infra/docker/.env` | the proxy's key configuration |
 | Integration key value | `infra/docker/.env` | Atelier's `EPHEMERA_INTEGRATION_KEY` when used |
 | Admitted users | the proxy's access rules for the hostname | none: a user's folder appears on their first request |
 | Data key `EPHEMERA_DATA_KEY` | `infra/docker/.env` | the operator's backup |
-| Bun version and image digest | `infra/docker/Dockerfile` ARGs | `@types/bun` in `package.json` (a unit test keeps it equal) |
+| Bun image | `BUN_VERSION`, `BUN_VARIANT` and `BUN_DIGEST` in `infra/docker/Dockerfile` | `package.json` pins `@types/bun` to the same version (a unit test, `infra/docker/dockerfile.test.ts`, keeps them equal). The digest lives only in the Dockerfile. |
 | ComfyUI CA mount point `/run/comfyui-ca.pem` | `infra/docker/docker-compose.yml` | the Dockerfile's mount point, `CA_TARGET` in `infra/docker/contract.ts` |
 | Workflows mount point `/run/workflows` | `infra/docker/docker-compose.yml` | the Dockerfile's mount point, `WORKFLOWS_TARGET` in `infra/docker/contract.ts` |
 
-`EPHEMERA_REQUEST_TIMEOUT_MS` (600,000 unless set) stays above Atelier's
-`EPHEMERA_CARD_TIMEOUT_MS` (540,000), so Atelier's deadline ends an image
-card request before Ephemera's does.
+For image-card integration, configure the caller's deadline below
+`EPHEMERA_REQUEST_TIMEOUT_MS` (default 600,000 ms). Atelier's
+`EPHEMERA_CARD_TIMEOUT_MS` (540,000) stays below it so Atelier's deadline ends
+an image-card request before Ephemera's does; the server cannot enforce the
+caller's setting.
 
 **Prerequisites**
 - A trusted authentication proxy for the hostname that meets principles 1
   and 2: every location (static assets and `/auth/renewed` included) behind
   authentication, an expired session answered with a redirect to the
-  portal (SWAG's stock Authelia include does this, and the app recognizes
-  it), inbound identity headers cleared, request and response buffering
+  portal or a 401 the app recognizes, inbound identity headers cleared, request and response buffering
   off, no proxy cache and a content-free access log. The proxy runs
   without swap.
 - Access rules naming every intended user, followed by a deny rule for the
@@ -3186,13 +3187,16 @@ card request before Ephemera's does.
   (mode 0600, from `infra/docker/.env.example`), which Compose passes to
   the container. `EPHEMERA_DATA_KEY` is generated once
   (`openssl rand -hex 32`); losing it loses every user's data, a different
-  key fails the start, and backing it up is the operator's job.
-- `infra/docker/contract.ts` checks the resolved configuration before every
-  start and the running container after it (the only service, read-only
-  root, tmpfs, UID, no swap, logging, loopback ports, mounts, capabilities,
-  not privileged, own PID, IPC and user namespaces, no devices or
-  `volumes_from`, a pids limit, health, empty file-system diff, refused
-  probe writes).
+  key fails startup verification when an encrypted user database exists, and
+  backing it up is the operator's job.
+- The deployer runs `contract.ts config` before starting and
+  `contract.ts container` afterwards. They check the service and image,
+  read-only root, `/tmp` tmpfs, numeric non-root user, memory and swap limits,
+  loopback bindings, mounts, capabilities, logging, PID limit, privilege,
+  namespace modes, devices and inherited volumes. Runtime checks require
+  health, a clean diff except Docker's init mount, and failed probe writes to
+  `/` and `/app`. Daemon-level user namespace isolation is outside these
+  checks.
 - Diagnostics follow principle 1: disk-backed logs only with synthetic
   content and no real chats running.
 
@@ -3200,56 +3204,66 @@ card request before Ephemera's does.
 
 Run in `infra/docker` of a clean checkout of the commit to deploy.
 
-1. **Record the running image** when a `users/` tree exists:
-   `docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' ephemera:latest`
-   gives the previous image ID and revision (or tag it `ephemera:previous`).
-   No `ephemera:latest` yet means no previous image.
+1. **Record the rollback image.** When a deployed `ephemera` container exists,
+   record its image ID with
+   `docker container inspect --format '{{.Image}}' ephemera`. Inspect that ID
+   for the `org.opencontainers.image.revision` label and tag it
+   `ephemera:previous` so pruning cannot drop it before the deploy settles. If
+   no deployed container remains, verify the previous image separately or treat
+   the revision as unknown.
 2. **Configure.** Create `.env` (mode 0600) from `.env.example` and
    `docker-compose.override.yml` from the committed example. Keep every
    env file line `NAME=value` with balanced quotes and no `$` outside
    single quotes: Compose interpolates env file values.
 3. **Build** a candidate tag (`ephemera:candidate`, for example with
    `docker buildx bake` and a tag override), never `ephemera:latest`,
-   with the commit's full ID as its revision, from a context that holds
-   only tracked files (a `git archive` of the commit, passed as
-   `EPHEMERA_BUILD_CONTEXT`, keeps ignored files out), and check the Bun
-   digest against the registry first (see Bump Bun).
-4. **Check the configuration** against the candidate before anything starts:
+   with `EPHEMERA_BUILD_REVISION` set to the full commit ID and
+   `EPHEMERA_BUILD_CONTEXT` set to a directory containing that commit's
+   extracted `git archive`, and check the Bun digest against the registry first
+   (see Bump Bun). Then record
+   `candidate_id=$(docker image inspect --format '{{.Id}}' ephemera:candidate)`
+   and retain it through verification.
+4. **Check the configuration** against the candidate before anything starts.
+   Set `data_dir` to the intended absolute host data directory:
 
    ```sh
-   EPHEMERA_EXPECTED_DATA_DIR="$(cd <data directory> && pwd -P)" \
+   EPHEMERA_EXPECTED_DATA_DIR="$(cd "$data_dir" && pwd -P)" \
      bun contract.ts config ephemera:candidate
    ```
 
-5. **Snapshot before migrations.** Stop the running container. When
-   migrations may run (no previous image, a recorded revision Git does not
-   resolve, or `apps/server/drizzle/` differs between the recorded and the
-   new revision), copy the stopped data, the `users/` tree, to a new
-   snapshot directory `pre-deploy/<UTC timestamp>-<recorded revision>` in
-   the data directory (directories 0700, files 0600, renamed into place
-   when complete). Never overwrite or delete a snapshot automatically:
-   prune old ones by hand.
+5. **Snapshot before startup upgrades.** Stop the running container. If
+   `users/` contains user databases, take a snapshot whenever the previous
+   revision is unknown or SQL migrations or native data upgrades may change a
+   database. Include the native conversion code and its dependencies in that
+   decision. If unsure, snapshot. Copy the stopped `users/` tree into a new
+   `pre-deploy/<UTC timestamp>-<previous revision or unknown>/` directory. Use
+   0700 directories and 0600 files, rename the snapshot into place when
+   complete, and prune old snapshots only by hand.
 6. **Start.** Only now retag the candidate
    (`docker tag ephemera:candidate ephemera:latest`), start with
    `docker compose up -d --no-build --wait ephemera`, then run the Verify
-   block below. Keep the previous image until the new one passes.
-7. **Roll back** on failure: stop the container. If migrations may have
-   run, move the live `users/` aside (keep it for inspection), copy the
-   snapshot's `users/` tree in as an exact set, not an overlay, then start
-   the recorded image (`docker tag <recorded image ID> ephemera:latest`,
-   then `docker compose up -d --no-build --wait ephemera` with the recorded
+   block below. Keep `ephemera:previous` until the new image passes.
+7. **Roll back** on failure: stop the container. If startup upgrades (SQL
+   migrations or native data upgrades) may have run, move the live `users/`
+   aside (keep it for inspection), copy the snapshot's `users/` tree in as an
+   exact set, not an overlay, then start the recorded image
+   (`docker tag <recorded image ID> ephemera:latest`, then
+   `docker compose up -d --no-build --wait ephemera` with the recorded
    revision's Compose file). Without a snapshot of the matching state, only
    a forward fix applies. Never edit a deployed migration: Drizzle applies
    only migrations newer than the last one it recorded, so an edit never
    runs.
 
-**Verify.** In `infra/docker`, with the data directory's real path and the
-deployed image ID as the contract's expectations:
+**Verify.** In `infra/docker`, passing the data directory's real path and the
+deployed image ID (step 3's `$candidate_id` after Start, the recorded rollback
+image ID after Roll back, or
+`$(docker image inspect --format '{{.Id}}' ephemera:latest)` when run
+standalone):
 
 ```sh
 docker compose ps
 EPHEMERA_EXPECTED_DATA_DIR="$(cd <data directory> && pwd -P)" \
-  EPHEMERA_EXPECTED_IMAGE_ID="$(docker image inspect --format '{{.Id}}' ephemera:latest)" \
+  EPHEMERA_EXPECTED_IMAGE_ID="<expected image ID>" \
   bun contract.ts container
 ```
 
@@ -3276,30 +3290,35 @@ from the home, never from a version folder an update removes) and the run
 state in `.ephemera/` live in the install's home: the checkout, or the
 folder `EPHEMERA_HOME` names.
 
+The local launcher requires Bun 1.4 or newer and asks for an upgrade if an
+older Bun is installed.
+
 - `setup` writes `.env` from `.env.example`, atomically (a crash leaves the
-  old file or the new one) and owner-only. It keeps a proxy key and data
-  key that exist in `.env`, writes one the shell supplies into `.env` and
-  makes the others, refusing to make a data key while a `users/` tree
-  exists. It asks
+  old file or the new one) and owner-only. Setup keeps valid keys in `.env`,
+  otherwise saving a valid shell key or generating one. It refuses to generate
+  a data key when `users/` contains any entry. It asks
   who uses Ephemera (just me, or behind a sign-in proxy), the username and
   port, and the model provider (the list in `scripts/ephemera/providers.ts`,
   kept equal to README § Model providers by a unit test), checks the
   provider's `/models` with the key, asks which listed model new libraries
   start with (`EPHEMERA_DEFAULT_MODEL`; Choose later in the app clears it),
   validates the whole configuration with
-  the server's `loadConfig`, builds and restarts a running server. A saved
+  the server's `loadConfig`, rebuilds if needed and restarts a running server. A saved
   API key is reused only for the base URL it was saved with. A value Bun's
-  loader would read otherwise (`$`, a quote, a backslash, a newline) is
+  loader would read otherwise (`$`, a single quote, a backslash, a newline) is
   refused. Without a terminal, or with `--yes`, it takes flags and
   `EPHEMERA_UPSTREAM_API_KEY` instead, keeps the current access mode and
   default model unless a flag names one, and fails rather than asks;
   `--model` must be an ID the checked provider lists, with the closest
   listed IDs named when it is not (`--no-check` takes it as typed).
-  `doctor` warns when the provider does not list the default model.
+  `doctor` warns when the provider does not list the default model. A
+  noninteractive setup starts a stopped server unless `--no-start` is set.
+  Setup restarts an already running server to apply the new configuration.
 - The served build lives in `.ephemera/web`, apart from `apps/web/dist`,
   which `bun run build` and e2e rewrite. A build is made in
-  `.ephemera/web-next` with the checkout's commit (outside Git, a fresh
-  name, every start) as `EPHEMERA_BUILD_REVISION`, and swapped in only
+  `.ephemera/web-next` with the installed `REVISION` or the checkout's commit,
+  or a fresh name on every start if neither exists, as
+  `EPHEMERA_BUILD_REVISION`, and swapped in only
   while the server is stopped, so `update` builds while the old version
   still serves. The server runs with the served build's revision, so an
   open tab offers a reload after an update.
@@ -3307,21 +3326,17 @@ folder `EPHEMERA_HOME` names.
   session with its output discarded, as the container's logging driver
   `none` does; `--foreground` keeps it attached with the operational log on
   the terminal. `serve.ts` takes `.ephemera/server.json` exclusively (its
-  PID and address), so a second start ends before anything listens, then
-  runs the gateway and the server in a process group of its own, so a
-  terminal's hangup or Ctrl-C reaches `serve.ts` alone, which turns it into
-  the server's orderly shutdown, asked over IPC, and waits for it. `stop`
-  asks `serve.ts` through `.ephemera/stop.json`, naming its PID, which it
-  looks for every 300 ms (a signal would end it at once on Windows), and
-  elsewhere sends SIGTERM as well; `serve.ts` clears a request left for an
-  earlier process when it starts.
-  It records the
-  server's exit status in `.ephemera/exit.json` once the gateway has handed
-  over the last replies (5 s at most); `stop` reports saved only on that
-  record. `stop`, `restart`, `status`, `open`, `update`
-  (`git pull --ff-only`, install, build, restart when it ran) and `doctor`
-  work from that record, matching the process by its exact command line
-  (`ps`, or the process's CIM record on Windows).
+  PID and address), so a second start ends before anything listens. `serve.ts`
+  hosts the optional gateway and spawns the app server in a separate process
+  group. It translates terminal signals or a matching `.ephemera/stop.json`
+  request into orderly shutdown over IPC, falling back to SIGTERM. Stop
+  requests are polled every 300 ms and cleared on startup. Outside Windows,
+  `stop` also signals the supervisor. After the server exits, the gateway gets
+  up to five seconds to finish replies. Commands locate the supervisor through
+  `server.json` and check its PID against the expected command-line suffix
+  using `ps` or Windows CIM. `stop` confirms a save only from a matching PID
+  and zero exit code in `exit.json`. `update` in a Git checkout runs
+  `git pull --ff-only`, installs, builds and restarts when it was running.
   `.ephemera/` is Git-ignored and holds no content.
 - `EPHEMERA_LOCAL_USER` turns the gateway on. The gateway listens on
   `127.0.0.1` at `EPHEMERA_LOCAL_PORT` (8780 unless set, never the server's
@@ -3335,18 +3350,18 @@ folder `EPHEMERA_HOME` names.
   refused with 421 before anything is forwarded (a page elsewhere can point
   its own name at 127.0.0.1); a GET or HEAD to `127.0.0.1:<port>` is
   redirected there with 308. It clears inbound `Remote-User` and proxy key
-  headers, injects the proxy key and `EPHEMERA_LOCAL_USER`, passes the
-  tab's `X-Ephemera-User`, `Origin` and everything else unchanged, never
+  headers, injects the proxy key and `EPHEMERA_LOCAL_USER`, preserves the
+  tab's `X-Ephemera-User` and `Origin`, and strips Host, Accept-Encoding and
+  hop-specific transport headers, never
   through the shell's `HTTP_PROXY`, never follows redirects, lifts its own
   idle limit for every request (the server bounds each one and keeps its
   streams alive) and aborts the server's request when the browser
   disconnects. A stop lets in-flight replies finish within the server's
   drain. It buffers, caches and logs nothing.
-- On Windows, `install.ps1` (run as
-  `irm https://raw.githubusercontent.com/SneakyShadyLurker/ephemera/main/install.ps1 | iex`
-  in Windows PowerShell 5.1 or later; ASCII only, since 5.1 reads a script
-  without a byte order mark in the system code page) makes an installed
-  copy in `%LOCALAPPDATA%\Ephemera`, its home: it installs Bun with Bun's
+- On Windows, `install.ps1` supports PowerShell 5.1 and stays ASCII for its
+  default script decoding. It uses `EPHEMERA_HOME` or defaults to
+  `%LOCALAPPDATA%\Ephemera`. See README § On Windows for installation. It
+  installs Bun with Bun's
   own installer, downloads the newest commit of `main` as an archive (no
   Git), unpacks it into `app-<commit>` with the system's `tar.exe`, records
   the commit in its `REVISION` file and names the folder in `current`. A
@@ -3357,29 +3372,25 @@ folder `EPHEMERA_HOME` names.
   desktop shortcuts run `start --pause` (an error waits for Enter, so the
   window can be read), an optional Startup shortcut `start --no-open`; then
   it runs `setup`. Its steps throw rather than exit, so under `iex` the
-  user's window stays open. Run again, it makes the shim, `Path` entry and
-  shortcuts anew, so an interrupted install is repaired, then updates (or
-  finishes a setup that never wrote `.env`). `update` in an installed copy (`scripts/ephemera/release.ts`)
-  asks GitHub for the newest commit, downloads and unpacks it beside the
-  running version, installs its dependencies and builds it from its own
-  code, then stops the server, swaps the build in, names the new folder in
-  `current`, removes versions but the new and the previous one (only
-  `app-<commit>` folders and their partial downloads), and starts again from
-  the new code, so no folder a running program holds is renamed. When the
-  newest commit is the running one and only its build is missing, it
-  rebuilds from that code instead.
-  `EPHEMERA_REF` names another branch for testing. Windows has no mode
-  bits: the home lies in the user's own profile, which other accounts
-  cannot read by default, and `doctor` skips the `.env` mode check.
+  user's window stays open. Rerunning the installer repairs the shim, Path
+  entry and Start menu and desktop shortcuts, then runs setup if `.env` is
+  absent or update otherwise. The optional Startup shortcut is offered on a
+  fresh install. Installed updates (`scripts/ephemera/release.ts`) download,
+  install and build beside the current version before stopping a running server
+  and switching `current`. They keep the previous version, prune older version
+  folders and partial downloads where possible, and restart only if the server
+  was running. A current version with a missing build is rebuilt in place.
+  `EPHEMERA_REF` selects the release ref. On Windows, `doctor` skips POSIX mode
+  checks. Access to the install home follows that directory's Windows
+  permissions.
 - Any program or account on the computer can reach loopback, so the
   gateway admits whoever uses the computer. It is not the hardened
   container: no read-only root, tmpfs or dropped capabilities.
 
 ## Browser baseline
 
-Current Chromium-based browsers only (Chrome, Edge) on desktop and Android.
-Browsers on iOS use WebKit and are not supported. Tests and the retention
-matrix run in Playwright's Chromium build, not branded Chrome, so profile
-evidence covers that build. Same-document View Transitions, `@starting-style`,
-popover, `field-sizing`, anchor positioning and scroll-driven animations are
-safe to use.
+Ephemera supports current Chromium-based browsers on desktop and Android. iOS
+is unsupported. Playwright uses its bundled desktop Chromium (not branded
+Chrome), so profile evidence covers that build. Same-document View
+Transitions, `@starting-style`, popovers, `field-sizing`, anchor positioning
+and scroll-driven animations are safe to use.

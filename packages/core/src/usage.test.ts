@@ -35,6 +35,9 @@ describe("content-free call records", () => {
     ])
       expect(callRecordSchema.safeParse({ ...record, usage }).success).toBe(false);
     expect(callRecordSchema.safeParse({ ...record, prompt: "private" }).success).toBe(false);
+    expect(callRecordSchema.parse({ ...record, finishReason: "interrupted" }).finishReason).toBe(
+      "interrupted",
+    );
     expect(callRecordSchema.safeParse({ ...record, finishReason: "private" }).success).toBe(false);
   });
   it("bounds a request's receipt", () => {

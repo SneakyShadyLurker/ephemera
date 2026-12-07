@@ -70,7 +70,9 @@ export function useStartChat() {
   const begin = async (id: string | null) => {
     const latest = newStart();
     const decided = chatStore.getState();
-    const personas = await queryClient.ensureQueryData(personasQuery).catch(() => undefined);
+    const personas = await queryClient
+      .query({ ...personasQuery, staleTime: "static" })
+      .catch(() => undefined);
     // Chosen again, written to or cleared while the persona list loaded: the owner moved on, and that stands.
     if (!latest()) return;
     const now = chatStore.getState();

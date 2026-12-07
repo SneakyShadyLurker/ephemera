@@ -48,7 +48,7 @@ function sameAs(saved: CustomPalette, input: CustomPaletteInput): boolean {
 }
 
 /** The saved palettes as the server has them now, refreshing the list. */
-const freshList = () => queryClient.fetchQuery({ ...customPalettesQuery, staleTime: 0 });
+const freshList = () => queryClient.query({ ...customPalettesQuery, staleTime: 0 });
 
 type SaveOutcome =
   | { ok: true; palette: CustomPalette }

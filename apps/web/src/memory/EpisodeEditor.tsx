@@ -83,7 +83,7 @@ export async function reloadMemory(
   characterId: string,
 ): Promise<{ isSuccess: boolean }> {
   try {
-    await queryClient.fetchQuery({ ...memoryQuery(characterId), staleTime: 0 });
+    await queryClient.query({ ...memoryQuery(characterId), staleTime: 0 });
     return { isSuccess: true };
   } catch {
     return { isSuccess: false };

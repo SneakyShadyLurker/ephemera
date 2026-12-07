@@ -83,7 +83,7 @@ describe("the workflows list", () => {
         ],
       }),
     );
-    expect(await queryClient.fetchQuery(workflowsQuery)).toEqual([
+    expect(await queryClient.query(workflowsQuery)).toEqual([
       { id: UUID, name: "Portrait", family: "general", nodes: 1, revision: 0, updatedAt: 2 },
     ]);
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual(["/api/workflows"]);
@@ -229,7 +229,7 @@ describe("looking up a create whose answer was lost", () => {
       }
       return Response.json({ workflows: [row] });
     });
-    const refreshing = queryClient.fetchQuery(workflowsQuery);
+    const refreshing = queryClient.query(workflowsQuery);
     await vi.waitFor(() => expect(answered).toBe(1));
     const found = findWorkflow(UUID);
     release();
@@ -287,7 +287,7 @@ describe("an inspect", () => {
           ? Response.json({ workflow: stored, checked: true }, { status: 201 })
           : Response.json({ workflows: [] }),
     );
-    await queryClient.fetchQuery(workflowsQuery);
+    await queryClient.query(workflowsQuery);
     const inspected = await inspectWorkflow(
       { source: graph, fileName: "portrait.json" },
       new AbortController().signal,

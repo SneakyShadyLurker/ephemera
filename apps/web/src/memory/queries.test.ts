@@ -79,7 +79,7 @@ describe("a memory call", () => {
       return Response.json({ state: null, episodes: [] });
     });
     const client = new QueryClient();
-    expect(await client.fetchQuery(memoryQuery(REQUEST.characterId))).toEqual({
+    expect(await client.query(memoryQuery(REQUEST.characterId))).toEqual({
       state: null,
       episodes: [],
     });
@@ -270,7 +270,7 @@ describe("a character's memory", () => {
     });
     const client = new QueryClient();
     const query = memoryQuery(REQUEST.characterId);
-    await expect(client.fetchQuery(query)).rejects.toThrow("not_found");
+    await expect(client.query(query)).rejects.toThrow("not_found");
     expect(asked).toBe(1);
     expect(memoryOnIn(client.getQueryState(query.queryKey))).toBe(false);
   });
@@ -279,7 +279,7 @@ describe("a character's memory", () => {
     answering(() => Response.json({ state: null, episodes: [] }));
     const client = new QueryClient();
     const query = memoryQuery(REQUEST.characterId);
-    await client.fetchQuery(query);
+    await client.query(query);
     expect(memoryOnIn(client.getQueryState(query.queryKey))).toBe(true);
   });
 

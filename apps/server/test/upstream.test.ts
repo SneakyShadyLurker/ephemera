@@ -1,14 +1,22 @@
 import {
   type ArtStreamEvent,
   blankCard,
+  type CallRecord,
   CREATOR_LIMITS,
   calibrationRatio,
   callAccountingSchema,
   decodeArtFrames,
   MEMORY_LIMITS,
 } from "@ephemera/core";
-import { APICallError, generateText, RetryError, streamText } from "ai";
-import { describe, expect, it } from "vitest";
+import {
+  APICallError,
+  type FinishReason,
+  generateText,
+  type LanguageModelMiddleware,
+  RetryError,
+  streamText,
+} from "ai";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import type { UpstreamFetch } from "../src/catalog.ts";
 import { createLogger } from "../src/log.ts";
@@ -923,5 +931,21 @@ describe("AI SDK warnings", () => {
       ["warn", "fake-model", "other"],
     ]);
     expect(lines.join("\n")).not.toContain(SECRET);
+  });
+
+  it("accepts every unified finish reason the AI SDK declares", () => {
+    type GenerateResult = Awaited<
+      ReturnType<Parameters<NonNullable<LanguageModelMiddleware["wrapGenerate"]>>[0]["doGenerate"]>
+    >;
+    type StreamPart =
+      Awaited<
+        ReturnType<Parameters<NonNullable<LanguageModelMiddleware["wrapStream"]>>[0]["doStream"]>
+      >["stream"] extends ReadableStream<infer Part>
+        ? Extract<Part, { type: "finish" }>
+        : never;
+    type SchemaReason = NonNullable<CallRecord["finishReason"]>;
+    expectTypeOf<GenerateResult["finishReason"]["unified"]>().toExtend<SchemaReason>();
+    expectTypeOf<StreamPart["finishReason"]["unified"]>().toExtend<SchemaReason>();
+    expectTypeOf<FinishReason>().toExtend<SchemaReason>();
   });
 });

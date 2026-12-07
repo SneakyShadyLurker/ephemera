@@ -29,6 +29,7 @@ import {
   loreEntry,
   openSession,
   patchSettings,
+  readSettings,
   seriousAxeViolations,
   setLorebookViaApi,
 } from "./support/entities.ts";
@@ -1240,7 +1241,7 @@ test("a change that could not be saved stays listed until it is", async ({ page 
   await theme.getByRole("button", { name: "Dark" }).click();
   await theme.getByRole("button", { name: "Match system" }).click();
   await expect(alert).toBeVisible();
-  // The alert goes once the retry is sent; a reload before it lands would abort it.
+  // The alert goes once the retry is sent; wait for the PATCH to finish so the reload reads the saved model.
   const saved = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/settings") &&
@@ -1256,6 +1257,38 @@ test("a change that could not be saved stays listed until it is", async ({ page 
   await expect(page.getByRole("combobox", { name: "Reply model", exact: true })).toHaveText(
     "mock-long",
   );
+});
+
+test("a setting changed right before leaving the page is still saved", async ({
+  page,
+  context,
+  request,
+}) => {
+  await openSettings(page);
+  const held = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  await context.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    held.resolve();
+    await released.promise;
+    await route.continue().catch(() => undefined);
+  });
+  try {
+    const issued = page.waitForRequest(
+      (req) => req.method() === "PATCH" && new URL(req.url()).pathname === "/api/settings",
+    );
+    await page
+      .getByRole("radiogroup", { name: "Palette", exact: true })
+      .getByRole("radio", { name: "Nord" })
+      .click();
+    await Promise.all([issued, held.promise]);
+    await page.reload();
+    released.resolve();
+    await expect.poll(async () => (await readSettings(request)).palette).toBe("nord");
+  } finally {
+    released.resolve();
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+  }
 });
 
 test("a model without a known context window blocks sending until a window is set", async ({

@@ -1,4 +1,5 @@
 import { modelIdSchema } from "@ephemera/core";
+import { noop } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { modelsQuery } from "../api.ts";
@@ -19,8 +20,8 @@ export const Route = createFileRoute("/settings")({
     window: modelIdSchema.optional().catch(undefined),
   }),
   loader: ({ context }) => {
-    void context.queryClient.prefetchQuery(personasQuery);
-    void context.queryClient.prefetchQuery(modelsQuery);
+    void context.queryClient.query(personasQuery).catch(noop);
+    void context.queryClient.query(modelsQuery).catch(noop);
   },
   component: function SettingsRoute() {
     const search = Route.useSearch();

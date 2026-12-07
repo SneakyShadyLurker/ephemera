@@ -80,9 +80,9 @@ per character.
 </p>
 
 ### ✦ Cast register
-After each reply a keeper notes who is in the scene: their mood, what they
-wear, where they stand and what they are doing. Open a record from the cast
-panel to read or correct it, so outfits, positions and names stay consistent.
+After a completed reply, a keeper updates the cast register with each person's
+mood, outfit, position and activity. Open a record from the cast panel to read
+or correct it, so outfits, positions and names stay consistent.
 
 <p align="center">
   <img src="docs/images/cast.png" alt="Friday Abbams's cast record open over the chat: her current activity, mood, outfit, position and personality">
@@ -128,10 +128,11 @@ after.
 
 Chat messages, drafts, assembled prompts and replies live only in the open tab
 and, for one request, in server memory. Cards you keep, reworks you apply and
-character memory become saved, encrypted character data. A retention test
-matrix guards every hop Ephemera controls; your model provider and image
-backend need the settings in [docs/PRINCIPLES.md](docs/PRINCIPLES.md), such as
-request logging off.
+character memory become saved, encrypted character data. Automated tests scan
+the browser and test server; your model provider and image backend need the
+settings in [retention rules](docs/PRINCIPLES.md#1-zero-retention), such as
+request logging off, and operators check their deployed services separately
+with the [deployment checks](docs/ARCHITECTURE.md#deployment-checks).
 
 <p align="center">
   <img src="docs/images/what-is-kept.png" alt="Settings, What is kept: characters, personas, presets, settings, memories and cast sheets stay on the server; messages, drafts, replies, the chat's cast and scene pictures are not saved">
@@ -141,10 +142,11 @@ Settings > What is kept lists the same split inside the app.
 
 ## Get started
 
-You need Windows 10 or 11, macOS or Linux, a model provider with an
-OpenAI-compatible API (a hosted one such as OpenRouter, or a local server
-such as Ollama) and a current Chromium-based browser. Everything else is
-installed for you.
+Run the server on Windows 10 or 11, macOS or Linux. Use a current Chromium
+browser on desktop or Android and an OpenAI-compatible model provider. The clone
+instructions require Git. On macOS or Linux, the launcher uses `ps`, and
+installing Bun requires curl and Bash. On Linux, automatic browser launch uses
+`xdg-open`. If Bun is already installed, use version 1.4 or newer.
 
 ### With your AI assistant
 
@@ -152,13 +154,13 @@ Paste this into Claude Code, Codex or any assistant that can run commands:
 
 ```text
 Install Ephemera on this computer from https://github.com/SneakyShadyLurker/ephemera.
-Clone it and work in the clone. Ask me which model provider I use and for its API key
-(base URLs are in the README's "Model providers" table; local servers need no key), then
-which of its models chats should start with. Then run ./ephemera setup --yes --upstream
-'<base URL>' --model '<model ID>' (.\ephemera.cmd on Windows) with the key in the
-EPHEMERA_UPSTREAM_API_KEY environment variable, and fix whatever it reports until it
-succeeds. Never print .env. Finish with ./ephemera doctor, give me the address it
-serves, and remind me to back up EPHEMERA_DATA_KEY from .env.
+Clone it and work in the clone. Ask for my provider and starting model ID (base URLs are
+in the README's "Model providers" table; local servers need no key). If the provider
+requires a key, have me set EPHEMERA_UPSTREAM_API_KEY privately in the launch
+environment. Run ./ephemera setup --yes --upstream '<base URL>' --model '<model ID>'
+(.\ephemera.cmd on Windows). Use the provider's listed model ID and resolve any setup
+error. Never print .env. Finish with the same launcher's doctor command, give me the
+address it serves, and remind me to back up EPHEMERA_DATA_KEY from .env.
 ```
 
 ### On Windows
@@ -173,9 +175,10 @@ It installs everything into your user account, adds an Ephemera shortcut
 to the Start menu and the desktop, asks whether to start Ephemera when you
 sign in, and runs the setup below. Afterwards the shortcut starts Ephemera
 and opens it, and `ephemera update` in any terminal updates it. Your
-settings and library live in `%LOCALAPPDATA%\Ephemera`. To remove
-Ephemera, run `ephemera stop`, then delete that folder and the Ephemera
-shortcuts.
+settings and library live in `%LOCALAPPDATA%\Ephemera`. To uninstall, run `ephemera stop`. To keep your library, first copy its data
+directory and `.env` somewhere private. Delete the install folder, remove its
+entry from your user `Path`, and remove the Start menu, desktop and any Startup
+shortcut.
 
 ### On macOS and Linux
 
@@ -186,26 +189,28 @@ cd ephemera
 ```
 
 Setup installs Bun if it is missing, asks for your model provider and key,
-checks that they work, lets you pick the model chats start with, builds the
-app and opens it at `http://localhost:8780`. From then on:
+checks that the provider lists models, lets you pick the model chats start
+with, builds the app and offers to start it. The default local address is
+`http://localhost:8780`. From then on:
 
 | Command | Does |
 |---|---|
-| `./ephemera start` | Starts in the background and opens your browser |
+| `./ephemera start` | Starts in the background and opens a local install in your browser |
 | `./ephemera stop` | Stops, saving your library first |
 | `./ephemera status` | Shows whether it runs, where and since when |
-| `./ephemera update` | Pulls the latest version, rebuilds and restarts |
+| `./ephemera update` | Updates this copy, rebuilds as needed and restarts it if it was running |
 | `./ephemera doctor` | Checks the setup and says what to fix |
 
-On Windows the same commands run without the `./`. `./ephemera help` lists
-the rest. Each new library starts with the example
-character; delete her like any card, or set `EPHEMERA_STARTER_CHARACTER=off`
-in `.env` to start new libraries empty.
+On Windows, use `ephemera` after the installer, or `.\ephemera.cmd` from the
+clone in PowerShell. `./ephemera help` lists the rest. Each new library starts
+with the example character; delete her like any card, or set
+`EPHEMERA_STARTER_CHARACTER=off` in `.env` before creating a library to start
+without a character.
 
 > [!IMPORTANT]
-> Your library is encrypted under `EPHEMERA_DATA_KEY` in `.env`
-> (`%LOCALAPPDATA%\Ephemera\.env` on Windows). Copy it into your password
-> manager: without it, nothing can open your library again.
+> Your library is encrypted under `EPHEMERA_DATA_KEY` in `.env` (in the clone, or
+> in `%LOCALAPPDATA%\Ephemera` after the Windows installer). Copy it into your
+> password manager: without it, nothing can open your library again.
 
 ### For several people
 
@@ -213,12 +218,15 @@ To share one server, or reach it from other devices, run `./ephemera
 setup` and choose "Several people, or from other devices". Ephemera then
 waits behind a trusted authentication proxy of yours that signs people in
 and passes their username (for example SWAG with Authelia). The hardened
-container and its deploy checklist are in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) § Deployment.
+container and its [deploy checklist](docs/ARCHITECTURE.md#deploy-checklist) are
+in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#deployment).
 
 ### Development
 
-`bun run dev` serves the app with live reload at `http://localhost:5173`
+If setup started the local server, stop it with the launcher (`./ephemera stop`
+in a Unix clone) first to free the API port. Development uses the `dev` library
+unless you set `EPHEMERA_DEV_USER`. `bun run dev` serves the app with live
+reload at `http://localhost:5173`
 from the same `.env`. `bun run check` runs typecheck, lint, unit tests and
 the persistence audit; `bun run test:e2e` runs the Playwright flows and
 retention scans in Chromium, which `bun run e2e:browsers` installs once and
@@ -226,9 +234,9 @@ again after a Playwright update.
 
 ## Model providers
 
-Ephemera talks to one OpenAI-compatible upstream, set for the whole server in
-`.env` (or `infra/docker/.env` for the container). `./ephemera setup` offers
-these and writes it for you:
+Ephemera talks to one OpenAI-compatible upstream. `./ephemera setup` writes the
+server's model provider to `.env` in the install home. For Docker, configure
+`infra/docker/.env` separately:
 
 ```sh
 EPHEMERA_UPSTREAM_BASE_URL=https://openrouter.ai/api/v1
@@ -236,8 +244,12 @@ EPHEMERA_UPSTREAM_API_KEY=your-key   # leave empty for a local server without on
 EPHEMERA_DEFAULT_MODEL=vendor/model  # optional: the model new libraries start with
 ```
 
-Restart the server after a change (`./ephemera restart`). The model list comes from the provider's
-`/models`, and every model picker also takes a model ID typed in full. Where the
+After an edit, run `./ephemera restart` for a launcher install or recreate the
+container using the [deploy checklist](docs/ARCHITECTURE.md#deploy-checklist).
+The model list comes from the provider's `/models`, and the app's text-model
+pickers also accept an unlisted model ID. Setup checks the provider's plain
+model list, without generating a reply. If your server is offline, choose Use it
+anyway, or pass `--no-check` with `--model` for noninteractive setup. Where the
 provider reports a model's context window, reasoning levels or image input,
 Ephemera uses them; where it does not, set the window in Settings > Model setup,
 under Context, before chatting with that model.
@@ -255,16 +267,15 @@ under Context, before chatting with that model.
 | LM Studio | `http://<host>:1234/v1` | Only if enabled | No |
 | CLIProxyAPI | `http://<host>:8317/v1` | One of its client keys | Yes |
 
-Each chat sends a prompt cache key (`prompt_cache_key` and an
-`x-session-affinity` header) so providers that cache prompts can reuse them. A
-provider that refuses the field gets the request again without it, and the
-server stops sending it; `EPHEMERA_UPSTREAM_SESSION_CACHE=off` turns it off from
-the start. A provider that refuses the output cap (`max_tokens`) or the
-streamed usage request (`stream_options`) by name gets the request again
-without that field; the usage request then stays off, and token counts show as
-not reported. Inside the container, `localhost` is the container itself: point a
-server on the host at an address the container can reach, such as
-`host.docker.internal`.
+Chats send `prompt_cache_key` and `x-session-affinity` unless
+`EPHEMERA_UPSTREAM_SESSION_CACHE=off`. A 400 or 422 naming a refused cache key,
+output cap or usage request triggers a retry without it. After a successful
+retry, the server omits a refused cache key or usage request until restart. It
+tries the output cap again on the next call. Unreported token counts stay
+unknown. Inside the container, `localhost` is the container itself: for a
+provider running on the host, set `EPHEMERA_UPSTREAM_BASE_URL` to an address
+the container can reach. On Docker Desktop, use `host.docker.internal` with the
+provider's port and API path.
 
 ## Sister project: Atelier
 
