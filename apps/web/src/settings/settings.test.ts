@@ -197,3 +197,80 @@ describe("the Cast section", () => {
     }
   });
 });
+
+describe("settings save keepalive limit", () => {
+  it("sets keepalive up to 60,000 UTF-8 bytes and omits it for larger patches", async () => {
+    const encoder = new TextEncoder();
+    const seen: {
+      bytes: number;
+      utf16: number;
+      keepalive: boolean | undefined;
+      hasSignal: boolean;
+    }[] = [];
+    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = String(init?.body);
+      seen.push({
+        bytes: encoder.encode(body).byteLength,
+        utf16: body.length,
+        keepalive: init?.keepalive,
+        hasSignal: init?.signal instanceof AbortSignal,
+      });
+      return Response.json({ settings: {} });
+    });
+
+    const multibytePatchOfBytes = (targetBytes: number): SettingsPatch => {
+      const contextWindows: Record<string, number> = {};
+      // 3-byte UTF-8 keys keep UTF-16 length well under the UTF-8 byte count.
+      for (let i = 0; i < 107; i += 1) {
+        contextWindows[`m${String(i).padStart(3, "0")}-${"日".repeat(182)}`] = 1_024;
+      }
+      const baseBytes = encoder.encode(JSON.stringify({ contextWindows })).byteLength;
+      // One ASCII padding entry adds `,"pad-` (6) + pad length + `":1024` (6) bytes.
+      const padLength = targetBytes - baseBytes - 12;
+      contextWindows[`pad-${"a".repeat(padLength)}`] = 1_024;
+      return { contextWindows };
+    };
+
+    // Small patch fits well under the keepalive cap.
+    await queueSettingsSave({ theme: "dark" });
+
+    // Exact 60,000-byte multibyte patch pins the inclusive bound and UTF-8 counting.
+    const atLimit = multibytePatchOfBytes(60_000);
+    expect(settingsPatchSchema.safeParse(atLimit).success).toBe(true);
+    expect(encoder.encode(JSON.stringify(atLimit)).byteLength).toBe(60_000);
+    expect(JSON.stringify(atLimit).length).toBeLessThan(30_000);
+    await queueSettingsSave(atLimit);
+
+    // Exact 60,001-byte multibyte patch exceeds the bound in UTF-8 bytes while staying under it in UTF-16.
+    const overLimit = multibytePatchOfBytes(60_001);
+    expect(settingsPatchSchema.safeParse(overLimit).success).toBe(true);
+    expect(encoder.encode(JSON.stringify(overLimit)).byteLength).toBe(60_001);
+    expect(JSON.stringify(overLimit).length).toBeLessThan(30_000);
+    await queueSettingsSave(overLimit);
+
+    // Large per-model map exceeds fetch's 64 KiB keepalive cap (and the 60,000-byte bound).
+    const contextWindows: Record<string, number> = {};
+    for (let i = 0; i < 400; i += 1) {
+      contextWindows[`provider/model-${String(i).padStart(4, "0")}-${"x".repeat(150)}`] = 131_072;
+    }
+    const largePatch: SettingsPatch = { contextWindows };
+    expect(settingsPatchSchema.safeParse(largePatch).success).toBe(true);
+    await queueSettingsSave(largePatch);
+
+    expect(seen).toHaveLength(4);
+    expect(seen[0]?.bytes).toBeLessThanOrEqual(60_000);
+    expect(seen[0]?.keepalive).toBe(true);
+    expect(seen[0]?.hasSignal).toBe(true);
+    expect(seen[1]?.bytes).toBe(60_000);
+    expect(seen[1]?.utf16).toBeLessThan(30_000);
+    expect(seen[1]?.keepalive).toBe(true);
+    expect(seen[1]?.hasSignal).toBe(true);
+    expect(seen[2]?.bytes).toBe(60_001);
+    expect(seen[2]?.utf16).toBeLessThan(30_000);
+    expect(seen[2]?.keepalive).toBeUndefined();
+    expect(seen[2]?.hasSignal).toBe(true);
+    expect(seen[3]?.bytes).toBeGreaterThan(60_000);
+    expect(seen[3]?.keepalive).toBeUndefined();
+    expect(seen[3]?.hasSignal).toBe(true);
+  });
+});

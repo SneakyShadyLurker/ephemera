@@ -2482,10 +2482,20 @@ test("a renewed notice can reopen during its exit and later removes its slot wit
     document.addEventListener("transitionend", (event) => event.stopImmediatePropagation(), true);
   });
   await openChat(page, "mock-fast");
-  await expire(context);
-  await page.getByLabel("Message", { exact: true }).fill("Keep this request through renewal.");
+  const draft = "Keep this request through renewal.";
+  // The draft's preview is answered while signed in, so the first refusal belongs to Send.
+  const previewed = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/chat/preview" &&
+      (response.request().postData() ?? "").includes(draft) &&
+      response.ok(),
+  );
+  await page.getByLabel("Message", { exact: true }).fill(draft);
+  await previewed;
+  const routes = await expire(context);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(notice(page)).toContainText("Your sign-in has expired");
+  expect(routes.chat()).toBe(1);
   await signInThroughPortal(page, context);
   await expect(notice(page)).toContainText("Signed in again");
   // Only the explicit theme action expires this renewal; background previews and retries proceed.

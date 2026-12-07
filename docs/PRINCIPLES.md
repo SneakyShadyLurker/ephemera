@@ -13,53 +13,45 @@ image prompts written for them, and the cast register: who is in the
 story and how they stand, its snapshot per reply, the owner's corrections
 and removals, and the keeper call's input and answer. Raw model text and its filled display text are both chat content.
 Cast developments, continuity cues and literal grounding quotes follow the
-same boundary. Provider-attempt receipts and the request/session usage ledger
-are tab-only diagnostics: Clear, reload and `pagehide` drop them. Missing
-reported counters are unknown, not zero; these counts make no price claim.
+same boundary. The server collects attempt receipts in memory for one request
+or job. The tab keeps the session ledger until Clear, reload or `pagehide`.
+Missing counters remain unknown, not zero. Counts do not establish price.
 The Author's Note belongs to the prompt preset and persists with it; the
 prompt it expands into is chat content. The chosen character,
 persona, model and theme are UI settings, not chat content: they persist on
 the server with the other settings, never in browser storage.
 
-Creation drafts follow the same rules as chat content on every hop: the
-owner's description for an AI-written card, the card before it is kept, a
-direction for its new art, the image prompt written from it and the
-candidate portraits, also when new art is painted for a saved character
-(the stored portrait the prompt model may see is character data); and a rework
-request, the model's proposed changes and the review state before Apply;
-a brainstorm's request, the feedback on its ideas and the ideas themselves;
-and for a card written from an image of [Atelier](https://github.com/SneakyShadyLurker/atelier-studio) (an optional image
-service Ephemera supports), the uploaded image, its notes,
-the owner's direction for it and the model's answer. Keeping a card turns it and the chosen portrait
-into ordinary character data, as Use as portrait does with the one
-portrait chosen for a saved character; applying a rework turns only the accepted
-changes into it, through the sheet's own save or, for the whole collection,
-through each character's ordinary save. For an image-born card, the
-click in Atelier is the user's Keep: the card and the image, as its
-portrait, become character data on arrival, and nothing of a request whose
-card is not kept persists. Everything else is dropped.
+Creation drafts follow the same rules as chat content on every hop: all
+creation inputs and unaccepted outputs are transient, including descriptions,
+unkept cards, art directions, image prompts, candidate portraits (for new or
+saved characters), brainstorm requests, feedback and ideas, rework requests,
+proposals and review state, and uploaded image-card sources, notes, directions
+and answers. A saved portrait shown to the prompt model remains character data.
+Keep turns a card and its chosen portrait into ordinary character data; Use as
+portrait saves the one chosen image for a saved character; Apply saves only
+accepted edits through each character's ordinary save. For a card created from
+an image sent by [Atelier](https://github.com/SneakyShadyLurker/atelier-studio),
+the send counts as Keep for the resulting card and portrait on arrival, and
+nothing of an unkept request persists. Everything else is dropped.
 
-Memory is on for every character until its owner turns it off in the
-character's sheet, and the app says so where memory is offered and in
-Settings. With memory on, the model's memory of a span of the chat (a
-title, a summary, its cues, the rewritten notebook, including its cast lines
-of remembered NPC names, genders and fixed anchors, and the opening of the
-next chat) persists as
-character data, encrypted per user, editable and deletable. The span itself, the turns it covered, their ids and
-the chat it came from never persist; which turns are folded and which
-memories a chat carries stay in the open tab as chat content. A memory may
-carry phrases from the chat, as a kept card carries its description.
-Memory belongs to the character: a different persona continues that story
-under the new player name, while a duplicate character has independent memory.
-An archivist may read cast context only from a snapshot at or before its
-span ends, without scene ids or volatile state. That context never writes
-directly to character data; persistence accepts only the validated memory answer.
+Memory is on by default for every character until its owner turns it off.
+Disclose this where memory is offered and in Settings, and let the owner
+disable, edit or delete it. Validated memory fields, owner edits and
+bookkeeping such as the number of turns covered persist encrypted per user as
+character data. A memory may carry phrases from the chat, as a kept card
+carries its description. The source span, turns and IDs, chat identity, which
+turns are folded and which memories a chat carries stay transient in the open
+tab as chat content. Memory belongs to the character across personas, under the
+new player name; duplicates have independent memory. An archivist may read cast
+context only from a snapshot at or before its span ends, without scene IDs or
+volatile state; that context never writes directly to character data, and only
+validated memory fields cross from the model answer into persistence.
 
-The controlled hops are the browser tab, the trusted authentication proxy
-(SWAG in the reference topology), the Ephemera container, the
-OpenAI-compatible upstream (CLIProxyAPI in the reference topology) and, for
-creation drafts, the ComfyUI instance the owner configured, which also paints scene pictures. Each keeps chat content in memory only
-and only as long as it is needed.
+The retention boundary covers the browser tab, the local gateway or trusted
+authentication proxy, the Ephemera server, and any OpenAI-compatible upstream
+or ComfyUI image backend the operator controls. Each keeps chat content off
+disk and in memory only as long as needed, subject to the backend cleanup
+limits and outside risks below.
 
 **Browser**
 - Chat state lives in an in-memory store. Clear, refresh, tab close and
@@ -82,16 +74,16 @@ and only as long as it is needed.
   in the same memory and is renewed on Clear. The affinity id leaves the
   tab only with a generation request; previews, logs and storage never
   carry it, and the server holds it for the request alone.
-- Every response, streams included, is sent with `Cache-Control: no-store,
-  no-transform`, overwriting library defaults such as the AI SDK's
+- Ephemera sets `Cache-Control: no-store, no-transform` on app responses,
+  streams included, overwriting library defaults such as the AI SDK's
   `no-cache`; `no-transform` keeps proxies such as Cloudflare from rewriting
-  it (they would inject analytics and bot-detection scripts). The one
-  exception is a portrait (a character's or a persona's avatar) requested by
-  its current version, sent `private, no-cache, no-transform` with a
-  validator bound to the user: the browser may keep it but asks the server
-  before every use, so the boundary always runs and another user's request
-  for the same address is refused, never answered from the cache. Portraits
-  are never chat content.
+  responses to inject scripts. The one exception is a character or persona
+  portrait requested by its current version, sent `private, no-cache,
+  no-transform` with a user-bound validator: the browser revalidates before
+  every use against the boundary and the requester's own store, so another user
+  is never answered from a cached copy. Portraits are never chat content. The
+  local gateway's own responses are `no-store`, and Bun's pre-handler size
+  refusal carries no application cache headers.
 - The composer disables autocomplete and the page opts out of machine
   translation (`translate="no"`).
 - A dependency that persists state by default is configured not to, or is
@@ -114,16 +106,17 @@ and only as long as it is needed.
 - The persistence layer accepts only character, persona, preset, lorebook,
   event, memory, cast sheet, workflow and settings schemas, so chat objects
   have no path to the writable data mount. An event is its definition; which event
-  fired where never reaches it. A memory is the model's validated answer;
-  the span it was written from never reaches it. A cast sheet is character
+  fired where never reaches it. A saved memory holds validated memory fields,
+  owner edits and bookkeeping such as the number of turns covered; the span it
+  was written from never reaches it. A cast sheet is character
   data read from the card alone: the people it names and their fixed
   details, never a chat's state. A workflow is the graph Ephemera runs,
   with `{{prompt}}` where the prompt goes; the text the file had there never
   reaches it.
-- Each user's database lives in server memory and reaches the disk only as
-  one encrypted file, and each portrait's image as one more encrypted file
-  beside it; plaintext database or image bytes are never written (no temp
-  file, journal or WAL).
+- Each user's in-memory database reaches disk only as an encrypted snapshot.
+  Full portraits and available medium renditions use separate encrypted files.
+  Thumbnails stay in the snapshot. No plaintext database, image, temporary
+  file, journal or WAL reaches disk.
 - Logs carry operational fields only: route, status, duration, model id.
   They never carry a username.
   Error objects can carry the prompt (the AI SDK's do), so code logs error
@@ -135,8 +128,8 @@ and only as long as it is needed.
 
 **Upstream**
 - Deployment prerequisite: no request, debug or error-body logging and no
-  error dumps, verified with a canary (`docs/ARCHITECTURE.md` § Deployment
-  checks) after every upstream upgrade or restart. On CLIProxyAPI that means
+  error dumps, verified with a canary ([deployment checks](ARCHITECTURE.md#deployment-checks))
+  after every upstream upgrade or restart. On CLIProxyAPI that means
   `server.commercial-mode: true` with request logging, debug logging and
   error dumps off. CLIProxyAPI's documentation notes that commercial
   mode is not a process-wide guarantee that error text is content-free; that
@@ -148,7 +141,7 @@ and only as long as it is needed.
   Ephemera supports. The rules below hold for both.
 - It receives the image prompt for a card's portraits or for a scene picture
   (written from the card and the chat's latest turns) and, on Atelier's
-  private worker only, the top third of a Subject or Group character's
+  private worker only, the top third of a Subject or Multiple Subjects card's
   stored portrait as an in-memory job input for the workflow's reference
   graph, removed with the job's lease. A plain ComfyUI never receives the
   portrait, because its upload route writes to disk; it runs the text graph
@@ -156,17 +149,20 @@ and only as long as it is needed.
   WebSocket in plain native mode. A protocol-2 private worker's opted-in memory
   sink holds the ordered PNGs under the request's lease so its authenticated,
   lease-scoped status and output endpoints can recover a broken socket.
-  Releasing the lease removes these outputs with the inputs. No image node
-  writes to disk: a server graph using a node class outside Ephemera's
-  allowlist of in-memory classes stops the start, a user's workflow using one
-  is refused when saved and never runs, and every save or preview node
-  other than the in-memory `SaveImageWebsocket` is refused whatever the
-  operator adds to the allowlist (an imported file's one image saver, else its
-  one preview, or with several the chosen output, becomes
-  `SaveImageWebsocket` first). Private mode requires
-  job status, memory image outputs, preview control, lease renewal and admission, plus the worker's build,
-  allowlist and limits metadata. Missing capabilities fail closed;
-  only a missing private handshake selects native mode. Ephemera opts out of
+  Releasing the lease removes these outputs with the inputs. Operators must
+  verify that every added node class is memory-only. Ephemera checks graph
+  classes against its allowlist of in-memory classes and rejects known
+  disk-writing classes and save or preview names whatever the operator adds to
+  the allowlist: a server graph using a disallowed class stops the start, and a
+  user's workflow using one is refused when saved and never runs. Accepted
+  templates have one in-memory `SaveImageWebsocket` output (during import, the
+  file's one image saver, else its one preview, or with several the chosen
+  output, is normalized to `SaveImageWebsocket` first). Private mode requires
+  passing the complete [capability check](ARCHITECTURE.md#ai-card-creation-and-rework),
+  including job status, memory image outputs, preview control, lease renewal,
+  admission, execution budgets, residency tracking, and build, allowlist and
+  limits metadata. Only HTTP 404 on discovery selects native mode; other
+  missing or invalid capabilities fail closed. Ephemera opts out of
   private-worker previews. A busy admission wait, at most 300 seconds, and
   a wait for a worker that is starting, at most 60 seconds, both stay within
   the original request deadline and do not extend rendering or retention
@@ -188,59 +184,43 @@ and only as long as it is needed.
   file, depending on the model, the device and the cache settings. On Linux
   that file lives in memory (memfd); on Windows it is a temporary file deleted
   on close. Run ComfyUI on Linux to keep that cache off disk.
-- A plain ComfyUI does not meet it, so after every run Ephemera removes its
-  prompt from the queue and deletes its history entry, then asks the
-  instance through `/free` to drop its executor cache, which still holds the
-  run's outputs and prompt text. That cache is instance-wide: the call clears
-  other clients' cached results too and unloads the models. Ephemera
-  requires native atomic cancellation at `/api/jobs/<id>/cancel` and cancels
-  only its own job. Validated normal completion gets a bounded wait for
-  native retirement, preferring its own history entry as evidence. An unreadable
-  queue cannot suppress history deletion or cache release after that bound;
-  bounded follow-up catches late history insertion for success, failure and
-  abort alike. Scoped history deletion may repeat, but a successful global
-  cache release repeats only when later retirement proves another is needed.
-  A failed release is retried. On abort or failure,
-  cleanup and its follow-up repeat safe cancellation at one-second polls while that id remains
-  pending or running; HTTP 200 alone does not prove it stopped.
-  It never falls back to `/interrupt`.
-  A failed history delete or cache release is tried again. A prompt still
-  stopping when cleanup's poll gives up is followed for up to five minutes;
-  a submit without an answer, which ComfyUI may still admit, and a queue
-  that could not be read are followed for a minute, and the prompt is
-  removed wherever it appears. An orderly stop of Ephemera ends its runs and
-  waits up to eight seconds for this cleanup.
-- Residual risks: if Ephemera is killed mid-job rather than stopped, or a
-  cleanup stays unresolved after its retries and follow-up (which is logged,
-  by reason only), the prompt text stays in that instance until it restarts
-  or its history limit drops it. They are stated, not hidden.
+- A plain ComfyUI does not meet that prerequisite on its own, so after every
+  run Ephemera removes its prompt from the queue, deletes its history entry
+  and requests an instance-wide executor-cache release (`/free` with
+  `unload_models: false, free_memory: true`), which also clears other clients'
+  cached results. Ephemera requires native atomic cancellation at
+  `/api/jobs/<id>/cancel`, cancels only its own job and never falls back to
+  `/interrupt`; HTTP 200 alone does not prove a job stopped. Cleanup waits
+  boundedly for retirement evidence (preferring its own history entry), never
+  lets an unreadable queue suppress history deletion or cache release,
+  repeats a successful global cache release only on fresh retirement evidence,
+  retries failed cleanup and runs bounded follow-up for late admission or
+  history (up to five minutes while still stopping, one minute for an
+  unanswered submit or unreadable queue). An orderly stop ends active runs and
+  waits up to eight seconds for cleanup. See [cleanup and shutdown
+  bounds](ARCHITECTURE.md#ai-card-creation-and-rework).
+- Residual risks: if Ephemera is killed mid-job rather than stopped, or
+  cleanup stays unresolved after retries and follow-up (logged by reason only),
+  prompt text remains in that instance until it restarts or its history limit
+  drops it.
 
 **Diagnostics.** Disk-backed logging (the container's `local` driver,
 the upstream's request logs) is enabled only to reproduce a fault with
 synthetic content while no real chat runs, and is switched off afterwards.
 
 **Evidence, not proof.** Retention tests are regression evidence across a
-matrix: every controlled hop (browser storage and profile directory, the
-proxy's temp and log paths, container filesystem and data mount, the
-upstream's logs)
-times every content class (input, draft, output, reasoning,
-inspector result, local/global macro variables, lorebook activation, lorebook
-timed effects, event state, swipes, edits, continuations, impersonated
-drafts, creation drafts with their candidate portraits, rework drafts, the
-span a memory is written from, scene pictures and their prompts, the cast
-register and its corrections), including
-failure paths: oversized chats, upstream
-errors, ComfyUI errors, cancellation mid-stream, Stop and Clear mid-paint,
-Clear during streaming or during a keeper call, back/forward
-navigation, reload, session expiry mid-send, a server restart mid-stream and
-malformed requests. A hop that could not be inspected is reported as unverified,
-never as clean.
+matrix: test each applicable content class and failure path at every controlled
+hop. Establish that the canary existed before scanning for it. Report any hop
+that could not be inspected as unverified, never as clean. Keep the case
+inventory in the [retention matrix](ARCHITECTURE.md#retention-matrix) and verify
+real services with the [deployment checks](ARCHITECTURE.md#deployment-checks).
 
-**Outside our boundary.** Stated honestly instead of claimed:
-- model providers behind the upstream apply their own retention,
-  including prompt caches keyed by the chat's affinity id, which Ephemera
-  sends so a chat stays on one replica;
-- the host OS outside Docker's VM may page memory;
+**Outside our boundary:**
+- model providers behind the upstream set their own retention, prompt-cache
+  and routing policies; when supported and enabled, Ephemera sends a chat
+  affinity id to encourage cache reuse;
+- the host OS or hypervisor may page process memory, including on a native
+  install;
 - browser internals (tab thumbnails, session restore, crash reports) and
   cloud features the user enabled (enhanced spellcheck, translation);
 - browser extensions and screenshots.
@@ -249,17 +229,20 @@ never as clean.
 
 - No telemetry, analytics, error-reporting services or third-party requests.
   Fonts, icons and assets are bundled.
-- Content Security Policy: same-origin scripts only with no inline script,
-  `connect-src 'self'`, local images only, `object-src 'none'`,
-  `base-uri 'none'`, `form-action 'self'`, `frame-ancestors 'none'`.
-  Inline styles generated by UI libraries are the only permitted relaxation,
-  chosen explicitly; `script-src` is never widened.
-- Only the users the trusted authentication proxy's access rule for
-  Ephemera admits get in, each to their own data alone. The proxy clears
-  inbound identity headers and injects
-  `Remote-User` and an application-specific proxy key; the API rejects any
-  request whose key does not match or whose `Remote-User` is not a valid
-  username, and creates nothing for it. The container's published port is
+- Content Security Policy: production permits only same-origin scripts, styles,
+  fonts, images and connections, blocks inline scripts and styles, workers,
+  frames, objects, base URLs and framing, and restricts form actions to the same
+  origin. `script-src` is never widened. Libraries set dynamic properties
+  through the CSSOM. Trusted Types guard script sinks, and the page cannot
+  create a policy.
+- For a single-user local install, the loopback gateway gives requests the
+  configured library identity; every account and program on that computer must
+  be trusted. Shared installs require a trusted authentication proxy whose
+  access rule admits each user, each to their own data alone. The proxy clears
+  inbound identity headers and injects `Remote-User` and an
+  application-specific proxy key; user routes reject an invalid credential or
+  username before opening or creating a library. The health probe accepts only
+  the proxy key and opens no user instance. The container's published port is
   loopback-only. A second trusted caller, Atelier's server, presents its
   own key, which opens one route: creating a character from an image. It
   still names a valid username and the exact Origin, and the card lands in
@@ -279,12 +262,12 @@ never as clean.
   requests require an exact `Origin` match and a JSON content type
   (multipart only for card and lorebook imports, portrait uploads and
   Atelier's image cards). No CORS.
-- When the proxy session expires, the proxy answers every request with a
-  redirect to the portal, which the app recognizes (it never follows
-  redirects, and its own API never answers 401 or 3xx). The tab never
-  navigates: the app opens the sign-in in a separate window, which returns
-  to a same-origin page that tells the tab and closes, and the tab then
-  retries what failed once, keeping the chat intact.
+- A sign-in redirect or proxy 401 marks the session expired; API fetches never
+  follow redirects, and Ephemera's own API never answers 401 or a redirect (a
+  portrait's 304 only revalidates its cached image). The tab never navigates:
+  choosing Sign in opens a separate window that returns to a same-origin page,
+  notifies the tab and closes. Once the same user returns, the tab retries
+  pending work once and keeps the chat intact.
 - The upstream API key lives only on the server.
 - The server calls two upstreams the owner configured, the
   OpenAI-compatible upstream and ComfyUI, and nothing else. The ComfyUI address comes only from settings,
@@ -383,10 +366,10 @@ field, lorebook entry and model reply is untrusted text.
 - Roleplay quality comes before token savings. Optimize instructions, context
   and caching only when character fidelity, continuity and immersion hold up;
   noticeable quality loss rules an optimization out.
-- Ship little JavaScript: route-level code splitting keeps the first
-  paint small. The remaining chunks load right after it, while the session
-  that served the page is fresh, so an expired session can never strand a
-  screen (principle 2 outranks on-demand loading).
+- Ship little JavaScript: split routes to keep the first paint small, and
+  preload route and chat chunks after that paint while the session is fresh
+  (principle 2 outranks on-demand loading). If a chunk fails, show the
+  unavailable state and preserve the chat without reloading the tab.
 - Streaming must not re-render the whole thread: fine-grained store
   selectors and the React Compiler keep updates local.
 - Prefer native platform features (View Transitions, `@starting-style`,
@@ -398,9 +381,10 @@ field, lorebook entry and model reply is untrusted text.
   makes this product different: prompt assembly, swipes, the retention model.
 - One owner per rule: card parsing, prompt assembly, macros and lorebook
   activation live once in `packages/core`, used by server and UI.
-- Validate at every boundary with Zod. Strict TypeScript, no `any`.
-- Current stable releases only; check the installed version's documentation
-  before using an API.
+- Validate at every boundary with Zod. Strict TypeScript, no `any` (generated
+  files such as `routeTree.gen.ts` excepted).
+- Current stable releases only (transitive pins outside our control excepted);
+  check the installed version's documentation before using an API.
 - Tests exercise behavior, starting with the retention matrix.
 - Support importing SillyTavern Character Card V2/V3 PNG and JSON, including
   embedded lorebooks, plus World Info and Chat Completion preset imports.

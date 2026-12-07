@@ -126,13 +126,22 @@ const refusalBody = z.object({
   error: z.enum(Object.keys(SETTINGS_REFUSALS) as [SettingsRefusal, ...SettingsRefusal[]]),
 });
 
+/**
+ * Fetch caps keepalive request bodies at 64 KiB across the document; leave
+ * room under that cap and send larger patches as ordinary requests.
+ */
+const KEEPALIVE_MAX_BYTES = 60_000;
+const encoder = new TextEncoder();
+
 async function saveSettings(patch: SettingsPatch): Promise<void> {
+  const keepalive = encoder.encode(JSON.stringify(patch)).byteLength <= KEEPALIVE_MAX_BYTES;
+  const init: RequestInit = keepalive
+    ? { keepalive: true, signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
+    : { signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) };
   let result: Response;
   try {
-    result = await api.settings.$patch(
-      { json: patch },
-      { init: { signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) } },
-    );
+    // Keepalive lets the browser finish a save that is still in flight when the page unloads.
+    result = await api.settings.$patch({ json: patch }, { init });
   } catch (error) {
     if (signedOutNow(error)) throw new Error("signed_out" satisfies SaveError);
     // Offline, a dropped connection or the timeout: the server never answered.
