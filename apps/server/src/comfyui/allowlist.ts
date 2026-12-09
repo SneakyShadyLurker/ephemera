@@ -16,8 +16,13 @@
  * `EPHEMERA_COMFYUI_EXTRA_NODES`. No `*Save` merge class is ever admitted.
  */
 
+import { type BlockedReason, SAVER } from "@ephemera/core";
+
 /** The only sanctioned output: its binary frames are the batch. */
-export const OUTPUT_CLASS = "SaveImageWebsocket";
+export const OUTPUT_CLASS = SAVER;
+
+/** The image input reference graphs read; an imported graph paints from text only. */
+export const REFERENCE_ONLY_CLASS = "LoadImage";
 
 /** Node classes every graph may use, grouped by the ComfyUI source file that defines them. */
 export const CURATED_NODE_CLASSES: ReadonlySet<string> = new Set([
@@ -354,7 +359,7 @@ export const REFUSED_PATTERN = /^(Save|Preview)|Save$/;
 type AllowlistContext = "file" | "import";
 
 /** Why a class is refused in a context. */
-type RefusalReason = "refused_writes" | "not_allowed" | "reference_only";
+type RefusalReason = Exclude<BlockedReason, "output_node">;
 
 export interface NodeAllowlist {
   allows(classType: string, context?: AllowlistContext): boolean;
@@ -367,9 +372,6 @@ export function isRefusedNodeClass(classType: string): boolean {
   if (classType === OUTPUT_CLASS) return false;
   return REFUSED_NODE_CLASSES.has(classType) || REFUSED_PATTERN.test(classType);
 }
-
-/** The image input reference graphs read; an imported graph paints from text only. */
-const REFERENCE_ONLY_CLASS = "LoadImage";
 
 /** The curated classes plus `extra`, the operator's `EPHEMERA_COMFYUI_EXTRA_NODES`. */
 export function createAllowlist(extra: readonly string[]): NodeAllowlist {

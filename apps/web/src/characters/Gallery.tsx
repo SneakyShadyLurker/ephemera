@@ -18,7 +18,7 @@ import {
   SCROLL_GUTTERS,
   ScreenHeader,
 } from "@/app/Screen.tsx";
-import { DropOverlay, useFileDrop } from "@/components/file-drop";
+import { DropOverlay, FileImportInput, useFileDrop } from "@/components/file-drop";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -106,19 +106,7 @@ export function GalleryScreen() {
       className="relative flex min-w-0 flex-1 flex-col [timeline-scope:--thread]"
       {...dropTarget}
     >
-      <input
-        ref={picker}
-        type="file"
-        multiple
-        accept={CARD_FILE_TYPES}
-        className="hidden"
-        aria-hidden="true"
-        tabIndex={-1}
-        onChange={(event) => {
-          importFiles([...(event.currentTarget.files ?? [])]);
-          event.currentTarget.value = "";
-        }}
-      />
+      <FileImportInput ref={picker} accept={CARD_FILE_TYPES} onFiles={importFiles} />
       <ScreenHeader
         collection
         title={<GalleryTitle list={list} />}
@@ -169,7 +157,7 @@ export function GalleryScreen() {
           />
         ) : (
           // A container, so the cards' minimum grows with the space (`cqi`).
-          <div className={cn(BROWSE_BODY, BROWSE_FRAME, BROWSE_BODY)}>
+          <div className={cn(BROWSE_BODY, BROWSE_FRAME)}>
             <Toolbar list={list} phone={phone} onRework={reworkable ? rework : null} />
             <KeptNote />
             <ImportReport />
@@ -249,7 +237,7 @@ function Toolbar({
       {tags.length > 0 && (
         <ul
           aria-label="Active tag filters"
-          className="flex flex-wrap items-center gap-1.5 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
+          className="flex flex-wrap items-center gap-1.5 fade-quick"
         >
           {tags.map((tag) => (
             <li key={tag} className="arrive">

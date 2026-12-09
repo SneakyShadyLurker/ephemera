@@ -1,7 +1,7 @@
-import { flushSync } from "react-dom";
 import { useStore } from "zustand";
+import { setInFlight } from "@/app/in-flight.ts";
+import { clearOnPageHide } from "@/lib/pagehide.ts";
 import { artSessionDeps, modelInfo } from "../creator/art-session-deps.ts";
-import { setCreatorWriting } from "../creator/writing.ts";
 import { reworkStore } from "../rework/session.ts";
 import { isLocked } from "../rework/store.ts";
 import { currentSettings } from "../settings/settings.ts";
@@ -14,8 +14,8 @@ export const sheetArtStore = createSheetArtStore({
   savedModel: () => currentSettings().model,
   modelInfo,
   reworkLocked: () => isLocked(reworkStore.getState()),
-  // The navigation lamp reads the creator's in-flight flag; new art is model work too.
-  writing: setCreatorWriting,
+  // The navigation lamp reads the app in-flight registry; new art is model work too.
+  writing: (active) => setInFlight("sheet-art", active),
 });
 
 export function useSheetArt<T>(selector: (state: SheetArtState) => T): T {
@@ -31,6 +31,4 @@ signIn.onRenewed(() => {
 
 // `pagehide` empties the session synchronously, DOM included, so the back/forward cache cannot
 // restore a direction or a candidate. A reload or a closed tab loses the memory anyway.
-window.addEventListener("pagehide", () => {
-  flushSync(() => sheetArtStore.getState().clear());
-});
+clearOnPageHide(() => sheetArtStore.getState().clear());

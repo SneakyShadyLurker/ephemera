@@ -1,14 +1,14 @@
 import type { EmbeddedLorebook } from "@ephemera/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useId, useRef, useState } from "react";
-import { HeaderAction } from "@/app/Browse.tsx";
+import { useRef, useState } from "react";
+import { HeaderAction, SectionLoadFailed } from "@/app/Browse.tsx";
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { importProgress, JSON_FILE_TYPES } from "@/app/importing";
 import { KeptScroll } from "@/app/KeptScroll.tsx";
 import { InlineStatus, NoticeSlot } from "@/app/NoticeCard.tsx";
-import { SCROLL_GUTTERS, ScreenHeader } from "@/app/Screen.tsx";
-import { DropOverlay, useFileDrop } from "@/components/file-drop";
+import { SCROLL_GUTTERS, ScreenHeader, WIDE_FRAME } from "@/app/Screen.tsx";
+import { DropOverlay, FileImportInput, useFileDrop } from "@/components/file-drop";
 import { ImportIcon, PlusIcon } from "@/components/icons";
 import { Illustration } from "@/components/illustration.tsx";
 import { ImportReportLine } from "@/components/import-report";
@@ -22,7 +22,7 @@ import { type Attempt, creations } from "../sheet/creation.ts";
 import type { CreateOutcome } from "../sheet/saving.ts";
 import { notReached } from "../signin/signin.ts";
 import { BookRow, EmbeddedRow } from "./BookRow.tsx";
-import { copiedName, libraryRows, type BookRow as Row } from "./library.ts";
+import { copiedName, libraryRows, NEW_LOREBOOK_NAME, type BookRow as Row } from "./library.ts";
 import { bookArrivals, setFind, setOpened, takeNotice, useLibrary } from "./library-state.ts";
 import {
   createLorebook,
@@ -42,11 +42,6 @@ import {
  * each row's own actions beside it. Book data and names, never chat content.
  */
 
-/** The list's frame, which the header shares (as on Presets). */
-const FRAME = "mx-auto w-full max-w-wide px-5 tablet:px-8";
-
-const NEW_NAME = "New lorebook";
-
 /** The library's and the cards' section headings, one size. */
 
 const EMPTY_TEXT =
@@ -58,7 +53,6 @@ export function LibraryScreen() {
   const library = useQuery(libraryQuery);
   const characters = useQuery(charactersQuery);
   const find = useLibrary((state) => state.find);
-  const _findId = useId();
   const picker = useRef<HTMLInputElement>(null);
   const findField = useRef<HTMLInputElement>(null);
   // What was just done, said once; a delete in the editor leaves its words for here.
@@ -111,7 +105,7 @@ export function LibraryScreen() {
     const outcome = await creates.run("new", async ({ take }) => {
       setCreating(true);
       const make = async () => {
-        const { id, payload } = take({ name: NEW_NAME });
+        const { id, payload } = take({ name: NEW_LOREBOOK_NAME });
         const created = await createLorebook(id, payload.name, payload.book);
         // A new book opens with its name selected, ready to be named.
         if (created.ok) await openCreated({ id: created.id, selectName: true });
@@ -201,20 +195,8 @@ export function LibraryScreen() {
       className="relative flex min-w-0 flex-1 flex-col [timeline-scope:--thread]"
       {...dropTarget}
     >
-      <input
-        ref={picker}
-        type="file"
-        accept={JSON_FILE_TYPES}
-        multiple
-        className="hidden"
-        aria-hidden="true"
-        tabIndex={-1}
-        onChange={(event) => {
-          importFiles([...(event.currentTarget.files ?? [])]);
-          event.currentTarget.value = "";
-        }}
-      />
-      <ScreenHeader collection title="Lorebooks" frame={FRAME} gutters={SCROLL_GUTTERS}>
+      <FileImportInput ref={picker} accept={JSON_FILE_TYPES} onFiles={importFiles} />
+      <ScreenHeader collection title="Lorebooks" frame={WIDE_FRAME} gutters={SCROLL_GUTTERS}>
         <HeaderAction
           label="Import lorebook"
           labelledOnPhone
@@ -242,7 +224,7 @@ export function LibraryScreen() {
         )}
       >
         <KeptScroll id="lorebooks" ready={rows !== null && !library.isError} />
-        <div className={cn(FRAME, "grid gap-8 pt-5 pb-12")}>
+        <div className={cn(WIDE_FRAME, "grid gap-8 pt-5 pb-12")}>
           {/* One line for what was just done; failures are said apart, in Ember. */}
           <InlineStatus as="p" role="status" className="empty:hidden">
             {importing !== null
@@ -270,14 +252,10 @@ export function LibraryScreen() {
           ))}
 
           {library.isError ? (
-            <InlineStatus as="div" role="alert" className="grid justify-items-start gap-2">
-              <InlineStatus tone="error" as="p">
-                The lorebooks could not be loaded.
-              </InlineStatus>
-              <Button variant="outline" onClick={() => void library.refetch()}>
-                Try again
-              </Button>
-            </InlineStatus>
+            <SectionLoadFailed
+              message="The lorebooks could not be loaded."
+              onRetry={() => void library.refetch()}
+            />
           ) : rows === null ? null : (
             <>
               {/* One Find over both lists, across the column. */}

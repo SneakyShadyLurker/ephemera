@@ -10,10 +10,10 @@ import {
   type Settings,
 } from "@ephemera/core";
 import { hashKey, noop, type QueryExecuteOptions, type QueryKey } from "@tanstack/react-query";
-import { flushSync } from "react-dom";
 import { useStore } from "zustand";
 import { isCoarsePointer } from "@/app/form-factor.ts";
 import { queryClient } from "@/app/query.ts";
+import { clearOnPageHide } from "@/lib/pagehide.ts";
 import { isNotFound, modelsQuery } from "../api.ts";
 import { ensureCastSheet, updateCast } from "../cast/queries.ts";
 import { characterQuery } from "../characters/queries.ts";
@@ -33,6 +33,7 @@ import { currentSettings } from "../settings/settings.ts";
 import { identity } from "../signin/identity.ts";
 import { SignedOut, signIn } from "../signin/signin.ts";
 import { reasoningOverrideStore } from "./reasoning-override.ts";
+import { sameSubject } from "./request.ts";
 import type { SceneSubject } from "./scene-slice.ts";
 import { streamScene } from "./scene-stream.ts";
 import {
@@ -435,14 +436,6 @@ function resumeIfReady(): void {
   chatStore.getState().resumeScene();
 }
 
-/** The settings that choose what a subject reads (the selection, without the preset's reasoning). */
-const sameSelection = (before: Settings, after: Settings) =>
-  before.model === after.model &&
-  before.samplerPresetId === after.samplerPresetId &&
-  before.promptPresetId === after.promptPresetId &&
-  before.characterId === after.characterId &&
-  before.personaId === after.personaId;
-
 /**
  * The next prompt's preview (the meter's numbers and the inspector's view)
  * follows the settings a subject reads, wherever they change; the store
@@ -455,7 +448,7 @@ function followSelection(): () => void {
     const before = settings;
     settings = currentSettings();
     if (settings === before) return;
-    if (sameSelection(before, settings) && sameReads(before, settings, settings.model)) return;
+    if (sameSubject(before, settings) && sameReads(before, settings, settings.model)) return;
     chatStore.getState().schedulePreview();
     if (settings.model !== null && before.model !== settings.model) resumeIfReady();
   });
@@ -535,9 +528,7 @@ export function useChat<T>(selector: (state: ChatState) => T): T {
  * back/forward cache cannot restore it; leaving a non-empty chat asks first.
  */
 export function installPageLifecycle(): void {
-  window.addEventListener("pagehide", () => {
-    flushSync(() => chatStore.getState().clear());
-  });
+  clearOnPageHide(() => chatStore.getState().clear());
   const guarded = identity.guard(() => hasChatContent(chatStore.getState()));
   window.addEventListener("beforeunload", (event) => {
     if (guarded()) event.preventDefault();

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { COMMON_REFUSALS, chatTurnSchema, modelIdSchema, refusalBodySchema } from "../chat.ts";
-import { REASONING_EFFORTS } from "../preset/sampler.ts";
+import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { callAccountingSchema, callUsageSchema } from "../usage.ts";
 
 export { type CallUsage, callUsageSchema } from "../usage.ts";
@@ -19,7 +19,7 @@ import {
  * character data derived from the card alone.
  */
 
-const reasoning = z.enum(REASONING_EFFORTS).exactOptional();
+const reasoning = reasoningEffortSchema.exactOptional();
 /** sha256 hex of `castFingerprintInput(card)`. */
 const fingerprint = z.string().length(64);
 
@@ -64,6 +64,10 @@ export const castSheetSchema = z.strictObject({
   updatedAt: z.number().int(),
 });
 export type CastSheet = z.infer<typeof castSheetSchema>;
+
+/** The fields written when saving or replacing a character's cast sheet. */
+export const castSheetWriteSchema = castSheetSchema.pick({ fingerprint: true, entries: true });
+export type CastSheetWrite = z.infer<typeof castSheetWriteSchema>;
 
 export const castSheetResponseSchema = z.strictObject({
   accounting: callAccountingSchema.exactOptional(),

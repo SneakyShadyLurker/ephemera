@@ -1,3 +1,4 @@
+import { textLength } from "../card/limits.ts";
 import type { ChatTurn } from "../chat.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import type { StoredEpisode } from "./memory.ts";
@@ -18,10 +19,10 @@ import { EPISODE_SEPARATOR, episodeText, memoryRecalledText } from "./prompt.ts"
  */
 
 /** What recall reads of an episode's place in the book. */
-type Placed = Pick<StoredEpisode, "id" | "chapterId">;
+export type Placed = Pick<StoredEpisode, "id" | "chapterId">;
 
 /** The ids of the chapters that hold `episode`, innermost first, as far as `byId` knows them. */
-function chaptersOf(episode: Placed, byId: ReadonlyMap<string, Placed>): string[] {
+export function chaptersOf(episode: Placed, byId: ReadonlyMap<string, Placed>): string[] {
   const chain: string[] = [];
   const seen = new Set<string>([episode.id]);
   let at = episode.chapterId;
@@ -132,7 +133,7 @@ export function rankRecall(
       if (containsPhrase(scanned, present, phrase)) cues += 1;
       else if (phrase.length > 1) half.add(phrase[phrase.length - 1] ?? "");
     }
-    const found = [...half].filter((word) => [...word].length >= HALF_MIN && present.has(word));
+    const found = [...half].filter((word) => textLength(word) >= HALF_MIN && present.has(word));
     return { episode, score: cues + HALF_WEIGHT * found.length };
   });
   const sorted = scored

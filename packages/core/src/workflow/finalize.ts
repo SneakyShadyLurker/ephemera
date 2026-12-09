@@ -1,23 +1,37 @@
 import { z } from "zod";
+import { textLength } from "../card/limits.ts";
 import { CREATOR_ART } from "../creator/limits.ts";
-import type { ImportReport } from "../preset/sillytavern.ts";
+import type { ImportReport } from "../imports/report.ts";
+import { CONVERT_REFUSALS } from "./convert.ts";
 import { latentIn, positiveEncoders } from "./detect.ts";
 import { artFamilySchema } from "./family.ts";
 import {
   classTypeSchema,
   inputNameSchema,
+  NO_CONTROL_CHARS,
   nodeIdSchema,
+  nodeTitleSchema,
   WORKFLOW_LIMITS,
   type WorkflowGraph,
   type WorkflowNode,
 } from "./graph.ts";
-import { isLink, linksOf, OUTPUT_CLASSES, reaches, SAVER, upstreamOf } from "./links.ts";
+import {
+  consumedNodes,
+  isLink,
+  isOutputNode,
+  linksOf,
+  reaches,
+  SAVER,
+  upstreamOf,
+} from "./links.ts";
 import type { NodeMetaMap } from "./meta.ts";
 import { type NodeTitles, nodeLabel, nodeTitle } from "./report.ts";
 import {
   applySlots,
+  SIZE_INPUTS,
   type SlotTarget,
   slotTargetSchema,
+  WORKFLOW_PLACEHOLDERS,
   type WorkflowChoices,
   type WorkflowSlots,
 } from "./slots.ts";
@@ -35,17 +49,7 @@ export type ReportLine = ImportReport["changed"][number];
 
 /** Why a file cannot become a workflow; content-free, the web app explains each one. */
 export const WORKFLOW_REFUSALS = [
-  "not_a_workflow",
-  "too_large",
-  "too_many_nodes",
-  "too_deep",
-  "unknown_node",
-  "dynamic_inputs",
-  "widget_values_short",
-  "subgraph_widgets",
-  "muted_dependency",
-  "bypass_dependency",
-  "unconnected_input",
+  ...CONVERT_REFUSALS,
   "no_output",
   "no_prompt_slot",
   "no_size_slot",
@@ -62,20 +66,13 @@ export type WorkflowRefusalCode = z.infer<typeof workflowRefusalCodeSchema>;
 export const workflowRefusalSchema = z.strictObject({
   error: workflowRefusalCodeSchema,
   nodes: z
-    .array(
-      z
-        .string()
-        .min(1)
-        .max(256)
-        .regex(/^[^\p{Cc}]+$/u),
-    )
+    .array(z.string().min(1).max(WORKFLOW_LIMITS.titleLength).regex(NO_CONTROL_CHARS))
     .max(WORKFLOW_LIMITS.uiNodes)
     .optional(),
 });
 export type WorkflowRefusal = z.infer<typeof workflowRefusalSchema>;
 
-/** A node's title on screen: from the file, the class's display name or the class. */
-export const nodeTitleSchema = z.string().max(256);
+export { nodeTitleSchema };
 
 /** A node the user can choose for a place, as the panel lists it. */
 const candidateSchema = z.strictObject({
@@ -84,7 +81,7 @@ const candidateSchema = z.strictObject({
   classType: classTypeSchema,
   inputs: z.array(inputNameSchema).max(WORKFLOW_LIMITS.inputsPerNode),
   /** The first 80 characters of a prompt candidate's text. */
-  preview: z.string().max(80).optional(),
+  preview: z.string().max(WORKFLOW_LIMITS.previewLength).optional(),
 });
 export type Candidate = z.infer<typeof candidateSchema>;
 
@@ -137,8 +134,6 @@ export type FinalizeResult =
       skipped: ReportLine[];
     }
   | { ok: false; refusal: WorkflowRefusal };
-
-const SIZE_INPUTS = ["width", "height", "batch_size"] as const;
 
 const refuse = (error: WorkflowRefusalCode, nodes?: string[]): FinalizeResult => ({
   ok: false,
@@ -202,16 +197,12 @@ export function finalizeWorkflow(
   if (outputId === null || chosenOutput === undefined || !isLink(chosenOutput.inputs.images)) {
     return refuse("no_output");
   }
-  const consumed = new Set(
-    Object.values(source).flatMap((node) => linksOf(node).map(([id]) => id)),
-  );
+  const consumed = consumedNodes(Object.values(source));
   // An output node another node takes from stays: dropping it would leave that link
   // dangling, and the live output gate judges it instead.
   for (const [id, node] of nodes) {
     const output =
-      candidateIn(detection.output, id) !== undefined ||
-      OUTPUT_CLASSES.has(node.class_type) ||
-      meta?.get(node.class_type)?.outputNode === true;
+      candidateIn(detection.output, id) !== undefined || isOutputNode(node.class_type, meta);
     if (id !== outputId && output && !consumed.has(id)) {
       nodes.delete(id);
       skipped.push(`${named(id)}, not the chosen output.`);
@@ -219,7 +210,7 @@ export function finalizeWorkflow(
   }
   for (let dropped = true; dropped; ) {
     dropped = false;
-    const used = new Set([...nodes.values()].flatMap((node) => linksOf(node).map(([id]) => id)));
+    const used = consumedNodes(nodes.values());
     for (const id of nodes.keys()) {
       if (id !== outputId && consumed.has(id) && !used.has(id)) {
         nodes.delete(id);
@@ -265,8 +256,8 @@ export function finalizeWorkflow(
   const feeder = nodes.get(feederId);
   if (
     feeder?.class_type === "ImageScale" &&
-    fits(feeder.inputs.width, latent.inputs.width, "{{width}}") &&
-    fits(feeder.inputs.height, latent.inputs.height, "{{height}}")
+    fits(feeder.inputs.width, latent.inputs.width, WORKFLOW_PLACEHOLDERS.width) &&
+    fits(feeder.inputs.height, latent.inputs.height, WORKFLOW_PLACEHOLDERS.height)
   ) {
     width.push({ node: feederId, input: "width" });
     height.push({ node: feederId, input: "height" });
@@ -277,8 +268,8 @@ export function finalizeWorkflow(
       inputs: {
         image: images,
         upscale_method: "lanczos",
-        width: "{{width}}",
-        height: "{{height}}",
+        width: WORKFLOW_PLACEHOLDERS.width,
+        height: WORKFLOW_PLACEHOLDERS.height,
         crop: "disabled",
       },
     });
@@ -349,7 +340,7 @@ export function finalizeWorkflow(
       .filter((target) => target.node === node)
       .reduce((sum, { input }) => {
         const text = nodes.get(node)?.inputs[input];
-        return sum + (typeof text === "string" ? Array.from(text).length : 0);
+        return sum + (typeof text === "string" ? textLength(text) : 0);
       }, 0);
     changed.push(
       length === 0

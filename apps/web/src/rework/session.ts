@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
-import { flushSync } from "react-dom";
 import { useStore } from "zustand";
-import { setCreatorWriting } from "../creator/writing.ts";
+import { setInFlight } from "@/app/in-flight.ts";
+import { clearOnPageHide } from "@/lib/pagehide.ts";
 import { signIn } from "../signin/signin.ts";
 import { createReworkStore, isLocked, type ReworkState, type ReworkStore } from "./store.ts";
 import { streamRework } from "./stream.ts";
@@ -10,8 +10,8 @@ import { streamRework } from "./stream.ts";
 export const reworkStore = createReworkStore({
   streamRework,
   signedIn: signIn.signedIn,
-  // The navigation lamp reads the creator's in-flight flag; a rework is model writing too.
-  writing: setCreatorWriting,
+  // The navigation lamp reads the app in-flight registry; a rework is model writing too.
+  writing: (active) => setInFlight("rework", active),
 });
 
 /**
@@ -36,6 +36,4 @@ signIn.onRenewed(() => reworkStore.getState().resume(), "resume");
 
 // `pagehide` empties the session synchronously, DOM included, so the back/forward cache cannot
 // restore a request, an answer, a change or an Undo snapshot. A reload loses the memory anyway.
-window.addEventListener("pagehide", () => {
-  flushSync(() => reworkStore.getState().clear());
-});
+clearOnPageHide(() => reworkStore.getState().clear());

@@ -1,3 +1,4 @@
+import { withoutUndefined } from "../json.ts";
 import type { CharacterCard, CharacterPatch } from "./schema.ts";
 
 /** Applies a sparse sheet edit; null removes an optional note or book. */
@@ -8,7 +9,7 @@ export function applySheetPatch(card: CharacterCard, patch: CharacterPatch): Cha
   const book = lorebook === undefined ? oldBook : lorebook;
   return {
     ...base,
-    ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
+    ...withoutUndefined(fields),
     ...(note == null ? {} : { characterNote: note }),
     ...(book == null ? {} : { lorebook: book }),
   };

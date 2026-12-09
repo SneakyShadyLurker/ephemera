@@ -8,7 +8,14 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { intro, log, note, outro } from "@clack/prompts";
 import { ConfigError, loadConfig } from "../../apps/server/src/config.ts";
-import { ENV_FILE, LocalAccessError, localAccess, ROOT, serverEnv } from "./env.ts";
+import {
+  DEFAULT_LOCAL_PORT,
+  ENV_FILE,
+  LocalAccessError,
+  localAccess,
+  ROOT,
+  serverEnv,
+} from "./env.ts";
 import { checkModels } from "./providers.ts";
 import {
   downloadVersion,
@@ -24,6 +31,7 @@ import {
   checkoutRevision,
   healthy,
   installStagedBuild,
+  listenUrl,
   nextRevision,
   portTaken,
   type RunState,
@@ -72,7 +80,7 @@ ${bold("Options")}
   ${command("setup --yes")}          Ask nothing; take these instead:
     ${command("--upstream <url>")}     The provider's base URL; its key in EPHEMERA_UPSTREAM_API_KEY
     ${command("--user <name>")}        Your library's name (default: your account name)
-    ${command("--port <port>")}        The port to open it on (default: 8780)
+    ${command("--port <port>")}        The port to open it on (default: ${DEFAULT_LOCAL_PORT})
     ${command("--behind-proxy <url>")} Serve behind your own sign-in proxy at that address
     ${command("--model <id>")}         The chat model new libraries start with
     ${command("--no-check")}           Do not test the provider
@@ -94,23 +102,54 @@ function configured() {
   }
 }
 
+/** Installs locked dependencies in `cwd`, or fails with `errorMessage`. */
+async function installDeps(errorMessage: string, cwd?: string): Promise<void> {
+  const installed = await step(
+    "Installing dependencies",
+    "Dependencies installed",
+    [process.execPath, "install", "--frozen-lockfile"],
+    process.env,
+    cwd,
+  );
+  if (!installed) fail(errorMessage);
+}
+
+/** Builds the web app for `revision` in `webWorkspace` and stages it beside the served build. */
+async function buildAndStage(
+  revision: string,
+  errorMessage: string,
+  webWorkspace = WEB_WORKSPACE,
+): Promise<void> {
+  const built = await step(
+    "Building the app",
+    "Built the app",
+    buildCommand(),
+    { ...process.env, EPHEMERA_BUILD_REVISION: revision },
+    webWorkspace,
+  );
+  if (!built) fail(errorMessage);
+  stageBuild(revision);
+}
+
 /**
  * Builds the app beside the served one when the checkout moved on (or
  * always, outside Git). True when a new build waits to be installed.
  */
 async function buildIfOutdated(force = false): Promise<boolean> {
   if (!force && !buildOutdated()) return false;
-  const revision = nextRevision();
-  const built = await step(
-    "Building the app",
-    "Built the app",
-    buildCommand(),
-    { ...process.env, EPHEMERA_BUILD_REVISION: revision },
-    WEB_WORKSPACE,
+  await buildAndStage(
+    nextRevision(),
+    "The build failed; the output above says why. Nothing was changed.",
   );
-  if (!built) fail("The build failed; the output above says why. Nothing was changed.");
-  stageBuild(revision);
   return true;
+}
+
+/** Swaps a staged build into place while the server is stopped, then restarts if it was running. */
+async function swapBuildWhileStopped(): Promise<void> {
+  const wasRunning = running() !== undefined;
+  if (wasRunning) await stop();
+  installStagedBuild();
+  if (wasRunning) await start({ foreground: false, open: false, built: true });
 }
 
 async function start(options: {
@@ -137,9 +176,7 @@ async function start(options: {
 
   const argv = [process.execPath, "--no-env-file", SERVE_ENTRY];
   if (options.foreground) {
-    log.step(
-      `Running in the foreground at ${accent(access?.origin ?? `http://${config.host}:${config.port}`)}; Ctrl-C stops it`,
-    );
+    log.step(`Running in the foreground at ${accent(listenUrl(access, config))}; Ctrl-C stops it`);
     // Ctrl-C reaches serve.ts too, which stops the server in order; this waits for it.
     process.on("SIGINT", () => {});
     const child = Bun.spawn(argv, { cwd: ROOT, stdio: ["inherit", "inherit", "inherit"] });
@@ -232,10 +269,7 @@ async function updateInstalledCopy(): Promise<string> {
     if (!buildOutdated()) return "Already up to date.";
     // The code is current and only its build is missing: built from it, beside the served one.
     await buildIfOutdated(true);
-    const wasRunning = running() !== undefined;
-    if (wasRunning) await stop();
-    installStagedBuild();
-    if (wasRunning) await start({ foreground: false, open: false, built: true });
+    await swapBuildWhileStopped();
     return "Rebuilt the app.";
   }
   const fetching = activity();
@@ -248,23 +282,12 @@ async function updateInstalledCopy(): Promise<string> {
     fail("Updating stopped; your copy is as it was.");
   }
   fetching.stop("Downloaded the latest version");
-  const installed = await step(
-    "Installing dependencies",
-    "Dependencies installed",
-    [process.execPath, "install", "--frozen-lockfile"],
-    process.env,
-    dir,
-  );
-  if (!installed) fail("Installing dependencies failed; your copy is as it was.");
-  const built = await step(
-    "Building the app",
-    "Built the app",
-    buildCommand(),
-    { ...process.env, EPHEMERA_BUILD_REVISION: latest },
+  await installDeps("Installing dependencies failed; your copy is as it was.", dir);
+  await buildAndStage(
+    latest,
+    "The build failed; your copy is as it was.",
     join(dir, "apps", "web"),
   );
-  if (!built) fail("The build failed; your copy is as it was.");
-  stageBuild(latest);
   const wasRunning = running() !== undefined;
   if (wasRunning) await stop();
   installStagedBuild();
@@ -302,18 +325,10 @@ async function update(): Promise<string> {
   if (!pulled) fail("Updating stopped; your copy is as it was.");
   const after = checkoutRevision() ?? "";
   if (after === before && !buildOutdated()) return "Already up to date.";
-  const installed = await step("Installing dependencies", "Dependencies installed", [
-    process.execPath,
-    "install",
-    "--frozen-lockfile",
-  ]);
-  if (!installed) fail("Installing dependencies failed.");
+  await installDeps("Installing dependencies failed.");
   // Built beside the served app, which is replaced only once the server is stopped.
   await buildIfOutdated(true);
-  const wasRunning = running() !== undefined;
-  if (wasRunning) await stop();
-  installStagedBuild();
-  if (wasRunning) await start({ foreground: false, open: false, built: true });
+  await swapBuildWhileStopped();
   return `Updated to ${after.slice(0, 7)}.`;
 }
 

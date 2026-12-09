@@ -1,8 +1,10 @@
 import type { MemoryCastContext } from "../cast/effective.ts";
+import { CAST_ANCHOR_FIELDS } from "../cast/register.ts";
 import { type ChatRole, type SpeakerNames, speakerOf } from "../chat.ts";
 import { LOCATION_OPENING, OPENING_RESTRAINT } from "../creator/prompts.ts";
 import { givenName, wholeName } from "../prompt/names.ts";
 import { closeSentence } from "../prompt/sentence.ts";
+import { tagged } from "../prompt/tagged.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import { fillUserPlaceholder, USER_MACRO } from "./placeholder.ts";
 
@@ -147,7 +149,7 @@ Return one JSON object with exactly these keys:
   - A fact is durable, about people, places, promises and secrets, and not in canon. At most ${L.facts} lines.
   - A thread is open: something the story has not resolved. At most ${L.threads} lines.
   - Every relationship, fact or thread line is at most ${L.line} characters.
-  - Cast holds recurring invented NPCs who mattered in the span, never card subjects or ${U}. At most ${L.cast} lines, each at most ${L.castLine} characters. Each line is a JSON string containing one JSON object, for example ${JSON.stringify(JSON.stringify({ name: "Ilse Brandt", gender: "female", age: "31", hair: "black bob" }))}. Require name and gender (female, male or other); optional string fields are age, ethnicity, skin, face, experience, relationship, height, weight, build, hair, eyes, intimate, personality and fetishes. Record compact fixed anchors only, never ids, aliases, presence, outfit, activity, mood or other scene state. Use the same numbered edits; preserve untouched lines exactly. Never move these NPCs into lorebooks.
+  - Cast holds recurring invented NPCs who mattered in the span, never card subjects or ${U}. At most ${L.cast} lines, each at most ${L.castLine} characters. Each line is a JSON string containing one JSON object, for example ${JSON.stringify(JSON.stringify({ name: "Ilse Brandt", gender: "female", age: "31", hair: "black bob" }))}. Require name and gender (female, male or other); optional string fields are ${CAST_ANCHOR_FIELDS.slice(0, -1).join(", ")} and ${CAST_ANCHOR_FIELDS.at(-1)}. Record compact fixed anchors only, never ids, aliases, presence, outfit, activity, mood or other scene state. Use the same numbered edits; preserve untouched lines exactly. Never move these NPCs into lorebooks.
 - "opening": ${openingRule({ end: "the span", unlike: "the memory" })}
 
 Answer with the JSON object alone, with no text before or after it and no code fence.`;
@@ -195,7 +197,7 @@ export function episodeText({ title, summary }: Pick<StoredEpisode, "title" | "s
 
 /** A section of a call's message: its heading and body inside one tag, so input never reads as another section. */
 const section = (tag: string, heading: string, body: string) =>
-  `<${tag}>\n${heading}\n\n${body}\n</${tag}>`;
+  tagged(tag, `${heading}\n\n${body}`);
 
 /** The canon section both calls' messages open with (`memoryCanon`'s text, or none). */
 const canonSection = (canon: string | null) =>

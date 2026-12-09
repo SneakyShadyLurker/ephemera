@@ -1,6 +1,6 @@
 import type { Normalized, ReportLine } from "./finalize.ts";
 import type { WorkflowGraph } from "./graph.ts";
-import { isLink, linksOf, OUTPUT_CLASSES, SAVER } from "./links.ts";
+import { consumedNodes, isLink, isOutputNode, SAVER } from "./links.ts";
 import type { NodeMetaMap } from "./meta.ts";
 import { type NodeTitles, nodeLabel } from "./report.ts";
 
@@ -16,10 +16,7 @@ type ClassPredicate = (classType: string) => boolean;
  */
 export function imageOutputs(graph: WorkflowGraph, meta: NodeMetaMap | undefined): string[] {
   return Object.entries(graph).flatMap(([id, node]) =>
-    isLink(node.inputs.images) &&
-    (OUTPUT_CLASSES.has(node.class_type) || meta?.get(node.class_type)?.outputNode === true)
-      ? [id]
-      : [],
+    isLink(node.inputs.images) && isOutputNode(node.class_type, meta) ? [id] : [],
   );
 }
 
@@ -61,15 +58,12 @@ export function normalizeWorkflow(
     }
   }
 
-  const consumed = new Set(
-    Object.values(source).flatMap((node) => linksOf(node).map(([id]) => id)),
-  );
+  const consumed = consumedNodes(Object.values(source));
   for (const [id, node] of Object.entries(source)) {
     const output =
-      OUTPUT_CLASSES.has(node.class_type) ||
+      isOutputNode(node.class_type, meta) ||
       isOutputClass(node.class_type) ||
-      isRefused(node.class_type) ||
-      meta?.get(node.class_type)?.outputNode === true;
+      isRefused(node.class_type);
     if (output && !kept.has(id) && !consumed.has(id)) {
       delete graph[id];
       skipped.push(`${nodeLabel(source, id, meta, titles)}, nothing depended on it.`);

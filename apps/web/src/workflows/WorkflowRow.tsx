@@ -1,5 +1,4 @@
 import {
-  ART_FAMILIES,
   type ArtFamily,
   type ComfyuiWorkflowOption,
   userWorkflowId,
@@ -17,7 +16,6 @@ import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { ROW_CONTENT, ROW_FRAME, rowLayout } from "@/components/ui/row-layout";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/cn";
 import { isComposing } from "@/lib/keys.ts";
 import { charLimit } from "@/lib/text";
@@ -36,6 +34,7 @@ import { ConflictNotice } from "../sheet/ConflictNotice.tsx";
 import { LINE_FIELD } from "../sheet/fields.ts";
 import { useGlide } from "../sheet/ordering.tsx";
 import { useNotReached } from "../signin/hooks.ts";
+import { FamilySelect } from "./FamilySelect.tsx";
 import { deleteWorkflow, refreshWorkflows, updateWorkflow, workflowsQuery } from "./queries.ts";
 
 /**
@@ -288,35 +287,20 @@ export function WorkflowRow({
             )}
           </span>
           {editing === "family" ? (
-            <Select
+            <FamilySelect
               defaultOpen
+              label={`Family of ${workflow.name}`}
               value={family}
-              onValueChange={(value) => {
-                if (row.scope !== "user" || value === null) return;
-                const chosen = ART_FAMILIES.find((option) => option === value);
-                if (chosen !== undefined && chosen !== family) {
+              triggerClassName="h-8 w-36"
+              onChange={(chosen) => {
+                if (row.scope === "user" && chosen !== family) {
                   void save({ family: chosen }, row.workflow.revision);
                 }
               }}
               onOpenChangeComplete={(open) => {
                 if (!open) closeEditor(true);
               }}
-            >
-              <SelectTrigger
-                aria-label={`Family of ${workflow.name}`}
-                placeholder="Family"
-                className="h-8 w-36"
-              >
-                {FAMILY_NAMES[family]}
-              </SelectTrigger>
-              <SelectContent label="Families">
-                {ART_FAMILIES.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {FAMILY_NAMES[option]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            />
           ) : (
             <span className="shrink-0 text-note text-reed">{FAMILY_NAMES[family]}</span>
           )}

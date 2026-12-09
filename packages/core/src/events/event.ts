@@ -80,7 +80,8 @@ export type EventFields = z.infer<typeof eventFieldsSchema>;
 export const eventCreateRequestSchema = eventFieldsSchema.extend({ id: z.uuid() });
 
 /** A PATCH body: any of the fields, and the revision they were made against. */
-export const eventPatchRequestSchema = withRevision(eventFieldsSchema.partial());
+export const eventPatchSchema = eventFieldsSchema.partial();
+export const eventPatchRequestSchema = withRevision(eventPatchSchema);
 
 /** One event as the API returns it. */
 export const storedEventSchema = eventFieldsSchema

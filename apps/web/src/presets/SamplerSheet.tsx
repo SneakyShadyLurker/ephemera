@@ -25,6 +25,7 @@ import { FieldFeedback, FieldSaving } from "../sheet/FieldFeedback.tsx";
 import { HELP, SHEET_GRID, sheetLabel } from "../sheet/fields.ts";
 import {
   NameField,
+  SHEET_QUERY_OPTIONS,
   SheetBody,
   SheetHeader,
   SheetLoading,
@@ -33,6 +34,7 @@ import {
   useLeaveGuard,
   useSheetState,
 } from "../sheet/SheetFrame.tsx";
+import { SAMPLER_LABELS } from "./labels.ts";
 import { PRESETS_BACK, PresetActions } from "./PresetFrame.tsx";
 import {
   effortInPlace,
@@ -48,10 +50,7 @@ const CHAT_MODEL = "chat-model";
 export function SamplerPresetScreen({ id }: { id: string }) {
   const query = useQuery({
     ...presetQuery("sampler", id),
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   const [round, reload] = useReload(() => query.refetch());
   const state = useSheetState(id, query);
@@ -233,7 +232,7 @@ function SamplerPresetEditor({
 
         <Section title="Length">
           <ValueRow
-            label="Reply length"
+            label={SAMPLER_LABELS.maxOutputTokens}
             help={`The longest reply the model may write; this much of the model's context window is kept free for it. At the model default, ${DEFAULT_REPLY_RESERVE.toLocaleString("en")} tokens are kept free.`}
             range={SAMPLER_RANGES.maxOutputTokens}
             value={values.maxOutputTokens}
@@ -245,7 +244,7 @@ function SamplerPresetEditor({
 
         <Section title="Sampling">
           <ValueRow
-            label="Temperature"
+            label={SAMPLER_LABELS.temperature}
             help="Higher is looser and more surprising; lower is steadier."
             range={SAMPLER_RANGES.temperature}
             value={values.temperature}
@@ -253,7 +252,7 @@ function SamplerPresetEditor({
             slider
           />
           <ValueRow
-            label="Top-p"
+            label={SAMPLER_LABELS.topP}
             help="Draws only from the most likely words whose chances add up to this share."
             range={SAMPLER_RANGES.topP}
             value={values.topP}
@@ -261,7 +260,7 @@ function SamplerPresetEditor({
             slider
           />
           <ValueRow
-            label="Frequency penalty"
+            label={SAMPLER_LABELS.frequencyPenalty}
             help="Discourages repeating the same words often."
             range={SAMPLER_RANGES.frequencyPenalty}
             value={values.frequencyPenalty}
@@ -270,7 +269,7 @@ function SamplerPresetEditor({
             centered
           />
           <ValueRow
-            label="Presence penalty"
+            label={SAMPLER_LABELS.presencePenalty}
             help="Encourages new topics over ones already mentioned."
             range={SAMPLER_RANGES.presencePenalty}
             value={values.presencePenalty}
@@ -279,7 +278,7 @@ function SamplerPresetEditor({
             centered
           />
           <ValueRow
-            label="Seed"
+            label={SAMPLER_LABELS.seed}
             help="A fixed seed repeats a reply on models that support it."
             range={SAMPLER_RANGES.seed}
             value={values.seed}
@@ -317,10 +316,7 @@ function SamplerPresetEditor({
             {reasoningUnavailable ? (
               <InlineStatus as="p">{reasoningHelp}</InlineStatus>
             ) : (
-              <p
-                key={reasoningHelp}
-                className={`${HELP} transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0`}
-              >
+              <p key={reasoningHelp} className={`${HELP} fade-quick`}>
                 {reasoningHelp}
               </p>
             )}

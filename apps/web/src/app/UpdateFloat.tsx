@@ -1,15 +1,12 @@
-import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { NoticeCard, NoticeSlot } from "@/app/NoticeCard.tsx";
+import { createClaimedSlot, NoticeCard, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { Button } from "@/components/ui/button";
 import { useBehindServer } from "./build.ts";
 
-/** Dismissed for this tab's life; how many mounted screens dock the notice themselves. */
-const update = createStore<{ dismissed: boolean; docks: number }>()(() => ({
-  dismissed: false,
-  docks: 0,
-}));
+/** Dismissed for this tab's life. */
+const update = createStore<{ dismissed: boolean }>()(() => ({ dismissed: false }));
+const slot = createClaimedSlot();
 
 /** Whether the notice shows: the tab runs an earlier build than the server's, and it was not dismissed. */
 function useUpdateShown(): boolean {
@@ -64,16 +61,13 @@ function UpdateSlot({ shown, placement }: { shown: boolean; placement: "dock" | 
  */
 export function UpdateFloat() {
   const shown = useUpdateShown();
-  const docked = useStore(update, (state) => state.docks > 0);
+  const docked = slot.useClaimed();
   return <UpdateSlot shown={shown && !docked} placement="float" />;
 }
 
 /** The chat: the notice docks above the composer, in the slot the other notices use. */
 export function UpdateDock() {
   const shown = useUpdateShown();
-  useEffect(() => {
-    update.setState((state) => ({ docks: state.docks + 1 }));
-    return () => update.setState((state) => ({ docks: state.docks - 1 }));
-  }, []);
+  slot.useClaim();
   return <UpdateSlot shown={shown} placement="dock" />;
 }

@@ -6,6 +6,7 @@
  * its matcher with it.
  */
 export const API_PATH = "/api";
+export const HEALTH_PATH = `${API_PATH}/health`;
 export const MOUNTS = {
   characters: "/characters",
   personas: "/personas",

@@ -36,9 +36,10 @@ import {
   reworkPrompt,
 } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ART_TIMEOUT_MS, shownNames } from "../src/art.ts";
 import type { CleanupTiming } from "../src/comfyui/client.ts";
 import type { WorkflowGraph } from "../src/comfyui/workflow.ts";
-import { ART_TIMEOUT_MS, MAX_REWORK_BODY_BYTES, shownNames } from "../src/creator.ts";
+import { MAX_REWORK_BODY_BYTES } from "../src/creator.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { IMAGE_LIMITS, toPortrait } from "../src/images.ts";
 import { KEEPALIVE_INTERVAL_MS } from "../src/keepalive.ts";

@@ -2,6 +2,7 @@ import { type ComponentProps, useRef, useState } from "react";
 import { EditIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { isComposing } from "@/lib/keys.ts";
 import { charLimitOf } from "@/lib/text";
 
 /** The open prose face keeps a quiet editing cue even before focus. */
@@ -50,7 +51,7 @@ export function ProseField({
           onBlur?.(event);
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+          if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
             event.preventDefault();
             if (!readOnly && !editing) setEditing(true);
             else finish();

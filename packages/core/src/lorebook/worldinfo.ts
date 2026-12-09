@@ -48,7 +48,7 @@ type WorldInfoImportResult =
       book: Lorebook;
       /** A World Info file, or a card's `character_book` on its own. */
       format: "native" | "worldInfo" | "characterBook";
-      report: import("../card/import.ts").ConversionReport;
+      report: import("../imports/report.ts").ImportReport;
       /** Book fields the file did not give (or gave unreadable), so their defaults apply. */
       defaulted: WorldInfoBookField[];
     }

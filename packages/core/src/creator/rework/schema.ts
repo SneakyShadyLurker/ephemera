@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { characterNoteSchema } from "../../card/character-note.ts";
 import { lorebookSchema, sheetFieldsSchema } from "../../card/schema.ts";
-import { modelIdSchema, retryAfterSchema, UPSTREAM_BUSY, UPSTREAM_SIGNED_OUT } from "../../chat.ts";
-import { creatorReasoningSchema } from "../schema.ts";
+import { modelIdSchema, UPSTREAM_FAILURES } from "../../chat.ts";
+import { creatorReasoningSchema, streamErrorEvent } from "../schema.ts";
 import { REWORK_LIMITS as R } from "./limits.ts";
 
 /*
@@ -63,10 +63,7 @@ export type ReworkRequest = z.infer<typeof reworkRequestSchema>;
 const reworkErrorCodeSchema = z.enum([
   /** The model call failed. */
   "upstream",
-  /** The model's provider stayed busy through the server's retries. */
-  UPSTREAM_BUSY,
-  /** The model's provider has no working sign-in for it. */
-  UPSTREAM_SIGNED_OUT,
+  ...UPSTREAM_FAILURES,
   /** The request ran past its deadline. */
   "timeout",
   /** The card, its lorebook and the answer do not fit the model's context window. */
@@ -94,11 +91,6 @@ export const reworkEventSchema = z.discriminatedUnion("type", [
     type: z.literal("result"),
     problems: z.array(reworkProblemSchema).max(reworkProblemSchema.options.length),
   }),
-  z.strictObject({
-    type: z.literal("error"),
-    code: reworkErrorCodeSchema,
-    /** With `upstream_busy`, when the provider said how long to wait. */
-    retryAfterS: retryAfterSchema.exactOptional(),
-  }),
+  streamErrorEvent(reworkErrorCodeSchema),
 ]);
 export type ReworkEvent = z.infer<typeof reworkEventSchema>;

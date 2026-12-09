@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { loadFresh } from "@/app/query.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { SheetScreen } from "../characters/Sheet.tsx";
 
@@ -8,11 +9,7 @@ export const Route = createFileRoute("/characters/$id")({
   loader: {
     staleReloadMode: "blocking",
     handler: ({ context, params }) =>
-      params.id === "new"
-        ? undefined
-        : context.queryClient
-            .query({ ...characterQuery(params.id), staleTime: 0 })
-            .catch(() => undefined),
+      params.id === "new" ? undefined : loadFresh(context.queryClient, characterQuery(params.id)),
   },
   component: function CharacterSheetRoute() {
     const { id } = Route.useParams();

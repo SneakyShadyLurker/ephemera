@@ -33,8 +33,14 @@ export const workflowChoicesSchema = z.strictObject({
 });
 export type WorkflowChoices = z.infer<typeof workflowChoicesSchema>;
 
-/** The placeholders a slot fills, by slot. */
-const PLACEHOLDER = {
+/** The size inputs an empty-latent node carries; shared by detection, finalization and the import panel. */
+export const SIZE_INPUTS = ["width", "height", "batch_size"] as const;
+
+/** The named seed inputs recognized on samplers and INT controls. */
+export const SEED_INPUTS = ["seed", "noise_seed"] as const;
+
+/** The placeholders a slot fills, by slot. One owner: core finalization and server `fillWorkflow` read these. */
+export const WORKFLOW_PLACEHOLDERS = {
   prompt: "{{prompt}}",
   seed: "{{seed}}",
   width: "{{width}}",
@@ -43,7 +49,7 @@ const PLACEHOLDER = {
 } as const;
 
 /** Any placeholder text, whole or embedded, as `fillWorkflow` recognises it. */
-const ANY_PLACEHOLDER = /\{\{\w*\}\}/;
+export const ANY_PLACEHOLDER = /\{\{\w*\}\}/;
 
 type ApplySlotsResult =
   | { ok: true; graph: WorkflowGraph }
@@ -65,7 +71,7 @@ export function applySlots(graph: WorkflowGraph, slots: WorkflowSlots): ApplySlo
       if (inputs === undefined || !Object.hasOwn(inputs, input)) {
         throw new Error("slot target is not in the graph");
       }
-      inputs[input] = PLACEHOLDER[slot];
+      inputs[input] = WORKFLOW_PLACEHOLDERS[slot];
       written.add(JSON.stringify([node, input]));
     }
   }

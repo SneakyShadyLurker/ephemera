@@ -10,13 +10,10 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { autocomplete, confirm, log, note, password, select, text } from "@clack/prompts";
-import {
-  ConfigError,
-  DEFAULT_PORT,
-  loadConfig,
-  passesEnvRule,
-} from "../../apps/server/src/config.ts";
-import { usernameSchema } from "../../apps/server/src/identity.ts";
+import { PROXY_KEY_HEADER } from "../../apps/server/src/boundary.ts";
+import { ConfigError, loadConfig, passesEnvRule } from "../../apps/server/src/config.ts";
+import { USER_HEADER, usernameSchema } from "../../apps/server/src/identity.ts";
+import { USERS_DIR } from "../../apps/server/src/persistence/encrypted-file.ts";
 import { modelIdSchema } from "../../packages/core/src/chat.ts";
 import {
   DEFAULT_LOCAL_PORT,
@@ -28,6 +25,7 @@ import {
   LocalAccessError,
   localAccess,
   readEnvFile,
+  serverPort,
   withValues,
   writeEnvFile,
 } from "./env.ts";
@@ -50,7 +48,7 @@ const key = () => randomBytes(32).toString("hex");
 
 /** Whether any library exists under the data directory, which only the current data key opens. */
 function librariesExist(env: Env): boolean {
-  const users = join(dataDir(env), "users");
+  const users = join(dataDir(env), USERS_DIR);
   return existsSync(users) && readdirSync(users).length > 0;
 }
 
@@ -115,7 +113,7 @@ export async function access(
   }
   // The username names the library, so a valid one survives settings that no longer hold.
   const savedUser = wasLocal?.user ?? usernameSchema.safeParse(current.EPHEMERA_LOCAL_USER).data;
-  const serverPort = Number(current.EPHEMERA_PORT || DEFAULT_PORT);
+  const backendPort = serverPort(current);
   // A local username, even one in settings that no longer hold, means local mode.
   const wasProxy =
     (current.EPHEMERA_LOCAL_USER ?? "") === "" &&
@@ -186,15 +184,15 @@ export async function access(
           validate: (value) =>
             !passesEnvRule("port", value)
               ? "A port from 1 to 65535"
-              : Number(value) === serverPort
-                ? `The server itself uses ${serverPort}`
+              : Number(value) === backendPort
+                ? `The server itself uses ${backendPort}`
                 : undefined,
         }),
       )
     : (flags.port ?? String(wasLocal?.port ?? DEFAULT_LOCAL_PORT));
   if (!passesEnvRule("port", port)) fail("--port takes a port from 1 to 65535");
-  if (Number(port) === serverPort)
-    fail(`--port must differ from the server's own port, ${serverPort}`);
+  if (Number(port) === backendPort)
+    fail(`--port must differ from the server's own port, ${backendPort}`);
   return { EPHEMERA_LOCAL_USER: user, EPHEMERA_LOCAL_PORT: port };
 }
 
@@ -282,6 +280,23 @@ async function chosenModel(listed: readonly string[], current: string): Promise<
   );
 }
 
+/** A saved API key goes only to the upstream URL it was saved for. */
+function savedKeyFor(baseUrl: string, current: Record<string, string>): string {
+  return baseUrl === current.EPHEMERA_UPSTREAM_BASE_URL
+    ? (current.EPHEMERA_UPSTREAM_API_KEY ?? "")
+    : "";
+}
+
+/** Checks the provider's `/models` catalog while showing progress in the CLI. */
+async function probeProvider(baseUrl: string, apiKey: string): Promise<ModelsCheck> {
+  const progress = activity();
+  progress.start("Checking the model provider");
+  const check = await checkModels(baseUrl, apiKey || undefined);
+  if (check.ok) progress.stop(checkOutcome(check));
+  else progress.error(checkOutcome(check));
+  return check;
+}
+
 export async function provider(
   flags: SetupFlags,
   current: Record<string, string>,
@@ -296,20 +311,13 @@ export async function provider(
         "Name the model provider: --upstream <base URL>, with its key in EPHEMERA_UPSTREAM_API_KEY.",
       );
     }
-    // A key goes only to the address it was saved for.
-    const saved =
-      baseUrl === current.EPHEMERA_UPSTREAM_BASE_URL ? current.EPHEMERA_UPSTREAM_API_KEY : "";
-    const apiKey = process.env.EPHEMERA_UPSTREAM_API_KEY ?? saved ?? "";
+    const apiKey = process.env.EPHEMERA_UPSTREAM_API_KEY ?? savedKeyFor(baseUrl, current);
     let listed: string[] | undefined;
     if (flags.check) {
-      const progress = activity();
-      progress.start("Checking the model provider");
-      const check = await checkModels(baseUrl, apiKey || undefined);
+      const check = await probeProvider(baseUrl, apiKey);
       if (!check.ok) {
-        progress.error(checkOutcome(check));
         fail("Fix the address or key and run setup again, or pass --no-check to skip this.");
       }
-      progress.stop(checkOutcome(check));
       listed = check.models;
     }
     const chosen = flagModel(flags.model, listed, current.EPHEMERA_DEFAULT_MODEL ?? "");
@@ -351,11 +359,7 @@ export async function provider(
                 passesEnvRule("upstreamUrl", value) ? undefined : "An http or https URL",
             }),
           );
-    // A key goes only to the address it was saved for.
-    const savedKey =
-      baseUrl === current.EPHEMERA_UPSTREAM_BASE_URL
-        ? (current.EPHEMERA_UPSTREAM_API_KEY ?? "")
-        : "";
+    const savedKey = savedKeyFor(baseUrl, current);
     const hasKey = savedKey !== "";
     const entered = answered(
       await password({
@@ -373,11 +377,8 @@ export async function provider(
       }),
     );
     const apiKey = entered || savedKey;
-    const progress = activity();
-    progress.start("Checking the model provider");
-    const check = await checkModels(baseUrl, apiKey || undefined);
+    const check = await probeProvider(baseUrl, apiKey);
     if (check.ok) {
-      progress.stop(checkOutcome(check));
       return {
         EPHEMERA_UPSTREAM_BASE_URL: baseUrl,
         EPHEMERA_UPSTREAM_API_KEY: apiKey,
@@ -387,7 +388,6 @@ export async function provider(
         ),
       };
     }
-    progress.error(checkOutcome(check));
     const next = answered(
       await select({
         message: "What now?",
@@ -463,7 +463,7 @@ export async function setup(flags: SetupFlags): Promise<boolean> {
       [
         `Run ${command(`${CLI} start`)}; it listens on ${config.host}:${config.port}.`,
         "Point your sign-in proxy there. It must clear inbound identity",
-        "headers and send Remote-User and X-Ephemera-Proxy-Key, the",
+        `headers and send ${USER_HEADER} and ${PROXY_KEY_HEADER}, the`,
         "EPHEMERA_PROXY_KEY in .env (docs/ARCHITECTURE.md § Deployment).",
       ].join("\n"),
       "Your sign-in proxy",

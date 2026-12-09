@@ -64,7 +64,7 @@ export function PersonaSelect({
         <span
           key={persona?.id ?? NO_PERSONA}
           className={cn(
-            "flex min-w-0 flex-1 items-center transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0",
+            "flex min-w-0 flex-1 items-center fade-quick",
             size === "field" ? "gap-3" : "gap-2",
           )}
         >

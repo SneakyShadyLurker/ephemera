@@ -19,6 +19,14 @@ export const CARD_LIMITS = {
   jsonDepth: 64,
 } as const;
 
+/** The stored full-size portrait frame (2:3), shared by image uploads and AI art generation. */
+export const PORTRAIT_SIZE = { width: 1024, height: 1536 } as const;
+
+/** Accepted portrait formats (PRINCIPLES.md 3: PNG, JPEG, WebP only; no SVG). */
+export const PORTRAIT_FORMATS = ["png", "jpeg", "webp"] as const;
+export type PortraitFormat = (typeof PORTRAIT_FORMATS)[number];
+export const PORTRAIT_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+
 /**
  * The pixel boxes of a stored portrait's two WebP renditions (never enlarged).
  * One owner: the server's image pipeline cuts them, the web picks between them.

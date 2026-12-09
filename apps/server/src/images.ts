@@ -1,4 +1,4 @@
-import { CARD_LIMITS, PORTRAIT_RENDITIONS } from "@ephemera/core";
+import { CARD_LIMITS, PORTRAIT_FORMATS, PORTRAIT_RENDITIONS, PORTRAIT_SIZE } from "@ephemera/core";
 import sharp, { type Metadata } from "sharp";
 import type { Portrait } from "./persistence/store.ts";
 import { isPng, pngChunks, pngPortraitInput } from "./png.ts";
@@ -22,7 +22,7 @@ sharp.cache(false);
 export const IMAGE_LIMITS = {
   /** Largest decoded image: 25 megapixels, about 100 MB as RGBA. */
   inputPixels: 25_000_000,
-  portrait: { width: 1024, height: 1536 },
+  portrait: PORTRAIT_SIZE,
   /** The WebP renditions' boxes: the thumbnail fits inside its own, the medium covers its own. */
   ...PORTRAIT_RENDITIONS,
   /** WebP quality of the thumbnail and the medium. */
@@ -41,7 +41,7 @@ export const IMAGE_LIMITS = {
   placeholder: { width: 512, height: 768, background: "#e1e2e7" },
 } as const;
 
-const ALLOWED_FORMATS = new Set(["png", "jpeg", "webp"]);
+const ALLOWED_FORMATS: ReadonlySet<string> = new Set(PORTRAIT_FORMATS);
 
 export type ImageErrorCode = "unsupported_image" | "image_too_large" | "invalid_image";
 

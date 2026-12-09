@@ -4,7 +4,7 @@ import { useFormFactor } from "@/app/form-factor.ts";
 import { InlineStatus, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { MODEL_SIGNED_OUT } from "@/lib/text";
+import { MODEL_SIGNED_OUT, modelBusyText, sentence } from "@/lib/text";
 import { useSetting } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
 import { useSignedIn } from "../signin/hooks.ts";
@@ -274,7 +274,7 @@ export function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
       ? REFUSAL_NOTE[reply.refusal]
       : reply.upstream !== undefined && reply.status === "failed"
         ? reply.upstream === "upstream_busy"
-          ? "The model is busy."
+          ? `${sentence(modelBusyText())}.`
           : MODEL_SIGNED_OUT
         : reply.status === "failed"
           ? failedNote(reply)
@@ -425,10 +425,7 @@ function ReplyTurn({
                 <div
                   data-reply-actions={streaming ? undefined : ""}
                   aria-hidden={streaming || undefined}
-                  className={cn(
-                    "-ml-2 pt-1 font-sans transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0",
-                    streaming && "invisible",
-                  )}
+                  className={cn("-ml-2 pt-1 font-sans fade-quick", streaming && "invisible")}
                 >
                   {streaming ? (
                     <div data-reply-actions-reserved="" className={REPLY_ACTION_ROW} />

@@ -16,6 +16,7 @@
  *          bun infra/docker/contract.ts container
  */
 import { z } from "zod";
+import { DEFAULT_HOST } from "../../apps/server/src/config.ts";
 
 export const PROJECT = "ephemera";
 export const SERVICE = "ephemera";
@@ -29,7 +30,7 @@ const WORKFLOWS_TARGET = "/run/workflows";
 const OPTIONAL_TARGETS = [CA_TARGET, WORKFLOWS_TARGET];
 const TMP_TARGET = "/tmp";
 const TMPFS_FLAGS = ["noexec", "nosuid", "nodev"];
-const LOOPBACK = "127.0.0.1";
+const LOOPBACK = DEFAULT_HOST;
 /** The diff lines of the mount point Docker adds for `init: true` (docker-init); nothing is written there. */
 const INIT_MOUNT_DIFF = ["C /sbin", "A /sbin/docker-init"];
 
@@ -212,6 +213,14 @@ const ownNamespaces = (
 const positive = (limit: number | null | undefined) =>
   limit !== undefined && limit !== null && limit > 0;
 
+const hasMemoryNoSwap = (memory: number | undefined, swap: number | undefined) =>
+  (memory ?? 0) > 0 && swap === memory;
+
+const dropsAllCaps = (
+  drop: readonly string[] | null | undefined,
+  add: readonly string[] | null | undefined,
+) => (drop ?? []).includes("ALL") && (add ?? []).length === 0;
+
 /** Whether the extra mounts' targets are optional ones, none of them twice. */
 const optionalTargets = (targets: string[]) =>
   targets.every((target) => OPTIONAL_TARGETS.includes(target)) &&
@@ -251,7 +260,7 @@ export function checkConfig(
     ["read-only-root", service.read_only === true],
     ["tmp-tmpfs", tmp !== undefined && hardenedTmp(tmp[1])],
     ["non-root-user", nonRootUser(service.user ?? imageUser)],
-    ["memory-no-swap", (service.mem_limit ?? 0) > 0 && service.memswap_limit === service.mem_limit],
+    ["memory-no-swap", hasMemoryNoSwap(service.mem_limit, service.memswap_limit)],
     ["logging-none", service.logging?.driver === "none"],
     [
       "loopback-ports",
@@ -269,10 +278,7 @@ export function checkConfig(
     ],
     ["data-source", volumes.find((volume) => volume.target === DATA_TARGET)?.source === dataDir],
     ["image", service.image === IMAGE],
-    [
-      "cap-drop-all",
-      (service.cap_drop ?? []).includes("ALL") && (service.cap_add ?? []).length === 0,
-    ],
+    ["cap-drop-all", dropsAllCaps(service.cap_drop, service.cap_add)],
     ["not-privileged", service.privileged !== true],
     ["no-new-privileges", noNewPrivileges(service.security_opt)],
     ["namespaces", ownNamespaces(service.pid, service.ipc, service.userns_mode)],
@@ -300,7 +306,7 @@ export function checkContainer(
     ["read-only-root", host.ReadonlyRootfs],
     ["tmp-tmpfs", tmpOptions !== undefined && hardenedTmp(tmpOptions.split(","))],
     ["non-root-user", nonRootUser(container.Config.User)],
-    ["memory-no-swap", host.Memory > 0 && host.MemorySwap === host.Memory],
+    ["memory-no-swap", hasMemoryNoSwap(host.Memory, host.MemorySwap)],
     ["logging-none", host.LogConfig.Type === "none"],
     [
       "loopback-ports",
@@ -321,7 +327,7 @@ export function checkContainer(
       mounts.find((mount) => mount.Destination === DATA_TARGET)?.Source === expected.dataDir,
     ],
     ["image", container.Image === expected.imageId],
-    ["cap-drop-all", (host.CapDrop ?? []).includes("ALL") && (host.CapAdd ?? []).length === 0],
+    ["cap-drop-all", dropsAllCaps(host.CapDrop, host.CapAdd)],
     ["not-privileged", !host.Privileged],
     ["no-new-privileges", noNewPrivileges(host.SecurityOpt)],
     ["namespaces", ownNamespaces(host.PidMode, host.IpcMode, host.UsernsMode)],

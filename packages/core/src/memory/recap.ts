@@ -8,7 +8,7 @@ import {
   type StoredEpisode,
 } from "./memory.ts";
 import { episodeText, fillUserPlaceholder } from "./prompt.ts";
-import { storyOrder } from "./recall.ts";
+import { chaptersOf, type Placed, storyOrder } from "./recall.ts";
 
 /*
  * A chat's recap against the book as it stands: the one rule every reader of
@@ -17,29 +17,16 @@ import { storyOrder } from "./recall.ts";
  * as long as the request that carries them.
  */
 
-/** What the recap rule reads of an episode. */
-type Placed = Pick<StoredEpisode, "id" | "chapterId">;
-
-/**
- * The episodes a chat's recap names as the book has them now: ids that still
- * exist, each member a chapter absorbed replaced by its outermost chapter, in
- * the recap's order, each once.
- */
 export function reconcileRecap<T extends Placed>(ids: readonly string[], book: readonly T[]): T[] {
   const byId = new Map(book.map((episode) => [episode.id, episode]));
   const seen = new Set<string>();
   const recap: T[] = [];
   for (const id of ids) {
-    let episode = byId.get(id);
-    if (episode === undefined) continue;
-    // Up the chapters that absorbed it; a chain never revisits an episode.
-    const climbed = new Set<string>([episode.id]);
-    while (episode.chapterId !== null) {
-      const outer: T | undefined = byId.get(episode.chapterId);
-      if (outer === undefined || climbed.has(outer.id)) break;
-      climbed.add(outer.id);
-      episode = outer;
-    }
+    const start = byId.get(id);
+    if (start === undefined) continue;
+    const chain = chaptersOf(start, byId);
+    const outerId = chain.findLast((chapterId) => byId.has(chapterId));
+    const episode = (outerId === undefined ? start : byId.get(outerId)) ?? start;
     if (seen.has(episode.id)) continue;
     seen.add(episode.id);
     recap.push(episode);

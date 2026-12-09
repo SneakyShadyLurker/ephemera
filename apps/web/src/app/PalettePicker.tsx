@@ -13,9 +13,10 @@ import {
 } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState, ViewTransition } from "react";
-import { ChevronDownIcon, EditIcon, PlusIcon } from "@/components/icons";
+import { EditIcon, PlusIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { DisclosureChevron } from "@/components/ui/disclosure";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Radio, RadioGroup } from "@/components/ui/radio-group";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -228,7 +229,7 @@ export function PalettePicker({ labelId }: { labelId: string }) {
           <Collapsible.Trigger
             ref={trigger}
             aria-describedby={answerId}
-            className="group/row col-span-full -mx-2 grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 rounded-md px-2 py-2.5 text-left row touch:min-h-14"
+            className="col-span-full -mx-2 grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 rounded-md px-2 py-2.5 text-left row touch:min-h-14"
           >
             <span className="grid min-w-0 gap-0.5">
               <span id={ownLabelId} className="font-medium text-ink text-ui">
@@ -238,10 +239,7 @@ export function PalettePicker({ labelId }: { labelId: string }) {
                 {answer}
               </span>
             </span>
-            <ChevronDownIcon
-              size={16}
-              className="mt-0.5 text-reed transition-[rotate] duration-(--duration-arrive) ease-spring group-data-panel-open/row:rotate-180 motion-reduce:transition-none"
-            />
+            <DisclosureChevron className="mt-0.5 text-reed" />
           </Collapsible.Trigger>
           <Collapsible.Panel
             inert={!(open || draft !== null)}

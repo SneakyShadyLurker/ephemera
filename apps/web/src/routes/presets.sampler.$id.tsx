@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { loadFresh } from "@/app/query.ts";
 import { presetQuery } from "../presets/queries.ts";
 import { SamplerPresetScreen } from "../presets/SamplerSheet.tsx";
 
@@ -8,9 +9,7 @@ export const Route = createFileRoute("/presets/sampler/$id")({
   loader: {
     staleReloadMode: "blocking",
     handler: ({ context, params }) =>
-      context.queryClient
-        .query({ ...presetQuery("sampler", params.id), staleTime: 0 })
-        .catch(() => undefined),
+      loadFresh(context.queryClient, presetQuery("sampler", params.id)),
   },
   component: function SamplerPresetRoute() {
     const { id } = Route.useParams();

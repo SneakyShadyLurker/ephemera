@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { WORKFLOW_LIMITS } from "./graph.ts";
+import { NO_CONTROL_CHARS, WORKFLOW_LIMITS } from "./graph.ts";
+
+/** Supported saved (UI) ComfyUI workflow versions. */
+export const UI_WORKFLOW_VERSIONS = [0.4, 1] as const;
 
 /*
  * ComfyUI's saved (UI) workflow format, read leniently: only what conversion
@@ -94,11 +97,7 @@ const valuesSchema = z.record(z.string(), z.unknown());
 const nodeSchema = z.looseObject({
   id: nodeIdSchema,
   /** A class, a frontend-only node (`Reroute`, `Note`) or a subgraph definition's id. */
-  type: z
-    .string()
-    .min(1)
-    .max(256)
-    .regex(/^[^\p{Cc}]+$/u),
+  type: z.string().min(1).max(WORKFLOW_LIMITS.titleLength).regex(NO_CONTROL_CHARS),
   title: z.string().max(1024).nullable().optional().catch(undefined),
   /** 0 always, 2 muted, 4 bypassed; 1 and 3 run as 0. */
   mode: z.number().int().optional().catch(undefined),
@@ -112,7 +111,7 @@ const nodeSchema = z.looseObject({
 });
 export type UiNode = z.infer<typeof nodeSchema>;
 
-const boundarySchema = z.looseObject({ name: z.string().max(256) });
+const boundarySchema = z.looseObject({ name: z.string().max(WORKFLOW_LIMITS.titleLength) });
 
 const definitionSchema = z.looseObject({
   id: z.string().min(1).max(64),
@@ -125,7 +124,7 @@ export type UiDefinition = z.infer<typeof definitionSchema>;
 
 /** A saved workflow; `extra`, groups and layout are not read. */
 export const uiWorkflowSchema = z.looseObject({
-  version: z.union([z.literal(0.4), z.literal(1)]),
+  version: z.union(UI_WORKFLOW_VERSIONS.map((v) => z.literal(v))),
   nodes: z.array(nodeSchema).max(WORKFLOW_LIMITS.uiNodes),
   links: linksSchema,
   definitions: z

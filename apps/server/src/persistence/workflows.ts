@@ -8,16 +8,15 @@ import {
   type WorkflowGraph,
   type WorkflowSummary,
   workflowFieldsSchema,
+  workflowMetaPatchSchema,
   workflowUuidSchema,
 } from "@ephemera/core";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
-import type { Db } from "./db.ts";
+import { countRows, type Db } from "./db.ts";
 import { revised } from "./revised.ts";
-import { settings, workflows } from "./schema.ts";
+import { workflows } from "./schema.ts";
+import { fallbackSetting } from "./settings.ts";
 import type { Patch, Updated, WorkflowCreation, WorkflowStore } from "./store.ts";
-
-/** The metadata edit: strict, so a graph key is refused rather than ignored. */
-const workflowMetaPatchSchema = workflowFieldsSchema.pick({ name: true, family: true }).partial();
 
 const nodeCount = (graph: WorkflowGraph) => Object.keys(graph).length;
 
@@ -80,10 +79,7 @@ export function createWorkflowStore(
       return db.transaction(() => {
         // A repeated create (a retry after a lost response) finds its own row and writes nothing.
         if (get(id) !== undefined) return "created";
-        const { count } = db.select({ count: sql<number>`count(*)` }).from(workflows).get() ?? {
-          count: 0,
-        };
-        if (count >= WORKFLOW_LIMITS.workflows) return "full";
+        if (countRows(db, workflows) >= WORKFLOW_LIMITS.workflows) return "full";
         if (nameTaken(fields.name, id)) return "name_taken";
         const time = now();
         db.insert(workflows)
@@ -146,10 +142,7 @@ export function createWorkflowStore(
           .returning({ id: workflows.id })
           .get();
         if (removed === undefined) return false;
-        db.update(settings)
-          .set({ comfyuiWorkflow: defaultWorkflow, updatedAt: now() })
-          .where(and(eq(settings.id, 1), eq(settings.comfyuiWorkflow, userWorkflowId(removed.id))))
-          .run();
+        fallbackSetting(db, "comfyuiWorkflow", userWorkflowId(removed.id), defaultWorkflow);
         return true;
       });
     },

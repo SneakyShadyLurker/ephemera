@@ -1,3 +1,4 @@
+import { withoutUndefined } from "../json.ts";
 import { castIdentity, groundedCastChanges, namedInTurns } from "./effective.ts";
 import { castKey, firstWordKey, isOneWord } from "./key.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
@@ -337,7 +338,7 @@ const holdsState = (state: CastChange["state"]): boolean =>
 
 /** The given state fields, without the ones the change left out. */
 const definedState = (state: CastChange["state"]): Partial<CastEntry["state"]> =>
-  Object.fromEntries(Object.entries(state ?? {}).filter(([, value]) => value !== undefined));
+  withoutUndefined(state ?? {});
 
 /**
  * The register after the keeper's changes: each change resolved

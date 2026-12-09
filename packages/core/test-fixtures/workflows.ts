@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { isRecord } from "../src/card/json.ts";
 import { workflowRefusalCodeSchema } from "../src/workflow/finalize.ts";
+
+export { withoutMeta } from "../src/workflow/graph.ts";
 
 /*
  * The ComfyUI workflow fixtures in `workflows/`, exported from a stock
@@ -96,16 +97,4 @@ export function loadWorkflowFixture(name: string): WorkflowFixture {
   const fixture = loadWorkflowFixtures().find((candidate) => candidate.name === name);
   if (fixture === undefined) throw new Error(`No workflow fixture named ${name}`);
   return fixture;
-}
-
-/** An API export without each node's `_meta`, the shape `apiGraphSchema` takes. */
-export function withoutMeta(api: unknown): unknown {
-  if (!isRecord(api)) return api;
-  return Object.fromEntries(
-    Object.entries(api).map(([id, node]) => {
-      if (!isRecord(node)) return [id, node];
-      const { _meta: _, ...rest } = node;
-      return [id, rest];
-    }),
-  );
 }

@@ -374,6 +374,23 @@ describe("detectWorkflow's family guess", () => {
     const moss = flux();
     Object.assign(moss["1"]?.inputs ?? {}, { unet_name: "MOSS-Image-v1.safetensors" });
     expect(detect(moss).detection.familyGuess).toBe("moss");
+    const h3 = flux();
+    Object.assign(h3["1"]?.inputs ?? {}, { unet_name: "minimax-h3-base.safetensors" });
+    expect(detect(h3).detection.familyGuess).toBe("h3");
+    const h3Node = sdxl();
+    h3Node["6"] = {
+      class_type: "MiniMaxH3ImageConditioning",
+      inputs: { clip: ["4", 1], text: "a portrait" },
+    };
+    expect(detect(h3Node).detection.familyGuess).toBe("h3");
+    const unrelatedH3 = sdxl();
+    Object.assign(unrelatedH3["4"]?.inputs ?? {}, { ckpt_name: "sdxl-portrait-h3.safetensors" });
+    expect(detect(unrelatedH3).detection.familyGuess).toBe("general");
+    const vendorOnly = sdxl();
+    Object.assign(vendorOnly["4"]?.inputs ?? {}, {
+      ckpt_name: "sdxl-portrait-minimax.safetensors",
+    });
+    expect(detect(vendorOnly).detection.familyGuess).toBe("general");
   });
 
   it("traces the prompt through FluxGuidance to the guider", () => {

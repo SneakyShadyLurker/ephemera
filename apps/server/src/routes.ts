@@ -6,11 +6,13 @@ import {
   MAX_REQUEST_BYTES,
   type PreCallRefusalStatus,
   type portraitResponseSchema,
+  REQUEST_TIMEOUT,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
+import { routePath } from "hono/route";
 import { z } from "zod";
 import { createGate } from "./gate.ts";
 import { NO_STORE, PORTRAIT_CACHE_CONTROL } from "./http.ts";
@@ -45,6 +47,9 @@ export const uploadLimit = bodyLimit({ maxSize: MAX_REQUEST_BYTES, onError: payl
 const UPLOADS_AT_ONCE = 2;
 const uploads = createGate(UPLOADS_AT_ONCE);
 
+/** The one answer to a request that outlived its deadline or was aborted while queued. */
+export const requestTimeout = (c: Context) => c.json({ error: REQUEST_TIMEOUT }, 408);
+
 /**
  * An upload's turn, taken before its body is read. An upload buffers up to
  * `MAX_REQUEST_BYTES` and may decode a 25-megapixel image, so a burst of
@@ -53,7 +58,7 @@ const uploads = createGate(UPLOADS_AT_ONCE);
 export const uploadTurn = createMiddleware(async (c, next) => {
   const release = await uploads.enter(c.req.raw.signal);
   // The client left while waiting: nothing is read, and no one reads this answer.
-  if (release === undefined) return c.json({ error: "request_timeout" as const }, 408);
+  if (release === undefined) return requestTimeout(c);
   try {
     await next();
   } finally {
@@ -85,6 +90,7 @@ export const importForm = zValidator(
 export const fileBytes = async (file: File) => new Uint8Array(await file.arrayBuffer());
 
 export const idParam = zValidator("param", z.object({ id: z.uuid() }), invalid);
+export const characterParam = zValidator("param", z.object({ characterId: z.uuid() }), invalid);
 
 export const notFound = (c: Context) => c.json({ error: "not_found" as const }, 404);
 
@@ -92,6 +98,16 @@ export const notFound = (c: Context) => c.json({ error: "not_found" as const }, 
 export type RefusalStatuses<E extends string> = Record<
   Exclude<E, "aborted">,
   Extract<PreCallRefusalStatus, 404 | 409 | 422>
+>;
+
+/** Shared HTTP statuses for core's `COMMON_REFUSALS` across all model-call routes. */
+export const COMMON_REFUSAL_STATUSES = {
+  context_window_unknown: 409,
+  prompt_too_long: 422,
+  upstream_busy: 409,
+  upstream_signed_out: 409,
+} as const satisfies RefusalStatuses<
+  "context_window_unknown" | "prompt_too_long" | "upstream_busy" | "upstream_signed_out"
 >;
 
 /**
@@ -106,12 +122,21 @@ export function refusedBeforeCall<E extends string>(
   model: string,
   error: E,
   statuses: RefusalStatuses<E>,
+  operation?: string,
 ) {
-  const deadline = 408 satisfies PreCallRefusalStatus;
-  if (error === "aborted") return c.json({ error: "request_timeout" as const }, deadline);
+  if (error === "aborted") return requestTimeout(c);
   const code = error as Exclude<E, "aborted">;
   const status = statuses[code];
-  log.warn({ event, model, status, errorClass: code });
+  if (code === "prompt_too_long" && operation !== undefined) {
+    log.warn({ event: operation, model, errorClass: code });
+  }
+  log.warn({
+    event,
+    route: routePath(c, c.req.routeIndex),
+    model,
+    status,
+    errorClass: code,
+  });
   return c.json({ error: code }, status);
 }
 
@@ -129,15 +154,43 @@ export function answerUpdate<T>(c: Context, result: Updated<T>) {
 /** 204 once the entity is removed, 404 for an unknown one. */
 export const removed = (c: Context, ok: boolean) => (ok ? c.body(null, 204) : notFound(c));
 
+/** 201 with the newly created entity's id. */
+export const created = (c: Context, id: string) =>
+  c.json({ id } satisfies z.input<typeof createdResponseSchema>, 201);
+
 /** The copy's id, or 404 for an unknown original. */
 export const duplicated = (c: Context, id: string | undefined) =>
-  id === undefined
-    ? notFound(c)
-    : c.json({ id } satisfies z.input<typeof createdResponseSchema>, 201);
+  id === undefined ? notFound(c) : created(c, id);
 
 /** Whether a store refused a write because the entity outgrew its limit, by core's `isTooLarge`. */
 export const outgrew = (error: unknown, isTooLarge: (error: z.ZodError) => boolean) =>
   error instanceof z.ZodError && isTooLarge(error);
+
+/** Maps a store write's `ZodError` to 413 (when `isTooLarge` matches) or 400; rethrows everything else. */
+export function writeError(
+  c: Context,
+  error: unknown,
+  isTooLarge?: (error: z.ZodError) => boolean,
+) {
+  if (isTooLarge !== undefined && outgrew(error, isTooLarge)) return payloadTooLarge(c);
+  if (error instanceof z.ZodError) return invalidRequest(c);
+  throw error;
+}
+
+/** Answers a native JSON download (`attachment`), or 413 when the stored entity outgrew its export limit. */
+export function jsonExport(
+  c: Context,
+  name: string,
+  write: () => string,
+  isTooLarge: (error: z.ZodError) => boolean,
+) {
+  const json = nativeExport(write, isTooLarge);
+  if (json === undefined) return payloadTooLarge(c);
+  return c.body(json, 200, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Disposition": attachment(name, "json"),
+  });
+}
 
 /**
  * A native export's text from `write` (core's envelope), or undefined when

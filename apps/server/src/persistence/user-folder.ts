@@ -1,8 +1,8 @@
-import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
+import { readdirSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Username } from "../identity.ts";
-import { DataDirectoryError, ownerOnly } from "./db.ts";
-import { isTempFile, PORTRAITS_DIR, USERS_DIR } from "./encrypted-file.ts";
+import { DataDirectoryError, ensureOwnerDir } from "./db.ts";
+import { isTempFile, userPaths } from "./encrypted-file.ts";
 
 /**
  * The user's folder, `<dataDir>/users/<username>/`, created owner-only (0700)
@@ -13,19 +13,14 @@ import { isTempFile, PORTRAITS_DIR, USERS_DIR } from "./encrypted-file.ts";
  * temp file (ciphertext only); it is removed here, in both folders.
  */
 export function userFolder(dataDir: string, username: Username, created: string[]): string {
-  const usersDir = join(dataDir, USERS_DIR);
-  const dir = join(usersDir, username);
+  const { usersDir, dir, portraitsDir } = userPaths(dataDir, username);
   if (dirname(dir) !== usersDir || basename(dir) !== username) {
     throw new DataDirectoryError("A user's folder must be a direct child of the users directory");
   }
-  if (mkdirSync(usersDir, { recursive: true, mode: 0o700 }) !== undefined) created.push(dataDir);
-  ownerOnly(usersDir, 0o700);
-  if (mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined) created.push(usersDir);
-  ownerOnly(dir, 0o700);
-  const portraits = join(dir, PORTRAITS_DIR);
-  if (mkdirSync(portraits, { recursive: true, mode: 0o700 }) !== undefined) created.push(dir);
-  ownerOnly(portraits, 0o700);
-  for (const folder of [dir, portraits]) {
+  ensureOwnerDir(usersDir, dataDir, created);
+  ensureOwnerDir(dir, usersDir, created);
+  ensureOwnerDir(portraitsDir, dir, created);
+  for (const folder of [dir, portraitsDir]) {
     for (const name of readdirSync(folder)) {
       if (isTempFile(name)) unlinkSync(join(folder, name));
     }

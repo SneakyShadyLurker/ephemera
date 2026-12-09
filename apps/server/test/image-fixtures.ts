@@ -103,6 +103,30 @@ export function pngChunk(type: string, data: Uint8Array): Buffer {
   return out;
 }
 
+/** Inserts `chunk` immediately after the PNG signature + IHDR chunk (the first 33 bytes). */
+export function insertAfterIhdr(png: Uint8Array, chunk: Uint8Array): Buffer {
+  return Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)]);
+}
+
+/** Inserts a `tEXt` Comment chunk carrying `payload` right after IHDR. */
+export function commentPng(png: Uint8Array, payload: string | Uint8Array): Buffer {
+  const bytes = typeof payload === "string" ? Buffer.from(payload, "latin1") : payload;
+  return insertAfterIhdr(png, pngChunk("tEXt", Buffer.concat([Buffer.from("Comment\0"), bytes])));
+}
+
+const plainCache = new Map<string, Uint8Array>();
+
+/** A flat opaque RGBA PNG of the given size, encoded once per dimension pair. */
+export function cachedPlainPng(width: number, height: number): Uint8Array {
+  const key = `${width}x${height}`;
+  let png = plainCache.get(key);
+  if (png === undefined) {
+    png = pngWithText({}, width, height);
+    plainCache.set(key, png);
+  }
+  return png;
+}
+
 /** Small metadata chunks that inflate to many megabytes if handed to libpng. */
 export function compressedMetadataPng(
   type: "zTXt" | "iTXt" | "iCCP",
@@ -111,11 +135,10 @@ export function compressedMetadataPng(
   const base = Buffer.from(pngWithText(text, 1, 1));
   const compressed = deflateSync(Buffer.alloc(32 * 1024 * 1024, 65));
   const prefix = type === "iTXt" ? "Comment\0\x01\0\0\0" : "Comment\0\0";
-  return Buffer.concat([
-    base.subarray(0, 33),
+  return insertAfterIhdr(
+    base,
     pngChunk(type, Buffer.concat([Buffer.from(prefix, "latin1"), compressed])),
-    base.subarray(33),
-  ]);
+  );
 }
 
 /**

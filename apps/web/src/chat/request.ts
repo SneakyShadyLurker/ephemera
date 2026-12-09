@@ -4,7 +4,12 @@ import type { ChatState, MacroSubject, ReplyFailure, Selection } from "./store.t
 /** The next prompt's preview follows edits after this pause; it feeds the meter and the inspector. */
 export const PREVIEW_DEBOUNCE_MS = 400;
 
-export const sameSubject = (a: Selection, b: Selection) =>
+type SubjectSelection = Pick<
+  Selection,
+  "model" | "samplerPresetId" | "characterId" | "personaId" | "promptPresetId"
+>;
+
+export const sameSubject = (a: SubjectSelection, b: SubjectSelection) =>
   a.model === b.model &&
   a.samplerPresetId === b.samplerPresetId &&
   a.characterId === b.characterId &&

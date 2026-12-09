@@ -2,6 +2,7 @@ import { type MemoryState, memoryIsOn } from "@ephemera/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { SectionLoadFailed } from "@/app/Browse.tsx";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { MemoryIcon } from "@/components/icons";
@@ -166,14 +167,11 @@ function MemoryControls({ id, name }: { id: string; name: string }) {
   const [now] = useState(Date.now);
   if (data === undefined) {
     return memory.isError ? (
-      <InlineStatus as="div" role="alert" className="grid justify-items-start gap-2">
-        <InlineStatus tone="error" as="p">
-          Memory could not be loaded.
-        </InlineStatus>
-        <Button variant="outline" onClick={() => void memory.refetch()}>
-          Load memory again
-        </Button>
-      </InlineStatus>
+      <SectionLoadFailed
+        message="Memory could not be loaded."
+        action="Load memory again"
+        onRetry={() => void memory.refetch()}
+      />
     ) : (
       <div aria-busy="true" className="min-h-16" />
     );

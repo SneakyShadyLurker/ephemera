@@ -20,15 +20,14 @@ import type { Logger } from "./log.ts";
 import type { Patch, PresetKindStore, PresetStore, Updated } from "./persistence/store.ts";
 import {
   answerUpdate,
-  attachment,
+  created,
   duplicated,
   idParam,
   invalid,
-  invalidRequest,
+  jsonExport,
   jsonLimit,
-  nativeExport,
   notFound,
-  payloadTooLarge,
+  writeError,
 } from "./routes.ts";
 import type { FromUser, UserEnv } from "./user.ts";
 
@@ -76,7 +75,7 @@ function presetRoutes<
       (c) => {
         const { id, preset } = c.req.valid("json");
         // The client chooses the id, so a retried create cannot make a second preset.
-        return c.json({ id: store(c).create(preset, id) }, 201);
+        return created(c, store(c).create(preset, id));
       },
     )
     .get("/:id", idParam, (c) => {
@@ -95,12 +94,12 @@ function presetRoutes<
         updatedAt: _updated,
         ...data
       } = preset;
-      const text = nativeExport(() => JSON.stringify(toFile(schema.parse(data))), isTooLarge);
-      if (text === undefined) return payloadTooLarge(c);
-      return c.body(text, 200, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": attachment(preset.name, "json"),
-      });
+      return jsonExport(
+        c,
+        preset.name,
+        () => JSON.stringify(toFile(schema.parse(data))),
+        isTooLarge,
+      );
     })
     .patch("/:id", idParam, jsonLimit, zValidator("json", patchSchema, invalid), (c) => {
       const { revision, ...rest } = c.req.valid("json");
@@ -111,8 +110,7 @@ function presetRoutes<
         result = store(c).update(c.req.valid("param").id, patch, revision);
       } catch (error) {
         // The patch is valid alone but leaves the preset invalid.
-        if (error instanceof z.ZodError) return invalidRequest(c);
-        throw error;
+        return writeError(c, error);
       }
       return answerUpdate(
         c,
@@ -129,8 +127,7 @@ function presetRoutes<
       try {
         return duplicated(c, store(c).duplicate(c.req.valid("param").id));
       } catch (error) {
-        if (error instanceof z.ZodError) return invalidRequest(c);
-        throw error;
+        return writeError(c, error);
       }
     });
 }

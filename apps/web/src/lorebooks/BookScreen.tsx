@@ -14,7 +14,12 @@ import {
 } from "../lorebook/LorebookEditor.tsx";
 import { useReload } from "../sheet/ConflictNotice.tsx";
 import { SheetActions } from "../sheet/SheetActions.tsx";
-import { SheetLoading, SheetMissing, useSheetState } from "../sheet/SheetFrame.tsx";
+import {
+  SHEET_QUERY_OPTIONS,
+  SheetLoading,
+  SheetMissing,
+  useSheetState,
+} from "../sheet/SheetFrame.tsx";
 import { BookHead } from "./BookHead.tsx";
 import { deleteText, linkedCharacters } from "./library.ts";
 import { bookArrivals, setNotice, setOpened } from "./library-state.ts";
@@ -50,10 +55,7 @@ export function BookScreen({
 }) {
   const query = useQuery({
     ...lorebookQuery(id),
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   const [round, reload] = useReload(() => query.refetch());
   const state = useSheetState(id, query);

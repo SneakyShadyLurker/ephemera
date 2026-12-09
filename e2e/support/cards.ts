@@ -1,11 +1,21 @@
 import { expect, type Page } from "@playwright/test";
 import { cardChunk, plainPng, pngWithText } from "../../apps/server/test/image-fixtures.ts";
 
-/** Card files for e2e flows, built in memory. */
-export interface CardFile {
+/** Uploadable file payload for Playwright `setInputFiles` / `setFiles`, built in memory. */
+export interface UploadFile {
   name: string;
   mimeType: string;
   buffer: Buffer;
+}
+
+export type CardFile = UploadFile;
+
+export function jsonUpload(name: string, payload: unknown, pretty = false): UploadFile {
+  return {
+    name,
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(payload, null, pretty ? 2 : undefined)),
+  };
 }
 
 export const uniqueName = (base: string) => `${base} ${crypto.randomUUID().slice(0, 6)}`;
@@ -26,7 +36,7 @@ export async function pngCard(
 }
 
 export function jsonCard(file: string, card: unknown): CardFile {
-  return { name: file, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(card)) };
+  return jsonUpload(file, card);
 }
 
 export async function imageFile(file: string): Promise<CardFile> {

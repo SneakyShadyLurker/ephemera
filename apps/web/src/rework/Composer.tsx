@@ -1,21 +1,20 @@
 import { REWORK_LIMITS, type ReworkCard, type ReworkErrorCode } from "@ephemera/core";
-import { type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, useId } from "react";
-import { ModelSelect } from "@/components/model-select";
+import { type FormEvent, type ReactNode, type RefObject, useId } from "react";
+import { ModelSelect, useModelChoice } from "@/components/model-select";
+import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button } from "@/components/ui/button";
 import { PANEL_TITLE } from "@/components/ui/drawer";
 import { EditorBody, EditorFooter, EditorHeader } from "@/components/ui/editor-shell";
 import { SwitchField } from "@/components/ui/switch";
 import { cn } from "@/lib/cn";
-import { isComposing } from "@/lib/keys.ts";
+import { submitOnModEnter } from "@/lib/keys.ts";
 import { oneOf } from "@/lib/one-of.ts";
 import { charLimit } from "@/lib/text";
 import { useModelInfo } from "../api.ts";
 import { useChatPersona } from "../chat/character.ts";
-import { useModelChoice } from "../creator/Describe.tsx";
-import { ReasoningSelect, useEffortChoice } from "../creator/ReasoningSelect.tsx";
 import { PersonaSelect } from "../personas/PersonaSelect.tsx";
 import { Leaf } from "../portraits/Portrait.tsx";
-import { WindowLink } from "../settings/window-link.tsx";
+import { ContextWindowNotice } from "../settings/window-link.tsx";
 import { FIELD_LABEL, REQUEST_FIELD } from "../sheet/fields.ts";
 import { portraitDefault } from "./portrait-switch.ts";
 import { reworkStore, useRework } from "./session.ts";
@@ -53,12 +52,7 @@ function NoticeText({ notice }: { notice: ComposerNotice }) {
     case "payload_too_large":
       return <>This card and its lorebook are too large to send for a rework.</>;
     case "context_window_unknown":
-      return (
-        <>
-          {notice.model} reports no context window. Set one in{" "}
-          <WindowLink model={notice.model}>Settings</WindowLink>.
-        </>
-      );
+      return <ContextWindowNotice model={notice.model} />;
     case "not_found":
       return <>This character was deleted.</>;
   }
@@ -144,13 +138,7 @@ export function Composer({
     // The composer stays open, with the request, unless a run began.
     if (started) onSubmitted(model);
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const composing = isComposing(event);
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !composing) {
-      event.preventDefault();
-      submit();
-    }
-  };
+  const onKeyDown = submitOnModEnter(submit);
 
   return (
     <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">

@@ -443,7 +443,7 @@ function Row({
       className={cn(
         "relative grid grid-cols-[minmax(0,1fr)_auto] items-center pr-3 [contain-intrinsic-size:auto_3.5rem] [content-visibility:auto] tablet:pr-4",
         open && "bg-surface-selected",
-        arrives && "transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0",
+        arrives && "change-arrive",
       )}
     >
       {open && (

@@ -36,6 +36,7 @@ import {
   SaveState,
   type ScreenSaving,
   SHEET_FRAME,
+  SHEET_QUERY_OPTIONS,
   SheetHeaderFrame,
   SheetLoading,
   SheetMissing,
@@ -78,17 +79,11 @@ const backTo = (id: string, name: string, from: MemoryFrom): BackTarget =>
 export function MemoryScreen({ id, from }: { id: string; from?: MemoryFrom }) {
   const character = useQuery({
     ...characterQuery(id),
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   const memory = useQuery({
     ...memoryQuery(id),
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   const state = useSheetState(id, memory);
   // As useSheetState: only a character that never loaded is an error, so a failed background
@@ -664,10 +659,7 @@ function RememberNowReason({ id, name }: { id: string; name: string }) {
       as="p"
       role="presentation"
       id={REASON_ID}
-      className={cn(
-        EXPLANATION,
-        "pt-1.5 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0",
-      )}
+      className={cn(EXPLANATION, "pt-1.5 fade-quick")}
     >
       {reason}
     </InlineStatus>

@@ -929,7 +929,7 @@ function CastPersonForm({
     </label>
   );
   return (
-    <div className="grid gap-3 py-2 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0">
+    <div className="grid gap-3 py-2 fade-quick">
       <div className="grid gap-3 tablet:grid-cols-[minmax(0,1fr)_9rem]">
         {field("name", "Name", CAST_LIMITS.name, first)}
         <div className="grid gap-1.5">

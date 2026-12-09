@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isRecord, type JsonValue } from "../card/json.ts";
+import { isRecord, type JsonValue } from "../json.ts";
 import { artFamilySchema } from "./family.ts";
 
 /*
@@ -38,7 +38,18 @@ export const WORKFLOW_LIMITS = {
   jsonDepth: 16,
   /** Encoders sharing the prompt, samplers sharing the seed. */
   targetsPerPlace: 8,
+  /** A node's display title on screen or in an inspection list. */
+  titleLength: 256,
+  /** The first characters of a prompt candidate's text shown in the import panel. */
+  previewLength: 80,
 } as const;
+
+/** Printable text with no Unicode control characters. */
+export const NO_CONTROL_CHARS = /^[^\p{Cc}]+$/u;
+
+export const WORKFLOW_FORMATS = ["api", "ui"] as const;
+export const workflowFormatSchema = z.enum(WORKFLOW_FORMATS);
+export type WorkflowFormat = z.infer<typeof workflowFormatSchema>;
 
 /** One node as a template holds it: inputs are literals or `[nodeId, slot]` links. */
 export interface WorkflowNode {
@@ -107,13 +118,24 @@ export const apiGraphSchema = safeRecord(nodeIdSchema, apiNodeSchema).refine((gr
   return count >= 1 && count <= WORKFLOW_LIMITS.nodes;
 }, "too many nodes");
 
+/** A node's title on screen: from the file, the class's display name or the class. */
+export const nodeTitleSchema = z.string().max(WORKFLOW_LIMITS.titleLength);
+
+/** One node as the import panel names it: display metadata, never part of the graph. */
+export const displayNodeSchema = z.strictObject({
+  id: nodeIdSchema,
+  title: nodeTitleSchema,
+  classType: classTypeSchema,
+});
+export type DisplayNode = z.infer<typeof displayNodeSchema>;
+
 /** A workflow's name on screen: trimmed, short, no control characters. */
 export const workflowNameSchema = z
   .string()
   .trim()
   .min(1)
   .max(WORKFLOW_LIMITS.nameLength)
-  .regex(/^[^\p{Cc}]+$/u);
+  .regex(NO_CONTROL_CHARS);
 
 /**
  * Whether two workflow names are one name. A user's names are unique
@@ -137,6 +159,21 @@ export function stripEphemeraKey(source: unknown): { graph: unknown; meta: Ephem
   if (!isRecord(source) || !Object.hasOwn(source, "ephemera")) return { graph: source, meta: {} };
   const { ephemera, ...graph } = source;
   return { graph, meta: ephemeraMetaSchema.parse(ephemera) };
+}
+
+/**
+ * Drops each node's `_meta` display metadata from an API-format graph before
+ * schema validation, keeping every other key (including invalid ones) intact.
+ */
+export function withoutMeta(source: unknown): unknown {
+  if (!isRecord(source)) return source;
+  return Object.fromEntries(
+    Object.entries(source).map(([id, node]) => {
+      if (!isRecord(node) || !Object.hasOwn(node, "_meta")) return [id, node];
+      const { _meta, ...rest } = node;
+      return [id, rest];
+    }),
+  );
 }
 
 /**

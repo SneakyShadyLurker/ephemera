@@ -7,9 +7,10 @@ import {
   customPaletteInputSchema,
   customSlotSchema,
 } from "@ephemera/core";
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import type { Db } from "./db.ts";
-import { customPalettes, settings } from "./schema.ts";
+import { customPalettes } from "./schema.ts";
+import { fallbackSetting } from "./settings.ts";
 import type { CustomPaletteStore } from "./store.ts";
 
 /**
@@ -68,11 +69,7 @@ export function createCustomPaletteStore(db: Db): CustomPaletteStore {
         if (removed === undefined) return "missing";
         if (removed.updatedAt !== updatedAt) return "changed";
         db.delete(customPalettes).where(eq(customPalettes.slot, slot)).run();
-        const palette = builtInBase(removed.base);
-        db.update(settings)
-          .set({ palette, updatedAt: Date.now() })
-          .where(and(eq(settings.id, 1), eq(settings.palette, customPaletteId(slot))))
-          .run();
+        fallbackSetting(db, "palette", customPaletteId(slot), builtInBase(removed.base));
         return "deleted";
       });
     },

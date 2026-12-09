@@ -180,3 +180,23 @@ export function ListLoadFailed({ what, onRetry }: { what: string; onRetry: () =>
     </div>
   );
 }
+
+/** An inline section whose list or record did not load, with a single alert landmark and Retry. */
+export function SectionLoadFailed({
+  message,
+  action = "Try again",
+  onRetry,
+}: {
+  message: string;
+  action?: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div role="alert" className="grid justify-items-start gap-2">
+      <p className="text-pretty text-ember text-note">{message}</p>
+      <Button variant="outline" onClick={onRetry}>
+        {action}
+      </Button>
+    </div>
+  );
+}

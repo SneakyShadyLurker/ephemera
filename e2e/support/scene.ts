@@ -1,6 +1,6 @@
 import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { SCENE_METAPROMPTS } from "../../packages/core/src/creator/prompts.ts";
-import { artImages } from "./art-stream.ts";
+import { recordArtStream } from "./art-stream.ts";
 import { chooseCharacter, lastReply, openChat, send, upstreamRecords } from "./chat.ts";
 import { ART_TIMEOUT } from "./creator.ts";
 import { keptBase, mark } from "./creator-fixtures.ts";
@@ -74,22 +74,14 @@ export async function sceneChat(
  * one picture marked from `base`; `image` decodes it as the tab received it.
  */
 export async function recordScene(page: Page) {
-  const bodies: Buffer[] = [];
-  const batches: Buffer[][] = [];
-  await page.route("**/api/scene", async (route) => {
-    const response = await route.fetch();
-    const body = await response.body();
-    bodies.push(body);
-    batches.push(await artImages(body));
-    await route.fulfill({ response, body });
-  });
+  const stream = await recordArtStream(page, "**/api/scene");
   return {
     expectPicture: async (base: string) => {
-      await expect.poll(() => bodies.length, { timeout: ART_TIMEOUT }).toBe(1);
-      expect(holds(bodies[0] ?? Buffer.alloc(0), mark(base, "img0"))).toBe(true);
+      await expect.poll(() => stream.bodies.length, { timeout: ART_TIMEOUT }).toBe(1);
+      expect(holds(stream.bodies[0] ?? Buffer.alloc(0), mark(base, "img0"))).toBe(true);
     },
     image: (): Buffer => {
-      const images = batches.at(-1) ?? [];
+      const images = stream.batches.at(-1) ?? [];
       expect(images).toHaveLength(1);
       return images[0] ?? Buffer.alloc(0);
     },

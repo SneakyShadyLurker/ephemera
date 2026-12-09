@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { modelIdSchema } from "./chat.ts";
 import { CREATOR_LIMITS } from "./creator/limits.ts";
-import { REASONING_EFFORTS, type ReasoningEffort } from "./preset/sampler.ts";
+import { own } from "./json.ts";
+import { REASONING_EFFORTS, type ReasoningEffort } from "./preset/reasoning.ts";
 import type { Settings } from "./settings.ts";
 
 /*
@@ -13,8 +14,8 @@ import type { Settings } from "./settings.ts";
  */
 
 /** The efforts the AI SDK can send; "provider-default" sends nothing. */
-type SentEffort = Exclude<ReasoningEffort, "provider-default">;
-const SENT_EFFORTS = REASONING_EFFORTS.filter(
+export type SentEffort = Exclude<ReasoningEffort, "provider-default">;
+export const SENT_EFFORTS = REASONING_EFFORTS.filter(
   (effort): effort is SentEffort => effort !== "provider-default",
 );
 
@@ -31,23 +32,30 @@ export const modelInfoSchema = z.strictObject({
 });
 export type ModelInfo = z.infer<typeof modelInfoSchema>;
 
-/** Far past any real catalog; a longer one is refused as invalid. */
+/** Far past any real catalog; a longer one is refused as invalid by default. */
 const MAX_CATALOG_MODELS = 2_000;
-const entriesSchema = z.array(z.unknown()).max(MAX_CATALOG_MODELS);
 /**
  * A rich catalog (`{models:[{slug}]}`), the standard OpenAI list
  * (`{object:"list",data:[{id}]}`) or a bare array of `{id}` entries; the rich
- * one wins when a body has both.
+ * one wins when a body has both. Each arm enforces the requested entry bound so
+ * an oversized rich list can still fall back to a valid standard list.
  */
-const catalogSchema = z.union([
-  z
-    .looseObject({ models: entriesSchema })
-    .transform(({ models }) => ({ key: "slug" as const, models })),
-  z
-    .looseObject({ data: entriesSchema })
-    .transform(({ data }) => ({ key: "id" as const, models: data })),
-  entriesSchema.transform((models) => ({ key: "id" as const, models })),
-]);
+function catalogSchemaFor(maxEntries: number) {
+  const entries = Number.isFinite(maxEntries)
+    ? z.array(z.unknown()).max(maxEntries)
+    : z.array(z.unknown());
+  return z.union([
+    z
+      .looseObject({ models: entries })
+      .transform(({ models }) => ({ key: "slug" as const, models })),
+    z
+      .looseObject({ data: entries })
+      .transform(({ data }) => ({ key: "id" as const, models: data })),
+    entries.transform((models) => ({ key: "id" as const, models })),
+  ]);
+}
+const boundedCatalogSchema = catalogSchemaFor(MAX_CATALOG_MODELS);
+const unboundedCatalogSchema = catalogSchemaFor(Number.POSITIVE_INFINITY);
 
 /** A field read only when well formed; anything else reads as not reported. */
 const reported = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
@@ -149,8 +157,18 @@ function reasoningOf(entry: Entry): SentEffort[] | null {
  * left out and the first entry of an id wins. Undefined when it is not a
  * catalog.
  */
-export function modelsFromCatalog(body: unknown): ModelInfo[] | undefined {
-  const parsed = catalogSchema.safeParse(body);
+export function modelsFromCatalog(
+  body: unknown,
+  options: { maxEntries?: number } = {},
+): ModelInfo[] | undefined {
+  const maxEntries = options.maxEntries ?? MAX_CATALOG_MODELS;
+  const schema =
+    maxEntries === MAX_CATALOG_MODELS
+      ? boundedCatalogSchema
+      : maxEntries === Number.POSITIVE_INFINITY
+        ? unboundedCatalogSchema
+        : catalogSchemaFor(maxEntries);
+  const parsed = schema.safeParse(body);
   if (!parsed.success) return undefined;
   const entrySchema = entrySchemas[parsed.data.key];
   const byId = new Map<string, ModelInfo>();
@@ -265,10 +283,10 @@ export function effectiveWindow(
   const reported = modelInfo(catalog, modelId)?.contextWindow ?? null;
   // Own keys only: an id such as "constructor" must not read an inherited property.
   const { contextWindows, contextLimits } = settings;
-  const owner = Object.hasOwn(contextWindows, modelId) ? contextWindows[modelId] : undefined;
+  const owner = own(contextWindows, modelId);
   const modelWindow = reported ?? owner;
   if (modelWindow === undefined) return null;
-  const stored = Object.hasOwn(contextLimits, modelId) ? contextLimits[modelId] : undefined;
+  const stored = own(contextLimits, modelId);
   const limit = stored ?? DEFAULT_CONTEXT_LIMIT;
   // Clamped here too: a stored limit above a window that later shrank still holds.
   return {

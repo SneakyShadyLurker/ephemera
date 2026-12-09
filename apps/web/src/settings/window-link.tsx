@@ -58,6 +58,15 @@ export function WindowLink({
   );
 }
 
+/** Standard sentence for a model with no reported context window, linking directly to its Settings row. */
+export function ContextWindowNotice({ model }: { model: string }) {
+  return (
+    <>
+      {model} reports no context window. Set one in <WindowLink model={model}>Settings</WindowLink>.
+    </>
+  );
+}
+
 /** A row of the phone's category list: opens `section`, marked as opened from the list. */
 export function SectionLink({
   section,

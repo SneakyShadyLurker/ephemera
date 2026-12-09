@@ -14,9 +14,11 @@ import {
   type NodeMetaMap,
   type NodeTitles,
   normalizeWorkflow,
+  REQUEST_TIMEOUT,
   type ReportLine,
   stripEphemeraKey,
   titleOf,
+  utf8Bytes,
   WORKFLOW_LIMITS,
   type WorkflowChoices,
   type WorkflowFields,
@@ -25,6 +27,7 @@ import {
   type WorkflowRefusal,
   type WorkflowSaveError,
   walkDepth,
+  withoutMeta,
   workflowCreateSchema,
   type workflowDeleteResponseSchema,
   workflowGraphReplaceSchema,
@@ -38,16 +41,16 @@ import { zValidator } from "@hono/zod-validator";
 import { type Context, Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { z } from "zod";
+import { artStatus, comfyuiBaseStatus } from "./art.ts";
 import { type NodeAllowlist, OUTPUT_CLASS } from "./comfyui/allowlist.ts";
 import type { CatalogFor } from "./comfyui/catalog.ts";
 import type { Comfyui, ComfyuiInspection } from "./comfyui/client.ts";
 import { describeWorkflow, dryFill, type Workflow } from "./comfyui/workflow.ts";
-import { artStatus } from "./creator.ts";
 import { boundedBody, type LifetimeEnv, requestLifetime } from "./lifetime.ts";
 import { errorClass, type LogFields, type Logger } from "./log.ts";
 import type { Stores, UserInstance, WorkflowStore } from "./persistence/store.ts";
 import {
-  conflict,
+  answerUpdate,
   idParam,
   invalid,
   invalidRequest,
@@ -95,7 +98,7 @@ interface WorkflowsDeps {
 const UNLABELLED: Partial<Record<number, string>> = {
   400: "invalid_request",
   404: "not_found",
-  408: "request_timeout",
+  408: REQUEST_TIMEOUT,
   409: "conflict",
   413: "payload_too_large",
 };
@@ -137,9 +140,6 @@ function hasReservedKey(source: unknown): boolean {
   return false;
 }
 
-/** The longest node title the panel shows (`nodeTitleSchema`). */
-const TITLE_LENGTH = 256;
-
 /** An API file's graph without `_meta` or the reserved `ephemera` key, and its nodes named by `_meta.title`. */
 function apiFile(
   source: unknown,
@@ -166,7 +166,7 @@ function apiFile(
       id,
       title:
         typeof title === "string" && title.trim() !== ""
-          ? title.slice(0, TITLE_LENGTH)
+          ? title.slice(0, WORKFLOW_LIMITS.titleLength)
           : titleOf(node.class_type, meta),
       classType: node.class_type,
     };
@@ -190,18 +190,6 @@ function nameSuggestion(source: unknown, format: WorkflowFormat, fileName: strin
     .slice(0, WORKFLOW_LIMITS.nameLength)
     .trim();
 }
-
-/** Every node without its `_meta` (titles from ComfyUI), which a template never holds. */
-const withoutMeta = (graph: unknown): unknown =>
-  isRecord(graph)
-    ? Object.fromEntries(
-        Object.entries(graph).map(([id, node]) => {
-          if (!isRecord(node)) return [id, node];
-          const { _meta, ...rest } = node;
-          return [id, rest];
-        }),
-      )
-    : graph;
 
 export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps) {
   const { log, allowlist, comfyui } = deps;
@@ -242,9 +230,8 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
     { inspection: Extract<ComfyuiInspection, { reachable: true }> } | { status: CreatorArtStatus }
   > {
     const baseUrl = c.var.user.stores.settings.get().comfyuiBaseUrl;
-    if (baseUrl === "") return { status: { state: "off" } };
-    if (!comfyui.allows(baseUrl))
-      return { status: { state: "unavailable", reason: "not_allowed" } };
+    const gate = comfyuiBaseStatus(baseUrl, comfyui);
+    if (gate !== undefined) return { status: gate };
     const inspection = await comfyui.inspect({ baseUrl, signal: c.get("deadline") });
     return inspection.reachable ? { inspection } : { status: artStatus(inspection) };
   }
@@ -390,9 +377,7 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
     if (!bounded.success) {
       return fail(refused(c, 422, { error: "invalid_workflow", code: "too_many_nodes" }));
     }
-    if (
-      new TextEncoder().encode(JSON.stringify(bounded.data)).byteLength > WORKFLOW_LIMITS.graphBytes
-    ) {
+    if (utf8Bytes(JSON.stringify(bounded.data)) > WORKFLOW_LIMITS.graphBytes) {
       return fail(payloadTooLarge(c));
     }
     return { ok: true, template: bounded.data, checked };
@@ -472,7 +457,6 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
                   Object.entries(normalized.graph).filter(([id]) => !outputs.has(id)),
                 ),
                 output: "",
-                models: [],
                 family: detection.familyGuess,
                 single: false,
                 scaled: false,
@@ -543,11 +527,14 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
         const { revision, ...patch } = c.req.valid("json");
         const result = store(c).update(c.req.valid("param").id, patch, revision);
         if (result === "name_taken") return refused(c, 409, { error: "name_taken" });
-        if (result.status === "missing") return notFound(c);
-        if (result.status === "conflict") return conflict(c, result.revision);
-        return c.json(
-          { workflow: result.value } satisfies z.input<typeof workflowResponseSchema>,
-          200,
+        return answerUpdate(
+          c,
+          result.status === "updated"
+            ? {
+                ...result,
+                value: { workflow: result.value } satisfies z.input<typeof workflowResponseSchema>,
+              }
+            : result,
         );
       },
     )
@@ -566,13 +553,17 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
         const saved = await template(c, graph, choices);
         if (!saved.ok) return saved.refusal;
         const result = store(c).replaceGraph(id, saved.template, revision);
-        if (result.status === "missing") return notFound(c);
-        if (result.status === "conflict") return conflict(c, result.revision);
-        return c.json(
-          { workflow: result.value, checked: saved.checked } satisfies z.input<
-            typeof workflowSavedResponseSchema
-          >,
-          200,
+        return answerUpdate(
+          c,
+          result.status === "updated"
+            ? {
+                ...result,
+                value: {
+                  workflow: result.value,
+                  checked: saved.checked,
+                } satisfies z.input<typeof workflowSavedResponseSchema>,
+              }
+            : result,
         );
       },
     )

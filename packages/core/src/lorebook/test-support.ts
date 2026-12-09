@@ -4,6 +4,7 @@ import {
   activateLorebooks,
   type CombinedActivationInput,
   type LorebookActivation,
+  sentEntriesOf,
 } from "./activate.ts";
 import { clip } from "./rules.ts";
 import type { LorebookState } from "./timed.ts";
@@ -23,15 +24,7 @@ export type SettledActivation = LorebookActivation & {
 
 /** Finalizes `activation` with every entry it placed delivered. */
 export function settled(activation: LorebookActivation): SettledActivation {
-  const placed = [
-    ...activation.before,
-    ...activation.after,
-    ...activation.depth.flatMap((group) => group.entries),
-    ...activation.authorsNote.top,
-    ...activation.authorsNote.bottom,
-    ...activation.examples.before,
-    ...activation.examples.after,
-  ];
+  const placed = sentEntriesOf(activation);
   return {
     ...activation,
     ...activation.finalize(new Set(placed.map((entry) => entry.index))),

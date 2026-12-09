@@ -18,6 +18,7 @@ import {
 import { Hono } from "hono";
 import type { ApplyGlobalResponse } from "hono/client";
 import type { z } from "zod";
+import { ART_TIMEOUT_MS } from "./art.ts";
 import { createCastApi } from "./cast.ts";
 import { createCatalog, type UpstreamFetch } from "./catalog.ts";
 import { createCharactersApi } from "./characters.ts";
@@ -31,7 +32,7 @@ import {
 } from "./comfyui/client.ts";
 import type { ServerWorkflows } from "./comfyui/workflow.ts";
 import type { AppConfig } from "./config.ts";
-import { ART_TIMEOUT_MS, createCreatorApi } from "./creator.ts";
+import { createCreatorApi } from "./creator.ts";
 import { createEventsApi } from "./events.ts";
 import { calibrate, createGeneration, type EntryDigest } from "./generation.ts";
 import { KEEPALIVE_INTERVAL_MS, withKeepalive } from "./keepalive.ts";
@@ -43,7 +44,12 @@ import { createPalettesApi } from "./palettes.ts";
 import { MOUNTS } from "./paths.ts";
 import { createPersonasApi } from "./personas.ts";
 import { createPresetsApi } from "./presets.ts";
-import { invalid, type RefusalStatuses, refusedBeforeCall } from "./routes.ts";
+import {
+  COMMON_REFUSAL_STATUSES,
+  invalid,
+  type RefusalStatuses,
+  refusedBeforeCall,
+} from "./routes.ts";
 import { createSceneApi } from "./scene.ts";
 import { createSettingsApi } from "./settings.ts";
 import { markStreaming } from "./streams.ts";
@@ -57,8 +63,8 @@ export type { PortraitKind } from "./routes.ts";
 
 /** The status of each reason a prompt could not be built. */
 const PROMPT_REFUSAL_STATUSES = {
-  context_window_unknown: 409,
-  prompt_too_long: 422,
+  context_window_unknown: COMMON_REFUSAL_STATUSES.context_window_unknown,
+  prompt_too_long: COMMON_REFUSAL_STATUSES.prompt_too_long,
 } as const satisfies RefusalStatuses<RefusalCode>;
 
 /** The process's orderly stop (index.ts). */

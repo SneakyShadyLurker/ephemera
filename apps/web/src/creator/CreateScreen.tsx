@@ -1,10 +1,8 @@
-import { useBlocker } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { setInFlight } from "@/app/in-flight.ts";
 import { SCROLL_GUTTERS, ScreenHeader } from "@/app/Screen.tsx";
-import { AlertDialog, AlertDialogClose, AlertDialogContent } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { DraftLeaveGuard } from "@/components/draft-leave-guard.tsx";
 import { cn } from "@/lib/cn";
-import { identity } from "../signin/identity.ts";
 import { Brainstorm } from "./Brainstorm.tsx";
 import { BrainstormBar } from "./BrainstormBar.tsx";
 import { CREATOR_FRAME } from "./CardLayout.tsx";
@@ -16,7 +14,6 @@ import { Showcase } from "./Showcase.tsx";
 import { creatorStore, hasUnsavedCard, keeping, useCreator } from "./session.ts";
 import { inTransition } from "./transition.ts";
 import { Writing } from "./Writing.tsx";
-import { setCreatorWriting } from "./writing.ts";
 
 /**
  * Create with AI: one screen that changes state (choose, brainstorm,
@@ -67,13 +64,13 @@ export function CreateScreen() {
   const busy = status === "writing" || developing || ideas;
 
   useEffect(() => {
-    setCreatorWriting(busy);
+    setInFlight("creator", busy);
   }, [busy]);
   useEffect(() => {
     // A new visit starts fresh: the last Keep's gallery note has had its moment.
     keptStore.setState({ kept: null });
     return () => {
-      setCreatorWriting(false);
+      setInFlight("creator", false);
       creatorStore.getState().leave();
     };
   }, []);
@@ -138,38 +135,16 @@ const guarded = () => {
 function LeaveGuard() {
   const saving = useCreator(keeping);
   const unsaved = useCreator(hasUnsavedCard);
-  const blocker = useBlocker({
-    shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && guarded(),
-    enableBeforeUnload: identity.guard(guarded),
-    withResolver: true,
-  });
-  const blocked = blocker.status === "blocked";
-  const proceed = blocker.proceed;
-  useEffect(() => {
-    if (blocked && !saving && !unsaved) proceed?.();
-  }, [blocked, saving, unsaved, proceed]);
   return (
-    <AlertDialog open={blocked} onOpenChange={(open) => !open && blocker.reset?.()}>
-      <AlertDialogContent
-        title={saving ? "Keeping this character…" : "Leave and lose it?"}
-        description={
-          saving
-            ? "It is being saved. You leave as soon as it is kept."
-            : "This character has not been kept. Nothing of it is saved anywhere, so it cannot be restored."
-        }
-      >
-        <AlertDialogClose render={<Button variant="quiet" />} onClick={() => blocker.reset?.()}>
-          Stay
-        </AlertDialogClose>
-        {!saving && (
-          <AlertDialogClose
-            render={<Button variant="dangerSolid" />}
-            onClick={() => blocker.proceed?.()}
-          >
-            Leave
-          </AlertDialogClose>
-        )}
-      </AlertDialogContent>
-    </AlertDialog>
+    <DraftLeaveGuard
+      saving={saving}
+      unsettled={unsaved}
+      guarded={guarded}
+      shouldBlock={guarded}
+      savingTitle="Keeping this character…"
+      savingDescription="It is being saved. You leave as soon as it is kept."
+      leaveTitle="Leave and lose it?"
+      leaveDescription="This character has not been kept. Nothing of it is saved anywhere, so it cannot be restored."
+    />
   );
 }

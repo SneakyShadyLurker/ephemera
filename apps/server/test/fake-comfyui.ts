@@ -5,14 +5,11 @@
  * leases and the job inputs uploaded under them (by size only), so tests can
  * assert what a run left behind.
  */
-import { CREATOR_ART } from "@ephemera/core";
-import { encode } from "fast-png";
+import { CREATOR_ART, isRecord } from "@ephemera/core";
 import type { ComfySocket, ComfySocketFactory } from "../src/comfyui/client.ts";
 import type { ServerWorkflows } from "../src/comfyui/workflow.ts";
-import { pngChunk } from "./image-fixtures.ts";
+import { cachedPlainPng, commentPng } from "./image-fixtures.ts";
 import { TEST_WORKFLOWS } from "./test-workflows.ts";
-
-const plain = new Map<string, Uint8Array>();
 
 /**
  * A flat RGBA PNG of the given size, the layout the client admits, whose
@@ -23,19 +20,7 @@ export function fakePng(
   height: number = CREATOR_ART.height,
   padding = 64,
 ): Uint8Array {
-  const key = `${width}x${height}`;
-  let base = plain.get(key);
-  if (base === undefined) {
-    base = encode({
-      width,
-      height,
-      channels: 4,
-      data: new Uint8Array(width * height * 4).fill(180),
-    });
-    plain.set(key, base);
-  }
-  const text = pngChunk("tEXt", Buffer.concat([Buffer.from("Comment\0"), Buffer.alloc(padding)]));
-  return new Uint8Array(Buffer.concat([base.subarray(0, 33), text, base.subarray(33)]));
+  return new Uint8Array(commentPng(cachedPlainPng(width, height), Buffer.alloc(padding)));
 }
 
 export interface FakeComfyuiOptions {
@@ -182,9 +167,6 @@ class FakeSocket implements ComfySocket {
     this.closed = true;
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The required inputs of an `/object_info` entry the fake built, to add to. */
 const requiredOf = (entry: unknown): Record<string, unknown> => {

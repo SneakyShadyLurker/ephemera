@@ -95,3 +95,17 @@ export function streamedResponse(
     options.keepalive ?? NDJSON_KEEPALIVE_FRAME,
   );
 }
+
+/** A single deferred JSON payload delivered over a keepalive-protected stream (`application/json`). */
+export function streamedJson(
+  c: StreamContext,
+  options: {
+    cancelled: AbortController;
+    failure: { log: Logger; event: string; code: string };
+  },
+  run: () => Promise<unknown>,
+): Response {
+  return streamedResponse(c, { contentType: "application/json", ...options }, async (write) => {
+    write(JSON.stringify(await run()));
+  });
+}

@@ -7,6 +7,7 @@ import { errorClass, type Logger } from "../log.ts";
 import {
   decryptSnapshot,
   encryptSnapshot,
+  errorCode,
   parsePortraitFileName,
   portraitContext,
   portraitFileName,
@@ -36,8 +37,7 @@ export interface PortraitFiles {
   reconcile(referenced: ReadonlySet<string>): { orphans: number; missing: number };
 }
 
-const missingFile = (error: unknown) =>
-  error instanceof Error && "code" in error && error.code === "ENOENT";
+const missingFile = (error: unknown) => errorCode(error) === "ENOENT";
 
 /** The portrait files of one user's folder, written through the registry's `write`. */
 export function createPortraitFiles(options: {

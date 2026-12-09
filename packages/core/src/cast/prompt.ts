@@ -1,5 +1,6 @@
 import type { CharacterCard } from "../card/schema.ts";
 import type { ChatTurn, SpeakerNames } from "../chat.ts";
+import { SUBJECT_COUNTS } from "../creator/limits.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { CREATOR_TAGS } from "../creator/sheet.ts";
 import { canonFields, canonLore } from "../memory/canon.ts";
@@ -356,8 +357,8 @@ export const sheetInstructions = (): string => SHEET_INSTRUCTIONS;
 
 /** The fewest people a card of each kind describes; a kind not named here promises no one. */
 const SHEET_LEAST: Readonly<Record<string, number>> = {
-  [CREATOR_TAGS.subject]: 1,
-  [CREATOR_TAGS.group]: 2,
+  [CREATOR_TAGS.subject]: SUBJECT_COUNTS.subject.min,
+  [CREATOR_TAGS.group]: SUBJECT_COUNTS.group.min,
 };
 
 /**

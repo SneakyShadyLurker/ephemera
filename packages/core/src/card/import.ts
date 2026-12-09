@@ -5,7 +5,7 @@ import { importedNoteDepth, importedNoteRole } from "../imports/character-note.t
 import { stripDecorators } from "../imports/decorators.ts";
 import { ignoredFeatureList } from "../imports/foreign-features.ts";
 import { convertForeignEntrySettings } from "../imports/lorebook-settings.ts";
-import { type ConversionReport, emptyConversionReport } from "../imports/report.ts";
+import { emptyImportReport, type ImportReport } from "../imports/report.ts";
 import {
   characterFileSchema,
   legacyCharacterFileSchema,
@@ -13,7 +13,7 @@ import {
 } from "../native-files.ts";
 import { utf8Bytes } from "../tokens.ts";
 import { foldLegacyCard } from "./fold.ts";
-import { finiteNumber, isJsonObject, isRecord } from "./json.ts";
+import { finiteNumber, isJsonObject, isRecord, withoutUndefined } from "./json.ts";
 import { clipText, CARD_LIMITS as L, textLength } from "./limits.ts";
 import {
   blankCard,
@@ -29,7 +29,7 @@ import {
 } from "./schema.ts";
 import { uniqueTags } from "./tags.ts";
 
-export { type ConversionReport, emptyConversionReport };
+export { emptyImportReport, type ImportReport };
 
 /** Imports V2/V3 cards into native data. Recognized foreign settings are converted once; unknown extensions and transport metadata are discarded. Flat V1 files are retired. */
 
@@ -60,7 +60,7 @@ export const FOLDED_SENTENCE =
   "Personality, scenario, example dialogue and prompt overrides were folded into the description; Rework can convert them into the card's layout.";
 
 /** Names in the report what was fitted to the limits. */
-function reportTrims(trimmed: ReadonlySet<CardTrim>, report: ConversionReport): void {
+function reportTrims(trimmed: ReadonlySet<CardTrim>, report: ImportReport): void {
   for (const trim of CARD_TRIMS) if (trimmed.has(trim)) report.changed.push(TRIM_SENTENCES[trim]);
 }
 
@@ -69,7 +69,7 @@ type CardImportResult =
       ok: true;
       card: CharacterCard;
       version: 1 | 2 | 3;
-      report: ConversionReport;
+      report: ImportReport;
     }
   | { ok: false; error: CardImportError; field?: string };
 
@@ -278,11 +278,6 @@ function fitBook(book: Record<string, unknown>, trimmed: Set<CardTrim>): Record<
   };
 }
 
-/** Drops keys whose value is undefined, so optional fields are absent rather than undefined. */
-function withoutUndefined<T extends object>(value: T): T {
-  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
-}
-
 /** A loosely parsed lorebook with its absent optional fields left out. */
 function tidyBook(book: z.infer<typeof looseLorebook>) {
   return withoutUndefined({
@@ -330,7 +325,7 @@ export function normalizeCard(value: unknown): CardImportResult {
   if (isNativeFileAttempt(value)) {
     const native = characterFileSchema.safeParse(value);
     if (native.success)
-      return { ok: true, card: native.data.data, version: 1, report: emptyConversionReport() };
+      return { ok: true, card: native.data.data, version: 1, report: emptyImportReport() };
     const legacy = legacyCharacterFileSchema.safeParse(value);
     if (!legacy.success) return { ok: false, error: "invalid" };
     const card = characterCardSchema.safeParse(foldLegacyCard(legacy.data.data));
@@ -338,7 +333,7 @@ export function normalizeCard(value: unknown): CardImportResult {
       return isCardTooLarge(card.error)
         ? { ok: false, error: "too_large" }
         : importFailure(card.error, true);
-    const report = emptyConversionReport();
+    const report = emptyImportReport();
     report.changed.push(FOLDED_SENTENCE);
     return { ok: true, card: card.data, version: 1, report };
   }
@@ -349,7 +344,7 @@ export function normalizeCard(value: unknown): CardImportResult {
   if (!parsed.success) return importFailure(parsed.error, true);
   const data = parsed.data;
   if (data.name.trim() === "") return { ok: false, error: "no_name" };
-  const report = emptyConversionReport();
+  const report = emptyImportReport();
   const card = convertForeignCard(data, report);
   const canonical = characterCardSchema.safeParse(card);
   if (!canonical.success) {
@@ -364,7 +359,7 @@ export function normalizeCard(value: unknown): CardImportResult {
 export type LorebookImportError = "too_large" | "field_too_long" | "invalid";
 
 type LorebookImportResult =
-  | { ok: true; book: Lorebook; report: ConversionReport }
+  | { ok: true; book: Lorebook; report: ImportReport }
   | { ok: false; error: LorebookImportError; field?: string };
 
 /**
@@ -376,13 +371,13 @@ export function normalizeLorebook(value: Record<string, unknown>): LorebookImpor
   if (isNativeFileAttempt(value)) {
     const native = lorebookFileSchema.safeParse(value);
     return native.success
-      ? { ok: true, book: native.data.data, report: emptyConversionReport() }
+      ? { ok: true, book: native.data.data, report: emptyImportReport() }
       : { ok: false, error: "invalid" };
   }
   const trimmed = new Set<CardTrim>();
   const parsed = looseLorebook.safeParse(fitBook(value, trimmed));
   if (!parsed.success) return importFailure(parsed.error, true);
-  const report = emptyConversionReport();
+  const report = emptyImportReport();
   const canonical = lorebookSchema.safeParse(convertForeignBook(tidyBook(parsed.data), report));
   if (!canonical.success) return importFailure(canonical.error, false);
   if (!fitsNativeFile("ephemera.lorebook", canonical.data))
@@ -408,10 +403,7 @@ export function parseCardText(text: string): CardImportResult {
   return normalizeCard(value);
 }
 
-function convertForeignBook(
-  book: z.infer<typeof looseLorebook>,
-  report: ConversionReport,
-): Lorebook {
+function convertForeignBook(book: z.infer<typeof looseLorebook>, report: ImportReport): Lorebook {
   for (const feature of ignoredFeatureList(book)) {
     if (feature === "recursionLevel")
       report.changed.push("Higher recursion delay levels became recursive-only activation.");
@@ -456,7 +448,7 @@ function convertForeignBook(
 /** A foreign card as a native one, its removed fields folded into the description (`foldLegacyCard`). */
 function convertForeignCard(
   data: z.infer<typeof looseData>,
-  report: ConversionReport,
+  report: ImportReport,
 ): StoredCharacterCard {
   const note = data.extensions.depth_prompt;
   const noteData =
@@ -515,7 +507,7 @@ export function upgradeLegacyCharacterCard(value: unknown): CharacterCard {
   const legacy = legacyStoredCharacterCardSchema.safeParse(value);
   if (legacy.success) return storedCharacterCardSchema.parse(foldLegacyCard(legacy.data));
   return storedCharacterCardSchema.parse(
-    convertForeignCard(looseData.parse(value), emptyConversionReport()),
+    convertForeignCard(looseData.parse(value), emptyImportReport()),
   );
 }
 
@@ -524,6 +516,6 @@ export function upgradeLegacyLorebook(value: unknown): Lorebook {
   const native = storedLorebookDataSchema.safeParse(value);
   if (native.success) return native.data;
   return storedLorebookDataSchema.parse(
-    convertForeignBook(looseLorebook.parse(value), emptyConversionReport()),
+    convertForeignBook(looseLorebook.parse(value), emptyImportReport()),
   );
 }

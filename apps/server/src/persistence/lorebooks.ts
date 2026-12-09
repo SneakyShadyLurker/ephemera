@@ -8,11 +8,12 @@ import {
   type LorebookLinks,
   type LorebookSummary,
   lorebookFieldsSchema,
+  lorebookPatchSchema,
   summarizeLorebook,
 } from "@ephemera/core";
 import { and, asc, eq, max, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { Db } from "./db.ts";
+import { type Db, deleteBy, rowExists } from "./db.ts";
 import { revised } from "./revised.ts";
 import { characterLorebooks, characters, lorebooks } from "./schema.ts";
 import type {
@@ -23,8 +24,6 @@ import type {
   StoredLorebook,
   Updated,
 } from "./store.ts";
-
-const lorebookPatchSchema = lorebookFieldsSchema.partial();
 
 /**
  * A book's fields as stored: parsed by the core schema, the book's own name
@@ -75,7 +74,7 @@ export function createLorebookStore(db: Db): LorebookStore {
   }
 
   const exists = (table: typeof lorebooks | typeof characters, id: string) =>
-    db.select({ id: table.id }).from(table).where(eq(table.id, id)).get() !== undefined;
+    rowExists(db, table, table.id, id);
 
   const linked = (lorebookId: string, characterId: string) =>
     and(
@@ -175,10 +174,7 @@ export function createLorebookStore(db: Db): LorebookStore {
     },
 
     remove(id: string): boolean {
-      return (
-        db.delete(lorebooks).where(eq(lorebooks.id, id)).returning({ id: lorebooks.id }).all()
-          .length > 0
-      );
+      return deleteBy(db, lorebooks, lorebooks.id, id);
     },
 
     booksOf(characterId: string): LinkedLorebook[] {

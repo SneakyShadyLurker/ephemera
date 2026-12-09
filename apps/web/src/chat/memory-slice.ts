@@ -11,6 +11,7 @@ import {
   MEMORY_LIMITS,
   memoryModelOf,
   type RememberRequest,
+  utf8Bytes,
 } from "@ephemera/core";
 import type { StoreApi } from "zustand/vanilla";
 import type { RememberOutcome } from "../memory/queries.ts";
@@ -34,7 +35,7 @@ import type {
   RememberRun,
   Selection,
 } from "./store.ts";
-import { type UsageHandle, unknownEnd } from "./usage.ts";
+import { boundedTracker, type UsageHandle } from "./usage.ts";
 
 /*
  * The chat's memory (PRINCIPLES.md 1): the calls that remember a span of the
@@ -192,7 +193,6 @@ export function createMemorySlice(
    * memory it goes as it is, for the server to refuse.
    */
   const withinLimits = <T extends { messages: ChatTurn[] }>(build: () => T): T => {
-    const encoder = new TextEncoder();
     for (;;) {
       const request = build();
       const { held } = get().memory;
@@ -200,7 +200,7 @@ export function createMemorySlice(
       const fits =
         held.length <= MEMORY_LIMITS.held &&
         request.messages.length <= MAX_CHAT_TURNS &&
-        encoder.encode(JSON.stringify(request)).length <= MAX_CHAT_BODY_BYTES;
+        utf8Bytes(JSON.stringify(request)) <= MAX_CHAT_BODY_BYTES;
       if (fits) return request;
       applyFold(1);
     }
@@ -341,23 +341,17 @@ export function createMemorySlice(
       attempt,
     };
     let outcome: RememberOutcome;
-    const accounting = host.trackUsage("memory.remember", model, call.generation, attempt);
-    let received = false;
+    const tracker = boundedTracker(
+      host.trackUsage("memory.remember", model, call.generation, attempt),
+      controller.signal,
+      "memory_failed",
+    );
     try {
-      outcome = await memoryDeps.remember(request, controller.signal, (receipt) => {
-        received = true;
-        accounting.receive(receipt);
-      });
+      outcome = await memoryDeps.remember(request, controller.signal, tracker.onReceipt);
     } catch {
       outcome = { ok: false, reason: "unreachable", lost: true };
     }
-    accounting.finish(
-      unknownEnd(outcome, {
-        received,
-        aborted: controller.signal.aborted,
-        failed: "memory_failed",
-      }),
-    );
+    tracker.finish(outcome);
     if (remembering === controller) remembering = undefined;
     // Cleared, reset or another character meanwhile: the server's write stands, this chat moves on.
     if (controller.signal.aborted || get().epoch !== epoch) return { status: "cancelled" };

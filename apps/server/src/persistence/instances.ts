@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { Username } from "../identity.ts";
 import { errorClass, type Logger } from "../log.ts";
 import type { StarterCharacter } from "../starter.ts";
@@ -7,10 +6,9 @@ import { createStores } from "./create-stores.ts";
 import { MIGRATIONS } from "./db.ts";
 import {
   decryptSnapshot,
-  ENCRYPTED_FILE,
   encryptSnapshot,
-  PORTRAITS_DIR,
   syncDirectory,
+  userPaths,
   writeEncryptedFile,
 } from "./encrypted-file.ts";
 import {
@@ -81,10 +79,11 @@ export function createInstanceRegistry(options: InstanceRegistryOptions): Instan
     if (dataDir === ":memory:") {
       files = createMemoryPortraitFiles();
     } else {
-      const dir = userFolder(dataDir, username, unsynced);
-      file = join(dir, ENCRYPTED_FILE);
+      userFolder(dataDir, username, unsynced);
+      const { dbFile, portraitsDir } = userPaths(dataDir, username);
+      file = dbFile;
       files = createPortraitFiles({
-        dir: join(dir, PORTRAITS_DIR),
+        dir: portraitsDir,
         scope: { key, username },
         write,
         log,

@@ -1,5 +1,7 @@
+import { z } from "zod";
+
 /*
- * Kept free of imports: chat.ts's request contract and sampler.ts's preset
+ * Kept free of local imports: chat.ts's request contract and sampler.ts's preset
  * both read it, and sampler.ts already imports chat.ts.
  */
 
@@ -20,4 +22,5 @@ export const REASONING_EFFORTS = [
   "xhigh",
   "max",
 ] as const;
-export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;

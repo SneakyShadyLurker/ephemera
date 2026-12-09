@@ -11,11 +11,12 @@ import {
   samplerPresetSchema,
   storedPromptPresetDataSchema,
 } from "@ephemera/core";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { desc, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db.ts";
 import { defined, revised } from "./revised.ts";
-import { promptPresets, samplerPresets, settings } from "./schema.ts";
+import { promptPresets, samplerPresets } from "./schema.ts";
+import { fallbackSetting } from "./settings.ts";
 import type { PresetKindStore, PresetRemoval, PresetStore, Updated } from "./store.ts";
 
 /*
@@ -24,22 +25,20 @@ import type { PresetKindStore, PresetRemoval, PresetStore, Updated } from "./sto
  * exists, so a chat always has one to use.
  */
 
-/** The typed row operations of one kind; the rules shared by both kinds live in `presetKind`. */
+type PresetTable = typeof promptPresets | typeof samplerPresets;
+
+/** The typed row operations of one kind; the rules and shared queries live in `presetKind`. */
 interface KindRows<Preset, Stored> {
+  table: PresetTable;
   schema: z.ZodType<Preset>;
   storedSchema: z.ZodType<Preset>;
   list(): Stored[];
-  /** No preset of this kind exists. */
-  empty(): boolean;
   get(id: string): Stored | undefined;
   toPreset(stored: Stored): Preset;
   /** Inserts unless the id exists (a retried create writes nothing). */
   insert(id: string, preset: Preset, time: number): void;
   /** Writes the preset at `revision`; call inside a transaction that checked the current one. */
   replace(id: string, preset: Preset, revision: number, time: number): void;
-  delete(id: string): void;
-  /** The most recently edited preset other than `id`. */
-  otherThan(id: string): string | undefined;
   settingsColumn: "promptPresetId" | "samplerPresetId";
   seed(): Preset;
 }
@@ -48,6 +47,17 @@ function presetKind<Preset extends { name: string }, Stored extends { revision: 
   db: Db,
   rows: KindRows<Preset, Stored>,
 ): PresetKindStore<Preset, Stored> {
+  const { table } = rows;
+  const empty = () => db.select({ id: table.id }).from(table).limit(1).get() === undefined;
+  const otherThan = (id: string) =>
+    db
+      .select({ id: table.id })
+      .from(table)
+      .where(ne(table.id, id))
+      .orderBy(desc(table.updatedAt))
+      .limit(1)
+      .get()?.id;
+
   const store: PresetKindStore<Preset, Stored> = {
     list: () => rows.list(),
     get: (id) => rows.get(id),
@@ -85,21 +95,18 @@ function presetKind<Preset extends { name: string }, Stored extends { revision: 
     remove(id): PresetRemoval {
       return db.transaction(() => {
         if (rows.get(id) === undefined) return "missing";
-        const other = rows.otherThan(id);
+        const other = otherThan(id);
         if (other === undefined) return "last";
         // The preset in use hands over to the most recently edited other one.
-        db.update(settings)
-          .set({ [rows.settingsColumn]: other })
-          .where(and(eq(settings.id, 1), eq(settings[rows.settingsColumn], id)))
-          .run();
-        rows.delete(id);
+        fallbackSetting(db, rows.settingsColumn, id, other);
+        db.delete(table).where(eq(table.id, id)).run();
         return "removed";
       });
     },
   };
 
   // The built-in default, when this kind has none.
-  if (rows.empty()) store.create(rows.seed(), crypto.randomUUID());
+  if (empty()) store.create(rows.seed(), crypto.randomUUID());
   return store;
 }
 
@@ -117,10 +124,10 @@ export function createPresetStore(db: Db): PresetStore {
   const sampler = samplerPresets;
   const kinds = {
     prompt: presetKind<PromptPreset, StoredPromptPreset>(db, {
+      table: prompt,
       schema: promptPresetSchema,
       storedSchema: storedPromptPresetDataSchema,
       list: () => db.select().from(prompt).orderBy(desc(prompt.updatedAt)).all().map(fromRow),
-      empty: () => db.select({ id: prompt.id }).from(prompt).limit(1).get() === undefined,
       get: (id) => {
         const row = db.select().from(prompt).where(eq(prompt.id, id)).get();
         return row === undefined ? undefined : fromRow(row);
@@ -153,23 +160,14 @@ export function createPresetStore(db: Db): PresetStore {
           .set({ name, blocks, actions, reasoning, authorsNote, revision, updatedAt: time })
           .where(eq(prompt.id, id))
           .run(),
-      delete: (id) => db.delete(prompt).where(eq(prompt.id, id)).run(),
-      otherThan: (id) =>
-        db
-          .select({ id: prompt.id })
-          .from(prompt)
-          .where(ne(prompt.id, id))
-          .orderBy(desc(prompt.updatedAt))
-          .limit(1)
-          .get()?.id,
       settingsColumn: "promptPresetId",
       seed: () => defaultPromptPreset(),
     }),
     sampler: presetKind<SamplerPreset, StoredSamplerPreset>(db, {
+      table: sampler,
       schema: samplerPresetSchema,
       storedSchema: samplerPresetSchema,
       list: () => db.select().from(sampler).orderBy(desc(sampler.updatedAt)).all(),
-      empty: () => db.select({ id: sampler.id }).from(sampler).limit(1).get() === undefined,
       get: (id) => db.select().from(sampler).where(eq(sampler.id, id)).get(),
       toPreset: ({ name, values }) => ({ name, values }),
       insert: (id, { name, values }, time) =>
@@ -184,15 +182,6 @@ export function createPresetStore(db: Db): PresetStore {
           .set({ name, values, revision, updatedAt: time })
           .where(eq(sampler.id, id))
           .run(),
-      delete: (id) => db.delete(sampler).where(eq(sampler.id, id)).run(),
-      otherThan: (id) =>
-        db
-          .select({ id: sampler.id })
-          .from(sampler)
-          .where(ne(sampler.id, id))
-          .orderBy(desc(sampler.updatedAt))
-          .limit(1)
-          .get()?.id,
       settingsColumn: "samplerPresetId",
       seed: () => defaultSamplerPreset(),
     }),

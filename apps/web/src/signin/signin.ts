@@ -48,8 +48,9 @@ export type SignInPhase = "active" | "expired" | "waiting" | "renewed" | "still-
 export const isSignedInPhase = (phase: SignInPhase): boolean =>
   phase === "active" || phase === "renewed";
 
-/** What a renewal resumed, for the notice: a message, edits, or nothing in particular. */
-type Resumed = "send" | "edits" | "nothing";
+/** What the tab has waiting or resumed across a sign-in renewal: a message, edits, or nothing in particular. */
+export type SignInWaiting = "send" | "edits" | "nothing";
+type Resumed = SignInWaiting;
 
 /**
  * How long a renewal waits for the owners it resumes before the tab counts as

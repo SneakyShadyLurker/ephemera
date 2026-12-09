@@ -122,6 +122,13 @@ describe("model catalog", () => {
     expect(modelsFromCatalog({ object: "list", data })).toBeUndefined();
   });
 
+  it("falls back to a valid standard list when a rich list is oversized", () => {
+    const oversized = Array.from({ length: 2_001 }, (_, i) => ({ slug: `m${i}` }));
+    expect(modelsFromCatalog({ models: oversized, data: [{ id: "kimi-k3" }] })).toEqual([
+      { id: "kimi-k3", contextWindow: null, outputLimit: null, reasoning: null, images: null },
+    ]);
+  });
+
   it("returns undefined for a response that is not a catalog", () => {
     expect(modelsFromCatalog({ object: "list" })).toBeUndefined();
     expect(modelsFromCatalog({ data: "kimi-k3" })).toBeUndefined();

@@ -2,8 +2,8 @@ import { effortFor, offeredEfforts, REASONING_EFFORTS, type ReasoningEffort } fr
 import { staggerStep } from "@/app/motion-tokens.ts";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/cn";
+import { REASONING_LABELS } from "@/presets/labels.ts";
 import { useModelInfo } from "../api.ts";
-import { REASONING_LABELS } from "../presets/queries.ts";
 
 /** Bars lit for each effort, on a scale of six; the model default lights none of its own. */
 const LIT: Record<ReasoningEffort, number> = {
@@ -115,10 +115,7 @@ export function ReasoningSelect({
       >
         <span className="flex min-w-0 flex-1 items-center gap-2.5">
           <EffortGauge effort={effort} />
-          <span
-            key={following ? FOLLOW : effort}
-            className="truncate transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-          >
+          <span key={following ? FOLLOW : effort} className="truncate fade-quick">
             {following ? follow.label : REASONING_LABELS[effort]}
           </span>
         </span>

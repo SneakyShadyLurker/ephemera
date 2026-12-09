@@ -1,5 +1,7 @@
 import {
   blankLorebook,
+  CARD_LIMITS,
+  clipText,
   type EntrySettingsPatch,
   entryTitle,
   type Lorebook,
@@ -276,7 +278,7 @@ export function LorebookEditor<Saved extends { revision: number }>({
     const copy: LorebookEntry = {
       ...entrySource,
       id: newEntry(entries).id,
-      comment: `${entryTitle(entrySource, index)} (copy)`.slice(0, 200),
+      comment: clipText(`${entryTitle(entrySource, index)} (copy)`, CARD_LIMITS.shortTextLength),
     };
     const key = newKey();
     setRemoved(null);

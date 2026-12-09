@@ -1,10 +1,4 @@
-import {
-  ART_FAMILIES,
-  type ArtFamily,
-  WORKFLOW_LIMITS,
-  type WorkflowSummary,
-  workflowInspectSchema,
-} from "@ephemera/core";
+import { WORKFLOW_LIMITS, type WorkflowSummary, workflowInspectSchema } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import { useIsPresent } from "motion/react";
@@ -26,7 +20,6 @@ import { ReportGroup } from "@/components/import-report";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/cn";
 import { isComposing } from "@/lib/keys.ts";
 import { charLimit, countOf } from "@/lib/text";
@@ -36,9 +29,9 @@ import { PANEL_COMMIT, PANEL_FOOTER } from "../settings/SettingRow.tsx";
 import { useSetting } from "../settings/settings.ts";
 import { ConflictNotice } from "../sheet/ConflictNotice.tsx";
 import {
-  FIELD,
   FIELD_LABEL,
   GROUP_HEADING,
+  LINE_FIELD,
   SECTION_HEADING,
   HELP as SHEET_HELP,
 } from "../sheet/fields.ts";
@@ -59,6 +52,7 @@ import {
   uiNotReached,
   unchosenSummary,
 } from "./copy.ts";
+import { FamilySelect } from "./FamilySelect.tsx";
 import { MappingList, MappingOutline } from "./MappingList.tsx";
 import { mappingRows, otherNodes } from "./mapping.ts";
 import { NodeLabel, NodesInvolved, OtherNodes } from "./OtherNodes.tsx";
@@ -955,11 +949,7 @@ function Fields({
             aria-describedby={problem !== null || note !== null ? `${nameId}-help` : undefined}
             value={draft.name}
             onChange={(event) => dispatch({ type: "name", name: event.target.value })}
-            className={cn(
-              FIELD,
-              "h-9 max-w-sm py-0 text-ui touch:h-11",
-              problem !== null && "border-ember",
-            )}
+            className={cn(LINE_FIELD, "max-w-sm", problem !== null && "border-ember")}
           />
           {(problem !== null || note !== null) && (
             <InlineStatus
@@ -979,31 +969,16 @@ function Fields({
         </span>
         <div className="grid min-w-0 gap-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Select
+            <FamilySelect
+              labelId={familyId}
               value={draft.family}
               disabled={disabled}
-              onValueChange={(value) => {
-                const family = ART_FAMILIES.find((option) => option === value);
-                if (family !== undefined) dispatch({ type: "family", family });
-              }}
-            >
-              <SelectTrigger aria-labelledby={familyId} placeholder="Family" className="w-40">
-                {FAMILY_NAMES[draft.family]}
-              </SelectTrigger>
-              <SelectContent label="Families">
-                {ART_FAMILIES.map((family: ArtFamily) => (
-                  <SelectItem key={family} value={family}>
-                    {FAMILY_NAMES[family]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              triggerClassName="w-40"
+              onChange={(family) => dispatch({ type: "family", family })}
+            />
             <span className="text-note text-reed">Looks like {FAMILY_NAMES[guess]}</span>
           </div>
-          <p
-            key={draft.family}
-            className="text-pretty text-reed text-ui transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-          >
+          <p key={draft.family} className="text-pretty text-reed text-ui fade-quick">
             {FAMILY_HELP[draft.family]}
           </p>
         </div>

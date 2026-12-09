@@ -7,13 +7,12 @@ import type { Logger } from "../log.ts";
 import { MIGRATIONS } from "./db.ts";
 import {
   decryptSnapshot,
-  ENCRYPTED_FILE,
   encryptSnapshot,
   isTempFile,
-  PORTRAITS_DIR,
   parsePortraitFileName,
   portraitFileName,
   USERS_DIR,
+  userPaths,
   writeEncryptedFile,
 } from "./encrypted-file.ts";
 import { referencedFiles } from "./portraits.ts";
@@ -65,12 +64,11 @@ export async function verifyInstances(options: VerificationOptions): Promise<num
       foreign = true;
       continue;
     }
-    const file = join(usersDir, entry.name, ENCRYPTED_FILE);
+    const { dbFile: file, portraitsDir } = userPaths(dataDir, entry.name);
     // A folder whose first flush never happened holds no file yet.
     if (!existsSync(file)) continue;
     const snapshot = decryptSnapshot(await readFile(file), { key, username: username.data });
     const database = openUserDatabase(snapshot, options.migrationsFolder ?? MIGRATIONS);
-    const portraitsDir = join(usersDir, entry.name, PORTRAITS_DIR);
     try {
       if (!integrityOk(database.client)) {
         throw new VerificationError("A user's database fails its integrity check");

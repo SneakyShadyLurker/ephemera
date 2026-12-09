@@ -4,6 +4,7 @@ export {
   type CastSheet,
   type CastSheetRequest,
   type CastSheetResponse,
+  type CastSheetWrite,
   type CastUpdateRequest,
   type CastUpdateResponse,
   callUsageSchema,
@@ -11,6 +12,7 @@ export {
   castSheetRequestSchema,
   castSheetResponseSchema,
   castSheetSchema,
+  castSheetWriteSchema,
   castUpdateRequestSchema,
   castUpdateResponseSchema,
 } from "./api.ts";

@@ -314,9 +314,7 @@ export function RetentionNote() {
   if (!empty) return null;
   return (
     <div className={SCRIPT_FRAME}>
-      <p className="max-w-empty pb-2 text-pretty text-note text-reed transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0">
-        {RETENTION}
-      </p>
+      <p className="max-w-empty pb-2 text-pretty text-note text-reed change-arrive">{RETENTION}</p>
     </div>
   );
 }
@@ -338,7 +336,7 @@ function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | nu
   useEmptyStoryEdge(chosen);
   const characters = useQuery(charactersQuery);
   return (
-    <div className="grid content-start justify-items-start transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0">
+    <div className="grid content-start justify-items-start change-arrive">
       {character === undefined ? (
         <>
           <Illustration name="empty-chat" className={ART_WIDTH.hero} />

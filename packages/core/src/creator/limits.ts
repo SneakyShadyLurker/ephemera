@@ -1,3 +1,5 @@
+import { PORTRAIT_SIZE } from "../card/limits.ts";
+
 /** Bounds for AI card creation. One owner: server and web read these. */
 export const CREATOR_LIMITS = {
   /** The owner's description of the character or scenario. */
@@ -49,8 +51,8 @@ export const SUBJECT_COUNTS = {
 /** The art batch: always 4 portraits of 1024 x 1536 from ComfyUI. */
 export const CREATOR_ART = {
   count: 4,
-  width: 1024,
-  height: 1536,
+  width: PORTRAIT_SIZE.width,
+  height: PORTRAIT_SIZE.height,
   /** Largest single PNG the art stream carries. */
   imageBytes: 8 * 1024 * 1024,
   /** Largest complete batch, shared by both transports. */

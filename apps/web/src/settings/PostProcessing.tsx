@@ -1,31 +1,31 @@
-import type { PromptProcessingSettings } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { ModelSelect } from "@/components/model-select";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { modelsQuery } from "../api.ts";
+import { POST_PROCESSING_LABELS, type PromptProcessingMode } from "./post-processing-labels.ts";
 import { HINT as HELP, ROW_SELECT, SettingRow } from "./SettingRow.tsx";
-import { useSetting, useUpdateSettings } from "./settings.ts";
+import { useSetting, useUpdateSettings, withModelSetting } from "./settings.ts";
 
-type Mode = PromptProcessingSettings[string];
+type Mode = PromptProcessingMode;
 
 /** Provider role options, least to most restrictive. */
 const MODES: Record<Mode, { label: string; help: string }> = {
   merge: {
-    label: "Merge consecutive roles",
+    label: POST_PROCESSING_LABELS.merge,
     help: "Messages of one role in a row become one.",
   },
   semiStrict: {
-    label: "One system message",
+    label: POST_PROCESSING_LABELS.semiStrict,
     help: "Merged, and every system message after the first is sent as yours.",
   },
   strict: {
-    label: "Strict alternation",
+    label: POST_PROCESSING_LABELS.strict,
     help: "As one system message, and a message of yours always comes before the first reply.",
   },
   single: {
-    label: "Single user message",
+    label: POST_PROCESSING_LABELS.single,
     help: "The whole prompt as one message of yours, each chat turn under its speaker's name.",
   },
 };
@@ -45,12 +45,8 @@ export function PostProcessing() {
     .map((model) => model.id)
     .filter((id) => !(id in promptProcessing));
 
-  const save = (id: string, mode: Mode | null) => {
-    const others = Object.fromEntries(
-      Object.entries(promptProcessing).filter(([key]) => key !== id),
-    );
-    updateSettings({ promptProcessing: mode === null ? others : { ...others, [id]: mode } });
-  };
+  const save = (id: string, mode: Mode | null) =>
+    updateSettings({ promptProcessing: withModelSetting(promptProcessing, id, mode) });
 
   // Rows of the Post-processing group: the list, then adding a model as its last row.
   return (

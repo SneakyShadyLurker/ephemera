@@ -2,8 +2,10 @@ import {
   type CallAccounting,
   callAccountingSchema,
   PRE_CALL_REFUSAL_STATUSES,
+  REQUEST_TIMEOUT,
 } from "@ephemera/core";
 import { z } from "zod";
+import { modelBusyText, modelSignedOutText } from "@/lib/text";
 import { notReached, signedOutNow } from "./signin/signin.ts";
 
 /*
@@ -26,11 +28,11 @@ export function refusedBeforeCall(
 }
 
 /** A model-call route's refusal body (core's `refusalBodySchema`). */
-type RefusalSchema<C extends string> = z.ZodType<{ error: C | "request_timeout" }>;
+type RefusalSchema<C extends string> = z.ZodType<{ error: C | typeof REQUEST_TIMEOUT }>;
 
 /** Why a bounded model call gave nothing: the route's refusal, or what the tab saw of the request. */
 export type CallFailure<C extends string> =
-  | Exclude<C, "request_timeout">
+  | Exclude<C, typeof REQUEST_TIMEOUT>
   | "timeout"
   | "too_large"
   | "invalid"
@@ -45,7 +47,7 @@ function refusalNamed<C extends string>(
   const parsed = refusals.safeParse(body);
   if (!parsed.success) return undefined;
   const { error } = parsed.data;
-  return error === "request_timeout" ? "timeout" : (error as Exclude<C, "request_timeout">);
+  return error === REQUEST_TIMEOUT ? "timeout" : (error as Exclude<C, typeof REQUEST_TIMEOUT>);
 }
 
 /** The reason a status and body say, when the server itself answered. */
@@ -132,10 +134,13 @@ export function sharedCallFailure(
     case "timeout":
       return { words: `the ${model} model took too long`, action: "retry" };
     case "upstream_busy":
-      return { words: `the ${model} model is busy. Try again in a moment`, action: "retry" };
+      return {
+        words: `${modelBusyText(`the ${model} model`)}. Try again in a moment`,
+        action: "retry",
+      };
     case "upstream_signed_out":
       return {
-        words: `the ${model} model's provider has no working sign-in. Check its key or login, then try again`,
+        words: `${modelSignedOutText(`the ${model} model`)}. Check its key or login, then try again`,
         action: "retry",
       };
     case "invalid":

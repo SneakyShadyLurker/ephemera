@@ -65,6 +65,7 @@ import type { UserInstance } from "./persistence/store.ts";
 import { chosenPersona } from "./personas.ts";
 import {
   answerUpdate,
+  COMMON_REFUSAL_STATUSES,
   idParam,
   invalid,
   jsonLimit,
@@ -73,12 +74,13 @@ import {
   type RefusalStatuses,
   refusedBeforeCall,
   removed,
+  requestTimeout,
 } from "./routes.ts";
-import { type StreamContext, streamedResponse, streamSignal } from "./streams.ts";
+import { type StreamContext, streamedJson, streamSignal } from "./streams.ts";
 import { countText } from "./tokens.ts";
 import { refusalBody, type Upstream } from "./upstream.ts";
-import { callRecorder } from "./usage.ts";
-import type { UserEnv } from "./user.ts";
+import { callRecorder, emptyAccounting } from "./usage.ts";
+import { perUserMap, type UserEnv } from "./user.ts";
 
 /*
  * A character's memory (PRINCIPLES.md 1): the notebook and episodes are
@@ -143,7 +145,7 @@ interface Attempt {
 }
 
 /** Answers kept by attempt id, per instance; they live and die with it. */
-const attempts = new WeakMap<UserInstance, Map<string, Attempt>>();
+const attemptsOf = perUserMap<Attempt>();
 
 /**
  * Counts the request `signal` ends with as waiting on the attempt's call. A
@@ -175,17 +177,12 @@ function attemptOnce(
   run: (signal: AbortSignal) => Promise<Outcome>,
   signal: AbortSignal,
 ) {
-  let kept = attempts.get(user);
-  if (kept === undefined) {
-    kept = new Map();
-    attempts.set(user, kept);
-  }
-  const known = kept.get(attempt);
+  const map = attemptsOf(user);
+  const known = map.get(attempt);
   if (known !== undefined) {
     waitOn(known, signal);
     return known.outcome;
   }
-  const map = kept;
   const evict = () => {
     for (const [id, entry] of map) {
       if (map.size <= KEPT_ATTEMPTS) break;
@@ -207,15 +204,15 @@ function attemptOnce(
 
 /** An attempt already running or kept, without starting one; the request `signal` ends with waits on it. */
 function joinAttempt(user: UserInstance, attempt: string, signal: AbortSignal) {
-  const entry = attempts.get(user)?.get(attempt);
+  const entry = attemptsOf(user).get(attempt);
   if (entry !== undefined) waitOn(entry, signal);
   return entry?.outcome;
 }
 
 /** Drops a kept attempt whose memory no longer stands, so a retry calls again. */
 function dropAttempt(user: UserInstance, attempt: string, outcome: Promise<Outcome>) {
-  const kept = attempts.get(user);
-  if (kept?.get(attempt)?.outcome === outcome) kept.delete(attempt);
+  const kept = attemptsOf(user);
+  if (kept.get(attempt)?.outcome === outcome) kept.delete(attempt);
 }
 
 /**
@@ -223,19 +220,14 @@ function dropAttempt(user: UserInstance, attempt: string, outcome: Promise<Outco
  * reads the notebook only once the one before it wrote, so one rewrite
  * never overwrites another. Operational state, no content.
  */
-const queues = new WeakMap<UserInstance, Map<string, Promise<unknown>>>();
+const queuesOf = perUserMap<Promise<unknown>>();
 
 /**
  * A place in the character's queue: `ready` settles once every earlier call
  * for it finished, and `leave` lets the next one in once this one did.
  */
 function queueFor(user: UserInstance, characterId: string) {
-  let tails = queues.get(user);
-  if (tails === undefined) {
-    tails = new Map();
-    queues.set(user, tails);
-  }
-  const map = tails;
+  const map = queuesOf(user);
   const previous = map.get(characterId);
   const ready = previous ?? Promise.resolve();
   const left = Promise.withResolvers<void>();
@@ -249,11 +241,8 @@ function queueFor(user: UserInstance, characterId: string) {
 
 /** The status of each refusal before a remember call. */
 const REMEMBER_STATUSES = {
+  ...COMMON_REFUSAL_STATUSES,
   memory_off: 409,
-  context_window_unknown: 409,
-  prompt_too_long: 422,
-  upstream_busy: 409,
-  upstream_signed_out: 409,
   too_many_memories: 409,
   too_many_chat_memories: 409,
   memory_failed: 409,
@@ -261,37 +250,44 @@ const REMEMBER_STATUSES = {
 
 /** The status of each refusal before an opening call. */
 const OPENING_STATUSES = {
+  ...COMMON_REFUSAL_STATUSES,
   memory_off: 409,
-  context_window_unknown: 409,
-  prompt_too_long: 422,
-  upstream_busy: 409,
-  upstream_signed_out: 409,
   nothing_to_remember: 409,
   memory_failed: 409,
 } as const satisfies RefusalStatuses<OpeningRefusal>;
 
+/** Pre-call / boundary refusal classes logged by `streamedRefusal` (model-call failures already logged by `objectCall`). */
+const LOGGED_STREAM_REFUSALS = new Set([
+  "memory_off",
+  "too_many_memories",
+  "too_many_chat_memories",
+  "context_window_unknown",
+  "prompt_too_long",
+  "nothing_to_remember",
+]);
+
 /**
- * Writes a call's refusal into its streamed answer: the deadline as
- * `request_timeout`, a busy provider with its wait; the owner's switch and a
- * full book are logged.
+ * Formats a call's refusal for its streamed answer: the deadline as
+ * `request_timeout`, a busy provider with its wait; pre-call refusals are logged.
  */
-function writeRefusal(
-  write: (text: string) => void,
+function streamedRefusal(
   log: Logger,
+  operation: "memory.remember" | "memory.opening",
   model: string,
   refused: { error: string; retryAfterS?: number | undefined },
   accounting?: CallAccounting,
 ) {
   const { error } = refused;
-  if (error === "memory_off" || error === "too_many_memories") {
+  if (error === "prompt_too_long") {
+    log.warn({ event: operation, model, errorClass: error });
+  }
+  if (LOGGED_STREAM_REFUSALS.has(error)) {
     log.warn({ event: "memory.refused", model, errorClass: error });
   }
-  write(
-    JSON.stringify({
-      ...refusalBody(refused),
-      ...(accounting === undefined ? {} : { accounting }),
-    }),
-  );
+  return {
+    ...refusalBody(refused),
+    ...(accounting === undefined ? {} : { accounting }),
+  };
 }
 
 /** A memory call's canon, fitted to its target's window as the target's model counts. */
@@ -329,18 +325,14 @@ const awaitTurn = async (ready: Promise<unknown>, signal: AbortSignal) =>
  * instance: a memory call that saw another count before it writes nothing.
  * Operational state, no content; it lives and dies with the instance.
  */
-const generations = new WeakMap<UserInstance, Map<string, number>>();
+const generationsOf = perUserMap<number>();
 
 const generationOf = (user: UserInstance, characterId: string) =>
-  generations.get(user)?.get(characterId) ?? 0;
+  generationsOf(user).get(characterId) ?? 0;
 
 function advanceGeneration(user: UserInstance, characterId: string) {
-  let counts = generations.get(user);
-  if (counts === undefined) {
-    counts = new Map();
-    generations.set(user, counts);
-  }
-  counts.set(characterId, generationOf(user, characterId) + 1);
+  const counts = generationsOf(user);
+  counts.set(characterId, (counts.get(characterId) ?? 0) + 1);
 }
 
 /** A character's memory as the screen reads it: the notebook row (null while it has none) and the book. */
@@ -410,10 +402,7 @@ export function createMemoryApi(deps: MemoryDeps) {
         turns,
       });
     const canon = builtCanon(() => canonOf(request.turns));
-    if (!canon.ok) {
-      log.warn({ event: "memory.remember", model, errorClass: "prompt_too_long" });
-      return { ok: false, error: "prompt_too_long" };
-    }
+    if (!canon.ok) return { ok: false, error: "prompt_too_long" };
     const transcript = transcriptLines(request.turns, names);
     // A window too small for a full notebook tells the call the notebook's room.
     const notebookChars = notebookRoom(call.window);
@@ -431,10 +420,7 @@ export function createMemoryApi(deps: MemoryDeps) {
       room: notebookChars,
     });
     const room = roomFor(call, [instructions, message]);
-    if (room === null) {
-      log.warn({ event: "memory.remember", model, errorClass: "prompt_too_long" });
-      return { ok: false, error: "prompt_too_long" };
-    }
+    if (room === null) return { ok: false, error: "prompt_too_long" };
 
     // The model phase runs on the attempt's signal, not this request's (attemptOnce).
     const recorder = callRecorder();
@@ -614,10 +600,7 @@ export function createMemoryApi(deps: MemoryDeps) {
         turns: [],
       }),
     );
-    if (!canon.ok) {
-      log.warn({ event: "memory.opening", model, errorClass: "prompt_too_long" });
-      return { ok: false, error: "prompt_too_long" };
-    }
+    if (!canon.ok) return { ok: false, error: "prompt_too_long" };
     const instructions = openingInstructions(names);
     const message = openingMessage({
       canon: canon.canon,
@@ -626,10 +609,7 @@ export function createMemoryApi(deps: MemoryDeps) {
       episodes: storyBefore(book, call.window),
     });
     const room = roomFor(call, [instructions, message]);
-    if (room === null) {
-      log.warn({ event: "memory.opening", model, errorClass: "prompt_too_long" });
-      return { ok: false, error: "prompt_too_long" };
-    }
+    if (room === null) return { ok: false, error: "prompt_too_long" };
     const recorder = callRecorder();
     const work = async (): Promise<OpeningResponse | OpeningRefused> => {
       const written = await objectCall(call, {
@@ -726,16 +706,12 @@ export function createMemoryApi(deps: MemoryDeps) {
     cancelled: AbortController,
     attemptOutcome: () => Promise<Outcome> | undefined = () => outcome,
   ): Response {
-    return streamedResponse(
+    return streamedJson(
       c,
-      {
-        contentType: "application/json",
-        cancelled,
-        failure: { log, event: "memory.remember.error", code: "memory_failed" },
-      },
-      async (write) => {
+      { cancelled, failure: { log, event: "memory.remember.error", code: "memory_failed" } },
+      async () => {
         let settled = await outcome;
-        const accounting = settled.accounting ?? { calls: [], truncated: false };
+        const accounting = settled.accounting ?? emptyAccounting();
         // A kept memory gone since is not replayed: the attempt goes, a retry calls again.
         if (settled.ok) {
           const written = standing(request, settled.written, user);
@@ -748,10 +724,9 @@ export function createMemoryApi(deps: MemoryDeps) {
         }
         if (settled.ok) {
           const answer = answerOf(request, settled.written, user.stores);
-          write(JSON.stringify({ ...answer, accounting }));
-          return;
+          return { ...answer, accounting };
         }
-        writeRefusal(write, log, request.model, settled, accounting);
+        return streamedRefusal(log, "memory.remember", request.model, settled, accounting);
       },
     );
   }
@@ -825,24 +800,19 @@ export function createMemoryApi(deps: MemoryDeps) {
             request.model,
             prepared.error,
             OPENING_STATUSES,
+            "memory.opening",
           );
         }
         // As a memory call's model phase: 200 at once, then the opening or the refusal as JSON.
-        return streamedResponse(
+        return streamedJson(
           c,
-          {
-            contentType: "application/json",
-            cancelled,
-            failure: { log, event: "memory.opening.error", code: "memory_failed" },
-          },
-          async (write) => {
+          { cancelled, failure: { log, event: "memory.opening.error", code: "memory_failed" } },
+          async () => {
             const outcome = await prepared.run();
             const { accounting, ...body } = outcome;
             if (!("ok" in body))
-              return write(
-                JSON.stringify({ ...body, ...(accounting === undefined ? {} : { accounting }) }),
-              );
-            writeRefusal(write, log, request.model, body, accounting);
+              return { ...body, ...(accounting === undefined ? {} : { accounting }) };
+            return streamedRefusal(log, "memory.opening", request.model, body, accounting);
           },
         );
       },
@@ -878,18 +848,24 @@ export function createMemoryApi(deps: MemoryDeps) {
               }),
             signal,
           );
+        const resolveOrStart = async (): Promise<
+          { ok: true; outcome: Promise<Outcome> } | Refused
+        > => {
+          const joined = joinAttempt(user, request.attempt, signal);
+          if (joined !== undefined) return { ok: true, outcome: joined };
+          const prepared = await prepare(request, generation, signal, user);
+          if (!prepared.ok) return prepared;
+          return { ok: true, outcome: start(prepared) };
+        };
         if (place.waiting) {
           // Send headers and keepalives while queued, before reading the previous call's notebook.
           let original: Promise<Outcome> | undefined;
           const waiting = (async (): Promise<Outcome> => {
             try {
               if (!(await awaitTurn(place.ready, signal))) return { ok: false, error: "aborted" };
-              original = joinAttempt(user, request.attempt, signal);
-              if (original === undefined) {
-                const prepared = await prepare(request, generation, signal, user);
-                if (!prepared.ok) return prepared;
-                original = start(prepared);
-              }
+              const resolved = await resolveOrStart();
+              if (!resolved.ok) return resolved;
+              original = resolved.outcome;
               return await original;
             } finally {
               place.leave();
@@ -900,24 +876,22 @@ export function createMemoryApi(deps: MemoryDeps) {
         try {
           if (!(await awaitTurn(place.ready, signal))) {
             place.leave();
-            return c.json({ error: "request_timeout" as const }, 408);
+            return requestTimeout(c);
           }
-          outcome = joinAttempt(user, request.attempt, signal);
-          if (outcome === undefined) {
-            const prepared = await prepare(request, generation, signal, user);
-            if (!prepared.ok) {
-              place.leave();
-              return refusedBeforeCall(
-                c,
-                log,
-                "memory.refused",
-                request.model,
-                prepared.error,
-                REMEMBER_STATUSES,
-              );
-            }
-            outcome = start(prepared);
+          const resolved = await resolveOrStart();
+          if (!resolved.ok) {
+            place.leave();
+            return refusedBeforeCall(
+              c,
+              log,
+              "memory.refused",
+              request.model,
+              resolved.error,
+              REMEMBER_STATUSES,
+              "memory.remember",
+            );
           }
+          outcome = resolved.outcome;
         } catch (error) {
           place.leave();
           throw error;

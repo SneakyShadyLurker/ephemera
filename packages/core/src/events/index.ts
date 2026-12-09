@@ -6,6 +6,7 @@ export {
   eventFieldsSchema,
   eventLimitSchema,
   eventPatchRequestSchema,
+  eventPatchSchema,
   type StoredEvent,
   storedEventSchema,
 } from "./event.ts";

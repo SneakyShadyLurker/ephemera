@@ -1,3 +1,4 @@
+import { collapseLines } from "@ephemera/core";
 import { Link, useBlocker, useRouterState } from "@tanstack/react-router";
 import { createContext, type ReactNode, use, useEffect, useId, useRef, useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
@@ -9,11 +10,13 @@ import {
   HeaderTitle,
   PHONE_TOOLBAR,
 } from "@/app/Header.tsx";
+import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { SCROLL_GUTTERS } from "@/app/Screen.tsx";
 import { CheckIcon, SavingIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { isComposing } from "@/lib/keys.ts";
 import { useSignedIn } from "../signin/hooks.ts";
 import { identity } from "../signin/identity.ts";
 import { SignInSheetRow } from "../signin/SignInSlots.tsx";
@@ -157,7 +160,7 @@ export function SaveState({
       <span
         key={status.kind}
         className={cn(
-          "flex min-w-0 items-center gap-1 whitespace-nowrap text-meta transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0",
+          "flex min-w-0 items-center gap-1 whitespace-nowrap text-meta fade-quick",
           failure ? "text-ember" : "text-reed",
           // A quick save never says Saving: the word shows only once the save lasts.
           status.kind === "saving" && "lamplight-late",
@@ -255,17 +258,22 @@ export function SheetHeader({
 /** A failed sheet action (duplicate, delete), said once in words. */
 export function SheetNotice({ notice, onDismiss }: { notice: string; onDismiss: () => void }) {
   return (
-    <div role="alert" className="flex items-center gap-3 text-ember text-note arrive">
-      <p className="flex-1">{notice}</p>
-      <Button size="text" onClick={onDismiss}>
-        Dismiss
-      </Button>
-    </div>
+    <InlineStatus
+      tone="error"
+      className="arrive"
+      actions={
+        <Button size="text" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      }
+    >
+      {notice}
+    </InlineStatus>
   );
 }
 
 /** What one autosave tells a leave guard: its state, and how to save what is left before leaving. */
-interface GuardedSaving {
+export interface GuardedSaving {
   status: SaveStatus;
   hasUnsaved: () => boolean;
   flush: () => Promise<boolean>;
@@ -339,6 +347,29 @@ export function screenSaving(parts: readonly ScopedSaving[]): ScreenSaving | nul
 }
 
 /**
+ * Aggregates several `GuardedSaving` instances into one leave guard: flushes
+ * every unsaved part in parallel and surfaces the first stuck part's status.
+ */
+export function combineGuardedSaving<Part extends GuardedSaving>(
+  parts: readonly Part[],
+): { guard: GuardedSaving; stuck: Part | undefined } {
+  const stuck = unsavedPart(parts);
+  return {
+    stuck,
+    guard: {
+      status: stuck?.status ?? SAVED,
+      hasUnsaved: () => parts.some((part) => part.hasUnsaved()),
+      flush: async () => {
+        const flushed = await Promise.all(
+          parts.filter((part) => part.hasUnsaved()).map((part) => part.flush()),
+        );
+        return flushed.every(Boolean);
+      },
+    },
+  };
+}
+
+/**
  * A screen's one leave guard over every autosave reporting to it (wrap them
  * in `LeaveGuardScope` with the returned report): leaving saves them all
  * first, and asks once, in the words of the first that could not be saved.
@@ -357,17 +388,7 @@ export function useLeaveGuardScope(): [ReportSaving, ReactNode, ScreenSaving | n
       }),
   );
   const list = [...parts.values()];
-  const stuck = unsavedPart(list);
-  const guard: GuardedSaving = {
-    status: stuck?.status ?? SAVED,
-    hasUnsaved: () => list.some((part) => part.hasUnsaved()),
-    flush: async () => {
-      const flushed = await Promise.all(
-        list.filter((part) => part.hasUnsaved()).map((part) => part.flush()),
-      );
-      return flushed.every(Boolean);
-    },
-  };
+  const { guard, stuck } = combineGuardedSaving(list);
   const prompt = useLeavePrompt(
     guard,
     () => {},
@@ -554,8 +575,10 @@ export function NameField({
       maxLength={maxLength}
       readOnly={readOnly}
       aria-readonly={readOnly || undefined}
-      onKeyDown={(event) => event.key === "Enter" && event.preventDefault()}
-      onChange={(event) => onChange(event.target.value.replace(/[\r\n]+/g, " "))}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !isComposing(event)) event.preventDefault();
+      }}
+      onChange={(event) => onChange(collapseLines(event.target.value))}
       className={cn(
         TITLE_FIELD,
         // On touch its 36px line sits near the middle of the 44px target.
@@ -564,6 +587,18 @@ export function NameField({
     />
   );
 }
+
+/**
+ * Shared TanStack Query policy for mounted sheet observers: the route loader
+ * fetches fresh data before arrival, while mounted observers stay warm until
+ * invalidated or refreshed on window focus / reconnect (ARCHITECTURE.md).
+ */
+export const SHEET_QUERY_OPTIONS = {
+  staleTime: Number.POSITIVE_INFINITY,
+  refetchOnMount: false,
+  refetchOnWindowFocus: "always",
+  refetchOnReconnect: "always",
+} as const;
 
 /**
  * What a sheet screen shows for the entity `id`. Its route loads a fresh copy

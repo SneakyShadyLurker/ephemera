@@ -6,7 +6,6 @@ import { MoreButton } from "@/components/more-button.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { useChat } from "../chat/session.ts";
-import { useCreatorWriting } from "../creator/writing.ts";
 import { ChunkLoadError } from "./chunk-error.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { useFormFactor } from "./form-factor.ts";
@@ -18,13 +17,14 @@ import {
   HeaderTitle,
   PHONE_TOOLBAR,
 } from "./Header.tsx";
+import { useBackgroundInFlight } from "./in-flight.ts";
 import { setNavOpen } from "./ui.ts";
 
 /** Whether anything is being written now (a chat reply, a card or its art): the mark's drip quickens then. */
 export function useInFlight(): boolean {
   const reply = useChat((state) => state.generating);
-  const creating = useCreatorWriting();
-  return reply || creating;
+  const background = useBackgroundInFlight();
+  return reply || background;
 }
 
 /*
@@ -57,6 +57,8 @@ export const BROWSE_GRID =
   "grid grid-cols-2 gap-x-3.5 gap-y-6 tablet:grid-cols-[repeat(auto-fill,minmax(clamp(10.25rem,15cqi,17rem),1fr))] tablet:gap-x-6 tablet:gap-y-8";
 /** One quiet page column: an empty gallery. */
 export const PAGE_FRAME = "mx-auto w-full max-w-page px-5 tablet:px-6";
+/** Wide list screens (Lorebooks, Presets) whose header shares the list's frame. */
+export const WIDE_FRAME = "mx-auto w-full max-w-wide px-5 tablet:px-8";
 /**
  * Settings: its index, the index's gap and a measure-wide panel, centred as
  * one block (the character sheet's indexed frame, with the panel at the measure).

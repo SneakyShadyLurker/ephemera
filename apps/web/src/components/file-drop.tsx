@@ -1,4 +1,4 @@
-import { type DragEvent, useState } from "react";
+import { type DragEvent, type Ref, useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { ImportIcon } from "@/components/icons";
 
@@ -36,6 +36,33 @@ export function useFileDrop(onFiles: (files: File[]) => void) {
         },
       };
   return { dragging, dropTarget };
+}
+
+/** Hidden multi-file picker input triggered by an Import button, reset after each selection. */
+export function FileImportInput({
+  ref,
+  accept,
+  onFiles,
+}: {
+  ref: Ref<HTMLInputElement>;
+  accept: string;
+  onFiles: (files: File[]) => void;
+}) {
+  return (
+    <input
+      ref={ref}
+      type="file"
+      accept={accept}
+      multiple
+      className="hidden"
+      aria-hidden="true"
+      tabIndex={-1}
+      onChange={(event) => {
+        onFiles([...(event.currentTarget.files ?? [])]);
+        event.currentTarget.value = "";
+      }}
+    />
+  );
 }
 
 /**

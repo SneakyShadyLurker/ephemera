@@ -127,3 +127,8 @@ export const EXPLANATION = HELP;
 export const SHEET_GRID = "tablet:grid tablet:grid-cols-[7rem_minmax(0,40rem)] tablet:gap-x-6";
 /** The memory screen's: the same, with a margin wide enough on desktop for its longer labels on one line. */
 export const NOTEBOOK_GRID = `${SHEET_GRID} desktop:grid-cols-[10.5rem_minmax(0,1fr)]`;
+/** Sticky footer row aligned to a sheet's field column (conflict notice, sign-in notice). */
+export const SHEET_STICKY_FOOTER = `${SHEET_GRID} sticky bottom-3 z-(--z-raised) tablet:bottom-6`;
+/** Two-column control rows in standalone request composers (Create, Collection rework). */
+export const CONTROL_ROWS =
+  "grid w-full grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5";

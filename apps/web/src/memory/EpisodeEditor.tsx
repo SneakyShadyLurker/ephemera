@@ -1,5 +1,6 @@
 import {
   type CharacterMemory,
+  collapseLines,
   episodeFieldsSchema,
   MEMORY_LIMITS,
   type StoredEpisode,
@@ -397,7 +398,7 @@ function EpisodeDialog({
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !isComposing(event)) event.preventDefault();
               }}
-              onChange={(event) => edit({ name: event.target.value.replace(/[\r\n]+/g, " ") })}
+              onChange={(event) => edit({ name: collapseLines(event.target.value) })}
               className={cn(FIELD, "font-semibold font-story text-lead")}
             />
           </div>

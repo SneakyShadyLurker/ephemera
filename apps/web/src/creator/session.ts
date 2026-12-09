@@ -1,5 +1,5 @@
-import { flushSync } from "react-dom";
 import { useStore } from "zustand";
+import { clearOnPageHide } from "@/lib/pagehide.ts";
 import { createCharacter } from "../characters/queries.ts";
 import { signIn } from "../signin/signin.ts";
 import { artSessionDeps } from "./art-session-deps.ts";
@@ -26,6 +26,4 @@ signIn.onRenewed(() => creatorStore.getState().resume(), "resume");
 
 // `pagehide` empties the session synchronously, DOM included, so the back/forward cache cannot
 // restore a description, a card or a portrait. A reload or a closed tab loses the memory anyway.
-window.addEventListener("pagehide", () => {
-  flushSync(() => creatorStore.getState().clear());
-});
+clearOnPageHide(() => creatorStore.getState().clear());

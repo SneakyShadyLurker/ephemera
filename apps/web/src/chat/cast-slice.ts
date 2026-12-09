@@ -34,7 +34,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type { CastFailure, CastSheetOutcome, CastUpdateOutcome } from "../cast/queries.ts";
 import { shownReply } from "./shown-reply.ts";
 import type { AssistantMessage, ChatMessage } from "./store.ts";
-import { type UsageHandle, unknownEnd } from "./usage.ts";
+import { boundedTracker, type UsageHandle } from "./usage.ts";
 
 /*
  * The cast register (PRINCIPLES.md 1): a snapshot per reply of
@@ -1011,21 +1011,15 @@ export function createCastSlice(
       (!progress.multibatch || contextValid(progress));
     runningValid = valid;
     const ask = async (body: CastUpdateRequest) => {
-      const accounting = host.trackUsage?.("cast.update", model, start.generation);
-      let received = false;
-      const outcome = await deps
-        .update(body, controller.signal, (receipt) => {
-          received = true;
-          accounting?.receive(receipt);
-        })
-        .catch((): CastUpdateOutcome => ({ ok: false, reason: "unreachable" }));
-      accounting?.finish(
-        unknownEnd(outcome, {
-          received,
-          aborted: controller.signal.aborted,
-          failed: "cast_failed",
-        }),
+      const tracker = boundedTracker(
+        host.trackUsage?.("cast.update", model, start.generation),
+        controller.signal,
+        "cast_failed",
       );
+      const outcome = await deps
+        .update(body, controller.signal, tracker.onReceipt)
+        .catch((): CastUpdateOutcome => ({ ok: false, reason: "unreachable" }));
+      tracker.finish(outcome);
       return outcome;
     };
     try {
@@ -1272,29 +1266,21 @@ export function createCastSlice(
       sheetFor = undefined;
       patchCast({ sheetStatus: "failed" });
     };
-    const accounting = host.trackUsage?.("cast.sheet", model, null);
-    let received = false;
+    const tracker = boundedTracker(
+      host.trackUsage?.("cast.sheet", model, null),
+      controller.signal,
+      "cast_failed",
+    );
     const outcome = await deps
       .sheet(
         characterId,
         { model, ...(reasoning === null ? {} : { reasoning }) },
         controller.signal,
-        (receipt) => {
-          received = true;
-          accounting?.receive(receipt);
-        },
+        tracker.onReceipt,
       )
       .catch((): CastSheetOutcome => ({ ok: false, reason: "unreachable" }));
-    accounting?.finish(
-      // An answer without a sheet counts as no call.
-      outcome.ok && outcome.sheet === null
-        ? undefined
-        : unknownEnd(outcome, {
-            received,
-            aborted: controller.signal.aborted,
-            failed: "cast_failed",
-          }),
-    );
+    // An answer without a sheet counts as no call.
+    tracker.finish(outcome, outcome.ok && outcome.sheet === null);
     // Cleared, another character, or another request since: it is not this chat's.
     if (
       sheetFor?.controller !== controller ||

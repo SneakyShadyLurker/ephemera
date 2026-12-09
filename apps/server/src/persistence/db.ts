@@ -1,8 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { eq, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
+import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
 import * as schema from "./schema.ts";
 
 export const MIGRATIONS = join(import.meta.dirname, "../../drizzle");
@@ -40,13 +42,39 @@ export function ownerOnly(path: string, mode: number) {
 }
 
 /**
+ * Creates `dir` owner-only (0700) and repairs its mode if it already existed.
+ * When `parent` and `created` are supplied, records `parent` if `dir` was created.
+ */
+export function ensureOwnerDir(dir: string, parent?: string, created?: string[]) {
+  if (mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined && parent !== undefined) {
+    created?.push(parent);
+  }
+  ownerOnly(dir, 0o700);
+}
+
+/**
  * Creates the data directory owner-only (0700), or repairs one that existed (a
  * bind mount, an earlier checkout): mkdir's mode applies only to a directory it
  * creates. Run at startup, before anything is read from or written to it.
  */
 export function prepareDataDirectory(dataDir: string) {
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  ownerOnly(dataDir, 0o700);
+  ensureOwnerDir(dataDir);
+}
+
+/** Whether a row matching `column = value` exists in `table`. */
+export function rowExists<T>(db: Db, table: SQLiteTable, column: SQLiteColumn, value: T): boolean {
+  return db.select({ match: column }).from(table).where(eq(column, value)).get() !== undefined;
+}
+
+/** Deletes rows matching `column = value` and returns whether at least one row was deleted. */
+export function deleteBy<T>(db: Db, table: SQLiteTable, column: SQLiteColumn, value: T): boolean {
+  return db.delete(table).where(eq(column, value)).returning({ id: column }).all().length > 0;
+}
+
+/** Counts rows in `table`, optionally filtered by `where`. */
+export function countRows(db: Db, table: SQLiteTable, where?: SQL): number {
+  const query = db.select({ count: sql<number>`count(*)` }).from(table);
+  return (where === undefined ? query : query.where(where)).get()?.count ?? 0;
 }
 
 /**

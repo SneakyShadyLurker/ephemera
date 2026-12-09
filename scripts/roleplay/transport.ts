@@ -1,7 +1,9 @@
 import { countMessage, PRIMING } from "../../apps/server/src/tokens.ts";
 import { upstreamSettings } from "../../apps/server/src/upstream.ts";
 import { reportedUsage } from "../../apps/server/src/usage.ts";
-import { REASONING_EFFORTS } from "../../packages/core/src/preset/sampler.ts";
+import { MODEL_ID_MAX_LENGTH } from "../../packages/core/src/chat.ts";
+import { isRecord } from "../../packages/core/src/json.ts";
+import { REASONING_EFFORTS, SAMPLER_RANGES } from "../../packages/core/src/preset/sampler.ts";
 import type { CallSettings } from "../../packages/core/src/prompt/inspect.ts";
 
 /*
@@ -32,6 +34,37 @@ export interface RunOptions {
   deadlineMs: number;
   outputCap: number;
   settings: CallSettings;
+}
+
+/** Shared defaults for evaluation CLI runs; scripts override `maxCalls`, `outputCap`, `settings` and `fixtures`. */
+export const DEFAULT_RUN_OPTIONS: Omit<RunOptions, "maxCalls" | "outputCap" | "settings"> = {
+  live: false,
+  spread: false,
+  model: "",
+  repetitions: 2,
+  timeoutMs: 75000,
+  deadlineMs: 1800000,
+};
+
+export interface RunDependencies {
+  env?: Record<string, string | undefined>;
+  fetch?: ComparisonFetch;
+}
+
+/** Shared header fields of a machine evaluation report v1. */
+export function reportBase(options: RunOptions, plannedCalls: number) {
+  return {
+    version: 1 as const,
+    mode: options.live ? ("live" as const) : ("offline" as const),
+    plannedCalls,
+    repetitions: options.repetitions,
+    maxCalls: options.maxCalls,
+    requestTimeoutMs: options.timeoutMs,
+    deadlineMs: options.deadlineMs,
+    outputCap: options.outputCap,
+    sampler: options.settings,
+    cacheKeys: options.spread ? ("per_call" as const) : ("per_fixture" as const),
+  };
 }
 export class Refusal extends Error {
   readonly code: string;
@@ -76,7 +109,10 @@ export function parseFlags<T extends RunOptions>(
     };
     switch (flag) {
       case "--model":
-        if (!/^[a-zA-Z0-9._/-]{1,200}$/.test(value)) throw new Refusal("invalid_model");
+        // Intentionally excludes `:` so benchmarks cannot pass provider-routing suffixes.
+        if (value.length > MODEL_ID_MAX_LENGTH || !/^[a-zA-Z0-9._/-]+$/.test(value)) {
+          throw new Refusal("invalid_model");
+        }
         options.model = value;
         break;
       case "--repetitions":
@@ -99,12 +135,20 @@ export function parseFlags<T extends RunOptions>(
         break;
       }
       case "--temperature":
-        if (!Number.isFinite(number) || number < 0 || number > 2)
+        if (
+          !Number.isFinite(number) ||
+          number < SAMPLER_RANGES.temperature.min ||
+          number > SAMPLER_RANGES.temperature.max
+        )
           throw new Refusal("invalid_bounds");
         options.settings.temperature = number;
         break;
       case "--top-p":
-        if (!Number.isFinite(number) || number <= 0 || number > 1)
+        if (
+          !Number.isFinite(number) ||
+          number <= SAMPLER_RANGES.topP.min ||
+          number > SAMPLER_RANGES.topP.max
+        )
           throw new Refusal("invalid_bounds");
         options.settings.topP = number;
         break;
@@ -140,10 +184,7 @@ export interface Observation {
   status?: number;
   checks?: Record<string, boolean>;
 }
-const object = (value: unknown): Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const object = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
 
 /** Raw presence is essential: SDK-normalized zeroes are not usage evidence. */
 export function numericUsage(raw: unknown): Usage {
@@ -225,7 +266,7 @@ export function upstreamEndpoint(
       endpoint.hash
     )
       throw new Refusal("invalid_upstream_url");
-    endpoint.pathname = `${endpoint.pathname.replace(/\/$/, "")}/chat/completions`;
+    endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/chat/completions`;
     return { endpoint, apiKey };
   } catch (error) {
     return { code: error instanceof Refusal ? error.code : "invalid_upstream_url" };

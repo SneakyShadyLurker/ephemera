@@ -11,6 +11,15 @@ import { EXPLANATION } from "@/sheet/fields.ts";
  * kept, changed and left out. Names and codes only, never the file's text.
  */
 
+/** Quiet arrival tag shown on list rows imported in the current visit. */
+export function ImportedBadge() {
+  return (
+    <span className="shrink-0 rounded-sm bg-surface-selected px-1.5 text-ink text-meta change-arrive">
+      Imported
+    </span>
+  );
+}
+
 /** One file's line: why it was not imported, or `summary` and the report behind Show details. */
 export function ImportReportLine({
   outcome,
@@ -58,7 +67,7 @@ export function ImportReportLine({
         </Button>
       </div>
       <Unfold show={details}>
-        <div className="grid gap-3 border-rush border-l pl-4 text-ui transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0">
+        <div className="grid gap-3 border-rush border-l pl-4 text-ui fade-quick">
           <ReportGroups report={report} />
         </div>
       </Unfold>

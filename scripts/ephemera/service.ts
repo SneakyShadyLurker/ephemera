@@ -4,10 +4,28 @@
  * running.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  type WriteFileOptions,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { PROXY_KEY_HEADER } from "../../apps/server/src/boundary.ts";
-import { DEFAULT_DATA_DIR, type Env, HOME_DIR, localAccess, ROOT, STATE_DIR } from "./env.ts";
+import { DEFAULT_HOST } from "../../apps/server/src/config.ts";
+import { HEALTH_PATH } from "../../apps/server/src/paths.ts";
+import {
+  DEFAULT_DATA_DIR,
+  type Env,
+  HOME_DIR,
+  type LocalAccess,
+  localAccess,
+  ROOT,
+  STATE_DIR,
+} from "./env.ts";
 
 export const SERVER_ENTRY = join(ROOT, "apps/server/src/index.ts");
 export const SERVE_ENTRY = join(ROOT, "scripts/ephemera/serve.ts");
@@ -64,6 +82,18 @@ export function readJson<T>(path: string): T | undefined {
   }
 }
 
+export function writeJson(path: string, value: unknown, options?: WriteFileOptions): void {
+  writeFileSync(path, `${JSON.stringify(value)}\n`, options);
+}
+
+/** The URL the running Ephemera listens on: the gateway origin in local mode, else the server's own address. */
+export function listenUrl(
+  access: LocalAccess | undefined,
+  config: { host: string; port: number },
+): string {
+  return access?.origin ?? `http://${config.host}:${config.port}`;
+}
+
 /** The revision the served build was made at. */
 export function builtRevision(): string | undefined {
   if (!existsSync(join(STATIC_DIR, "index.html"))) return undefined;
@@ -88,7 +118,7 @@ export function buildCommand(): string[] {
 
 /** Records the staged build's revision once it is complete. */
 export function stageBuild(revision: string): void {
-  writeFileSync(STAGED_FILE, `${JSON.stringify({ revision })}\n`);
+  writeJson(STAGED_FILE, { revision });
 }
 
 /** Puts the staged build in the served one's place; only while the server is stopped. */
@@ -99,7 +129,7 @@ export function installStagedBuild(): void {
   }
   rmSync(STATIC_DIR, { recursive: true, force: true });
   renameSync(STAGING_DIR, STATIC_DIR);
-  writeFileSync(BUILD_FILE, `${JSON.stringify(staged)}\n`);
+  writeJson(BUILD_FILE, staged);
   rmSync(STAGED_FILE, { force: true });
 }
 
@@ -124,7 +154,7 @@ export function runEnv(env: Env): Env {
     EPHEMERA_DATA_DIR: dataDir(env),
     EPHEMERA_STATIC_DIR: STATIC_DIR,
     ...(revision !== undefined && { EPHEMERA_BUILD_REVISION: revision }),
-    ...(access && { EPHEMERA_ORIGIN: access.origin, EPHEMERA_HOST: "127.0.0.1" }),
+    ...(access && { EPHEMERA_ORIGIN: access.origin, EPHEMERA_HOST: DEFAULT_HOST }),
   };
 }
 
@@ -177,7 +207,7 @@ export function running(): RunState | undefined {
 /** Whether the server answers its health route, through the gateway when there is one. */
 export async function healthy(state: RunState, proxyKey: string): Promise<boolean> {
   try {
-    const response = await fetch(`${state.url}/api/health`, {
+    const response = await fetch(`${state.url}${HEALTH_PATH}`, {
       headers: state.local ? {} : { [PROXY_KEY_HEADER]: proxyKey },
       // Loopback never goes through the shell's HTTP_PROXY.
       proxy: false,
@@ -194,7 +224,7 @@ export async function healthy(state: RunState, proxyKey: string): Promise<boolea
 export async function portTaken(port: number): Promise<boolean> {
   try {
     const socket = await Bun.connect({
-      hostname: "127.0.0.1",
+      hostname: DEFAULT_HOST,
       port,
       socket: { data() {}, error() {} },
     });
@@ -204,8 +234,6 @@ export async function portTaken(port: number): Promise<boolean> {
     return false;
   }
 }
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Waits until the started server answers, or its process ends, or the time
@@ -221,7 +249,7 @@ export async function waitUntilReady(
     const state = readJson<RunState>(RUN_FILE);
     if (state?.pid === pid && (await healthy(state, proxyKey))) return state;
     if (!alive(pid)) return undefined;
-    await sleep(250);
+    await Bun.sleep(250);
   }
   return undefined;
 }
@@ -240,7 +268,7 @@ export async function stopServer(state: RunState, timeoutMs = 30_000): Promise<S
   };
   // A request file, since a signal would end it at once on Windows; elsewhere
   // SIGTERM too, which a serve.ts from before the request file also heeds.
-  writeFileSync(STOP_FILE, `${JSON.stringify({ pid: state.pid })}\n`);
+  writeJson(STOP_FILE, { pid: state.pid });
   if (process.platform !== "win32") {
     try {
       process.kill(state.pid, "SIGTERM");
@@ -252,7 +280,7 @@ export async function stopServer(state: RunState, timeoutMs = 30_000): Promise<S
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!alive(state.pid)) return outcome();
-    await sleep(200);
+    await Bun.sleep(200);
   }
   return "still-running";
 }

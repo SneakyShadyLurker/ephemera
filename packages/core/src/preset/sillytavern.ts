@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { isRecord } from "../card/json.ts";
 import { clipText } from "../card/limits.ts";
 import { isNativeFileAttempt } from "../file-format.ts";
 import { RETIRED_SOURCE_BLOCKS, upgradeLegacyPromptPreset } from "../imports/prompt-upgrade.ts";
+import { emptyImportReport, type ImportReport } from "../imports/report.ts";
+import { isRecord, own } from "../json.ts";
 import {
   legacyPromptPresetFileSchema,
   promptPresetFileSchema,
@@ -21,6 +22,7 @@ import {
   type PromptPreset,
   type PromptRole,
   promptPresetSchema,
+  promptRoleSchema,
   type SOURCE_BLOCKS,
 } from "./prompt.ts";
 import {
@@ -86,10 +88,6 @@ const DEFAULT_ORDER = defaultPromptPreset().blocks.flatMap((block) =>
   block.kind === "custom" || OPTIONAL_BLOCKS.has(block.id) ? [] : [block.id],
 );
 
-/** A table entry for an untrusted key: own properties only, never `toString` or `__proto__`. */
-const own = <T>(table: Record<string, T>, key: string): T | undefined =>
-  Object.hasOwn(table, key) ? table[key] : undefined;
-
 const text = z.string();
 const promptSchema = z.looseObject({
   identifier: z.string().min(1).max(PRESET_LIMITS.nameLength),
@@ -148,14 +146,6 @@ const CONSUMED = new Set([
   "openai_max_context",
 ]);
 
-/** What an import kept as it was, changed on the way and left out, in words. */
-export const importReportSchema = z.object({
-  kept: z.array(z.string()),
-  changed: z.array(z.string()),
-  skipped: z.array(z.string()),
-});
-export type ImportReport = z.infer<typeof importReportSchema>;
-
 type ImportResult =
   | { ok: true; prompt: PromptPreset; sampler: SamplerPreset; report: ImportReport }
   | { ok: false; reason: "not_a_preset" | "too_large" };
@@ -183,8 +173,10 @@ function chooseOrder(file: z.infer<typeof fileSchema>) {
   return (byId(SILLYTAVERN_ORDER_ID) ?? byId(LEGACY_ORDER_ID) ?? orders[0])?.order;
 }
 
-const roleOf = (role: string | undefined): PromptRole | undefined =>
-  role === "system" || role === "user" || role === "assistant" ? role : undefined;
+const roleOf = (role: string | undefined): PromptRole | undefined => {
+  const parsed = promptRoleSchema.safeParse(role);
+  return parsed.success ? parsed.data : undefined;
+};
 
 function metadata(
   prompt: StPrompt | undefined,
@@ -264,7 +256,7 @@ export function fromSillyTavern(
   const parsed = fileSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: "not_a_preset" };
   const file = parsed.data;
-  const report: ImportReport = { kept: [], changed: [], skipped: [] };
+  const report = emptyImportReport();
   const record = file as Record<string, unknown>;
   const formats = readFormats(record);
   let customLimit: number;
@@ -625,7 +617,7 @@ export function importPresetFile(input: unknown, name: string, options: ImportOp
         ok: true as const,
         format: "prompt" as const,
         prompt: prompt.data.data,
-        report: { kept: [], changed: [], skipped: [] },
+        report: emptyImportReport(),
       };
     const legacy = legacyPromptPresetFileSchema.safeParse(input);
     if (legacy.success) {
@@ -641,7 +633,7 @@ export function importPresetFile(input: unknown, name: string, options: ImportOp
         ok: true as const,
         format: "prompt" as const,
         prompt: legacy.data.data,
-        report: { kept: [], changed: [], skipped },
+        report: { ...emptyImportReport(), skipped },
       };
     }
     const sampler = samplerPresetFileSchema.safeParse(input);
@@ -650,7 +642,7 @@ export function importPresetFile(input: unknown, name: string, options: ImportOp
         ok: true as const,
         format: "sampler" as const,
         sampler: sampler.data.data,
-        report: { kept: [], changed: [], skipped: [] },
+        report: emptyImportReport(),
       };
     return { ok: false as const, reason: "not_a_preset" as const };
   }

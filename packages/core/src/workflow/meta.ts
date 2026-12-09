@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { isRecord } from "../card/json.ts";
-import { classTypeSchema, inputNameSchema } from "./graph.ts";
+import { isRecord } from "../json.ts";
+import { classTypeSchema, inputNameSchema, WORKFLOW_LIMITS } from "./graph.ts";
+import { SEED_INPUTS } from "./slots.ts";
 
 /*
  * Per-class facts a live ComfyUI's `/object_info` gives: which inputs are
@@ -84,7 +85,7 @@ export const objectInfoSchema = z.preprocess(
         .optional()
         .catch(undefined),
       output_node: z.boolean().catch(false).optional(),
-      display_name: z.string().max(256).optional().catch(undefined),
+      display_name: z.string().max(WORKFLOW_LIMITS.titleLength).optional().catch(undefined),
     }),
   ),
 );
@@ -98,7 +99,7 @@ const choicesOf = (values: unknown): string[] =>
     : [];
 
 /** The INT inputs the frontend gives a control unless the spec says otherwise. */
-const SEED_NAMES: ReadonlySet<string> = new Set(["seed", "noise_seed"]);
+const SEED_NAMES: ReadonlySet<string> = new Set(SEED_INPUTS);
 
 /**
  * One input's kind from its spec. A combo is either its choices array or

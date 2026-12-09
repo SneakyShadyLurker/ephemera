@@ -4,16 +4,17 @@ import { Link } from "@tanstack/react-router";
 import { AnimatePresence, useIsPresent } from "motion/react";
 import * as m from "motion/react-m";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { SectionLoadFailed } from "@/app/Browse.tsx";
 import { fade, MotionScope, spring } from "@/app/motion.tsx";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { scrollBehavior, useReducedMotion } from "@/app/reduced-motion.ts";
 import { setEventsOpen, setLibraryEventsOpen, useUi } from "@/app/ui.ts";
 import { PlusIcon } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { SettingsRow } from "@/components/ui/disclosure";
 import { countOf } from "@/lib/text";
 import { charactersQuery } from "../characters/queries.ts";
-import { SettingsRow } from "../lorebook/SettingsRow.tsx";
-import { unsavedPart, useLeaveGuard } from "../sheet/SheetFrame.tsx";
+import { combineGuardedSaving, useLeaveGuard } from "../sheet/SheetFrame.tsx";
 import { EventRow, type RowSaving } from "./EventRow.tsx";
 import {
   createEvent,
@@ -131,25 +132,13 @@ export const settleRemoval =
   (current: Removed | null): Removed | null =>
     current?.key !== key ? current : patch === null ? null : { ...current, ...patch };
 
-const SAVED = { kind: "saved" } as const;
-
 /**
  * One leave guard for every row: leaving saves them all first, and asks
  * only when one could not be, saying why in the words of the first that failed.
  */
 export function leaveGuardOf(rows: readonly RowSaving[]) {
-  const stuck = unsavedPart(rows);
-  return {
-    status: stuck?.status ?? SAVED,
-    creating: stuck?.creating ?? false,
-    hasUnsaved: () => rows.some((row) => row.hasUnsaved()),
-    flush: async () => {
-      const flushed = await Promise.all(
-        rows.filter((row) => row.hasUnsaved()).map((row) => row.flush()),
-      );
-      return flushed.every(Boolean);
-    },
-  };
+  const { guard, stuck } = combineGuardedSaving(rows);
+  return { ...guard, creating: stuck?.creating ?? false };
 }
 
 /**
@@ -484,14 +473,10 @@ export function EventsSection({
         <p className="text-note text-reed">The events could not be refreshed.</p>
       )}
       {failed ? (
-        <InlineStatus as="div" role="alert" className="grid justify-items-start gap-2">
-          <InlineStatus tone="error" as="p">
-            The events could not be loaded.
-          </InlineStatus>
-          <Button variant="outline" onClick={() => void events.refetch()}>
-            Try again
-          </Button>
-        </InlineStatus>
+        <SectionLoadFailed
+          message="The events could not be loaded."
+          onRetry={() => void events.refetch()}
+        />
       ) : events.data === undefined ? (
         <div aria-busy="true" className="min-h-16" />
       ) : (

@@ -1,3 +1,4 @@
+import { PORTRAIT_MIME_TYPES } from "@ephemera/core";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { InlineStatus, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { DeleteIcon, ImportIcon, PlusIcon } from "@/components/icons";
@@ -102,7 +103,7 @@ export function PortraitField({
       <input
         ref={picker}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept={PORTRAIT_MIME_TYPES.join(",")}
         className="hidden"
         aria-hidden="true"
         tabIndex={-1}

@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { loadFresh } from "@/app/query.ts";
 import { entrySearch, useEntryNavigation } from "../lorebook/entry-search.ts";
 import { BookScreen } from "../lorebooks/BookScreen.tsx";
 import { lorebookQuery } from "../lorebooks/queries.ts";
@@ -12,10 +13,7 @@ export const Route = createFileRoute("/lorebooks/$id")({
   preloadStaleTime: 0,
   loader: {
     staleReloadMode: "blocking",
-    handler: ({ context, params }) =>
-      context.queryClient
-        .query({ ...lorebookQuery(params.id), staleTime: 0 })
-        .catch(() => undefined),
+    handler: ({ context, params }) => loadFresh(context.queryClient, lorebookQuery(params.id)),
   },
   component: function BookRoute() {
     const { id } = Route.useParams();

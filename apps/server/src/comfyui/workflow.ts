@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import {
+  ANY_PLACEHOLDER,
   type ArtFamily,
   comfyuiWorkflowIdSchema,
   creatorArtWorkflowsSchema,
@@ -11,6 +12,7 @@ import {
   stripEphemeraKey,
   USER_WORKFLOW_PREFIX,
   WORKFLOW_LIMITS,
+  WORKFLOW_PLACEHOLDERS,
   type WorkflowGraph,
 } from "@ephemera/core";
 import { z } from "zod";
@@ -55,38 +57,57 @@ interface WorkflowValues {
   scale?: number;
 }
 
-/** Every template has these. */
-const PLACEHOLDERS = ["prompt", "seed", "width", "height"] as const;
 /**
- * A template with this paints the run's count at once; one without it paints
- * one picture per run and is filled only for a count of 1.
+ * Exhaustive execution policy over core's `WORKFLOW_PLACEHOLDERS`: every
+ * template must supply the `required` slots; `count` is optional and, when
+ * absent, restricts the template to painting one picture per run.
  */
-const COUNT_PLACEHOLDER = "count";
-/**
- * Only a reference graph has the first and only a scaled template the second,
- * and only a value given for one fills it.
- */
-const OPTIONAL_PLACEHOLDERS = ["referenceImage", "scale"] as const;
-type Placeholder =
-  | (typeof PLACEHOLDERS)[number]
-  | typeof COUNT_PLACEHOLDER
-  | (typeof OPTIONAL_PLACEHOLDERS)[number];
-const isPlaceholder = (name: string): name is Placeholder =>
-  name === COUNT_PLACEHOLDER ||
-  (PLACEHOLDERS as readonly string[]).includes(name) ||
-  (OPTIONAL_PLACEHOLDERS as readonly string[]).includes(name);
+const SLOT_POLICY = {
+  prompt: "required",
+  seed: "required",
+  width: "required",
+  height: "required",
+  count: "count",
+} as const satisfies Record<keyof typeof WORKFLOW_PLACEHOLDERS, "required" | "count">;
 
-/** A whole input value that is a placeholder, and any placeholder text at all. */
-const WHOLE = /^\{\{(\w+)\}\}$/;
-const ANY = /\{\{\w*\}\}/;
+const REQUIRED_PLACEHOLDERS = (
+  Object.entries(SLOT_POLICY) as [keyof typeof SLOT_POLICY, "required" | "count"][]
+)
+  .filter(([, policy]) => policy === "required")
+  .map(([name]) => name);
+
+const COUNT_PLACEHOLDER = "count" satisfies keyof typeof WORKFLOW_PLACEHOLDERS;
+
+/**
+ * Server-only optional placeholders: only a reference graph carries
+ * `referenceImage` and only a scaled template carries `scale`, and only a
+ * value given for one fills it.
+ */
+const SERVER_PLACEHOLDERS = {
+  referenceImage: "{{referenceImage}}",
+  scale: "{{scale}}",
+} as const;
+const OPTIONAL_PLACEHOLDERS = Object.keys(
+  SERVER_PLACEHOLDERS,
+) as (keyof typeof SERVER_PLACEHOLDERS)[];
+
+const ALL_PLACEHOLDERS = { ...WORKFLOW_PLACEHOLDERS, ...SERVER_PLACEHOLDERS } as const;
+type Placeholder = keyof typeof ALL_PLACEHOLDERS;
+
+const PLACEHOLDER_BY_TOKEN = new Map<string, Placeholder>(
+  (Object.entries(ALL_PLACEHOLDERS) as [Placeholder, string][]).map(([name, token]) => [
+    token,
+    name,
+  ]),
+);
 
 /** Whether some node input of the graph is the whole placeholder `name`. */
-const hasPlaceholder = (graph: WorkflowGraph, name: Placeholder): boolean =>
-  Object.values(graph).some((node) =>
-    Object.values(node.inputs).some(
-      (value) => typeof value === "string" && WHOLE.exec(value)?.[1] === name,
-    ),
+const hasPlaceholder = (graph: WorkflowGraph, name: Placeholder): boolean => {
+  const token = ALL_PLACEHOLDERS[name];
+  return Object.values(graph).some((node) =>
+    Object.values(node.inputs).some((value) => value === token),
   );
+};
 
 /**
  * The template with every placeholder replaced. Values go in as JSON values,
@@ -116,13 +137,12 @@ export function fillWorkflow(template: WorkflowGraph, values: WorkflowValues): W
   for (const [id, node] of Object.entries(template)) {
     const inputs: Record<string, unknown> = {};
     for (const [name, value] of Object.entries(node.inputs)) {
-      const placeholder = typeof value === "string" ? WHOLE.exec(value)?.[1] : undefined;
-      const filling =
-        placeholder !== undefined && isPlaceholder(placeholder) ? values[placeholder] : undefined;
-      if (placeholder !== undefined && isPlaceholder(placeholder) && filling !== undefined) {
+      const placeholder = typeof value === "string" ? PLACEHOLDER_BY_TOKEN.get(value) : undefined;
+      const filling = placeholder === undefined ? undefined : values[placeholder];
+      if (placeholder !== undefined && filling !== undefined) {
         used.add(placeholder);
         inputs[name] = filling;
-      } else if (ANY.test(JSON.stringify(value))) {
+      } else if (ANY_PLACEHOLDER.test(JSON.stringify(value))) {
         throw new Error("workflow template has an unknown or embedded placeholder");
       } else {
         inputs[name] = value;
@@ -131,7 +151,7 @@ export function fillWorkflow(template: WorkflowGraph, values: WorkflowValues): W
     filled[id] = { class_type: node.class_type, inputs };
   }
   if (
-    PLACEHOLDERS.some((name) => !used.has(name)) ||
+    REQUIRED_PLACEHOLDERS.some((name) => !used.has(name)) ||
     OPTIONAL_PLACEHOLDERS.some((name) => values[name] !== undefined && !used.has(name))
   ) {
     throw new Error("workflow template lacks a placeholder");
@@ -153,7 +173,6 @@ export interface Workflow {
   graph: WorkflowGraph;
   /** The SaveImageWebsocket node whose binary frames are the batch. */
   output: string;
-  models: RequiredModel[];
   /**
    * The image-model family the graph runs, as the file's `ephemera.family`
    * declares or else as the first word of its id names; it picks the art metaprompt.
@@ -187,16 +206,6 @@ export function describeWorkflow(graph: WorkflowGraph, family: ArtFamily): Workf
   if (output === undefined || outputs.length !== 1) {
     throw new Error("workflow needs exactly one SaveImageWebsocket node");
   }
-  // Without a live `/object_info` the class names are all there is: loaders and the model-only LoRA.
-  const models = Object.values(graph).flatMap((node) =>
-    node.class_type.endsWith("Loader") || node.class_type === "LoraLoaderModelOnly"
-      ? Object.entries(node.inputs).flatMap(([input, file]) =>
-          input.endsWith("_name") && typeof file === "string"
-            ? [{ classType: node.class_type, input, file }]
-            : [],
-        )
-      : [],
-  );
   const single = !hasPlaceholder(graph, COUNT_PLACEHOLDER);
   if (
     single &&
@@ -206,7 +215,7 @@ export function describeWorkflow(graph: WorkflowGraph, family: ArtFamily): Workf
   ) {
     throw new Error("workflow without a count placeholder has a fixed batch size");
   }
-  return { graph, output, models, family, single, scaled: hasPlaceholder(graph, "scale") };
+  return { graph, output, family, single, scaled: hasPlaceholder(graph, "scale") };
 }
 
 /**

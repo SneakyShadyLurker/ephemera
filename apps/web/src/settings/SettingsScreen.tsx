@@ -15,6 +15,7 @@ import { SCROLL_GUTTERS, ScreenHeader, SETTINGS_FRAME } from "@/app/Screen.tsx";
 import { ThemeSwitch } from "@/app/ThemeSwitch.tsx";
 import { NextIcon } from "@/components/icons";
 import { ModelSelect } from "@/components/model-select";
+import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button } from "@/components/ui/button";
 import { Infotip } from "@/components/ui/infotip";
 import { NumberField } from "@/components/ui/number-field";
@@ -25,7 +26,6 @@ import { cn } from "@/lib/cn";
 import { formatCount, sentence } from "@/lib/text";
 import { FIELD_LABEL, SECTION_HEADING } from "@/sheet/fields.ts";
 import { useModelOptions } from "../api.ts";
-import { ReasoningSelect, useEffortChoice } from "../creator/ReasoningSelect.tsx";
 import { usePaletteDraft } from "../palettes/draft.ts";
 import { PersonaOptions } from "../personas/PersonaSelect.tsx";
 import { personasQuery } from "../personas/queries.ts";
@@ -36,6 +36,7 @@ import { useNumberDraft } from "./number-draft.ts";
 import { Pictures } from "./Pictures.tsx";
 import { PostProcessing } from "./PostProcessing.tsx";
 import { HINT, ROW_SELECT, SettingGroup, SettingRow, WithUnit } from "./SettingRow.tsx";
+import { REFUSED_SETTINGS_COPY } from "./save-history.ts";
 import { SECTION_TEXT, SECTIONS, type Section, sectionSchema, shownSection } from "./sections.ts";
 import {
   castPatch,
@@ -292,7 +293,7 @@ function SaveAlerts() {
             placement="dock"
             role="alert"
             title="Not saved"
-            body="A character, persona, preset or workflow you chose no longer exists. This tab keeps the choice until you pick another."
+            body={REFUSED_SETTINGS_COPY}
           />
         )
       }

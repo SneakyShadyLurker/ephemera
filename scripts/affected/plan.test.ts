@@ -84,8 +84,8 @@ describe("the plan for a change", () => {
     expect(graphed("apps/web/src/chat/Markdown.tsx")).toEqual(
       expect.arrayContaining(["chat.spec.ts", "creator.spec.ts"]),
     );
-    // The creator's model choice is the rework composer's too.
-    expect(graphed("apps/web/src/creator/Describe.tsx")).toEqual(
+    // The shared model choice feeds both the creator and the rework composer.
+    expect(graphed("apps/web/src/components/model-select.tsx")).toEqual(
       expect.arrayContaining(["creator.spec.ts", "rework.spec.ts"]),
     );
     // A core module reaches the areas that import its names, through the package's index.

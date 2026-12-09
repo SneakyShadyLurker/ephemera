@@ -3,7 +3,7 @@ import { modelIdSchema } from "./chat.ts";
 import { MEMORY_LIMITS } from "./memory/limits.ts";
 import { contextLimitsSchema, contextWindowsSchema, perModel } from "./models.ts";
 import { DEFAULT_PALETTE, PALETTE_CHOICES } from "./palettes.ts";
-import { REASONING_EFFORTS } from "./preset/sampler.ts";
+import { reasoningEffortSchema } from "./preset/reasoning.ts";
 import { PROMPT_PROCESSING } from "./prompt/postprocess.ts";
 import { artFamilySchema } from "./workflow/family.ts";
 
@@ -113,7 +113,7 @@ export const settingsSchema = z.strictObject({
   /** The model memory calls use; null uses the reply's. */
   memoryModel: modelIdSchema.nullable(),
   /** The memory call's reasoning effort; null leaves it to the model. */
-  memoryReasoning: z.enum(REASONING_EFFORTS).nullable(),
+  memoryReasoning: reasoningEffortSchema.nullable(),
   /** Estimated tokens of unremembered turns that start a memory call. */
   memorySpanTokens: ranged(MEMORY_LIMITS.spanTokens),
   /** Newest turns a memory call leaves live. */
@@ -126,7 +126,7 @@ export const settingsSchema = z.strictObject({
   /** The model the cast keeper and the cast sheet use; null uses memory's (`castModelOf`). */
   castModel: modelIdSchema.nullable(),
   /** The cast calls' reasoning effort; null uses memory's (`castReasoningOf`). */
-  castReasoning: z.enum(REASONING_EFFORTS).nullable(),
+  castReasoning: reasoningEffortSchema.nullable(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

@@ -37,7 +37,7 @@ export function Tombstone() {
   if (deleted === null) return null;
   const what = deletedText(deleted, character);
   return (
-    <li className="transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0">
+    <li className="change-arrive">
       <InlineStatus
         as="div"
         role="status"
@@ -91,10 +91,7 @@ export function TrimMarker({ count }: { count: number }) {
  */
 export function FoldLine() {
   return (
-    <li
-      data-fold-line=""
-      className="transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0"
-    >
+    <li data-fold-line="" className="change-arrive">
       <InlineStatus role="presentation" className="flex items-center gap-3 text-meta">
         <span aria-hidden="true" className="h-px min-w-8 flex-1 bg-control-edge" />
         <span>Folded above. Remembered, and still sent, below.</span>

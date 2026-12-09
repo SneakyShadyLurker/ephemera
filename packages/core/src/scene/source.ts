@@ -3,6 +3,7 @@ import type { SheetFields } from "../card/schema.ts";
 import { type SpeakerNames, speakerOf } from "../chat.ts";
 import { savedCardArtSource } from "../creator/saved-art-source.ts";
 import type { CreatorKind } from "../creator/schema.ts";
+import { tagged } from "../prompt/tagged.ts";
 import {
   BOUNDARY_BYTES_PER_TOKEN,
   clipTailToTokens,
@@ -82,12 +83,9 @@ export function sceneSource(input: {
   const rest = [
     `${speaker} "${user}" is {{user}}, the other voice in the excerpt: context only, never shown.`,
     "",
-    "<excerpt>",
-    input.excerpt,
-    "</excerpt>",
+    tagged("excerpt", input.excerpt),
   ].join("\n");
-  const block = (tag: string, text: string) =>
-    text === "" ? "" : `<${tag}>\n${text}\n</${tag}>\n\n`;
+  const block = (tag: string, text: string) => (text === "" ? "" : `${tagged(tag, text)}\n\n`);
   const assemble = (notes: string, people: string) =>
     `${block("notes", notes)}${block("people", people)}${rest}`;
   /** Room for one block's text beside the others, as the whole's limit leaves it. */

@@ -106,7 +106,6 @@ export function createWorkflowCatalog(
         return {
           graph: row.graph,
           output: "",
-          models: [],
           family: row.family,
           single: false,
           scaled: false,

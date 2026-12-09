@@ -12,15 +12,17 @@ import {
 } from "./fixtures.ts";
 import {
   aggregate,
-  type ComparisonFetch,
   callBudget,
   callKey,
   chosenFixtures,
+  DEFAULT_RUN_OPTIONS,
   estimate,
   type Observation,
   parseFlags,
   Refusal,
+  type RunDependencies,
   type RunOptions,
+  reportBase,
   request,
   runCli,
   upstreamEndpoint,
@@ -47,13 +49,8 @@ const planned = (options: ComparisonOptions): number =>
  */
 export function parseOptions(args: string[]): ComparisonOptions {
   const options: ComparisonOptions = {
-    live: false,
-    spread: false,
-    model: "",
-    repetitions: 2,
+    ...DEFAULT_RUN_OPTIONS,
     maxCalls: 32,
-    timeoutMs: 75000,
-    deadlineMs: 1800000,
     outputCap: 1536,
     settings: { reasoning: "low", temperature: 1, topP: 0.95 },
     fixtures: [...FIXTURE_IDS],
@@ -103,11 +100,6 @@ export function estimatedPrefix(before: WireMessage[], after: WireMessage[]) {
   return { wholeMessages, estimatedTokens: tokens };
 }
 
-interface Dependencies {
-  env?: Record<string, string | undefined>;
-  fetch?: ComparisonFetch;
-}
-
 /** One call; inline reasoning is deliberately unscored, rather than treating its facts as answer text. */
 async function infer(
   ...input: Parameters<typeof request>
@@ -133,7 +125,7 @@ async function infer(
  * regressions counts paired current-pass/candidate-fail checks, never a ranking.
  * No prompts, output samples, reasoning, credentials or paths escape.
  */
-export async function runComparison(args: string[], dependencies: Dependencies = {}) {
+export async function runComparison(args: string[], dependencies: RunDependencies = {}) {
   let options: ComparisonOptions;
   try {
     options = parseOptions(args);
@@ -162,16 +154,7 @@ export async function runComparison(args: string[], dependencies: Dependencies =
     };
   });
   const base = {
-    version: 1,
-    mode: options.live ? "live" : "offline",
-    plannedCalls,
-    repetitions: options.repetitions,
-    maxCalls: options.maxCalls,
-    requestTimeoutMs: options.timeoutMs,
-    deadlineMs: options.deadlineMs,
-    outputCap: options.outputCap,
-    sampler: options.settings,
-    cacheKeys: options.spread ? "per_call" : "per_fixture",
+    ...reportBase(options, plannedCalls),
     scoring: "bounded_heuristics_not_immersion_proof",
     prefix: "local_estimate_not_provider_cache",
     layout: "experiment_changes_authored_placement_semantics",

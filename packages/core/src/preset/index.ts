@@ -6,6 +6,7 @@ export {
   opensCue,
   splitCue,
   THOUGHT_MARK,
+  withoutHighlights,
 } from "./highlight.ts";
 export {
   type AuthorsNote,
@@ -39,11 +40,15 @@ export {
   sourceTemplateSchema,
   storedPromptPresetDataSchema,
   storedPromptPresetSchema,
+  TEXT_BLOCKS,
 } from "./prompt.ts";
 export {
-  defaultSamplerPreset,
   REASONING_EFFORTS,
   type ReasoningEffort,
+  reasoningEffortSchema,
+} from "./reasoning.ts";
+export {
+  defaultSamplerPreset,
   SAMPLER_RANGES,
   type SamplerPreset,
   type SamplerValues,
@@ -52,9 +57,4 @@ export {
   samplerPresetSchema,
   storedSamplerPresetSchema,
 } from "./sampler.ts";
-export {
-  fromSillyTavern,
-  type ImportReport,
-  importPresetFile,
-  importReportSchema,
-} from "./sillytavern.ts";
+export { fromSillyTavern, importPresetFile } from "./sillytavern.ts";

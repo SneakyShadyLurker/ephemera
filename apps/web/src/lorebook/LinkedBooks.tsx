@@ -8,14 +8,12 @@ import { LorebookIcon, PlusIcon } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { byName } from "@/lib/find";
-import { booksOf, LINKS_FULL_TEXT, linksFull } from "../lorebooks/library.ts";
+import { booksOf, LINKS_FULL_TEXT, linksFull, NEW_LOREBOOK_NAME } from "../lorebooks/library.ts";
 import { createLorebook, libraryQuery, type NewLorebook } from "../lorebooks/queries.ts";
 import { useLinks } from "../lorebooks/useLinks.ts";
 import { creations } from "../sheet/creation.ts";
 import { FIELD_LABEL, HELP } from "../sheet/fields.ts";
 import { entriesText } from "./marks.tsx";
-
-const NEW_NAME = "New lorebook";
 
 /**
  * The character sheet's library books: the ones linked to this character,
@@ -89,7 +87,7 @@ export function LinkedBooks({
       setCreateFailed(null);
       links.clearError();
       const makeAndLink = async () => {
-        const book = take({ name: NEW_NAME });
+        const book = take({ name: NEW_LOREBOOK_NAME });
         const created = await createLorebook(book.id, book.payload.name);
         if (!created.ok) {
           setCreateFailed(`Not created: ${created.reason}.`);

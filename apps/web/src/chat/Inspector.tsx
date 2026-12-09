@@ -1,4 +1,4 @@
-import { BUILT_IN_NAMES, type CallSettings, type InspectedPrompt } from "@ephemera/core";
+import { BUILT_IN_NAMES, type InspectedPrompt } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
@@ -21,7 +21,8 @@ import { countOf, formatCount } from "@/lib/text";
 import { FIELD_LABEL } from "@/sheet/fields.ts";
 import { inChatText } from "../lorebook/copy.ts";
 import { personasQuery } from "../personas/queries.ts";
-import { REASONING_LABELS } from "../presets/queries.ts";
+import { REASONING_LABELS, SAMPLER_LABELS } from "../presets/labels.ts";
+import { POST_PROCESSING_LABELS } from "../settings/post-processing-labels.ts";
 import { useSetting } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
 import { type CacheBreak, cacheBreak } from "./cache-break.ts";
@@ -95,7 +96,7 @@ export function Inspector() {
         </DrawerHeader>
         <div
           key={shown}
-          className="min-h-0 flex-1 overflow-y-auto pb-[calc(1.5rem+env(safe-area-inset-bottom))] transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
+          className="min-h-0 flex-1 overflow-y-auto pb-[calc(1.5rem+env(safe-area-inset-bottom))] fade-quick"
         >
           {shown === "sent" ? <LastSentView /> : <PreviewView />}
         </div>
@@ -293,10 +294,7 @@ function messageKey({ source }: Message): string {
 /** The post-processing names the Settings screen uses. */
 const PROCESSING: Record<InspectedPrompt["processing"], string | null> = {
   none: null,
-  merge: "Merge consecutive roles",
-  semiStrict: "One system message",
-  strict: "Strict alternation",
-  single: "Single user message",
+  ...POST_PROCESSING_LABELS,
 };
 
 function PromptView({
@@ -592,7 +590,7 @@ function CacheRule({ inBand = false }: { inBand?: boolean }) {
   return (
     <li
       className={cn(
-        "relative -mt-px border-dusk border-t pt-1 pr-5 pb-1.5 text-meta text-reed transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0 tablet:pl-[6.5rem]",
+        "relative -mt-px border-dusk border-t pt-1 pr-5 pb-1.5 text-meta text-reed fade-quick tablet:pl-[6.5rem]",
         inBand ? "pl-3" : "pl-5",
       )}
     >
@@ -781,21 +779,12 @@ function Entry({
   );
 }
 
-const SETTING_LABELS: Record<Exclude<keyof CallSettings, "reasoning">, string> = {
-  maxOutputTokens: "Reply length",
-  temperature: "Temperature",
-  topP: "Top-p",
-  frequencyPenalty: "Frequency penalty",
-  presencePenalty: "Presence penalty",
-  seed: "Seed",
-};
-
 /** The call settings that went with the prompt; anything absent was left to the model. */
 function SentWith({ prompt }: { prompt: InspectedPrompt }) {
   const { settings, reasoningNotOffered, model, processing } = prompt;
-  const entries = (Object.keys(SETTING_LABELS) as (keyof typeof SETTING_LABELS)[])
+  const entries = (Object.keys(SAMPLER_LABELS) as (keyof typeof SAMPLER_LABELS)[])
     .filter((key) => settings[key] !== undefined)
-    .map((key) => [SETTING_LABELS[key], formatCount(settings[key] ?? 0)] as const);
+    .map((key) => [SAMPLER_LABELS[key], formatCount(settings[key] ?? 0)] as const);
   if (settings.reasoning !== undefined)
     entries.push(["Reasoning", REASONING_LABELS[settings.reasoning]]);
   const processed = PROCESSING[processing];

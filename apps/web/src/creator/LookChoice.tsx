@@ -112,10 +112,7 @@ export function LookChoice({
           placeholder="Auto"
           className={cn("pl-2.5", className)}
         >
-          <span
-            key={value}
-            className="flex min-w-0 flex-1 items-center gap-2 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-          >
+          <span key={value} className="flex min-w-0 flex-1 items-center gap-2 fade-quick">
             <Swatch look={value} />
             <span className="min-w-0 truncate">{LOOKS[value].name}</span>
           </span>

@@ -52,7 +52,6 @@ describe("the workflow catalog", () => {
     expect(catalog.get(id)).toEqual({
       graph,
       output: asFile.output,
-      models: asFile.models,
       family: "general",
       single: asFile.single,
       scaled: asFile.scaled,

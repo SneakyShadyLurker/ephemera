@@ -14,7 +14,7 @@ import { modelsQuery } from "../api.ts";
 import { scrollBehavior } from "../app/reduced-motion.ts";
 import { useNumberDraft } from "./number-draft.ts";
 import { HINT as HELP, ROW_SELECT, SettingRow } from "./SettingRow.tsx";
-import { useSettings, useUpdateSettings } from "./settings.ts";
+import { useSettings, useUpdateSettings, withModelSetting } from "./settings.ts";
 
 /**
  * The Context group's rows: how much of each model's window a prompt may
@@ -57,17 +57,16 @@ export function ContextSize({
       ].sort();
   const offered = (catalog ?? []).map((info) => info.id).filter((id) => !ids.includes(id));
 
-  const saveWindow = (id: string, value: number | null) => {
-    const others = Object.fromEntries(Object.entries(contextWindows).filter(([key]) => key !== id));
-    updateSettings({ contextWindows: value === null ? others : { ...others, [id]: value } });
-  };
-  const saveLimit = (id: string, value: number | null) => {
-    const others = Object.fromEntries(Object.entries(contextLimits).filter(([key]) => key !== id));
+  const saveWindow = (id: string, value: number | null) =>
+    updateSettings({ contextWindows: withModelSetting(contextWindows, id, value) });
+  const saveLimit = (id: string, value: number | null) =>
     updateSettings({
-      contextLimits:
-        value === null || value === DEFAULT_CONTEXT_LIMIT ? others : { ...others, [id]: value },
+      contextLimits: withModelSetting(
+        contextLimits,
+        id,
+        value === DEFAULT_CONTEXT_LIMIT ? null : value,
+      ),
     });
-  };
 
   // Rows of the Context group: the list, then adding a model as its last row.
   return (

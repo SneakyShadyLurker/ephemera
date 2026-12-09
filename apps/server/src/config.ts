@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { comfyuiWorkflowIdSchema, modelIdSchema } from "@ephemera/core";
+import { classTypeSchema, comfyuiWorkflowIdSchema, modelIdSchema } from "@ephemera/core";
 import { z } from "zod";
 import { BUILD_REVISION } from "./build.ts";
 import { isRefusedNodeClass } from "./comfyui/allowlist.ts";
@@ -11,34 +11,33 @@ const originSchema = z
     message: "must be an exact origin such as https://ephemera.example",
   });
 
+/** Parses a comma-separated environment list, trimming items and dropping blanks. */
+const commaList = <T extends z.ZodType<string[], string[]>>(items: T) =>
+  z
+    .string()
+    .default("")
+    .transform((value) =>
+      value
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => item !== ""),
+    )
+    .pipe(items);
+
 /** ComfyUI origins Settings may name: comma-separated, each an exact http or https origin. */
-const comfyuiOriginsSchema = z
-  .string()
-  .default("")
-  .transform((value) =>
-    value
-      .split(",")
-      .map((origin) => origin.trim())
-      .filter((origin) => origin !== ""),
-  )
-  .pipe(z.array(originSchema.refine((origin) => /^https?:/.test(origin), "must be http or https")));
+const comfyuiOriginsSchema = commaList(
+  z.array(originSchema.refine((origin) => /^https?:/.test(origin), "must be http or https")),
+);
 
 /** ComfyUI node classes the operator adds to the allowlist: comma-separated, at most 200. */
-const extraNodesSchema = z
-  .string()
-  .default("")
-  .transform((value) =>
-    value
-      .split(",")
-      .map((name) => name.trim())
-      .filter((name) => name !== ""),
-  )
-  .pipe(z.array(z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)).max(200));
+const extraNodesSchema = commaList(z.array(classTypeSchema).max(200));
 
 /** An optional variable; the empty value `.env.example` ships counts as unset. */
 const optional = <T extends z.ZodType<string>>(schema: T) =>
   z.preprocess((value) => (value === "" ? undefined : value), schema.optional());
 
+/** The loopback host the server binds unless `EPHEMERA_HOST` says otherwise. */
+export const DEFAULT_HOST = "127.0.0.1";
 /** The port the server listens on unless `EPHEMERA_PORT` says otherwise; Vite's dev proxy targets it. */
 export const DEFAULT_PORT = 8790;
 
@@ -77,7 +76,7 @@ const envSchema = z.object({
   /** The master key every user's database is encrypted under. */
   EPHEMERA_DATA_KEY: envRules.dataKey.transform((hex) => Buffer.from(hex, "hex")),
   EPHEMERA_ORIGIN: envRules.origin,
-  EPHEMERA_HOST: z.string().min(1).default("127.0.0.1"),
+  EPHEMERA_HOST: z.string().min(1).default(DEFAULT_HOST),
   EPHEMERA_PORT: envRules.port.default(DEFAULT_PORT),
   EPHEMERA_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
   EPHEMERA_STATIC_DIR: z.string().min(1).optional(),
@@ -105,6 +104,11 @@ const envSchema = z.object({
   /** The bundled example character in every new user's library; off leaves new libraries empty. */
   EPHEMERA_STARTER_CHARACTER: optional(z.enum(["on", "off"])).transform((value) => value !== "off"),
 });
+
+/** Every server environment variable parsed by `loadConfig`. */
+export const SERVER_ENV_KEYS = Object.keys(
+  envSchema.shape,
+) as readonly (keyof typeof envSchema.shape)[];
 
 export interface AppConfig {
   upstreamBaseUrl: string;

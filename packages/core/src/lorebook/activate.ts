@@ -1002,3 +1002,16 @@ function report(
     keyProblems: scanned.keyProblems,
   };
 }
+
+/** Every entry placed by `activation` across all seven placement buckets. */
+export function sentEntriesOf(activation: LorebookActivation): SentEntry[] {
+  return [
+    ...activation.before,
+    ...activation.after,
+    ...activation.depth.flatMap((group) => group.entries),
+    ...activation.authorsNote.top,
+    ...activation.authorsNote.bottom,
+    ...activation.examples.before,
+    ...activation.examples.after,
+  ];
+}

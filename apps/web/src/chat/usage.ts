@@ -46,6 +46,31 @@ export function unknownEnd(
   return ran.includes(outcome.reason) ? "failed" : undefined;
 }
 
+/**
+ * Tracks receipts and fallback end status for a bounded model call without
+ * adding an extra Promise hop around the caller's `await`.
+ */
+export function boundedTracker(
+  accounting: UsageHandle | undefined,
+  signal: AbortSignal,
+  failed: string,
+) {
+  let received = false;
+  return {
+    onReceipt: (receipt: CallAccounting) => {
+      received = true;
+      accounting?.receive(receipt);
+    },
+    finish: (outcome: { ok: true } | { ok: false; reason: string }, skipUnknown = false) => {
+      accounting?.finish(
+        skipUnknown
+          ? undefined
+          : unknownEnd(outcome, { received, aborted: signal.aborted, failed }),
+      );
+    },
+  };
+}
+
 export function startUsage(ledger: UsageLedger, request: UsageRequest): UsageLedger {
   if (ledger.running.some((item) => item.id === request.id)) return ledger;
   if (ledger.running.length >= 64) return { ...ledger, truncated: true };

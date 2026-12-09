@@ -203,7 +203,7 @@ export function fieldLabel(field: ReworkField, card: ReworkCard): string {
     case "text":
       return CARD_FIELD_LABELS[field.key];
     case "tags":
-      return "Tags";
+      return CARD_FIELD_LABELS.tags;
     case "alternate":
       return `Alternate ${field.index + 1}`;
     case "alternate_new":
