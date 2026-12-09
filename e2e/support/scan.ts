@@ -1,7 +1,7 @@
 import type { Dirent } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { expect } from "@playwright/test";
 import {
   decryptSnapshot,
@@ -16,6 +16,23 @@ import {
 import { E2E_DATA_KEY } from "./env.ts";
 
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
+const SCAN_CONCURRENCY = 24;
+
+async function forEachConcurrent<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) {
+      const index = next++;
+      await worker(items[index] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+}
 
 export interface ScanResult {
   /** Files containing the needle. */
@@ -72,6 +89,86 @@ function needlePatterns(needle: Needle): Buffer[] {
 export const holds = (bytes: Buffer, needle: Needle): boolean =>
   needlePatterns(needle).some((pattern) => bytes.includes(pattern));
 
+/** Precompiled pattern groups for single-pass multi-needle scans. */
+export type PatternGroups = readonly { key: string; patterns: Buffer[] }[];
+
+export function compileGroups(groups: Record<string, Needle | readonly Needle[]>): PatternGroups {
+  return Object.entries(groups).map(([key, needle]) => ({
+    key,
+    patterns: needleList(needle).flatMap(needlePatterns),
+  }));
+}
+
+export interface BatchScanResult {
+  hitsByKey: Record<string, string[]>;
+  unreadable: string[];
+  scanned: number;
+  decrypted: number;
+}
+
+async function listDirEntries(dir: string): Promise<Dirent[] | undefined> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await readdir(dir, { withFileTypes: true, recursive: true });
+    } catch (error) {
+      // A directory removed while listed (a parallel test's artifacts): the root is listed again.
+      const removedBelow =
+        isMissing(error) &&
+        (await stat(dir).then(
+          () => true,
+          () => false,
+        ));
+      if (removedBelow && attempt < 5) continue;
+      return undefined;
+    }
+  }
+}
+
+/**
+ * Single-pass file scan against multiple named needle groups with bounded I/O concurrency.
+ */
+export async function filesContainingGroups(
+  dir: string,
+  groups: PatternGroups,
+  options: { skip?: (path: string) => boolean; modifiedSince?: number } = {},
+): Promise<BatchScanResult> {
+  const hitsByKey: Record<string, string[]> = Object.fromEntries(
+    groups.map(({ key }) => [key, []]),
+  );
+  const result: BatchScanResult = { hitsByKey, unreadable: [], scanned: 0, decrypted: 0 };
+  const entries = await listDirEntries(dir);
+  if (entries === undefined) {
+    result.unreadable.push(dir);
+    return result;
+  }
+  const paths: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    if (path.split("/").some((part) => SKIP_DIRS.has(part)) || options.skip?.(path)) continue;
+    paths.push(path);
+  }
+  await forEachConcurrent(paths, SCAN_CONCURRENCY, async (path) => {
+    try {
+      if (
+        options.modifiedSince !== undefined &&
+        (await stat(path)).mtimeMs < options.modifiedSince
+      ) {
+        return;
+      }
+      const bytes = await readFile(path);
+      result.scanned++;
+      for (const { key, patterns } of groups) {
+        if (patterns.some((pattern) => bytes.includes(pattern))) hitsByKey[key]?.push(path);
+      }
+    } catch (error) {
+      // A file removed while scanning holds nothing any more.
+      if (!isMissing(error)) result.unreadable.push(path);
+    }
+  });
+  return result;
+}
+
 /**
  * Files under `dir` whose bytes contain `needle`, or any of several, in any
  * form `needlePatterns` lists. Compressed content (e.g. LevelDB blocks) is not decoded, so a scan is
@@ -83,45 +180,17 @@ export async function filesContaining(
   needle: Needle | readonly Needle[],
   options: { skip?: (path: string) => boolean; modifiedSince?: number } = {},
 ): Promise<ScanResult> {
-  const patterns = needleList(needle).flatMap(needlePatterns);
-  const result: ScanResult = { hits: [], unreadable: [], scanned: 0, decrypted: 0 };
-  let entries: Dirent[] | undefined;
-  for (let attempt = 1; entries === undefined; attempt++) {
-    try {
-      entries = await readdir(dir, { withFileTypes: true, recursive: true });
-    } catch (error) {
-      // A directory removed while listed (a parallel test's artifacts): the root is listed again.
-      const removedBelow =
-        isMissing(error) &&
-        (await stat(dir).then(
-          () => true,
-          () => false,
-        ));
-      if (removedBelow && attempt < 5) continue;
-      result.unreadable.push(dir);
-      return result;
-    }
-  }
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    if (path.split("/").some((part) => SKIP_DIRS.has(part)) || options.skip?.(path)) continue;
-    try {
-      if (
-        options.modifiedSince !== undefined &&
-        (await stat(path)).mtimeMs < options.modifiedSince
-      ) {
-        continue;
-      }
-      const bytes = await readFile(path);
-      result.scanned++;
-      if (patterns.some((pattern) => bytes.includes(pattern))) result.hits.push(path);
-    } catch (error) {
-      // A file removed while scanning holds nothing any more.
-      if (!isMissing(error)) result.unreadable.push(path);
-    }
-  }
-  return result;
+  const batch = await filesContainingGroups(
+    dir,
+    [{ key: "k", patterns: needleList(needle).flatMap(needlePatterns) }],
+    options,
+  );
+  return {
+    hits: batch.hitsByKey.k ?? [],
+    unreadable: batch.unreadable,
+    scanned: batch.scanned,
+    decrypted: 0,
+  };
 }
 
 /** Marks a hit found in a user database's decrypted plaintext. */
@@ -173,6 +242,125 @@ async function settledPlaintext(path: string, key: Buffer): Promise<Buffer> {
   }
 }
 
+/** Target path of an atomic write temp file (`<target>.<uuid>.tmp`), if `path` is one. */
+function finalPathOfTemp(path: string): string | undefined {
+  if (!path.endsWith(".tmp")) return undefined;
+  const stem = path.slice(0, -".tmp".length);
+  const dot = stem.lastIndexOf(".");
+  return dot > 0 ? stem.slice(0, dot) : undefined;
+}
+
+/** Whether `path` inside `dataDir` is an encrypted user database or portrait file. */
+function isEncryptedUserFile(dataDir: string, path: string): boolean {
+  const parts = relative(dataDir, path).split("/");
+  if (parts[0] !== USERS_DIR) return false;
+  if (parts.length === 3) return (parts[2] ?? "").startsWith(ENCRYPTED_FILE);
+  if (parts.length === 4 && parts[2] === PORTRAITS_DIR) return true;
+  return false;
+}
+
+/**
+ * Single-pass encrypted data directory scan against multiple needle groups:
+ * reads each file once, checks raw bytes, and decrypts encrypted user files
+ * in memory with bounded concurrency. Does not apply repo `SKIP_DIRS` so valid
+ * usernames (e.g. `node_modules`) are never skipped. When an encrypted `.tmp`
+ * file disappears mid-scan (atomic rename), scans its derived target path and
+ * refreshes the parent folder if still ambiguous.
+ */
+export async function dataDirContainingGroups(
+  dataDir: string,
+  groups: PatternGroups,
+  key: Buffer = DATA_KEY,
+): Promise<BatchScanResult> {
+  const hitsByKey: Record<string, string[]> = Object.fromEntries(
+    groups.map(({ key }) => [key, []]),
+  );
+  const result: BatchScanResult = { hitsByKey, unreadable: [], scanned: 0, decrypted: 0 };
+  const entries = await listDirEntries(dataDir);
+  if (entries === undefined) {
+    result.unreadable.push(dataDir);
+    return result;
+  }
+  const paths: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    paths.push(join(entry.parentPath, entry.name));
+  }
+  const finished = new Set<string>();
+
+  const scanFile = async (path: string, allowFollowTemp: boolean): Promise<boolean> => {
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(path);
+    } catch (error) {
+      if (!isMissing(error)) {
+        result.unreadable.push(path);
+        return false;
+      }
+      if (allowFollowTemp && isEncryptedUserFile(dataDir, path)) {
+        await followDisappearedTemp(path);
+      }
+      return false;
+    }
+    result.scanned++;
+    for (const { key: groupKey, patterns } of groups) {
+      if (patterns.some((pattern) => bytes.includes(pattern))) hitsByKey[groupKey]?.push(path);
+    }
+    if (!isEncryptedUserFile(dataDir, path)) {
+      finished.add(path);
+      return true;
+    }
+    try {
+      let plain: Buffer;
+      try {
+        plain = Buffer.from(decryptSnapshot(bytes, scopeOf(path, key)));
+      } catch (error) {
+        if (!path.endsWith(".tmp")) throw error;
+        plain = await settledPlaintext(path, key);
+      }
+      result.decrypted++;
+      for (const { key: groupKey, patterns } of groups) {
+        if (patterns.some((pattern) => plain.includes(pattern))) {
+          hitsByKey[groupKey]?.push(`${path}${PLAINTEXT_HIT}`);
+        }
+      }
+      finished.add(path);
+      return true;
+    } catch (error) {
+      if (isMissing(error)) {
+        if (allowFollowTemp) await followDisappearedTemp(path);
+        return false;
+      }
+      result.unreadable.push(path);
+      return false;
+    }
+  };
+
+  const followDisappearedTemp = async (tempPath: string): Promise<void> => {
+    const target = finalPathOfTemp(tempPath);
+    if (target !== undefined && (await scanFile(target, false))) return;
+    // Temp file vanished and target could not be read: refresh the containing folder.
+    const folder = dirname(tempPath);
+    let siblings: import("node:fs").Dirent[];
+    try {
+      siblings = await readdir(folder, { withFileTypes: true });
+    } catch (error) {
+      if (!isMissing(error)) result.unreadable.push(folder);
+      return;
+    }
+    for (const sibling of siblings) {
+      if (!sibling.isFile()) continue;
+      const siblingPath = join(folder, sibling.name);
+      if (!finished.has(siblingPath)) await scanFile(siblingPath, false);
+    }
+  };
+
+  await forEachConcurrent(paths, SCAN_CONCURRENCY, async (path) => {
+    await scanFile(path, true);
+  });
+  return result;
+}
+
 /**
  * A server's data directory as the S-data hop scans it: every file's raw
  * bytes as `filesContaining` reads them, and every user database
@@ -187,57 +375,17 @@ export async function dataDirContaining(
   needle: Needle | readonly Needle[],
   key: Buffer = DATA_KEY,
 ): Promise<ScanResult> {
-  const result = await filesContaining(dataDir, needle);
-  const patterns = needleList(needle).flatMap(needlePatterns);
-  const scanPlaintext = async (path: string) => {
-    try {
-      const plain = await settledPlaintext(path, key);
-      result.decrypted++;
-      if (patterns.some((pattern) => plain.includes(pattern))) {
-        result.hits.push(`${path}${PLAINTEXT_HIT}`);
-      }
-    } catch (error) {
-      // A file removed while scanning (a temp file renamed into place) holds nothing any more.
-      if (!isMissing(error)) result.unreadable.push(path);
-    }
+  const batch = await dataDirContainingGroups(
+    dataDir,
+    [{ key: "k", patterns: needleList(needle).flatMap(needlePatterns) }],
+    key,
+  );
+  return {
+    hits: batch.hitsByKey.k ?? [],
+    unreadable: batch.unreadable,
+    scanned: batch.scanned,
+    decrypted: batch.decrypted,
   };
-  const usersDir = join(dataDir, USERS_DIR);
-  let users: Dirent[];
-  try {
-    users = await readdir(usersDir, { withFileTypes: true });
-  } catch (error) {
-    // No user ever made a request: there is nothing to decrypt.
-    if (!isMissing(error)) result.unreadable.push(usersDir);
-    return result;
-  }
-  for (const user of users) {
-    if (!user.isDirectory()) continue;
-    const dir = join(usersDir, user.name);
-    let files: Dirent[];
-    try {
-      files = await readdir(dir, { withFileTypes: true });
-    } catch {
-      result.unreadable.push(dir);
-      continue;
-    }
-    for (const file of files) {
-      if (!file.isFile() || !file.name.startsWith(ENCRYPTED_FILE)) continue;
-      await scanPlaintext(join(dir, file.name));
-    }
-    const portraitsDir = join(dir, PORTRAITS_DIR);
-    let portraits: Dirent[];
-    try {
-      portraits = await readdir(portraitsDir, { withFileTypes: true });
-    } catch (error) {
-      // A folder the server has not opened since portrait files came has none.
-      if (!isMissing(error)) result.unreadable.push(portraitsDir);
-      continue;
-    }
-    for (const file of portraits) {
-      if (file.isFile()) await scanPlaintext(join(portraitsDir, file.name));
-    }
-  }
-  return result;
 }
 
 /** The bytes a hit names: the file's own, or an encrypted file's plaintext for a `#plaintext` hit. */

@@ -10,7 +10,12 @@ import {
 } from "./support/creator.ts";
 import { keptBase, mark, portraitPng } from "./support/creator-fixtures.ts";
 import { choose, patchSettings } from "./support/entities.ts";
-import { expectNoPageFaults, openProfile, serverHopsHolding } from "./support/retention.ts";
+import {
+  expectNoPageFaults,
+  openProfile,
+  serverHopsHolding,
+  serverHopsHoldingMany,
+} from "./support/retention.ts";
 import { FRAGMENT_OFFSETS, filesContaining, imageFragments } from "./support/scan.ts";
 import {
   artName,
@@ -94,15 +99,16 @@ test("New art paints four, the one picked becomes the portrait, and the other th
     await context.close();
     expectNoPageFaults(profile);
 
-    // Positive control: the kept portrait is character data, in the database only.
-    expect(await serverHopsHolding(await imageFragments(kept, FRAGMENT_OFFSETS.png))).toEqual([
-      "S-data",
-    ]);
+    // Positive control: the kept portrait is character data, in the database only; unchosen candidates nowhere.
     const others = [0, 1, 3].map((index) => candidates[index] ?? Buffer.alloc(0));
-    const fragments = (
-      await Promise.all(others.map((png) => imageFragments(png, FRAGMENT_OFFSETS.png)))
-    ).flat();
-    expect(await serverHopsHolding(fragments)).toEqual([]);
+    const [keptFrags, ...otherFrags] = await Promise.all([
+      imageFragments(kept, FRAGMENT_OFFSETS.png),
+      ...others.map((png) => imageFragments(png, FRAGMENT_OFFSETS.png)),
+    ]);
+    const fragments = otherFrags.flat();
+    const hops = await serverHopsHoldingMany({ kept: keptFrags, others: fragments });
+    expect(hops.kept).toEqual(["S-data"]);
+    expect(hops.others).toEqual([]);
     const scan = await filesContaining(profile.dir, fragments);
     expect(scan.scanned).toBeGreaterThan(0);
     expect(scan).toMatchObject({ hits: [], unreadable: [] });

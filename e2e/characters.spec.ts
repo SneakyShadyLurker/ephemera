@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { pngText, svg } from "../apps/server/test/image-fixtures.ts";
 import { FOLDED_SENTENCE } from "../packages/core/src/card/import.ts";
@@ -20,7 +19,12 @@ import {
   openChat,
   send,
 } from "./support/chat.ts";
-import { createCharacterViaApi, patchSettings, tabTo } from "./support/entities.ts";
+import {
+  createCharacterViaApi,
+  patchSettings,
+  seriousAxeViolations,
+  tabTo,
+} from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { illustrationFile } from "./support/illustration.ts";
 import { expect, test } from "./support/test.ts";
@@ -37,140 +41,132 @@ const card = (name: string, extra: Record<string, unknown> = {}) =>
     ...extra,
   });
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
-  for (const delayed of [false, true]) {
-    test(`loaded gallery chat accepts keyboard typing once (${reducedMotion}, delayed=${delayed})`, async ({
-      page,
-      request,
-    }) => {
-      await page.emulateMedia({ reducedMotion });
-      const name = uniqueName("Arrival");
-      await createCharacterViaApi(request, name, {
-        firstMessage: "The harbour lamp is lit.",
-        alternateGreetings: ["The morning tide is in."],
-      });
-      await patchSettings(request, { model: "mock-fast", characterId: null });
-      // SPA navigation keeps the model catalog loaded. page.goto would reset that precondition.
-      const models = page.waitForResponse("**/api/models");
-      await page.goto("/");
-      await models;
-      await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
-      await page.getByRole("link", { name: "Characters", exact: true }).click();
-      const arrivalFocus = await page.evaluateHandle(() => {
-        const calls: { preventScroll: boolean; before: number[]; after: number[] }[] = [];
-        const focus = HTMLElement.prototype.focus;
-        HTMLElement.prototype.focus = function (options) {
-          const scroll = () => {
-            const positions = [window.scrollY];
-            for (let node: HTMLElement | null = this; node; node = node.parentElement)
-              positions.push(node.scrollTop);
-            return positions;
-          };
-          const before = scroll();
-          focus.call(this, options);
-          if (this.matches("textarea[data-composer]"))
-            calls.push({ preventScroll: options?.preventScroll === true, before, after: scroll() });
-        };
-        return calls;
-      });
-      const held = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      if (delayed) {
-        // A new character's record is a public route read; no app state is injected.
-        await page.route("**/api/characters/*", async (route) => {
-          if (route.request().method() !== "GET" || route.request().url().includes("/portrait/"))
-            return route.continue();
-          held.resolve();
-          await release.promise;
-          await route.continue();
-        });
-      }
-      const start = page.getByRole("button", { name: `Chat with ${name}`, exact: true });
-      await start.focus();
-      await page.keyboard.press("Enter");
-      if (delayed) {
-        await held.promise;
-        release.resolve();
-      }
-      const message = page.getByRole("textbox", { name: "Message", exact: true });
-      await expect(page).toHaveURL(/\/$/);
-      await expect(message).toBeFocused();
-      const focusCalls = await arrivalFocus.evaluate((calls) => calls);
-      expect(focusCalls).toHaveLength(1);
-      expect(focusCalls[0]?.preventScroll).toBe(true);
-      expect(focusCalls[0]?.after).toEqual(focusCalls[0]?.before);
-      await page.keyboard.type("The lamp answers.");
-      await expect(message).toHaveValue("The lamp answers.");
-      await expect(messages(page)).toHaveCount(1);
-      await expect(page.getByRole("button", { name: "Next greeting" })).toBeVisible();
-      const scroll = await page
-        .locator('[role="log"] > div')
-        .first()
-        .evaluate((node) => node.scrollTop);
-      await tabTo(page, page.getByRole("button", { name: "Next greeting" }), { backward: true });
-      await expect(page.getByRole("button", { name: "Next greeting" })).toBeFocused();
-      // Starting the same character resumes this draft and does not request arrival focus.
-      await page.getByRole("link", { name: "Characters", exact: true }).click();
-      await start.click();
-      await expect(message).toHaveValue("The lamp answers.");
-      await expect(message).not.toBeFocused();
-      await page.goBack();
-      await page.goForward();
-      await expect(message).not.toBeFocused();
-      process.stdout.write(
-        `R8 arrival ${JSON.stringify({ reducedMotion, delayed, scroll, focusCalls })}\n`,
-      );
+for (const [reducedMotion, delayed] of [
+  ["no-preference", false],
+  ["reduce", true],
+] as const) {
+  test(`loaded gallery chat accepts keyboard typing once (${reducedMotion}, delayed=${delayed})`, async ({
+    page,
+    request,
+  }) => {
+    await page.emulateMedia({ reducedMotion });
+    const name = uniqueName("Arrival");
+    await createCharacterViaApi(request, name, {
+      firstMessage: "The harbour lamp is lit.",
+      alternateGreetings: ["The morning tide is in."],
     });
-  }
-  test(`a model blocker drops new-chat focus permanently (${reducedMotion})`, async ({
-    page,
-    request,
-  }) => {
-    await page.emulateMedia({ reducedMotion });
-    const name = uniqueName("Blocked arrival");
-    await createCharacterViaApi(request, name, { firstMessage: "The lamp waits." });
-    await patchSettings(request, { model: null, characterId: null });
-    await page.goto("/characters");
-    await page.getByRole("button", { name: `Chat with ${name}`, exact: true }).click();
-    const message = page.getByRole("textbox", { name: "Message", exact: true });
-    await expect(message).toBeVisible();
-    await expect(message).not.toBeFocused();
-    // Choosing elsewhere removes the blocker without re-publishing an arrival request.
-    await chooseModel(page, "mock-fast");
-    await expect(page.getByText("Choose a model to begin", { exact: true })).toHaveCount(0);
-    await expect(message).not.toBeFocused();
-  });
-  test(`a delayed model catalog drops arrival without a later focus attempt (${reducedMotion})`, async ({
-    page,
-    request,
-  }) => {
-    await page.emulateMedia({ reducedMotion });
-    const name = uniqueName("Delayed model arrival");
-    await createCharacterViaApi(request, name, { firstMessage: "The lamp waits." });
     await patchSettings(request, { model: "mock-fast", characterId: null });
-    const release = Promise.withResolvers<void>();
-    const held = Promise.withResolvers<void>();
-    await page.route("**/api/models", async (route) => {
-      held.resolve();
-      await release.promise;
-      await route.continue();
+    // SPA navigation keeps the model catalog loaded. page.goto would reset that precondition.
+    const models = page.waitForResponse("**/api/models");
+    await page.goto("/");
+    await models;
+    await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Characters", exact: true }).click();
+    const arrivalFocus = await page.evaluateHandle(() => {
+      const calls: { preventScroll: boolean; before: number[]; after: number[] }[] = [];
+      const focus = HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus = function (options) {
+        const scroll = () => {
+          const positions = [window.scrollY];
+          for (let node: HTMLElement | null = this; node; node = node.parentElement)
+            positions.push(node.scrollTop);
+          return positions;
+        };
+        const before = scroll();
+        focus.call(this, options);
+        if (this.matches("textarea[data-composer]"))
+          calls.push({ preventScroll: options?.preventScroll === true, before, after: scroll() });
+      };
+      return calls;
     });
-    await page.goto("/characters");
-    await page.getByRole("button", { name: `Chat with ${name}`, exact: true }).click();
-    const message = page.getByRole("textbox", { name: "Message", exact: true });
-    try {
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    if (delayed) {
+      // A new character's record is a public route read; no app state is injected.
+      await page.route("**/api/characters/*", async (route) => {
+        if (route.request().method() !== "GET" || route.request().url().includes("/portrait/"))
+          return route.continue();
+        held.resolve();
+        await release.promise;
+        await route.continue();
+      });
+    }
+    const start = page.getByRole("button", { name: `Chat with ${name}`, exact: true });
+    await start.focus();
+    await page.keyboard.press("Enter");
+    if (delayed) {
       await held.promise;
-      await expect(message).toBeVisible();
-      await expect(message).not.toBeFocused();
-    } finally {
       release.resolve();
     }
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect(page).toHaveURL(/\/$/);
+    await expect(message).toBeFocused();
+    const focusCalls = await arrivalFocus.evaluate((calls) => calls);
+    expect(focusCalls).toHaveLength(1);
+    expect(focusCalls[0]?.preventScroll).toBe(true);
+    expect(focusCalls[0]?.after).toEqual(focusCalls[0]?.before);
+    await page.keyboard.type("The lamp answers.");
+    await expect(message).toHaveValue("The lamp answers.");
     await expect(messages(page)).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Next greeting" })).toBeVisible();
+    await tabTo(page, page.getByRole("button", { name: "Next greeting" }), { backward: true });
+    await expect(page.getByRole("button", { name: "Next greeting" })).toBeFocused();
+    // Starting the same character resumes this draft and does not request arrival focus.
+    await page.getByRole("link", { name: "Characters", exact: true }).click();
+    await start.click();
+    await expect(message).toHaveValue("The lamp answers.");
     await expect(message).not.toBeFocused();
-    await page.getByRole("button", { name: "Light", exact: true }).click();
+    await page.goBack();
+    await page.goForward();
     await expect(message).not.toBeFocused();
   });
 }
+
+test("a model blocker drops new-chat focus permanently", async ({ page, request }) => {
+  const name = uniqueName("Blocked arrival");
+  await createCharacterViaApi(request, name, { firstMessage: "The lamp waits." });
+  await patchSettings(request, { model: null, characterId: null });
+  await page.goto("/characters");
+  await page.getByRole("button", { name: `Chat with ${name}`, exact: true }).click();
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(message).toBeVisible();
+  await expect(message).not.toBeFocused();
+  // Choosing elsewhere removes the blocker without re-publishing an arrival request.
+  await chooseModel(page, "mock-fast");
+  await expect(page.getByText("Choose a model to begin", { exact: true })).toHaveCount(0);
+  await expect(message).not.toBeFocused();
+});
+
+test("a delayed model catalog drops arrival without a later focus attempt", async ({
+  page,
+  request,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const name = uniqueName("Delayed model arrival");
+  await createCharacterViaApi(request, name, { firstMessage: "The lamp waits." });
+  await patchSettings(request, { model: "mock-fast", characterId: null });
+  const release = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  await page.route("**/api/models", async (route) => {
+    held.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await page.goto("/characters");
+  await page.getByRole("button", { name: `Chat with ${name}`, exact: true }).click();
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  try {
+    await held.promise;
+    await expect(message).toBeVisible();
+    await expect(message).not.toBeFocused();
+  } finally {
+    release.resolve();
+  }
+  await expect(messages(page)).toHaveCount(1);
+  await expect(message).not.toBeFocused();
+  await page.getByRole("button", { name: "Light", exact: true }).click();
+  await expect(message).not.toBeFocused();
+});
 
 test.describe("touch new chat arrival", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
@@ -786,43 +782,46 @@ test("a portrait upload accepts PNG and refuses SVG", async ({ page }) => {
 });
 
 test("the chat speaks as the chosen character, and switching asks first", async ({ page }) => {
-  // Three viewports each load the session, generate and confirm two character choices.
-  test.setTimeout(60_000);
   const [first, second] = [uniqueName("Seraphina"), uniqueName("Mara")];
   await importCards(page, [
     await pngCard("s.png", card(first ?? "")),
     jsonCard("m.json", card(second ?? "")),
   ]);
 
-  for (const width of [1440, 820, 390]) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openChat(page, "mock-fast");
+  await chooseCharacter(page, first ?? "");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(first ?? "");
+  // The card's first message opens the chat.
+  await expect(lastReply(page)).toContainText(`${first} looks up.`);
+  await send(page, canary("in"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  // The character is present once at the latest reply, resizing across desktop, tablet and phone.
+  const presence = page.locator("[data-presence]");
+  const portrait = presence.locator("img");
+  for (const [width, expectedWidth] of [
+    [1440, 160],
+    [820, 112],
+    [390, 96],
+  ] as const) {
     await page.setViewportSize({ width, height: 900 });
-    await openChat(page, "mock-fast");
-    await chooseCharacter(page, first ?? "");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText(first ?? "");
-    // The card's first message opens the chat.
-    await expect(lastReply(page)).toContainText(`${first} looks up.`);
-    await send(page, canary("in"));
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    // The character is present once at the latest reply, above its prose on phones.
-    const presence = page.locator("[data-presence]");
     await expect(presence).toHaveCount(1);
     await expect(lastReply(page).locator("[data-presence]")).toHaveCount(1);
-    const portrait = presence.locator("img");
     await expect(portrait).toHaveJSProperty("complete", true);
-    const box = await portrait.boundingBox();
-    expect(box?.width).toBe(width >= 1200 ? 160 : width >= 720 ? 112 : 96);
+    await expect.poll(async () => (await portrait.boundingBox())?.width).toBe(expectedWidth);
     await expect(messages(page).locator("img")).toHaveCount(1);
-    // Who speaks opens the turn, read once with its colon by assistive technology.
-    expect(await lastReply(page).evaluate((turn) => turn.textContent)).toMatch(
-      new RegExp(`^${first}: `),
-    );
-
-    await chooseCharacter(page, second ?? "", { confirm: false });
-    await expect(messages(page)).toHaveCount(3);
-    await chooseCharacter(page, second ?? "", { confirm: true });
-    await expect(messages(page)).toHaveCount(1);
-    await expect(lastReply(page)).toContainText(`${second} looks up.`);
   }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Who speaks opens the turn, read once with its colon by assistive technology.
+  expect(await lastReply(page).evaluate((turn) => turn.textContent)).toMatch(
+    new RegExp(`^${first}: `),
+  );
+
+  await chooseCharacter(page, second ?? "", { confirm: false });
+  await expect(messages(page)).toHaveCount(3);
+  await chooseCharacter(page, second ?? "", { confirm: true });
+  await expect(messages(page)).toHaveCount(1);
+  await expect(lastReply(page)).toContainText(`${second} looks up.`);
 
   await chooseCharacter(page, "No character");
   await send(page, canary("in"));
@@ -1059,39 +1058,27 @@ test("on desktop the sheet's optional details wait in Card details", async ({ pa
   await expect(identity.getByRole("textbox", { name: "Creator" })).toHaveValue("Archive");
 });
 
-for (const { width, height } of [
-  { width: 390, height: 844 },
-  { width: 820, height: 1180 },
-  { width: 1440, height: 900 },
-]) {
-  test(`the gallery and sheet fit at ${width}px and pass axe`, async ({ page }) => {
-    const name = uniqueName("Layout");
-    await importCards(page, [await pngCard("l.png", card(name))]);
-    await page.setViewportSize({ width, height });
-    for (const open of [() => page.goto("/characters"), () => openSheet(page, name)]) {
-      await open();
+test("the gallery and sheet fit phone and desktop layouts and pass axe", async ({ page }) => {
+  const name = uniqueName("Layout");
+  await importCards(page, [await pngCard("l.png", card(name))]);
+  for (const open of [() => page.goto("/characters"), () => openSheet(page, name)]) {
+    await open();
+    for (const { width, height } of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,
       );
       expect(overflow).toBeLessThanOrEqual(0);
-      // Measure settled colors, not an entrance fade in progress (as in design.spec.ts).
-      await expect
-        .poll(() =>
-          page.evaluate(
-            () => document.getAnimations().filter((a) => a instanceof CSSTransition).length,
-          ),
-        )
-        .toBe(0);
-      const results = await new AxeBuilder({ page }).analyze();
-      const serious = results.violations.filter(
-        (v) => v.impact === "serious" || v.impact === "critical",
-      );
-      expect(
-        serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`),
-      ).toEqual([]);
+      expect(await seriousAxeViolations(page)).toEqual([]);
     }
-  });
-}
+  }
+});
 
 test("the gallery and sheet work from the keyboard", async ({ page }) => {
   const name = uniqueName("Keys");

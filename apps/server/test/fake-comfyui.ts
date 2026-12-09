@@ -182,7 +182,10 @@ const comboOf = (spec: unknown): string[] => {
   return Array.isArray(choices) ? choices.filter((file) => typeof file === "string") : [];
 };
 
-const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+const tick = (ms = 0) =>
+  ms === 0
+    ? new Promise<void>((resolve) => setImmediate(resolve))
+    : new Promise((resolve) => setTimeout(resolve, ms));
 
 export function fakeComfyui(options: FakeComfyuiOptions = {}) {
   const mode = options.mode ?? "plain";
@@ -360,7 +363,7 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
       send({ type: "executing", data: { node: null, prompt_id: id } });
     // ComfyUI's worker records history after the last frame, under the queue's lock.
     await options.beforeTaskDone?.(id);
-    await tick(20);
+    await tick(2);
     stops.delete(id);
     if (state.running !== id) return;
     state.running = undefined;

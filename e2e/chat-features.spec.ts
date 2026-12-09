@@ -517,6 +517,7 @@ test("the context meter follows the next prompt and reads Full once history is l
   await openChat(page, "mock-fast");
   const meter = page.getByRole("meter", { name: "Context" });
   const prompt = page.getByRole("button", { name: "Prompt", exact: true });
+  await page.evaluate(() => document.fonts.ready);
   const before = await prompt.boundingBox();
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
@@ -560,7 +561,7 @@ test("greetings and reasoning from hostile text stay inert", async ({ page }) =>
   expect(sent).toEqual([]);
 });
 
-for (const { name: formFactor, width, height, scheme } of FORM_FACTORS) {
+for (const { name: formFactor, width, height, scheme } of [FORM_FACTORS[0], FORM_FACTORS[2]]) {
   test(`the ${formFactor} layout fits the new surfaces without serious axe violations`, async ({
     page,
   }) => {
@@ -604,10 +605,19 @@ test.describe("on a touch screen", () => {
   test("dragging the last reply sideways swipes it, and past the last writes another", async ({
     page,
   }) => {
+    const features = page.waitForResponse(
+      (response) => response.url().includes("motion-features") && response.ok(),
+    );
     await openChat(page, "mock-fast");
     const line = canary("in");
     await send(page, line);
     await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+    // Wait for LazyMotion's drag feature chunk to load and mount before dragging.
+    await features;
+    await expect(lastReply(page).locator("[data-swipe]")).toHaveAttribute("draggable", "false");
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
     const prose = () => lastReply(page).locator("[data-prose] p").first();
     const drag = async (dx: number) => {
       // The thread scrolls to keep the latest line in view as the actions row appears:

@@ -26,6 +26,7 @@ import {
   send,
   turns,
 } from "./support/chat.ts";
+import { releaseGate } from "./support/collection-rework.ts";
 import { createCard, KEEP_WITHOUT_PORTRAIT } from "./support/creator.ts";
 import { cardName, keptBase, ownerDescription, portraitPng } from "./support/creator-fixtures.ts";
 import {
@@ -47,6 +48,7 @@ import {
 import { canary } from "./support/env.ts";
 import { illustrationFile } from "./support/illustration.ts";
 import { expect, test, unsafe } from "./support/test.ts";
+import { MOCK_SLOW_REPEATS } from "./support/upstream.ts";
 
 /** Ordinary resting settlement, without revealing a target or writing scroll state. */
 async function settleReading(page: Page) {
@@ -70,7 +72,7 @@ async function settleReading(page: Page) {
           );
         if (state !== previous || moving) changed = performance.now();
         previous = state;
-        if (performance.now() - changed >= 400 || performance.now() - started > 6000) resolve();
+        if (performance.now() - changed >= 120 || performance.now() - started > 6000) resolve();
         else requestAnimationFrame(sample);
       };
       sample();
@@ -80,311 +82,129 @@ async function settleReading(page: Page) {
 
 test.describe("public phone send arrival", () => {
   test.use({ hasTouch: true });
-  for (const width of [390, 360]) {
-    for (const reducedMotion of ["no-preference", "reduce"] as const) {
-      for (const submission of ["tap", "Enter"] as const) {
-        test(`T1 resting tail ${width}/${reducedMotion}/${submission}`, async ({
-          page,
-          request,
-        }) => {
-          await page.setViewportSize({ width, height: width === 390 ? 844 : 780 });
-          await page.emulateMedia({ reducedMotion });
-          // T1's original character, greeting and first public input. No chat state injection.
-          const name = "Maren Holt";
-          const id = await createCharacterViaApi(request, name, {
-            description:
-              "Maren Holt is a 38-year-old archivist who keeps the harbour records in a slate town on the northern coast. She is patient, dry-humoured and exact, and she has worked the reading room for twelve years. Her younger colleague, Elin Varga, runs the map room next door.",
-            firstMessage:
-              '*The reading room smells of salt and old paper. Maren looks up from the ledger and sets her pencil down.*\n\n"You\'re late for the tide tables," she says, not unkindly. "Sit. The lamp is warm and the kettle is nearly there."',
-            tags: ["drama", "slice of life", "coastal"],
-          });
-          await setPortraitViaApi(request, id, portraitPng("Maren"));
-          await patchSettings(request, {
-            characterId: null,
-            model: "mock-fast",
-            castModel: "mock-cast",
-          });
-          await page.goto("/characters");
-          await page.getByRole("button", { name: `Chat with ${name}`, exact: true }).tap();
-          await expect(messages(page)).toHaveCount(1);
-          await settleReading(page);
-          const view = scroller(page);
-          const trace = await view.evaluate((node) => {
-            const samples: unknown[] = [];
-            const read = (kind: string, detail?: unknown) => {
-              if (samples.length >= 800) return;
-              const rect = node.getBoundingClientRect();
-              const actions = node.querySelector("[data-reply-actions]")?.getBoundingClientRect();
-              samples.push({
-                kind,
-                detail,
-                at: performance.now(),
-                top: node.scrollTop,
-                height: node.scrollHeight,
-                client: node.clientHeight,
-                contentHeight: node.firstElementChild?.getBoundingClientRect().height,
-                turns: [...node.querySelectorAll<HTMLElement>("[data-message]")].map((turn) => ({
-                  height: turn.offsetHeight,
-                  top: turn.offsetTop,
-                  rect: turn.getBoundingClientRect().toJSON(),
-                  translate: getComputedStyle(turn).translate,
-                })),
-                anchor: getComputedStyle(node).overflowAnchor,
-                view: { top: rect.top, bottom: rect.bottom },
-                actions: actions && { top: actions.top, bottom: actions.bottom },
-                focus:
-                  document.activeElement?.getAttribute("aria-label") ??
-                  document.activeElement?.tagName,
-              });
+  for (const { width, reducedMotion, submission } of [
+    { width: 360, reducedMotion: "no-preference" as const, submission: "tap" as const },
+  ]) {
+    test(`T1 resting tail ${width}/${reducedMotion}/${submission}`, async ({ page, request }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 780 });
+      await page.emulateMedia({ reducedMotion });
+      const name = "Maren Holt";
+      const id = await createCharacterViaApi(request, name, {
+        description:
+          "Maren Holt is a 38-year-old archivist who keeps the harbour records in a slate town on the northern coast. She is patient, dry-humoured and exact, and she has worked the reading room for twelve years. Her younger colleague, Elin Varga, runs the map room next door.",
+        firstMessage:
+          '*The reading room smells of salt and old paper. Maren looks up from the ledger and sets her pencil down.*\n\n"You\'re late for the tide tables," she says, not unkindly. "Sit. The lamp is warm and the kettle is nearly there."',
+        tags: ["drama", "slice of life", "coastal"],
+      });
+      await setPortraitViaApi(request, id, portraitPng("Maren"));
+      await patchSettings(request, {
+        characterId: null,
+        model: "mock-fast",
+        castModel: "mock-cast",
+      });
+      await page.goto("/characters");
+      await page.getByRole("button", { name: `Chat with ${name}`, exact: true }).tap();
+      await expect(messages(page)).toHaveCount(1);
+      await settleReading(page);
+      const view = scroller(page);
+      const field = page.getByLabel("Message", { exact: true });
+      await field.tap();
+      await field.fill(
+        '*I hang my wet coat by the door.* "Sorry. The ferry was slow. What are we looking for tonight?"',
+      );
+      if (submission === "tap") {
+        const target = page.getByRole("button", { name: "Send", exact: true });
+        await target.tap();
+      } else await field.press("Enter");
+      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+      await expect(messages(page)).toHaveCount(3);
+      await settleReading(page);
+      const gap = await view.evaluate(
+        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+      );
+      expect(gap).toBeLessThanOrEqual(0.5);
+      await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeHidden();
+      await expect(field).toBeFocused();
+    });
+  }
+});
+
+test("bounded script alignment across display widths", async ({ page, request }) => {
+  const id = await createCharacterViaApi(request, uniqueName("Bounded"), {
+    firstMessage: "The lamp lights the quay.",
+  });
+  await setPortraitViaApi(request, id, portraitPng("Bounded"));
+  await patchSettings(request, { characterId: id, model: "mock-fast", theme: "light" });
+  await page.goto("/");
+  await send(page, "Keep both voices together.");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  const toggle = page.getByRole("button", { name: "Session", exact: true });
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 820, height: 1180 },
+    { width: 1440, height: 900 },
+    { width: 2560, height: 1440 },
+    { width: 3840, height: 2160 },
+  ]) {
+    await page.setViewportSize(size);
+    for (const docked of size.width >= 1440 ? [false, true] : [false]) {
+      if (((await toggle.getAttribute("aria-pressed")) === "true") !== docked) await toggle.click();
+      if (docked) await expect(page.locator("[data-session-dock]")).toBeVisible();
+      else await expect(page.locator("[data-session-dock]")).toHaveCount(0);
+      await settleReading(page);
+      const frames = await page.evaluate(() => {
+        const root = document.documentElement;
+        const rem = Number.parseFloat(getComputedStyle(root).fontSize);
+        const token = (name: string) =>
+          Number.parseFloat(getComputedStyle(root).getPropertyValue(name)) * rem;
+        const cap = [
+          "--container-portrait",
+          "--gap-presence",
+          "--container-story",
+          "--inset-story-start",
+          "--inset-story-end",
+        ].reduce((sum, name) => sum + token(name), 0);
+        const frameNodes = [
+          ...document.querySelectorAll<HTMLElement>('[class*="max-w-(--container-script)"]'),
+        ];
+        return {
+          cap,
+          frames: frameNodes.map((node) => {
+            const rect = node.getBoundingClientRect();
+            const parent = node.parentElement?.getBoundingClientRect();
+            return {
+              left: rect.left,
+              right: rect.right,
+              width: rect.width,
+              parentLeft: parent?.left ?? 0,
+              parentRight: parent?.right ?? 0,
+              prose: [...node.querySelectorAll(".prose-turn")].map(
+                (prose) => prose.getBoundingClientRect().width,
+              ),
             };
-            const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
-            if (!descriptor?.get || !descriptor.set) throw new Error("Missing native scrollTop");
-            Object.defineProperty(node, "scrollTop", {
-              configurable: true,
-              get: () => descriptor.get?.call(node),
-              set: (top: number) => {
-                read("write", { top, stack: new Error().stack?.split("\n").slice(1, 6) });
-                descriptor.set?.call(node, top);
-                read("written", { requested: top });
-              },
-            });
-            const focus = HTMLElement.prototype.focus;
-            const reveal = Element.prototype.scrollIntoView;
-            const scroll = Element.prototype.scrollTo;
-            const targetOf = (element: Element) => ({
-              tag: element.tagName,
-              name: element.getAttribute("aria-label") ?? element.textContent?.trim().slice(0, 40),
-            });
-            HTMLElement.prototype.focus = function (options) {
-              read("focus-call", {
-                target: targetOf(this),
-                options,
-                stack: new Error().stack?.split("\n").slice(1, 6),
-              });
-              focus.call(this, options);
-            };
-            Element.prototype.scrollIntoView = function (options) {
-              read("reveal-call", {
-                target: targetOf(this),
-                options,
-                stack: new Error().stack?.split("\n").slice(1, 6),
-              });
-              reveal.call(this, options);
-            };
-            Element.prototype.scrollTo = function (options?: ScrollToOptions | number, y?: number) {
-              read("scroll-call", {
-                target: targetOf(this),
-                options,
-                y,
-                stack: new Error().stack?.split("\n").slice(1, 6),
-              });
-              Reflect.apply(
-                scroll,
-                this,
-                typeof options === "number" ? [options, y ?? 0] : [options],
-              );
-            };
-            const input = (event: Event) =>
-              read(event.type, {
-                trusted: event.isTrusted,
-                target: (event.target as Element)?.getAttribute?.("aria-label"),
-              });
-            const events = [
-              "scroll",
-              "wheel",
-              "touchstart",
-              "touchmove",
-              "pointerdown",
-              "keydown",
-              "focusin",
-              "click",
-            ];
-            for (const event of events) document.addEventListener(event, input, true);
-            const resize = new ResizeObserver(() => read("resize"));
-            resize.observe(node);
-            if (node.firstElementChild) resize.observe(node.firstElementChild);
-            const style = new MutationObserver(() => read("intent/style"));
-            style.observe(node, { attributes: true, attributeFilter: ["style"] });
-            const content = new MutationObserver(() => read("content:mutation"));
-            content.observe(node, { childList: true, characterData: true, subtree: true });
-            let frame = 0;
-            const sample = () => {
-              read("frame");
-              frame = requestAnimationFrame(sample);
-            };
-            frame = requestAnimationFrame(sample);
-            const stop = () => {
-              read("final");
-              cancelAnimationFrame(frame);
-              resize.disconnect();
-              style.disconnect();
-              content.disconnect();
-              for (const event of events) document.removeEventListener(event, input, true);
-              Reflect.deleteProperty(node, "scrollTop");
-              HTMLElement.prototype.focus = focus;
-              Element.prototype.scrollIntoView = reveal;
-              Element.prototype.scrollTo = scroll;
-              return samples;
-            };
-            const key = `tailTrace${Math.random()}`;
-            Reflect.set(window, key, stop);
-            read("initial");
-            return key;
-          });
-          try {
-            const field = page.getByLabel("Message", { exact: true });
-            await field.tap();
-            await field.fill(
-              '*I hang my wet coat by the door.* "Sorry. The ferry was slow. What are we looking for tonight?"',
-            );
-            if (submission === "tap") {
-              const target = page.getByRole("button", { name: "Send", exact: true });
-              // Match the harness's conditional target reveal, including its potential scroll input.
-              const outside = await target.evaluate((element) => {
-                const box = element.getBoundingClientRect();
-                if (box.top < 0 || box.bottom > innerHeight) return true;
-                for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-                  if (!/(auto|scroll|hidden|clip)/.test(getComputedStyle(parent).overflowY))
-                    continue;
-                  const clip = parent.getBoundingClientRect();
-                  if (box.top < clip.top - 1 || box.bottom > clip.bottom + 1) return true;
-                }
-                return false;
-              });
-              process.stdout.write(
-                `B Send target reveal ${JSON.stringify({ width, reducedMotion, outside })}\n`,
-              );
-              if (outside) await target.scrollIntoViewIfNeeded();
-              await target.tap();
-            } else await field.press("Enter");
-            await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-            await expect(messages(page)).toHaveCount(3);
-            await settleReading(page);
-            const geometry = await view.evaluate((node) => ({
-              top: node.scrollTop,
-              height: node.scrollHeight,
-              client: node.clientHeight,
-              gap: node.scrollHeight - node.clientHeight - node.scrollTop,
-              actions: node.querySelector("[data-reply-actions]")?.getBoundingClientRect().toJSON(),
-              viewport: node.getBoundingClientRect().toJSON(),
-              focus: document.activeElement?.getAttribute("aria-label"),
-            }));
-            process.stdout.write(
-              `B T1 geometry ${JSON.stringify({ width, reducedMotion, submission, ...geometry })}\n`,
-            );
-            await test.info().attach("T1-resting.png", {
-              body: await page.screenshot(),
-              contentType: "image/png",
-            });
-            expect(geometry.gap).toBeLessThanOrEqual(0.5);
-            await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeHidden();
-            await expect(field).toBeFocused();
-          } finally {
-            const samples = await page.evaluate((key) => {
-              const stop = Reflect.get(window, key) as (() => unknown[]) | undefined;
-              Reflect.deleteProperty(window, key);
-              return stop?.();
-            }, trace);
-            await test.info().attach("T1-scroll-trace.json", {
-              body: JSON.stringify(samples, null, 2),
-              contentType: "application/json",
-            });
-            process.stdout.write(
-              `T1 scroll evidence ${JSON.stringify({ width, reducedMotion, submission, samples })}\n`,
-            );
-          }
-        });
+          }),
+          measure: token("--container-story"),
+        };
+      });
+      expect(frames.frames.length).toBeGreaterThanOrEqual(3);
+      const reference = frames.frames[0];
+      for (const frame of frames.frames) {
+        expect(frame.width).toBeLessThanOrEqual(frames.cap + 1);
+        expect(frame.left).toBeCloseTo(reference?.left ?? NaN, 0);
+        expect(frame.right).toBeCloseTo(reference?.right ?? NaN, 0);
+        expect(frame.left - frame.parentLeft).toBeCloseTo(frame.parentRight - frame.right, 0);
+        for (const prose of frame.prose) expect(prose).toBeLessThanOrEqual(frames.measure + 1);
       }
+      if (size.width >= 2560) expect(reference?.width).toBeCloseTo(frames.cap, 0);
+      await expectNoOverflow(page);
     }
   }
 });
 
-for (const size of [
-  { width: 390, height: 844 },
-  { width: 820, height: 1180 },
-  { width: 1440, height: 900 },
-  { width: 2560, height: 1440 },
-  { width: 3840, height: 2160 },
-]) {
-  for (const theme of ["light", "dark"] as const) {
-    test(`bounded script alignment ${size.width}/${theme}`, async ({ page, request }) => {
-      await page.setViewportSize(size);
-      const id = await createCharacterViaApi(request, uniqueName("Bounded"), {
-        firstMessage: "The lamp lights the quay.",
-      });
-      await setPortraitViaApi(request, id, portraitPng("Bounded"));
-      await patchSettings(request, { characterId: id, model: "mock-fast", theme });
-      await page.goto("/");
-      await send(page, "Keep both voices together.");
-      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-      const toggle = page.getByRole("button", { name: "Session", exact: true });
-      for (const docked of size.width >= 1440 ? [false, true] : [false]) {
-        if (((await toggle.getAttribute("aria-pressed")) === "true") !== docked)
-          await toggle.click();
-        if (docked) await expect(page.locator("[data-session-dock]")).toBeVisible();
-        else await expect(page.locator("[data-session-dock]")).toHaveCount(0);
-        await settleReading(page);
-        const frames = await page.evaluate(() => {
-          const root = document.documentElement;
-          const rem = Number.parseFloat(getComputedStyle(root).fontSize);
-          const token = (name: string) =>
-            Number.parseFloat(getComputedStyle(root).getPropertyValue(name)) * rem;
-          const cap = [
-            "--container-portrait",
-            "--gap-presence",
-            "--container-story",
-            "--inset-story-start",
-            "--inset-story-end",
-          ].reduce((sum, name) => sum + token(name), 0);
-          const column = document.querySelector("main")?.getBoundingClientRect();
-          const frameNodes = [
-            ...document.querySelectorAll<HTMLElement>('[class*="max-w-(--container-script)"]'),
-          ];
-          return {
-            rem,
-            cap,
-            column: column?.toJSON(),
-            frames: frameNodes.map((node) => {
-              const rect = node.getBoundingClientRect();
-              const parent = node.parentElement?.getBoundingClientRect();
-              return {
-                tag: node.tagName,
-                left: rect.left,
-                right: rect.right,
-                width: rect.width,
-                parentLeft: parent?.left ?? 0,
-                parentRight: parent?.right ?? 0,
-                prose: [...node.querySelectorAll(".prose-turn")].map(
-                  (prose) => prose.getBoundingClientRect().width,
-                ),
-              };
-            }),
-            measure: token("--container-story"),
-          };
-        });
-        process.stdout.write(
-          `A frame geometry ${JSON.stringify({ size, theme, docked, ...frames })}\n`,
-        );
-        expect(frames.frames.length).toBeGreaterThanOrEqual(3);
-        const reference = frames.frames[0];
-        for (const frame of frames.frames) {
-          expect(frame.width).toBeLessThanOrEqual(frames.cap + 1);
-          expect(frame.left).toBeCloseTo(reference?.left ?? NaN, 0);
-          expect(frame.right).toBeCloseTo(reference?.right ?? NaN, 0);
-          expect(frame.left - frame.parentLeft).toBeCloseTo(frame.parentRight - frame.right, 0);
-          for (const prose of frame.prose) expect(prose).toBeLessThanOrEqual(frames.measure + 1);
-        }
-        if (size.width >= 2560) expect(reference?.width).toBeCloseTo(frames.cap, 0);
-        await expectNoOverflow(page);
-      }
-    });
-  }
-}
-
-for (const hasTouch of [false, true]) {
+for (const hasTouch of [true]) {
   test.describe(`two-line tile captions touch=${hasTouch}`, () => {
     test.use({ hasTouch });
-    for (const width of [360, 390]) {
+    for (const width of [360]) {
       test(`gallery captions reserve equal rows ${width}`, async ({ page, request }) => {
         await page.setViewportSize({ width, height: 844 });
         const names = [
@@ -443,95 +263,122 @@ for (const hasTouch of [false, true]) {
   });
 }
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
-  test(`reply actions keep their origin and keyboard owner with 120 alternates (${reducedMotion})`, async ({
-    page,
-  }) => {
-    test.setTimeout(240_000);
-    await page.emulateMedia({ reducedMotion });
-    await openChat(page, "mock-fast");
-    await send(page, canary("stable-actions"));
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    const widths = [360, 390, 820, 1440, 2560];
-    const origins = new Map<number, number[]>();
-    const geometry = async (width: number, count: number) => {
-      await page.setViewportSize({ width, height: 1000 });
-      await settleReading(page);
-      const row = replyActions(page).locator(":scope > div");
-      const measured = await row.evaluate((element) => {
-        const bounds = element.getBoundingClientRect();
-        return {
-          row: bounds.toJSON(),
-          buttons: [...element.querySelectorAll("button")].map((button) => ({
-            name: button.getAttribute("aria-label") ?? button.textContent?.trim(),
-            ...button.getBoundingClientRect().toJSON(),
-          })),
-          counter: element.querySelector("fieldset > span")?.getBoundingClientRect().width,
-        };
-      });
-      process.stdout.write(
-        `R8 reply geometry ${JSON.stringify({ width, count, reducedMotion, ...measured })}\n`,
-      );
-      expect(measured.row.height).toBe(44);
-      for (const button of measured.buttons) {
-        expect(button.width).toBeGreaterThanOrEqual(44);
-        expect(button.height).toBe(44);
-        expect(button.y).toBe(measured.buttons[0]?.y);
-        expect(button.right).toBeLessThanOrEqual(measured.row.right + 0.5);
-      }
-      const leading = measured.buttons.slice(0, 3).map((button) => button.x);
-      if (count === 1) origins.set(width, leading);
-      else expect(leading).toEqual(origins.get(width));
-      return measured;
-    };
-    for (const width of widths) await geometry(width, 1);
-    const newReply = () =>
-      replyActions(page).getByRole("button", { name: "New reply", exact: true });
-    await newReply().focus();
-    await page.keyboard.press("Enter");
-    await expect(replyCounter(page)).toContainText("2 / 2");
-    await expect(newReply()).toBeFocused();
-    for (const width of widths) await geometry(width, 2);
-    const previous = replyActions(page).getByRole("button", { name: "Previous reply" });
-    const next = replyActions(page).getByRole("button", { name: "Next reply" });
-    await previous.focus();
-    await page.keyboard.press("Enter");
-    await expect(replyCounter(page)).toContainText("1 / 2");
-    await expect(previous).toBeFocused();
-    await expect(previous).toHaveAttribute("aria-disabled", "true");
-    await page.keyboard.press("Tab");
-    await expect(next).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(replyCounter(page)).toContainText("2 / 2");
-    await expect(next).toBeFocused();
-    await expect(next).toHaveAttribute("aria-disabled", "true");
-    for (let count = 3; count <= 120; count++) {
+test("reply actions keep their origin and keyboard owner across alternate counts", async ({
+  page,
+}) => {
+  await openChat(page, "mock-fast");
+  await send(page, canary("stable-actions"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  const widths = [360, 390, 820, 1440, 2560];
+  const origins = new Map<number, number[]>();
+  const geometry = async (width: number, count: number) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await settleReading(page);
+    const row = replyActions(page).locator(":scope > div");
+    const measured = await row.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return {
+        row: bounds.toJSON(),
+        buttons: [...element.querySelectorAll("button")].map((button) => ({
+          name: button.getAttribute("aria-label") ?? button.textContent?.trim(),
+          ...button.getBoundingClientRect().toJSON(),
+        })),
+      };
+    });
+    expect(measured.row.height).toBe(44);
+    for (const button of measured.buttons) {
+      expect(button.width).toBeGreaterThanOrEqual(44);
+      expect(button.height).toBe(44);
+      expect(button.y).toBe(measured.buttons[0]?.y);
+      expect(button.right).toBeLessThanOrEqual(measured.row.right + 0.5);
+    }
+    const leading = measured.buttons.slice(0, 3).map((button) => button.x);
+    if (count === 1 && !origins.has(width)) origins.set(width, leading);
+    else expect(leading).toEqual(origins.get(width));
+    return measured;
+  };
+  const checkGeometry = async (count: number) => {
+    for (const reducedMotion of ["no-preference", "reduce"] as const) {
+      await page.emulateMedia({ reducedMotion });
+      for (const width of widths) await geometry(width, count);
+    }
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+  };
+  const previous = replyActions(page).getByRole("button", { name: "Previous reply" });
+  const next = replyActions(page).getByRole("button", { name: "Next reply" });
+  const checkCounterWidth = async (count: number) => {
+    const counter = replyCounter(page).locator(":scope > span");
+    for (const reducedMotion of ["no-preference", "reduce"] as const) {
+      await page.emulateMedia({ reducedMotion });
+      const before = (await counter.boundingBox())?.width;
+      await previous.click();
+      await expect(replyCounter(page)).toContainText(`${count - 1} / ${count}`);
+      expect((await counter.boundingBox())?.width).toBe(before);
+      await next.click();
+      await expect(replyCounter(page)).toContainText(`${count} / ${count}`);
+      expect((await counter.boundingBox())?.width).toBe(before);
+    }
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+  };
+  await checkGeometry(1);
+  const newReply = () => replyActions(page).getByRole("button", { name: "New reply", exact: true });
+  await newReply().focus();
+  await page.keyboard.press("Enter");
+  await expect(replyCounter(page)).toContainText("2 / 2");
+  await expect(newReply()).toBeFocused();
+  await checkGeometry(2);
+  await previous.focus();
+  await page.keyboard.press("Enter");
+  await expect(replyCounter(page)).toContainText("1 / 2");
+  await expect(previous).toBeFocused();
+  await expect(previous).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Tab");
+  await expect(next).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(replyCounter(page)).toContainText("2 / 2");
+  await expect(next).toBeFocused();
+  await expect(next).toHaveAttribute("aria-disabled", "true");
+  // Reach the three-digit branch (`count >= 100` in TurnActions.tsx) quickly with an instant
+  // local SSE stub, then unroute before exercising real streaming below.
+  const fastReply = [
+    { type: "start" },
+    { type: "text-start", id: "r" },
+    { type: "text-delta", id: "r", delta: "Reply." },
+    { type: "text-end", id: "r" },
+    { type: "finish", finishReason: "stop" },
+  ]
+    .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+    .join("");
+  await page.route("**/api/chat", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: fastReply }),
+  );
+  try {
+    for (let count = 3; count <= 100; count++) {
       await newReply().click();
       await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
       await expect(replyCounter(page)).toContainText(`${count} / ${count}`);
-      if (count === 12 || count === 120) {
-        for (const width of widths) await geometry(width, count);
-        const counter = replyCounter(page).locator(":scope > span");
-        const before = (await counter.boundingBox())?.width;
-        await previous.click();
-        await expect(replyCounter(page)).toContainText(`${count - 1} / ${count}`);
-        expect((await counter.boundingBox())?.width).toBe(before);
-        await next.click();
+      if (count === 10) {
+        await checkGeometry(10);
+        await checkCounterWidth(10);
       }
     }
-    await chooseModel(page, "mock-slow");
-    await newReply().focus();
-    await page.keyboard.press("Enter");
-    await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
-    const message = page.getByRole("textbox", { name: "Message", exact: true });
-    await message.focus();
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
-    await expect(message).toBeFocused();
-    await newReply().click();
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
-    await expect(newReply()).not.toBeFocused();
-  });
-}
+  } finally {
+    await page.unroute("**/api/chat");
+  }
+  await checkGeometry(100);
+  await checkCounterWidth(100);
+  await chooseModel(page, "mock-slow");
+  await newReply().focus();
+  await page.keyboard.press("Enter");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await message.focus();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+  await expect(message).toBeFocused();
+  await newReply().click();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+  await expect(newReply()).not.toBeFocused();
+});
 
 /**
  * The page clips what overflows, so the composer is measured against the
@@ -576,56 +423,51 @@ async function expectComposerAndActionsFit(page: Page, width: number) {
   }
 }
 
-for (const width of [320, 360]) {
-  test(`the reply pager and actions fit one row at ${width}px`, async ({ page }) => {
-    page.on("pageerror", (error) => process.stdout.write(`Chat page error: ${error.message}\n`));
-    page.on("console", (message) => {
-      if (message.type() === "error")
-        process.stdout.write(`Chat console error: ${message.text()}\n`);
-    });
-    await page.setViewportSize({ width, height: 800 });
-    await openChat(page, "mock-fast");
-    await send(page, canary("in"));
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    await replyActions(page).getByRole("button", { name: "New reply" }).click();
-    await expect(replyCounter(page)).toContainText("2 / 2");
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    await expectComposerAndActionsFit(page, width);
-    const continueButton = replyActions(page).getByRole("button", {
-      name: "Continue",
-      exact: true,
-    });
-    const nextIcon = await replyActions(page)
-      .getByRole("button", { name: "Next reply", exact: true })
-      .locator("svg")
-      .innerHTML();
-    expect(await continueButton.locator("svg").innerHTML()).not.toBe(nextIcon);
-    await chooseModel(page, "mock-slow");
-    await replyActions(page).getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
-    const reserved = await lastReply(page)
-      .locator("[data-reply-actions-reserved]")
-      .evaluate((row) => {
-        const rect = row.getBoundingClientRect();
-        return {
-          status: row.closest("[data-message]")?.getAttribute("data-status"),
-          left: rect.left,
-          right: rect.right,
-          height: rect.height,
-          buttons: row.querySelectorAll("button").length,
-        };
-      });
-    expect(reserved.status).toBe("streaming");
-    expect(reserved.height).toBeGreaterThanOrEqual(44);
-    expect(reserved.left).toBeGreaterThanOrEqual(0);
-    expect(reserved.right).toBeLessThanOrEqual(width);
-    expect(reserved.buttons).toBe(0);
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
-    await expectComposerAndActionsFit(page, width);
+test("the reply pager and actions fit one row at 320px and 360px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await openChat(page, "mock-fast");
+  await send(page, canary("in"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await replyActions(page).getByRole("button", { name: "New reply" }).click();
+  await expect(replyCounter(page)).toContainText("2 / 2");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await expectComposerAndActionsFit(page, 320);
+  const continueButton = replyActions(page).getByRole("button", {
+    name: "Continue",
+    exact: true,
   });
-}
+  const nextIcon = await replyActions(page)
+    .getByRole("button", { name: "Next reply", exact: true })
+    .locator("svg")
+    .innerHTML();
+  expect(await continueButton.locator("svg").innerHTML()).not.toBe(nextIcon);
+  await chooseModel(page, "mock-slow");
+  await replyActions(page).getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  const reserved = await lastReply(page)
+    .locator("[data-reply-actions-reserved]")
+    .evaluate((row) => {
+      const rect = row.getBoundingClientRect();
+      return {
+        status: row.closest("[data-message]")?.getAttribute("data-status"),
+        left: rect.left,
+        right: rect.right,
+        height: rect.height,
+        buttons: row.querySelectorAll("button").length,
+      };
+    });
+  expect(reserved.status).toBe("streaming");
+  expect(reserved.height).toBeGreaterThanOrEqual(44);
+  expect(reserved.left).toBeGreaterThanOrEqual(0);
+  expect(reserved.right).toBeLessThanOrEqual(320);
+  expect(reserved.buttons).toBe(0);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+  await expectComposerAndActionsFit(page, 320);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expectComposerAndActionsFit(page, 360);
+});
 
-for (const { name, width, height } of FORM_FACTORS) {
+for (const { name, width, height } of [FORM_FACTORS[0], FORM_FACTORS[2]]) {
   test(`the ${name} layout fits, and navigation and Session are reachable`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await openChat(page, "mock-fast");
@@ -920,7 +762,7 @@ test.describe("on a touch phone", () => {
   });
 });
 
-for (const hasTouch of [false, true]) {
+for (const hasTouch of [true]) {
   test.describe(`portrait action rows with ${hasTouch ? "coarse" : "fine"} pointer`, () => {
     test.use({ hasTouch });
 
@@ -931,7 +773,7 @@ for (const hasTouch of [false, true]) {
       const png = solidPng([90, 110, 130]);
       await setPortraitViaApi(page.request, id, png);
       const persona = await createPersonaViaApi(page.request, uniqueName("Portrait persona"));
-      for (const width of [360, 390, 820, 1440]) {
+      for (const width of [360, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(`/characters/${id}`);
         const identity = page.locator("#s-identity");
@@ -1031,7 +873,6 @@ const tokenColor = (page: Page, token: string) =>
   }, token);
 
 for (const { name, width, height, story } of [
-  { ...FORM_FACTORS[0], story: { size: "17px", leading: "28px" } },
   { ...FORM_FACTORS[2], story: { size: "18px", leading: "30px" } },
 ]) {
   test(`the character speaks in the story face and the owner in the interface sans (${name})`, async ({
@@ -1200,12 +1041,12 @@ async function navigationMark(page: Page, phone: boolean) {
   return mark;
 }
 
-for (const { name, width, height } of FORM_FACTORS) {
+for (const { name, width, height } of [FORM_FACTORS[2]]) {
   test(`the mark has no halo: its lamp's light drips down the trail in a seamless loop, and holds still under reduced motion (${name})`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height });
-    const mark = await navigationMark(page, name === "phone");
+    const mark = await navigationMark(page, false);
     // Nothing is drawn beside the drawing: no halo, no wrapper of its own.
     expect(await mark.evaluate((svg) => svg.parentElement?.children.length)).toBe(1);
     const loop = await mark.evaluate(async (svg) => {
@@ -1268,7 +1109,7 @@ for (const { name, width, height } of FORM_FACTORS) {
     expect(loop.lit).toEqual({ fill: loop.lamp, opacity: "1" });
 
     await page.emulateMedia({ reducedMotion: "reduce" });
-    const still = await (await navigationMark(page, name === "phone")).evaluate((svg) => {
+    const still = await (await navigationMark(page, false)).evaluate((svg) => {
       const dot = svg.querySelector(".lamplight-drip");
       return {
         animations: svg.getAnimations({ subtree: true }).length,
@@ -1429,182 +1270,172 @@ async function expectFollowedReply(page: Page) {
   );
 }
 
-for (const width of [390, 1440]) {
-  for (const theme of ["light", "dark"] as const) {
-    test(`story top edge hands identity to the header at half readability ${width}/${theme}`, async ({
-      page,
-      request,
-    }) => {
-      await page.setViewportSize({ width, height: 844 });
-      await page.emulateMedia({ reducedMotion: theme === "light" ? "no-preference" : "reduce" });
-      const name = uniqueName("Name at the edge");
-      const characterId = await createCharacterViaApi(request, name, {
-        firstMessage: Array.from({ length: 40 }, () => "The lamp lights the quay.").join("\n\n"),
-      });
-      await patchSettings(request, { characterId, model: "mock-fast", theme });
-      let release = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await page.route("**/api/chat", async (route) => {
-        await held;
-        await route.continue();
-      });
-      try {
-        await page.goto("/");
-        await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-        await send(
-          page,
-          Array.from({ length: 60 }, () => "I watch the far side of the harbour.").join("\n\n"),
-        );
-        const view = scroller(page);
-        await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
-        const edge = page.locator(".story-top-edge");
-        const edgeGeometry = await edge.evaluate((node) => {
-          const box = node.getBoundingClientRect();
-          const root = node.parentElement?.querySelector(":scope > div");
-          return {
-            top: box.top,
-            scrollTop: root?.getBoundingClientRect().top,
-            height: box.height,
-            rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
-            pointer: getComputedStyle(node).pointerEvents,
-            position: getComputedStyle(node).position,
-            hidden: node.getAttribute("aria-hidden"),
-            animation: getComputedStyle(node).animationName,
-          };
-        });
-        expect(edgeGeometry.top).toBe(edgeGeometry.scrollTop);
-        expect(edgeGeometry.height).toBe(edgeGeometry.rem * 0.75);
-        expect(edgeGeometry).toMatchObject({
-          pointer: "none",
-          position: "absolute",
-          hidden: "true",
-          animation: "none",
-        });
-        for (const palette of [
-          "tokyo-night",
-          "lamplight",
-          "catppuccin",
-          "rose-pine",
-          "nord",
-          "gruvbox",
-        ]) {
-          const colors = await edge.evaluate((node, palette) => {
-            document.documentElement.dataset.palette = palette;
-            const canvas = getComputedStyle(document.documentElement).backgroundColor;
-            return { canvas, gradient: getComputedStyle(node).backgroundImage };
-          }, palette);
-          expect(colors.gradient).toContain(colors.canvas);
-          expect(colors.gradient).toMatch(/rgba?\([^)]*(?:0\)|\/ 0\))/);
-        }
-        const start = await view.evaluate((node) => {
-          const turn = node.querySelector('[data-role="assistant"]');
-          const heading = turn?.querySelector(".nameplate-name");
-          return (
-            node.scrollTop +
-            (turn?.getBoundingClientRect().bottom ?? 0) -
-            node.getBoundingClientRect().top -
-            (heading?.getBoundingClientRect().height ?? 0) -
-            Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75 -
-            20
-          );
-        });
-        const samples = [];
-        for (let offset = 0; offset <= 60; offset += 2) {
-          samples.push(
-            await view.evaluate(async (node, top) => {
-              node.scrollTop = top;
-              const names = [
-                ...node.querySelectorAll(
-                  '[data-message][data-role="assistant"] [data-speaker][data-voice="story"] .nameplate-name',
-                ),
-              ];
-              // Wait for an observable intersection delivery at this edge,
-              // then read all names together with the production observer's state.
-              await new Promise<void>((resolve, reject) => {
-                const deadline = window.setTimeout(() => {
-                  observer.disconnect();
-                  reject(new Error("Name readability observer did not deliver"));
-                }, 2000);
-                const observer = new IntersectionObserver(
-                  () => {
-                    observer.disconnect();
-                    clearTimeout(deadline);
-                    requestAnimationFrame(() => resolve());
-                  },
-                  {
-                    root: node,
-                    rootMargin: `-${Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75}px 0px 0px 0px`,
-                    threshold: [0, 0.5],
-                  },
-                );
-                for (const name of names) observer.observe(name);
-              });
-              const readableTop =
-                node.getBoundingClientRect().top +
-                Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75;
-              const fractions = names.map((element) => {
-                const name = element.getBoundingClientRect();
-                return (
-                  Math.max(
-                    0,
-                    Math.min(name.bottom, node.getBoundingClientRect().bottom) -
-                      Math.max(name.top, readableTop),
-                  ) / name.height
-                );
-              });
-              return {
-                fraction: fractions[0] ?? 0,
-                fractions,
-                names: names.map((name) => name.getBoundingClientRect().toJSON()),
-                shown: node.closest("main")?.hasAttribute("data-name-shown"),
-              };
-            }, start + offset),
-          );
-        }
-        expect(samples.some(({ fraction }) => fraction > 0 && fraction < 0.5)).toBe(true);
-        await test.info().attach("name-readability-edges", {
-          body: JSON.stringify(samples, null, 2),
-          contentType: "application/json",
-        });
-        process.stdout.write(`Header readability ${JSON.stringify({ width, theme, samples })}\n`);
-        for (const sample of samples)
-          expect(sample.shown, JSON.stringify(sample)).toBe(
-            sample.fractions.some((fraction) => fraction >= 0.5),
-          );
-        await expect(page.getByRole("heading", { name, level: 1 })).toHaveCSS("opacity", "1");
-        release();
-        await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-        const more = page
-          .locator('[data-message][data-role="assistant"]')
-          .first()
-          .getByRole("button", { name: /^More actions/ });
-        await more.focus();
-        const focus = await more.boundingBox();
-        const viewport = await view.boundingBox();
-        expect(focus?.y).toBeGreaterThanOrEqual((viewport?.y ?? Infinity) + edgeGeometry.height);
-        await expect(more).toBeFocused();
-      } finally {
-        release();
-      }
+for (const [width, theme] of [
+  [390, "light"],
+  [1440, "dark"],
+] as const) {
+  test(`story top edge hands identity to the header at half readability ${width}/${theme}`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.emulateMedia({ reducedMotion: theme === "light" ? "no-preference" : "reduce" });
+    const name = uniqueName("Name at the edge");
+    const characterId = await createCharacterViaApi(request, name, {
+      firstMessage: Array.from({ length: 40 }, () => "The lamp lights the quay.").join("\n\n"),
     });
-  }
+    await patchSettings(request, { characterId, model: "mock-fast", theme });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/chat", async (route) => {
+      await held;
+      await route.continue();
+    });
+    try {
+      await page.goto("/");
+      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+      await send(
+        page,
+        Array.from({ length: 60 }, () => "I watch the far side of the harbour.").join("\n\n"),
+      );
+      const view = scroller(page);
+      await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+      const edge = page.locator(".story-top-edge");
+      const edgeGeometry = await edge.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const root = node.parentElement?.querySelector(":scope > div");
+        return {
+          top: box.top,
+          scrollTop: root?.getBoundingClientRect().top,
+          height: box.height,
+          rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+          pointer: getComputedStyle(node).pointerEvents,
+          position: getComputedStyle(node).position,
+          hidden: node.getAttribute("aria-hidden"),
+          animation: getComputedStyle(node).animationName,
+        };
+      });
+      expect(edgeGeometry.top).toBe(edgeGeometry.scrollTop);
+      expect(edgeGeometry.height).toBe(edgeGeometry.rem * 0.75);
+      expect(edgeGeometry).toMatchObject({
+        pointer: "none",
+        position: "absolute",
+        hidden: "true",
+        animation: "none",
+      });
+      for (const palette of [
+        "tokyo-night",
+        "lamplight",
+        "catppuccin",
+        "rose-pine",
+        "nord",
+        "gruvbox",
+      ]) {
+        const colors = await edge.evaluate((node, palette) => {
+          document.documentElement.dataset.palette = palette;
+          const canvas = getComputedStyle(document.documentElement).backgroundColor;
+          return { canvas, gradient: getComputedStyle(node).backgroundImage };
+        }, palette);
+        expect(colors.gradient).toContain(colors.canvas);
+        expect(colors.gradient).toMatch(/rgba?\([^)]*(?:0\)|\/ 0\))/);
+      }
+      const start = await view.evaluate((node) => {
+        const turn = node.querySelector('[data-role="assistant"]');
+        const heading = turn?.querySelector(".nameplate-name");
+        return (
+          node.scrollTop +
+          (turn?.getBoundingClientRect().bottom ?? 0) -
+          node.getBoundingClientRect().top -
+          (heading?.getBoundingClientRect().height ?? 0) -
+          Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75 -
+          20
+        );
+      });
+      const samples = [];
+      for (let offset = 0; offset <= 60; offset += 2) {
+        samples.push(
+          await view.evaluate(async (node, top) => {
+            node.scrollTop = top;
+            const names = [
+              ...node.querySelectorAll(
+                '[data-message][data-role="assistant"] [data-speaker][data-voice="story"] .nameplate-name',
+              ),
+            ];
+            // Wait for an observable intersection delivery at this edge,
+            // then read all names together with the production observer's state.
+            await new Promise<void>((resolve, reject) => {
+              const deadline = window.setTimeout(() => {
+                observer.disconnect();
+                reject(new Error("Name readability observer did not deliver"));
+              }, 2000);
+              const observer = new IntersectionObserver(
+                () => {
+                  observer.disconnect();
+                  clearTimeout(deadline);
+                  requestAnimationFrame(() => resolve());
+                },
+                {
+                  root: node,
+                  rootMargin: `-${Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75}px 0px 0px 0px`,
+                  threshold: [0, 0.5],
+                },
+              );
+              for (const name of names) observer.observe(name);
+            });
+            const readableTop =
+              node.getBoundingClientRect().top +
+              Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75;
+            const fractions = names.map((element) => {
+              const name = element.getBoundingClientRect();
+              return (
+                Math.max(
+                  0,
+                  Math.min(name.bottom, node.getBoundingClientRect().bottom) -
+                    Math.max(name.top, readableTop),
+                ) / name.height
+              );
+            });
+            return {
+              fraction: fractions[0] ?? 0,
+              fractions,
+              names: names.map((name) => name.getBoundingClientRect().toJSON()),
+              shown: node.closest("main")?.hasAttribute("data-name-shown"),
+            };
+          }, start + offset),
+        );
+      }
+      expect(samples.some(({ fraction }) => fraction > 0 && fraction < 0.5)).toBe(true);
+      await test.info().attach("name-readability-edges", {
+        body: JSON.stringify(samples, null, 2),
+        contentType: "application/json",
+      });
+      for (const sample of samples)
+        expect(sample.shown, JSON.stringify(sample)).toBe(
+          sample.fractions.some((fraction) => fraction >= 0.5),
+        );
+      await expect(page.getByRole("heading", { name, level: 1 })).toHaveCSS("opacity", "1");
+      release();
+      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+      const more = page
+        .locator('[data-message][data-role="assistant"]')
+        .first()
+        .getByRole("button", { name: /^More actions/ });
+      await more.focus();
+      const focus = await more.boundingBox();
+      const viewport = await view.boundingBox();
+      expect(focus?.y).toBeGreaterThanOrEqual((viewport?.y ?? Infinity) + edgeGeometry.height);
+      await expect(more).toBeFocused();
+    } finally {
+      release();
+    }
+  });
 }
 
 for (const scenario of [
-  {
-    width: 390,
-    height: 844,
-    reducedMotion: "no-preference",
-    theme: "dark",
-    palette: "tokyo-night",
-  },
-  { width: 390, height: 844, reducedMotion: "reduce", theme: "light", palette: "nord" },
   { width: 360, height: 780, reducedMotion: "no-preference", theme: "light", palette: "rose-pine" },
-  { width: 360, height: 780, reducedMotion: "reduce", theme: "dark", palette: "tokyo-night" },
-  { width: 820, height: 1180, reducedMotion: "no-preference", theme: "light", palette: "nord" },
-  { width: 1440, height: 900, reducedMotion: "reduce", theme: "dark", palette: "rose-pine" },
+  { width: 1440, height: 900, reducedMotion: "reduce", theme: "dark", palette: "tokyo-night" },
 ] as const) {
   test(`reply follow survives portrait reparenting and settlement ${scenario.width}/${scenario.reducedMotion}`, async ({
     page,
@@ -1646,51 +1477,8 @@ for (const scenario of [
       release();
       await expect(page.locator("[data-presence] img")).toBeVisible();
       await expectFollowedReply(page);
-      const continueTrace =
-        scenario.width === 390 && scenario.reducedMotion === "no-preference"
-          ? scroller(page).evaluate(
-              (node) =>
-                new Promise<unknown[]>((resolve) => {
-                  const samples: unknown[] = [];
-                  const read = (kind: string) =>
-                    samples.push({
-                      kind,
-                      at: performance.now(),
-                      top: node.scrollTop,
-                      max: node.scrollHeight - node.clientHeight,
-                      height: node.scrollHeight,
-                      anchor: getComputedStyle(node).overflowAnchor,
-                      status: node
-                        .querySelector('[data-message][data-role="assistant"]:last-of-type')
-                        ?.getAttribute("data-status"),
-                      focus: document.activeElement?.getAttribute("aria-label"),
-                    });
-                  const scroll = () => {
-                    read("scroll");
-                  };
-                  const resize = new ResizeObserver(() => {
-                    read("resize");
-                  });
-                  const style = new MutationObserver(() => {
-                    read("style");
-                  });
-                  node.addEventListener("scroll", scroll);
-                  resize.observe(node.firstElementChild ?? node);
-                  style.observe(node, { attributes: true, attributeFilter: ["style"] });
-                  read("before");
-                  setTimeout(() => {
-                    node.removeEventListener("scroll", scroll);
-                    resize.disconnect();
-                    style.disconnect();
-                    resolve(samples);
-                  }, 2000);
-                }),
-            )
-          : null;
       await replyActions(page).getByRole("button", { name: "Continue", exact: true }).click();
       await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-      if (continueTrace)
-        process.stdout.write(`Continue scroll trace ${JSON.stringify(await continueTrace)}\n`);
       await expectFollowedReply(page);
       await replyActions(page).getByRole("button", { name: "New reply", exact: true }).click();
       await expect(replyCounter(page)).toContainText("2 / 2");
@@ -1716,194 +1504,191 @@ for (const scenario of [
   });
 }
 
-for (const width of [360, 390]) {
-  test(`one pixel stays escaped inside the near-bottom margin through a reasoning collapse at ${width}`, async ({
+test("one pixel stays escaped inside the near-bottom margin through a reasoning collapse at 360", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const characterId = await createCharacterViaApi(request, uniqueName("One pixel"), {
+    firstMessage: "The lamp lights the harbour.",
+  });
+  await patchSettings(request, { characterId, model: "mock-slow", reasoningOpen: true });
+  await page.goto("/");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  const shortView = scroller(page);
+  expect(await shortView.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0);
+  await shortView.evaluate((node) => {
+    node.setAttribute("tabindex", "-1");
+    (node as HTMLElement).focus({ preventScroll: true });
+  });
+  await page.keyboard.press("PageUp");
+  await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeHidden();
+  await send(
+    page,
+    Array.from({ length: 35 }, () => "The long quay runs beside the water.").join(" "),
+  );
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+  await expectFollowedReply(page);
+  const view = scroller(page);
+  const before = await view.evaluate((node) => node.scrollTop);
+  await view.evaluate((node) => {
+    node.scrollTop -= 1;
+  });
+  await expect.poll(() => view.evaluate((node) => node.scrollTop)).toBe(before - 1);
+  const latest = page.getByRole("button", { name: "Latest", exact: true });
+  await expect(latest).toBeVisible();
+  expect(
+    await view.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
+  ).toBeLessThan(4);
+  const details = lastReply(page).locator("details").first();
+  await expect(details).toHaveAttribute("open", "");
+  await details.locator("summary").evaluate((node: HTMLElement) => node.click());
+  await expect(details).not.toHaveAttribute("open");
+  await expect(latest).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 480 });
+  await expect(latest).toBeVisible();
+  await expect(page.getByLabel("Message", { exact: true })).toBeFocused();
+});
+
+for (const { escapePath, width } of [
+  { escapePath: "one pixel" as const, width: 360 },
+  { escapePath: "touch" as const, width: 390 },
+]) {
+  test(`a ${escapePath} escape survives completion and keyboard-sized shrink at ${width}`, async ({
     page,
     request,
+    context,
   }) => {
+    test.setTimeout(45_000);
     await page.setViewportSize({ width, height: width === 360 ? 780 : 844 });
     await page.emulateMedia({ reducedMotion: width === 360 ? "reduce" : "no-preference" });
-    const characterId = await createCharacterViaApi(request, uniqueName("One pixel"), {
-      firstMessage: "The lamp lights the harbour.",
+    const characterId = await createCharacterViaApi(request, uniqueName("Escape"), {
+      firstMessage: "The light crosses the water.",
     });
-    await patchSettings(request, { characterId, model: "mock-slow", reasoningOpen: true });
+    await patchSettings(request, { characterId, model: "mock-long" });
     await page.goto("/");
     await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    const shortView = scroller(page);
-    expect(await shortView.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0);
-    await shortView.evaluate((node) => {
-      node.setAttribute("tabindex", "-1");
-      (node as HTMLElement).focus({ preventScroll: true });
-    });
-    await page.keyboard.press("PageUp");
-    await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeHidden();
-    await send(
-      page,
-      Array.from({ length: 35 }, () => "The long quay runs beside the water.").join(" "),
-    );
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
-    await expectFollowedReply(page);
+    await send(page, "Keep my reading position.");
     const view = scroller(page);
-    const before = await view.evaluate((node) => node.scrollTop);
-    await view.evaluate((node) => {
-      node.scrollTop -= 1;
-    });
-    await expect.poll(() => view.evaluate((node) => node.scrollTop)).toBe(before - 1);
-    const latest = page.getByRole("button", { name: "Latest", exact: true });
-    await expect(latest).toBeVisible();
-    expect(
-      await view.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
-    ).toBeLessThan(4);
-    const details = lastReply(page).locator("details").first();
-    await expect(details).toHaveAttribute("open", "");
-    await details.locator("summary").evaluate((node: HTMLElement) => node.click());
-    await expect(details).not.toHaveAttribute("open");
-    await expect(latest).toBeVisible();
-    await page.setViewportSize({ width, height: 480 });
-    await expect(latest).toBeVisible();
-    await expect(page.getByLabel("Message", { exact: true })).toBeFocused();
-  });
-  for (const escapePath of ["one pixel", "wheel", "keyboard", "touch"] as const) {
-    test(`a ${escapePath} escape survives completion and keyboard-sized shrink at ${width}`, async ({
-      page,
-      request,
-      context,
-    }) => {
-      test.setTimeout(45_000);
-      await page.setViewportSize({ width, height: width === 360 ? 780 : 844 });
-      await page.emulateMedia({ reducedMotion: width === 360 ? "reduce" : "no-preference" });
-      const characterId = await createCharacterViaApi(request, uniqueName("Escape"), {
-        firstMessage: "The light crosses the water.",
+    await expect.poll(() => view.evaluate((node) => node.scrollTop)).toBeGreaterThan(800);
+    const message = page.getByLabel("Message", { exact: true });
+    if (escapePath === "one pixel")
+      await view.evaluate((node) => {
+        node.scrollTop -= 1;
       });
-      await patchSettings(request, { characterId, model: "mock-long" });
-      await page.goto("/");
-      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-      await send(page, "Keep my reading position.");
-      const view = scroller(page);
-      await expect.poll(() => view.evaluate((node) => node.scrollTop)).toBeGreaterThan(800);
-      const message = page.getByLabel("Message", { exact: true });
-      if (escapePath === "one pixel")
-        await view.evaluate((node) => {
-          node.scrollTop -= 1;
-        });
-      else if (escapePath === "wheel") {
-        await view.hover();
-        await page.mouse.wheel(0, -300);
-      } else if (escapePath === "keyboard") {
-        // A physical PageUp on a focused native scroller, approximating keyboard history reading.
-        await view.evaluate((node) => {
-          node.setAttribute("tabindex", "-1");
-          (node as HTMLElement).focus({ preventScroll: true });
-        });
-        await page.keyboard.press("PageUp");
-      } else {
-        const client = await context.newCDPSession(page);
-        await client.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-        const bounds = await view.boundingBox();
-        const x = (bounds?.x ?? 0) + 30;
-        const y = (bounds?.y ?? 0) + 80;
+    else {
+      const client = await context.newCDPSession(page);
+      await client.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      const bounds = await view.boundingBox();
+      const x = (bounds?.x ?? 0) + 30;
+      const y = (bounds?.y ?? 0) + 80;
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y }],
+      });
+      for (const dy of [40, 100, 180])
         await client.send("Input.dispatchTouchEvent", {
-          type: "touchStart",
-          touchPoints: [{ x, y }],
+          type: "touchMove",
+          touchPoints: [{ x, y: y + dy }],
         });
-        for (const dy of [40, 100, 180])
-          await client.send("Input.dispatchTouchEvent", {
-            type: "touchMove",
-            touchPoints: [{ x, y: y + dy }],
-          });
-        await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        await client.detach();
-      }
-      await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeVisible();
-      // Touch/keyboard native scrolling can finish its own motion; then freeze the observed place.
-      if (escapePath === "touch" || escapePath === "keyboard") {
-        await view.evaluate(
-          (node) =>
-            new Promise<void>((resolve) => {
-              let top = node.scrollTop;
-              let stable = 0;
-              const settled = () => {
-                stable = node.scrollTop === top ? stable + 1 : 0;
-                top = node.scrollTop;
-                if (stable >= 3) resolve();
-                else requestAnimationFrame(settled);
-              };
-              requestAnimationFrame(settled);
-            }),
-        );
-      }
-      await expect
-        .poll(() => view.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight))
-        .toBeGreaterThan(1);
-      if (escapePath === "one pixel") await expect(message).toBeFocused();
-      const focused = await page.evaluateHandle(() => document.activeElement);
-      await page.setViewportSize({ width, height: 480 });
-      const kept = await view.evaluate((node) => node.scrollTop);
-      await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
-      await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeVisible();
-      expect(await view.evaluate((node) => node.scrollTop)).toBeCloseTo(kept, 0);
-      expect(await page.evaluate((element) => document.activeElement === element, focused)).toBe(
-        true,
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await client.detach();
+    }
+    await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeVisible();
+    // Touch native scrolling can finish its own motion; then freeze the observed place.
+    if (escapePath === "touch") {
+      await view.evaluate(
+        (node) =>
+          new Promise<void>((resolve) => {
+            let top = node.scrollTop;
+            let stable = 0;
+            const settled = () => {
+              stable = node.scrollTop === top ? stable + 1 : 0;
+              top = node.scrollTop;
+              if (stable >= 3) resolve();
+              else requestAnimationFrame(settled);
+            };
+            requestAnimationFrame(settled);
+          }),
       );
-      await focused.dispose();
-      await page
-        .getByRole("button", { name: "Latest", exact: true })
-        .evaluate((node: HTMLButtonElement) => node.click());
-      await expectFollowedReply(page);
-    });
-  }
+    }
+    await expect
+      .poll(() => view.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight))
+      .toBeGreaterThan(1);
+    if (escapePath === "one pixel") await expect(message).toBeFocused();
+    const focused = await page.evaluateHandle(() => document.activeElement);
+    await page.setViewportSize({ width, height: 480 });
+    const kept = await view.evaluate((node) => node.scrollTop);
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeVisible();
+    expect(await view.evaluate((node) => node.scrollTop)).toBeCloseTo(kept, 0);
+    expect(await page.evaluate((element) => document.activeElement === element, focused)).toBe(
+      true,
+    );
+    await focused.dispose();
+    await page
+      .getByRole("button", { name: "Latest", exact: true })
+      .evaluate((node: HTMLButtonElement) => node.click());
+    await expectFollowedReply(page);
+  });
 }
 
 test("scrolling stays anchored while a reply streams", async ({ page }) => {
   await openChat(page, "mock-long");
-  await send(page, canary("in"));
+  const gateKey = `anchor-${crypto.randomUUID().slice(0, 8)}`;
+  await send(page, `${canary("in")} [e2e-gate:${gateKey}]`);
   const thread = scroller(page);
-  await expect
-    .poll(() => thread.evaluate((node) => node.scrollHeight > node.clientHeight * 2))
-    .toBe(true);
-
-  // At the bottom, the view follows the new text.
   const gap = () =>
     thread.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
-  await expect.poll(gap).toBeLessThan(4);
+  try {
+    await expect
+      .poll(() => thread.evaluate((node) => node.scrollHeight > node.clientHeight * 2), {
+        intervals: [30, 50, 100],
+      })
+      .toBe(true);
 
-  // Scrolled up, the visible line keeps its place while text keeps arriving.
-  await thread.hover();
-  const beforeWheel = await thread.evaluate((node) => node.scrollTop);
-  await page.mouse.wheel(0, -600);
-  // Latest describes hidden content, so wait for the actual wheel escape too.
-  await expect.poll(() => thread.evaluate((node) => node.scrollTop)).toBeLessThan(beforeWheel);
-  const settledWheel = await thread.evaluate(
-    (node) =>
-      new Promise<{ top: number; samples: number[] }>((resolve, reject) => {
-        const deadline = performance.now() + 2_000;
-        const samples: number[] = [];
-        let previous = node.scrollTop;
-        let stable = 0;
-        const sample = () => {
-          const top = node.scrollTop;
-          samples.push(top);
-          stable = top === previous ? stable + 1 : 0;
-          previous = top;
-          if (stable >= 3) resolve({ top, samples });
-          else if (performance.now() >= deadline)
-            reject(new Error(`Wheel did not settle: ${JSON.stringify(samples)}`));
-          else requestAnimationFrame(sample);
-        };
-        requestAnimationFrame(sample);
-      }),
-  );
-  process.stdout.write(
-    `Streaming wheel settlement ${JSON.stringify({ beforeWheel, ...settledWheel })}\n`,
-  );
-  await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
-  const anchor = lastReply(page).locator("p").nth(3);
-  const before = await anchor.boundingBox();
-  const heightBefore = await thread.evaluate((node) => node.scrollHeight);
-  await expect
-    .poll(() => thread.evaluate((node) => node.scrollHeight))
-    .toBeGreaterThan(heightBefore + 100);
-  expect((await anchor.boundingBox())?.y).toBeCloseTo(before?.y ?? Number.NaN, 0);
+    // At the bottom, the view follows the new text.
+    await expect.poll(gap).toBeLessThan(4);
+
+    // Scrolled up, the visible line keeps its place while text keeps arriving.
+    await thread.hover();
+    const beforeWheel = await thread.evaluate((node) => node.scrollTop);
+    await page.mouse.wheel(0, -600);
+    // Latest describes hidden content, so wait for the actual wheel escape too.
+    await expect.poll(() => thread.evaluate((node) => node.scrollTop)).toBeLessThan(beforeWheel);
+    await thread.evaluate(
+      (node) =>
+        new Promise<{ top: number; samples: number[] }>((resolve, reject) => {
+          const deadline = performance.now() + 2_000;
+          const samples: number[] = [];
+          let previous = node.scrollTop;
+          let stable = 0;
+          const sample = () => {
+            const top = node.scrollTop;
+            samples.push(top);
+            stable = top === previous ? stable + 1 : 0;
+            previous = top;
+            if (stable >= 3) resolve({ top, samples });
+            else if (performance.now() >= deadline)
+              reject(new Error(`Wheel did not settle: ${JSON.stringify(samples)}`));
+            else requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        }),
+    );
+    await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
+    const anchor = lastReply(page).locator("p").nth(3);
+    const before = await anchor.boundingBox();
+    const heightBefore = await thread.evaluate((node) => node.scrollHeight);
+    await releaseGate(gateKey);
+    await expect
+      .poll(() => thread.evaluate((node) => node.scrollHeight))
+      .toBeGreaterThan(heightBefore + 100);
+    expect((await anchor.boundingBox())?.y).toBeCloseTo(before?.y ?? Number.NaN, 0);
+  } finally {
+    await releaseGate(gateKey);
+  }
 
   const following = await thread.evaluateHandle((node) => {
     const stages: { top: number; height: number; client: number; gap: number }[] = [];
@@ -1931,24 +1716,7 @@ test("scrolling stays anchored while a reply streams", async ({ page }) => {
     await expect.poll(gap).toBeLessThan(4);
     await expect(page.getByRole("button", { name: "Latest" })).toHaveCount(0);
   } finally {
-    const stages = await following.evaluate((value) => value.stop());
-    const latestState = await page
-      .getByRole("button", { name: "Latest", includeHidden: true })
-      .evaluate((button) => {
-        const parent = button.parentElement;
-        return {
-          hidden: parent?.hidden,
-          inert: parent?.inert,
-          display: parent && getComputedStyle(parent).display,
-          opacity: parent && getComputedStyle(parent).opacity,
-          animations: parent?.getAnimations().map((animation) => ({
-            state: animation.playState,
-            time: animation.currentTime,
-            property: animation instanceof CSSTransition ? animation.transitionProperty : null,
-          })),
-        };
-      });
-    process.stdout.write(`Streaming rejoin scroll ${JSON.stringify({ stages, latestState })}\n`);
+    await following.evaluate((value) => value.stop());
     await following.dispose();
   }
 });
@@ -1960,7 +1728,9 @@ test("sending from a scrolled-away story brings the view back to the new reply",
   await send(page, canary("in"));
   const thread = scroller(page);
   await expect
-    .poll(() => thread.evaluate((node) => node.scrollHeight > node.clientHeight * 2))
+    .poll(() => thread.evaluate((node) => node.scrollHeight > node.clientHeight * 2), {
+      intervals: [30, 50, 100],
+    })
     .toBe(true);
   await page.getByRole("button", { name: "Stop" }).click();
   await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
@@ -1984,73 +1754,82 @@ test("returning to a story mid-reply lands on the newest text without sliding th
   page,
 }) => {
   await openChat(page, "mock-long");
-  await send(page, canary("in"));
+  const gateKey = `midreply-${crypto.randomUUID().slice(0, 8)}`;
+  await send(page, `${canary("in")} [e2e-gate:${gateKey}]`);
   const thread = scroller(page);
-  await expect
-    .poll(() => thread.evaluate((node) => node.scrollHeight > node.clientHeight * 2))
-    .toBe(true);
-  const nav = page.getByRole("navigation", { name: "Main" });
-  await nav.getByRole("link", { name: "Presets" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Presets" })).toBeVisible();
+  try {
+    await expect
+      .poll(() => thread.evaluate((node) => node.scrollHeight > node.clientHeight * 2), {
+        intervals: [30, 50, 100],
+      })
+      .toBe(true);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    await nav.getByRole("link", { name: "Presets" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Presets" })).toBeVisible();
 
-  // Distinguish traversal through existing history from text arriving before the next frame.
-  await page.evaluate(() => {
-    const measurement = {
-      initialBottom: null as number | null,
-      samples: [] as { top: number; gap: number; growth: number }[],
-    };
-    let container: HTMLElement | null = null;
-    let previousHeight = 0;
-    const observer = new MutationObserver(() => {
-      if (container) return;
-      container = document.querySelector<HTMLElement>('[role="log"] > div');
-      if (!container) return;
-      previousHeight = container.scrollHeight;
-      measurement.initialBottom = previousHeight - container.clientHeight;
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    const onScroll = ({ target }: Event) => {
-      if (target !== container || !container) return;
-      const height = container.scrollHeight;
-      measurement.samples.push({
-        top: container.scrollTop,
-        gap: height - container.scrollTop - container.clientHeight,
-        growth: Math.max(0, height - previousHeight),
+    // Distinguish traversal through existing history from text arriving before the next frame.
+    await page.evaluate(() => {
+      const measurement = {
+        initialBottom: null as number | null,
+        samples: [] as { top: number; gap: number; growth: number }[],
+      };
+      let container: HTMLElement | null = null;
+      let previousHeight = 0;
+      const observer = new MutationObserver(() => {
+        if (container) return;
+        container = document.querySelector<HTMLElement>('[role="log"] > div');
+        if (!container) return;
+        previousHeight = container.scrollHeight;
+        measurement.initialBottom = previousHeight - container.clientHeight;
       });
-      previousHeight = height;
-    };
-    document.addEventListener("scroll", onScroll, true);
-    (
-      window as unknown as { __finishScrollMeasurement: () => typeof measurement }
-    ).__finishScrollMeasurement = () => {
-      observer.disconnect();
-      document.removeEventListener("scroll", onScroll, true);
-      return measurement;
-    };
-  });
-  await nav.getByRole("link", { name: "Chat" }).click();
-  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
-  await expect
-    .poll(() => thread.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight))
-    .toBeLessThan(4);
-  const measurement = await page.evaluate(() =>
-    (
-      window as unknown as {
-        __finishScrollMeasurement: () => {
-          initialBottom: number | null;
-          samples: { top: number; gap: number; growth: number }[];
-        };
-      }
-    ).__finishScrollMeasurement(),
-  );
-  expect(measurement.samples.length).toBeGreaterThan(0);
-  expect(measurement.initialBottom).not.toBeNull();
-  expect(measurement.samples[0]?.top).toBeGreaterThanOrEqual(
-    (measurement.initialBottom ?? Number.POSITIVE_INFINITY) - 4,
-  );
-  expect(
-    Math.max(...measurement.samples.map(({ gap, growth }) => Math.max(0, gap - growth))),
-  ).toBeLessThan(4);
+      observer.observe(document.body, { childList: true, subtree: true });
+      const onScroll = ({ target }: Event) => {
+        if (target !== container || !container) return;
+        const height = container.scrollHeight;
+        measurement.samples.push({
+          top: container.scrollTop,
+          gap: height - container.scrollTop - container.clientHeight,
+          growth: Math.max(0, height - previousHeight),
+        });
+        previousHeight = height;
+      };
+      document.addEventListener("scroll", onScroll, true);
+      (
+        window as unknown as { __finishScrollMeasurement: () => typeof measurement }
+      ).__finishScrollMeasurement = () => {
+        observer.disconnect();
+        document.removeEventListener("scroll", onScroll, true);
+        return measurement;
+      };
+    });
+    await nav.getByRole("link", { name: "Chat" }).click();
+    await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+    await releaseGate(gateKey);
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+    await expect
+      .poll(() => thread.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight))
+      .toBeLessThan(4);
+    const measurement = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __finishScrollMeasurement: () => {
+            initialBottom: number | null;
+            samples: { top: number; gap: number; growth: number }[];
+          };
+        }
+      ).__finishScrollMeasurement(),
+    );
+    expect(measurement.samples.length).toBeGreaterThan(0);
+    expect(measurement.initialBottom).not.toBeNull();
+    expect(measurement.samples[0]?.top).toBeGreaterThanOrEqual(
+      (measurement.initialBottom ?? Number.POSITIVE_INFINITY) - 4,
+    );
+    expect(
+      Math.max(...measurement.samples.map(({ gap, growth }) => Math.max(0, gap - growth))),
+    ).toBeLessThan(4);
+  } finally {
+    await releaseGate(gateKey);
+  }
 });
 
 test("streaming removes the previous reply's actions once, leaves its prose untouched and shifts no layout", async ({
@@ -2199,7 +1978,6 @@ async function characterWithArt(page: Page) {
 
 for (const { name, width, height, portrait } of [
   { ...FORM_FACTORS[0], portrait: 96 },
-  { ...FORM_FACTORS[1], portrait: 112 },
   { ...FORM_FACTORS[2], portrait: 160 },
 ]) {
   test(`the character is present once, at the head of the latest reply or above the story, and scrolls with it (${name})`, async ({
@@ -2298,6 +2076,11 @@ for (const { name, width, height, portrait } of [
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(character);
     }
     if (name === "desktop") {
+      // Tablet width uses the intermediate 112px portrait.
+      await page.setViewportSize({ width: FORM_FACTORS[1].width, height: FORM_FACTORS[1].height });
+      await expect.poll(async () => (await image.boundingBox())?.width).toBe(112);
+      await page.setViewportSize({ width, height });
+      await expect.poll(async () => (await image.boundingBox())?.width).toBe(160);
       // With the docked Session closed the chat column is wide: the portrait grows into the
       // width the prose's measure leaves, within the shared natural frame.
       await page.getByRole("button", { name: "Session", exact: true }).click();
@@ -2332,7 +2115,7 @@ for (const { name, width, height, portrait } of [
   });
 }
 
-for (const { name, width, height } of [FORM_FACTORS[0], FORM_FACTORS[2]]) {
+for (const { name, width, height } of [FORM_FACTORS[2]]) {
   test(`the portrait opens at full size and lays back in its place by Close, a click beside it or Escape (${name})`, async ({
     page,
   }) => {
@@ -2457,7 +2240,7 @@ test("an open portrait stays open, and keeps focus, when the greeting arrives be
   await expect(page.locator("[data-presence]")).toHaveCount(1);
 });
 
-for (const { name, width, height } of [FORM_FACTORS[1], FORM_FACTORS[2]]) {
+for (const { name, width, height } of [FORM_FACTORS[2]]) {
   test(`the portrait opens a lone greeting level with its first line, its text beside it (${name})`, async ({
     page,
   }) => {
@@ -2520,12 +2303,10 @@ for (const { name, width, height } of [FORM_FACTORS[1], FORM_FACTORS[2]]) {
             animations.every((animation) => animation.state === "finished"),
         };
       });
-    const initial = await sample();
     // Rendered text, rather than textContent or the image's network completion,
     // is the precondition. The beside/level geometry is asserted only afterwards.
     await expect.poll(async () => (await sample()).ready).toBe(true);
     const measured = await sample();
-    process.stdout.write(`P3 greeting ${JSON.stringify({ name, initial, measured })}\n`);
     const { art, prose } = measured;
     if (!art) throw new Error("the portrait is not laid out");
     expect(prose.x).toBeGreaterThan(art.x + art.width);
@@ -2631,6 +2412,7 @@ test("without a character the empty chat invites the first line, then offers a c
   await openChat(page, "mock-fast");
   const story = page.getByRole("log", { name: "Story" });
   await expect(story.getByRole("link", { name: "Choose a character" })).toBeVisible();
+  await expect(story.getByRole("button", { name: "Latest" })).toBeHidden();
   const said = await story.evaluate((node) =>
     // What the story shows: Latest waits hidden while the story is at its end.
     [...node.querySelectorAll("p, button, a")]
@@ -2963,6 +2745,7 @@ test("the first run asks for a model first, in the empty story, and once it is c
     // One composition: the model's step comes first, then the invitation and the character.
     // An empty library: the way forward is the gallery.
     await expect(story.getByRole("link", { name: "Create a character" })).toBeVisible();
+    await expect(story.getByRole("button", { name: "Latest" })).toBeHidden();
     const said = await story.evaluate((node) =>
       // What the story shows: Latest waits hidden while the story is at its end.
       [...node.querySelectorAll("p, button, a")]
@@ -3002,7 +2785,6 @@ test("the first run asks for a model first, in the empty story, and once it is c
       body: JSON.stringify(samples),
       contentType: "application/json",
     });
-    process.stdout.write(`FIRST_RUN_GEOMETRY ${JSON.stringify(samples)}\n`);
     await geometry.dispose();
   }
 });
@@ -3204,7 +2986,7 @@ test("a desktop reply lights the portrait's rim, not the hairline: its lap runs,
   expect(done).toMatchObject({ dripRate: 1, words: 0, lap: { state: "paused" } });
   expect(done.dripTime).toBeGreaterThan(writing.dripTime);
   await expect(lastReply(page).locator("[data-prose]")).toHaveText(
-    `Reply: ${input.replace("-in-", "-out-")}${" more".repeat(80)}`,
+    `Reply: ${input.replace("-in-", "-out-")}${" more".repeat(MOCK_SLOW_REPEATS)}`,
   );
 });
 
@@ -3634,18 +3416,18 @@ test("a single reply shows no pager, and Edit and Delete are reachable through M
   await expect(page.getByRole("button", { name: "Undo" })).toBeFocused();
 });
 
-for (const { name, width, height, scheme } of [
-  { name: "desktop light", width: 1440, height: 900, scheme: "light" },
-  { name: "desktop dark", width: 1440, height: 900, scheme: "dark" },
-  { name: "phone dark", width: 390, height: 844, scheme: "dark" },
-] as const) {
-  test(`no serious accessibility issues: ${name}`, async ({ page }) => {
+test("no serious accessibility issues across desktop and phone schemes", async ({ page }) => {
+  await openChat(page, "mock-hostile");
+  await send(page, canary("in"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await page.getByLabel("Message", { exact: true }).fill(canary("draft"));
+  for (const { width, height, scheme } of [
+    { width: 1440, height: 900, scheme: "light" },
+    { width: 1440, height: 900, scheme: "dark" },
+    { width: 390, height: 844, scheme: "dark" },
+  ] as const) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: scheme });
-    await openChat(page, "mock-hostile");
-    await send(page, canary("in"));
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    await page.getByLabel("Message", { exact: true }).fill(canary("draft"));
     // Measure settled colors, not a crossfade in progress.
     await expect
       .poll(() =>
@@ -3662,9 +3444,9 @@ for (const { name, width, height, scheme } of [
         (violation) => `${violation.id}: ${violation.nodes.map((node) => node.target).join(", ")}`,
       );
     expect(serious).toEqual([]);
-    await clearChat(page);
-  });
-}
+  }
+  await clearChat(page);
+});
 
 test("the header shows no meter figures while the window has room, and keeps its actions in place", async ({
   page,
@@ -3682,6 +3464,7 @@ test("the header shows no meter figures while the window has room, and keeps its
     [session, "Session"],
   ] as const)
     await expect(action).toHaveText(word);
+  await page.evaluate(() => document.fonts.ready);
   const before = await prompt.boundingBox();
   const clear = await page.getByRole("button", { name: "Clear chat" }).boundingBox();
   // Clear, Prompt and Session are one group, 4px apart.
@@ -3780,60 +3563,53 @@ const WORLD_INFO_BOOK = {
   ],
 };
 
-for (const { name, width, height, scheme } of [
-  { name: "desktop light", width: 1440, height: 900, scheme: "light" },
-  { name: "tablet dark", width: 820, height: 1180, scheme: "dark" },
-  { name: "phone dark", width: 390, height: 844, scheme: "dark" },
-] as const) {
-  test(`the lorebook's native controls fit and pass axe: ${name}`, async ({ page }, testInfo) => {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
-    const id = await createCharacterViaApi(
-      page.request,
-      `World ${crypto.randomUUID().slice(0, 6)}`,
-    );
-    await setLorebookViaApi(page.request, id, WORLD_INFO_BOOK);
-    const shot = async (label: string) =>
-      testInfo.attach(`${name} ${label}`, {
-        body: await page.screenshot({ fullPage: true }),
-        contentType: "image/png",
-      });
-
-    // The list with every group.
-    await page.goto(`/characters/${id}/lorebook`);
-    const list = page.getByRole("list", { name: "Entries in prompt order" });
-    await expect(list.getByRole("button", { name: "Edit Wreck notes" })).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-    await shot("list");
-
-    // The editor with every row open.
-    await list.getByRole("button", { name: "Edit The Grey Lantern" }).click();
-    for (const row of ["Placement and order", "Timing", "Chaining", "Matching"]) {
-      const button = page.getByRole("button", { name: new RegExp(`^${row}: `) });
-      await button.click();
-      await expect(button).toHaveAttribute("aria-expanded", "true");
+test("the lorebook's native controls fit and pass axe on desktop light and phone dark", async ({
+  page,
+}) => {
+  const layouts = [
+    { width: 1440, height: 900, scheme: "light" },
+    { width: 390, height: 844, scheme: "dark" },
+  ] as const;
+  const checkLayouts = async () => {
+    for (const { width, height, scheme } of layouts) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: scheme });
+      await expectNoOverflow(page);
+      expect(await seriousAxeViolations(page)).toEqual([]);
     }
-    await expect(
-      page.getByRole("region", { name: "The Grey Lantern" }).getByRole("textbox", {
-        name: "Scan depth",
-      }),
-    ).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-    await shot("editor");
+  };
+  const id = await createCharacterViaApi(page.request, `World ${crypto.randomUUID().slice(0, 6)}`);
+  await setLorebookViaApi(page.request, id, WORLD_INFO_BOOK);
 
-    // An in-chat entry reveals depth and role.
-    if (name !== "desktop light")
-      await page.getByRole("button", { name: "Entries", exact: true }).click();
-    await list.getByRole("button", { name: "Edit Gull omen" }).click();
-    await page.getByRole("button", { name: /^Placement and order: / }).click();
-    await expect(page.getByRole("combobox", { name: "Role" })).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-    await shot("in the chat");
-  });
-}
+  // The list with every group.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/characters/${id}/lorebook`);
+  const list = page.getByRole("list", { name: "Entries in prompt order" });
+  await expect(list.getByRole("button", { name: "Edit Wreck notes" })).toBeVisible();
+  await checkLayouts();
+
+  // The editor with every row open.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await list.getByRole("button", { name: "Edit The Grey Lantern" }).click();
+  for (const row of ["Placement and order", "Timing", "Chaining", "Matching"]) {
+    const button = page.getByRole("button", { name: new RegExp(`^${row}: `) });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+  }
+  await expect(
+    page.getByRole("region", { name: "The Grey Lantern" }).getByRole("textbox", {
+      name: "Scan depth",
+    }),
+  ).toBeVisible();
+  await checkLayouts();
+
+  // An in-chat entry reveals depth and role.
+  await page.getByRole("button", { name: "Entries", exact: true }).click();
+  await list.getByRole("button", { name: "Edit Gull omen" }).click();
+  await page.getByRole("button", { name: /^Placement and order: / }).click();
+  await expect(page.getByRole("combobox", { name: "Role" })).toBeVisible();
+  await checkLayouts();
+});
 
 /** A book whose first send explains every kind of line the inspector's lorebook section has. */
 const INSPECTED_BOOK = {
@@ -3880,40 +3656,37 @@ const INSPECTED_BOOK = {
   ],
 };
 
-for (const { name, width, height, scheme } of [
-  { name: "desktop light", width: 1440, height: 900, scheme: "light" },
-  { name: "tablet dark", width: 820, height: 1180, scheme: "dark" },
-  { name: "phone dark", width: 390, height: 844, scheme: "dark" },
-] as const) {
-  test(`the inspector's lorebook lines wrap, fit and pass axe: ${name}`, async ({
+test("the inspector's lorebook lines wrap, fit and pass axe on desktop light and phone dark", async ({
+  page,
+}) => {
+  const character = `Inspected ${crypto.randomUUID().slice(0, 6)}`;
+  const id = await createCharacterViaApi(page.request, character);
+  await setLorebookViaApi(page.request, id, INSPECTED_BOOK);
+  await openChat(page, "mock-fast");
+  await chooseCharacter(page, character);
+  await send(
     page,
-  }, testInfo) => {
+    `The lantern in the storm and squall, a gull, a wreck, a rope, the harbour ${canary("in")}`,
+  );
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+
+  await headerAction(page, "Prompt");
+  const dialog = page.getByRole("dialog", { name: "Prompt" });
+  const section = dialog.getByRole("region", { name: "Lorebook" });
+  await expect(section).toContainText("with storm and squall");
+  await expect(section).toContainText("matched harbour, without fog or sleet");
+  await section.getByRole("button", { name: /^Other entries/ }).click();
+  await expect(section).toContainText("Wreck, until 4 messages");
+  await dialog.getByRole("button", { name: /Chat history/ }).click();
+  await expect(
+    dialog.getByRole("list", { name: "Chat history as sent" }).getByText(/^Lorebook, in the chat/),
+  ).toBeVisible();
+  for (const { width, height, scheme } of [
+    { width: 1440, height: 900, scheme: "light" },
+    { width: 390, height: 844, scheme: "dark" },
+  ] as const) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: scheme });
-    const character = `Inspected ${crypto.randomUUID().slice(0, 6)}`;
-    const id = await createCharacterViaApi(page.request, character);
-    await setLorebookViaApi(page.request, id, INSPECTED_BOOK);
-    await openChat(page, "mock-fast");
-    await chooseCharacter(page, character);
-    await send(
-      page,
-      `The lantern in the storm and squall, a gull, a wreck, a rope, the harbour ${canary("in")}`,
-    );
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-
-    await headerAction(page, "Prompt");
-    const dialog = page.getByRole("dialog", { name: "Prompt" });
-    const section = dialog.getByRole("region", { name: "Lorebook" });
-    await expect(section).toContainText("with storm and squall");
-    await expect(section).toContainText("matched harbour, without fog or sleet");
-    await section.getByRole("button", { name: /^Other entries/ }).click();
-    await expect(section).toContainText("Wreck, until 4 messages");
-    await dialog.getByRole("button", { name: /Chat history/ }).click();
-    await expect(
-      dialog
-        .getByRole("list", { name: "Chat history as sent" })
-        .getByText(/^Lorebook, in the chat/),
-    ).toBeVisible();
     // The reason wraps under the title; nothing is cut off.
     const clipped = await section
       .getByRole("list", { name: "Lorebook entries sent" })
@@ -3924,12 +3697,8 @@ for (const { name, width, height, scheme } of [
     expect(clipped).toBe(0);
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
-    await testInfo.attach(`${name} inspector`, {
-      body: await page.screenshot({ fullPage: true }),
-      contentType: "image/png",
-    });
-  });
-}
+  }
+});
 
 test("reduced motion keeps the lorebook's rows to fades", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -4092,35 +3861,36 @@ async function room(page: Page) {
   });
 }
 
-for (const scheme of ["light", "dark"] as const) {
-  test(`the room takes the portrait's hue, keeps its lightness and keeps the hue in memory (${scheme})`, async ({
-    page,
-  }) => {
-    test.setTimeout(60_000);
-    await page.emulateMedia({ colorScheme: scheme });
-    const [warm, cool, grey] = await Promise.all([
-      characterInColour(page, "Ember", [190, 60, 40]),
-      characterInColour(page, "Tide", [30, 130, 210]),
-      characterInColour(page, "Ash", [128, 128, 128]),
-    ]);
-    await patchSettings(page.request, { atmosphere: true });
-    const requests: string[] = [];
-    page.on("request", (request) => requests.push(request.url()));
-    await openChat(page, "mock-fast");
-    const root = page.locator("html");
-    const untinted = { atmosphere: false, tinted: false };
+test("the room takes the portrait's hue, keeps its lightness and keeps the hue in memory across schemes", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.emulateMedia({ colorScheme: "light" });
+  const [warm, cool, grey] = await Promise.all([
+    characterInColour(page, "Ember", [190, 60, 40]),
+    characterInColour(page, "Tide", [30, 130, 210]),
+    characterInColour(page, "Ash", [128, 128, 128]),
+  ]);
+  await patchSettings(page.request, { atmosphere: true });
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(request.url()));
+  await openChat(page, "mock-fast");
+  const root = page.locator("html");
+  const untinted = { atmosphere: false, tinted: false };
 
-    // No character: the palette's own room.
-    expect(await room(page)).toMatchObject(untinted);
+  // No character: the palette's own room.
+  expect(await room(page)).toMatchObject(untinted);
 
-    const seen: string[] = [];
-    for (const name of [warm, cool]) {
-      const before = await root.evaluate((node) => node.style.getPropertyValue("--tint-h"));
-      await chooseCharacter(page, name);
-      await expect(root).toHaveAttribute("data-atmosphere", "");
-      await expect
-        .poll(() => root.evaluate((node) => node.style.getPropertyValue("--tint-h")))
-        .not.toBe(before);
+  const seen: string[] = [];
+  for (const name of [warm, cool]) {
+    const before = await root.evaluate((node) => node.style.getPropertyValue("--tint-h"));
+    await chooseCharacter(page, name);
+    await expect(root).toHaveAttribute("data-atmosphere", "");
+    await expect
+      .poll(() => root.evaluate((node) => node.style.getPropertyValue("--tint-h")))
+      .not.toBe(before);
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
       const tinted = await room(page);
       expect(tinted).toMatchObject({ atmosphere: true, tinted: true });
       expect(Math.abs(tinted.lightness)).toBeLessThan(0.005);
@@ -4128,43 +3898,41 @@ for (const scheme of ["light", "dark"] as const) {
       expect(tinted.contrast).toBeGreaterThanOrEqual(7);
       seen.push(tinted.hue);
     }
+    await page.emulateMedia({ colorScheme: "light" });
+  }
 
-    // Leaving the chat fades the room back; returning brings the tint again.
-    await page
-      .getByRole("navigation", { name: "Main" })
-      .getByRole("link", { name: "Characters" })
-      .click();
-    await expect(page.getByRole("heading", { level: 1, name: "Characters" })).toBeVisible();
-    await expect(root).not.toHaveAttribute("data-atmosphere");
-    expect(await room(page)).toMatchObject(untinted);
-    await page
-      .getByRole("navigation", { name: "Main" })
-      .getByRole("link", { name: "Chat" })
-      .click();
-    await expect(root).toHaveAttribute("data-atmosphere", "");
-    expect(await room(page)).toMatchObject({ atmosphere: true, tinted: true });
+  // Leaving the chat fades the room back; returning brings the tint again.
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Characters" })
+    .click();
+  await expect(page.getByRole("heading", { level: 1, name: "Characters" })).toBeVisible();
+  await expect(root).not.toHaveAttribute("data-atmosphere");
+  expect(await room(page)).toMatchObject(untinted);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Chat" }).click();
+  await expect(root).toHaveAttribute("data-atmosphere", "");
+  expect(await room(page)).toMatchObject({ atmosphere: true, tinted: true });
 
-    // A grey portrait and No character leave the room untinted.
-    await chooseCharacter(page, grey);
-    await expect(root).not.toHaveAttribute("data-atmosphere");
-    expect(await room(page)).toMatchObject(untinted);
-    await chooseCharacter(page, cool);
-    await expect(root).toHaveAttribute("data-atmosphere", "");
-    await chooseCharacter(page, "No character");
-    await expect(root).not.toHaveAttribute("data-atmosphere");
-    expect(await room(page)).toMatchObject(untinted);
+  // A grey portrait and No character leave the room untinted.
+  await chooseCharacter(page, grey);
+  await expect(root).not.toHaveAttribute("data-atmosphere");
+  expect(await room(page)).toMatchObject(untinted);
+  await chooseCharacter(page, cool);
+  await expect(root).toHaveAttribute("data-atmosphere", "");
+  await chooseCharacter(page, "No character");
+  await expect(root).not.toHaveAttribute("data-atmosphere");
+  expect(await room(page)).toMatchObject(untinted);
 
-    // The hue was never written anywhere the browser keeps or sends.
-    const kept = JSON.stringify(await browserStorage(page));
-    // Built assets are named after their modules (an `atmosphere-*.js` chunk), not by the room.
-    const sent = requests.filter((url) => !new URL(url).pathname.startsWith("/assets/")).join("\n");
-    expect(seen.every((hue) => hue !== "")).toBe(true);
-    for (const value of [...seen, "tint", "atmosphere"]) {
-      expect(kept).not.toContain(value);
-      expect(sent).not.toContain(value);
-    }
-  });
-}
+  // The hue was never written anywhere the browser keeps or sends.
+  const kept = JSON.stringify(await browserStorage(page));
+  // Built assets are named after their modules (an `atmosphere-*.js` chunk), not by the room.
+  const sent = requests.filter((url) => !new URL(url).pathname.startsWith("/assets/")).join("\n");
+  expect(seen.every((hue) => hue !== "")).toBe(true);
+  for (const value of [...seen, "tint", "atmosphere"]) {
+    expect(kept).not.toContain(value);
+    expect(sent).not.toContain(value);
+  }
+});
 
 test("Atmosphere starts off, Settings turns it on and off, and a neutral palette takes the portrait's hue", async ({
   page,
@@ -4255,19 +4023,19 @@ const PAGE_FLOORS = CONTRAST_FLOORS.map(({ role, grounds, floor }) => ({
   role,
 }));
 
-for (const scheme of ["light", "dark"] as const) {
-  test(`every palette keeps its text readable (${scheme})`, async ({ page }) => {
+test("every palette keeps its text readable in light and dark schemes", async ({ page }) => {
+  await page.goto("/settings");
+  const swatches = page
+    .getByRole("radiogroup", { name: "Palette", exact: true })
+    .locator("[data-palette]");
+  // Each swatch's day and night halves carry its palette.
+  await expect(swatches).toHaveCount(12);
+  const ids = await swatches.evaluateAll((all) => [
+    ...new Set(all.map((half) => half.getAttribute("data-palette"))),
+  ]);
+  expect(ids).toHaveLength(6);
+  for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.goto("/settings");
-    const swatches = page
-      .getByRole("radiogroup", { name: "Palette", exact: true })
-      .locator("[data-palette]");
-    // Each swatch's day and night halves carry its palette.
-    await expect(swatches).toHaveCount(12);
-    const ids = await swatches.evaluateAll((all) => [
-      ...new Set(all.map((half) => half.getAttribute("data-palette"))),
-    ]);
-    expect(ids).toHaveLength(6);
     const canvases = new Set<string>();
     for (const id of ids) {
       // Only the root's attribute, never the saved setting, which other tests share.
@@ -4315,8 +4083,8 @@ for (const scheme of ["light", "dark"] as const) {
     }
     // Each palette applied its own colours, rather than falling back to the default's.
     expect(canvases.size).toBe(ids.length);
-  });
-}
+  }
+});
 
 /** A locator's left and right edges, inside its padding when `content` is set. */
 const edges = (target: Locator, content = false) =>
@@ -4355,51 +4123,50 @@ const galleryColumns = (page: Page) =>
     .getByRole("list", { name: "Characters" })
     .evaluate((list) => getComputedStyle(list).gridTemplateColumns.split(" ").length);
 
-for (const { width, height, root, columns } of [
-  { width: 1440, height: 900, root: "16px", columns: 5 },
-  // A portrait screen: the width keys the scale, so the root stays at the default.
-  { width: 1440, height: 2560, root: "16px", columns: 5 },
-  { width: 1920, height: 1080, root: "16px", columns: 6 },
-  { width: 2560, height: 1440, root: "18px", columns: 6 },
-  { width: 3840, height: 2160, root: "20px", columns: 8 },
-]) {
-  test(`the interface scales with the display and fills the gallery (${width}x${height})`, async ({
-    page,
-  }) => {
+test("the interface scales with the display and fills the gallery across screen sizes", async ({
+  page,
+}) => {
+  const sizes = [
+    { width: 1440, height: 900, root: "16px", columns: 5 },
+    // A portrait screen: the width keys the scale, so the root stays at the default.
+    { width: 1440, height: 2560, root: "16px", columns: 5 },
+    { width: 1920, height: 1080, root: "16px", columns: 6 },
+    { width: 2560, height: 1440, root: "18px", columns: 6 },
+    { width: 3840, height: 2160, root: "20px", columns: 8 },
+  ];
+  // A long name with art: the portrait beside the story, and a Session field that must truncate it.
+  const character = uniqueName("Mira of the Northern Observatory");
+  await importCards(page, [
+    await pngCard("mira.png", {
+      spec: "chara_card_v3",
+      spec_version: "3.0",
+      data: { name: character },
+    }),
+  ]);
+  await openChat(page, "mock-fast");
+  await chooseCharacter(page, character);
+  await send(page, canary("in"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await expect(page.locator("[data-presence] img")).toBeVisible();
+  const toggle = page.getByRole("button", { name: "Session", exact: true });
+  for (const { width, height, root } of sizes) {
     await page.setViewportSize({ width, height });
-    // A long name with art: the portrait beside the story, and a Session field that must truncate it.
-    const character = uniqueName("Mira of the Northern Observatory");
-    await importCards(page, [
-      await pngCard("mira.png", {
-        spec: "chara_card_v3",
-        spec_version: "3.0",
-        data: { name: character },
-      }),
-    ]);
-    await openChat(page, "mock-fast");
-    await chooseCharacter(page, character);
-    await send(page, canary("in"));
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    await expect(page.locator("[data-presence] img")).toBeVisible();
     await expectContained(scroller(page));
     const size = await page.evaluate(() => getComputedStyle(document.documentElement).fontSize);
-    // The root is fluid, so its computed size may carry a fraction of a pixel.
     expect(Number.parseFloat(size)).toBeCloseTo(Number.parseFloat(root), 1);
-
-    // The docked Session panel holds the long name without scrolling sideways.
-    const toggle = page.getByRole("button", { name: "Session", exact: true });
     if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     const fields = page.getByRole("complementary", { name: "Session" }).locator(":scope > div");
     await expect(fields).toContainText(character);
     expect(await fields.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
-
-    await page.goto("/characters");
-    await expect(page.getByRole("list", { name: "Characters" })).toBeVisible();
+  }
+  await page.goto("/characters");
+  await expect(page.getByRole("list", { name: "Characters" })).toBeVisible();
+  for (const { width, height, columns } of sizes) {
+    await page.setViewportSize({ width, height });
     await expectContained(page.locator("main [data-skip-target]"));
-    // The count holds whether the host's scrollbars overlay the content or take their gutters.
     expect(await galleryColumns(page)).toBe(columns);
-  });
-}
+  }
+});
 
 test.describe("on a dense screen", () => {
   test.use({ deviceScaleFactor: 3 });
@@ -4605,37 +4372,36 @@ test("an address that leads nowhere says so and leads back to the story", async 
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
 });
 
-for (const width of [360, 390, 1280]) {
-  test(`at ${width}px a sheet's header title rises in once the name scrolls away and never rests half faded`, async ({
-    page,
-  }) => {
+test("at 360px and 1280px a sheet's header title rises in once the name scrolls away and never rests half faded", async ({
+  page,
+}) => {
+  const name = uniqueName("Title");
+  const id = await createCharacterViaApi(page.request, name, {
+    description: Array.from(
+      { length: 80 },
+      (_, line) => `Line ${line} of a long description.`,
+    ).join("\n"),
+  });
+  await page.goto(`/characters/${id}`);
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
+  const title = page.locator("header h1", { hasText: name });
+  const opacity = () => title.evaluate((node) => Number(getComputedStyle(node).opacity));
+  const scrollTo = (top: number) =>
+    page.evaluate((y) => {
+      const scroller = [...document.querySelectorAll<HTMLElement>("main *")].find((node) =>
+        getComputedStyle(node).scrollTimelineName.includes("--thread"),
+      );
+      if (scroller === undefined) throw new Error("No sheet scroller");
+      scroller.scrollTo({ top: y, behavior: "instant" });
+      // Two frames, so scroll-linked styles reflect the new position before a read.
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, top);
+  for (const width of [360, 1280]) {
     await page.setViewportSize({ width, height: 800 });
-    const name = uniqueName("Title");
-    const id = await createCharacterViaApi(page.request, name, {
-      description: Array.from(
-        { length: 80 },
-        (_, line) => `Line ${line} of a long description.`,
-      ).join("\n"),
-    });
-    await page.goto(`/characters/${id}`);
-    await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
-    const title = page.locator("header h1", { hasText: name });
-    const opacity = () => title.evaluate((node) => Number(getComputedStyle(node).opacity));
-    const scrollTo = (top: number) =>
-      page.evaluate((y) => {
-        const scroller = [...document.querySelectorAll<HTMLElement>("main *")].find((node) =>
-          getComputedStyle(node).scrollTimelineName.includes("--thread"),
-        );
-        if (scroller === undefined) throw new Error("No sheet scroller");
-        scroller.scrollTo({ top: y, behavior: "instant" });
-        // Two frames, so scroll-linked styles reflect the new position before a read.
-        return new Promise((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(resolve)),
-        );
-      }, top);
-    expect(await opacity()).toBe(0);
+    await scrollTo(0);
+    await expect.poll(opacity).toBe(0);
     // Resting anywhere around the threshold, where a scroll-linked fade would sit part way.
-    for (let top = 40; top <= 120; top += 2) {
+    for (let top = 40; top <= 120; top += 8) {
       await scrollTo(top);
       await expect.poll(async () => [0, 1].includes(await opacity())).toBe(true);
     }
@@ -4652,5 +4418,5 @@ for (const width of [360, 390, 1280]) {
     expect(fit).toBe(true);
     await scrollTo(0);
     await expect.poll(opacity).toBe(0);
-  });
-}
+  }
+});

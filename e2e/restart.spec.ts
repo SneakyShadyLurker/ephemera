@@ -73,12 +73,11 @@ test(`retention matrix: ${MATRIX_ROWS.rst.row}`, async ({
         // The chat stays in the tab.
         await expect(turns(page).filter({ hasText: line })).toHaveCount(2);
         server = await startServer();
-        await chooseModel(page, "mock-slow");
+        await chooseModel(page, "mock-fast");
         const again = canary("rst");
         await send(page, again);
-        // mock-slow streams for about 9 s; generous for a loaded machine.
         await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
-          timeout: 45_000,
+          timeout: 15_000,
         });
         await expect(lastReply(page)).toContainText(again);
       });

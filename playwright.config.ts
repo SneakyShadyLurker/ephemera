@@ -1,5 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
-import { APP_SERVERS, COMFYUI_PORT, FOCUSED_SPECS, UPSTREAM_PORT } from "./e2e/support/env.ts";
+import {
+  APP_SERVERS,
+  COMFYUI_PORT,
+  FOCUSED_SPECS,
+  SERIAL_COMFYUI_PORT,
+  UPSTREAM_PORT,
+} from "./e2e/support/env.ts";
 
 // The supported browsers are Chromium-based (ARCHITECTURE.md § Browser baseline).
 const browsers = [{ name: "chromium", use: devices["Desktop Chrome"] }];
@@ -10,9 +16,8 @@ const browsers = [{ name: "chromium", use: devices["Desktop Chrome"] }];
  * by side too. Three specs run one test at a time against an app server of
  * their own, beside the parallel specs: the M10 acceptance chat, since
  * `mock-scripted` keeps one queue of replies for the whole mock upstream, and
- * the two that would starve whatever ran beside them (a 6 MB card with 5,000
- * rows; large noisy portraits on the shared mock's event loop), whose tests
- * hold Playwright's exclusive lock and so run once nothing else does.
+ * the two heavy payload specs (a 6 MB card with 5,000 rows; large noisy
+ * portraits) so their server traffic stays isolated from parallel tests.
  */
 const SERIAL = /(prompt-behavior|vast-lorebook|art-transport)\.spec\.ts$/;
 
@@ -59,7 +64,9 @@ export default defineConfig({
   globalSetup: "./e2e/support/preflight.ts",
   use: {
     baseURL: APP_SERVERS.main.origin,
-    trace: "retain-on-failure",
+    // Retain initial-attempt failure traces with DOM snapshots and HAR network capture while
+    // skipping per-action screenshots, so load-dependent flakes keep full diagnostic evidence.
+    trace: { mode: "retain-on-first-failure", screenshots: false, snapshots: true },
   },
   projects: [
     // Listed first, so its worker starts at once rather than after the parallel specs' queue.
@@ -94,6 +101,11 @@ export default defineConfig({
     {
       command: "bun e2e/support/mock-comfyui.ts",
       port: COMFYUI_PORT,
+      reuseExistingServer: false,
+    },
+    {
+      command: "bun e2e/support/mock-comfyui.ts serial",
+      port: SERIAL_COMFYUI_PORT,
       reuseExistingServer: false,
     },
     // Started in order: the main server clears the last run's files first.

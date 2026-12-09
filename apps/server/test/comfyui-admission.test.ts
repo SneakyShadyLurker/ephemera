@@ -50,7 +50,7 @@ function setup(
       runningLimitMs: 30,
       ...cleanupTiming,
     },
-    recoveryTiming: { statusPollMs: 5, ...recoveryTiming },
+    recoveryTiming: { statusPollMs: 5, admissionRetryMinMs: 2, ...recoveryTiming },
   });
   return { fake, client, logs };
 }
@@ -921,7 +921,7 @@ describe("current private admission and independent inventory reads", () => {
         },
         undefined,
         undefined,
-        { runningLimitMs: 300, uncertainLimitMs: 300 },
+        { runningLimitMs: 60, uncertainLimitMs: 60 },
       );
       try {
         expect((await collect(client)).at(-1)?.type).toBe("images");
@@ -978,7 +978,7 @@ describe("current private admission and independent inventory reads", () => {
         },
         undefined,
         undefined,
-        { runningLimitMs: 300, uncertainLimitMs: 300 },
+        { runningLimitMs: 60, uncertainLimitMs: 60 },
       );
       try {
         await expect(collect(client, { signal: controller.signal })).rejects.toMatchObject({
@@ -1068,29 +1068,62 @@ describe("current private admission and independent inventory reads", () => {
 
   it("spaces default native cancellation retries by a second while preserving no-op acknowledgement recovery", async () => {
     const fake = fakeComfyui({ hang: true, nativeCancelNoops: 1 });
-    const canceledAt: number[] = [];
-    const client = createComfyui({
-      fetch: (input, init) => {
-        if (/\/api\/jobs\/[^/]+\/cancel$/.test(String(input))) canceledAt.push(performance.now());
-        return fake.fetch(input, init);
-      },
-      socket: fake.socket,
-      apiKey: undefined,
-      ca: undefined,
-      allowedOrigins: [BASE],
-      executionTimeoutMs: 600_000,
-    });
-    const run = client.generate(INPUT);
-    for (;;) {
-      const event = await run.next();
-      if (event.value?.type === "progress" && event.value.phase === "running") break;
-      expect(event.done).toBe(false);
+    const realSetTimeout = globalThis.setTimeout;
+    let heldFirst: (() => void) | undefined;
+    let dummyHandle: ReturnType<typeof setTimeout> | undefined;
+    let holdFirst = true;
+    const firstDelayScheduled = Promise.withResolvers<void>();
+    let cancels = 0;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms === 1_000) {
+        if (holdFirst) {
+          holdFirst = false;
+          heldFirst = () => fn(...args);
+          firstDelayScheduled.resolve();
+          dummyHandle = realSetTimeout(() => {}, 60_000);
+          return dummyHandle;
+        }
+        return realSetTimeout(fn, 5, ...args);
+      }
+      return realSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      const client = createComfyui({
+        fetch: (input, init) => {
+          if (/\/api\/jobs\/[^/]+\/cancel$/.test(String(input))) cancels += 1;
+          return fake.fetch(input, init);
+        },
+        socket: fake.socket,
+        apiKey: undefined,
+        ca: undefined,
+        allowedOrigins: [BASE],
+        executionTimeoutMs: 600_000,
+      });
+      const run = client.generate(INPUT);
+      for (;;) {
+        const event = await run.next();
+        if (event.value?.type === "progress" && event.value.phase === "running") break;
+        expect(event.done).toBe(false);
+      }
+      await run.return();
+      await firstDelayScheduled.promise;
+      // While the first 1,000 ms retry timer is held, the second cancel cannot run.
+      await new Promise((resolve) => realSetTimeout(resolve, 15));
+      expect(cancels).toBe(1);
+      // Release the held timer callback so the second cancel and retirement complete.
+      clearTimeout(dummyHandle);
+      heldFirst?.();
+      await client.settled();
+      expect(cancels).toBe(2);
+      expect(fake.clean()).toBe(true);
+    } finally {
+      clearTimeout(dummyHandle);
+      vi.restoreAllMocks();
     }
-    await run.return();
-    await client.settled();
-    expect(canceledAt).toHaveLength(2);
-    expect((canceledAt[1] ?? 0) - (canceledAt[0] ?? 0)).toBeGreaterThanOrEqual(900);
-    expect(fake.clean()).toBe(true);
   });
 
   it.each([408, 429, 500, 503])(
@@ -1124,7 +1157,7 @@ describe("current private admission and independent inventory reads", () => {
         },
         undefined,
         undefined,
-        { runningLimitMs: 300, uncertainLimitMs: 300 },
+        { runningLimitMs: 60, uncertainLimitMs: 60 },
       );
       try {
         await expect(collect(client)).rejects.toMatchObject({ reason: "unreachable" });
@@ -1171,7 +1204,7 @@ describe("a one-picture workflow on the private worker", () => {
         }
         if (lease !== undefined && method === "DELETE") {
           // A slow release: the next lease must wait for it, not just for its start.
-          await new Promise((resolve) => setTimeout(resolve, 30));
+          await new Promise((resolve) => setTimeout(resolve, 10));
           const response = await fetch(input, init);
           held--;
           order.push(`release ${lease}`);

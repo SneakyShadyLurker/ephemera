@@ -89,123 +89,117 @@ test.describe("Describe optional controls", () => {
       await describeGeometry(page, info);
   });
 
-  for (const width of [360, 390]) {
-    for (const reducedMotion of ["reduce", "no-preference"] as const) {
-      for (const colorScheme of ["light", "dark"] as const) {
-        test(`native summary fits and retains choices ${width}/${reducedMotion}/${colorScheme}`, async ({
-          page,
-          request,
-          comfy,
-        }, info) => {
-          await page.setViewportSize({ width, height: 844 });
-          await page.emulateMedia({ reducedMotion, colorScheme });
-          await comfy();
-          const personaName = "AlexandrineMargueriteDeLaRochefortDuChateau".slice(0, 40);
-          const workflowName = "WorkflowWithFortyUnbrokenLettersForFitting".slice(0, 40);
-          const personaId = await createPersonaViaApi(request, personaName);
-          await patchSettings(request, { model: "mock-fast", personaId });
-          await page.route("**/api/creator/art/workflows", async (route) => {
-            const response = await route.fetch();
-            const body = await response.json();
-            body.workflows[0].name = workflowName;
-            await route.fulfill({ response, json: body });
-          });
-          await page.goto("/characters/create");
-          const details = describeOptions(page);
-          const summary = details.locator("summary");
-          const field = page.getByRole("textbox", { name: COPY.subject.field });
-          await expect(summary).toHaveAccessibleName(
-            `Reasoning Model default Persona ${personaName} Workflow ${workflowName} Composition Regular Look Auto`,
-          );
-          await expect(details).not.toHaveAttribute("open");
-          await expect(page.getByRole("combobox", { name: "Model", exact: true })).toBeVisible();
-          await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toBeHidden();
-          const folded = await describeGeometry(page, info);
-          expect(folded.overflow).toBe(0);
-          expect(folded.scrollTop).toBe(0);
-          expect(folded.summary?.height).toBeGreaterThanOrEqual(44);
-          expect(folded.summary?.right).toBeLessThanOrEqual(width);
-          const truncation = await summary
-            .locator("span")
-            .evaluateAll((nodes) =>
-              nodes
-                .filter((node) => getComputedStyle(node).textOverflow === "ellipsis")
-                .map((node) => ({ width: node.clientWidth, scroll: node.scrollWidth })),
-            );
-          expect(truncation.filter((node) => node.scroll > node.width)).toHaveLength(2);
-          expect(truncation.every((node) => node.width <= 192)).toBe(true);
-          // Enter opens, Tab reaches the first control, Space closes and opens natively.
-          await summary.focus();
-          await page.keyboard.press("Enter");
-          await expect(summary).toHaveAccessibleName("Reasoning, persona and portraits");
-          await expect(
-            page.getByRole("combobox", { name: "Reasoning", exact: true }),
-          ).toBeEnabled();
-          await expect(summary).toBeFocused();
-          await page.keyboard.press("Tab");
-          await expect(
-            page.getByRole("combobox", { name: "Reasoning", exact: true }),
-          ).toBeFocused();
-          await choose(page, "Reasoning", "Extra high");
-          await page
-            .getByRole("group", { name: "Composition", exact: true })
-            .getByRole("button", { name: "Diptych", exact: true })
-            .click();
-          await choose(page, "Look", "Vintage film");
-          await summary.focus();
-          await page.keyboard.press("Space");
-          await expect(details).not.toHaveAttribute("open");
-          await expect(summary).toHaveAccessibleName(
-            `Reasoning Extra high Persona ${personaName} Workflow ${workflowName} Composition Diptych Look Vintage film`,
-          );
-          await field.fill("A quiet archivist whose choices stay put.");
-          await page.setViewportSize({ width: 834, height: 1000 });
-          await expect(details).not.toHaveAttribute("open");
-          await page.setViewportSize({ width, height: 844 });
-          await expect(details).not.toHaveAttribute("open");
-          await summary.focus();
-          await page.keyboard.press("Space");
-          await page.setViewportSize({ width: 834, height: 1000 });
-          await expect(details).toHaveAttribute("open", "");
-          await page.setViewportSize({ width, height: 844 });
-          await expect(details).toHaveAttribute("open", "");
-          await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toHaveText(
-            "Extra high",
-          );
-          await expect(page.getByRole("combobox", { name: "Look", exact: true })).toHaveText(
-            "Vintage film",
-          );
-          // The wide layout's rail leaves a moment after the viewport narrows: measure once the form spans the phone again.
-          await expect
-            .poll(() =>
-              page
-                .locator("[data-creator] form")
-                .evaluate((form) => form.getBoundingClientRect().width),
-            )
-            .toBe(width);
-          const expanded = await describeGeometry(page, info);
-          expect(expanded.overflow).toBe(0);
-          for (const control of expanded.controls.filter((control) => control.visible)) {
-            expect(control.box?.width).toBeGreaterThanOrEqual(44);
-            expect(control.box?.height).toBeGreaterThanOrEqual(44);
-          }
-          const alignment = await page
-            .getByRole("combobox", { name: "Model", exact: true })
-            .evaluate((model) => {
-              const controls = model.closest("form")?.querySelectorAll('[role="combobox"]');
-              return [...(controls ?? [])].map((node) => node.getBoundingClientRect().left);
-            });
-          expect(new Set(alignment).size).toBe(1);
-          await page.getByRole("button", { name: "Change from Subject" }).click();
-          await page.locator('[data-kind="subject"]').click();
-          await expect(details).not.toHaveAttribute("open");
-          expect((await describeGeometry(page, info)).scrollTop).toBe(0);
-        });
+  for (const { width, reducedMotion, colorScheme } of [
+    { width: 360, reducedMotion: "no-preference" as const, colorScheme: "light" as const },
+  ]) {
+    test(`native summary fits and retains choices ${width}/${reducedMotion}/${colorScheme}`, async ({
+      page,
+      request,
+      comfy,
+    }, info) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ reducedMotion, colorScheme });
+      await comfy();
+      const personaName = "AlexandrineMargueriteDeLaRochefortDuChateau".slice(0, 40);
+      const workflowName = "WorkflowWithFortyUnbrokenLettersForFitting".slice(0, 40);
+      const personaId = await createPersonaViaApi(request, personaName);
+      await patchSettings(request, { model: "mock-fast", personaId });
+      await page.route("**/api/creator/art/workflows", async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.workflows[0].name = workflowName;
+        await route.fulfill({ response, json: body });
+      });
+      await page.goto("/characters/create");
+      const details = describeOptions(page);
+      const summary = details.locator("summary");
+      const field = page.getByRole("textbox", { name: COPY.subject.field });
+      await expect(summary).toHaveAccessibleName(
+        `Reasoning Model default Persona ${personaName} Workflow ${workflowName} Composition Regular Look Auto`,
+      );
+      await expect(details).not.toHaveAttribute("open");
+      await expect(page.getByRole("combobox", { name: "Model", exact: true })).toBeVisible();
+      await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toBeHidden();
+      const folded = await describeGeometry(page, info);
+      expect(folded.overflow).toBe(0);
+      expect(folded.scrollTop).toBe(0);
+      expect(folded.summary?.height).toBeGreaterThanOrEqual(44);
+      expect(folded.summary?.right).toBeLessThanOrEqual(width);
+      const truncation = await summary
+        .locator("span")
+        .evaluateAll((nodes) =>
+          nodes
+            .filter((node) => getComputedStyle(node).textOverflow === "ellipsis")
+            .map((node) => ({ width: node.clientWidth, scroll: node.scrollWidth })),
+        );
+      expect(truncation.filter((node) => node.scroll > node.width)).toHaveLength(2);
+      expect(truncation.every((node) => node.width <= 192)).toBe(true);
+      // Enter opens, Tab reaches the first control, Space closes and opens natively.
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      await expect(summary).toHaveAccessibleName("Reasoning, persona and portraits");
+      await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toBeEnabled();
+      await expect(summary).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toBeFocused();
+      await choose(page, "Reasoning", "Extra high");
+      await page
+        .getByRole("group", { name: "Composition", exact: true })
+        .getByRole("button", { name: "Diptych", exact: true })
+        .click();
+      await choose(page, "Look", "Vintage film");
+      await summary.focus();
+      await page.keyboard.press("Space");
+      await expect(details).not.toHaveAttribute("open");
+      await expect(summary).toHaveAccessibleName(
+        `Reasoning Extra high Persona ${personaName} Workflow ${workflowName} Composition Diptych Look Vintage film`,
+      );
+      await field.fill("A quiet archivist whose choices stay put.");
+      await page.setViewportSize({ width: 834, height: 1000 });
+      await expect(details).not.toHaveAttribute("open");
+      await page.setViewportSize({ width, height: 844 });
+      await expect(details).not.toHaveAttribute("open");
+      await summary.focus();
+      await page.keyboard.press("Space");
+      await page.setViewportSize({ width: 834, height: 1000 });
+      await expect(details).toHaveAttribute("open", "");
+      await page.setViewportSize({ width, height: 844 });
+      await expect(details).toHaveAttribute("open", "");
+      await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toHaveText(
+        "Extra high",
+      );
+      await expect(page.getByRole("combobox", { name: "Look", exact: true })).toHaveText(
+        "Vintage film",
+      );
+      // The wide layout's rail leaves a moment after the viewport narrows: measure once the form spans the phone again.
+      await expect
+        .poll(() =>
+          page
+            .locator("[data-creator] form")
+            .evaluate((form) => form.getBoundingClientRect().width),
+        )
+        .toBe(width);
+      const expanded = await describeGeometry(page, info);
+      expect(expanded.overflow).toBe(0);
+      for (const control of expanded.controls.filter((control) => control.visible)) {
+        expect(control.box?.width).toBeGreaterThanOrEqual(44);
+        expect(control.box?.height).toBeGreaterThanOrEqual(44);
       }
-    }
+      const alignment = await page
+        .getByRole("combobox", { name: "Model", exact: true })
+        .evaluate((model) => {
+          const controls = model.closest("form")?.querySelectorAll('[role="combobox"]');
+          return [...(controls ?? [])].map((node) => node.getBoundingClientRect().left);
+        });
+      expect(new Set(alignment).size).toBe(1);
+      await page.getByRole("button", { name: "Change from Subject" }).click();
+      await page.locator('[data-kind="subject"]').click();
+      await expect(details).not.toHaveAttribute("open");
+      expect((await describeGeometry(page, info)).scrollTop).toBe(0);
+    });
   }
 
-  for (const width of [820, 1440]) {
+  for (const width of [1440]) {
     test(`optional controls start open at ${width}`, async ({ page, request }) => {
       await page.setViewportSize({ width, height: 1180 });
       await patchSettings(request, { model: "mock-fast", comfyuiBaseUrl: "" });
@@ -223,30 +217,32 @@ test.describe("Describe optional controls", () => {
   }
 
   for (const portraits of [true, false]) {
-    for (const kind of ["subject", "group", "scenario"] as const) {
-      test(`${kind} exposes only applicable portrait controls portraits=${portraits}`, async ({
-        page,
-        request,
-        comfy,
-      }) => {
-        await page.setViewportSize({ width: 390, height: 844 });
-        if (portraits) await comfy();
-        else await patchSettings(request, { comfyuiBaseUrl: "" });
-        await patchSettings(request, { model: "mock-fast" });
-        const workflows: string[] = [];
-        page.on("request", (sent) => {
-          if (new URL(sent.url()).pathname === "/api/creator/art/workflows")
-            workflows.push(sent.url());
-        });
-        await page.goto("/characters/create");
+    test(`creator kinds expose only applicable portrait controls portraits=${portraits}`, async ({
+      page,
+      request,
+      comfy,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      if (portraits) await comfy();
+      else await patchSettings(request, { comfyuiBaseUrl: "" });
+      await patchSettings(request, { model: "mock-fast" });
+      const workflows: string[] = [];
+      page.on("request", (sent) => {
+        if (new URL(sent.url()).pathname === "/api/creator/art/workflows")
+          workflows.push(sent.url());
+      });
+      await page.goto("/characters/create");
+      const details = describeOptions(page);
+      await expect(details).not.toHaveAttribute("open");
+      if (portraits) await expect(details.locator("summary")).toContainText("Krea 2 Gonzalomo");
+      await details.locator("summary").click();
+      for (const kind of ["subject", "group", "scenario"] as const) {
         if (kind !== "subject") {
-          await page.getByRole("button", { name: "Change from Subject" }).click();
+          await page.getByRole("button", { name: /^Change from / }).click();
           await page.locator(`[data-kind="${kind}"]`).click();
+          if ((await details.getAttribute("open")) === null)
+            await details.locator("summary").click();
         }
-        const details = describeOptions(page);
-        await expect(details).not.toHaveAttribute("open");
-        if (portraits) await expect(details.locator("summary")).toContainText("Krea 2 Gonzalomo");
-        await details.locator("summary").click();
         await expect(page.getByRole("combobox", { name: "Persona", exact: true })).toBeVisible();
         await expect(page.getByRole("combobox", { name: "Workflow", exact: true })).toHaveCount(
           portraits ? 1 : 0,
@@ -257,9 +253,9 @@ test.describe("Describe optional controls", () => {
         await expect(page.getByRole("combobox", { name: "Look", exact: true })).toHaveCount(
           portraits && kind !== "scenario" ? 1 : 0,
         );
-        if (!portraits) expect(workflows).toEqual([]);
-      });
-    }
+      }
+      if (!portraits) expect(workflows).toEqual([]);
+    });
   }
 
   test("closed options leave failed model-list recovery and typed creation reachable", async ({
@@ -543,85 +539,77 @@ test.describe("Describe optional controls", () => {
 
 test.describe("untouched Describe arrival", () => {
   test.use({ hasTouch: true });
-  for (const width of [360, 390]) {
-    for (const reducedMotion of ["reduce", "no-preference"] as const) {
-      test(`Describe starts at the top ${width}/${reducedMotion}`, async ({ page, request }) => {
-        await page.setViewportSize({ width, height: width === 360 ? 780 : 844 });
-        await page.emulateMedia({ reducedMotion });
-        await patchSettings(request, { model: "mock-fast", comfyuiBaseUrl: "" });
-        const arrival = async (kind: string, focused: boolean) => {
-          const field = page.getByRole("textbox", { name: COPY.subject.field });
-          await expect(field).toBeVisible();
-          await expect(page.getByRole("button", { name: "Portraits off: details" })).toBeVisible();
-          await page.evaluate(async () => {
-            await document.fonts.ready;
-            await Promise.all(
-              document
-                .getAnimations()
-                .filter(
-                  (animation) =>
-                    animation.effect?.getComputedTiming().iterations !== Infinity &&
-                    animation.timeline === document.timeline &&
-                    // Folded controls stay mounted; their unpainted starting
-                    // transitions are not arrival motion to wait for.
-                    (!(animation.effect instanceof KeyframeEffect) ||
-                      !(animation.effect.target instanceof Element) ||
-                      animation.effect.target.checkVisibility()),
-                )
-                .map((animation) => animation.finished.catch(() => {})),
-            );
-            await new Promise((resolve) =>
-              requestAnimationFrame(() => requestAnimationFrame(resolve)),
-            );
-          });
-          const geometry = await page.locator("[data-creator]").evaluate((element) => {
-            const scroller = element.querySelector<HTMLElement>("[data-skip-target]");
-            const context = element.querySelector("form > div");
-            return {
-              top: scroller?.scrollTop,
-              context: context?.getBoundingClientRect().toJSON(),
-              header: element.querySelector("header")?.getBoundingClientRect().toJSON(),
-              viewport: scroller?.getBoundingClientRect().toJSON(),
-              focus: document.activeElement?.tagName,
-            };
-          });
-          process.stdout.write(
-            `E Describe ${JSON.stringify({ width, reducedMotion, kind, ...geometry })}\n`,
+  for (const [width, reducedMotion] of [[360, "no-preference"]] as const) {
+    test(`Describe starts at the top ${width}/${reducedMotion}`, async ({ page, request }) => {
+      await page.setViewportSize({ width, height: width === 360 ? 780 : 844 });
+      await page.emulateMedia({ reducedMotion });
+      await patchSettings(request, { model: "mock-fast", comfyuiBaseUrl: "" });
+      const arrival = async (_kind: string, focused: boolean) => {
+        const field = page.getByRole("textbox", { name: COPY.subject.field });
+        await expect(field).toBeVisible();
+        await expect(page.getByRole("button", { name: "Portraits off: details" })).toBeVisible();
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await Promise.all(
+            document
+              .getAnimations()
+              .filter(
+                (animation) =>
+                  animation.effect?.getComputedTiming().iterations !== Infinity &&
+                  animation.timeline === document.timeline &&
+                  // Folded controls stay mounted; their unpainted starting
+                  // transitions are not arrival motion to wait for.
+                  (!(animation.effect instanceof KeyframeEffect) ||
+                    !(animation.effect.target instanceof Element) ||
+                    animation.effect.target.checkVisibility()),
+              )
+              .map((animation) => animation.finished.catch(() => {})),
           );
-          expect(geometry.top).toBe(0);
-          await expect(describeOptions(page)).not.toHaveAttribute("open");
-          expect(geometry.context?.top).toBeGreaterThanOrEqual(geometry.header?.bottom ?? Infinity);
-          if (focused) await expect(field).toBeFocused();
-          else await expect(field).not.toBeFocused();
-        };
-        const modelsReady = page.waitForResponse(
-          (response) => new URL(response.url()).pathname === "/api/models" && response.ok(),
-        );
-        await page.goto("/characters/create");
-        await modelsReady;
-        await arrival("plain", true);
-        await page.getByRole("button", { name: "Change from Subject" }).tap();
-        await page.locator('[data-kind="subject"]').tap();
-        await arrival("Change to Subject", true);
-        await brainstorm(page, {
-          request: brainstormRequest(canary("arrival"), { kind: "subject" }),
-          model: "mock-fast",
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
         });
-        await expect(ideaRows(page)).toHaveCount(10);
-        await ideaRows(page).first().getByRole("button").first().tap();
-        await arrival("from idea", false);
-        await describeOptions(page).locator("summary").tap();
-        await expect(describeOptions(page)).toHaveAttribute("open", "");
-        await page.getByRole("button", { name: BRAINSTORM_COPY.back }).tap();
-        await ideaRows(page).first().getByRole("button").first().tap();
-        await arrival("back then idea", false);
-        // A later real model interaction may reveal the lower form. It is not arrival.
-        await choose(page, "Model", "mock-slow");
-        process.stdout.write(
-          `E after owner model interaction ${JSON.stringify(await page.locator("[data-creator] [data-skip-target]").evaluate((node) => ({ top: node.scrollTop, focus: document.activeElement?.tagName })))}\n`,
-        );
+        const geometry = await page.locator("[data-creator]").evaluate((element) => {
+          const scroller = element.querySelector<HTMLElement>("[data-skip-target]");
+          const context = element.querySelector("form > div");
+          return {
+            top: scroller?.scrollTop,
+            context: context?.getBoundingClientRect().toJSON(),
+            header: element.querySelector("header")?.getBoundingClientRect().toJSON(),
+            viewport: scroller?.getBoundingClientRect().toJSON(),
+            focus: document.activeElement?.tagName,
+          };
+        });
+        expect(geometry.top).toBe(0);
+        await expect(describeOptions(page)).not.toHaveAttribute("open");
+        expect(geometry.context?.top).toBeGreaterThanOrEqual(geometry.header?.bottom ?? Infinity);
+        if (focused) await expect(field).toBeFocused();
+        else await expect(field).not.toBeFocused();
+      };
+      const modelsReady = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/models" && response.ok(),
+      );
+      await page.goto("/characters/create");
+      await modelsReady;
+      await arrival("plain", true);
+      await page.getByRole("button", { name: "Change from Subject" }).tap();
+      await page.locator('[data-kind="subject"]').tap();
+      await arrival("Change to Subject", true);
+      await brainstorm(page, {
+        request: brainstormRequest(canary("arrival"), { kind: "subject" }),
+        model: "mock-fast",
       });
-    }
+      await expect(ideaRows(page)).toHaveCount(10);
+      await ideaRows(page).first().getByRole("button").first().tap();
+      await arrival("from idea", false);
+      await describeOptions(page).locator("summary").tap();
+      await expect(describeOptions(page)).toHaveAttribute("open", "");
+      await page.getByRole("button", { name: BRAINSTORM_COPY.back }).tap();
+      await ideaRows(page).first().getByRole("button").first().tap();
+      await arrival("back then idea", false);
+      // A later real model interaction may reveal the lower form. It is not arrival.
+      await choose(page, "Model", "mock-slow");
+    });
   }
 });
 

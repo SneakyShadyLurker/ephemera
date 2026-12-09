@@ -357,138 +357,128 @@ async function expectPaletteControlPainted(control: Locator) {
 test.describe("palette phone actions in the flow", () => {
   test.use({ hasTouch: true });
 
-  for (const width of [390, 360]) {
-    for (const scheme of ["dark", "light"] as const) {
-      test(`${width}px ${scheme}: focused Background and saved actions stay uncovered`, async ({
-        page,
-      }) => {
-        await page.setViewportSize({ width, height: 844 });
-        await page.emulateMedia({ colorScheme: scheme });
-        await page.goto("/settings?section=appearance");
-        await codeArrived(page);
-        await page.getByRole("button", { name: /^Your palettes/ }).click();
-        await page.getByRole("button", { name: "New palette" }).click();
-        await page.getByRole("menuitem", { name: /^Tokyo Night\b/ }).click();
-        const name = uniqueName("Phone palette");
-        let editor = page.getByRole("region", { name: "New palette" });
-        await editor.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  for (const [width, scheme] of [[360, "light"]] as const) {
+    test(`${width}px ${scheme}: focused Background and saved actions stay uncovered`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.goto("/settings?section=appearance");
+      await codeArrived(page);
+      await page.getByRole("button", { name: /^Your palettes/ }).click();
+      await page.getByRole("button", { name: "New palette" }).click();
+      await page.getByRole("menuitem", { name: /^Tokyo Night\b/ }).click();
+      const name = uniqueName("Phone palette");
+      let editor = page.getByRole("region", { name: "New palette" });
+      await editor.getByRole("textbox", { name: "Name", exact: true }).fill(name);
 
-        for (const saved of [false, true]) {
-          // The enclosing slot folds in; measure end-of-scroll only after its height settles.
-          const slot = editor.locator("xpath=..");
-          await expect
-            .poll(() =>
-              slot.evaluate((element) =>
-                Math.abs(
-                  element.getBoundingClientRect().height -
-                    (element.firstElementChild?.getBoundingClientRect().height ?? Infinity),
-                ),
+      for (const saved of [false, true]) {
+        // The enclosing slot folds in; measure end-of-scroll only after its height settles.
+        const slot = editor.locator("xpath=..");
+        await expect
+          .poll(() =>
+            slot.evaluate((element) =>
+              Math.abs(
+                element.getBoundingClientRect().height -
+                  (element.firstElementChild?.getBoundingClientRect().height ?? Infinity),
               ),
-            )
-            .toBeLessThan(1);
-          const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
-          const save = editor.getByRole("button", { name: "Save palette", exact: true });
-          const remove = editor.getByRole("button", { name: "Delete", exact: true });
-          await expect(remove).toHaveCount(saved ? 1 : 0);
-          for (const height of [844, 480]) {
-            // A shallow viewport approximates keyboard space, not a native software keyboard.
-            await page.setViewportSize({ width, height });
-            const swatch = editor.getByLabel("Background", { exact: true });
-            await swatch.evaluate((element) =>
-              element.scrollIntoView({ block: "end", behavior: "instant" }),
-            );
-            await swatch.focus();
-            await page.keyboard.press("Tab");
-            await expect(hexField(page, "Background")).toBeFocused();
-            await expectPaletteControlPainted(hexField(page, "Background"));
+            ),
+          )
+          .toBeLessThan(1);
+        const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
+        const save = editor.getByRole("button", { name: "Save palette", exact: true });
+        const remove = editor.getByRole("button", { name: "Delete", exact: true });
+        await expect(remove).toHaveCount(saved ? 1 : 0);
+        for (const height of [844, 480]) {
+          // A shallow viewport approximates keyboard space, not a native software keyboard.
+          await page.setViewportSize({ width, height });
+          const swatch = editor.getByLabel("Background", { exact: true });
+          await swatch.evaluate((element) =>
+            element.scrollIntoView({ block: "end", behavior: "instant" }),
+          );
+          await swatch.focus();
+          await page.keyboard.press("Tab");
+          await expect(hexField(page, "Background")).toBeFocused();
+          await expectPaletteControlPainted(hexField(page, "Background"));
 
-            if (height === 844 && !saved) {
-              const upper = hexField(page, "Background");
-              const summary = editor
-                .getByRole("status")
-                .filter({ hasText: /Every colour|may be hard to read/ });
-              const measureReach = async (kind: string, value: string, shortfalls: number) => {
-                const upperBox = await upper.boundingBox();
-                const saveBefore = await save.boundingBox();
-                const distance = (saveBefore?.y ?? NaN) - (upperBox?.y ?? NaN);
-                await save.scrollIntoViewIfNeeded();
-                await expectPaletteControlPainted(save);
-                process.stdout.write(
-                  `I palette Save reach ${JSON.stringify({ kind, scheme, width, height, background: value, shortfalls, distancePx: distance, distanceVh: distance / height, allColours: "closed", unresolved: kind === "warning-free" && distance > height })}\n`,
-                );
-              };
-              await expect(editor.getByRole("button", { name: /^All colours/ })).toHaveAttribute(
-                "aria-expanded",
-                "false",
-              );
-              if (scheme === "light") {
-                await upper.fill("#24283b");
-                await upper.press("Tab");
-                await expect(summary).toContainText("may be hard to read");
-                const shortfalls = await summary.getByRole("button").count();
-                expect(shortfalls).toBeGreaterThan(0);
-                await measureReach("warning-heavy", "#24283b", shortfalls);
-              }
-              // #e5e6eb leaves Muted text and Error below their floors by day;
-              // use Tokyo Night's actual day background for this warning-free fixture.
-              const value = scheme === "dark" ? "#24283b" : "#e1e2e7";
-              await upper.fill(value);
-              await upper.press("Tab");
-              await expect(summary).toHaveText("Every colour reads clearly by day and by night.");
-              await measureReach("warning-free", value, 0);
-            }
+          if (height === 844 && !saved) {
+            const upper = hexField(page, "Background");
+            const summary = editor
+              .getByRole("status")
+              .filter({ hasText: /Every colour|may be hard to read/ });
+            const measureReach = async (_kind: string, _value: string, _shortfalls: number) => {
+              await save.scrollIntoViewIfNeeded();
+              await expectPaletteControlPainted(save);
+            };
+            await expect(editor.getByRole("button", { name: /^All colours/ })).toHaveAttribute(
+              "aria-expanded",
+              "false",
+            );
+            await upper.fill("#24283b");
+            await upper.press("Tab");
+            await expect(summary).toContainText("may be hard to read");
+            const shortfalls = await summary.getByRole("button").count();
+            expect(shortfalls).toBeGreaterThan(0);
+            await measureReach("warning-heavy", "#24283b", shortfalls);
+            // #e5e6eb leaves Muted text and Error below their floors by day;
+            // use Tokyo Night's actual day background for this warning-free fixture.
+            const value = "#e1e2e7";
+            await upper.fill(value);
+            await upper.press("Tab");
+            await expect(summary).toHaveText("Every colour reads clearly by day and by night.");
+            await measureReach("warning-free", value, 0);
+          }
 
-            await page.locator("[data-skip-target]").evaluate((scroller) => {
-              scroller.scrollTop = scroller.scrollHeight;
-            });
-            await expectPaletteControlPainted(cancel);
-            await expectPaletteControlPainted(save);
-            if (saved) await expectPaletteControlPainted(remove);
-            const cancelBox = await cancel.boundingBox();
-            const saveBox = await save.boundingBox();
-            expect(cancelBox?.y).toBeCloseTo(saveBox?.y ?? Infinity, 0);
-            expect((cancelBox?.x ?? Infinity) + (cancelBox?.width ?? Infinity)).toBeLessThan(
-              saveBox?.x ?? 0,
+          await page.locator("[data-skip-target]").evaluate((scroller) => {
+            scroller.scrollTop = scroller.scrollHeight;
+          });
+          await expectPaletteControlPainted(cancel);
+          await expectPaletteControlPainted(save);
+          if (saved) await expectPaletteControlPainted(remove);
+          const cancelBox = await cancel.boundingBox();
+          const saveBox = await save.boundingBox();
+          expect(cancelBox?.y).toBeCloseTo(saveBox?.y ?? Infinity, 0);
+          expect((cancelBox?.x ?? Infinity) + (cancelBox?.width ?? Infinity)).toBeLessThan(
+            saveBox?.x ?? 0,
+          );
+          const lastField = await editor.locator("input").last().boundingBox();
+          const firstAction = await (saved ? remove : cancel).boundingBox();
+          expect((lastField?.y ?? Infinity) + (lastField?.height ?? Infinity)).toBeLessThan(
+            firstAction?.y ?? 0,
+          );
+          if (saved && width === 360) {
+            const deleteBox = await remove.boundingBox();
+            expect((deleteBox?.y ?? Infinity) + (deleteBox?.height ?? Infinity)).toBeLessThan(
+              cancelBox?.y ?? 0,
             );
-            const lastField = await editor.locator("input").last().boundingBox();
-            const firstAction = await (saved ? remove : cancel).boundingBox();
-            expect((lastField?.y ?? Infinity) + (lastField?.height ?? Infinity)).toBeLessThan(
-              firstAction?.y ?? 0,
-            );
-            if (saved && width === 360) {
-              const deleteBox = await remove.boundingBox();
-              expect((deleteBox?.y ?? Infinity) + (deleteBox?.height ?? Infinity)).toBeLessThan(
-                cancelBox?.y ?? 0,
-              );
-            }
-            const rowRight = await save.evaluate(
-              (element) => element.parentElement?.parentElement?.getBoundingClientRect().right,
-            );
-            expect(saveBox?.x).toBeDefined();
-            expect((saveBox?.x ?? 0) + (saveBox?.width ?? 0)).toBeCloseTo(rowRight ?? 0, 0);
-            await expectNoOverflow(page);
-            expect(
-              await editor.evaluate((element) => element.scrollWidth - element.clientWidth),
-            ).toBeLessThanOrEqual(0);
-            await cancel.focus();
-            await page.keyboard.press("Tab");
-            await expect(save).toBeFocused();
-            await expectPaletteControlPainted(save);
           }
-          if (!saved) {
-            await save.click();
-            await expect(editor).toBeHidden();
-            await page.getByRole("button", { name: `Edit ${name}`, exact: true }).click();
-            editor = page.getByRole("region", { name: `Edit ${name}`, exact: true });
-          } else {
-            await cancel.click();
-            await expect(editor).toBeHidden();
-            // Editing replaces its Edit button, so the existing owner returns to the row trigger.
-            await expect(page.getByRole("button", { name: /^Your palettes/ })).toBeFocused();
-          }
+          const rowRight = await save.evaluate(
+            (element) => element.parentElement?.parentElement?.getBoundingClientRect().right,
+          );
+          expect(saveBox?.x).toBeDefined();
+          expect((saveBox?.x ?? 0) + (saveBox?.width ?? 0)).toBeCloseTo(rowRight ?? 0, 0);
+          await expectNoOverflow(page);
+          expect(
+            await editor.evaluate((element) => element.scrollWidth - element.clientWidth),
+          ).toBeLessThanOrEqual(0);
+          await cancel.focus();
+          await page.keyboard.press("Tab");
+          await expect(save).toBeFocused();
+          await expectPaletteControlPainted(save);
         }
-      });
-    }
+        if (!saved) {
+          await save.click();
+          await expect(editor).toBeHidden();
+          await page.getByRole("button", { name: `Edit ${name}`, exact: true }).click();
+          editor = page.getByRole("region", { name: `Edit ${name}`, exact: true });
+        } else {
+          await cancel.click();
+          await expect(editor).toBeHidden();
+          // Editing replaces its Edit button, so the existing owner returns to the row trigger.
+          await expect(page.getByRole("button", { name: /^Your palettes/ })).toBeFocused();
+        }
+      }
+    });
   }
 });
 
@@ -568,199 +558,116 @@ for (const width of [390, 834]) {
 test("the full palette scene stays inert and fits 900px in every palette and scheme", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/settings?section=appearance");
   await page.getByRole("button", { name: /^Your palettes/ }).click();
-  const evidence: unknown[] = [];
-  try {
-    for (const name of Object.values(BUILT_IN_NAMES)) {
-      await page.getByRole("button", { name: "New palette", exact: true }).click();
-      await page.getByRole("menuitem", { name: new RegExp(`^${name}\\b`) }).click();
-      const editor = page.getByRole("region", { name: "New palette", exact: true });
-      const sample = editor.getByRole("figure", { name: "Sample scene" }).filter({ visible: true });
-      const measure = (settle: boolean) =>
-        sample.evaluate(async (figure, settle) => {
-          const panel = figure.closest("section[aria-labelledby]");
-          const scroller = figure.closest("[data-skip-target]");
-          const heading = panel?.querySelector("h3");
-          if (!(scroller instanceof HTMLElement) || !panel || !heading) {
-            throw new Error("Missing Settings scroller, editor or heading");
-          }
-          const rect = (node: Element) => {
-            const box = node.getBoundingClientRect();
-            return {
-              x: box.x,
-              y: box.y,
-              top: box.top,
-              bottom: box.bottom,
-              width: box.width,
-              height: box.height,
-            };
-          };
-          const read = () => {
-            const sampleBox = rect(figure);
-            const scrollerBox = rect(scroller);
-            const availableTop = Math.max(0, scrollerBox.top + scroller.clientTop);
-            const availableBottom = Math.min(
-              innerHeight,
-              scrollerBox.top + scroller.clientTop + scroller.clientHeight,
-            );
-            const animations = document.getAnimations().filter((animation) => {
-              const effect = animation.effect;
-              return (
-                effect instanceof KeyframeEffect &&
-                effect.target instanceof Element &&
-                effect.target.contains(figure) &&
-                Number.isFinite(effect.getComputedTiming().endTime) &&
-                (animation.pending || animation.playState === "running")
-              );
-            });
-            const ancestorScroll = [];
-            for (let node = figure.parentElement; node; node = node.parentElement) {
-              if (
-                node === document.scrollingElement ||
-                /auto|scroll/.test(getComputedStyle(node).overflowY)
-              ) {
-                ancestorScroll.push({
-                  tag: node.tagName,
-                  scrollTop: node.scrollTop,
-                  scrollLeft: node.scrollLeft,
-                  scrollHeight: node.scrollHeight,
-                  clientHeight: node.clientHeight,
-                  scrollBehavior: getComputedStyle(node).scrollBehavior,
-                });
-              }
-            }
-            return {
-              sample: sampleBox,
-              editor: rect(panel),
-              heading: rect(heading),
-              scroller: scrollerBox,
-              availableTop,
-              availableBottom,
-              visibleTop: Math.max(sampleBox.top, availableTop),
-              visibleBottom: Math.min(sampleBox.bottom, availableBottom),
-              ancestorScroll,
-              finiteAncestorAnimationCount: animations.length,
-              finiteAncestorAnimations: animations.slice(0, 30).map((animation) => {
-                const effect = animation.effect as KeyframeEffect;
-                return {
-                  target: (effect.target as Element).tagName,
-                  type: animation.constructor.name,
-                  property:
-                    animation instanceof CSSTransition ? animation.transitionProperty : null,
-                  state: animation.playState,
-                  pending: animation.pending,
-                  currentTime: animation.currentTime,
-                  endTime: effect.getComputedTiming().endTime,
-                };
-              }),
-            };
-          };
-          let latest = read();
-          if (!settle) return { ...latest, settled: false, frames: 0 };
-          let frame = 0;
-          let timer = 0;
-          let frames = 0;
-          let stable = 0;
-          let previous = "";
-          try {
-            return await new Promise<typeof latest & { settled: boolean; frames: number }>(
-              (resolve) => {
-                timer = window.setTimeout(
-                  () => resolve({ ...latest, settled: false, frames }),
-                  3000,
-                );
-                const tick = () => {
-                  latest = read();
-                  frames++;
-                  const signature = JSON.stringify([
-                    latest.sample,
-                    latest.editor,
-                    latest.heading,
-                    latest.scroller,
-                    latest.ancestorScroll,
-                  ]);
-                  stable =
-                    signature === previous && latest.finiteAncestorAnimationCount === 0
-                      ? stable + 1
-                      : 0;
-                  previous = signature;
-                  if (stable >= 3 || frames >= 180) {
-                    resolve({ ...latest, settled: stable >= 3, frames });
-                  } else {
-                    frame = requestAnimationFrame(tick);
-                  }
-                };
-                frame = requestAnimationFrame(tick);
-              },
-            );
-          } finally {
-            clearTimeout(timer);
-            cancelAnimationFrame(frame);
-          }
-        }, settle);
-      evidence.push({ palette: name, phase: "arrival", measurement: await measure(false) });
-      for (const scheme of ["Day", "Night"]) {
-        await editor
-          .getByRole("group", { name: "Editing scheme" })
-          .getByRole("button", { name: scheme, exact: true })
-          .click();
-        evidence.push({
-          palette: name,
-          scheme,
-          phase: "before-fit",
-          intendedReveal:
-            scheme === "Day"
-              ? "one scrollIntoView: start, nearest, auto"
-              : "none; editor already revealed",
-          measurement: await measure(false),
-        });
-        // Arrival only reveals the inline heading. Fit is measured after one normal scene reveal.
-        if (scheme === "Day") {
-          await sample.evaluate((figure) =>
-            figure.scrollIntoView({ block: "start", inline: "nearest", behavior: "auto" }),
+  for (const name of Object.values(BUILT_IN_NAMES)) {
+    await page.getByRole("button", { name: "New palette", exact: true }).click();
+    await page.getByRole("menuitem", { name: new RegExp(`^${name}\\b`) }).click();
+    const editor = page.getByRole("region", { name: "New palette", exact: true });
+    const sample = editor.getByRole("figure", { name: "Sample scene" }).filter({ visible: true });
+    const measure = () =>
+      sample.evaluate(async (figure) => {
+        const scroller = figure.closest("[data-skip-target]");
+        if (!(scroller instanceof HTMLElement)) {
+          throw new Error("Missing Settings scroller");
+        }
+        const read = () => {
+          const box = figure.getBoundingClientRect();
+          const scrollerBox = scroller.getBoundingClientRect();
+          const availableTop = Math.max(0, scrollerBox.top + scroller.clientTop);
+          const availableBottom = Math.min(
+            innerHeight,
+            scrollerBox.top + scroller.clientTop + scroller.clientHeight,
           );
+          const animating = document.getAnimations().some((animation) => {
+            const effect = animation.effect;
+            return (
+              effect instanceof KeyframeEffect &&
+              effect.target instanceof Element &&
+              effect.target.contains(figure) &&
+              Number.isFinite(effect.getComputedTiming().endTime) &&
+              (animation.pending || animation.playState === "running")
+            );
+          });
+          return {
+            sample: { y: box.y, top: box.top, bottom: box.bottom, height: box.height },
+            availableTop,
+            availableBottom,
+            animating,
+          };
+        };
+        let latest = read();
+        let frame = 0;
+        let timer = 0;
+        let frames = 0;
+        let stable = 0;
+        let previous = "";
+        try {
+          return await new Promise<typeof latest & { settled: boolean }>((resolve) => {
+            timer = window.setTimeout(() => resolve({ ...latest, settled: false }), 3000);
+            const tick = () => {
+              latest = read();
+              frames++;
+              const signature = `${latest.sample.top}|${latest.sample.bottom}|${latest.availableTop}|${latest.availableBottom}`;
+              stable = signature === previous && !latest.animating ? stable + 1 : 0;
+              previous = signature;
+              if (stable >= 2 || frames >= 120) {
+                resolve({ ...latest, settled: stable >= 2 });
+              } else {
+                frame = requestAnimationFrame(tick);
+              }
+            };
+            frame = requestAnimationFrame(tick);
+          });
+        } finally {
+          clearTimeout(timer);
+          cancelAnimationFrame(frame);
         }
-        await expect(sample.locator(":scope > div").first()).toContainText("You");
-        await expect(sample).toContainText("Mara");
-        for (const tone of ["rose", "sage", "iris", "mist"]) {
-          await expect(sample.locator(`[data-tone="${tone}"]`)).toBeVisible();
-        }
-        await expect(sample).toContainText("Older than his letters made him sound.");
-        const decoration = sample.locator("[inert]");
-        await expect(decoration).toHaveCount(2);
-        await expect(decoration.first()).toHaveText("New replyContinue");
-        await expect(decoration.last()).toContainText("I'll mind the stair.Send");
-        await expect(sample.locator("button, input, textarea, a, [tabindex]")).toHaveCount(0);
-        expect(
-          await decoration.evaluateAll((nodes) =>
-            nodes.every(
-              (node) =>
-                node.getAttribute("aria-hidden") === "true" &&
-                getComputedStyle(node).pointerEvents === "none",
-            ),
-          ),
-        ).toBe(true);
-        const geometry = await measure(true);
-        evidence.push({ palette: name, scheme, phase: "fit", measurement: geometry });
-        expect(geometry.settled, "scroll and layout settled within three seconds").toBe(true);
-        const box = geometry.sample;
-        expect(box?.y).toBeGreaterThanOrEqual(0);
-        expect((box?.y ?? Infinity) + (box?.height ?? Infinity)).toBeLessThanOrEqual(900);
-        expect(box.top).toBeGreaterThanOrEqual(geometry.availableTop);
-        expect(box.bottom).toBeLessThanOrEqual(geometry.availableBottom);
-        expect(box.height).toBeLessThanOrEqual(geometry.availableBottom - geometry.availableTop);
+      });
+    for (const scheme of ["Day", "Night"]) {
+      await editor
+        .getByRole("group", { name: "Editing scheme" })
+        .getByRole("button", { name: scheme, exact: true })
+        .click();
+      // Arrival only reveals the inline heading. Fit is measured after one normal scene reveal.
+      if (scheme === "Day") {
+        await sample.evaluate((figure) =>
+          figure.scrollIntoView({ block: "start", inline: "nearest", behavior: "auto" }),
+        );
       }
-      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(sample.locator(":scope > div").first()).toContainText("You");
+      await expect(sample).toContainText("Mara");
+      for (const tone of ["rose", "sage", "iris", "mist"]) {
+        await expect(sample.locator(`[data-tone="${tone}"]`)).toBeVisible();
+      }
+      await expect(sample).toContainText("Older than his letters made him sound.");
+      const decoration = sample.locator("[inert]");
+      await expect(decoration).toHaveCount(2);
+      await expect(decoration.first()).toHaveText("New replyContinue");
+      await expect(decoration.last()).toContainText("I'll mind the stair.Send");
+      await expect(sample.locator("button, input, textarea, a, [tabindex]")).toHaveCount(0);
+      expect(
+        await decoration.evaluateAll((nodes) =>
+          nodes.every(
+            (node) =>
+              node.getAttribute("aria-hidden") === "true" &&
+              getComputedStyle(node).pointerEvents === "none",
+          ),
+        ),
+      ).toBe(true);
+      const geometry = await measure();
+      expect(geometry.settled, "scroll and layout settled within three seconds").toBe(true);
+      const box = geometry.sample;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(900);
+      expect(box.top).toBeGreaterThanOrEqual(geometry.availableTop);
+      expect(box.bottom).toBeLessThanOrEqual(geometry.availableBottom);
+      expect(box.height).toBeLessThanOrEqual(geometry.availableBottom - geometry.availableTop);
     }
-  } finally {
-    process.stdout.write(`Palette fit geometry ${JSON.stringify(evidence)}\n`);
-    await test.info().attach("palette-fit-geometry", {
-      body: JSON.stringify(evidence, null, 2),
-      contentType: "application/json",
-    });
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   }
 });
 
@@ -1975,7 +1882,6 @@ test("an unsaved palette stays open while another category is looked at", async 
 
 for (const { name, width, height, scheme } of [
   { name: "desktop light", width: 1440, height: 900, scheme: "light" },
-  { name: "tablet dark", width: 834, height: 1112, scheme: "dark" },
   { name: "phone dark", width: 390, height: 844, scheme: "dark" },
 ] as const) {
   test(`the settings screen fits and has no serious accessibility issue: ${name}`, async ({

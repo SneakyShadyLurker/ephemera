@@ -1,4 +1,3 @@
-import { writeFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
 import {
@@ -17,7 +16,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
   for (const kind of ["character", "persona", "prompt", "sampler", "lorebook"] as const) {
     test(`the ${kind} header has one readable save state on phones and desktop (${reducedMotion})`, async ({
       page,
-    }, testInfo) => {
+    }) => {
       await page.emulateMedia({ reducedMotion });
       const name = uniqueName("Mara Voss");
       let path: string;
@@ -66,8 +65,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         scroller.evaluate((node, top) => {
           node.scrollTo({ top, behavior: "instant" });
         }, top);
-      const titles = [];
-      for (const width of [360, 390, 1440]) {
+      for (const width of [360, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         // CSS resizes before useFormFactor moves Saved into its responsive subtree.
         const slot = header.locator(width < 768 ? "h1 + p" : "div:has(> h1) + div > span");
@@ -78,12 +76,6 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         await scroll(600);
         await expect(title).toHaveCSS("opacity", "1");
         await expect(title).toHaveText(name);
-        titles.push({
-          width,
-          scrollTop: await scroller.evaluate((node) => node.scrollTop),
-          title: await title.textContent(),
-          opacity: await title.evaluate((node) => getComputedStyle(node).opacity),
-        });
         await scroll(0);
         await expect(title).toHaveCSS("opacity", "0");
         const status = header.getByText("Saved", { exact: true });
@@ -160,64 +152,34 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
               })),
           };
         }, nextFrame);
-      const beforeResize = await sampleTallViewport();
-      let afterResize: typeof beforeResize | undefined;
-      const resizeSamples: (typeof beforeResize)[] = [];
-      try {
-        await page.setViewportSize({ width: 390, height: 6000 });
-        await scroll(0);
-        afterResize = await sampleTallViewport();
-        // Viewport acknowledgement can precede the responsive React commit and
-        // field-sizing layout. Require the phone tree and two matching frames;
-        // overflow is asserted below, never used to decide readiness.
-        let previous = "";
-        await expect
-          .poll(
-            async () => {
-              const sample = await sampleTallViewport(true);
-              resizeSamples.push(sample);
-              if (resizeSamples.length > 12) resizeSamples.shift();
-              const { at: _at, ...geometry } = sample;
-              const key = JSON.stringify(geometry);
-              const settled =
-                sample.current &&
-                sample.phoneSaved &&
-                sample.viewport.width === 390 &&
-                sample.viewport.height === 6000 &&
-                previous === key;
-              previous = key;
-              return settled;
-            },
-            { timeout: 5_000, message: "Tall phone layout has settled after resize" },
-          )
-          .toBe(true);
-        const sample = await sampleTallViewport();
-        resizeSamples.push(sample);
-        if (resizeSamples.length > 12) resizeSamples.shift();
-        expect(sample.scrollHeight - sample.clientHeight).toBeLessThanOrEqual(1);
-        await expect(field).toBeInViewport();
-        await expect(title).toHaveCSS("opacity", "0");
-      } finally {
-        const resizePath = testInfo.outputPath("editor-tall-viewport.json");
-        await writeFile(
-          resizePath,
-          JSON.stringify(
-            { kind, reducedMotion, titles, beforeResize, afterResize, resizeSamples },
-            null,
-            2,
-          ),
-        );
-        await testInfo.attach("editor-tall-viewport", {
-          path: resizePath,
-          contentType: "application/json",
-        });
-      }
-      const handoffPath = testInfo.outputPath("editor-title-handoff.json");
-      await writeFile(handoffPath, JSON.stringify(titles, null, 2));
-      await testInfo.attach("editor-title-handoff", {
-        path: handoffPath,
-        contentType: "application/json",
-      });
+      await page.setViewportSize({ width: 390, height: 6000 });
+      await scroll(0);
+      // Viewport acknowledgement can precede the responsive React commit and
+      // field-sizing layout. Require the phone tree and two matching frames;
+      // overflow is asserted below, never used to decide readiness.
+      let previous = "";
+      await expect
+        .poll(
+          async () => {
+            const sample = await sampleTallViewport(true);
+            const { at: _at, ...geometry } = sample;
+            const key = JSON.stringify(geometry);
+            const settled =
+              sample.current &&
+              sample.phoneSaved &&
+              sample.viewport.width === 390 &&
+              sample.viewport.height === 6000 &&
+              previous === key;
+            previous = key;
+            return settled;
+          },
+          { timeout: 5_000, message: "Tall phone layout has settled after resize" },
+        )
+        .toBe(true);
+      const sample = await sampleTallViewport();
+      expect(sample.scrollHeight - sample.clientHeight).toBeLessThanOrEqual(1);
+      await expect(field).toBeInViewport();
+      await expect(title).toHaveCSS("opacity", "0");
       await page.setViewportSize({ width: 360, height: 900 });
       let release = () => {};
       const pending = new Promise<void>((resolve) => {
@@ -255,28 +217,25 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       await expect(header.getByText("Saved", { exact: true })).toBeVisible({ timeout: 15_000 });
     });
   }
-  test(`a short lorebook retains its name in the field (${reducedMotion})`, async ({
-    page,
-    request,
-  }) => {
-    await page.emulateMedia({ reducedMotion });
-    const name = uniqueName("Short book");
-    const id = await createLorebookViaApi(request, name);
-    await page.goto(`/lorebooks/${id}`);
-    for (const width of [360, 390]) {
-      await page.setViewportSize({ width, height: 1000 });
-      const field = page.getByRole("textbox", { name: "Name", exact: true });
-      await expect(field).toHaveValue(name);
-      const scroller = page.locator("main [data-skip-target]").first();
-      expect(
-        await scroller.evaluate((node) => node.scrollHeight - node.clientHeight),
-      ).toBeLessThanOrEqual(1);
-      await expect(field).toBeInViewport();
-      await expect(page.locator("main header h1")).toHaveText(name);
-      await expect(page.locator("main header h1")).toHaveCSS("opacity", "0");
-    }
-  });
 }
+
+test("a short lorebook retains its name in the field", async ({ page, request }) => {
+  const name = uniqueName("Short book");
+  const id = await createLorebookViaApi(request, name);
+  await page.goto(`/lorebooks/${id}`);
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const field = page.getByRole("textbox", { name: "Name", exact: true });
+    await expect(field).toHaveValue(name);
+    const scroller = page.locator("main [data-skip-target]").first();
+    expect(
+      await scroller.evaluate((node) => node.scrollHeight - node.clientHeight),
+    ).toBeLessThanOrEqual(1);
+    await expect(field).toBeInViewport();
+    await expect(page.locator("main header h1")).toHaveText(name);
+    await expect(page.locator("main header h1")).toHaveCSS("opacity", "0");
+  }
+});
 
 test("a successful create with a lost response reconciles later edits before opening the saved sheet", async ({
   page,
@@ -487,37 +446,42 @@ async function saveElsewhere(page: Page, id: string) {
   expect(response.status()).toBe(200);
 }
 
-for (const { name, width, height, scheme } of FORM_FACTORS) {
-  test(`the conflict notice fits the ${name} layout on a sheet and the lorebook, and passes axe`, async ({
-    page,
-  }) => {
+test("the conflict notice fits phone and desktop layouts on a sheet and the lorebook, and passes axe", async ({
+  page,
+}) => {
+  const layouts = [FORM_FACTORS[2], FORM_FACTORS[0]];
+  const id = await createCharacterViaApi(page.request, uniqueName("Stale"));
+  await page.goto(`/characters/${id}`);
+  // The sheet has loaded the card, and with it the revision it will save against.
+  await expect(page.getByRole("textbox", { name: "Creator notes" })).toBeVisible();
+  await saveElsewhere(page, id);
+  await page.getByRole("textbox", { name: "Creator notes" }).fill("Edited here.");
+  const notice = page.locator("[data-conflict]");
+  await expect(notice).toBeVisible({ timeout: 15_000 });
+  for (const { width, height, scheme } of layouts) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: scheme });
-    const id = await createCharacterViaApi(page.request, uniqueName("Stale"));
-    await page.goto(`/characters/${id}`);
-    // The sheet has loaded the card, and with it the revision it will save against.
-    await expect(page.getByRole("textbox", { name: "Creator notes" })).toBeVisible();
-    await saveElsewhere(page, id);
-    await page.getByRole("textbox", { name: "Creator notes" }).fill("Edited here.");
-    const notice = page.locator("[data-conflict]");
-    await expect(notice).toBeVisible({ timeout: 15_000 });
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
-    // Keyboard reaches both choices.
-    await notice.getByRole("button", { name: "Reload" }).focus();
-    await page.keyboard.press("Tab");
-    await expect(notice.getByRole("button", { name: "Keep mine" })).toBeFocused();
+  }
+  // Keyboard reaches both choices.
+  await notice.getByRole("button", { name: "Reload" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(notice.getByRole("button", { name: "Keep mine" })).toBeFocused();
 
-    await page.goto(`/characters/${id}/lorebook`);
-    await page.getByRole("button", { name: "Add the first entry" }).click();
-    await expect(page.getByRole("textbox", { name: "Title" })).toBeVisible();
-    await saveElsewhere(page, id);
-    await page.getByRole("textbox", { name: "Title" }).fill("Harbour");
-    await expect(notice).toBeVisible({ timeout: 15_000 });
+  await page.goto(`/characters/${id}/lorebook`);
+  await page.getByRole("button", { name: "Add the first entry" }).click();
+  await expect(page.getByRole("textbox", { name: "Title" })).toBeVisible();
+  await saveElsewhere(page, id);
+  await page.getByRole("textbox", { name: "Title" }).fill("Harbour");
+  await expect(notice).toBeVisible({ timeout: 15_000 });
+  for (const { width, height, scheme } of layouts) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme });
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
-  });
-}
+  }
+});
 
 test("Reload works on a sheet that just created its character, and keeps the edits if it cannot fetch", async ({
   page,

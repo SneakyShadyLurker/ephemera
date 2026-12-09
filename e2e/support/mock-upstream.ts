@@ -86,6 +86,7 @@ import {
   MOCK_MODELS,
   MOCK_OUTPUT_TOKENS,
   MOCK_REASONING_TOKENS,
+  MOCK_SLOW_REPEATS,
   type MockModel,
   type MockRecord,
 } from "./upstream.ts";
@@ -490,8 +491,9 @@ Bun.serve({
           record,
         );
       }
-      // mock-slow holds a memory or cast answer until the caller leaves, or for fifteen seconds.
-      if (model === "mock-slow" && !(await held(15_000, request.signal))) {
+      // mock-slow holds a memory or cast answer until the caller leaves (castSheet finishes once the caller disconnects).
+      const holdMs = record.call === "castSheet" ? 3_500 : 15_000;
+      if (model === "mock-slow" && !(await held(holdMs, request.signal))) {
         record.aborted = true;
         return new Response(null, { status: 499 });
       }
@@ -560,9 +562,18 @@ Bun.serve({
             ? hostileProse(`http://127.0.0.1:${UPSTREAM_PORT}/__beacon/rework`)
             : undefined,
       });
+      if (model === "mock-stall") {
+        const end = answer.indexOf("</change>");
+        const first = end < 0 ? answer : answer.slice(0, end + "</change>".length);
+        return completionResponse(
+          { chunks: split(first, 8), delayMs: 5, hang: true },
+          request.signal,
+          record,
+        );
+      }
       return completionResponse(
         model === "mock-slow"
-          ? { chunks: split(answer, 80), delayMs: 100 }
+          ? { chunks: split(answer, 24), delayMs: 60 }
           : { chunks: split(answer, 8), delayMs: 5 },
         request.signal,
         record,
@@ -598,25 +609,25 @@ Bun.serve({
         const retried = messages.some((message) => message.role === "assistant");
         return completionResponse(
           retried
-            ? { chunks: split(answer, 8), delayMs: 250 }
+            ? { chunks: split(answer, 8), delayMs: 60 }
             : { chunks: split(firstDraft(creator.kind, base), 8), delayMs: 5 },
           request.signal,
           record,
         );
       }
       if (script === "think") {
-        // About two seconds of reasoning, never shown, before the card.
+        // Brief reasoning, never shown, before the card.
         return completionResponse(
           {
             reasoning: split(`Weighing the card for ${mark(base, "desc")} before writing.`, 8),
             chunks: split(answer, 8),
-            delayMs: 250,
+            delayMs: 60,
           },
           request.signal,
           record,
         );
       }
-      // mock-slow writes for about eight seconds, long enough to stop it or leave mid-stream.
+      // mock-slow writes for ~2.5 s, long enough to stop it or leave mid-stream.
       // mock-stall writes up to the first chunk carrying the `-card` mark, then holds the stream open.
       // The cut is the first chunk that completes the mark, which may straddle two chunks.
       const stalled = (chunks: string[]) =>
@@ -632,7 +643,7 @@ Bun.serve({
       return recordSent(
         completionResponse(
           model === "mock-slow"
-            ? { chunks: split(answer, 80), delayMs: 100 }
+            ? { chunks: split(answer, 24), delayMs: 60 }
             : model === "mock-stall"
               ? { chunks: stalled(split(answer, 80)), delayMs: 5, hang: true }
               : { chunks: split(answer, 8), delayMs: 5 },
@@ -660,10 +671,10 @@ Bun.serve({
       // mock-ideas-short answers seven ideas, and eight when asked again: the best attempt is short.
       const short = brainstormScriptOf(firstUser).script === "short";
       const sent = short ? lines.slice(0, retry ? 8 : 7) : lines;
-      // mock-slow writes a line every 400 ms, long enough to stop it or leave mid-list.
+      // mock-slow writes a line every 150 ms, long enough to stop it or leave mid-list.
       return recordSent(
         completionResponse(
-          { chunks: sent, delayMs: model === "mock-slow" ? 400 : 5 },
+          { chunks: sent, delayMs: model === "mock-slow" ? 150 : 5 },
           request.signal,
           record,
         ),
@@ -706,7 +717,7 @@ Bun.serve({
             : (finishFixture === "length") !== continuing || finishFixture === "reasoning"
               ? "length"
               : "content_filter",
-          delayMs: 150,
+          delayMs: 60,
         },
         request.signal,
         record,
@@ -718,9 +729,21 @@ Bun.serve({
       return completionResponse({ chunks: split(inline, 5), delayMs: 5 }, request.signal, record);
     }
     if (model === "mock-long") {
-      // Many paragraphs, slowly: enough to scroll while the reply still streams.
+      // Many paragraphs: gated when a test names `[e2e-gate:<key>]`, otherwise steady enough
+      // to interrupt or inspect mid-stream.
       const paragraphs = Array.from({ length: 90 }, (_, i) => `Line ${i + 1} of the story.\n\n`);
-      return completionResponse({ chunks: paragraphs, delayMs: 80 }, request.signal, record);
+      const gateKey = /\[e2e-gate:([^\]]+)\]/.exec(lastUser)?.[1];
+      return completionResponse(
+        gateKey !== undefined
+          ? {
+              chunks: paragraphs,
+              delayMs: 5,
+              pauseAfter: { index: 39, wait: () => gate(gateKey, request.signal) },
+            }
+          : { chunks: paragraphs, delayMs: 40 },
+        request.signal,
+        record,
+      );
     }
     const slow = model === "mock-slow";
     // mock-fold echoes long lines: pieces of about 512 characters, so a chat fills its window in
@@ -745,9 +768,9 @@ Bun.serve({
         },
         reasoning: split(reasoning, model === "mock-fold" ? parts(reasoning) : 3),
         chunks: slow
-          ? [...split(reply, 4), ...Array.from({ length: 80 }, () => " more")]
+          ? [...split(reply, 4), ...Array.from({ length: MOCK_SLOW_REPEATS }, () => " more")]
           : split(reply, parts(reply)),
-        delayMs: slow ? 100 : 5,
+        delayMs: slow ? 65 : 5,
         // mock-stall writes the reply, then holds the stream open until the caller leaves.
         hang: model === "mock-stall",
       },

@@ -194,7 +194,7 @@ export function createRetirement(host: RetirementHost) {
    * still running when the poll's deadline passes, are left to a follow-up.
    */
   async function clean(baseUrl: string, id: string, answered: boolean, completed: boolean) {
-    const poll = AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
+    const poll = AbortSignal.timeout(timing.pollTimeoutMs ?? CLEANUP_TIMEOUT_MS);
     const cache: CacheCleanup = { released: false, releasedAfterRetirement: false };
     let retired = false;
     let seen = false;

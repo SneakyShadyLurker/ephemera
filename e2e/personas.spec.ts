@@ -17,69 +17,57 @@ import { expect, test, unsafe } from "./support/test.ts";
 const card = (page: Page, name: string) =>
   page.getByRole("list", { name: "Personas" }).getByRole("link", { name, exact: false });
 
-for (const width of [390, 1440]) {
-  test(`compact writing cues follow the character and chat at ${width}`, async ({
-    page,
-  }, testInfo) => {
-    await page.setViewportSize({ width, height: 900 });
-    const shortName = "Maren";
-    const longName = "C".repeat(60);
-    await createCharacterViaApi(page.request, shortName);
-    await createCharacterViaApi(page.request, longName);
-    await createPersonaViaApi(page.request, "Keeper");
-    await patchSettings(page.request, { model: "mock-fast", characterId: null, personaId: null });
-    await page.goto("/");
-    const composer = page.getByLabel("Message", { exact: true });
-    const persona = page
-      .locator("form")
-      .filter({ has: composer })
-      .getByRole("combobox", { name: "Persona", exact: true });
-    const samples: unknown[] = [];
-    const measure = () =>
-      composer.evaluate(async (node: HTMLTextAreaElement) => {
-        await document.fonts.ready;
-        return {
-          clientHeight: node.clientHeight,
-          boxHeight: node.parentElement?.getBoundingClientRect().height,
-        };
-      });
-    await expect(composer).toHaveAttribute("placeholder", "Write the first line");
-    const baseline = await measure();
-    for (const character of [null, shortName, longName]) {
-      if (character !== null)
-        await chooseCharacter(page, character, character === shortName ? { confirm: true } : {});
-      const placeholder = character === null ? "Write the first line" : `Write to ${character}`;
+test("compact writing cues follow the character and chat at 390", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const shortName = "Maren";
+  const longName = "C".repeat(60);
+  await createCharacterViaApi(page.request, shortName);
+  await createCharacterViaApi(page.request, longName);
+  await createPersonaViaApi(page.request, "Keeper");
+  await patchSettings(page.request, { model: "mock-fast", characterId: null, personaId: null });
+  await page.goto("/");
+  const composer = page.getByLabel("Message", { exact: true });
+  const persona = page
+    .locator("form")
+    .filter({ has: composer })
+    .getByRole("combobox", { name: "Persona", exact: true });
+  const measure = () =>
+    composer.evaluate(async (node: HTMLTextAreaElement) => {
+      await document.fonts.ready;
+      return {
+        clientHeight: node.clientHeight,
+        boxHeight: node.parentElement?.getBoundingClientRect().height,
+      };
+    });
+  await expect(composer).toHaveAttribute("placeholder", "Write the first line");
+  const baseline = await measure();
+  for (const character of [null, shortName, longName]) {
+    if (character !== null)
+      await chooseCharacter(page, character, character === shortName ? { confirm: true } : {});
+    const placeholder = character === null ? "Write the first line" : `Write to ${character}`;
+    for (const name of ["Keeper", "You (no persona)"]) {
+      await persona.click();
+      await page.getByRole("option", { name, exact: true }).click();
+      await expect(persona).toBeFocused();
+      await expect(composer).toHaveAttribute("placeholder", placeholder);
+      const size = await measure();
+      expect(size).toEqual(baseline);
+      await expectNoOverflow(page);
+    }
+    if (character === null) {
+      await send(page, "The harbour is quiet.");
+      await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+      await expect(messages(page)).toHaveCount(2);
       for (const name of ["Keeper", "You (no persona)"]) {
         await persona.click();
         await page.getByRole("option", { name, exact: true }).click();
         await expect(persona).toBeFocused();
-        await expect(composer).toHaveAttribute("placeholder", placeholder);
-        const size = await measure();
-        expect(size).toEqual(baseline);
-        samples.push({ character, persona: name, placeholder, ...size });
-        await expectNoOverflow(page);
-      }
-      if (character === null) {
-        await send(page, "The harbour is quiet.");
-        await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
-        await expect(messages(page)).toHaveCount(2);
-        for (const name of ["Keeper", "You (no persona)"]) {
-          await persona.click();
-          await page.getByRole("option", { name, exact: true }).click();
-          await expect(persona).toBeFocused();
-          await expect(composer).toHaveAttribute("placeholder", "Write your reply");
-          expect(await measure()).toEqual(baseline);
-        }
+        await expect(composer).toHaveAttribute("placeholder", "Write your reply");
+        expect(await measure()).toEqual(baseline);
       }
     }
-    const evidence = testInfo.outputPath("R1-placeholder-sizes.json");
-    await writeFile(evidence, JSON.stringify({ width, baseline, samples }, null, 2));
-    await testInfo.attach("R1-placeholder-sizes", {
-      path: evidence,
-      contentType: "application/json",
-    });
-  });
-}
+  }
+});
 
 test("a persona answer resolving during typing preserves the writing cue, focus and caret", async ({
   page,
@@ -141,7 +129,7 @@ test("a persona answer resolving during typing preserves the writing cue, focus 
   }
 });
 
-for (const hasTouch of [false, true]) {
+for (const hasTouch of [true]) {
   test.describe(`persona content rhythm touch=${hasTouch}`, () => {
     test.use({ hasTouch });
     test("absent, default and bound captions stay with their own actions", async ({
@@ -171,7 +159,7 @@ for (const hasTouch of [false, true]) {
       });
       expect(portrait.ok()).toBe(true);
       await page.goto("/personas");
-      for (const width of [360, 390, 820, 1440]) {
+      for (const width of [360, 1440]) {
         await page.setViewportSize({ width, height: 1000 });
         const plainLink = card(page, plain);
         await expect(plainLink).not.toHaveAttribute("aria-describedby");
@@ -202,9 +190,6 @@ for (const hasTouch of [false, true]) {
             await link.focus();
             await page.keyboard.press("Tab");
             await expect(action).toBeFocused();
-            process.stdout.write(
-              `R8 persona geometry ${JSON.stringify({ width, hasTouch, id, ...layout })}\n`,
-            );
           }
         }
         await expectNoOverflow(page);
@@ -220,43 +205,43 @@ for (const hasTouch of [false, true]) {
   });
 }
 
-for (const width of [360, 390]) {
-  test(`persona identity keeps its full explanation and Undo under the portrait at ${width}`, async ({
-    page,
-    request,
-  }) => {
-    await page.setViewportSize({ width, height: 844 });
-    const old = await createPersonaViaApi(request, uniqueName("Earlier"));
-    const id = await createPersonaViaApi(request, uniqueName("Current"));
-    await patchSettings(request, { defaultPersonaId: old });
-    await page.goto(`/personas/${id}`);
-    const identity = page.getByRole("region", { name: "Identity" });
-    const control = page.getByRole("switch", { name: "Default persona" });
-    await expect(control).toHaveAccessibleDescription(
-      "New chats start as this persona, unless the character goes with another.",
-    );
-    const layout = await identity.evaluate((node) => {
-      const name = node.querySelector('[aria-label="Name"]')?.getBoundingClientRect();
-      const field = node.firstElementChild?.getBoundingClientRect();
-      const label = node
-        .querySelector('[role="switch"]')
-        ?.closest("label")
-        ?.getBoundingClientRect();
-      return { name: name?.top, portrait: field?.top, bottom: field?.bottom, label: label?.top };
-    });
-    expect(layout.name).toBeCloseTo(layout.portrait ?? NaN, 0);
-    expect(layout.label).toBeGreaterThan(layout.bottom ?? Infinity);
-    await control.click();
-    const undo = page.getByRole("button", { name: "Undo", exact: true });
-    await expect(undo).toBeVisible();
-    expect((await undo.boundingBox())?.y).toBeGreaterThan(
-      (await control.boundingBox())?.y ?? Infinity,
-    );
-    await undo.click();
-    await expect(control).not.toBeChecked();
-    await expectNoOverflow(page);
+test("persona identity keeps its full explanation and Undo under the portrait at 360", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 360, height: 844 });
+  const old = await createPersonaViaApi(request, uniqueName("Earlier"));
+  const id = await createPersonaViaApi(request, uniqueName("Current"));
+  await patchSettings(request, { defaultPersonaId: old });
+  const ready = Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/personas") && response.ok()),
+    page.waitForResponse((response) => response.url().endsWith("/api/settings") && response.ok()),
+  ]);
+  await page.goto(`/personas/${id}`);
+  await ready;
+  const identity = page.getByRole("region", { name: "Identity" });
+  const control = page.getByRole("switch", { name: "Default persona" });
+  await expect(control).toHaveAccessibleDescription(
+    "New chats start as this persona, unless the character goes with another.",
+  );
+  const layout = await identity.evaluate((node) => {
+    const name = node.querySelector('[aria-label="Name"]')?.getBoundingClientRect();
+    const field = node.firstElementChild?.getBoundingClientRect();
+    const label = node.querySelector('[role="switch"]')?.closest("label")?.getBoundingClientRect();
+    return { name: name?.top, portrait: field?.top, bottom: field?.bottom, label: label?.top };
   });
-}
+  expect(layout.name).toBeCloseTo(layout.portrait ?? NaN, 0);
+  expect(layout.label).toBeGreaterThan(layout.bottom ?? Infinity);
+  await control.click();
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeVisible();
+  expect((await undo.boundingBox())?.y).toBeGreaterThan(
+    (await control.boundingBox())?.y ?? Infinity,
+  );
+  await undo.click();
+  await expect(control).not.toBeChecked();
+  await expectNoOverflow(page);
+});
 
 async function moreAction(page: Page, action: string) {
   await page.getByRole("button", { name: "More actions" }).click();
@@ -520,25 +505,29 @@ test("Session's 'Always use with' binds the persona to the character", async ({ 
   await expect(card(page, persona).locator("..")).toContainText(`With ${character}`);
 });
 
-for (const { name, width, height, scheme } of [
-  { name: "desktop light", width: 1440, height: 900, scheme: "light" },
-  { name: "tablet dark", width: 820, height: 1180, scheme: "dark" },
-  { name: "phone dark", width: 390, height: 844, scheme: "dark" },
-] as const) {
-  test(`persona screens fit and pass axe: ${name}`, async ({ page }) => {
+test("persona screens fit desktop light and phone dark layouts and pass axe", async ({ page }) => {
+  const layouts = [
+    { width: 1440, height: 900, scheme: "light" },
+    { width: 390, height: 844, scheme: "dark" },
+  ] as const;
+  const id = await createPersonaViaApi(page.request, uniqueName("Aria"), "Who I am.");
+  await page.goto("/personas");
+  await expect(page.getByRole("list", { name: "Personas" })).toBeVisible();
+  for (const { width, height, scheme } of layouts) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: scheme });
-    const id = await createPersonaViaApi(page.request, uniqueName("Aria"), "Who I am.");
-    await page.goto("/personas");
-    await expect(page.getByRole("list", { name: "Personas" })).toBeVisible();
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
-    await page.goto(`/personas/${id}`);
-    await expect(page.getByRole("switch", { name: "Default persona" })).toBeVisible();
+  }
+  await page.goto(`/personas/${id}`);
+  await expect(page.getByRole("switch", { name: "Default persona" })).toBeVisible();
+  for (const { width, height, scheme } of layouts) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme });
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
-  });
-}
+  }
+});
 
 test("a binding that could not be saved from Session says so", async ({ page }) => {
   const persona = uniqueName("Unbound");

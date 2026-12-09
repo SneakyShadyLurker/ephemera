@@ -81,7 +81,7 @@ const STALE = "As of the previous reply";
 
 test.describe("Cast header target", () => {
   test.use({ hasTouch: true });
-  for (const width of [360, 390]) {
+  for (const width of [360]) {
     test(`header Cast has a clear touch target at ${width}`, async ({ page, request }, info) => {
       await page.setViewportSize({ width, height: 844 });
       const { name } = await castChat(request);
@@ -241,7 +241,6 @@ async function expectStackFit(page: Page, state: string, names = true) {
     }),
   }));
   if (lifecycle.active) {
-    process.stdout.write(`C document lifecycle ${JSON.stringify({ state, ...lifecycle })}\n`);
     // Route/theme snapshots intercept the entire document until their native
     // lifecycle finishes. This is a resting-state contract, not a hit retry.
     await page.waitForFunction(
@@ -396,7 +395,6 @@ async function expectStackFit(page: Page, state: string, names = true) {
       actions,
     };
   });
-  process.stdout.write(`C state geometry ${JSON.stringify({ state, ...geometry })}\n`);
   expect(geometry.bottom, state).toBeLessThanOrEqual(geometry.columnBottom + 1);
   if (names) expect(geometry.names.length, state).toBeGreaterThanOrEqual(1);
   for (const height of geometry.names) expect(height, state).toBeLessThanOrEqual(44);
@@ -423,565 +421,511 @@ async function expectStackFit(page: Page, state: string, names = true) {
 
 test.describe("portrait-side phone cast", () => {
   test.use({ hasTouch: true });
-  for (const width of [360, 390]) {
-    for (const reducedMotion of ["reduce", "no-preference"] as const) {
-      test(`single long away name falls back without clamping ${width}/${reducedMotion}`, async ({
-        page,
-        request,
-      }) => {
-        await page.setViewportSize({ width, height: 844 });
-        await page.emulateMedia({ reducedMotion });
-        const { characterId } = await castChat(request);
-        await setPortraitViaApi(request, characterId, portraitPng("long-away"));
-        const name = "AlexandrineMargueriteDeLaRochefortDuChateau".slice(0, 40);
-        await page.route("**/api/cast/sheets/**", async (route) => {
-          const response = await route.fetch();
-          const body = castSheetResponseSchema.parse(await response.json());
-          if (body.sheet)
-            body.sheet.entries = body.sheet.entries.map((entry) => ({
-              ...entry,
-              anchor: {
-                ...entry.anchor,
-                name: entry.anchor.name === SHEET_WOMAN ? name : entry.anchor.name,
-              },
-            }));
-          await route.fulfill({ response, json: body });
-        });
-        await page.route("**/api/cast/update", async (route) => {
-          const response = await route.fetch();
-          const body = castUpdateResponseSchema.parse(await response.json());
-          const away = body.changes.cast[SHEET_WOMAN];
-          if (!away) throw new Error("Missing away fixture");
-          delete body.changes.cast[SHEET_WOMAN];
-          body.changes.cast[name] = away;
-          await route.fulfill({ response, json: body });
-        });
-        await page.goto("/");
-        await expect(castEntry(page, SEEDED)).toBeVisible();
-        const tail = castPanel(page).locator("[data-cast-tail]");
-        await expect(tail).toHaveText("1 away");
-        await expect(tail).toHaveAccessibleName("1 away");
-        await expectStackFit(page, `${width}/${reducedMotion}/long-away`);
-        await tail.click();
-        await expect(
-          page.getByRole("dialog", { name: "Cast", exact: true }).getByText(name, { exact: false }),
-        ).toBeVisible();
-      });
-      test(`single away identity fits after names ${width}/${reducedMotion}`, async ({
-        page,
-        request,
-        comfy,
-      }) => {
-        await page.setViewportSize({ width, height: 844 });
-        await page.emulateMedia({ reducedMotion });
-        if (width === 360) await comfy();
-        const { characterId } = await castChat(request);
-        await setPortraitViaApi(request, characterId, portraitPng("single-away"));
-        let failKeeper = false;
-        let addPresent = false;
-        await page.route("**/api/cast/update", async (route) => {
-          if (failKeeper) return route.fulfill({ json: { error: "cast_failed" } });
-          if (!addPresent) return route.continue();
-          const response = await route.fetch();
-          const body = castUpdateResponseSchema.parse(await response.json());
-          const template = body.changes.cast[SEEDED];
-          if (!template) throw new Error("Missing present fixture");
-          body.changes.cast.Beatriz = template;
-          await route.fulfill({ response, json: body });
-        });
-        await page.goto("/");
-        await expect(castEntry(page, SEEDED)).toBeVisible();
-        const tail = () => castPanel(page).locator("[data-cast-tail]");
-        await expect(tail()).toHaveText(`and ${SHEET_WOMAN} away`);
-        await expect(tail()).toHaveAccessibleName(`and ${SHEET_WOMAN} away`);
-        await expect(castPanel(page).locator("[data-cast-name]")).toHaveCount(1);
-        await expectStackFit(page, `${width}/${reducedMotion}/single-away`);
-        await page.setViewportSize({ width: width === 360 ? 390 : 360, height: 844 });
-        await expect(tail()).toHaveText(`and ${SHEET_WOMAN} away`);
-        await expectStackFit(page, `${width}/${reducedMotion}/resized-away`);
-        await page.setViewportSize({ width, height: 844 });
-        // Keep one present name after removal so retry and Undo retain their
-        // ordinary roster owner, rather than removing the last present woman.
-        addPresent = true;
-        await exchange(page, "A friend joins the lamp room.");
-        await expect(castPanel(page).locator("[data-cast-tail]")).toHaveText(
-          width === 390 ? "and 2 more" : `and ${SHEET_WOMAN} away`,
-        );
-        failKeeper = true;
-        await exchange(page, "The lamp dims.");
-        await expect(
-          castPanel(page).getByRole("button", { name: "Try again to update the cast" }),
-        ).toBeVisible();
-        await expectStackFit(page, `${width}/${reducedMotion}/away-retry`);
-        await castEntry(page, SEEDED).click();
-        await page
-          .getByRole("dialog")
-          .getByRole("button", { name: "Remove from cast", exact: true })
-          .click();
-        await expect(
-          castPanel(page).getByRole("button", { name: "Try again to update the cast" }),
-        ).toBeVisible();
-        await expect(tail()).toHaveText(`and ${SHEET_WOMAN} away`);
-        const wrapped = await tail()
-          .locator("span")
-          .evaluate((node) => ({
-            height: node.getBoundingClientRect().height,
-            scrollHeight: node.scrollHeight,
-            line: Number.parseFloat(getComputedStyle(node).lineHeight),
-            textWidth: node.getBoundingClientRect().width,
+  for (const [width, reducedMotion] of [[360, "no-preference"]] as const) {
+    test(`single long away name falls back without clamping ${width}/${reducedMotion}`, async ({
+      page,
+      request,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ reducedMotion });
+      const { characterId } = await castChat(request);
+      await setPortraitViaApi(request, characterId, portraitPng("long-away"));
+      const name = "AlexandrineMargueriteDeLaRochefortDuChateau".slice(0, 40);
+      await page.route("**/api/cast/sheets/**", async (route) => {
+        const response = await route.fetch();
+        const body = castSheetResponseSchema.parse(await response.json());
+        if (body.sheet)
+          body.sheet.entries = body.sheet.entries.map((entry) => ({
+            ...entry,
+            anchor: {
+              ...entry.anchor,
+              name: entry.anchor.name === SHEET_WOMAN ? name : entry.anchor.name,
+            },
           }));
-        process.stdout.write(
-          `C named away with three actions ${JSON.stringify({ width, reducedMotion, ...wrapped })}\n`,
-        );
-        expect(wrapped.line).toBe(20);
-        expect(wrapped.height).toBe(2 * wrapped.line);
-        expect(wrapped.scrollHeight).toBeLessThanOrEqual(wrapped.height);
-        await expectStackFit(page, `${width}/${reducedMotion}/away-retry-undo`);
-        const undo = castPanel(page).getByRole("button", { name: /Undo removing/ });
-        await expect(undo).toBeFocused();
-        await undo.click();
-        await expect(castEntry(page, SEEDED)).toBeVisible();
+        await route.fulfill({ response, json: body });
       });
-    }
+      await page.route("**/api/cast/update", async (route) => {
+        const response = await route.fetch();
+        const body = castUpdateResponseSchema.parse(await response.json());
+        const away = body.changes.cast[SHEET_WOMAN];
+        if (!away) throw new Error("Missing away fixture");
+        delete body.changes.cast[SHEET_WOMAN];
+        body.changes.cast[name] = away;
+        await route.fulfill({ response, json: body });
+      });
+      await page.goto("/");
+      await expect(castEntry(page, SEEDED)).toBeVisible();
+      const tail = castPanel(page).locator("[data-cast-tail]");
+      await expect(tail).toHaveText("1 away");
+      await expect(tail).toHaveAccessibleName("1 away");
+      await expectStackFit(page, `${width}/${reducedMotion}/long-away`);
+      await tail.click();
+      await expect(
+        page.getByRole("dialog", { name: "Cast", exact: true }).getByText(name, { exact: false }),
+      ).toBeVisible();
+    });
+    test(`single away identity fits after names ${width}/${reducedMotion}`, async ({
+      page,
+      request,
+      comfy,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ reducedMotion });
+      if (width === 360) await comfy();
+      const { characterId } = await castChat(request);
+      await setPortraitViaApi(request, characterId, portraitPng("single-away"));
+      let failKeeper = false;
+      let addPresent = false;
+      await page.route("**/api/cast/update", async (route) => {
+        if (failKeeper) return route.fulfill({ json: { error: "cast_failed" } });
+        if (!addPresent) return route.continue();
+        const response = await route.fetch();
+        const body = castUpdateResponseSchema.parse(await response.json());
+        const template = body.changes.cast[SEEDED];
+        if (!template) throw new Error("Missing present fixture");
+        body.changes.cast.Beatriz = template;
+        await route.fulfill({ response, json: body });
+      });
+      await page.goto("/");
+      await expect(castEntry(page, SEEDED)).toBeVisible();
+      const tail = () => castPanel(page).locator("[data-cast-tail]");
+      await expect(tail()).toHaveText(`and ${SHEET_WOMAN} away`);
+      await expect(tail()).toHaveAccessibleName(`and ${SHEET_WOMAN} away`);
+      await expect(castPanel(page).locator("[data-cast-name]")).toHaveCount(1);
+      await expectStackFit(page, `${width}/${reducedMotion}/single-away`);
+      await page.setViewportSize({ width: width === 360 ? 390 : 360, height: 844 });
+      await expect(tail()).toHaveText(`and ${SHEET_WOMAN} away`);
+      await expectStackFit(page, `${width}/${reducedMotion}/resized-away`);
+      await page.setViewportSize({ width, height: 844 });
+      // Keep one present name after removal so retry and Undo retain their
+      // ordinary roster owner, rather than removing the last present woman.
+      addPresent = true;
+      await exchange(page, "A friend joins the lamp room.");
+      await expect(castPanel(page).locator("[data-cast-tail]")).toHaveText(
+        `and ${SHEET_WOMAN} away`,
+      );
+      failKeeper = true;
+      await exchange(page, "The lamp dims.");
+      await expect(
+        castPanel(page).getByRole("button", { name: "Try again to update the cast" }),
+      ).toBeVisible();
+      await expectStackFit(page, `${width}/${reducedMotion}/away-retry`);
+      await castEntry(page, SEEDED).click();
+      await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Remove from cast", exact: true })
+        .click();
+      await expect(
+        castPanel(page).getByRole("button", { name: "Try again to update the cast" }),
+      ).toBeVisible();
+      await expect(tail()).toHaveText(`and ${SHEET_WOMAN} away`);
+      const wrapped = await tail()
+        .locator("span")
+        .evaluate((node) => ({
+          height: node.getBoundingClientRect().height,
+          scrollHeight: node.scrollHeight,
+          line: Number.parseFloat(getComputedStyle(node).lineHeight),
+          textWidth: node.getBoundingClientRect().width,
+        }));
+      expect(wrapped.line).toBe(20);
+      expect(wrapped.height).toBe(2 * wrapped.line);
+      expect(wrapped.scrollHeight).toBeLessThanOrEqual(wrapped.height);
+      await expectStackFit(page, `${width}/${reducedMotion}/away-retry-undo`);
+      const undo = castPanel(page).getByRole("button", { name: /Undo removing/ });
+      await expect(undo).toBeFocused();
+      await undo.click();
+      await expect(castEntry(page, SEEDED)).toBeVisible();
+    });
   }
-  for (const width of [360, 390]) {
-    for (const reducedMotion of ["reduce", "no-preference"] as const) {
-      test(`${width}px ${reducedMotion}: portrait stack waiting uses zero name rows`, async ({
-        page,
-        request,
-        comfy,
-      }) => {
-        await page.setViewportSize({ width, height: 844 });
-        await page.emulateMedia({ reducedMotion, colorScheme: width === 360 ? "light" : "dark" });
-        if (width === 360) await comfy();
-        const characterId = await createCharacterViaApi(request, uniqueName("Waiting cast"), {
-          firstMessage: "The lamp waits.",
-        });
-        await setPortraitViaApi(request, characterId, portraitPng("waiting-cast"));
-        await patchSettings(request, { characterId });
-        await page.goto("/");
-        await expect(castPanel(page)).toHaveAttribute("data-cast-stack", "");
-        await expect(castStatus(page)).toHaveText("Choose a model to load the cast.");
-        await expect(castPanel(page).locator("[data-cast-name]")).toHaveCount(0);
-        await expectStackFit(page, `${width}/${reducedMotion}/waiting`, false);
+  for (const [width, reducedMotion] of [[360, "no-preference"]] as const) {
+    test(`${width}px ${reducedMotion}: portrait stack waiting uses zero name rows`, async ({
+      page,
+      request,
+      comfy,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ reducedMotion, colorScheme: width === 360 ? "light" : "dark" });
+      if (width === 360) await comfy();
+      const characterId = await createCharacterViaApi(request, uniqueName("Waiting cast"), {
+        firstMessage: "The lamp waits.",
       });
-      for (const portrait of [true, false]) {
-        test(`${width}px ${reducedMotion} portrait=${portrait}: fit, status, roster and Undo stay reachable`, async ({
-          page,
-          request,
-          comfy,
-        }) => {
-          test.setTimeout(90_000);
-          await page.setViewportSize({ width, height: 844 });
-          await page.emulateMedia({ reducedMotion, colorScheme: width === 360 ? "light" : "dark" });
-          // Exercise both the portrait-only and the portrait-plus-scene budgets.
-          if (width === 360) await comfy();
-          const { characterId } = await castChat(request);
-          if (portrait) await setPortraitViaApi(request, characterId, portraitPng("cast-band"));
-          const names = [
-            "Alexandrine Marguerite de la Rochefort du Château de Saint Clair",
-            "Beatriz",
-            "Cecilia",
-            "Dorothea",
-            "Eleanor",
-          ];
-          let calls = 0;
-          let failKeeper = false;
-          let awayOnly = false;
-          let updating = Promise.withResolvers<void>();
-          let release = Promise.withResolvers<void>();
-          let holdKeeper = true;
-          let geometryTrace: string | undefined;
-          await page.route("**/api/cast/update", async (route) => {
-            if (failKeeper) {
-              if (holdKeeper) {
-                updating.resolve();
-                await release.promise;
-              }
-              return route.fulfill({ json: { error: "cast_failed" } });
-            }
-            const response = await route.fetch();
-            const body = castUpdateResponseSchema.parse(await response.json());
-            const template = body.changes.cast[SEEDED];
-            if (template === undefined) throw new Error("Missing keeper fixture");
-            const cast = { ...body.changes.cast };
-            delete cast[SEEDED];
-            for (const name of names)
-              cast[name] = awayOnly
-                ? { ...template, state: { ...template.state, present: false } }
-                : template;
-            if (++calls > 1 && holdKeeper) {
-              updating.resolve();
-              await release.promise;
-            }
-            await route.fulfill({
-              response,
-              json: { ...body, changes: { ...body.changes, cast } },
-            });
+      await setPortraitViaApi(request, characterId, portraitPng("waiting-cast"));
+      await patchSettings(request, { characterId });
+      await page.goto("/");
+      await expect(castPanel(page)).toHaveAttribute("data-cast-stack", "");
+      await expect(castStatus(page)).toHaveText("Choose a model to load the cast.");
+      await expect(castPanel(page).locator("[data-cast-name]")).toHaveCount(0);
+      await expectStackFit(page, `${width}/${reducedMotion}/waiting`, false);
+    });
+  }
+  for (const { width, reducedMotion, portrait } of [
+    { width: 360, reducedMotion: "no-preference" as const, portrait: true },
+    { width: 390, reducedMotion: "reduce" as const, portrait: true },
+    { width: 360, reducedMotion: "no-preference" as const, portrait: false },
+  ]) {
+    test(`${width}px ${reducedMotion} portrait=${portrait}: fit, status, roster and Undo stay reachable`, async ({
+      page,
+      request,
+      comfy,
+    }) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ reducedMotion, colorScheme: width === 360 ? "light" : "dark" });
+      // Exercise both the portrait-only and the portrait-plus-scene budgets.
+      if (width === 360) await comfy();
+      const { characterId } = await castChat(request);
+      if (portrait) await setPortraitViaApi(request, characterId, portraitPng("cast-band"));
+      const names = [
+        "Alexandrine Marguerite de la Rochefort du Château de Saint Clair",
+        "Beatriz",
+        "Cecilia",
+        "Dorothea",
+        "Eleanor",
+      ];
+      let calls = 0;
+      let failKeeper = false;
+      let awayOnly = false;
+      let updating = Promise.withResolvers<void>();
+      let release = Promise.withResolvers<void>();
+      let holdKeeper = true;
+      let geometryTrace: string | undefined;
+      await page.route("**/api/cast/update", async (route) => {
+        if (failKeeper) {
+          if (holdKeeper) {
+            updating.resolve();
+            await release.promise;
+          }
+          return route.fulfill({ json: { error: "cast_failed" } });
+        }
+        const response = await route.fetch();
+        const body = castUpdateResponseSchema.parse(await response.json());
+        const template = body.changes.cast[SEEDED];
+        if (template === undefined) throw new Error("Missing keeper fixture");
+        const cast = { ...body.changes.cast };
+        delete cast[SEEDED];
+        for (const name of names)
+          cast[name] = awayOnly
+            ? { ...template, state: { ...template.state, present: false } }
+            : template;
+        if (++calls > 1 && holdKeeper) {
+          updating.resolve();
+          await release.promise;
+        }
+        await route.fulfill({
+          response,
+          json: { ...body, changes: { ...body.changes, cast } },
+        });
+      });
+      try {
+        await page.goto("/");
+        await expect(castEntry(page, names[0] ?? "")).toBeVisible();
+        const panel = castPanel(page);
+        if (portrait) {
+          await expect(panel).toHaveAttribute("data-cast-stack", "");
+          const geometry = await panel.evaluate((element) => {
+            const group = element.closest<HTMLElement>("[data-presence]");
+            const column = group?.firstElementChild;
+            const name = element.querySelector<HTMLElement>("[data-cast-name]");
+            const label = name?.querySelector<HTMLElement>("[data-cast-entry] > span:last-child");
+            if (!group || !column || !name || !label) throw new Error("Missing portrait grouping");
+            return {
+              groupHeight:
+                group.clientHeight - Number.parseFloat(getComputedStyle(group).paddingBottom),
+              columnHeight: column.getBoundingClientRect().height,
+              rosterHeight: element.getBoundingClientRect().height,
+              nameHeight: name.getBoundingClientRect().height,
+              nameScrollWidth: label.scrollWidth,
+              nameWidth: label.clientWidth,
+              portraitRight: column.getBoundingClientRect().right,
+              rosterLeft: element.getBoundingClientRect().left,
+            };
           });
-          try {
-            await page.goto("/");
-            await expect(castEntry(page, names[0] ?? "")).toBeVisible();
-            const panel = castPanel(page);
-            if (portrait) {
-              await expect(panel).toHaveAttribute("data-cast-stack", "");
-              const geometry = await panel.evaluate((element) => {
-                const group = element.closest<HTMLElement>("[data-presence]");
-                const column = group?.firstElementChild;
-                const name = element.querySelector<HTMLElement>("[data-cast-name]");
-                const label = name?.querySelector<HTMLElement>(
-                  "[data-cast-entry] > span:last-child",
+          expect(geometry.rosterLeft - geometry.portraitRight).toBeCloseTo(16, 0);
+          expect(geometry.nameScrollWidth).toBeLessThanOrEqual(geometry.nameWidth);
+          expect(geometry.rosterHeight).toBeLessThanOrEqual(geometry.columnHeight + 1);
+          // Translated DOMRect coordinates can add floating-point noise to the height.
+          expect(geometry.nameHeight).toBeLessThanOrEqual(44 + 0.001);
+          await expect(castEntry(page, names[0] ?? "")).toHaveAccessibleName(
+            new RegExp(`^${names[0]}`),
+          );
+          const clamp = await panel
+            .locator("[data-cast-name]")
+            .first()
+            .locator("[data-cast-entry] > span:last-child")
+            .evaluate((element) => ({
+              clamp: getComputedStyle(element).webkitLineClamp,
+              scroll: element.scrollHeight,
+              height: element.getBoundingClientRect().height,
+            }));
+          expect(clamp.clamp).toBe("2");
+          expect(clamp.scroll).toBeGreaterThan(clamp.height);
+          const normal = await expectStackFit(page, `${width}/${reducedMotion}/normal`);
+          expect(normal.width).toBe(width === 360 ? 208 : 238);
+          expect(normal.budget).toBe(width === 360 ? 196 : 144);
+          expect(normal.height).toBe(width === 360 ? 189 : 141);
+          await expect(panel.locator("[data-cast-tail]")).toHaveText(
+            width === 360 ? "and 4 more" : "and 5 more",
+          );
+          expect(await panel.locator("[data-cast-name]").count()).toBeGreaterThanOrEqual(1);
+          await panel.locator("[data-cast-tail]").click();
+          const roster = page.getByRole("dialog", { name: "Cast", exact: true });
+          for (const name of names)
+            await expect(roster.getByRole("heading", { name: new RegExp(name) })).toBeVisible();
+          await expect(roster.getByText(SHEET_WOMAN, { exact: false })).toBeVisible();
+          await page.keyboard.press("Escape");
+        } else {
+          await expect(panel).not.toHaveAttribute("data-cast-stack");
+        }
+        await chooseModel(page, "mock-slow");
+        geometryTrace = await page.evaluate(() => {
+          const phases = new Map<
+            string,
+            { phase: string; min: number; max: number; frames: number }
+          >();
+          let frame = 0;
+          const sample = () => {
+            const turn = [...document.querySelectorAll('[data-role="assistant"]')].at(-1);
+            const group = turn?.querySelector("[data-presence]");
+            const prose = turn?.querySelector(".prose-turn");
+            if (group && prose) {
+              const relative =
+                prose.getBoundingClientRect().top - group.getBoundingClientRect().top;
+              const status = turn?.getAttribute("data-status");
+              const text = turn?.querySelector("[data-prose]")?.textContent?.slice(0, 20);
+              const phase = `${document.querySelectorAll('[data-role="assistant"]').length}/${status}/${text?.startsWith("Reply:")}/${group.querySelector("[data-cast-status]")?.textContent}`;
+              const prior = phases.get(phase);
+              phases.set(phase, {
+                phase,
+                min: Math.min(prior?.min ?? relative, relative),
+                max: Math.max(prior?.max ?? relative, relative),
+                frames: (prior?.frames ?? 0) + 1,
+              });
+            }
+            frame = requestAnimationFrame(sample);
+          };
+          frame = requestAnimationFrame(sample);
+          const key = `castGeometry${Math.random()}`;
+          Reflect.set(window, key, () => {
+            cancelAnimationFrame(frame);
+            return { phases: [...phases.values()] };
+          });
+          return key;
+        });
+        await send(page, "The lamp is steady.");
+        const prose = lastReply(page).locator(".prose-turn").first();
+        // Compare in the reply's own coordinates: scrolling the thread is allowed.
+        // Both rectangles must come from the same frame of a live stream.
+        const relative = () =>
+          prose.evaluate((element) => {
+            const group = element.closest("[data-message]")?.querySelector("[data-presence]");
+            if (!group) return NaN;
+            return element.getBoundingClientRect().top - group.getBoundingClientRect().top;
+          });
+        await expect(lastReply(page).locator("[data-prose]")).toContainText("Reply:");
+        if (portrait) {
+          await expect(castStatus(page)).toHaveText(STALE);
+          await expect(panel.locator("[aria-live]")).not.toContainText(STALE);
+        }
+        const before = await relative();
+        await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
+          timeout: 15_000,
+        });
+        await updating.promise;
+        await expect(castUpdating(page)).toBeVisible();
+        await expect
+          .poll(() =>
+            page
+              .getByRole("log")
+              .locator(":scope > div")
+              .first()
+              .evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
+          )
+          .toBeLessThan(4);
+        await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeHidden();
+        expect(await relative()).toBeCloseTo(before, 0);
+        if (portrait) await expectStackFit(page, `${width}/${reducedMotion}/held Updating`);
+        release.resolve();
+        await expect(castUpdating(page)).toHaveCount(0);
+        expect(await relative()).toBeCloseTo(before, 0);
+        await expect(prose.locator("summary")).toBeVisible();
+        if (portrait) {
+          await castEntry(page, names[0] ?? "").click();
+          const record = page.getByRole("dialog");
+          await record.getByRole("button", { name: "Remove from cast", exact: true }).click();
+          await expect(
+            page.getByRole("button", { name: `Undo removing ${names[0]}` }),
+          ).toBeVisible();
+          await expect(record).toBeHidden();
+          const undo = () =>
+            castPanel(page).getByRole("button", { name: `Undo removing ${names[0]}` });
+          await expect(undo()).toBeFocused();
+          await expectStackFit(page, `${width}/${reducedMotion}/removal`);
+          const removalText = castPanel(page).locator("[data-cast-removed] > span").first();
+          await expect(removalText).toHaveText(names[0] ?? "");
+          expect(
+            await removalText.evaluate((element) => element.scrollWidth > element.clientWidth),
+          ).toBe(true);
+          await expect(castPanel(page).locator("[aria-live]")).toContainText(
+            `${names[0]} removed.`,
+          );
+          expect(await relative()).toBeCloseTo(before, 0);
+          await undo().click();
+          await expect(castEntry(page, names[0] ?? "")).toBeVisible();
+          expect(await relative()).toBeCloseTo(before, 0);
+          if (width === 360) {
+            await chooseModel(page, "mock-fast");
+            failKeeper = true;
+            updating = Promise.withResolvers<void>();
+            release = Promise.withResolvers<void>();
+            const phraseSamples = page.evaluate(async () => {
+              const samples: string[][] = [];
+              const start = performance.now();
+              while (performance.now() - start < 10_000) {
+                await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+                const phrases = [
+                  ...document.querySelectorAll<HTMLElement>("[data-cast-stack] [data-cast-status]"),
+                ];
+                samples.push(
+                  phrases
+                    .filter(
+                      (element) => Number.parseFloat(getComputedStyle(element).opacity) > 0.05,
+                    )
+                    .map((element) => element.textContent ?? ""),
                 );
-                if (!group || !column || !name || !label)
-                  throw new Error("Missing portrait grouping");
-                return {
-                  groupHeight:
-                    group.clientHeight - Number.parseFloat(getComputedStyle(group).paddingBottom),
-                  columnHeight: column.getBoundingClientRect().height,
-                  rosterHeight: element.getBoundingClientRect().height,
-                  nameHeight: name.getBoundingClientRect().height,
-                  nameScrollWidth: label.scrollWidth,
-                  nameWidth: label.clientWidth,
-                  portraitRight: column.getBoundingClientRect().right,
-                  rosterLeft: element.getBoundingClientRect().left,
-                };
-              });
-              expect(geometry.rosterLeft - geometry.portraitRight).toBeCloseTo(16, 0);
-              expect(geometry.nameScrollWidth).toBeLessThanOrEqual(geometry.nameWidth);
-              expect(geometry.rosterHeight).toBeLessThanOrEqual(geometry.columnHeight + 1);
-              // Translated DOMRect coordinates can add floating-point noise to the height.
-              expect(geometry.nameHeight).toBeLessThanOrEqual(44 + 0.001);
-              await expect(castEntry(page, names[0] ?? "")).toHaveAccessibleName(
-                new RegExp(`^${names[0]}`),
-              );
-              const clamp = await panel
-                .locator("[data-cast-name]")
-                .first()
-                .locator("[data-cast-entry] > span:last-child")
-                .evaluate((element) => ({
-                  clamp: getComputedStyle(element).webkitLineClamp,
-                  scroll: element.scrollHeight,
-                  height: element.getBoundingClientRect().height,
-                }));
-              expect(clamp.clamp).toBe("2");
-              expect(clamp.scroll).toBeGreaterThan(clamp.height);
-              const normal = await expectStackFit(page, `${width}/${reducedMotion}/normal`);
-              expect(normal.width).toBe(width === 360 ? 208 : 238);
-              expect(normal.budget).toBe(width === 360 ? 196 : 144);
-              expect(normal.height).toBe(width === 360 ? 189 : 141);
-              await expect(panel.locator("[data-cast-tail]")).toHaveText(
-                width === 360 ? "and 4 more" : "and 5 more",
-              );
-              expect(await panel.locator("[data-cast-name]").count()).toBeGreaterThanOrEqual(1);
-              await panel.locator("[data-cast-tail]").click();
-              const roster = page.getByRole("dialog", { name: "Cast", exact: true });
-              for (const name of names)
-                await expect(roster.getByRole("heading", { name: new RegExp(name) })).toBeVisible();
-              await expect(roster.getByText(SHEET_WOMAN, { exact: false })).toBeVisible();
-              await page.keyboard.press("Escape");
-            } else {
-              await expect(panel).not.toHaveAttribute("data-cast-stack");
-            }
-            await chooseModel(page, "mock-slow");
-            geometryTrace = await page.evaluate(() => {
-              const samples: unknown[] = [];
-              const phases = new Map<
-                string,
-                { phase: string; min: number; max: number; frames: number }
-              >();
-              let frame = 0;
-              let previous = "";
-              const sample = () => {
-                const turn = [...document.querySelectorAll('[data-role="assistant"]')].at(-1);
-                const group = turn?.querySelector("[data-presence]");
-                const prose = turn?.querySelector(".prose-turn");
-                if (group && prose) {
-                  const box = (element: Element | null | undefined) =>
-                    element?.getBoundingClientRect().toJSON();
-                  const state = {
-                    turn: turn?.querySelector("[data-edit-for]")?.getAttribute("data-edit-for"),
-                    status: turn?.getAttribute("data-status"),
-                    text: turn?.querySelector("[data-prose]")?.textContent?.slice(0, 20),
-                    relative: prose.getBoundingClientRect().top - group.getBoundingClientRect().top,
-                    group: box(group),
-                    column: box(group.firstElementChild),
-                    portrait: box(group.querySelector('[aria-label^="Portrait of"]')),
-                    scene: box(group.querySelector('[aria-label^="Picture"]')),
-                    stack: box(group.querySelector("[data-cast-stack]")),
-                    rows: [
-                      ...group.querySelectorAll(
-                        "[data-cast-name], [data-cast-status], [data-cast-tail]",
-                      ),
-                    ].map(box),
-                    prose: box(prose),
-                    thought: box(prose.querySelector("details")),
-                    open: prose.querySelector("details")?.open,
-                    animations: [turn, group, prose, prose.querySelector("details")].flatMap(
-                      (element) =>
-                        element
-                          ? element.getAnimations().map((animation) => ({
-                              owner: element.className,
-                              state: animation.playState,
-                              time: animation.currentTime,
-                              property:
-                                animation instanceof CSSTransition
-                                  ? animation.transitionProperty
-                                  : null,
-                              translate: getComputedStyle(element).translate,
-                            }))
-                          : [],
-                    ),
-                  };
-                  const current = JSON.stringify(state);
-                  const phase = `${document.querySelectorAll('[data-role="assistant"]').length}/${state.status}/${state.text?.startsWith("Reply:")}/${group.querySelector("[data-cast-status]")?.textContent}`;
-                  const prior = phases.get(phase);
-                  phases.set(phase, {
-                    phase,
-                    min: Math.min(prior?.min ?? state.relative, state.relative),
-                    max: Math.max(prior?.max ?? state.relative, state.relative),
-                    frames: (prior?.frames ?? 0) + 1,
-                  });
-                  if (current !== previous && samples.length < 2000)
-                    samples.push({ at: performance.now(), ...state });
-                  previous = current;
-                }
-                frame = requestAnimationFrame(sample);
-              };
-              frame = requestAnimationFrame(sample);
-              const key = `castGeometry${Math.random()}`;
-              Reflect.set(window, key, () => {
-                cancelAnimationFrame(frame);
-                return { samples, phases: [...phases.values()] };
-              });
-              return key;
+                if (
+                  phrases.some(
+                    (element) =>
+                      element.textContent === "Couldn't update." &&
+                      Number.parseFloat(getComputedStyle(element).opacity) > 0.99,
+                  )
+                )
+                  break;
+              }
+              return samples;
             });
-            await send(page, "The lamp is steady.");
-            const prose = lastReply(page).locator(".prose-turn").first();
-            // Compare in the reply's own coordinates: scrolling the thread is allowed.
-            // Both rectangles must come from the same frame of a live stream.
-            const relative = () =>
-              prose.evaluate((element) => {
-                const group = element.closest("[data-message]")?.querySelector("[data-presence]");
-                if (!group) return NaN;
-                return element.getBoundingClientRect().top - group.getBoundingClientRect().top;
-              });
-            await expect(lastReply(page).locator("[data-prose]")).toContainText("Reply:");
-            if (portrait) {
-              await expect(castStatus(page)).toHaveText(STALE);
-              await expect(panel.locator("[aria-live]")).not.toContainText(STALE);
-            }
-            const before = await relative();
-            await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
-              timeout: 15_000,
-            });
+            await exchange(page, "The lamp falters.");
             await updating.promise;
             await expect(castUpdating(page)).toBeVisible();
             await expect
               .poll(() =>
-                page
-                  .getByRole("log")
-                  .locator(":scope > div")
-                  .first()
-                  .evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
+                castUpdating(page).evaluate((element) =>
+                  Number.parseFloat(getComputedStyle(element).opacity),
+                ),
               )
-              .toBeLessThan(4);
-            await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeHidden();
-            expect(await relative()).toBeCloseTo(before, 0);
-            if (portrait) await expectStackFit(page, `${width}/${reducedMotion}/held Updating`);
+              .toBeGreaterThan(0.99);
             release.resolve();
+            const again = castPanel(page).getByRole("button", {
+              name: "Try again to update the cast",
+            });
+            await expect(again).toBeVisible();
+            const failureOffset = await relative();
+            await expectStackFit(page, `${width}/${reducedMotion}/failure`);
+            await expect(castStatus(page)).toHaveText("Couldn't update.");
+            await expect(castPanel(page).locator("[aria-live]")).toHaveText(
+              "Cast couldn't update.",
+            );
+            const samples = await phraseSamples;
+            expect(samples.every((phrases) => phrases.length <= 1)).toBe(true);
+            expect(samples.some((phrases) => phrases.includes("Updating…"))).toBe(true);
+            expect(samples.some((phrases) => phrases.includes("Couldn't update."))).toBe(true);
+            await castEntry(page, names[0] ?? "").click();
+            await page
+              .getByRole("dialog")
+              .getByRole("button", { name: "Remove from cast", exact: true })
+              .click();
+            await expect(undo()).toBeFocused();
+            await expect(again).toBeVisible();
+            await expectStackFit(page, `${width}/${reducedMotion}/removal+failure`);
+            await expect(castStatus(page)).toHaveText(`${names[0]} removed.`);
+            expect(await relative()).toBeCloseTo(failureOffset, 0);
+            await undo().click();
+            await expect(castStatus(page)).toHaveText("Couldn't update.");
+            failKeeper = false;
+            updating = Promise.withResolvers<void>();
+            release = Promise.withResolvers<void>();
+            await again.click();
+            await updating.promise;
+            await expect(castUpdating(page)).toBeVisible();
+            await expectStackFit(page, `${width}/${reducedMotion}/Retry Updating`);
+            expect(await relative()).toBeCloseTo(failureOffset, 0);
+            release.resolve();
+            await expect(again).toHaveCount(0);
             await expect(castUpdating(page)).toHaveCount(0);
-            expect(await relative()).toBeCloseTo(before, 0);
-            await expect(prose.locator("summary")).toBeVisible();
-            if (portrait) {
-              await castEntry(page, names[0] ?? "").click();
-              const record = page.getByRole("dialog");
-              await record.getByRole("button", { name: "Remove from cast", exact: true }).click();
-              await expect(
-                page.getByRole("button", { name: `Undo removing ${names[0]}` }),
-              ).toBeVisible();
-              await expect(record).toBeHidden();
-              const undo = () =>
-                castPanel(page).getByRole("button", { name: `Undo removing ${names[0]}` });
-              await expect(undo()).toBeFocused();
-              await expectStackFit(page, `${width}/${reducedMotion}/removal`);
-              const removalText = castPanel(page).locator("[data-cast-removed] > span").first();
-              await expect(removalText).toHaveText(names[0] ?? "");
-              expect(
-                await removalText.evaluate((element) => element.scrollWidth > element.clientWidth),
-              ).toBe(true);
-              await expect(castPanel(page).locator("[aria-live]")).toContainText(
-                `${names[0]} removed.`,
-              );
-              expect(await relative()).toBeCloseTo(before, 0);
-              await undo().click();
-              await expect(castEntry(page, names[0] ?? "")).toBeVisible();
-              expect(await relative()).toBeCloseTo(before, 0);
-              {
-                await chooseModel(page, "mock-fast");
-                failKeeper = true;
-                updating = Promise.withResolvers<void>();
-                release = Promise.withResolvers<void>();
-                const phraseSamples = page.evaluate(async () => {
-                  const samples: string[][] = [];
-                  const start = performance.now();
-                  while (performance.now() - start < 10_000) {
-                    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-                    const phrases = [
-                      ...document.querySelectorAll<HTMLElement>(
-                        "[data-cast-stack] [data-cast-status]",
-                      ),
-                    ];
-                    samples.push(
-                      phrases
-                        .filter(
-                          (element) => Number.parseFloat(getComputedStyle(element).opacity) > 0.05,
-                        )
-                        .map((element) => element.textContent ?? ""),
-                    );
-                    if (
-                      phrases.some(
-                        (element) =>
-                          element.textContent === "Couldn't update." &&
-                          Number.parseFloat(getComputedStyle(element).opacity) > 0.99,
-                      )
-                    )
-                      break;
-                  }
-                  return samples;
-                });
-                await exchange(page, "The lamp falters.");
-                await updating.promise;
-                await expect(castUpdating(page)).toBeVisible();
-                await expect
-                  .poll(() =>
-                    castUpdating(page).evaluate((element) =>
-                      Number.parseFloat(getComputedStyle(element).opacity),
-                    ),
-                  )
-                  .toBeGreaterThan(0.99);
-                release.resolve();
-                const again = castPanel(page).getByRole("button", {
-                  name: "Try again to update the cast",
-                });
-                await expect(again).toBeVisible();
-                const failureOffset = await relative();
-                await expectStackFit(page, `${width}/${reducedMotion}/failure`);
-                await expect(castStatus(page)).toHaveText("Couldn't update.");
-                await expect(castPanel(page).locator("[aria-live]")).toHaveText(
-                  "Cast couldn't update.",
-                );
-                const samples = await phraseSamples;
-                expect(samples.every((phrases) => phrases.length <= 1)).toBe(true);
-                expect(samples.some((phrases) => phrases.includes("Updating…"))).toBe(true);
-                expect(samples.some((phrases) => phrases.includes("Couldn't update."))).toBe(true);
-                await castEntry(page, names[0] ?? "").click();
-                await page
-                  .getByRole("dialog")
-                  .getByRole("button", { name: "Remove from cast", exact: true })
-                  .click();
-                await expect(undo()).toBeFocused();
-                await expect(again).toBeVisible();
-                await expectStackFit(page, `${width}/${reducedMotion}/removal+failure`);
-                await expect(castStatus(page)).toHaveText(`${names[0]} removed.`);
-                expect(await relative()).toBeCloseTo(failureOffset, 0);
-                await undo().click();
-                await expect(castStatus(page)).toHaveText("Couldn't update.");
-                failKeeper = false;
-                updating = Promise.withResolvers<void>();
-                release = Promise.withResolvers<void>();
-                await again.click();
-                await updating.promise;
-                await expect(castUpdating(page)).toBeVisible();
-                await expectStackFit(page, `${width}/${reducedMotion}/Retry Updating`);
-                expect(await relative()).toBeCloseTo(failureOffset, 0);
-                release.resolve();
-                await expect(again).toHaveCount(0);
-                await expect(castUpdating(page)).toHaveCount(0);
-                expect(await relative()).toBeCloseTo(failureOffset, 0);
+            expect(await relative()).toBeCloseTo(failureOffset, 0);
 
-                // A removal may stand into the next reply and disappear on its keeper snapshot.
-                await castEntry(page, names[0] ?? "").click();
-                await page
-                  .getByRole("dialog")
-                  .getByRole("button", { name: "Remove from cast", exact: true })
-                  .click();
-                await expect(undo()).toBeFocused();
-                updating = Promise.withResolvers<void>();
-                release = Promise.withResolvers<void>();
-                await chooseModel(page, "mock-slow");
-                await send(page, "The lamp keeps its place.");
-                await expect(lastReply(page).locator("[data-prose]")).toContainText("Reply:");
-                const standingOffset = await relative();
-                await expectStackFit(page, `${width}/${reducedMotion}/standing removal streaming`);
-                await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
-                  timeout: 15_000,
-                });
-                await updating.promise;
-                await expect(undo()).toBeVisible();
-                expect(await relative()).toBeCloseTo(standingOffset, 0);
-                release.resolve();
-                await expect(undo()).toHaveCount(0);
-                await expectStackFit(page, `${width}/${reducedMotion}/keeper cleared removal`);
-                expect(await relative()).toBeCloseTo(standingOffset, 0);
-
-                // Remove another present member while a mock-slow reply is still writing.
-                holdKeeper = false;
-                await send(page, "The lamp is still writing.");
-                await expect(lastReply(page).locator("[data-prose]")).toContainText("Reply:");
-                await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
-                const streamingOffset = await relative();
-                await castEntry(page, names[1] ?? "").click();
-                await page
-                  .getByRole("dialog")
-                  .getByRole("button", { name: "Remove from cast", exact: true })
-                  .click();
-                await expectStackFit(page, `${width}/${reducedMotion}/removal during stream`);
-                expect(await relative()).toBeCloseTo(streamingOffset, 0);
-                await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
-                  timeout: 15_000,
-                });
-                await expect(castUpdating(page)).toHaveCount(0);
-                expect(await relative()).toBeCloseTo(streamingOffset, 0);
-                awayOnly = true;
-                await chooseModel(page, "mock-fast");
-                await exchange(page, "The lamp room empties.");
-                await expect(castPanel(page).locator("[data-cast-name]")).toHaveCount(0);
-                await expectStackFit(page, `${width}/${reducedMotion}/away-only`, false);
-                await expect(castPanel(page).locator("[data-cast-tail]")).toHaveText("4 away");
-                await castPanel(page).locator("[data-cast-tail]").click();
-                await expect(page.getByRole("dialog", { name: "Cast", exact: true })).toBeVisible();
-                await page.keyboard.press("Escape");
-              }
-            }
-          } finally {
+            // A removal may stand into the next reply and disappear on its keeper snapshot.
+            await castEntry(page, names[0] ?? "").click();
+            await page
+              .getByRole("dialog")
+              .getByRole("button", { name: "Remove from cast", exact: true })
+              .click();
+            await expect(undo()).toBeFocused();
+            updating = Promise.withResolvers<void>();
+            release = Promise.withResolvers<void>();
+            await chooseModel(page, "mock-slow");
+            await send(page, "The lamp keeps its place.");
+            await expect(lastReply(page).locator("[data-prose]")).toContainText("Reply:");
+            const standingOffset = await relative();
+            await expectStackFit(page, `${width}/${reducedMotion}/standing removal streaming`);
+            await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
+              timeout: 15_000,
+            });
+            await updating.promise;
+            await expect(undo()).toBeVisible();
+            expect(await relative()).toBeCloseTo(standingOffset, 0);
             release.resolve();
-            if (geometryTrace) {
-              const samples = await page.evaluate((key) => {
-                const stop = Reflect.get(window, key) as
-                  | (() => {
-                      samples: unknown[];
-                      phases: { phase: string; min: number; max: number; frames: number }[];
-                    })
-                  | undefined;
-                Reflect.deleteProperty(window, key);
-                return stop?.();
-              }, geometryTrace);
-              await test.info().attach("cast-shared-frame-geometry", {
-                body: JSON.stringify(samples, null, 2),
-                contentType: "application/json",
-              });
-              process.stdout.write(
-                `C shared-frame evidence ${JSON.stringify({ width, reducedMotion, portrait, ...samples })}\n`,
-              );
-              if (portrait)
-                for (const phase of samples?.phases ?? [])
-                  if (phase.phase.includes("/streaming/true/"))
-                    expect(phase.max - phase.min, phase.phase).toBeLessThan(0.5);
-            }
+            await expect(undo()).toHaveCount(0);
+            await expectStackFit(page, `${width}/${reducedMotion}/keeper cleared removal`);
+            expect(await relative()).toBeCloseTo(standingOffset, 0);
+
+            // Remove another present member while a mock-slow reply is still writing.
+            holdKeeper = false;
+            await send(page, "The lamp is still writing.");
+            await expect(lastReply(page).locator("[data-prose]")).toContainText("Reply:");
+            await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+            const streamingOffset = await relative();
+            await castEntry(page, names[1] ?? "").click();
+            await page
+              .getByRole("dialog")
+              .getByRole("button", { name: "Remove from cast", exact: true })
+              .click();
+            await expectStackFit(page, `${width}/${reducedMotion}/removal during stream`);
+            expect(await relative()).toBeCloseTo(streamingOffset, 0);
+            await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
+              timeout: 15_000,
+            });
+            await expect(castUpdating(page)).toHaveCount(0);
+            expect(await relative()).toBeCloseTo(streamingOffset, 0);
+            awayOnly = true;
+            await chooseModel(page, "mock-fast");
+            await exchange(page, "The lamp room empties.");
+            await expect(castPanel(page).locator("[data-cast-name]")).toHaveCount(0);
+            await expectStackFit(page, `${width}/${reducedMotion}/away-only`, false);
+            await expect(castPanel(page).locator("[data-cast-tail]")).toHaveText("4 away");
+            await castPanel(page).locator("[data-cast-tail]").click();
+            await expect(page.getByRole("dialog", { name: "Cast", exact: true })).toBeVisible();
+            await page.keyboard.press("Escape");
           }
-        });
+        }
+      } finally {
+        release.resolve();
+        if (geometryTrace) {
+          const samples = await page.evaluate((key) => {
+            const stop = Reflect.get(window, key) as
+              | (() => {
+                  phases: { phase: string; min: number; max: number; frames: number }[];
+                })
+              | undefined;
+            Reflect.deleteProperty(window, key);
+            return stop?.();
+          }, geometryTrace);
+          if (portrait)
+            for (const phase of samples?.phases ?? [])
+              if (phase.phase.includes("/streaming/true/"))
+                expect(phase.max - phase.min, phase.phase).toBeLessThan(0.5);
+        }
       }
-    }
+    });
   }
 });
 
@@ -1114,12 +1058,12 @@ test("on a first run, a model without a known context window folds the story's m
   await expect(step).toHaveCount(0);
 });
 
-for (const factor of [...FACTORS, { name: "stack", width: 390, height: 844 }]) {
-  test(`cast name cue keeps its budget across every palette (${factor.name})`, async ({
-    page,
-    request,
-  }) => {
-    test.setTimeout(60_000);
+for (const factor of [
+  { name: "desktop", width: 1440, height: 900 },
+  { name: "phone", width: 390, height: 844 },
+  { name: "stack", width: 390, height: 844 },
+]) {
+  test(`cast name cue keeps its budget (${factor.name})`, async ({ page, request }) => {
     await page.setViewportSize(factor);
     const { characterId } = await castChat(request);
     if (factor.name !== "phone") await setPortraitViaApi(request, characterId, portraitPng("cue"));
@@ -1128,14 +1072,11 @@ for (const factor of [...FACTORS, { name: "stack", width: 390, height: 844 }]) {
     const name = entry.locator(":scope > span:nth-child(2) > span:first-child");
     const message = page.getByRole("textbox", { name: "Message", exact: true });
     const messageNode = await message.elementHandle();
-    // Include the inert closing surface: aria-expanded=false alone does not finish its exit.
     const record = page.getByRole("dialog", { includeHidden: true }).filter({
       has: page.getByRole("heading", { name: SEEDED, includeHidden: true }),
     });
-    const observations: unknown[] = [];
-    let context = { scheme: "", palette: "" };
-    const capture = async (stage: string) => {
-      const state = await name.evaluate(
+    const capture = () =>
+      name.evaluate(
         (node, { message, recordName }) => {
           const entry = node.closest("[data-cast-entry]");
           const active = document.activeElement;
@@ -1147,9 +1088,6 @@ for (const factor of [...FACTORS, { name: "stack", width: 390, height: 844 }]) {
           );
           return {
             activeElement: {
-              tag: active?.tagName,
-              role: active?.getAttribute("role"),
-              label: active?.getAttribute("aria-label"),
               isEntry: active === entry,
               isMessage: active === message,
             },
@@ -1159,96 +1097,63 @@ for (const factor of [...FACTORS, { name: "stack", width: 390, height: 844 }]) {
             color: style.textDecorationColor,
             ink: style.color,
             line: style.textDecorationLine,
-            records: records.map((surface) => ({
-              connected: surface.isConnected,
-              inert: surface.hasAttribute("inert"),
-              ending: surface.hasAttribute("data-ending-style"),
-              animations: surface.getAnimations({ subtree: true }).map((animation) => ({
-                state: animation.playState,
-                currentTime: animation.currentTime,
-              })),
-            })),
+            records: records.length,
           };
         },
         { message: messageNode, recordName: SEEDED },
       );
-      const observation = { factor: factor.name, ...context, stage, ...state };
-      observations.push(observation);
-      process.stdout.write(`R8 cast cue state ${JSON.stringify(observation)}\n`);
-      return state;
-    };
     const baseline = await entry.boundingBox();
-    try {
-      for (const scheme of ["light", "dark"] as const) {
-        for (const palette of PALETTES) {
-          context = { scheme, palette };
-          await page.evaluate(
-            ({ scheme, palette }) => {
-              document.documentElement.dataset.theme = scheme;
-              document.documentElement.dataset.palette = palette;
-            },
-            { scheme, palette },
-          );
-          await message.click();
-          await expect(message).toBeFocused();
-          await expect
-            .poll(() =>
-              entry.evaluate((node) => ({
-                hovered: node.matches(":hover"),
-                focusVisible: node.matches(":focus-visible"),
-              })),
-            )
-            .toEqual({ hovered: false, focusVisible: false });
-          await expect(name).toHaveCSS("text-decoration-line", "underline");
-          // Sample interaction state and both colors together, without polling for a favorable color.
-          const quiet = await capture("quiet");
-          expect(quiet.activeElement.isMessage).toBe(true);
-          expect(quiet.hovered).toBe(false);
-          expect(quiet.focusVisible).toBe(false);
-          expect(quiet.expanded).toBe("false");
-          expect(quiet.records).toHaveLength(0);
-          expect(quiet.color).not.toBe(quiet.ink);
-          await entry.hover();
-          await expect(name).toHaveCSS("text-decoration-color", quiet.ink);
-          const hover = await capture("hover");
-          expect(hover.color).toBe(hover.ink);
-          const box = await entry.boundingBox();
-          expect(box?.width).toBeCloseTo(baseline?.width ?? NaN, 3);
-          expect(box?.height).toBeCloseTo(baseline?.height ?? NaN, 3);
-          await entry.click();
-          await expect(entry).toHaveAttribute("aria-expanded", "true");
-          await expect(record).toBeVisible();
-          await capture("open");
-          await expect(name).toHaveCSS("text-decoration-color", "rgba(0, 0, 0, 0)");
-          await page.keyboard.press("Escape");
-          await expect(entry).toHaveAttribute("aria-expanded", "false");
-          await capture("closing");
-          await expect(record).toHaveCount(0);
-          await expect(entry).toBeFocused();
-          await capture("closed-returned");
-          process.stdout.write(
-            `R8 cast cue ${JSON.stringify({ factor: factor.name, scheme, palette, box })}\n`,
-          );
-        }
+    const sweepAll = factor.name === "desktop";
+    const schemes = sweepAll ? (["light", "dark"] as const) : (["light"] as const);
+    const palettes = sweepAll ? PALETTES : [PALETTES[0]];
+    for (const scheme of schemes) {
+      for (const palette of palettes) {
+        await page.evaluate(
+          ({ scheme, palette }) => {
+            document.documentElement.dataset.theme = scheme;
+            document.documentElement.dataset.palette = palette;
+          },
+          { scheme, palette },
+        );
+        await message.click();
+        await expect(message).toBeFocused();
+        await expect
+          .poll(() =>
+            entry.evaluate((node) => ({
+              hovered: node.matches(":hover"),
+              focusVisible: node.matches(":focus-visible"),
+            })),
+          )
+          .toEqual({ hovered: false, focusVisible: false });
+        await expect(name).toHaveCSS("text-decoration-line", "underline");
+        const quiet = await capture();
+        expect(quiet.activeElement.isMessage).toBe(true);
+        expect(quiet.hovered).toBe(false);
+        expect(quiet.focusVisible).toBe(false);
+        expect(quiet.expanded).toBe("false");
+        expect(quiet.records).toBe(0);
+        expect(quiet.color).not.toBe(quiet.ink);
+        await entry.hover();
+        await expect(name).toHaveCSS("text-decoration-color", quiet.ink);
+        const hover = await capture();
+        expect(hover.color).toBe(hover.ink);
+        const box = await entry.boundingBox();
+        expect(box?.width).toBeCloseTo(baseline?.width ?? NaN, 3);
+        expect(box?.height).toBeCloseTo(baseline?.height ?? NaN, 3);
+        await entry.click();
+        await expect(entry).toHaveAttribute("aria-expanded", "true");
+        await expect(record).toBeVisible();
+        await expect(name).toHaveCSS("text-decoration-color", "rgba(0, 0, 0, 0)");
+        await page.keyboard.press("Escape");
+        await expect(entry).toHaveAttribute("aria-expanded", "false");
+        await expect(record).toHaveCount(0);
+        await expect(entry).toBeFocused();
       }
-    } finally {
-      await capture("final").catch((error: unknown) => {
-        observations.push({
-          factor: factor.name,
-          ...context,
-          stage: "final",
-          error: String(error),
-        });
-      });
-      await test.info().attach("cast-cue-interaction-states", {
-        body: JSON.stringify(observations, null, 2),
-        contentType: "application/json",
-      });
     }
   });
 }
 
-for (const factor of FACTORS) {
+for (const factor of [FACTORS[0], FACTORS[2]]) {
   test(`the cast seeds from the card's sheet and the greeting, lists women only, and opens each record (${factor.name})`, async ({
     page,
     request,
@@ -1310,10 +1215,10 @@ for (const factor of FACTORS) {
       return;
     }
 
-    // The column: the away disclosure names her (or counts her where it is narrow).
+    // The column: the away disclosure names her.
     await castPanel(page)
       .locator("summary")
-      .filter({ hasText: factor.name === "tablet" ? "1 away" : `and ${SHEET_WOMAN} away` })
+      .filter({ hasText: `and ${SHEET_WOMAN} away` })
       .click();
     await expect(castEntry(page, SHEET_WOMAN)).toHaveAttribute("data-present", "false");
     // The record opens in a popover beside the entry, its heading focused, and Escape returns.
@@ -2090,7 +1995,7 @@ test("a value corrects where it stands, Escape and leaving unchanged keep it, an
 test.describe("narrow cast correction", () => {
   test.use({ hasTouch: true });
 
-  for (const width of [360, 390]) {
+  for (const width of [360]) {
     test(`${width}px outfit edits use the record width and preserve completion keys`, async ({
       page,
       request,

@@ -16,11 +16,16 @@ import {
 } from "./env.ts";
 import type { ScopeOptions } from "./mock-comfyui.ts";
 import {
+  type BatchScanResult,
+  compileGroups,
   dataDirContaining,
+  dataDirContainingGroups,
   filesContaining,
+  filesContainingGroups,
   holds,
   type Needle,
   needleList,
+  type PatternGroups,
   type ScanResult,
 } from "./scan.ts";
 import { appOrigin, expect, test, watchPageErrors, watchPolicyViolations } from "./test.ts";
@@ -85,17 +90,81 @@ export async function scanHop(
  */
 export const SCAN_POLL = { timeout: 30_000 };
 
+async function everyServerGroups(
+  groups: PatternGroups,
+  scan: (server: AppServer) => Promise<BatchScanResult>,
+): Promise<BatchScanResult> {
+  const results = await Promise.all(Object.values(APP_SERVERS).map(scan));
+  const hitsByKey: Record<string, string[]> = Object.fromEntries(
+    groups.map(({ key }) => [key, results.flatMap((result) => result.hitsByKey[key] ?? [])]),
+  );
+  return {
+    hitsByKey,
+    unreadable: results.flatMap((result) => result.unreadable),
+    scanned: results.reduce((total, result) => total + result.scanned, 0),
+    decrypted: results.reduce((total, result) => total + result.decrypted, 0),
+  };
+}
+
+async function scanHopGroups(hop: ServerHop, groups: PatternGroups): Promise<BatchScanResult> {
+  switch (hop) {
+    case "S-data":
+      return everyServerGroups(groups, (server) => dataDirContainingGroups(server.data, groups));
+    case "S-tmp":
+      return everyServerGroups(groups, (server) => filesContainingGroups(server.tmp, groups));
+    case "S-log":
+      return everyServerGroups(groups, async (server) => {
+        const hitsByKey: Record<string, string[]> = Object.fromEntries(
+          groups.map(({ key }) => [key, []]),
+        );
+        try {
+          const log = await readFile(server.log);
+          for (const { key, patterns } of groups) {
+            if (patterns.some((pattern) => log.includes(pattern))) hitsByKey[key]?.push(server.log);
+          }
+          return { hitsByKey, unreadable: [], scanned: 1, decrypted: 0 };
+        } catch {
+          return { hitsByKey, unreadable: [server.log], scanned: 0, decrypted: 0 };
+        }
+      });
+    case "S-home":
+      return everyServerGroups(groups, (server) => filesContainingGroups(server.home, groups));
+    case "S-repo":
+      return filesContainingGroups(root, groups, {
+        modifiedSince: Number(await readFile(RUN_STARTED, "utf8")),
+        skip: (path) => path.startsWith(E2E_DIR) || TEST_ARTIFACTS.test(path),
+      });
+  }
+}
+
 /**
  * The server hops holding `needle`, or any of several: content without the
  * canary marker, such as fragments of a re-encoded image or a kept card's
  * mark. Each hop must be readable. The needle stays in the caller's memory.
  */
 export async function serverHopsHolding(needle: Needle | readonly Needle[]): Promise<ServerHop[]> {
-  const found: ServerHop[] = [];
-  for (const hop of SERVER_HOPS) {
-    const scan = await scanHop(hop, needle);
+  return (await serverHopsHoldingMany({ needle })).needle;
+}
+
+/**
+ * Scans every server hop once for several named needle groups and returns
+ * the hops holding each group.
+ */
+export async function serverHopsHoldingMany<K extends string>(
+  needles: Record<K, Needle | readonly Needle[]>,
+): Promise<Record<K, ServerHop[]>> {
+  const groups = compileGroups(needles);
+  const found = Object.fromEntries(
+    Object.keys(needles).map((key) => [key, [] as ServerHop[]]),
+  ) as Record<K, ServerHop[]>;
+  const scans = await Promise.all(
+    SERVER_HOPS.map(async (hop) => [hop, await scanHopGroups(hop, groups)] as const),
+  );
+  for (const [hop, scan] of scans) {
     expect(scan.unreadable, `${hop} unverified`).toEqual([]);
-    if (scan.hits.length > 0) found.push(hop);
+    for (const key of Object.keys(needles) as K[]) {
+      if ((scan.hitsByKey[key]?.length ?? 0) > 0) found[key].push(hop);
+    }
   }
   return found;
 }

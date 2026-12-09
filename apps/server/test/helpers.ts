@@ -72,8 +72,8 @@ export function integrationHeaders(extra: Record<string, string> = {}): Record<s
 
 /** ComfyUI's cleanup and recovery waits, short enough for a test; the app's tests run on them. */
 export const QUICK_COMFYUI = {
-  timing: { pollMs: 20, retryMs: 10, followUpPollMs: 50 },
-  recoveryTiming: { statusPollMs: 20 },
+  timing: { pollMs: 5, retryMs: 2, followUpPollMs: 10 },
+  recoveryTiming: { statusPollMs: 5, admissionRetryMinMs: 2 },
 } satisfies NonNullable<AppDeps["comfyuiTiming"]>;
 
 /** The bundled workflows with no variable set, as a server without either starts. */
@@ -173,14 +173,19 @@ export function promptPart(parts: Record<string, unknown>[]): InspectedPrompt {
   );
 }
 
+let cachedPortrait: Promise<Portrait> | undefined;
+
 /** A small stored portrait of one colour, with its medium and thumbnail, as the image pipeline keeps it. */
-export async function samplePortrait(): Promise<Portrait> {
-  const image = sharp({ create: { width: 20, height: 30, channels: 3, background: "#406080" } });
-  return {
-    png: new Uint8Array(await image.clone().png().toBuffer()),
-    medium: new Uint8Array(await image.clone().webp({ lossless: true }).toBuffer()),
-    thumb: new Uint8Array(await image.clone().webp().toBuffer()),
-    width: 20,
-    height: 30,
-  };
+export function samplePortrait(): Promise<Portrait> {
+  cachedPortrait ??= (async () => {
+    const image = sharp({ create: { width: 20, height: 30, channels: 3, background: "#406080" } });
+    return {
+      png: new Uint8Array(await image.clone().png().toBuffer()),
+      medium: new Uint8Array(await image.clone().webp({ lossless: true }).toBuffer()),
+      thumb: new Uint8Array(await image.clone().webp().toBuffer()),
+      width: 20,
+      height: 30,
+    };
+  })();
+  return cachedPortrait;
 }

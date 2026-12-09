@@ -22,6 +22,8 @@ export const UPSTREAM_PORT = PORT_BASE + 1;
 export const RESTART_PORT = PORT_BASE + 2;
 /** The mock ComfyUI (e2e/support/mock-comfyui.ts). */
 export const COMFYUI_PORT = PORT_BASE + 5;
+/** Dedicated mock ComfyUI for the serial project so large art batches never block parallel specs. */
+export const SERIAL_COMFYUI_PORT = PORT_BASE + 7;
 export const E2E_PROXY_KEY = "e2e-proxy-key-0123456789abcdef0123456789";
 /** Atelier's key, which opens the image card route only (apps/server/src/boundary.ts). */
 export const E2E_INTEGRATION_KEY = "e2e-integration-key-0123456789abcdef01234";
@@ -91,7 +93,7 @@ export const serverEnv = (server: AppServer): Record<string, string> => ({
   EPHEMERA_STARTER_CHARACTER: "off",
   /** A synthetic second workflow beside the bundled ones (e2e/support/workflows/). */
   EPHEMERA_WORKFLOWS_DIR: new URL("./workflows", import.meta.url).pathname,
-  COMFYUI_ALLOWED_ORIGINS: `http://${DEFAULT_HOST}:${COMFYUI_PORT}`,
+  COMFYUI_ALLOWED_ORIGINS: `http://${DEFAULT_HOST}:${COMFYUI_PORT},http://${DEFAULT_HOST}:${SERIAL_COMFYUI_PORT}`,
 });
 /** The server e2e/creator-retention.spec.ts starts and kills on its own. */
 export const CREATOR_RESTART = appServer(PORT_BASE + 6, `${E2E_DIR}creator-restart/`);

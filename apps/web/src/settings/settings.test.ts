@@ -119,7 +119,7 @@ describe("a change made before the settings loaded", () => {
   it("does not hide the server's settings: they load, and the change is laid over them", async () => {
     queryClient.removeQueries({ queryKey: settingsQuery.queryKey });
     vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
-    await queryClient.query(settingsQuery).catch(noop);
+    await queryClient.query({ ...settingsQuery, retry: false }).catch(noop);
     expect(queryClient.getQueryState(settingsQuery.queryKey)?.status).toBe("error");
 
     const served = {

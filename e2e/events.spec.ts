@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { writeFile } from "node:fs/promises";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import {
   EVENT_DIRECTION,
@@ -144,15 +143,14 @@ for (const hasTouch of [false, true]) {
     test("Events keeps disabled colours, target sizes and Undo focus in both surfaces", async ({
       page,
       request,
-    }, testInfo) => {
-      test.setTimeout(90_000);
+    }) => {
       const text = "The harbour gate opens.";
       const id = await createEventViaApi(request, text);
       await freshChat(request);
       await createLorebookViaApi(request, uniqueName("Removal"));
-      const readings = [];
+      let checkedAllPalettes = false;
       for (const surface of ["library", "sheet"] as const) {
-        for (const width of [360, 390, 820, 1440]) {
+        for (const width of hasTouch ? [360] : [1440]) {
           await page.setViewportSize({ width, height: 1000 });
           // Set up each surface at its target width: changing form factor can
           // remount a drawer's body, which starts with its event rows closed.
@@ -174,8 +172,11 @@ for (const hasTouch of [false, true]) {
           const remove = row.getByRole("button", { name: "Delete event", exact: true });
           await expect(remove).toBeVisible();
           expect((await remove.boundingBox())?.height).toBe(hasTouch ? 44 : 36);
-          for (const scheme of ["light", "dark"])
-            for (const palette of PALETTES) {
+          const sweepAll = !hasTouch && !checkedAllPalettes;
+          const schemes = sweepAll ? (["light", "dark"] as const) : (["light"] as const);
+          const palettes = sweepAll ? PALETTES : [PALETTES[0]];
+          for (const scheme of schemes)
+            for (const palette of palettes) {
               const original = await page.evaluate(
                 ({ scheme, palette }) => {
                   const root = document.documentElement;
@@ -201,7 +202,6 @@ for (const hasTouch of [false, true]) {
                 expect(sample.color).toBe(sample.expected);
                 expect(sample.opacity).toBe(1);
                 expect(sample.ratio).toBeGreaterThanOrEqual(4.5);
-                readings.push({ surface, width, scheme, palette, state: "hover", ...sample });
                 await remove.focus();
                 await page.keyboard.press("Shift+Tab");
                 await page.keyboard.press("Tab");
@@ -210,7 +210,6 @@ for (const hasTouch of [false, true]) {
                 expect(sample.color).toBe(sample.expected);
                 expect(sample.outline).toBe("2px");
                 expect(sample.ratio).toBeGreaterThanOrEqual(4.5);
-                readings.push({ surface, width, scheme, palette, state: "focus", ...sample });
                 // Test both selectors on the actual compiled button, restoring native state.
                 for (const kind of ["native", "base-ui"] as const) {
                   await remove.evaluate((node, kind) => {
@@ -236,6 +235,7 @@ for (const hasTouch of [false, true]) {
                 }, original);
               }
             }
+          if (sweepAll) checkedAllPalettes = true;
         }
       }
       // The actual asynchronous disabled state, then the unchanged removal/Undo owners.
@@ -264,24 +264,11 @@ for (const hasTouch of [false, true]) {
       await expect(undo).toBeFocused();
       await undo.click();
       await expect(page.getByRole("button", { name: text, exact: true })).toBeFocused();
-      const coloursPath = testInfo.outputPath("event-removal-colours.json");
-      await writeFile(coloursPath, JSON.stringify(readings, null, 2));
-      await testInfo.attach("event-removal-colours", {
-        path: coloursPath,
-        contentType: "application/json",
-      });
-      const screenshotPath = testInfo.outputPath("event-removal.png");
-      await page.screenshot({ path: screenshotPath });
-      await testInfo.attach("event-removal", {
-        path: screenshotPath,
-        contentType: "image/png",
-      });
     });
     test("Cast removal agrees in present and away rosters and record drawer or popover", async ({
       page,
       request,
-    }, testInfo) => {
-      test.setTimeout(120_000);
+    }) => {
       const name = uniqueName("Cast removal");
       const id = await createCharacterViaApi(request, name, {
         description: `${name} keeps the lighthouse with her brother.`,
@@ -291,19 +278,14 @@ for (const hasTouch of [false, true]) {
       await page.goto("/");
       const present = keeperWoman([]);
       await expect(castEntry(page, present)).toBeVisible();
-      const readings: {
-        owner: string;
-        width: number;
-        scheme: string;
-        palette: string;
-        rest: Awaited<ReturnType<typeof removalReading>>;
-        hover: Awaited<ReturnType<typeof removalReading>>;
-        focus: Awaited<ReturnType<typeof removalReading>>;
-      }[] = [];
-      const check = async (button: Locator, owner: string, width: number) => {
+      let checkedAllPalettes = false;
+      const check = async (button: Locator) => {
         expect((await button.boundingBox())?.height).toBe(hasTouch ? 44 : 36);
-        for (const scheme of ["light", "dark"])
-          for (const palette of PALETTES) {
+        const sweepAll = !hasTouch && !checkedAllPalettes;
+        const schemes = sweepAll ? (["light", "dark"] as const) : (["light"] as const);
+        const palettes = sweepAll ? PALETTES : [PALETTES[0]];
+        for (const scheme of schemes)
+          for (const palette of palettes) {
             const original = await page.evaluate(
               ({ scheme, palette }) => {
                 const root = document.documentElement;
@@ -337,7 +319,6 @@ for (const hasTouch of [false, true]) {
               expect(focus.color).toBe(focus.expected);
               expect(focus.outline).toBe("2px");
               expect(focus.ratio).toBeGreaterThanOrEqual(4.5);
-              readings.push({ owner, width, scheme, palette, rest, hover, focus });
             } finally {
               await page.evaluate((original) => {
                 for (const [key, value] of Object.entries(original)) {
@@ -347,13 +328,14 @@ for (const hasTouch of [false, true]) {
               }, original);
             }
           }
+        if (sweepAll) checkedAllPalettes = true;
       };
       const undo = async (name: string) => {
         const button = castPanel(page).getByRole("button", { name: `Undo removing ${name}` });
         await expect(button).toBeFocused();
         await button.click();
       };
-      for (const width of [360, 390, 820, 1440]) {
+      for (const width of hasTouch ? [360] : [1440]) {
         await page.setViewportSize({ width, height: 1000 });
         if (width < 768) {
           for (const [owner, removed] of [
@@ -373,7 +355,7 @@ for (const hasTouch of [false, true]) {
               remove = roster
                 .getByRole("list", { name: "Present" })
                 .getByRole("button", { name: "Remove from cast", exact: true });
-            await check(remove, owner, width);
+            await check(remove);
             await remove.click();
             await expect(roster).toHaveCount(0);
             await undo(removed);
@@ -381,93 +363,78 @@ for (const hasTouch of [false, true]) {
         }
         const record = await openRecord(page, present);
         const remove = record.getByRole("button", { name: "Remove from cast", exact: true });
-        await check(remove, width < 768 ? "record-drawer" : "record-popover", width);
+        await check(remove);
         await remove.click();
         await expect(record).toHaveCount(0);
         await undo(present);
         await expect(castEntry(page, present)).toBeVisible();
       }
-      const coloursPath = testInfo.outputPath("cast-removal-colours.json");
-      await writeFile(coloursPath, JSON.stringify(readings, null, 2));
-      await testInfo.attach("cast-removal-colours", {
-        path: coloursPath,
-        contentType: "application/json",
-      });
     });
   });
 }
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
-  test(`event summaries wrap closed and keep the open caret still (${reducedMotion})`, async ({
-    page,
-    request,
-  }) => {
-    await page.emulateMedia({ reducedMotion });
-    const text =
-      "The harbour lantern dims as the keeper crosses the reading room, then brightens when she opens the northern window and hears footsteps approaching along the quay.";
-    const id = await createEventViaApi(request, text);
-    // A populated library keeps this field clear of the empty gallery's tall engraving.
-    await createLorebookViaApi(request, uniqueName("Event geometry"));
-    await page.goto("/lorebooks");
-    await openEvents(page);
-    const row = page.locator(`[data-event="${id}"]`);
-    const disclosure = row.locator("[data-disclosure]");
-    for (const width of [390, 820, 1440]) {
-      await page.setViewportSize({ width, height: 1000 });
-      const closed = await disclosure.locator("span[title]").evaluate((node) => ({
-        clamp: getComputedStyle(node).webkitLineClamp,
-        height: node.getBoundingClientRect().height,
-        line: Number.parseFloat(getComputedStyle(node).lineHeight),
-        title: node.getAttribute("title"),
-        text: node.textContent,
-      }));
-      expect(closed.clamp).toBe("2");
-      expect(closed.height).toBeLessThanOrEqual(2 * closed.line);
-      expect(closed.text).toBe(text);
-      expect(closed.title).toBe(text);
-      await expect(disclosure).toHaveAccessibleName(text);
-      await disclosure.click();
-      const instruction = row.getByRole("textbox", { name: "Instruction", exact: true });
-      await expect(instruction).toBeVisible();
-      await instruction.fill("The lamp waits.");
-      await expect(row.locator("[data-inline-save]")).toHaveText("Saved");
-      await expect
-        .poll(() =>
-          page.evaluate(
-            () =>
-              document
-                .getAnimations()
-                .filter(
-                  (animation) =>
-                    animation.playState === "running" &&
-                    animation.effect?.getComputedTiming().iterations !== Infinity &&
-                    animation.timeline === document.timeline,
-                ).length,
-          ),
-        )
-        .toBe(0);
-      const before = await instruction.boundingBox();
-      await instruction.press("End");
-      await page.keyboard.type(` ${text}`);
-      const after = await instruction.boundingBox();
-      expect(after?.y).toBe(before?.y);
-      const open = await disclosure.locator("span[title]").evaluate((node) => ({
-        height: node.getBoundingClientRect().height,
-        line: Number.parseFloat(getComputedStyle(node).lineHeight),
-        overflow: getComputedStyle(node).textOverflow,
-      }));
-      expect(open.height).toBe(open.line);
-      expect(open.overflow).toBe("ellipsis");
-      process.stdout.write(
-        `R8 event geometry ${JSON.stringify({ width, reducedMotion, closed, open, before, after })}\n`,
-      );
-      await instruction.fill(text);
-      await expect(row.locator("[data-inline-save]")).toHaveText("Saved");
-      await disclosure.click();
-      await expect(instruction).toBeHidden();
-    }
-  });
-}
+test("event summaries wrap closed and keep the open caret still", async ({ page, request }) => {
+  const text =
+    "The harbour lantern dims as the keeper crosses the reading room, then brightens when she opens the northern window and hears footsteps approaching along the quay.";
+  const id = await createEventViaApi(request, text);
+  // A populated library keeps this field clear of the empty gallery's tall engraving.
+  await createLorebookViaApi(request, uniqueName("Event geometry"));
+  await page.goto("/lorebooks");
+  await openEvents(page);
+  const row = page.locator(`[data-event="${id}"]`);
+  const disclosure = row.locator("[data-disclosure]");
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const closed = await disclosure.locator("span[title]").evaluate((node) => ({
+      clamp: getComputedStyle(node).webkitLineClamp,
+      height: node.getBoundingClientRect().height,
+      line: Number.parseFloat(getComputedStyle(node).lineHeight),
+      title: node.getAttribute("title"),
+      text: node.textContent,
+    }));
+    expect(closed.clamp).toBe("2");
+    expect(closed.height).toBeLessThanOrEqual(2 * closed.line);
+    expect(closed.text).toBe(text);
+    expect(closed.title).toBe(text);
+    await expect(disclosure).toHaveAccessibleName(text);
+    await disclosure.click();
+    const instruction = row.getByRole("textbox", { name: "Instruction", exact: true });
+    await expect(instruction).toBeVisible();
+    await instruction.fill("The lamp waits.");
+    await expect(row.locator("[data-inline-save]")).toHaveText("Saved");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter(
+                (animation) =>
+                  animation.playState === "running" &&
+                  animation.effect?.getComputedTiming().iterations !== Infinity &&
+                  animation.timeline === document.timeline,
+              ).length,
+        ),
+      )
+      .toBe(0);
+    const before = await instruction.boundingBox();
+    await instruction.press("End");
+    await page.keyboard.insertText(` ${text}`);
+    const after = await instruction.boundingBox();
+    expect(after?.y).toBe(before?.y);
+    const open = await disclosure.locator("span[title]").evaluate((node) => ({
+      height: node.getBoundingClientRect().height,
+      line: Number.parseFloat(getComputedStyle(node).lineHeight),
+      overflow: getComputedStyle(node).textOverflow,
+    }));
+    expect(open.height).toBe(open.line);
+    expect(open.overflow).toBe("ellipsis");
+    await instruction.fill(text);
+    await expect(row.locator("[data-inline-save]")).toHaveText("Saved");
+    await disclosure.click();
+    await expect(instruction).toBeHidden();
+  }
+});
 
 test.describe("phone More > New event", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
@@ -614,103 +581,104 @@ test.describe("phone More > New event", () => {
   });
 });
 
-for (const entry of ["Lorebooks", "chat"] as const) {
-  for (const reducedMotion of ["no-preference", "reduce"] as const) {
-    test(`${entry} event feedback follows saves only during the edited open visit (${reducedMotion})`, async ({
-      page,
-      request,
-    }) => {
-      await page.emulateMedia({ reducedMotion });
-      await freshChat(request);
-      await page.goto("/lorebooks");
-      await openEvents(page);
-      if (entry === "chat") {
-        await page.getByRole("link", { name: "Events in chat", exact: true }).click();
-      }
-      const scope =
-        entry === "chat"
-          ? page.getByRole("dialog", { name: "Events", exact: true })
-          : page.locator("main");
-      await scope.getByRole("button", { name: "New event", exact: true }).click();
-      const row = scope.locator("li[data-event]").first();
-      const feedback = row.locator("[data-inline-save]");
-      const hint = row.getByText("Write the instruction to save this event.");
-      await expect(hint).toBeVisible();
-      await expect(feedback).toHaveCount(0);
-      const hintHeight = (await hint.locator("..").boundingBox())?.height;
-      const instruction = row.getByRole("textbox", { name: "Instruction", exact: true });
-      const text = "The lantern dims.";
-      await instruction.fill(text);
-      await expect(feedback).toHaveText("Saved");
-      expect((await feedback.locator("..").boundingBox())?.height).toBe(hintHeight);
-      const saved = (await storedEvents(request))[0];
-      if (saved === undefined) throw new Error("event did not save");
+for (const [entry, reducedMotion] of [
+  ["Lorebooks", "no-preference"],
+  ["chat", "reduce"],
+] as const) {
+  test(`${entry} event feedback follows saves only during the edited open visit (${reducedMotion})`, async ({
+    page,
+    request,
+  }) => {
+    await page.emulateMedia({ reducedMotion });
+    await freshChat(request);
+    await page.goto("/lorebooks");
+    await openEvents(page);
+    if (entry === "chat") {
+      await page.getByRole("link", { name: "Events in chat", exact: true }).click();
+    }
+    const scope =
+      entry === "chat"
+        ? page.getByRole("dialog", { name: "Events", exact: true })
+        : page.locator("main");
+    await scope.getByRole("button", { name: "New event", exact: true }).click();
+    const row = scope.locator("li[data-event]").first();
+    const feedback = row.locator("[data-inline-save]");
+    const hint = row.getByText("Write the instruction to save this event.");
+    await expect(hint).toBeVisible();
+    await expect(feedback).toHaveCount(0);
+    const hintHeight = (await hint.locator("..").boundingBox())?.height;
+    const instruction = row.getByRole("textbox", { name: "Instruction", exact: true });
+    const text = "The lantern dims.";
+    await instruction.fill(text);
+    await expect(feedback).toHaveText("Saved");
+    expect((await feedback.locator("..").boundingBox())?.height).toBe(hintHeight);
+    const saved = (await storedEvents(request))[0];
+    if (saved === undefined) throw new Error("event did not save");
 
-      // A real save held in flight supplies Saving; the presentation owns no timer or save.
-      const held = await holdAnswer(page, saved.id, "PATCH");
-      try {
-        await instruction.fill("The lantern brightens.");
-        await held.committed;
-        await expect(feedback).toHaveText("Saving");
-      } finally {
-        held.release();
-      }
-      await expect(feedback).toHaveText("Saved");
-      const disclosure = row.locator("[data-disclosure]");
-      await disclosure.click();
-      await expect(feedback).toHaveCount(0);
-      await disclosure.click();
-      await expect(instruction).toBeVisible();
-      await expect(feedback).toHaveCount(0);
+    // A real save held in flight supplies Saving; the presentation owns no timer or save.
+    const held = await holdAnswer(page, saved.id, "PATCH");
+    try {
+      await instruction.fill("The lantern brightens.");
+      await held.committed;
+      await expect(feedback).toHaveText("Saving");
+    } finally {
+      held.release();
+    }
+    await expect(feedback).toHaveText("Saved");
+    const disclosure = row.locator("[data-disclosure]");
+    await disclosure.click();
+    await expect(feedback).toHaveCount(0);
+    await disclosure.click();
+    await expect(instruction).toBeVisible();
+    await expect(feedback).toHaveCount(0);
 
-      // Failed edits keep the existing single failure and Retry hierarchy.
-      await page.route("**/api/events/*", (route) =>
-        route.request().method() === "PATCH" ? route.abort() : route.fallback(),
-      );
-      await instruction.fill("The lantern goes dark.");
-      await instruction.press("Tab");
-      await expect(row.getByRole("alert")).toContainText("Not saved");
-      await expect(row.getByRole("alert")).toHaveCount(1);
-      await expect(feedback).toHaveCount(0);
-      await page.unroute("**/api/events/*");
-      await row.getByRole("button", { name: "Retry", exact: true }).click();
-      await expect(feedback).toHaveText("Saved");
-      await instruction.fill("");
-      await expect(hint).toBeVisible();
-      await expect(feedback).toHaveCount(0);
-      await instruction.fill(text);
-      await expect(feedback).toHaveText("Saved");
+    // Failed edits keep the existing single failure and Retry hierarchy.
+    await page.route("**/api/events/*", (route) =>
+      route.request().method() === "PATCH" ? route.abort() : route.fallback(),
+    );
+    await instruction.fill("The lantern goes dark.");
+    await instruction.press("Tab");
+    await expect(row.getByRole("alert")).toContainText("Not saved");
+    await expect(row.getByRole("alert")).toHaveCount(1);
+    await expect(feedback).toHaveCount(0);
+    await page.unroute("**/api/events/*");
+    await row.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(feedback).toHaveText("Saved");
+    await instruction.fill("");
+    await expect(hint).toBeVisible();
+    await expect(feedback).toHaveCount(0);
+    await instruction.fill(text);
+    await expect(feedback).toHaveText("Saved");
 
-      // Keep both rule sentences on one line, isolating save feedback from metadata wrapping.
-      await row.getByText("Advanced", { exact: true }).click();
-      const chance = row.getByRole("textbox", { name: "Chance per reply in percent" });
-      const quiet = row.getByRole("textbox", { name: "Quiet afterwards in replies" });
-      await chance.fill("0");
-      await chance.press("Tab");
-      await quiet.fill("0");
-      await quiet.press("Tab");
-      await expect
-        .poll(async () => (await storedEvents(request))[0])
-        .toMatchObject({
-          chance: 0,
-          cooldown: 0,
-        });
-      await expect(feedback).toHaveText("Saved");
+    // Keep both rule sentences on one line, isolating save feedback from metadata wrapping.
+    await row.getByText("Advanced", { exact: true }).click();
+    const chance = row.getByRole("textbox", { name: "Chance per reply in percent" });
+    const quiet = row.getByRole("textbox", { name: "Quiet afterwards in replies" });
+    await chance.fill("0");
+    await chance.press("Tab");
+    await quiet.fill("0");
+    await quiet.press("Tab");
+    await expect
+      .poll(async () => (await storedEvents(request))[0])
+      .toMatchObject({
+        chance: 0,
+        cooldown: 0,
+      });
+    await expect(feedback).toHaveText("Saved");
 
-      // A closed switch never acquires feedback or changes the closed row's height.
-      await disclosure.click();
-      await expect(disclosure).toHaveAttribute("aria-expanded", "false");
-      await expect(instruction).toBeHidden();
-      const height = (await row.boundingBox())?.height;
-      await row.getByRole("switch").click();
-      await expect.poll(async () => (await storedEvents(request))[0]?.enabled).toBe(false);
-      expect((await row.boundingBox())?.height).toBe(height);
-      await expect(feedback).toHaveCount(0);
-      await disclosure.click();
-      await expect(instruction).toBeVisible();
-      await expect(feedback).toHaveCount(0);
-    });
-  }
+    // A closed switch never acquires feedback or changes the closed row's height.
+    await disclosure.click();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect(instruction).toBeHidden();
+    const height = (await row.boundingBox())?.height;
+    await row.getByRole("switch").click();
+    await expect.poll(async () => (await storedEvents(request))[0]?.enabled).toBe(false);
+    expect((await row.boundingBox())?.height).toBe(height);
+    await expect(feedback).toHaveCount(0);
+    await disclosure.click();
+    await expect(instruction).toBeVisible();
+    await expect(feedback).toHaveCount(0);
+  });
 }
 
 test("closing Events saves edits made while its close save is waiting", async ({

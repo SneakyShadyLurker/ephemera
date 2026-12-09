@@ -8,8 +8,7 @@ import {
   MATRIX_ROWS,
   type RowLabel,
   recordClass,
-  type ServerHop,
-  serverHopsHolding,
+  serverHopsHoldingMany,
 } from "./support/retention.ts";
 import { FRAGMENT_OFFSETS, holds, imageFragments } from "./support/scan.ts";
 import { appOrigin, expect, test } from "./support/test.ts";
@@ -49,16 +48,15 @@ function rowContent(label: RowLabel, keep?: string) {
   return { base, notes, direction, source, png: noisyPortraitPng(source) };
 }
 
-/** The server hops holding any fragment of the JPEG the server sent upstream for the row. */
-async function imageHops(notesMark: string): Promise<ServerHop[]> {
+/** Fragments of the JPEG the server sent upstream for the row. */
+async function upstreamImageFragments(notesMark: string): Promise<Buffer[]> {
   const [record] = await upstreamRecords(notesMark);
   const url = record?.imageData ?? "";
   expect(url).toMatch(/^data:image\/jpeg;base64,/);
   const jpeg = Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
-  const fragments = await imageFragments(jpeg, FRAGMENT_OFFSETS.jpeg, {
+  return imageFragments(jpeg, FRAGMENT_OFFSETS.jpeg, {
     "sent.json": JSON.stringify({ image_url: { url } }),
   });
-  return serverHopsHolding(fragments);
 }
 
 /** The PNG portrait the server builds from the row's upload, rebuilt here by the same pipeline. */
@@ -68,11 +66,13 @@ async function normalizedPortrait(content: { png: Buffer }): Promise<Buffer> {
 
 /** A request that kept no character left neither draft of its image on any server hop. */
 async function expectNoImageDrafts(content: { base: string; png: Buffer }) {
-  // The model's JPEG copy, as the upstream received it.
-  expect(await imageHops(mark(content.base, "desc"))).toEqual([]);
-  // The re-encoded PNG portrait the JPEG was made from.
-  const png = await normalizedPortrait(content);
-  expect(await serverHopsHolding(await imageFragments(png, FRAGMENT_OFFSETS.png))).toEqual([]);
+  const [jpeg, png] = await Promise.all([
+    upstreamImageFragments(mark(content.base, "desc")),
+    normalizedPortrait(content).then((bytes) => imageFragments(bytes, FRAGMENT_OFFSETS.png)),
+  ]);
+  const hops = await serverHopsHoldingMany({ jpeg, png });
+  expect(hops.jpeg).toEqual([]);
+  expect(hops.png).toEqual([]);
 }
 
 /** Posts an image card request as Atelier's server does: multipart, its own key, its Authelia user and Origin. */
@@ -162,14 +162,22 @@ imageCardRow("icok", async ({ request, user }) => {
   // Re-encoding dropped the upload's text chunk: the stored image holds no canary of it.
   expect(holds(png, content.source)).toBe(false);
   // The kept portrait and card are character data now, in the database only; the notes and direction nowhere.
-  expect(await serverHopsHolding(await imageFragments(png, FRAGMENT_OFFSETS.png))).toEqual([
-    "S-data",
+  const [pngFrags, jpegFrags] = await Promise.all([
+    imageFragments(png, FRAGMENT_OFFSETS.png),
+    upstreamImageFragments(mark(content.base, "desc")),
   ]);
-  // The model's JPEG copy was a draft: it persisted nowhere.
-  expect(await imageHops(mark(content.base, "desc"))).toEqual([]);
-  expect(await serverHopsHolding(keep)).toEqual(["S-data"]);
-  expect(await serverHopsHolding(mark(keep, "keep"))).toEqual([]);
-  expect(await serverHopsHolding(mark(content.base, "steer"))).toEqual([]);
+  const hops = await serverHopsHoldingMany({
+    png: pngFrags,
+    jpeg: jpegFrags,
+    keep,
+    keepMark: mark(keep, "keep"),
+    steer: mark(content.base, "steer"),
+  });
+  expect(hops.png).toEqual(["S-data"]);
+  expect(hops.jpeg).toEqual([]);
+  expect(hops.keep).toEqual(["S-data"]);
+  expect(hops.keepMark).toEqual([]);
+  expect(hops.steer).toEqual([]);
 });
 
 /** A row whose request ends in `code` without a character; `model` answers each attempt. */

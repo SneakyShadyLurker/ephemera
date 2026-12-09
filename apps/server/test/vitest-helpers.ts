@@ -4,11 +4,11 @@
  */
 import { expect, vi } from "vitest";
 
-/** Waits until `condition` holds: up to 2 s, checked every 10 ms; a timeout names the condition. */
+/** Waits until `condition` holds: up to 2 s, checked every 2 ms; a timeout names the condition. */
 export const until = (condition: () => boolean) =>
   vi.waitFor(() => expect(condition(), String(condition)).toBe(true), {
     timeout: 2_000,
-    interval: 10,
+    interval: 2,
   });
 
 /** Silences every console method for the test; the spies record what was written. */

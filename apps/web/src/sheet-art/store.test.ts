@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamArt } from "../creator/art-slice.ts";
 import type { PortraitResult } from "../portraits/queries.ts";
 import { SignedOut } from "../signin/signin.ts";
-import { tick } from "../testing.ts";
+import { tick, waitFor } from "../testing.ts";
 import { createSheetArtStore, type SheetArtBinding, type SheetArtCard } from "./store.ts";
 
 /** Streams the test drives by hand; `push`/`finish` target the latest call. */
@@ -121,12 +121,12 @@ function bind(id = ID, card: Partial<SheetArtCard> = {}) {
 async function paint(context: ReturnType<typeof setup>) {
   const calls = context.art.calls.length;
   context.store.getState().requestArt();
-  await vi.waitFor(() => expect(context.art.calls).toHaveLength(calls + 1));
+  await waitFor(() => expect(context.art.calls).toHaveLength(calls + 1));
   for (let index = 0; index < 4; index++)
     context.art.push({ type: "image", index, png: PORTRAIT(index) });
   context.art.push({ type: "done" });
   context.art.finish();
-  await vi.waitFor(() => expect(context.store.getState().art?.status).toBe("complete"));
+  await waitFor(() => expect(context.store.getState().art?.status).toBe("complete"));
 }
 
 afterEach(() => {
@@ -179,7 +179,7 @@ describe("the sheet-art store", () => {
     const context = setup();
     context.store.getState().open(bind().binding);
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).toEqual({
       kind: "scenario",
       model: "vision",
@@ -197,7 +197,7 @@ describe("the sheet-art store", () => {
     const context = setup({ imagePrompt: "text" });
     context.store.getState().open(bind().binding);
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).toMatchObject({ model: "text" });
     expect(context.art.calls[0]?.request).not.toHaveProperty("reference");
   });
@@ -209,20 +209,20 @@ describe("the sheet-art store", () => {
     // The owner's choice survives a change of model.
     context.store.getState().setArtModel("vision");
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).not.toHaveProperty("reference");
     context.store.getState().stopArt();
 
     const text = setup({ saved: "text" });
     text.store.getState().open(bind().binding);
     text.store.getState().requestArt();
-    await vi.waitFor(() => expect(text.art.calls).toHaveLength(1));
+    await waitFor(() => expect(text.art.calls).toHaveLength(1));
     expect(text.art.calls[0]?.request).not.toHaveProperty("reference");
 
     const none = setup();
     none.store.getState().open(bind(ID, { portrait: null }).binding);
     none.store.getState().requestArt();
-    await vi.waitFor(() => expect(none.art.calls).toHaveLength(1));
+    await waitFor(() => expect(none.art.calls).toHaveLength(1));
     expect(none.art.calls[0]?.request).not.toHaveProperty("reference");
   });
 
@@ -231,7 +231,7 @@ describe("the sheet-art store", () => {
     context.store.getState().open(bind().binding);
     context.store.getState().setArtModel("vision");
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).toMatchObject({
       model: "vision",
       reference: { characterId: ID },
@@ -298,7 +298,7 @@ describe("the sheet-art store", () => {
     });
     context.store.getState().open(bind().binding);
     context.store.getState().requestArt();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState()).toMatchObject({
         artPending: true,
         art: { status: "waiting" },
@@ -337,7 +337,7 @@ describe("the sheet-art store", () => {
     });
     expect(context.store.getState().images).toHaveLength(4);
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     expect(context.art.calls[1]?.request).toMatchObject({
       source: savedCardArtSource(
         "scenario",
@@ -361,7 +361,7 @@ describe("the sheet-art store", () => {
     const context = setup();
     context.store.getState().open(bind().binding);
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     const batch = context.art.calls[0];
     context.store.getState().clear();
     for (let index = 0; index < 4; index++)
@@ -450,7 +450,7 @@ describe("the sheet-art store", () => {
       usePending: true,
     });
     context.store.getState().resumeUse();
-    await vi.waitFor(() => expect(portraits).toEqual([7]));
+    await waitFor(() => expect(portraits).toEqual([7]));
     context.store.getState().resumeUse();
     await tick();
     expect(context.uploads).toHaveLength(2);
@@ -471,7 +471,7 @@ describe("the sheet-art store", () => {
     expect(context.store.getState().selected).toBe(1);
     expect(context.art.calls).toHaveLength(1);
     context.store.getState().resumeUse();
-    await vi.waitFor(() => expect(portraits).toEqual([7]));
+    await waitFor(() => expect(portraits).toEqual([7]));
     expect(context.uploads.map((upload) => upload.bytes)).toEqual([9, 9]);
   });
 });

@@ -191,8 +191,7 @@ describe("the real-card check", () => {
       ]);
       return { output: out + err, code };
     };
-    const good = await run(clean);
-    const bad = await run(mixed);
+    const [good, bad] = await Promise.all([run(clean), run(mixed)]);
     expect(good.code).toBe(0);
     expect(bad.code).toBe(1);
     for (const { output } of [good, bad]) {

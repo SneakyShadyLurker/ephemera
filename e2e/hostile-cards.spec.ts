@@ -148,6 +148,7 @@ test("malformed, oversized and disguised card files are refused with a reason", 
 
 test("a card whose image inflates to 300 MB imports without inflating it", async ({ page }) => {
   const name = uniqueName("Bomb");
+  await page.goto("/characters");
   const started = Date.now();
   await importCards(page, [
     {

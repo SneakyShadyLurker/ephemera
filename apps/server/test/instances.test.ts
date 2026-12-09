@@ -371,7 +371,7 @@ describe("instance registry", () => {
     counted.hold();
     alice.stores.characters.create(blankCard("A"));
     const flushes = [alice.flushIfDirty()];
-    await vi.waitFor(() => expect(counted.state.calls).toBe(2));
+    await vi.waitFor(() => expect(counted.state.calls).toBe(2), { interval: 2 });
     alice.stores.characters.create(blankCard("B"));
     flushes.push(alice.flushIfDirty());
     alice.stores.characters.create(blankCard("C"));
@@ -465,14 +465,14 @@ describe("instance registry", () => {
     bob.enter();
 
     clock += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(1));
+    await vi.waitFor(() => expect(instances.size).toBe(1), { interval: 2 });
     expect(await namesOnDisk(dataDir, "alice")).toEqual(["Last"]);
     await pause(30);
     expect(instances.instance(user("bob"))).toBe(bob);
 
     bob.leave();
     clock += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(0));
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
     const reopened = instances.instance(user("alice"));
     expect(reopened).not.toBe(alice);
     expect(reopened.stores.characters.list().map((row) => row.name)).toEqual(["Last"]);
@@ -497,7 +497,7 @@ describe("instance registry", () => {
 
     counted.hold();
     clock += 2_000;
-    await vi.waitFor(() => expect(counted.state.calls).toBe(1));
+    await vi.waitFor(() => expect(counted.state.calls).toBe(1), { interval: 2 });
     const reads = clockReads;
     await pause(40);
     expect(clockReads).toBe(reads);
@@ -505,7 +505,7 @@ describe("instance registry", () => {
     expect(instances.size).toBe(1);
 
     counted.release();
-    await vi.waitFor(() => expect(instances.size).toBe(0));
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
     expect(lines.filter((line) => line.includes('"level":"error"'))).toEqual([]);
     expect(await namesOnDisk(dataDir, "alice")).toEqual(["Slow"]);
   });
@@ -664,7 +664,7 @@ describe("instance registry", () => {
     const first = alice.stores.characters.create(blankCard("A"), portraitOf());
     counted.hold();
     const flush = alice.flushIfDirty();
-    await vi.waitFor(() => expect(counted.state.calls).toBe(1));
+    await vi.waitFor(() => expect(counted.state.calls).toBe(1), { interval: 2 });
     // Lands while the first portrait's write waits.
     const second = alice.stores.characters.create(blankCard("B"), portraitOf());
     counted.release();

@@ -20,6 +20,7 @@ import { presetQuery } from "../presets/queries.ts";
 import { SETTINGS_MUTATION_KEY } from "../settings/save-history.ts";
 import { settingsQuery } from "../settings/settings.ts";
 import { signIn } from "../signin/signin.ts";
+import { waitFor } from "../testing.ts";
 import { currentRegister } from "./cast-slice.ts";
 import { chatStore, chatSubject, greetingSubject, memoryChanged } from "./session.ts";
 import { NO_MEMORY, type Selection } from "./store.ts";
@@ -69,7 +70,7 @@ function heldFetch() {
   return {
     asked,
     answer: async (response: Response) => {
-      await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+      await waitFor(() => expect(asked).toHaveBeenCalled());
       respond(response);
     },
   };
@@ -242,7 +243,7 @@ describe("saved entities replaced while another read waits", () => {
       );
       const held = heldFetch();
       const loading = chatSubject(selectionOf(change));
-      await vi.waitFor(() => expect(held.asked).toHaveBeenCalled());
+      await waitFor(() => expect(held.asked).toHaveBeenCalled());
       await settled();
       saveNew();
       await held.answer(
@@ -271,7 +272,7 @@ describe("saved entities replaced while another read waits", () => {
   it("a catalog refreshed while a saved entity loads is out of date, then read as refreshed", async () => {
     const held = heldFetch();
     const loading = chatSubject(selectionOf({ characterId: CHARACTER }));
-    await vi.waitFor(() => expect(held.asked).toHaveBeenCalled());
+    await waitFor(() => expect(held.asked).toHaveBeenCalled());
     await settled();
     queryClient.setQueryData(modelsQuery.queryKey, [
       { id: "model-a", contextWindow: 16_384, outputLimit: null, reasoning: null, images: null },
@@ -448,7 +449,7 @@ describe("the chosen character's memory", () => {
     try {
       chatStore.getState().setDraft("Hello");
       const sending = chatStore.getState().send();
-      await vi.waitFor(() => expect(signal).toBeDefined());
+      await waitFor(() => expect(signal).toBeDefined());
       expect(chatStore.getState().generating).toBe(true);
       const state = {
         ...notebookState,
@@ -488,7 +489,7 @@ describe("the chosen character's memory", () => {
   it("carries memory for a character without a notebook row once its memory loaded", async () => {
     const previews = server(async () => Response.json({ state: null, episodes: [] }));
     settle({ model: "model-a", characterId: CHARACTER });
-    await vi.waitFor(() => expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toBeDefined());
+    await waitFor(() => expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toBeDefined());
     await chatStore.getState().requestPreview();
     expect(previews.at(-1)?.memoryState).toEqual({
       recap: [],
@@ -508,7 +509,7 @@ describe("the chosen character's memory", () => {
     expect(previews[0]).not.toHaveProperty("memoryState");
 
     held.resolve(Response.json(OFF));
-    await vi.waitFor(() => expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(OFF));
+    await waitFor(() => expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(OFF));
     await chatStore.getState().requestPreview();
     expect(previews[1]).not.toHaveProperty("memoryState");
   });
@@ -519,7 +520,7 @@ describe("the chosen character's memory", () => {
     try {
       const previews = server(async () => Response.json({ error: "unavailable" }, { status: 500 }));
       settle({ model: "model-a", characterId: CHARACTER });
-      await vi.waitFor(
+      await waitFor(
         () => expect(queryClient.getQueryState(MEMORY_KEY(CHARACTER))?.status).toBe("error"),
         { timeout: 5_000 },
       );
@@ -539,7 +540,7 @@ describe("the chosen character's memory", () => {
       gone ? Response.json({ error: "not_found" }, { status: 404 }) : Response.json(stored([E1])),
     );
     settle({ model: "model-a", characterId: CHARACTER });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(stored([E1])),
     );
     chatStore.setState({
@@ -589,7 +590,7 @@ describe("the chosen character's memory", () => {
   it("drops episodes deleted elsewhere once the server says so, unfolding the latest", async () => {
     vi.stubGlobal("fetch", async () => Response.json(stored([E1, E2])));
     settle({ characterId: CHARACTER });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(stored([E1, E2])),
     );
     chatStore.setState({
@@ -612,7 +613,7 @@ describe("the chosen character's memory", () => {
   it("frees the turns of a held memory deleted elsewhere once the server says so", async () => {
     vi.stubGlobal("fetch", async () => Response.json(stored([E1, E2])));
     settle({ characterId: CHARACTER });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(stored([E1, E2])),
     );
     chatStore.setState({
@@ -631,7 +632,7 @@ describe("the chosen character's memory", () => {
   it("reads the chosen memory's episodes on its own changes only, not on every other query's", async () => {
     vi.stubGlobal("fetch", async () => Response.json(stored([E1])));
     settle({ characterId: CHARACTER });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(stored([E1])),
     );
     /** A memory that counts how often its episodes are read (a class, so the cache keeps it as it is). */
@@ -661,7 +662,7 @@ describe("the chosen character's memory", () => {
   it("unfolds the chat whole once none of its episodes is left, as after Forget everything in another tab", async () => {
     vi.stubGlobal("fetch", async () => Response.json(stored([E1, E2])));
     settle({ characterId: CHARACTER });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(stored([E1, E2])),
     );
     // Two memories folded the chat: the latest from where the older one ended.
@@ -707,7 +708,7 @@ describe("a cast sheet that waits for a context window", () => {
       expect(ready).not.toHaveBeenCalled();
       release();
       await saving;
-      await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
     } finally {
       chatStore.setState({ castModelReady: original });
     }

@@ -3,7 +3,13 @@ import type { WriteStream } from "node:fs";
 import { type BrowserContext, test as base, expect } from "@playwright/test";
 import { type ComfyScope, comfyScope } from "./creator.ts";
 import { patchSettings, readSettings } from "./entities.ts";
-import { type AppServer, boundHeaders, freshUser } from "./env.ts";
+import {
+  type AppServer,
+  boundHeaders,
+  COMFYUI_PORT,
+  freshUser,
+  SERIAL_COMFYUI_PORT,
+} from "./env.ts";
 import type { ScopeOptions } from "./mock-comfyui.ts";
 import { startServer, stopServer } from "./own-server.ts";
 import { answeredBySignIn } from "./signin.ts";
@@ -109,10 +115,11 @@ export const test = base.extend<{
     },
     { auto: true },
   ],
-  comfy: async ({ request }, use) => {
+  comfy: async ({ request }, use, testInfo) => {
+    const port = testInfo.project.name === "serial" ? SERIAL_COMFYUI_PORT : COMFYUI_PORT;
     const scopes: ComfyScope[] = [];
     await use(async (options = {}) => {
-      const scope = await comfyScope(options);
+      const scope = await comfyScope(options, port);
       scopes.push(scope);
       await patchSettings(request, { comfyuiBaseUrl: scope.address });
       return scope;

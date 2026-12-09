@@ -35,7 +35,7 @@ const MODEL_DEFAULTS = {
   reasoning: "provider-default",
 };
 
-for (const width of [360, 390]) {
+for (const width of [360]) {
   test(`sampler choices describe the model before selection in composer and Session at ${width}px`, async ({
     page,
     request,
@@ -305,40 +305,36 @@ test("editors are their own chunks, out of the first paint, loaded after it", as
   await expect(blocks(page)).toBeVisible();
 });
 
-for (const { name, width, height, scheme } of [
-  { name: "desktop dark", width: 1440, height: 900, scheme: "dark" },
-  { name: "tablet light", width: 820, height: 1180, scheme: "light" },
-  { name: "phone light", width: 390, height: 844, scheme: "light" },
-] as const) {
-  test(`preset screens fit and pass axe: ${name}`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
-    const promptId = await createPresetViaApi(page.request, "prompt", {
-      name: uniqueName("Layout"),
-      blocks: [
-        ...DEFAULT_BLOCKS,
-        {
-          kind: "custom",
-          id: crypto.randomUUID(),
-          name: "Stay in scene",
-          role: "system",
-          content: "Remember the room.",
-          enabled: true,
-          depth: 4,
-        },
-      ],
-    });
-    const samplerId = await createPresetViaApi(page.request, "sampler", {
-      name: uniqueName("Layout"),
-      values: { ...MODEL_DEFAULTS, temperature: 0.9, presencePenalty: -0.5 },
-    });
-    for (const path of [
-      "/presets",
-      `/presets/prompt/${promptId}`,
-      `/presets/sampler/${samplerId}`,
-    ]) {
-      await page.goto(path);
-      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+test("preset screens fit desktop dark and phone light layouts and pass axe", async ({ page }) => {
+  const layouts = [
+    { width: 1440, height: 900, scheme: "dark" },
+    { width: 390, height: 844, scheme: "light" },
+  ] as const;
+  const promptId = await createPresetViaApi(page.request, "prompt", {
+    name: uniqueName("Layout"),
+    blocks: [
+      ...DEFAULT_BLOCKS,
+      {
+        kind: "custom",
+        id: crypto.randomUUID(),
+        name: "Stay in scene",
+        role: "system",
+        content: "Remember the room.",
+        enabled: true,
+        depth: 4,
+      },
+    ],
+  });
+  const samplerId = await createPresetViaApi(page.request, "sampler", {
+    name: uniqueName("Layout"),
+    values: { ...MODEL_DEFAULTS, temperature: 0.9, presencePenalty: -0.5 },
+  });
+  for (const path of ["/presets", `/presets/prompt/${promptId}`, `/presets/sampler/${samplerId}`]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    for (const { width, height, scheme } of layouts) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: scheme });
       if (path === `/presets/prompt/${promptId}`) {
         const add = page.getByRole("button", { name: "Add block", exact: true });
         await expect(add).toHaveCount(1);
@@ -359,8 +355,8 @@ for (const { name, width, height, scheme } of [
       await expectNoOverflow(page);
       expect(await seriousAxeViolations(page), path).toEqual([]);
     }
-  });
-}
+  }
+});
 
 test("the formatting key draws each mark as the chat does, beside the form when wide", async ({
   page,

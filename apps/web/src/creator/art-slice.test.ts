@@ -2,6 +2,7 @@ import type { CreatorArtStatus, CreatorCardEvent, CreatorKind } from "@ephemera/
 import { describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { SignedOut } from "../signin/signin.ts";
+import { waitFor } from "../testing.ts";
 import { ART_EMPTY, type ArtSliceState, createArtSlice, type StreamArt } from "./art-slice.ts";
 import type { StreamBrainstorm } from "./brainstorm-slice.ts";
 import { createCreatorStore } from "./store.ts";
@@ -52,7 +53,7 @@ describe("the creator's art slice", () => {
       }),
     }));
     store.getState().requestArt();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(store.getState().art).toMatchObject({
         status: "running",
         phase: "running",
@@ -60,10 +61,10 @@ describe("the creator's art slice", () => {
       }),
     );
     gates[0]?.resolve();
-    await vi.waitFor(() => expect(store.getState().art).toMatchObject({ phase: "decoding" }));
+    await waitFor(() => expect(store.getState().art).toMatchObject({ phase: "decoding" }));
     expect(store.getState().art).not.toHaveProperty("picture");
     gates[1]?.resolve();
-    await vi.waitFor(() => expect(store.getState().art).toMatchObject({ status: "failed" }));
+    await waitFor(() => expect(store.getState().art).toMatchObject({ status: "failed" }));
   });
 
   it.each(["subject", "group", "scenario"] as const)(
@@ -94,7 +95,7 @@ describe("the creator's art slice", () => {
       store.getState().requestArt();
       store.getState().setArtComposition("regular");
       ready();
-      await vi.waitFor(() => expect(streamArt).toHaveBeenCalledOnce());
+      await waitFor(() => expect(streamArt).toHaveBeenCalledOnce());
       const request = streamArt.mock.calls[0]?.[0];
       if (kind === "subject") expect(request).toMatchObject({ composition: "diptych" });
       else expect(request).not.toHaveProperty("composition");
@@ -130,13 +131,13 @@ describe("the creator's art slice", () => {
       store.getState().requestArt();
       store.getState().setArtLook("auto");
       ready();
-      await vi.waitFor(() => expect(store.getState().art?.status).toBe("failed"));
+      await waitFor(() => expect(store.getState().art?.status).toBe("failed"));
       const request = streamArt.mock.calls[0]?.[0];
       if (kind === "scenario") expect(request).not.toHaveProperty("look");
       else expect(request).toMatchObject({ look: "film" });
 
       store.getState().requestArt();
-      await vi.waitFor(() => expect(streamArt).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(streamArt).toHaveBeenCalledTimes(2));
       expect(streamArt.mock.calls[1]?.[0]).not.toHaveProperty("look");
     },
   );
@@ -162,7 +163,7 @@ describe("the creator's art slice", () => {
     store.getState().choose("subject");
     store.getState().setDescription("A placeholder lighthouse keeper");
     store.getState().create("model-a", "provider-default", null);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(store.getState()).toMatchObject({ pending: "art", art: { status: "waiting" } }),
     );
 

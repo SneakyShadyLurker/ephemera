@@ -603,7 +603,7 @@ describe("POST /api/creator/card", () => {
   it("ends a card that outlives the request lifetime with a timeout error", async () => {
     const { app, upstream } = setup({
       upstream: { chunks: ["<name>Ada"], hang: true },
-      requestTimeoutMs: 150,
+      requestTimeoutMs: 40,
     });
     const all = await cardEvents(await app.request("/api/creator/card", postJson(cardRequest())));
     expect(all).toEqual([
@@ -2265,7 +2265,7 @@ describe("POST /api/creator/rework", () => {
   it("ends an answer that outlives the request lifetime with a timeout error", async () => {
     const { app, upstream, characterId } = reworkSetup({
       upstream: { chunks: ["<change>"], hang: true },
-      requestTimeoutMs: 150,
+      requestTimeoutMs: 40,
     });
     const all = await reworkEvents(
       await app.request("/api/creator/rework", postJson(reworkRequest(characterId))),
@@ -2892,7 +2892,7 @@ describe("POST /api/creator/card/from-image", () => {
   it("ends a card that outlives the request lifetime with a timeout, after one call", async () => {
     const { app, upstream, stores } = imageSetup({
       upstream: { chunks: ["<name>Ada"], hang: true },
-      requestTimeoutMs: 300,
+      requestTimeoutMs: 60,
     });
     const all = await imageEvents(await app.request(ROUTE, send(await form())));
     expect(all).toEqual([

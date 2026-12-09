@@ -34,6 +34,8 @@ export type MockModel = (typeof MOCK_MODELS)[number];
 /** The output a streamed chat answer reports, and the share of it that was reasoning. */
 export const MOCK_OUTPUT_TOKENS = 4;
 export const MOCK_REASONING_TOKENS = 3;
+/** Trailing `" more"` chunks appended to a `mock-slow` chat reply. */
+export const MOCK_SLOW_REPEATS = 16;
 
 /** One request as the mock upstream recorded it. */
 export interface MockRecord extends UpstreamRecord {

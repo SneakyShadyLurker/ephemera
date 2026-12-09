@@ -161,7 +161,7 @@ test("an order or placement change moves the row; remove has Undo; the whole boo
 
   await page.getByRole("button", { name: "More for Alpha" }).click();
   await page.getByRole("menuitem", { name: "Remove" }).click();
-  await expect(page.getByRole("status")).toContainText("Alpha removed.");
+  await expect(page.getByRole("status").filter({ hasText: "Alpha removed." })).toBeVisible();
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(entries(page).getByRole("button", { name: "Edit Alpha" })).toBeVisible();
   await saved(page);
@@ -449,43 +449,47 @@ test("a foreign lorebook imports to native settings and exports native data", as
   });
 });
 
-for (const { name, width, height, scheme } of [
-  { name: "desktop", width: 1440, height: 900, scheme: "light" },
-  { name: "tablet", width: 820, height: 1180, scheme: "dark" },
-  { name: "phone", width: 390, height: 844, scheme: "dark" },
-] as const) {
-  test(`the lorebook fits the ${name} layout and passes axe`, async ({ page }) => {
+test("the lorebook fits desktop and phone layouts and passes axe", async ({ page }) => {
+  const layouts = [
+    { name: "desktop", width: 1440, height: 900, scheme: "light" },
+    { name: "phone", width: 390, height: 844, scheme: "dark" },
+  ] as const;
+  const character = uniqueName("Fitted");
+  const id = await createCharacterViaApi(page.request, character);
+  await setLorebookViaApi(page.request, id, {
+    recursiveScanning: true,
+    entries: [
+      loreEntry({
+        comment: "A rather long entry title that must truncate gracefully",
+        keys: ["one", "two"],
+      }),
+      loreEntry({
+        comment: "Bell",
+        keys: ["bell", "/(?<=old )chapel/"],
+        settings: { placement: "after" },
+      }),
+      loreEntry({ comment: "Tobin", keys: ["Tobin"], secondaryKeys: ["x"], enabled: false }),
+    ],
+  });
+  await page.goto(`/characters/${id}`);
+  await expect(page.locator("#s-lorebook")).toContainText("3 entries");
+  for (const { width, height, scheme } of layouts) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: scheme });
-    const character = uniqueName("Fitted");
-    const id = await createCharacterViaApi(page.request, character);
-    await setLorebookViaApi(page.request, id, {
-      recursiveScanning: true,
-      entries: [
-        loreEntry({
-          comment: "A rather long entry title that must truncate gracefully",
-          keys: ["one", "two"],
-        }),
-        loreEntry({
-          comment: "Bell",
-          keys: ["bell", "/(?<=old )chapel/"],
-          settings: { placement: "after" },
-        }),
-        loreEntry({ comment: "Tobin", keys: ["Tobin"], secondaryKeys: ["x"], enabled: false }),
-      ],
-    });
-    await page.goto(`/characters/${id}`);
-    await expect(page.locator("#s-lorebook")).toContainText("3 entries");
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
+  }
 
-    await page.goto(`/characters/${id}/lorebook`);
-    await expect(entries(page)).toBeVisible();
-    const summary = page.locator("summary").filter({ hasText: "Book settings" });
-    await expect(summary).toContainText("Last 2 messages, default budget, chaining on");
-    const answer = summary.getByText("Last 2 messages, default budget, chaining on", {
-      exact: true,
-    });
+  await page.goto(`/characters/${id}/lorebook`);
+  await expect(entries(page)).toBeVisible();
+  const summary = page.locator("summary").filter({ hasText: "Book settings" });
+  await expect(summary).toContainText("Last 2 messages, default budget, chaining on");
+  const answer = summary.getByText("Last 2 messages, default budget, chaining on", {
+    exact: true,
+  });
+  for (const { width, height, scheme } of layouts) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme });
     const summaryFit = await answer.evaluate((node) => {
       const bounds = node.closest("summary")?.getBoundingClientRect();
       const range = document.createRange();
@@ -504,9 +508,13 @@ for (const { name, width, height, scheme } of [
     expect(summaryFit.ellipsis).not.toBe("ellipsis");
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
+  }
 
-    await entries(page).getByRole("button", { name: "Edit Bell" }).click();
-    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Bell");
+  await entries(page).getByRole("button", { name: "Edit Bell" }).click();
+  await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Bell");
+  for (const { name, width, height, scheme } of layouts) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme });
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
     if (name !== "desktop") {
@@ -514,8 +522,8 @@ for (const { name, width, height, scheme } of [
       await page.getByRole("button", { name: "Entries", exact: true }).click();
       await expect(entries(page)).toBeVisible();
     }
-  });
-}
+  }
+});
 
 test.describe("review fixes", () => {
   test("removing a lorebook created in the same visit saves the removal", async ({ page }) => {

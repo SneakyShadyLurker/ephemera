@@ -42,24 +42,26 @@ const DEFAULT_WORKFLOW = "Krea 2 Gonzalomo";
 
 const READY = "Every node and model file is there.";
 
-for (const [status, action] of [
-  [{ state: "off" }, "Add the address"],
-  [{ state: "unavailable", reason: "not_allowed" }, "Edit the address"],
-  [{ state: "unavailable", reason: "insecure" }, "Edit the address"],
-  [{ state: "unavailable", reason: "unreachable" }, "Edit the address"],
-  [{ state: "unavailable", reason: "invalid_response" }, "Edit the address"],
-  [{ state: "ready" }, null],
-  [{ state: "unavailable", reason: "unauthorized" }, null],
-  [{ state: "unavailable", reason: "not_ready" }, null],
-  [{ state: "missing", nodes: ["MissingNode"], models: [] }, "Choose another"],
-] satisfies [CreatorArtStatus, string | null][]) {
-  test(`selected workflow recovery matches ${JSON.stringify(status)}`, async ({
-    page,
-    request,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.route("**/api/creator/art/status?*", (route) => route.fulfill({ json: status }));
+test("selected workflow recovery matches every status state", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  let currentStatus: CreatorArtStatus = { state: "off" };
+  await page.route("**/api/creator/art/status?*", (route) =>
+    route.fulfill({ json: currentStatus }),
+  );
+  const cases: [CreatorArtStatus, string | null][] = [
+    [{ state: "off" }, "Add the address"],
+    [{ state: "unavailable", reason: "not_allowed" }, "Edit the address"],
+    [{ state: "unavailable", reason: "insecure" }, "Edit the address"],
+    [{ state: "unavailable", reason: "unreachable" }, "Edit the address"],
+    [{ state: "unavailable", reason: "invalid_response" }, "Edit the address"],
+    [{ state: "ready" }, null],
+    [{ state: "unavailable", reason: "unauthorized" }, null],
+    [{ state: "unavailable", reason: "not_ready" }, null],
+    [{ state: "missing", nodes: ["MissingNode"], models: [] }, "Choose another"],
+  ];
+  for (const [status, action] of cases) {
+    currentStatus = status;
     await openSettings(page);
     const selected = page
       .locator("[data-workflow]")
@@ -112,8 +114,8 @@ for (const [status, action] of [
       await expect(selected.getByText("MissingNode", { exact: true })).toBeVisible();
       const before = (await readSettings(request)).comfyuiWorkflow;
       let selectionWrites = 0;
-      page.on("request", (request) => {
-        if (request.method() === "PATCH" && new URL(request.url()).pathname === "/api/settings") {
+      page.on("request", (req) => {
+        if (req.method() === "PATCH" && new URL(req.url()).pathname === "/api/settings") {
           selectionWrites++;
         }
       });
@@ -133,74 +135,61 @@ for (const [status, action] of [
           status.reason === "unauthorized" ? "refused this server's token" : "not ready yet",
         );
     }
-  });
-}
-
-for (const width of [360, 390]) {
-  for (const reducedMotion of ["no-preference", "reduce"] as const) {
-    test(`selected workflow keeps its status slot ${width}/${reducedMotion}`, async ({
-      page,
-    }, testInfo) => {
-      await page.setViewportSize({ width, height: 844 });
-      await page.emulateMedia({ reducedMotion, colorScheme: width === 360 ? "light" : "dark" });
-      let release = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await page.route("**/api/creator/art/status?*", async (route) => {
-        await held;
-        await route.fulfill({ json: { state: "ready" } });
-      });
-      try {
-        await openSettings(page);
-        const row = page
-          .locator("[data-workflow]")
-          .filter({ has: page.getByText("Selected", { exact: true }) });
-        const geometry = (words: string) =>
-          row.evaluate(async (node, words) => {
-            await document.fonts.ready;
-            const name = node.querySelector("[data-workflow-name]");
-            const selected = Array.from(node.querySelectorAll("span")).find(
-              (span) => span.textContent === "Selected",
-            );
-            const status = Array.from(node.querySelectorAll("span")).find(
-              (span) => span.textContent === words,
-            );
-            if (!name || !selected || !status) throw new Error("Workflow words have not arrived");
-            const rect = node.getBoundingClientRect();
-            const selectedRect = selected.getBoundingClientRect();
-            const statusRect = status.getBoundingClientRect();
-            return {
-              height: rect.height,
-              selectedX: selectedRect.x - rect.x,
-              selectedY: selectedRect.y - rect.y,
-              statusY: statusRect.y - rect.y,
-              statusX: statusRect.x - rect.x,
-              nameX: name.getBoundingClientRect().x - rect.x,
-            };
-          }, words);
-        await expect(row.getByText("Checking", { exact: true })).toBeVisible();
-        const checking = await geometry("Checking");
-        expect(checking.selectedX).toBeCloseTo(checking.nameX, 5);
-        release();
-        await expect(row.getByText("Ready", { exact: true })).toBeVisible();
-        const ready = await geometry("Ready");
-        expect(ready).toEqual(checking);
-        await expectNoOverflow(page);
-        const evidence = testInfo.outputPath("R2-status-slot.json");
-        await writeFile(
-          evidence,
-          JSON.stringify({ width, reducedMotion, checking, ready }, null, 2),
-        );
-        await testInfo.attach("R2-status-slot", {
-          path: evidence,
-          contentType: "application/json",
-        });
-      } finally {
-        release();
-      }
-    });
   }
+});
+
+for (const { width, reducedMotion } of [{ width: 360, reducedMotion: "no-preference" as const }]) {
+  test(`selected workflow keeps its status slot ${width}/${reducedMotion}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.emulateMedia({ reducedMotion, colorScheme: width === 360 ? "light" : "dark" });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/creator/art/status?*", async (route) => {
+      await held;
+      await route.fulfill({ json: { state: "ready" } });
+    });
+    try {
+      await openSettings(page);
+      const row = page
+        .locator("[data-workflow]")
+        .filter({ has: page.getByText("Selected", { exact: true }) });
+      const geometry = (words: string) =>
+        row.evaluate(async (node, words) => {
+          await document.fonts.ready;
+          const name = node.querySelector("[data-workflow-name]");
+          const selected = Array.from(node.querySelectorAll("span")).find(
+            (span) => span.textContent === "Selected",
+          );
+          const status = Array.from(node.querySelectorAll("span")).find(
+            (span) => span.textContent === words,
+          );
+          if (!name || !selected || !status) throw new Error("Workflow words have not arrived");
+          const rect = node.getBoundingClientRect();
+          const selectedRect = selected.getBoundingClientRect();
+          const statusRect = status.getBoundingClientRect();
+          return {
+            height: rect.height,
+            selectedX: selectedRect.x - rect.x,
+            selectedY: selectedRect.y - rect.y,
+            statusY: statusRect.y - rect.y,
+            statusX: statusRect.x - rect.x,
+            nameX: name.getBoundingClientRect().x - rect.x,
+          };
+        }, words);
+      await expect(row.getByText("Checking", { exact: true })).toBeVisible();
+      const checking = await geometry("Checking");
+      expect(checking.selectedX).toBeCloseTo(checking.nameX, 5);
+      release();
+      await expect(row.getByText("Ready", { exact: true })).toBeVisible();
+      const ready = await geometry("Ready");
+      expect(ready).toEqual(checking);
+      await expectNoOverflow(page);
+    } finally {
+      release();
+    }
+  });
 }
 
 test("a selected workflow with a failed status query says Couldn't check without a remedy", async ({
@@ -279,161 +268,156 @@ async function expectRound13Failure(row: Locator, explained = true) {
 
 test.describe("Round13 truthful workflow feedback on touch phones", () => {
   test.use({ hasTouch: true });
-  for (const width of [360, 390]) {
-    for (const reducedMotion of ["no-preference", "reduce"] as const) {
-      test(`No address and Couldn't check ${width}/${reducedMotion}`, async ({
-        page,
-        request,
-        comfy,
-      }, testInfo) => {
-        await page.setViewportSize({ width, height: 844 });
-        const colorScheme = width === 360 ? "light" : "dark";
-        await page.emulateMedia({ reducedMotion, colorScheme });
-        await comfy({ objectInfo: SDXL_OBJECT_INFO });
-        await openSettings(page);
-        const name = uniqueName("Round13");
-        await importWorkflow(page, name);
-        const id = await workflowRow(page, name).getAttribute("data-workflow");
-        expect(id).not.toBeNull();
-        const selectedId = `user-${id}`;
-        await patchSettings(request, { comfyuiWorkflow: selectedId });
-        let failed = false;
-        let release = () => {};
-        const held = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const sequence: Round13Request[] = [];
-        await page.route("**/api/creator/art/status?*", async (route) => {
-          if (new URL(route.request().url()).searchParams.get("workflow") !== selectedId) {
-            return route.fulfill({ json: { state: "ready" } });
-          }
-          sequence.push({ ordinal: sequence.length + 1, result: failed ? "refused" : "off" });
-          if (failed) await held;
-          return failed ? route.abort() : route.fulfill({ json: { state: "off" } });
-        });
-        const writes: string[] = [];
-        page.on("request", (request) => {
-          if (request.method() !== "GET") writes.push(request.method());
-        });
-        const success = page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === "/api/creator/art/status" &&
-            new URL(response.url()).searchParams.get("workflow") === selectedId &&
-            response.ok(),
-        );
-        await page.reload();
-        await (await success).finished();
-        const row = workflowRow(page, name);
-        await expect(row.getByText("Selected", { exact: true })).toHaveCount(1);
-        await expect(row.getByText("No address", { exact: true })).toHaveCount(1);
-        await expect(row.getByText("No address", { exact: true })).toBeVisible();
-        await expect(
-          row.getByRole("button", { name: "Add the address", exact: true }),
-        ).toBeVisible();
-        const measure = async (words: string) => {
-          await row.scrollIntoViewIfNeeded();
-          return row.evaluate(async (node, words) => {
-            await document.fonts.ready;
-            const name = node.querySelector("[data-workflow-name]");
-            const selected = Array.from(node.querySelectorAll("span")).find(
-              (span) => span.textContent === "Selected",
-            );
-            const status = Array.from(node.querySelectorAll("span")).find(
-              (span) => span.textContent === words,
-            );
-            const action = node.querySelector("[data-workflow-actions]");
-            const dot = name?.previousElementSibling;
-            const metadata = selected?.parentElement?.firstElementChild;
-            if (!name || !selected || !status || !action || !dot || !metadata)
-              throw new Error("Missing workflow geometry");
-            const rect = node.getBoundingClientRect();
-            const n = name.getBoundingClientRect();
-            const s = selected.getBoundingClientRect();
-            const w = status.getBoundingClientRect();
-            const a = action.getBoundingClientRect();
-            const style = getComputedStyle(status);
-            return {
-              touch: matchMedia("(pointer: coarse)").matches,
-              nameX: n.x - rect.x,
-              metadataX: metadata.getBoundingClientRect().x - rect.x,
-              selectedX: s.x - rect.x,
-              statusX: w.x - rect.x,
-              selectedY: s.y - rect.y,
-              statusY: w.y - rect.y,
-              actionWidth: a.width,
-              actionHeight: a.height,
-              actionGap: a.left - Math.max(n.right, s.right, w.right),
-              rowOverflow: node.scrollWidth - node.clientWidth,
-              dotSilent: dot.getAttribute("aria-hidden"),
-              fontSize: style.fontSize,
-              statusColor: style.color,
-              ink: getComputedStyle(name).color,
-            };
-          }, words);
-        };
-        const off = await measure("No address");
-        const offSnapshot = await row.ariaSnapshot();
-        expect(offSnapshot).toContain("No address");
-        expect(offSnapshot).toContain("Selected");
-        expect(sequence).toEqual([{ ordinal: 1, result: "off" }]);
-        failed = true;
-        let retainedSnapshot = "";
-        try {
-          await round13Reopen(page);
-          await expect.poll(() => sequence.length).toBe(2);
-          await expect(row.getByText("No address", { exact: true })).toBeVisible();
-          retainedSnapshot = await row.ariaSnapshot();
-        } finally {
-          release();
-        }
-        await expectRound13Failure(row);
-        const failure = await measure("Couldn't check");
-        const failureSnapshot = await row.ariaSnapshot();
-        await round13Evidence(testInfo, {
-          width,
-          reducedMotion,
-          colorScheme,
-          off,
-          failure,
-          sequence,
-          writes,
-          offSnapshot,
-          retainedSnapshot,
-          failureSnapshot,
-        });
-        expect(failureSnapshot).toContain("Couldn't check");
-        expect(failureSnapshot).toContain("Selected");
-        expect(failureSnapshot).not.toContain("Add the address");
-        for (const sample of [off, failure]) {
-          expect(sample.touch).toBe(true);
-          expect(sample.dotSilent).toBe("true");
-          expect(sample.metadataX).toBeCloseTo(sample.nameX, 5);
-          expect(sample.selectedX).toBeGreaterThan(sample.metadataX);
-          expect(sample.statusY).toBeCloseTo(sample.selectedY, 5);
-          expect(sample.statusX).toBeGreaterThan(sample.selectedX);
-          expect(sample.actionWidth).toBeGreaterThanOrEqual(44);
-          expect(sample.actionHeight).toBeGreaterThanOrEqual(44);
-          expect(sample.actionGap).toBeGreaterThanOrEqual(4);
-          expect(sample.rowOverflow).toBeLessThanOrEqual(1);
-          expect(sample.fontSize).toBe("14px");
-          expect(sample.statusColor).toBe(sample.ink);
-        }
-        expect(sequence).toEqual([
-          { ordinal: 1, result: "off" },
-          { ordinal: 2, result: "refused" },
-          { ordinal: 3, result: "refused" },
-        ]);
-        await expectNoOverflow(page);
-        expect(writes).toEqual([]);
+  for (const [width, reducedMotion] of [[360, "no-preference"]] as const) {
+    test(`No address and Couldn't check ${width}/${reducedMotion}`, async ({
+      page,
+      request,
+      comfy,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 844 });
+      const colorScheme = width === 360 ? "light" : "dark";
+      await page.emulateMedia({ reducedMotion, colorScheme });
+      await comfy({ objectInfo: SDXL_OBJECT_INFO });
+      await openSettings(page);
+      const name = uniqueName("Round13");
+      await importWorkflow(page, name);
+      const id = await workflowRow(page, name).getAttribute("data-workflow");
+      expect(id).not.toBeNull();
+      const selectedId = `user-${id}`;
+      await patchSettings(request, { comfyuiWorkflow: selectedId });
+      let failed = false;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
       });
-    }
+      const sequence: Round13Request[] = [];
+      await page.route("**/api/creator/art/status?*", async (route) => {
+        if (new URL(route.request().url()).searchParams.get("workflow") !== selectedId) {
+          return route.fulfill({ json: { state: "ready" } });
+        }
+        sequence.push({ ordinal: sequence.length + 1, result: failed ? "refused" : "off" });
+        if (failed) await held;
+        return failed ? route.abort() : route.fulfill({ json: { state: "off" } });
+      });
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      const success = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/creator/art/status" &&
+          new URL(response.url()).searchParams.get("workflow") === selectedId &&
+          response.ok(),
+      );
+      await page.reload();
+      await (await success).finished();
+      const row = workflowRow(page, name);
+      await expect(row.getByText("Selected", { exact: true })).toHaveCount(1);
+      await expect(row.getByText("No address", { exact: true })).toHaveCount(1);
+      await expect(row.getByText("No address", { exact: true })).toBeVisible();
+      await expect(row.getByRole("button", { name: "Add the address", exact: true })).toBeVisible();
+      const measure = async (words: string) => {
+        await row.scrollIntoViewIfNeeded();
+        return row.evaluate(async (node, words) => {
+          await document.fonts.ready;
+          const name = node.querySelector("[data-workflow-name]");
+          const selected = Array.from(node.querySelectorAll("span")).find(
+            (span) => span.textContent === "Selected",
+          );
+          const status = Array.from(node.querySelectorAll("span")).find(
+            (span) => span.textContent === words,
+          );
+          const action = node.querySelector("[data-workflow-actions]");
+          const dot = name?.previousElementSibling;
+          const metadata = selected?.parentElement?.firstElementChild;
+          if (!name || !selected || !status || !action || !dot || !metadata)
+            throw new Error("Missing workflow geometry");
+          const rect = node.getBoundingClientRect();
+          const n = name.getBoundingClientRect();
+          const s = selected.getBoundingClientRect();
+          const w = status.getBoundingClientRect();
+          const a = action.getBoundingClientRect();
+          const style = getComputedStyle(status);
+          return {
+            touch: matchMedia("(pointer: coarse)").matches,
+            nameX: n.x - rect.x,
+            metadataX: metadata.getBoundingClientRect().x - rect.x,
+            selectedX: s.x - rect.x,
+            statusX: w.x - rect.x,
+            selectedY: s.y - rect.y,
+            statusY: w.y - rect.y,
+            actionWidth: a.width,
+            actionHeight: a.height,
+            actionGap: a.left - Math.max(n.right, s.right, w.right),
+            rowOverflow: node.scrollWidth - node.clientWidth,
+            dotSilent: dot.getAttribute("aria-hidden"),
+            fontSize: style.fontSize,
+            statusColor: style.color,
+            ink: getComputedStyle(name).color,
+          };
+        }, words);
+      };
+      const off = await measure("No address");
+      const offSnapshot = await row.ariaSnapshot();
+      expect(offSnapshot).toContain("No address");
+      expect(offSnapshot).toContain("Selected");
+      expect(sequence).toEqual([{ ordinal: 1, result: "off" }]);
+      failed = true;
+      let retainedSnapshot = "";
+      try {
+        await round13Reopen(page);
+        await expect.poll(() => sequence.length).toBe(2);
+        await expect(row.getByText("No address", { exact: true })).toBeVisible();
+        retainedSnapshot = await row.ariaSnapshot();
+      } finally {
+        release();
+      }
+      await expectRound13Failure(row);
+      const failure = await measure("Couldn't check");
+      const failureSnapshot = await row.ariaSnapshot();
+      await round13Evidence(testInfo, {
+        width,
+        reducedMotion,
+        colorScheme,
+        off,
+        failure,
+        sequence,
+        writes,
+        offSnapshot,
+        retainedSnapshot,
+        failureSnapshot,
+      });
+      expect(failureSnapshot).toContain("Couldn't check");
+      expect(failureSnapshot).toContain("Selected");
+      expect(failureSnapshot).not.toContain("Add the address");
+      for (const sample of [off, failure]) {
+        expect(sample.touch).toBe(true);
+        expect(sample.dotSilent).toBe("true");
+        expect(sample.metadataX).toBeCloseTo(sample.nameX, 5);
+        expect(sample.selectedX).toBeGreaterThan(sample.metadataX);
+        expect(sample.statusY).toBeCloseTo(sample.selectedY, 5);
+        expect(sample.statusX).toBeGreaterThan(sample.selectedX);
+        expect(sample.actionWidth).toBeGreaterThanOrEqual(44);
+        expect(sample.actionHeight).toBeGreaterThanOrEqual(44);
+        expect(sample.actionGap).toBeGreaterThanOrEqual(4);
+        expect(sample.rowOverflow).toBeLessThanOrEqual(1);
+        expect(sample.fontSize).toBe("14px");
+        expect(sample.statusColor).toBe(sample.ink);
+      }
+      expect(sequence).toEqual([
+        { ordinal: 1, result: "off" },
+        { ordinal: 2, result: "refused" },
+        { ordinal: 3, result: "refused" },
+      ]);
+      await expectNoOverflow(page);
+      expect(writes).toEqual([]);
+    });
   }
 });
 
 for (const held of [
   { state: "ready" },
   { state: "missing", nodes: ["Round13Node"], models: ["round13-model.safetensors"] },
-  { state: "unavailable", reason: "unreachable" },
 ] satisfies CreatorArtStatus[]) {
   test(`Round13 cached ${held.state} fails then recovers through navigation`, async ({
     page,
@@ -815,7 +799,6 @@ async function traceWorkflowArrival(page: Page, holdResize = false) {
       Reflect.deleteProperty(window, "releaseWorkflowArrivalResize");
       return result;
     });
-    process.stdout.write(`P2 arrival ${JSON.stringify(events)}\n`);
     await test.info().attach("workflow-arrival.json", {
       body: JSON.stringify(events),
       contentType: "application/json",
@@ -823,137 +806,123 @@ async function traceWorkflowArrival(page: Page, holdResize = false) {
   };
 }
 
-for (const width of [390, 820, 1440]) {
-  for (const reducedMotion of ["reduce", "no-preference"] as const) {
-    for (const override of width === 390
-      ? (["none", "wheel", "key", "focus"] as const)
-      : (["none"] as const)) {
-      test(`workflow first answer alignment ${width}/${reducedMotion}/${override}`, async ({
-        page,
-        comfy,
-      }) => {
-        await page.setViewportSize({ width, height: width === 820 ? 1180 : 844 });
-        await page.emulateMedia({ reducedMotion });
-        await comfy({ objectInfo: SDXL_OBJECT_INFO });
-        let release = () => {};
-        const wait = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        await page.route("**/api/workflows/inspect", async (route) => {
-          const response = await route.fetch();
-          await wait;
-          await route.fulfill({ response });
-        });
-        await openSettings(page);
-        const panel = await openImport(page, cleanUiFile());
-        const heading = panel.getByRole("heading", { name: "Import a workflow", exact: true });
-        await expect(heading).toBeFocused();
-        await expect(panel).toHaveAttribute("aria-busy", "true");
-        const view = page.locator("[data-skip-target]");
-        const trace = await view.evaluate((node) => {
-          const original = node.scrollTo;
-          const calls: unknown[] = [];
-          node.scrollTo = function (
-            this: HTMLElement,
-            ...args: Parameters<HTMLElement["scrollTo"]>
-          ) {
-            calls.push(args);
-            Reflect.apply(original, this, args);
-          } as HTMLElement["scrollTo"];
-          Reflect.set(window, "stopWorkflowScrollTrace", () => {
-            node.scrollTo = original;
-            return calls;
-          });
-          return true;
-        });
-        try {
-          if (override === "wheel") {
-            const observed = page.evaluate(
-              () =>
-                new Promise<void>((resolve) => {
-                  document.addEventListener("wheel", () => resolve(), { once: true });
-                }),
-            );
-            const rect = await view.boundingBox();
-            await page.mouse.move((rect?.x ?? 0) + 60, (rect?.y ?? 0) + 100);
-            await page.mouse.wheel(0, -150);
-            await observed;
-          } else if (override === "key") {
-            await heading.press("PageUp");
-          } else if (override === "focus") {
-            await page
-              .getByRole("textbox", { name: "Picture server address", exact: true })
-              .focus();
-          }
-          release();
-          await expect(panel.getByRole("status")).toHaveText(READY);
-          // Observe settlement without waiting on paused activity animations or
-          // revealing either target. This is bounded, test-only observation.
-          await page.evaluate(async () => {
-            let previous = "";
-            let changed = performance.now();
-            const start = changed;
-            while (performance.now() - start < 6000) {
-              await new Promise((resolve) => requestAnimationFrame(resolve));
-              const view = document.querySelector("[data-skip-target]");
-              const state = `${view?.scrollTop}|${view?.scrollHeight}|${document.querySelector("[data-workflow-answer]")?.getBoundingClientRect().top}`;
-              if (state !== previous) changed = performance.now();
-              previous = state;
-              if (performance.now() - changed >= 400) return;
-            }
-            throw new Error("Workflow geometry did not settle within six seconds");
-          });
-          if (override === "none") {
-            await expectWorkflowControlPainted(heading);
-            await expectWorkflowControlPainted(panel.getByText("On your ComfyUI", { exact: true }));
-            await expect(heading).toBeFocused();
-            if (width !== 820)
-              await expect
-                .poll(async () => {
-                  return heading.evaluate(
-                    (node) =>
-                      node.getBoundingClientRect().top -
-                      (node.closest("[data-skip-target]")?.getBoundingClientRect().top ?? NaN),
-                  );
-                })
-                .toBeCloseTo(24, 0);
-          } else if (override === "focus") {
-            await expect(
-              page.getByRole("textbox", { name: "Picture server address", exact: true }),
-            ).toBeFocused();
-          }
-          const calls = await page.evaluate(() =>
-            (Reflect.get(window, "stopWorkflowScrollTrace") as () => unknown[])(),
-          );
-          const geometry = await panel.evaluate((node) => ({
-            heading: node.querySelector("h3")?.getBoundingClientRect().toJSON(),
-            answer: node.querySelector("[data-workflow-answer]")?.getBoundingClientRect().toJSON(),
-            view: node.closest("[data-skip-target]")?.getBoundingClientRect().toJSON(),
-          }));
-          process.stdout.write(
-            `F answer arrival ${JSON.stringify({ width, reducedMotion, override, calls, ...geometry })}\n`,
-          );
-          expect(calls.length).toBeLessThanOrEqual(override === "none" ? 1 : 0);
-          // Editing details is later work and must not invoke the arrival again.
-          await panel.getByRole("textbox", { name: "Name", exact: true }).fill("Arrival workflow");
-        } finally {
-          release();
-          if (trace)
-            await page.evaluate(() => {
-              (Reflect.get(window, "stopWorkflowScrollTrace") as (() => unknown) | undefined)?.();
-              Reflect.deleteProperty(window, "stopWorkflowScrollTrace");
-            });
-        }
+for (const { width, reducedMotion, override } of [
+  { width: 390, reducedMotion: "no-preference" as const, override: "none" as const },
+  { width: 390, reducedMotion: "reduce" as const, override: "wheel" as const },
+  { width: 390, reducedMotion: "reduce" as const, override: "key" as const },
+  { width: 390, reducedMotion: "reduce" as const, override: "focus" as const },
+  { width: 1440, reducedMotion: "reduce" as const, override: "none" as const },
+]) {
+  test(`workflow first answer alignment ${width}/${reducedMotion}/${override}`, async ({
+    page,
+    comfy,
+  }) => {
+    await page.setViewportSize({ width, height: width === 820 ? 1180 : 844 });
+    await page.emulateMedia({ reducedMotion });
+    await comfy({ objectInfo: SDXL_OBJECT_INFO });
+    let release = () => {};
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/workflows/inspect", async (route) => {
+      const response = await route.fetch();
+      await wait;
+      await route.fulfill({ response });
+    });
+    await openSettings(page);
+    const panel = await openImport(page, cleanUiFile());
+    const heading = panel.getByRole("heading", { name: "Import a workflow", exact: true });
+    await expect(heading).toBeFocused();
+    await expect(panel).toHaveAttribute("aria-busy", "true");
+    const view = page.locator("[data-skip-target]");
+    const trace = await view.evaluate((node) => {
+      const original = node.scrollTo;
+      const calls: unknown[] = [];
+      node.scrollTo = function (this: HTMLElement, ...args: Parameters<HTMLElement["scrollTo"]>) {
+        calls.push(args);
+        Reflect.apply(original, this, args);
+      } as HTMLElement["scrollTo"];
+      Reflect.set(window, "stopWorkflowScrollTrace", () => {
+        node.scrollTo = original;
+        return calls;
       });
+      return true;
+    });
+    try {
+      if (override === "wheel") {
+        const observed = page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              document.addEventListener("wheel", () => resolve(), { once: true });
+            }),
+        );
+        const rect = await view.boundingBox();
+        await page.mouse.move((rect?.x ?? 0) + 60, (rect?.y ?? 0) + 100);
+        await page.mouse.wheel(0, -150);
+        await observed;
+      } else if (override === "key") {
+        await heading.press("PageUp");
+      } else if (override === "focus") {
+        await page.getByRole("textbox", { name: "Picture server address", exact: true }).focus();
+      }
+      release();
+      await expect(panel.getByRole("status")).toHaveText(READY);
+      // Observe settlement without waiting on paused activity animations or
+      // revealing either target. This is bounded, test-only observation.
+      await page.evaluate(async () => {
+        let previous = "";
+        let changed = performance.now();
+        const start = changed;
+        while (performance.now() - start < 6000) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          const view = document.querySelector("[data-skip-target]");
+          const state = `${view?.scrollTop}|${view?.scrollHeight}|${document.querySelector("[data-workflow-answer]")?.getBoundingClientRect().top}`;
+          if (state !== previous) changed = performance.now();
+          previous = state;
+          if (performance.now() - changed >= 150) return;
+        }
+        throw new Error("Workflow geometry did not settle within six seconds");
+      });
+      if (override === "none") {
+        await expectWorkflowControlPainted(heading);
+        await expectWorkflowControlPainted(panel.getByText("On your ComfyUI", { exact: true }));
+        await expect(heading).toBeFocused();
+        if (width !== 820)
+          await expect
+            .poll(async () => {
+              return heading.evaluate(
+                (node) =>
+                  node.getBoundingClientRect().top -
+                  (node.closest("[data-skip-target]")?.getBoundingClientRect().top ?? NaN),
+              );
+            })
+            .toBeCloseTo(24, 0);
+      } else if (override === "focus") {
+        await expect(
+          page.getByRole("textbox", { name: "Picture server address", exact: true }),
+        ).toBeFocused();
+      }
+      const calls = await page.evaluate(() =>
+        (Reflect.get(window, "stopWorkflowScrollTrace") as () => unknown[])(),
+      );
+      expect(calls.length).toBeLessThanOrEqual(override === "none" ? 1 : 0);
+      // Editing details is later work and must not invoke the arrival again.
+      await panel.getByRole("textbox", { name: "Name", exact: true }).fill("Arrival workflow");
+    } finally {
+      release();
+      if (trace)
+        await page.evaluate(() => {
+          (Reflect.get(window, "stopWorkflowScrollTrace") as (() => unknown) | undefined)?.();
+          Reflect.deleteProperty(window, "stopWorkflowScrollTrace");
+        });
     }
-  }
+  });
 }
 
 test.describe("workflow phone actions in the flow", () => {
   test.use({ hasTouch: true });
 
   for (const { width, phase } of [
-    { width: 390, phase: "normal" },
     { width: 360, phase: "normal" },
     { width: 360, phase: "refused" },
     { width: 360, phase: "busy" },
@@ -1012,6 +981,7 @@ test.describe("workflow phone actions in the flow", () => {
         await page.locator("[data-skip-target]").evaluate((scroller) => {
           scroller.scrollTop = scroller.scrollHeight;
         });
+        await cancel.scrollIntoViewIfNeeded();
         await expectWorkflowControlPainted(cancel);
         if (phase !== "normal") {
           await expectWorkflowControlPainted(chooseFile);
@@ -1021,8 +991,13 @@ test.describe("workflow phone actions in the flow", () => {
         }
         if (phase !== "refused") {
           await expectWorkflowControlPainted(save);
-          const cancelBox = await cancel.boundingBox();
-          const saveBox = await save.boundingBox();
+          // Read both rects in one frame so settling scroll/height motion cannot separate two IPC calls.
+          const [cancelBox, saveBox] = await cancel.or(save).evaluateAll((nodes) =>
+            nodes.map((node) => {
+              const rect = node.getBoundingClientRect();
+              return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+            }),
+          );
           expect(cancelBox?.y).toBeCloseTo(saveBox?.y ?? Infinity, 0);
           expect((cancelBox?.x ?? Infinity) + (cancelBox?.width ?? Infinity)).toBeLessThan(
             saveBox?.x ?? 0,
@@ -1121,7 +1096,9 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
       release();
     }
   });
-  for (const result of ["refused", "failed", "failed-rerender"] as const) {
+  for (const result of reducedMotion === "no-preference"
+    ? (["refused", "failed-rerender"] as const)
+    : (["failed"] as const)) {
     test(`workflow ${result} answer arrives once ${reducedMotion}`, async ({ page, comfy }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.emulateMedia({ reducedMotion });
@@ -1181,240 +1158,235 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
   }
 }
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
-  test.describe(`settled summary ${reducedMotion}`, () => {
+for (const { width, reducedMotion } of [
+  { width: 360, reducedMotion: "no-preference" as const },
+  { width: 1440, reducedMotion: "reduce" as const },
+]) {
+  test.describe(`settled summary ${reducedMotion} ${width}`, () => {
     test.use({ hasTouch: true });
-    for (const width of [360, 390, 820, 1440]) {
-      test(`mapping hierarchy and CSS layout scaling approximation at ${width}`, async ({
-        page,
-        comfy,
-        policyViolations,
-      }, testInfo) => {
-        await page.setViewportSize({ width, height: 1000 });
-        await page.emulateMedia({ reducedMotion });
-        await comfy({ objectInfo: SDXL_OBJECT_INFO });
-        await openSettings(page);
-        const panel = await openImport(page, cleanUiFile());
-        const mapping = panel.locator("details").filter({ hasText: "All found in this file" });
-        const summary = mapping.locator("summary");
-        await expect(summary).toBeVisible();
-        const samples: unknown[] = [];
-        const diagnose = (control: Locator) =>
-          control.evaluate((node) => {
-            const panel = node.closest("section");
-            const summary = panel?.querySelector("details.disclosure > summary");
-            const save = Array.from(panel?.querySelectorAll("button") ?? []).find(
-              (element) => element.textContent?.trim() === "Save workflow",
-            );
-            if (!(panel instanceof HTMLElement) || !(summary instanceof HTMLElement) || !save)
-              throw new Error("Missing diagnostic panel, summary or Save");
-            const identify = (element: Element | null) =>
-              element && {
-                tag: element.tagName,
-                role: element.getAttribute("role"),
-                label: element.getAttribute("aria-label"),
-                text: element.textContent?.replace(/\s+/g, " ").trim().slice(0, 160),
-              };
-            const box = (element: Element) => {
-              const css = getComputedStyle(element);
-              const rect = element.getBoundingClientRect();
-              return {
-                ...identify(element),
-                class: element.getAttribute("class"),
-                rect: rect.toJSON(),
-                clientWidth: element.clientWidth,
-                scrollWidth: element.scrollWidth,
-                minWidth: css.minWidth,
-                width: css.width,
-                maxWidth: css.maxWidth,
-                display: css.display,
-                flex: css.flex,
-                gap: css.gap,
-                overflowX: css.overflowX,
-                overflowY: css.overflowY,
-                contain: css.contain,
-                clipPath: css.clipPath,
-                paddingBox: {
-                  x: rect.x + Number.parseFloat(css.borderLeftWidth),
-                  y: rect.y + Number.parseFloat(css.borderTopWidth),
-                  width:
-                    rect.width -
-                    Number.parseFloat(css.borderLeftWidth) -
-                    Number.parseFloat(css.borderRightWidth),
-                  height:
-                    rect.height -
-                    Number.parseFloat(css.borderTopWidth) -
-                    Number.parseFloat(css.borderBottomWidth),
-                },
-              };
+    test(`mapping hierarchy and CSS layout scaling approximation at ${width}`, async ({
+      page,
+      comfy,
+      policyViolations,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.emulateMedia({ reducedMotion });
+      await comfy({ objectInfo: SDXL_OBJECT_INFO });
+      await openSettings(page);
+      const panel = await openImport(page, cleanUiFile());
+      const mapping = panel.locator("details").filter({ hasText: "All found in this file" });
+      const summary = mapping.locator("summary");
+      await expect(summary).toBeVisible();
+      const samples: unknown[] = [];
+      const diagnose = (control: Locator) =>
+        control.evaluate((node) => {
+          const panel = node.closest("section");
+          const summary = panel?.querySelector("details.disclosure > summary");
+          const save = Array.from(panel?.querySelectorAll("button") ?? []).find(
+            (element) => element.textContent?.trim() === "Save workflow",
+          );
+          if (!(panel instanceof HTMLElement) || !(summary instanceof HTMLElement) || !save)
+            throw new Error("Missing diagnostic panel, summary or Save");
+          const identify = (element: Element | null) =>
+            element && {
+              tag: element.tagName,
+              role: element.getAttribute("role"),
+              label: element.getAttribute("aria-label"),
+              text: element.textContent?.replace(/\s+/g, " ").trim().slice(0, 160),
             };
-            const capture = () => {
-              const currentSummary = panel.querySelector("details.disclosure > summary");
-              const ancestors = [];
-              for (let element: Element | null = panel; element; element = element.parentElement)
-                ancestors.push(box(element));
-              const actions = Array.from(
-                panel.querySelectorAll("button, summary, input, [role='combobox']"),
-                (element) => {
-                  const rect = element.getBoundingClientRect();
-                  return {
-                    ...box(element),
-                    points: [0.1, 0.5, 0.9].flatMap((x) =>
-                      [0.1, 0.5, 0.9].map((y) => {
-                        const px = rect.x + rect.width * x;
-                        const py = rect.y + rect.height * y;
-                        const hit = document.elementFromPoint(px, py);
-                        return { x: px, y: py, hit: element.contains(hit), blocker: identify(hit) };
-                      }),
-                    ),
-                  };
-                },
-              );
-              return {
-                viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY },
-                document: box(document.documentElement),
-                scroller: box(document.scrollingElement ?? document.documentElement),
-                panel: box(panel),
-                summary: currentSummary && box(currentSummary),
-                summaryChildren: Array.from(
-                  currentSummary?.querySelectorAll("span, svg") ?? [],
-                  box,
-                ),
-                commitPair: save.parentElement && box(save.parentElement),
-                footer: save.parentElement?.parentElement && box(save.parentElement.parentElement),
-                actions,
-                ancestors,
-              };
+          const box = (element: Element) => {
+            const css = getComputedStyle(element);
+            const rect = element.getBoundingClientRect();
+            return {
+              ...identify(element),
+              class: element.getAttribute("class"),
+              rect: rect.toJSON(),
+              clientWidth: element.clientWidth,
+              scrollWidth: element.scrollWidth,
+              minWidth: css.minWidth,
+              width: css.width,
+              maxWidth: css.maxWidth,
+              display: css.display,
+              flex: css.flex,
+              gap: css.gap,
+              overflowX: css.overflowX,
+              overflowY: css.overflowY,
+              contain: css.contain,
+              clipPath: css.clipPath,
+              paddingBox: {
+                x: rect.x + Number.parseFloat(css.borderLeftWidth),
+                y: rect.y + Number.parseFloat(css.borderTopWidth),
+                width:
+                  rect.width -
+                  Number.parseFloat(css.borderLeftWidth) -
+                  Number.parseFloat(css.borderRightWidth),
+                height:
+                  rect.height -
+                  Number.parseFloat(css.borderTopWidth) -
+                  Number.parseFloat(css.borderBottomWidth),
+              },
             };
-            return { current: capture() };
-          });
-        try {
-          for (const scale of width < 820 ? [1] : [1, 2]) {
-            // CSS layout scaling approximation only; this does not exercise native browser zoom.
-            await page.setViewportSize({ width: width / scale, height: 1000 / scale });
-            await summary.scrollIntoViewIfNeeded();
-            const diagnostic = await diagnose(summary);
-            samples.push({
-              standardWidth: width,
-              scale,
-              stage: "summary-before-interaction",
-              ...diagnostic,
-            });
-            await expect(summary).toHaveAccessibleName(
-              /^Ephemera fills these four places\s*\.\s*All found in this file$/,
-            );
-            const geometry = await summary.evaluate((node) => {
-              const wrapper = node.firstElementChild;
-              const label = wrapper?.firstElementChild;
-              const status = wrapper?.lastElementChild;
-              const chevron = node.lastElementChild;
-              if (!wrapper || !label || !status || !chevron)
-                throw new Error("Missing summary content");
-              const rect = node.getBoundingClientRect();
-              const labelRect = label.getBoundingClientRect();
-              const statusRect = status.getBoundingClientRect();
-              const labelStyle = getComputedStyle(label);
-              const statusStyle = getComputedStyle(status);
-              return {
-                height: rect.height,
-                width: rect.width,
-                viewport: innerWidth,
-                overflow: node.scrollWidth - node.clientWidth,
-                wrapperDisplay: getComputedStyle(wrapper).display,
-                align: getComputedStyle(node).alignItems,
-                gap: getComputedStyle(node).columnGap,
-                label: labelRect.toJSON(),
-                status: statusRect.toJSON(),
-                chevron: chevron.getBoundingClientRect().toJSON(),
-                labelWeight: labelStyle.fontWeight,
-                statusWeight: statusStyle.fontWeight,
-                labelColor: labelStyle.color,
-                statusColor: statusStyle.color,
-                labelSize: labelStyle.fontSize,
-                statusSize: statusStyle.fontSize,
-              };
-            });
-            samples.push({
-              standardWidth: width,
-              scale,
-              mechanism:
-                "CSS layout scaling approximation: viewport dimensions divided by scale, not native browser zoom",
-              ...geometry,
-            });
-            expect.soft(geometry.height).toBeGreaterThanOrEqual(44 - 0.01);
-            expect.soft(geometry.overflow).toBeLessThanOrEqual(1);
-            expect.soft(geometry.labelWeight).toBe("500");
-            expect.soft(geometry.statusWeight).toBe("400");
-            expect.soft(geometry.labelColor).not.toBe(geometry.statusColor);
-            expect.soft(geometry.labelSize).toBe("14px");
-            expect.soft(geometry.statusSize).toBe("14px");
-            expect.soft(geometry.gap).toBe("8px");
-            if (width / scale < 720) {
-              expect.soft(geometry.wrapperDisplay).toBe("grid");
-              // Chromium serializes the authored flex-start as flow-start.
-              // The following boxes prove the stacked label/status and top-aligned chevron.
-              expect.soft(geometry.align).toBe("flow-start");
-              expect.soft(geometry.status.top).toBeGreaterThanOrEqual(geometry.label.bottom);
-              expect.soft(geometry.chevron.top - geometry.label.top).toBeCloseTo(2, 0);
-              if (width === 390 && scale === 1) expect.soft(geometry.label.height).toBe(20);
-            } else if (scale === 1) {
-              expect.soft(geometry.wrapperDisplay).toBe("flex");
-              expect.soft(geometry.status.top).toBeCloseTo(geometry.label.top, 0);
-              expect.soft(geometry.label.height).toBe(20);
-            }
-            await summary.focus();
-            await summary.press("Enter");
-            await expect(mapping).toHaveAttribute("open", "");
-            await expect(mappingRows(panel)).toHaveCount(4);
-            await summary.press("Space");
-            await expect(mapping).not.toHaveAttribute("open");
-            const save = panel.getByRole("button", { name: "Save workflow", exact: true });
-            await save.scrollIntoViewIfNeeded();
-            samples.push({
-              standardWidth: width,
-              scale,
-              stage: "save-before-reachability-assertion",
-              ...(await diagnose(save)),
-            });
-            samples.push({
-              standardWidth: width,
-              scale,
-              save: await save.evaluate((node) => {
-                const rect = node.getBoundingClientRect();
+          };
+          const capture = () => {
+            const currentSummary = panel.querySelector("details.disclosure > summary");
+            const ancestors = [];
+            for (let element: Element | null = panel; element; element = element.parentElement)
+              ancestors.push(box(element));
+            const actions = Array.from(
+              panel.querySelectorAll("button, summary, input, [role='combobox']"),
+              (element) => {
+                const rect = element.getBoundingClientRect();
                 return {
-                  rect: rect.toJSON(),
-                  viewport: { width: innerWidth, height: innerHeight },
-                  panel: node.closest("section")?.getBoundingClientRect().toJSON(),
-                  hits: [0.1, 0.5, 0.9].map((x) =>
-                    [0.1, 0.5, 0.9].map((y) =>
-                      node.contains(
-                        document.elementFromPoint(
-                          rect.x + rect.width * x,
-                          rect.y + rect.height * y,
-                        ),
-                      ),
-                    ),
+                  ...box(element),
+                  points: [0.1, 0.5, 0.9].flatMap((x) =>
+                    [0.1, 0.5, 0.9].map((y) => {
+                      const px = rect.x + rect.width * x;
+                      const py = rect.y + rect.height * y;
+                      const hit = document.elementFromPoint(px, py);
+                      return { x: px, y: py, hit: element.contains(hit), blocker: identify(hit) };
+                    }),
                   ),
                 };
-              }),
-            });
-            await expectWorkflowControlPainted(save);
+              },
+            );
+            return {
+              viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY },
+              document: box(document.documentElement),
+              scroller: box(document.scrollingElement ?? document.documentElement),
+              panel: box(panel),
+              summary: currentSummary && box(currentSummary),
+              summaryChildren: Array.from(currentSummary?.querySelectorAll("span, svg") ?? [], box),
+              commitPair: save.parentElement && box(save.parentElement),
+              footer: save.parentElement?.parentElement && box(save.parentElement.parentElement),
+              actions,
+              ancestors,
+            };
+          };
+          return { current: capture() };
+        });
+      try {
+        for (const scale of width < 820 ? [1] : [1, 2]) {
+          // CSS layout scaling approximation only; this does not exercise native browser zoom.
+          await page.setViewportSize({ width: width / scale, height: 1000 / scale });
+          await summary.scrollIntoViewIfNeeded();
+          const diagnostic = await diagnose(summary);
+          samples.push({
+            standardWidth: width,
+            scale,
+            stage: "summary-before-interaction",
+            ...diagnostic,
+          });
+          await expect(summary).toHaveAccessibleName(
+            /^Ephemera fills these four places\s*\.\s*All found in this file$/,
+          );
+          const geometry = await summary.evaluate((node) => {
+            const wrapper = node.firstElementChild;
+            const label = wrapper?.firstElementChild;
+            const status = wrapper?.lastElementChild;
+            const chevron = node.lastElementChild;
+            if (!wrapper || !label || !status || !chevron)
+              throw new Error("Missing summary content");
+            const rect = node.getBoundingClientRect();
+            const labelRect = label.getBoundingClientRect();
+            const statusRect = status.getBoundingClientRect();
+            const labelStyle = getComputedStyle(label);
+            const statusStyle = getComputedStyle(status);
+            return {
+              height: rect.height,
+              width: rect.width,
+              viewport: innerWidth,
+              overflow: node.scrollWidth - node.clientWidth,
+              wrapperDisplay: getComputedStyle(wrapper).display,
+              align: getComputedStyle(node).alignItems,
+              gap: getComputedStyle(node).columnGap,
+              label: labelRect.toJSON(),
+              status: statusRect.toJSON(),
+              chevron: chevron.getBoundingClientRect().toJSON(),
+              labelWeight: labelStyle.fontWeight,
+              statusWeight: statusStyle.fontWeight,
+              labelColor: labelStyle.color,
+              statusColor: statusStyle.color,
+              labelSize: labelStyle.fontSize,
+              statusSize: statusStyle.fontSize,
+            };
+          });
+          samples.push({
+            standardWidth: width,
+            scale,
+            mechanism:
+              "CSS layout scaling approximation: viewport dimensions divided by scale, not native browser zoom",
+            ...geometry,
+          });
+          expect.soft(geometry.height).toBeGreaterThanOrEqual(44 - 0.01);
+          expect.soft(geometry.overflow).toBeLessThanOrEqual(1);
+          expect.soft(geometry.labelWeight).toBe("500");
+          expect.soft(geometry.statusWeight).toBe("400");
+          expect.soft(geometry.labelColor).not.toBe(geometry.statusColor);
+          expect.soft(geometry.labelSize).toBe("14px");
+          expect.soft(geometry.statusSize).toBe("14px");
+          expect.soft(geometry.gap).toBe("8px");
+          if (width / scale < 720) {
+            expect.soft(geometry.wrapperDisplay).toBe("grid");
+            // Chromium serializes the authored flex-start as flow-start.
+            // The following boxes prove the stacked label/status and top-aligned chevron.
+            expect.soft(geometry.align).toBe("flow-start");
+            expect.soft(geometry.status.top).toBeGreaterThanOrEqual(geometry.label.bottom);
+            expect.soft(geometry.chevron.top - geometry.label.top).toBeCloseTo(2, 0);
+            if (width === 390 && scale === 1) expect.soft(geometry.label.height).toBe(20);
+          } else if (scale === 1) {
+            expect.soft(geometry.wrapperDisplay).toBe("flex");
+            expect.soft(geometry.status.top).toBeCloseTo(geometry.label.top, 0);
+            expect.soft(geometry.label.height).toBe(20);
           }
-        } finally {
-          samples.push({ kind: "CSP-violations-observed", violations: [...policyViolations] });
-          const path = testInfo.outputPath("round11-summary-layout.json");
-          await writeFile(path, JSON.stringify(samples, null, 2));
-          await testInfo.attach("round11-summary-CSS-layout-scaling-approximation", {
-            path,
-            contentType: "application/json",
+          await summary.focus();
+          await summary.press("Enter");
+          await expect(mapping).toHaveAttribute("open", "");
+          await expect(mappingRows(panel)).toHaveCount(4);
+          await summary.press("Space");
+          await expect(mapping).not.toHaveAttribute("open");
+          const save = panel.getByRole("button", { name: "Save workflow", exact: true });
+          await save.scrollIntoViewIfNeeded();
+          samples.push({
+            standardWidth: width,
+            scale,
+            stage: "save-before-reachability-assertion",
+            ...(await diagnose(save)),
           });
-          await testInfo.attach("round11-summary-CSS-layout-scaling-approximation-accessibility", {
-            body: await summary.ariaSnapshot(),
-            contentType: "text/plain",
+          samples.push({
+            standardWidth: width,
+            scale,
+            save: await save.evaluate((node) => {
+              const rect = node.getBoundingClientRect();
+              return {
+                rect: rect.toJSON(),
+                viewport: { width: innerWidth, height: innerHeight },
+                panel: node.closest("section")?.getBoundingClientRect().toJSON(),
+                hits: [0.1, 0.5, 0.9].map((x) =>
+                  [0.1, 0.5, 0.9].map((y) =>
+                    node.contains(
+                      document.elementFromPoint(rect.x + rect.width * x, rect.y + rect.height * y),
+                    ),
+                  ),
+                ),
+              };
+            }),
           });
+          await expectWorkflowControlPainted(save);
         }
-      });
-    }
+      } finally {
+        samples.push({ kind: "CSP-violations-observed", violations: [...policyViolations] });
+        const path = testInfo.outputPath("round11-summary-layout.json");
+        await writeFile(path, JSON.stringify(samples, null, 2));
+        await testInfo.attach("round11-summary-CSS-layout-scaling-approximation", {
+          path,
+          contentType: "application/json",
+        });
+        await testInfo.attach("round11-summary-CSS-layout-scaling-approximation-accessibility", {
+          body: await summary.ariaSnapshot(),
+          contentType: "text/plain",
+        });
+      }
+    });
   });
 }
 

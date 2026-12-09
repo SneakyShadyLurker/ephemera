@@ -24,6 +24,32 @@ export function pngWithText(text: Record<string, string>, width = 12, height = 1
   return encode({ width, height, data, channels: 4, text });
 }
 
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+/** Encodes raw 8-bit RGBA pixels to PNG using native zlib (much faster than pure-JS encode). */
+function fastRgbaPng(width: number, height: number, rgba: Uint8Array): Uint8Array {
+  const rowBytes = width * 4;
+  const raw = Buffer.allocUnsafe((rowBytes + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const dst = y * (rowBytes + 1);
+    raw[dst] = 0;
+    raw.set(rgba.subarray(y * rowBytes, (y + 1) * rowBytes), dst + 1);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return new Uint8Array(
+    Buffer.concat([
+      PNG_SIG,
+      pngChunk("IHDR", ihdr),
+      pngChunk("IDAT", deflateSync(raw)),
+      pngChunk("IEND", Buffer.alloc(0)),
+    ]),
+  );
+}
+
 /**
  * An opaque PNG whose top `rows` rows are random pixels, so no two encode alike; the rest is flat.
  * `binary` sets every channel of the noise to 0 or 255, the hardest noise for a JPEG.
@@ -40,9 +66,11 @@ export function pngWithNoise(
   for (let start = 0; start < noise.length; start += 65_536) {
     crypto.getRandomValues(noise.subarray(start, start + 65_536));
   }
-  if (binary) noise.set(noise.map((value) => (value & 1 ? 255 : 0)));
+  if (binary) {
+    for (let i = 0; i < noise.length; i++) noise[i] = (noise[i] as number) & 1 ? 255 : 0;
+  }
   for (let alpha = 3; alpha < noise.length; alpha += 4) noise[alpha] = 255;
-  return encode({ width, height, data, channels: 4 });
+  return fastRgbaPng(width, height, data);
 }
 
 export const cardChunk = (value: unknown) =>

@@ -174,13 +174,20 @@ export async function tabTo(
   await expect(target).toBeFocused();
 }
 
-/** Waits for CSS transitions to settle, then reports serious or critical axe violations. */
+/** Waits for finite document-timeline animations/transitions to settle, then reports serious or critical axe violations. */
 export async function seriousAxeViolations(page: Page): Promise<string[]> {
+  // Let style/media/viewport changes flush into any CSS transitions or Motion fades before polling.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
   const sampleTransitions = () =>
     page.evaluate(() => {
       const transitions = document
         .getAnimations()
-        .filter((animation) => animation instanceof CSSTransition);
+        .filter(
+          (animation) =>
+            animation.timeline === document.timeline &&
+            (animation.playState === "running" || animation.pending) &&
+            animation.effect?.getTiming().iterations !== Infinity,
+        );
       return {
         at: new Date().toISOString(),
         time: performance.now(),
@@ -189,7 +196,7 @@ export async function seriousAxeViolations(page: Page): Promise<string[]> {
           const effect = animation.effect;
           const target = effect instanceof KeyframeEffect ? effect.target : null;
           return {
-            property: animation.transitionProperty,
+            property: animation instanceof CSSTransition ? animation.transitionProperty : "waapi",
             state: animation.playState,
             pending: animation.pending,
             currentTime: String(animation.currentTime),
@@ -220,7 +227,7 @@ export async function seriousAxeViolations(page: Page): Promise<string[]> {
           if (history.length > 12) history.shift();
           return sample.count;
         },
-        { timeout: 5_000 },
+        { timeout: 5_000, intervals: [50, 50, 100] },
       )
       .toBe(0);
   } catch (error) {

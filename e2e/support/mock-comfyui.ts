@@ -14,7 +14,7 @@ import type { ComfySocket } from "../../apps/server/src/comfyui/client.ts";
 import { fakeComfyui } from "../../apps/server/test/fake-comfyui.ts";
 import { CREATOR_ART } from "../../packages/core/src/creator/limits.ts";
 import { baseOf, mark, noisyPortraitPng, portraitPng } from "./creator-fixtures.ts";
-import { COMFYUI_PORT } from "./env.ts";
+import { COMFYUI_PORT, SERIAL_COMFYUI_PORT } from "./env.ts";
 
 export interface ScopeOptions {
   mode?: "plain" | "private";
@@ -127,9 +127,11 @@ function bridge(fake: Fake, url: string, authorization: string | null): Bridge {
   return link;
 }
 
+const port = process.argv[2] === "serial" ? SERIAL_COMFYUI_PORT : COMFYUI_PORT;
+
 Bun.serve({
   hostname: "127.0.0.1",
-  port: COMFYUI_PORT,
+  port,
   idleTimeout: 0,
   async fetch(request, server) {
     const url = new URL(request.url);

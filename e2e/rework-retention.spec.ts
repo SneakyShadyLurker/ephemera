@@ -60,7 +60,7 @@ const keptBase = (label: RowLabel) => `kept-${label}`;
 async function sendRework(
   page: Page,
   label: RowLabel,
-  model: "mock-fast" | "mock-slow" | "mock-error",
+  model: "mock-fast" | "mock-slow" | "mock-stall" | "mock-error",
 ) {
   const base = canary(label);
   const id = await createReworkCharacter(page.request, base);
@@ -123,7 +123,7 @@ matrixRow(
 matrixRow(
   "rwstop",
   async ({ page }) => {
-    const { base } = await sendRework(page, "rwstop", "mock-slow");
+    const { base } = await sendRework(page, "rwstop", "mock-stall");
     await expect(changes(page)).toHaveCount(1, { timeout: 15_000 });
     await expect(page.locator("main")).toContainText(`${base}-why`);
     await dock(page).getByRole("button", { name: "Stop" }).click();

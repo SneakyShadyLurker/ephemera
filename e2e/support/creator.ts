@@ -115,8 +115,6 @@ export const KEEP_WITHOUT_PORTRAIT = /^Keep (character|scenario)$/;
 
 export const IMAGES = ["img0", "img1", "img2", "img3"] as const satisfies Mark[];
 
-const COMFYUI = `http://127.0.0.1:${COMFYUI_PORT}`;
-
 /** How long a card and its batch of portraits may take on a loaded machine. */
 export const ART_TIMEOUT = 30_000;
 
@@ -133,9 +131,13 @@ export interface ComfyScope {
   remove: () => Promise<void>;
 }
 
-export async function comfyScope(options: ScopeOptions = {}): Promise<ComfyScope> {
+export async function comfyScope(
+  options: ScopeOptions = {},
+  port = COMFYUI_PORT,
+): Promise<ComfyScope> {
+  const origin = `http://127.0.0.1:${port}`;
   const id = crypto.randomUUID();
-  const control = `${COMFYUI}/__scopes/${id}`;
+  const control = `${origin}/__scopes/${id}`;
   const configure = async (next: ScopeOptions) => {
     const response = await fetch(control, { method: "PUT", body: JSON.stringify(next) });
     expect(response.status).toBe(204);
@@ -147,7 +149,7 @@ export async function comfyScope(options: ScopeOptions = {}): Promise<ComfyScope
   };
   await configure(options);
   return {
-    address: `${COMFYUI}/c/${id}`,
+    address: `${origin}/c/${id}`,
     configure,
     state,
     expectClean: () =>

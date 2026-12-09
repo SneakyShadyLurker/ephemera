@@ -7,7 +7,7 @@ export default defineConfig({
     // Transformed modules persist across runs; dependency reinstalls invalidate them.
     fsModuleCache: true,
     projects: [
-      { test: { name: "core", root: "packages/core" } },
+      { test: { name: "core", root: "packages/core", isolate: false } },
       { test: { name: "server", root: "apps/server" } },
       {
         resolve: { tsconfigPaths: true },

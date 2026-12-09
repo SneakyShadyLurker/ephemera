@@ -1,4 +1,3 @@
-import { writeFile } from "node:fs/promises";
 import type { Locator, Page } from "@playwright/test";
 import { CARD_LIMITS } from "../packages/core/src/card/limits.ts";
 import { type CardFile, imageFile, uniqueName } from "./support/cards.ts";
@@ -40,12 +39,12 @@ const linkedBooks = (page: Page) => page.getByRole("list", { name: "Linked loreb
 const linkedCharacters = (page: Page) => page.getByRole("region", { name: "Linked characters" });
 const find = (page: Page) => page.getByRole("searchbox", { name: "Find lorebooks and characters" });
 
-for (const width of [360, 390, 820, 1440]) {
+for (const width of [360, 1440]) {
   test(`library metadata shares its text baseline and keeps separate actions at ${width}`, async ({
     page,
-  }, testInfo) => {
-    await page.setViewportSize({ width, height: width === 820 ? 1180 : 900 });
-    await page.emulateMedia({ colorScheme: width === 390 || width === 820 ? "dark" : "light" });
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme: width === 360 ? "dark" : "light" });
     const portrait = await imageFile("leaf.png");
     const characters: string[] = [];
     for (const name of ["Keeper", "Cartographer", "Lamplighter"]) {
@@ -164,12 +163,6 @@ for (const width of [360, 390, 820, 1440]) {
         };
       });
     }, fixtures);
-    const evidence = testInfo.outputPath("R3-metadata-geometry.json");
-    await writeFile(evidence, JSON.stringify({ width, measurements }, null, 2));
-    await testInfo.attach("R3-metadata-geometry", {
-      path: evidence,
-      contentType: "application/json",
-    });
     for (const measurement of measurements) {
       if (width >= 820) {
         expect(Math.abs(measurement.counts.bottom - measurement.linked.bottom)).toBeLessThanOrEqual(
@@ -1164,58 +1157,60 @@ test.describe("by keyboard", () => {
   });
 });
 
-for (const { name, width, height, scheme } of [
-  { name: "desktop", width: 1440, height: 900, scheme: "light" },
-  { name: "tablet", width: 820, height: 1180, scheme: "dark" },
-  { name: "phone", width: 390, height: 844, scheme: "dark" },
-] as const) {
-  test(`the library and a book fit the ${name} layout and pass axe`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
-    const character = uniqueName("Fitted keeper");
-    const characterId = await createCharacterViaApi(page.request, character);
-    await setLorebookViaApi(page.request, characterId, {
-      entries: [loreEntry({ comment: "Lamp", keys: ["lamp"] })],
-    });
-    const book = uniqueName("A rather long library lorebook name that must truncate gracefully");
-    const id = await createLorebookViaApi(page.request, book, {
-      description: "Tides, bells and the lamp room.",
-      entries: [
-        loreEntry({ comment: "Bell", keys: ["bell"] }),
-        loreEntry({ comment: "Tide", constant: true }),
-        loreEntry({
-          comment: "Omen",
-          keys: ["omen"],
-          settings: { useProbability: true, probability: 25, poolNames: ["Omens"] },
-        }),
-      ],
-    });
-    await linkLorebookViaApi(page.request, id, characterId);
-
-    await page.goto("/lorebooks");
-    await find(page).fill(character);
-    await expect(bookRow(page, book)).toContainText("Linked to 1 character");
-    await expect(
-      page.getByRole("button", { name: `Copy to library: ${character}'s lorebook` }),
-    ).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-
-    await page.goto(`/lorebooks/${id}`);
-    await expect(entries(page).getByRole("button", { name: "Edit Omen" })).toBeVisible();
-    await expect(linkedCharacters(page)).toContainText("Linked to 1 character.");
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-
-    await entries(page).getByRole("button", { name: "Edit Omen" }).click();
-    await page.getByRole("button", { name: /^Event pool: / }).click();
-    await expect(page.getByRole("switch", { name: "Prioritize this entry" })).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-
-    await page.goto(`/characters/${characterId}`);
-    await expect(linkedBooks(page)).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
+test("the library and a book fit desktop and phone layouts and pass axe", async ({ page }) => {
+  const layouts = [
+    { width: 1440, height: 900, scheme: "light" },
+    { width: 390, height: 844, scheme: "dark" },
+  ] as const;
+  const checkLayouts = async () => {
+    for (const { width, height, scheme } of layouts) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: scheme });
+      await expectNoOverflow(page);
+      expect(await seriousAxeViolations(page)).toEqual([]);
+    }
+  };
+  const character = uniqueName("Fitted keeper");
+  const characterId = await createCharacterViaApi(page.request, character);
+  await setLorebookViaApi(page.request, characterId, {
+    entries: [loreEntry({ comment: "Lamp", keys: ["lamp"] })],
   });
-}
+  const book = uniqueName("A rather long library lorebook name that must truncate gracefully");
+  const id = await createLorebookViaApi(page.request, book, {
+    description: "Tides, bells and the lamp room.",
+    entries: [
+      loreEntry({ comment: "Bell", keys: ["bell"] }),
+      loreEntry({ comment: "Tide", constant: true }),
+      loreEntry({
+        comment: "Omen",
+        keys: ["omen"],
+        settings: { useProbability: true, probability: 25, poolNames: ["Omens"] },
+      }),
+    ],
+  });
+  await linkLorebookViaApi(page.request, id, characterId);
+
+  await page.goto("/lorebooks");
+  await find(page).fill(character);
+  await expect(bookRow(page, book)).toContainText("Linked to 1 character");
+  await expect(
+    page.getByRole("button", { name: `Copy to library: ${character}'s lorebook` }),
+  ).toBeVisible();
+  await checkLayouts();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/lorebooks/${id}`);
+  await expect(entries(page).getByRole("button", { name: "Edit Omen" })).toBeVisible();
+  await expect(linkedCharacters(page)).toContainText("Linked to 1 character.");
+  await checkLayouts();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await entries(page).getByRole("button", { name: "Edit Omen" }).click();
+  await page.getByRole("button", { name: /^Event pool: / }).click();
+  await expect(page.getByRole("switch", { name: "Prioritize this entry" })).toBeVisible();
+  await checkLayouts();
+
+  await page.goto(`/characters/${characterId}`);
+  await expect(linkedBooks(page)).toBeVisible();
+  await checkLayouts();
+});

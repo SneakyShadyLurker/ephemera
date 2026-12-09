@@ -1,6 +1,5 @@
 import { deflateSync } from "node:zlib";
 import { CREATOR_ART, nodeMetaFrom, objectInfoSchema } from "@ephemera/core";
-import { encode } from "fast-png";
 import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { createAllowlist } from "../src/comfyui/allowlist.ts";
 import { createWorkflowCatalog, runWorkflow } from "../src/comfyui/catalog.ts";
@@ -26,7 +25,6 @@ import {
   createStores,
   openUserDatabase,
 } from "../src/persistence/index.ts";
-import { pngChunks } from "../src/png.ts";
 import { type FakeComfyuiOptions, fakeComfyui, fakePng, UPSTREAM_SECRET } from "./fake-comfyui.ts";
 import { QUICK_COMFYUI } from "./helpers.ts";
 import { pngChunk } from "./image-fixtures.ts";
@@ -80,22 +78,25 @@ function ihdr(width: number, height: number): Uint8Array {
  */
 function comfyuiPng(): Uint8Array {
   const { width, height } = CREATOR_ART;
-  const encoded = encode({
-    width,
-    height,
-    channels: 3,
-    data: new Uint8Array(width * height * 3).fill(90),
-  });
-  const chunks = pngChunks(encoded) ?? [];
-  const data = Buffer.concat(chunks.filter((chunk) => chunk.type === "IDAT").map((c) => c.data));
+  const rowBytes = width * 3;
+  const raw = Buffer.alloc(height * (rowBytes + 1), 90);
+  for (let y = 0; y < height; y++) raw[y * (rowBytes + 1)] = 0;
+  const ihdrBody = Buffer.alloc(13);
+  ihdrBody.writeUInt32BE(width, 0);
+  ihdrBody.writeUInt32BE(height, 4);
+  ihdrBody[8] = 8;
+  ihdrBody[9] = 2; // RGB
+  const data = deflateSync(raw, { level: 1 });
   const pieces = [0, 1, 2, 3].map((n) =>
-    data.subarray((n * data.byteLength) / 4, ((n + 1) * data.byteLength) / 4),
+    data.subarray(
+      Math.floor((n * data.byteLength) / 4),
+      Math.floor(((n + 1) * data.byteLength) / 4),
+    ),
   );
-  const [header] = chunks;
   return new Uint8Array(
     Buffer.concat([
-      encoded.subarray(0, 8),
-      header?.bytes ?? new Uint8Array(),
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      pngChunk("IHDR", ihdrBody),
       ...pieces.map((piece) => pngChunk("IDAT", piece)),
       pngChunk("IEND", new Uint8Array()),
     ]),
@@ -1910,7 +1911,7 @@ describe("ComfyUI generation", () => {
 
   it("interrupts only its own running prompt when aborted mid-run, then removes it", async () => {
     // The poll outlasts the fake's stop, so cleanup cancels once.
-    const { fake, client } = setup({ hang: true }, undefined, { pollMs: 250 });
+    const { fake, client } = setup({ hang: true }, undefined, { pollMs: 50 });
     const controller = new AbortController();
     const run = (async () => {
       for await (const event of client.generate({
@@ -1933,7 +1934,9 @@ describe("ComfyUI generation", () => {
   });
 
   it("removes a prompt that is still stopping when the cleanup poll gives up, once it has stopped", async () => {
-    const { fake, client } = setup({ hang: true, stopDelay: 4_500 });
+    const { fake, client } = setup({ hang: true, stopDelay: 80 }, undefined, {
+      pollTimeoutMs: 30,
+    });
     const controller = new AbortController();
     const run = (async () => {
       for await (const event of client.generate({
@@ -1979,7 +1982,7 @@ describe("ComfyUI generation", () => {
   }
 
   it("removes a prompt ComfyUI queues after its submit was aborted", async () => {
-    const { fake, client, signal } = abortedAtSubmit({ lateSubmit: 100 });
+    const { fake, client, signal } = abortedAtSubmit({ lateSubmit: 20 });
     const error = await failure(collect(client, { signal }));
     expect(error).toMatchObject({ reason: "aborted" });
     expect(fake.state.prompts.size).toBe(1);
@@ -1987,7 +1990,10 @@ describe("ComfyUI generation", () => {
   });
 
   it("keeps watching for a prompt ComfyUI admits seconds after its submit was aborted", async () => {
-    const { fake, client, signal } = abortedAtSubmit({ lateSubmit: 3_000, hang: true });
+    const { fake, client, signal } = abortedAtSubmit(
+      { lateSubmit: 80, hang: true },
+      { ...QUICK, pollTimeoutMs: 30 },
+    );
     const run = collect(client, { signal });
     expect(await failure(run)).toMatchObject({ reason: "aborted" });
     // The follow-up found it in the queue and removed it, history and cache included.
@@ -1998,7 +2004,7 @@ describe("ComfyUI generation", () => {
   it("gives up on a prompt that never arrives at the follow-up's limit, and logs nothing", async () => {
     const { fake, client, signal } = abortedAtSubmit(
       { lateSubmit: 60_000 },
-      { ...QUICK, uncertainLimitMs: 300 },
+      { ...QUICK, uncertainLimitMs: 40 },
     );
     const started = performance.now();
     await failure(collect(client, { signal }));
@@ -2041,7 +2047,7 @@ describe("ComfyUI generation", () => {
       QUICK,
     );
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 50);
+    setTimeout(() => controller.abort(), 15);
     expect(await failure(collect(client, { signal: controller.signal }))).toMatchObject({
       reason: "aborted",
     });
@@ -2052,7 +2058,9 @@ describe("ComfyUI generation", () => {
   });
 
   it("reports a timeout at once, while cleanup still waits for a slow queue", async () => {
-    const { fake, client } = setup({ hang: true, slowQueue: 1_500 });
+    const { fake, client } = setup({ hang: true, slowQueue: 80 }, undefined, {
+      pollTimeoutMs: 500,
+    });
     const started = performance.now();
     const run = (async () => {
       for await (const _event of client.generate({
@@ -2062,7 +2070,7 @@ describe("ComfyUI generation", () => {
         seed: 1,
         count: CREATOR_ART.count,
         surface: "cover",
-        signal: AbortSignal.timeout(100),
+        signal: AbortSignal.timeout(20),
       })) {
         // Progress only; the run hangs.
       }
@@ -2076,8 +2084,31 @@ describe("ComfyUI generation", () => {
 
   it("on a timeout while queued, removes its prompt and leaves another client's running", async () => {
     const { fake, client } = setup({ busy: true });
-    const error = await failure(collect(client, { signal: AbortSignal.timeout(100) }));
+    const controller = new AbortController();
+    let sawQueued = false;
+    const run = (async () => {
+      for await (const event of client.generate({
+        baseUrl: BASE,
+        workflow: serverRun("krea2-gonzalomo"),
+        prompt: PROMPT,
+        seed: 42,
+        count: CREATOR_ART.count,
+        surface: "cover",
+        signal: controller.signal,
+      })) {
+        if (event.type === "progress" && event.phase === "queued") {
+          sawQueued = true;
+          expect(fake.state.pending).toHaveLength(1);
+          expect(fake.state.running).toBe("other-client-prompt");
+          controller.abort(new DOMException("timeout", "TimeoutError"));
+        }
+      }
+    })();
+    const error = await failure(run);
+    await client.settled();
+    expect(sawQueued).toBe(true);
     expect(error).toMatchObject({ reason: "aborted", code: "timeout" });
+    expect(fake.state.prompts.size).toBe(1);
     expect(fake.state.running).toBe("other-client-prompt");
     expect(fake.state.interrupted).toEqual([]);
     expect(fake.clean()).toBe(true);
@@ -2111,7 +2142,7 @@ describe("ComfyUI generation", () => {
   it("releases the lease when a private run is aborted", async () => {
     const { fake, client } = setup({ mode: "private", hang: true });
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 50);
+    setTimeout(() => controller.abort(), 15);
     expect(await failure(collect(client, { signal: controller.signal }))).toMatchObject({
       reason: "aborted",
     });
@@ -2294,11 +2325,28 @@ describe("ComfyUI generation", () => {
     );
 
     it("releases the lease when the run is aborted during the upload", async () => {
-      const { fake, client } = setup({ mode: "private", upload: "hang" });
+      const fake = fakeComfyui({ mode: "private", upload: "hang" });
       const controller = new AbortController();
-      setTimeout(() => controller.abort(), 50);
+      let uploadStarted = false;
+      const client = createComfyui({
+        fetch: (input, init) => {
+          if (init?.method === "PUT" && String(input).includes("/inputs")) {
+            uploadStarted = true;
+            queueMicrotask(() => controller.abort());
+          }
+          return fake.fetch(input, init);
+        },
+        socket: fake.socket,
+        apiKey: undefined,
+        ca: undefined,
+        allowedOrigins: [BASE],
+        executionTimeoutMs: 600_000,
+        timing: QUICK,
+        recoveryTiming: QUICK_RECOVERY,
+      });
       const run = collect(client, { count: 1, reference: IMAGE, signal: controller.signal });
       expect(await failure(run)).toMatchObject({ reason: "aborted" });
+      expect(uploadStarted).toBe(true);
       expect(fake.state.prompts.size).toBe(0);
       expect(fake.state.released).toHaveLength(1);
       expect(fake.clean()).toBe(true);

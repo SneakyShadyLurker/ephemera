@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { choose, closeSession, openSession } from "./entities.ts";
+import { choose, closeSession, openSession, patchSettings } from "./entities.ts";
 import { UPSTREAM_PORT } from "./env.ts";
 import type { MockCall, MockModel, UpstreamRecordView } from "./upstream.ts";
 
@@ -59,8 +59,30 @@ export async function chooseCharacter(
  * choices are the seeded baseline's until the test changes them.
  */
 export async function openChat(page: Page, model: MockModel) {
+  await patchSettings(page.request, { model });
+  const settingsReady = page.waitForResponse(async (response) => {
+    if (
+      response.frame() !== page.mainFrame() ||
+      new URL(response.url()).pathname !== "/api/settings" ||
+      response.request().method() !== "GET" ||
+      !response.ok()
+    ) {
+      return false;
+    }
+    const body = (await response.json().catch(() => null)) as {
+      settings?: { model?: string | null };
+    } | null;
+    return body?.settings?.model === model;
+  });
   await page.goto("/");
-  await chooseModel(page, model);
+  await settingsReady;
+  await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
+  await expect(
+    page.locator("[data-model-notice]").filter({ hasText: "Choose a model to begin" }),
+  ).toHaveCount(0);
+  await expect(page.locator("[data-model-notice]")).toHaveCount(model === "mock-nowindow" ? 1 : 0);
+  // Wait one frame after the settings payload and notice check so React state has committed `model`.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
 }
 
 export async function send(page: Page, text: string) {

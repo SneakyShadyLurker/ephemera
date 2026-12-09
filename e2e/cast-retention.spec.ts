@@ -271,7 +271,25 @@ matrixRow(
     // A chat on it: its canary reaches the keeper, beside the sheet, and never the sheet.
     await patchSettings(request, { castModel: "mock-cast" });
     await openChat(page, "mock-fast");
+    const sheetReady = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/cast/sheets/${id}` &&
+        response.status() === 200,
+    );
+    // `cast-slice.ts` triggers a chat preview carrying the sheet's entries strictly after installing it.
+    const sheetInstalled = page.waitForRequest(
+      (sent) =>
+        sent.method() === "POST" &&
+        new URL(sent.url()).pathname === "/api/chat/preview" &&
+        (sent.postData() ?? "").includes(SHEET_WOMAN),
+    );
     await chooseCharacter(page, name);
+    await (await sheetReady).finished();
+    await sheetInstalled;
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
     // Canon stays private until the keeper grounds her introduction in play.
     await expect(castPanel(page)).toHaveCount(0);
     const line = canary("castsheet");

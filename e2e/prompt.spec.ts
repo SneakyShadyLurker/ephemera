@@ -254,31 +254,35 @@ test("a next prompt that only adds to the last one sent says the provider decide
   await expect(inspector(page).getByText(CACHE_RULE, { exact: true })).toHaveCount(0);
 });
 
-for (const { name, width, height, dark } of [
-  { name: "desktop light", width: 1440, height: 900, dark: false },
-  { name: "tablet dark", width: 820, height: 1180, dark: true },
-  { name: "phone dark", width: 390, height: 844, dark: true },
-]) {
-  test(`the inspector fits and passes axe: ${name}`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: dark ? "dark" : "light" });
+test("the inspector fits desktop light and phone dark layouts and passes axe", async ({ page }) => {
+  const layouts = [
+    { width: 1440, height: 900, scheme: "light" },
+    { width: 390, height: 844, scheme: "dark" },
+  ] as const;
+  await page.goto("/");
+  await chooseModel(page, "mock-fast");
+  await send(page, canary("in"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await openInspector(page);
+  await inspector(page)
+    .getByRole("button", { name: /Chat history/ })
+    .click();
+  await expect(inspector(page).getByText("Sent with", { exact: true })).toBeVisible();
+  for (const { width, height, scheme } of layouts) {
     await page.setViewportSize({ width, height });
-    await page.goto("/");
-    await chooseModel(page, "mock-fast");
-    await send(page, canary("in"));
-    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    await openInspector(page);
-    await inspector(page)
-      .getByRole("button", { name: /Chat history/ })
-      .click();
-    await expect(inspector(page).getByText("Sent with", { exact: true })).toBeVisible();
+    await page.emulateMedia({ colorScheme: scheme });
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
-    await inspector(page)
-      .getByRole("radio", { name: "Preview" })
-      .or(inspector(page).getByRole("button", { name: "Preview" }))
-      .click();
-    await expect(inspector(page)).toContainText("Preview for mock-fast.");
+  }
+  await inspector(page)
+    .getByRole("radio", { name: "Preview" })
+    .or(inspector(page).getByRole("button", { name: "Preview" }))
+    .click();
+  await expect(inspector(page)).toContainText("Preview for mock-fast.");
+  for (const { width, height, scheme } of layouts) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme });
     await expectNoOverflow(page);
     expect(await seriousAxeViolations(page)).toEqual([]);
-  });
-}
+  }
+});

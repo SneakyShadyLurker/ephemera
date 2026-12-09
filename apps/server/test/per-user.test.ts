@@ -562,7 +562,7 @@ describe("instances on disk", () => {
     expect(writes.calls).toBe(1);
     // Nothing holds it in use any more: it is evicted once idle.
     clock += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(0));
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
   });
 
   /**
@@ -593,10 +593,16 @@ describe("instances on disk", () => {
     );
     await reader.cancel();
     // The idle clock has not moved, so only the cancel can have written it.
-    await vi.waitFor(async () => expect(await charactersOnDisk(TEST_USER)).toEqual([id]));
+    await vi.waitFor(async () => expect(await charactersOnDisk(TEST_USER)).toEqual([id]), {
+      interval: 2,
+    });
+    // Wait for the cancel's flush and its `.finally(leave)` before advancing the idle clock;
+    // seeing the file on disk can precede `files.collect()` and `leave()`, which stamps `lastUsed`.
+    await instances.instance(TEST_USER).flushIfDirty();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(instances.size).toBe(1);
     clock.now += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(0));
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
   });
 
   it("flushes a stream whose source errors mid-stream and releases the instance", async () => {
@@ -620,10 +626,14 @@ describe("instances on disk", () => {
     );
     fail(new Error("source failed"));
     await expect(reader.read()).rejects.toThrow();
-    await vi.waitFor(async () => expect(await charactersOnDisk(TEST_USER)).toEqual([id]));
+    await vi.waitFor(async () => expect(await charactersOnDisk(TEST_USER)).toEqual([id]), {
+      interval: 2,
+    });
+    await instances.instance(TEST_USER).flushIfDirty();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(instances.size).toBe(1);
     clock.now += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(0));
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
   });
 
   it("errors a stream whose closing flush fails, and still releases the instance", async () => {
@@ -640,7 +650,7 @@ describe("instances on disk", () => {
     await expect(response.text()).rejects.toThrow();
     expect(lines.join("\n")).toContain('"event":"instance.flush","errorClass":"Error"');
     clock += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(0));
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
     // The eviction's own flush wrote what the failed one could not.
     expect(writes.calls).toBe(2);
   });

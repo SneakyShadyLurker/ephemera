@@ -1,7 +1,14 @@
 /** Unit test helpers; no app module imports them. */
+import { vi } from "vitest";
 
-/** Lets every queued task and its microtasks run, as one turn of the event loop. */
-export const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** Lets every queued task and its microtasks run, without a millisecond timer floor. */
+export const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Fast polling wrapper around `vi.waitFor` (1 ms interval instead of Vitest's 50 ms default). */
+export const waitFor = <T>(
+  callback: () => T | Promise<T>,
+  options?: { timeout?: number; interval?: number },
+): Promise<T> => vi.waitFor(callback, { interval: 1, ...options });
 
 /** Streams the test drives by hand; `push`/`finish` target the latest call. */
 export function controlled<Event>() {

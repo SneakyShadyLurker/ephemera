@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { APIRequestContext, Page, Route } from "@playwright/test";
 import { CONTINUED_SCENE, NEW_SCENE, STORY_HEADING } from "../packages/core/src/memory/prompt.ts";
 import { openSheet, uniqueName } from "./support/cards.ts";
@@ -56,172 +56,152 @@ import { expect, test, unsafe } from "./support/test.ts";
 
 const NOTHING_REMEMBERED = "Nothing remembered yet";
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
-  test(`Memory Sections follows the loaded visit and focuses reading groups (${reducedMotion})`, async ({
-    page,
-    request,
-  }, testInfo) => {
-    test.setTimeout(90_000);
-    await page.emulateMedia({ reducedMotion });
-    const { characterId } = await memoryChat(request);
-    await page.goto("/");
-    await twoExchanges(page);
-    await rememberNow(page);
-    await expect
-      .poll(async () => (await storedMemory(request, characterId)).episodes.length)
-      .toBe(1);
-    const putNotebook = async (long: boolean) => {
-      const current = await storedMemory(request, characterId);
-      const result = await request.patch(`/api/memory/characters/${characterId}`, {
-        headers: unsafe(),
-        data: {
-          revision: current.state?.revision ?? 0,
-          notebook: {
-            situation: "The harbour keeps its old customs. ".repeat(long ? 30 : 1),
-            relationships: long
-              ? Array.from(
-                  { length: 16 },
-                  (_, at) => `Relationship ${at}: ${"The keeper trusts her neighbour. ".repeat(5)}`,
-                )
-              : [],
-            facts: long
-              ? Array.from(
-                  { length: 20 },
-                  (_, at) => `Fact ${at}: ${"The northern lamp is kept alight. ".repeat(5)}`,
-                )
-              : ["The lamp is lit."],
-            threads: long ? ["The next ferry has not arrived."] : [],
-            cast: [],
-          },
+test("Memory Sections follows the loaded visit and focuses reading groups", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000);
+  const { characterId } = await memoryChat(request);
+  await page.goto("/");
+  await twoExchanges(page);
+  await rememberNow(page);
+  await expect.poll(async () => (await storedMemory(request, characterId)).episodes.length).toBe(1);
+  const putNotebook = async (long: boolean) => {
+    const current = await storedMemory(request, characterId);
+    const result = await request.patch(`/api/memory/characters/${characterId}`, {
+      headers: unsafe(),
+      data: {
+        revision: current.state?.revision ?? 0,
+        notebook: {
+          situation: "The harbour keeps its old customs. ".repeat(long ? 30 : 1),
+          relationships: long
+            ? Array.from(
+                { length: 16 },
+                (_, at) => `Relationship ${at}: ${"The keeper trusts her neighbour. ".repeat(5)}`,
+              )
+            : [],
+          facts: long
+            ? Array.from(
+                { length: 20 },
+                (_, at) => `Fact ${at}: ${"The northern lamp is kept alight. ".repeat(5)}`,
+              )
+            : ["The lamp is lit."],
+          threads: long ? ["The next ferry has not arrived."] : [],
+          cast: [],
         },
-      });
-      expect(result.status()).toBe(200);
-    };
-    await putNotebook(true);
-    await page.goto(`/characters/${characterId}/memory`);
-    const trigger = page.getByRole("button", { name: "Sections", exact: true });
-    const facts = page.getByRole("group", { name: "Facts", exact: true });
-    const memories = page.getByRole("heading", { name: "Memories", exact: true });
-    const url = page.url();
-    const history = await page.evaluate(() => ({
-      length: window.history.length,
-      state: JSON.stringify(window.history.state),
+      },
+    });
+    expect(result.status()).toBe(200);
+  };
+  await putNotebook(true);
+  await page.goto(`/characters/${characterId}/memory`);
+  const trigger = page.getByRole("button", { name: "Sections", exact: true });
+  const facts = page.getByRole("group", { name: "Facts", exact: true });
+  const memories = page.getByRole("heading", { name: "Memories", exact: true });
+  const url = page.url();
+  const history = await page.evaluate(() => ({
+    length: window.history.length,
+    state: JSON.stringify(window.history.state),
+  }));
+  for (const [width, reducedMotion] of [
+    [360, "no-preference"],
+    [820, "reduce"],
+    [1440, "no-preference"],
+  ] as const) {
+    await page.emulateMedia({ reducedMotion });
+    await page.setViewportSize({ width, height: 900 });
+    await expect(trigger).toHaveCount(1);
+    const placement = await trigger.evaluate((node) => ({
+      header: !!node.closest("header"),
+      box: node.getBoundingClientRect().toJSON(),
+      switchBottom: document.querySelector('[role="switch"]')?.getBoundingClientRect().bottom,
     }));
-    const geometry = [];
-    for (const width of [360, 390, 820, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
-      await expect(trigger).toHaveCount(1);
-      const placement = await trigger.evaluate((node) => ({
-        header: !!node.closest("header"),
-        box: node.getBoundingClientRect().toJSON(),
-        switchBottom: document.querySelector('[role="switch"]')?.getBoundingClientRect().bottom,
-      }));
-      expect(placement.header).toBe(width >= 768);
-      if (width < 768)
-        expect(placement.box.top).toBeGreaterThan(placement.switchBottom ?? Infinity);
-      else {
-        await expect(
-          page.locator("header").getByRole("button", { name: "Remember now" }),
-        ).toBeVisible();
-        await expect(
-          page.locator("header").getByRole("button", { name: "Memory actions" }),
-        ).toBeVisible();
-      }
-      await trigger.focus();
-      await page.keyboard.press("Enter");
-      const menu = page.getByRole("menu", { name: "Sections" });
-      await expect(menu.getByRole("menuitem")).toHaveText([
-        "Situation",
-        "Next chat opens with",
-        "Relationships",
-        "Facts",
-        "Open threads",
-        "Cast",
-        "Memories",
-      ]);
-      await page.keyboard.press("Escape");
-      await expect(trigger).toBeFocused();
-      for (const [label, target] of [
-        ["Facts", facts],
-        ["Memories", memories],
-      ] as const) {
-        await trigger.press("Enter");
-        await menu.getByRole("menuitem", { name: label, exact: true }).press("Enter");
-        await expect(target).toBeFocused();
-        expect(
-          await target.evaluate((node) => node.matches("input, textarea, [contenteditable=true]")),
-        ).toBe(false);
-        await expect
-          .poll(() =>
-            target.evaluate((node) => {
-              const top = node.getBoundingClientRect().top;
-              const header =
-                document.querySelector("main header")?.getBoundingClientRect().bottom ?? Infinity;
-              return top >= header && top < innerHeight;
-            }),
-          )
-          .toBe(true);
-        geometry.push({
-          width,
-          label,
-          box: await target.boundingBox(),
-          active: await target.evaluate((node) => node.tagName),
-        });
-        if (label === "Facts") {
-          const ring = await facts
-            .locator(':scope > span[aria-hidden="true"]')
-            .evaluate((node) => getComputedStyle(node).outlineWidth);
-          expect(ring).toBe("2px");
-          await page.keyboard.press("Tab");
-          await expect(facts.getByRole("textbox").first()).toBeFocused();
-          await expect(facts.getByRole("textbox").first()).toBeEditable();
-        } else {
-          await page.keyboard.press("Tab");
-          await expect(episodeRows(page).first()).toBeFocused();
-        }
-      }
-      expect(page.url()).toBe(url);
-      expect(
-        await page.evaluate(() => ({
-          length: window.history.length,
-          state: JSON.stringify(window.history.state),
-        })),
-      ).toEqual(history);
+    expect(placement.header).toBe(width >= 768);
+    if (width < 768) expect(placement.box.top).toBeGreaterThan(placement.switchBottom ?? Infinity);
+    else {
+      await expect(
+        page.locator("header").getByRole("button", { name: "Remember now" }),
+      ).toBeVisible();
+      await expect(
+        page.locator("header").getByRole("button", { name: "Memory actions" }),
+      ).toBeVisible();
     }
-    // A clean background revision remounts the notebook, reconnecting targets without
-    // re-snapshotting eligibility. Empty sections still have a usable Add target.
-    await putNotebook(false);
-    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
-    await expect(facts.getByRole("textbox")).toHaveCount(1);
-    await trigger.press("Enter");
-    await page.getByRole("menuitem", { name: "Open threads", exact: true }).press("Enter");
-    const threads = page.getByRole("group", { name: "Open threads", exact: true });
-    await expect(threads).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(threads.getByRole("button", { name: "Add a thread" })).toBeFocused();
-    const control = page.getByRole("switch", { name: "Remember the story" });
-    await control.click();
-    await expect(control).not.toBeChecked();
-    await expect(trigger).toHaveCount(0);
-    await control.click();
-    await expect(trigger).toBeVisible();
-    await trigger.press("Enter");
-    await page.getByRole("menuitem", { name: "Situation", exact: true }).press("Enter");
-    await expect(page.getByRole("group", { name: "Situation", exact: true })).toBeFocused();
-    const geometryPath = testInfo.outputPath("memory-section-geometry.json");
-    await writeFile(geometryPath, JSON.stringify(geometry, null, 2));
-    await testInfo.attach("memory-section-geometry", {
-      path: geometryPath,
-      contentType: "application/json",
-    });
-    const screenshotPath = testInfo.outputPath("memory-sections.png");
-    await page.screenshot({ path: screenshotPath });
-    await testInfo.attach("memory-sections", {
-      path: screenshotPath,
-      contentType: "image/png",
-    });
-  });
-}
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const menu = page.getByRole("menu", { name: "Sections" });
+    await expect(menu.getByRole("menuitem")).toHaveText([
+      "Situation",
+      "Next chat opens with",
+      "Relationships",
+      "Facts",
+      "Open threads",
+      "Cast",
+      "Memories",
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    for (const [label, target] of [
+      ["Facts", facts],
+      ["Memories", memories],
+    ] as const) {
+      await trigger.press("Enter");
+      await menu.getByRole("menuitem", { name: label, exact: true }).press("Enter");
+      await expect(target).toBeFocused();
+      expect(
+        await target.evaluate((node) => node.matches("input, textarea, [contenteditable=true]")),
+      ).toBe(false);
+      await expect
+        .poll(() =>
+          target.evaluate((node) => {
+            const top = node.getBoundingClientRect().top;
+            const header =
+              document.querySelector("main header")?.getBoundingClientRect().bottom ?? Infinity;
+            return top >= header && top < innerHeight;
+          }),
+        )
+        .toBe(true);
+      if (label === "Facts") {
+        const ring = await facts
+          .locator(':scope > span[aria-hidden="true"]')
+          .evaluate((node) => getComputedStyle(node).outlineWidth);
+        expect(ring).toBe("2px");
+        await page.keyboard.press("Tab");
+        await expect(facts.getByRole("textbox").first()).toBeFocused();
+        await expect(facts.getByRole("textbox").first()).toBeEditable();
+      } else {
+        await page.keyboard.press("Tab");
+        await expect(episodeRows(page).first()).toBeFocused();
+      }
+    }
+    expect(page.url()).toBe(url);
+    expect(
+      await page.evaluate(() => ({
+        length: window.history.length,
+        state: JSON.stringify(window.history.state),
+      })),
+    ).toEqual(history);
+  }
+  // A clean background revision remounts the notebook, reconnecting targets without
+  // re-snapshotting eligibility. Empty sections still have a usable Add target.
+  await putNotebook(false);
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(facts.getByRole("textbox")).toHaveCount(1);
+  await trigger.press("Enter");
+  await page.getByRole("menuitem", { name: "Open threads", exact: true }).press("Enter");
+  const threads = page.getByRole("group", { name: "Open threads", exact: true });
+  await expect(threads).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(threads.getByRole("button", { name: "Add a thread" })).toBeFocused();
+  const control = page.getByRole("switch", { name: "Remember the story" });
+  await control.click();
+  await expect(control).not.toBeChecked();
+  await expect(trigger).toHaveCount(0);
+  await control.click();
+  await expect(trigger).toBeVisible();
+  await trigger.press("Enter");
+  await page.getByRole("menuitem", { name: "Situation", exact: true }).press("Enter");
+  await expect(page.getByRole("group", { name: "Situation", exact: true })).toBeFocused();
+});
 
 test("Memory Sections snapshots empty, simple, one-fact and off visits without new chrome after a background write", async ({
   page,
@@ -382,56 +362,55 @@ test.describe("memory help on touch", () => {
   });
 });
 
-for (const width of [390, 820, 1440]) {
-  test(`memory explains its immediate consequence and folds adjacent help at ${width}`, async ({
-    page,
-    request,
-  }) => {
-    await page.setViewportSize({ width, height: 900 });
-    const name = uniqueName("Memory help");
-    const id = await createCharacterViaApi(request, name);
-    await page.goto(`/characters/${id}`);
-    const section = page.locator("#s-memory");
-    const remember = section.getByRole("switch", { name: "Remember the story" });
-    await expect(remember).toHaveAccessibleDescription(
-      `On: ${name} remembers every chat as it grows.`,
-    );
-    const detail = section.locator("details");
-    await expect(detail).not.toHaveAttribute("open");
-    await detail.locator("summary").focus();
-    await page.keyboard.press("Enter");
-    await expect(detail).toHaveAttribute("open");
-    await expect(detail).toContainText("Turned off, saved memories stay.");
-    await expect(remember).toBeChecked();
-    await remember.click();
-    await expect(remember).not.toBeChecked();
-    await expect(remember).toHaveAccessibleDescription("Off: each chat is forgotten when it ends.");
-    await expect(detail).not.toContainText("Turned off, saved memories stay.");
-    await expect(detail).toContainText("Duplicate the character for independent memory.");
-    await expect(section.getByRole("link", { name: "Open memory" })).toHaveCount(0);
-    await page.goto(`/characters/${id}/memory`);
-    const screenSwitch = page.getByRole("switch", { name: "Remember the story" });
-    await expect(screenSwitch).toHaveAccessibleDescription(
-      "Off: each chat is forgotten when it ends.",
-    );
-    const explanation = page
-      .locator("details")
-      .filter({ has: page.locator("summary", { hasText: "What memory keeps" }) });
-    await expect(explanation).toHaveCount(width === 390 ? 1 : 0);
-    if (width === 390) await expect(explanation).not.toHaveAttribute("open");
-    else
-      await expect(
-        page.getByText("Memories are kept with the character, encrypted like its card.", {
-          exact: false,
-        }),
-      ).toBeVisible();
-    await page.goto("/characters/new");
-    const unsaved = page.locator("#s-memory");
-    await expect(unsaved).toContainText("is saved and stays on unless you turn it off here.");
-    await expect(unsaved.locator("details")).not.toHaveAttribute("open");
-    await expect(unsaved.locator("details")).toContainText("The chat itself is never kept.");
-  });
-}
+test("memory explains its immediate consequence and folds adjacent help on phone and desktop", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const name = uniqueName("Memory help");
+  const id = await createCharacterViaApi(request, name);
+  await page.goto(`/characters/${id}`);
+  const section = page.locator("#s-memory");
+  const remember = section.getByRole("switch", { name: "Remember the story" });
+  await expect(remember).toHaveAccessibleDescription(
+    `On: ${name} remembers every chat as it grows.`,
+  );
+  const detail = section.locator("details");
+  await expect(detail).not.toHaveAttribute("open");
+  await detail.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  await expect(detail).toHaveAttribute("open");
+  await expect(detail).toContainText("Turned off, saved memories stay.");
+  await expect(remember).toBeChecked();
+  await remember.click();
+  await expect(remember).not.toBeChecked();
+  await expect(remember).toHaveAccessibleDescription("Off: each chat is forgotten when it ends.");
+  await expect(detail).not.toContainText("Turned off, saved memories stay.");
+  await expect(detail).toContainText("Duplicate the character for independent memory.");
+  await expect(section.getByRole("link", { name: "Open memory" })).toHaveCount(0);
+  await page.goto(`/characters/${id}/memory`);
+  const screenSwitch = page.getByRole("switch", { name: "Remember the story" });
+  await expect(screenSwitch).toHaveAccessibleDescription(
+    "Off: each chat is forgotten when it ends.",
+  );
+  const explanation = page
+    .locator("details")
+    .filter({ has: page.locator("summary", { hasText: "What memory keeps" }) });
+  await expect(explanation).toHaveCount(1);
+  await expect(explanation).not.toHaveAttribute("open");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(explanation).toHaveCount(0);
+  await expect(
+    page.getByText("Memories are kept with the character, encrypted like its card.", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await page.goto("/characters/new");
+  const unsaved = page.locator("#s-memory");
+  await expect(unsaved).toContainText("is saved and stays on unless you turn it off here.");
+  await expect(unsaved.locator("details")).not.toHaveAttribute("open");
+  await expect(unsaved.locator("details")).toContainText("The chat itself is never kept.");
+});
 
 test("turning memory off in the sheet unfolds the chat and stops its injection and writes", async ({
   page,

@@ -1,7 +1,7 @@
 import type { ArtStreamEvent, CreatorArtStatus, CreatorCardEvent } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SignedOut } from "../signin/signin.ts";
-import { controlled, tick } from "../testing.ts";
+import { controlled, tick, waitFor } from "../testing.ts";
 import type { StreamArt } from "./art-slice.ts";
 import type { StreamBrainstorm } from "./brainstorm-slice.ts";
 import { keepAndLeave } from "./keep.ts";
@@ -88,12 +88,12 @@ async function complete(context: ReturnType<typeof setup>) {
   context.card.push({ type: "delta", text: ANSWER });
   context.card.push(VALID);
   context.card.finish();
-  await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+  await waitFor(() => expect(context.art.calls).toHaveLength(1));
   for (let index = 0; index < 4; index++)
     context.art.push({ type: "image", index, png: PORTRAIT(index) });
   context.art.push({ type: "done" });
   context.art.finish();
-  await vi.waitFor(() => expect(context.store.getState().art?.status).toBe("complete"));
+  await waitFor(() => expect(context.store.getState().art?.status).toBe("complete"));
 }
 
 afterEach(() => {
@@ -119,7 +119,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER.slice(20) });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.store.getState().card?.status).toBe("complete");
     const request = context.art.calls[0]?.request as { source: string; kind: string };
     expect(request.kind).toBe("subject");
@@ -143,7 +143,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.store.getState().card?.status).toBe("complete"));
+    await waitFor(() => expect(context.store.getState().card?.status).toBe("complete"));
     expect(context.store.getState().card?.answer).toBe(ANSWER);
   });
 
@@ -164,7 +164,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.store.getState().card?.status).toBe("complete"));
+    await waitFor(() => expect(context.store.getState().card?.status).toBe("complete"));
     expect(context.store.getState().card?.answer).toBe(ANSWER);
     expect(context.card.calls).toHaveLength(1);
     // Rewrite starts over: no retry and no thinking carried along.
@@ -181,7 +181,7 @@ describe("creator store", () => {
       context.card.push({ type: "delta", text: ANSWER.slice(0, 40) });
       context.card.push({ type: "error", code });
       context.card.finish();
-      await vi.waitFor(() => expect(context.store.getState().card?.status).toBe("failed"));
+      await waitFor(() => expect(context.store.getState().card?.status).toBe("failed"));
       expect(context.store.getState().card).toMatchObject({
         failure: code,
         answer: ANSWER.slice(0, 40),
@@ -226,7 +226,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).toMatchObject({ model: "model-a", reasoning: "high" });
   });
 
@@ -239,14 +239,14 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).toMatchObject({ model: "model-b", reasoning: "high" });
     context.art.finish();
-    await vi.waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
+    await waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
 
     context.store.getState().setArtModel("model-c");
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     expect(context.art.calls[1]?.request).toMatchObject({ model: "model-c" });
   });
 
@@ -263,10 +263,10 @@ describe("creator store", () => {
     await tick();
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     for (let index = 0; index < 3; index++) context.art.push({ type: "image", index, png: PNG });
     context.art.push({ type: "done" });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState().art).toEqual({ status: "failed", code: "stream" }),
     );
   });
@@ -277,7 +277,7 @@ describe("creator store", () => {
     await tick();
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState().art).toEqual({ status: "skipped", reason: "off" }),
     );
     expect(context.art.calls).toHaveLength(0);
@@ -294,7 +294,7 @@ describe("creator store", () => {
     await tick();
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState().art).toEqual({ status: "skipped", reason: "missing" }),
     );
     expect(context.checked).toEqual([workflow]);
@@ -330,7 +330,7 @@ describe("creator store", () => {
     await tick();
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     const batch = context.art.calls[0];
     context.store.getState().returnToDescription();
     expect(batch?.signal.aborted).toBe(true);
@@ -437,14 +437,14 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).toMatchObject({ model: "model-a", reasoning: "xhigh" });
     context.art.finish();
-    await vi.waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
+    await waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
 
     context.store.getState().setArtModel("model-b");
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     const request = context.art.calls[1]?.request;
     expect(request).toMatchObject({ model: "model-b" });
     expect(request).not.toHaveProperty("reasoning");
@@ -452,12 +452,12 @@ describe("creator store", () => {
     expect(context.card.calls).toHaveLength(1);
     expect(context.store.getState().card).toMatchObject({ model: "model-a", reasoning: "xhigh" });
     context.art.finish();
-    await vi.waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
+    await waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
 
     // An effort chosen for the image prompt goes in place of the card's.
     context.store.getState().setArtReasoning("low");
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(3));
+    await waitFor(() => expect(context.art.calls).toHaveLength(3));
     expect(context.art.calls[2]?.request).toMatchObject({ model: "model-b", reasoning: "low" });
   });
 
@@ -468,19 +468,19 @@ describe("creator store", () => {
 
     context.store.getState().setArtDirection("  Golden hour on a rooftop \n");
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     expect(context.art.calls[1]?.request).toMatchObject({ direction: "Golden hour on a rooftop" });
     context.art.finish();
-    await vi.waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
+    await waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
     // It stays for the next batch, to be refined.
     expect(context.store.getState().artDirection).toBe("  Golden hour on a rooftop \n");
 
     context.store.getState().setArtDirection("   ");
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(3));
+    await waitFor(() => expect(context.art.calls).toHaveLength(3));
     expect(context.art.calls[2]?.request).not.toHaveProperty("direction");
     context.art.finish();
-    await vi.waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
+    await waitFor(() => expect(context.store.getState().art?.status).not.toBe("running"));
 
     context.store.getState().setArtDirection("A red silk dress");
     context.store.getState().rewrite();
@@ -504,7 +504,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     expect(context.art.calls[1]?.request).toMatchObject({ composition: "diptych" });
 
     context.store.getState().discard();
@@ -517,7 +517,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(3));
+    await waitFor(() => expect(context.art.calls).toHaveLength(3));
     expect(context.art.calls[2]?.request).toMatchObject({ composition: "diptych" });
 
     context.store.getState().clear();
@@ -535,7 +535,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     expect(context.art.calls[1]?.request).toMatchObject({ look: "film" });
 
     context.store.getState().discard();
@@ -577,11 +577,11 @@ describe("creator store", () => {
     const shown = context.store.getState().images;
 
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     context.art.push({ type: "progress", phase: "running", value: 3, max: 10 });
     context.art.push({ type: "image", index: 0, png: OTHER_PNG });
     // An arriving image is counted, never shown on its own.
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState().art).toMatchObject({
         status: "running",
         phase: "receiving",
@@ -592,18 +592,18 @@ describe("creator store", () => {
     expect(context.store.getState()).toMatchObject({ images: shown, selected: 2 });
 
     context.art.push({ type: "error", code: "comfyui" });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState().art).toEqual({ status: "failed", code: "comfyui" }),
     );
     expect(context.store.getState()).toMatchObject({ images: shown, selected: 2 });
 
     // A whole batch replaces it, from its first portrait.
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(3));
+    await waitFor(() => expect(context.art.calls).toHaveLength(3));
     for (let index = 0; index < 4; index++)
       context.art.push({ type: "image", index, png: OTHER_PNG });
     context.art.push({ type: "done" });
-    await vi.waitFor(() => expect(context.store.getState().art?.status).toBe("complete"));
+    await waitFor(() => expect(context.store.getState().art?.status).toBe("complete"));
     expect(context.store.getState().selected).toBe(0);
     expect(context.store.getState().images.map((image) => image.length)).toEqual([9, 9, 9, 9]);
   });
@@ -615,9 +615,9 @@ describe("creator store", () => {
     const shown = context.store.getState().images;
 
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(2));
+    await waitFor(() => expect(context.art.calls).toHaveLength(2));
     context.art.push({ type: "progress", phase: "queued", value: 0, max: 1 });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState().art).toMatchObject({ status: "running", phase: "queued" }),
     );
     const run = context.art.calls[1];
@@ -636,7 +636,7 @@ describe("creator store", () => {
     expect(context.store.getState()).toMatchObject({ art: { status: "stopped" }, images: shown });
 
     context.store.getState().requestArt();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(3));
+    await waitFor(() => expect(context.art.calls).toHaveLength(3));
     expect(context.store.getState().art).toMatchObject({ status: "running" });
   });
 
@@ -746,7 +746,7 @@ describe("creator store", () => {
     await tick();
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
-    await vi.waitFor(() => expect(context.store.getState().art?.status).toBe("skipped"));
+    await waitFor(() => expect(context.store.getState().art?.status).toBe("skipped"));
 
     const keeping = context.store.getState().keep();
     expect(context.store.getState().keepRun?.status).toBe("saving");
@@ -774,7 +774,7 @@ describe("creator store", () => {
       ].join("\n"),
     });
     context.card.push(VALID);
-    await vi.waitFor(() => expect(context.store.getState().art?.status).toBe("skipped"));
+    await waitFor(() => expect(context.store.getState().art?.status).toBe("skipped"));
 
     expect(await context.store.getState().keep()).toBe(true);
     expect(context.saved.cards.map((card) => card.tags)).toEqual([["Scenario"]]);
@@ -814,7 +814,7 @@ describe("creator store", () => {
     await tick();
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
-    await vi.waitFor(() => expect(context.store.getState().art?.status).toBe("skipped"));
+    await waitFor(() => expect(context.store.getState().art?.status).toBe("skipped"));
 
     let settled = () => {};
     const leave = vi.fn(async () => {});
@@ -825,7 +825,7 @@ describe("creator store", () => {
         }),
       leave,
     });
-    await vi.waitFor(() => expect(context.store.getState().keepRun?.status).toBe("kept"));
+    await waitFor(() => expect(context.store.getState().keepRun?.status).toBe("kept"));
     // The owner leaves while the gallery refreshes, comes back and starts again.
     context.store.getState().returnToDescription();
     context.store.getState().setDescription("A new placeholder description");
@@ -855,12 +855,12 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(store.getState()).toMatchObject({ pending: "art", art: { status: "waiting" } }),
     );
     expect(context.art.calls).toHaveLength(0);
     store.getState().resume();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(store.getState()).toMatchObject({ pending: null, art: { status: "running" } });
   });
 
@@ -879,7 +879,7 @@ describe("creator store", () => {
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
     context.card.finish();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(context.store.getState()).toMatchObject({
         pending: "art",
         art: { status: "waiting" },
@@ -887,7 +887,7 @@ describe("creator store", () => {
     );
     expect(context.art.calls).toHaveLength(0);
     context.store.getState().resume();
-    await vi.waitFor(() => expect(context.art.calls).toHaveLength(1));
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).not.toHaveProperty("reasoning");
   });
 

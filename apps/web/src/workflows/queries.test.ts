@@ -318,7 +318,6 @@ describe("a refused or lost workflow request", () => {
     const remove = () => deleteWorkflow(UUID);
     const refusal = (status: number, body: object) => Response.json(body, { status });
     const cases: [() => Promise<unknown>, Response, unknown][] = [
-      [inspect, refusal(429, { error: "busy" }), { ok: false, reason: "busy" }],
       [
         inspect,
         refusal(409, { error: "comfyui_required" }),

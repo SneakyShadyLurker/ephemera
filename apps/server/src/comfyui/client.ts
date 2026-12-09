@@ -59,6 +59,8 @@ export interface RecoveryTiming {
   statusOutageMs: number;
   renewalMs: number;
   renewalTimeoutMs: number;
+  /** Minimum wait after a busy response's Retry-After; tests shorten it. */
+  admissionRetryMinMs?: number;
   terminalLimitMs: number;
 }
 const RECOVERY_TIMING: RecoveryTiming = {
@@ -82,6 +84,8 @@ export interface CleanupTiming {
   followUpPollMs: number;
   /** A prompt still running when the poll gave up: the follow-up waits this long for it to leave. */
   runningLimitMs: number;
+  /** How long plain cleanup polls before handing off to follow-up; tests shorten it. */
+  pollTimeoutMs?: number;
   /** A submit without an answer, or a queue that could not be read: the follow-up watches this long. */
   uncertainLimitMs: number;
 }
@@ -870,7 +874,8 @@ export function createComfyui(deps: ComfyuiDeps) {
                 retryAfter !== null && /^\d+(\.\d+)?$/.test(retryAfter.trim())
                   ? Number(retryAfter)
                   : 1;
-              await sleep(Math.max(100, Math.min(5_000, seconds * 1_000)), admission);
+              const minWait = recoveryTiming.admissionRetryMinMs ?? 100;
+              await sleep(Math.max(minWait, Math.min(5_000, seconds * 1_000)), admission);
               continue;
             }
             const lease = leaseSchema.safeParse(

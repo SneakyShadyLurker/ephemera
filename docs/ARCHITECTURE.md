@@ -2408,6 +2408,9 @@ A failed file sync is fatal. Ephemera writes only encrypted database and
 portrait files. Every SQLite connection, including startup
 verification copies, sets `PRAGMA temp_store = MEMORY` before queries
 or migrations, so temporary tables and sort results stay in memory too.
+New user databases deserialize a per-process migrated empty schema template
+(holding schema metadata only, never user data) and set `PRAGMA temp_store = MEMORY`
+and `PRAGMA foreign_keys = ON` before any query.
 Large sorts consume memory within the container's limit. An unreadable user
 database stops startup verification. If it becomes unreadable before a later
 open, that user's request gets 500 with a class-only log and the file is
@@ -2570,9 +2573,10 @@ username is `EPHEMERA_DEV_USER`, `dev` unless set. Vite serves the page
 itself, without `data-user`, so a development tab is unbound and the
 proxy sets `X-Ephemera-User` to the same username. The client bundle receives no environment
 variables but one: the build revision (below). E2E tests run the built app against a synthetic mock upstream and
-a mock ComfyUI (`e2e/support/mock-comfyui.ts`: the server tests' fake in
-both modes behind a real port, a scope per test, recording its queue,
-history and leases) and inject the headers through Playwright. Their ports derive from the checkout's
+mock ComfyUI servers (`e2e/support/mock-comfyui.ts`: the server tests' fake in
+both modes behind real ports, one for parallel specs and one for `serial`, a
+scope per test, recording its queue, history and leases) and inject the headers
+through Playwright. Their ports derive from the checkout's
 path, so e2e runs in separate worktrees almost always use their own ports.
 
 The Hono server sends the Content Security Policy of principle 2 on every
@@ -2672,11 +2676,13 @@ seeded baseline that no other test touches. Its settings are read before the
 test creates a preset, so its initial selection holds the seeded choices; the
 specs, settings included, therefore run side by side, test by test. The
 `serial` project runs `prompt-behavior`, `vast-lorebook` and `art-transport` on
-a separate app server with one worker. The first uses a shared scripted reply
-queue. The latter two also hold the exclusive lock to avoid contention with
-other projects.
+a separate app server with one worker and a dedicated mock ComfyUI port. The
+first uses a shared scripted reply queue; the latter two carry heavy payloads
+whose server and image-backend traffic stay isolated from the parallel specs.
 
-A unit test waits on no production timer. The server's tests run the
+A unit test waits on no production timer. The `core` Vitest project runs pure
+modules with `isolate: false`, while `server` and `web` keep per-file
+isolation. The server's tests run the
 ComfyUI client on short injected waits (`QUICK_COMFYUI` in
 `apps/server/test/helpers.ts`), a query's retry backoff is set to zero
 where a test waits out its retries, and a test that keeps a real wait
@@ -2689,7 +2695,9 @@ through `onTestFinished`, and a spawned process carries a timeout.
 The browser suite's run is shaped in `playwright.config.ts`. A failed browser
 test gets one isolated retry at the end (`retryStrategy: "isolated"`), once the
 suite's own load is gone, which only tells a failure that depends on load from
-one that does not. A pass on retry is flaky and fails the run; rerun its spec
+one that does not. Initial-attempt failure traces are retained with DOM
+snapshots and HAR network capture (`retain-on-first-failure`, `snapshots: true`,
+`screenshots: false`). A pass on retry is flaky and fails the run; rerun its spec
 alone with `EPHEMERA_E2E_SPECS`, and a test flaky on a quiet machine is a
 defect. The `server-writes`
 teardown never retries a scan. The retention

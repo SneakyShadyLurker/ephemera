@@ -1,7 +1,7 @@
 import { CARD_LIMITS, type ReworkCard, type ReworkEvent } from "@ephemera/core";
 import { describe, expect, it, vi } from "vitest";
 import { SignedOut } from "../signin/signin.ts";
-import { tick } from "../testing.ts";
+import { tick, waitFor } from "../testing.ts";
 import {
   acceptedChanges,
   createReworkStore,
@@ -114,7 +114,7 @@ async function reviewed(context: ReturnType<typeof setup>) {
   context.stream.push({ type: "delta", text: ANSWER });
   context.stream.push({ type: "result", problems: [] });
   context.stream.finish();
-  await vi.waitFor(() => expect(context.store.getState().phase).toBe("review"));
+  await waitFor(() => expect(context.store.getState().phase).toBe("review"));
 }
 
 describe("rework store", () => {
@@ -222,7 +222,7 @@ describe("rework store", () => {
     await tick();
     stream.push({ type: "delta", text: BLOCKS[0] ?? "" });
     stream.push({ type: "error", code: "upstream" });
-    await vi.waitFor(() => expect(store.getState().ended).toBe("failed"));
+    await waitFor(() => expect(store.getState().ended).toBe("failed"));
     expect(store.getState()).toMatchObject({ phase: "review", failure: "upstream" });
     expect(store.getState().changes).toHaveLength(1);
   });
@@ -233,7 +233,7 @@ describe("rework store", () => {
     await tick();
     stream.push({ type: "delta", text: BLOCKS[0] ?? "" });
     stream.finish();
-    await vi.waitFor(() => expect(store.getState().ended).toBe("failed"));
+    await waitFor(() => expect(store.getState().ended).toBe("failed"));
     expect(store.getState().failure).toBe("stream");
   });
 
@@ -274,7 +274,7 @@ describe("rework store", () => {
     start();
     await tick();
     stream.push({ type: "delta", text: block("entry_new_1", "", "The placeholder harbour.") });
-    await vi.waitFor(() => expect(store.getState().changes).toHaveLength(1));
+    await waitFor(() => expect(store.getState().changes).toHaveLength(1));
     store.getState().setGroup("entry_new_1", "rejected");
     stream.push({
       type: "delta",
@@ -284,7 +284,7 @@ describe("rework store", () => {
         block("entry_new_2", "", "The placeholder mill."),
       ].join(""),
     });
-    await vi.waitFor(() => expect(store.getState().changes).toHaveLength(4));
+    await waitFor(() => expect(store.getState().changes).toHaveLength(4));
     expect(store.getState().changes.map((change) => change.decision)).toEqual([
       "rejected",
       "rejected",
@@ -301,7 +301,7 @@ describe("rework store", () => {
     stream.push({ type: "delta", text: `${BLOCKS[0]}<change>\n<field>creatorNotes</field>` });
     stream.push({ type: "result", problems: ["incomplete", "no_summary"] });
     stream.finish();
-    await vi.waitFor(() => expect(store.getState().phase).toBe("review"));
+    await waitFor(() => expect(store.getState().phase).toBe("review"));
     expect(store.getState()).toMatchObject({
       ended: "failed",
       failure: "stream",
@@ -317,7 +317,7 @@ describe("rework store", () => {
     stream.push({ type: "delta", text: "I will rework" });
     stream.push({ type: "result", problems: ["no_summary"] });
     stream.finish();
-    await vi.waitFor(() => expect(store.getState().phase).toBe("review"));
+    await waitFor(() => expect(store.getState().phase).toBe("review"));
     expect(store.getState()).toMatchObject({ ended: "failed", failure: "stream", changes: [] });
   });
 
@@ -328,7 +328,7 @@ describe("rework store", () => {
     stream.push({ type: "delta", text: BLOCKS.slice(0, 2).join("") });
     stream.push({ type: "result", problems: ["no_summary"] });
     stream.finish();
-    await vi.waitFor(() => expect(store.getState().phase).toBe("review"));
+    await waitFor(() => expect(store.getState().phase).toBe("review"));
     expect(store.getState()).toMatchObject({ ended: "complete", failure: null, summary: null });
     expect(store.getState().changes).toHaveLength(2);
   });
@@ -372,7 +372,7 @@ describe("rework store", () => {
     });
     stream.push({ type: "result", problems: [] });
     stream.finish();
-    await vi.waitFor(() => expect(store.getState().phase).toBe("review"));
+    await waitFor(() => expect(store.getState().phase).toBe("review"));
     expect(acceptedChanges(store.getState())).toHaveLength(2);
     store.getState().reject(0);
     expect(store.getState().apply()).toBeNull();
@@ -528,7 +528,7 @@ describe("rework store", () => {
       start();
       await tick();
       stream.finish(new ReworkRefused(reason));
-      await vi.waitFor(() => expect(store.getState().phase).toBe("review"));
+      await waitFor(() => expect(store.getState().phase).toBe("review"));
       expect(store.getState()).toMatchObject({ ended: "failed", failure: reason, changes: [] });
     }
   });
@@ -541,7 +541,7 @@ describe("rework store", () => {
     start();
     await tick();
     stream.finish(new SignedOut());
-    await vi.waitFor(() => expect(store.getState().phase).toBe("waiting"));
+    await waitFor(() => expect(store.getState().phase).toBe("waiting"));
     expect(isLocked(store.getState())).toBe(true);
     store.getState().setReasoning("low");
     store.getState().setModel("model-b");
@@ -565,7 +565,7 @@ describe("rework store", () => {
     await tick();
     context.stream.push({ type: "delta", text: ANSWER });
     context.stream.push({ type: "result", problems: [] });
-    await vi.waitFor(() => expect(context.store.getState().phase).toBe("review"));
+    await waitFor(() => expect(context.store.getState().phase).toBe("review"));
     expect(isLocked(context.store.getState())).toBe(true);
     context.store.getState().apply();
     expect(isLocked(context.store.getState())).toBe(false);

@@ -62,6 +62,8 @@ export interface FakeUpstreamOptions {
   failWith?: { status: number; body: string; headers?: Record<string, string> };
   /** After the chunks, send this message as an in-stream error, then keep the stream open. */
   streamError?: string;
+  /** Pause after emitting the chunk at `index` until `wait()` resolves true (or aborts). */
+  pauseAfter?: { index: number; wait: () => Promise<boolean> };
   /** Per completion request in order: its own reply, over the options above. */
   turns?: FakeTurn[];
 }
@@ -128,9 +130,12 @@ export function completionResponse(
           await sleep(delayMs, signal);
           controller.enqueue(sse(chunk({ reasoning_content: text })));
         }
-        for (const text of options.chunks ?? []) {
+        for (const [index, text] of (options.chunks ?? []).entries()) {
           await sleep(delayMs, signal);
           controller.enqueue(sse(chunk({ content: text })));
+          if (options.pauseAfter?.index === index && !(await options.pauseAfter.wait())) {
+            throw new Error("aborted");
+          }
         }
         if (options.streamError !== undefined) {
           await sleep(delayMs, signal);
