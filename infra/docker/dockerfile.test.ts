@@ -37,6 +37,20 @@ test("Dockerfile EXPOSE and compose override target the server's DEFAULT_PORT on
   expect(override).toMatch(new RegExp(`"${DEFAULT_HOST}:\\d+:${DEFAULT_PORT}"`));
 });
 
+test("contract.ts stays self-contained for --filter @ephemera/infra deploys and matches DEFAULT_HOST", () => {
+  const contract = readFileSync(join(import.meta.dirname, "contract.ts"), "utf8");
+  const imports = [...contract.matchAll(/^\s*import\s+.*?from\s+["']([^"']+)["']/gm)].map(
+    (match) => match[1] ?? "",
+  );
+  for (const specifier of imports) {
+    expect(
+      specifier === "zod" || specifier.startsWith("node:") || specifier.startsWith("./"),
+      `contract.ts must not import outside @ephemera/infra: ${specifier}`,
+    ).toBe(true);
+  }
+  expect(contract).toContain(`const LOOPBACK = "${DEFAULT_HOST}";`);
+});
+
 test("root and Docker .env.example files stay aligned with server config keys", () => {
   const known = new Set<string>([
     ...SERVER_ENV_KEYS,
