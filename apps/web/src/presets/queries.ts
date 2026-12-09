@@ -32,6 +32,7 @@ import {
   type SaveResult,
   saving,
 } from "../sheet/saving.ts";
+import { REASONING_LABELS } from "./labels.ts";
 
 /*
  * Server data for prompt and sampler presets, in memory only like every
@@ -183,16 +184,7 @@ export function samplerSummary(values: SamplerValues, withModel = true): string 
   return sentence(parts.join(", "));
 }
 
-export const REASONING_LABELS: Record<SamplerValues["reasoning"], string> = {
-  "provider-default": "Model default",
-  none: "Off",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-  max: "Maximum",
-};
+export { REASONING_LABELS } from "./labels.ts";
 
 /**
  * The effort sent in place of one `model` does not offer (`effortFor`), as a

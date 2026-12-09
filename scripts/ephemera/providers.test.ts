@@ -47,8 +47,32 @@ it("returns the listed model IDs sorted and once each, leaving out entries witho
   expect(fetch.mock.calls[0]?.[0]).toBe("https://api.example.com/v1/models");
 });
 
+it("accepts a rich catalog envelope as the server does", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      models: [
+        { slug: "vendor/chat-b" },
+        { slug: "vendor/chat-a" },
+        { slug: "hidden", visibility: "hide" },
+      ],
+    }),
+  );
+  expect(await checkModels("https://api.example.com/v1", undefined)).toEqual({
+    ok: true,
+    models: ["vendor/chat-a", "vendor/chat-b"],
+  });
+});
+
+it("accepts large standard model lists above the runtime catalog bound", async () => {
+  const data = Array.from({ length: 2_001 }, (_, index) => ({ id: `vendor/model-${index}` }));
+  vi.stubGlobal("fetch", async () => Response.json({ data }));
+  const result = await checkModels("https://api.example.com/v1", undefined);
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.models).toHaveLength(2_001);
+});
+
 it("treats an answer without a list as unexpected", async () => {
-  vi.stubGlobal("fetch", async () => Response.json({ models: [] }));
+  vi.stubGlobal("fetch", async () => Response.json({ result: [] }));
   expect(await checkModels("https://api.example.com/v1", undefined)).toEqual({
     ok: false,
     reason: "unexpected",

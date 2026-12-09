@@ -194,32 +194,36 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
           : { ok: false, error: failed.upstream, ...waitOf(failed) };
       }
       const { finishReason, text, usage } = result;
+      const promptTexts = (...extra: string[]) => [
+        options.instructions,
+        ...messages.map((message) => (typeof message.content === "string" ? message.content : "")),
+        ...extra,
+      ];
+      const retryWith = (correction: string): boolean => {
+        const next = roomFor(call, promptTexts(text, correction));
+        if (next === null) return false;
+        room = next;
+        messages = [
+          ...messages,
+          { role: "assistant", content: text },
+          { role: "user", content: correction },
+        ];
+        return true;
+      };
       if (call.calibration !== undefined) {
-        const estimate = helperInputTokens([
-          options.instructions,
-          ...messages.map((message) =>
-            typeof message.content === "string" ? message.content : "",
-          ),
-        ]);
-        calibrate(call.calibration, model, estimate, reportedUsage(usage).inputTokens);
+        calibrate(
+          call.calibration,
+          model,
+          helperInputTokens(promptTexts()),
+          reportedUsage(usage).inputTokens,
+        );
       }
       // An answer its room cut short is no answer, even where a draft before the cut parses.
       const truncated = finishReason === "length";
       const value = truncated ? undefined : repairObject(text, options.schema, options.clamp);
       if (value !== undefined) {
         const correction = attempt === 1 ? (options.correct?.(value) ?? null) : null;
-        const corrected =
-          correction === null
-            ? null
-            : roomFor(call, [
-                options.instructions,
-                ...messages.map((message) =>
-                  typeof message.content === "string" ? message.content : "",
-                ),
-                text,
-                correction,
-              ]);
-        if (correction === null || corrected === null) {
+        if (correction === null || !retryWith(correction)) {
           log.info({ event, model, durationMs: durationMs(), finishReason, attempt });
           return { ok: true, value, usage };
         }
@@ -232,12 +236,6 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
           attempt,
         });
         kept = { value, usage };
-        room = corrected;
-        messages = [
-          ...messages,
-          { role: "assistant", content: text },
-          { role: "user", content: correction },
-        ];
         continue;
       }
       log.error({
@@ -251,21 +249,7 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
       if (attempt === 1) {
         const correction =
           "Return the complete valid JSON object requested above, without surrounding prose. The previous answer was unusable or cut short.";
-        const next = roomFor(call, [
-          options.instructions,
-          ...messages.map((message) =>
-            typeof message.content === "string" ? message.content : "",
-          ),
-          text,
-          correction,
-        ]);
-        if (next === null) break;
-        messages = [
-          ...messages,
-          { role: "assistant", content: text },
-          { role: "user", content: correction },
-        ];
-        room = next;
+        if (!retryWith(correction)) break;
       }
     }
     return kept === undefined ? { ok: false, error: failure } : { ok: true, ...kept };

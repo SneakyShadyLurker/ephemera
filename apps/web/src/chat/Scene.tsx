@@ -7,11 +7,10 @@ import { SceneIcon, StopIcon } from "@/components/icons";
 import { LamplightRim } from "@/components/lamplight.tsx";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { COMFYUI_BUSY, MODEL_BUSY, MODEL_SIGNED_OUT } from "@/lib/text";
 import { ArtCanvas } from "../creator/ArtCanvas.tsx";
 import { decodePng } from "../creator/art.ts";
 import type { ArtImage } from "../creator/art-slice.ts";
-import { artProgress } from "../creator/progress.ts";
+import { artFailureReason, artProgress, artSkippedReason } from "../creator/progress.ts";
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
 import { onItsWay, type SceneRun } from "./scene-slice.ts";
@@ -33,7 +32,7 @@ import { chatStore, useChat } from "./session.ts";
 const stageId = (id: string) => `scene-stage-${id}`;
 
 /** A picture shown before comes back with a quick fade, not the develop. */
-const QUICK_FADE = "transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0";
+const QUICK_FADE = "fade-quick";
 
 /** The small controls under a plate: quiet, at the caption's size. */
 const CONTROL = "h-8 px-2 text-note touch:h-11";
@@ -45,50 +44,12 @@ let revealing: string | null = null;
 const developed = new WeakSet<ArtImage>();
 
 /** Why a picture failed, in a sentence. */
-function failure(run: Extract<SceneRun, { status: "failed" }>): string {
-  switch (run.code) {
-    case "upstream":
-      return "The model could not write the image prompt.";
-    case "upstream_busy":
-      return MODEL_BUSY;
-    case "upstream_signed_out":
-      return MODEL_SIGNED_OUT;
-    case "timeout":
-      return "The picture ran past its deadline.";
-    case "not_configured":
-      return "No ComfyUI address is saved.";
-    case "not_allowed":
-      return "This server does not allow the saved ComfyUI address.";
-    case "comfyui":
-      return "ComfyUI failed or returned an unusable picture.";
-    case "comfyui_busy":
-      return COMFYUI_BUSY;
-    case "stream":
-      return "The connection broke off before the picture arrived.";
-    case "not_found":
-      return "This character was deleted.";
-    case "reference":
-      return "The stored portrait could not be prepared for the model.";
-    case "empty":
-      return "The chat has nothing to picture yet.";
-    case "no_model":
-      return "Choose a model to write the image prompt.";
-  }
-}
+const failure = (run: Extract<SceneRun, { status: "failed" }>): string =>
+  artFailureReason(run.code, "picture");
 
 /** Why ComfyUI was not asked, in a sentence. */
-function skipped(run: Extract<SceneRun, { status: "skipped" }>): string {
-  switch (run.reason) {
-    case "missing":
-      return "It is missing nodes or models the chosen workflow needs; Settings lists them.";
-    case "unavailable":
-      return "It could not be reached or is not ready.";
-    case "off":
-      return "No ComfyUI address is saved.";
-    default:
-      return "Its status could not be checked.";
-  }
-}
+const skipped = (run: Extract<SceneRun, { status: "skipped" }>): string =>
+  artSkippedReason(run.reason, "picture");
 
 /**
  * Under the portrait, in the float and in the phone band: one picture of the
@@ -219,19 +180,13 @@ export function SceneView({
     line = (
       <span className="grid gap-0.5">
         <span id={stageId(id)} aria-hidden="true" className="text-ink">
-          <span
-            key={live}
-            className="transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0"
-          >
+          <span key={live} className="change-arrive">
             {live}
           </span>
         </span>
         {/* Eases in with each stage; a count or a place in line then changes in place. */}
         {progress?.detail !== undefined && (
-          <span
-            key={live}
-            className="text-reed tabular-nums transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0"
-          >
+          <span key={live} className="text-reed tabular-nums change-arrive">
             {progress.detail}
           </span>
         )}

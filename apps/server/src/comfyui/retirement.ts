@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Logger } from "../log.ts";
 import type { CleanupTiming, Unresolved } from "./client.ts";
-import { ComfyuiError, discard, ok, readJson, sleep } from "./shared.ts";
+import { type ComfyTransport, ComfyuiError, discard, ok, readJson, sleep } from "./shared.ts";
 
 /*
  * A plain ComfyUI's retirement (PRINCIPLES.md 1): after every run the client
@@ -28,26 +28,12 @@ const queueSchema = z.object({
 });
 
 /** What the client lends the retirement. */
-interface RetirementHost {
+interface RetirementHost extends ComfyTransport {
   timing: CleanupTiming;
   /** The process is stopping: follow-ups make their last check at once. */
   stopping: AbortSignal;
   /** Where a cleanup that stays unresolved is reported, by reason code only. */
   log: Logger | undefined;
-  /** One request to the configured instance; redirects are refused, never followed. */
-  call: (
-    baseUrl: string,
-    path: string,
-    signal: AbortSignal,
-    init?: { method?: "POST" | "DELETE"; body?: unknown },
-  ) => Promise<Response>;
-  /** A request whose answer only needs to be a success. */
-  send: (
-    baseUrl: string,
-    path: string,
-    signal: AbortSignal,
-    init: { method: "POST" | "DELETE"; body?: unknown },
-  ) => Promise<void>;
 }
 
 export function createRetirement(host: RetirementHost) {
@@ -165,16 +151,14 @@ export function createRetirement(host: RetirementHost) {
     for (let final = false; !final; ) {
       final = await pause(timing.followUpPollMs, limit);
       // Own history is inserted atomically with retirement; a global queue read need not work.
-      if (
-        await inHistory(baseUrl, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(() => false)
-      ) {
+      if (await retiredInHistory(baseUrl, id)) {
         await forget(baseUrl, id, cache, true);
         return;
       }
       const signal = AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
       last = await placed(baseUrl, id, signal).catch(() => "unknown" as const);
-      if (last === "pending" || last === "running") seen = true;
       if (last === "pending" || last === "running") {
+        seen = true;
         // A successful cancel can miss native execution's handoff. Only leaving the queue settles it.
         await cancel(baseUrl, id, signal).catch(() => {});
       } else if (last === "out") {
@@ -184,9 +168,7 @@ export function createRetirement(host: RetirementHost) {
         }
       } else {
         // Retirement may have happened during a failed/stalled queue read. Check with a fresh deadline.
-        const retired = await inHistory(baseUrl, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(
-          () => false,
-        );
+        const retired = await retiredInHistory(baseUrl, id);
         if (!retired && cancelUnknown)
           await cancel(baseUrl, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(() => {});
         await forget(baseUrl, id, cache, retired);
@@ -196,6 +178,9 @@ export function createRetirement(host: RetirementHost) {
     if (last === "pending" || last === "running") unresolved("still_queued");
     else if (last === "unknown") unresolved("queue_unreadable");
   }
+
+  const retiredInHistory = (baseUrl: string, id: string) =>
+    inHistory(baseUrl, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(() => false);
 
   /**
    * Plain ComfyUI: validated success first gets a bounded wait for native
@@ -244,10 +229,7 @@ export function createRetirement(host: RetirementHost) {
         unresolved("queue_delete");
     }
     // A stalled queue must not suppress retention cleanup. History may already prove native retirement.
-    if (!retired)
-      retired = await inHistory(baseUrl, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(
-        () => false,
-      );
+    if (!retired) retired = await retiredInHistory(baseUrl, id);
     await forget(baseUrl, id, cache, retired);
     if (retired) return;
     await followUp(baseUrl, id, {

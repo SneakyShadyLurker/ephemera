@@ -28,6 +28,8 @@ export function moved<T>(items: T[], from: number, to: number): T[] {
  * an edit made meanwhile be committed and then overwritten by the older state.)
  */
 export function Glides({ children }: { children: ReactNode }) {
+  // Deliberately omits MotionConfig reducedMotion="user" (which Motion caches on mount)
+  // so `useGlide` reflects live reduced-motion changes on already-mounted rows.
   return (
     <LazyMotion features={motionFeatures()} strict>
       {children}

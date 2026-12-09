@@ -1,4 +1,12 @@
-import { type Candidate, CREATOR_ART, type NodeTitles, type SlotTarget } from "@ephemera/core";
+import {
+  type Candidate,
+  CREATOR_ART,
+  isLink,
+  type NodeTitles,
+  SAVER,
+  SIZE_INPUTS,
+  type SlotTarget,
+} from "@ephemera/core";
 import {
   type ChoicePlace,
   choosable,
@@ -19,7 +27,7 @@ import {
 interface MappingTarget {
   title: string;
   node: string;
-  inputs: string[];
+  inputs: readonly string[];
 }
 
 /** A Select for a place detection could not settle. */
@@ -45,15 +53,7 @@ export interface MappingRow {
   choice: MappingChoice | null;
 }
 
-const SIZE_INPUTS = ["width", "height", "batch_size"];
-const SAVER = "SaveImageWebsocket";
 const PREVIEW_LENGTH = 60;
-
-const isLink = (value: unknown): value is [string, number] =>
-  Array.isArray(value) &&
-  value.length === 2 &&
-  typeof value[0] === "string" &&
-  typeof value[1] === "number";
 
 /** A short first line of text, quoted. */
 const quoted = (text: string): string => {

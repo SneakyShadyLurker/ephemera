@@ -50,6 +50,7 @@ import { CloseRow, Glides, MoveButtons, OpenRow, useGlide } from "../sheet/order
 import {
   NameField,
   SHEET_FRAME,
+  SHEET_QUERY_OPTIONS,
   SheetBody,
   SheetHeader,
   SheetLoading,
@@ -114,10 +115,7 @@ function blockMeta(block: PromptBlock): string {
 export function PromptPresetScreen({ id }: { id: string }) {
   const query = useQuery({
     ...presetQuery("prompt", id),
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   const [round, reload] = useReload(() => query.refetch());
   const state = useSheetState(id, query);
@@ -633,19 +631,12 @@ function ReasoningSection({
           Most models send their reasoning apart from the reply and need nothing here. These are for
           models that write it inside the reply, and for sending it back.
         </p>
-        <label className="flex items-start gap-3">
-          <Switch
-            checked={reasoning.autoParse}
-            onCheckedChange={(autoParse) => onChange({ autoParse })}
-            className="mt-0.5"
-          />
-          <span className="grid gap-0.5">
-            <span className={FIELD_LABEL}>Read reasoning out of replies</span>
-            <span className={HELP}>
-              Text inside the tag, at the start of a reply, shows as reasoning instead of story.
-            </span>
-          </span>
-        </label>
+        <SwitchField
+          label="Read reasoning out of replies"
+          description="Text inside the tag, at the start of a reply, shows as reasoning instead of story."
+          checked={reasoning.autoParse}
+          onCheckedChange={(autoParse) => onChange({ autoParse })}
+        />
         <div className="grid gap-1.5">
           <label htmlFor={tagId} className={FIELD_LABEL}>
             Tag
@@ -671,19 +662,12 @@ function ReasoningSection({
               : "A tag starts with a letter; letters, digits, _ . and - follow."}
           </p>
         </div>
-        <label className="flex items-start gap-3">
-          <Switch
-            checked={reasoning.addToPrompts}
-            onCheckedChange={(addToPrompts) => onChange({ addToPrompts })}
-            className="mt-0.5"
-          />
-          <span className="grid gap-0.5">
-            <span className={FIELD_LABEL}>Send reasoning back</span>
-            <span className={HELP}>
-              The reasoning of the latest replies goes with them in the prompt, inside the tag.
-            </span>
-          </span>
-        </label>
+        <SwitchField
+          label="Send reasoning back"
+          description="The reasoning of the latest replies goes with them in the prompt, inside the tag."
+          checked={reasoning.addToPrompts}
+          onCheckedChange={(addToPrompts) => onChange({ addToPrompts })}
+        />
         <div className="grid max-w-60 gap-1.5">
           <span className={FIELD_LABEL}>Latest replies</span>
           <NumberField

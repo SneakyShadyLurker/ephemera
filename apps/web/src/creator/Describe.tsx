@@ -1,31 +1,24 @@
 import { CREATOR_LIMITS, type CreatorKind } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
-import {
-  type FormEvent,
-  type KeyboardEvent,
-  type RefObject,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
 import { isCoarsePointer, useFormFactor } from "@/app/form-factor.ts";
 import { IdeasIcon } from "@/components/icons";
-import { ModelSelect } from "@/components/model-select";
+import { ModelSelect, useModelChoice } from "@/components/model-select";
+import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/cn";
-import { isComposing } from "@/lib/keys.ts";
+import { submitOnModEnter } from "@/lib/keys.ts";
 import { charLimit } from "@/lib/text";
-import { modelsQuery, useModelOptions } from "../api.ts";
 import { useChatPersona } from "../chat/character.ts";
 import { PersonaSelect } from "../personas/PersonaSelect.tsx";
-import { REASONING_LABELS } from "../presets/queries.ts";
+import { REASONING_LABELS } from "../presets/labels.ts";
 import { portraitStatusLabel, portraitStatusLine } from "../settings/pictures.ts";
 import { useSetting, useSettings } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
 import {
+  CONTROL_ROWS,
   DISPLAY_HEADING,
   FIELD_LABEL,
   GROUP_HEADING,
@@ -38,12 +31,9 @@ import { COLUMN, KINDS } from "./Choose.tsx";
 import { COMPOSITION_LABELS, CompositionChoice } from "./CompositionChoice.tsx";
 import { LookChoice, lookLabel } from "./LookChoice.tsx";
 import { artStatusQuery, artWorkflowsQuery } from "./queries.ts";
-import { ReasoningSelect, useEffortChoice } from "./ReasoningSelect.tsx";
 import { useCreator } from "./session.ts";
 import { inTransition, kindTransition } from "./transition.ts";
 import { WorkflowSelect, workflowDisplayName } from "./WorkflowSelect.tsx";
-
-const CONTROL_ROWS = "grid w-full grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5";
 
 function SummaryValue({ label, value }: { label: string; value: string }) {
   return (
@@ -93,28 +83,6 @@ const COPY: Record<
     create: "Create scenario",
   },
 };
-
-/**
- * The models to write with: the listed ones, the saved one even when the list
- * failed or omits it, and `chosen`, the owner's pick in this surface, which
- * may be a typed model the list omits. Null `chosen` follows the saved model.
- * `unavailable` says why no model is chosen yet, when none can be; typing a
- * model ID in the picker still chooses one.
- */
-export function useModelChoice(chosen: string | null) {
-  const saved = useSetting((settings) => settings.model);
-  const models = useQuery(modelsQuery);
-  const listed = useModelOptions(saved);
-  const options = chosen === null || listed.includes(chosen) ? listed : [...listed, chosen];
-  const model = chosen ?? saved ?? listed[0] ?? null;
-  const unavailable =
-    model !== null || models.isPending
-      ? null
-      : models.isError
-        ? "The model list didn't load. Type a model ID under Model to write with it."
-        : "The provider lists no models. Type a model ID under Model to write with it.";
-  return { options, model, unavailable };
-}
 
 /**
  * State 2: the chosen kind as a control (with Change), one large field, the
@@ -173,13 +141,7 @@ export function Describe({ scroller }: { scroller: RefObject<HTMLDivElement | nu
     event?.preventDefault();
     if (ready) inTransition(() => create(model, effort, personaId));
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const composing = isComposing(event);
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !composing) {
-      event.preventDefault();
-      submit();
-    }
-  };
+  const onKeyDown = submitOnModEnter(submit);
 
   return (
     <form

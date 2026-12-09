@@ -6,6 +6,7 @@ import {
   nodeMetaFrom,
   objectInfoSchema,
   renderSizeOf,
+  utf8Bytes,
 } from "@ephemera/core";
 import { z } from "zod";
 import type { UpstreamFetch } from "../catalog.ts";
@@ -18,6 +19,7 @@ import {
   ComfyuiError,
   type ComfyuiFailure,
   discard,
+  isTransientStatus,
   MAX_SMALL_BYTES,
   missing,
   ok,
@@ -172,7 +174,10 @@ export type ComfyuiInspection =
   | {
       reachable: true;
       meta: NodeMetaMap;
-      missing(workflow: Workflow): { missingNodes: string[]; missingModels: string[] };
+      missing(
+        workflow: Workflow,
+        blocked?: readonly string[],
+      ): { missingNodes: string[]; missingModels: string[] };
     };
 
 export type ComfyuiEvent =
@@ -472,6 +477,12 @@ export function createComfyui(deps: ComfyuiDeps) {
     return base;
   }
 
+  /** The checked base URL without trailing slashes, for building endpoints and cache keys. */
+  const normalizedBase = (baseUrl: string): { origin: string; href: string } => {
+    const base = checked(baseUrl);
+    return { origin: base.origin, href: base.href.replace(/\/+$/, "") };
+  };
+
   /** One request to the configured instance; redirects are refused, never followed. */
   async function call(
     baseUrl: string,
@@ -481,8 +492,8 @@ export function createComfyui(deps: ComfyuiDeps) {
       | { method?: "POST" | "DELETE"; body?: unknown }
       | { method: "PUT"; bytes: Uint8Array<ArrayBuffer> } = {},
   ): Promise<Response> {
-    const base = checked(baseUrl);
-    const url = new URL(`${baseUrl.replace(/\/+$/, "")}${path}`);
+    const base = normalizedBase(baseUrl);
+    const url = new URL(`${base.href}${path}`);
     if (url.origin !== base.origin) throw new ComfyuiError("unreachable");
     // A JSON body, raw bytes, or none.
     const payload =
@@ -595,7 +606,7 @@ export function createComfyui(deps: ComfyuiDeps) {
 
   async function inventory(baseUrl: string, signal: AbortSignal): Promise<NodeMetaMap> {
     signal.throwIfAborted();
-    const key = checked(baseUrl).href.replace(/\/+$/, "");
+    const key = normalizedBase(baseUrl).href;
     let entry = inventories.get(key);
     if (entry === undefined) {
       const controller = new AbortController();
@@ -645,22 +656,12 @@ export function createComfyui(deps: ComfyuiDeps) {
     workflow: RunWorkflow;
     signal: AbortSignal;
   }): Promise<ComfyuiStatus> {
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(STATUS_TIMEOUT_MS)]);
+    const result = await inspect({ baseUrl: input.baseUrl, signal: input.signal });
+    if (!result.reachable) return result;
     try {
-      // Atelier's private worker must answer ready; a plain instance has no handshake.
-      const privacy = await handshake(input.baseUrl, signal);
-      const { workflow } = input;
-      return {
-        reachable: true,
-        ...missing(
-          asRun(workflow, privacy),
-          await inventory(input.baseUrl, signal),
-          privacy.allowed_nodes,
-          workflow.blocked,
-        ),
-      };
+      return { reachable: true, ...result.missing(input.workflow, input.workflow.blocked) };
     } catch (error) {
-      return { reachable: false, reason: failure(error, signal).reason };
+      return { reachable: false, reason: failure(error, input.signal).reason };
     }
   }
 
@@ -680,7 +681,8 @@ export function createComfyui(deps: ComfyuiDeps) {
       return {
         reachable: true,
         meta,
-        missing: (workflow) => missing(asRun(workflow, privacy), meta, privacy.allowed_nodes),
+        missing: (workflow, blocked) =>
+          missing(asRun(workflow, privacy), meta, privacy.allowed_nodes, blocked),
       };
     } catch (error) {
       return { reachable: false, reason: failure(error, signal).reason };
@@ -909,13 +911,11 @@ export function createComfyui(deps: ComfyuiDeps) {
       const submission = { prompt: graph, client_id: clientId, prompt_id: promptId };
       if (
         privacy.limits?.max_payload_bytes !== undefined &&
-        new TextEncoder().encode(JSON.stringify(submission)).byteLength >
-          privacy.limits.max_payload_bytes
+        utf8Bytes(JSON.stringify(submission)) > privacy.limits.max_payload_bytes
       )
         throw new ComfyuiError("oversized");
 
-      checked(baseUrl);
-      const ws = new URL(`${baseUrl.replace(/\/+$/, "")}/ws`);
+      const ws = new URL(`${normalizedBase(baseUrl).href}/ws`);
       ws.protocol = ws.protocol === "https:" ? "wss:" : "ws:";
       ws.searchParams.set("clientId", clientId);
       let next: ReturnType<typeof socketEvents> | undefined;
@@ -955,8 +955,7 @@ export function createComfyui(deps: ComfyuiDeps) {
           method: "POST",
           body: submission,
         });
-        transientStatus =
-          response.status === 408 || response.status === 429 || response.status >= 500;
+        transientStatus = isTransientStatus(response.status);
         answered = !transientStatus;
         // Definitive rejections and malformed acknowledgements never enter recovery.
         if (response.status === 400) {

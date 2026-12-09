@@ -5,9 +5,17 @@ import {
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
-import { z } from "zod";
+import type { z } from "zod";
 import type { EventStore } from "./persistence/store.ts";
-import { answerUpdate, idParam, invalid, invalidRequest, jsonLimit, removed } from "./routes.ts";
+import {
+  answerUpdate,
+  created,
+  idParam,
+  invalid,
+  jsonLimit,
+  removed,
+  writeError,
+} from "./routes.ts";
 import type { FromUser, UserEnv } from "./user.ts";
 
 /**
@@ -25,7 +33,7 @@ export function createEventsApi(store: FromUser<EventStore>) {
       // The client chooses the id, so a retried create cannot make a second event.
       if (store(c).create(fields, id) === "full")
         return c.json({ error: "too_many_events" as const }, 409);
-      return c.json({ id }, 201);
+      return created(c, id);
     })
     .patch(
       "/:id",
@@ -38,8 +46,7 @@ export function createEventsApi(store: FromUser<EventStore>) {
           return answerUpdate(c, store(c).update(c.req.valid("param").id, patch, revision));
         } catch (error) {
           // Partial validation cannot see whether enabling leaves the stored text blank.
-          if (error instanceof z.ZodError) return invalidRequest(c);
-          throw error;
+          return writeError(c, error);
         }
       },
     )

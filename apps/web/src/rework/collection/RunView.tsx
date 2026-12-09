@@ -8,7 +8,7 @@ import { rowLayout } from "@/components/ui/row-layout";
 import { cn } from "@/lib/cn";
 import { COLUMN } from "../../creator/Choose.tsx";
 import { PortraitLeaf } from "../../portraits/Portrait.tsx";
-import { WindowLink } from "../../settings/window-link.tsx";
+import { ContextWindowNotice } from "../../settings/window-link.tsx";
 import { CardReview } from "./CardReview.tsx";
 import { rowStatus, runSummary } from "./copy.ts";
 import { collectionStore, useCollection } from "./session.ts";
@@ -127,7 +127,7 @@ function WindowNotice() {
   if (!unknown || model === null) return null;
   return (
     <p className="text-pretty wrap-anywhere text-ember text-note">
-      {model} reports no context window. Set one in <WindowLink model={model}>Settings</WindowLink>.
+      <ContextWindowNotice model={model} />
     </p>
   );
 }

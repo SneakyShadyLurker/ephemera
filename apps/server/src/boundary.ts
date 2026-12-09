@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { IDENTITY_MISMATCH } from "@ephemera/core";
 import type { Context, MiddlewareHandler } from "hono";
 import type { AppConfig } from "./config.ts";
 import { BOUND_USER_HEADER, USER_HEADER, usernameSchema } from "./identity.ts";
@@ -87,7 +88,7 @@ export function boundary(
     // Navigation and images cannot carry the header; Atelier never sends it.
     const bindingRequired = proxy && !safe;
     if ((bound === undefined && bindingRequired) || (bound !== undefined && bound !== user.data)) {
-      return c.json({ error: "identity_mismatch" }, 412);
+      return c.json({ error: IDENTITY_MISMATCH }, 412);
     }
     if (!safe) {
       if (c.req.header("Origin") !== config.origin) {

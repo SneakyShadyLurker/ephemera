@@ -1,4 +1,4 @@
-import type { CardFile } from "./cards.ts";
+import { type CardFile, jsonUpload } from "./cards.ts";
 
 /*
  * Lorebook files for e2e flows, written by hand after SillyTavern's
@@ -60,15 +60,9 @@ export const WORLD_INFO = {
 };
 
 /** The World Info file as `<name>.json`, as the owner would pick it. */
-export const worldInfoFile = (name: string): CardFile => ({
-  name: `${name}.json`,
-  mimeType: "application/json",
-  buffer: Buffer.from(JSON.stringify(WORLD_INFO, null, 2)),
-});
+export const worldInfoFile = (name: string): CardFile =>
+  jsonUpload(`${name}.json`, WORLD_INFO, true);
 
 /** A JSON file that is no lorebook at all. */
-export const notALorebookFile = (name: string): CardFile => ({
-  name: `${name}.json`,
-  mimeType: "application/json",
-  buffer: Buffer.from(JSON.stringify({ title: "Shopping list", items: ["bread", "lamp oil"] })),
-});
+export const notALorebookFile = (name: string): CardFile =>
+  jsonUpload(`${name}.json`, { title: "Shopping list", items: ["bread", "lamp oil"] });

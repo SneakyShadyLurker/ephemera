@@ -8,6 +8,7 @@ import sdxlObjectInfo from "../../packages/core/test-fixtures/workflows/sdxl-bas
 import sdxlUi from "../../packages/core/test-fixtures/workflows/sdxl-basic.ui.json" with {
   type: "json",
 };
+import { jsonUpload, type UploadFile } from "./cards.ts";
 
 /*
  * Importing a ComfyUI workflow in Settings > Pictures as the owner drives
@@ -27,17 +28,9 @@ export const SDXL_CHECKPOINT = "sdxl-base.safetensors";
 /** The stock export's positive prompt, in both formats. */
 export const SDXL_PROMPT = "a lighthouse at dusk";
 
-export interface WorkflowUpload {
-  name: string;
-  mimeType: string;
-  buffer: Buffer;
-}
+export type WorkflowUpload = UploadFile;
 
-const upload = (name: string, source: unknown): WorkflowUpload => ({
-  name,
-  mimeType: "application/json",
-  buffer: Buffer.from(JSON.stringify(source, null, 2)),
-});
+const upload = (name: string, source: unknown): WorkflowUpload => jsonUpload(name, source, true);
 
 /** The parts of a saved (UI format) workflow the derived files change. */
 interface UiNode {

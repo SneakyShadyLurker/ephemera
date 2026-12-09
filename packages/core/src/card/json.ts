@@ -1,21 +1,14 @@
+import {
+  finiteNumber,
+  isRecord,
+  type JsonObject,
+  type JsonValue,
+  own,
+  withoutUndefined,
+} from "../json.ts";
 import { CARD_LIMITS } from "./limits.ts";
 
-export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
-export interface JsonObject {
-  [key: string]: JsonValue;
-}
-
-/** An object that is not an array, of any prototype. */
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** A finite number, or a non-blank string naming one; undefined for anything else. */
-export function finiteNumber(value: unknown): number | undefined {
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
-  if (typeof value !== "string" || value.trim() === "") return undefined;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : undefined;
-}
+export { finiteNumber, isRecord, type JsonObject, type JsonValue, own, withoutUndefined };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;

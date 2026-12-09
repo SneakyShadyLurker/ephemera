@@ -6,12 +6,15 @@ import {
   type FocusEventHandler,
   type ReactNode,
   type Ref,
+  useLayoutEffect,
 } from "react";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 import { cn } from "@/lib/cn";
 import { fade, MotionScope, spring } from "./motion.tsx";
 import { useReducedMotion } from "./reduced-motion.ts";
 
-const SWAP = "transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0";
+const SWAP = "fade-quick";
 
 /** Compact feedback in the content flow; NoticeSlot owns its presence when needed. */
 export function InlineStatus({
@@ -147,4 +150,24 @@ export function NoticeCard({
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>
   );
+}
+
+/**
+ * Coordinates a global floating notice with screen-owned docked slots: while any
+ * screen mounts `useClaim()`, `useClaimed()` is true so the root float yields.
+ */
+export function createClaimedSlot() {
+  const claims = createStore<number>()(() => 0);
+  const { setState } = claims;
+  return {
+    useClaim() {
+      useLayoutEffect(() => {
+        setState((count) => count + 1);
+        return () => setState((count) => count - 1);
+      }, [setState]);
+    },
+    useClaimed(): boolean {
+      return useStore(claims, (count) => count > 0);
+    },
+  };
 }

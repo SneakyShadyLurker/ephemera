@@ -1,3 +1,4 @@
+import { textLength } from "../card/limits.ts";
 import type { ArtFamily } from "../creator/prompts.ts";
 import type { Candidate, DetectResult, Normalized, WorkflowRefusalCode } from "./finalize.ts";
 import { WORKFLOW_LIMITS, type WorkflowGraph, type WorkflowNode } from "./graph.ts";
@@ -5,7 +6,7 @@ import { isLink, upstreamOf } from "./links.ts";
 import type { NodeMetaMap } from "./meta.ts";
 import { imageOutputs } from "./normalize.ts";
 import { type NodeTitles, nodeTitle } from "./report.ts";
-import type { SlotTarget } from "./slots.ts";
+import { SEED_INPUTS, SIZE_INPUTS, type SlotTarget } from "./slots.ts";
 
 /*
  * Where Ephemera's values go in a normalized graph: the image output, the encoders whose conditioning reaches the
@@ -39,7 +40,6 @@ const EMPTY_LATENTS: ReadonlySet<string> = new Set([
   "EmptyQwenImageLayeredLatentImage",
 ]);
 const EMPTY_LATENT_PATTERN = /^Empty.*LatentImage$/;
-const SIZE_INPUTS = ["width", "height", "batch_size"];
 
 /** Each sampler or guider's positive conditioning input. */
 const SAMPLER_POSITIVE: ReadonlyMap<string, string> = new Map<string, string>([
@@ -71,17 +71,15 @@ const PASS_THROUGH: ReadonlyMap<string, readonly string[]> = new Map<string, rea
 
 /** The samplers whose `seed` or `noise_seed` always takes the seed. */
 const SEEDED = new Set(["KSampler", "KSamplerAdvanced", "SamplerCustom", "RandomNoise"]);
-const SEED_INPUTS = ["seed", "noise_seed"];
+const SEED_SET: ReadonlySet<string> = new Set(SEED_INPUTS);
 
 /** Loader inputs naming a model file, read for the family guess. */
 const FILE_INPUTS = ["unet_name", "ckpt_name", "clip_name", "lora_name", "model_name"];
 
-const PREVIEW_LENGTH = 80;
-
-/** The first 80 characters, never splitting one and never past 80 code units. */
+/** The first `previewLength` characters, never splitting one and never past that many code units. */
 function previewOf(text: string): string {
-  const characters = Array.from(text).slice(0, PREVIEW_LENGTH);
-  while (characters.join("").length > PREVIEW_LENGTH) characters.pop();
+  const characters = Array.from(text).slice(0, WORKFLOW_LIMITS.previewLength);
+  while (characters.join("").length > WORKFLOW_LIMITS.previewLength) characters.pop();
   return characters.join("");
 }
 
@@ -97,6 +95,7 @@ function familyOf(graph: WorkflowGraph): ArtFamily {
   ]);
   if (names.some((name) => /krea/i.test(name))) return "krea2";
   if (names.some((name) => /moss/i.test(name))) return "moss";
+  if (names.some((name) => /minimax[-_.\s]*h3(?![0-9])/i.test(name))) return "h3";
   return "general";
 }
 
@@ -184,7 +183,7 @@ export function detectWorkflow(
     if (inputs.length === 0) return [];
     const texts = inputs.flatMap((input) => textOf(node.inputs[input]) ?? []);
     const text = texts.find((value) => value !== "") ?? "";
-    const length = texts.reduce((sum, value) => sum + Array.from(value).length, 0);
+    const length = texts.reduce((sum, value) => sum + textLength(value), 0);
     return [{ candidate: candidate(id, inputs, previewOf(text)), length }];
   });
   if (encoders.length === 0) return refuse("no_prompt_slot");
@@ -216,7 +215,7 @@ export function detectWorkflow(
   const seed: SlotTarget[] = [...nodes].flatMap(([id, node]) => {
     const inputs = meta?.get(node.class_type)?.inputs ?? {};
     return Object.keys(node.inputs).flatMap((input) =>
-      (SEEDED.has(node.class_type) && SEED_INPUTS.includes(input)) ||
+      (SEEDED.has(node.class_type) && SEED_SET.has(input)) ||
       (inputs[input]?.kind === "INT" && inputs[input]?.controlAfterGenerate === true)
         ? [{ node: id, input }]
         : [],

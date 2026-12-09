@@ -8,6 +8,7 @@ import type {
 } from "@ephemera/core";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import type { Scheme } from "@/app/theme.tsx";
 import { deriveScheme } from "./derive.ts";
 import { isFollowing } from "./roles.ts";
 
@@ -17,8 +18,6 @@ import { isFollowing } from "./roles.ts";
  * app while the editor is open, in the scheme being edited; closing the
  * editor puts the saved palette and theme back.
  */
-
-type Scheme = "light" | "dark";
 
 export interface PaletteDraft {
   /** This editing session: a late answer to an earlier one leaves it alone. */

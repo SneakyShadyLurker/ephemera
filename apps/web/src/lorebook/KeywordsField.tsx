@@ -99,7 +99,7 @@ export function KeywordsField({
           <span
             id={countId}
             className={cn(
-              "shrink-0 pr-1.5 text-meta tabular-nums transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0",
+              "shrink-0 pr-1.5 text-meta tabular-nums fade-quick",
               typed >= maxLength ? "text-ember" : "text-reed",
             )}
           >

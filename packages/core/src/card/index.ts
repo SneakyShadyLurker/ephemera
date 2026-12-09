@@ -9,7 +9,6 @@ export {
 } from "./fold.ts";
 export {
   type CardImportError,
-  type ConversionReport,
   FOLDED_SENTENCE,
   normalizeCard,
   parseCardText,
@@ -22,7 +21,11 @@ export {
   clipText,
   MAX_JSON_BYTES,
   MAX_REQUEST_BYTES,
+  PORTRAIT_FORMATS,
+  PORTRAIT_MIME_TYPES,
   PORTRAIT_RENDITIONS,
+  PORTRAIT_SIZE,
+  type PortraitFormat,
   textLength,
 } from "./limits.ts";
 export { applySheetPatch } from "./patch.ts";

@@ -15,9 +15,11 @@ import {
 import { useBlocker } from "@tanstack/react-router";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
-import { ChevronDownIcon, MoonIcon, SunIcon } from "@/components/icons";
+import type { Scheme } from "@/app/theme.tsx";
+import { MoonIcon, SunIcon } from "@/components/icons";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { DisclosureChevron } from "@/components/ui/disclosure";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -53,8 +55,6 @@ import {
   MORE_GROUPS,
   ROLE_LABELS,
 } from "./roles.ts";
-
-type Scheme = "light" | "dark";
 
 const SCHEME_WORDS = { light: "By day", dark: "By night" } as const;
 
@@ -344,7 +344,7 @@ export function PaletteEditor({
             onOpenChange={setAllOpen}
             className="border-rush border-t"
           >
-            <Collapsible.Trigger className="group/all -mx-2 flex min-h-12 w-[calc(100%+1rem)] items-center gap-3 rounded-md px-2 py-3 text-left row touch:min-h-14">
+            <Collapsible.Trigger className="-mx-2 flex min-h-12 w-[calc(100%+1rem)] items-center gap-3 rounded-md px-2 py-3 text-left row touch:min-h-14">
               <span className="grid flex-1 gap-0.5">
                 <span className={FIELD_LABEL}>All colours</span>
                 <span className={HELP}>
@@ -353,10 +353,7 @@ export function PaletteEditor({
                     : `${handSetCount} set by you ${scheme === "light" ? "by day" : "by night"}; the rest follow the ones above.`}
                 </span>
               </span>
-              <ChevronDownIcon
-                size={16}
-                className="text-reed transition-[rotate] duration-(--duration-arrive) ease-spring group-data-panel-open/all:rotate-180 motion-reduce:transition-none"
-              />
+              <DisclosureChevron className="text-reed" />
             </Collapsible.Trigger>
             <Collapsible.Panel inert={!allOpen} className="-mx-1.5 unfold">
               <div className="grid gap-5 px-1.5 pt-1 pb-2">

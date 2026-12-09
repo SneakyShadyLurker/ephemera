@@ -30,7 +30,7 @@ import { chatStore, useChat } from "./session.ts";
 import { awaitsGreeting, type ImpersonationNote, type MacroNotice } from "./store.ts";
 
 /** Send and Stop crossfade in place. */
-const SWAP = "grid transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0";
+const SWAP = "grid fade-quick";
 
 /** Stop stays inert this long after it replaces Send, so a double-click on Send cannot stop the reply. */
 const STOP_GUARD_MS = 400;
@@ -208,24 +208,19 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
             as="p"
             key={status}
             role="status"
-            className="flex items-center gap-2 pl-1 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
+            className="flex items-center gap-2 pl-1 fade-quick"
           >
             <WriteForMeIcon size={16} className="shrink-0" />
             {status}
           </InlineStatus>
         )}
         {notSent && (
-          <InlineStatus
-            as="p"
-            key={notSent}
-            role="status"
-            className="pl-1 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-          >
+          <InlineStatus as="p" key={notSent} role="status" className="pl-1 fade-quick">
             {notSent}
           </InlineStatus>
         )}
         {greetingFailed && !generating && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-1 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-1 fade-quick">
             <InlineStatus as="p" role="status" className="min-w-0 flex-1">
               The greeting didn't load: the chosen character, persona or presets didn't load.
             </InlineStatus>
@@ -235,11 +230,7 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
           </div>
         )}
         {inspectorUnavailable && (
-          <InlineStatus
-            as="p"
-            role="status"
-            className="flex items-center gap-2 pl-1 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-          >
+          <InlineStatus as="p" role="status" className="flex items-center gap-2 pl-1 fade-quick">
             <InspectIcon size={16} className="shrink-0" />
             The prompt inspector didn't load; a reload brings it back and ends the chat.
           </InlineStatus>

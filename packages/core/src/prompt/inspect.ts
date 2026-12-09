@@ -11,8 +11,8 @@ import {
 import { ENTRY_LOGICS, ENTRY_PLACEMENTS } from "../lorebook/settings.ts";
 import { lorebookStateSchema } from "../lorebook/timed.ts";
 import { effectiveWindowSchema } from "../models.ts";
-import { promptRoleSchema, REASONING_EFFORTS } from "../preset/index.ts";
-import { generationTypeSchema, SOURCE_BLOCKS } from "../preset/prompt.ts";
+import { promptRoleSchema, reasoningEffortSchema } from "../preset/index.ts";
+import { generationTypeSchema, SOURCE_BLOCKS, TEXT_BLOCKS } from "../preset/prompt.ts";
 import { callUsageSchema } from "../usage.ts";
 import { TRIMMINGS } from "./budget.ts";
 import { macroStateSchema } from "./macro-state.ts";
@@ -29,7 +29,7 @@ import { PROMPT_PROCESSING } from "./postprocess.ts";
 export const promptSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("block"),
-    id: z.enum(["main", "postHistory", ...SOURCE_BLOCKS]),
+    id: z.enum([...TEXT_BLOCKS, ...SOURCE_BLOCKS]),
   }),
   z.strictObject({
     kind: z.literal("custom"),
@@ -107,7 +107,7 @@ const callSettingsSchema = z.strictObject({
   frequencyPenalty: z.number().exactOptional(),
   presencePenalty: z.number().exactOptional(),
   seed: z.number().exactOptional(),
-  reasoning: z.enum(REASONING_EFFORTS).exactOptional(),
+  reasoning: reasoningEffortSchema.exactOptional(),
 });
 export type CallSettings = z.infer<typeof callSettingsSchema>;
 
@@ -260,7 +260,7 @@ export const inspectedPromptSchema = z.strictObject({
    * The chosen effort when the model does not offer it; `settings.reasoning`
    * is then the one sent in its place (`effortFor`), absent for the model default.
    */
-  reasoningNotOffered: z.enum(REASONING_EFFORTS).nullable(),
+  reasoningNotOffered: reasoningEffortSchema.nullable(),
   /** The window the prompt is fitted to (`effectiveWindow`). */
   window: effectiveWindowSchema,
   /** Tokens kept for the reply. */

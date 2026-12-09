@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CARD_LIMITS } from "../card/limits.ts";
 import type { LorebookEntry } from "../card/schema.ts";
-import { MAX_CHAT_TURNS } from "../chat-limits.ts";
+import { clampTurnIndex, MAX_CHAT_TURNS, shiftTurnIndex } from "../chat-limits.ts";
 import { MAX_FOLDED_TURNS } from "../memory/state.ts";
 import type { CombinedEntry } from "./combine.ts";
 import { LOREBOOK_RULES } from "./rules.ts";
@@ -212,7 +212,7 @@ export function lorebookStateAfterFold(
     characterId: state.characterId,
     effects: state.effects.map((effect) => ({
       ...effect,
-      start: Math.min(Math.max(effect.start - count, -MAX_FOLDED_TURNS), MAX_CHAT_TURNS),
+      start: shiftTurnIndex(effect.start, count, MAX_FOLDED_TURNS),
     })),
   };
 }
@@ -237,7 +237,7 @@ export function nextState(
 ): LorebookState | null {
   if (identity === null) return null;
   const effects = new Map(timed.kept);
-  const start = Math.min(Math.max(0, Math.trunc(length)), MAX_CHAT_TURNS);
+  const start = clampTurnIndex(length);
   for (const position of sent) {
     const at = entries[position];
     const durations = settings[position];

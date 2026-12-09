@@ -10,6 +10,7 @@ import {
   MAX_RETRY_AFTER_S,
   type ModelInfo,
   modelInfo,
+  REQUEST_TIMEOUT,
   type ReasoningEffort,
   type Settings,
   type StreamFailure,
@@ -224,10 +225,7 @@ export const refusalBody = <E extends string>(refused: {
   error: E;
   retryAfterS?: number | undefined;
 }) => ({
-  error:
-    refused.error === "aborted"
-      ? ("request_timeout" as const)
-      : (refused.error as Exclude<E, "aborted">),
+  error: refused.error === "aborted" ? REQUEST_TIMEOUT : (refused.error as Exclude<E, "aborted">),
   ...waitOf(refused),
 });
 

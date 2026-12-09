@@ -26,8 +26,7 @@ const ROW =
   "relative grid gap-y-1 py-2.5 pl-4 tablet:grid-cols-[7rem_minmax(0,1fr)] tablet:gap-x-3";
 
 /** A note line that fades in again whenever its text changes after a choice. */
-const CHANGING =
-  "text-pretty text-ui transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0";
+const CHANGING = "text-pretty text-ui fade-quick";
 
 /** The rail's part beside one row: solid rush, dashed control edge while the row waits. */
 function Rail({ waiting = false }: { waiting?: boolean }) {
@@ -140,7 +139,7 @@ export function MappingList({
                   row.targets.map((target) => (
                     <p
                       key={target.node}
-                      className="text-pretty break-words text-ink text-ui transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
+                      className="text-pretty break-words text-ink text-ui fade-quick"
                     >
                       <NodeLabel title={target.title} node={target.node} />
                       {target.inputs.length > 0 && `, ${target.inputs.join(", ")}`}

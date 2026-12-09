@@ -16,7 +16,7 @@
  * the base's card), and the player's feedback `<base>-tune`.
  */
 
-import { pngChunk, pngWithNoise, pngWithText } from "../../apps/server/test/image-fixtures.ts";
+import { cachedPlainPng, commentPng, pngWithNoise } from "../../apps/server/test/image-fixtures.ts";
 import { brainstormAnswerLines } from "../../packages/core/src/creator/brainstorm.ts";
 import { CREATOR_ART, CREATOR_LIMITS } from "../../packages/core/src/creator/limits.ts";
 import {
@@ -134,16 +134,13 @@ export const incompleteCardAnswer = (base: string): string =>
 export const imagePrompt = (base: string) =>
   `A tall archivist with grey eyes stands in a placeholder reading room, lit by a window on the left. ${mark(base, "prompt")}`;
 
-let plain: Buffer | undefined;
-
 /**
  * A decodable PNG of the batch's size whose `tEXt` chunk, right after the
  * header, carries `marker` as raw bytes. The pixels are encoded once; the
  * portrait pipeline strips text chunks when it re-encodes.
  */
 export function portraitPng(marker: string): Buffer {
-  plain ??= Buffer.from(pngWithText({}, CREATOR_ART.width, CREATOR_ART.height));
-  return withMarker(plain, marker);
+  return commentPng(cachedPlainPng(CREATOR_ART.width, CREATOR_ART.height), marker);
 }
 
 /** Rows of random pixels at the top of a noisy portrait: about 128 KiB no encoder can shrink. */
@@ -155,13 +152,7 @@ const NOISE_ROWS = 32;
  * mark the image after the text chunk is gone.
  */
 export const noisyPortraitPng = (marker: string, noiseRows = NOISE_ROWS): Buffer =>
-  withMarker(Buffer.from(pngWithNoise(CREATOR_ART.width, CREATOR_ART.height, noiseRows)), marker);
-
-function withMarker(png: Buffer, marker: string): Buffer {
-  const text = pngChunk("tEXt", Buffer.from(`Comment\0${marker}`, "latin1"));
-  // The signature and the IHDR chunk take the first 33 bytes.
-  return Buffer.concat([png.subarray(0, 33), text, png.subarray(33)]);
-}
+  commentPng(pngWithNoise(CREATOR_ART.width, CREATOR_ART.height, noiseRows), marker);
 
 /**
  * How the mock upstream answers a brainstorm whose request names it: the

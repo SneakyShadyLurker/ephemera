@@ -2,17 +2,16 @@ import {
   EVENT_LIMITS,
   type EventFields,
   eventFieldsSchema,
+  eventPatchSchema,
   type StoredEvent,
   storedEventSchema,
 } from "@ephemera/core";
-import { asc, desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { Db } from "./db.ts";
+import { countRows, type Db, deleteBy } from "./db.ts";
 import { defined, revised } from "./revised.ts";
 import { events } from "./schema.ts";
 import type { EventCreation, EventStore, Patch, Updated } from "./store.ts";
-
-const eventPatchSchema = eventFieldsSchema.partial();
 
 /**
  * The events repository: definitions only, newest first, at most
@@ -38,10 +37,7 @@ export function createEventStore(db: Db): EventStore {
       return db.transaction(() => {
         // A repeated create (a retry after a lost response) finds its own row and writes nothing.
         if (get(id) !== undefined) return "created";
-        const { count } = db.select({ count: sql<number>`count(*)` }).from(events).get() ?? {
-          count: 0,
-        };
-        if (count >= EVENT_LIMITS.events) return "full";
+        if (countRows(db, events) >= EVENT_LIMITS.events) return "full";
         const time = now();
         db.insert(events)
           .values({ id, ...fields, createdAt: time, updatedAt: time })
@@ -68,9 +64,7 @@ export function createEventStore(db: Db): EventStore {
     },
 
     remove(id: string): boolean {
-      return (
-        db.delete(events).where(eq(events.id, id)).returning({ id: events.id }).all().length > 0
-      );
+      return deleteBy(db, events, events.id, id);
     },
   };
 }

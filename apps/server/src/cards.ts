@@ -2,7 +2,7 @@ import {
   CARD_LIMITS,
   type CardImportError,
   type CharacterCard,
-  type ConversionReport,
+  type ImportReport,
   isNativeFileAttempt,
   parseCardText,
   serializeCharacter,
@@ -24,7 +24,7 @@ type CardFileResult =
       ok: true;
       card: CharacterCard;
       portrait?: Portrait;
-      report: ConversionReport;
+      report: ImportReport;
     }
   | { ok: false; error: CardFileError; field?: string };
 
@@ -88,7 +88,7 @@ function pngCardText(
 export function pngCardJson(
   bytes: Uint8Array,
 ):
-  | { ok: true; card: CharacterCard; json: string; report: ConversionReport }
+  | { ok: true; card: CharacterCard; json: string; report: ImportReport }
   | { ok: false; error: CardFileError; field?: string } {
   const text = pngCardText(bytes);
   let failure: { ok: false; error: CardFileError; field?: string } | undefined;

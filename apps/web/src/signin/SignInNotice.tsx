@@ -1,10 +1,10 @@
 import { CheckIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { NoticeCard } from "../app/NoticeCard.tsx";
-import type { SignInPhase } from "./signin.ts";
+import type { SignInPhase, SignInWaiting } from "./signin.ts";
 
 /** What the tab has waiting for the session to come back; it picks the notice's body. */
-export type Waiting = "send" | "edits" | "nothing";
+export type Waiting = SignInWaiting;
 
 const KEPT: Record<Waiting, string> = {
   send: "Your message is kept and sends by itself once you're signed in.",

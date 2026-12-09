@@ -21,6 +21,8 @@ import { draftPalette, usePaletteDraft } from "../palettes/draft.ts";
 import { customPalettesQuery } from "../palettes/queries.ts";
 import { settingsQuery, useSettings, useUpdateSettings } from "../settings/settings.ts";
 
+export type Scheme = Exclude<Theme, "system">;
+
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 
 /**

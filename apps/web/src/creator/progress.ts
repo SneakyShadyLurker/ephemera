@@ -1,4 +1,8 @@
+import { COMFYUI_BUSY, MODEL_BUSY, MODEL_SIGNED_OUT } from "@/lib/text";
 import type { ArtRun } from "./art-slice.ts";
+
+type ArtFailureCode = Extract<ArtRun, { status: "failed" }>["code"];
+type ArtSkipReason = Extract<ArtRun, { status: "skipped" }>["reason"];
 
 /*
  * What the screen says while portraits are made, for the first batch and
@@ -16,9 +20,75 @@ type ArtNoun = "portraits" | "picture";
 
 /** The run's noun in each phrase that names it; only the portraits are counted as they arrive. */
 const NOUNS = {
-  portraits: { the: "the portraits", onTheirWay: "The portraits are still on their way." },
-  picture: { the: "the picture", onTheirWay: "The picture is still on its way." },
+  portraits: {
+    the: "the portraits",
+    onTheirWay: "The portraits are still on their way.",
+    timeout: "The art ran past its deadline.",
+    comfyui: "ComfyUI failed or returned an unusable batch.",
+    stream: "The connection broke off before all four images arrived.",
+    empty: "Add a description or opening before creating art.",
+    skipSubject: "ComfyUI",
+    skipFallback: "The portrait status could not be checked.",
+  },
+  picture: {
+    the: "the picture",
+    onTheirWay: "The picture is still on its way.",
+    timeout: "The picture ran past its deadline.",
+    comfyui: "ComfyUI failed or returned an unusable picture.",
+    stream: "The connection broke off before the picture arrived.",
+    empty: "The chat has nothing to picture yet.",
+    skipSubject: "It",
+    skipFallback: "Its status could not be checked.",
+  },
 } as const;
+
+/** Why an art or scene run failed, in a sentence. */
+export function artFailureReason(code: ArtFailureCode, noun: ArtNoun = "portraits"): string {
+  const words = NOUNS[noun];
+  switch (code) {
+    case "upstream":
+      return "The model could not write the image prompt.";
+    case "upstream_busy":
+      return MODEL_BUSY;
+    case "upstream_signed_out":
+      return MODEL_SIGNED_OUT;
+    case "timeout":
+      return words.timeout;
+    case "not_configured":
+      return "No ComfyUI address is saved.";
+    case "not_allowed":
+      return "This server does not allow the saved ComfyUI address.";
+    case "comfyui":
+      return words.comfyui;
+    case "comfyui_busy":
+      return COMFYUI_BUSY;
+    case "stream":
+      return words.stream;
+    case "not_found":
+      return "This character was deleted.";
+    case "reference":
+      return "The stored portrait could not be prepared for the model.";
+    case "empty":
+      return words.empty;
+    case "no_model":
+      return "Choose a model to write the image prompt.";
+  }
+}
+
+/** Why ComfyUI was not asked, in a sentence. */
+export function artSkippedReason(reason: ArtSkipReason, noun: ArtNoun = "portraits"): string {
+  const words = NOUNS[noun];
+  switch (reason) {
+    case "missing":
+      return `${words.skipSubject} is missing nodes or models the chosen workflow needs; Settings lists them.`;
+    case "unavailable":
+      return `${words.skipSubject} could not be reached or is not ready.`;
+    case "off":
+      return "No ComfyUI address is saved.";
+    default:
+      return words.skipFallback;
+  }
+}
 
 interface ArtProgress {
   /** What is happening now. */

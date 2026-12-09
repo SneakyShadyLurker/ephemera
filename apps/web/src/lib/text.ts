@@ -104,12 +104,18 @@ export function boundedAndList(names: readonly string[], limit: number): string 
   return andList(more === null ? shown : [...shown, more]);
 }
 
+/** Sentence fragment when a model is busy: "the model is busy" or "the cast model is busy". */
+export const modelBusyText = (subject = "the model"): string => `${subject} is busy`;
+
+/** Sentence fragment when a model's provider has no working sign-in. */
+export const modelSignedOutText = (subject = "the model"): string =>
+  `${subject}'s provider has no working sign-in`;
+
 /** What a model call's failure says when its provider stayed busy through the server's retries. */
-export const MODEL_BUSY = "The model is busy. Try again in a moment.";
+export const MODEL_BUSY = `${sentence(modelBusyText())}. Try again in a moment.`;
 
 /** What a model call's failure says when its provider refused the sign-in or holds none that works. */
-export const MODEL_SIGNED_OUT =
-  "The model's provider has no working sign-in. Check its key or login, then try again.";
+export const MODEL_SIGNED_OUT = `${sentence(modelSignedOutText())}. Check its key or login, then try again.`;
 
 /** What a model call's failure says for each of its provider's own failures. */
 export const UPSTREAM_NOTE: Record<UpstreamFailure, string> = {

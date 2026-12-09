@@ -1,4 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
+import { PROXY_KEY_HEADER } from "../../apps/server/src/boundary.ts";
+import { DEFAULT_HOST } from "../../apps/server/src/config.ts";
+import { BOUND_USER_HEADER, USER_HEADER } from "../../apps/server/src/identity.ts";
 import { ALWAYS_SPECS, SPEC_AREAS } from "../areas.ts";
 
 /** Everything the server writes during e2e runs goes under this ignored directory. */
@@ -53,7 +56,7 @@ export const FOCUSED_SPECS = parseFocusedSpecs(process.env.EPHEMERA_E2E_SPECS);
 export const appServer = (port: number, dir: string) => ({
   port,
   dir,
-  origin: `http://127.0.0.1:${port}`,
+  origin: `http://${DEFAULT_HOST}:${port}`,
   data: `${dir}data`,
   tmp: `${dir}tmp`,
   home: `${dir}home`,
@@ -75,7 +78,7 @@ export const serverEnv = (server: AppServer): Record<string, string> => ({
   PATH: process.env.PATH ?? "",
   HOME: server.home,
   TMPDIR: server.tmp,
-  EPHEMERA_UPSTREAM_BASE_URL: `http://127.0.0.1:${UPSTREAM_PORT}/v1`,
+  EPHEMERA_UPSTREAM_BASE_URL: `http://${DEFAULT_HOST}:${UPSTREAM_PORT}/v1`,
   EPHEMERA_UPSTREAM_API_KEY: "e2e-upstream-key",
   EPHEMERA_PROXY_KEY: E2E_PROXY_KEY,
   EPHEMERA_INTEGRATION_KEY: E2E_INTEGRATION_KEY,
@@ -88,7 +91,7 @@ export const serverEnv = (server: AppServer): Record<string, string> => ({
   EPHEMERA_STARTER_CHARACTER: "off",
   /** A synthetic second workflow beside the bundled ones (e2e/support/workflows/). */
   EPHEMERA_WORKFLOWS_DIR: new URL("./workflows", import.meta.url).pathname,
-  COMFYUI_ALLOWED_ORIGINS: `http://127.0.0.1:${COMFYUI_PORT}`,
+  COMFYUI_ALLOWED_ORIGINS: `http://${DEFAULT_HOST}:${COMFYUI_PORT}`,
 });
 /** The server e2e/creator-retention.spec.ts starts and kills on its own. */
 export const CREATOR_RESTART = appServer(PORT_BASE + 6, `${E2E_DIR}creator-restart/`);
@@ -103,8 +106,8 @@ export const CLASSES_DIR = `${E2E_DIR}classes`;
 
 /** What SWAG injects for `user` after their Authelia sign-in. */
 export const swagHeaders = (user: string) => ({
-  "X-Ephemera-Proxy-Key": E2E_PROXY_KEY,
-  "Remote-User": user,
+  [PROXY_KEY_HEADER]: E2E_PROXY_KEY,
+  [USER_HEADER]: user,
 });
 
 /**
@@ -113,7 +116,10 @@ export const swagHeaders = (user: string) => ({
  * context that switches users carries `swagHeaders` only, so its tab's own
  * binding goes out unchanged.
  */
-export const boundHeaders = (user: string) => ({ ...swagHeaders(user), "X-Ephemera-User": user });
+export const boundHeaders = (user: string) => ({
+  ...swagHeaders(user),
+  [BOUND_USER_HEADER]: user,
+});
 
 /**
  * A username no other test uses: `u-` and 8 random lowercase hex characters.
@@ -124,8 +130,8 @@ export const freshUser = () => `u-${randomBytes(4).toString("hex")}`;
 
 /** What Atelier's server sends for `user` in place of SWAG's headers: its own key and their name. */
 export const integrationHeaders = (user: string) => ({
-  "X-Ephemera-Proxy-Key": E2E_INTEGRATION_KEY,
-  "Remote-User": user,
+  [PROXY_KEY_HEADER]: E2E_INTEGRATION_KEY,
+  [USER_HEADER]: user,
 });
 
 /**

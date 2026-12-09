@@ -1,4 +1,5 @@
 import type { WorkflowNode } from "./graph.ts";
+import type { NodeMetaMap } from "./meta.ts";
 
 /*
  * Reading a graph's links: an input holding `[nodeId, slot]` takes another
@@ -21,6 +22,19 @@ export const isLink = (value: unknown): value is Link =>
   typeof value[0] === "string" &&
   Number.isInteger(value[1]);
 export const linksOf = (node: WorkflowNode): Link[] => Object.values(node.inputs).filter(isLink);
+
+/** Every node id referenced as a link source by any node in `nodes`. */
+export const consumedNodes = (nodes: Iterable<WorkflowNode>): Set<string> => {
+  const consumed = new Set<string>();
+  for (const node of nodes) {
+    for (const [id] of linksOf(node)) consumed.add(id);
+  }
+  return consumed;
+};
+
+/** Whether `classType` is a known output class or reported as an output node by `/object_info`. */
+export const isOutputNode = (classType: string, meta: NodeMetaMap | undefined): boolean =>
+  OUTPUT_CLASSES.has(classType) || meta?.get(classType)?.outputNode === true;
 
 /** Every node `roots` take output from, directly or through others, the roots included. */
 export function upstreamOf(

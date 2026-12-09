@@ -1,7 +1,7 @@
 import { modelIdSchema } from "@ephemera/core";
-import { noop } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
+import { prefetchQueries } from "@/app/query.ts";
 import { modelsQuery } from "../api.ts";
 import { personasQuery } from "../personas/queries.ts";
 import { SettingsScreen } from "../settings/SettingsScreen.tsx";
@@ -20,8 +20,7 @@ export const Route = createFileRoute("/settings")({
     window: modelIdSchema.optional().catch(undefined),
   }),
   loader: ({ context }) => {
-    void context.queryClient.query(personasQuery).catch(noop);
-    void context.queryClient.query(modelsQuery).catch(noop);
+    prefetchQueries(context.queryClient, personasQuery, modelsQuery);
   },
   component: function SettingsRoute() {
     const search = Route.useSearch();

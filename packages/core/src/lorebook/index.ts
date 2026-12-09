@@ -19,6 +19,7 @@ export {
 } from "./rules.ts";
 export {
   ENTRY_LOGICS,
+  ENTRY_PLACEMENTS,
   type EntryLogic,
   type EntryPlacement,
   type EntrySettings,
@@ -40,6 +41,7 @@ export {
   type LorebookSummary,
   lorebookFieldsSchema,
   lorebookPatchRequestSchema,
+  lorebookPatchSchema,
   lorebookSummarySchema,
   publicLorebookSchema,
   type StoredLorebook,

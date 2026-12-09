@@ -59,6 +59,7 @@ import { SheetActions } from "../sheet/SheetActions.tsx";
 import {
   NameField,
   SHEET_FRAME,
+  SHEET_QUERY_OPTIONS,
   SheetBody,
   SheetHeader,
   SheetLoading,
@@ -132,10 +133,7 @@ export function SheetScreen({ id }: { id: string }) {
   const query = useQuery({
     ...characterQuery(id),
     enabled: !fresh,
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   // Reload also leaves a just-created sheet for the saved entity it fetched.
   const [round, reload] = useReload(() => query.refetch(), forget);

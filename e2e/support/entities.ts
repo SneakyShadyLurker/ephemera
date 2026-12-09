@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
+import { blankCard } from "../../packages/core/src/card/schema.ts";
 import { DEFAULT_NOTE_PROMPT } from "../../packages/core/src/preset/defaults.ts";
 import {
   DEFAULT_PROMPT_ACTIONS,
@@ -38,21 +39,7 @@ export async function createCharacterViaApi(
   const id = crypto.randomUUID();
   const response = await request.post("/api/characters", {
     headers: unsafe(),
-    data: {
-      id,
-      fields: {
-        name,
-        nickname: "",
-        description: "",
-        firstMessage: "",
-        alternateGreetings: [],
-        creatorNotes: "",
-        tags: [],
-        creator: "",
-        characterVersion: "",
-        ...fields,
-      },
-    },
+    data: { id, fields: { ...blankCard(name), ...fields } },
   });
   expect(response.status()).toBe(201);
   return id;

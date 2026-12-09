@@ -6,14 +6,15 @@
  * nowhere, as in the container (docs/PRINCIPLES.md 1).
  */
 import { spawn } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
-import { loadConfig } from "../../apps/server/src/config.ts";
+import { rmSync } from "node:fs";
+import { DEFAULT_HOST, loadConfig } from "../../apps/server/src/config.ts";
 import { localAccess, serverEnv } from "./env.ts";
 import { gatewayHandler } from "./gateway.ts";
 import {
   EXIT_FILE,
   type ExitState,
   ensureStateDir,
+  listenUrl,
   RUN_FILE,
   type RunState,
   readJson,
@@ -21,6 +22,7 @@ import {
   running,
   SERVER_ENTRY,
   STOP_FILE,
+  writeJson,
 } from "./service.ts";
 
 const env = runEnv(serverEnv());
@@ -39,12 +41,12 @@ if (running() !== undefined) {
 rmSync(STOP_FILE, { force: true });
 const state: RunState = {
   pid: process.pid,
-  url: access?.origin ?? `http://${config.host}:${config.port}`,
+  url: listenUrl(access, config),
   local: access !== undefined,
   startedAt: new Date().toISOString(),
 };
 try {
-  writeFileSync(RUN_FILE, `${JSON.stringify(state)}\n`, { mode: 0o600, flag: "wx" });
+  writeJson(RUN_FILE, state, { mode: 0o600, flag: "wx" });
 } catch {
   process.stderr.write("Ephemera is already starting.\n");
   process.exit(1);
@@ -53,7 +55,7 @@ try {
 function finish(code: number): never {
   if (readJson<RunState>(RUN_FILE)?.pid === process.pid) rmSync(RUN_FILE, { force: true });
   const exit: ExitState = { pid: process.pid, code };
-  writeFileSync(EXIT_FILE, `${JSON.stringify(exit)}\n`);
+  writeJson(EXIT_FILE, exit);
   process.exit(code);
 }
 
@@ -62,13 +64,13 @@ try {
   gateway =
     access &&
     Bun.serve({
-      hostname: "127.0.0.1",
+      hostname: DEFAULT_HOST,
       port: access.port,
       development: false,
       fetch: gatewayHandler({
         access,
         proxyKey: config.proxyKey,
-        target: `http://127.0.0.1:${config.port}`,
+        target: `http://${DEFAULT_HOST}:${config.port}`,
       }),
       error: () => new Response("Gateway error\n", { status: 500 }),
     });

@@ -1,6 +1,6 @@
 import { type APIRequestContext, expect, type Page } from "@playwright/test";
 import type { CreatorKind } from "../../packages/core/src/creator/schema.ts";
-import { artImages } from "./art-stream.ts";
+import { recordArtStream } from "./art-stream.ts";
 import { type Mark, mark } from "./creator-fixtures.ts";
 import { choose } from "./entities.ts";
 import { COMFYUI_PORT } from "./env.ts";
@@ -206,26 +206,16 @@ export const expectBatch = (page: Page) =>
  * four PNGs, in order, as the tab received them.
  */
 export async function recordArt(page: Page) {
-  const bodies: Buffer[] = [];
-  const batches: Buffer[][] = [];
-  let contentType: string | undefined;
-  await page.route("**/api/creator/art", async (route) => {
-    const response = await route.fetch();
-    const body = await response.body();
-    contentType = response.headers()["content-type"];
-    bodies.push(body);
-    batches.push(await artImages(body));
-    await route.fulfill({ response, body });
-  });
+  const stream = await recordArtStream(page, "**/api/creator/art");
   return {
-    contentType: () => contentType,
+    contentType: stream.contentType,
     expectPortraits: async (base: string, count = 1) => {
-      await expect.poll(() => bodies.length, { timeout: ART_TIMEOUT }).toBe(count);
-      const body = bodies.at(-1) ?? Buffer.alloc(0);
+      await expect.poll(() => stream.bodies.length, { timeout: ART_TIMEOUT }).toBe(count);
+      const body = stream.bodies.at(-1) ?? Buffer.alloc(0);
       for (const image of IMAGES) expect(holds(body, mark(base, image)), image).toBe(true);
     },
     images: (): Buffer[] => {
-      const images = batches.at(-1) ?? [];
+      const images = stream.batches.at(-1) ?? [];
       expect(images.filter(Boolean)).toHaveLength(IMAGES.length);
       return images;
     },

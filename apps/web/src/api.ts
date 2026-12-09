@@ -1,6 +1,7 @@
 import {
   type EffectiveWindow,
   effectiveWindow,
+  identityMismatchSchema,
   type ModelInfo,
   modelsResponseSchema,
   type Settings,
@@ -9,7 +10,6 @@ import type { ApiType } from "@ephemera/server/api";
 import { BOUND_USER_HEADER } from "@ephemera/server/identity";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { hc } from "hono/client";
-import { z } from "zod";
 import { noteBuild } from "./app/build.ts";
 import { IdentityChanged, identity } from "./signin/identity.ts";
 import { retryable, SignedOut, signIn } from "./signin/signin.ts";
@@ -22,12 +22,6 @@ import { retryable, SignedOut, signIn } from "./signin/signin.ts";
  */
 export const isSignedOut = (response: Response) =>
   response.type === "opaqueredirect" || response.status === 401;
-
-/**
- * Ephemera's refusal of a request bound to another user than the session's
- * (PRINCIPLES.md 2); only Ephemera answers it, in JSON.
- */
-const identityMismatchSchema = z.object({ error: z.literal("identity_mismatch") });
 
 async function isIdentityMismatch(response: Response): Promise<boolean> {
   if (response.status !== 412) return false;

@@ -42,4 +42,4 @@ export {
   randomUniform,
   replayableRandom,
 } from "./macros.ts";
-export { fitProcessed } from "./postprocess.ts";
+export { fitProcessed, PROMPT_PROCESSING, type PromptProcessing } from "./postprocess.ts";

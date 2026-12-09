@@ -61,7 +61,7 @@ export function Words({ text }: { text: string }) {
     <span
       // biome-ignore lint/suspicious/noArrayIndexKey: words only append, so a growing last word keeps its span.
       key={index}
-      className="transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0 motion-reduce:transition-none"
+      className="fade-quick motion-reduce:transition-none"
     >
       {word}
     </span>
@@ -137,10 +137,7 @@ export function NameLeaf({ name, caption }: { name: string; caption?: string | u
           </span>
         )}
         {caption !== undefined && (
-          <span
-            key={caption}
-            className="text-note text-reed transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0"
-          >
+          <span key={caption} className="text-note text-reed change-arrive">
             {caption}
           </span>
         )}
@@ -215,9 +212,7 @@ function EdgeMark({
         key={thinking ? "thinking" : restart}
         className={cn(
           "pointer-events-none text-meta text-reed",
-          thinking
-            ? "transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0"
-            : "still-waiting",
+          thinking ? "change-arrive" : "still-waiting",
           !beside && "absolute top-full left-0 mt-1.5",
         )}
       >

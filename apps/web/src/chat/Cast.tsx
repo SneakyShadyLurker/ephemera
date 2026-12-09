@@ -31,7 +31,8 @@ import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "@/components/ui
 import { EditorBody, EditorFooter, EditorHeader } from "@/components/ui/editor-shell";
 import { Popover, PopoverContent, PopoverTitle } from "@/components/ui/popover";
 import { cn } from "@/lib/cn";
-import { charLimit, formatCount } from "@/lib/text";
+import { isComposing } from "@/lib/keys.ts";
+import { charLimit, formatCount, modelBusyText, modelSignedOutText } from "@/lib/text";
 import { useContextWindow } from "../api.ts";
 import { ageOf } from "../cast/age.ts";
 import { useSettings } from "../settings/settings.ts";
@@ -178,22 +179,48 @@ const useMountedAt = (): number => useState(() => Date.now())[0];
 // ---------------------------------------------------------------------------
 // Status.
 
-/** The status line's words; "" when there is nothing to say. An update says so beside "Cast". */
-function castStatusText(state: ChatState): string {
+interface CastStatusCopy {
+  readonly full: string;
+  readonly compact: string;
+}
+
+const CAST_STATUS_COPY = {
+  none: { full: "", compact: "" },
+  busy: {
+    full: `Cast couldn't update: ${modelBusyText("the cast model")}.`,
+    compact: "Cast model busy.",
+  },
+  signedOut: {
+    full: `Cast couldn't update: ${modelSignedOutText("the cast model")}.`,
+    compact: "Cast model signed out.",
+  },
+  lastKnown: { full: "Showing the last known cast.", compact: "Last known cast." },
+  failed: { full: "Cast couldn't update.", compact: "Couldn't update." },
+  reading: { full: "Reading the card", compact: "Reading the card" },
+  unread: {
+    full: "Couldn't read the cast from the card.",
+    compact: "Couldn't read the cast from the card.",
+  },
+  stale: { full: "As of the previous reply", compact: "As of the previous reply" },
+} as const satisfies Record<string, CastStatusCopy>;
+
+/** The status line's full and compact words (referentially stable for Zustand selectors). */
+function castStatus(state: ChatState): CastStatusCopy {
   const { cast } = state;
   if (cast.status === "failed" && keeperTargetUncovered(state)) {
-    if (cast.failure === "upstream_busy") return "Cast couldn't update: the cast model is busy.";
-    if (cast.failure === "upstream_signed_out")
-      return "Cast couldn't update: the cast model's provider has no working sign-in.";
-    return cast.failures >= 3 ? "Showing the last known cast." : "Cast couldn't update.";
+    if (cast.failure === "upstream_busy") return CAST_STATUS_COPY.busy;
+    if (cast.failure === "upstream_signed_out") return CAST_STATUS_COPY.signedOut;
+    return cast.failures >= 3 ? CAST_STATUS_COPY.lastKnown : CAST_STATUS_COPY.failed;
   }
   if (cast.sheetStatus === "loading" && currentRegister(state).entries.length === 0) {
-    return "Reading the card";
+    return CAST_STATUS_COPY.reading;
   }
-  if (sheetUnread(state)) return "Couldn't read the cast from the card.";
-  if (busyOf(state)) return "";
-  return !state.generating && stale(state) ? "As of the previous reply" : "";
+  if (sheetUnread(state)) return CAST_STATUS_COPY.unread;
+  if (busyOf(state)) return CAST_STATUS_COPY.none;
+  return !state.generating && stale(state) ? CAST_STATUS_COPY.stale : CAST_STATUS_COPY.none;
 }
+
+const castStatusText = (state: ChatState): string => castStatus(state).full;
 
 /**
  * A writing caption is justified only by the newest snapshot on the shown
@@ -669,24 +696,16 @@ function StackRoster({
   const busy = useChat(busyOf);
   const waiting = useChat(sheetWaiting);
   const waitingText = useWaitingText();
-  const statusText = useChat(castStatusText);
+  const statusCopy = useChat(castStatus);
   const previousWhileWriting = useChat(writingFromPreviousReply);
   const reduced = useReducedMotion();
-  const explanation = failed || unread ? statusText : waiting ? waitingText : statusText;
+  const explanation = failed || unread ? statusCopy.full : waiting ? waitingText : statusCopy.full;
   const compact =
-    explanation === "Cast couldn't update: the cast model is busy."
-      ? "Cast model busy."
-      : explanation === "Cast couldn't update: the cast model's provider has no working sign-in."
-        ? "Cast model signed out."
-        : explanation === "Showing the last known cast."
-          ? "Last known cast."
-          : explanation === "Cast couldn't update."
-            ? "Couldn't update."
-            : explanation;
+    failed || unread ? statusCopy.compact : waiting ? waitingText : statusCopy.compact;
   const text =
     removal !== null
       ? `${removal.name} removed.`
-      : failed || unread || waiting || explanation === "Reading the card"
+      : failed || unread || waiting || statusCopy === CAST_STATUS_COPY.reading
         ? compact
         : busy
           ? "Updating…"
@@ -1858,7 +1877,7 @@ function EditableValue({
     onFinish(changed, keepFocus);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
       event.preventDefault();
       finish(true, true);
     } else if (event.key === "Escape") {

@@ -1,4 +1,5 @@
 import type { PersonaFields } from "../persona.ts";
+import { tagged } from "../prompt/tagged.ts";
 import { brainstormAnswerLines } from "./brainstorm.ts";
 import type { ArtLookId } from "./looks.ts";
 import { SCENARIO_BLOCKS, SUBJECT_TAGS } from "./parse.ts";
@@ -16,19 +17,20 @@ import type { BrainstormRound, CardProblem, CreatorKind } from "./schema.ts";
 const PERSONA_NOTE =
   "The player plays {{user}} as the persona below. Treat it as part of the description: wherever the description or the card concerns {{user}}, keep it consistent with this persona. {{user}} is never one of the characters you write. Always call them {{user}}, never by the persona's name, and do not copy the persona into the card, because the roleplay supplies it separately.";
 
+/** A persona's context lines (`note`, blank line, `<persona>` block), shared by card creation and rework. */
+export function personaContextBlock(persona: PersonaFields, note: string): string[] {
+  const about = persona.description.trim();
+  const body = [`<name>${persona.name}</name>`, ...(about === "" ? [] : [tagged("about", about)])];
+  return [note, "", tagged("persona", body.join("\n"))];
+}
+
 /** The user message for writing a card; without a persona, the description alone. */
 export function cardPrompt(description: string, persona: PersonaFields | null): string {
   if (persona === null) return description;
-  const about = persona.description.trim();
   return [
-    PERSONA_NOTE,
+    ...personaContextBlock(persona, PERSONA_NOTE),
     "",
-    "<persona>",
-    `<name>${persona.name}</name>`,
-    ...(about === "" ? [] : [`<about>\n${about}\n</about>`]),
-    "</persona>",
-    "",
-    `<player_description>\n${description}\n</player_description>`,
+    tagged("player_description", description),
   ].join("\n");
 }
 
@@ -96,10 +98,8 @@ export function imageCardPrompt(
   const texts = IMAGE_CARD_TEXTS[kind];
   return [
     texts.request,
-    ...(notes === null ? [] : ["", texts.notes, "", "<notes>", notes, "</notes>"]),
-    ...(direction === null
-      ? []
-      : ["", texts.direction, "", "<direction>", direction, "</direction>"]),
+    ...(notes === null ? [] : ["", texts.notes, "", tagged("notes", notes)]),
+    ...(direction === null ? [] : ["", texts.direction, "", tagged("direction", direction)]),
   ].join("\n");
 }
 
@@ -139,10 +139,8 @@ export function artPrompt(
   return [
     source,
     ...(reference ? ["", ART_REFERENCE_NOTE] : []),
-    ...(look === null ? [] : ["", ART_LOOK_NOTE, "", "<look>", look, "</look>"]),
-    ...(direction === null
-      ? []
-      : ["", ART_DIRECTION_NOTE, "", "<direction>", direction, "</direction>"]),
+    ...(look === null ? [] : ["", ART_LOOK_NOTE, "", tagged("look", look)]),
+    ...(direction === null ? [] : ["", ART_DIRECTION_NOTE, "", tagged("direction", direction)]),
   ].join("\n");
 }
 

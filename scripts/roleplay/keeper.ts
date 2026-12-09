@@ -30,16 +30,18 @@ import {
 } from "./keeper-fixtures.ts";
 import {
   aggregate,
-  type ComparisonFetch,
   callBudget,
   callKey,
   checkCounts,
   chosenFixtures,
+  DEFAULT_RUN_OPTIONS,
   estimate,
   type Observation,
   parseFlags,
   Refusal,
+  type RunDependencies,
   type RunOptions,
+  reportBase,
   request,
   runCli,
   upstreamEndpoint,
@@ -66,13 +68,8 @@ const planned = (options: KeeperOptions): number =>
 /** No flag reads config or writes anything; a run that needs more calls than allowed is refused. */
 export function parseKeeperOptions(args: string[]): KeeperOptions {
   const options: KeeperOptions = {
-    live: false,
-    spread: false,
-    model: "",
-    repetitions: 2,
+    ...DEFAULT_RUN_OPTIONS,
     maxCalls: KEEPER_CALLS_PER_RUN * 2,
-    timeoutMs: 75000,
-    deadlineMs: 1800000,
     outputCap: 8192,
     // The product sends no sampler and the provider's default effort for keeper calls.
     settings: {},
@@ -292,11 +289,6 @@ function answerTotals(rows: Row[]) {
   };
 }
 
-interface Dependencies {
-  env?: Record<string, string | undefined>;
-  fetch?: ComparisonFetch;
-}
-
 /**
  * Report v1. diagnostics holds local prompt estimates only (a fixture's
  * first batch). fixtures[] and totals hold call outcomes, check
@@ -309,7 +301,7 @@ interface Dependencies {
  * No prompts, fixture text, answers, reasoning, error bodies, credentials or
  * paths escape.
  */
-export async function runKeeperEvaluation(args: string[], dependencies: Dependencies = {}) {
+export async function runKeeperEvaluation(args: string[], dependencies: RunDependencies = {}) {
   let options: KeeperOptions;
   try {
     options = parseKeeperOptions(args);
@@ -318,16 +310,7 @@ export async function runKeeperEvaluation(args: string[], dependencies: Dependen
   }
   const plannedCalls = planned(options);
   const base = {
-    version: 1,
-    mode: options.live ? "live" : "offline",
-    plannedCalls,
-    repetitions: options.repetitions,
-    maxCalls: options.maxCalls,
-    requestTimeoutMs: options.timeoutMs,
-    deadlineMs: options.deadlineMs,
-    outputCap: options.outputCap,
-    sampler: options.settings,
-    cacheKeys: options.spread ? "per_call" : "per_fixture",
+    ...reportBase(options, plannedCalls),
     scoring: "bounded_heuristics_not_proof",
     diagnostics: options.fixtures.map((id) => ({
       fixture: id,

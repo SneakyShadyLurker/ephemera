@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ChatRole } from "../chat.ts";
-import { MAX_CHAT_TURNS } from "../chat-limits.ts";
+import { clampTurnIndex, MAX_CHAT_TURNS, shiftTurnIndex } from "../chat-limits.ts";
 import { MAX_FOLDED_TURNS } from "../memory/state.ts";
 import { EVENT_LIMITS, type EventCharacter, type EventFields, eventApplies } from "./event.ts";
 
@@ -140,7 +140,7 @@ export function nextEventsState(
 ): EventsState {
   const fired = kept.filter((record) => record.id !== sent);
   if (sent !== null) {
-    fired.push({ id: sent, start: Math.min(Math.max(0, Math.trunc(length)), MAX_CHAT_TURNS) });
+    fired.push({ id: sent, start: clampTurnIndex(length) });
   }
   return { characterId, fired };
 }
@@ -201,7 +201,7 @@ export function eventsAfterFold(
       ) {
         return [];
       }
-      const start = Math.min(Math.max(record.start - count, -MAX_FOLDED_TURNS), MAX_CHAT_TURNS);
+      const start = shiftTurnIndex(record.start, count, MAX_FOLDED_TURNS);
       const { foldedReplies, ...rest } = record;
       if (start >= 0) return [{ ...rest, start }];
       const crossed = crossedRoles

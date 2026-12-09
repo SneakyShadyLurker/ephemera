@@ -16,10 +16,11 @@ import { GLIDE } from "@/app/glide.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { RegenerateIcon, StopIcon } from "@/components/icons";
 import { ModelSelect } from "@/components/model-select";
+import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { isComposing } from "@/lib/keys.ts";
-import { COMFYUI_BUSY, charLimit, MODEL_BUSY, MODEL_SIGNED_OUT } from "@/lib/text";
+import { charLimit } from "@/lib/text";
 import { useModelOptions } from "../api.ts";
 import { LEAF_EDGE, PORTRAIT_TRANSITION } from "../portraits/Portrait.tsx";
 import { PortraitViewer } from "../portraits/PortraitViewer.tsx";
@@ -39,8 +40,7 @@ import { CardFrame, FRAME_GLIDE, NameLeaf } from "./CardLayout.tsx";
 import { CompositionChoice } from "./CompositionChoice.tsx";
 import { stepOption } from "./choice.ts";
 import { LookChoice } from "./LookChoice.tsx";
-import { artProgress } from "./progress.ts";
-import { ReasoningSelect, useEffortChoice } from "./ReasoningSelect.tsx";
+import { artFailureReason, artProgress, artSkippedReason } from "./progress.ts";
 import { WorkflowSelect } from "./WorkflowSelect.tsx";
 
 /*
@@ -63,51 +63,13 @@ const portraitLabel = (name: string, index: number, count: number) =>
 /** The technical reason behind "Portraits unavailable", on request. */
 function artReason(art: ArtRun | null, unreadable: boolean): string {
   if (unreadable) return "The images arrived but could not be read.";
-  if (art?.status === "failed") {
-    switch (art.code) {
-      case "upstream":
-        return "The model could not write the image prompt.";
-      case "upstream_busy":
-        return MODEL_BUSY;
-      case "upstream_signed_out":
-        return MODEL_SIGNED_OUT;
-      case "timeout":
-        return "The art ran past its deadline.";
-      case "not_configured":
-        return "No ComfyUI address is saved.";
-      case "not_allowed":
-        return "This server does not allow the saved ComfyUI address.";
-      case "comfyui":
-        return "ComfyUI failed or returned an unusable batch.";
-      case "comfyui_busy":
-        return COMFYUI_BUSY;
-      case "stream":
-        return "The connection broke off before all four images arrived.";
-      case "not_found":
-        return "This character was deleted.";
-      case "reference":
-        return "The stored portrait could not be prepared for the model.";
-      case "empty":
-        return "Add a description or opening before creating art.";
-      case "no_model":
-        return "Choose a model to write the image prompt.";
-    }
-  }
-  if (art?.status === "skipped") {
-    switch (art.reason) {
-      case "missing":
-        return "ComfyUI is missing nodes or models the chosen workflow needs; Settings lists them.";
-      case "unavailable":
-        return "ComfyUI could not be reached or is not ready.";
-      default:
-        return "The portrait status could not be checked.";
-    }
-  }
+  if (art?.status === "failed") return artFailureReason(art.code, "portraits");
+  if (art?.status === "skipped") return artSkippedReason(art.reason, "portraits");
   return "";
 }
 
 /** A batch shown before arrives at once, with a quick fade. */
-const QUICK_FADE = "transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0";
+const QUICK_FADE = "fade-quick";
 
 /** The four as one group: arrow keys move the choice, and the choice morphs into the frame. */
 function Alternates({
@@ -287,9 +249,7 @@ function ArtDirection({
         Enter paints new art; Shift and Enter start a new line.
       </p>
       {left <= CREATOR_LIMITS.artDirectionLength / 5 && (
-        <p className="text-meta text-reed tabular-nums transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0">
-          {left} characters left
-        </p>
+        <p className="text-meta text-reed tabular-nums change-arrive">{left} characters left</p>
       )}
     </>
   );
@@ -501,26 +461,20 @@ function ArtProgressNote({ art, captioned }: { art: ArtRun | null; captioned: bo
           <div className={cn("grid content-start gap-0.5", !captioned && "min-h-[2lh]")}>
             {!captioned && (
               <p aria-hidden="true" className="text-pretty text-ink">
-                <span
-                  key={progress.label}
-                  className="transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0"
-                >
+                <span key={progress.label} className="change-arrive">
                   {progress.label}
                 </span>
               </p>
             )}
             {/* Eases in with each stage; a count or a place in line then changes in place. */}
             {progress.detail !== undefined && (
-              <p
-                key={progress.label}
-                className="text-reed tabular-nums transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0"
-              >
+              <p key={progress.label} className="text-reed tabular-nums change-arrive">
                 {progress.detail}
               </p>
             )}
             <InlineStatus as="p" role="status">
               {quiet && progress.quiet && (
-                <span className="block pt-1 transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0">
+                <span className="block pt-1 change-arrive">
                   {progress.quiet.text} You can keep waiting or stop.
                 </span>
               )}

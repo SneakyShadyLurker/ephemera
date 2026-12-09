@@ -90,6 +90,10 @@ export function settingsResendParts(patch: SettingsPatch): SettingsPatch[] {
   return Object.keys(plain).length > 0 ? [plain, ...parts] : parts;
 }
 
+/** Shared refusal copy for a settings save referencing a deleted entity. */
+export const REFUSED_SETTINGS_COPY =
+  "A character, persona, preset or portrait workflow chosen no longer exists. This tab keeps the choice until you pick another.";
+
 /**
  * Failed saves survive observer unmount/GC in the existing tab-memory cache.
  * Each retained settled record owns at least one field's newest outcome.
@@ -99,7 +103,12 @@ export function retainSettingsSaveHistory(cache: MutationCache): () => void {
   return cache.subscribe((event) => {
     if (event.type !== "updated" || !["success", "error"].includes(event.action.type)) return;
     const key = event.mutation.options.mutationKey;
-    if (key?.length !== 2 || key[0] !== "settings" || key[1] !== "update") return;
+    if (
+      key?.length !== SETTINGS_MUTATION_KEY.length ||
+      SETTINGS_MUTATION_KEY.some((part, index) => key[index] !== part)
+    ) {
+      return;
+    }
     const settled = cache
       .findAll({ mutationKey: SETTINGS_MUTATION_KEY })
       .filter(

@@ -1,6 +1,7 @@
 import {
   type AppliedChanges,
   applyChanges,
+  CARD_FIELD_LABELS,
   fieldKey,
   fieldLabel,
   type PlacedChange,
@@ -254,9 +255,9 @@ export function cardKey(field: ReworkField): keyof ReworkCard {
 function keyLabel(key: keyof ReworkCard, card: ReworkCard): string {
   switch (key) {
     case "tags":
-      return "Tags";
+      return CARD_FIELD_LABELS.tags;
     case "alternateGreetings":
-      return "Alternates";
+      return CARD_FIELD_LABELS.alternateGreetings;
     case "lorebook":
       return "Lorebook";
     default:

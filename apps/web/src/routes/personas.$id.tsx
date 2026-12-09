@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { loadFresh } from "@/app/query.ts";
 import { personaQuery } from "../personas/queries.ts";
 import { PersonaSheetScreen } from "../personas/Sheet.tsx";
 
@@ -8,11 +9,7 @@ export const Route = createFileRoute("/personas/$id")({
   loader: {
     staleReloadMode: "blocking",
     handler: ({ context, params }) =>
-      params.id === "new"
-        ? undefined
-        : context.queryClient
-            .query({ ...personaQuery(params.id), staleTime: 0 })
-            .catch(() => undefined),
+      params.id === "new" ? undefined : loadFresh(context.queryClient, personaQuery(params.id)),
   },
   component: function PersonaSheetRoute() {
     const { id } = Route.useParams();

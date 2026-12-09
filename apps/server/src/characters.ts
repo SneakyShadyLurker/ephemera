@@ -19,21 +19,22 @@ import type { CharacterStore } from "./persistence/store.ts";
 import {
   answerUpdate,
   attachment,
+  created,
   createPortraitApi,
   duplicated,
   fileBytes,
   idParam,
   importForm,
   invalid,
-  invalidRequest,
+  jsonExport,
   jsonLimit,
   nativeExport,
   notFound,
-  outgrew,
   payloadTooLarge,
   removed,
   uploadLimit,
   uploadTurn,
+  writeError,
 } from "./routes.ts";
 import type { FromUser, UserEnv } from "./user.ts";
 
@@ -56,7 +57,7 @@ export function createCharactersApi(store: FromUser<CharacterStore>, log: Logger
         const card = applySheetPatch(blankCard(fields.name), fields);
         if (!fitsNativeFile("ephemera.character", card)) return payloadTooLarge(c);
         // The client chooses the id, so a retried create cannot make a second character.
-        return c.json({ id: store(c).create(card, undefined, id) }, 201);
+        return created(c, store(c).create(card, undefined, id));
       },
     )
     .post(IMPORT_PATH, uploadTurn, uploadLimit, importForm, async (c) => {
@@ -88,39 +89,31 @@ export function createCharactersApi(store: FromUser<CharacterStore>, log: Logger
       zValidator("json", characterPatchRequestSchema, invalid),
       (c) => {
         const { revision, ...patch } = c.req.valid("json");
-        let result: ReturnType<CharacterStore["update"]>;
         try {
-          result = store(c).update(c.req.valid("param").id, patch, revision);
+          return answerUpdate(c, store(c).update(c.req.valid("param").id, patch, revision));
         } catch (error) {
-          if (outgrew(error, isCardTooLarge)) return payloadTooLarge(c);
           // A valid partial edit can leave widened stored text past a public field limit.
-          if (error instanceof z.ZodError) return invalidRequest(c);
-          throw error;
+          return writeError(c, error, isCardTooLarge);
         }
-        return answerUpdate(c, result);
       },
     )
     .delete("/:id", idParam, (c) => removed(c, store(c).remove(c.req.valid("param").id)))
     .post("/:id/duplicate", idParam, (c) => {
-      let id: string | undefined;
       try {
-        id = store(c).duplicate(c.req.valid("param").id);
+        return duplicated(c, store(c).duplicate(c.req.valid("param").id));
       } catch (error) {
-        if (outgrew(error, isCardTooLarge)) return payloadTooLarge(c);
-        if (error instanceof z.ZodError) return invalidRequest(c);
-        throw error;
+        return writeError(c, error, isCardTooLarge);
       }
-      return duplicated(c, id);
     })
     .get("/:id/export.json", idParam, (c) => {
       const character = store(c).get(c.req.valid("param").id);
       if (character === undefined) return notFound(c);
-      const text = nativeExport(() => serializeCharacter(character.card), isCardTooLarge);
-      if (text === undefined) return payloadTooLarge(c);
-      return c.body(text, 200, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": attachment(character.card.name, "json"),
-      });
+      return jsonExport(
+        c,
+        character.card.name,
+        () => serializeCharacter(character.card),
+        isCardTooLarge,
+      );
     })
     .get("/:id/export.png", idParam, async (c) => {
       const { id } = c.req.valid("param");

@@ -66,3 +66,65 @@ export function Unfold({
     </Collapsible.Root>
   );
 }
+
+/** A disclosure row's trigger: its tint on hover and its ring on focus, inside the panel's clip. */
+const ROW_TRIGGER = "-mx-2 rounded-md px-2 text-left row touch:min-h-14";
+
+/**
+ * A bordered disclosure row with a label, a summary answer and a collapsible
+ * body (lorebook entry questions, Events on the library). Closed panels stay
+ * mounted and inert, out of the tab order. A `compact` row is as wide as its
+ * words with the chevron beside the label.
+ */
+export function SettingsRow({
+  label,
+  answer,
+  open,
+  onOpenChange,
+  compact = false,
+  children,
+}: {
+  label: string;
+  answer: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  compact?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <Collapsible.Root open={open} onOpenChange={onOpenChange} className="border-rush border-t">
+      {compact ? (
+        <Collapsible.Trigger
+          className={cn(ROW_TRIGGER, "flex min-h-11 w-fit max-w-full items-center gap-2 py-2.5")}
+        >
+          <span className="font-medium text-ink text-ui">
+            {label}
+            <span className="name-only">:</span>
+          </span>{" "}
+          <DisclosureChevron className="text-reed" />
+          <span className="min-w-0 text-pretty text-note text-reed">{answer}</span>
+        </Collapsible.Trigger>
+      ) : (
+        <Collapsible.Trigger
+          className={cn(
+            ROW_TRIGGER,
+            "grid min-h-12 w-[calc(100%+1rem)] grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 py-3",
+          )}
+        >
+          <span className="grid min-w-0 gap-0.5 @xl:grid-cols-[10.5rem_minmax(0,1fr)] @xl:items-baseline @xl:gap-x-4">
+            <span className="font-medium text-ink text-ui">
+              {label}
+              <span className="name-only">:</span>
+            </span>{" "}
+            <span className="text-pretty text-note text-reed">{answer}</span>
+          </span>
+          <DisclosureChevron className="mt-0.5 text-reed" />
+        </Collapsible.Trigger>
+      )}
+      <Collapsible.Panel keepMounted inert={!open} className="-mx-1.5 unfold">
+        {/* The inset keeps focus rings inside the clipped panel. */}
+        <div className="grid gap-4 px-1.5 pt-1 pb-6">{children}</div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  );
+}

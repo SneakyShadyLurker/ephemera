@@ -7,6 +7,8 @@
  * the server's request when the browser goes away.
  */
 import { PROXY_KEY_HEADER } from "../../apps/server/src/boundary.ts";
+import { DEFAULT_HOST } from "../../apps/server/src/config.ts";
+import { NO_STORE } from "../../apps/server/src/http.ts";
 import { USER_HEADER } from "../../apps/server/src/identity.ts";
 import type { LocalAccess } from "./env.ts";
 
@@ -34,15 +36,12 @@ const REQUEST_DROPPED = [
 ];
 const RESPONSE_DROPPED = ["connection", "keep-alive", "transfer-encoding"];
 
-/** The gateway's address under the loopback IP rather than its name. */
-const LOOPBACK_IP = "127.0.0.1";
-
 function plain(status: number, text: string, headers: Record<string, string> = {}): Response {
   return new Response(`${text}\n`, {
     status,
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "no-store",
+      "Cache-Control": NO_STORE,
       ...headers,
     },
   });
@@ -58,7 +57,7 @@ export function gatewayHandler(options: GatewayOptions) {
     // only requests addressed to the gateway's own origin get the identity.
     if (host !== origin.host) {
       if (
-        host === `${LOOPBACK_IP}:${origin.port}` &&
+        host === `${DEFAULT_HOST}:${origin.port}` &&
         (request.method === "GET" || request.method === "HEAD")
       ) {
         return plain(308, `Ephemera lives at ${origin.origin}`, {

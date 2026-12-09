@@ -11,8 +11,8 @@ import * as m from "motion/react-m";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { fade, spring } from "@/app/motion.tsx";
 import { useReducedMotion } from "@/app/reduced-motion.ts";
-import { ChevronDownIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { DisclosureChevron } from "@/components/ui/disclosure";
 import { ROW_META, rowLayout } from "@/components/ui/row-layout";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/cn";
@@ -44,7 +44,7 @@ export const fieldsOf = ({ text, chance, cooldown, enabled, scope }: StoredEvent
 });
 
 /** A fade for text that changed in place: it shows the change without moving anything. */
-export const SWAP = "transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0";
+export const SWAP = "fade-quick";
 
 const LIMIT_TEXT = `Not saved: ${EVENT_LIMITS.events} events is the most Ephemera keeps. Delete one to add another.`;
 
@@ -300,10 +300,7 @@ function EventRowBody({
             data-disclosure=""
             aria-labelledby={instructionId}
             aria-describedby={`${ruleId} ${scopeId}`}
-            className={cn(
-              rowLayout("collection"),
-              "group/row grid-cols-[minmax(0,1fr)_auto] items-start",
-            )}
+            className={cn(rowLayout("collection"), "grid-cols-[minmax(0,1fr)_auto] items-start")}
           >
             <span
               id={instructionId}
@@ -316,10 +313,7 @@ function EventRowBody({
             >
               {instruction}
             </span>
-            <ChevronDownIcon
-              size={16}
-              className="mt-0.5 text-reed transition-[rotate] duration-(--duration-arrive) ease-spring group-data-panel-open/row:rotate-180 motion-reduce:transition-none"
-            />
+            <DisclosureChevron className="mt-0.5 text-reed" />
             {/* Chance and scope share one metadata line, wrapping only when it runs out. */}
             <span className={open ? "sr-only" : cn(ROW_META, "col-span-2")}>
               <span id={ruleId} className="text-pretty">

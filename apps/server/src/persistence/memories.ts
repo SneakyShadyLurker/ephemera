@@ -3,7 +3,7 @@ import {
   chapterOutputSchema,
   type EpisodeFields,
   emptyNotebook,
-  episodeFieldsSchema,
+  episodePatchSchema,
   MEMORY_LIMITS,
   MEMORY_ON_BY_DEFAULT,
   type MemoryNotebook,
@@ -12,18 +12,17 @@ import {
   memoryIsOn,
   memoryOutputSchema,
   memoryStateOf,
-  memoryStatePatchRequestSchema,
+  memoryStatePatchSchema,
   type StoredEpisode,
 } from "@ephemera/core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { Db } from "./db.ts";
+import { countRows, type Db, deleteBy, rowExists } from "./db.ts";
 import { defined, revised } from "./revised.ts";
 import { characters, memories, memoryNotebooks } from "./schema.ts";
 import type { ChapterMember, MemoryStore, Patch, Remembered, Updated } from "./store.ts";
 
-const statePatchSchema = memoryStatePatchRequestSchema.omit({ revision: true });
-const episodePatchSchema = episodeFieldsSchema.partial();
+const statePatchSchema = memoryStatePatchSchema;
 const turnsSchema = z.number().int().min(0);
 const chapterMembersSchema = z
   .array(
@@ -76,18 +75,10 @@ export function createMemoryStore(db: Db): MemoryStore {
     db.select().from(memories).where(eq(memories.id, id)).get();
 
   const characterExists = (characterId: string) =>
-    db
-      .select({ id: characters.id })
-      .from(characters)
-      .where(eq(characters.id, characterId))
-      .get() !== undefined;
+    rowExists(db, characters, characters.id, characterId);
 
   const episodeCount = (characterId: string) =>
-    db
-      .select({ count: sql<number>`count(*)` })
-      .from(memories)
-      .where(eq(memories.characterId, characterId))
-      .get()?.count ?? 0;
+    countRows(db, memories, eq(memories.characterId, characterId));
 
   const nextSeq = (characterId: string) =>
     (db
@@ -223,10 +214,7 @@ export function createMemoryStore(db: Db): MemoryStore {
     },
 
     remove(id): boolean {
-      return (
-        db.delete(memories).where(eq(memories.id, id)).returning({ id: memories.id }).all().length >
-        0
-      );
+      return deleteBy(db, memories, memories.id, id);
     },
 
     forget(characterId): boolean {

@@ -18,6 +18,7 @@ import {
 import { useId, useState } from "react";
 import { ChanceArc, DeleteIcon, DuplicateIcon, MoreIcon, PlusIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { SettingsRow } from "@/components/ui/disclosure";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { NumberField } from "@/components/ui/number-field";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -55,7 +56,6 @@ import {
 } from "./copy.ts";
 import { KeywordsField } from "./KeywordsField.tsx";
 import { ActivationMark } from "./marks.tsx";
-import { SettingsRow } from "./SettingsRow.tsx";
 
 const LABEL = FIELD_LABEL;
 

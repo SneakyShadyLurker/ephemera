@@ -1,3 +1,4 @@
+import { own } from "../json.ts";
 import { EXAMPLE_SEPARATOR } from "../prompt/examples.ts";
 
 /** Import/upgrade only. Apply solely to text actually expanded by the macro engine. */
@@ -21,17 +22,18 @@ export function normalizeMacroAliases(text: string): string {
       .replace(/<(BOT|CHAR|USER|GROUP|CHARIFNOTGROUP)>/gi, (_, name: string) =>
         name.toUpperCase() === "USER" ? "{{user}}" : "{{char}}",
       )
-      .replace(/\{\{\s*([a-z][\w-]*)\s*(?=\}\}|::)/gi, (match, name: string) =>
-        Object.hasOwn(aliases, name.toLowerCase()) ? `{{${aliases[name.toLowerCase()]}` : match,
-      )
+      .replace(/\{\{\s*([a-z][\w-]*)\s*(?=\}\}|::)/gi, (match, name: string) => {
+        const alias = own(aliases, name.toLowerCase());
+        return alias === undefined ? match : `{{${alias}`;
+      })
       // An alias as an {{if}} operand. Each whitespace run has one quantifier, so
       // a long unmatched header scans in linear time; an escaped header stays literal.
       .replace(
         /(?<!\\)(\{\{\s*(?:#\s*)?if(?:\s*::?|\s)\s*(?:!\s*)?)([a-z][\w-]*)(?=\s*\}\})/gi,
-        (match, head: string, name: string) =>
-          Object.hasOwn(aliases, name.toLowerCase())
-            ? `${head}${aliases[name.toLowerCase()]}`
-            : match,
+        (match, head: string, name: string) => {
+          const alias = own(aliases, name.toLowerCase());
+          return alias === undefined ? match : `${head}${alias}`;
+        },
       )
       .replace(/\{\{\s*hasextension\s*::[^{}]*\}\}/gi, "false")
       .replace(

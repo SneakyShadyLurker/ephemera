@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CARD_LIMITS as L } from "../card/limits.ts";
-import { modelIdSchema, retryAfterSchema, UPSTREAM_BUSY, UPSTREAM_SIGNED_OUT } from "../chat.ts";
-import { REASONING_EFFORTS } from "../preset/sampler.ts";
+import { modelIdSchema, retryAfterSchema, UPSTREAM_FAILURES } from "../chat.ts";
+import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { comfyuiWorkflowIdSchema, comfyuiWorkflowOptionSchema } from "../settings.ts";
 import { callAccountingSchema } from "../usage.ts";
 import { WORKFLOW_LIMITS as W } from "../workflow/graph.ts";
@@ -29,7 +29,16 @@ export type CreatorArtComposition = z.infer<typeof creatorArtCompositionSchema>;
 const artLookIdSchema = z.enum(ART_LOOK_IDS);
 
 /** How long the model thinks before writing; absent, its default. */
-export const creatorReasoningSchema = z.enum(REASONING_EFFORTS).exactOptional();
+export const creatorReasoningSchema = reasoningEffortSchema.exactOptional();
+
+/** Shared stream error event shape for NDJSON creator and rework streams. */
+export const streamErrorEvent = <T extends z.ZodType>(code: T) =>
+  z.strictObject({
+    type: z.literal("error"),
+    code,
+    /** With `upstream_busy`, when the provider said how long to wait. */
+    retryAfterS: retryAfterSchema.exactOptional(),
+  });
 
 /** `POST /api/creator/card`: write a card from the owner's description. */
 export const creatorCardRequestSchema = z.strictObject({
@@ -160,10 +169,7 @@ export type BlockTokens = z.infer<typeof blockTokensSchema>;
 export const creatorErrorCodeSchema = z.enum([
   /** The model call failed. */
   "upstream",
-  /** The model's provider stayed busy through the server's retries. */
-  UPSTREAM_BUSY,
-  /** The model's provider has no working sign-in for it. */
-  UPSTREAM_SIGNED_OUT,
+  ...UPSTREAM_FAILURES,
   /** The request ran past its deadline. */
   "timeout",
   /** No ComfyUI address is configured. */
@@ -230,10 +236,7 @@ export const creatorArtWorkflowsSchema = z.strictObject({
 const creatorCardErrorCodeSchema = z.enum([
   /** The model call failed. */
   "upstream",
-  /** The model's provider stayed busy through the server's retries. */
-  UPSTREAM_BUSY,
-  /** The model's provider has no working sign-in for it. */
-  UPSTREAM_SIGNED_OUT,
+  ...UPSTREAM_FAILURES,
   /** The request ran past its deadline. */
   "timeout",
   /** The model reached its output ceiling before the card was finished. */
@@ -264,12 +267,7 @@ export const creatorCardEventSchema = z.discriminatedUnion("type", [
     /** Counted for a valid card only; empty otherwise. */
     tokens: z.array(blockTokensSchema).max(C.subjects),
   }),
-  z.strictObject({
-    type: z.literal("error"),
-    code: creatorCardErrorCodeSchema,
-    /** With `upstream_busy`, when the provider said how long to wait. */
-    retryAfterS: retryAfterSchema.exactOptional(),
-  }),
+  streamErrorEvent(creatorCardErrorCodeSchema),
 ]);
 export type CreatorCardEvent = z.infer<typeof creatorCardEventSchema>;
 
@@ -308,12 +306,7 @@ export const creatorBrainstormEventSchema = z.discriminatedUnion("type", [
     type: z.literal("result"),
     options: z.array(brainstormOptionSchema).min(1).max(C.brainstormOptions),
   }),
-  z.strictObject({
-    type: z.literal("error"),
-    code: creatorBrainstormErrorCodeSchema,
-    /** With `upstream_busy`, when the provider said how long to wait. */
-    retryAfterS: retryAfterSchema.exactOptional(),
-  }),
+  streamErrorEvent(creatorBrainstormErrorCodeSchema),
 ]);
 export type CreatorBrainstormEvent = z.infer<typeof creatorBrainstormEventSchema>;
 
@@ -321,10 +314,7 @@ export type CreatorBrainstormEvent = z.infer<typeof creatorBrainstormEventSchema
 const creatorImageCardErrorCodeSchema = z.enum([
   /** The model call failed, or the model refused (its content filter stopped the answer). */
   "upstream",
-  /** The model's provider stayed busy through the server's retries. */
-  UPSTREAM_BUSY,
-  /** The model's provider has no working sign-in for it. */
-  UPSTREAM_SIGNED_OUT,
+  ...UPSTREAM_FAILURES,
   /** The request ran past its deadline. */
   "timeout",
   /** No reply model is saved. */
@@ -363,12 +353,7 @@ export const creatorImageCardEventSchema = z.discriminatedUnion("type", [
     /** The persisted character's name. */
     name: z.string().min(1).max(L.nameLength),
   }),
-  z.strictObject({
-    type: z.literal("error"),
-    code: creatorImageCardErrorCodeSchema,
-    /** With `upstream_busy`, when the provider said how long to wait. */
-    retryAfterS: retryAfterSchema.exactOptional(),
-  }),
+  streamErrorEvent(creatorImageCardErrorCodeSchema),
 ]);
 export type CreatorImageCardEvent = z.infer<typeof creatorImageCardEventSchema>;
 

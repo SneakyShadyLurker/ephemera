@@ -17,6 +17,9 @@ import { boundedAndList, countOf, formatCount } from "@/lib/text";
  * for links and deletions. Book data and character names, never chat content.
  */
 
+/** Default name for a newly created lorebook across the library and character sheets. */
+export const NEW_LOREBOOK_NAME = "New lorebook";
+
 /** A character as a link shows it. */
 export type LinkedCharacter = Pick<CharacterSummary, "id" | "name" | "portrait">;
 

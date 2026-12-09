@@ -12,10 +12,10 @@ import {
   ART_TIMEOUT_MS,
   admittedWorkflow,
   artEventStream,
-  type CreatorDeps,
   MAX_CREATOR_BODY_BYTES,
   paint,
-} from "./creator.ts";
+} from "./art.ts";
+import type { CreatorDeps } from "./creator.ts";
 import { boundedBody, requestLifetime } from "./lifetime.ts";
 import { invalid, invalidRequest } from "./routes.ts";
 import { callRecorder } from "./usage.ts";

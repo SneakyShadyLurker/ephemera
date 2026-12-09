@@ -7,7 +7,14 @@ import {
   paletteProperty,
   paletteSchemeSchema,
 } from "@ephemera/core";
-import { type FollowingRole, isFollowing, type KeyRole } from "./roles.ts";
+import type { Scheme } from "@/app/theme.tsx";
+import {
+  type FollowingRole,
+  isFollowing,
+  type KeyRole,
+  PALETTE_RULES,
+  type PaletteRule,
+} from "./roles.ts";
 
 /*
  * The palette editor's colour work, done by the browser's own colour
@@ -91,33 +98,8 @@ function atContrast(c: number, h: number, ground: string, target: number, lighte
   return fromOklch([lighter ? hi : lo, c, h]);
 }
 
-/** How each following role follows: by its distance from its key, or by its contrast on a ground. */
-type Rule =
-  | { by: "distance"; key: KeyRole; hue: "key" | "own" }
-  | { by: "contrast"; ground: KeyRole; hue: KeyRole | "own" };
-
-const RULES = {
-  "surface-hover": { by: "distance", key: "surface", hue: "key" },
-  "surface-pressed": { by: "distance", key: "surface", hue: "key" },
-  "surface-selected": { by: "distance", key: "surface", hue: "key" },
-  rush: { by: "distance", key: "canvas", hue: "key" },
-  "error-surface": { by: "distance", key: "canvas", hue: "own" },
-  narration: { by: "distance", key: "ink", hue: "key" },
-  "dusk-hover": { by: "distance", key: "dusk", hue: "key" },
-  reed: { by: "contrast", ground: "canvas", hue: "ink" },
-  "ink-action": { by: "contrast", ground: "canvas", hue: "ink" },
-  "ink-thought": { by: "contrast", ground: "canvas", hue: "ink" },
-  "ink-narration": { by: "contrast", ground: "canvas", hue: "ink" },
-  "text-disabled": { by: "contrast", ground: "canvas", hue: "ink" },
-  "control-edge": { by: "contrast", ground: "canvas", hue: "ink" },
-  "dusk-line": { by: "contrast", ground: "canvas", hue: "dusk" },
-  "on-dusk": { by: "contrast", ground: "dusk", hue: "own" },
-  ember: { by: "contrast", ground: "canvas", hue: "own" },
-  "tone-mist": { by: "contrast", ground: "canvas", hue: "own" },
-} as const satisfies Record<FollowingRole, Rule>;
-
 function follow(role: FollowingRole, base: PaletteScheme, now: PaletteScheme): string {
-  const rule: Rule = RULES[role];
+  const rule: PaletteRule = PALETTE_RULES[role];
   const inputs: KeyRole[] =
     rule.by === "distance" ? [rule.key] : [rule.ground, ...(rule.hue === "own" ? [] : [rule.hue])];
   if (inputs.every((key) => base[key] === now[key])) return base[role];
@@ -172,7 +154,7 @@ export function readBuiltIn(palette: Palette): { light: PaletteScheme; dark: Pal
   const swatch = document.createElement("span");
   host.append(swatch);
   document.body.append(host);
-  const read = (scheme: "light" | "dark") => {
+  const read = (scheme: Scheme) => {
     host.className = SCHEME_CLASS[scheme];
     return paletteSchemeSchema.parse(
       Object.fromEntries(

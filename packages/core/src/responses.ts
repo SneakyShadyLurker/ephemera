@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { characterCardSchema, characterSummarySchema } from "./card/schema.ts";
 import { storedEventSchema } from "./events/event.ts";
+import { importReportSchema } from "./imports/report.ts";
 import { lorebookLinksSchema, lorebookSummarySchema } from "./lorebook/stored.ts";
 import { memoryStateSchema, storedEpisodeSchema } from "./memory/memory.ts";
 import { modelInfoSchema } from "./models.ts";
@@ -8,7 +9,6 @@ import { customPaletteSchema } from "./palettes.ts";
 import { personaSummarySchema } from "./persona.ts";
 import { storedPromptPresetSchema } from "./preset/prompt.ts";
 import { storedSamplerPresetSchema } from "./preset/sampler.ts";
-import { importReportSchema } from "./preset/sillytavern.ts";
 import { inspectedPromptSchema } from "./prompt/inspect.ts";
 import { revisionSchema } from "./revision.ts";
 import { settingsSchema } from "./settings.ts";
@@ -33,8 +33,15 @@ export const importResponseSchema = z.object({
 });
 export type ImportResponse = z.infer<typeof importResponseSchema>;
 
+export const PRESET_KINDS = ["prompt", "sampler"] as const;
+export type PresetKind = (typeof PRESET_KINDS)[number];
+
+/** The proxy returned a different Remote-User than the tab loaded as (412). */
+export const IDENTITY_MISMATCH = "identity_mismatch" as const;
+export const identityMismatchSchema = z.object({ error: z.literal(IDENTITY_MISMATCH) });
+
 /** A native preset imported: its one kind, the new preset and what the import did. */
-const nativePresetImport = <F extends "prompt" | "sampler">(format: F) =>
+const nativePresetImport = <F extends PresetKind>(format: F) =>
   z.object({
     format: z.literal(format),
     id: z.uuid(),

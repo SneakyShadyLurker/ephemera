@@ -4,16 +4,17 @@ import {
   type CallRecord,
   type CallUsage,
   callRecordSchema,
+  isRecord,
   MAX_CALL_RECORDS,
 } from "@ephemera/core";
 import type { LanguageModelMiddleware, LanguageModelUsage } from "ai";
 
+/** Shared empty call accounting for paths that return without making any model calls. */
+export const emptyAccounting = (): CallAccounting => ({ calls: [], truncated: false });
+
 const numeric = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const object = (value: unknown): Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const object = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
 
 /** Compatible providers normalize absent fields to zero. Only raw numeric presence is evidence. */
 export function reportedUsage(usage: Pick<LanguageModelUsage, "raw">): CallUsage {

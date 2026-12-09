@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { isRecord } from "../card/json.ts";
 import { memoryCastContextSchema } from "../cast/effective.ts";
 import {
   COMMON_REFUSALS,
@@ -9,7 +8,8 @@ import {
   refusalBodySchema,
 } from "../chat.ts";
 import { formatLocationLine } from "../creator/location.ts";
-import { REASONING_EFFORTS } from "../preset/index.ts";
+import { isRecord } from "../json.ts";
+import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { revisionSchema, storedFields, withRevision } from "../revision.ts";
 import { callAccountingSchema } from "../usage.ts";
 import { readMemoryCastLine } from "./cast.ts";
@@ -365,17 +365,17 @@ export const memoryStateOf = (state: MemoryState | null): MemoryState =>
  * A PATCH body for the notebook row: any part, the notebook whole, and the
  * revision it was made against; a part left out stays as stored.
  */
-export const memoryStatePatchRequestSchema = withRevision(
-  z.strictObject({
-    enabled: z.boolean().optional(),
-    notebook: memoryNotebookSchema.optional(),
-    opening: opening.exactOptional(),
-  }),
-);
+export const memoryStatePatchSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  notebook: memoryNotebookSchema.optional(),
+  opening: opening.exactOptional(),
+});
+export const memoryStatePatchRequestSchema = withRevision(memoryStatePatchSchema);
 export type MemoryStatePatchRequest = z.infer<typeof memoryStatePatchRequestSchema>;
 
 /** A PATCH body for an episode: any of its fields, and the revision they were made against. */
-export const episodePatchRequestSchema = withRevision(episodeFieldsSchema.partial());
+export const episodePatchSchema = episodeFieldsSchema.partial();
+export const episodePatchRequestSchema = withRevision(episodePatchSchema);
 
 /**
  * One memory call: the span to remember (chat content, for this request
@@ -386,7 +386,7 @@ export const rememberRequestSchema = z.strictObject({
   characterId: z.uuid(),
   personaId: z.uuid().exactOptional(),
   model: modelIdSchema,
-  reasoning: z.enum(REASONING_EFFORTS).exactOptional(),
+  reasoning: reasoningEffortSchema.exactOptional(),
   /**
    * At least one: an ordinary call takes two or more, and a chat's ending
    * may leave a single turn after the call before it.

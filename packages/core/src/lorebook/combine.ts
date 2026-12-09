@@ -22,6 +22,17 @@ export interface LorebookSource {
   book: Lorebook;
 }
 
+/** A character's embedded book (when present) followed by its linked library books. */
+export function lorebookSources(
+  embedded: Lorebook | undefined,
+  linked: readonly LorebookSource[] = [],
+): LorebookSource[] {
+  return [
+    ...(embedded === undefined ? [] : [{ id: null, name: embedded.name ?? "", book: embedded }]),
+    ...linked,
+  ];
+}
+
 /** A source as the report names it, with how many entries its book has. */
 type LorebookSourceSummary = LorebookReport["sources"][number];
 

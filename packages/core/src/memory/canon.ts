@@ -1,7 +1,7 @@
 import type { CharacterCard } from "../card/schema.ts";
 import type { ChatTurn, SpeakerNames } from "../chat.ts";
-import { activateLorebooks, type SentEntry } from "../lorebook/activate.ts";
-import { combineLorebooks, type LorebookSource } from "../lorebook/combine.ts";
+import { activateLorebooks, sentEntriesOf } from "../lorebook/activate.ts";
+import { combineLorebooks, type LorebookSource, lorebookSources } from "../lorebook/combine.ts";
 import { withEntrySettings } from "../lorebook/settings.ts";
 import { MAX_MACRO_OUTPUT, MacroLimitError } from "../prompt/macros.ts";
 
@@ -88,11 +88,7 @@ export function canonLore({
   card: Pick<CharacterCard, "lorebook">;
   taken?: number;
 }): string[] {
-  const book = card.lorebook;
-  const sources: LorebookSource[] = [
-    ...(book === undefined ? [] : [{ id: null, name: book.name ?? "", book }]),
-    ...linked,
-  ];
+  const sources = lorebookSources(card.lorebook, linked);
   if (sources.length === 0) return [];
   const { books, budget } = combineLorebooks(sources, window);
   const depth = turns.length;
@@ -129,16 +125,7 @@ export function canonLore({
     timed: null,
     random: () => 0,
   });
-  const all: SentEntry[] = [
-    ...sent.before,
-    ...sent.after,
-    ...sent.depth.flatMap((group) => group.entries),
-    ...sent.authorsNote.top,
-    ...sent.authorsNote.bottom,
-    ...sent.examples.before,
-    ...sent.examples.after,
-  ];
-  return all
+  return sentEntriesOf(sent)
     .sort((a, b) => a.index - b.index)
     .map((entry) => entry.content.trim())
     .filter((content) => content !== "");

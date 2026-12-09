@@ -11,7 +11,8 @@ export const artFamilySchema = z.enum(ART_FAMILIES);
  */
 export function fileFamilyOf(id: string): ArtFamily {
   const first = id.split("-", 1)[0];
-  return first === "krea2" || first === "moss" || first === "h3" ? first : "general";
+  const parsed = artFamilySchema.safeParse(first);
+  return parsed.success ? parsed.data : "general";
 }
 
 /** What a picture is for: a card's cover or a scene picture in chat. */

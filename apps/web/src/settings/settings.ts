@@ -5,6 +5,7 @@ import {
   type Settings,
   type SettingsPatch,
   settingsResponseSchema,
+  utf8Bytes,
 } from "@ephemera/core";
 import {
   hashKey,
@@ -131,10 +132,9 @@ const refusalBody = z.object({
  * room under that cap and send larger patches as ordinary requests.
  */
 const KEEPALIVE_MAX_BYTES = 60_000;
-const encoder = new TextEncoder();
 
 async function saveSettings(patch: SettingsPatch): Promise<void> {
-  const keepalive = encoder.encode(JSON.stringify(patch)).byteLength <= KEEPALIVE_MAX_BYTES;
+  const keepalive = utf8Bytes(JSON.stringify(patch)) <= KEEPALIVE_MAX_BYTES;
   const init: RequestInit = keepalive
     ? { keepalive: true, signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) }
     : { signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) };
@@ -305,6 +305,16 @@ export function useRefusedSettingsSave(): boolean {
 /** The ComfyUI address whose origin the server refused in its newest save, if it did. */
 export function useRefusedAddress(): string | undefined {
   return refusedAddress(useSettingsSaves());
+}
+
+/** Returns a copy of a per-model settings map with `key` set to `value`, or removed when `value` is null. */
+export function withModelSetting<T>(
+  map: Record<string, T>,
+  key: string,
+  value: T | null,
+): Record<string, T> {
+  const others = Object.fromEntries(Object.entries(map).filter(([entry]) => entry !== key));
+  return value === null ? others : { ...others, [key]: value };
 }
 
 function useSettingsSaves() {

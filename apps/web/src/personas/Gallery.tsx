@@ -81,7 +81,7 @@ export function PersonasScreen() {
           <EmptyPersonas onNew={newPersona} />
         ) : (
           // A container, so the cards' minimum grows with the space (`cqi`).
-          <div className={cn(BROWSE_BODY, BROWSE_FRAME, BROWSE_BODY)}>
+          <div className={cn(BROWSE_BODY, BROWSE_FRAME)}>
             <p className="max-w-measure text-pretty text-note text-reed">
               New chats write as {defaultPersona?.name ?? "You"}, unless the character goes with
               another persona.

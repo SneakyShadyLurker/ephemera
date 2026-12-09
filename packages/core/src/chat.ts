@@ -6,13 +6,15 @@ import { lorebookStateSchema } from "./lorebook/timed.ts";
 import { chatMemoryStateSchema } from "./memory/state.ts";
 import { withoutHighlights } from "./preset/highlight.ts";
 import { generationTypeSchema, PRESET_LIMITS } from "./preset/prompt.ts";
-import { REASONING_EFFORTS } from "./preset/reasoning.ts";
+import { reasoningEffortSchema } from "./preset/reasoning.ts";
 import { macroStateSchema } from "./prompt/macro-state.ts";
 import { isTimeZone } from "./prompt/macros.ts";
 
 export { MAX_CHAT_BODY_BYTES, MAX_CHAT_TURNS };
+/** Maximum length of a model id. One owner: schemas and UI error copy read this. */
+export const MODEL_ID_MAX_LENGTH = 200;
 /** A model id, as every request, setting and record carries it. */
-export const modelIdSchema = z.string().min(1).max(200);
+export const modelIdSchema = z.string().min(1).max(MODEL_ID_MAX_LENGTH);
 
 const chatRoleSchema = z.enum(["user", "assistant"]);
 export type ChatRole = z.infer<typeof chatRoleSchema>;
@@ -126,7 +128,7 @@ const selection = {
   /** The sampler preset whose set values apply to this reply. */
   samplerPresetId: z.uuid().optional(),
   /** The tab's reasoning effort, in place of the sampler preset's; tab memory only, never kept. */
-  reasoningEffort: z.enum(REASONING_EFFORTS).optional(),
+  reasoningEffort: reasoningEffortSchema.optional(),
   /** The prompt preset that builds the prompt; without it, the built-in default. */
   promptPresetId: z.uuid().optional(),
   characterId: z.uuid().optional(),
@@ -266,10 +268,13 @@ export const COMMON_REFUSALS = [...PROMPT_REFUSALS, ...UPSTREAM_FAILURES] as con
 export const PRE_CALL_REFUSAL_STATUSES = [400, 404, 408, 409, 413, 422] as const;
 export type PreCallRefusalStatus = (typeof PRE_CALL_REFUSAL_STATUSES)[number];
 
+/** The code answered when a request outlives its server deadline (408). */
+export const REQUEST_TIMEOUT = "request_timeout" as const;
+
 /** A model-call route's refusal body: one of its `codes`, or the request outliving its deadline. */
 export const refusalBodySchema = <const T extends readonly [string, ...string[]]>(codes: T) =>
   z.object({
-    error: z.enum([...codes, "request_timeout"]),
+    error: z.enum([...codes, REQUEST_TIMEOUT]),
     /** With `upstream_busy`, when the provider said how long to wait. */
     retryAfterS: retryAfterSchema.exactOptional(),
   });

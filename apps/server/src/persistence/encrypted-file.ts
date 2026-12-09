@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { type FileHandle, open, rename, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 /**
  * A user's data at rest: the serialized SQLite image, or one portrait's PNG,
@@ -125,18 +125,35 @@ export function decryptSnapshot(bytes: Uint8Array, scope: EncryptionScope): Uint
   }
 }
 
+/** The on-disk folder and encrypted file paths for a single user under `dataDir`. */
+export function userPaths(dataDir: string, username: string) {
+  const usersDir = join(dataDir, USERS_DIR);
+  const dir = join(usersDir, username);
+  return {
+    usersDir,
+    dir,
+    dbFile: join(dir, ENCRYPTED_FILE),
+    portraitsDir: join(dir, PORTRAITS_DIR),
+  };
+}
+
+/** Extracts the POSIX/Node `errno` code from an unknown error, when present. */
+export const errorCode = (error: unknown): string | undefined =>
+  error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+
 /**
  * What a filesystem answers when it cannot sync a directory (some bind mounts
  * and network filesystems). SQLite's unix VFS ignores a directory fsync that
  * fails, so these count as best effort; a file's fsync failing stays fatal.
  */
-const DIRECTORY_SYNC_UNSUPPORTED = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
+export const DIRECTORY_SYNC_UNSUPPORTED = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
 
-const directorySyncUnsupported = (error: unknown) =>
-  error instanceof Error &&
-  "code" in error &&
-  typeof error.code === "string" &&
-  DIRECTORY_SYNC_UNSUPPORTED.has(error.code);
+const directorySyncUnsupported = (error: unknown) => {
+  const code = errorCode(error);
+  return code !== undefined && DIRECTORY_SYNC_UNSUPPORTED.has(code);
+};
 
 /**
  * Makes a directory's entries (a created, renamed or removed file) durable,
@@ -174,12 +191,8 @@ async function replace(temp: string, path: string): Promise<void> {
       await rename(temp, path);
       return;
     } catch (error) {
-      const busy =
-        process.platform === "win32" &&
-        error instanceof Error &&
-        "code" in error &&
-        typeof error.code === "string" &&
-        RENAME_BUSY.has(error.code);
+      const code = errorCode(error);
+      const busy = process.platform === "win32" && code !== undefined && RENAME_BUSY.has(code);
       if (!busy || attempt === RENAME_ATTEMPTS) throw error;
       await Bun.sleep(50 * attempt);
     }

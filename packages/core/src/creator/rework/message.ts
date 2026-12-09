@@ -3,6 +3,7 @@ import { joinKeywords } from "../../lorebook/keys.ts";
 import { entrySettings } from "../../lorebook/settings.ts";
 import type { PersonaFields } from "../../persona.ts";
 import { tagged } from "../../prompt/tagged.ts";
+import { personaContextBlock } from "../message.ts";
 import { fieldKey, fieldText, type ReworkField, type TextKey } from "./fields.ts";
 import type { ReworkCard } from "./schema.ts";
 
@@ -38,23 +39,24 @@ function lorebook(card: ReworkCard): string[] {
   const entries = book.entries.map((entry, index) => {
     const key = fieldKey({ kind: "entry", index, part: "content" });
     const settings = entrySettings(entry);
-    return [
-      `<${key}>`,
-      ...sent(card, { kind: "entry", index, part: "name" }),
-      ...sent(card, { kind: "entry", index, part: "keys" }),
-      // Shown so the density rewrite keeps the phrases they match.
-      ...(usesSecondary(entry, settings)
-        ? [`secondary keywords, not editable: ${joinKeywords(settings.secondaryKeys)}`]
-        : []),
-      `enabled: ${entry.enabled ? "yes" : "no"}`,
-      `always on: ${entry.constant === true ? "yes" : "no"}`,
-      // Its keywords are patterns, so the model keeps them as such.
-      ...(entry.useRegex ? ["regex: yes"] : []),
-      entry.content,
-      `</${key}>`,
-    ].join("\n");
+    return tagged(
+      key,
+      [
+        ...sent(card, { kind: "entry", index, part: "name" }),
+        ...sent(card, { kind: "entry", index, part: "keys" }),
+        // Shown so the density rewrite keeps the phrases they match.
+        ...(usesSecondary(entry, settings)
+          ? [`secondary keywords, not editable: ${joinKeywords(settings.secondaryKeys)}`]
+          : []),
+        `enabled: ${entry.enabled ? "yes" : "no"}`,
+        `always on: ${entry.constant === true ? "yes" : "no"}`,
+        // Its keywords are patterns, so the model keeps them as such.
+        ...(entry.useRegex ? ["regex: yes"] : []),
+        entry.content,
+      ].join("\n"),
+    );
   });
-  return ["<lorebook>", settings, ...entries, "</lorebook>"];
+  return [tagged("lorebook", [settings, ...entries].join("\n"))];
 }
 
 /** The user message's text for a rework; the portrait, when sent, is a part of its own. */
@@ -64,35 +66,24 @@ export function reworkPrompt(
   persona: PersonaFields | null,
   portrait: boolean,
 ): string {
-  const about = persona?.description.trim() ?? "";
-  const personaBlock =
-    persona === null
-      ? []
-      : [
-          PERSONA_NOTE,
-          "",
-          "<persona>",
-          `<name>${persona.name}</name>`,
-          ...(about === "" ? [] : [`<about>\n${about}\n</about>`]),
-          "</persona>",
-          "",
-        ];
+  const personaBlock = persona === null ? [] : [...personaContextBlock(persona, PERSONA_NOTE), ""];
   const text = (key: TextKey) => sent(card, { kind: "text", key });
-  const cardBlock = [
-    "<card>",
-    ...text("name"),
-    ...text("description"),
-    ...text("firstMessage"),
-    ...card.alternateGreetings.flatMap((_, index) => sent(card, { kind: "alternate", index })),
-    ...text("creatorNotes"),
-    ...text("characterNote"),
-    ...sent(card, { kind: "tags" }),
-    ...lorebook(card),
-    "</card>",
-  ];
+  const cardBlock = tagged(
+    "card",
+    [
+      ...text("name"),
+      ...text("description"),
+      ...text("firstMessage"),
+      ...card.alternateGreetings.flatMap((_, index) => sent(card, { kind: "alternate", index })),
+      ...text("creatorNotes"),
+      ...text("characterNote"),
+      ...sent(card, { kind: "tags" }),
+      ...lorebook(card),
+    ].join("\n"),
+  );
   return [
     ...personaBlock,
-    ...cardBlock,
+    cardBlock,
     "",
     ...(portrait ? [PORTRAIT_NOTE, ""] : []),
     tagged("rework_request", request),

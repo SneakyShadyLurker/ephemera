@@ -41,7 +41,8 @@ export const lorebookFieldsSchema = z.strictObject({
 export type LorebookFields = z.infer<typeof lorebookFieldsSchema>;
 
 /** A PATCH body: the name, the whole book or both, and the revision they were made against. */
-export const lorebookPatchRequestSchema = withRevision(lorebookFieldsSchema.partial());
+export const lorebookPatchSchema = lorebookFieldsSchema.partial();
+export const lorebookPatchRequestSchema = withRevision(lorebookPatchSchema);
 
 /** One library book as the API returns it. */
 export const storedLorebookSchema = z.strictObject({

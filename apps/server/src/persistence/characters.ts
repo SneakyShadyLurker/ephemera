@@ -9,7 +9,7 @@ import {
 } from "@ephemera/core";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { Db } from "./db.ts";
+import { type Db, deleteBy } from "./db.ts";
 import type { PortraitFiles } from "./portrait-files.ts";
 import { createPortraitRows } from "./portraits.ts";
 import { revised } from "./revised.ts";
@@ -112,8 +112,7 @@ export function createCharacterStore(db: Db, files: PortraitFiles): CharacterSto
           {
             apply: (row) => characterCardSchema.parse(applySheetPatch(row.card, patch)),
             compare: (row) => row.card,
-            write: (edited, revision) => {
-              const card = characterCardSchema.parse(edited);
+            write: (card, revision) => {
               db.update(characters)
                 .set({ ...summaryColumns(card), card, revision, updatedAt: now() })
                 .where(eq(characters.id, id))
@@ -159,10 +158,7 @@ export function createCharacterStore(db: Db, files: PortraitFiles): CharacterSto
 
     /** Removes the character; its portrait, persona binding and lorebook links go with it (foreign key cascade). */
     remove(id: string): boolean {
-      return (
-        db.delete(characters).where(eq(characters.id, id)).returning({ id: characters.id }).all()
-          .length > 0
-      );
+      return deleteBy(db, characters, characters.id, id);
     },
   };
 }

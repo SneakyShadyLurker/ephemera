@@ -10,6 +10,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,6 +18,10 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { DEFAULT_PORT, envRules } from "../../apps/server/src/config.ts";
 import { type Username, usernameSchema } from "../../apps/server/src/identity.ts";
+import {
+  DIRECTORY_SYNC_UNSUPPORTED,
+  errorCode,
+} from "../../apps/server/src/persistence/encrypted-file.ts";
 
 /** The code: a Git checkout, or one version of an installed copy. */
 export const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -104,6 +109,11 @@ export function withValues(text: string, values: Record<string, string>): string
   return result;
 }
 
+/** The server's own port from `env`, defaulting to `DEFAULT_PORT`. */
+export function serverPort(env: Env): number {
+  return Number(env.EPHEMERA_PORT || DEFAULT_PORT);
+}
+
 /**
  * Writes `.env` readable by its owner only, since it holds the keys, and
  * atomically: a crash leaves the old file or the new one, never a torn one
@@ -116,15 +126,35 @@ export function writeEnvFile(text: string, path = ENV_FILE): void {
     // Given a descriptor, writeFileSync writes until every byte is out or throws.
     writeFileSync(file, text);
     fsyncSync(file);
-  } finally {
+  } catch (error) {
     closeSync(file);
+    try {
+      unlinkSync(next);
+    } catch {}
+    throw error;
   }
-  renameSync(next, path);
+  closeSync(file);
+  try {
+    renameSync(next, path);
+  } catch (error) {
+    try {
+      unlinkSync(next);
+    } catch {}
+    throw error;
+  }
   // Windows cannot open a directory to sync it; NTFS journals the rename itself.
   if (process.platform === "win32") return;
-  const dir = openSync(dirname(path), "r");
+  let dir: number;
+  try {
+    dir = openSync(dirname(path), "r");
+  } catch (error) {
+    if (DIRECTORY_SYNC_UNSUPPORTED.has(errorCode(error) ?? "")) return;
+    throw error;
+  }
   try {
     fsyncSync(dir);
+  } catch (error) {
+    if (!DIRECTORY_SYNC_UNSUPPORTED.has(errorCode(error) ?? "")) throw error;
   } finally {
     closeSync(dir);
   }
@@ -159,7 +189,7 @@ export function localAccess(env: Env): LocalAccess | undefined {
     throw new LocalAccessError(`Invalid environment variables: ${invalid.join(", ")}`);
   }
   if (named === "") return undefined;
-  if (port === Number(env.EPHEMERA_PORT || DEFAULT_PORT)) {
+  if (port === serverPort(env)) {
     throw new LocalAccessError("EPHEMERA_LOCAL_PORT must differ from the server's EPHEMERA_PORT");
   }
   return { user: usernameSchema.parse(named), port, origin: `http://localhost:${port}` };

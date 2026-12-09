@@ -7,12 +7,12 @@ import {
 } from "@ephemera/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { CloseIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
+import { SwitchField } from "@/components/ui/switch";
 import { cn } from "@/lib/cn";
 import { isNotFound } from "../api.ts";
 import { charactersQuery } from "../characters/queries.ts";
@@ -31,6 +31,7 @@ import { FIELD, HELP, SHEET_GRID, sheetLabel } from "../sheet/fields.ts";
 import { SheetActions } from "../sheet/SheetActions.tsx";
 import {
   NameField,
+  SHEET_QUERY_OPTIONS,
   SheetBody,
   SheetHeader,
   SheetLoading,
@@ -66,10 +67,7 @@ export function PersonaSheetScreen({ id }: { id: string }) {
   const query = useQuery({
     ...personaQuery(id),
     enabled: !fresh,
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   // Reload also leaves a just-created sheet for the saved entity it fetched.
   const [round, reload] = useReload(() => query.refetch(), forget);
@@ -296,30 +294,20 @@ function DefaultSwitch({ id, name, className }: { id: string; name: string; clas
   const updateSettings = useUpdateSettings();
   const personas = useQuery(personasQuery);
   const [replaced, setReplaced] = useState<PersonaSummary | null>(null);
-  const hintId = useId();
   return (
     <div className={cn("grid gap-2", className)}>
-      <label className="flex cursor-pointer items-start gap-3">
-        <Switch
-          className="mt-0.5"
-          aria-describedby={hintId}
-          checked={defaultPersonaId === id}
-          onCheckedChange={(checked) => {
-            const previous = personas.data?.find(
-              (persona) => persona.id === defaultPersonaId && persona.id !== id,
-            );
-            setReplaced(checked ? (previous ?? null) : null);
-            updateSettings({ defaultPersonaId: checked ? id : null });
-          }}
-        />
-        <span className="grid gap-0.5">
-          <span className="font-medium text-ink text-ui">Default persona</span>
-          <span id={hintId} className={HELP}>
-            New chats start as {phone || name.trim() === "" ? "this persona" : name.trim()}, unless
-            the character goes with another.
-          </span>
-        </span>
-      </label>
+      <SwitchField
+        label="Default persona"
+        description={`New chats start as ${phone || name.trim() === "" ? "this persona" : name.trim()}, unless the character goes with another.`}
+        checked={defaultPersonaId === id}
+        onCheckedChange={(checked) => {
+          const previous = personas.data?.find(
+            (persona) => persona.id === defaultPersonaId && persona.id !== id,
+          );
+          setReplaced(checked ? (previous ?? null) : null);
+          updateSettings({ defaultPersonaId: checked ? id : null });
+        }}
+      />
       {replaced && (
         <UndoLine
           onUndo={() => {

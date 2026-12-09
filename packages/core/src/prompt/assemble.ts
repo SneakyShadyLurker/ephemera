@@ -5,7 +5,7 @@ import { castAnchorsText, castStateText } from "../cast/text.ts";
 import { type ChatTurn, type GenerationMode, type MacroRuntime, speakerOf } from "../chat.ts";
 import { eventMessage } from "../events/event.ts";
 import { activateLorebooks, type SentEntry } from "../lorebook/activate.ts";
-import { combineLorebooks, type LorebookSource } from "../lorebook/combine.ts";
+import { combineLorebooks, lorebookSources } from "../lorebook/combine.ts";
 import type { LorebookState } from "../lorebook/timed.ts";
 import { MEMORY_LIMITS } from "../memory/limits.ts";
 import type { MemoryNotebook, StoredEpisode } from "../memory/memory.ts";
@@ -269,23 +269,33 @@ function injectionMessages(
     .flatMap((group) => {
       const [head, ...rest] = group;
       if (head === undefined) return [];
-      const message: PromptMessage =
-        rest.length === 0
-          ? head.message
-          : {
-              ...head.message,
-              content: group.map(({ message: part }) => part.content).join("\n"),
-              merged: [
-                ...(head.message.merged ?? []),
-                ...rest.flatMap(({ message: part }) => [part.source, ...(part.merged ?? [])]),
-              ],
-            };
+      const message = mergeMessages(
+        group.map(({ message: part }) => part),
+        "\n",
+      );
       if (rest.length > 0) {
         const entries = group.flatMap(({ message }) => provenance.get(message) ?? []);
         if (entries.length > 0) provenance.set(message, entries);
       }
       return [{ depth: head.depth, message }];
     });
+}
+
+/** Merges one or more messages into one, preserving all `source` provenance in `merged`. */
+export function mergeMessages<T extends PromptMessage>(
+  messages: readonly T[],
+  separator: string,
+): T {
+  const [first, ...rest] = messages as [T, ...T[]];
+  if (rest.length === 0) return first;
+  return {
+    ...first,
+    content: messages.map((message) => message.content).join(separator),
+    merged: [
+      ...(first.merged ?? []),
+      ...rest.flatMap((message) => [message.source, ...(message.merged ?? [])]),
+    ],
+  };
 }
 
 /** Add to Prompts: a reply's reasoning in the preset's tag, a line break before the reply. */
@@ -1001,11 +1011,7 @@ function withNoteEntries(
  */
 function lorebook(input: AssemblyInput, context: MacroContext, noteDue: boolean) {
   if (input.lorebook === undefined) return null;
-  const book = input.character?.lorebook;
-  const sources: LorebookSource[] = [
-    ...(book === undefined ? [] : [{ id: null, name: book.name ?? "", book }]),
-    ...(input.lorebook.linked ?? []),
-  ];
+  const sources = lorebookSources(input.character?.lorebook, input.lorebook.linked);
   if (sources.length === 0) return null;
   const enabled = (id: "lorebookBefore" | "lorebookAfter" | "dialogueExamples") =>
     input.preset.blocks.some(

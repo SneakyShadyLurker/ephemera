@@ -13,7 +13,12 @@ import {
 import { refreshLibrary } from "../lorebooks/queries.ts";
 import { useReload } from "../sheet/ConflictNotice.tsx";
 import { SheetActions } from "../sheet/SheetActions.tsx";
-import { SheetLoading, SheetMissing, useSheetState } from "../sheet/SheetFrame.tsx";
+import {
+  SHEET_QUERY_OPTIONS,
+  SheetLoading,
+  SheetMissing,
+  useSheetState,
+} from "../sheet/SheetFrame.tsx";
 import {
   type BookContext,
   type BookFields,
@@ -44,10 +49,7 @@ export function LorebookScreen({
 }) {
   const query = useQuery({
     ...characterQuery(id),
-    staleTime: Infinity,
-    refetchOnMount: false,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
+    ...SHEET_QUERY_OPTIONS,
   });
   const [round, reload] = useReload(() => query.refetch());
   const state = useSheetState(id, query);

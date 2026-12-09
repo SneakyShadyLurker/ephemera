@@ -33,7 +33,6 @@ import {
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
-import { z } from "zod";
 import type { Catalog } from "./catalog.ts";
 import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
@@ -41,17 +40,19 @@ import { type ObjectCallTarget, objectCaller, objectCallTarget, roomFor } from "
 import type { UserInstance } from "./persistence/store.ts";
 import { chosenPersona } from "./personas.ts";
 import {
+  COMMON_REFUSAL_STATUSES,
+  characterParam,
   invalid,
   MAX_JSON_BYTES,
   notFound,
   type RefusalStatuses,
   refusedBeforeCall,
 } from "./routes.ts";
-import { streamedResponse, streamSignal } from "./streams.ts";
+import { streamedJson, streamSignal } from "./streams.ts";
 import { countText } from "./tokens.ts";
 import { refusalBody, type Upstream } from "./upstream.ts";
-import { type CallRecorder, callRecorder, reportedUsage } from "./usage.ts";
-import type { UserEnv } from "./user.ts";
+import { type CallRecorder, callRecorder, emptyAccounting, reportedUsage } from "./usage.ts";
+import { logFlushError, perUserMap, type UserEnv } from "./user.ts";
 
 /*
  * The cast register's server side (PRINCIPLES.md 1). A keeper call's
@@ -87,26 +88,12 @@ type SheetOutcome = ({ ok: true; sheet: CastSheet } | Refused) & { accounting?: 
  * Each character's running sheet job, per instance: one at a time, joined
  * by every caller. Operational state; it lives and dies with the instance.
  */
-const sheetJobs = new WeakMap<UserInstance, Map<string, Promise<SheetOutcome>>>();
-
-const jobsOf = (user: UserInstance) => {
-  let jobs = sheetJobs.get(user);
-  if (jobs === undefined) {
-    jobs = new Map();
-    sheetJobs.set(user, jobs);
-  }
-  return jobs;
-};
-
-const characterParam = zValidator("param", z.object({ characterId: z.uuid() }), invalid);
+const jobsOf = perUserMap<Promise<SheetOutcome>>();
 
 /** The status of each refusal before a keeper or sheet call. */
 const REFUSAL_STATUSES = {
+  ...COMMON_REFUSAL_STATUSES,
   not_found: 404,
-  prompt_too_long: 422,
-  context_window_unknown: 409,
-  upstream_busy: 409,
-  upstream_signed_out: 409,
   cast_failed: 409,
 } as const satisfies RefusalStatuses<CastRefusal>;
 
@@ -164,7 +151,6 @@ export function createCastApi(deps: CastDeps) {
       } catch (error) {
         // Names filled into the description past the macro bound: no prompt can be built.
         if (!(error instanceof MacroLimitError)) throw error;
-        log.warn({ event: "cast.update", model: call.model, errorClass: "prompt_too_long" });
         return { ok: false, error: "prompt_too_long" };
       }
       try {
@@ -196,10 +182,7 @@ export function createCastApi(deps: CastDeps) {
       ...(request.cleared === undefined ? {} : { cleared: request.cleared }),
     });
     const room = roomFor(call, [instructions, message]);
-    if (room === null) {
-      log.warn({ event: "cast.update", model: call.model, errorClass: "prompt_too_long" });
-      return { ok: false, error: "prompt_too_long" };
-    }
+    if (room === null) return { ok: false, error: "prompt_too_long" };
     const run = async () => {
       const answered = await objectCall(call, {
         event: "cast.update",
@@ -280,9 +263,7 @@ export function createCastApi(deps: CastDeps) {
       } finally {
         // Settled: the next caller starts a new job; the sheet is durable before any answer.
         if (jobs.get(characterId) === outcome) jobs.delete(characterId);
-        await user.flushIfDirty().catch((error: unknown) => {
-          log.error({ event: "instance.flush", errorClass: errorClass(error) });
-        });
+        await user.flushIfDirty().catch(logFlushError(log));
         user.leave();
       }
     };
@@ -323,10 +304,7 @@ export function createCastApi(deps: CastDeps) {
       if (!(error instanceof MacroLimitError)) throw error;
     }
     const room = message === null ? null : roomFor(call, [instructions, message]);
-    if (message === null || room === null) {
-      log.warn({ event: "cast.sheet", model: call.model, errorClass: "prompt_too_long" });
-      return { ok: false, error: "prompt_too_long" };
-    }
+    if (message === null || room === null) return { ok: false, error: "prompt_too_long" };
     return {
       ok: true,
       outcome: startSheetJob(user, characterId, {
@@ -365,16 +343,13 @@ export function createCastApi(deps: CastDeps) {
             request.model,
             prepared.error,
             REFUSAL_STATUSES,
+            "cast.update",
           );
         // As a memory call: 200 at once, keepalives, then the changes or the refusal as JSON.
-        return streamedResponse(
+        return streamedJson(
           c,
-          {
-            contentType: "application/json",
-            cancelled,
-            failure: { log, event: "cast.update.error", code: "cast_failed" },
-          },
-          async (write) => {
+          { cancelled, failure: { log, event: "cast.update.error", code: "cast_failed" } },
+          async () => {
             const outcome = await prepared.run().catch((error: unknown): Refused => {
               log.error({
                 event: "cast.update.error",
@@ -383,12 +358,10 @@ export function createCastApi(deps: CastDeps) {
               });
               return { ok: false, error: "cast_failed" };
             });
-            write(
-              JSON.stringify({
-                ...("changes" in outcome ? outcome : refusalBody(outcome)),
-                accounting: recorder.snapshot(),
-              }),
-            );
+            return {
+              ...("changes" in outcome ? outcome : refusalBody(outcome)),
+              accounting: recorder.snapshot(),
+            };
           },
         );
       },
@@ -419,7 +392,7 @@ export function createCastApi(deps: CastDeps) {
             {
               sheet: stored,
               current: true,
-              accounting: { calls: [], truncated: false },
+              accounting: emptyAccounting(),
             },
             200,
           );
@@ -434,33 +407,27 @@ export function createCastApi(deps: CastDeps) {
             request.model,
             job.error,
             REFUSAL_STATUSES,
+            "cast.sheet",
           );
         // 200 at once, keepalives, then the stored sheet or the refusal. A caller that goes
         // only stops waiting: the job runs on and stores its sheet.
-        return streamedResponse(
+        return streamedJson(
           c,
-          {
-            contentType: "application/json",
-            cancelled,
-            failure: { log, event: "cast.sheet.error", code: "cast_failed" },
-          },
-          async (write) => {
+          { cancelled, failure: { log, event: "cast.sheet.error", code: "cast_failed" } },
+          async () => {
             const outcome = (await untilAborted(job.outcome, signal)) ?? {
               ok: false as const,
               error: "aborted" as const,
             };
             const accounting = "accounting" in outcome ? { accounting: outcome.accounting } : {};
-            if (!outcome.ok)
-              return write(JSON.stringify({ ...refusalBody(outcome), ...accounting }));
+            if (!outcome.ok) return { ...refusalBody(outcome), ...accounting };
             const now = user.stores.characters.get(characterId)?.card;
-            write(
-              JSON.stringify({
-                ...(now === undefined
-                  ? { sheet: outcome.sheet, current: false }
-                  : sheetView(outcome.sheet, now)),
-                ...accounting,
-              }),
-            );
+            return {
+              ...(now === undefined
+                ? { sheet: outcome.sheet, current: false }
+                : sheetView(outcome.sheet, now)),
+              ...accounting,
+            };
           },
         );
       },

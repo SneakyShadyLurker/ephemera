@@ -1,5 +1,5 @@
 import { deflateSync } from "node:zlib";
-import { CREATOR_ART } from "@ephemera/core";
+import { CREATOR_ART, nodeMetaFrom, objectInfoSchema } from "@ephemera/core";
 import { encode } from "fast-png";
 import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { createAllowlist } from "../src/comfyui/allowlist.ts";
@@ -17,6 +17,7 @@ import {
   describeWorkflow,
   discoverWorkflows,
   fillWorkflow,
+  requiredModels,
   type WorkflowGraph,
 } from "../src/comfyui/workflow.ts";
 import { createLogger } from "../src/log.ts";
@@ -1210,10 +1211,19 @@ describe("workflow substitution", () => {
     ).toThrow(/not a valid workflow/);
   });
 
+  const loaderMeta = nodeMetaFrom(
+    objectInfoSchema.parse({
+      UNETLoader: { input: { required: { unet_name: [["a"]] } } },
+      CLIPLoader: { input: { required: { clip_name: [["a"]] } } },
+      VAELoader: { input: { required: { vae_name: [["a"]] } } },
+      LoraLoaderModelOnly: { input: { required: { lora_name: [["a"]] } } },
+    }),
+  );
+
   it("knows the save node and the model files of the default workflow", () => {
     const workflow = workflows.get(workflows.defaultWorkflow);
     expect(workflow.graph[workflow.output]?.class_type).toBe("SaveImageWebsocket");
-    expect(workflow.models.map((model) => model.file)).toEqual([
+    expect(requiredModels(workflow.graph, loaderMeta).map((model) => model.file)).toEqual([
       "gonzalomo_krea2_v4_int8_convrot.safetensors",
       "qwen3vl_4b_bf16.safetensors",
       "qwen_image_vae.safetensors",
@@ -1224,7 +1234,7 @@ describe("workflow substitution", () => {
     const moss = workflows.get("moss-fixture");
     expect(moss.family).toBe("moss");
     expect(moss.output).toBe("9");
-    expect(moss.models.map((model) => model.file)).toEqual([
+    expect(requiredModels(moss.graph, loaderMeta).map((model) => model.file)).toEqual([
       "moss-fixture-base.safetensors",
       "fixture-moss-text-encoder.safetensors",
       "fixture-moss-vae.safetensors",
@@ -1248,7 +1258,7 @@ describe("workflow substitution", () => {
   it("tells a one-picture, scaled H3 graph from the batch graphs", () => {
     const h3 = workflows.get("h3-fixture");
     expect(h3).toMatchObject({ family: "h3", output: "9", single: true, scaled: true });
-    expect(h3.models.map((model) => model.file)).toEqual([
+    expect(requiredModels(h3.graph, loaderMeta).map((model) => model.file)).toEqual([
       "h3-fixture-base.safetensors",
       "fixture-h3-text-encoder.safetensors",
       "fixture-h3-vae.safetensors",
@@ -1292,17 +1302,21 @@ describe("workflow substitution", () => {
   });
 
   it("detects model-only LoRA dependencies in a MOSS graph and every reference graph", () => {
-    expect(workflows.get("moss-fixture").models).toContainEqual({
+    expect(requiredModels(workflows.get("moss-fixture").graph, loaderMeta)).toContainEqual({
       classType: "LoraLoaderModelOnly",
       input: "lora_name",
       file: "moss-fixture-lora.safetensors",
     });
-    expect(workflows.referenceOf("krea2-gonzalomo")?.models).toContainEqual({
+    expect(
+      requiredModels(workflows.referenceOf("krea2-gonzalomo")?.graph ?? {}, loaderMeta),
+    ).toContainEqual({
       classType: "LoraLoaderModelOnly",
       input: "lora_name",
       file: "krea2_reid_rank32.safetensors",
     });
-    expect(workflows.referenceOf("krea2-fixture")?.models).toContainEqual({
+    expect(
+      requiredModels(workflows.referenceOf("krea2-fixture")?.graph ?? {}, loaderMeta),
+    ).toContainEqual({
       classType: "LoraLoaderModelOnly",
       input: "lora_name",
       file: "krea2-fixture-reid.safetensors",

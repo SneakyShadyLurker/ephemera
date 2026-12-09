@@ -1,4 +1,4 @@
-import { modelIdSchema } from "@ephemera/core";
+import { MODEL_ID_MAX_LENGTH, modelIdSchema } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { type ComponentProps, useRef, useState } from "react";
 import { EmptyState } from "@/app/EmptyState.tsx";
@@ -6,7 +6,30 @@ import { Button } from "@/components/ui/button";
 import { Combobox, ComboboxItem, ComboboxPopup, ComboboxTrigger } from "@/components/ui/combobox";
 import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/text";
-import { modelsQuery } from "../api.ts";
+import { modelsQuery, useModelOptions } from "../api.ts";
+import { useSetting } from "../settings/settings.ts";
+
+/**
+ * The models to write with: the listed ones, the saved one even when the list
+ * failed or omits it, and `chosen`, the owner's pick in this surface, which
+ * may be a typed model the list omits. Null `chosen` follows the saved model.
+ * `unavailable` says why no model is chosen yet, when none can be; typing a
+ * model ID in the picker still chooses one.
+ */
+export function useModelChoice(chosen: string | null) {
+  const saved = useSetting((settings) => settings.model);
+  const models = useQuery(modelsQuery);
+  const listed = useModelOptions(saved);
+  const options = chosen === null || listed.includes(chosen) ? listed : [...listed, chosen];
+  const model = chosen ?? saved ?? listed[0] ?? null;
+  const unavailable =
+    model !== null || models.isPending
+      ? null
+      : models.isError
+        ? "The model list didn't load. Type a model ID under Model to write with it."
+        : "The provider lists no models. Type a model ID under Model to write with it.";
+  return { options, model, unavailable };
+}
 
 /** The most rows a query shows; past it the status line asks for more letters. */
 const SHOWN = 200;
@@ -138,7 +161,11 @@ export function ModelSelect({
         }
         after={
           !listed &&
-          !valid && <p className="text-meta text-reed">Model IDs are at most 200 characters.</p>
+          !valid && (
+            <p className="text-meta text-reed">
+              Model IDs are at most {MODEL_ID_MAX_LENGTH} characters.
+            </p>
+          )
         }
       >
         {leadShown && (

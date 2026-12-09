@@ -78,10 +78,7 @@ export function WorkflowSelect({
       >
         <span
           key={name}
-          className={cn(
-            "min-w-0 flex-1 truncate transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0",
-            name === undefined && "text-reed",
-          )}
+          className={cn("min-w-0 flex-1 truncate fade-quick", name === undefined && "text-reed")}
         >
           {actionLabel ?? workflowDisplayName(name, workflows.isError, workflows.isPending)}
         </span>

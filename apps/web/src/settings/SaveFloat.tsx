@@ -4,6 +4,7 @@ import { NoticeCard, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { Button } from "@/components/ui/button";
 import { sentence } from "@/lib/text";
 import { useNotReached, useSignInPhase } from "../signin/hooks.ts";
+import { REFUSED_SETTINGS_COPY } from "./save-history.ts";
 import { retryFailedSettings, useFailedSettingsSave, useRefusedSettingsSave } from "./settings.ts";
 
 /**
@@ -28,7 +29,7 @@ export function SettingsSaveFloat() {
           failed: failed !== undefined,
           body: failed
             ? `${sentence(notReachedText)}. This tab keeps your choice; a reload would not.`
-            : "A character, persona, preset or portrait workflow chosen no longer exists. This tab keeps the choice until you pick another.",
+            : REFUSED_SETTINGS_COPY,
         };
   return (
     <NoticeSlot value={live} className="pointer-events-auto w-full max-w-notice">

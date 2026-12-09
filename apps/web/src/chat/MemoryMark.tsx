@@ -62,19 +62,12 @@ export function MemoryMark({ compact = false }: { compact?: boolean }) {
       characterId={status.characterId}
       aria-label="Memory"
       data-memory-mark=""
-      className={cn(
-        buttonVariants(),
-        "transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0",
-        compact && "gap-1 px-2 touch:px-2",
-      )}
+      className={cn(buttonVariants(), "fade-quick", compact && "gap-1 px-2 touch:px-2")}
     >
       {!compact && <MemoryIcon size={16} />}
       Memory
       {!compact && status.remembered > 0 && (
-        <span
-          key={status.remembered}
-          className="text-meta text-reed tabular-nums transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-        >
+        <span key={status.remembered} className="text-meta text-reed tabular-nums fade-quick">
           {n.format(status.remembered)}
         </span>
       )}

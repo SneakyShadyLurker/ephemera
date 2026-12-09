@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
+import { loadFresh } from "@/app/query.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { MemoryScreen } from "../memory/MemoryScreen.tsx";
 import { memoryQuery } from "../memory/queries.ts";
@@ -16,12 +17,8 @@ export const Route = createFileRoute("/characters/$id_/memory")({
     staleReloadMode: "blocking",
     handler: ({ context, params }) =>
       Promise.all([
-        context.queryClient
-          .query({ ...characterQuery(params.id), staleTime: 0 })
-          .catch(() => undefined),
-        context.queryClient
-          .query({ ...memoryQuery(params.id), staleTime: 0 })
-          .catch(() => undefined),
+        loadFresh(context.queryClient, characterQuery(params.id)),
+        loadFresh(context.queryClient, memoryQuery(params.id)),
       ]),
   },
   component: function MemoryRoute() {

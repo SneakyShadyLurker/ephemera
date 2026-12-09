@@ -1,19 +1,16 @@
 import { z } from "zod";
 import { creatorArtStatusSchema } from "../creator/schema.ts";
-import { importReportSchema } from "../preset/sillytavern.ts";
+import { importReportSchema } from "../imports/report.ts";
 import { revisionSchema, storedFields, withRevision } from "../revision.ts";
 import { artFamilySchema } from "./family.ts";
-import {
-  detectionSchema,
-  nodeTitleSchema,
-  workflowRefusalCodeSchema,
-  workflowRefusalSchema,
-} from "./finalize.ts";
+import { detectionSchema, workflowRefusalCodeSchema, workflowRefusalSchema } from "./finalize.ts";
 import {
   apiGraphSchema,
   classTypeSchema,
-  nodeIdSchema,
+  displayNodeSchema,
+  NO_CONTROL_CHARS,
   WORKFLOW_LIMITS,
+  workflowFormatSchema,
   workflowNameSchema,
 } from "./graph.ts";
 import { workflowUuidSchema } from "./id.ts";
@@ -59,7 +56,7 @@ export const workflowInspectSchema = z.strictObject({
     .string()
     .min(1)
     .max(WORKFLOW_LIMITS.fileNameLength)
-    .regex(/^[^\p{Cc}]+$/u)
+    .regex(NO_CONTROL_CHARS)
     .optional(),
   replacing: workflowUuidSchema.optional(),
 });
@@ -76,9 +73,13 @@ export const workflowCreateSchema = z.strictObject({
 export type WorkflowCreate = z.infer<typeof workflowCreateSchema>;
 
 /** `PATCH /api/workflows/:id`: name and family only; the graph is never touched. */
-export const workflowPatchSchema = withRevision(
-  z.strictObject({ name: workflowNameSchema.optional(), family: artFamilySchema.optional() }),
-);
+export const workflowMetaPatchSchema = z.strictObject({
+  name: workflowNameSchema.optional(),
+  family: artFamilySchema.optional(),
+});
+export type WorkflowMetaPatch = z.infer<typeof workflowMetaPatchSchema>;
+
+export const workflowPatchSchema = withRevision(workflowMetaPatchSchema);
 export type WorkflowPatch = z.infer<typeof workflowPatchSchema>;
 
 /** `PUT /api/workflows/:id/graph`: a newly inspected graph and its choices. */
@@ -88,15 +89,6 @@ export const workflowGraphReplaceSchema = z.strictObject({
   choices: workflowChoicesSchema,
 });
 export type WorkflowGraphReplace = z.infer<typeof workflowGraphReplaceSchema>;
-
-/** One node as the import panel names it: display metadata, never part of the graph. */
-const workflowNodeInfoSchema = z.strictObject({
-  id: nodeIdSchema,
-  title: nodeTitleSchema,
-  classType: classTypeSchema,
-});
-
-const WORKFLOW_FORMATS = ["api", "ui"] as const;
 
 /**
  * Why an import refuses a node class: it writes or reads ComfyUI's files,
@@ -115,12 +107,12 @@ export type BlockedNode = z.infer<typeof blockedNodeSchema>;
 
 /** `POST /api/workflows/inspect` (200): what the panel shows and the tab finalizes after each choice. */
 export const inspectionSchema = z.strictObject({
-  format: z.enum(WORKFLOW_FORMATS),
+  format: workflowFormatSchema,
   /** Whether the live `/object_info` was read. */
   checked: z.boolean(),
   /** The normalized graph, before placeholders; the tab sends it back to save. */
   graph: apiGraphSchema,
-  nodes: z.array(workflowNodeInfoSchema).max(WORKFLOW_LIMITS.nodes),
+  nodes: z.array(displayNodeSchema).max(WORKFLOW_LIMITS.nodes),
   detection: detectionSchema,
   /** What conversion and normalization changed and left out, before any choice; with the graph, finalization's input. */
   report: importReportSchema.pick({ changed: true, skipped: true }),

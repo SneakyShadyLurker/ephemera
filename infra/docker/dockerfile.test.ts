@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { expect, test } from "vitest";
 import { z } from "zod";
+import { DEFAULT_HOST, DEFAULT_PORT, SERVER_ENV_KEYS } from "../../apps/server/src/config.ts";
 
 const root = join(import.meta.dirname, "../..");
 const dockerfile = readFileSync(join(import.meta.dirname, "Dockerfile"), "utf8");
@@ -24,4 +26,32 @@ test("every stage starts from the one pinned base image or an earlier stage", ()
     stages.push(name);
   }
   expect(stages).toContain("runtime");
+});
+
+test("Dockerfile EXPOSE and compose override target the server's DEFAULT_PORT on DEFAULT_HOST", () => {
+  expect(dockerfile).toContain(`EXPOSE ${DEFAULT_PORT}`);
+  const override = readFileSync(
+    join(import.meta.dirname, "docker-compose.override.example.yml"),
+    "utf8",
+  );
+  expect(override).toMatch(new RegExp(`"${DEFAULT_HOST}:\\d+:${DEFAULT_PORT}"`));
+});
+
+test("root and Docker .env.example files stay aligned with server config keys", () => {
+  const known = new Set<string>([
+    ...SERVER_ENV_KEYS,
+    "EPHEMERA_LOCAL_USER",
+    "EPHEMERA_LOCAL_PORT",
+    "EPHEMERA_DEV_USER",
+  ]);
+  for (const relative of [".env.example", "infra/docker/.env.example"]) {
+    const text = readFileSync(join(root, relative), "utf8");
+    const keys = Object.keys(parseEnv(text));
+    for (const key of keys) expect(known.has(key), `${relative} has unknown key ${key}`).toBe(true);
+    // Optional keys mentioned only in comments stay verified as documented.
+    for (const key of SERVER_ENV_KEYS) {
+      if (key === "EPHEMERA_BUILD_REVISION") continue;
+      expect(text, `${relative} omits ${key}`).toContain(key);
+    }
+  }
 });

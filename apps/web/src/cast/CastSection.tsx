@@ -5,6 +5,7 @@ import {
   type Settings,
 } from "@ephemera/core";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { SectionLoadFailed } from "@/app/Browse.tsx";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -119,14 +120,11 @@ function CastSheetControls({ id }: { id: string }) {
   const { data } = sheet;
   if (data === undefined) {
     return sheet.isError ? (
-      <InlineStatus as="div" role="alert" className="grid justify-items-start gap-2">
-        <InlineStatus tone="error" as="p">
-          The cast could not be loaded.
-        </InlineStatus>
-        <Button variant="outline" onClick={() => void sheet.refetch()}>
-          Load the cast again
-        </Button>
-      </InlineStatus>
+      <SectionLoadFailed
+        message="The cast could not be loaded."
+        action="Load the cast again"
+        onRetry={() => void sheet.refetch()}
+      />
     ) : (
       <div aria-busy="true" className="min-h-10" />
     );
@@ -222,20 +220,22 @@ export function CastSheetView({
 function ReadFailure({ reason }: { reason: CastReadFailure }) {
   const { text, action } = castReadFailure(reason);
   const look = cn(buttonVariants({ variant: "quiet" }), "h-8 px-2 text-ink text-note touch:h-11");
+  const actionNode =
+    action === "window" ? (
+      <CastWindowLink className={look} />
+    ) : action === "settings" ? (
+      <WindowLink model={null} section="memory" className={look}>
+        {CAST_ACTION_LABEL.settings}
+      </WindowLink>
+    ) : null;
   return (
-    <InlineStatus as="div" role="alert" className="flex flex-wrap items-center gap-x-1 gap-y-1">
-      <InlineStatus tone="error" as="p">
-        {text}
-      </InlineStatus>
-      {action === "window" ? (
-        <CastWindowLink className={look} />
-      ) : (
-        action === "settings" && (
-          <WindowLink model={null} section="memory" className={look}>
-            {CAST_ACTION_LABEL.settings}
-          </WindowLink>
-        )
-      )}
+    <InlineStatus
+      as="div"
+      tone="error"
+      className="items-center gap-x-1 gap-y-1"
+      actions={actionNode}
+    >
+      {text}
     </InlineStatus>
   );
 }

@@ -45,30 +45,42 @@ export const ROLE_LABELS = {
   "tone-mist": "Quiet passages",
 } as const satisfies Record<PaletteRole, string>;
 
-/** The key colour each other role follows, for the "Follows …" note. */
-export const FOLLOWS = {
-  "surface-hover": "surface",
-  "surface-pressed": "surface",
-  "surface-selected": "surface",
-  rush: "canvas",
-  narration: "ink",
-  "ink-action": "ink",
-  "ink-thought": "ink",
-  "ink-narration": "ink",
-  reed: "ink",
-  "control-edge": "ink",
-  "text-disabled": "ink",
-  "dusk-hover": "dusk",
-  "dusk-line": "dusk",
-  "on-dusk": "dusk",
-  ember: "canvas",
-  "error-surface": "canvas",
-  "tone-mist": "canvas",
-} as const satisfies Record<Exclude<PaletteRole, KeyRole>, KeyRole>;
+/** How each following role derives from the key colours (used by `derive.ts` and `FOLLOWS`). */
+export type PaletteRule =
+  | { by: "distance"; key: KeyRole; hue: "key" | "own" }
+  | { by: "contrast"; ground: KeyRole; hue: KeyRole | "own" };
 
-export type FollowingRole = keyof typeof FOLLOWS;
+export const PALETTE_RULES = {
+  "surface-hover": { by: "distance", key: "surface", hue: "key" },
+  "surface-pressed": { by: "distance", key: "surface", hue: "key" },
+  "surface-selected": { by: "distance", key: "surface", hue: "key" },
+  rush: { by: "distance", key: "canvas", hue: "key" },
+  "error-surface": { by: "distance", key: "canvas", hue: "own" },
+  narration: { by: "distance", key: "ink", hue: "key" },
+  "dusk-hover": { by: "distance", key: "dusk", hue: "key" },
+  reed: { by: "contrast", ground: "canvas", hue: "ink" },
+  "ink-action": { by: "contrast", ground: "canvas", hue: "ink" },
+  "ink-thought": { by: "contrast", ground: "canvas", hue: "ink" },
+  "ink-narration": { by: "contrast", ground: "canvas", hue: "ink" },
+  "text-disabled": { by: "contrast", ground: "canvas", hue: "ink" },
+  "control-edge": { by: "contrast", ground: "canvas", hue: "ink" },
+  "dusk-line": { by: "contrast", ground: "canvas", hue: "dusk" },
+  "on-dusk": { by: "contrast", ground: "dusk", hue: "own" },
+  ember: { by: "contrast", ground: "canvas", hue: "own" },
+  "tone-mist": { by: "contrast", ground: "canvas", hue: "own" },
+} as const satisfies Record<Exclude<PaletteRole, KeyRole>, PaletteRule>;
 
-export const isFollowing = (role: PaletteRole): role is FollowingRole => role in FOLLOWS;
+export type FollowingRole = keyof typeof PALETTE_RULES;
+
+/** The key colour each other role follows, derived from `PALETTE_RULES` for the "Follows …" note. */
+export const FOLLOWS = Object.fromEntries(
+  (Object.entries(PALETTE_RULES) as [FollowingRole, PaletteRule][]).map(([role, rule]) => [
+    role,
+    rule.by === "distance" ? rule.key : rule.hue === "own" ? rule.ground : rule.hue,
+  ]),
+) as Record<FollowingRole, KeyRole>;
+
+export const isFollowing = (role: PaletteRole): role is FollowingRole => role in PALETTE_RULES;
 
 /** The key colours, grouped as the editor shows them. */
 export const KEY_GROUPS: readonly { title: string; roles: readonly KeyRole[]; note: string }[] = [

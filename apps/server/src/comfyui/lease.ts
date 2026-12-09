@@ -4,8 +4,10 @@ import type { Logger } from "../log.ts";
 import type { RunWorkflow } from "./catalog.ts";
 import type { CleanupTiming, RecoveryTiming, Unresolved, WorkerLimits } from "./client.ts";
 import {
+  type ComfyTransport,
   ComfyuiError,
   discard,
+  isTransientStatus,
   MAX_SMALL_BYTES,
   missing,
   ok,
@@ -41,27 +43,11 @@ export const jobStatusSchema = z.strictObject({
 });
 
 /** What the client lends the lease protocol, the retirement's retry and report included. */
-interface LeaseHost {
+interface LeaseHost extends ComfyTransport {
   timing: CleanupTiming;
   recoveryTiming: RecoveryTiming;
   /** Where a reference graph that cannot run is reported, by reason only. */
   log: Logger | undefined;
-  /** One request to the configured instance; redirects are refused, never followed. */
-  call: (
-    baseUrl: string,
-    path: string,
-    signal: AbortSignal,
-    init?:
-      | { method?: "POST" | "DELETE"; body?: unknown }
-      | { method: "PUT"; bytes: Uint8Array<ArrayBuffer> },
-  ) => Promise<Response>;
-  /** A request whose answer only needs to be a success. */
-  send: (
-    baseUrl: string,
-    path: string,
-    signal: AbortSignal,
-    init: { method: "POST" | "DELETE"; body?: unknown },
-  ) => Promise<void>;
   /** The instance's node meta, from an `/object_info` read simultaneous callers share. */
   inventory: (baseUrl: string, signal: AbortSignal) => Promise<NodeMetaMap>;
   /** One cleanup request with its tries (retirement.ts); false when all failed. */
@@ -140,80 +126,86 @@ export function createLease(host: LeaseHost) {
   }
 
   /** Download only this completed lease's ordered assets, each bounded before and during reading. */
-  async function download(
-    baseUrl: string,
-    lease: string,
-    output: z.infer<typeof jobStatusSchema>["outputs"][number],
+  /** Runs an attempt up to 3 times on network or transient-status failures within `timeoutMs` each. */
+  async function retryTransient<T>(
     signal: AbortSignal,
-  ) {
+    timeoutMs: number,
+    run: (attemptSignal: AbortSignal, markTransient: (status: number) => void) => Promise<T>,
+  ): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
-      const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(OUTPUT_TIMEOUT_MS)]);
-      let retryableStatus = false;
+      const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+      let transient = false;
       try {
-        const response = await call(
-          baseUrl,
-          `/atelier/v1/jobs/${lease}/outputs/${output.id}`,
-          attemptSignal,
-        );
-        retryableStatus =
-          response.status === 408 ||
-          response.status === 429 ||
-          (response.status >= 500 && response.status <= 599);
-        await ok(response);
-        if (
-          response.headers.get("Content-Type")?.split(";")[0]?.trim() !== "image/png" ||
-          response.body === null
-        ) {
-          await discard(response);
-          throw new ComfyuiError("invalid_output");
-        }
-        const png = new Uint8Array(output.bytes);
-        const reader = response.body.getReader();
-        const cancel = () => {
-          void reader.cancel().catch(() => {});
-        };
-        attemptSignal.addEventListener("abort", cancel, { once: true });
-        if (attemptSignal.aborted) cancel();
-        let offset = 0;
-        try {
-          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-            attemptSignal.throwIfAborted();
-            if (offset + chunk.value.byteLength > png.byteLength)
-              throw new ComfyuiError("oversized");
-            png.set(chunk.value, offset);
-            offset += chunk.value.byteLength;
-          }
-          attemptSignal.throwIfAborted();
-        } finally {
-          attemptSignal.removeEventListener("abort", cancel);
-          await reader.cancel().catch(() => {});
-        }
-        if (offset !== png.byteLength || !(await portraitShaped(png)))
-          throw new ComfyuiError("invalid_output");
-        return png;
+        return await run(attemptSignal, (status) => {
+          transient = isTransientStatus(status);
+        });
       } catch (error) {
-        if (signal.aborted || (error instanceof ComfyuiError && !retryableStatus) || attempt === 2)
+        if (signal.aborted || (error instanceof ComfyuiError && !transient) || attempt === 2)
           throw error;
         await sleep(timing.retryMs, signal);
       }
     }
   }
 
+  /** Streams one leased output PNG with exact-size allocation and bounded retries. */
+  async function download(
+    baseUrl: string,
+    lease: string,
+    output: z.infer<typeof jobStatusSchema>["outputs"][number],
+    signal: AbortSignal,
+  ) {
+    return retryTransient(signal, OUTPUT_TIMEOUT_MS, async (attemptSignal, markTransient) => {
+      const response = await call(
+        baseUrl,
+        `/atelier/v1/jobs/${lease}/outputs/${output.id}`,
+        attemptSignal,
+      );
+      markTransient(response.status);
+      await ok(response);
+      if (
+        response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "image/png" ||
+        response.body === null
+      ) {
+        await discard(response);
+        throw new ComfyuiError("invalid_output");
+      }
+      const png = new Uint8Array(output.bytes);
+      const reader = response.body.getReader();
+      const cancel = () => {
+        void reader.cancel().catch(() => {});
+      };
+      attemptSignal.addEventListener("abort", cancel, { once: true });
+      if (attemptSignal.aborted) cancel();
+      let offset = 0;
+      try {
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+          attemptSignal.throwIfAborted();
+          if (offset + chunk.value.byteLength > png.byteLength) throw new ComfyuiError("oversized");
+          png.set(chunk.value, offset);
+          offset += chunk.value.byteLength;
+        }
+        attemptSignal.throwIfAborted();
+      } finally {
+        attemptSignal.removeEventListener("abort", cancel);
+        await reader.cancel().catch(() => {});
+      }
+      if (offset !== png.byteLength || !(await portraitShaped(png)))
+        throw new ComfyuiError("invalid_output");
+      return png;
+    });
+  }
+
   /** Renewal never creates a lease. A missing lease is terminal, not a reason to retry. */
   async function renew(baseUrl: string, lease: string, signal: AbortSignal) {
-    for (let attempt = 0; ; attempt++) {
-      signal.throwIfAborted();
-      const attemptSignal = AbortSignal.any([
-        signal,
-        AbortSignal.timeout(recoveryTiming.renewalTimeoutMs),
-      ]);
-      let transient = false;
-      try {
+    return retryTransient(
+      signal,
+      recoveryTiming.renewalTimeoutMs,
+      async (attemptSignal, markTransient) => {
         const response = await call(baseUrl, `/atelier/v1/jobs/${lease}/renew`, attemptSignal, {
           method: "POST",
         });
-        transient = response.status === 408 || response.status === 429 || response.status >= 500;
+        markTransient(response.status);
         if (response.status === 404) {
           await discard(response);
           throw new ComfyuiError("execution");
@@ -222,13 +214,8 @@ export function createLease(host: LeaseHost) {
           .strictObject({ ok: z.literal(true) })
           .safeParse(await readJson(await ok(response), MAX_SMALL_BYTES, attemptSignal));
         if (!answer.success) throw new ComfyuiError("invalid_response");
-        return;
-      } catch (error) {
-        if (signal.aborted || (error instanceof ComfyuiError && !transient) || attempt === 2)
-          throw error;
-        await sleep(timing.retryMs, signal);
-      }
-    }
+      },
+    );
   }
 
   /** Owns all output work, including renewal, until every reader/request has stopped. */

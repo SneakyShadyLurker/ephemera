@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { NoticeCard } from "../app/NoticeCard.tsx";
-import { SHEET_GRID } from "./fields.ts";
+import { SHEET_STICKY_FOOTER } from "./fields.ts";
 
 /**
  * Another tab saved this entity after this sheet opened it, so this sheet's
@@ -67,7 +67,7 @@ export function ConflictNotice({
     );
   }
   return (
-    <div className={`${SHEET_GRID} sticky bottom-3 z-(--z-raised) tablet:bottom-6`}>
+    <div className={SHEET_STICKY_FOOTER}>
       <div className="hidden tablet:block" />
       {card}
     </div>

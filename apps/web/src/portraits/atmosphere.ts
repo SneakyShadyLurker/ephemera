@@ -1,5 +1,6 @@
 import type { CharacterSummary } from "@ephemera/core";
 import { keepPreviousData, skipToken, useQuery } from "@tanstack/react-query";
+import type { Scheme } from "@/app/theme.tsx";
 import { portraitUrl } from "./queries.ts";
 
 /**
@@ -14,7 +15,7 @@ interface Tint {
   mix: number;
 }
 
-export type Scheme = "light" | "dark";
+export type { Scheme };
 
 /** The strongest lean per scheme; dark surfaces show chroma less, so they take a little more. */
 export const TINT_CAP: Record<Scheme, number> = { light: 10, dark: 14 };

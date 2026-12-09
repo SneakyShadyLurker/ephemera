@@ -1,9 +1,10 @@
 import { CHAT_DATA_PARTS, type InspectedPrompt, inspectedPromptSchema } from "@ephemera/core";
 import sharp from "sharp";
 import { type AppDeps, createApp } from "../src/app.ts";
+import { PROXY_KEY_HEADER } from "../src/boundary.ts";
 import { loadWorkflowRegistry, type ServerWorkflows } from "../src/comfyui/workflow.ts";
 import type { AppConfig } from "../src/config.ts";
-import { BOUND_USER_HEADER, usernameSchema } from "../src/identity.ts";
+import { BOUND_USER_HEADER, USER_HEADER, usernameSchema } from "../src/identity.ts";
 import { createLogger } from "../src/log.ts";
 import {
   createInstanceRegistry,
@@ -49,20 +50,20 @@ export const PICK_SEED = 2_654_435_769;
  */
 export function ownerHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
-    "X-Ephemera-Proxy-Key": config.proxyKey,
-    "Remote-User": TEST_USER,
+    [PROXY_KEY_HEADER]: config.proxyKey,
+    [USER_HEADER]: TEST_USER,
     Origin: config.origin,
     "Content-Type": "application/json",
     ...extra,
   };
-  return { [BOUND_USER_HEADER]: headers["Remote-User"] ?? TEST_USER, ...headers };
+  return { [BOUND_USER_HEADER]: headers[USER_HEADER] ?? TEST_USER, ...headers };
 }
 
 /** Headers Atelier's server sends with the integration key; the body sets the content type. */
 export function integrationHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
-    "X-Ephemera-Proxy-Key": INTEGRATION_KEY,
-    "Remote-User": TEST_USER,
+    [PROXY_KEY_HEADER]: INTEGRATION_KEY,
+    [USER_HEADER]: TEST_USER,
     Origin: config.origin,
     Accept: "application/x-ndjson",
     ...extra,

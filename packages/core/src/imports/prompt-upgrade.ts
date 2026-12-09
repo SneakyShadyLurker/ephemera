@@ -7,7 +7,7 @@ import {
   storedPromptPresetDataSchema,
 } from "../preset/prompt.ts";
 import { normalizeMacroAliases } from "./aliases.ts";
-import { type ConversionReport, emptyConversionReport } from "./report.ts";
+import { emptyImportReport, type ImportReport } from "./report.ts";
 
 /** The source blocks that read the card fields the native card no longer has. */
 export const RETIRED_SOURCE_BLOCKS: ReadonlySet<unknown> = new Set(["charPersonality", "scenario"]);
@@ -37,7 +37,7 @@ export function retireLegacyPresetBlocks(value: unknown): unknown {
 /** Converts raw old prompt data without public file-size validation or truncation. */
 export function upgradeLegacyPromptPreset(
   raw: unknown,
-  report: ConversionReport = emptyConversionReport(),
+  report: ImportReport = emptyImportReport(),
 ): PromptPreset {
   const value = retireLegacyPresetBlocks(raw);
   const native = storedPromptPresetDataSchema.safeParse(value);

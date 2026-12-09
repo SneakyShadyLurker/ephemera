@@ -7,9 +7,11 @@ import {
   type CastChanges,
   type CastSheetAnswer,
   KEEPER_OPENING,
+  SENT_EFFORTS,
   SHEET_OPENING,
 } from "@ephemera/core";
 import { z } from "zod";
+import { sleep } from "../src/comfyui/shared.ts";
 
 /** One entry of CLIProxyAPI's model catalog (`/v1/models?client_version=`), fields trimmed. */
 export interface CatalogEntry {
@@ -99,16 +101,6 @@ function chunk(delta: Record<string, string>, finishReason: string | null = null
     choices: [{ index: 0, delta, finish_reason: finishReason }],
   };
 }
-
-const sleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason);
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    });
-  });
 
 /** Builds the streaming chat completion response for one request. */
 export function completionResponse(
@@ -217,7 +209,7 @@ function castCall(body: unknown): string | null {
 const DEFAULT_MODELS = ["fake-model", "m", "model-a", "model-b"];
 
 /** The reasoning levels every listed model reports, as CLIProxyAPI's catalog names them. */
-export const FAKE_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const FAKE_LEVELS: readonly string[] = SENT_EFFORTS;
 
 export function catalogEntry(slug: string): CatalogEntry {
   return {

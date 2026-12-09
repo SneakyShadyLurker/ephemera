@@ -7,17 +7,32 @@ import {
   type SettingsPatch,
   settingsPatchSchema,
 } from "@ephemera/core";
-import { desc, eq } from "drizzle-orm";
-import type { Db } from "./db.ts";
+import { and, desc, eq } from "drizzle-orm";
+import { type Db, rowExists } from "./db.ts";
 import {
   characters,
   customPalettes,
   personas,
   promptPresets,
+  SETTINGS_ROW_ID,
   samplerPresets,
   settings,
 } from "./schema.ts";
 import type { SettingsStore } from "./store.ts";
+
+/**
+ * Resets a single settings column from `from` to `to` and bumps `updatedAt`,
+ * used inside delete transactions when the currently selected preset, palette
+ * or workflow is removed.
+ */
+export function fallbackSetting<
+  K extends "promptPresetId" | "samplerPresetId" | "palette" | "comfyuiWorkflow",
+>(db: Db, column: K, from: string, to: string): void {
+  db.update(settings)
+    .set({ [column]: to, updatedAt: Date.now() })
+    .where(and(eq(settings.id, SETTINGS_ROW_ID), eq(settings[column], from)))
+    .run();
+}
 
 /*
  * The one settings row (PRINCIPLES.md 1: UI settings, never chat content).
@@ -36,7 +51,7 @@ export function createSettingsStore(
     db.select({ id: table.id }).from(table).orderBy(desc(table.updatedAt)).limit(1).get()?.id ??
     null;
 
-  const row = () => db.select().from(settings).where(eq(settings.id, 1)).get();
+  const row = () => db.select().from(settings).where(eq(settings.id, SETTINGS_ROW_ID)).get();
 
   const values = ({ id: _id, updatedAt: _updatedAt, ...rest }: typeof settings.$inferSelect) =>
     rest satisfies Settings;
@@ -55,7 +70,7 @@ export function createSettingsStore(
     }
     db.insert(settings)
       .values({
-        id: 1,
+        id: SETTINGS_ROW_ID,
         ...DEFAULT_SETTINGS,
         model: defaultModel ?? null,
         comfyuiWorkflow: defaultWorkflow,
@@ -73,20 +88,13 @@ export function createSettingsStore(
   const exists = (
     table: typeof characters | typeof personas | typeof promptPresets | typeof samplerPresets,
     id: string | null | undefined,
-  ) =>
-    id === undefined ||
-    id === null ||
-    db.select({ id: table.id }).from(table).where(eq(table.id, id)).get() !== undefined;
+  ) => id === undefined || id === null || rowExists(db, table, table.id, id);
 
   /** A built-in palette always exists; a custom one only once its slot is saved. */
   const paletteExists = (palette: PaletteChoice | undefined) =>
     palette === undefined ||
     !isCustomPalette(palette) ||
-    db
-      .select({ slot: customPalettes.slot })
-      .from(customPalettes)
-      .where(eq(customPalettes.slot, customPaletteSlot(palette)))
-      .get() !== undefined;
+    rowExists(db, customPalettes, customPalettes.slot, customPaletteSlot(palette));
 
   return {
     get: () => db.transaction(get),
@@ -105,7 +113,7 @@ export function createSettingsStore(
         if (!known) return undefined;
         db.update(settings)
           .set({ ...patch, updatedAt: Date.now() })
-          .where(eq(settings.id, 1))
+          .where(eq(settings.id, SETTINGS_ROW_ID))
           .run();
         return get();
       });

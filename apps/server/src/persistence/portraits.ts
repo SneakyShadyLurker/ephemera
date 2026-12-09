@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
 import { createGate } from "../gate.ts";
 import { toMediumImage } from "../images.ts";
-import type { Db } from "./db.ts";
+import { type Db, deleteBy, rowExists } from "./db.ts";
 import type { PortraitFiles } from "./portrait-files.ts";
 import { portraits } from "./schema.ts";
 import { type Portrait, type PortraitStore, portraitSchema } from "./store.ts";
@@ -85,8 +85,7 @@ export function createPortraitRows(
       .run();
   };
 
-  const exists = (id: string) =>
-    db.select({ id: owners.id }).from(owners).where(eq(owners.id, id)).get() !== undefined;
+  const exists = (id: string) => rowExists(db, owners, owners.id, id);
 
   const touch = (id: string) =>
     db.update(owners).set({ updatedAt: Date.now() }).where(eq(owners.id, id)).run();
@@ -143,9 +142,7 @@ export function createPortraitRows(
 
     removePortrait(id) {
       return db.transaction(() => {
-        const removed =
-          db.delete(portraits).where(eq(column, id)).returning({ id: portraits.id }).all().length >
-          0;
+        const removed = deleteBy(db, portraits, column, id);
         if (removed) touch(id);
         return removed;
       });

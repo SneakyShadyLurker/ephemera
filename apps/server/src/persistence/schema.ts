@@ -376,6 +376,9 @@ export const settings = sqliteTable(
   (table) => [check("settings_one_row", sql`${table.id} = 1`)],
 );
 
+/** The single settings row's primary key (`settings_one_row` check constraint). */
+export const SETTINGS_ROW_ID = 1;
+
 /**
  * The player's palettes, one row per slot (1 to 3), selectable as
  * `custom-<slot>`. Colours only (PRINCIPLES.md 1: UI settings).

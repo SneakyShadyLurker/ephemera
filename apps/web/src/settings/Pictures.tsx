@@ -1,6 +1,7 @@
 import { settingsSchema, WORKFLOW_LIMITS, type WorkflowSummary } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { type RefObject, useEffect, useId, useRef, useState } from "react";
+import { JSON_FILE_TYPES } from "@/app/importing.ts";
 import { NoticeSlot } from "@/app/NoticeCard.tsx";
 import { queryClient } from "@/app/query.ts";
 import { scrollBehavior } from "@/app/reduced-motion.ts";
@@ -147,7 +148,7 @@ export function Pictures() {
       <input
         ref={picker}
         type="file"
-        accept=".json,application/json"
+        accept={JSON_FILE_TYPES}
         hidden
         tabIndex={-1}
         onChange={(event) => {

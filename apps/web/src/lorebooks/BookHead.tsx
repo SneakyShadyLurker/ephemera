@@ -147,7 +147,7 @@ function Description({ value, onChange }: { value: string; onChange: (value: str
     );
   }
   return (
-    <div className="grid gap-1.5 transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0">
+    <div className="grid gap-1.5 fade-quick">
       <label htmlFor={fieldId} className={FIELD_LABEL}>
         Description
       </label>

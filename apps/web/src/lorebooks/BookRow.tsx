@@ -5,6 +5,7 @@ import { useFormFactor } from "@/app/form-factor.ts";
 import { GLIDE } from "@/app/glide.ts";
 import { useOnScreen } from "@/app/KeptScroll.tsx";
 import { DeleteIcon, DuplicateIcon, ExportIcon, MoreIcon } from "@/components/icons";
+import { ImportedBadge } from "@/components/import-report";
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -88,11 +89,7 @@ export function BookRow({
             <span ref={nameRef} style={style} title={book.name} className={cn(NAME, GLIDE)}>
               {name}
             </span>{" "}
-            {arrived && (
-              <span className="shrink-0 rounded-sm bg-surface-selected px-1.5 text-ink text-meta transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0">
-                Imported
-              </span>
-            )}
+            {arrived && <ImportedBadge />}
           </span>{" "}
           <span className={ROW_META}>
             <ActivationCounts counts={book} />{" "}

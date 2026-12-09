@@ -1881,6 +1881,14 @@ details[open] > summary .disclosure-chevron {
   }
 }
 
+/* A swapped control, label or inline notice fades in quickly on mount. */
+@utility fade-quick {
+  transition: opacity var(--duration-quick) var(--ease-fade);
+  @starting-style {
+    opacity: 0;
+  }
+}
+
 /*
  * Fields an AI Rework just wrote hold the dusk wash, then settle to nothing
  * over --duration-settle. An overlay, so it reads the same on a textarea,

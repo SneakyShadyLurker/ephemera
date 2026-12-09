@@ -1,4 +1,4 @@
-import { modelIdSchema } from "../../packages/core/src/chat.ts";
+import { modelsFromCatalog } from "../../packages/core/src/models.ts";
 
 /**
  * The model providers `./ephemera setup` offers, as README § Model providers
@@ -57,17 +57,13 @@ export async function checkModels(
     return { ok: false, reason: "unexpected", status: response.status };
   }
   try {
-    const body = (await response.json()) as { data?: unknown };
-    if (!Array.isArray(body.data)) {
+    const catalog = modelsFromCatalog(await response.json(), {
+      maxEntries: Number.POSITIVE_INFINITY,
+    });
+    if (catalog === undefined) {
       return { ok: false, reason: "unexpected", status: response.status };
     }
-    const ids = body.data.flatMap((entry: unknown) => {
-      const id = modelIdSchema.safeParse(
-        typeof entry === "object" && entry !== null && "id" in entry ? entry.id : undefined,
-      );
-      return id.success ? [id.data] : [];
-    });
-    return { ok: true, models: [...new Set(ids)].toSorted() };
+    return { ok: true, models: catalog.map((model) => model.id) };
   } catch {
     return { ok: false, reason: "unexpected", status: response.status };
   }

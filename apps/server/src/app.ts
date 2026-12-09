@@ -11,7 +11,7 @@ import type { ServerWorkflows } from "./comfyui/workflow.ts";
 import type { AppConfig } from "./config.ts";
 import { noStore, requestLog, securityHeaders } from "./http.ts";
 import { createLogger, errorClass } from "./log.ts";
-import { API_PATH } from "./paths.ts";
+import { API_PATH, HEALTH_PATH } from "./paths.ts";
 import { createInstanceRegistry, type InstanceRegistry } from "./persistence/index.ts";
 import { payloadTooLarge } from "./routes.ts";
 import { userShell } from "./shell.ts";
@@ -61,7 +61,7 @@ export function createApp(config: AppConfig, deps: AppDeps) {
   app.use(requestLog(log));
   // The container's probe: the proxy key alone, no user, no instance (PRINCIPLES.md 2).
   const proxyKeyMatches = proxyKeyCheck(config);
-  app.get("/api/health", (c) =>
+  app.get(HEALTH_PATH, (c) =>
     proxyKeyMatches(c) ? c.json({ ok: true }, 200) : c.json({ error: "forbidden" }, 403),
   );
   app.use(boundary(config));
@@ -89,7 +89,7 @@ export function createApp(config: AppConfig, deps: AppDeps) {
       ...(deps.shutdown ? { shutdown: deps.shutdown } : {}),
     }),
   );
-  app.all("/api/*", (c) => c.json({ error: "not_found" }, 404));
+  app.all(`${API_PATH}/*`, (c) => c.json({ error: "not_found" }, 404));
   app.use(
     userShell((c) => {
       const { stores, username } = c.var.user;

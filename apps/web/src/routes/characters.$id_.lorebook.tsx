@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { loadFresh } from "@/app/query.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { entrySearch, useEntryNavigation } from "../lorebook/entry-search.ts";
 import { LorebookScreen } from "../lorebook/LorebookScreen.tsx";
@@ -12,10 +13,7 @@ export const Route = createFileRoute("/characters/$id_/lorebook")({
   preloadStaleTime: 0,
   loader: {
     staleReloadMode: "blocking",
-    handler: ({ context, params }) =>
-      context.queryClient
-        .query({ ...characterQuery(params.id), staleTime: 0 })
-        .catch(() => undefined),
+    handler: ({ context, params }) => loadFresh(context.queryClient, characterQuery(params.id)),
   },
   component: function LorebookRoute() {
     const { id } = Route.useParams();

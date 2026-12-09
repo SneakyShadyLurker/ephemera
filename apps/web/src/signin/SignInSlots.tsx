@@ -1,10 +1,9 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import { useStore } from "zustand";
-import { createStore } from "zustand/vanilla";
-import { NoticeSlot } from "@/app/NoticeCard.tsx";
+import { createClaimedSlot, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { SCRIPT_FRAME } from "../chat/frame.ts";
 import { useChat } from "../chat/session.ts";
-import { SHEET_GRID } from "../sheet/fields.ts";
+import { SHEET_STICKY_FOOTER } from "../sheet/fields.ts";
 import { useSignInPhase } from "./hooks.ts";
 import { SignInNotice, type Waiting } from "./SignInNotice.tsx";
 import { signIn } from "./signin.ts";
@@ -60,7 +59,7 @@ function Notice({
       ref={frame}
       className={
         sheet
-          ? `${SHEET_GRID} sticky bottom-3 z-(--z-raised) tablet:bottom-6`
+          ? SHEET_STICKY_FOOTER
           : placement === "float"
             ? "pointer-events-auto w-full max-w-notice"
             : undefined
@@ -89,7 +88,7 @@ function Notice({
 
 /** Above the composer, in the script frame: the chat's slot for the notice. */
 export function SignInDock({ composer }: { composer: RefObject<HTMLElement | null> }) {
-  useClaimNotice();
+  slot.useClaim();
   return (
     <div className={`${SCRIPT_FRAME} shrink-0`}>
       <Notice placement="dock" fallback={composer} />
@@ -99,22 +98,15 @@ export function SignInDock({ composer }: { composer: RefObject<HTMLElement | nul
 
 /** The last row of a sheet's field column, sticky above the bottom edge. */
 export function SignInSheetRow() {
-  useClaimNotice();
+  slot.useClaim();
   return <Notice placement="float" sheet />;
 }
 
 /** Every other screen: the notice floats over the bottom of the content column (the root's slot). */
 export function SignInFloat() {
-  const claimed = useStore(claims, (count) => count > 0);
+  const claimed = slot.useClaimed();
   return claimed ? null : <Notice placement="float" />;
 }
 
 /** How many mounted screens place the notice themselves; the float yields to them. */
-const claims = createStore<number>()(() => 0);
-
-function useClaimNotice() {
-  useLayoutEffect(() => {
-    claims.setState((count) => count + 1);
-    return () => claims.setState((count) => count - 1);
-  }, []);
-}
+const slot = createClaimedSlot();

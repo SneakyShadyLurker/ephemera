@@ -8,7 +8,7 @@ import {
 } from "@ephemera/core";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { Db } from "./db.ts";
+import { type Db, deleteBy, rowExists } from "./db.ts";
 import type { PortraitFiles } from "./portrait-files.ts";
 import { createPortraitRows } from "./portraits.ts";
 import { defined, revised } from "./revised.ts";
@@ -129,32 +129,19 @@ export function createPersonaStore(db: Db, files: PortraitFiles): PersonaStore {
 
     /** Removes the persona; its portrait and bindings go with it, and settings forget it. */
     remove(id: string): boolean {
-      return (
-        db.delete(personas).where(eq(personas.id, id)).returning({ id: personas.id }).all().length >
-        0
-      );
+      return deleteBy(db, personas, personas.id, id);
     },
 
     bind(characterIdInput: string, personaIdInput: string | null): boolean {
       const characterId = z.uuid().parse(characterIdInput);
       const personaId = z.uuid().nullable().parse(personaIdInput);
       return db.transaction(() => {
-        const character = db
-          .select({ id: characters.id })
-          .from(characters)
-          .where(eq(characters.id, characterId))
-          .get();
-        if (character === undefined) return false;
+        if (!rowExists(db, characters, characters.id, characterId)) return false;
         if (personaId === null) {
           db.delete(personaBindings).where(eq(personaBindings.characterId, characterId)).run();
           return true;
         }
-        const persona = db
-          .select({ id: personas.id })
-          .from(personas)
-          .where(eq(personas.id, personaId))
-          .get();
-        if (persona === undefined) return false;
+        if (!rowExists(db, personas, personas.id, personaId)) return false;
         db.insert(personaBindings)
           .values({ characterId, personaId })
           .onConflictDoUpdate({ target: personaBindings.characterId, set: { personaId } })

@@ -20,19 +20,20 @@ import { IMPORT_PATH } from "./paths.ts";
 import type { LorebookStore } from "./persistence/store.ts";
 import {
   answerUpdate,
-  attachment,
+  created,
   duplicated,
   fileBytes,
   idParam,
   importForm,
   invalid,
   invalidRequest,
+  jsonExport,
   jsonLimit,
-  nativeExport,
   notFound,
   outgrew,
   payloadTooLarge,
   removed,
+  writeError,
 } from "./routes.ts";
 import type { FromUser, UserEnv } from "./user.ts";
 
@@ -109,10 +110,7 @@ export function createLorebooksApi(store: FromUser<LorebookStore>, log: Logger) 
       const { id, name, book } = c.req.valid("json");
       try {
         // The client chooses the id, so a retried create cannot make a second book.
-        return c.json(
-          { id: store(c).create({ name, book: book ?? blankLorebook(name) }, id) },
-          201,
-        );
+        return created(c, store(c).create({ name, book: book ?? blankLorebook(name) }, id));
       } catch (error) {
         if (bookOutgrew(error)) return payloadTooLarge(c);
         throw error;
@@ -151,39 +149,31 @@ export function createLorebooksApi(store: FromUser<LorebookStore>, log: Logger) 
       zValidator("json", lorebookPatchRequestSchema, bookRefused),
       (c) => {
         const { revision, ...patch } = c.req.valid("json");
-        let result: ReturnType<LorebookStore["update"]>;
         try {
-          result = store(c).update(c.req.valid("param").id, patch, revision);
+          return answerUpdate(c, store(c).update(c.req.valid("param").id, patch, revision));
         } catch (error) {
-          if (bookOutgrew(error)) return payloadTooLarge(c);
-          if (error instanceof z.ZodError) return invalidRequest(c);
-          throw error;
+          return writeError(c, error, isLorebookTooLarge);
         }
-        return answerUpdate(c, result);
       },
     )
     .delete("/:id", idParam, (c) => removed(c, store(c).remove(c.req.valid("param").id)))
     .post("/:id/duplicate", idParam, (c) => {
-      let id: string | undefined;
       try {
-        id = store(c).duplicate(c.req.valid("param").id);
+        return duplicated(c, store(c).duplicate(c.req.valid("param").id));
       } catch (error) {
         // The copy's longer name would take a book at the limit past it.
-        if (bookOutgrew(error)) return payloadTooLarge(c);
-        if (error instanceof z.ZodError) return invalidRequest(c);
-        throw error;
+        return writeError(c, error, isLorebookTooLarge);
       }
-      return duplicated(c, id);
     })
     .get("/:id/export", idParam, (c) => {
       const lorebook = store(c).get(c.req.valid("param").id);
       if (lorebook === undefined) return notFound(c);
-      const text = nativeExport(() => serializeLorebook(lorebook.book), isLorebookTooLarge);
-      if (text === undefined) return payloadTooLarge(c);
-      return c.body(text, 200, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": attachment(lorebook.name, "json"),
-      });
+      return jsonExport(
+        c,
+        lorebook.name,
+        () => serializeLorebook(lorebook.book),
+        isLorebookTooLarge,
+      );
     })
     .put("/:id/characters/:characterId", linkParam, (c) => {
       const { id, characterId } = c.req.valid("param");

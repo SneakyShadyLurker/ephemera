@@ -1,10 +1,6 @@
 import {
   type AnswerBlock,
-  ART_KEEPALIVE,
-  ART_STREAM_TYPE,
-  type ArtStreamEvent,
   applySheetPatch,
-  artBatchGuard,
   artMetaprompt,
   artPrompt,
   type BlockTokens,
@@ -16,7 +12,6 @@ import {
   brainstormReader,
   brainstormRetryPrompt,
   CARD_SYSTEM_PROMPTS,
-  type CallPurpose,
   type CallSettings,
   type CardProblem,
   CREATOR_ART,
@@ -25,7 +20,6 @@ import {
   type CreatorBrainstormEvent,
   type CreatorCardErrorCode,
   type CreatorCardEvent,
-  type CreatorErrorCode,
   type CreatorImageCardErrorCode,
   type CreatorImageCardEvent,
   type CreatorKind,
@@ -41,7 +35,6 @@ import {
   creatorImageCardEventSchema,
   creatorKindSchema,
   creatorOutputTokens,
-  encodeArtFrame,
   fitsNativeFile,
   type GeneratedCard,
   imageCardPrompt,
@@ -53,33 +46,34 @@ import {
   REWORK_LIMITS,
   REWORK_PRECISE_SYSTEM_PROMPT,
   REWORK_SYSTEM_PROMPT,
-  type ReasoningEffort,
   type ReworkEvent,
-  randomSeed,
   reworkEventSchema,
   reworkPrompt,
   reworkRequestSchema,
-  type Settings,
   toSheetFields,
   validateCardAnswer,
-  WORKFLOW_LIMITS,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
-import { type FinishReason, generateText, type ModelMessage, streamText } from "ai";
+import { type FinishReason, type ModelMessage, streamText } from "ai";
 import { Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import { z } from "zod";
-import type { Catalog } from "./catalog.ts";
 import {
-  type CatalogFor,
-  type RunWorkflow,
-  runWorkflow,
-  type WorkflowCatalog,
-} from "./comfyui/catalog.ts";
-import { type Comfyui, ComfyuiError, type ComfyuiStatus } from "./comfyui/client.ts";
-import type { WorkflowId } from "./comfyui/workflow.ts";
-import { toPortrait, toSceneReference, toVisionImage } from "./images.ts";
-import { boundedBody, requestLifetime, timedOut } from "./lifetime.ts";
+  ART_TIMEOUT_MS,
+  type ArtDeps,
+  abortedCode,
+  admittedWorkflow,
+  artEventStream,
+  artStatus,
+  comfyuiBaseStatus,
+  failedCode,
+  MAX_CREATOR_BODY_BYTES,
+  paint,
+  userTurn,
+} from "./art.ts";
+import { type CatalogFor, runWorkflow } from "./comfyui/catalog.ts";
+import { toPortrait, toVisionImage } from "./images.ts";
+import { boundedBody, requestLifetime } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
 import { promptRoom } from "./object-call.ts";
 import { IMAGE_CARD_PATH } from "./paths.ts";
@@ -99,14 +93,11 @@ import {
   type CallEvents,
   type CallFailure,
   effortSettings,
-  logCallError,
   requestCacheKey,
   resolveModel,
   streamLogging,
-  type Upstream,
   waitOf,
 } from "./upstream.ts";
-import type { CallRecorder } from "./usage.ts";
 import type { UserEnv } from "./user.ts";
 
 /*
@@ -123,10 +114,6 @@ import type { UserEnv } from "./user.ts";
  * conversation per request and holds nothing between rounds.
  */
 
-/** Largest accepted creator request body: a description or an art source, JSON-escaped. */
-export const MAX_CREATOR_BODY_BYTES = 1024 * 1024;
-/** The art request's own lifetime: an image prompt, then a ComfyUI batch of four. */
-export const ART_TIMEOUT_MS = 10 * 60_000;
 /** Most one `thinking` event a second: the browser shows that the model thinks, nothing of what. */
 const THINKING_INTERVAL_MS = 1_000;
 /** Largest accepted rework body: the sheet's fields and the whole lorebook, as a character edit carries. */
@@ -135,6 +122,18 @@ export const MAX_REWORK_BODY_BYTES = MAX_JSON_BYTES;
 const IMAGE_CARD_MAX_IN_FLIGHT = 2;
 /** Seconds a refused image card request is told to wait. */
 const IMAGE_CARD_RETRY_AFTER_S = 10;
+
+/** Emits `{ type: "thinking" }` at most once per `THINKING_INTERVAL_MS`, carrying no reasoning text. */
+function thinkingThrottle(send: (event: { type: "thinking" }) => void): () => void {
+  let thought = Number.NEGATIVE_INFINITY;
+  return () => {
+    const now = performance.now();
+    if (now - thought >= THINKING_INTERVAL_MS) {
+      thought = now;
+      send({ type: "thinking" });
+    }
+  };
+}
 
 /**
  * The image card form: the image, the caller's id for the character, the
@@ -158,13 +157,7 @@ type ImageCardEnv = { Variables: { imageCardSlot: () => () => void } };
  * must still exist and whose stored portrait may go to the model; an image
  * card's character, which is created there; and the settings.
  */
-export interface CreatorDeps {
-  log: Logger;
-  /** The model catalog: a call's context window, efforts and whether the model reads images. */
-  catalog: Pick<Catalog, "current">;
-  /** The configured upstream's chat models (api.ts). */
-  upstream: Upstream;
-  comfyui: Comfyui;
+export interface CreatorDeps extends ArtDeps {
   /** The requester's workflows and the server's, built for each request (api.ts). */
   catalogFor: CatalogFor;
   /** The card request's lifetime: chat's. */
@@ -240,31 +233,6 @@ function eventStream<Event>(
   );
 }
 
-/** The art stream: control events and raw PNG frames, with keepalives between them. */
-export function artEventStream(
-  c: StreamContext,
-  stopping: AbortSignal | undefined,
-  failure: { log: Logger; event: string },
-  run: (send: (event: ArtStreamEvent) => void, signal: AbortSignal) => Promise<void>,
-): Response {
-  const { cancelled, signal } = streamSignal(c, stopping);
-  const guard = artBatchGuard();
-  return streamedResponse(
-    c,
-    {
-      contentType: ART_STREAM_TYPE,
-      cancelled,
-      failure: { ...failure, code: "invalid_event" },
-      keepalive: ART_KEEPALIVE,
-    },
-    (write) =>
-      run((event) => {
-        guard(event);
-        write(encodeArtFrame(event));
-      }, signal),
-  );
-}
-
 /** Estimated tokens of each subject block, or of a Scenario's whole description, against its cap. */
 function blockTokens(kind: CreatorKind, card: GeneratedCard, blocks: AnswerBlock[]): BlockTokens[] {
   if (kind === "scenario") {
@@ -281,45 +249,6 @@ function blockTokens(kind: CreatorKind, card: GeneratedCard, blocks: AnswerBlock
     tokens: countText(block.text),
     cap: CREATOR_LIMITS.subjectBlockTokens,
   }));
-}
-
-/** How a missing list names a loader input left without a file. */
-const NO_FILE = "(no file chosen)";
-
-/**
- * A missing list as the status answer carries it: distinct names, each cut to
- * the length cap, at most the count cap, an empty one shown as no file
- * chosen. An imported graph can name more, or longer, files than the answer
- * holds.
- */
-export function shownNames(names: readonly string[]): string[] {
-  const shown = names.map((name) =>
-    name.length === 0 ? NO_FILE : name.slice(0, WORKFLOW_LIMITS.missingNameLength),
-  );
-  return [...new Set(shown)].slice(0, WORKFLOW_LIMITS.missingNames);
-}
-
-/** The client's status as the route reports it; node and model names are configuration. */
-export function artStatus(status: ComfyuiStatus): CreatorArtStatus {
-  if (!status.reachable) {
-    const { reason } = status;
-    if (
-      reason === "not_allowed" ||
-      reason === "unauthorized" ||
-      reason === "not_ready" ||
-      reason === "insecure"
-    )
-      return { state: "unavailable", reason };
-    if (reason === "invalid_response" || reason === "oversized") {
-      return { state: "unavailable", reason: "invalid_response" };
-    }
-    return { state: "unavailable", reason: "unreachable" };
-  }
-  const nodes = shownNames(status.missingNodes);
-  const models = shownNames(status.missingModels);
-  return nodes.length === 0 && models.length === 0
-    ? { state: "ready" }
-    : { state: "missing", nodes, models };
 }
 
 /**
@@ -371,214 +300,6 @@ type CardCallEnd = Exclude<CreatorCardErrorCode, "too_large">;
 interface Ended {
   end: CardCallEnd;
   retryAfterS?: number;
-}
-
-/** A failed call's code: a busy or signed-out provider, the deadline, or any other failure. */
-const failedCode = (failure: CallFailure | undefined, signal: AbortSignal) =>
-  failure?.upstream === undefined
-    ? { code: timedOut(signal) ? ("timeout" as const) : ("upstream" as const) }
-    : { code: failure.upstream, ...waitOf(failure) };
-
-/**
- * A user turn of `text`, after the image when one goes: AI SDK 7's user file
- * part, which @ai-sdk/openai-compatible 3.0.71 sends as `{ type: "image_url",
- * image_url: { url: "data:image/jpeg;base64,..." } }`.
- */
-export const userTurn = (text: string, image?: Uint8Array): ModelMessage => ({
-  role: "user",
-  content:
-    image === undefined
-      ? text
-      : [
-          { type: "file", data: image, mediaType: "image/jpeg" },
-          { type: "text", text },
-        ],
-});
-
-/**
- * The workflow an art or scene run takes, resolved before any stream opens:
- * the one the request names or else the saved one. Undefined, for an unknown
- * id or one with classes the allowlist no longer admits, refuses the request.
- */
-export function admittedWorkflow(
-  catalog: WorkflowCatalog,
-  named: WorkflowId | undefined,
-  saved: WorkflowId,
-): RunWorkflow | undefined {
-  const id = catalog.requested(named, saved);
-  if (id === undefined) return undefined;
-  const workflow = runWorkflow(catalog, id);
-  return workflow.blocked.length > 0 ? undefined : workflow;
-}
-
-/** What an art run paints from: the route's own source for the image prompt. */
-interface ArtSource {
-  /** The stored portrait (PNG) that goes to a model reading images, read where its failure answers `reference`. */
-  portrait?: () => Promise<Uint8Array | undefined>;
-  /** Whether the portrait's top third also goes to the workflow's reference graph. */
-  referenceGraph?: boolean;
-  /**
-   * What the workflow's reference graph runs in place of the written prompt,
-   * when its family binds the picture in words.
-   */
-  referencePrompt?: (prompt: string) => string;
-  instructions: string;
-  /** The user text, told whether the portrait goes with it. */
-  text: (portrait: boolean) => string;
-}
-
-/**
- * One art run, the art route's and the scene's: the model writes an image
- * prompt from the route's source, the vision copy of a portrait before the
- * text, then ComfyUI paints `count` pictures from that one prompt. A
- * one-picture workflow hands them over one run at a time, so the image
- * events count across the runs from 0. A scene renders at its family's
- * scene size and a reference graph runs the source's reference prompt when it
- * has one. Every failure is sent as an
- * error event and logged under `${event}.error` or `${event}.comfyui`, by
- * class only; an owner who stopped or left ends the run with an abort log.
- */
-export async function paint(
-  deps: Pick<CreatorDeps, "log" | "catalog" | "upstream" | "comfyui">,
-  options: {
-    event: "creator.art" | "scene";
-    model: string;
-    reasoning: ReasoningEffort | undefined;
-    settings: Settings;
-    /** Resolved when the request was admitted, so a delete or replace since changes nothing. */
-    workflow: RunWorkflow;
-    count: number;
-    /** The route's source once the model is known; `not_found` when its character is gone. */
-    source: (info: ModelInfo | undefined) => ArtSource | "not_found";
-    recording?: { recorder: CallRecorder; purpose: CallPurpose };
-    send: (event: ArtStreamEvent) => void;
-    signal: AbortSignal;
-  },
-): Promise<void> {
-  const { log, catalog, upstream, comfyui } = deps;
-  const { event, model, settings, workflow, send, signal } = options;
-  const baseUrl = settings.comfyuiBaseUrl;
-  if (baseUrl === "") return send({ type: "error", code: "not_configured" });
-  // An address saved before the server stopped allowing its origin: nothing is sent anywhere.
-  if (!comfyui.allows(baseUrl)) {
-    log.warn({ event: `${event}.comfyui`, model, errorClass: "not_allowed" });
-    return send({ type: "error", code: "not_allowed" });
-  }
-  const started = performance.now();
-  const elapsed = () => Math.round(performance.now() - started);
-  /** The vision copy of the stored portrait (images.ts), when one goes to the model. */
-  let portrait: Uint8Array | undefined;
-  /** The owner stopped the picture or left: an ended run, not a failure. */
-  const ended = () => {
-    if (!signal.aborted || timedOut(signal)) return false;
-    log.info({
-      event: `${event}.abort`,
-      model,
-      reference: portrait !== undefined,
-      durationMs: elapsed(),
-    });
-    return true;
-  };
-  // What the model offers: the effort it is sent at and whether it reads a reference.
-  const resolved = await resolveModel(catalog, model, settings, signal);
-  if (resolved === null) {
-    if (!ended()) send({ type: "error", code: "timeout" });
-    return;
-  }
-  const source = options.source(resolved.info);
-  if (source === "not_found") {
-    log.warn({ event: `${event}.error`, model, errorClass: "CharacterNotFound" });
-    return send({ type: "error", code: "not_found" });
-  }
-  /** The face reference the private worker's reference graph loads. */
-  let reference: Uint8Array<ArrayBuffer> | undefined;
-  if (source.portrait !== undefined) {
-    try {
-      const stored = await source.portrait();
-      if (stored !== undefined) {
-        if (resolved.info?.images !== false) portrait = await toVisionImage(stored);
-        if (source.referenceGraph === true && workflow.reference !== undefined) {
-          reference = await toSceneReference(stored);
-        }
-        if (ended()) return;
-      }
-    } catch (error) {
-      if (ended()) return;
-      log.error({ event: `${event}.error`, model, errorClass: errorClass(error) });
-      return send({ type: "error", code: "reference" });
-    }
-  }
-  send({ type: "progress", phase: "prompt", value: 0, max: 1 });
-  let prompt: string;
-  try {
-    const result = await generateText({
-      model: upstream.model(model, undefined, options.recording),
-      instructions: source.instructions,
-      messages: [userTurn(source.text(portrait !== undefined), portrait)],
-      maxOutputTokens: creatorOutputTokens(resolved.info),
-      ...upstream.settings(effortSettings(resolved.info, options.reasoning), requestCacheKey()),
-      // Ends the call, retries' waits included, when the owner stops or the deadline passes.
-      abortSignal: signal,
-    });
-    prompt = result.text.trim();
-  } catch (error) {
-    if (ended()) return;
-    const failure = logCallError(log, { event: `${event}.error`, model }, error);
-    return send({ type: "error", ...failedCode(failure, signal) });
-  }
-  if (prompt === "") {
-    log.warn({ event: `${event}.error`, model, errorClass: "EmptyImagePrompt" });
-    return send({ type: "error", code: "upstream" });
-  }
-  send({ type: "progress", phase: "prompt", value: 1, max: 1 });
-
-  let referenceGraph = false;
-  /** The next image's place in the batch, across a one-picture workflow's runs. */
-  let index = 0;
-  try {
-    const run = comfyui.generate({
-      baseUrl,
-      workflow,
-      prompt,
-      seed: randomSeed(),
-      count: options.count,
-      surface: event === "scene" ? "scene" : "cover",
-      ...(reference === undefined ? {} : { reference }),
-      ...(reference === undefined || source.referencePrompt === undefined
-        ? {}
-        : { referencePrompt: source.referencePrompt(prompt) }),
-      signal,
-    });
-    for await (const progress of run) {
-      if (progress.type === "progress") {
-        send(progress);
-        continue;
-      }
-      referenceGraph = progress.referenceGraph;
-      for (const png of progress.pngs) {
-        send({ type: "image", index, png: new Uint8Array(png) });
-        index++;
-      }
-    }
-  } catch (error) {
-    if (ended()) return;
-    const code: CreatorErrorCode = error instanceof ComfyuiError ? error.code : "comfyui";
-    log.error({
-      event: `${event}.comfyui`,
-      model,
-      errorClass: error instanceof ComfyuiError ? error.reason : errorClass(error),
-      durationMs: elapsed(),
-    });
-    return send({ type: "error", code });
-  }
-  log.info({
-    event: `${event}.end`,
-    model,
-    reference: portrait !== undefined,
-    referenceGraph,
-    durationMs: elapsed(),
-  });
-  send({ type: "done" });
 }
 
 /**
@@ -750,10 +471,9 @@ export function createCreatorApi(deps: CreatorDeps) {
           deps.stopping,
           { log, event: CARD_ERROR },
           async (send, signal) => {
-            const failure = (): CreatorCardErrorCode => (timedOut(signal) ? "timeout" : "upstream");
             // An unknown window does not refuse: the catalog reports none for some models.
             const resolved = await resolveModel(catalog, model, settings.get(), signal);
-            if (resolved === null) return send({ type: "error", code: failure() });
+            if (resolved === null) return send({ type: "error", code: abortedCode(signal) });
             const { window } = resolved;
             // One cache key for the request's calls, its retry included.
             const cacheKey = requestCacheKey();
@@ -769,7 +489,7 @@ export function createCreatorApi(deps: CreatorDeps) {
               return send({ type: "error", code: "too_large" });
             }
 
-            let thought = Number.NEGATIVE_INFINITY;
+            const onReasoning = thinkingThrottle(send);
             const run = await writeCheckedCard({
               write: (messages, attempt) =>
                 writeCard({
@@ -784,14 +504,7 @@ export function createCreatorApi(deps: CreatorDeps) {
                   attempt,
                   events: CARD_EVENTS,
                   onText: (text) => send({ type: "delta", text }),
-                  onReasoning: () => {
-                    // That the model thinks, never what: at most one event a second.
-                    const now = performance.now();
-                    if (now - thought >= THINKING_INTERVAL_MS) {
-                      thought = now;
-                      send({ type: "thinking" });
-                    }
-                  },
+                  onReasoning,
                 }),
               user: { role: "user", content: prompt },
               signal,
@@ -843,7 +556,7 @@ export function createCreatorApi(deps: CreatorDeps) {
             // An unknown window does not refuse, as for a card: Describe shares the model picker.
             const resolved = await resolveModel(catalog, model, settings.get(), signal);
             if (resolved === null) {
-              return send({ type: "error", code: timedOut(signal) ? "timeout" : "upstream" });
+              return send({ type: "error", code: abortedCode(signal) });
             }
             const { window, info } = resolved;
             // One cache key for the request's calls: the classifier, the list and its retry.
@@ -907,7 +620,7 @@ export function createCreatorApi(deps: CreatorDeps) {
                 send({ type: "option", index: start + at, option });
               }
             };
-            let thought = Number.NEGATIVE_INFINITY;
+            const onReasoning = thinkingThrottle(send);
             const run = await writeCheckedCard({
               write: (messages, current) => {
                 reader = brainstormReader();
@@ -923,14 +636,7 @@ export function createCreatorApi(deps: CreatorDeps) {
                   attempt: current,
                   events: BRAINSTORM_EVENTS,
                   onText: (text) => sendIdeas(reader.push(text)),
-                  onReasoning: () => {
-                    // That the model thinks, never what: at most one event a second.
-                    const now = performance.now();
-                    if (now - thought >= THINKING_INTERVAL_MS) {
-                      thought = now;
-                      send({ type: "thinking" });
-                    }
-                  },
+                  onReasoning,
                 });
               },
               history,
@@ -1012,8 +718,7 @@ export function createCreatorApi(deps: CreatorDeps) {
           deps.stopping,
           { log, event: IMAGE_CARD_ERROR },
           async (send, signal) => {
-            const stopped = () =>
-              send({ type: "error", code: timedOut(signal) ? "timeout" : "upstream" });
+            const stopped = () => send({ type: "error", code: abortedCode(signal) });
             const refuse = (
               code: CreatorImageCardErrorCode,
               errorClass: string,
@@ -1163,7 +868,7 @@ export function createCreatorApi(deps: CreatorDeps) {
             const persona = chosenPersona(personas, request.personaId);
             const resolved = await resolveModel(catalog, model, settings.get(), signal);
             if (resolved === null) {
-              send({ type: "error", code: timedOut(signal) ? "timeout" : "upstream" });
+              send({ type: "error", code: abortedCode(signal) });
               return;
             }
             const { window } = resolved;
@@ -1276,10 +981,9 @@ export function createCreatorApi(deps: CreatorDeps) {
       if (id === undefined) return invalidRequest(c);
       // A blocked workflow answers `missing` with its blocked classes, never refused.
       const workflow = runWorkflow(catalog, id);
-      if (baseUrl === "") return c.json(creatorArtStatusSchema.parse({ state: "off" }), 200);
-      const status: CreatorArtStatus = comfyui.allows(baseUrl)
-        ? artStatus(await comfyui.status({ baseUrl, workflow, signal: c.req.raw.signal }))
-        : { state: "unavailable", reason: "not_allowed" };
+      const status: CreatorArtStatus =
+        comfyuiBaseStatus(baseUrl, comfyui) ??
+        artStatus(await comfyui.status({ baseUrl, workflow, signal: c.req.raw.signal }));
       if (status.state === "unavailable") {
         log.warn({ event: "creator.art.status", errorClass: status.reason });
       }

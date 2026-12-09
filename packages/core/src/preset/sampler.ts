@@ -2,7 +2,7 @@ import { z } from "zod";
 import { modelIdSchema } from "../chat.ts";
 import { storedFields, withRevision } from "../revision.ts";
 import { presetNameSchema } from "./prompt.ts";
-import { REASONING_EFFORTS } from "./reasoning.ts";
+import { reasoningEffortSchema } from "./reasoning.ts";
 
 export { REASONING_EFFORTS, type ReasoningEffort } from "./reasoning.ts";
 
@@ -37,7 +37,7 @@ const samplerValuesSchema = z.strictObject({
   presencePenalty: ranged("presencePenalty").nullable(),
   /** Null: random each reply. */
   seed: ranged("seed", true).nullable(),
-  reasoning: z.enum(REASONING_EFFORTS),
+  reasoning: reasoningEffortSchema,
 });
 export type SamplerValues = z.infer<typeof samplerValuesSchema>;
 

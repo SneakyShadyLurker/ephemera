@@ -1,3 +1,4 @@
+import { tagged } from "../prompt/tagged.ts";
 import { effectiveCastAnchor } from "./effective.ts";
 import {
   CAST_ANCHOR_FIELDS,
@@ -68,12 +69,13 @@ const anchorLine = ({ anchor, role }: CastEntry): string =>
  */
 export function castAnchorsText(register: CastRegister): string {
   if (register.entries.length === 0) return "";
-  return [
-    "<cast>",
-    "Every NPC's card or initial baseline, the player excepted and minor figures in brief: preserve these details unless current durable overrides in Cast now take precedence for changed fields.",
-    ...register.entries.map(anchorLine),
-    "</cast>",
-  ].join("\n");
+  return tagged(
+    "cast",
+    [
+      "Every NPC's card or initial baseline, the player excepted and minor figures in brief: preserve these details unless current durable overrides in Cast now take precedence for changed fields.",
+      ...register.entries.map(anchorLine),
+    ].join("\n"),
+  );
 }
 
 /**

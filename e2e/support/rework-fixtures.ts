@@ -1,3 +1,5 @@
+import { blankCard } from "../../packages/core/src/card/schema.ts";
+
 /**
  * Synthetic content for AI Rework, shared by the mock upstream and the specs.
  * The owner's request carries two bases: `<base>-req` marks the request and
@@ -42,15 +44,10 @@ export function requestBases(text: string): { requestBase: string; keptBase: str
  */
 export function reworkCharacter(base: string) {
   return {
-    name: `Ada Reed ${base.slice(-8)}`,
-    nickname: "",
+    ...blankCard(`Ada Reed ${base.slice(-8)}`),
     description: [ANCHOR_ONE, FILLER, ANCHOR_TWO, FILLER].join(" "),
     firstMessage: "Ada looks up from the ledger.",
-    alternateGreetings: [],
-    creatorNotes: "",
     tags: ["drama", "placeholder"],
-    creator: "",
-    characterVersion: "",
   };
 }
 
@@ -70,7 +67,7 @@ export function reworkBook() {
   };
 }
 
-const block = (field: string, why: string, find: string, replace: string) =>
+export const changeBlock = (field: string, why: string, find: string, replace: string) =>
   [
     "<change>",
     `<field>${field}</field>`,
@@ -79,6 +76,8 @@ const block = (field: string, why: string, find: string, replace: string) =>
     `<replace>${replace}</replace>`,
     "</change>",
   ].join("\n");
+
+const block = changeBlock;
 
 /**
  * The model's answer to a rework: two changes on the description (the first

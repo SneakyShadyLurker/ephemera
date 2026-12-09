@@ -1,10 +1,18 @@
-import { isRecord } from "../card/json.ts";
-import type { ReportLine, WorkflowRefusal, WorkflowRefusalCode } from "./finalize.ts";
-import { apiGraphSchema, WORKFLOW_LIMITS, type WorkflowGraph, walkDepth } from "./graph.ts";
+import { isRecord } from "../json.ts";
+import type { ReportLine, WorkflowRefusal } from "./finalize.ts";
+import {
+  apiGraphSchema,
+  type DisplayNode,
+  WORKFLOW_LIMITS,
+  type WorkflowFormat,
+  type WorkflowGraph,
+  walkDepth,
+} from "./graph.ts";
 import type { GrowingInput, NodeMeta, NodeMetaMap } from "./meta.ts";
 import {
   SUBGRAPH_INPUT,
   SUBGRAPH_OUTPUT,
+  UI_WORKFLOW_VERSIONS,
   type UiDefinition,
   type UiInput,
   type UiLink,
@@ -23,7 +31,7 @@ import {
  * fixtures exported from a stock ComfyUI; this is an own implementation.
  */
 
-export type WorkflowFormat = "api" | "ui";
+export type { DisplayNode, WorkflowFormat };
 
 /** Which format a parsed file is in, or undefined for neither. */
 export function detectFormat(source: unknown): WorkflowFormat | undefined {
@@ -31,7 +39,7 @@ export function detectFormat(source: unknown): WorkflowFormat | undefined {
   if (
     Array.isArray(source.nodes) &&
     Array.isArray(source.links) &&
-    (source.version === 0.4 || source.version === 1)
+    UI_WORKFLOW_VERSIONS.some((version) => source.version === version)
   ) {
     return "ui";
   }
@@ -57,15 +65,8 @@ export const CONVERT_REFUSALS = [
   "muted_dependency",
   "bypass_dependency",
   "unconnected_input",
-] as const satisfies readonly WorkflowRefusalCode[];
+] as const;
 export type ConvertRefusalCode = (typeof CONVERT_REFUSALS)[number];
-
-/** A node as the panel names it; never inside the graph, never stored or logged. */
-export interface DisplayNode {
-  id: string;
-  title: string;
-  classType: string;
-}
 
 export interface Converted {
   ok: true;
@@ -83,7 +84,6 @@ const PRIMITIVE = "PrimitiveNode";
 const NOTES: ReadonlySet<string> = new Set(["Note", "MarkdownNote"]);
 const MUTED = 2;
 const BYPASSED = 4;
-const TITLE_LENGTH = 256;
 const LISTED = 256;
 /**
  * Type comparisons and link steps one conversion may spend; a real file
@@ -515,7 +515,7 @@ const titleOf = (node: UiNode, meta: NodeMeta | undefined): string =>
   (typeof node.title === "string" && node.title.trim() !== ""
     ? node.title
     : (meta?.displayName ?? node.type)
-  ).slice(0, TITLE_LENGTH);
+  ).slice(0, WORKFLOW_LIMITS.titleLength);
 
 /** `convertWorkflow` reporting each node it materializes to `probe`. */
 export function convertCounting(

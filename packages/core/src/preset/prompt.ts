@@ -31,7 +31,7 @@ export const PRESET_LIMITS = {
 } as const;
 
 /** Built-in blocks with their own text. */
-const TEXT_BLOCKS = ["main", "postHistory"] as const;
+export const TEXT_BLOCKS = ["main", "postHistory"] as const;
 /** Built-in blocks whose text comes from the character, persona or lorebook. */
 export const SOURCE_BLOCKS = [
   "lorebookBefore",

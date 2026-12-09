@@ -8,6 +8,7 @@ import { InlineStatus, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { setSessionOpen, useUi } from "@/app/ui.ts";
 import { CloseIcon } from "@/components/icons";
 import { ModelSelect } from "@/components/model-select";
+import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
@@ -31,7 +32,6 @@ import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/text";
 import { useContextWindow, useModelInfo, useModelOptions } from "../api.ts";
 import { charactersQuery } from "../characters/queries.ts";
-import { ReasoningSelect, useEffortChoice } from "../creator/ReasoningSelect.tsx";
 import { WorkflowSelect } from "../creator/WorkflowSelect.tsx";
 import { PersonaSelect } from "../personas/PersonaSelect.tsx";
 import {

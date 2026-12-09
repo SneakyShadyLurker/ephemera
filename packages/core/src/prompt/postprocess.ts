@@ -1,4 +1,5 @@
 import { type SpeakerNames, speakerOf } from "../chat.ts";
+import { mergeMessages } from "./assemble.ts";
 import {
   type Counted,
   type FitInput,
@@ -13,7 +14,7 @@ import {
 /** Provider role shaping is configured per model and defaults off. Merged roles join with blank lines; semi-strict keeps leading system messages, strict ensures a user opening, and single names history speakers in text. Fitting counts the resulting wire messages. */
 
 export const PROMPT_PROCESSING = ["none", "merge", "semiStrict", "strict", "single"] as const;
-type PromptProcessing = (typeof PROMPT_PROCESSING)[number];
+export type PromptProcessing = (typeof PROMPT_PROCESSING)[number];
 
 /** Native user-opening instruction for providers requiring strict role alternation. */
 export const PROCESSING_PLACEHOLDER = "Continue the scene from the context above.";
@@ -36,18 +37,7 @@ function mergeRoles(messages: SentMessage[]): SentMessage[] {
     if (run?.[0]?.role === message.role) run.push(message);
     else runs.push([message]);
   }
-  return runs.map((run) => {
-    const [first, ...rest] = run as [SentMessage, ...SentMessage[]];
-    if (rest.length === 0) return first;
-    return {
-      ...first,
-      content: run.map((message) => message.content).join(SEPARATOR),
-      merged: [
-        ...(first.merged ?? []),
-        ...rest.flatMap((message) => [message.source, ...(message.merged ?? [])]),
-      ],
-    };
-  });
+  return runs.map((run) => mergeMessages(run, SEPARATOR));
 }
 
 /** Every system message after the leading ones is sent as the user's. */

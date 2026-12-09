@@ -1,5 +1,5 @@
 import { createMiddleware } from "hono/factory";
-import { payloadTooLarge } from "./routes.ts";
+import { payloadTooLarge, requestTimeout } from "./routes.ts";
 
 export type LifetimeEnv = { Variables: { deadline: AbortSignal } };
 
@@ -116,7 +116,7 @@ export function boundedBody(maxBytes: number) {
     } catch (error) {
       if (!deadline.aborted) throw error;
     }
-    if (deadline.aborted) return c.json({ error: "request_timeout" }, 408);
+    if (deadline.aborted) return requestTimeout(c);
     if (body === undefined) return payloadTooLarge(c);
     c.req.raw = new Request(c.req.raw, { body });
     await next();

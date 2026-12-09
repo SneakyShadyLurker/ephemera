@@ -7,7 +7,6 @@ import {
 } from "@ephemera/core";
 import {
   type FormEvent,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -20,20 +19,19 @@ import { motionMs } from "@/app/motion-tokens.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { scrollBehavior } from "@/app/reduced-motion.ts";
 import { CheckIcon, ChevronDownIcon, IdeasIcon, NextIcon } from "@/components/icons";
-import { ModelSelect } from "@/components/model-select";
+import { ModelSelect, useModelChoice } from "@/components/model-select";
+import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
-import { isComposing } from "@/lib/keys.ts";
+import { submitOnModEnter } from "@/lib/keys.ts";
 import { charLimit } from "@/lib/text";
 import { DISPLAY_HEADING, FIELD_LABEL, GROUP_HEADING, REQUEST_FIELD } from "../sheet/fields.ts";
 import { ideasAlert, ideasStatus, RETRY_NOTE } from "./brainstorm-notes.ts";
 import { FrameEdge } from "./CardLayout.tsx";
 import { COLUMN, KINDS, leaveBrainstorm } from "./Choose.tsx";
-import { useModelChoice } from "./Describe.tsx";
-import { ReasoningSelect, useEffortChoice } from "./ReasoningSelect.tsx";
 import { useCreator } from "./session.ts";
 import { inTransition, kindTransition } from "./transition.ts";
 
@@ -233,9 +231,7 @@ export function IdeaList({
     <div className="grid gap-2">
       {/* Said once the list settles, when its rows become choices. */}
       {choosable && (
-        <p className="text-note text-reed transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0">
-          Choose an idea to develop it into a card.
-        </p>
+        <p className="text-note text-reed fade-quick">Choose an idea to develop it into a card.</p>
       )}
       <ol ref={listRef} aria-label="Ideas" aria-busy={busy} className="grid border-rush border-b">
         {rows.map((row, index) => (
@@ -423,10 +419,7 @@ export function KindControl({
           const pressed = option === kind;
           return (
             <ToggleGroupItem key={option} value={option} labelled>
-              <span
-                key={pressed ? "check" : "kind"}
-                className="grid place-items-center transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-              >
+              <span key={pressed ? "check" : "kind"} className="grid place-items-center fade-quick">
                 {pressed ? <CheckIcon size={16} /> : <Icon size={16} />}
               </span>
               {name}
@@ -494,13 +487,7 @@ function SendRow({
   );
 }
 
-/** Cmd/Ctrl+Enter in a field submits its form. */
-const submitOnEnter = (submit: () => void) => (event: KeyboardEvent<HTMLTextAreaElement>) => {
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !isComposing(event)) {
-    event.preventDefault();
-    submit();
-  }
-};
+const submitOnEnter = submitOnModEnter;
 
 /**
  * The brainstorm stage: ask for ideas from a mood or a few words, read ten
@@ -685,10 +672,7 @@ export function Brainstorm({ scroller }: { scroller: RefObject<HTMLDivElement | 
       >
         {/* Each new line fades in; none at all keeps the paragraph :empty. */}
         {statusLine !== "" && (
-          <span
-            key={statusLine}
-            className="transition-opacity duration-(--duration-quick) ease-fade starting:opacity-0"
-          >
+          <span key={statusLine} className="fade-quick">
             {statusLine}
           </span>
         )}

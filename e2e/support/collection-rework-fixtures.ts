@@ -1,5 +1,6 @@
 import { CARD_LIMITS } from "../../packages/core/src/card/limits.ts";
-import { ANCHOR_ONE, ANCHOR_TWO } from "./rework-fixtures.ts";
+import { blankCard } from "../../packages/core/src/card/schema.ts";
+import { ANCHOR_ONE, ANCHOR_TWO, changeBlock as block } from "./rework-fixtures.ts";
 
 /**
  * Synthetic content for AI Rework over the whole collection, shared by the
@@ -78,8 +79,7 @@ export function collectionCharacter({
   tags?: string[];
 }) {
   return {
-    name,
-    nickname: "",
+    ...blankCard(name),
     description: [
       ANCHOR_ONE,
       ANCHOR_TWO,
@@ -87,23 +87,10 @@ export function collectionCharacter({
       ...(gate ? [COLLECTION_GATE] : []),
     ].join(" "),
     firstMessage: "She looks up from the ledger.",
-    alternateGreetings: [],
-    creatorNotes: "",
     tags,
     creator,
-    characterVersion: "",
   };
 }
-
-const block = (field: string, why: string, find: string, replace: string) =>
-  [
-    "<change>",
-    `<field>${field}</field>`,
-    `<why>${why}</why>`,
-    `<find>${find}</find>`,
-    `<replace>${replace}</replace>`,
-    "</change>",
-  ].join("\n");
 
 /** The card's name as the rework request sends it. */
 export const sentName = (text: string): string =>

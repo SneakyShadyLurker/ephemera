@@ -13,11 +13,13 @@ export {
   MAX_RETRY_AFTER_S,
   MAX_SWIPE_ID,
   type MacroRuntime,
+  MODEL_ID_MAX_LENGTH,
   modelIdSchema,
   PRE_CALL_REFUSAL_STATUSES,
   type PreCallRefusalStatus,
   type PreviewRequest,
   previewRequestSchema,
+  REQUEST_TIMEOUT,
   type RefusalCode,
   refusalCodeSchema,
   type SpeakerNames,
@@ -37,6 +39,12 @@ export {
   NATIVE_VERSIONS,
 } from "./file-format.ts";
 export { normalizeExampleDialogue, normalizeMacroAliases } from "./imports/aliases.ts";
+export {
+  emptyImportReport,
+  type ImportReport,
+  importReportSchema,
+} from "./imports/report.ts";
+export { own, withoutUndefined } from "./json.ts";
 export * from "./lines.ts";
 export * from "./lorebook/index.ts";
 export * from "./memory/index.ts";
@@ -55,6 +63,8 @@ export {
   modelInfo,
   modelsFromCatalog,
   offeredEfforts,
+  SENT_EFFORTS,
+  type SentEffort,
 } from "./models.ts";
 export * from "./native-files.ts";
 export {
@@ -108,11 +118,15 @@ export {
   createdResponseSchema,
   type EmbeddedLorebook,
   eventsResponseSchema,
+  IDENTITY_MISMATCH,
   type ImportResponse,
+  identityMismatchSchema,
   importResponseSchema,
   type Library,
   libraryResponseSchema,
   modelsResponseSchema,
+  PRESET_KINDS,
+  type PresetKind,
   paletteResponseSchema,
   palettesResponseSchema,
   personasResponseSchema,
@@ -130,7 +144,7 @@ export {
   workflowSavedResponseSchema,
   workflowsResponseSchema,
 } from "./responses.ts";
-export { conflictSchema } from "./revision.ts";
+export { conflictSchema, revisionSchema } from "./revision.ts";
 export * from "./scene/index.ts";
 export {
   type ComfyuiWorkflowOption,
@@ -164,9 +178,7 @@ export {
   type ConvertRefusalCode,
   type ConvertResult,
   convertWorkflow,
-  type DisplayNode,
   detectFormat,
-  type WorkflowFormat,
 } from "./workflow/convert.ts";
 export * from "./workflow/detect.ts";
 export {
@@ -178,6 +190,15 @@ export {
 export * from "./workflow/finalize.ts";
 export * from "./workflow/graph.ts";
 export * from "./workflow/id.ts";
+export {
+  consumedNodes,
+  isLink,
+  isOutputNode,
+  type Link,
+  linksOf,
+  OUTPUT_CLASSES,
+  SAVER,
+} from "./workflow/links.ts";
 export * from "./workflow/meta.ts";
 export * from "./workflow/models.ts";
 export * from "./workflow/normalize.ts";

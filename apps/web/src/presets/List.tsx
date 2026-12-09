@@ -2,14 +2,15 @@ import { defaultPromptPreset, defaultSamplerPreset } from "@ephemera/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useRef, useState } from "react";
-import { HeaderAction } from "@/app/Browse.tsx";
+import { HeaderAction, SectionLoadFailed } from "@/app/Browse.tsx";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { importProgress, JSON_FILE_TYPES } from "@/app/importing";
 import { KeptScroll } from "@/app/KeptScroll.tsx";
-import { SCROLL_GUTTERS, ScreenHeader } from "@/app/Screen.tsx";
-import { DropOverlay, useFileDrop } from "@/components/file-drop";
+import { InlineStatus } from "@/app/NoticeCard.tsx";
+import { SCROLL_GUTTERS, ScreenHeader, WIDE_FRAME } from "@/app/Screen.tsx";
+import { DropOverlay, FileImportInput, useFileDrop } from "@/components/file-drop";
 import { CheckIcon, ImportIcon, PlusIcon, PresetsIcon, SamplerIcon } from "@/components/icons";
-import { ImportReportLine } from "@/components/import-report";
+import { ImportedBadge, ImportReportLine } from "@/components/import-report";
 import { Button } from "@/components/ui/button";
 import { ROW_CONTENT, rowLayout } from "@/components/ui/row-layout";
 import { cn } from "@/lib/cn";
@@ -27,9 +28,6 @@ import {
   refreshPresets,
   samplerSummary,
 } from "./queries.ts";
-
-/** The list's frame, which the header shares. */
-const FRAME = "mx-auto w-full max-w-wide px-5 tablet:px-8";
 
 export function PresetsScreen() {
   const phone = useFormFactor() === "phone";
@@ -64,20 +62,8 @@ export function PresetsScreen() {
       className="relative flex min-w-0 flex-1 flex-col [timeline-scope:--thread]"
       {...dropTarget}
     >
-      <input
-        ref={picker}
-        type="file"
-        accept={JSON_FILE_TYPES}
-        multiple
-        className="hidden"
-        aria-hidden="true"
-        tabIndex={-1}
-        onChange={(event) => {
-          importFiles([...(event.currentTarget.files ?? [])]);
-          event.currentTarget.value = "";
-        }}
-      />
-      <ScreenHeader collection title="Presets" frame={FRAME} gutters={SCROLL_GUTTERS}>
+      <FileImportInput ref={picker} accept={JSON_FILE_TYPES} onFiles={importFiles} />
+      <ScreenHeader collection title="Presets" frame={WIDE_FRAME} gutters={SCROLL_GUTTERS}>
         <HeaderAction
           label="Import preset"
           text="Import"
@@ -101,12 +87,8 @@ export function PresetsScreen() {
         )}
       >
         <KeptScroll id="presets" ready={listed} />
-        <div className={cn(FRAME, "grid gap-8 pt-5 pb-12")}>
-          {importing !== null && (
-            <p role="status" className="text-note text-reed">
-              {importProgress(importing)}
-            </p>
-          )}
+        <div className={cn(WIDE_FRAME, "grid gap-8 pt-5 pb-12")}>
+          {importing !== null && <InlineStatus as="p">{importProgress(importing)}</InlineStatus>}
           {reports.map((report) => (
             <ImportReportLine
               key={report.key}
@@ -188,17 +170,15 @@ function PresetList({
       </div>
       <p className="max-w-help text-pretty text-note text-reed">{note}</p>
       {creation.failed !== null && (
-        <p role="alert" className="text-ember text-note">
+        <InlineStatus tone="error" as="p">
           Not created: {creation.failed}.
-        </p>
+        </InlineStatus>
       )}
       {presets.isError ? (
-        <div role="alert" className="grid justify-items-start gap-2">
-          <p className="text-ember text-note">These presets could not be loaded.</p>
-          <Button variant="outline" onClick={() => void presets.refetch()}>
-            Try again
-          </Button>
-        </div>
+        <SectionLoadFailed
+          message="These presets could not be loaded."
+          onRetry={() => void presets.refetch()}
+        />
       ) : (
         <ul className="grid border-rush border-t">
           {(presets.data ?? []).map((preset) => (
@@ -218,11 +198,7 @@ function PresetList({
                     >
                       {preset.name}
                     </span>
-                    {arrived.includes(preset.id) && (
-                      <span className="shrink-0 rounded-sm bg-surface-selected px-1.5 text-ink text-meta transition-opacity duration-(--duration-arrive) ease-fade starting:opacity-0">
-                        Imported
-                      </span>
-                    )}
+                    {arrived.includes(preset.id) && <ImportedBadge />}
                   </span>
                   <span className="line-clamp-2 text-note text-reed">
                     {"blocks" in preset

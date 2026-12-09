@@ -2,6 +2,7 @@ import { inflate } from "node:zlib";
 import { CREATOR_ART, type CreatorErrorCode, type NodeMetaMap } from "@ephemera/core";
 import { readBoundedJson } from "../lifetime.ts";
 import { pngChunks } from "../png.ts";
+import { OUTPUT_CLASS, REFERENCE_ONLY_CLASS } from "./allowlist.ts";
 import { requiredModels, type Workflow, type WorkflowGraph } from "./workflow.ts";
 
 /*
@@ -78,6 +79,30 @@ export const discard = async (response: Response) => {
   await response.body?.cancel().catch(() => {});
 };
 
+/** HTTP status codes that justify a bounded retry against ComfyUI / Atelier's private worker. */
+export const isTransientStatus = (status: number): boolean =>
+  status === 408 || status === 429 || (status >= 500 && status <= 599);
+
+/** Transport callbacks shared by the lease and retirement coordinators. */
+export interface ComfyTransport {
+  /** One request to the configured instance; redirects are refused, never followed. */
+  call: (
+    baseUrl: string,
+    path: string,
+    signal: AbortSignal,
+    init?:
+      | { method?: "POST" | "DELETE"; body?: unknown }
+      | { method: "PUT"; bytes: Uint8Array<ArrayBuffer> },
+  ) => Promise<Response>;
+  /** A request whose answer only needs to be a success. */
+  send: (
+    baseUrl: string,
+    path: string,
+    signal: AbortSignal,
+    init: { method: "POST" | "DELETE"; body?: unknown },
+  ) => Promise<void>;
+}
+
 /** Fails an error status without reading its body, which may echo the prompt. */
 export async function ok(response: Response): Promise<Response> {
   if (response.ok) return response;
@@ -141,9 +166,9 @@ export function privateGraph(graph: WorkflowGraph, lease?: string): WorkflowGrap
   return Object.fromEntries(
     Object.entries(graph).map(([id, node]) => [
       id,
-      node.class_type === "LoadImage"
+      node.class_type === REFERENCE_ONLY_CLASS
         ? { ...node, class_type: "AtelierLoadImage" }
-        : node.class_type === "SaveImageWebsocket" && lease !== undefined
+        : node.class_type === OUTPUT_CLASS && lease !== undefined
           ? {
               class_type: "AtelierSaveImages",
               inputs: { images: node.inputs.images, job_id: lease },

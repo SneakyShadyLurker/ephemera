@@ -1,4 +1,3 @@
-import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { USER_HEADER, usernameSchema } from "./identity.ts";
 import { errorClass, type Logger } from "./log.ts";
@@ -13,7 +12,25 @@ export type UserEnv = {
 };
 
 /** Picks what a route needs (a store) from the requester's instance. */
-export type FromUser<T> = (c: Context<UserEnv>) => T;
+export type FromUser<T> = (c: { var: { user: UserInstance } }) => T;
+
+/** One per-user in-memory map, isolated to each `UserInstance` via WeakMap (PRINCIPLES.md 2). */
+export function perUserMap<V>(): (user: UserInstance) => Map<string, V> {
+  const byUser = new WeakMap<UserInstance, Map<string, V>>();
+  return (user) => {
+    let map = byUser.get(user);
+    if (map === undefined) {
+      map = new Map();
+      byUser.set(user, map);
+    }
+    return map;
+  };
+}
+
+/** Logs a detached instance flush failure by error class only (PRINCIPLES.md 1). */
+export const logFlushError = (log: Logger) => (error: unknown) => {
+  log.error({ event: "instance.flush", errorClass: errorClass(error) });
+};
 
 /**
  * Resolves the requester's instance after the boundary admitted their
@@ -47,8 +64,7 @@ export function withUser(registry: InstanceRegistry, log: Logger) {
       left = true;
       user.leave();
     };
-    const failed = (error: unknown) =>
-      log.error({ event: "instance.flush", errorClass: errorClass(error) });
+    const failed = logFlushError(log);
 
     try {
       await next();

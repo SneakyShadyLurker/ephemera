@@ -10,14 +10,16 @@ import type { Logger } from "./log.ts";
 import type { PersonaStore } from "./persistence/store.ts";
 import {
   answerUpdate,
+  characterParam,
+  created,
   createPortraitApi,
   duplicated,
   idParam,
   invalid,
-  invalidRequest,
   jsonLimit,
   notFound,
   removed,
+  writeError,
 } from "./routes.ts";
 import type { FromUser, UserEnv } from "./user.ts";
 
@@ -50,12 +52,12 @@ export function createPersonasApi(store: FromUser<PersonaStore>, log: Logger) {
       (c) => {
         const { id, fields } = c.req.valid("json");
         // The client chooses the id, so a retried create cannot make a second persona.
-        return c.json({ id: store(c).create(fields, id) }, 201);
+        return created(c, store(c).create(fields, id));
       },
     )
     .put(
       "/bindings/:characterId",
-      zValidator("param", z.object({ characterId: z.uuid() }), invalid),
+      characterParam,
       jsonLimit,
       zValidator("json", z.strictObject({ personaId: z.uuid().nullable() }), invalid),
       (c) =>
@@ -83,8 +85,7 @@ export function createPersonasApi(store: FromUser<PersonaStore>, log: Logger) {
       try {
         return duplicated(c, store(c).duplicate(c.req.valid("param").id));
       } catch (error) {
-        if (error instanceof z.ZodError) return invalidRequest(c);
-        throw error;
+        return writeError(c, error);
       }
     });
 }
