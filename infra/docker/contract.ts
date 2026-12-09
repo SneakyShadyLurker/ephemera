@@ -16,7 +16,6 @@
  *          bun infra/docker/contract.ts container
  */
 import { z } from "zod";
-import { DEFAULT_HOST } from "../../apps/server/src/config.ts";
 
 export const PROJECT = "ephemera";
 export const SERVICE = "ephemera";
@@ -30,7 +29,7 @@ const WORKFLOWS_TARGET = "/run/workflows";
 const OPTIONAL_TARGETS = [CA_TARGET, WORKFLOWS_TARGET];
 const TMP_TARGET = "/tmp";
 const TMPFS_FLAGS = ["noexec", "nosuid", "nodev"];
-const LOOPBACK = DEFAULT_HOST;
+const LOOPBACK = "127.0.0.1";
 /** The diff lines of the mount point Docker adds for `init: true` (docker-init); nothing is written there. */
 const INIT_MOUNT_DIFF = ["C /sbin", "A /sbin/docker-init"];
 
