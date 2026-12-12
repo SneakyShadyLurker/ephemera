@@ -178,7 +178,7 @@ function DrawerContent({ className, children, render, ...props }: DrawerPrimitiv
 }
 
 /** A panel's title: a sheet's, or a docked panel's heading in the same place. */
-const PANEL_TITLE = "font-semibold text-ink text-lead";
+const PANEL_TITLE = "font-display text-ink text-heading";
 
 function DrawerTitle({ className, ...props }: DrawerPrimitive.Title.Props) {
   return (
@@ -199,7 +199,10 @@ function DrawerHeader({ className, ...props }: React.ComponentProps<"header">) {
   return (
     <header
       data-slot="drawer-header"
-      className={cn("flex h-14 shrink-0 items-center justify-between gap-2 pr-2 pl-5", className)}
+      className={cn(
+        "flex h-14 shrink-0 items-center justify-between gap-2 border-rush border-b pr-2 pl-5",
+        className,
+      )}
       {...props}
     />
   );

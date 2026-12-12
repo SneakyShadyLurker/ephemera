@@ -14,7 +14,7 @@ import { ImportedBadge, ImportReportLine } from "@/components/import-report";
 import { Button } from "@/components/ui/button";
 import { ROW_CONTENT, rowLayout } from "@/components/ui/row-layout";
 import { cn } from "@/lib/cn";
-import { GROUP_HEADING, SECTION_HEADING } from "@/sheet/fields.ts";
+import { COLLECTION_HEADING, GROUP_HEADING } from "@/sheet/fields.ts";
 import { useSettings } from "../settings/settings.ts";
 import { creations } from "../sheet/creation.ts";
 import {
@@ -87,7 +87,7 @@ export function PresetsScreen() {
         )}
       >
         <KeptScroll id="presets" ready={listed} />
-        <div className={cn(WIDE_FRAME, "grid gap-8 pt-5 pb-12")}>
+        <div className={cn(WIDE_FRAME, "grid gap-8 pt-5 pb-12 tablet:pt-8")}>
           {importing !== null && <InlineStatus as="p">{importProgress(importing)}</InlineStatus>}
           {reports.map((report) => (
             <ImportReportLine
@@ -162,8 +162,8 @@ function PresetList({
   return (
     <section aria-labelledby={headingId} className="grid content-start gap-3">
       <div className="flex h-9 items-center gap-2">
-        <span className="text-reed">{icon}</span>
-        <h2 id={headingId} className={cn(SECTION_HEADING, "flex-1")}>
+        <span className="text-dusk-line">{icon}</span>
+        <h2 id={headingId} className={cn(COLLECTION_HEADING, "flex-1")}>
           {title}
         </h2>
         {!phone && <NewPresetButton kind={kind} creation={creation} />}
@@ -186,7 +186,11 @@ function PresetList({
               <Link
                 to={kind === "prompt" ? "/presets/prompt/$id" : "/presets/sampler/$id"}
                 params={{ id: preset.id }}
-                className={cn(rowLayout("collection"), "group grid-cols-[minmax(0,1fr)_auto]")}
+                className={cn(
+                  rowLayout("collection"),
+                  "group grid-cols-[minmax(0,1fr)_auto]",
+                  preset.id === chosen && "bg-surface",
+                )}
               >
                 <span className={ROW_CONTENT}>
                   <span className="flex min-w-0 items-center gap-2">
@@ -216,7 +220,7 @@ function PresetList({
                   </span>
                   {preset.id === chosen && (
                     <span className="flex items-center gap-1 text-ink [grid-area:1/1]">
-                      <CheckIcon size={16} />
+                      <CheckIcon size={16} className="text-dusk-line" />
                       <span>{chosenLabel}</span>
                     </span>
                   )}
@@ -296,6 +300,7 @@ function NewPresetButton({
   return (
     <Button
       aria-label={`New ${kind} preset`}
+      variant={labelled ? "quiet" : "outline"}
       disabled={creation.creating}
       focusableWhenDisabled
       onClick={() => void creation.create()}

@@ -143,7 +143,7 @@ function KindChoice({ kind, onChoose }: { kind: CreatorKind; onChoose: () => voi
       </span>
       <span
         data-title=""
-        className="w-fit font-semibold text-heading text-ink tablet:mt-4 tablet:whitespace-nowrap"
+        className="w-fit font-display text-heading text-ink tablet:mt-4 tablet:whitespace-nowrap"
         style={{ viewTransitionName: kindTransition(kind) }}
       >
         {label}

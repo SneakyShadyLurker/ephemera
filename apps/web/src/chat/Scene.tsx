@@ -247,7 +247,7 @@ export function SceneView({
       className={cn("grid justify-items-start gap-2.5", enter && "surface-in")}
     >
       <div ref={plateRef} className="relative isolate w-full tablet:w-[min(100%,32rem)]">
-        <div className="relative aspect-[2/3] w-full overflow-hidden rounded-(--radius) bg-surface">
+        <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface">
           {bitmap !== undefined && (
             <ArtCanvas
               bitmap={bitmap.bitmap}

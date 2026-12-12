@@ -5,8 +5,8 @@
 <h1 align="center">Ephemera</h1>
 
 <p align="center">
-  <strong>A modern, opinionated roleplay interface where your characters stay and your conversations don't.</strong><br>
-  Bring your SillyTavern cards. Every chat vanishes when you close the tab.
+  <strong>Self-hosted roleplay chat with a private character library.</strong><br>
+  Bring your SillyTavern cards. Close the tab to clear the conversation.
 </p>
 
 <p align="center">
@@ -25,88 +25,67 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/chat.png" alt="A chat with Friday Abbams in Tokyo Night, dark: her portrait and live cast entry on the left, a streamed reply with scene, actions and dialogue on the right">
+  <img src="docs/images/opening.png" alt="An engraved writing desk beside the model picker and the option to choose a character">
 </p>
 
-Ephemera is a self-hosted roleplay chat that makes the choices for you: cards
-written for models, one formatting language, memory and story events that work
-without tuning. Your characters, personas, lorebooks and presets are saved and
-encrypted per user. Your conversations never touch a disk.
+Pick a reply model, then write the first line or choose a character. By
+default, new libraries include Friday Abbams and her portrait. In Characters,
+select her name or portrait to chat, or use the pencil to edit her card.
 
-- **Opinionated.** It ships with defaults that work, so there is little to
-  tune. Replies arrive in one consistent format of scene, actions and speech,
-  and a keeper tracks who is present and what they wear.
-- **Fully featured.** AI card creation and rework, memory, story events,
-  lorebooks, presets, SillyTavern import, pictures, themes and a phone layout,
-  all in one interface.
-- **Private by design.** Chats live in the open tab and nowhere else. What is
-  saved is encrypted per user on your own server. The browser loads nothing
-  from third parties, and the server talks only to the model upstream and image
-  backend you configure.
+Ephemera saves your library and settings encrypted per user. It keeps no
+chat transcript. **Memory is on by default.** It can save details and phrases
+from a conversation. [What stays and what vanishes](#zero-chat-retention)
+explains the difference.
 
-The screenshots show the real interface. Chats and AI Rework use real model
-output with the bundled example character, Friday Abbams.
+<p align="center">
+  <img src="docs/images/chat.png" alt="Friday Abbams’s opening message beside her portrait, with Persona and Sampler below the writing field">
+</p>
 
 ## Highlights
 
-### ✦ Create with AI
-Describe a character, a group or a whole scenario in a few words, or let it
-brainstorm ten ideas from a mood and pick one. The model writes a complete
-card, consistent with the persona you play, and paints portrait candidates
-when an image backend is connected.
+### Create with AI
+
+Describe a character, group or scenario. If you only have a mood in mind,
+choose Brainstorm and pick from ten ideas. The model writes a card for the
+persona you play. With an image backend, you can also generate portraits.
 
 <p align="center">
   <img src="docs/images/create-with-ai.png" alt="Create with AI: engraved illustrations for Subject, Multiple Subjects and Scenario, with Brainstorm below">
 </p>
 
-### ✦ AI Rework
-Tell the model what should change in an existing card. Its edits arrive as
-tracked changes, each with a reason, for you to accept or reject one by one.
-From Characters, one request reworks every card, or the ones your search and
-tags show, with the same review per card before anything is saved.
+### AI Rework
+
+Describe what should change and review each suggested edit before saving.
+You can [rework a collection](docs/AUTHORING.md#ai-rework-for-the-whole-collection)
+or filter it first. Each selected card gets its own model call, up to three
+at a time.
+
+### Memory
+
+Each character has an editable notebook and scene summaries. A new chat can
+open where the last one ended. Turn memory off to pause it for that character.
+**Forget everything** permanently deletes that character’s notebook,
+memories and next opening.
+
+### Cast register
+
+After a reply, the keeper tracks who is present, what they’re wearing and
+what they’re doing. Open a record in the cast panel to correct a detail.
+
+### Events
+
+Give the story a direction, choose which characters it applies to and set
+how often it can happen.
+
+### Phones and themes
+
+Choose light, dark or the system setting. Each of six palettes, including
+the default Tokyo Night, previews both schemes. You can create three more.
+The illustrations follow your palette and animations respect reduced motion.
 
 <p align="center">
-  <img src="docs/images/ai-rework.png" alt="AI Rework on Friday Abbams: proposed edits marked inline with reasons, and Discard and Apply controls below">
-</p>
-
-### ✦ Memory
-Characters remember. An editable notebook of where the story stands, memories
-of what happened and the next chat's opening carry over, saved encrypted as
-character data. The turns themselves are never saved. On by default, switchable
-per character.
-
-<p align="center">
-  <img src="docs/images/memory.png" alt="Friday Abbams's memory: the current situation, the opening of the next chat, relationships and facts, all written from the chat">
-</p>
-
-### ✦ Cast register
-After a completed reply, a keeper updates the cast register with each person's
-mood, outfit, position and activity. Open a record from the cast panel to read
-or correct it, so outfits, positions and names stay consistent.
-
-<p align="center">
-  <img src="docs/images/cast.png" alt="Friday Abbams's cast record open over the chat: her current activity, mood, outfit, position and personality">
-</p>
-
-### ✦ Events
-One-line story directions that fire by chance, with cooldowns and scopes, so
-scenes keep moving without you steering every turn.
-
-### ✦ Phones and themes
-Layouts built for phones, tablets and desktops, in light and dark themes and
-six palettes, Tokyo Night by default, with custom palettes of your own.
-Engraved illustrations take your palette's colours in both themes. While a
-reply is being written, light travels around the portrait's frame. On phones,
-or without a portrait, it follows the line after the character's name. Motion
-follows your system's reduced-motion preference.
-
-Here the next chat with Friday opens where the last one left off, the morning
-after.
-
-<p align="center">
-  <img src="docs/images/phone-memory-opening.png" width="300" alt="A phone in the light theme: a new chat with Friday opens on the memory's opening, the next morning at her home">
-  &nbsp;&nbsp;
-  <img src="docs/images/phone-chat.png" width="300" alt="A phone in the light theme: Friday discusses croissants and fundraiser plans, with a compact portrait header above the story">
+  <img src="docs/images/phone-chat.png" width="260" alt="Friday’s greeting on a phone in the light theme">
+  <img src="docs/images/appearance.png" width="60%" alt="Appearance settings with day and night previews for each palette">
 </p>
 
 ## Also included
@@ -114,31 +93,25 @@ after.
 - **SillyTavern import**: Character Card V2 and V3 from PNG or JSON with
   embedded lorebooks, World Info books and Chat Completion presets, with a
   report of what was kept, changed or left out
-- **Chat**: streaming, swipes, regenerate, continue, impersonate, edits with
-  undo, and a prompt inspector that shows exactly what was sent
+- **Chat**: streaming, swipes, New reply, Continue, Write for me, message
+  editing, undo and a prompt inspector with preview and last sent views
 - **Lorebooks and presets**: a lorebook library linked to any character,
   ordered prompt blocks, an Author's Note, independent sampler presets and a
   macro engine for `{{char}}`, `{{user}}` and more
 - **Pictures**: portraits and scene pictures through ComfyUI or [Atelier](https://github.com/SneakyShadyLurker/atelier-studio), with
   your own ComfyUI workflows imported in Settings or mounted on the server
-- **An example character**: one card ships with the server, Friday Abbams with
-  her portrait, so a new library has someone to talk to from the first visit
 
 ## Zero chat retention
 
-Chat messages, drafts, assembled prompts and replies live only in the open tab
-and, for one request, in server memory. Cards you keep, reworks you apply and
-character memory become saved, encrypted character data. Automated tests scan
-the browser and test server; your model provider and image backend need the
-settings in [retention rules](docs/PRINCIPLES.md#1-zero-retention), such as
-request logging off, and operators check their deployed services separately
-with the [deployment checks](docs/ARCHITECTURE.md#deployment-checks).
+Messages, drafts, assembled prompts, replies and scene pictures stay in the
+open tab between requests. Refreshing or closing it clears them. Ephemera
+processes requests in server memory. Saved cards, accepted edits, character
+memory and cast sheets belong to your encrypted library.
 
-<p align="center">
-  <img src="docs/images/what-is-kept.png" alt="Settings, What is kept: characters, personas, presets, settings, memories and cast sheets stay on the server; messages, drafts, replies, the chat's cast and scene pictures are not saved">
-</p>
-
-Settings > What is kept lists the same split inside the app.
+See **Settings > What is kept** or the [data table](docs/PRODUCT.md#what-persists-and-what-vanishes).
+Your model provider, image backend and browser may retain data independently.
+Operators should follow the [retention rules](docs/PRINCIPLES.md#1-zero-retention)
+and [deployment checks](docs/ARCHITECTURE.md#deployment-checks).
 
 ## Get started
 
@@ -154,8 +127,8 @@ Paste this into Claude Code, Codex or any assistant that can run commands:
 
 ```text
 Install Ephemera on this computer from https://github.com/SneakyShadyLurker/ephemera.
-Clone it and work in the clone. Ask for my provider and starting model ID (base URLs are
-in the README's "Model providers" table; local servers need no key). If the provider
+Clone it and work in the clone. Ask for my provider and starting model ID.
+Use the README's "Model providers" table for base URLs. If the provider
 requires a key, have me set EPHEMERA_UPSTREAM_API_KEY privately in the launch
 environment. Run ./ephemera setup --yes --upstream '<base URL>' --model '<model ID>'
 (.\ephemera.cmd on Windows). Use the provider's listed model ID and resolve any setup
@@ -223,14 +196,16 @@ in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#deployment).
 
 ### Development
 
-If setup started the local server, stop it with the launcher (`./ephemera stop`
-in a Unix clone) first to free the API port. Development uses the `dev` library
-unless you set `EPHEMERA_DEV_USER`. `bun run dev` serves the app with live
-reload at `http://localhost:5173`
-from the same `.env`. `bun run check` runs typecheck, lint, unit tests and
-the persistence audit; `bun run test:e2e` runs the Playwright flows and
-retention scans in Chromium, which `bun run e2e:browsers` installs once and
-again after a Playwright update.
+Stop any launcher server in the clone to free the API port. Set
+`EPHEMERA_ORIGIN=http://localhost:5173` for development, run `bun run dev`
+and open that exact address. Vite uses the root `.env` and the `dev` library
+unless you set `EPHEMERA_DEV_USER`. The [local gateway](docs/ARCHITECTURE.md#local-gateway)
+sets its own origin at runtime. Keep any shared proxy’s origin separate.
+
+Run `bun run check` before merging. Install Chromium with
+`bun run e2e:browsers` once and after Playwright upgrades. Use
+`bun run test:e2e` for the full browser suite or
+[`bun run test:affected`](docs/ARCHITECTURE.md#affected-tests) for a change.
 
 ## Model providers
 
@@ -246,26 +221,28 @@ EPHEMERA_DEFAULT_MODEL=vendor/model  # optional: the model new libraries start w
 
 After an edit, run `./ephemera restart` for a launcher install or recreate the
 container using the [deploy checklist](docs/ARCHITECTURE.md#deploy-checklist).
-The model list comes from the provider's `/models`, and the app's text-model
-pickers also accept an unlisted model ID. Setup checks the provider's plain
-model list, without generating a reply. If your server is offline, choose Use it
-anyway, or pass `--no-check` with `--model` for noninteractive setup. Where the
-provider reports a model's context window, reasoning levels or image input,
-Ephemera uses them; where it does not, set the window in Settings > Model setup,
-under Context, before chatting with that model.
+Setup checks the provider’s `/models` list without generating a reply.
+If the provider is offline, choose Use it anyway or pass `--no-check` with
+`--model` for noninteractive setup. In the app, type an unlisted model ID
+directly into the picker. Catalog metadata varies by server and model. If
+the context window is missing, set it in **Settings > Model setup > Context**
+before chatting. See [Models](docs/PRODUCT.md#models) for limits and overrides.
 
-| Provider | Base URL | Key | Context windows reported |
-|---|---|---|---|
-| OpenRouter | `https://openrouter.ai/api/v1` | Required | Yes |
-| DeepSeek | `https://api.deepseek.com` | Required | Yes |
-| Groq | `https://api.groq.com/openai/v1` | Required | Yes |
-| Mistral | `https://api.mistral.ai/v1` | Required | Yes |
-| Together AI | `https://api.together.ai/v1` | Required | Yes |
-| vLLM | `http://<host>:8000/v1` | Only if started with one | Yes |
-| llama.cpp server | `http://<host>:8080/v1` | Only if started with one | No |
-| Ollama | `http://<host>:11434/v1` | None | No |
-| LM Studio | `http://<host>:1234/v1` | Only if enabled | No |
-| CLIProxyAPI | `http://<host>:8317/v1` | One of its client keys | Yes |
+The setup wizard offers these presets. Optional keys depend on how you run
+the server.
+
+| Provider | Base URL | Key in setup |
+|---|---|---|
+| OpenRouter | `https://openrouter.ai/api/v1` | Required |
+| DeepSeek | `https://api.deepseek.com` | Required |
+| Groq | `https://api.groq.com/openai/v1` | Required |
+| Mistral | `https://api.mistral.ai/v1` | Required |
+| Together AI | `https://api.together.ai/v1` | Required |
+| Ollama | `http://<host>:11434/v1` | Optional |
+| LM Studio | `http://<host>:1234/v1` | Optional |
+| vLLM | `http://<host>:8000/v1` | Optional |
+| llama.cpp server | `http://<host>:8080/v1` | Optional |
+| CLIProxyAPI | `http://<host>:8317/v1` | Required |
 
 Chats send `prompt_cache_key` and `x-session-affinity` unless
 `EPHEMERA_UPSTREAM_SESSION_CACHE=off`. A 400 or 422 naming a refused cache key,
@@ -279,23 +256,14 @@ provider's port and API path.
 
 ## Sister project: Atelier
 
-**[Atelier](https://github.com/SneakyShadyLurker/atelier-studio)** is a
-self-hosted image and video studio from the same author, also AGPL and built
-on Bun. One prompt box reaches cloud, bring-your-own-key and local ComfyUI
-models, and your images stay yours.
-
-The two apps run independently and work well together:
-
-- **Pictures in chat**: Ephemera can use Atelier as its image backend for
-  portraits and scene pictures.
-- **Image to card**: an optional action on a finished Atelier image sends it
-  to Ephemera, which writes a character card from it.
-
-Neither app needs the other.
+[Atelier](https://github.com/SneakyShadyLurker/atelier-studio) is an optional,
+self-hosted image and video studio. It can supply portraits and scene pictures.
+Sending a finished image from Atelier to Ephemera creates and saves a character
+card with that portrait.
 
 ## Documentation
 
-[Product](docs/PRODUCT.md) · [Principles](docs/PRINCIPLES.md) ·
+[Browse by task](docs/README.md) · [Product](docs/PRODUCT.md) · [Principles](docs/PRINCIPLES.md) ·
 [Architecture](docs/ARCHITECTURE.md)
 
 ## License

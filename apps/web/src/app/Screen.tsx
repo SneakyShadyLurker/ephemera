@@ -43,7 +43,8 @@ export const SCROLL_GUTTERS = "tablet:[scrollbar-gutter:stable_both-edges]";
 export const SCROLL_GUTTER_END = "tablet:[scrollbar-gutter:stable]";
 
 /** Galleries: the window filled up to a generous cap, with gutters that grow with it. */
-export const BROWSE_BODY = "@container grid grid-cols-[minmax(0,1fr)] gap-5 pt-2 pb-10 tablet:pt-3";
+export const BROWSE_BODY =
+  "@container grid grid-cols-[minmax(0,1fr)] gap-5 pt-3 pb-10 tablet:gap-7 tablet:pt-6";
 export const BROWSE_FRAME = "mx-auto w-full max-w-browse px-4 tablet:px-[clamp(1rem,3vw,4rem)]";
 /**
  * A gallery's cards inside `BROWSE_FRAME` as an `@container`: as many columns
@@ -68,7 +69,8 @@ export const SETTINGS_FRAME =
 
 /**
  * A screen's 56px header row. On phones it starts with the navigation button,
- * the dripping mark, which quickens while a reply is written; the hairline appears only once content scrolls beneath it.
+ * the dripping mark, which quickens while a reply is written. The hairline
+ * gains contrast as content scrolls beneath it.
  */
 export function ScreenHeader({
   title,
@@ -136,15 +138,26 @@ export function ScreenHeader({
           "min-w-0 flex-1 truncate text-ink tablet:px-0",
           phone && collection && "overflow-visible text-clip",
           lead || back ? "pr-2 pl-1" : "px-2",
-          // A display step above the navigation's labels, one size on every screen.
-          story ? "font-[450] font-story text-heading" : "font-semibold text-heading",
+          story
+            ? "font-[450] font-story text-heading"
+            : "font-display font-normal text-band desktop:text-title-phone",
           yieldsTitle &&
             "transition-opacity duration-(--duration-quick) ease-fade [[data-name-shown]_&]:opacity-0",
         )}
       >
         {title}
       </HeaderTitle>
-      {!(phone && collection) && <HeaderActions>{children}</HeaderActions>}
+      {!(phone && collection) && (
+        <HeaderActions
+          className={
+            collection
+              ? "tablet:max-[52rem]:[&>button]:px-2 tablet:max-[52rem]:[&>button]:gap-1 tablet:max-[48rem]:[&>button>svg]:hidden"
+              : undefined
+          }
+        >
+          {children}
+        </HeaderActions>
+      )}
     </HeaderFrame>
   );
 }

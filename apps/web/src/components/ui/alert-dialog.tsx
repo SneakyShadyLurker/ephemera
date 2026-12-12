@@ -46,7 +46,7 @@ function AlertDialogContent({
         {...(finalFocus === undefined ? {} : { finalFocus })}
         className={cn(DIALOG_SURFACE, "overflow-y-auto p-6 [--dialog-width:26rem]")}
       >
-        <AlertDialogPrimitive.Title className="font-semibold text-heading text-ink">
+        <AlertDialogPrimitive.Title className="text-balance font-display text-band text-ink">
           {title}
         </AlertDialogPrimitive.Title>
         <AlertDialogPrimitive.Description className="mt-2 text-pretty text-lead text-reed">

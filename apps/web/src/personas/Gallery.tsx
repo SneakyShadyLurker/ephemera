@@ -53,13 +53,16 @@ export function PersonasScreen() {
           <span className="flex items-baseline gap-2">
             Personas
             {list.length > 0 && (
-              <span className="font-normal text-meta text-reed tabular-nums">{list.length}</span>
+              <span className="self-center rounded-full bg-surface-selected px-2 py-0.5 font-sans font-medium text-meta text-reed tabular-nums">
+                {list.length}
+              </span>
             )}
           </span>
         }
       >
         <HeaderAction
           label="New persona"
+          variant={empty ? "quiet" : "primary"}
           text="New"
           labelledOnPhone
           icon={PlusIcon}

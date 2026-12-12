@@ -13,7 +13,15 @@ import { NoticeCard, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { PalettePicker } from "@/app/PalettePicker.tsx";
 import { SCROLL_GUTTERS, ScreenHeader, SETTINGS_FRAME } from "@/app/Screen.tsx";
 import { ThemeSwitch } from "@/app/ThemeSwitch.tsx";
-import { NextIcon } from "@/components/icons";
+import {
+  ChatIcon,
+  InfoIcon,
+  MemoryIcon,
+  NextIcon,
+  SceneIcon,
+  SettingsIcon,
+  SunIcon,
+} from "@/components/icons";
 import { ModelSelect } from "@/components/model-select";
 import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button } from "@/components/ui/button";
@@ -24,7 +32,7 @@ import { SwitchField } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { cn } from "@/lib/cn";
 import { formatCount, sentence } from "@/lib/text";
-import { FIELD_LABEL, SECTION_HEADING } from "@/sheet/fields.ts";
+import { SECTION_HEADING } from "@/sheet/fields.ts";
 import { useModelOptions } from "../api.ts";
 import { usePaletteDraft } from "../palettes/draft.ts";
 import { PersonaOptions } from "../personas/PersonaSelect.tsx";
@@ -53,6 +61,20 @@ import { WindowNote } from "./WindowNote.tsx";
 import { SectionLink, useSectionNavigation } from "./window-link.tsx";
 
 const NO_DEFAULT = "none";
+
+const SECTION_ICONS = {
+  appearance: SunIcon,
+  chat: ChatIcon,
+  setup: SettingsIcon,
+  memory: MemoryIcon,
+  pictures: SceneIcon,
+  kept: InfoIcon,
+} as const;
+
+function SectionIcon({ section }: { section: Section }) {
+  const Icon = SECTION_ICONS[section];
+  return <Icon size={16} className="shrink-0 text-reed" />;
+}
 
 /**
  * Settings kept on the server, in six categories (`sections.ts`): an index
@@ -133,10 +155,13 @@ export function SettingsScreen({
                         else rows.current.set(section, element);
                       }}
                       section={section}
-                      className="press grid min-h-14 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-3"
+                      className="press grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 py-4"
                     >
+                      <SectionIcon section={section} />
                       <span className="grid gap-0.5">
-                        <span className={FIELD_LABEL}>{SECTION_TEXT[section].label}</span>
+                        <span className="font-medium text-ink text-lead">
+                          {SECTION_TEXT[section].label}
+                        </span>
                         <span className={HINT}>{SECTION_TEXT[section].purpose}</span>
                       </span>
                       <NextIcon size={16} className="text-reed" />
@@ -167,6 +192,7 @@ export function SettingsScreen({
             >
               {SECTIONS.map((section) => (
                 <TabsTab key={section} value={section}>
+                  <SectionIcon section={section} />
                   {SECTION_TEXT[section].label}
                 </TabsTab>
               ))}
@@ -249,14 +275,10 @@ function Panel({
   children: ReactNode;
 }) {
   return (
-    <TabsPanel
-      value={section}
-      keepMounted
-      className="grid min-w-0 gap-8 tablet:col-start-2 tablet:gap-10"
-    >
+    <TabsPanel value={section} keepMounted className="grid min-w-0 gap-8 tablet:col-start-2">
       {/* On phones the header names the category; with no lead, the head leaves the flow. */}
       <div className={cn("grid gap-1", phone && lead === undefined && "sr-only")}>
-        <h2 className={cn("font-semibold text-heading text-ink", phone && "sr-only")}>
+        <h2 className={cn("font-display text-ink text-title", phone && "sr-only")}>
           {SECTION_TEXT[section].label}
         </h2>
         {lead !== undefined && <p className={HINT}>{lead}</p>}

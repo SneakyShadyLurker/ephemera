@@ -190,26 +190,46 @@ export function ModelNotice({ composer }: { composer: RefObject<HTMLTextAreaElem
  */
 export function ModelStep({ composer }: { composer: RefObject<HTMLTextAreaElement | null> }) {
   const { blocker, settling } = useModelBlocker();
-  const { shown, picker } = useModelChoice(
+  const { model, shown, picker } = useModelChoice(
     composer,
     blocker === "model" ? "model" : null,
     settling,
   );
   return (
-    <NoticeSlot data-model-notice="" value={shown === null ? null : { picker }}>
-      {(notice) => (
-        <div role="status" className="grid max-w-empty justify-items-start gap-3 pb-8">
-          <div className="grid gap-1">
-            <p className="font-medium text-ink text-lead">{MODEL_STEP.title}</p>
-            <p id={MODEL_NOTICE_BODY} className="text-pretty text-note text-reed">
-              {MODEL_STEP.body(undefined)}
-            </p>
+    <div className="group/step grid min-w-0 grid-cols-[minmax(0,1fr)] items-end">
+      <NoticeSlot
+        className="[grid-area:1/1]"
+        data-model-notice=""
+        value={shown === null ? null : { picker }}
+      >
+        {(notice) => (
+          <div role="status" className="grid min-w-0 gap-3 pb-4 tablet:gap-4 tablet:pb-6">
+            <div className="grid gap-2">
+              <p className="font-display text-band text-ink desktop:text-title-phone">
+                {MODEL_STEP.title}
+              </p>
+              <p id={MODEL_NOTICE_BODY} className="text-pretty text-note text-reed">
+                {MODEL_STEP.body(undefined)}
+              </p>
+            </div>
+            <div
+              data-notice-actions=""
+              className="grid min-w-0 [&>button]:h-11 [&>button]:w-full [&>button]:border-dusk-line [&>button]:text-ink"
+            >
+              {notice.picker}
+            </div>
           </div>
-          <div data-notice-actions="" className={ACTIONS}>
-            {notice.picker}
-          </div>
+        )}
+      </NoticeSlot>
+      {/* Keep the model name out of the fading notice until the panel actually leaves. */}
+      {shown === null && model !== null && (
+        <div className="grid min-w-0 gap-1 pb-4 text-reed text-ui [grid-area:1/1] tablet:pb-6 fade-quick group-has-[[data-model-notice]]/step:hidden">
+          <span>Chat model</span>
+          <span className="truncate font-medium text-heading text-ink" title={model}>
+            {model}
+          </span>
         </div>
       )}
-    </NoticeSlot>
+    </div>
   );
 }

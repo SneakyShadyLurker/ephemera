@@ -1,0 +1,167 @@
+# Web interface
+
+## Presentation
+
+Paths here are relative to `apps/web/src`. See [design principles](PRINCIPLES.md#4-a-premium-calm-experience)
+for reading width, scaling and accessibility.
+
+- **Theme.** `styles.css` defines each palette as `light-dark()` pairs. Tokyo
+  Night comes first on `:root`. `data-palette` selects colours and
+  `color-scheme` chooses light or dark. Each half of a landscape in
+  `app/PalettePicker.tsx` scopes both attributes locally because the built
+  CSS resolves tokens where declared. Core’s `customPaletteCss` supplies
+  both the server stylesheet and live preview. `CONTRAST_FLOORS` drives
+  built-in tests and custom warnings.
+- **Type and art.** Marcellus covers the wordmark, screen and section
+  titles. Story headings and prose use Atkinson. Interface text uses Geist.
+  The crescent in `../brand` has a small cut in `../public` and `MarkIcon`.
+  `components/illustration.tsx` uses day and night WebP luminance masks
+  with palette fills. Only the active scheme loads. `components/Frontispiece.tsx`
+  adds a decorative, noninteractive SVG around the writing desk and
+  illustrated empty states. Compact search misses omit art.
+- **Atmosphere.** Optional portrait tint also follows the creator’s selection.
+  Sample a 24 × 36 canvas, cache by portrait version in the tab and derive
+  a chroma-weighted OKLab hue from colourful midtones. Below 8% colourful
+  pixels, skip tint. Mix surfaces in OKLCH at fixed lightness, up to 10%
+  light or 14% dark scaled by squared hue agreement. Neutral surfaces below
+  0.002 chroma take the portrait hue. Animate `--tint-mix` on the root.
+- **Layout.** The form-factor hook reads tablet, desktop and dock breakpoints
+  from the theme. Session also needs room for the story, rail, dock and insets.
+  Use container, radius, layer, type and icon tokens. Keep the shared
+  `:focus-visible` outline inset where clipping requires it. `app/Header.tsx`
+  shares screen and sheet frames. `components/ui/editor-shell.tsx` keeps
+  footer actions above the safe area outside the scroller. Phone editors,
+  Events and Rework use Base UI virtual keyboard handling. `row-layout.ts`
+  separates row actions. `app/NoticeCard.tsx` supplies `InlineStatus`.
+- **Motion.** Read CSS timing via `app/motion-tokens.ts`. Base UI owns popup
+  presence. Closing surfaces become inert immediately. Drawers close on
+  `--duration-panel-out`, fading only under reduced motion. Measured
+  Collapsible panels resize Session. Native details use `interpolate-size`
+  and discrete `content-visibility`. `NoticeSlot`, Rework docks and Events
+  Undo retain outgoing content with `AnimatePresence` and `useIsPresent`.
+  Reduced motion holds size through the fade. Keep domain timers independent.
+  `NoticeSlot` loads `domAnimation` synchronously. Drag and layout use lazy
+  `domMax`. Avoid `popLayout` and Motion view helpers that inject style tags.
+- **Transitions.** Gallery order and tag changes use typed React transitions.
+  Search applies immediately. Creation and portrait viewing start native
+  transitions manually (`creator-complete`, `portrait-viewer`). Only the
+  portrait is named in the latter. Touch swipes hold height through layout.
+  Greeting and prompt reorders apply immediately with layout animation.
+  Observe sheet titles with `IntersectionObserver` and a timed transition.
+  Avoid scroll-linked title transitions that can rest half faded.
+- **Story markup.** Parse only text directives. Allow core’s `HIGHLIGHT_TONES`
+  as `data-tone` and `:thought[words]` as `data-voice="thought"`. Restore
+  unknown directives literally. During streaming, remend closes open marks
+  and `opensCue` withholds partial cues. After sanitization, rehype uses
+  `splitCue` and marks quoted speech and character lines. Streamdown tags
+  new words for CSS fades.
+- **Activity.** Lamplight in `styles.css` drives the SVG rim (path length
+  100), hairline and crescent. The Web Animations API changes the drip’s
+  speed in place and closes or fades the rim (`components/lamplight.tsx`).
+
+## Editor arrival and navigation
+
+`sheet/fields.ts` owns boxed, single-line, compact, title, request and open
+prose faces, their shared focus treatment, review passages and heading and
+label roles. A text limit counts characters (code points, core's
+`textLength`), the unit the schemas count. `charLimit` (`lib/text.ts`) sets
+native `maxLength` to the code-point limit plus one UTF-16 unit for each
+surrogate pair already in the field, and fits an
+edit past the limit by cutting what the edit put in, before the field's own
+`onChange` reads it; the field wrappers and every bounded input use it. `sheet/FieldFeedback.tsx` gives authoring fields their own save
+state through the sheet's context; an edited field keeps its Saved note
+while another is edited. `sheet/InlineSave.tsx` renders local save feedback,
+delaying the pending word for fast saves. `sheet/ProseField.tsx` owns the
+open prose edit cue and Enter or blur to finish, with Done on touch; memory
+uses it and flushes the notebook on blur.
+
+Shared sheet headers show save status below the title on phones and beside
+the actions on wider screens. A phone save failure replaces the title;
+only one save-status subtree and failure announcement renders at a time.
+During a locked Rework, saved card state reads Card unchanged without a
+check or announcement; pending saves and failures retain precedence.
+
+`app/Navigation.tsx` groups Chat, collections and Settings. Compact rails
+retain labels. Phones open a sheet with theme and Appearance controls.
+Collection headers keep a labelled toolbar below the title on phones and
+hide redundant button icons on narrow tablets. `app/Browse.tsx` spans the
+portrait and name with one Chat button. Its decorative cue shares the
+portrait grid row and passes clicks through. Edit has a separate target.
+Persona tiles link to their sheets. Find matches every query word across
+the searched fields, ignoring case and accents. Name sorting uses locale
+and numeric order with exact spelling as the tiebreaker (`lib/find.ts`).
+
+`chat/EventsSheet.tsx` shares `events/EventsSection.tsx` with Lorebooks.
+Delete event and Remove from cast use the borderless `remove` role. Reserve
+bordered danger buttons for irreversible actions. `MemorySwitch` serves
+both sheet and Memory. `memory/Sections.tsx` resolves target refs after menu
+close, including after a notebook revision remount. Focus the labelled
+group or heading without entering edit mode. See [Memory](PRODUCT.md#memory)
+for menu eligibility.
+
+The seven editor routes for characters, personas, prompt and sampler presets,
+library lorebooks, character lorebooks and memory load existing records before
+navigation commits. Their routes set `preloadStaleTime: 0`; blocking loaders use
+`queryClient.query` with `staleTime: 0`. Memory awaits character and memory reads
+in parallel. Mounted observers use `staleTime: Infinity` and
+`refetchOnMount: false`, with focus and reconnect refetches set to `"always"`;
+invalidation also refreshes them. A failed background refresh preserves the
+loaded editor and its unsaved edits. The characters, personas and library
+list routes await their lists the same way (`queryClient.query` with
+`staleTime: "static"` and no retries), so a list screen arrives with its
+cards and a failure renders at once, where the screen's own query retries.
+
+The current page stays visible while a destination loads, with a delayed
+pending edge for a lasting wait. Outgoing editor controls become inert while
+Back remains available. A new character or persona starts locally; its first
+save keeps the mounted editor under its logical saved pathname, so replacing
+`/new` with the created id preserves typing and focus. Search-only book entry
+navigation stays local and does not fetch the book again.
+
+## Chat layout
+
+`chat/frame.ts` aligns header, notices, thread and composer. The maximum
+width sums the portrait column, gap, prose measure and insets in `styles.css`.
+`chat/Thread.tsx` places the desk beside the invitation from 44rem of story
+width. `ModelStep` and `ModelNotice` share a picker and focus handoff. The
+first-run step reserves height and hides the chosen model until the outgoing
+notice unmounts. `Composer` owns the message field, Write for me, the
+Send/Stop slot and the fixed Persona/Sampler row (`ChatChoices`).
+
+The chat title yields while at least half of a character name remains
+readable below the story's 0.75rem top-edge fade, stuck or not; `Thread`
+observes the name text against its scroller and sets `data-name-shown`.
+The latest reply owns the portrait and Cast on every
+screen, including while waiting for text; moving them there does not replay
+their entrance. Focus on the portrait or its viewer holds that placement
+until focus leaves. On phones, the in-reply Cast stack measures the portrait
+column before paint and fits names around a shared action row and a reserved
+status line. Once all present names fit, a single away woman's name is used
+only when its full phrase fits two note lines beside retry and Undo;
+otherwise the tail keeps its count. Removal, retry and keeper feedback use
+those slots without growing the group; the full roster remains reachable.
+Reply actions sit below the prose inside the turn,
+ahead of scene pictures, with a reserved row while streaming. New reply,
+Continue and More lead the alternate pager, keeping their positions when
+the first alternate arrives. Pager endpoints retain keyboard focus; after
+a keyboard New reply, focus returns there only if no newer input or focus
+owner has taken over. On phones, Latest has a reserved row during a chat.
+It floats over the phone welcome screen and all tablet and desktop views.
+`Conversation` coordinates native anchoring with the existing scroll library:
+while following, layout changes keep the tail in view; an upward escape
+restores native history anchoring and survives content or viewport resizing.
+Latest or sending explicitly rejoins, adopting the current scroll origin so
+an already-queued adjustment does not masquerade as a new escape.
+Latest visibility uses the physical scroll gap independently of follow
+intent. `chat/deletion-view.tsx` keeps a transient bookmark in the mounted
+thread around the existing delete and Undo mutations. Successful Undo
+restores the tail or reading offset, respects newer upward input or an
+explicit rejoin, and returns focus only when Undo owned it. A refused Undo
+keeps the bookmark and leaves scroll and focus alone; the bookmark is never
+stored with the chat.
+`portraits/Portrait.tsx` holds the decoded image through replacement and
+sign-in renewal. `portraits/fit.ts` measures the leaf before first paint and
+on size, density or zoom changes, upgrading from thumbnail to medium when
+needed (including non-2:3 art) and never trading back down. Gallery tiles load
+lazily and chat portraits eagerly. See the [Images row](ARCHITECTURE.md#stack)
+for rendition sizes.

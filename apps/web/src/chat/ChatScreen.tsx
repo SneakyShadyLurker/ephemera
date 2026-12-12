@@ -169,7 +169,7 @@ function ChatHeader({
             <Tooltip label="Session" shortcut="Ctrl ." side="bottom">
               <Button
                 ref={sessionToggle}
-                className="gap-1 px-2 touch:px-2"
+                className="gap-1 border-rush bg-surface px-2 text-ink aria-pressed:border-dusk-line aria-pressed:bg-surface-selected touch:px-2"
                 aria-label="Session"
                 aria-pressed={sessionOpen}
                 onClick={toggleSession}
@@ -202,7 +202,7 @@ function ChatHeader({
                 icon={SessionIcon}
                 aria-pressed={sessionOpen}
                 onClick={toggleSession}
-                className="aria-pressed:bg-surface-selected aria-pressed:text-ink"
+                className="border-rush bg-surface text-ink aria-pressed:border-dusk-line aria-pressed:bg-surface-selected"
               />
             </Tooltip>
           </>

@@ -8,7 +8,7 @@ import {
 } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { uiStore, useUi } from "@/app/ui.ts";
-import { InspectIcon, StopIcon, WriteForMeIcon } from "@/components/icons";
+import { InspectIcon, SendIcon, StopIcon, WriteForMeIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
@@ -16,7 +16,6 @@ import { isComposing } from "@/lib/keys.ts";
 import { UPSTREAM_NOTE } from "@/lib/text";
 import { useContextWindow } from "../api.ts";
 import { currentSettings, useSettings } from "../settings/settings.ts";
-import { FOCUS_WITHIN } from "../sheet/fields.ts";
 import { useSignedIn } from "../signin/hooks.ts";
 import { signIn } from "../signin/signin.ts";
 import { ChatChoices } from "./ChatChoices.tsx";
@@ -235,79 +234,79 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
             The prompt inspector didn't load; a reload brings it back and ends the chat.
           </InlineStatus>
         )}
-        <div
-          className={cn(
-            "flex min-w-0 items-end gap-1 rounded-xl border border-control-edge bg-surface py-1.5 pr-1.5 pl-1.5",
-            FOCUS_WITHIN,
-          )}
-        >
-          {impersonating ? (
-            // Read-only while the model writes it, with the caret every stream carries.
-            <div
-              aria-live="off"
-              className="caret-after max-h-[min(12rem,28dvh)] min-h-9 flex-1 self-center overflow-y-auto py-1.5 pl-2.5 text-ink text-turn whitespace-pre-wrap break-words touch:py-2.5"
-            >
-              <p>{draft}</p>
-            </div>
-          ) : (
-            <textarea
-              data-composer=""
-              data-skip-target=""
-              ref={field}
-              aria-label="Message"
-              aria-describedby={describedBy}
-              placeholder={placeholder}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={onKeyDown}
-              autoComplete="off"
-              rows={1}
-              className={cn(
-                "max-h-[min(12rem,28dvh)] min-h-9 min-w-0 flex-1 resize-none self-center bg-transparent py-1.5 pl-2.5 text-ink text-turn placeholder:text-reed focus-visible:outline-none touch:min-h-11 touch:py-2.5",
-                // Empty, one line: long names in the placeholder never grow the composer.
-                draft === ""
-                  ? "[field-sizing:fixed] placeholder:truncate"
-                  : "[field-sizing:content]",
-              )}
-            />
-          )}
-          {!generating && (
-            <Tooltip
-              label={draft === "" ? "Write for me" : "Write for me works on an empty draft"}
-              side="top"
-            >
-              <Button
-                size="icon"
-                aria-label="Write for me"
-                disabled={!sendable || draft !== ""}
-                onClick={() => void impersonate()}
+        {/* An inset outline leaves the message row aligned with the story. */}
+        <div className="grid min-w-0 rounded-xl bg-surface shadow-leaf outline-1 -outline-offset-1 outline-control-edge transition-[outline-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:shadow-focus focus-within:outline-dusk-line">
+          <div className="flex min-w-0 items-end gap-1 p-2">
+            {impersonating ? (
+              // Read-only while the model writes it, with the caret every stream carries.
+              <div
+                aria-live="off"
+                className="caret-after max-h-[min(12rem,28dvh)] min-h-9 flex-1 self-center overflow-y-auto py-1.5 pl-2.5 text-ink text-turn whitespace-pre-wrap break-words touch:py-2.5"
               >
-                <WriteForMeIcon />
-              </Button>
-            </Tooltip>
-          )}
-          {/* One slot: Send, or Stop while anything is written. */}
-          <div className="grid w-20 shrink-0 *:col-start-1 *:row-start-1 *:*:w-full tablet:w-24">
-            {generating ? (
-              <span key="stop" className={SWAP}>
-                <StopButton onStop={stop} {...trackFocus} />
-              </span>
+                <p>{draft}</p>
+              </div>
             ) : (
-              <span key="send" className={SWAP}>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  disabled={!canSend}
-                  aria-describedby={describedBy}
-                  {...trackFocus}
-                >
-                  Send
-                </Button>
-              </span>
+              <textarea
+                data-composer=""
+                data-skip-target=""
+                ref={field}
+                aria-label="Message"
+                aria-describedby={describedBy}
+                placeholder={placeholder}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={onKeyDown}
+                autoComplete="off"
+                rows={1}
+                className={cn(
+                  "max-h-[min(12rem,28dvh)] min-h-9 min-w-0 flex-1 resize-none self-center bg-transparent py-1.5 pl-2.5 text-ink text-turn placeholder:text-reed focus-visible:outline-none touch:min-h-11 touch:py-2.5",
+                  // Empty, one line: long names in the placeholder never grow the composer.
+                  draft === ""
+                    ? "[field-sizing:fixed] placeholder:truncate"
+                    : "[field-sizing:content]",
+                )}
+              />
             )}
+            {!generating && (
+              <Tooltip
+                label={draft === "" ? "Write for me" : "Write for me works on an empty draft"}
+                side="top"
+              >
+                <Button
+                  size="icon"
+                  aria-label="Write for me"
+                  disabled={!sendable || draft !== ""}
+                  onClick={() => void impersonate()}
+                >
+                  <WriteForMeIcon />
+                </Button>
+              </Tooltip>
+            )}
+            {/* One slot: Send, or Stop while anything is written. */}
+            <div className="grid w-20 shrink-0 *:col-start-1 *:row-start-1 *:*:w-full tablet:w-24">
+              {generating ? (
+                <span key="stop" className={SWAP}>
+                  <StopButton onStop={stop} {...trackFocus} />
+                </span>
+              ) : (
+                <span key="send" className={SWAP}>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    className="gap-1.5 px-2 disabled:bg-surface-selected disabled:text-reed data-disabled:bg-surface-selected data-disabled:text-reed touch:px-2"
+                    disabled={!canSend}
+                    aria-describedby={describedBy}
+                    {...trackFocus}
+                  >
+                    Send
+                    <SendIcon size={16} />
+                  </Button>
+                </span>
+              )}
+            </div>
           </div>
+          <ChatChoices />
         </div>
-        <ChatChoices />
       </div>
     </form>
   );

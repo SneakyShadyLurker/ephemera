@@ -69,6 +69,7 @@ export function Presence({
           name={character.name}
           version={character.portrait}
           size={size}
+          className="shadow-leaf"
           // The chat's one portrait: there whenever the story is scrolled back to it.
           lazy={false}
         />

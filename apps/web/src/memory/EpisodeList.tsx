@@ -105,7 +105,7 @@ function BookEntry({
           <Unfold show={open} id={membersId}>
             <ol
               className={cn(
-                "mt-1 grid grid-cols-[minmax(0,1fr)] border-rush border-l",
+                "mt-1 grid grid-cols-[minmax(0,1fr)] border-dusk-line/50 border-l",
                 depth < 1 ? "ml-3 pl-4" : "ml-3 pl-4 max-tablet:ml-0 max-tablet:pl-3",
               )}
             >
@@ -151,7 +151,7 @@ function EpisodeRow({
             // biome-ignore lint/suspicious/noArrayIndexKey: a model may repeat a cue; the list never reorders.
             key={`${at}:${cue}`}
             // The row's one column holds it: a long cue truncates at the row's width instead of widening it.
-            className="min-w-0 max-w-full truncate rounded-xs border border-rush px-1.5 text-meta text-reed"
+            className="min-w-0 max-w-full truncate rounded-full bg-surface-selected px-2 py-0.5 text-meta text-reed"
           >
             {cue}
           </span>

@@ -2,7 +2,7 @@ import { cn } from "@/lib/cn";
 
 /** Layout sits above `row`, which owns interaction and inset keyboard focus. */
 const LAYOUT = {
-  collection: "min-h-16 gap-x-4 gap-y-1 px-1 py-2.5 touch:min-h-16",
+  collection: "min-h-16 gap-x-4 gap-y-1 px-2 py-3 tablet:px-3",
   entry: "min-h-14 gap-x-3 gap-y-1 px-3 py-3 touch:min-h-16",
   diagnostic: "min-h-12 gap-x-3 gap-y-1 px-1 py-2 touch:min-h-14",
 } as const;

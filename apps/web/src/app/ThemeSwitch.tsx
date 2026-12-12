@@ -44,8 +44,13 @@ export function ThemeSwitch({
       >
         {OPTIONS.map(({ value, label, Icon }) =>
           labelled ? (
-            <ToggleGroupItem key={value} value={value} labelled>
-              <Icon size={16} />
+            <ToggleGroupItem
+              key={value}
+              value={value}
+              labelled
+              className="whitespace-nowrap max-[24rem]:px-2"
+            >
+              <Icon size={16} className="shrink-0 max-[24rem]:hidden" />
               {label}
             </ToggleGroupItem>
           ) : (

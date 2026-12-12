@@ -995,7 +995,7 @@ test("collection actions share the phone toolbar below the full gallery title", 
   await createCharacterViaApi(page.request, uniqueName("Once"));
   const header = page.locator("main header");
   const body = page.locator("main [data-skip-target]");
-  for (const width of [390, 820]) {
+  for (const width of [320, 390, 820]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto("/characters");
     await expect(page.getByRole("list", { name: "Characters" })).toBeVisible();
@@ -1009,6 +1009,14 @@ test("collection actions share the phone toolbar below the full gallery title", 
       const title = await header.getByRole("heading", { level: 1 }).boundingBox();
       const row = await toolbar.boundingBox();
       expect(row?.y).toBeGreaterThanOrEqual((title?.y ?? 0) + (title?.height ?? 0));
+      for (const action of await toolbar.getByRole("button").all()) {
+        const box = await action.boundingBox();
+        if (!box) throw new Error("Missing collection action");
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height).toBeLessThanOrEqual(844);
+      }
     } else {
       await expect(toolbar).toHaveCount(0);
     }

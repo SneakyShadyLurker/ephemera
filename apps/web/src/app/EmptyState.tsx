@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Frontispiece } from "@/components/Frontispiece.tsx";
 import { cn } from "@/lib/cn";
 
 /**
@@ -15,8 +16,8 @@ export const ART_WIDTH = {
  * What a collection or a recovery screen says when it has nothing to show:
  * a heading a display step above the interface, one or two lines of
  * direction in reed and its actions, left-aligned on the screen's own
- * content container (the caller's frame), never centred. An illustration,
- * when one is given, sits above the heading at its role's size.
+ * content container (the caller's frame). On wide screens the illustration
+ * sits opposite the text, leaving its leading edge aligned with the header.
  *
  * `compact` is the same statement inside something that stays on screen (a
  * search or filter with no results, a pane with nothing chosen yet, a
@@ -69,21 +70,39 @@ export function EmptyState({
     <section
       role={alert ? "alert" : undefined}
       className={cn(
-        "grid content-start justify-items-start pt-[clamp(2rem,10dvh,6rem)] pb-10 surface-in",
+        "@container grid content-start justify-items-start pt-[clamp(2rem,10dvh,6rem)] pb-10 surface-in",
         className,
       )}
     >
-      {art && <div className={cn("mb-6", ART_WIDTH[art.role])}>{art.image}</div>}
-      <Heading
-        {...(skipTarget ? { "data-skip-target": "", tabIndex: -1 } : {})}
-        className="max-w-measure text-balance font-semibold text-heading text-ink tracking-[-0.01em] outline-none tablet:text-title-phone"
+      <div
+        className={cn(
+          "grid w-full min-w-0 items-center gap-6",
+          art && "@min-[44rem]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]",
+        )}
       >
-        {title}
-      </Heading>
-      {children && (
-        <div className="mt-2 max-w-empty text-pretty text-lead text-reed">{children}</div>
-      )}
-      {actions && <div className="mt-5 flex flex-wrap items-center gap-2">{actions}</div>}
+        {art && (
+          <Frontispiece
+            className={cn(
+              "max-w-full justify-self-center @min-[44rem]:col-start-2 @min-[44rem]:row-start-1",
+              ART_WIDTH[art.role],
+            )}
+          >
+            {art.image}
+          </Frontispiece>
+        )}
+        <div className="min-w-0 @min-[44rem]:col-start-1 @min-[44rem]:row-start-1">
+          <Heading
+            {...(skipTarget ? { "data-skip-target": "", tabIndex: -1 } : {})}
+            className="max-w-measure text-balance font-display text-title-phone text-ink tracking-[-0.01em] outline-none tablet:text-title"
+          >
+            {title}
+          </Heading>
+          {children && (
+            <div className="mt-2 max-w-empty text-pretty text-lead text-reed">{children}</div>
+          )}
+          {actions && <div className="mt-5 flex flex-wrap items-center gap-2">{actions}</div>}
+        </div>
+      </div>
     </section>
   );
 }

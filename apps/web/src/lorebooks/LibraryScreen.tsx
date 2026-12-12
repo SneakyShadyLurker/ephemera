@@ -15,7 +15,7 @@ import { ImportReportLine } from "@/components/import-report";
 import { Button } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/search-field";
 import { cn } from "@/lib/cn";
-import { SECTION_HEADING } from "@/sheet/fields.ts";
+import { COLLECTION_HEADING } from "@/sheet/fields.ts";
 import { characterQuery, charactersQuery } from "../characters/queries.ts";
 import { EventsSection } from "../events/EventsSection.tsx";
 import { type Attempt, creations } from "../sheet/creation.ts";
@@ -178,7 +178,7 @@ export function LibraryScreen() {
   );
   const rows =
     library.data === undefined ? null : libraryRows(library.data, characters.data ?? [], find);
-  const empty = library.data !== undefined && library.data.lorebooks.length === 0;
+  const empty = library.isSuccess && library.data.lorebooks.length === 0;
   const anything =
     library.data !== undefined &&
     (library.data.lorebooks.length > 0 || library.data.embedded.length > 0);
@@ -206,6 +206,7 @@ export function LibraryScreen() {
         />
         <HeaderAction
           label="New lorebook"
+          variant={empty && !noMatch ? "quiet" : "primary"}
           text="New"
           labelledOnPhone
           icon={PlusIcon}
@@ -307,7 +308,7 @@ export function LibraryScreen() {
               ) : (
                 rows.books.length > 0 && (
                   <section aria-labelledby="library" className="grid gap-3">
-                    <h2 id="library" className={SECTION_HEADING}>
+                    <h2 id="library" className={COLLECTION_HEADING}>
                       Library
                     </h2>
                     <ul aria-label="Lorebooks" className="grid border-rush border-t">
@@ -332,7 +333,7 @@ export function LibraryScreen() {
           {rows !== null && !noMatch && rows.embedded.length > 0 && (
             <section aria-labelledby="in-cards" className="grid gap-3">
               <div className="grid gap-1">
-                <h2 id="in-cards" className={SECTION_HEADING}>
+                <h2 id="in-cards" className={COLLECTION_HEADING}>
                   In character cards
                 </h2>
                 <p className="max-w-help text-pretty text-note text-reed">

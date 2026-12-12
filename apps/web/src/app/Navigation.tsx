@@ -59,9 +59,17 @@ function Destinations({
   const fromChat =
     useMatchRoute()({ to: "/characters/$id/memory", search: { from: "chat" } }) !== false;
   return (
-    <ul className={cn("grid", layout === "icons" ? "gap-1" : "gap-0.5")}>
+    <ul className="grid gap-1">
       {DESTINATIONS.map(({ to, label, Icon }) => (
-        <li key={to}>
+        <li
+          key={to}
+          className={cn(
+            (to === "/characters" || to === "/settings") &&
+              (layout === "sheet"
+                ? "mt-1 border-rush border-t pt-2"
+                : "mt-2 border-rush border-t pt-3"),
+          )}
+        >
           <Link
             to={to}
             // Characters matches its own screen exactly then, so the memory screen is not its.
@@ -71,8 +79,8 @@ function Destinations({
               : {})}
             onClick={onNavigate}
             className={cn(
-              "press group relative flex items-center rounded-md font-medium text-reed hover:bg-surface-hover hover:text-ink data-[status=active]:bg-surface data-[status=active]:text-ink data-[status=active]:hover:bg-surface-hover",
-              layout === "rail" && "h-11 gap-3 px-3 text-ui",
+              "press group relative flex items-center rounded-lg font-medium text-reed hover:bg-surface-hover hover:text-ink data-[status=active]:bg-surface-selected data-[status=active]:text-ink data-[status=active]:hover:bg-surface-hover",
+              layout === "rail" && "h-11 gap-3.5 px-4 text-ui",
               layout === "sheet" && "h-13 gap-4 px-4 text-lead",
               layout === "icons" && "h-14 flex-col justify-center gap-1 text-tag leading-none",
             )}
@@ -80,7 +88,10 @@ function Destinations({
             {({ isActive }) => (
               <>
                 {isActive && <Marker />}
-                <Icon size={layout === "sheet" ? 24 : 20} />
+                <Icon
+                  size={layout === "sheet" ? 24 : 20}
+                  className="group-data-[status=active]:text-dusk-line"
+                />
                 {label}
               </>
             )}
@@ -92,8 +103,7 @@ function Destinations({
 }
 
 /**
- * Desktop: text rail under the stacked lockup, the mark above the wordmark on
- * the destinations' left edge. Tablet: icons over persistent labels.
+ * Desktop: a single-line signature above the library. Tablet: icons over persistent labels.
  */
 export function Rail({ compact }: { compact: boolean }) {
   const writing = useInFlight();
@@ -101,7 +111,7 @@ export function Rail({ compact }: { compact: boolean }) {
     <nav
       aria-label="Main"
       className={cn(
-        "flex h-dvh shrink-0 flex-col overflow-y-auto border-rush border-r pb-4",
+        "flex h-dvh shrink-0 flex-col overflow-y-auto border-rush border-r bg-surface pb-5",
         compact ? "w-20 items-stretch px-1.5" : "w-rail px-3",
       )}
     >
@@ -110,11 +120,10 @@ export function Rail({ compact }: { compact: boolean }) {
           "text-ink",
           compact
             ? "flex h-14 shrink-0 items-center justify-center"
-            : "grid justify-items-start gap-3 px-3 pt-6",
+            : "flex items-center gap-2 px-2 pt-6",
         )}
       >
-        {/* The crescent sits inside its drawing box; the nudge sets its edge on the wordmark's. */}
-        <span className={cn("grid", !compact && "-ml-0.5")}>
+        <span className="grid shrink-0">
           <MarkIcon
             dripping
             writing={writing}
@@ -122,12 +131,14 @@ export function Rail({ compact }: { compact: boolean }) {
             aria-label={compact ? "Ephemera" : undefined}
           />
         </span>
-        {!compact && <span className="font-display text-wordmark tracking-[0.04em]">Ephemera</span>}
+        {!compact && (
+          <span className="font-display text-wordmark tracking-[0.025em]">Ephemera</span>
+        )}
       </div>
-      <div className={compact ? "mt-3" : "mt-6"}>
+      <div className={compact ? "mt-3" : "mt-9"}>
         <Destinations layout={compact ? "icons" : "rail"} />
       </div>
-      <div className={cn("mt-auto", compact ? "flex justify-center" : "px-1")}>
+      <div className="mt-auto flex justify-center pt-6">
         <ThemeSwitch orientation={compact ? "vertical" : "horizontal"} />
       </div>
     </nav>
@@ -152,7 +163,7 @@ export function NavSheet() {
         </DrawerHeader>
         <nav
           aria-label="Main"
-          className="min-h-0 overflow-y-auto px-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+          className="min-h-0 overflow-y-auto px-3 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
         >
           <Destinations layout="sheet" onNavigate={() => setNavOpen(false)} />
           <div className="mt-3 grid gap-2 border-rush border-t px-4 pt-3">

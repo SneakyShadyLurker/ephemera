@@ -12,7 +12,8 @@ export type BackTarget =
   | { label: string; onBack: () => void; iconOnly?: boolean };
 
 /** Labelled phone actions below a collection or sheet title. */
-export const PHONE_TOOLBAR = "gap-2 px-4 pb-2 [&>button]:px-2.5";
+export const PHONE_TOOLBAR =
+  "flex-wrap gap-2 px-4 pb-2 [&>button]:px-2.5 max-[22rem]:gap-1 max-[22rem]:px-2 max-[22rem]:[&>button]:gap-1 max-[22rem]:[&>button]:px-2";
 
 /** Back links and local back steps keep their existing destinations and accessible names. */
 export function BackControl({ back }: { back: BackTarget }) {

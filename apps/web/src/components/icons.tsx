@@ -65,6 +65,9 @@ export const ChatIcon = icon(
   </>,
 );
 
+/** A folded page sent across the desk. */
+export const SendIcon = icon("Send", <path d="M3 10.5 21 3l-7.5 18-3-7.5L3 10.5Zm7.5 3L21 3" />);
+
 /** Two staggered portrait leaves; the front one holds a figure. */
 export const CharactersIcon = icon(
   "Characters",

@@ -887,7 +887,7 @@ function SheetIndex({
       className="sticky top-8 hidden h-fit w-index shrink-0 desktop:block"
     >
       <ul className="grid border-rush border-l">
-        <li>
+        <li className="mb-3">
           <LinkedBooks id={id} name={name} locked={locked} utility />
         </li>
         {SECTIONS.map(([key, label]) => (
@@ -899,7 +899,7 @@ function SheetIndex({
                 event.preventDefault();
                 goToSection(key);
               }}
-              className="-ml-px block border-transparent border-l-2 py-1.5 pl-4 text-note text-reed transition-colors duration-(--duration-tint) ease-fade hover:text-ink aria-[current=location]:border-ink aria-[current=location]:text-ink"
+              className="-ml-px block rounded-r-md border-transparent border-l-2 py-2 pl-4 text-note text-reed transition-colors duration-(--duration-tint) ease-fade hover:bg-surface-hover hover:text-ink aria-[current=location]:border-dusk-line aria-[current=location]:bg-surface-selected aria-[current=location]:font-medium aria-[current=location]:text-ink"
             >
               {label}
               {key === "greetings" && (

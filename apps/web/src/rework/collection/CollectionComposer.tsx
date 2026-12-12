@@ -99,7 +99,7 @@ export function CollectionComposer({
         aria-describedby={unavailable === null ? helpId : `${helpId} ${reasonId}`}
         className={cn(REQUEST_FIELD, "max-h-[min(28rem,42dvh)] min-h-[calc(4*1.75rem+1.5rem)]")}
       />
-      <div className="grid min-w-0 gap-2.5">
+      <div className="grid min-w-0 gap-2.5 border-rush border-t pt-5">
         <div className={CONTROL_ROWS}>
           <span id={modelLabel} className={FIELD_LABEL}>
             Model

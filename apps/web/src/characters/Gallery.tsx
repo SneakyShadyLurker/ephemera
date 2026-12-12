@@ -129,6 +129,7 @@ export function GalleryScreen() {
         />
         <HeaderAction
           label="Create with AI"
+          variant={empty ? "quiet" : "primary"}
           labelledOnPhone
           icon={LampFlameIcon}
           onClick={createWithAi}
@@ -185,7 +186,9 @@ function GalleryTitle({ list }: { list: CharacterSummary[] }) {
     <span className="flex items-baseline gap-2">
       Characters
       {list.length > 0 && (
-        <span className="font-normal text-meta text-reed tabular-nums">{count}</span>
+        <span className="self-center rounded-full bg-surface-selected px-2 py-0.5 font-sans font-medium text-meta text-reed tabular-nums">
+          {count}
+        </span>
       )}
       <span role="status" className="sr-only">
         {filtering ? `${count} characters` : ""}
@@ -207,7 +210,7 @@ function Toolbar({
   const query = useGallery((state) => state.query);
   const tags = useGallery((state) => state.tags);
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-3 border-rush border-b pb-3 tablet:pb-5">
       {/* On phones the search takes its own row, so the row is never wider than the screen. */}
       <div className="flex flex-wrap items-center gap-2">
         <SearchField
@@ -353,7 +356,7 @@ function FilterSheet({ list }: { list: CharacterSummary[] }) {
             <DrawerCloseIcon label="Close filter and order" />
           </DrawerHeader>
           <div className="flex min-h-0 flex-col pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
-            <div className="grid gap-2 px-5 pb-3">
+            <div className="grid gap-2 px-5 pt-4 pb-3">
               <span id={orderId} className="font-medium text-ink text-ui">
                 Order
               </span>

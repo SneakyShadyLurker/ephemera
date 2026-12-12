@@ -242,7 +242,7 @@ function Status({
   const usage = useChat((state) => state.usage);
   return (
     <>
-      <section aria-busy={busy} className="grid gap-2.5 px-5 pt-1 pb-5">
+      <section aria-busy={busy} className="grid gap-2.5 px-5 pt-4 pb-5">
         <p className="text-pretty text-ink text-ui">{intro}</p>
         <div
           role={tone === "ember" ? "alert" : "status"}
@@ -468,7 +468,7 @@ function Measure({
   const examples = prompt.examples.total - prompt.examples.sent;
   const fold = prompt.memoryFold;
   return (
-    <section aria-label="Size" className="grid gap-2.5 px-5 pt-1 pb-5">
+    <section aria-label="Size" className="grid gap-2.5 px-5 pt-4 pb-5">
       <p className="text-pretty text-ink text-ui">{intro}</p>
       <div
         role="img"

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
 import { isCoarsePointer, useFormFactor } from "@/app/form-factor.ts";
 import { IdeasIcon } from "@/components/icons";
+import { Illustration } from "@/components/illustration.tsx";
 import { ModelSelect, useModelChoice } from "@/components/model-select";
 import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -147,8 +148,12 @@ export function Describe({ scroller }: { scroller: RefObject<HTMLDivElement | nu
     <form
       aria-labelledby={`${fieldId}-heading`}
       onSubmit={submit}
-      className={`${COLUMN} grid gap-5 pt-6 pb-16 tablet:pt-10`}
+      className={`${COLUMN} relative grid gap-5 pt-6 pb-16 tablet:pt-10`}
     >
+      <Illustration
+        name={KINDS[kind].art}
+        className="pointer-events-none absolute top-12 right-full hidden w-44 dock:block"
+      />
       <div className="flex items-center gap-1">
         <span
           className={cn(GROUP_HEADING, "flex w-fit items-center gap-2")}
@@ -204,7 +209,7 @@ export function Describe({ scroller }: { scroller: RefObject<HTMLDivElement | nu
           For example: {copy.example}
         </p>
       </div>
-      <div className="grid min-w-0 gap-2.5">
+      <div className="grid min-w-0 gap-2.5 border-rush border-t pt-5">
         <div className={CONTROL_ROWS}>
           <span id={modelLabel} className={FIELD_LABEL}>
             Model

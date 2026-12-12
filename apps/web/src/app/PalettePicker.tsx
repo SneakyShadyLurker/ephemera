@@ -61,8 +61,9 @@ function paletteColours(id: PaletteChoice, customs: readonly CustomPalette[]) {
 }
 
 /**
- * One scheme of a palette in miniature: a slip of text on its canvas, its
- * accent and three highlight tones. Each half scopes the palette's tokens
+ * A miniature of the palette's sky over water. Day and night show the
+ * same landscape in the palette's surface, text, accent and highlights.
+ * Each half scopes the palette's tokens
  * itself, beside its own `color-scheme`: the production build rewrites
  * `light-dark()` into variables that resolve where a token is declared, so
  * tokens declared on a shared parent would follow the window's scheme in
@@ -72,18 +73,27 @@ function Scheme({ palette, scheme }: { palette: PaletteChoice; scheme: "light" |
   return (
     <div
       data-palette={palette}
-      className={cn(SCHEME_CLASS[scheme], "grid content-center gap-1.5 bg-(--canvas-base) p-2")}
+      className={cn(SCHEME_CLASS[scheme], "grid min-w-0 place-items-center bg-(--canvas-base)")}
     >
-      <div className="grid gap-1 rounded-sm bg-(--surface-base) p-1.5">
-        <span className="h-1 w-4/5 rounded-full bg-ink" />
-        <span className="h-1 w-3/5 rounded-full bg-reed" />
-      </div>
-      <div className="flex items-center gap-1">
-        <span className="h-1.5 w-5 rounded-full bg-dusk" />
-        <span className="ml-auto size-1.5 rounded-full bg-(--tone-rose)" />
-        <span className="size-1.5 rounded-full bg-(--tone-sage)" />
-        <span className="size-1.5 rounded-full bg-(--tone-iris)" />
-      </div>
+      <svg
+        viewBox="0 0 90 100"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+        focusable="false"
+        className="size-full"
+      >
+        {scheme === "light" ? (
+          <circle cx="31" cy="31" r="13" className="fill-dusk" />
+        ) : (
+          <path d="M66 16a14 14 0 1 0 9 23 14 14 0 0 1-9-23Z" className="fill-dusk" />
+        )}
+        <path d="M0 49 24 61 47 43 90 61V100H0Z" className="fill-(--surface-base)" />
+        <path d="M0 49 24 61 47 43 90 61" className="fill-none stroke-reed" />
+        <path d="M0 66H90M31 70H59M38 74H52" className="stroke-ink" strokeLinecap="round" />
+        <circle cx="33" cy="88" r="3" className="fill-(--tone-rose)" />
+        <circle cx="45" cy="88" r="3" className="fill-(--tone-sage)" />
+        <circle cx="57" cy="88" r="3" className="fill-(--tone-iris)" />
+      </svg>
     </div>
   );
 }

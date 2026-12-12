@@ -143,9 +143,9 @@ export const PORTRAIT_TRANSITION = "character-portrait";
 
 /**
  * A character's or persona's portrait: always the whole art as a 2:3 leaf,
- * filled from the top, never cropped to a face. Without art the leaf keeps
- * its quiet ground with the mark's crescent and lamp low in it, one faint
- * glyph: the name is said once, by the caption or heading beside it.
+ * filled from the top, never cropped to a face. Without art the leaf shows
+ * the supplied name's initial or the crescent. The caption or heading
+ * provides the accessible name.
  * `fit` draws the smallest WebP that has the leaf's device pixels, so the
  * art is as sharp in a wide tile on a dense screen as in a small one.
  */
@@ -196,24 +196,25 @@ export function Portrait({
       style={style}
       className={cn(
         "@container relative isolate aspect-[2/3] overflow-hidden rounded-lg bg-surface-hover",
+        version === null && "book-cover",
         LEAF_EDGE,
         GLIDE,
         className,
       )}
     >
-      {/* The mark low in the leaf, 9% of its width in from the corner (the leaf is the container). */}
-      {version === null && name ? (
-        <span
-          aria-hidden="true"
-          data-initial={initial(name)}
-          className="absolute inset-0 grid place-items-center font-semibold font-story text-ink text-title before:content-[attr(data-initial)]"
-        />
-      ) : (
-        <MarkIcon
-          size={32}
-          className="absolute bottom-[9cqi] left-[9cqi] text-reed opacity-45 [&_[data-lamp]]:fill-current"
-        />
-      )}
+      {version === null &&
+        (name ? (
+          <span
+            aria-hidden="true"
+            data-initial={initial(name)}
+            className="absolute inset-0 grid place-items-center font-display text-ink text-title before:content-[attr(data-initial)]"
+          />
+        ) : (
+          <MarkIcon
+            size={32}
+            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-reed [&_[data-lamp]]:fill-current"
+          />
+        ))}
       {/* Keyed on the size as first measured, before any paint: the image starts at that size. */}
       <KeptImage
         key={`${portraitKey(owner, id)}:${fitted.start}`}

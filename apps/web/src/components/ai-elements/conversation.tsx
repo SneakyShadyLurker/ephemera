@@ -353,10 +353,13 @@ export const ConversationContent = ({
 export const ConversationScrollButton = ({
   className,
   onKeyboardUse,
+  overlay = false,
 }: {
   className?: string;
   /** Latest disappears once used; keyboard focus needs somewhere to go. */
   onKeyboardUse?: () => void;
+  /** The empty welcome can use the phone's otherwise reserved Latest row. */
+  overlay?: boolean;
 }) => {
   const { scrollRef, contentRef, scrollToBottom } = useStickToBottomContext();
   const [atEnd, setAtEnd] = useState(true);
@@ -385,13 +388,14 @@ export const ConversationScrollButton = ({
   }, [scrollRef, contentRef]);
   // Always rendered, so at the bottom it leaves on `arrive`'s hidden state and returns from its start.
   return (
-    <div className="max-tablet:h-11 max-tablet:shrink-0 tablet:contents">
+    <div className={overlay ? "contents" : "max-tablet:h-11 max-tablet:shrink-0 tablet:contents"}>
       <div
         hidden={atEnd}
         inert={atEnd}
         className={cn(
           // Above the turns' sticky nameplates, which pass behind it while the story scrolls.
           "relative grid h-11 place-items-center arrive tablet:absolute tablet:bottom-3 tablet:left-1/2 tablet:-translate-x-1/2 tablet:z-(--z-raised)",
+          overlay && "absolute bottom-3 left-1/2 z-(--z-raised) -translate-x-1/2",
           className,
         )}
       >

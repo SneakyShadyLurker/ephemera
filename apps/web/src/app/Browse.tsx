@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { type ComponentProps, type ComponentType, type ReactNode, useId } from "react";
-import { EditIcon, type IconProps } from "@/components/icons";
+import { ChatIcon, EditIcon, type IconProps } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { Portrait } from "../portraits/Portrait.tsx";
@@ -43,7 +43,7 @@ export function HeaderAction({
 /** The name always takes the tile's full width, above metadata and its separate action. */
 function TileName({ name }: { name: string }) {
   return (
-    <span className="line-clamp-2 text-pretty break-words px-0.5 pt-2.5 font-semibold text-ink text-lead decoration-control-edge underline-offset-4 group-hover:underline">
+    <span className="line-clamp-2 text-pretty break-words px-0.5 pt-2.5 font-medium text-ink text-lead decoration-control-edge underline-offset-4 group-hover:underline tablet:text-name">
       {name}
     </span>
   );
@@ -109,6 +109,7 @@ export function PortraitTile({
       arriving={arriving}
       transition={transition}
       className={cn(
+        "shadow-leaf",
         onChat === undefined ? PORTRAIT_HOVER : CHAT_PORTRAIT_HOVER,
         owner === "personas" && version === null && "h-24 aspect-auto",
       )}
@@ -144,11 +145,19 @@ export function PortraitTile({
         aria-label={`Chat with ${name}`}
         aria-describedby={captionId}
         onClick={onChat}
-        className="group grid min-w-0 cursor-pointer rounded-lg text-start"
+        className="group peer col-start-1 row-start-1 row-end-3 grid min-w-0 cursor-pointer grid-rows-subgrid rounded-lg text-start"
       >
         {portrait}
         <TileName name={name} />
       </button>
+      {/* Share the portrait row without adding a second label to the character's name. */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none relative col-start-1 row-start-1 m-2 inline-flex place-self-end items-center gap-1 rounded-full bg-canvas py-1 pr-3 pl-2 font-medium text-ink text-meta shadow-leaf transition-colors duration-(--duration-tint) ease-fade peer-hover:bg-dusk peer-hover:text-on-dusk peer-focus-visible:bg-dusk peer-focus-visible:text-on-dusk"
+      >
+        <ChatIcon size={16} />
+        Chat
+      </span>
       {/* Always there, quiet in reed, so the way to the sheet is found without hovering. */}
       <div className={TILE_CAPTION_ROW}>
         <span id={captionId} className={TILE_CAPTION}>

@@ -3,7 +3,6 @@ import { Link } from "@tanstack/react-router";
 import { Fragment, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { useShallow } from "zustand/shallow";
-import { ART_WIDTH } from "@/app/EmptyState.tsx";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { MotionScope } from "@/app/motion.tsx";
 import {
@@ -11,6 +10,8 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
+import { Frontispiece } from "@/components/Frontispiece.tsx";
+import { CharactersIcon } from "@/components/icons";
 import { Illustration } from "@/components/illustration.tsx";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -70,6 +71,8 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
         : state.messages.length,
   );
   const phone = useFormFactor() === "phone";
+  const noCharacter = useSetting((settings) => settings.characterId === null);
+  const welcome = noCharacter && ids.length === 0 && deletedAt === null;
   const trim = useChat(useShallow(trimPoint));
   const horizon = useChat((state) => state.memory.horizon);
   const shown = useChat((state) => state.memory.shown);
@@ -107,7 +110,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
         <ConversationContent
           // Phones keep no reserved scrollbar gutter, so the story keeps its 20px margins.
           scrollClassName="overscroll-contain [scroll-timeline:--thread] max-tablet:[scrollbar-gutter:auto]!"
-          className={cn(SCRIPT_FRAME, "min-h-full pt-6 pb-8")}
+          className={cn(SCRIPT_FRAME, "min-h-full pt-6 pb-8", welcome && "max-tablet:py-3")}
         >
           {/*
            * A flow root, so a portrait floated beside an empty story stays inside it, and the
@@ -167,7 +170,10 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
           aria-hidden="true"
           className="story-top-edge pointer-events-none absolute inset-x-0 top-0 z-(--z-raised) h-3"
         />
-        <ConversationScrollButton onKeyboardUse={() => composer.current?.focus()} />
+        <ConversationScrollButton
+          overlay={welcome}
+          onKeyboardUse={() => composer.current?.focus()}
+        />
         <NameShown ids={ids} horizon={horizon} shown={shown} />
       </DeletionView>
     </Conversation>
@@ -321,9 +327,8 @@ export function RetentionNote() {
 
 /**
  * The empty story, one composition on the story's own column. On a first
- * run (no character chosen) it opens with the lit desk at the hero's size,
- * then choosing a model while none is
- * chosen (ModelStep), in room left above the invitation: the step sits at
+ * run (no character chosen) the lit desk sits beside the first steps on a
+ * wide page and above them on a narrow one. The model step sits at
  * the room's foot, so once a model is chosen nothing else moves. Then the
  * invitation in the story's own voice, and choosing a character in the
  * gallery, optional; with none saved yet, creating one there instead.
@@ -333,26 +338,38 @@ export function RetentionNote() {
 function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | null> }) {
   const character = useChatCharacter();
   const chosen = useSetting((settings) => settings.characterId) !== null;
+  const hasModel = useSetting((settings) => settings.model !== null);
   useEmptyStoryEdge(chosen);
   const characters = useQuery(charactersQuery);
   return (
-    <div className="grid content-start justify-items-start change-arrive">
+    <div className="change-arrive">
       {character === undefined ? (
-        <>
-          <Illustration name="empty-chat" className={ART_WIDTH.hero} />
-          <div className="grid min-h-[max(14dvh,--spacing(40))] content-end self-stretch">
-            {!chosen && <ModelStep composer={composer} />}
+        <div className="grid min-h-[min(62dvh,42rem)] min-w-0 content-center items-center gap-2 tablet:gap-4 @min-[44rem]/story:grid-cols-[1.1fr_1fr] @min-[44rem]/story:gap-10">
+          <Frontispiece className="w-[clamp(7rem,125dvh-44rem,min(78%,32dvh,20rem))] justify-self-center @min-[44rem]/story:w-full">
+            <Illustration name="empty-chat" />
+          </Frontispiece>
+          <div className="grid w-full min-w-0 max-w-empty justify-self-center">
+            <div className="grid min-h-40 content-end tablet:min-h-44">
+              {!chosen && <ModelStep composer={composer} />}
+            </div>
+            <p className="voice-story border-rush border-t pt-3 text-balance text-heading tablet:pt-5 tablet:text-band">
+              Write the first line, or choose a character.
+            </p>
+            {/* Arrives once the library has answered, so its words never change under the eye. */}
+            <div className="arrive mt-4" hidden={characters.isPending}>
+              <Link
+                to="/characters"
+                className={buttonVariants({
+                  variant: hasModel ? "primary" : "outline",
+                  className: "font-semibold",
+                })}
+              >
+                <CharactersIcon size={16} />
+                {characters.data?.length === 0 ? "Create a character" : "Choose a character"}
+              </Link>
+            </div>
           </div>
-          <p className="voice-story text-heading tablet:text-title-phone">
-            Write the first line, or choose a character.
-          </p>
-          {/* Arrives once the library has answered, so its words never change under the eye. */}
-          <div className="arrive mt-4" hidden={characters.isPending}>
-            <Link to="/characters" className={buttonVariants({ variant: "outline" })}>
-              {characters.data?.length === 0 ? "Create a character" : "Choose a character"}
-            </Link>
-          </div>
-        </>
+        </div>
       ) : (
         <p className="voice-story text-heading tablet:text-title-phone">Write the first line.</p>
       )}

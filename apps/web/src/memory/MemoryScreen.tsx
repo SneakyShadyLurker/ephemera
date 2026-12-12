@@ -293,7 +293,7 @@ function Heading({ id, name, children }: { id: string; name: string; children?: 
       <div className="grid min-w-0 gap-1.5">
         <h2
           data-sheet-heading=""
-          className={cn(STORY_SECTION_HEADING, "flex items-center gap-3.5")}
+          className={cn(STORY_SECTION_HEADING, "flex items-center gap-3.5 tablet:text-band")}
         >
           <span className="min-w-0 text-balance">What {name} remembers</span>
           {/* While a memory of this character is written, a light passes along the rule. */}

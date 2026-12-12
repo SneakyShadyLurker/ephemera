@@ -23,12 +23,13 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        primary: "border-transparent bg-dusk text-on-dusk hover:bg-dusk-hover",
+        primary:
+          "border-transparent bg-dusk font-semibold text-on-dusk shadow-leaf hover:bg-dusk-hover disabled:shadow-none data-disabled:shadow-none",
         quiet: "border-transparent text-reed hover:bg-surface-hover hover:text-ink",
         /** Reed words, ember on enabled hover or keyboard focus; Undo reverses the removal. */
         remove:
           "border-transparent text-reed hover:[&:not(:disabled):not([data-disabled])]:bg-surface-hover hover:[&:not(:disabled):not([data-disabled])]:text-ember focus-visible:[&:not(:disabled):not([data-disabled])]:text-ember",
-        outline: `border-control-edge text-ink hover:bg-surface-hover ${DISABLED_OUTLINE}`,
+        outline: `border-control-edge bg-surface text-ink hover:border-dusk-line hover:bg-surface-hover ${DISABLED_OUTLINE}`,
         danger: `border-ember text-ember hover:bg-error-surface ${DISABLED_OUTLINE}`,
         dangerSolid: "border-transparent bg-ember text-canvas hover:bg-ember/90",
         /**

@@ -55,7 +55,7 @@ export const EDIT_FIELD = cn(BOXED, "max-h-[60dvh] px-3.5 py-2.5");
  * request, the art's direction): a roomier box in the story's size, its
  * lines 1.75rem apart, which the callers' heights count in.
  */
-export const REQUEST_FIELD = cn(BOXED, "px-4 py-3 text-story leading-7");
+export const REQUEST_FIELD = cn(BOXED, "rounded-xl px-4 py-3 text-story leading-7 shadow-leaf");
 
 /**
  * A title or name set as a heading (a sheet's name, a lorebook's): open on
@@ -64,7 +64,7 @@ export const REQUEST_FIELD = cn(BOXED, "px-4 py-3 text-story leading-7");
  */
 export const TITLE_FIELD = cn(
   FIELD_FACE,
-  "-mx-1.5 border-transparent bg-transparent px-1.5 font-semibold transition-[border-color,background-color] duration-(--duration-tint) ease-fade hover:border-rush focus:bg-surface touch:min-h-11 touch:border-b-rush",
+  "-mx-1.5 border-transparent bg-transparent px-1.5 font-display transition-[border-color,background-color] duration-(--duration-tint) ease-fade hover:border-rush focus:bg-surface touch:min-h-11 touch:border-b-rush",
 );
 
 /**
@@ -83,7 +83,7 @@ export const PROSE_FIELD = cn(
   "resize-none [field-sizing:content] read-only:cursor-default read-only:border-transparent read-only:hover:border-transparent read-only:hover:bg-transparent",
 );
 
-/** The focus of a field made of several parts (tokens, a search box with its icon, the composer). */
+/** Focus for a bordered field made of several parts, such as a token or search field. */
 export const FOCUS_WITHIN =
   "transition-[border-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:border-dusk-line focus-within:shadow-focus";
 
@@ -93,7 +93,8 @@ export const FOCUS_WITHIN =
  * or a paragraph.
  */
 export const SECTION_HEADING = "font-semibold text-ink text-lead";
-export const DISPLAY_HEADING = cn(SECTION_HEADING, "text-title-phone tablet:text-title");
+export const COLLECTION_HEADING = "font-display text-heading text-ink tablet:text-band";
+export const DISPLAY_HEADING = "font-display text-ink text-title-phone tablet:text-title";
 export const STORY_SECTION_HEADING = cn(SECTION_HEADING, "font-story text-heading");
 export const STORY_DISPLAY_HEADING = cn(DISPLAY_HEADING, "font-[450] font-story");
 export const FIELD_LABEL = "font-medium text-ink text-ui";

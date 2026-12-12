@@ -50,7 +50,7 @@ import {
 } from "../presets/queries.ts";
 import { useSetting, useSettings, useUpdateSettings } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
-import { COMPACT_LABEL, EXPLANATION } from "../sheet/fields.ts";
+import { EXPLANATION, FIELD_LABEL } from "../sheet/fields.ts";
 import { useNotReached } from "../signin/hooks.ts";
 import { useChatCharacter, useChatPersona } from "./character.ts";
 import { setReasoningOverride, useReasoningOverride } from "./reasoning-override.ts";
@@ -88,7 +88,7 @@ export function SessionPanel({ toggle }: { toggle: RefObject<HTMLButtonElement |
           inert={!open}
           className="dock-side shrink-0 overflow-clip"
         >
-          <div className="flex h-full w-entries flex-col border-rush border-l">
+          <div className="flex h-full w-entries flex-col border-rush border-l bg-surface">
             <DrawerHeader>
               <h2 id="session-title" className={PANEL_TITLE}>
                 Session
@@ -138,7 +138,7 @@ export function SessionPanel({ toggle }: { toggle: RefObject<HTMLButtonElement |
 function SessionFields() {
   return (
     // One shrinkable column: a long name truncates in its trigger instead of widening the panel.
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-4 overflow-y-auto px-5 pt-2 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+    <div className="grid grow grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto bg-canvas px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
       <CharacterField />
       <PersonaField />
       <hr className="border-rush" />
@@ -171,7 +171,7 @@ function Field({
   const labelId = useId();
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
-      <span id={labelId} className={COMPACT_LABEL}>
+      <span id={labelId} className={FIELD_LABEL}>
         {label}
       </span>
       {children(labelId)}

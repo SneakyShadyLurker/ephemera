@@ -1,59 +1,51 @@
 # Principles
 
-Ranked: when two principles conflict, the higher one wins.
+Earlier principles take precedence. For specific behaviour, see
+[Product](PRODUCT.md). For implementation and tests, see
+[Architecture](ARCHITECTURE.md).
 
 ## 1. Zero retention
 
-Ephemera never persists chat content anywhere it controls. "Chat content"
-means messages, swipes, drafts, assembled prompts, model output, reasoning
-and session-only state such as local and global macro
-variables, the lorebook's timed effects and which event fired on which
-reply, the scene pictures painted from the chat with the source and
-image prompts written for them, and the cast register: who is in the
-story and how they stand, its snapshot per reply, the owner's corrections
-and removals, and the keeper call's input and answer. Raw model text and its filled display text are both chat content.
-Cast developments, continuity cues and literal grounding quotes follow the
-same boundary. The server collects attempt receipts in memory for one request
-or job. The tab keeps the session ledger until Clear, reload or `pagehide`.
-Missing counters remain unknown, not zero. Counts do not establish price.
-The Author's Note belongs to the prompt preset and persists with it; the
-prompt it expands into is chat content. The chosen character,
-persona, model and theme are UI settings, not chat content: they persist on
-the server with the other settings, never in browser storage.
+Ephemera keeps no chat transcript. The [data table](PRODUCT.md#what-persists-and-what-vanishes)
+defines what belongs to the encrypted library and what stays in memory.
+Apply the same protection to raw and displayed text, expanded prompts,
+reasoning, scene pictures, source prompts, macro variables, timed effects,
+event history and the live cast register. This includes cast snapshots,
+corrections, removals, continuity cues, developments, evidence quotes and
+keeper inputs and answers. The saved Author’s Note belongs to its preset.
+Its expansion belongs to the chat.
 
-Creation drafts follow the same rules as chat content on every hop: all
-creation inputs and unaccepted outputs are transient, including descriptions,
-unkept cards, art directions, image prompts, candidate portraits (for new or
-saved characters), brainstorm requests, feedback and ideas, rework requests,
-proposals and review state, and uploaded image-card sources, notes, directions
-and answers. A saved portrait shown to the prompt model remains character data.
-Keep turns a card and its chosen portrait into ordinary character data; Use as
-portrait saves the one chosen image for a saved character; Apply saves only
-accepted edits through each character's ordinary save. For a card created from
-an image sent by [Atelier](https://github.com/SneakyShadyLurker/atelier-studio),
-the send counts as Keep for the resulting card and portrait on arrival, and
-nothing of an unkept request persists. Everything else is dropped.
+Attempt receipts last one request or job on the server. The tab drops its
+usage ledger on Clear, reload or `pagehide`. Missing counters stay unknown.
+Counts alone cannot establish price.
 
-Memory is on by default for every character until its owner turns it off.
-Disclose this where memory is offered and in Settings, and let the owner
-disable, edit or delete it. Validated memory fields, owner edits and
-bookkeeping such as the number of turns covered persist encrypted per user as
-character data. A memory may carry phrases from the chat, as a kept card
-carries its description. The source span, turns and IDs, chat identity, which
-turns are folded and which memories a chat carries stay transient in the open
-tab as chat content. Memory belongs to the character across personas, under the
-new player name; duplicates have independent memory. An archivist may read cast
-context only from a snapshot at or before its span ends, without scene IDs or
-volatile state; that context never writes directly to character data, and only
-validated memory fields cross from the model answer into persistence.
+Protect all creation and revision drafts on every hop. This includes uploaded
+source images, notes, descriptions, brainstorm requests and feedback, ideas,
+art directions, image prompts, candidate portraits, proposals and review
+state. Only these actions commit results to the library.
 
-The retention boundary covers the browser tab, the local gateway or trusted
-authentication proxy, the Ephemera server, and any OpenAI-compatible upstream
-or ComfyUI image backend the operator controls. Each keeps chat content off
-disk and in memory only as long as needed, subject to the backend cleanup
-limits and outside risks below.
+- **Keep** saves the card and chosen portrait. Sending an image from
+  [Atelier](https://github.com/SneakyShadyLurker/atelier-studio) authorizes
+  saving the resulting card and portrait on arrival.
+- **Use as portrait** saves the selected image on an existing character.
+- **Apply** saves accepted edits through the ordinary character save.
 
-**Browser**
+**Memory is on by default.** Disclose this where offered and in Settings.
+Owners can disable, edit or erase it. Validated fields, owner edits and
+counts can persist with the character, including phrases from chat. Keep
+source turns, IDs, spans, folds, chat identity and recall selections
+transient. Memory follows the character across personas. Duplicates have
+independent memory. The archivist may read a cast snapshot no later than its
+span end, excluding scene IDs and volatile state. Only validated memory
+fields from the response can cross into storage.
+
+Keep chat content off disk and in memory only as long as needed in the tab,
+gateway or authentication proxy, Ephemera server and operator-controlled
+model and image services. Backend cleanup and outside risks limit this
+guarantee.
+
+### Browser
+
 - Chat state lives in an in-memory store. Clear, refresh, tab close and
   `pagehide` empty it, so the back/forward cache cannot restore it.
 - Clearing is one operation: advance a session epoch, abort every in-flight
@@ -92,13 +84,15 @@ limits and outside risks below.
   confirmation, and an expired proxy session is renewed without
   navigating the tab away (see principle 2).
 
-**Authentication proxy**
+### Authentication proxy
+
 - Ephemera's site turns off request and response buffering, keeps any
   unavoidable request-body spill on tmpfs, disables
   proxy caching, writes a content-free access log, disables the URL-bearing
   error log and allows long-lived streams for slow reasoning models.
 
-**Container**
+### Container
+
 - Chat requests stream upstream and are forgotten when the response ends:
   no database rows, files, temp files (tmpfs included), caches or queues
   hold content. The server aborts the upstream call when the client
@@ -126,7 +120,8 @@ limits and outside risks below.
   `none` narrow where a bug could write. They are defence in depth, not a
   write barrier: the data mount stays writable.
 
-**Upstream**
+### Upstream
+
 - Deployment prerequisite: no request, debug or error-body logging and no
   error dumps, verified with a canary ([deployment checks](ARCHITECTURE.md#deployment-checks))
   after every upstream upgrade or restart. On CLIProxyAPI that means
@@ -135,7 +130,8 @@ limits and outside risks below.
   mode is not a process-wide guarantee that error text is content-free; that
   residual risk is stated, not hidden.
 
-**ComfyUI**
+### ComfyUI
+
 - Ephemera runs on a plain ComfyUI or on Atelier's private worker, an
   optional hardened ComfyUI backend with a private worker protocol that
   Ephemera supports. The rules below hold for both.
@@ -158,7 +154,7 @@ limits and outside risks below.
   templates have one in-memory `SaveImageWebsocket` output (during import, the
   file's one image saver, else its one preview, or with several the chosen
   output, is normalized to `SaveImageWebsocket` first). Private mode requires
-  passing the complete [capability check](ARCHITECTURE.md#ai-card-creation-and-rework),
+  passing the complete [capability check](CREATION.md#image-workflows),
   including job status, memory image outputs, preview control, lease renewal,
   admission, execution budgets, residency tracking, and build, allowlist and
   limits metadata. Only HTTP 404 on discovery selects native mode; other
@@ -198,24 +194,26 @@ limits and outside risks below.
   history (up to five minutes while still stopping, one minute for an
   unanswered submit or unreadable queue). An orderly stop ends active runs and
   waits up to eight seconds for cleanup. See [cleanup and shutdown
-  bounds](ARCHITECTURE.md#ai-card-creation-and-rework).
+  bounds](CREATION.md#image-workflows).
 - Residual risks: if Ephemera is killed mid-job rather than stopped, or
   cleanup stays unresolved after retries and follow-up (logged by reason only),
   prompt text remains in that instance until it restarts or its history limit
   drops it.
 
-**Diagnostics.** Disk-backed logging (the container's `local` driver,
+### Diagnostics and evidence
+
+Disk-backed logging (the container's `local` driver,
 the upstream's request logs) is enabled only to reproduce a fault with
 synthetic content while no real chat runs, and is switched off afterwards.
 
-**Evidence, not proof.** Retention tests are regression evidence across a
-matrix: test each applicable content class and failure path at every controlled
+Test each applicable content class and failure path at every controlled
 hop. Establish that the canary existed before scanning for it. Report any hop
 that could not be inspected as unverified, never as clean. Keep the case
 inventory in the [retention matrix](ARCHITECTURE.md#retention-matrix) and verify
 real services with the [deployment checks](ARCHITECTURE.md#deployment-checks).
 
-**Outside our boundary:**
+### Outside our boundary
+
 - model providers behind the upstream set their own retention, prompt-cache
   and routing policies; when supported and enabled, Ephemera sends a chat
   affinity id to encourage cache reuse;
@@ -297,69 +295,43 @@ field, lorebook entry and model reply is untrusted text.
 
 ## 4. A premium, calm experience
 
-- Typography and spacing carry the design; chrome stays quiet so the story
-  is the focus.
-- Two voices, told apart at a glance by place and surface, never by colour
-  alone: the character's prose is set in a reading sans, open on the canvas
-  across the story; the owner's lines are set in the interface sans on a
-  quiet slip at the trailing edge, so an exchange reads as two people and
-  not as a transcript.
-- Every turn opens with its speaker's name, set in the voice that follows:
-  the character's name in the reading sans and in ink, the loudest name in
-  the story, with a hairline from it to the edge of the story that opens
-  the reply; the owner's persona (or "You") in the interface sans, a quiet
-  label over the slip. No badge, no accent. The name stays at the top of
-  the story while its turn scrolls past, and assistive technology hears it
-  once; while the character's name stays there, the header's title, the
-  same name, gives way to it, so a name never shows twice.
-- The character is present: one portrait at the head of the latest reply,
-  whose text wraps around it, or keeps a column beside it once the story is
-  wide, so it moves down the story as the story grows (above the story on
-  phones), not a thumbnail on every turn.
-- The character's prose wraps at about 75 characters of the reading sans,
-  never longer. The combined portrait-and-prose frame fills the chat
-  column up to its natural maximum, then centres in a wider column; the
-  owner's slips follow its trailing edge. The portrait grows into the
-  width the prose leaves, up to its widest column, and never taller than
-  about half the window, so a short reply stays in view beside it.
-- Past full HD the whole interface scales up with the window, to a quarter
-  larger at 4K; the measure scales with the type, so lines never hold more
-  characters. A screen's header controls sit on
-  the edges of the content they act on.
-- The room may lean faintly toward the hue of the character's portrait,
-  read from the image in the browser and kept in memory only: never saved,
-  sent or logged. The lean changes hue and a little chroma, never
-  lightness, so text contrast holds; a portrait of disagreeing hues leans
-  it less, and a grey portrait, no portrait or no character leaves the
-  palette as it is.
-- Motion explains change: messages arriving, swipes sliding, panels opening.
-  Short, spring-based, interruptible, and reduced to fades under
-  `prefers-reduced-motion`.
-- One ambient exception keeps the window from looking dead at rest: the
-  mark at the top of the navigation lets its lamp's light drip down the
-  crescent's trail once a slow breath, each dot lit in turn. It is the only
-  motion on screen at rest, and under `prefers-reduced-motion` the trail
-  holds still.
-- Work in progress shows as light travelling along an edge, never as a
-  glow that swells or a word that blinks, and each operation shows one
-  light. While a reply is in flight a short light laps the floating
-  portrait's frame; on phones, or for a character without a portrait, a
-  light passes outward along the hairline after the character's name
-  instead. The mark's drip quickens meanwhile, and streamed words arrive
-  with a short fade (a continued reply streams on without one, so its
-  earlier words stay still). A reply that completes closes the light into
-  a full ring that fades; Stop or a failure only fades it. Text in the
-  focused composer shows a faint, still ring on the portrait. Status words
-  never move, and a save says "Saving" only once it lasts. Under
-  `prefers-reduced-motion` the frame shows a still ring, the drip and the
-  passing light stop, and words appear at once.
-- Streaming is smooth: no layout jumps, stable scroll anchoring, no flicker
-  while Markdown completes.
-- Every action is reachable by keyboard; the layout works from phone to
-  desktop; light and dark themes follow the system unless overridden, in
-  any of six colour palettes, each with both schemes and the same
-  contrast floors, or one of three the player makes, which warns below
-  those floors and never refuses.
+- Give required actions priority. The first screen leads with the model
+  picker when needed. A character is optional. Preserve the draft, keep
+  the invitation in place and pass focus to the next usable control.
+- Set headings and the wordmark in Marcellus, the interface in Geist and
+  the character’s prose in Atkinson Hyperlegible Next. Keep the two voices
+  distinct by position and surface as well as type. The character writes
+  on the canvas. The player’s messages sit at the trailing edge.
+- Name each speaker once for assistive technology. Keep the name visible
+  through its turn and let the header title yield to the character’s name.
+  Place one portrait with the latest reply, above the story on phones.
+  Wrap text beside it or reserve a column when space allows.
+- Limit prose to about 75 characters per line. Centre the story once it
+  reaches its maximum width and align header controls to the same edges.
+  Give the portrait spare width up to its cap, keeping its height near
+  half a window or less. Above full HD, scale the interface and measure
+  together, up to 125% at 4K.
+- Keep navigation labelled at every width. Separate Chat from Edit even
+  without hover. Keep the message, Send or Stop, Persona and Sampler
+  together. Search misses stay compact. Reserve the engraved illustrations
+  for openings, empty states, recovery and creation.
+- Support keyboard access, visible focus and phone through desktop layouts.
+  Honour system theme and reduced motion. All six palettes meet the same
+  contrast floors in light and dark. Warn on lower contrast in custom
+  palettes without blocking save.
+- Optional Atmosphere tint follows the portrait’s hue and chroma while
+  preserving lightness. Mixed hues weaken it. Grey or missing portraits
+  leave the palette unchanged. Keep samples in the tab, never sent or logged.
+- Use short, interruptible motion to show arrivals, swipes and panels.
+  At rest only the crescent’s trail moves. During a reply it quickens and
+  light travels around the portrait or along the name rule on phones and
+  when there is no portrait. Completion closes and fades the ring. Stop
+  and failure just fade it. A focused, nonempty draft gives the portrait
+  a faint still ring.
+- Keep scroll anchoring stable as Markdown resolves. Fade in streamed words
+  except on Continue. Delay Saving for quick saves and keep status text
+  still. With reduced motion, remove travel, stop the trail, show a still
+  ring and paint words immediately.
 
 ## 5. Efficient by default
 

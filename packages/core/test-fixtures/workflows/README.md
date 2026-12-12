@@ -1,33 +1,30 @@
 # ComfyUI workflow fixtures
 
-`../workflows.ts` loads paired UI and API graphs for conversion and import
-tests. All UI files are stock exports except the root version 1 example.
+[The fixture loader](../workflows.ts) discovers each `<name>.expect.json`
+and reads its three companion files. Missing files and invalid expectations
+fail the load.
+
+| Suffix | Contents |
+|---|---|
+| `.ui.json` | Menu > File > Export, except the hand-converted version 1 root |
+| `.api.json` | Export (API) from the same graph |
+| `.object_info.json` | Server metadata for the graph’s classes, excluding frontend-only nodes and subgraph instances |
+| `.expect.json` | API to UI execution IDs (`node` or `<instance>:<inner>`), omitted nodes and each format’s outcome. Refusals include a code and stage (`convert` or `gate`). |
 
 ## Source
 
-- ComfyUI commit `0df1646a9cd71d4c990a87014fb37797a2956ead`, no custom nodes.
-- Frontend package `comfyui-frontend-package` 1.57.6.
-- `<name>.ui.json`: Menu > File > Export, for stock exports. `<name>.api.json`:
-  Menu > File > Export (API), from the same graph with nothing changed in between.
-- `<name>.object_info.json`: server `/object_info` metadata only for classes
-  used by the graph. Frontend-only nodes (`Reroute`, `PrimitiveNode`) and
-  subgraph instances have no entry.
-- `<name>.expect.json`: maps API IDs to UI execution IDs (`node` or
-  `<instance>:<inner>`), explains omitted nodes, and gives each format's
-  outcome. A refusal names its code and stage: conversion (`convert`) or the
-  node allowlist (`gate`).
-
-Every API file was accepted by that server's `POST /prompt` with no node
-errors. Model files are generic placeholder names, prompts are generic text,
-and every KSampler's `control_after_generate` is `randomize`.
+Stock ComfyUI `0df1646a9cd71d4c990a87014fb37797a2956ead`, no custom nodes,
+`comfyui-frontend-package` 1.57.6. Its `POST /prompt` accepted every API
+fixture without node errors. Ephemera applies its own allowlist on import.
+Model names and prompts are generic. Each KSampler uses `randomize` for
+`control_after_generate`.
 
 ## Edits to the exports
 
-No exported file needed a value replaced; the repository formatter only
-re-indented the JSON. Keep exports free of absolute paths, account or machine
-names, and client or machine IDs. Generated workflow UUIDs and canvas metadata
-(`ds` scale and offset, `frontendVersion`) are expected. The reroute example
-also has `extra.reroutes` and `extra.linkExtensions`.
+Only JSON indentation changed on export. Keep exports free of absolute
+paths, account and machine names, and client or machine IDs. Generated
+workflow UUIDs, canvas metadata (`ds`, `frontendVersion`) and native
+reroute data (`extra.reroutes`, `extra.linkExtensions`) are expected.
 
 `sdxl-basic-v1.ui.json` derives from `sdxl-basic.ui.json` because frontend
 1.57.6 exports root graphs as 0.4. Its nodes and paired API graph
