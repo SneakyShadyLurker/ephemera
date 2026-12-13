@@ -127,6 +127,16 @@ width. `ModelStep` and `ModelNotice` share a picker and focus handoff. The
 first-run step reserves height and hides the chosen model until the outgoing
 notice unmounts. `Composer` owns the message field, Write for me, the
 Send/Stop slot and the fixed Persona/Sampler row (`ChatChoices`).
+In character chat, a line grows above that row while the message field
+has focus and contains a draft. It takes no space in the layout.
+
+The phone header uses the chat container's width. With a character
+selected, Memory, More and Session switch to icons below 30rem. The
+header portrait disappears below 24rem to leave room for the title.
+`Presence` draws stars around the floating portrait or a moon chart
+beside the phone portrait when Cast is absent. The stars glint once
+per reply, even if the reply finishes first. A retry restarts only the
+art. Hiding the tab or enabling reduced motion cancels the glint.
 
 The chat title yields while at least half of a character name remains
 readable below the story's 0.75rem top-edge fade, stuck or not; `Thread`

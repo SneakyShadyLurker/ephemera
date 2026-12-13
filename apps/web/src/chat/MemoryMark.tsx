@@ -3,13 +3,14 @@ import { Link } from "@tanstack/react-router";
 import type { ComponentProps } from "react";
 import { MemoryIcon } from "@/components/icons";
 import { buttonVariants } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { memoryOnIn, memoryQuery } from "../memory/queries.ts";
 import { useSetting } from "../settings/settings.ts";
 import { useChat } from "./session.ts";
 import { foldedTurns, heldTurns } from "./store.ts";
 
-/** The remembered count, after the word or in a corner of the phone's menu button: short enough for four figures ("1.2K"). */
+/** The remembered count, short enough for four figures ("1.2K"). */
 const n = new Intl.NumberFormat("en", { notation: "compact" });
 
 /**
@@ -29,11 +30,7 @@ function useMemoryStatus(): { characterId: string; remembered: number } | null {
   return { characterId, remembered };
 }
 
-/**
- * A link to the chat character's memory screen, whose Back returns to the
- * chat rather than to the character's sheet: the Memory mark, and the
- * phone's chat menu item (its `render`).
- */
+/** Back from the character's memory screen returns to this chat. */
 function MemoryLink({
   characterId,
   ...props
@@ -49,23 +46,25 @@ function MemoryLink({
 }
 
 /**
- * From tablet up, beside the meter while the chat's character has memory on:
- * a quiet labelled link like the header's other actions, with how many turns
- * are remembered after the word. It opens the character's memory screen,
- * whose Back returns to the chat.
+ * The header shows the remembered count beside Memory from tablet up.
+ * On phones the tooltip carries the count, even when only the icon fits.
  */
 export function MemoryMark({ compact = false }: { compact?: boolean }) {
   const status = useMemoryStatus();
   if (status === null) return null;
-  return (
+  const link = (
     <MemoryLink
       characterId={status.characterId}
       aria-label="Memory"
       data-memory-mark=""
-      className={cn(buttonVariants(), "fade-quick", compact && "gap-1 px-2 touch:px-2")}
+      className={cn(
+        buttonVariants(),
+        "fade-quick",
+        compact && "gap-1 px-2 touch:px-2 @max-[30rem]/chat:w-11",
+      )}
     >
-      {!compact && <MemoryIcon size={16} />}
-      Memory
+      {compact ? <MemoryIcon className="@min-[30rem]/chat:hidden" /> : <MemoryIcon size={16} />}
+      <span className={compact ? "@max-[30rem]/chat:hidden" : undefined}>Memory</span>
       {!compact && status.remembered > 0 && (
         <span key={status.remembered} className="text-meta text-reed tabular-nums fade-quick">
           {n.format(status.remembered)}
@@ -73,4 +72,11 @@ export function MemoryMark({ compact = false }: { compact?: boolean }) {
       )}
     </MemoryLink>
   );
+  if (!compact) return link;
+  const count = status.remembered;
+  const label =
+    count === 0
+      ? "Memory is on"
+      : `Memory holds ${n.format(count)} ${count === 1 ? "turn" : "turns"}`;
+  return <Tooltip label={label}>{link}</Tooltip>;
 }

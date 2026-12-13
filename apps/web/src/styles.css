@@ -903,8 +903,8 @@
 }
 
 /*
- * Nameplates: each turn opens with its speaker's name in the voice that
- * follows. The character's is in ink, the loudest name in the story, with a
+ * Nameplates: each turn opens with its speaker's name.
+ * The character's is in ink, the loudest name in the story, with a
  * hairline from it to the story's edge that opens the reply; the owner's
  * is a quiet label over the slip, at the trailing edge with it. On phones the
  * turn's More ends the row: after the hairline, or beside the owner's name. It sticks a
@@ -1977,6 +1977,206 @@ details[open] > summary .disclosure-chevron {
 [data-cast-corrected] {
   border-inline-start: 2px solid var(--dusk);
   padding-inline-start: 0.3em;
+}
+
+/*
+ * The character's frame sits outside the art. The orbit and its light
+ * answer a pointer or keyboard focus without moving the zoom target, the
+ * travelling portrait or the reply rim.
+ */
+@utility portrait-frame {
+  &::before {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: -0.25rem;
+    z-index: calc(-1 * var(--z-raised));
+    border-radius: var(--radius-xl);
+    border: 1px solid color-mix(in oklab, var(--dusk-line) 42%, transparent);
+    background: linear-gradient(145deg, var(--dusk-wash), transparent 40%, var(--dusk-wash));
+    box-shadow: 0 0 2.5rem -0.25rem var(--dusk-wash);
+    transition:
+      border-color var(--duration-tint-panel) var(--ease-fade),
+      box-shadow var(--duration-tint-panel) var(--ease-fade);
+  }
+  & > svg {
+    opacity: 0.72;
+    transition:
+      opacity var(--duration-tint-panel) var(--ease-fade),
+      translate var(--duration-surface) var(--ease-spring);
+  }
+  &:has(> button:focus-visible)::before {
+    border-color: var(--dusk-line);
+  }
+  @media (hover: hover) {
+    &:has(> button:hover, > button:focus-visible) {
+      &::before {
+        border-color: var(--dusk-line);
+        box-shadow: 0 0 2.75rem color-mix(in oklab, var(--dusk) 28%, transparent);
+      }
+      & > svg {
+        opacity: 1;
+        translate: 0 calc(-1 * var(--rise));
+      }
+    }
+  }
+}
+
+@utility moon-chart {
+  background: radial-gradient(closest-side, var(--dusk-wash), transparent);
+}
+
+/* One glint at the start of the actual reply. The rim or rule carries the rest of the wait. */
+@keyframes orbit-glint {
+  from {
+    stroke-dashoffset: 5;
+  }
+  12%,
+  94% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes orbit-star {
+  40% {
+    fill: var(--ink);
+    filter: drop-shadow(0 0 3px currentColor);
+    scale: 1.5;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-orbit-lit] {
+    & [data-orbit-glint] {
+      stroke: var(--ink);
+      filter: drop-shadow(0 0 2px currentColor);
+      animation: orbit-glint var(--duration-settle) linear;
+    }
+    & [data-orbit-star] {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: orbit-star var(--duration-surface) var(--ease-fade);
+    }
+    & [data-orbit-star] + [data-orbit-star] {
+      animation-delay: var(--duration-drip);
+    }
+    &.moon-chart [data-orbit-star] {
+      animation-delay: var(--duration-settle);
+    }
+  }
+}
+
+/* Character chats share one light, from the name rule to the writing surface. */
+@utility character-chat {
+  @container chat (width < 24rem) {
+    & header h1 {
+      padding-inline: 0;
+    }
+  }
+  & .nameplate[data-voice="story"] {
+    font-family: var(--font-display);
+    font-size: var(--text-heading);
+    font-weight: 400;
+    margin-bottom: 0.875rem;
+    @variant tablet {
+      font-size: var(--text-wordmark);
+      line-height: 1.75rem;
+      & > [data-nameplate-rule] {
+        margin-top: 0.875rem;
+      }
+    }
+    & > [data-nameplate-rule] {
+      background: linear-gradient(90deg, var(--dusk-line), var(--rush) 64%, transparent);
+      &::before {
+        content: "";
+        position: absolute;
+        top: 50%;
+        width: 0.75rem;
+        height: 0.875rem;
+        translate: -50% -50%;
+        clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+        background: var(--dusk-line);
+      }
+    }
+  }
+  /* Keep the renderer's border space and line breaks while drawing a finer rule. */
+  & .voice-story blockquote {
+    border-color: transparent;
+    box-shadow: inset 2px 0 var(--dusk-line);
+    background: linear-gradient(
+        90deg,
+        color-mix(in oklab, var(--dusk-line) 7%, transparent),
+        transparent 80%
+      )
+      padding-box;
+  }
+  & .caret,
+  & .caret-after > :last-child::after {
+    box-shadow: 0 0 0.75rem var(--dusk-line);
+  }
+  & .writing-desk {
+    background-image: linear-gradient(
+      165deg,
+      color-mix(in oklab, var(--dusk-line) 6%, transparent),
+      transparent 54%
+    );
+    box-shadow:
+      0 0.625rem 1.75rem -0.75rem var(--shadow-overlay),
+      inset 0 1px var(--dusk-wash);
+    &:focus-within {
+      box-shadow:
+        0 0 0 3px var(--dusk-wash),
+        inset 0 1px var(--dusk-line);
+    }
+    /* A line of light grows under the draft, leaving both rows in place. */
+    & .chat-choices {
+      position: relative;
+      margin-inline: 0;
+      padding-inline: 0.5rem;
+      border-end-start-radius: inherit;
+      border-end-end-radius: inherit;
+      background: color-mix(in oklab, var(--canvas) 46%, transparent);
+      &::before {
+        content: "";
+        pointer-events: none;
+        position: absolute;
+        inset: -1px 0.75rem auto;
+        height: 1px;
+        background: linear-gradient(90deg, var(--dusk-line), transparent);
+        transform-origin: left;
+        scale: 0 1;
+        transition: scale var(--duration-surface) var(--ease-spring);
+      }
+    }
+    &:has([data-composer]:focus:not(:placeholder-shown)) .chat-choices::before {
+      scale: 1;
+    }
+    & [type="submit"] {
+      border-radius: var(--radius-lg);
+      &:enabled {
+        box-shadow: 0 0.25rem 1rem var(--dusk-wash);
+      }
+      & [data-icon="Send"] {
+        transition: translate var(--duration-panel-in) var(--ease-spring);
+      }
+      &:enabled:focus-visible [data-icon="Send"] {
+        translate: calc(var(--rise) / 2) calc(var(--rise) / -2);
+      }
+      @media (hover: hover) {
+        &:enabled:hover [data-icon="Send"] {
+          translate: calc(var(--rise) / 2) calc(var(--rise) / -2);
+        }
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      & .chat-choices::before {
+        transition: none;
+      }
+    }
+  }
 }
 
 /*
