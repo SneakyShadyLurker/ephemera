@@ -84,7 +84,7 @@ the default Tokyo Night, previews both schemes. You can create three more.
 The illustrations follow your palette and animations respect reduced motion.
 
 <p align="center">
-  <img src="docs/images/phone-chat.png" width="260" alt="Friday’s greeting on a phone in the light theme">
+  <img src="docs/images/phone-chat.png" width="260" alt="Friday’s portrait beside a crescent moon and stars above her greeting on a phone">
   <img src="docs/images/appearance.png" width="60%" alt="Appearance settings with day and night previews for each palette">
 </p>
 

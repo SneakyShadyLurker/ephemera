@@ -81,22 +81,40 @@ const STALE = "As of the previous reply";
 
 test.describe("Cast header target", () => {
   test.use({ hasTouch: true });
-  for (const width of [360]) {
-    test(`header Cast has a clear touch target at ${width}`, async ({ page, request }, info) => {
+  for (const { width, portrait } of [
+    { width: 360, portrait: false },
+    { width: 320, portrait: true },
+    { width: 352, portrait: true },
+    { width: 360, portrait: true },
+    { width: 384, portrait: true },
+    { width: 416, portrait: true },
+    { width: 480, portrait: true },
+  ]) {
+    test(`header Cast has a clear touch target at ${width}${portrait ? " with portrait" : ""}`, async ({
+      page,
+      request,
+    }, info) => {
       await page.setViewportSize({ width, height: 844 });
-      const { name } = await castChat(request);
+      const { name, characterId } = await castChat(request);
+      if (portrait) await setPortraitViaApi(request, characterId, portraitPng("cast-header"));
       await page.goto("/");
       await expect(castEntry(page, SEEDED)).toBeVisible();
+      if (portrait) await expect(page.locator("[data-presence] img")).toBeVisible();
+      await expect(page.getByRole("link", { name: "Memory", exact: true })).toBeVisible();
       const control = page.getByRole("button", { name: "Show the cast", exact: true });
       await expect(control).toBeVisible();
       await control.click({ trial: true });
       const geometry = await control.evaluate((node) => {
         const rect = node.getBoundingClientRect();
         const header = node.closest("header");
-        const neighbors = [...(header?.querySelectorAll("button, a") ?? [])]
+        if (!header) throw new Error("Cast is outside the chat header");
+        const title = header.querySelector("h1");
+        if (!title) throw new Error("Missing chat title");
+        const style = getComputedStyle(title);
+        const neighbors = [...header.querySelectorAll("button, a")]
           .filter((other) => other !== node && other.checkVisibility())
           .map((other) => ({
-            text: other.getAttribute("aria-label") ?? other.textContent,
+            text: other.getAttribute("aria-label") ?? other.textContent ?? "",
             rect: other.getBoundingClientRect().toJSON(),
           }));
         // Sample the four edges through their middles, inside the rounded
@@ -110,8 +128,10 @@ test.describe("Cast header target", () => {
         const hits = points.map(({ x, y }) => node.contains(document.elementFromPoint(x, y)));
         return {
           target: rect.toJSON(),
-          header: header?.getBoundingClientRect().toJSON(),
-          title: header?.querySelector("h1")?.textContent,
+          header: header.getBoundingClientRect().toJSON(),
+          title: title.textContent,
+          titleSpace:
+            title.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
           neighbors,
           points,
           cornerRadius: getComputedStyle(node).borderTopLeftRadius,
@@ -125,17 +145,34 @@ test.describe("Cast header target", () => {
         path,
         contentType: "application/json",
       });
-      expect(geometry.target.width).toBeGreaterThanOrEqual(44);
-      expect(geometry.target.height).toBeGreaterThanOrEqual(44);
+      expect(geometry.neighbors.map(({ text }) => text)).toEqual([
+        "Open navigation",
+        "Memory",
+        "More",
+        "Session",
+      ]);
+      expect(geometry.header.left).toBeGreaterThanOrEqual(0);
+      expect(geometry.header.right).toBeLessThanOrEqual(width);
+      const controls = [{ text: "Cast", rect: geometry.target }, ...geometry.neighbors];
+      for (const [index, { text, rect }] of controls.entries()) {
+        expect(rect.width, text).toBeGreaterThanOrEqual(44);
+        expect(rect.height, text).toBeGreaterThanOrEqual(44);
+        expect(rect.left, text).toBeGreaterThanOrEqual(geometry.header.left);
+        expect(rect.right, text).toBeLessThanOrEqual(geometry.header.right);
+        expect(rect.top, text).toBeGreaterThanOrEqual(geometry.header.top);
+        expect(rect.bottom, text).toBeLessThanOrEqual(geometry.header.bottom);
+        for (const other of controls.slice(index + 1)) {
+          const overlap =
+            Math.min(rect.right, other.rect.right) > Math.max(rect.left, other.rect.left) &&
+            Math.min(rect.bottom, other.rect.bottom) > Math.max(rect.top, other.rect.top);
+          expect(overlap, `${text} and ${other.text}`).toBe(false);
+        }
+      }
       expect(geometry.hits).toEqual([true, true, true, true]);
       expect(geometry.overflow).toBe(0);
       expect(geometry.title).toBe(name);
-      for (const { rect } of geometry.neighbors) {
-        const overlap =
-          Math.min(rect.right, geometry.target.right) > Math.max(rect.left, geometry.target.left) &&
-          Math.min(rect.bottom, geometry.target.bottom) > Math.max(rect.top, geometry.target.top);
-        expect(overlap).toBe(false);
-      }
+      // Even at the portrait and action-label breakpoints, leave more than an ellipsis.
+      expect(geometry.titleSpace).toBeGreaterThanOrEqual(44);
     });
   }
 });

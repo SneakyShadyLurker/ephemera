@@ -235,7 +235,7 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
           </InlineStatus>
         )}
         {/* An inset outline leaves the message row aligned with the story. */}
-        <div className="grid min-w-0 rounded-xl bg-surface shadow-leaf outline-1 -outline-offset-1 outline-control-edge transition-[outline-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:shadow-focus focus-within:outline-dusk-line">
+        <div className="writing-desk grid min-w-0 rounded-xl bg-surface shadow-leaf outline-1 -outline-offset-1 outline-control-edge transition-[outline-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:shadow-focus focus-within:outline-dusk-line">
           <div className="flex min-w-0 items-end gap-1 p-2">
             {impersonating ? (
               // Read-only while the model writes it, with the caret every stream carries.

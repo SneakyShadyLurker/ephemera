@@ -21,7 +21,14 @@ import {
   toggleSession,
   useUi,
 } from "@/app/ui.ts";
-import { ClearIcon, EventsIcon, InspectIcon, PlusIcon, SessionIcon } from "@/components/icons";
+import {
+  ClearIcon,
+  EventsIcon,
+  InspectIcon,
+  MoreIcon,
+  PlusIcon,
+  SessionIcon,
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -89,7 +96,10 @@ export function ChatScreen() {
     <>
       <main
         data-writing={writing ? "" : undefined}
-        className="@container/chat flex min-w-0 flex-1 flex-col [timeline-scope:--thread,--presence]"
+        className={cn(
+          "@container/chat flex min-w-0 flex-1 flex-col [timeline-scope:--thread,--presence]",
+          characterId !== null && "character-chat",
+        )}
       >
         <ChatHeader composer={composer} sessionToggle={sessionToggle} />
         <OpenEpisodeContext value={openEpisode}>
@@ -148,12 +158,17 @@ function ChatHeader({
       frame={SCRIPT_FRAME}
       gutters={SCROLL_GUTTERS}
       lead={phone && character?.portrait != null ? <HeaderPortrait /> : undefined}
-      // A character's name in the story face, as its nameplates have it.
+      // The compact title uses the reading face when it takes over from the nameplate.
       storyTitle={character !== undefined}
       // A character's nameplate in view names them already (Thread's NameShown).
       yieldsTitle={character !== undefined}
     >
-      <div className="flex min-w-0 items-center justify-end gap-1">
+      <div
+        className={cn(
+          "flex min-w-0 items-center justify-end gap-1",
+          chosen && "@max-[22rem]/chat:gap-0",
+        )}
+      >
         {phone ? (
           <>
             {/* The roster scrolls away with the band; this keeps the cast in reach. */}
@@ -162,6 +177,7 @@ function ChatHeader({
             <ChatMenu
               composer={composer}
               empty={empty}
+              chosen={chosen}
               trigger={menuButton}
               onEvents={() => openEvents()}
               onNewEvent={() => openEvents(true)}
@@ -169,12 +185,16 @@ function ChatHeader({
             <Tooltip label="Session" shortcut="Ctrl ." side="bottom">
               <Button
                 ref={sessionToggle}
-                className="gap-1 border-rush bg-surface px-2 text-ink aria-pressed:border-dusk-line aria-pressed:bg-surface-selected touch:px-2"
+                className={cn(
+                  "gap-1 border-rush bg-surface px-2 text-ink aria-pressed:border-dusk-line aria-pressed:bg-surface-selected touch:px-2",
+                  chosen && "@max-[30rem]/chat:w-11",
+                )}
                 aria-label="Session"
                 aria-pressed={sessionOpen}
                 onClick={toggleSession}
               >
-                Session
+                {chosen && <SessionIcon className="@min-[30rem]/chat:hidden" />}
+                <span className={chosen ? "@max-[30rem]/chat:hidden" : undefined}>Session</span>
               </Button>
             </Tooltip>
           </>
@@ -219,22 +239,20 @@ function ChatHeader({
 }
 
 /**
- * Phones: the header keeps the name, the cast and Session, and this menu
- * holds the rest under the labels the wider header gives them: Memory with
- * how many turns it remembers, Events, Prompt with the meter's figures once
- * the window is nearly full, and Clear chat. The
- * remembered count also sits in the menu button's corner, as on the Memory
- * mark, so it shows without opening the menu.
+ * The phone header keeps Cast, Memory and Session in reach. In narrow
+ * character chats only Cast keeps its word so every action fits.
  */
 function ChatMenu({
   composer,
   empty,
+  chosen,
   trigger,
   onEvents,
   onNewEvent,
 }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   empty: boolean;
+  chosen: boolean;
   trigger: RefObject<HTMLButtonElement | null>;
   onEvents: () => void;
   onNewEvent: () => void;
@@ -244,8 +262,17 @@ function ChatMenu({
   return (
     <>
       <Menu>
-        <MenuTrigger render={<Button ref={trigger} className="gap-1 px-2 touch:px-2" />}>
-          More
+        <MenuTrigger
+          aria-label="More"
+          render={
+            <Button
+              ref={trigger}
+              className={cn("gap-1 px-2 touch:px-2", chosen && "@max-[30rem]/chat:w-11")}
+            />
+          }
+        >
+          {chosen && <MoreIcon className="@min-[30rem]/chat:hidden" />}
+          <span className={chosen ? "@max-[30rem]/chat:hidden" : undefined}>More</span>
         </MenuTrigger>
         <MenuContent label="Chat actions">
           <MenuItem aria-haspopup="dialog" onClick={onEvents}>

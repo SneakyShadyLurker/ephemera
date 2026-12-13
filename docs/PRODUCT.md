@@ -287,11 +287,11 @@ it cannot be enabled until valid instructions are supplied.
   would. While a memory is being written, the seam shows its progress. A refusal
   leaves its turns editable. If the answer is lost, the affected turns stay
   read-only until a retry resolves the attempt or the chat is cleared. Later
-  turns and the composer remain available. Memory in the chat header says
-  memory is on, with the count of remembered turns from tablet up, and opens the memory
-  screen, whose Back then returns to
-  the chat; it shows once the character's memory has loaded, and no
-  memory is sent or written before.
+  turns and the composer remain available. When memory is on, the Memory
+  link appears in the chat header once the character's memory loads.
+  Ephemera sends or writes no memory before then. On tablets and larger
+  screens, a count appears beside Memory after the first remembered turn.
+  Back returns you to the chat.
 - The Memory screen names the character and shows the switch. On phones
   expand What memory keeps for details. The sheet uses this disclosure at
   every width, even before the first save. Edit notebook prose in place.
@@ -576,6 +576,7 @@ it cannot be enabled until valid instructions are supplied.
   The field says Write to and the character’s name, or Write the first line
   and then Write your reply without a character. The labelled Persona and
   Sampler controls share a row underneath and use Session’s choices.
+  In a character chat, a fine line lights up beneath your draft as you type.
 - **Session** docks beside the story when it fits at a readable width and
   opens as a sheet otherwise. It lists Character, Persona, Sampler preset,
   Reasoning, Prompt preset, Model and, with an image backend, Image model.
@@ -586,10 +587,10 @@ it cannot be enabled until valid instructions are supplied.
   for replies, Continue and Write for me in this tab. Reloading or choosing
   a sampler in either place clears the override. Image model selects the
   same saved workflow as Describe’s Workflow for portraits and scene pictures.
-- On phones the header names Cast, More and Session, with Memory directly
-  available once loaded while memory is on; More holds Events, New event,
-  Prompt and Clear chat. The
-  navigation button carries the mark and a menu cue, and its sheet also
+- On narrow phones, look for the folded page for Memory, the three dots
+  for More and the sliders for Session in a character chat. Cast keeps
+  its label. More holds Events, New event, Prompt and Clear chat.
+  The navigation button carries the mark and a menu cue. Its sheet also
   offers the theme switch and Appearance.
 - Start from a character's greeting; swipe between alternate greetings.
   If a required character, persona or preset cannot load, the greeting
@@ -645,11 +646,14 @@ it cannot be enabled until valid instructions are supplied.
   opens with a Location line shows it as `> Location:` set apart by an
   empty line, even when the model wrote it without the quote mark or the
   empty line; the stored text is unchanged.
-- The latest reply carries the character's portrait. Atmosphere, off by
-  default, tints the room toward the portrait. While the model writes, a light
-  travels around the floating portrait on larger screens or along the
-  nameplate on phones and when there is no portrait. The portrait and Cast move to a new
-  reply as soon as it starts, in a band above it on phones, without replaying
+- The latest reply carries the character's portrait. When a reply starts,
+  stars glint around the portrait. On phones, a crescent moon and stars
+  sit beside the portrait until Cast needs the space. Reduced motion keeps
+  the stars still. Atmosphere, off by default, tints the room toward the
+  portrait. While the model writes, a light travels around the floating
+  portrait on larger screens or along the nameplate on phones and when
+  there is no portrait. The portrait and Cast move to a new reply as
+  soon as it starts, in a band above it on phones, without replaying
   their entrance. The header title yields whenever the character's nameplate
   is visible in the story, including before it sticks. Replacing a portrait
   keeps the old image until the new one decodes; an image that cannot load

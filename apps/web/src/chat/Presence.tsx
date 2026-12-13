@@ -1,5 +1,6 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
+import { useReducedMotion } from "@/app/reduced-motion.ts";
 import { LamplightRim } from "@/components/lamplight.tsx";
 import { cn } from "@/lib/cn";
 import { FullPortrait, Leaf, Portrait } from "../portraits/Portrait.tsx";
@@ -38,9 +39,11 @@ const COLUMN = {
 export function Presence({
   placement,
   inReply = false,
+  streaming = false,
 }: {
   placement: "float" | "band";
   inReply?: boolean;
+  streaming?: boolean;
 }) {
   const character = useChatCharacter();
   const desktop = useFormFactor() === "desktop";
@@ -55,10 +58,11 @@ export function Presence({
     // On phones the band's portrait drives the header's: its exit is a view timeline.
     <div
       className={cn(
-        "relative isolate shrink-0",
+        "portrait-frame relative isolate shrink-0",
         placement === "band" && "[view-timeline:--presence_block]",
       )}
     >
+      {placement === "float" && <PortraitOrbit streaming={streaming} />}
       <PortraitViewer
         label={`Portrait of ${name}`}
         art={<FullPortrait id={character.id} version={character.portrait} shown={size} />}
@@ -108,6 +112,7 @@ export function Presence({
         {column}
         <div className="min-w-0 flex-1">
           <CastPanel placement="band" portraitColumn={portraitColumn} />
+          {!cast && <MoonChart streaming={streaming} />}
         </div>
       </div>
     );
@@ -158,6 +163,109 @@ export function Presence({
   );
 }
 
+/** Let short replies finish their glint. A retry restarts only the art, and a hidden tab drops it. */
+function useOrbitGlint(streaming: boolean) {
+  const reduced = useReducedMotion();
+  const previous = useRef(false);
+  const [run, setRun] = useState(0);
+  useLayoutEffect(() => {
+    const starting = streaming && !previous.current;
+    previous.current = streaming;
+    if (reduced || document.hidden) setRun(0);
+    else if (starting) setRun((current) => current + 1);
+  }, [streaming, reduced]);
+  useLayoutEffect(() => {
+    if (!run) return;
+    const cancel = () => setRun(0);
+    document.addEventListener("visibilitychange", cancel);
+    return () => document.removeEventListener("visibilitychange", cancel);
+  }, [run]);
+  return { run, lit: run ? "" : undefined, finish: () => setRun(0) };
+}
+
+/** Only the ends of the orbit show beyond the 2:3 portrait. The art itself stays untouched. */
+function PortraitOrbit({ streaming }: { streaming: boolean }) {
+  const glint = useOrbitGlint(streaming);
+  return (
+    <svg
+      key={glint.run}
+      data-orbit-lit={glint.lit}
+      viewBox="0 0 240 300"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      className="pointer-events-none absolute -left-[10%] -z-(--z-raised) h-full w-[120%] overflow-visible text-dusk-line"
+    >
+      <g transform="rotate(-31 120 150)" stroke="currentColor">
+        <ellipse cx="120" cy="150" rx="131" ry="46" opacity=".53" />
+        <ellipse cx="120" cy="150" rx="135" ry="51" opacity=".48" strokeDasharray="1 4" />
+      </g>
+      <g fill="currentColor">
+        <path data-orbit-star="" d="M10 173q1 9 8 10-7 1-8 10-1-9-8-10 7-1 8-10Z" />
+        <path
+          data-orbit-star=""
+          onAnimationEnd={glint.finish}
+          d="M231 107q1 8 7 9-6 1-7 9-1-8-7-9 6-1 7-9Z"
+        />
+        <circle cx="7" cy="165" r="1.5" />
+        <circle cx="232" cy="135" r="1.5" />
+        <circle cx="226" cy="143" r="1" />
+      </g>
+    </svg>
+  );
+}
+
+const MOON_ORBIT = "M3 103C77 132 181 106 224 22";
+
+/** The phone band's open sky belongs to the cast as soon as the roster has anything to say. */
+function MoonChart({ streaming }: { streaming: boolean }) {
+  const glint = useOrbitGlint(streaming);
+  return (
+    <svg
+      key={glint.run}
+      data-orbit-lit={glint.lit}
+      viewBox="0 0 240 144"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      className="moon-chart pointer-events-none h-36 w-full text-dusk-line"
+    >
+      <g stroke="currentColor" strokeWidth=".8">
+        <path opacity=".36" d={MOON_ORBIT} />
+        <path
+          data-orbit-glint=""
+          opacity="0"
+          d={MOON_ORBIT}
+          pathLength="100"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeDasharray="5 106"
+        />
+        <path opacity=".36" d="M87 31a49 49 0 1 1-8 66" />
+        <circle cx="120" cy="68" r="42" strokeDasharray="1 4" opacity=".62" />
+        <path opacity=".42" d="m9 64 28-29 21 24 31-10m74 40 22 17 20-30 27 9" />
+      </g>
+      <g fill="currentColor">
+        <path d="M131 42a28 28 0 1 0 14 36 19.5 19.5 0 0 1-14-36Z" opacity=".72" />
+        <path d="M136 49q1 10 9 11-8 1-9 11-1-10-9-11 8-1 9-11ZM37 24q1 10 9 11-8 1-9 11-1-10-9-11 8-1 9-11Zm168 44q1 7 7 8-6 1-7 8-1-7-7-8 6-1 7-8Z" />
+        <circle cx="9" cy="64" r="1.5" />
+        <circle cx="58" cy="59" r="2.5" />
+        <circle cx="89" cy="49" r="1.75" />
+        <circle cx="163" cy="89" r="1.5" />
+        <circle cx="185" cy="106" r="2.5" />
+        <circle cx="232" cy="85" r="1.5" />
+        <circle data-orbit-star="" onAnimationEnd={glint.finish} cx="224" cy="22" r="2.5" />
+        <path
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          d="M25 93h0m31-11h0m42 45h0m51-111h0m34 20h0m9 13h0m20 70h0m-65-57h0"
+        />
+      </g>
+    </svg>
+  );
+}
+
 /**
  * The band's name gives way, as the header's title does, while a turn of the
  * character's names them in the story (Thread's NameShown), so a name never
@@ -180,8 +288,8 @@ function ReplyRim() {
 
 /**
  * The phone header's small portrait: it fades in as the band's portrait
- * leaves view, driven by scrolling alone, in a slot that is always reserved
- * so the title never moves. Decorative: the title names the character.
+ * leaves view, driven by scrolling alone, in a reserved slot. The smallest
+ * phones give that space to the title and header actions.
  */
 export function HeaderPortrait() {
   const character = useChatCharacter();
@@ -190,7 +298,7 @@ export function HeaderPortrait() {
     <span
       aria-hidden="true"
       data-presence-header=""
-      className="presence-in relative isolate shrink-0"
+      className="presence-in relative isolate shrink-0 @max-[24rem]/chat:hidden"
     >
       <Leaf id={character.id} name={character.name} version={character.portrait} className="w-8" />
     </span>

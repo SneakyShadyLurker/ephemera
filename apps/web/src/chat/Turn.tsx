@@ -76,8 +76,8 @@ const failedNote = (reply: Reply) =>
             : "No reply: the model's provider answered with an error.";
 
 /**
- * Who speaks, named at the start of each turn in the voice that follows: the
- * character in the reading sans with a rule to the story's edge, the owner in
+ * Who speaks, named at the start of each turn: the character in the
+ * display face with a rule to the story's edge, the owner in
  * the interface sans, a quiet label over their slip. It stays at
  * the top of the view while its turn scrolls past. Assistive technology and
  * find-in-page hear the name once, with the qualifier and the colon.
@@ -384,7 +384,7 @@ function ReplyTurn({
         actions={phone ? actions : undefined}
       />
       {/* Under the nameplate, so it sticks clear of the portrait; the reply's text wraps around it. */}
-      {presence && <Presence placement={phone ? "band" : "float"} inReply />}
+      {presence && <Presence placement={phone ? "band" : "float"} inReply streaming={streaming} />}
       {/*
        * The prose never runs past the story measure. Beside the portrait, once the story is
        * wider than that measure, it keeps a column of its own instead of running on under the
