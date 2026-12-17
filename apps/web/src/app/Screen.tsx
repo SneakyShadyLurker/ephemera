@@ -6,6 +6,7 @@ import { MoreButton } from "@/components/more-button.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { useChat } from "../chat/session.ts";
+import { hasChatContent } from "../chat/store.ts";
 import { ChunkLoadError } from "./chunk-error.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { useFormFactor } from "./form-factor.ts";
@@ -166,11 +167,12 @@ export function ScreenHeader({
  * What a screen shows when its code or data throws while rendering: calm,
  * content-free (an error's message can quote card text), inside the app
  * shell so navigation and the sign-in notice stay. The chat lives outside
- * the screen and is not touched. Code that did not arrive comes back only
- * with a reload, which ends the chat, so that is said and left to the owner.
+ * the screen and is not touched. Retrying a failed import needs a reload.
+ * Leave that to the owner and warn when it would cost them their chat.
  */
 export function ScreenError({ error, reset }: { error: unknown; reset: () => void }) {
   const chunk = error instanceof ChunkLoadError;
+  const hasChat = useChat(hasChatContent);
   const atStory = useRouterState({ select: (state) => state.location.pathname === "/" });
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -189,8 +191,11 @@ export function ScreenError({ error, reset }: { error: unknown; reset: () => voi
                     Back to the story
                   </Link>
                 )}
-                <Button variant="danger" onClick={() => window.location.reload()}>
-                  Reload and end the chat
+                <Button
+                  variant={hasChat ? "danger" : "outline"}
+                  onClick={() => window.location.reload()}
+                >
+                  {hasChat ? "Reload and end the chat" : "Reload"}
                 </Button>
               </>
             ) : (
@@ -200,9 +205,11 @@ export function ScreenError({ error, reset }: { error: unknown; reset: () => voi
             )
           }
         >
-          {chunk
-            ? "Its code did not arrive, and only a reload brings it back. Your chat is still here."
-            : "Your chat is still here."}
+          {hasChat
+            ? chunk
+              ? "Your chat is still here. Reloading will end it."
+              : "Your chat is still here."
+            : chunk && "Reload the page to try again."}
         </EmptyState>
       </div>
     </main>
