@@ -247,6 +247,22 @@ test.describe("sign-in expiry", () => {
     expect(console.join("\n")).not.toContain("Inspector-");
   });
 
+  test("a failed first visit offers a reload without claiming a chat exists", async ({
+    page,
+    context,
+  }) => {
+    await context.addInitScript(() => {
+      Object.defineProperty(window, "requestIdleCallback", { value: undefined });
+    });
+    await context.route(`${APP_ORIGIN}/assets/routes-*.js`, (route) => route.abort(), { times: 1 });
+    await page.goto("/");
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("Reload the page to try again.");
+    await expect(alert).not.toContainText(/chat/i);
+    await alert.getByRole("button", { name: "Reload", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Chat", exact: true })).toBeVisible();
+  });
+
   test("a failed screen returns to the story and reloads only with the owner's guarded action", async ({
     page,
     context,
@@ -278,7 +294,7 @@ test.describe("sign-in expiry", () => {
     await main.getByRole("link", { name: "Settings" }).click();
     // The browser keeps a failed module fetch until a reload, so nothing offers a futile retry.
     await expect(page.getByRole("alert")).toContainText(
-      "Its code did not arrive, and only a reload brings it back. Your chat is still here.",
+      "Your chat is still here. Reloading will end it.",
     );
     await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
     await expect(main).toBeVisible();

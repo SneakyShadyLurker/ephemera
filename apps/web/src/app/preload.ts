@@ -28,6 +28,10 @@ export function preloadChunks(router: AnyRouter): void {
       ...Object.values(router.routesById).map(async (route) => router.loadRouteChunk(route)),
       ...CHAT_CHUNKS.map((chunk) => chunk()),
     ]);
-  // The first idle moment after the first paint; a hidden tab gets the deadline.
-  requestIdleCallback(() => void load(), { timeout: AFTER_FIRST_PAINT_MS });
+  // Browsers without idle callbacks still preload at the same deadline.
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(() => void load(), { timeout: AFTER_FIRST_PAINT_MS });
+  } else {
+    setTimeout(() => void load(), AFTER_FIRST_PAINT_MS);
+  }
 }

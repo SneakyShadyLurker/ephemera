@@ -10,6 +10,7 @@ function fakeRouter() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -23,6 +24,19 @@ describe("preloading every chunk after the first paint", () => {
     preloadChunks(router);
     expect(loadRouteChunk).not.toHaveBeenCalled();
     idle();
+    expect(loadRouteChunk).toHaveBeenCalledTimes(Object.keys(routesById).length);
+  });
+
+  it("preloads once at the deadline without idle callbacks", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestIdleCallback", undefined);
+    const { router, loadRouteChunk } = fakeRouter();
+    preloadChunks(router);
+    vi.advanceTimersByTime(1_999);
+    expect(loadRouteChunk).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(loadRouteChunk).toHaveBeenCalledTimes(Object.keys(routesById).length);
+    vi.advanceTimersByTime(2_000);
     expect(loadRouteChunk).toHaveBeenCalledTimes(Object.keys(routesById).length);
   });
 });
