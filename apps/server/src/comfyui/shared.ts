@@ -133,7 +133,7 @@ export const sleep = (ms: number, signal: AbortSignal) =>
  * model files its combos do not list.
  */
 export function missing(
-  workflow: Workflow,
+  workflow: Pick<Workflow, "graph" | "output">,
   meta: NodeMetaMap,
   allowedNodes?: readonly string[],
   blocked: readonly string[] = [],

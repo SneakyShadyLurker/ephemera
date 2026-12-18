@@ -262,8 +262,8 @@ and in server memory for one request.
   writes the image prompt (the scene request carries no look: the
   metaprompt picks the capture from the catalogue by the era the notes and
   the excerpt give, the selfie only when the excerpt has one), and the ComfyUI client paints one picture
-  (`count: 1`), with the portrait's top third as the reference graph's
-  input where it runs (below). The stream is the art route's framed format with
+  (`count: 1`), with the portrait's top third as the default reference crop
+  where a reference graph runs (below). The stream is the art route's framed format with
   one image at index 0, under the same deadline and body bound. The log
   carries `scene.end` with the model, `reference` and `referenceGraph` as
   booleans and the duration, `scene.abort`, `scene.error` and
@@ -271,6 +271,21 @@ and in server memory for one request.
   picture.
 ## Image workflows
 
+- **Scene face detection** is optional. `EPHEMERA_SCENE_REFERENCE` accepts
+  `classic` (the default, also used when empty) or `sam3`. Enable `sam3`
+  only if the private worker may receive the whole stored portrait. Each
+  Krea 2 or H3 Subject scene with a usable server reference graph can run
+  one extra job under the scene deadline. The worker must advertise and
+  allow `AtelierLoadImage`, `CheckpointLoaderSimple`, `CLIPTextEncode`,
+  `SAM3_Detect`, `MaskToImage` and `AtelierSaveImages`, and list
+  `sam3.1_multiplex_fp16.safetensors`. The fixed detector graph has no
+  scene text and gives imported graphs no additional permissions.
+  The server pads the portrait to 1024 x 1536 for detection, consumes the
+  mask in memory and waits for lease cleanup before rendering. It cuts
+  the head and shoulders from the original portrait for the next job.
+  Missing detection support or an unusable face region keeps the top
+  third. Request failures and cancellation still end the run. Neither
+  the mask nor crop coordinates reach the browser or a cache.
 - **ComfyUI client** (`apps/server/src/comfyui/`): the standard API
   (`/object_info`, `/prompt`, `/ws`) through the app's one outbound fetch and
   Bun's WebSocket, with the requested workflow filled by JSON-safe

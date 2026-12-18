@@ -658,6 +658,16 @@ describe("creator requests and events", () => {
     }
   });
 
+  it("anchors one subject’s face and proportions without overriding scene changes", () => {
+    for (const model of ART_FAMILIES) {
+      const { subject, group, scenario } = SCENE_METAPROMPTS[model];
+      expect(subject).toContain("same facial structure, build and proportions");
+      expect(subject).toContain("Never infer a different build from a pose or outfit");
+      expect(subject).toContain("a change the excerpt makes");
+      for (const other of [group, scenario]) expect(other).not.toContain("same facial structure");
+    }
+  });
+
   it("keeps every character cover believable, while scenes and posters keep their world", () => {
     for (const model of ART_FAMILIES) {
       const covers = [

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Logger } from "../log.ts";
 import type { RunWorkflow } from "./catalog.ts";
 import type { CleanupTiming, RecoveryTiming, Unresolved, WorkerLimits } from "./client.ts";
+import { canDetectFace } from "./face.ts";
 import {
   type ComfyTransport,
   ComfyuiError,
@@ -69,15 +70,21 @@ export function createLease(host: LeaseHost) {
     workflow: RunWorkflow,
     signal: AbortSignal,
     allowedNodes: string[] | undefined,
+    detectFace: boolean,
   ): Promise<Workflow | undefined> {
     const { reference } = workflow;
     if (reference === undefined) return undefined;
+    const meta = await inventory(baseUrl, signal);
+    if (detectFace && (allowedNodes === undefined || !canDetectFace(meta, allowedNodes)))
+      return undefined;
     const { missingNodes, missingModels } = missing(
       { ...reference, graph: privateGraph(reference.graph, "readiness") },
-      await inventory(baseUrl, signal),
+      meta,
       allowedNodes,
     );
     if (missingNodes.length === 0 && missingModels.length === 0) return reference;
+    // Only the render pass knows whether the scene actually falls back to text.
+    if (detectFace) return undefined;
     host.log?.warn({
       event: "comfyui.reference",
       referenceGraph: false,

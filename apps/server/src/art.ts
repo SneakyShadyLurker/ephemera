@@ -173,8 +173,8 @@ export function admittedWorkflow(
 export interface ArtSource {
   /** The stored portrait (PNG) that goes to a model reading images, read where its failure answers `reference`. */
   portrait?: () => Promise<Uint8Array | undefined>;
-  /** Whether the portrait's top third also goes to the workflow's reference graph. */
-  referenceGraph?: boolean;
+  /** The stored card kind governs which crop the private reference graph can use. */
+  referenceGraph?: "subject" | "group";
   /**
    * What the workflow's reference graph runs in place of the written prompt,
    * when its family binds the picture in words.
@@ -250,13 +250,15 @@ export async function paint(
   }
   /** The face reference the private worker's reference graph loads. */
   let reference: Uint8Array<ArrayBuffer> | undefined;
+  let subjectPortrait: Uint8Array | undefined;
   if (source.portrait !== undefined) {
     try {
       const stored = await source.portrait();
       if (stored !== undefined) {
         if (resolved.info?.images !== false) portrait = await toVisionImage(stored);
-        if (source.referenceGraph === true && workflow.reference !== undefined) {
+        if (source.referenceGraph !== undefined && workflow.reference !== undefined) {
           reference = await toSceneReference(stored);
+          if (source.referenceGraph === "subject") subjectPortrait = stored;
         }
         if (ended()) return;
       }
@@ -302,6 +304,7 @@ export async function paint(
       count: options.count,
       surface: event === "scene" ? "scene" : "cover",
       ...(reference === undefined ? {} : { reference }),
+      ...(subjectPortrait === undefined ? {} : { subjectPortrait }),
       ...(reference === undefined || source.referencePrompt === undefined
         ? {}
         : { referencePrompt: source.referencePrompt(prompt) }),

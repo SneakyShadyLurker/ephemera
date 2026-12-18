@@ -109,6 +109,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     apiKey: config.comfyuiApiKey,
     ca: config.comfyuiCa,
     allowedOrigins: config.comfyuiAllowedOrigins,
+    sceneReference: config.sceneReference,
     executionTimeoutMs: ART_TIMEOUT_MS,
     log,
     ...(deps.shutdown ? { stopping: deps.shutdown.signal } : {}),

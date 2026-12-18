@@ -93,6 +93,8 @@ const envSchema = z.object({
   COMFYUI_CA_FILE: optional(z.string().min(1)),
   /** The only ComfyUI origins anyone may use; none turns portraits off for every user. */
   COMFYUI_ALLOWED_ORIGINS: comfyuiOriginsSchema,
+  /** Only sam3 permits the private worker to see a whole Subject portrait for face detection. */
+  EPHEMERA_SCENE_REFERENCE: optional(z.enum(["classic", "sam3"])),
   /** A directory of more workflow graphs, read once at startup beside the bundled ones. */
   EPHEMERA_WORKFLOWS_DIR: optional(z.string().min(1)),
   /** The workflow a new user starts with and a vanished choice falls back to; the core one when unset. */
@@ -127,6 +129,7 @@ export interface AppConfig {
   comfyuiCa: string | undefined;
   /** The only origins the ComfyUI client calls; empty means ComfyUI is off for everyone. */
   comfyuiAllowedOrigins: readonly string[];
+  sceneReference: "classic" | "sam3";
   /** The build every response names (build.ts); none outside the image. */
   buildRevision: string | undefined;
 }
@@ -198,6 +201,7 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     comfyuiApiKey: e.COMFYUI_API_KEY,
     comfyuiCa,
     comfyuiAllowedOrigins: e.COMFYUI_ALLOWED_ORIGINS,
+    sceneReference: e.EPHEMERA_SCENE_REFERENCE ?? "classic",
     buildRevision: e.EPHEMERA_BUILD_REVISION,
     host: e.EPHEMERA_HOST,
     port: e.EPHEMERA_PORT,
