@@ -10,7 +10,9 @@ import {
   scenePrompt,
   sceneReferencePrompt,
 } from "@ephemera/core";
+import sharp from "sharp";
 import { describe, expect, it } from "vitest";
+import { detectionPortrait, faceReference } from "../src/comfyui/face.ts";
 import type { WorkflowGraph } from "../src/comfyui/workflow.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { toPortrait, toSceneReference } from "../src/images.ts";
@@ -36,6 +38,7 @@ const withModalities = (input_modalities: unknown): CatalogEntry[] => [
 ];
 
 interface Setup {
+  detect?: boolean;
   upstream?: FakeUpstreamOptions;
   comfy?: FakeComfyuiOptions;
   /** The saved ComfyUI address; empty means none. */
@@ -58,11 +61,14 @@ async function setup(options: Setup = {}) {
     const url = new URL(input instanceof Request ? input.url : String(input));
     return url.origin === COMFY ? comfy.fetch(input, init) : upstream.fetch(input, init);
   };
-  const { app, lines, instances } = testApp({
-    fetch,
-    comfyuiSocket: comfy.socket,
-    workflows: TEST_WORKFLOWS,
-  });
+  const { app, lines, instances } = testApp(
+    {
+      fetch,
+      comfyuiSocket: comfy.socket,
+      workflows: TEST_WORKFLOWS,
+    },
+    { sceneReference: options.detect ? "sam3" : "classic" },
+  );
   const { stores } = instances.instance(TEST_USER);
   stores.settings.update({ comfyuiBaseUrl: options.address ?? COMFY });
   const card = blankCard("Ava");
@@ -119,6 +125,16 @@ const logged = (lines: string[], event: string) =>
     .find((line) => line.event === event);
 
 const sha256 = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+
+/** A face low in a 200 x 300 source, translated onto the padded detector canvas. */
+async function faceMask(x = 100, y = 172, w = 36, h = 40) {
+  return new Uint8Array(
+    await sharp({ create: { width: w, height: h, channels: 3, background: "white" } })
+      .extend({ left: 412 + x, top: 618 + y, right: 612 - x - w, bottom: 918 - y - h })
+      .png()
+      .toBuffer(),
+  );
+}
 
 /** No log line holds the source, the prompt, the picture, the portrait or the upstream's text. */
 function expectContentFree(lines: string[], extra: string[] = []) {
@@ -181,7 +197,9 @@ describe("POST /api/scene", () => {
   });
 
   it("uploads the portrait's top third to the private worker and runs the reference graph", async () => {
-    const { app, lines, comfy, characterId, stored } = await setup({ comfy: { mode: "private" } });
+    const { app, lines, comfy, characterId, stored } = await setup({
+      comfy: { mode: "private", sam3: true },
+    });
     const all = await sceneEvents(await app.request("/api/scene", postJson(request(characterId))));
     expect(all.at(-1)).toEqual({ type: "done" });
     const crop = await toSceneReference(stored.png);
@@ -198,6 +216,137 @@ describe("POST /api/scene", () => {
     expect(logged(lines, "scene.end")).toMatchObject({ reference: true, referenceGraph: true });
     await until(() => comfy.clean());
     expectContentFree(lines);
+  });
+
+  it.each(["krea2-gonzalomo", "h3-fixture"])(
+    "keeps the detection pass private and sends the padded face crop to %s",
+    async (workflow) => {
+      const mask = await faceMask();
+      const { app, lines, comfy, characterId, stored } = await setup({
+        detect: true,
+        comfy: {
+          mode: "private",
+          sam3: true,
+          installedWorkflow: workflow,
+          images: (graph) => [JSON.stringify(graph).includes("SAM3_Detect") ? mask : fakePng()],
+        },
+      });
+      const all = await sceneEvents(
+        await app.request("/api/scene", postJson(request(characterId, { workflow }))),
+      );
+      expect(all.at(-1)).toEqual({ type: "done" });
+      expect(all.filter((e) => e.type === "image")).toEqual([
+        { type: "image", index: 0, png: fakePng() },
+      ]);
+      const graphs = [...comfy.state.prompts.values()] as WorkflowGraph[];
+      expect(graphs).toHaveLength(2);
+      expect(JSON.stringify(graphs[0])).toContain("SAM3_Detect");
+      expect(JSON.stringify(graphs[0])).not.toContain(IMAGE_PROMPT);
+      expect(JSON.stringify(graphs[1])).toContain(IMAGE_PROMPT);
+      const frame = await detectionPortrait(stored.png);
+      if (!frame) throw new Error("expected detector frame");
+      const crop = await sharp(stored.png)
+        .extract({ left: 78, top: 150, width: 80, height: 96 })
+        .png()
+        .toBuffer();
+      expect(comfy.state.uploads.map((upload) => upload.sha256)).toEqual([
+        sha256(frame.png),
+        sha256(crop),
+      ]);
+      await until(() => comfy.clean());
+      expect(comfy.state.released).toEqual(comfy.state.uploads.map((upload) => upload.lease));
+      expect(new Set(comfy.state.released).size).toBe(2);
+      expectContentFree(lines, [characterId, sha256(mask), sha256(frame.png)]);
+    },
+  );
+
+  it("clips to source edges and rejects empty, tiny and implausible face masks", async () => {
+    expect(await detectionPortrait(fakePng())).toMatchObject({
+      left: 0,
+      top: 0,
+      width: 1024,
+      height: 1536,
+    });
+    const portrait = (await toPortrait(fakePng(200, 300))).png;
+    const frame = await detectionPortrait(portrait);
+    if (!frame) throw new Error("expected detector frame");
+    const crop = await faceReference(portrait, frame, await faceMask(0, 0));
+    expect(await sharp(crop).metadata()).toMatchObject({ width: 58, height: 74 });
+    for (const mask of [
+      await faceMask(210, 330),
+      await faceMask(3, 3, 2, 2),
+      await faceMask(2, 2, 160, 20),
+    ]) {
+      expect(await faceReference(portrait, frame, mask)).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["missing detector", { missingNodes: ["SAM3_Detect"] }, 1],
+    ["missing checkpoint", { missingModels: ["sam3.1_multiplex_fp16.safetensors"] }, 1],
+    ["empty mask", { images: [fakePng()] }, 2],
+  ] satisfies [string, FakeComfyuiOptions, number][])(
+    "uses the original top third for a %s",
+    async (_, options, jobs) => {
+      const { app, comfy, characterId, stored } = await setup({
+        detect: true,
+        comfy: { mode: "private", sam3: true, ...options },
+      });
+      const all = await sceneEvents(
+        await app.request("/api/scene", postJson(request(characterId))),
+      );
+      expect(all.at(-1)).toEqual({ type: "done" });
+      expect(comfy.state.uploads).toHaveLength(jobs);
+      expect(comfy.state.uploads.at(-1)?.sha256).toBe(sha256(await toSceneReference(stored.png)));
+      await until(() => comfy.clean());
+    },
+  );
+
+  it("does not detect when a reference node is missing and the scene must run from text", async () => {
+    const { app, comfy, characterId, lines } = await setup({
+      detect: true,
+      comfy: { mode: "private", sam3: true, missingNodes: ["TextEncodeKrea2OstrisEdit"] },
+    });
+    const all = await sceneEvents(await app.request("/api/scene", postJson(request(characterId))));
+    expect(all.at(-1)).toEqual({ type: "done" });
+    expect(comfy.state.uploads).toEqual([]);
+    expect(comfy.state.prompts.size).toBe(1);
+    expect(lines.filter((line) => line.includes('"event":"comfyui.reference"'))).toHaveLength(1);
+    await until(() => comfy.clean());
+  });
+
+  it("rejects malformed detector output and releases the portrait without rendering a scene", async () => {
+    const { app, comfy, characterId } = await setup({
+      detect: true,
+      comfy: { mode: "private", sam3: true, images: [fakePng(200, 300)] },
+    });
+    const all = await sceneEvents(await app.request("/api/scene", postJson(request(characterId))));
+    expect(all.at(-1)?.type).toBe("error");
+    expect(all.some((event) => event.type === "image")).toBe(false);
+    expect(comfy.state.prompts.size).toBe(1);
+    await until(() => comfy.clean());
+  });
+
+  it.each([
+    ["subject", "plain", "krea2-gonzalomo", 0],
+    ["subject", "private", "moss-fixture", 0],
+    ["scenario", "private", "krea2-gonzalomo", 0],
+    ["group", "private", "krea2-gonzalomo", 1],
+  ] as const)("skips detection for %s on %s using %s", async (kind, mode, workflow, uploads) => {
+    const { app, comfy, characterId, stored } = await setup({
+      detect: true,
+      kind,
+      comfy: { mode, sam3: true, installedWorkflow: workflow },
+    });
+    const all = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId, { workflow }))),
+    );
+    expect(all.at(-1)).toEqual({ type: "done" });
+    expect(comfy.state.prompts.size).toBe(1);
+    expect(comfy.state.uploads).toHaveLength(uploads);
+    if (uploads)
+      expect(comfy.state.uploads[0]?.sha256).toBe(sha256(await toSceneReference(stored.png)));
+    await until(() => comfy.clean());
   });
 
   it("gives a text-only model no file part, while the private worker still gets the face", async () => {
@@ -362,18 +511,25 @@ describe("POST /api/scene", () => {
     expect(comfy.state.requests).toEqual([]);
   });
 
-  it("paints a scene with a user's workflow, its stored graph as the run's", async () => {
-    const { app, comfy, stores, characterId } = await setup();
-    const { id } = storeUserWorkflow(stores.workflows);
-    const all = await sceneEvents(
-      await app.request("/api/scene", postJson(request(characterId, { workflow: id }))),
-    );
-    expect(all.filter((event) => event.type === "image")).toHaveLength(1);
-    expect(all.at(-1)).toEqual({ type: "done" });
-    const graphs = [...comfy.state.prompts.values()] as WorkflowGraph[];
-    expect(graphs.map((graph) => graph["7"]?.inputs.steps)).toEqual([5]);
-    await until(() => comfy.clean());
-  });
+  it.each(["plain", "private"] as const)(
+    "paints a scene with a user's stored graph on %s without uploading",
+    async (mode) => {
+      const { app, comfy, stores, characterId } = await setup({
+        detect: true,
+        comfy: { mode, sam3: true },
+      });
+      const { id } = storeUserWorkflow(stores.workflows);
+      const all = await sceneEvents(
+        await app.request("/api/scene", postJson(request(characterId, { workflow: id }))),
+      );
+      expect(all.filter((event) => event.type === "image")).toHaveLength(1);
+      expect(all.at(-1)).toEqual({ type: "done" });
+      const graphs = [...comfy.state.prompts.values()] as WorkflowGraph[];
+      expect(graphs.map((graph) => graph["7"]?.inputs.steps)).toEqual([5]);
+      expect(comfy.state.uploads).toEqual([]);
+      await until(() => comfy.clean());
+    },
+  );
 
   it("refuses a user's workflow whose class the allowlist no longer admits before any stream", async () => {
     const { app, upstream, comfy, stores, characterId } = await setup();
@@ -416,22 +572,30 @@ describe("POST /api/scene", () => {
     expectContentFree(lines);
   });
 
-  it("releases the lease and its input when the client leaves mid-paint, logged as ended", async () => {
-    const { app, lines, comfy, characterId } = await setup({
-      comfy: { mode: "private", hang: true },
-    });
-    const client = new AbortController();
-    const response = await app.request(
-      "/api/scene",
-      postJson(request(characterId), { signal: client.signal }),
-    );
-    const reader = response.body?.getReader();
-    await until(() => comfy.state.running !== undefined);
-    client.abort();
-    await reader?.cancel().catch(() => {});
-    await until(() => comfy.state.released.length === 1 && comfy.clean());
-    await until(() => lines.some((line) => line.includes('"event":"scene.abort"')));
-    expect(comfy.state.inputs.size).toBe(0);
-    expect(lines.filter((line) => line.includes('"level":"error"'))).toEqual([]);
-  });
+  it.each([true, false])(
+    "releases the lease and stops on disconnect (detect %s)",
+    async (detect) => {
+      const { app, lines, comfy, characterId } = await setup({
+        detect,
+        comfy: { mode: "private", hang: true, sam3: true },
+      });
+      const client = new AbortController();
+      const response = await app.request(
+        "/api/scene",
+        postJson(request(characterId), { signal: client.signal }),
+      );
+      const reader = response.body?.getReader();
+      await until(() => comfy.state.running !== undefined);
+      client.abort();
+      await reader?.cancel().catch(() => {});
+      await until(() => comfy.state.released.length === 1 && comfy.clean());
+      await until(() => lines.some((line) => line.includes('"event":"scene.abort"')));
+      expect(comfy.state.inputs.size).toBe(0);
+      expect(comfy.state.prompts.size).toBe(1);
+      expect(JSON.stringify([...comfy.state.prompts.values()]).includes("SAM3_Detect")).toBe(
+        detect,
+      );
+      expect(lines.filter((line) => line.includes('"level":"error"'))).toEqual([]);
+    },
+  );
 });

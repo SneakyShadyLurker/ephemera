@@ -27,9 +27,9 @@ import type { UserEnv } from "./user.ts";
  * the one picture painted are chat content. They live in this request's
  * memory only, stream to the browser in the framed art stream and are
  * never written, cached or logged. A Subject or Group card's stored portrait
- * goes to a model that reads images, and its top third to the workflow's
- * reference graph, which runs only on Atelier's private worker; a Scenario
- * card sends no portrait anywhere.
+ * goes to a model that reads images. Only the private worker can receive a
+ * reference crop or, with SAM3 enabled, a Subject portrait for detection.
+ * A Scenario card sends no portrait anywhere.
  */
 
 const SCENE_ERROR = "scene.error";
@@ -88,7 +88,7 @@ export function createSceneApi(deps: SceneDeps) {
                 ? {}
                 : {
                     portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
-                    referenceGraph: true,
+                    referenceGraph: kind,
                     referencePrompt: (prompt: string) =>
                       sceneReferencePrompt(workflow.family, kind, prompt),
                   }),

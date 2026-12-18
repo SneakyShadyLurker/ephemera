@@ -13,6 +13,7 @@ import type { UpstreamFetch } from "../catalog.ts";
 import { timedOut } from "../lifetime.ts";
 import type { Logger } from "../log.ts";
 import type { RunWorkflow } from "./catalog.ts";
+import { detectionPortrait, faceMaskGraph, faceReference, MASK_OUTPUT } from "./face.ts";
 import { createLease, type jobStatusSchema } from "./lease.ts";
 import { createRetirement } from "./retirement.ts";
 import {
@@ -149,6 +150,7 @@ interface ComfyuiDeps {
   ca: string | undefined;
   /** `COMFYUI_ALLOWED_ORIGINS`: the only origins any request or socket goes to. */
   allowedOrigins: readonly string[];
+  sceneReference?: "classic" | "sam3";
   /** The art request's deadline, also bounding private worker execution. */
   executionTimeoutMs: number;
   /** Where a cleanup that stays unresolved is reported, by reason code only. */
@@ -211,6 +213,8 @@ export interface GenerateInput {
    * nodes the worker has; otherwise the text graph runs without it.
    */
   reference?: Uint8Array<ArrayBuffer>;
+  /** Stored Subject portrait, only for the optional private face detection pass. */
+  subjectPortrait?: Uint8Array;
   /**
    * The prompt the reference graph runs when it differs from the one the text
    * graph runs; a creation draft like `prompt`, held in memory only.
@@ -742,6 +746,48 @@ export function createComfyui(deps: ComfyuiDeps) {
    * next picture busy. A stop between two runs submits no further job.
    */
   async function* generate(input: GenerateInput): AsyncGenerator<ComfyuiEvent, void, undefined> {
+    if (
+      deps.sceneReference === "sam3" &&
+      input.surface === "scene" &&
+      input.count === 1 &&
+      input.subjectPortrait !== undefined &&
+      input.reference !== undefined &&
+      input.workflow.reference !== undefined &&
+      (input.workflow.family === "krea2" || input.workflow.family === "h3")
+    ) {
+      const signal = AbortSignal.any([input.signal, stopping]);
+      if (signal.aborted) throw failure(signal.reason, signal);
+      const frame = await detectionPortrait(input.subjectPortrait);
+      if (frame !== undefined) {
+        let released: Promise<void> | undefined;
+        let mask: Uint8Array | undefined;
+        // Consume detection privately. Its image and output progress never enter the scene stream.
+        for await (const event of job(
+          input,
+          (cleanup) => {
+            released = cleanup;
+          },
+          frame.png,
+        )) {
+          if (event.type === "images") mask = event.pngs[0];
+          else if (
+            event.phase === "starting" ||
+            event.phase === "busy" ||
+            event.phase === "loading"
+          )
+            yield event;
+        }
+        await released;
+        if (signal.aborted) throw failure(signal.reason, signal);
+        if (mask !== undefined) {
+          const crop = await faceReference(input.subjectPortrait, frame, mask);
+          if (crop !== undefined) {
+            yield* job({ ...input, reference: crop });
+            return;
+          }
+        }
+      }
+    }
     if (!input.workflow.single || input.count === 1) {
       yield* job(input);
       return;
@@ -783,6 +829,7 @@ export function createComfyui(deps: ComfyuiDeps) {
   async function* job(
     input: GenerateInput,
     released?: (cleanup: Promise<void>) => void,
+    detectFaceIn?: Uint8Array<ArrayBuffer>,
   ): AsyncGenerator<ComfyuiEvent, void, undefined> {
     const { baseUrl } = input;
     const signal = AbortSignal.any([input.signal, stopping]);
@@ -825,8 +872,27 @@ export function createComfyui(deps: ComfyuiDeps) {
       // The reference graph runs only on the private worker; a plain ComfyUI never receives the image.
       const reference =
         mode === "private" && input.reference !== undefined
-          ? await usableReference(baseUrl, input.workflow, signal, privacy.allowed_nodes)
+          ? await usableReference(
+              baseUrl,
+              input.workflow,
+              signal,
+              privacy.allowed_nodes,
+              detectFaceIn !== undefined,
+            )
           : undefined;
+      // Detection has no plain or text mode. Skip before admission on a missing dependency.
+      // The worker charges in-flight upload chunks to the shared max_payload_bytes budget.
+      if (
+        detectFaceIn !== undefined &&
+        (reference === undefined ||
+          detectFaceIn.byteLength >
+            Math.min(
+              CREATOR_ART.imageBytes,
+              privacy.limits?.max_image_bytes ?? 0,
+              privacy.limits?.max_payload_bytes ?? 0,
+            ))
+      )
+        return;
       const candidate = privateGraph(reference?.graph ?? graph, recoverable ? promptId : undefined);
       if (
         privacy.allowed_nodes !== undefined &&
@@ -891,7 +957,10 @@ export function createComfyui(deps: ComfyuiDeps) {
           throw error;
         }
       }
-      if (reference !== undefined && input.reference !== undefined) {
+      if (detectFaceIn !== undefined) {
+        graph = faceMaskGraph(await upload(baseUrl, promptId, detectFaceIn, signal), promptId);
+        output = MASK_OUTPUT;
+      } else if (reference !== undefined && input.reference !== undefined) {
         if (
           input.reference.byteLength >
           Math.min(

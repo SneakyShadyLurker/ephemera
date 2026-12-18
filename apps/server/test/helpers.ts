@@ -26,6 +26,7 @@ export const config: AppConfig = {
   requestTimeoutMs: 60_000,
   comfyuiApiKey: undefined,
   comfyuiCa: undefined,
+  sceneReference: "classic",
   comfyuiAllowedOrigins: [
     "https://comfy.test:8188",
     "http://comfy.test:8188",

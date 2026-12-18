@@ -677,7 +677,12 @@ it cannot be enabled until valid instructions are supplied.
   model when image support is confirmed or unreported, and on Atelier's
   private worker (an optional hardened ComfyUI backend Ephemera supports),
   when the chosen server workflow has a reference graph the worker can run,
-  its top third goes to that graph as the face to keep. Scenario cards use
+  its top third goes to that graph as the face to keep. For a single
+  Subject the prompt writer also carries through established facial
+  structure and proportions unless the story changes them. Operators can
+  enable [SAM3 face detection](CREATION.md#image-workflows) for Krea 2 and H3
+  Subject scenes. The private worker then sees the whole portrait to help
+  frame the face, hair and shoulders. Scenario cards use
   text alone. One picture per press, laid into the
   story after the newest message, large and view only, with the stage
   while it paints, Stop, and Paint it again or Hide after a failure or a

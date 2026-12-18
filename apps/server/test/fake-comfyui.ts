@@ -66,6 +66,8 @@ export interface FakeComfyuiOptions {
   redirect?: boolean;
   /** The workflow whose nodes and model files are installed; the default when absent. */
   installedWorkflow?: string;
+  /** Advertise the private worker's optional face detector and weights. */
+  sam3?: boolean;
   /** Where `installedWorkflow` is found; the public graphs and the test fixtures by default. */
   workflows?: ServerWorkflows;
   /** Node classes and model files `/object_info` leaves out. */
@@ -492,6 +494,17 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
       PreviewImage: { input: { required: { images: ["IMAGE"] } }, output: [], output_node: true },
     };
     const nodes = [...referenceNodes, ...Object.values(workflow.graph)];
+    if (options.sam3) {
+      nodes.push(
+        {
+          class_type: "CheckpointLoaderSimple",
+          inputs: { ckpt_name: "sam3.1_multiplex_fp16.safetensors" },
+        },
+        { class_type: "SAM3_Detect", inputs: {} },
+        { class_type: "CLIPTextEncode", inputs: {} },
+        { class_type: "MaskToImage", inputs: {} },
+      );
+    }
     if (mode === "private") nodes.push({ class_type: "AtelierSaveImages", inputs: {} });
     for (const node of nodes) {
       const required = requiredOf(info[node.class_type]);

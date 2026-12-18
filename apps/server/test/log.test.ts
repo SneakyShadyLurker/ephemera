@@ -100,6 +100,18 @@ describe("loadConfig", () => {
     }
   });
 
+  it("requires an explicit sam3 opt-in to use whole portraits for detection", () => {
+    expect(loadConfig(valid).sceneReference).toBe("classic");
+    for (const value of ["", "classic", "sam3"]) {
+      expect(loadConfig({ ...valid, EPHEMERA_SCENE_REFERENCE: value }).sceneReference).toBe(
+        value || "classic",
+      );
+    }
+    expect(() => loadConfig({ ...valid, EPHEMERA_SCENE_REFERENCE: "on" })).toThrowError(
+      /EPHEMERA_SCENE_REFERENCE$/,
+    );
+  });
+
   it("reads the optional ComfyUI token and CA once; empty values count as unset", async () => {
     expect(loadConfig({ ...valid, COMFYUI_API_KEY: "", COMFYUI_CA_FILE: "" })).toMatchObject({
       comfyuiApiKey: undefined,

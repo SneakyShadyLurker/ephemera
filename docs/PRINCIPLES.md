@@ -137,9 +137,13 @@ guarantee.
   Ephemera supports. The rules below hold for both.
 - It receives the image prompt for a card's portraits or for a scene picture
   (written from the card and the chat's latest turns) and, on Atelier's
-  private worker only, the top third of a Subject or Multiple Subjects card's
-  stored portrait as an in-memory job input for the workflow's reference
-  graph, removed with the job's lease. A plain ComfyUI never receives the
+  private worker only, a crop of a Subject or Multiple Subjects card's
+  stored portrait as an in-memory input for the reference graph. The crop
+  defaults to the top third. With `EPHEMERA_SCENE_REFERENCE=sam3`, a Krea 2
+  or H3 Subject scene can first send the whole stored portrait to that
+  worker to locate the face. The detector receives no scene text. Its
+  mask stays between worker and server. Each job's lease owns its inputs
+  and outputs and removes them on release. A plain ComfyUI never receives the
   portrait, because its upload route writes to disk; it runs the text graph
   instead. A Scenario card sends no portrait. Images return over the
   WebSocket in plain native mode. A protocol-2 private worker's opted-in memory
