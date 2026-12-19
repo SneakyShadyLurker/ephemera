@@ -195,6 +195,8 @@ interface ArtWords {
   /** How the prompt describes skin. */
   skin: string;
   words: WordBudget;
+  /** Whether step 3 furnishes the place in sentences, or holds it to one short phrase. */
+  richPlace: boolean;
   /** The rules only this model needs, after the shared form rule; `title` is a scenario cover's lettering. */
   form: (title: boolean) => string;
 }
@@ -211,13 +213,16 @@ const SKIN_BY_TONE = `Describe skin only by its tone, natural and true to life, 
 
 /*
  * A cover's steps and rules give way to the owner's direction, as its note in
- * the message says (creator/message.ts), all but what stays fixed there.
+ * the message says (creator/message.ts), all but what stays fixed there. A
+ * character cover's light is fixed too: a direction can move the place and
+ * the time of day, never bring light of its own. A Scenario poster keeps its
+ * dramatic light, which a direction may change.
  */
 export const artAnswer = (family?: ArtFamily) =>
   family === "ideogram" ? "JSON answer" : "plain-text answer";
 
-const DIRECTION_RULE = (w: ArtWords) =>
-  `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${artAnswer(w.id)} and the rules on how the prompt is worded stay as they are.`;
+const DIRECTION_RULE = (w: ArtWords, poster = false) =>
+  `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only ${poster ? "" : "the available light, "}the exposure, the breast size word, the word limit, the ${artAnswer(w.id)} and the rules on how the prompt is worded stay as they are.`;
 
 /* A scene shows the moment as the chat leaves it, crying or sweating included. */
 const SCENE_LIQUIDS =
@@ -231,7 +236,10 @@ const SCENE_LIQUIDS =
 const STATE_RULE = (w: ArtWords) =>
   `Where the notes or the owner's direction give a person a state, such as drunk, exhausted, crying or hurt, show it in what a ${w.photo} can see: the expression, the eyes, the flush or pallor of the skin, the hair, the posture and balance, and any disorder in the clothing, ahead of the temperament for the expression and the pose, with a prop the notes or the direction name for it, such as a drink in hand, even where these instructions otherwise allow no props.`;
 
-/* The ceilings Krea 2 holds a prompt's detail within; every family but MOSS shares them. */
+/*
+ * The ceilings Krea 2 holds a prompt's detail within. MiniMax H3 and General
+ * share them; MOSS and Ideogram 4.6 take longer prompts with a furnished place.
+ */
 const SHARED_WORDS: WordBudget = {
   cover: 260,
   diptych: 220,
@@ -257,6 +265,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     ass: "ass",
     skin: SKIN_BY_TONE,
     words: SHARED_WORDS,
+    richPlace: false,
     form: () => "",
   },
   /*
@@ -266,7 +275,9 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
    * "photograph" renders as a printed photo. A character picture's opening
    * names the light source too: an amateur capture named alone, far ahead of
    * the light step, renders lit from the camera. Its long-caption training takes
-   * a longer prompt than Krea 2 does. Skin texture is named, which the
+   * a longer prompt than Krea 2 does, and its makers' prompt guide asks for
+   * the setting, its materials and colours, so step 3 furnishes the place
+   * (PLACE below). Skin texture is named, which the
    * model resolves and Krea 2 does not. It blurs backgrounds and movement by
    * default, so the prompt states a sharp frame and a still pose. The
    * anatomical words are the ones its users and the LoRAs' makers write.
@@ -281,14 +292,15 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     ass: "ass",
     skin: `Describe skin by its tone and its natural texture, with fine visible pores and subtle variation in tone, true to life, leaving out ${SKIN_MARKS}.`,
     words: {
-      cover: 320,
-      diptych: 300,
-      pair: 380,
-      trio: 480,
-      poster: 200,
+      cover: 400,
+      diptych: 360,
+      pair: 460,
+      trio: 560,
+      poster: 260,
       posterEach: 90,
-      scene: 300,
+      scene: 380,
     },
+    richPlace: true,
     form: (title) =>
       ` MOSS reads the medium first and drifts away from a photo without it, so open the paragraph by naming ${title ? `the capture and its subject, as in "A cinematic movie poster of three people"` : `the capture, its subject and the light source the light step gives, as in "A candid amateur snapshot of one person in daylight from a window"`}, then keep the order above and give the look's remaining words where its step comes. Never write the bare word "photograph", which MOSS renders as a printed photo, but name the capture as the ${title ? "look" : "chosen look"} words it.${title ? "" : ` MOSS blurs whatever lies behind a person unless the prompt says otherwise, so say in the look's sentence that the picture is sharp from the nearest thing in the frame to the farthest.`} MOSS renders words for movement as blur, so give every pose and action as a still position, held as the camera caught it. Give the camera's height and distance with the framing, such as at eye level a few steps away, unless the look gives its own framing.`,
   },
@@ -311,9 +323,16 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     ass: "buttocks",
     skin: SKIN_BY_TONE,
     words: SHARED_WORDS,
+    richPlace: false,
     form: (title) =>
-      ` MiniMax H3 reads the kind of image first, so open the paragraph by naming the kind of image and its subject, as in "An amateur snapshot of one person" or "A movie poster of three people", then keep the order above and give the look's remaining words where its step comes. Within one frame or panel, keep left and right, the way each body faces the camera and what each hand touches or rests on the same wherever the paragraph returns to them. MiniMax H3 renders the word "athletic" as visible muscle definition, so write that word only for a subject the notes make visibly muscular, and name every other build in plain words, such as slim with a narrow waist. It has no negative prompt and takes exclusions as one plain closing sentence, the one place where the prompt says what is absent, so end the paragraph with ${title ? `"No lettering other than the title and no additional people appear.", or with "No lettering or additional people appear." when the notes give no Title.` : `"No lettering or additional people appear."`}`,
+      ` MiniMax H3 reads the kind of image first, so open the paragraph by naming the kind of image and its subject, as in ${title ? `"A movie poster of three people"` : `"An amateur snapshot of one person"`}, then keep the order above and give the look's remaining words where its step comes. Within one frame or panel, keep left and right, the way each body faces the camera and what each hand touches or rests on the same wherever the paragraph returns to them. MiniMax H3 renders the word "athletic" as visible muscle definition, so write that word only for a subject the notes make visibly muscular, and name every other build in plain words, such as slim with a narrow waist. It has no negative prompt and takes exclusions as one plain closing sentence, the one place where the prompt says what is absent, so end the paragraph with ${title ? `"No lettering other than the title and no additional people appear.", or with "No lettering or additional people appear." when the notes give no Title.` : `"No lettering or additional people appear."`}`,
   },
+  /*
+   * Ideogram 4.6 as its makers' caption guide gives it: a background that
+   * may run long and holds the empty place, with the furniture and the
+   * people each in an entry of their own (ideogram.ts), so step 3 furnishes
+   * the place and the ceilings leave room for it.
+   */
   ideogram: {
     id: "ideogram",
     model: "Ideogram 4.6",
@@ -323,7 +342,16 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     vulvaShapes: "full outer labia, closed outer labia or visible inner labia",
     ass: "buttocks",
     skin: SKIN_BY_TONE,
-    words: SHARED_WORDS,
+    words: {
+      cover: 340,
+      diptych: 300,
+      pair: 370,
+      trio: 450,
+      poster: 240,
+      posterEach: 80,
+      scene: 300,
+    },
+    richPlace: true,
     form: () => "",
   },
   /* Any other image model: plain anatomical words and no model-specific rule. */
@@ -337,6 +365,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     ass: "buttocks",
     skin: SKIN_BY_TONE,
     words: SHARED_WORDS,
+    richPlace: false,
     form: () => "",
   },
 };
@@ -384,7 +413,32 @@ const FORM_RULE = (w: ArtWords, title = false) =>
 
 /* What both character art metaprompts take from the notes, and the place, light and look. */
 const CHARACTER_SOURCE = (w: ArtWords) =>
-  `Use only what the notes say about each person's looks and temperament, and only what a ${w.photo} can show: no voice, scent or sexual experience, and no invented features, people, props or text. ${NAMES_RULE(w)}`;
+  `Use only what the notes say about each person's looks and temperament, and only what a ${w.photo} can show: no voice, scent or sexual experience, ${NOTHING_INVENTED(w)}. ${NAMES_RULE(w)}`;
+
+/*
+ * Nothing enters a picture that its source does not give. Where step 3
+ * furnishes the place, that furnishing is the one thing the writer adds.
+ */
+const NOTHING_INVENTED = (w: ArtWords) =>
+  w.richPlace
+    ? "no invented features, people or text, and nothing worn, held or used beyond what you are given. Only the place is furnished, as step 3 says"
+    : "and no invented features, people, props or text";
+
+/*
+ * Step 3's place. Krea 2, MiniMax H3 and General hold it to one short
+ * phrase. MOSS and Ideogram 4.6 are trained on long captions that describe
+ * the setting, so theirs says what the place is made of and what stands in
+ * it, furnished only with what such a place ordinarily holds.
+ */
+const PLACE_SIGHT =
+  "what kind of place it is, its walls and its floor or ground with their materials and colours, the furniture and the ordinary things that stand in it and where they stand, and what shows behind the people, near and far";
+/* Ideogram 4.6's caption has no single paragraph: its format divides the place between two keys. */
+const PLACE_LENGTH = (w: ArtWords) =>
+  w.id === "ideogram"
+    ? "in a few sentences, which the format below divides between background and elements"
+    : "in up to three sentences";
+const PLACE_ORDINARY =
+  "Furnish it only with what such a place holds on an ordinary day: nothing from a job or a story, no lettering and no one else.";
 
 /* Where a character or scene metaprompt's look lands: a cover's framing, or a scene picture. */
 type LookSurface = "cover" | "diptych" | "group" | "scene";
@@ -457,7 +511,11 @@ const CHARACTER_SCENE = (
   w: ArtWords,
   both: string,
   surface: LookSurface,
-) => `3. The place and time of day the Location names, in one short phrase, the only words in the prompt about the place besides where step 2 puts each subject${both}. Without a Location, or for the place or time it leaves out, use the background.
+) => `3. The place and time of day the Location names, ${
+  w.richPlace
+    ? `${PLACE_LENGTH(w)}: ${PLACE_SIGHT}. ${PLACE_ORDINARY} These sentences are the only words in the prompt about the place besides where step 2 puts each subject${both}.`
+    : `in one short phrase, the only words in the prompt about the place besides where step 2 puts each subject${both}.`
+} Without a Location, or for the place or time it leaves out, use the background.
 ${CHARACTER_LIGHT_AND_RULES(w, both, surface)}`;
 
 /*
@@ -509,14 +567,14 @@ const SUBJECT_DIPTYCH_ART_PROMPT = (
   w: ArtWords,
 ) => `You write image prompts for ${w.imageModel}. From the character notes you receive, write one prompt for a vertical 2:3 diptych that will be the cover of a roleplay character card: one ${w.photo} split into two tall vertical panels side by side, the same subject a few seconds apart in the same place, light and clothing, facing the camera on the left and turned around on the right.
 
-The cover shows the subject as you could meet her in everyday life, in a private moment caught by someone she knows: relaxed, unposed and believable. Use only what the notes say about her looks and temperament, and only what a ${w.photo} can show. Leave out her job, her story and the rest of her life: no uniform or work clothes, no tools, devices, pets or other props, no voice, scent or sexual experience, and no invented features, people or text. ${NAMES_RULE(w)} ${STATE_RULE(w)}
+The cover shows the subject as you could meet her in everyday life, in a private moment caught by someone she knows: relaxed, unposed and believable. Use only what the notes say about her looks and temperament, and only what a ${w.photo} can show. Leave out her job, her story and the rest of her life: no uniform or work clothes, no tools, devices, pets or other props, no voice, scent or sexual experience, and no invented features, people or text.${w.richPlace ? " Only the room is furnished, as step 5 says." : ""} ${NAMES_RULE(w)} ${STATE_RULE(w)}
 
 ${describePicture(w, "diptych", `at most ${w.words.diptych} words`)}
 1. The diptych and framing. Two tall vertical panels of equal width side by side, divided by a thin straight seam, her whole body in each, head to feet. In the left panel she faces the camera, her face clearly visible, looking at or just past the camera. In the right panel she has turned around, her back to the camera, and looks back over her shoulder toward it.
 2. The subject in three or four sentences: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, and an expression that shows her temperament. Mention tattoos and piercings only where the notes give them.
 3. Her clothing. Whatever the reason she is undressed, such as changing, just out of the shower or getting ready for bed, she wears at most two garments in her everyday style, their cut, colour and material named, open, pulled down or slipping off so that her breasts, ${w.vulva} and ${w.ass} are bare: her breasts and ${w.vulva} in full view in the left panel, her ${w.ass} in full view in the right panel. Say where each garment ends up. Below the waist she wears nothing, or one garment pushed all the way down around her ankles. A garment that opens at the front hangs off her shoulders or arms, and nothing she wears covers her ${w.ass} from behind. Describe her nipples and areolas, and her pubic hair as the notes give it, such as shaved, trimmed or natural, and its colour.
 4. How she stands, the same in both panels: on her feet in the place, her weight on one leg, her arms relaxed, her hands hanging loosely or doing one ordinary thing such as tucking her hair behind an ear, no limb in front of her bare breasts, ${w.vulva} or ${w.ass}. Her temperament shows in her face and that one small gesture, not in a posed stance.
-5. The place and time of day in one short phrase, the same in both panels and the only words about the place: her own bedroom or bathroom, at the time of day the Location gives. Only when the Location is itself a private room where she would undress, such as her home, a bedroom, a bathroom or a changing room, use that place instead. Never a workplace or a public place.
+5. The place and time of day${w.richPlace ? "" : " in one short phrase"}, the same in both panels${w.richPlace ? "" : " and the only words about the place"}: her own bedroom or bathroom, at the time of day the Location gives. Only when the Location is itself a private room where she would undress, such as her home, a bedroom, a bathroom or a changing room, use that place instead. Never a workplace or a public place.${w.richPlace ? ` Give it in two sentences, seen from the same spot in both panels: ${PLACE_SIGHT}. ${PLACE_ORDINARY} These sentences are the only words about the place.` : ""}
 6. ${AVAILABLE_LIGHT(", the same in both panels")}
 ${LOOK_STEP("diptych", 7)}
 
@@ -549,12 +607,16 @@ The poster shows three subjects. Where the owner's direction asks for another nu
 ${describePicture(w, "", `at most ${w.words.poster} words plus ${w.words.posterEach} for each subject, ${w.words.poster + 3 * w.words.posterEach} for three`)}
 1. The subjects and framing: the unnamed subjects of this world, each a kind of person its People describe or would plausibly hold, such as a dockside smuggler or a temple novice, looking and dressed as the People give, each anchored "on the left", "in the centre" or "on the right", and with more than three also in front or behind, with space between them so that no body hides another, and where each is in relation to the others and the place. Every face is clearly visible, looking at or just past the camera, and every subject is fully in the frame.
 2. Each subject in four or five sentences, finishing one before starting the next: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, an expression that shows her temperament, ${POSE_WORDS} Then clothing and body. ${FRONT_EXPOSURE(w)} Mention distinctive visible features such as tattoos, piercings or jewellery.
-3. The place and time of day the Location names, and nowhere else, in one short phrase, the only words in the prompt about the place besides where step 2 puts each subject. Without a Location, or for the place or time it leaves out, use where the premise begins.
+3. The place and time of day the Location names, and nowhere else, ${
+  w.richPlace
+    ? `${PLACE_LENGTH(w)}: ${PLACE_SIGHT}. Furnish it only with what the notes' world would hold in such a place, with no lettering but the title and no one but the subjects. These sentences are the only words in the prompt about the place besides where step 2 puts each subject.`
+    : "in one short phrase, the only words in the prompt about the place besides where step 2 puts each subject."
+} Without a Location, or for the place or time it leaves out, use where the premise begins.
 4. Dramatic light that place and time give, matching the mood in the notes: the physical sources in a few words, their direction and colour.
 5. The look: cinematic and dramatic, the subjects sharp, as a film still of the era the notes set the story in. For a story set in the 1950s to the 1990s, the colour, contrast and period details of a film of that decade, named as in 1970s. For a story set in any era before the 1950s, a black and white film still of that era. Otherwise a present-day film.
 6. The title: the Title from the notes, written exactly as given inside quotation marks, as large movie poster title lettering across the top or the bottom of the image, clear of every face, its typeface style and colour named to fit the genre, mood and era. Without a Title, the image holds no lettering.
 
-Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true)} ${DIRECTION_RULE(w)}
+Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true)} ${DIRECTION_RULE(w, true)}
 
 ${w.id === "ideogram" ? ideogramFormat("poster") : "Return only the prompt as plain text."}`;
 
@@ -764,18 +826,33 @@ const SCENE_LOOKS = (c: SceneCast) =>
 
 /* What a scenario's scene takes from the notes: the world, never a fixed person. */
 const SCENARIO_SCENE_SOURCE = (w: ArtWords) =>
-  `Use the notes for the world and its people, and only what a ${w.photo} can show: no voice, scent or sexual experience, and no invented people, props or text. ${NAMES_RULE(w)}`;
+  `Use the notes for the world and its people, and only what a ${w.photo} can show: no voice, scent or sexual experience, ${
+    w.richPlace
+      ? "no invented people or text, and nothing worn, held or used beyond what you are given. Only the place is furnished, as step 3 says"
+      : "and no invented people, props or text"
+  }. ${NAMES_RULE(w)}`;
+
+/*
+ * A chat may describe a camera firing or a set lit for a shoot. A scene
+ * picture keeps only the light that belongs to the place, as step 4 asks.
+ */
+const SCENE_LIGHT =
+  "Of the light the excerpt describes, keep what belongs to the place and time, such as daylight, a lamp, a fire or a screen. Light made for a picture, from a camera or from equipment set up to light one, is not part of the scene, so leave it out and take the light the place has without it.";
 
 const SCENE_ART_PROMPT = (w: ArtWords, kind: CreatorKind) => {
   const c = SCENE_CASTS[kind];
   return `You write image prompts for ${w.imageModel}. From the ${c.notes} and the chat excerpt you receive, write one prompt for a vertical 2:3 ${w.photo} of ${c.who}, as they are at the end of the excerpt: where they are, what they are doing and how they look at that moment.
 
-${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression, eyes and clothing as the latest turns leave them. Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits the moment. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose. ${SCENE_LOOKS(c)} ${c.frame} The excerpt names people; describe ${c.them} and never write a name.
+${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression, eyes and clothing as the latest turns leave them. ${SCENE_LIGHT} Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits the moment. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose. ${SCENE_LOOKS(c)} ${c.frame} The excerpt names people; describe ${c.them} and never write a name.
 
 ${kind === "subject" ? "Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears now.\n\n" : ""}${describePicture(w, w.photo, c.words(w.words))}
 1. ${c.framing}
 2. ${c.person}: age, ethnicity and phenotype, figure, skin, face and hair as they look now. Then exactly what they are doing and how they hold themselves now: their position in the place, their posture, the head, the arms and the hands. Then the face as it is now: the expression the latest turns give, the eyes (open, closed or half-lidded, where they look, tears, a stare or a glance) and the mouth. Then the clothing as it is now: each garment the excerpt leaves on, off, open, undone or moved, with its final position named; where the excerpt has not touched the clothing, the notes' usual style. Covered, the figure is what the clothing makes of it, over ${c.fromCard ? "the portrait and the notes" : "the notes"}: a binder flattens the chest, a minimiser or sports bra makes it smaller and flatter, a padded or push-up bra makes it larger, higher and fuller, a corset or shapewear smooths and narrows the waist, so the breasts' size word names the size the clothing gives them, not the cup size, and their true size and shape show only where the excerpt bares them. Where the excerpt leaves the body bare, name what shows in plain words: the breasts and nipples, the ${w.vulva} with its pubic hair and its shape, such as ${w.vulvaShapes}, and the ${w.ass}; nothing is bare that the excerpt does not bare. Mention distinctive visible features such as tattoos, piercings or jewellery.
-3. The place and time of day the excerpt leaves ${c.them} in, in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day; when the excerpt gives none, the notes' Location or background.
+3. The place and time of day the excerpt leaves ${c.them} in, ${
+    w.richPlace
+      ? `${PLACE_LENGTH(w)}: the visible details of its setting that matter to the moment first, then ${PLACE_SIGHT}. Furnish it with what the excerpt names there, then only with what such a place in its world ordinarily holds, with no lettering and no one else. When the excerpt gives no place or time, use the notes' Location or background.`
+      : "in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day; when the excerpt gives none, the notes' Location or background."
+  }
 ${CHARACTER_LIGHT_AND_RULES(w, "", "scene", c.fromCard ? "the notes" : "the excerpt or the notes")}`;
 };
 

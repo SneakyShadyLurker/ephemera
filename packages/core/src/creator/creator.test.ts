@@ -298,7 +298,7 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("keeps skin to its tone and the shorter prompt for every family but MOSS", () => {
+  it("keeps skin to its tone for every family but MOSS, and the shorter prompt where the place stays a phrase", () => {
     for (const family of ART_FAMILIES.filter((family) => family !== "moss")) {
       for (const prompt of [
         ...Object.values(ART_METAPROMPTS[family]),
@@ -310,20 +310,75 @@ describe("creator requests and events", () => {
         );
         expect(prompt).not.toMatch(/natural texture|still position|sharp from the nearest/);
       }
-      expect(ART_METAPROMPTS[family].subject).toContain("at most 260 words");
+      const rich = family === "ideogram";
+      expect(ART_METAPROMPTS[family].subject).toContain(`at most ${rich ? 340 : 260} words`);
       expect(ART_METAPROMPTS[family].group).toContain(
-        "at most 290 words for two subjects and 370 for three",
+        rich
+          ? "at most 370 words for two subjects and 450 for three"
+          : "at most 290 words for two subjects and 370 for three",
       );
+      expect(SCENE_METAPROMPTS[family].subject).toContain(`at most ${rich ? 300 : 220} words`);
     }
-    expect(ART_METAPROMPTS.moss.subject).toContain("at most 320 words");
+    expect(ART_METAPROMPTS.moss.subject).toContain("at most 400 words");
     expect(ART_METAPROMPTS.moss.group).toContain(
-      "at most 380 words for two subjects and 480 for three",
+      "at most 460 words for two subjects and 560 for three",
     );
-    expect(SCENE_METAPROMPTS.moss.subject).toContain("at most 300 words");
-    expect(SCENE_METAPROMPTS.moss.scenario).toContain("at most 300 words");
+    expect(SCENE_METAPROMPTS.moss.subject).toContain("at most 380 words");
+    expect(SCENE_METAPROMPTS.moss.scenario).toContain("at most 380 words");
     expect(SCENE_METAPROMPTS.moss.group).toContain(
-      "at most 300 words for one subject, 380 for two and 480 for three",
+      "at most 380 words for one subject, 460 for two and 560 for three",
     );
+  });
+
+  it("furnishes the place for MOSS and Ideogram 4.6 and holds it to a phrase for the other families", () => {
+    const sight =
+      "what kind of place it is, its walls and its floor or ground with their materials and colours, the furniture and the ordinary things that stand in it and where they stand, and what shows behind the people, near and far";
+    const ordinary =
+      "Furnish it only with what such a place holds on an ordinary day: nothing from a job or a story, no lettering and no one else.";
+    for (const family of ART_FAMILIES) {
+      const rich = family === "moss" || family === "ideogram";
+      const { subject, group, scenario } = ART_METAPROMPTS[family];
+      const diptych = SUBJECT_DIPTYCH_METAPROMPTS[family];
+      const scenes = Object.values(SCENE_METAPROMPTS[family]);
+      // Ideogram 4.6 writes a caption of keys, not one paragraph, so its format divides the place.
+      const length =
+        family === "ideogram"
+          ? "in a few sentences, which the format below divides between background and elements"
+          : "in up to three sentences";
+      for (const prompt of [subject, group, scenario, diptych, ...scenes]) {
+        expect(prompt.includes(sight)).toBe(rich);
+        // A furnished place is still only the place: nothing the people wear, hold or use is invented.
+        expect(prompt.includes("Only the place is furnished, as step 3 says.")).toBe(
+          rich && prompt !== diptych && prompt !== scenario,
+        );
+      }
+      for (const prompt of [subject, group]) {
+        expect(prompt).toContain(
+          rich
+            ? `3. The place and time of day the Location names, ${length}: ${sight}. ${ordinary}`
+            : "3. The place and time of day the Location names, in one short phrase, the only words in the prompt about the place",
+        );
+        expect(prompt.includes("no invented features, people, props or text")).toBe(!rich);
+      }
+      expect(diptych).toContain(
+        rich
+          ? `Give it in two sentences, seen from the same spot in both panels: ${sight}. ${ordinary}`
+          : "5. The place and time of day in one short phrase, the same in both panels and the only words about the place",
+      );
+      expect(diptych.includes("Only the room is furnished, as step 5 says.")).toBe(rich);
+      expect(scenario).toContain(
+        rich
+          ? "Furnish it only with what the notes' world would hold in such a place, with no lettering but the title and no one but the subjects."
+          : "3. The place and time of day the Location names, and nowhere else, in one short phrase",
+      );
+      for (const prompt of scenes) {
+        expect(prompt).toContain(
+          rich
+            ? "Furnish it with what the excerpt names there, then only with what such a place in its world ordinarily holds, with no lettering and no one else."
+            : "in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day",
+        );
+      }
+    }
   });
 
   it("lists every look in the model's words on every cover metaprompt, an explicit tag winning over Auto", () => {
@@ -394,8 +449,10 @@ describe("creator requests and events", () => {
       );
       expect(prompt).toContain(
         model === "moss"
-          ? "at most 200 words plus 90 for each subject, 470 for three"
-          : "at most 180 words plus 80 for each subject, 420 for three",
+          ? "at most 260 words plus 90 for each subject, 530 for three"
+          : model === "ideogram"
+            ? "at most 240 words plus 80 for each subject, 480 for three"
+            : "at most 180 words plus 80 for each subject, 420 for three",
       );
       expect(prompt).not.toContain("two or three");
     }
@@ -541,7 +598,9 @@ describe("creator requests and events", () => {
       expect(diptych).not.toContain("jewellery");
       expect(diptych).not.toContain("besides where step 2 puts each subject");
       expect(diptych).toContain("in the available light of step 6");
-      expect(diptych).toContain(`at most ${model === "moss" ? 300 : 220} words`);
+      expect(diptych).toContain(
+        `at most ${model === "moss" ? 360 : model === "ideogram" ? 300 : 220} words`,
+      );
       for (const kind of ["group", "scenario"] as const) {
         expect(artMetaprompt(model, kind, "diptych")).toBe(ART_METAPROMPTS[model][kind]);
       }
@@ -593,6 +652,52 @@ describe("creator requests and events", () => {
     expect(ART_METAPROMPTS.krea2.group).toContain(
       "Only the available light that place and time give",
     );
+  });
+
+  it("keeps only the place's own light in a scene picture, whatever light the chat describes", () => {
+    for (const family of ART_FAMILIES) {
+      for (const prompt of Object.values(SCENE_METAPROMPTS[family])) {
+        expect(prompt).toContain(
+          "Of the light the excerpt describes, keep what belongs to the place and time, such as daylight, a lamp, a fire or a screen. Light made for a picture, from a camera or from equipment set up to light one, is not part of the scene, so leave it out and take the light the place has without it.",
+        );
+        expect(prompt).not.toMatch(/flash|studio|professional/i);
+      }
+      for (const prompt of [
+        ...Object.values(ART_METAPROMPTS[family]),
+        SUBJECT_DIPTYCH_METAPROMPTS[family],
+      ]) {
+        expect(prompt).not.toContain("Of the light the excerpt describes");
+      }
+    }
+  });
+
+  it("opens an H3 prompt as the kind of image it is, a poster only for a Scenario cover", () => {
+    for (const prompt of [
+      ART_METAPROMPTS.h3.subject,
+      ART_METAPROMPTS.h3.group,
+      SUBJECT_DIPTYCH_METAPROMPTS.h3,
+      ...Object.values(SCENE_METAPROMPTS.h3),
+    ]) {
+      expect(prompt).toContain(
+        'open the paragraph by naming the kind of image and its subject, as in "An amateur snapshot of one person", then keep the order above',
+      );
+      expect(prompt).not.toMatch(/poster|cinematic|film still/i);
+    }
+    expect(ART_METAPROMPTS.h3.scenario).toContain(
+      'open the paragraph by naming the kind of image and its subject, as in "A movie poster of three people", then keep the order above',
+    );
+    expect(ART_METAPROMPTS.h3.scenario).not.toContain("An amateur snapshot of one person");
+    // No character or scene metaprompt of any family borrows the poster's look.
+    for (const family of ART_FAMILIES) {
+      for (const prompt of [
+        ART_METAPROMPTS[family].subject,
+        ART_METAPROMPTS[family].group,
+        SUBJECT_DIPTYCH_METAPROMPTS[family],
+        ...Object.values(SCENE_METAPROMPTS[family]),
+      ]) {
+        expect(prompt).not.toMatch(/poster|cinematic|dramatic|film still/i);
+      }
+    }
   });
 
   it("has the place's light fall on each person from its source, never from the camera", () => {
@@ -745,7 +850,7 @@ describe("creator requests and events", () => {
       }
     }
     expect(artPrompt("<Location>\nx\n</Location>", "Drunk.")).toContain(
-      "the pose, the place, time of day, light, clothing, a state such as drunk or exhausted, expression, mood",
+      "the pose, the place, time of day, clothing, a state such as drunk or exhausted, expression, mood",
     );
   });
 
@@ -779,14 +884,24 @@ describe("creator requests and events", () => {
 
   it("tells every cover, in its own rules, that the owner's direction outranks its steps", () => {
     for (const model of ART_FAMILIES) {
+      const answer = model === "ideogram" ? "JSON" : "plain-text";
+      // A character cover's light stays the place's own, whatever the direction asks.
       for (const prompt of [
-        ...Object.values(ART_METAPROMPTS[model]),
+        ART_METAPROMPTS[model].subject,
+        ART_METAPROMPTS[model].group,
         SUBJECT_DIPTYCH_METAPROMPTS[model],
       ]) {
         expect(prompt).toContain(
-          `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${model === "ideogram" ? "JSON" : "plain-text"} answer and the rules on how the prompt is worded stay as they are.`,
+          `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the available light, the exposure, the breast size word, the word limit, the ${answer} answer and the rules on how the prompt is worded stay as they are.`,
         );
       }
+      // A poster keeps its dramatic light, which the direction may change.
+      expect(ART_METAPROMPTS[model].scenario).toContain(
+        `the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${answer} answer and the rules on how the prompt is worded stay as they are.`,
+      );
+      expect(ART_METAPROMPTS[model].scenario).toContain(
+        "4. Dramatic light that place and time give, matching the mood in the notes",
+      );
       // A scene picture has no direction.
       for (const prompt of Object.values(SCENE_METAPROMPTS[model])) {
         expect(prompt).not.toContain("The owner's direction, when the message gives one");
@@ -1549,10 +1664,29 @@ describe("artPrompt", () => {
     expect(prompt).toContain("the capture or the style");
     expect(prompt).toContain("A place or time of day it names replaces the Location's.");
     expect(prompt).toContain(
-      "Only the exposure the instructions ask for, the breast size word, the word limit, the plain-text answer and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.",
+      "Only the available light, the exposure the instructions ask for, the breast size word, the word limit, the plain-text answer and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.",
     );
     expect(prompt).not.toContain("The framing, the order of the steps");
     expect(prompt.endsWith("<direction>\nGolden hour on a rooftop.\n</direction>")).toBe(true);
+  });
+
+  it("keeps a character picture in available light under any direction, and leaves a poster's light to it", () => {
+    const light =
+      "Where the direction speaks of the light, follow it as available light: a time of day, the weather or a source that belongs to the place, such as a window, a lamp, a candle or a screen, lights the picture from where it is. Light made for the picture, from the camera or from equipment set up to light it, is left out of the prompt.";
+    for (const kind of ["subject", "group", undefined] as const) {
+      const prompt = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "krea2", kind);
+      expect(prompt).toContain("the pose, the place, time of day, clothing,");
+      expect(prompt).toContain("Only the available light, the exposure the instructions ask for");
+      expect(prompt).toContain(light);
+    }
+    const poster = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "krea2", "scenario");
+    expect(poster).toContain("the pose, the place, time of day, light, clothing,");
+    expect(poster).toContain("Only the exposure the instructions ask for");
+    expect(poster).not.toContain("available light");
+    // The note names no kind of added light, so it cannot put one in the writer's mind.
+    expect(artPrompt(SOURCE, "x").split("<direction>")[0]).not.toMatch(
+      /flash|studio|professional/i,
+    );
   });
 
   it("adds the reference note after the notes when a portrait is attached, the direction still last", () => {

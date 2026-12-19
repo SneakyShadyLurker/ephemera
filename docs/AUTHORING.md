@@ -105,10 +105,11 @@
   session; the Settings image prompt model, when set, in place of the
   card's model), so the art changes without writing the card again. A short
   direction typed under the four portraits, up to 2,000 characters, such
-  as a place, light, outfit, framing, style or era, steers the next image
-  prompt: the model follows it before the card's notes, the portrait, the
-  chosen look and the prompt's own rules, all but its exposure, breast
-  sizes, length and wording; Enter paints with it, and it stays until the card is dropped. A Subject's
+  as a place, time of day, outfit, framing, style or era, steers the next
+  image prompt: the model follows it before the card's notes, the portrait,
+  the chosen look and the prompt's own rules, all but its exposure, breast
+  sizes, length and wording, and off a Scenario poster its available
+  light; Enter paints with it, and it stays until the card is dropped. A Subject's
   portrait defaults to one person in a single frame. Its Composition choice,
   before creation and under New art, also offers a Diptych of two tall panels:
   the same subject a few seconds apart, standing, facing the camera on the
@@ -121,7 +122,11 @@
   Settings in the same tab; clearing the session or choosing another kind
   resets it to regular.
   The image prompt asks for an amateur capture in available light, without
-  flash or staged lighting. Its Look, for Subject and Multiple
+  flash or staged lighting. An art direction can change the place and the
+  time of day, and with them the light found there, but adds no lighting
+  of its own; scene pictures keep to the place's own light in the same
+  way. Only a Scenario's movie poster has dramatic film light, which its
+  art direction may change. Its Look, for Subject and Multiple
   Subjects before creation and under New art, is Auto by default: the
   model fits the capture to the card, an amateur snapshot unless the card
   calls for another, a mirror selfie for someone whose life is posting
@@ -139,7 +144,11 @@
   Every subject on a regular or group cover, a Scenario's unnamed subjects
   included, poses by her dominant personality trait that a picture can
   show: the image prompt names her pose and where she is in the place in
-  words. A Diptych subject stands relaxed in both panels, her temperament in
+  words. With MOSS Image and Ideogram 4.6 the image prompt also describes
+  the place in a few sentences: its surfaces, and the furniture and
+  ordinary things such a place holds, with nothing added to what a person
+  wears, holds or uses. The other families name the place in one short
+  phrase. A Diptych subject stands relaxed in both panels, her temperament in
   her face and one small gesture. A state the card's notes or the art
   direction give, such as drunk or exhausted, leads over the temperament on every
   cover, shown in visible cues and at most one prop that carries it. A scene picture

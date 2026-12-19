@@ -29,6 +29,9 @@ and in server memory for one request.
   prompts share layouts, style (`CARD_STYLE`), openings and naming with
   Rework. Each image model family (Krea 2, MOSS Image, MiniMax H3 Image, Ideogram 4.6 and
   General) has its own vocabulary, ceilings and form rules in `ART_WORDS`.
+  Its `richPlace` says whether step 3 furnishes the place in a few
+  sentences (MOSS Image and Ideogram 4.6, which also get longer ceilings)
+  or names it in one short phrase.
   The look catalogue (`looks.ts`) supplies cover and scene Auto selection,
   per-model and undated wording, and any framing that replaces the camera
   position, rendered into every character and scene metaprompt; each look
@@ -147,7 +150,13 @@ and in server memory for one request.
   the direction above the notes, the portrait, the chosen look and the
   metaprompt's steps and rules, all but its exposure, breast size word,
   word limit, answer format and wording rules, so the approved
-  metaprompt is sent unchanged either way. A sheet's new art may add
+  metaprompt is sent unchanged either way. On a character cover the
+  available light stays fixed too: a direction moves it only through the
+  place, the time of day or a source that stands in the place, and light
+  made for the picture is left out. `artPrompt` takes the kind for this:
+  a Scenario poster keeps its dramatic light, which its direction may
+  change. A scene picture takes from the chat excerpt only the light that
+  belongs to the place. A sheet's new art may add
   `reference: { characterId }`: the server looks the character up in the
   requester's own instance (none found: error `not_found`, nothing sent),
   and unless the catalog says the model reads text only, sends the stored
@@ -388,12 +397,20 @@ and in server memory for one request.
   a `CLIPLoader` that lists that mode.
   Ideogram 4.6 uses a [structured caption](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev#prompting-guide).
   Core's `ideogram.ts` checks the writer's JSON and orders the description,
-  photographic style, background and elements. A Scenario cover can include
-  a title element. Invalid answers stop before submission. Even if the writer
+  photographic style, background and elements. The background holds the
+  empty place, and each person and each thing in the place has its own
+  element. The writer marks the people (`"person":true`), and core removes
+  the mark before submission, since the model's caption has no such key.
+  A Scenario cover can include a title element, a long title on stacked
+  lines. A caption that stops one closing brace short, or leaves out its
+  fixed `medium`, is completed; other invalid answers stop before
+  submission. Even if the writer
   sees a portrait, the text graph receives a complete description. For
   Subject and Multiple Subjects scenes, the reference graph gets an edit
-  instruction built from the same description. It keeps matching identities
-  from image 1 where the scene leaves them unchanged. A top-third crop
+  instruction built from the same description. It names each marked person
+  as the matching person from image 1, adds each thing of the place, and
+  keeps matching identities where the scene leaves them unchanged. A caption
+  that marks no one counts every element as a person. A top-third crop
   smaller than 256 pixels on either side selects the text graph.
   A file `<id>.reference.json` is the reference graph of workflow `<id>`
   (the registry's `referenceOf`), registered separately from selectable
