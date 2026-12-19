@@ -53,7 +53,7 @@ function NumberField({
             {...(inputMode === undefined ? {} : { inputMode })}
             {...(placeholder === undefined ? {} : { placeholder })}
             className={cn(
-              "min-w-0 flex-1 bg-transparent px-1 text-center text-ink text-ui tabular-nums outline-none placeholder:text-reed data-disabled:text-text-disabled",
+              "min-w-0 flex-1 bg-transparent px-1 text-center text-ink text-ui tabular-nums outline-none placeholder:text-reed data-disabled:text-text-disabled touch:text-lead",
               inputClassName,
             )}
           />

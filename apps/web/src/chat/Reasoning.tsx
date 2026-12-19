@@ -75,7 +75,9 @@ export function Reasoning({
       </summary>
       <div className="mt-1.5 mb-2 ml-[0.4rem] grid gap-2 border-control-edge border-l-2 pl-4 text-narration text-ui leading-6">
         {editing ? (
-          <EditField id={messageId} label="Edit reasoning" target="reasoning" />
+          <div className="touch:text-lead">
+            <EditField id={messageId} label="Edit reasoning" target="reasoning" />
+          </div>
         ) : (
           <>
             <p translate="no" className="whitespace-pre-wrap break-words">

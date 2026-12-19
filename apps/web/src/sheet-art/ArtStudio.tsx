@@ -8,6 +8,7 @@ import { ResponsiveEditor } from "@/components/ui/editor-shell";
 import { SwitchField } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
+import { FieldSaving } from "@/sheet/FieldFeedback.tsx";
 import { useModelInfo } from "../api.ts";
 import {
   ArtAlternates,
@@ -415,7 +416,11 @@ export function ArtStudio({
     <ResponsiveEditor
       open={open}
       onOpenChange={change}
-      wrap={(content) => <ArtSessionProvider host={host}>{content}</ArtSessionProvider>}
+      wrap={(content) => (
+        <FieldSaving value={null}>
+          <ArtSessionProvider host={host}>{content}</ArtSessionProvider>
+        </FieldSaving>
+      )}
       title={title}
       closeLabel="Close"
       closeDisabled={saving}

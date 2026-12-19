@@ -234,7 +234,7 @@ export function PaletteEditor({
       <div className="grid min-w-0 gap-5 desktop:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] desktop:items-start">
         <div className="grid min-w-0 gap-5">
           <div className="flex items-start justify-between gap-3">
-            <div className="grid gap-0.5">
+            <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0.5 wrap-anywhere">
               <h3
                 ref={heading}
                 id={headingId}
@@ -507,22 +507,25 @@ function Summary({
             {shortfalls[scheme].length === 1
               ? "one colour may be hard to read:"
               : `${shortfalls[scheme].length} colours may be hard to read:`}{" "}
-            {shortfalls[scheme].map((short, index) => (
-              <span key={short.role}>
-                {index > 0 && ", "}
-                <Button
-                  variant="link"
-                  size="inline"
-                  title={shortfallText(short)}
-                  onClick={() => onReveal(short, scheme)}
-                  // A colour named in the warning keeps the warning's ink.
-                  className="text-inherit"
-                >
-                  {ROLE_LABELS[short.role]}
-                </Button>
-              </span>
-            ))}
-            . It saves anyway.
+            <span className="inline touch:mt-2 touch:flex touch:flex-wrap touch:gap-2">
+              {shortfalls[scheme].map((short, index) => (
+                <span key={short.role} className="inline touch:inline-flex">
+                  {index > 0 && <span className="touch:sr-only">, </span>}
+                  <Button
+                    variant="link"
+                    size="inline"
+                    title={shortfallText(short)}
+                    onClick={() => onReveal(short, scheme)}
+                    // Compact inline link on fine pointers; full 44px layout target on touch so wrapped rows never collide.
+                    className="text-inherit touch:min-h-11 touch:min-w-11 touch:justify-center touch:rounded-md touch:border touch:border-current/30 touch:px-3 touch:no-underline touch:after:inset-0"
+                  >
+                    {ROLE_LABELS[short.role]}
+                  </Button>
+                </span>
+              ))}
+            </span>
+            <span className="touch:sr-only">. </span>
+            <span className="touch:mt-1.5 touch:block">It saves anyway.</span>
           </InlineStatus>
         ))
       )}

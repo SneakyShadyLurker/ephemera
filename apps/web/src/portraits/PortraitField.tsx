@@ -97,7 +97,7 @@ export function PortraitField({
         "grid min-w-0 grid-cols-1 content-start gap-1",
         // Phones: the portrait small at the row's start, its actions beside its foot.
         compactOnPhone &&
-          "grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 tablet:grid-cols-[7rem_minmax(0,1fr)] tablet:grid-rows-[auto_auto_1fr_auto] tablet:gap-x-6 tablet:gap-y-4",
+          "grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 tablet:grid-cols-[7rem_minmax(0,1fr)] tablet:grid-rows-[auto_1fr_auto] tablet:gap-x-6 tablet:gap-y-4",
       )}
     >
       <input
@@ -112,7 +112,12 @@ export function PortraitField({
           event.currentTarget.value = "";
         }}
       />
-      <div className={cn(compactOnPhone && "row-span-2 tablet:row-span-3")}>
+      <div
+        className={cn(
+          compactOnPhone &&
+            "row-span-2 tablet:col-start-1 tablet:row-start-1 tablet:row-span-2 tablet:self-start",
+        )}
+      >
         {version === null ? (
           <button
             type="button"
@@ -137,7 +142,10 @@ export function PortraitField({
         )}
       </div>
       {identity && (
-        <div data-sheet-heading="" className="col-start-2 row-start-1 min-w-0 self-start">
+        <div
+          data-sheet-heading=""
+          className={cn("min-w-0 self-start", compactOnPhone && "col-start-2 row-start-1")}
+        >
           {identity}
         </div>
       )}
@@ -149,7 +157,7 @@ export function PortraitField({
         className={cn(
           "flex w-max flex-nowrap items-center gap-1 pt-1 empty:hidden",
           compactOnPhone &&
-            "col-start-2 row-start-2 self-end pt-0 tablet:col-span-full tablet:col-start-1 tablet:row-start-4",
+            "col-start-2 row-start-2 self-end pt-0 tablet:col-start-1 tablet:row-start-3 tablet:self-start",
         )}
       >
         {primary?.({ busy })}

@@ -57,7 +57,7 @@ function PopoverContent({
           initialFocus={initialFocus}
           finalFocus={finalFocus}
           className={cn(
-            "pop flex max-h-[min(26rem,var(--available-height))] w-72 flex-col rounded-lg border border-rush bg-surface p-1 shadow-overlay outline-none",
+            "pop flex max-h-[min(26rem,var(--available-height))] w-72 max-w-[calc(100vw-1.5rem-env(safe-area-inset-left)-env(safe-area-inset-right))] flex-col overflow-y-auto overscroll-contain rounded-lg border border-rush bg-surface p-1 shadow-overlay outline-none",
             className,
           )}
         >

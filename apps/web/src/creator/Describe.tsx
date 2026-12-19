@@ -154,13 +154,10 @@ export function Describe({ scroller }: { scroller: RefObject<HTMLDivElement | nu
         name={KINDS[kind].art}
         className="pointer-events-none absolute top-12 right-full hidden w-44 dock:block"
       />
-      <div className="flex items-center gap-1">
-        <span
-          className={cn(GROUP_HEADING, "flex w-fit items-center gap-2")}
-          style={{ viewTransitionName: kindTransition(kind) }}
-        >
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
+        <span className={cn(GROUP_HEADING, "flex w-fit items-center gap-2")}>
           <Icon size={20} className="text-narration" />
-          {label}
+          <span style={{ viewTransitionName: kindTransition(kind) }}>{label}</span>
         </span>
         {fromIdea ? (
           <Button size="text" onClick={() => inTransition(backToIdeas)}>

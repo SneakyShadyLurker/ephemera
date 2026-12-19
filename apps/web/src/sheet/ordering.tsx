@@ -145,7 +145,7 @@ export function MoveToPosition({
   const field = useRef<HTMLInputElement>(null);
   const submit = () => onMove(Number(field.current?.value));
   return (
-    <div className="flex flex-1 items-center gap-2">
+    <div className="flex flex-1 flex-wrap items-center gap-2">
       <label className="flex items-center gap-2 text-ink text-ui">
         Move to position
         <input

@@ -1,6 +1,6 @@
 import type { CallPurpose } from "@ephemera/core";
 import { useId, useState } from "react";
-import { DisclosureChevron, Unfold } from "@/components/ui/disclosure";
+import { DisclosureChevron, SUMMARY_LINE, Unfold } from "@/components/ui/disclosure";
 import { ROW_CONTENT, rowLayout } from "@/components/ui/row-layout";
 import { cn } from "@/lib/cn";
 import { countOf, formatCount } from "@/lib/text";
@@ -64,8 +64,11 @@ const callStatus = ({ record, unknown }: LedgerCall): string => {
 export function Attempts({ calls }: { calls: LedgerCall[] }) {
   if (calls.length === 0) return null;
   return (
-    <details className="min-w-0">
-      <summary className="cursor-pointer py-2 text-ink">Attempt details</summary>
+    <details className="disclosure min-w-0">
+      <summary className={cn(SUMMARY_LINE, "py-2 text-ink")}>
+        Attempt details
+        <DisclosureChevron className="text-reed" />
+      </summary>
       <ol className="grid gap-2 wrap-anywhere">
         {calls.map(({ record, unknown }, index) => (
           <li key={record.id}>
@@ -135,8 +138,11 @@ export function UsageSection({
         session
       />
       {ledger.cacheBreaks && (
-        <details className="text-meta text-reed">
-          <summary className="cursor-pointer py-2">Prompt changes by source</summary>
+        <details className="disclosure text-meta text-reed">
+          <summary className={cn(SUMMARY_LINE, "py-2 text-meta")}>
+            Prompt changes by source
+            <DisclosureChevron />
+          </summary>
           <p>
             First difference between consecutive prompts sent to the same model. Actual cache hits
             depend on the provider.

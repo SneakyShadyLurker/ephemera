@@ -138,7 +138,7 @@ function PaletteTile({
         <span
           className={cn(
             "flex min-w-0 items-center gap-2 px-1 text-ink text-ui",
-            action !== undefined && "pr-12",
+            action !== undefined && (editing ? "pr-14 touch:min-h-11" : "pr-11 touch:min-h-11"),
           )}
         >
           <Radio value={value} />
@@ -253,61 +253,63 @@ export function PalettePicker({ labelId }: { labelId: string }) {
           </Collapsible.Trigger>
           <Collapsible.Panel
             inert={!(open || draft !== null)}
-            className="col-span-full -m-1 unfold grid grid-cols-subgrid gap-3 p-1"
+            className="col-span-full -m-1 unfold grid grid-cols-subgrid"
           >
-            <RadioGroup<PaletteChoice>
-              aria-labelledby={ownLabelId}
-              value={palette}
-              onValueChange={(next) => {
-                if (isChoice(next) && next !== palette) setPalette(next);
-              }}
-              className="contents"
-            >
-              {CUSTOM_SLOTS.map((slot) => {
-                const custom = saved(slot);
-                if (newDraft?.slot === slot) return <DraftTile key={slot} draft={newDraft} />;
-                if (custom !== undefined) {
-                  const editing = draft?.slot === slot;
+            <div className="col-span-full grid grid-cols-subgrid gap-3 p-1">
+              <RadioGroup<PaletteChoice>
+                aria-labelledby={ownLabelId}
+                value={palette}
+                onValueChange={(next) => {
+                  if (isChoice(next) && next !== palette) setPalette(next);
+                }}
+                className="contents"
+              >
+                {CUSTOM_SLOTS.map((slot) => {
+                  const custom = saved(slot);
+                  if (newDraft?.slot === slot) return <DraftTile key={slot} draft={newDraft} />;
+                  if (custom !== undefined) {
+                    const editing = draft?.slot === slot;
+                    return (
+                      <PaletteTile
+                        key={slot}
+                        value={customPaletteId(slot)}
+                        name={custom.name}
+                        editing={editing}
+                        action={
+                          editing ? (
+                            <span className="pointer-events-none absolute right-3 bottom-3 text-meta text-reed">
+                              Editing
+                            </span>
+                          ) : (
+                            <Tooltip label="Edit" side="top">
+                              <Button
+                                size="icon"
+                                aria-label={`Edit ${custom.name}`}
+                                className="absolute right-1 bottom-1 size-8 touch:size-11"
+                                onKeyDown={keepArrows}
+                                onClick={() => openEditor(() => editSaved(custom, scheme))}
+                              >
+                                <EditIcon size={16} />
+                              </Button>
+                            </Tooltip>
+                          )
+                        }
+                      />
+                    );
+                  }
+                  // The one way to a new palette, once the saved ones are known.
+                  if (slot !== freeSlot || newDraft !== null || !list.isSuccess) return null;
                   return (
-                    <PaletteTile
+                    <NewTile
                       key={slot}
-                      value={customPaletteId(slot)}
-                      name={custom.name}
-                      editing={editing}
-                      action={
-                        editing ? (
-                          <span className="pointer-events-none absolute right-3 bottom-3 text-meta text-reed">
-                            Editing
-                          </span>
-                        ) : (
-                          <Tooltip label="Edit" side="top">
-                            <Button
-                              size="icon"
-                              aria-label={`Edit ${custom.name}`}
-                              className="absolute right-1 bottom-1 size-8 touch:size-11"
-                              onKeyDown={keepArrows}
-                              onClick={() => openEditor(() => editSaved(custom, scheme))}
-                            >
-                              <EditIcon size={16} />
-                            </Button>
-                          </Tooltip>
-                        )
-                      }
+                      customs={customs}
+                      current={palette}
+                      onChoose={(base) => startFrom(slot, base)}
                     />
                   );
-                }
-                // The one way to a new palette, once the saved ones are known.
-                if (slot !== freeSlot || newDraft !== null || !list.isSuccess) return null;
-                return (
-                  <NewTile
-                    key={slot}
-                    customs={customs}
-                    current={palette}
-                    onChoose={(base) => startFrom(slot, base)}
-                  />
-                );
-              })}
-            </RadioGroup>
+                })}
+              </RadioGroup>
+            </div>
           </Collapsible.Panel>
         </Collapsible.Root>
       </ViewTransition>

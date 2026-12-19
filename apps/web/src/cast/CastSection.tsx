@@ -184,15 +184,15 @@ export function CastSheetView({
       {stale && <p className={HELP}>{CAST_KEPT}</p>}
       {sheet !== null && !stale && (
         // Current: what the sheet is for, and Regenerate within reach, quiet.
-        <div className="flex items-start justify-between gap-4">
-          <p aria-live="polite" className={cn(HELP, "max-w-measure")}>
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <p aria-live="polite" className={cn(HELP, "min-w-0 flex-1 max-w-measure")}>
             {working ? "Reading the card" : CAST_KEPT}
           </p>
           <Button
             variant="quiet"
             disabled={working}
             onClick={() => onRead(true)}
-            className="-mt-2 -mr-3.5 shrink-0"
+            className="-mr-3.5 shrink-0 tablet:-mt-2"
           >
             Regenerate the cast
           </Button>

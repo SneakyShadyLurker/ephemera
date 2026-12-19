@@ -104,7 +104,10 @@ function SelectContent({
         sideOffset={6}
         collisionPadding={POPUP_EDGE}
         alignItemWithTrigger={false}
-        className={cn("z-(--z-overlay) w-(--anchor-width)", className)}
+        className={cn(
+          "z-(--z-overlay) w-(--anchor-width) max-w-[calc(100vw-1.5rem-env(safe-area-inset-left)-env(safe-area-inset-right))]",
+          className,
+        )}
       >
         <SelectPrimitive.Popup
           render={(props, state) => <div {...props} inert={!state.open} />}

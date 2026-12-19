@@ -8,6 +8,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useCoarsePointer, useFormFactor } from "@/app/form-factor.ts";
+import { HeaderTitle } from "@/app/Header.tsx";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { SCROLL_GUTTERS } from "@/app/Screen.tsx";
 import { MoreIcon } from "@/components/icons";
@@ -221,17 +222,28 @@ function MemoryFrame({
     memory.episodes.length > 0 ||
     (notebook !== undefined && notebookHasContent(notebook)) ||
     (memory.state?.opening.trim() ?? "") !== "";
+  const titleProps = { id: SCREEN_TITLE, tabIndex: -1, "aria-label": "Memory" } as const;
   return (
     <main className="flex min-w-0 flex-1 flex-col [timeline-scope:--thread]">
       <SheetHeaderFrame
         back={backTo(id, name, from)}
         frame={SHEET_FRAME.form}
         title="Memory"
-        subtitle={name}
-        titleProps={{ id: SCREEN_TITLE, tabIndex: -1, "aria-label": "Memory" }}
+        subtitle={failing ? undefined : name}
+        titleReplacement={
+          failing ? (
+            <>
+              <HeaderTitle {...titleProps} className="sr-only">
+                Memory
+              </HeaderTitle>
+              <SaveState status={saving.status} creating={false} noun={saving.noun} short />
+            </>
+          ) : undefined
+        }
+        titleProps={titleProps}
       >
-        {saving !== null && (
-          <span className={cn("px-2", !failing && "max-tablet:sr-only")}>
+        {saving !== null && !failing && (
+          <span className="px-2 max-tablet:sr-only">
             <SaveState status={saving.status} creating={false} noun={saving.noun} short={phone} />
           </span>
         )}

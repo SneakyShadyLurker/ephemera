@@ -19,12 +19,18 @@ function KeptImage({
   src,
   arriving = false,
   lazy = false,
+  sync = false,
+  wait = false,
   unavailable,
   onDrawn,
 }: {
   src: string | null;
   arriving?: boolean;
   lazy?: boolean;
+  /** Paints synchronously on first frame (e.g. a cached rendition captured by a view transition). */
+  sync?: boolean;
+  /** Waits for decode before mounting the image, without adding a blur entrance. */
+  wait?: boolean;
   unavailable?: ReactNode;
   /** Each image once it has loaded in its place. */
   onDrawn?: (image: HTMLImageElement) => void;
@@ -32,7 +38,7 @@ function KeptImage({
   const renewals = useRenewals();
   const current = `${renewals}:${src}`;
   const [drawn, setDrawn] = useState<{ key: string; src: string } | null>(
-    src === null || arriving ? null : { key: current, src },
+    src === null || arriving || wait ? null : { key: current, src },
   );
   const [failed, setFailed] = useState<string | null>(null);
   const frame = useRef<HTMLSpanElement>(null);
@@ -88,7 +94,7 @@ function KeptImage({
             src={drawn.src}
             alt=""
             loading={lazy ? "lazy" : "eager"}
-            decoding="async"
+            decoding={sync ? "sync" : "async"}
             draggable={false}
             onLoad={(event) => onDrawn?.(event.currentTarget)}
             onError={() => setFailed(drawn.key)}
@@ -249,11 +255,13 @@ export function FullPortrait({
   return (
     <span className="relative block size-full">
       {under !== "full" && (
-        <KeptImage key={`shown:${owner}:${id}`} src={portraitUrl(owner, id, version, under)} />
+        <KeptImage key={`shown:${owner}:${id}`} src={portraitUrl(owner, id, version, under)} sync />
       )}
       <KeptImage
         key={`full:${owner}:${id}`}
         src={portraitUrl(owner, id, version, "full")}
+        sync={under === "full"}
+        wait={under !== "full"}
         {...(under !== "full" ? { unavailable: null } : {})}
       />
     </span>

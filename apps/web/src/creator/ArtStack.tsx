@@ -14,6 +14,7 @@ import {
 import { flushSync } from "react-dom";
 import { GLIDE } from "@/app/glide.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
+import { startViewTransitionSafe } from "@/app/view-transition.ts";
 import { RegenerateIcon, StopIcon } from "@/components/icons";
 import { ModelSelect } from "@/components/model-select";
 import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
@@ -185,7 +186,7 @@ export function NewArt({
  * column, which `field-sizing` would otherwise follow.
  */
 const DIRECTION_FIELD =
-  "min-h-8 max-h-[5.375rem] min-w-0 flex-1 rounded-md px-3 wrap-anywhere py-1.5 text-note leading-[1.125rem] touch:min-h-11 touch:py-3 disabled:opacity-60";
+  "min-h-8 max-h-[5.375rem] min-w-0 flex-1 rounded-md px-3 wrap-anywhere py-1.5 text-note leading-[1.125rem] touch:min-h-11 touch:py-2.5 touch:text-lead disabled:opacity-60";
 
 /**
  * The owner's direction for the next batch, a short steer the image prompt
@@ -514,7 +515,7 @@ function Reason({ text }: { text: string }) {
 }
 
 /** The art's 2:3 frame: about 38dvh tall on phones, the column's width elsewhere. */
-const FRAME = { phone: "h-[38dvh] aspect-[2/3]", column: "w-full" } as const;
+const FRAME = { phone: "h-[min(38dvh,17rem)] aspect-[2/3]", column: "w-full" } as const;
 
 /**
  * What the session shows: a batch, or without one a run developing (or not
@@ -647,14 +648,18 @@ export function ArtAlternates({
     }
     main.style.viewTransitionName = "";
     option.style.viewTransitionName = ART_TRANSITION;
-    const transition = document.startViewTransition(() => {
+    const transition = startViewTransitionSafe(() => {
       option.style.viewTransitionName = "";
       main.style.viewTransitionName = ART_TRANSITION;
       flushSync(() => select(index));
     });
-    void transition.finished.finally(() => {
+    if (transition === null) {
       main.style.viewTransitionName = "";
-    });
+    } else {
+      void transition.finished.finally(() => {
+        main.style.viewTransitionName = "";
+      });
+    }
   };
 
   return (
@@ -889,7 +894,7 @@ export function ArtStack({
     );
   }
   return (
-    <div className="grid w-full content-start gap-3 @card:max-w-[calc((100dvh-15rem-env(safe-area-inset-top))/1.875)]">
+    <div className="grid w-full content-start gap-3 @card:max-w-[max(12rem,calc((100dvh-15rem-env(safe-area-inset-top))/1.875))]">
       {main}
       <div className="grid content-end justify-items-start gap-2">
         {group}

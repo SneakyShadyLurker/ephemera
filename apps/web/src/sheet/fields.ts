@@ -38,7 +38,7 @@ export const FIELD = cn(
  * control's height, 36px, 44px on touch, so it lines up with the buttons
  * beside it.
  */
-export const LINE_FIELD = cn(FIELD, "h-9 py-0 text-ui touch:h-11");
+export const LINE_FIELD = cn(FIELD, "h-9 py-0 text-ui touch:h-11 touch:text-lead");
 
 /**
  * A compact field for a number or a code (a position, a hex colour): a line
@@ -80,7 +80,7 @@ export const PROSE_FACE = cn(
 
 export const PROSE_FIELD = cn(
   PROSE_FACE,
-  "resize-none [field-sizing:content] read-only:cursor-default read-only:border-transparent read-only:hover:border-transparent read-only:hover:bg-transparent",
+  "resize-none [field-sizing:content] data-[locked]:cursor-default data-[locked]:border-transparent data-[locked]:hover:border-transparent data-[locked]:hover:bg-transparent",
 );
 
 /** Focus for a bordered field made of several parts, such as a token or search field. */
@@ -129,7 +129,7 @@ export const SHEET_GRID = "tablet:grid tablet:grid-cols-[7rem_minmax(0,40rem)] t
 /** The memory screen's: the same, with a margin wide enough on desktop for its longer labels on one line. */
 export const NOTEBOOK_GRID = `${SHEET_GRID} desktop:grid-cols-[10.5rem_minmax(0,1fr)]`;
 /** Sticky footer row aligned to a sheet's field column (conflict notice, sign-in notice). */
-export const SHEET_STICKY_FOOTER = `${SHEET_GRID} sticky bottom-3 z-(--z-raised) tablet:bottom-6`;
+export const SHEET_STICKY_FOOTER = `${SHEET_GRID} sticky bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-(--z-raised) tablet:bottom-6`;
 /** Two-column control rows in standalone request composers (Create, Collection rework). */
 export const CONTROL_ROWS =
   "grid w-full grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5";

@@ -77,6 +77,7 @@ export function BookLinks({ id, name }: { id: string; name: string }) {
               linked: checked,
             })
           }
+          noticeKey={links.error !== null ? links.errorCount : undefined}
           notice={
             links.error !== null && (
               <InlineStatus tone="error" as="p" role="alert" className="px-2.5 pb-1.5">

@@ -11,7 +11,8 @@ import { useReworkStore } from "./session.ts";
  * removals struck in reed, and rejected changes swapping emphasis. Text nodes only.
  */
 
-const CHIP = "inline-flex h-7 items-center rounded-md px-2.5 text-note touch:h-9";
+const CHIP =
+  "inline-flex min-h-7 max-w-full items-center break-words rounded-md px-2.5 py-1 text-note touch:min-h-9";
 
 /** Chips for a list before and after a change: the old order, with additions at the end. */
 export function TrackedChips({

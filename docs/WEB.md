@@ -31,7 +31,7 @@ for reading width, scaling and accessibility.
   `:focus-visible` outline inset where clipping requires it. `app/Header.tsx`
   shares screen and sheet frames. `components/ui/editor-shell.tsx` keeps
   footer actions above the safe area outside the scroller. Phone editors,
-  Events and Rework use Base UI virtual keyboard handling. `row-layout.ts`
+  pickers, Events and Rework use Base UI virtual keyboard handling. `row-layout.ts`
   separates row actions. `app/NoticeCard.tsx` supplies `InlineStatus`.
 - **Motion.** Read CSS timing via `app/motion-tokens.ts`. Base UI owns popup
   presence. Closing surfaces become inert immediately. Drawers close on
@@ -76,7 +76,8 @@ open prose edit cue and Enter or blur to finish, with Done on touch; memory
 uses it and flushes the notebook on blur.
 
 Shared sheet headers show save status below the title on phones and beside
-the actions on wider screens. A phone save failure replaces the title;
+the actions on wider screens. A phone save failure replaces the title
+(Memory retains an `sr-only` heading for focus restoration);
 only one save-status subtree and failure announcement renders at a time.
 During a locked Rework, saved card state reads Card unchanged without a
 check or announcement; pending saves and failures retain precedence.

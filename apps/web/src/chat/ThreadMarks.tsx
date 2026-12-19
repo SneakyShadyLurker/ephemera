@@ -43,7 +43,7 @@ export function Tombstone() {
         role="status"
         className="flex min-h-9 items-center gap-2 rounded-lg border border-control-edge border-dashed py-1 pr-1 pl-3.5"
       >
-        <span className="flex-1">{what}</span>
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{what}</span>
         <Button
           ref={undo}
           variant="quiet"

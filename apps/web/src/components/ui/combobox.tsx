@@ -68,7 +68,9 @@ function ComboboxPopup({
         sideOffset={6}
         collisionPadding={POPUP_EDGE}
         className="z-(--z-overlay) w-(--anchor-width) tablet:w-[max(var(--anchor-width),20rem)]"
-        style={{ maxWidth: `calc(100vw - ${2 * POPUP_EDGE}px)` }}
+        style={{
+          maxWidth: `calc(100vw - ${2 * POPUP_EDGE}px - env(safe-area-inset-left) - env(safe-area-inset-right))`,
+        }}
       >
         <ComboboxPrimitive.Popup
           render={(props, state) => <div {...props} inert={!state.open} />}
@@ -91,7 +93,7 @@ function ComboboxPopup({
                 // Enter confirms an IME composition; it never picks a row.
                 if (event.key === "Enter" && isComposing(event)) event.preventBaseUIHandler();
               }}
-              className="min-w-0 flex-1 bg-transparent text-ink text-ui outline-none placeholder:text-reed"
+              className="min-w-0 flex-1 bg-transparent text-ink text-ui outline-none placeholder:text-reed touch:text-lead"
             />
           </div>
           <ComboboxPrimitive.Status className="shrink-0 text-meta">

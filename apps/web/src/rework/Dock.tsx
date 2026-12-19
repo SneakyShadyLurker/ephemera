@@ -299,7 +299,7 @@ function DockPresenter({
             base={view.base}
             allUnplaced={order.length === 0}
           />
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             {nothing ? (
               <>
                 <Button className={cn("-ml-3", TARGET)} onClick={compose}>
@@ -358,6 +358,7 @@ function DockPresenter({
       lineId={lineId}
       failure={line.failure}
       working={view.phase === "working"}
+      stacked={view.phase === "applied"}
       line={
         <>
           {view.phase === "review" &&

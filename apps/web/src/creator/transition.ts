@@ -1,4 +1,5 @@
 import { flushSync } from "react-dom";
+import { startViewTransitionSafe } from "@/app/view-transition.ts";
 
 /**
  * Moves the screen from one state to the next inside a native view
@@ -16,10 +17,7 @@ export function inTransition(update: () => void, type?: CreatorTransitionType): 
     update();
     return;
   }
-  document.startViewTransition({
-    update: () => flushSync(update),
-    types: type === undefined ? [] : [type],
-  });
+  startViewTransitionSafe(() => flushSync(update), type === undefined ? [] : [type]);
 }
 
 /**

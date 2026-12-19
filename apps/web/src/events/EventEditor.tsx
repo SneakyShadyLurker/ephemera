@@ -77,7 +77,7 @@ export function EventEditor({
           }}
           // Pasted line breaks become spaces.
           onChange={(event) => onChange({ name: oneLine(event.target.value) })}
-          className={cn(FIELD, "text-ui")}
+          className={cn(FIELD, "text-ui touch:text-lead")}
         />
         <p id={helpId} className={cn(HELP, "flex flex-wrap justify-between gap-x-3")}>
           <span>One line, told to the model as an instruction for a single reply.</span>
@@ -289,7 +289,7 @@ function AppliesTo({
               trigger={
                 <>
                   <CharactersIcon size={16} />
-                  <span className="max-w-60 truncate">
+                  <span className="min-w-0 max-w-60 truncate">
                     {pickedNames.length === 0
                       ? "Characters"
                       : `Characters: ${pickedNames.join(", ")}`}
@@ -315,7 +315,7 @@ function AppliesTo({
               trigger={
                 <>
                   <TagIcon size={16} />
-                  <span className="max-w-60 truncate">
+                  <span className="min-w-0 max-w-60 truncate">
                     {chosen.tags.length === 0 ? "Tags" : `Tags: ${chosen.tags.join(", ")}`}
                   </span>
                 </>

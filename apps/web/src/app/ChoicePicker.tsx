@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { Button } from "@/components/ui/button";
@@ -50,9 +50,11 @@ export function ChoiceList({
   noMatch,
   onToggle,
   notice,
+  noticeKey,
   footer,
   compact = false,
   actions,
+  scrollParent = false,
 }: {
   choices: readonly Choice[];
   findLabel: string;
@@ -60,16 +62,34 @@ export function ChoiceList({
   noMatch: string;
   onToggle: (choice: Choice, checked: boolean) => void;
   notice?: ReactNode;
+  /** Distinct key per failure event so repeated identical messages still reveal on phones. */
+  noticeKey?: string | number | undefined;
   footer?: ReactNode;
   compact?: boolean;
   /** Explicit single-add actions, used by the character's lorebook picker. */
   actions?: { add: string; linked: string; remove: string };
+  /** The host container scrolls the whole body (phone drawer above a keyboard). */
+  scrollParent?: boolean;
 }) {
   const [find, setFind] = useState("");
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const lastNotice = useRef<string | number | boolean | null>(null);
+  const key = noticeKey ?? (notice ? true : null);
+  useEffect(() => {
+    if (!scrollParent) return;
+    if (!notice) {
+      lastNotice.current = null;
+      return;
+    }
+    if (key !== lastNotice.current) {
+      lastNotice.current = key;
+      noticeRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [scrollParent, notice, key]);
   const shown = choices.filter((choice) => matches(find, choice.name));
   return (
     <>
-      <div className="p-1.5">
+      <div className="shrink-0 p-1.5">
         <SearchField
           label={findLabel}
           placeholder={findLabel}
@@ -77,7 +97,11 @@ export function ChoiceList({
           onChange={(event) => setFind(event.target.value)}
         />
       </div>
-      {notice}
+      {notice && (
+        <div ref={noticeRef} className="shrink-0">
+          {notice}
+        </div>
+      )}
       {shown.length === 0 ? (
         <EmptyState
           compact
@@ -85,7 +109,7 @@ export function ChoiceList({
           className="px-2.5 py-2"
         />
       ) : (
-        <ul className="min-h-0 overflow-y-auto overscroll-contain">
+        <ul className={scrollParent ? "shrink-0" : "min-h-0 overflow-y-auto overscroll-contain"}>
           {shown.map((choice) => (
             <li key={choice.id}>
               {actions ? (
@@ -149,7 +173,7 @@ export function ChoiceList({
           ))}
         </ul>
       )}
-      {footer}
+      {footer && <div className="shrink-0">{footer}</div>}
     </>
   );
 }
@@ -176,7 +200,7 @@ export function ChoicePicker({
   /** Open and close it from outside (after creating a choice, say); its own state otherwise. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-} & Parameters<typeof ChoiceList>[0]) {
+} & Omit<Parameters<typeof ChoiceList>[0], "scrollParent">) {
   const phone = useFormFactor() === "phone";
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [own, setOwn] = useState(false);
@@ -193,12 +217,16 @@ export function ChoicePicker({
           variant="outline"
           disabled={disabled}
           aria-label={triggerLabel}
+          className="max-w-full min-w-0"
           onClick={() => setOpen(true)}
         >
           {trigger}
         </Button>
-        <Drawer open={open} onOpenChange={setOpen} showSwipeHandle>
-          <DrawerContent finalFocus={triggerRef}>
+        <Drawer open={open} onOpenChange={setOpen} showSwipeHandle keyboardAware>
+          <DrawerContent
+            finalFocus={triggerRef}
+            className="data-[swipe-direction=down]:max-h-[min(80dvh,calc(100dvh-0.75rem-env(safe-area-inset-top)-var(--drawer-keyboard-inset,0px)))]"
+          >
             <DrawerHeader>
               <DrawerTitle>{sheetTitle}</DrawerTitle>
               {list.actions ? (
@@ -207,8 +235,8 @@ export function ChoicePicker({
                 <DrawerClose render={<Button variant="outline" />}>Done</DrawerClose>
               )}
             </DrawerHeader>
-            <div className="flex min-h-0 flex-col px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
-              <ChoiceList {...list} />
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+              <ChoiceList {...list} scrollParent />
             </div>
           </DrawerContent>
         </Drawer>
@@ -220,7 +248,7 @@ export function ChoicePicker({
       <PopoverTrigger
         disabled={disabled}
         aria-label={triggerLabel}
-        render={<Button ref={triggerRef} variant="outline" />}
+        render={<Button ref={triggerRef} variant="outline" className="max-w-full min-w-0" />}
       >
         {trigger}
       </PopoverTrigger>

@@ -797,7 +797,7 @@ function CastLines({
                             setFocusAt(at);
                           }
                         }}
-                        className={cn(PROSE_FIELD, "-ml-2 font-mono text-note")}
+                        className={cn(PROSE_FIELD, "-ml-2 font-mono text-note touch:text-lead")}
                       />
                       {removeButton}
                     </div>

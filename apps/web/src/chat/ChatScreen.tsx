@@ -169,6 +169,8 @@ function ChatHeader({
         className={cn(
           "flex min-w-0 items-center justify-end gap-1",
           chosen && "@max-[22rem]/chat:gap-0",
+          !phone &&
+            "tablet:max-[58rem]:[&_:is(a,button)]:gap-1 tablet:max-[58rem]:[&_:is(a,button)]:px-2 tablet:max-[52rem]:[&_:is(a,button)>svg]:hidden",
         )}
       >
         {phone ? (

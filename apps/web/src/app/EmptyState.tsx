@@ -70,7 +70,7 @@ export function EmptyState({
     <section
       role={alert ? "alert" : undefined}
       className={cn(
-        "@container grid content-start justify-items-start pt-[clamp(2rem,10dvh,6rem)] pb-10 surface-in",
+        "@container grid content-start justify-items-start pt-[clamp(2rem,10dvh,6rem)] pb-10 arrive",
         className,
       )}
     >

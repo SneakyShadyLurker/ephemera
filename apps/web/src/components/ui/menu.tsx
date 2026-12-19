@@ -41,7 +41,7 @@ function MenuContent({
           aria-label={label}
           {...(finalFocus === undefined ? {} : { finalFocus })}
           className={cn(
-            "pop max-h-(--available-height) min-w-48 max-w-[min(20rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-lg border border-rush bg-surface p-1 shadow-overlay outline-none",
+            "pop max-h-(--available-height) min-w-48 max-w-[min(20rem,calc(100vw-1.5rem-env(safe-area-inset-left)-env(safe-area-inset-right)))] overflow-y-auto overscroll-contain rounded-lg border border-rush bg-surface p-1 shadow-overlay outline-none",
             className,
           )}
         >
@@ -53,7 +53,7 @@ function MenuContent({
 }
 
 const ITEM =
-  "flex h-9 cursor-default select-none items-center gap-2.5 rounded-sm px-2.5 text-ink text-ui outline-none data-disabled:text-text-disabled data-highlighted:bg-surface-hover touch:h-11 [&_svg]:shrink-0 [&_svg]:text-reed";
+  "flex min-h-9 cursor-default select-none items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-ink text-ui outline-none data-disabled:text-text-disabled data-highlighted:bg-surface-hover touch:min-h-11 [&_svg]:shrink-0 [&_svg]:text-reed";
 
 function MenuItem({
   className,

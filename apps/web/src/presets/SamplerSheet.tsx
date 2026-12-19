@@ -370,8 +370,8 @@ function ValueRow({
     });
   return (
     <fieldset ref={row} aria-labelledby={labelId} className="m-0 grid min-w-0 gap-1 border-0 p-0">
-      <div className="flex min-h-9 items-center gap-2 touch:min-h-11">
-        <span id={labelId} className="min-w-0 flex-1 font-medium text-ink text-ui">
+      <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 touch:min-h-11">
+        <span id={labelId} className="min-w-0 flex-auto font-medium text-ink text-ui">
           {label}
           {unit && <span className="font-normal text-note text-reed"> ({unit})</span>}
         </span>
@@ -404,7 +404,7 @@ function ValueRow({
                 step={range.step}
                 largeStep={range.step * 10}
                 label={label}
-                className={slider ? "w-28 touch:w-34" : "w-32 touch:w-44"}
+                className={slider ? "w-32 touch:w-40" : "w-40 touch:w-52"}
                 format={{
                   minimumFractionDigits: decimals,
                   maximumFractionDigits: decimals,

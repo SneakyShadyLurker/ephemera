@@ -135,7 +135,7 @@ export function NoticeCard({
       role={role}
       {...data}
       className={cn(
-        "grid gap-2 overflow-clip rounded-lg border border-rush bg-surface px-4 py-3 [interpolate-size:allow-keywords]",
+        "grid gap-2 overflow-clip rounded-lg border border-rush bg-surface px-4 py-3",
         !stacked && "tablet:grid-cols-[minmax(0,1fr)_auto] tablet:items-center tablet:gap-x-4",
         placement === "float" && "shadow-overlay",
         "arrive",

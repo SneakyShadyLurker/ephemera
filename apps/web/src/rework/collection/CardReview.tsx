@@ -125,7 +125,7 @@ function Review({ card }: { card: CollectionCard }) {
           {ended !== null && placed > 0 && (
             <Button
               size="text"
-              className="-mr-2 -mt-1.5 ms-auto"
+              className="-mr-2 ms-auto tablet:-mt-1.5"
               onClick={() => store.getState().decideAll(accepted > 0 ? "rejected" : "accepted")}
             >
               {accepted > 0 ? "Reject all changes" : "Restore all changes"}

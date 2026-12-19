@@ -141,7 +141,7 @@ export function TokenField({
         onBlur={() => {
           if (!holds(draft) && !locked) commit(draft);
         }}
-        className="h-7 min-w-24 flex-1 bg-transparent px-1.5 text-ink text-ui outline-none placeholder:text-reed touch:h-11"
+        className="h-7 min-w-24 flex-1 bg-transparent px-1.5 text-ink text-ui outline-none placeholder:text-reed touch:h-11 touch:text-lead"
       />
       {children}
     </div>

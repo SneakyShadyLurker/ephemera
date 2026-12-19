@@ -2,6 +2,7 @@ import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import type { ReactElement, ReactNode } from "react";
 import { motionMs } from "@/app/motion-tokens.ts";
 import { KeyHint } from "@/components/ui/key-hint";
+import { POPUP_EDGE } from "@/components/ui/positioner";
 
 function TooltipProvider(props: TooltipPrimitive.Provider.Props) {
   return <TooltipPrimitive.Provider delay={motionMs("--delay-tip")} {...props} />;
@@ -27,8 +28,13 @@ function Tooltip({
     <TooltipPrimitive.Root>
       <TooltipPrimitive.Trigger render={children} />
       <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Positioner side={side} sideOffset={6} className="z-(--z-overlay)">
-          <TooltipPrimitive.Popup className="pop flex items-center gap-2 rounded-sm bg-ink px-2 py-1 text-canvas text-meta">
+        <TooltipPrimitive.Positioner
+          side={side}
+          sideOffset={6}
+          collisionPadding={POPUP_EDGE}
+          className="z-(--z-overlay)"
+        >
+          <TooltipPrimitive.Popup className="pop flex max-w-[min(20rem,calc(100vw-1.5rem))] items-center gap-2 text-pretty rounded-sm bg-ink px-2 py-1 text-canvas text-meta">
             {label}
             {shortcut && (
               <KeyHint>

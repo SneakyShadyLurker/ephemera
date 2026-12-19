@@ -26,3 +26,26 @@ export function settleSkippedViewTransitions(): void {
     return transition;
   };
 }
+
+/**
+ * Starts a native view transition when supported, falling back to the plain
+ * callback overload if typed transitions are unsupported, or running `update`
+ * immediately when the browser has no View Transitions API.
+ */
+export function startViewTransitionSafe(
+  update: () => void | Promise<void>,
+  types?: string[],
+): ViewTransition | null {
+  if (typeof document.startViewTransition !== "function") {
+    void update();
+    return null;
+  }
+  if (types && types.length > 0) {
+    try {
+      return document.startViewTransition({ update, types });
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  return document.startViewTransition(update);
+}

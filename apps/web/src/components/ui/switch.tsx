@@ -18,7 +18,7 @@ function Switch({
       data-slot="switch"
       data-size={size}
       className={cn(
-        "group/switch relative inline-flex shrink-0 items-center rounded-full border border-control-edge bg-surface-hover p-0.5 transition-[background-color,border-color] duration-(--duration-tint-quick) ease-fade after:absolute after:-inset-x-2 after:-inset-y-3 data-checked:border-ink data-checked:bg-ink data-disabled:cursor-default data-disabled:border-rush data-disabled:bg-rush touch:after:-inset-3.5",
+        "group/switch relative inline-flex shrink-0 items-center rounded-full border border-control-edge bg-surface-hover p-0.5 transition-[background-color,border-color] duration-(--duration-tint-quick) ease-fade after:absolute after:-inset-x-2 after:-inset-y-3 touch:after:inset-auto touch:after:top-1/2 touch:after:left-1/2 touch:after:size-11 touch:after:-translate-1/2 data-checked:border-ink data-checked:bg-ink data-disabled:cursor-default data-disabled:border-rush data-disabled:bg-rush",
         size === "sm" ? "h-4 w-7" : "h-5 w-9",
         className,
       )}

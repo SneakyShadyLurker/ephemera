@@ -334,7 +334,7 @@ function StopButton({
       variant="outline"
       disabled={!armed}
       // Looks ready at once; only the first 400ms of clicks are ignored.
-      className="disabled:border-control-edge disabled:text-ink"
+      className="gap-1.5 px-2 disabled:border-control-edge disabled:text-ink touch:px-2"
       onClick={onStop}
       {...focusHandlers}
     >

@@ -369,7 +369,7 @@ function SheetEditor({
         noun="character"
         frame={wide ? SHEET_FRAME.indexed : SHEET_FRAME.form}
         direct={
-          <>
+          <div className="flex shrink-0 items-center gap-1 tablet:max-[56rem]:[&_button]:gap-1 tablet:max-[56rem]:[&_button]:px-2 tablet:max-[50rem]:[&_button>svg]:hidden">
             {!wide && !phone && <SectionsMenu />}
             <ChatButton id={id} name={fields.name} flush={autosave.flush} locked={locked} />
             <ReworkButton
@@ -381,7 +381,7 @@ function SheetEditor({
               onOpenChange={setComposing}
               trigger={reworkButton}
             />
-          </>
+          </div>
         }
       >
         {id !== null && (
@@ -651,15 +651,22 @@ function CardDetails({
   return (
     <div
       className={cn(
-        "grid min-w-0 items-center gap-x-1 border-rush border-y",
-        hasToolbar && "grid-cols-[auto_minmax(0,1fr)_auto]",
+        "min-w-0 border-rush border-y",
+        hasToolbar
+          ? "flex flex-wrap items-center gap-x-1 gap-y-1 py-1"
+          : "grid items-center gap-x-1",
       )}
     >
       {toolbar}
       <details
-        className={cn("disclosure", hasToolbar && "contents [&::details-content]:col-span-full")}
+        className={cn("disclosure", hasToolbar && "contents [&::details-content]:basis-full")}
       >
-        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 px-2 text-ink text-ui">
+        <summary
+          className={cn(
+            "flex min-h-11 cursor-pointer list-none items-center gap-1 px-2 text-ink text-ui",
+            hasToolbar && "ml-auto",
+          )}
+        >
           <span>{hasToolbar ? "Details" : "Card details"}</span>
           <DisclosureChevron className="text-reed" />
           {!hasToolbar && (
