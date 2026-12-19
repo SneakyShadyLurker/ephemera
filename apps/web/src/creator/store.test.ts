@@ -1,4 +1,9 @@
-import type { ArtStreamEvent, CreatorArtStatus, CreatorCardEvent } from "@ephemera/core";
+import type {
+  ArtStreamEvent,
+  CreatorArtStatus,
+  CreatorCardEvent,
+  CreatorCardRequest,
+} from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SignedOut } from "../signin/signin.ts";
 import { controlled, tick, waitFor } from "../testing.ts";
@@ -106,6 +111,7 @@ describe("creator store", () => {
     context.start();
     await tick();
     expect(context.card.calls[0]?.request).toEqual({
+      cacheKey: expect.any(String),
       kind: "subject",
       description: "A placeholder lighthouse keeper",
       model: "model-a",
@@ -172,8 +178,8 @@ describe("creator store", () => {
     expect(context.store.getState().card).toMatchObject({ retried: false, thinking: false });
   });
 
-  it.each(["cut", "filtered", "too_large"] as const)(
-    "fails a card that ended with %s, keeping what was written",
+  it.each(["cut", "filtered", "upstream_refused", "too_large"] as const)(
+    "fails a card that ended with %s, discarding refused text",
     async (code) => {
       const context = setup();
       context.start();
@@ -184,11 +190,23 @@ describe("creator store", () => {
       await waitFor(() => expect(context.store.getState().card?.status).toBe("failed"));
       expect(context.store.getState().card).toMatchObject({
         failure: code,
-        answer: ANSWER.slice(0, 40),
+        answer: code === "filtered" || code === "upstream_refused" ? "" : ANSWER.slice(0, 40),
       });
       expect(context.art.calls).toHaveLength(0);
     },
   );
+
+  it("retracts a refused draft before the next attempt", async () => {
+    const context = setup();
+    context.start();
+    await tick();
+    context.card.push({ type: "delta", text: "Rejected draft" });
+    context.card.push({ type: "reset" });
+    context.card.push({ type: "delta", text: "New draft" });
+    await tick();
+    expect(context.store.getState().card?.answer).toBe("New draft");
+    context.store.getState().stop();
+  });
 
   it("sends the persona and effort chosen at Create, and Rewrite keeps them", async () => {
     const context = setup();
@@ -199,8 +217,11 @@ describe("creator store", () => {
     await tick();
     context.store.getState().rewrite();
     await tick();
+    const cacheKey = (context.card.calls[0]?.request as CreatorCardRequest | undefined)?.cacheKey;
+    expect(cacheKey).toEqual(expect.any(String));
     expect(context.card.calls.map((call) => call.request)).toEqual([
       {
+        cacheKey,
         kind: "subject",
         description: "My sister, a placeholder keeper",
         model: "model-a",
@@ -208,6 +229,7 @@ describe("creator store", () => {
         personaId: persona,
       },
       {
+        cacheKey,
         kind: "subject",
         description: "My sister, a placeholder keeper",
         model: "model-a",

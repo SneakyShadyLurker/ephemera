@@ -66,6 +66,7 @@ describe("brainstorm slice", () => {
     });
     await tick();
     expect(context.request()).toEqual({
+      cacheKey: expect.any(String),
       description: "Something slow and tense",
       rounds: [],
       model: "model-a",
@@ -112,6 +113,7 @@ describe("brainstorm slice", () => {
     context.state().adjustIdeas("  ", "model-b", "provider-default");
     await tick();
     expect(context.request()).toEqual({
+      cacheKey: expect.any(String),
       description: "Something slow and tense",
       kind: "scenario",
       rounds: [
@@ -151,7 +153,12 @@ describe("brainstorm slice", () => {
     context.state().adjustIdeas("", "model-a", "provider-default");
     expect(context.session().status).toBe("classifying");
     await tick();
-    expect(context.request()).toEqual({ description: "A mood", rounds: [], model: "model-a" });
+    expect(context.request()).toEqual({
+      cacheKey: expect.any(String),
+      description: "A mood",
+      rounds: [],
+      model: "model-a",
+    });
   });
 
   it("an unclear kind fails unselected, and choosing one runs the brainstorm as a first round", async () => {
@@ -169,10 +176,31 @@ describe("brainstorm slice", () => {
     context.state().switchIdeasKind("group", "model-a", "provider-default");
     await tick();
     expect(context.request()).toEqual({
+      cacheKey: expect.any(String),
       description: "A mood",
       kind: "group",
       rounds: [],
       model: "model-a",
+    });
+  });
+
+  it("resets incoming ideas without losing the previous list or the round group", async () => {
+    const context = setup();
+    await context.first("a");
+    const key = context.request().cacheKey;
+    context.state().adjustIdeas("Darker", "model-a", "provider-default");
+    await tick();
+    expect(context.request().cacheKey).toBe(key);
+    context.ideas.push({ type: "option", index: 0, option: idea(1, "b") });
+    context.ideas.push({ type: "reset" });
+    await tick();
+    expect(context.session()).toMatchObject({ incoming: [], options: list("a") });
+    context.ideas.push({ type: "error", code: "upstream_refused" });
+    await tick();
+    expect(context.session()).toMatchObject({
+      failure: "upstream_refused",
+      incoming: [],
+      options: list("a"),
     });
   });
 
@@ -571,6 +599,7 @@ describe("brainstorm slice", () => {
     await tick();
     expect(ideas.calls).toHaveLength(1);
     expect(ideas.calls[0]?.request).toEqual({
+      cacheKey: expect.any(String),
       description: "A mood",
       rounds: [],
       model: "model-a",

@@ -16,7 +16,7 @@ import {
   RetryError,
   streamText,
 } from "ai";
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { z } from "zod";
 import type { UpstreamFetch } from "../src/catalog.ts";
 import { createLogger } from "../src/log.ts";
@@ -36,6 +36,236 @@ import { CLOCK, config, PICK_SEED, postJson, TEST_USER, testApp } from "./helper
 const SECRET = "canary-upstream-warning-3e9b";
 /** A logger for tests that read no log lines. */
 const quiet = createLogger(() => {});
+
+describe("target-aware upstream policy", () => {
+  it.each([
+    ["http://localhost:11434/v1", "gpt-oss:20b", 5],
+    ["http://127.0.0.1:8000/v1", "mlx-community/model", 5],
+    ["http://[::1]:8000/v1", "weights", 5],
+    ["http://node-a.local/v1", "weights", 5],
+    ["http://node-b:8317/v1", "node-a/weights", 5],
+    ["http://node-b:8317/v1", "unknown/weights", 0],
+    ["http://node-b:8317/v1", "weights", 0],
+    ["http://cli-proxy-api:8317/v1", "node-a/mlx-community/weights", 5],
+    ["http://gateway:8317/v1", "node-a/weights", 5],
+    ["http://gateway.local:8317/v1", "node-a/weights", 5],
+    ["http://gateway.local:8317/v1", "weights", 0],
+    ["http://gateway:8317/v1", "unknown/weights", 0],
+    ["http://gateway:8317/v1", "node-a/openai/gpt-6", 0],
+    ["https://gateway.example:8317/v1", "node-a/weights", 0],
+    ["http://[2001:db8::1]:8317/v1", "node-a/weights", 0],
+    ["http://localhost:9000/v1", "node-a/alias/groq/llama", 0],
+    ["http://192.168.1.3:8317/v1", "Node-B.local/weights", 5],
+    ["http://localhost:8317/v1", "unknown", 0],
+    ["http://localhost:8317/v1", "node-a/openai/gpt-6", 0],
+    ["http://localhost/v1", "anthropic/claude", 0],
+    ["http://localhost/v1", "openrouter/llama", 0],
+    ["http://localhost/v1", "gpt-6.3-astra", 0],
+    ["http://node-a.local/v1", "groq/llama", 0],
+    ["http://node-a.example/v1", "weights", 0],
+    ["http://unknown.local/v1", "weights", 0],
+    ["https://openrouter.ai/api/v1", "node-a/weights", 0],
+    ["http://custom.test/v1", "custom/weights", 5],
+    ["http://custom.test/v1", "custom/other", 0],
+    ["https://api.openai.com/v1", "custom/weights", 0],
+  ] as const)("limits %s %s to %d refusal retries", (upstreamBaseUrl, model, expected) => {
+    const client = createUpstream(
+      {
+        ...config,
+        upstreamBaseUrl,
+        localModels: ["custom/weights", "groq/llama"],
+        localHosts: ["node-a", "node-b", "openrouter.ai"],
+      },
+      fakeUpstream().fetch,
+      quiet,
+    );
+    const next = client.refusalBudget(model);
+    const sibling = client.refusalBudget(model);
+    expect(Array.from({ length: 8 }, () => next()).filter(Boolean)).toHaveLength(expected);
+    expect(sibling()).toBe(expected > 0);
+  });
+
+  it.each([
+    [503, "auth_unavailable", "upstream_signed_out"],
+    [502, "daily_rpd_limit_exceeded", "upstream_quota"],
+    [402, "insufficient_balance", "upstream_quota"],
+    [500, "content_filter", "upstream_refused"],
+    [429, "rate_limit_exceeded", "upstream_busy"],
+  ] as const)("stops immediately on %i %s", async (status, code, upstream) => {
+    const fake = refusing(() =>
+      Response.json(
+        { error: { code, message: SECRET } },
+        { status, headers: { "retry-after": status === 429 ? "120" : "0" } },
+      ),
+    );
+    const client = createUpstream(config, fake.fetch, quiet);
+    const failed = await generateText({
+      model: client.model("example"),
+      prompt: "synthetic",
+    }).catch(callFailure);
+    expect(failed).toMatchObject({
+      status,
+      upstream,
+      ...(status === 429 ? { retryAfterS: 120 } : {}),
+    });
+    expect(fake.bodies).toHaveLength(1);
+    expect(JSON.stringify(failed)).not.toContain(SECRET);
+  });
+
+  it("respects a provider's explicit no-retry flag even on a busy response", async () => {
+    const fake = refusing(() =>
+      Response.json(
+        { error: { message: SECRET, code: "rate_limit_exceeded", retryable: false } },
+        { status: 429, headers: { "retry-after": "0" } },
+      ),
+    );
+    const client = createUpstream(config, fake.fetch, quiet);
+    const failure = await generateText({
+      model: client.model("example"),
+      prompt: "synthetic",
+    }).catch(callFailure);
+    expect(failure).toMatchObject({ upstream: "upstream_busy" });
+    expect(fake.bodies).toHaveLength(1);
+  });
+
+  it("leaves transient server retries to the proxy", async () => {
+    const fake = refusing(
+      () => new Response(null, { status: 503, headers: { "retry-after": "0" } }),
+    );
+    const client = createUpstream(
+      { ...config, upstreamBaseUrl: "http://localhost:8317/v1" },
+      fake.fetch,
+      quiet,
+    );
+    await expect(
+      generateText({ model: client.model("cloud"), prompt: "synthetic" }),
+    ).rejects.toThrow();
+    expect(fake.bodies).toHaveLength(1);
+  });
+
+  it.each(["refusal", "safety", "content-filter"])(
+    "recognizes the explicit %s stop reason for both transports",
+    async (finishReason) => {
+      const fake = fakeUpstream({ finishReason, chunks: ["partial"] });
+      const client = createUpstream(config, fake.fetch, quiet);
+      const params = { model: client.model("example"), prompt: "synthetic" };
+      expect((await generateText(params)).finishReason).toBe("content-filter");
+      const streamed = streamText(params);
+      await streamed.consumeStream();
+      expect(await streamed.finishReason).toBe("content-filter");
+      expect(fake.records).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    [401, "upstream_signed_out"],
+    [402, "upstream_quota"],
+    [429, "upstream_busy"],
+  ] as const)("classifies numeric provider error %i inside a stream", (code, expected) => {
+    expect(callFailure({ code, message: SECRET }).upstream).toBe(expected);
+  });
+
+  it("preserves the first SSE error despite a misleading successful finish", async () => {
+    const fake = refusing(
+      () =>
+        new Response(
+          `${[
+            { error: { message: SECRET, code: "content_filter" } },
+            { choices: [{ index: 0, finish_reason: "stop", delta: { content: "late" } }] },
+          ]
+            .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+            .join("")}data: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    );
+    const client = createUpstream(config, fake.fetch, quiet);
+    const errors: unknown[] = [];
+    let text = "";
+    for await (const part of streamText({
+      model: client.model("example"),
+      prompt: "synthetic",
+      onError: ({ error }) => {
+        errors.push(callFailure(error));
+      },
+    }).stream) {
+      if (part.type === "text-delta") text += part.text;
+    }
+    expect(errors[0]).toMatchObject({ refused: true, upstream: "upstream_refused" });
+    expect(text).toBe("");
+    expect(fake.bodies).toHaveLength(1);
+  });
+
+  it("isolates negotiated fields by model, expires them and counts the extra HTTP request", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fake = refusing((body) =>
+        body.model === "first" && has("prompt_cache_key")(body)
+          ? Response.json(
+              { error: { param: "prompt_cache_key", code: "unsupported_parameter" } },
+              { status: 400 },
+            )
+          : undefined,
+      );
+      const client = createUpstream(config, fake.fetch, quiet);
+      const recorder = callRecorder();
+      const run = (model: string) =>
+        generateText({
+          model: client.model(model, null, { recorder, purpose: "cast.update" }),
+          prompt: "synthetic",
+          ...client.settings({}, "key"),
+        });
+      await run("first");
+      await run("second");
+      await run("first");
+      vi.advanceTimersByTime(16 * 60_000);
+      await run("first");
+      expect(fake.bodies.map(has("prompt_cache_key"))).toEqual([
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+      ]);
+      expect(recorder.snapshot().calls.map((call) => call.httpAttempts)).toEqual([2, 1, 1, 2]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not negotiate an output cap on context overflow", async () => {
+    const fake = refusing(() =>
+      Response.json(
+        { error: { code: "context_length_exceeded", message: "max_tokens too large" } },
+        { status: 400 },
+      ),
+    );
+    const client = createUpstream(config, fake.fetch, quiet);
+    await expect(
+      generateText({ model: client.model("cloud"), prompt: "synthetic", maxOutputTokens: 128 }),
+    ).rejects.toThrow();
+    expect(fake.bodies).toHaveLength(1);
+    expect(fake.bodies[0]?.max_tokens).toBe(128);
+  });
+
+  it("counts alternate cache reads and writes once, preserving explicit zero", () => {
+    expect(
+      reportedUsage({ raw: { cache_read_input_tokens: 600, cache_creation_input_tokens: 128 } }),
+    ).toEqual({ cachedTokens: 600, cacheWriteTokens: 128 });
+    expect(
+      reportedUsage({
+        raw: {
+          cache_read_input_tokens: 600,
+          prompt_tokens_details: {
+            cache_write_tokens: 100,
+            cached_tokens: 0,
+            cached_creation_tokens: 100,
+          },
+        },
+      }),
+    ).toEqual({ cachedTokens: 0, cacheWriteTokens: 100 });
+  });
+});
 
 describe("reported provider attempt usage", () => {
   it("settles narration retry failures as unknown-usage attempts", async () => {
@@ -290,15 +520,142 @@ describe("an upstream that rejects the session cache extensions", () => {
       .map((line) => JSON.parse(line))
       .filter((line) => line.event === "upstream.cache_extensions_off");
 
+  it("remembers a numeric-code gateway rejection without disabling the affinity header", async () => {
+    const upstream = rejecting(() =>
+      Response.json(
+        {
+          error: { code: 400, message: "Unsupported parameter: prompt_cache_key" },
+          detail: null,
+        },
+        { status: 400 },
+      ),
+    );
+    const { app } = testApp({ fetch: upstream.fetch });
+    for (let call = 0; call < 2; call++)
+      expect(await (await app.request("/api/chat", postJson(chat))).text()).toContain("ok");
+    expect(upstream.attempts.map(({ body }) => carries(body))).toEqual([true, false, false]);
+    expect(upstream.attempts.every(({ affinity }) => affinity === cacheKey)).toBe(true);
+  });
+
+  it.each([
+    {
+      error: {
+        code: 400,
+        type: "content_filter",
+        message: "Unsupported parameter: prompt_cache_key",
+      },
+    },
+    { error: { code: 400, param: "messages", message: "Unsupported parameter: prompt_cache_key" } },
+    { detail: [{ type: "extra_forbidden", loc: ["body", "messages", 0, "prompt_cache_key"] }] },
+  ])("does not negotiate refused content or an unrelated field (%#)", async (payload) => {
+    const upstream = rejecting(() => Response.json(payload, { status: 400 }));
+    const client = createUpstream(config, upstream.fetch, quiet);
+    await expect(
+      generateText({
+        model: client.model("openai/gpt-5"),
+        prompt: "synthetic",
+        ...client.settings({}, cacheKey),
+      }),
+    ).rejects.toThrow();
+    expect(upstream.attempts).toHaveLength(1);
+  });
+
+  it.each(["", "  ", " Prompt_Cache_Key "])(
+    "normalizes the provider's parameter %j",
+    async (param) => {
+      const upstream = rejecting(() =>
+        Response.json(
+          {
+            error: { param, message: "Unsupported parameter: prompt_cache_key" },
+          },
+          { status: 400 },
+        ),
+      );
+      const client = createUpstream(config, upstream.fetch, quiet);
+      await generateText({
+        model: client.model("fake-model"),
+        prompt: "synthetic",
+        ...client.settings({}, cacheKey),
+      });
+      expect(upstream.attempts.map(({ body }) => carries(body))).toEqual([true, false]);
+    },
+  );
+
+  it("can correct a non-retryable parameter error without dropping the other affinity signal", async () => {
+    const fake = fakeUpstream({ chunks: ["ok"] });
+    const attempts: boolean[] = [];
+    const client = createUpstream(
+      config,
+      async (input, init) => {
+        const header = new Headers(init?.headers).has("x-session-affinity");
+        attempts.push(header);
+        if (header)
+          return Response.json(
+            {
+              error: {
+                code: "unsupported_parameter",
+                param: "X-Session-Affinity",
+                retryable: false,
+              },
+            },
+            { status: 422 },
+          );
+        return fake.fetch(input, init);
+      },
+      quiet,
+    );
+    for (let i = 0; i < 2; i++)
+      await generateText({
+        model: client.model("fake-model"),
+        prompt: "synthetic",
+        ...client.settings({}, cacheKey),
+      });
+    expect(attempts).toEqual([true, false, false]);
+    for (const record of fake.records)
+      expect(record.body).toMatchObject({ prompt_cache_key: cacheKey });
+  });
+
+  it.each(["content_filter", "context_length_exceeded", "insufficient_quota"])(
+    "never renegotiates a field mentioned in a %s error",
+    async (code) => {
+      const upstream = rejecting(() =>
+        Response.json(
+          {
+            error: {
+              code,
+              param: "",
+              message: "Unsupported parameter: prompt_cache_key",
+              retryable: false,
+            },
+          },
+          { status: 400 },
+        ),
+      );
+      const client = createUpstream(config, upstream.fetch, quiet);
+      await expect(
+        generateText({
+          model: client.model("fake-model"),
+          prompt: "synthetic",
+          ...client.settings({}, cacheKey),
+        }),
+      ).rejects.toThrow();
+      expect(upstream.attempts).toHaveLength(1);
+    },
+  );
+
   it.each([400, 422])(
-    "answers a streamed reply without them after a %i naming the field, and leaves them off after",
+    "keeps the affinity header when a %i rejects only the cache key",
     async (status) => {
       const upstream = rejecting(() => refusal(status));
       const { app, lines } = testApp({ fetch: upstream.fetch });
       expect(await (await app.request("/api/chat", postJson(chat))).text()).toContain("ok");
       expect(await (await app.request("/api/chat", postJson(chat))).text()).toContain("ok");
       expect(upstream.attempts.map(({ body }) => carries(body))).toEqual([true, false, false]);
-      expect(upstream.attempts.map(({ affinity }) => affinity)).toEqual([cacheKey, null, null]);
+      expect(upstream.attempts.map(({ affinity }) => affinity)).toEqual([
+        cacheKey,
+        cacheKey,
+        cacheKey,
+      ]);
       expect(offEvents(lines)).toEqual([
         {
           time: expect.any(String),
@@ -476,13 +833,51 @@ describe("an upstream that refuses the output cap", () => {
       { status: 422 },
     );
 
+  it.each([false, true])(
+    "learns the new field and a lower cap independently (prior rename %s)",
+    async (prior) => {
+      const upstream = refusing((body) => {
+        if (has("max_tokens")(body))
+          return Response.json(
+            {
+              error: {
+                param: "max_tokens",
+                message: "max_tokens is not supported. Use max_completion_tokens.",
+              },
+            },
+            { status: 400 },
+          );
+        return body.max_completion_tokens === 100_000 ? unprocessable() : undefined;
+      });
+      const client = createUpstream(config, upstream.fetch, quiet);
+      const run = (maxOutputTokens: number) =>
+        generateText({ model: client.model("fake-model"), prompt: "synthetic", maxOutputTokens });
+      if (prior) await run(500);
+      await run(100_000);
+      await run(100_000);
+      await run(123);
+      expect(upstream.bodies.map((body) => [body.max_tokens, body.max_completion_tokens])).toEqual([
+        ...(prior
+          ? [
+              [500, undefined],
+              [undefined, 500],
+            ]
+          : [[100_000, undefined]]),
+        [undefined, 100_000],
+        [undefined, 32_768],
+        [undefined, 32_768],
+        [undefined, 123],
+      ]);
+    },
+  );
+
   it.each([
     ["a 400", tooLarge],
     ["a 422", unprocessable],
   ])(
-    "sends a call refused with %s naming the cap once more without it, and the next call with it",
+    "clamps a cap refused with %s to the reported output limit and remembers it",
     async (_label, refusal) => {
-      const upstream = refusing((body) => (has("max_tokens")(body) ? refusal() : undefined));
+      const upstream = refusing((body) => (body.max_tokens === 100_000 ? refusal() : undefined));
       const lines: string[] = [];
       const client = createUpstream(
         config,
@@ -498,7 +893,7 @@ describe("an upstream that refuses the output cap", () => {
         });
         expect(text).toBe("ok");
       }
-      expect(upstream.bodies.map(has("max_tokens"))).toEqual([true, false, true, false]);
+      expect(upstream.bodies.map((body) => body.max_tokens)).toEqual([100_000, 32_768, 32_768]);
       for (const body of upstream.bodies) expect(body).toMatchObject({ temperature: 0.5 });
       expect(lines).toEqual([]);
     },
@@ -631,12 +1026,15 @@ describe("an upstream that refuses the stream usage request", () => {
     expect(streamUsageOff(lines)).toEqual([]);
   });
 
-  it("drops each refused field once within one call", async () => {
+  it("negotiates usage and translates the refused cap without dropping it", async () => {
     const upstream = refusing((body) =>
       has("stream_options")(body)
         ? unrecognized()
         : has("max_tokens")(body)
-          ? Response.json({ error: { message: "max_tokens is too large" } }, { status: 400 })
+          ? Response.json(
+              { error: { message: "max_tokens is not supported. Use max_completion_tokens." } },
+              { status: 400 },
+            )
           : undefined,
     );
     const lines: string[] = [];
@@ -659,8 +1057,10 @@ describe("an upstream that refuses the stream usage request", () => {
       [true, true],
       [false, true],
       [false, false],
-      [false, true],
       [false, false],
+    ]);
+    expect(upstream.bodies.slice(2).map((body) => body.max_completion_tokens)).toEqual([
+      100_000, 100_000,
     ]);
     expect(streamUsageOff(lines)).toHaveLength(1);
   });

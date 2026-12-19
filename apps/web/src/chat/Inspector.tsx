@@ -49,6 +49,7 @@ interface Counted {
   inputTokens: number;
   /** Of `inputTokens`, read from the provider's prompt cache. */
   cachedTokens: number | null;
+  cacheWriteTokens?: number | null;
   outputTokens: number | null;
   /** Of `outputTokens`, reasoning. */
   reasoningTokens: number | null;
@@ -133,6 +134,7 @@ function LastSentView() {
           : {
               inputTokens: lastSent.inputTokens,
               cachedTokens: lastSent.cachedTokens,
+              cacheWriteTokens: lastSent.cacheWriteTokens ?? null,
               outputTokens: lastSent.outputTokens,
               reasoningTokens: lastSent.reasoningTokens,
             }
@@ -538,18 +540,20 @@ function Measure({
  */
 export function countedSentence(
   estimate: number,
-  { inputTokens, cachedTokens, outputTokens, reasoningTokens }: Counted,
+  { inputTokens, cachedTokens, cacheWriteTokens, outputTokens, reasoningTokens }: Counted,
 ): string {
   const cached =
     cachedTokens === null
       ? ""
       : `, of which ${formatCount(cachedTokens)} ${cachedTokens === 1 ? "was" : "were"} cached`;
+  const writes =
+    cacheWriteTokens == null ? "" : `, ${formatCount(cacheWriteTokens)} written to cache`;
   const reasoning =
     reasoningTokens === null || reasoningTokens === 0
       ? ""
       : `, ${formatCount(reasoningTokens)} of them reasoning`;
   const wrote = outputTokens === null ? "" : `; it wrote ${formatCount(outputTokens)}${reasoning}`;
-  return `Estimated ${formatCount(estimate)}; the model counted ${formatCount(inputTokens)}${cached}${wrote}.`;
+  return `Estimated ${formatCount(estimate)}; the model counted ${formatCount(inputTokens)}${cached}${writes}${wrote}.`;
 }
 
 /** Where in the prompt a message sits, after its label. */

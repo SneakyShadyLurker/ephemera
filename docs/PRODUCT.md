@@ -699,28 +699,28 @@ it cannot be enabled until valid instructions are supplied.
 - The context meter appears at 75% of the window and stays visible down to
   70%. It shows Full whenever history has been trimmed. The inspector shows
   the prompt estimate even when the meter is hidden.
-- Replies cut off at the output limit or stopped by the provider's content
-  filter say why in the footer, including when reasoning used the output
-  room before any reply. Continue clears the old reason while it writes and
-  uses the new attempt's reason afterwards. A partial continuation leaves
-  its cast snapshot stale until a complete reply can be processed.
-- A failed reply says why in one sentence in the footer beside Try again:
-  the server could not be reached,
-  the connection dropped, what came down it could not be read, or the
-  provider answered with an error. One that
-  failed before any text is retried in place; one cut off mid-stream keeps
-  its text and says why it
-  stopped. A reply you stop says Stopped.
+- A content refusal ends a cloud request immediately. Local models can
+  retry up to five times within the same deadline. A new attempt replaces
+  any text and reasoning from the previous one. If the provider filters
+  the final reply, its footer says so. You can still read text that came
+  through, but Continue, memory and later prompts skip that reply.
+- A reply cut off at the output limit says so, even if reasoning used all
+  the space. You can continue it. An empty or refused Continue or Replace
+  leaves the original reply and its ending intact. A partial continuation
+  leaves the cast snapshot stale until a complete reply can be processed.
+- A failed reply explains what happened beside Try again. If the
+  connection drops after text arrives, the partial reply stays visible
+  and Ephemera waits for you to retry. A reply you stop says Stopped.
 - Prompt inspector: the prompt sent and the provider's reported input,
   output, cached and reasoning token counts when available. For the same
   model, the preview marks where it first differs from this tab's last prompt.
   Actual cache use comes from the provider's receipt. It
   names the Cast block and the Cast state line. Usage expands into this
-  request's provider attempts and this tab's session totals by purpose:
-  narration, cast keeper and sheet, memory and chapter, opening and scene
-  prompt text. Helper repairs and SDK retries count as separate attempts;
-  image generation is excluded. Failed or aborted calls may have used tokens,
-  and missing receipts or counters stay unknown rather than becoming zero.
+  request's attempts and this tab's session totals by purpose. These include
+  narration, cast, memory, openings, scene and cover prompts, cards,
+  brainstorming and rework. Repairs and retries count as separate model
+  attempts. Image generation is excluded. Failed or aborted calls may
+  have used tokens. Missing counters stay unknown.
   Cached tokens appear only when reported, including an explicitly reported
   zero. Counts are not prices. The tab retains at most 512 records and each
   server request or job at most 128, with a notice when accounting truncates.
@@ -764,12 +764,13 @@ it cannot be enabled until valid instructions are supplied.
   the list. A typed ID can contain up to 200 characters. While the first list
   loads or if it fails, you can still type an ID. A failed initial load offers
   Try again. A failed refresh keeps the last list.
-- Each model's limits come from the model catalog, in whichever field
-  names the provider uses: its context window, the most it writes in one
-  answer, its reasoning levels and whether it reads images. AI creation,
-  rework and memory never ask a model for more output than it reports; the
-  reasoning control is offered only for models that support it. Until the catalog reports reasoning support, the
-  control is offered for every model and says so. Chat, memory, cast, AI Rework and cards created from an image require a
+- The model catalog can report a context window, output limit, reasoning
+  levels, image support and structured response formats. A reported output
+  limit caps AI tools and any explicit reply length in your sampler.
+  The saved preset keeps your original value. The app hides the reasoning
+  control when the catalog rules it out. Until support is known, the
+  control stays available and says so. Chat, memory, cast, AI Rework and
+  cards created from an image require a
   known context window. If the catalog omits it, enter it in Settings > Model
   setup > Context. Create with AI and Brainstorm check fit when the window is
   known. Writing an image prompt can also proceed without one. Every place that refuses for that reason links to that model's

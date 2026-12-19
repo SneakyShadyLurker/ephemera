@@ -5,6 +5,7 @@ import {
   type GenerateRequest,
   type InspectedPrompt,
   inspectedPromptSchema,
+  MAX_RETRY_AFTER_S,
   type PreviewRequest,
   previewResponseSchema,
   promptUsageSchema,
@@ -52,11 +53,18 @@ export class GenerationError extends Error {
   readonly code: RefusalCode | undefined;
   /** The stream said the model's provider stayed busy through the server's retries, or is signed out. */
   readonly upstream: UpstreamFailure | undefined;
-  constructor(reason: FailureReason, code?: RefusalCode, upstream?: UpstreamFailure) {
+  readonly retryAfterS: number | undefined;
+  constructor(
+    reason: FailureReason,
+    code?: RefusalCode,
+    upstream?: UpstreamFailure,
+    retryAfterS?: number,
+  ) {
     super(`Generation failed (${reason})`);
     this.reason = reason;
     this.code = code;
     this.upstream = upstream;
+    this.retryAfterS = retryAfterS;
   }
 }
 
@@ -65,6 +73,8 @@ export type PartialReplyFinishReason = "length" | "content-filter";
 
 /** The reply so far, with the exact prompt sent and, at the end, the model's own count. */
 export interface ReplyUpdate {
+  /** The previous attempt was refused. Discard its content and timings. */
+  reset?: true;
   accounting?: CallAccounting;
   text: string;
   /** A provider-ended partial reply; exact SDK spelling, separate from transport failure. */
@@ -78,16 +88,12 @@ export interface ReplyUpdate {
   inputTokens?: number;
   /** Of `inputTokens`, how many the provider read from its prompt cache. */
   cachedTokens?: number;
+  cacheWriteTokens?: number;
   /** What the model wrote, when the provider says. */
   outputTokens?: number;
   /** Of `outputTokens`, how many were reasoning, when the provider says. */
   reasoningTokens?: number;
 }
-
-type ParsedChunk =
-  ReturnType<typeof parseJsonEventStream<UIMessageChunk>> extends ReadableStream<infer T>
-    ? T
-    : never;
 
 /** The stream arrived but could not be read: bad JSON, a chunk or data part off its schema, or chunks out of order. */
 const isUnreadable = (error: unknown) =>
@@ -122,88 +128,132 @@ export async function* streamReply(
       : new GenerationError("refused", code);
   }
 
-  const seen = { finish: false, error: false, abort: false };
-  /** The provider's own failure, when the stream's error named one. */
-  let upstream: UpstreamFailure | undefined;
-  const extra: Omit<ReplyUpdate, "text"> = {};
-  const chunks = parseJsonEventStream({
+  const reader = parseJsonEventStream({
     stream: response.body,
     schema: uiMessageChunkSchema,
-  }).pipeThrough(
-    new TransformStream<ParsedChunk, UIMessageChunk>({
-      transform(parsed, controller) {
-        if (!parsed.success) throw parsed.error;
-        const chunk = parsed.value;
-        // The prompt part is the inspector's, validated at this boundary; the message never holds it.
-        if (chunk.type === CHAT_DATA_PARTS.prompt) {
-          extra.prompt = inspectedPromptSchema.parse(chunk.data);
-          return;
-        }
-        if (chunk.type === CHAT_DATA_PARTS.usage) {
-          extra.accounting = callAccountingSchema.parse(chunk.data);
-          return;
-        }
-        if (chunk.type === "finish") {
-          if (chunk.finishReason === "length" || chunk.finishReason === "content-filter")
-            extra.finishReason = chunk.finishReason;
-          const usage = promptUsageSchema.safeParse(chunk.messageMetadata);
-          if (usage.success) {
-            extra.inputTokens = usage.data.inputTokens;
-            if (usage.data.cachedTokens !== undefined) extra.cachedTokens = usage.data.cachedTokens;
-            if (usage.data.outputTokens !== undefined) extra.outputTokens = usage.data.outputTokens;
-            if (usage.data.reasoningTokens !== undefined)
-              extra.reasoningTokens = usage.data.reasoningTokens;
+  }).getReader();
+  try {
+    // Give each attempt its own SDK parser, including text and reasoning part IDs.
+    for (let attempt = 1; ; attempt++) {
+      let reset = false;
+      let retryAfterS: number | undefined;
+      const seen = { finish: false, error: false, abort: false };
+      /** The provider's own failure, when the stream's error named one. */
+      let upstream: UpstreamFailure | undefined;
+      const extra: Omit<ReplyUpdate, "text"> = {};
+      const chunks = new ReadableStream<UIMessageChunk>({
+        async pull(controller) {
+          while (true) {
+            const { done, value: parsed } = await reader.read();
+            if (done) {
+              controller.close();
+              return;
+            }
+            if (!parsed.success) throw parsed.error;
+            const chunk = parsed.value;
+            if (chunk.type === CHAT_DATA_PARTS.reset) {
+              z.object({ attempt: z.literal(attempt + 1) }).parse(chunk.data);
+              reset = true;
+              controller.close();
+              return;
+            }
+            if (chunk.type === CHAT_DATA_PARTS.wait) {
+              retryAfterS = z
+                .object({ retryAfterS: z.number().int().nonnegative().max(MAX_RETRY_AFTER_S) })
+                .parse(chunk.data).retryAfterS;
+              continue;
+            }
+            // The prompt part is the inspector's, validated at this boundary; the message never holds it.
+            if (chunk.type === CHAT_DATA_PARTS.prompt) {
+              extra.prompt = inspectedPromptSchema.parse(chunk.data);
+              continue;
+            }
+            if (chunk.type === CHAT_DATA_PARTS.usage) {
+              extra.accounting = callAccountingSchema.parse(chunk.data);
+              continue;
+            }
+            if (chunk.type === "finish") {
+              if (chunk.finishReason === "length" || chunk.finishReason === "content-filter")
+                extra.finishReason = chunk.finishReason;
+              if (
+                chunk.finishReason !== undefined &&
+                chunk.finishReason !== "stop" &&
+                extra.finishReason === undefined
+              )
+                seen.error = true;
+              const usage = promptUsageSchema.safeParse(chunk.messageMetadata);
+              if (usage.success) {
+                extra.inputTokens = usage.data.inputTokens;
+                if (usage.data.cachedTokens !== undefined)
+                  extra.cachedTokens = usage.data.cachedTokens;
+                if (usage.data.cacheWriteTokens !== undefined)
+                  extra.cacheWriteTokens = usage.data.cacheWriteTokens;
+                if (usage.data.outputTokens !== undefined)
+                  extra.outputTokens = usage.data.outputTokens;
+                if (usage.data.reasoningTokens !== undefined)
+                  extra.reasoningTokens = usage.data.reasoningTokens;
+              }
+            }
+            if (chunk.type === "finish" || chunk.type === "error" || chunk.type === "abort") {
+              seen[chunk.type] = true;
+            }
+            // The error's text is a content-free code (core's streamFailureSchema).
+            if (chunk.type === "error") {
+              const failure = streamFailureSchema.safeParse(chunk.errorText).data;
+              upstream = UPSTREAM_FAILURES.find((code) => code === failure);
+            }
+            controller.enqueue(chunk);
+            return;
           }
-        }
-        if (chunk.type === "finish" || chunk.type === "error" || chunk.type === "abort") {
-          seen[chunk.type] = true;
-        }
-        // The error's text is a content-free code (core's streamFailureSchema).
-        if (chunk.type === "error") {
-          const failure = streamFailureSchema.safeParse(chunk.errorText).data;
-          upstream = UPSTREAM_FAILURES.find((code) => code === failure);
-        }
-        controller.enqueue(chunk);
-      },
-    }),
-  );
+        },
+      });
 
-  // readUIMessageStream ends quietly on stream errors, aborts included; record them instead.
-  let failed = false;
-  let unreadable = false;
-  const messages = readUIMessageStream({
-    stream: chunks,
-    onError: (error) => {
-      failed = true;
-      unreadable ||= isUnreadable(error);
-    },
-  });
-  let text = "";
-  let reasoning = "";
-  let promptShown = false;
-  for await (const message of messages) {
-    text = message.parts
-      .filter(isTextUIPart)
-      .map((part) => part.text)
-      .join("");
-    reasoning = message.parts
-      .filter(isReasoningUIPart)
-      .map((part) => part.text)
-      .join("");
-    promptShown ||= extra.prompt !== undefined;
-    yield { text, reasoning, ...extra };
+      // readUIMessageStream ends quietly on stream errors, aborts included; record them instead.
+      let failed = false;
+      let unreadable = false;
+      const messages = readUIMessageStream({
+        stream: chunks,
+        onError: (error) => {
+          failed = true;
+          unreadable ||= isUnreadable(error);
+        },
+      });
+      let text = "";
+      let reasoning = "";
+      let promptShown = false;
+      for await (const message of messages) {
+        text = message.parts
+          .filter(isTextUIPart)
+          .map((part) => part.text)
+          .join("");
+        reasoning = message.parts
+          .filter(isReasoningUIPart)
+          .map((part) => part.text)
+          .join("");
+        promptShown ||= extra.prompt !== undefined;
+        yield { text, reasoning, ...extra };
+      }
+      if (reset && !failed && !seen.error && !seen.abort && !seen.finish) {
+        yield { ...extra, reset: true, text: "", reasoning: "" };
+        signal.throwIfAborted();
+        continue;
+      }
+      // A request that failed before any output was still sent: the inspector shows it.
+      if ((!promptShown && extra.prompt !== undefined) || extra.accounting !== undefined)
+        yield { text, reasoning, ...extra };
+      signal.throwIfAborted();
+      // The server ended the generation, e.g. at its lifetime bound.
+      if (seen.abort) throw new GenerationError("aborted");
+      // A reply is complete only when the server said so; a cut stream is a failure.
+      if (seen.error) throw new GenerationError("provider", undefined, upstream, retryAfterS);
+      if (unreadable) throw new GenerationError("unreadable");
+      if (failed || !seen.finish) throw new GenerationError("stream");
+      yield { text, reasoning, ...extra };
+      return;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
-  // A request that failed before any output was still sent: the inspector shows it.
-  if ((!promptShown && extra.prompt !== undefined) || extra.accounting !== undefined)
-    yield { text, reasoning, ...extra };
-  signal.throwIfAborted();
-  // The server ended the generation, e.g. at its lifetime bound.
-  if (seen.abort) throw new GenerationError("aborted");
-  // A reply is complete only when the server said so; a cut stream is a failure.
-  if (seen.error) throw new GenerationError("provider", undefined, upstream);
-  if (unreadable) throw new GenerationError("unreadable");
-  if (failed || !seen.finish) throw new GenerationError("stream");
-  yield { text, reasoning, ...extra };
 }
 
 export type PreviewResult =

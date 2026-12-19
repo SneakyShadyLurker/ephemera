@@ -97,6 +97,7 @@ function setup(
     card?: CharacterCard;
     random?: () => number;
     catalog?: CatalogEntry[];
+    upstreamBaseUrl?: string;
   } = {},
 ) {
   const upstream = fakeUpstream({
@@ -115,10 +116,13 @@ function setup(
     }
     return upstream.fetch(input, init);
   };
-  const { app, lines, instances } = testApp({
-    fetch,
-    ...(options.random === undefined ? {} : { random: options.random }),
-  });
+  const { app, lines, instances } = testApp(
+    {
+      fetch,
+      ...(options.random === undefined ? {} : { random: options.random }),
+    },
+    options.upstreamBaseUrl === undefined ? {} : { upstreamBaseUrl: options.upstreamBaseUrl },
+  );
   stores = instances.instance(TEST_USER).stores;
   const characterId = stores.characters.create(options.card ?? blankCard("Maren"));
   // Memory is on for every character until its owner turns it off.
@@ -898,7 +902,122 @@ describe("memory API", () => {
     expect(body.episode.title).toBe(object.title);
   });
 
-  it("asks for text: no response_format goes upstream, on either call", async () => {
+  it("never repairs a parseable filtered response from a cloud endpoint", async () => {
+    const { app, stores, characterId, calls, lines } = setup([
+      { ...answer(reply), finishReason: "content_filter" },
+      answer(reply),
+    ]);
+    const result = await remember(app, request(characterId));
+    expect(await result.json()).toMatchObject({ error: "upstream_refused" });
+    expect(calls()).toBe(1);
+    expect(stores.memory.list(characterId)).toHaveLength(0);
+    noCanary(lines);
+  });
+
+  it("shares five local refusal retries across the original and its single repair", async () => {
+    const filtered = { ...answer(reply), finishReason: "content_filter" };
+    const rejected = {
+      failWith: {
+        status: 400,
+        body: JSON.stringify({ error: { code: "content_policy_violation", message: BODY_CANARY } }),
+      },
+    };
+    const { app, stores, upstream, characterId, calls, lines } = setup(
+      [filtered, rejected, unusable, filtered, rejected, filtered, filtered, answer(reply)],
+      { upstreamBaseUrl: "http://localhost:8000/v1" },
+    );
+    const body = await (await remember(app, request(characterId))).json();
+    expect(body).toMatchObject({ error: "upstream_refused" });
+    expect(calls()).toBe(7);
+    expect(stores.memory.list(characterId)).toHaveLength(0);
+    expect(upstream.records[2]?.body).toEqual(upstream.records[0]?.body);
+    expect(upstream.records[6]?.body).toEqual(upstream.records[3]?.body);
+    expect(JSON.stringify(upstream.records[3]?.body)).not.toContain(reply.title);
+    noCanary(lines);
+  });
+
+  it("uses a separate local refusal budget for an optional chapter", async () => {
+    const filtered = { ...answer(reply), finishReason: "content_filter" };
+    const { app, stores, characterId, calls } = setup(
+      [
+        ...Array.from({ length: 5 }, () => filtered),
+        answer(reply),
+        filtered,
+        answer(chapterObject),
+      ],
+      { upstreamBaseUrl: "http://127.0.0.1:8000/v1" },
+    );
+    const recap = seed(stores, characterId, MEMORY_LIMITS.recapCount + 1);
+    const body = rememberResponseSchema.parse(
+      await (await remember(app, request(characterId, { episodes: recap }))).json(),
+    );
+    expect(calls()).toBe(8);
+    expect(body.chapter?.title).toBe(chapterObject.title);
+    expect(body.accounting?.calls).toHaveLength(8);
+    expect(
+      stores.memory.list(characterId).filter((episode) => episode.title === reply.title),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "direct",
+      400,
+      { error: { code: "unsupported_parameter", param: "response_format", message: BODY_CANARY } },
+    ],
+    [
+      "numeric code",
+      400,
+      { error: { code: 400, message: `Unsupported parameter: response_format ${BODY_CANARY}` } },
+    ],
+    ["string detail", 422, { detail: `Unsupported parameter: response_format ${BODY_CANARY}` }],
+    [
+      "nested type",
+      400,
+      { error: { code: "unsupported_parameter", param: "response_format.type" } },
+    ],
+    [
+      "nested schema",
+      400,
+      { error: { code: "unsupported_parameter", param: "response_format.json_schema" } },
+    ],
+    [
+      "nested location",
+      422,
+      { detail: [{ type: "extra_forbidden", loc: ["body", "response_format", "json_schema"] }] },
+    ],
+  ] as const)(
+    "downgrades an unsupported response format once (%s), retaining the cache key through repair",
+    async (_label, status, payload) => {
+      const unsupported = {
+        failWith: {
+          status,
+          body: JSON.stringify(payload),
+        },
+      };
+      const model = "openai/gpt-5";
+      const { app, upstream, characterId, lines } = setup([unsupported, unusable, answer(reply)], {
+        catalog: [catalogEntry(model)],
+      });
+      const result = await remember(app, request(characterId, { model }));
+      expect(rememberResponseSchema.parse(await result.json()).episode.title).toBe(reply.title);
+      const records = upstream.records;
+      expect(records).toHaveLength(3);
+      expect(records[0]?.body).toMatchObject({
+        response_format: {
+          type: "json_schema",
+          json_schema: { strict: true, name: "memory_remember" },
+        },
+      });
+      for (const record of records.slice(1)) {
+        expect(record.body).not.toHaveProperty("response_format");
+        expect(record.affinity).toBe(records[0]?.affinity);
+        expect(record.body).toMatchObject({ prompt_cache_key: record.affinity });
+      }
+      noCanary(lines);
+    },
+  );
+  it("asks for text on unknown routes, on both attempts", async () => {
     const { app, upstream, characterId } = setup([unusable, answer(reply)]);
     await (await remember(app, request(characterId))).text();
     expect(upstream.records).toHaveLength(2);
@@ -1280,7 +1399,8 @@ describe("memory API", () => {
     expect(members.length).toBeLessThan(half);
     expect(members).toEqual(before.slice(0, members.length));
     const sent = upstream.records[1]?.body as { max_tokens: number };
-    expect(sent.max_tokens).toBeGreaterThanOrEqual(MEMORY_LIMITS.replyReserve);
+    expect(sent.max_tokens).toBeGreaterThanOrEqual(MEMORY_LIMITS.chapterReserve);
+    expect(sent.max_tokens).toBeLessThanOrEqual(small);
   });
 
   it("leaves the chapter out when a member changed during its call, and logs it as stale", async () => {
@@ -1369,6 +1489,19 @@ describe("memory API", () => {
       expect(summary.endsWith("calm")).toBe(true);
     });
 
+    it("keeps the first valid chapter when the provider filters a correction", async () => {
+      const { app, stores, characterId, calls } = setup([
+        answer(reply),
+        answer({ ...chapterObject, summary: past("storm ") }),
+        { ...answer(chapterObject), finishReason: "content_filter" },
+      ]);
+      const recap = seed(stores, characterId, MEMORY_LIMITS.recapCount + 1);
+      const body = rememberResponseSchema.parse(
+        await (await remember(app, request(characterId, { episodes: recap }))).json(),
+      );
+      expect(calls()).toBe(3);
+      expect(body.chapter?.summary.startsWith("storm storm")).toBe(true);
+    });
     it("keeps the first chapter, cut to its room, when the correction is unusable", async () => {
       const { app, stores, characterId, upstream, calls } = setup([
         answer(reply),
@@ -2645,11 +2778,23 @@ describe("the opening call", () => {
     expect(off.calls()).toBe(0);
   });
 
+  it("fits a short opening in a window too small for a full notebook update", async () => {
+    const model = "compact";
+    const { app, stores, characterId, upstream } = setup([answer({ opening: written })], {
+      catalog: [{ ...catalogEntry(model), context_window: 6144 }],
+    });
+    seed(stores, characterId, 1);
+    const result = await write(app, characterId, { model });
+    expect(await result.json()).toMatchObject({ opening: written });
+    const sent = upstream.records[0]?.body as { max_tokens: number };
+    expect(sent.max_tokens).toBeGreaterThanOrEqual(MEMORY_LIMITS.openingReserve);
+    expect(sent.max_tokens).toBeLessThanOrEqual(4096);
+  });
   it("refuses a model without a known window and a prompt too long for it", async () => {
     const { app, stores, characterId, calls } = setup([answer({ opening: written })], {
       catalog: [
         catalogEntry("fake-model"),
-        { ...catalogEntry("tiny"), context_window: MEMORY_LIMITS.replyReserve + 64 },
+        { ...catalogEntry("tiny"), context_window: MEMORY_LIMITS.openingReserve + 64 },
       ],
     });
     seed(stores, characterId, 1);

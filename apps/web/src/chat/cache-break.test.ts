@@ -1,6 +1,7 @@
 import type { InspectedPrompt } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
 import { cacheBreak } from "./cache-break.ts";
+import { countCacheBreak, emptyUsage } from "./usage.ts";
 
 type Message = InspectedPrompt["messages"][number];
 
@@ -25,6 +26,19 @@ const turn = (index: number, content: string, tokens = 5): Message => ({
 const prompt = (...messages: Message[]) => ({ model: "model-a", messages });
 
 describe("cacheBreak", () => {
+  it("counts only the first changed source and stores no prompt or source text", () => {
+    const before = prompt(main, lorebook("The harbour."), turn(0, "Hello"));
+    const after = prompt(main, lorebook("The lighthouse."), turn(0, "Hello again"));
+    const first = countCacheBreak(emptyUsage(), before, after);
+    const second = countCacheBreak(first, after, before);
+    expect(second).toEqual({ ...emptyUsage(), cacheBreaks: { lorebook: 2 } });
+    expect(countCacheBreak(second, before, { ...after, model: "another" })).toBe(second);
+    expect(countCacheBreak(second, before, prompt(...before.messages, turn(1, "Hi")))).toBe(second);
+    expect(countCacheBreak(second, before, prompt(main)).cacheBreaks).toEqual({
+      lorebook: 2,
+      shorter: 1,
+    });
+  });
   it("finds no break when the next prompt only adds turns after everything sent", () => {
     const sent = prompt(main, lorebook("The harbour."), turn(0, "Hello"));
     const next = prompt(...sent.messages, turn(1, "Hi"), turn(2, "Again"));

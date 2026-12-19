@@ -181,7 +181,7 @@ export function createCastApi(deps: CastDeps) {
       kind: castCardKind(card?.tags ?? []),
       ...(request.cleared === undefined ? {} : { cleared: request.cleared }),
     });
-    const room = roomFor(call, [instructions, message]);
+    const room = roomFor(call, [instructions, message], "cast.update");
     if (room === null) return { ok: false, error: "prompt_too_long" };
     const run = async () => {
       const answered = await objectCall(call, {
@@ -303,7 +303,7 @@ export function createCastApi(deps: CastDeps) {
       // The card's name filled into its description past the macro bound: no prompt can be built.
       if (!(error instanceof MacroLimitError)) throw error;
     }
-    const room = message === null ? null : roomFor(call, [instructions, message]);
+    const room = message === null ? null : roomFor(call, [instructions, message], "cast.sheet");
     if (message === null || room === null) return { ok: false, error: "prompt_too_long" };
     return {
       ok: true,

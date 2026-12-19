@@ -4,6 +4,7 @@ import { z } from "zod";
 import { BUILD_REVISION } from "./build.ts";
 import { isRefusedNodeClass } from "./comfyui/allowlist.ts";
 import { readCertificate } from "./persistence/certificate.ts";
+import { localHostName } from "./upstream-policy.ts";
 
 const originSchema = z
   .string()
@@ -63,6 +64,10 @@ const envSchema = z.object({
   EPHEMERA_UPSTREAM_BASE_URL: envRules.upstreamUrl.transform((url) => url.replace(/\/+$/, "")),
   /** Empty or unset for a local server that needs no key. */
   EPHEMERA_UPSTREAM_API_KEY: optional(z.string()),
+  /** Additional self-hosted routes, exact model IDs only. */
+  EPHEMERA_LOCAL_MODELS: commaList(z.array(modelIdSchema).max(200)),
+  /** Local inference hosts and their model route prefixes. */
+  EPHEMERA_LOCAL_HOSTS: commaList(z.array(z.hostname().transform(localHostName)).max(200)),
   /**
    * The session cache extensions: body `prompt_cache_key` and header `x-session-affinity`.
    * An upstream that refuses them by name loses them by itself (upstream.ts); off sends them never.
@@ -123,6 +128,8 @@ export interface AppConfig {
   upstreamApiKey: string | undefined;
   /** Whether a call's cache key reaches the upstream (upstream.ts). */
   upstreamSessionCache: boolean;
+  localModels?: readonly string[];
+  localHosts?: readonly string[];
   warmModel: string | undefined;
   warmModelChatBudget: number | undefined;
   proxyKey: string;
@@ -204,6 +211,8 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     upstreamBaseUrl: e.EPHEMERA_UPSTREAM_BASE_URL,
     upstreamApiKey: e.EPHEMERA_UPSTREAM_API_KEY,
     upstreamSessionCache: e.EPHEMERA_UPSTREAM_SESSION_CACHE,
+    localModels: e.EPHEMERA_LOCAL_MODELS,
+    localHosts: e.EPHEMERA_LOCAL_HOSTS,
     warmModel: e.EPHEMERA_WARM_MODEL,
     warmModelChatBudget: e.EPHEMERA_WARM_MODEL_CHAT_BUDGET,
     proxyKey: e.EPHEMERA_PROXY_KEY,

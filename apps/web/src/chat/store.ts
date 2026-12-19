@@ -125,8 +125,9 @@ export interface Reply {
   finishReason?: PartialReplyFinishReason;
   /** Why the server would not build the prompt, when it refused. */
   refusal?: RefusalCode;
-  /** It failed because the model's provider stayed busy through the server's retries, or is signed out. */
+  /** The provider failure reported by this reply. */
   upstream?: UpstreamFailure;
+  retryAfterS?: number;
   /**
    * Why it failed, for its note: the request never reached the server, the
    * server answered with an error, the provider's error came down the stream,
@@ -136,6 +137,7 @@ export interface Reply {
   failure?: ReplyFailure;
   /** The last Continue or Replace failed; the reply is as it was before it. */
   failed?: "continue" | "replace";
+  failedUpstream?: UpstreamFailure;
   /**
    * How long the model took to write when it reasoned without showing its
    * reasoning (a reasoning effort was sent, none came back); for Show Hidden.
@@ -230,6 +232,7 @@ interface LastSent {
   inputTokens: number | null;
   /** Of those, how many the provider read from its prompt cache; set with `inputTokens`. */
   cachedTokens: number | null;
+  cacheWriteTokens?: number | null;
   /** What the model wrote; null until the reply finished or when the provider did not say. */
   outputTokens: number | null;
   /** Of `outputTokens`, how many were reasoning; null as `outputTokens`. */
@@ -266,9 +269,10 @@ export type Pending =
 
 /** A Write for me that did not finish; the draft keeps what arrived. */
 export type ImpersonationNote = {
-  status: "stopped" | "failed";
+  status: "stopped" | "failed" | "length";
   refusal?: RefusalCode;
   upstream?: UpstreamFailure;
+  retryAfterS?: number;
 } | null;
 
 /** The generation types of a reply: a sent message, a Replace, or a new alternate. */
@@ -779,6 +783,7 @@ export interface Target {
     status: "complete" | "stopped" | "failed";
     refusal?: RefusalCode;
     upstream?: UpstreamFailure;
+    retryAfterS?: number;
     failure?: ReplyFailure;
     finishReason?: PartialReplyFinishReason;
   }) => void;
@@ -1119,12 +1124,18 @@ export function createChatStore(
                 upstream: _upstream,
                 failure: _failure,
                 failed: _failed,
+                failedUpstream: _failedUpstream,
+                retryAfterS: _retryAfterS,
                 finishReason: _finishReason,
                 ...rest
               } = literalReply(other);
               return {
                 ...rest,
                 text,
+                // Editing approves only the text, never reasoning from a refused attempt.
+                ...(other.finishReason === "content-filter" || other.upstream === "upstream_refused"
+                  ? { reasoning: "", thoughtMs: null }
+                  : {}),
                 status: "complete",
                 castVersion: (other.castVersion ?? 0) + 1,
               };

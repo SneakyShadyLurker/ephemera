@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type CallAccounting,
   type CallPurpose,
@@ -19,14 +20,37 @@ const object = (value: unknown): Record<string, unknown> => (isRecord(value) ? v
 /** Compatible providers normalize absent fields to zero. Only raw numeric presence is evidence. */
 export function reportedUsage(usage: Pick<LanguageModelUsage, "raw">): CallUsage {
   const raw = object(usage.raw);
-  const cached = object(raw.prompt_tokens_details).cached_tokens;
+  const detail = object(raw.prompt_tokens_details);
+  const cached = detail.cached_tokens ?? raw.cache_read_input_tokens;
+  const writes =
+    detail.cache_write_tokens ?? detail.cached_creation_tokens ?? raw.cache_creation_input_tokens;
   const reasoning = object(raw.completion_tokens_details).reasoning_tokens;
   return {
     ...(numeric(raw.prompt_tokens) ? { inputTokens: raw.prompt_tokens } : {}),
     ...(numeric(cached) ? { cachedTokens: cached } : {}),
+    ...(numeric(writes) ? { cacheWriteTokens: writes } : {}),
     ...(numeric(raw.completion_tokens) ? { outputTokens: raw.completion_tokens } : {}),
     ...(numeric(reasoning) ? { reasoningTokens: reasoning } : {}),
   };
+}
+
+// Only a number crosses the SDK's async boundary. A concurrently running
+// call to the same model cannot receive this call's compatibility retries.
+interface TransportMetrics {
+  attempts: number;
+  firstTextMs?: number;
+  started: number;
+  requestedMaxTokens: number | undefined;
+  sentMaxTokens?: number;
+}
+const transport = new AsyncLocalStorage<TransportMetrics>();
+export function sentLimit(limit: unknown) {
+  const counter = transport.getStore();
+  if (counter && numeric(limit)) counter.sentMaxTokens = limit;
+}
+export function countHttpAttempt() {
+  const counter = transport.getStore();
+  if (counter) counter.attempts++;
 }
 
 /** One request/job's bounded numeric outcome. Never shared globally or written to an entity. */
@@ -36,9 +60,8 @@ export function callRecorder() {
   return {
     snapshot: (): CallAccounting => ({ calls: [...calls], truncated }),
     middleware(purpose: CallPurpose, model: string): LanguageModelMiddleware {
-      const begin = () => {
+      const begin = (http: TransportMetrics) => {
         const id = crypto.randomUUID();
-        const started = performance.now();
         // Reserve in causal order, even when completion order differs.
         const at = calls.length;
         if (at < MAX_CALL_RECORDS) calls.push({ id, purpose, model, status: "aborted", usage: {} });
@@ -54,7 +77,13 @@ export function callRecorder() {
             model,
             status,
             usage,
-            durationMs: Math.max(0, Math.round(performance.now() - started)),
+            durationMs: Math.max(0, Math.round(performance.now() - http.started)),
+            ...(http.firstTextMs === undefined ? {} : { firstTextMs: http.firstTextMs }),
+            ...(numeric(http.requestedMaxTokens)
+              ? { requestedMaxTokens: http.requestedMaxTokens }
+              : {}),
+            ...(http.sentMaxTokens === undefined ? {} : { sentMaxTokens: http.sentMaxTokens }),
+            ...(http.attempts === 0 ? {} : { httpAttempts: http.attempts }),
             ...(finishReason === undefined ? {} : { finishReason }),
           });
           calls[at] = parsed;
@@ -62,9 +91,14 @@ export function callRecorder() {
       };
       return {
         wrapGenerate: async ({ doGenerate, params }) => {
-          const end = begin();
+          const http: TransportMetrics = {
+            attempts: 0,
+            started: performance.now(),
+            requestedMaxTokens: params.maxOutputTokens,
+          };
+          const end = begin(http);
           try {
-            const result = await doGenerate();
+            const result = await transport.run(http, doGenerate);
             end(
               result.finishReason.unified === "error" ? "failed" : "completed",
               reportedUsage(result.usage),
@@ -77,11 +111,14 @@ export function callRecorder() {
           }
         },
         wrapStream: async ({ doStream, params }) => {
-          const end = begin();
+          const http: TransportMetrics = {
+            attempts: 0,
+            started: performance.now(),
+            requestedMaxTokens: params.maxOutputTokens,
+          };
+          const end = begin(http);
           try {
-            const result = await doStream();
-            let finished = false;
-            let failed = false;
+            const result = await transport.run(http, doStream);
             // Register on the request signal as downstream cancellation may skip flush.
             const aborted = () => end("aborted");
             params.abortSignal?.addEventListener("abort", aborted, { once: true });
@@ -95,20 +132,27 @@ export function callRecorder() {
                     const next = await reader.read();
                     if (next.done) {
                       cleanup();
-                      if (!finished) end(params.abortSignal?.aborted ? "aborted" : "failed");
+                      end(params.abortSignal?.aborted ? "aborted" : "failed");
                       controller.close();
                       return;
                     }
                     const part = next.value;
+                    if (
+                      part.type === "text-delta" &&
+                      part.delta !== "" &&
+                      http.firstTextMs === undefined
+                    )
+                      http.firstTextMs = Math.max(0, Math.round(performance.now() - http.started));
                     if (part.type === "finish") {
-                      finished = true;
                       end(
-                        failed || part.finishReason.unified === "error" ? "failed" : "completed",
+                        part.finishReason.unified === "error" ? "failed" : "completed",
                         reportedUsage(part.usage),
                         part.finishReason.unified,
                       );
                     }
-                    if (part.type === "error") failed = true;
+                    // Settle before forwarding the terminal error. The consumer may
+                    // immediately abort its reader to release the provider connection.
+                    if (part.type === "error") end("failed", {}, "error");
                     controller.enqueue(part);
                   } catch (error) {
                     cleanup();

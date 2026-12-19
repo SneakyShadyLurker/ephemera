@@ -60,6 +60,20 @@ describe("loadConfig", () => {
     expect(loadConfig(keyless).upstreamApiKey).toBeUndefined();
   });
 
+  it("normalizes local inference host names and rejects non-host entries", () => {
+    expect(loadConfig(valid).localHosts).toEqual([]);
+    expect(loadConfig({ ...valid, EPHEMERA_LOCAL_HOSTS: "" }).localHosts).toEqual([]);
+    expect(
+      loadConfig({ ...valid, EPHEMERA_LOCAL_HOSTS: " Node-A.local., , NODE-B, lan.test " })
+        .localHosts,
+    ).toEqual(["node-a", "node-b", "lan.test"]);
+    for (const host of ["*.test", "node:8000", "http://node", "node/weights", "bad name"]) {
+      expect(() => loadConfig({ ...valid, EPHEMERA_LOCAL_HOSTS: `node-a,${host}` })).toThrowError(
+        /EPHEMERA_LOCAL_HOSTS$/,
+      );
+    }
+  });
+
   it("reads the allowed ComfyUI origins; none turns ComfyUI off, and anything but an origin is refused", () => {
     expect(loadConfig(valid).comfyuiAllowedOrigins).toEqual([]);
     expect(loadConfig({ ...valid, COMFYUI_ALLOWED_ORIGINS: "" }).comfyuiAllowedOrigins).toEqual([]);

@@ -2,7 +2,6 @@ import {
   ART_STREAM_TYPE,
   type ArtStreamEvent,
   blankCard,
-  CREATOR_LIMITS,
   CREATOR_TAGS,
   type CreatorKind,
   decodeArtFrames,
@@ -215,6 +214,30 @@ describe("POST /api/scene", () => {
     expect(events.at(-1)).toEqual({ type: "done" });
     await expect.poll(() => comfy.clean()).toBe(true);
   });
+  it.each([
+    ["content_filter", "upstream_refused"],
+    ["length", "upstream"],
+    ["tool_calls", "upstream"],
+  ] as const)("never paints a prompt interrupted by %s", async (finishReason, code) => {
+    const { app, upstream, comfy, characterId } = await setup({ upstream: { finishReason } });
+    const events = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId))),
+    );
+    expect(events.at(-1)).toEqual({ type: "error", code });
+    expect(upstream.records).toHaveLength(1);
+    expect(comfy.state.prompts.size).toBe(0);
+  });
+  it("preflights the scene prompt and image before submitting either job", async () => {
+    const { app, upstream, comfy, characterId } = await setup({
+      upstream: { catalog: [{ ...catalogEntry("fake-model"), context_window: 64 }] },
+    });
+    const events = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId))),
+    );
+    expect(events).toEqual([{ type: "error", code: "too_large" }]);
+    expect(upstream.records).toHaveLength(0);
+    expect(comfy.state.prompts.size).toBe(0);
+  });
   it("writes the scene's image prompt with the portrait, then streams one picture and done", async () => {
     const { app, lines, upstream, comfy, characterId } = await setup();
     const response = await app.request("/api/scene", postJson(request(characterId)));
@@ -233,7 +256,7 @@ describe("POST /api/scene", () => {
 
     const { system, user, maxTokens } = sent(upstream);
     expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.krea2.subject });
-    expect(maxTokens).toBe(CREATOR_LIMITS.maxOutputTokens);
+    expect(maxTokens).toBe(8_192);
     if (typeof user === "string" || user === undefined) throw new Error("expected parts");
     expect(user[0]?.type).toBe("image_url");
     expect(user[1]).toEqual({ type: "text", text: scenePrompt(SOURCE, true) });

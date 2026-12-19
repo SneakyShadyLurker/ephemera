@@ -121,6 +121,8 @@ export const MODEL_SIGNED_OUT = `${sentence(modelSignedOutText())}. Check its ke
 export const UPSTREAM_NOTE: Record<UpstreamFailure, string> = {
   upstream_busy: MODEL_BUSY,
   upstream_signed_out: MODEL_SIGNED_OUT,
+  upstream_quota: "The provider's quota is exhausted. Check the account or choose another model.",
+  upstream_refused: "The provider declined this request. Revise it or choose another model.",
 };
 
 /** What an art failure says when Atelier's worker stayed busy through the admission wait. */

@@ -115,14 +115,14 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    A changed helper context hands the newest source-valid active, queued or pending
    target to one coalesced fresh run under the current context. Source edits,
    branch changes, Clear and changed character or persona cancel that authority.
-   Corrections and sheet landing retain single-call merge and Revert behavior;
-   if a refusal turns that call into multiple batches, context is checked again
-   before dispatching the smaller batch. Context changes discard incompatible
+   Corrections and sheet landing retain single-call merge and Revert behavior.
+   If `prompt_too_long` forces a smaller batch, the browser checks context
+   again before dispatch. Context changes discard incompatible
    checkpoints without starting work when no target is active or queued, retaining
-   any failure and its Try again action. Once the server reports a provider
-   failure (after any provider SDK retries within the original request),
-   the browser keeps the failed target for a later eligible reply or
-   explicit retry rather than automatically starting a new keeper run.
+   any failure and its Try again action. Content refusals follow the
+   [generation rules](GENERATION.md) for each batch. They never split a
+   batch. After a provider failure, the browser keeps the failed target
+   for a later eligible reply or explicit retry.
    Targets are complete, non-empty shown replies without a partial finish reason;
    later empty, failed or unfinished replies do not hide them. Retry and the
    keeper failure control apply only to an uncovered eligible target, preserving
@@ -150,9 +150,11 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    200 `application/json` stream at once with keepalives, then answers
    `{ changes, usage, accounting }` or `{ error, accounting }` (with
    `retryAfterS` when supplied for a busy provider) once the call settles.
-   The call is memory's (`objectCall` in `object-call.ts`) with the
-   keeper's static instructions, so providers can reuse the instruction
-   prefix, and a message of canon, the batch's lore, the player, the
+   The keeper and cast sheet use the same validated object calls as
+   [memory](MEMORY.md). Their optional fields and dynamic names use JSON
+   mode on capable models, with plain text as the fallback. The keeper
+   starts with static instructions so providers can reuse the prefix. The
+   next message includes canon, the batch's lore, the player, the
    register as compact JSON (ids and empty fields left out, hidden state
    included), the turns and the task. For a Scenario card, `completionTask`
    appends a sentence for each principal written whole with empty anchor

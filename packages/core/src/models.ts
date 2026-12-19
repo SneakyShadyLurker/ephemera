@@ -29,6 +29,8 @@ export const modelInfoSchema = z.strictObject({
   reasoning: z.array(z.enum(SENT_EFFORTS)).nullable(),
   /** Whether the model reads images; null when not reported. */
   images: z.boolean().nullable(),
+  /** Strongest explicitly advertised response format. Absent for unknown support. */
+  structuredOutput: z.enum(["schema", "json", "text"]).exactOptional(),
 });
 export type ModelInfo = z.infer<typeof modelInfoSchema>;
 
@@ -63,6 +65,11 @@ const nested = <S extends z.ZodRawShape>(shape: S) => reported(z.looseObject(sha
 const tokensField = reported(z.number().int().positive());
 const stringsField = reported(z.array(z.string()));
 
+const outputFlags = {
+  response_format: reported(z.boolean()),
+  json_schema: reported(z.boolean()),
+  structured_outputs: reported(z.boolean()),
+};
 /**
  * The fields an entry may report beside its id, in the shapes providers
  * document; the order they are read in is below. `meta.n_ctx_train` is
@@ -81,7 +88,10 @@ const reportedShape = {
   /** What a model reads, such as `["text", "image"]`. */
   input_modalities: stringsField,
   architecture: nested({ input_modalities: stringsField }),
+  supported_parameters: stringsField,
+  ...outputFlags,
   capabilities: nested({
+    ...outputFlags,
     vision: reported(z.boolean()),
     reasoning: reported(z.boolean()),
     reasoning_effort: stringsField,
@@ -100,8 +110,14 @@ const reportedShape = {
 /** One entry per envelope; a malformed one is skipped, so it cannot take the other models with it. */
 const entrySchemas = {
   slug: z
-    .looseObject({ slug: modelIdSchema, ...reportedShape })
-    .transform(({ slug, ...entry }) => ({ ...entry, id: slug })),
+    .looseObject({ slug: modelIdSchema, max_tokens: tokensField, ...reportedShape })
+    .transform(({ slug, max_tokens, ...entry }) => ({
+      ...entry,
+      id: slug,
+      // Only the rich proxy catalog distinguishes this from the context window.
+      max_output_tokens:
+        entry.max_output_tokens ?? (entry.context_window === undefined ? undefined : max_tokens),
+    })),
   id: z.looseObject({ id: modelIdSchema, ...reportedShape }),
 };
 type Entry = z.infer<(typeof entrySchemas)["id"]>;
@@ -127,6 +143,20 @@ function outputLimitOf(entry: Entry): number | null {
     entry.max_output_tokens ??
     null
   );
+}
+
+/** A generic response_format alone advertises JSON, not schema enforcement. */
+function structuredOutputOf(entry: Entry): ModelInfo["structuredOutput"] {
+  const has = (key: keyof typeof outputFlags) =>
+    entry.supported_parameters?.includes(key) ||
+    entry.capabilities?.[key] === true ||
+    entry[key] === true;
+  if (has("json_schema") || has("structured_outputs")) return "schema";
+  if (has("response_format")) return "json";
+  for (const key of ["json_schema", "structured_outputs", "response_format"] as const) {
+    if (entry[key] === false || entry.capabilities?.[key] === false) return "text";
+  }
+  return undefined;
 }
 
 /** Image input from the modalities, else a vision flag, else a "vision" tag (which only says yes). */
@@ -177,12 +207,14 @@ export function modelsFromCatalog(
     if (!valid.success) continue;
     const entry = valid.data;
     if (entry.visibility === "hide" || byId.has(entry.id)) continue;
+    const structuredOutput = structuredOutputOf(entry);
     byId.set(entry.id, {
       id: entry.id,
       contextWindow: windowOf(entry),
       outputLimit: outputLimitOf(entry),
       reasoning: reasoningOf(entry),
       images: imagesOf(entry),
+      ...(structuredOutput === undefined ? {} : { structuredOutput }),
     });
   }
   return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

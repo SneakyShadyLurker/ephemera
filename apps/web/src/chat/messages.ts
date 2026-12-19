@@ -13,7 +13,7 @@ import type {
 export const isUser = (message: ChatMessage): message is UserMessage => message.role === "user";
 
 /**
- * The messages a request carries as turns: failed and empty replies stay out.
+ * The messages a request carries as turns: failed, filtered and empty replies stay out.
  * A reply whose macros filled to nothing goes as the model wrote it.
  */
 export function sentMessages(messages: ChatMessage[]): ChatMessage[] {
@@ -23,7 +23,11 @@ export function sentMessages(messages: ChatMessage[]): ChatMessage[] {
 export function isSent(message: ChatMessage): boolean {
   if (message.role === "user") return message.text !== "";
   const reply = shownReply(message);
-  return reply.status !== "failed" && (reply.text !== "" || (reply.rawText ?? "") !== "");
+  return (
+    reply.status !== "failed" &&
+    reply.finishReason !== "content-filter" &&
+    (reply.text !== "" || (reply.rawText ?? "") !== "")
+  );
 }
 
 /**

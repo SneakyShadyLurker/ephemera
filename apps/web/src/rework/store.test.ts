@@ -132,6 +132,7 @@ describe("rework store", () => {
     });
     await tick();
     expect(stream.calls[0]?.request).toEqual({
+      cacheKey: expect.any(String),
       characterId: ID,
       model: "model-a",
       reasoning: "high",
@@ -139,6 +140,27 @@ describe("rework store", () => {
       personaId: PERSONA,
       portrait: true,
       card: CARD,
+    });
+  });
+
+  it("resets placement and decisions together and retracts refused changes", async () => {
+    const { store, stream, start } = setup();
+    start();
+    await tick();
+    stream.push({ type: "delta", text: BLOCKS[0] ?? "" });
+    await tick();
+    expect(store.getState().changes).toHaveLength(1);
+    stream.push({ type: "reset" });
+    stream.push({ type: "delta", text: BLOCKS[0] ?? "" });
+    await tick();
+    expect(store.getState().changes).toMatchObject([{ ok: true, decision: "accepted" }]);
+    stream.push({ type: "error", code: "upstream_refused" });
+    await tick();
+    expect(store.getState()).toMatchObject({
+      answer: "",
+      changes: [],
+      parsedUpTo: 0,
+      failure: "upstream_refused",
     });
   });
 

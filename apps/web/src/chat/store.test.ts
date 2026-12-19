@@ -905,8 +905,9 @@ describe("Continue", () => {
     reply.finish();
     await continuing;
     expect(shownReply(assistant(store.getState()))).toMatchObject({
-      text: "First more",
-      finishReason: "content-filter",
+      ...first,
+      failed: "continue",
+      failedUpstream: "upstream_refused",
     });
     const completing = store.getState().continueReply();
     reply.push("done");
@@ -930,7 +931,57 @@ describe("Continue", () => {
     expect(shownReply(assistant(store.getState()))).not.toHaveProperty("finishReason");
   });
 
-  it("replaces the ending even when a successful Continue adds no text", async () => {
+  it("keeps a filtered alternate visible but out of Continue, memory and subsequent requests", async () => {
+    const { store, reply } = readyStore();
+    const sending = store.getState().send();
+    reply.push({ text: "Filtered", reasoning: "abandoned", finishReason: "content-filter" });
+    reply.finish();
+    await sending;
+    expect(shownReply(assistant(store.getState())).text).toBe("Filtered");
+    await store.getState().continueReply();
+    expect(reply.calls).toHaveLength(1);
+    expect(rememberableTurns(store.getState(), 0)).toEqual([{ role: "user", content: "hello" }]);
+    store.getState().setDraft("Next");
+    const next = store.getState().send();
+    expect(reply.calls.at(-1)?.request.messages).toEqual([
+      { role: "user", content: "hello" },
+      { role: "user", content: "Next" },
+    ]);
+    reply.finish();
+    await next;
+  });
+  it("discards reasoning, text and timings from refused attempts", async () => {
+    const { store, reply } = readyStore();
+    const sending = store.getState().send();
+    reply.push({ text: "abandoned", reasoning: "discard" });
+    reply.push({ text: "", reasoning: "", reset: true });
+    reply.push({ text: "Accepted" });
+    reply.finish();
+    await sending;
+    expect(shownReply(assistant(store.getState()))).toMatchObject({
+      text: "Accepted",
+      reasoning: "",
+      thoughtMs: null,
+    });
+  });
+  it.each(["content-filter", undefined] as const)(
+    "preserves the alternate on an unusable %s Replace",
+    async (finishReason) => {
+      const { store, reply } = readyStore();
+      await replied(store, reply, "Original");
+      const original = shownReply(assistant(store.getState()));
+      const replacement = store.getState().regenerate();
+      reply.push(finishReason ? { text: "Discard", finishReason } : { text: "   " });
+      reply.finish();
+      await replacement;
+      expect(shownReply(assistant(store.getState()))).toEqual({
+        ...original,
+        failed: "replace",
+        ...(finishReason ? { failedUpstream: "upstream_refused" } : {}),
+      });
+    },
+  );
+  it("restores the original ending on a filtered or empty Continue", async () => {
     const { store, reply } = readyStore();
     const sending = store.getState().send();
     reply.push({ text: "Story", finishReason: "length" });
@@ -942,12 +993,19 @@ describe("Continue", () => {
     await continuing;
     expect(shownReply(assistant(store.getState()))).toMatchObject({
       text: "Story",
-      finishReason: "content-filter",
+      finishReason: "length",
+      failed: "continue",
+      failedUpstream: "upstream_refused",
     });
     const completing = store.getState().continueReply();
     reply.finish();
     await completing;
-    expect(shownReply(assistant(store.getState()))).not.toHaveProperty("finishReason");
+    expect(shownReply(assistant(store.getState()))).toMatchObject({
+      text: "Story",
+      finishReason: "length",
+      failed: "continue",
+    });
+    expect(shownReply(assistant(store.getState()))).not.toHaveProperty("failedUpstream");
   });
   it("appends to the shown alternate, joined by the native continuation rule", async () => {
     const { store, reply } = readyStore();
@@ -1079,6 +1137,22 @@ describe("Continue", () => {
 });
 
 describe("Impersonate", () => {
+  it.each(["content-filter", "length"] as const)(
+    "settles a %s draft without sending it",
+    async (finishReason) => {
+      const { store, reply } = readyStore();
+      store.getState().setDraft("");
+      const writing = store.getState().impersonate();
+      reply.push({ text: "A fragment", finishReason });
+      reply.finish();
+      await writing;
+      expect(store.getState()).toMatchObject(
+        finishReason === "length"
+          ? { draft: "A fragment", impersonation: { status: "length" } }
+          : { draft: "", impersonation: { status: "failed", upstream: "upstream_refused" } },
+      );
+    },
+  );
   it("writes the user's next message into the draft, never into the chat", async () => {
     const { store, reply } = readyStore();
     await replied(store, reply, "Your move.");

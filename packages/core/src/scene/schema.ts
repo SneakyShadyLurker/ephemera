@@ -10,6 +10,7 @@ import { SCENE_LIMITS } from "./limits.ts";
  */
 export const sceneRequestSchema = z.strictObject({
   model: modelIdSchema,
+  cacheKey: z.uuid().exactOptional(),
   /** How long the model thinks before writing; absent, its default. */
   reasoning: creatorReasoningSchema,
   /** The workflow Settings chose, refused without a graph on the server; absent, the saved one. */

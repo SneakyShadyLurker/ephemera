@@ -224,7 +224,7 @@ const SHEET_ENTRY = {
 
 describe("cast keeper calls", () => {
   it.each(["length", "content-filter"] as const)(
-    "invalidates a completed reply's old snapshot after a partial %s Continue",
+    "invalidates a completed reply's old snapshot only if a partial %s Continue changed it",
     async (finishReason) => {
       let call = 0;
       const chat = castChat(undefined, async function* () {
@@ -237,7 +237,7 @@ describe("cast keeper calls", () => {
       await chat.state().continueReply();
       await tick();
       expect(chat.keeper).toHaveLength(1);
-      expect(stale(chat.state())).toBe(true);
+      expect(stale(chat.state())).toBe(finishReason === "length");
     },
   );
 
@@ -288,6 +288,19 @@ describe("cast keeper calls", () => {
       await chat.state().continueReply();
       await tick();
       expect(chat.keeper).toHaveLength(0);
+      if (finishReason === "content-filter") {
+        expect(call).toBe(1);
+        await chat.say("Another");
+        await chat.say("Next");
+        expect(chat.keeper).toHaveLength(1);
+        expect(chat.keeper[0]?.request.turns.map((turn) => turn.content)).toEqual([
+          "Hi",
+          "Another",
+          "Next",
+          "Finished story",
+        ]);
+        return;
+      }
       expect(call).toBe(2);
       await chat.state().continueReply();
       await tick();

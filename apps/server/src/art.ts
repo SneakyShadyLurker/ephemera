@@ -4,13 +4,12 @@ import {
   type ArtStreamEvent,
   artBatchGuard,
   artWorkflowPrompts,
-  type CallPurpose,
   type CreatorArtStatus,
   type CreatorErrorCode,
   type CreatorKind,
-  creatorOutputTokens,
   encodeArtFrame,
   type ModelInfo,
+  REWORK_LIMITS,
   type ReasoningEffort,
   randomSeed,
   type Settings,
@@ -21,6 +20,7 @@ import type { Catalog } from "./catalog.ts";
 import { type RunWorkflow, runWorkflow, type WorkflowCatalog } from "./comfyui/catalog.ts";
 import { type Comfyui, ComfyuiError, type ComfyuiStatus } from "./comfyui/client.ts";
 import type { WorkflowId } from "./comfyui/workflow.ts";
+import { creatorRoom } from "./creator-budget.ts";
 import { toSceneReference, toVisionImage } from "./images.ts";
 import { timedOut } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
@@ -34,7 +34,7 @@ import {
   type Upstream,
   waitOf,
 } from "./upstream.ts";
-import type { CallRecorder } from "./usage.ts";
+import { callRecorder } from "./usage.ts";
 
 /*
  * Shared AI image-prompt + ComfyUI art pipeline used by card creation
@@ -205,13 +205,27 @@ export async function paint(
     count: number;
     /** The route's source once the model is known; `not_found` when its character is gone. */
     source: (info: ModelInfo | undefined) => ArtSource | "not_found";
-    recording?: { recorder: CallRecorder; purpose: CallPurpose };
+    cacheKey: string | undefined;
+    ratio: number;
     send: (event: ArtStreamEvent) => void;
     signal: AbortSignal;
   },
 ): Promise<void> {
   const { log, catalog, upstream, comfyui } = deps;
-  const { event, model, settings, workflow, send, signal } = options;
+  const { event, model, settings, workflow, send: sendEvent, signal } = options;
+  const recorder = callRecorder();
+  let reported = false;
+  // Report the prompt once, at its end or on an earlier failure.
+  const send = (event: ArtStreamEvent) => {
+    if (
+      !reported &&
+      (event.type === "error" ||
+        (event.type === "progress" && event.phase === "prompt" && event.value === event.max))
+    ) {
+      reported = true;
+      sendEvent({ ...event, accounting: recorder.snapshot() });
+    } else sendEvent(event);
+  };
   const baseUrl = settings.comfyuiBaseUrl;
   if (baseUrl === "") return send({ type: "error", code: "not_configured" });
   // An address saved before the server stopped allowing its origin: nothing is sent anywhere.
@@ -267,23 +281,54 @@ export async function paint(
       return send({ type: "error", code: "reference" });
     }
   }
+  const text = source.text(portrait !== undefined);
+  const room = creatorRoom(
+    "art",
+    resolved,
+    options.ratio,
+    [source.instructions, text],
+    portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens,
+  );
+  if (room === null) return send({ type: "error", code: "too_large" });
   send({ type: "progress", phase: "prompt", value: 0, max: 1 });
+  const retryRefusal = upstream.refusalBudget(model);
+  const cacheKey = options.cacheKey ?? requestCacheKey();
   let prompt: string;
-  try {
-    const result = await generateText({
-      model: upstream.model(model, undefined, options.recording),
-      instructions: source.instructions,
-      messages: [userTurn(source.text(portrait !== undefined), portrait)],
-      maxOutputTokens: creatorOutputTokens(resolved.info),
-      ...upstream.settings(effortSettings(resolved.info, options.reasoning), requestCacheKey()),
-      // Ends the call, retries' waits included, when the owner stops or the deadline passes.
-      abortSignal: signal,
-    });
-    prompt = result.text.trim();
-  } catch (error) {
-    if (ended()) return;
-    const failure = logCallError(log, { event: `${event}.error`, model }, error);
-    return send({ type: "error", ...failedCode(failure, signal) });
+  for (;;) {
+    if (signal.aborted) {
+      if (!ended()) send({ type: "error", code: "timeout" });
+      return;
+    }
+    try {
+      const result = await generateText({
+        model: upstream.model(model, undefined, {
+          recorder,
+          purpose: event === "scene" ? "scene.prompt" : "creator.art",
+        }),
+        instructions: source.instructions,
+        messages: [userTurn(text, portrait)],
+        maxOutputTokens: room,
+        ...upstream.settings(effortSettings(resolved.info, options.reasoning), cacheKey),
+        abortSignal: signal,
+      });
+      if (signal.aborted) {
+        if (!ended()) send({ type: "error", code: "timeout" });
+        return;
+      }
+      if (result.finishReason === "content-filter") {
+        if (retryRefusal()) continue;
+        return send({ type: "error", code: "upstream_refused" });
+      }
+      // A parseable prefix is still incomplete. Never submit it to ComfyUI.
+      if (result.finishReason !== "stop") return send({ type: "error", code: "upstream" });
+      prompt = result.text.trim();
+      break;
+    } catch (error) {
+      if (ended()) return;
+      const failure = logCallError(log, { event: `${event}.error`, model }, error);
+      if (!signal.aborted && failure.refused && retryRefusal()) continue;
+      return send({ type: "error", ...failedCode(failure, signal) });
+    }
   }
   if (prompt === "") {
     log.warn({ event: `${event}.error`, model, errorClass: "EmptyImagePrompt" });

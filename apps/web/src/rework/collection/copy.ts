@@ -30,6 +30,8 @@ export const FAILURE: Record<CardFailure, string> = {
   payload_too_large: "Too large to send",
   not_found: "Deleted",
   upstream: "The model call failed",
+  upstream_refused: "Provider declined the request",
+  upstream_quota: "Provider out of quota",
   upstream_busy: "Provider busy",
   upstream_signed_out: "Provider signed out",
   timeout: "Timed out",
@@ -95,10 +97,12 @@ export function rowStatus(card: CollectionCard): RowStatus {
 
 /** The line above the filter once the run stopped or left cards unread; null otherwise. */
 export function runSummary(
-  state: Pick<CollectionState, "phase" | "cards" | "stopped">,
+  state: Pick<CollectionState, "phase" | "cards" | "stopped"> &
+    Partial<Pick<CollectionState, "pause">>,
 ): string | null {
   if (state.phase !== "review") return null;
   const left = remaining(state).length;
+  if (state.pause) return `Paused. ${FAILURE[state.pause.reason]}. ${characters(left)} left.`;
   if (state.stopped) {
     const unread = state.cards.filter((card) => card.step === "waiting").length;
     return unread === 0
@@ -124,7 +128,8 @@ const toApply = (state: Pick<CollectionState, "cards">): string => {
 };
 
 export function dockLine(
-  state: Pick<CollectionState, "phase" | "cards" | "applyProblem" | "progress" | "lastPass">,
+  state: Pick<CollectionState, "phase" | "cards" | "applyProblem" | "progress" | "lastPass"> &
+    Partial<Pick<CollectionState, "pause">>,
 ): DockLine {
   switch (state.phase) {
     case "composing":
@@ -133,6 +138,10 @@ export function dockLine(
       const finished = `${finishedCount(state)} of ${state.cards.length} finished`;
       const { changes: count, characters: cards } = totals(state);
       const so = count === 0 ? null : `${changes(count)} in ${characters(cards)}`;
+      if (state.pause) {
+        const line = `Queue paused. ${FAILURE[state.pause.reason]}.`;
+        return { line, meta: finished, announce: line, failure: true };
+      }
       if (heldCount(state) > 0 && inFlight(state) === 0) {
         const line = "Paused: waiting for you to sign in";
         return { line, meta: finished, announce: `${line}.`, failure: false };

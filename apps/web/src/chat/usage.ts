@@ -2,8 +2,10 @@ import {
   type CallAccounting,
   type CallPurpose,
   type CallRecord,
+  type InspectedPrompt,
   UPSTREAM_FAILURES,
 } from "@ephemera/core";
+import { cacheBreak } from "./cache-break.ts";
 
 export const LEDGER_LIMIT = 512;
 export interface UsageRequest {
@@ -22,11 +24,44 @@ export interface UsageLedger {
   calls: LedgerCall[];
   running: UsageRequest[];
   truncated: boolean;
+  cacheBreaks?: Partial<Record<BreakSource, number>>;
+}
+
+type Prompt = Pick<InspectedPrompt, "model" | "messages">;
+type BreakSource = Prompt["messages"][number]["source"]["kind"] | "shorter";
+export const BREAK_LABELS: Record<BreakSource, string> = {
+  block: "Preset block",
+  custom: "Custom block",
+  history: "Chat history",
+  authorsNote: "Author's note",
+  characterNote: "Character note",
+  castState: "Cast",
+  lorebook: "Lorebook",
+  instruction: "Instruction",
+  event: "Event",
+  placeholder: "Placeholder",
+  memory: "Memory",
+  shorter: "Shorter prompt",
+};
+
+/** Only fixed source categories survive a comparison. No message content, names or IDs. */
+export function countCacheBreak(
+  ledger: UsageLedger,
+  previous: Prompt | undefined,
+  next: Prompt,
+): UsageLedger {
+  const at = previous && cacheBreak(previous, next)?.at;
+  if (at == null) return ledger;
+  const source = next.messages[at]?.source.kind ?? "shorter";
+  return {
+    ...ledger,
+    cacheBreaks: { ...ledger.cacheBreaks, [source]: (ledger.cacheBreaks?.[source] ?? 0) + 1 },
+  };
 }
 export const emptyUsage = (): UsageLedger => ({ calls: [], running: [], truncated: false });
 export interface UsageHandle {
   receive: (accounting: CallAccounting) => void;
-  finish: (unknown?: "completed" | "failed" | "aborted") => void;
+  finish: (unreportedStatus?: "completed" | "failed" | "aborted") => void;
 }
 /**
  * How a bounded model call ended when no receipt of it arrived, for
@@ -94,15 +129,21 @@ export function receiveUsage(
     known.add(record.id);
   }
   calls.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  return { calls, running: ledger.running.filter((item) => item.id !== request.id), truncated };
+  return {
+    ...ledger,
+    calls,
+    running: ledger.running.filter((item) => item.id !== request.id),
+    truncated,
+  };
 }
 export function finishUsage(
   ledger: UsageLedger,
   request: UsageRequest,
-  unknown?: "completed" | "failed" | "aborted",
+  unreportedStatus?: "completed" | "failed" | "aborted",
 ): UsageLedger {
   const finished = { ...ledger, running: ledger.running.filter((item) => item.id !== request.id) };
-  if (unknown === undefined || ledger.calls.some((call) => call.id === request.id)) return finished;
+  if (unreportedStatus === undefined || ledger.calls.some((call) => call.id === request.id))
+    return finished;
   if (finished.calls.length >= LEDGER_LIMIT) return { ...finished, truncated: true };
   const calls: LedgerCall[] = [
     ...finished.calls,
@@ -113,7 +154,7 @@ export function finishUsage(
         id: request.id,
         purpose: request.purpose,
         model: request.model,
-        status: unknown,
+        status: unreportedStatus,
         usage: {},
       },
     },

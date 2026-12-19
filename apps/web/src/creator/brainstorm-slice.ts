@@ -159,6 +159,7 @@ export function createBrainstormSlice(
 ): Omit<BrainstormSliceState, "brainstorm"> {
   /** The round being written or waiting; a late event of any other is dropped. */
   let round: Round | undefined;
+  let cacheKey: string;
   let controller: AbortController | undefined;
 
   const patch = (next: Partial<BrainstormSession>) =>
@@ -220,6 +221,8 @@ export function createBrainstormSlice(
               incoming: [...state.brainstorm.incoming, event.option],
             },
           }));
+        } else if (event.type === "reset") {
+          patch({ incoming: [], thinking: false });
         } else if (event.type === "retry") {
           // The first list is dropped; the second one's lines follow.
           patch({ incoming: [], thinking: false, retried: true });
@@ -287,6 +290,7 @@ export function createBrainstormSlice(
         : shown.rounds;
     const current: Round = {
       request: {
+        cacheKey,
         description: shown.request,
         ...(kind === null ? {} : { kind }),
         // Without a kind there is no list yet, so no history either.
@@ -310,6 +314,7 @@ export function createBrainstormSlice(
       if (request.trim() === "") return;
       abort();
       clearPending();
+      cacheKey = crypto.randomUUID();
       set({ brainstorm: { ...BRAINSTORM_EMPTY, request, draft: request } });
       next(null, "", model, reasoning);
     },

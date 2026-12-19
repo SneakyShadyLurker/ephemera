@@ -190,6 +190,8 @@ const CAST_STATUS_COPY = {
     full: `Cast couldn't update: ${modelBusyText("the cast model")}.`,
     compact: "Cast model busy.",
   },
+  refused: { full: "The cast model declined this update.", compact: "Cast update declined." },
+  quota: { full: "The cast model's provider is out of quota.", compact: "Cast quota exhausted." },
   signedOut: {
     full: `Cast couldn't update: ${modelSignedOutText("the cast model")}.`,
     compact: "Cast model signed out.",
@@ -208,6 +210,8 @@ const CAST_STATUS_COPY = {
 function castStatus(state: ChatState): CastStatusCopy {
   const { cast } = state;
   if (cast.status === "failed" && keeperTargetUncovered(state)) {
+    if (cast.failure === "upstream_refused") return CAST_STATUS_COPY.refused;
+    if (cast.failure === "upstream_quota") return CAST_STATUS_COPY.quota;
     if (cast.failure === "upstream_busy") return CAST_STATUS_COPY.busy;
     if (cast.failure === "upstream_signed_out") return CAST_STATUS_COPY.signedOut;
     return cast.failures >= 3 ? CAST_STATUS_COPY.lastKnown : CAST_STATUS_COPY.failed;

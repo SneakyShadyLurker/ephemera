@@ -1,5 +1,6 @@
 import { effortFor } from "@ephemera/core";
 import { queryClient } from "@/app/query.ts";
+import { trackedStream } from "@/tracked-stream";
 import { modelsQuery } from "../api.ts";
 import { setPortrait } from "../portraits/queries.ts";
 import { currentSettings } from "../settings/settings.ts";
@@ -29,7 +30,7 @@ export async function modelInfo(model: string) {
 }
 
 export const artSessionDeps = {
-  streamArt,
+  streamArt: trackedStream("creator.art", streamArt),
   // Asked when art is about to start, so a status changed in Settings meanwhile counts.
   artStatus: (workflow) => queryClient.query(artStatusQuery(workflow)),
   workflow: () => currentSettings().comfyuiWorkflow,

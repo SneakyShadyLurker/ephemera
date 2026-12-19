@@ -184,9 +184,13 @@ export function unnamedAnswer<T>(
  * An object call's room for its answer: what the `window` leaves after
  * `inputTokens` (counted and calibrated by the caller), at most
  * `CREATOR_LIMITS.maxOutputTokens`. Null when the input leaves less than
- * `MEMORY_LIMITS.replyReserve`.
+ * the task's reserve, including room for reasoning.
  */
-export function answerRoom(window: number, inputTokens: number): number | null {
+export function answerRoom(
+  window: number,
+  inputTokens: number,
+  reserve: number = MEMORY_LIMITS.replyReserve,
+): number | null {
   const left = Math.floor(window - inputTokens);
-  return left < MEMORY_LIMITS.replyReserve ? null : Math.min(left, CREATOR_LIMITS.maxOutputTokens);
+  return left < reserve ? null : Math.min(left, CREATOR_LIMITS.maxOutputTokens);
 }

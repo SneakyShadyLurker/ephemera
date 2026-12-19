@@ -300,6 +300,44 @@ describe("model catalogs of other providers", () => {
     });
   });
 
+  it("uses max_tokens only as a last resort in rich entries with a serving window", () => {
+    const rich = { slug: "m", context_window: 65_536, max_tokens: 4_096 };
+    expect(only({ models: [rich] })?.outputLimit).toBe(4_096);
+    expect(only({ models: [{ ...rich, max_output_tokens: 2_048 }] })?.outputLimit).toBe(2_048);
+    expect(only({ models: [{ ...rich, context_window: 0 }] })?.outputLimit).toBeNull();
+    expect(only({ models: [{ ...rich, max_tokens: "4096" }] })?.outputLimit).toBeNull();
+    expect(only({ data: [{ id: "m", ...rich }] })?.outputLimit).toBeNull();
+    expect(only([{ id: "m", ...rich }])?.outputLimit).toBeNull();
+  });
+
+  it("reports the strongest explicitly advertised structured format and leaves unknown models sparse", () => {
+    const model = (entry: Record<string, unknown>) => only({ data: [{ id: "m", ...entry }] });
+    expect(model({ supported_parameters: ["response_format"] })?.structuredOutput).toBe("json");
+    expect(
+      model({ supported_parameters: ["response_format", "structured_outputs"] })?.structuredOutput,
+    ).toBe("schema");
+    expect(model({ capabilities: { json_schema: true } })?.structuredOutput).toBe("schema");
+    expect(model({ structured_outputs: true })?.structuredOutput).toBe("schema");
+    expect(model({ supported_parameters: ["json_schema"] })?.structuredOutput).toBe("schema");
+    expect(
+      model({ capabilities: { response_format: true, structured_outputs: false } })
+        ?.structuredOutput,
+    ).toBe("json");
+    expect(model({ response_format: false })?.structuredOutput).toBe("text");
+    expect(model({ capabilities: { json_schema: false } })?.structuredOutput).toBe("text");
+    expect(model({ structured_outputs: false, response_format: true })?.structuredOutput).toBe(
+      "json",
+    );
+    expect(model({ supported_parameters: ["tools"] })).not.toHaveProperty("structuredOutput");
+    expect(
+      model({
+        structured_outputs: "true",
+        capabilities: { json_schema: "false" },
+        supported_parameters: "response_format",
+      }),
+    ).not.toHaveProperty("structuredOutput");
+  });
+
   it("reads an output limit from a top-level max_completion_tokens or max_output_tokens", () => {
     expect(only({ data: [{ id: "m", max_completion_tokens: 8_192 }] })?.outputLimit).toBe(8_192);
     expect(only({ data: [{ id: "m", max_output_tokens: 65_536 }] })?.outputLimit).toBe(65_536);

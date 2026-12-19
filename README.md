@@ -244,12 +244,23 @@ the server.
 | llama.cpp server | `http://<host>:8080/v1` | Optional |
 | CLIProxyAPI | `http://<host>:8317/v1` | Required |
 
-Chats send `prompt_cache_key` and `x-session-affinity` unless
-`EPHEMERA_UPSTREAM_SESSION_CACHE=off`. A 400 or 422 naming a refused cache key,
-output cap or usage request triggers a retry without it. After a successful
-retry, the server omits a refused cache key or usage request until restart. It
-tries the output cap again on the next call. Unreported token counts stay
-unknown. Inside the container, `localhost` is the container itself: for a
+Ephemera sends `prompt_cache_key` and `x-session-affinity` for related
+requests unless `EPHEMERA_UPSTREAM_SESSION_CACHE=off`. A shared key helps
+a provider reuse a prompt prefix. Check its reported cached tokens to
+confirm a hit.
+If a provider rejects an optional field, Ephemera remembers a successful
+adjustment for that model for 15 minutes.
+
+A content refusal stops the call immediately on cloud and unknown targets.
+Local models can retry up to five times within the original deadline.
+List dedicated local inference hosts in `EPHEMERA_LOCAL_HOSTS`. These
+names also identify local model prefixes on a local gateway. If a proxy
+hides the target, list the exact local model ID in `EPHEMERA_LOCAL_MODELS`.
+Separate entries with commas. Recognized cloud providers take precedence.
+See [Generation flow](docs/GENERATION.md)
+for how Ephemera handles interrupted replies and provider errors.
+
+Inside the container, `localhost` is the container itself. For a
 provider running on the host, set `EPHEMERA_UPSTREAM_BASE_URL` to an address
 the container can reach. On Docker Desktop, use `host.docker.internal` with the
 provider's port and API path.

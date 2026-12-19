@@ -275,6 +275,7 @@ describe("collection rework store", () => {
     context.serve(context.idOf("Ada"));
     await settle();
     expect(context.streams.calls[0]?.request).toEqual({
+      cacheKey: expect.any(String),
       characterId: context.idOf("Ada"),
       model: "model-a",
       reasoning: "high",
@@ -346,8 +347,7 @@ describe("collection rework store", () => {
       ["Cut", "failed", "stream"],
       ["Unplaced", "failed", "unplaced"],
       ["Unchanged", "unchanged", null],
-      ["Busy", "failed", "upstream_busy"],
-      ["Provider out", "failed", "upstream_signed_out"],
+      ["Declined", "failed", "upstream_refused"],
       ["Slow", "failed", "timeout"],
       ["Long", "failed", "too_large"],
       ["Windowless", "failed", "context_window_unknown"],
@@ -394,8 +394,7 @@ describe("collection rework store", () => {
         else if (name === "Unplaced")
           done(`${block("description", "not in the card", "x")}${SUMMARY}`);
         else if (name === "Unchanged") done(SUMMARY);
-        else if (name === "Busy") error("upstream_busy");
-        else if (name === "Provider out") error("upstream_signed_out");
+        else if (name === "Declined") error("upstream_refused");
         else if (name === "Slow") error("timeout");
         else if (name === "Long") error("too_large");
         else if (name === "Windowless") error("context_window_unknown");
@@ -417,16 +416,60 @@ describe("collection rework store", () => {
     expect(context.streamsOf(idOf("Gone"))).toHaveLength(0);
     // Terminal failures, complete answers and unplaced-only answers are not read again.
     expect(remaining(store.getState()).map((row) => row.name)).toEqual([
-      "Busy",
       "Cut",
       "Outage",
-      "Provider out",
       "Slow",
       "Upstream",
     ]);
     expect(store.getState().filter).toBe("changed");
     expect(emptyResult(store.getState())).toBeNull();
   });
+
+  it.each(["upstream_signed_out", "upstream_quota", "upstream_busy"] as const)(
+    "pauses the queue on %s and lets the other in-flight calls finish",
+    async (code) => {
+      const context = setup(NAMES.slice(0, 5));
+      const { store, idOf, serve, answer, streamsOf } = context;
+      context.start();
+      for (const name of ["Ada", "Bea"]) serve(idOf(name));
+      await settle();
+      const request = streamsOf(idOf("Ada"))[0]?.request as ReworkRequest;
+      expect(streamsOf(idOf("Bea"))[0]?.request).toMatchObject({ cacheKey: request.cacheKey });
+      streamsOf(idOf("Ada"))[0]?.push({ type: "error", code, retryAfterS: 15 });
+      await settle();
+      const failed = context.cardOf(idOf("Ada"));
+      if (!failed) throw new Error("Missing failed card");
+      expect(cardFailure(failed)).toBe(code);
+      expect(cardState(failed)).toBe("failed");
+      expect(store.getState().pause?.reason).toBe(code);
+      expect(context.fetches).toHaveLength(3);
+      // A late GET cannot dispatch another model call after a provider failure.
+      serve(idOf("Cy"));
+      answer(idOf("Bea"), older("Bea"));
+      await settle();
+      expect(context.streams.calls).toHaveLength(2);
+      expect(store.getState().phase).toBe("review");
+      expect(remaining(store.getState()).map((row) => row.name)).toEqual([
+        "Ada",
+        "Cy",
+        "Dee",
+        "Eve",
+      ]);
+      store.getState().resume();
+      store.getState().reworkRemaining();
+      expect(context.fetches).toHaveLength(3);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16_000);
+      try {
+        store.getState().reworkRemaining();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(context.fetches).toHaveLength(6);
+      expect(context.cardOf(idOf("Bea"))?.run?.accepted).toBe(1);
+      expect(store.getState().pause).toBeNull();
+      store.getState().stop();
+    },
+  );
 
   it("Stop aborts the cards in flight, keeps placed changes and ignores late events", async () => {
     const context = setup(NAMES.slice(0, 4));

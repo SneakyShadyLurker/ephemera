@@ -4,7 +4,7 @@ import { useFormFactor } from "@/app/form-factor.ts";
 import { InlineStatus, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { MODEL_SIGNED_OUT, modelBusyText, sentence } from "@/lib/text";
+import { modelBusyText, sentence, UPSTREAM_NOTE } from "@/lib/text";
 import { useSetting } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
 import { useSignedIn } from "../signin/hooks.ts";
@@ -268,14 +268,22 @@ export function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
             ? "Stopped by the provider's content filter."
             : "The provider's content filter blocked this reply."
           : undefined;
+  const provider = reply.failed ? reply.failedUpstream : reply.upstream;
+  const providerNote =
+    provider === undefined
+      ? undefined
+      : provider === "upstream_busy"
+        ? sentence(modelBusyText()) +
+          "." +
+          (reply.retryAfterS ? ` Try again in ${reply.retryAfterS}s.` : "")
+        : UPSTREAM_NOTE[provider];
   const note = reply.failed
-    ? `${reply.failed === "continue" ? "Continue" : "Replace"} failed; the reply is as it was.`
+    ? `${reply.failed === "continue" ? "Continue" : "Replace"} failed; the reply is as it was.` +
+      (providerNote ? ` ${providerNote}` : "")
     : reply.refusal !== undefined
       ? REFUSAL_NOTE[reply.refusal]
-      : reply.upstream !== undefined && reply.status === "failed"
-        ? reply.upstream === "upstream_busy"
-          ? `${sentence(modelBusyText())}.`
-          : MODEL_SIGNED_OUT
+      : providerNote !== undefined && reply.status === "failed"
+        ? providerNote
         : reply.status === "failed"
           ? failedNote(reply)
           : (STATUS_NOTE[reply.status] ?? partial);

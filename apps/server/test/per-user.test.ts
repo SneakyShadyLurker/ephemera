@@ -488,7 +488,9 @@ describe("isolation between users", () => {
       .split("\n")
       .filter((line) => line !== "")
       .map((line): ReworkEvent => reworkEventSchema.parse(JSON.parse(line)));
-    expect(events).toEqual([{ type: "error", code: "not_found" }]);
+    expect(events).toEqual([
+      { type: "error", code: "not_found", accounting: { calls: [], truncated: false } },
+    ]);
     // Neither the character, nor its portrait, nor the persona went anywhere.
     expect(upstream.records).toHaveLength(calls);
   });

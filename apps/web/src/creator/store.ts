@@ -262,6 +262,7 @@ export function createCreatorStore(deps: CreatorDeps) {
   return createStore<CreatorState>()((set, get) => {
     const inFlight = new Set<AbortController>();
     let card: AbortController | undefined;
+    let cardKey: string;
     /** Bumped by every Keep and every drop, so a save answered late changes nothing. */
     let keeps = 0;
 
@@ -300,6 +301,7 @@ export function createCreatorStore(deps: CreatorDeps) {
       try {
         const events = await deps.streamCard(
           {
+            cacheKey: cardKey,
             kind: run.kind,
             description,
             model: run.model,
@@ -319,11 +321,20 @@ export function createCreatorStore(deps: CreatorDeps) {
             );
           } else if (event.type === "thinking") {
             if (get().card?.thinking === false) patchCard({ thinking: true });
+          } else if (event.type === "reset") {
+            patchCard({ answer: "", thinking: false });
           } else if (event.type === "retry") {
             // The first draft is dropped; the second one's text follows.
             patchCard({ answer: "", thinking: false, retried: true });
           } else if (event.type === "error") {
-            patchCard({ status: "failed", failure: event.code });
+            patchCard({
+              status: "failed",
+              failure: event.code,
+              ...(event.code === "filtered" || event.code === "upstream_refused"
+                ? { answer: "", thinking: false }
+                : {}),
+            });
+            return;
           } else if (event.validation.ok) {
             patchCard({ status: "complete", tokens: event.tokens });
             get().requestArt();
@@ -446,6 +457,7 @@ export function createCreatorStore(deps: CreatorDeps) {
       create: (model, reasoning, personaId) => {
         const { kind, description, card: run, artComposition, artLook } = get();
         if (kind === null || description.trim() === "" || run !== null) return;
+        cardKey = crypto.randomUUID();
         set({
           stage: "card",
           card: { kind, model, reasoning, personaId, ...writingRun() },

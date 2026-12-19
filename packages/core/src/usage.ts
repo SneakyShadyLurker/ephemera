@@ -8,6 +8,7 @@ const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const callUsageSchema = z.strictObject({
   inputTokens: count.exactOptional(),
   cachedTokens: count.exactOptional(),
+  cacheWriteTokens: count.exactOptional(),
   outputTokens: count.exactOptional(),
   reasoningTokens: count.exactOptional(),
 });
@@ -16,6 +17,12 @@ export type CallUsage = z.infer<typeof callUsageSchema>;
 const callPurposeSchema = z.enum([
   "narration",
   "scene.prompt",
+  "creator.card",
+  "creator.classify",
+  "creator.brainstorm",
+  "creator.imageCard",
+  "creator.art",
+  "rework",
   "cast.update",
   "cast.sheet",
   "memory.remember",
@@ -43,6 +50,10 @@ export const callRecordSchema = z.strictObject({
     ])
     .exactOptional(),
   durationMs: count.exactOptional(),
+  httpAttempts: count.exactOptional(),
+  firstTextMs: count.exactOptional(),
+  requestedMaxTokens: count.exactOptional(),
+  sentMaxTokens: count.exactOptional(),
   usage: callUsageSchema,
 });
 export type CallRecord = z.infer<typeof callRecordSchema>;

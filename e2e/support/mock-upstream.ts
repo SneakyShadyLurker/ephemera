@@ -700,8 +700,8 @@ Bun.serve({
     const finishFixture = /\[e2e-finish:(length|filter|reasoning|blocked)\]/.exec(lastUser)?.[1];
     if (model === "mock-fast" && finishFixture !== undefined) {
       const continuing = instruction === DEFAULT_PROMPT_ACTIONS.continue;
-      const previous = messages.findLast((message) => message.role === "assistant")?.content;
-      const finished = continuing && previous?.includes("First continuation.");
+      // The first Continue exhausts its five local retries. A manual retry succeeds.
+      const finished = continuing && records.filter((one) => one.input === lastUser).length > 7;
       const empty = !continuing && ["reasoning", "blocked"].includes(finishFixture);
       return completionResponse(
         {

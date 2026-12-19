@@ -1,8 +1,8 @@
 import {
   answerRoom,
-  type CallPurpose,
   type CallSettings,
   creatorOutputTokens,
+  MEMORY_LIMITS,
   type ReasoningEffort,
   repairObject,
   type UpstreamFailure,
@@ -12,6 +12,7 @@ import type { z } from "zod";
 import type { Catalog } from "./catalog.ts";
 import { calibrate } from "./generation.ts";
 import type { Logger } from "./log.ts";
+import { type ObjectCallEvent, objectFormat } from "./object-format.ts";
 import type { UserInstance } from "./persistence/store.ts";
 import { countMessage, PRIMING } from "./tokens.ts";
 import {
@@ -33,6 +34,7 @@ import { type CallRecorder, reportedUsage } from "./usage.ts";
 /** A model call's target: the model, its window and output, the calibration and the cache key. */
 export interface ObjectCallTarget {
   model: string;
+  structuredOutput?: "schema" | "json" | "text";
   window: number;
   /** The most an answer may ask for: the model's output limit, when lower (`creatorOutputTokens`). */
   maxOutput: number;
@@ -66,6 +68,9 @@ export async function objectCallTarget(
     call: {
       model,
       window: resolved.window.tokens,
+      ...(resolved.info?.structuredOutput === undefined
+        ? {}
+        : { structuredOutput: resolved.info.structuredOutput }),
       maxOutput: creatorOutputTokens(resolved.info),
       ratio: user.calibration.get(model) ?? 1,
       // An effort the model does not offer goes as the nearest lower one it offers, else its default.
@@ -75,9 +80,6 @@ export async function objectCallTarget(
     },
   };
 }
-
-/** The events an object call logs under, each caller's own: every call purpose but the streamed ones. */
-type ObjectCallEvent = Exclude<CallPurpose, "narration" | "scene.prompt">;
 
 /** Why a call gave no object: the request ended, the provider stayed busy or signed out, or the caller's failure. */
 type ObjectCallRefused<F extends string> = {
@@ -99,37 +101,40 @@ export const helperInputTokens = (texts: readonly string[]): number =>
     0,
   );
 
-/**
- * The answer's room in `window` after `texts` as a call's messages, plus
- * `extraTokens` (an image's share), calibrated by `ratio` (`answerRoom`):
- * null when the prompt leaves too little. Every model call's fit rule.
- */
-export const promptRoom = (
-  window: number,
-  ratio: number,
+// A short opening, a chapter and a sheet need less room than a full notebook.
+// Include the schema on every attempt, including the correction conversation.
+const budgets = {
+  "memory.opening": { reserve: MEMORY_LIMITS.openingReserve, cap: 4096 },
+  "memory.chapter": { reserve: MEMORY_LIMITS.chapterReserve, cap: 16384 },
+  "cast.sheet": { reserve: MEMORY_LIMITS.sheetReserve, cap: 32768 },
+};
+export function roomFor(
+  call: ObjectCallTarget,
   texts: readonly string[],
-  extraTokens = 0,
-): number | null => answerRoom(window, (helperInputTokens(texts) + extraTokens) * ratio);
-
-/** The answer's room in the target's window after `texts` (`promptRoom`), at most its output. */
-export function roomFor(call: ObjectCallTarget, texts: readonly string[]): number | null {
-  const room = promptRoom(call.window, call.ratio, texts);
-  return room === null ? null : Math.min(room, call.maxOutput);
+  event: ObjectCallEvent = "memory.remember",
+): number | null {
+  const budget =
+    event === "memory.remember" || event === "cast.update"
+      ? { reserve: MEMORY_LIMITS.replyReserve, cap: call.maxOutput }
+      : budgets[event];
+  const estimate = (helperInputTokens(texts) + objectFormat(call, event).tokens) * call.ratio;
+  const room = answerRoom(call.window, estimate, budget.reserve);
+  return room === null ? null : Math.min(room, call.maxOutput, budget.cap);
 }
 
 /**
  * An object call over the configured upstream, logging to `log`.
  *
  * One bounded model call for a JSON object, read from the answer's text:
- * no `response_format` is sent, since some providers refuse any, and the
- * instructions describe the object. The answer is repaired once (stray
+ * the wire format helps on capable endpoints, and local validation always
+ * decides what can be stored. The answer is repaired once (stray
  * text, a draft before it, past a bound: `repairObject`, `clamp`); one
  * that still does not parse or validate, or that the answer's room cut
  * short, is asked for once more. A valid first answer that `correct` finds
  * past a bound is asked for once more with that correction, when the
  * window holds it, and kept should the second answer be unusable or its
- * call fail. A failed call is not repeated here: the AI SDK's retries
- * (upstream.ts) already waited out what a retry could fix. The caller
+ * call fail. Only explicit refusals may replay here, with one endpoint
+ * budget shared by the first call and any correction. The caller
  * fitted the input to the window, and the answer gets `room`. A call that
  * gives no object answers the caller's `failure`. The value comes with the
  * AI SDK's usage of the call that gave it.
@@ -157,7 +162,21 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
     let room = options.room;
     /** A valid first answer past a bound, while its correction is asked for. */
     let kept: { value: T; usage: LanguageModelUsage } | undefined;
-    for (const attempt of [1, 2]) {
+    const retryRefusal = upstream.refusalBudget(model);
+    const settings = upstream.settings(call.settings, call.cacheKey);
+    const { format, tokens } = objectFormat(call, event);
+    const providerOptions =
+      format === undefined
+        ? {}
+        : {
+            providerOptions: {
+              ...settings.providerOptions,
+              upstream: { ...settings.providerOptions?.upstream, response_format: format },
+            },
+          };
+    let correctionSent = false;
+    for (let attempt = 1; ; attempt++) {
+      if (signal.aborted) return { ok: false, error: "aborted" };
       const started = performance.now();
       const durationMs = () => Math.round(performance.now() - started);
       let result: Awaited<ReturnType<typeof generateText>>;
@@ -173,7 +192,8 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
           instructions: options.instructions,
           messages,
           maxOutputTokens: room,
-          ...upstream.settings(call.settings, call.cacheKey),
+          ...settings,
+          ...providerOptions,
           // Ends the call, retries' waits included, when the request ends.
           abortSignal: signal,
         });
@@ -187,22 +207,50 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
           { event: `${event}.error`, model, durationMs: durationMs(), attempt },
           error,
         );
+        if (failed.refused && retryRefusal()) continue;
         // A correction that failed leaves the first answer, as an unusable one does.
         if (kept !== undefined) return { ok: true, ...kept };
         return failed.upstream === undefined
           ? { ok: false, error: failure }
           : { ok: false, error: failed.upstream, ...waitOf(failed) };
       }
+      if (signal.aborted) return { ok: false, error: "aborted" };
       const { finishReason, text, usage } = result;
+      if (finishReason === "content-filter") {
+        log.warn({
+          event: `${event}.error`,
+          model,
+          durationMs: durationMs(),
+          finishReason,
+          attempt,
+        });
+        if (retryRefusal()) continue;
+        return kept === undefined
+          ? { ok: false, error: "upstream_refused" }
+          : { ok: true, ...kept };
+      }
+      // An interrupted completion cannot certify an object, even if a draft parses.
+      if (finishReason !== "stop" && finishReason !== "length") {
+        log.error({
+          event: `${event}.error`,
+          model,
+          durationMs: durationMs(),
+          finishReason,
+          attempt,
+          errorClass: "IncompleteAnswer",
+        });
+        break;
+      }
       const promptTexts = (...extra: string[]) => [
         options.instructions,
         ...messages.map((message) => (typeof message.content === "string" ? message.content : "")),
         ...extra,
       ];
       const retryWith = (correction: string): boolean => {
-        const next = roomFor(call, promptTexts(text, correction));
+        const next = roomFor(call, promptTexts(text, correction), event);
         if (next === null) return false;
         room = next;
+        correctionSent = true;
         messages = [
           ...messages,
           { role: "assistant", content: text },
@@ -214,7 +262,7 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
         calibrate(
           call.calibration,
           model,
-          helperInputTokens(promptTexts()),
+          helperInputTokens(promptTexts()) + tokens,
           reportedUsage(usage).inputTokens,
         );
       }
@@ -222,7 +270,7 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
       const truncated = finishReason === "length";
       const value = truncated ? undefined : repairObject(text, options.schema, options.clamp);
       if (value !== undefined) {
-        const correction = attempt === 1 ? (options.correct?.(value) ?? null) : null;
+        const correction = !correctionSent ? (options.correct?.(value) ?? null) : null;
         if (correction === null || !retryWith(correction)) {
           log.info({ event, model, durationMs: durationMs(), finishReason, attempt });
           return { ok: true, value, usage };
@@ -246,11 +294,10 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
         finishReason,
         attempt,
       });
-      if (attempt === 1) {
-        const correction =
-          "Return the complete valid JSON object requested above, without surrounding prose. The previous answer was unusable or cut short.";
-        if (!retryWith(correction)) break;
-      }
+      if (correctionSent) break;
+      const correction =
+        "Return the complete valid JSON object requested above, without surrounding prose. The previous answer was unusable or cut short.";
+      if (!retryWith(correction)) break;
     }
     return kept === undefined ? { ok: false, error: failure } : { ok: true, ...kept };
   };
