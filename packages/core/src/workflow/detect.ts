@@ -96,6 +96,7 @@ function familyOf(graph: WorkflowGraph): ArtFamily {
   if (names.some((name) => /krea/i.test(name))) return "krea2";
   if (names.some((name) => /moss/i.test(name))) return "moss";
   if (names.some((name) => /minimax[-_.\s]*h3(?![0-9])/i.test(name))) return "h3";
+  if (names.some((name) => /ideogram[-_.\s]*4(?![0-9])/i.test(name))) return "ideogram";
   return "general";
 }
 

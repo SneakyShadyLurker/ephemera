@@ -784,7 +784,7 @@ describe("creator requests and events", () => {
         SUBJECT_DIPTYCH_METAPROMPTS[model],
       ]) {
         expect(prompt).toContain(
-          "The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the plain-text answer and the rules on how the prompt is worded stay as they are.",
+          `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${model === "ideogram" ? "JSON" : "plain-text"} answer and the rules on how the prompt is worded stay as they are.`,
         );
       }
       // A scene picture has no direction.

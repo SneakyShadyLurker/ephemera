@@ -109,6 +109,7 @@ export const FAMILY_HELP: Record<ArtFamily, string> = {
   krea2: "Krea 2 prompts are written for Krea 2 models.",
   moss: "MOSS prompts are written for MOSS Image models.",
   h3: "MiniMax H3 prompts are written for MiniMax H3 Image models.",
+  ideogram: "Ideogram 4.6 uses a JSON caption for the subjects, setting and style.",
 };
 
 const WORDS = ["no", "one", "two", "three"] as const;

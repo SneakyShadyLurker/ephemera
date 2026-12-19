@@ -6,7 +6,7 @@ export const artFamilySchema = z.enum(ART_FAMILIES);
 
 /*
  * The family a workflow file's id names: its first hyphen-separated word when
- * that is "krea2", "moss" or "h3", so "krea2-gonzalomo" runs Krea 2, and
+ * that is a known family, so "krea2-gonzalomo" runs Krea 2, and
  * General for any other first word.
  */
 export function fileFamilyOf(id: string): ArtFamily {
@@ -23,7 +23,8 @@ export type ArtSurface = "cover" | "scene";
  * picture to the portrait size. MiniMax H3 Image is made for about 4 to 20
  * megapixels: covers paint at about eight, 2304 x 3456, and scene pictures at
  * about four, 1664 x 2496, which is also the size its reference pictures
- * render cleanly at (both 2:3, every edge a multiple of 32). Every other
+ * render cleanly at (both 2:3, every edge a multiple of 32). Ideogram
+ * renders both at the same four-megapixel size. Every other
  * family renders at the portrait size itself for either use.
  */
 export function renderSizeOf(
@@ -33,6 +34,7 @@ export function renderSizeOf(
   readonly width: number;
   readonly height: number;
 } {
-  if (family !== "h3") return { width: CREATOR_ART.width, height: CREATOR_ART.height };
-  return surface === "cover" ? { width: 2304, height: 3456 } : { width: 1664, height: 2496 };
+  if (family === "h3" && surface === "cover") return { width: 2304, height: 3456 };
+  if (family === "h3" || family === "ideogram") return { width: 1664, height: 2496 };
+  return { width: CREATOR_ART.width, height: CREATOR_ART.height };
 }

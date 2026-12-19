@@ -38,6 +38,7 @@ export {
   ART_METAPROMPTS,
   type ArtFamily,
   artMetaprompt,
+  artWorkflowPrompts,
   BRAINSTORM_CLASSIFY_PROMPT,
   BRAINSTORM_PROMPTS,
   BRAINSTORM_UNITS,

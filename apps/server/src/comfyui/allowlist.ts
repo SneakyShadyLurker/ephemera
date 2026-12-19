@@ -216,6 +216,8 @@ export const CURATED_NODE_CLASSES: ReadonlySet<string> = new Set([
   "FluxKontextImageScale",
   "Flux2Scheduler",
   "FluxKVCache",
+  // Ideogram's resolution-dependent noise schedule.
+  "Ideogram4Scheduler",
   // comfy_extras/nodes_sd3.py
   "EmptySD3LatentImage",
   "TripleCLIPLoader",

@@ -1,3 +1,4 @@
+import { ideogramFormat, ideogramPrompts } from "./ideogram.ts";
 import { ART_LOOKS } from "./looks.ts";
 import type { CreatorArtComposition, CreatorKind } from "./schema.ts";
 
@@ -162,10 +163,10 @@ Write your answer as these sections, each wrapped in a tag of the same name, in 
 
 /*
  * The image-model families a workflow belongs to, each with its own art
- * metaprompt wording: Krea 2, MOSS Image, MiniMax H3 Image, and General for
+ * metaprompt wording: Krea 2, MOSS Image, MiniMax H3 Image, Ideogram and General for
  * any other model.
  */
-export const ART_FAMILIES = ["krea2", "moss", "h3", "general"] as const;
+export const ART_FAMILIES = ["krea2", "moss", "h3", "ideogram", "general"] as const;
 export type ArtFamily = (typeof ART_FAMILIES)[number];
 
 /* The most words a prompt may run to, by what it paints. */
@@ -216,8 +217,11 @@ const SKIN_BY_TONE = `Describe skin only by its tone, natural and true to life, 
  * A cover's steps and rules give way to the owner's direction, as its note in
  * the message says (creator/message.ts), all but what stays fixed there.
  */
-const DIRECTION_RULE =
-  "The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the plain-text answer and the rules on how the prompt is worded stay as they are.";
+export const artAnswer = (family?: ArtFamily) =>
+  family === "ideogram" ? "JSON answer" : "plain-text answer";
+
+const DIRECTION_RULE = (w: ArtWords) =>
+  `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${artAnswer(w.id)} and the rules on how the prompt is worded stay as they are.`;
 
 /* A scene shows the moment as the chat leaves it, crying or sweating included. */
 const SCENE_LIQUIDS =
@@ -314,6 +318,18 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     form: (title) =>
       ` MiniMax H3 reads the kind of image first, so open the paragraph by naming the kind of image and its subject, as in "An amateur snapshot of one person" or "A movie poster of three people", then keep the order above and give the look's remaining words where its step comes. Within one frame or panel, keep left and right, the way each body faces the camera and what each hand touches or rests on the same wherever the paragraph returns to them. MiniMax H3 renders the word "athletic" as visible muscle definition, so write that word only for a subject the notes make visibly muscular, and name every other build in plain words, such as slim with a narrow waist. It has no negative prompt and takes exclusions as one plain closing sentence, the one place where the prompt says what is absent, so end the paragraph with ${title ? `"No lettering other than the title and no additional people appear.", or with "No lettering or additional people appear." when the notes give no Title.` : `"No lettering or additional people appear."`}`,
   },
+  ideogram: {
+    id: "ideogram",
+    model: "Ideogram 4.6",
+    imageModel: "the Ideogram 4.6 image model",
+    photo: "photograph",
+    vulva: "vulva",
+    vulvaShapes: "full outer labia, closed outer labia or visible inner labia",
+    ass: "buttocks",
+    skin: SKIN_BY_TONE,
+    words: SHARED_WORDS,
+    form: () => "",
+  },
   /* Any other image model: plain anatomical words and no model-specific rule. */
   general: {
     id: "general",
@@ -368,7 +384,7 @@ const NAMES_RULE = (w: ArtWords, title = false) =>
  * scenario cover letters its title, quoted as given, like a movie poster.
  */
 const FORM_RULE = (w: ArtWords, title = false) =>
-  `Write the prompt in English, whatever language the notes use. State what is present, never what is absent. No lists of tags, no quality words such as "masterpiece" or "ultra detailed", no prompt weighting syntax, no words for grain or noise, no lettering or captions in the image${title ? " but the title" : ""}. In the text you write, never use colons, semicolons or em dashes${title ? ", except inside the quoted title" : ""}.${w.form(title)}`;
+  `Write the prompt in English, whatever language the notes use. State what is present, never what is absent. No lists of tags, no quality words such as "masterpiece" or "ultra detailed", no prompt weighting syntax, no words for grain or noise, no lettering or captions in the image${title ? " but the title" : ""}. In the ${w.id === "ideogram" ? "prose fields" : "text you write"}, never use colons, semicolons or em dashes${title ? ", except inside the quoted title" : ""}.${w.form(title)}`;
 
 /* What both character art metaprompts take from the notes, and the place, light and look. */
 const CHARACTER_SOURCE = (w: ArtWords) =>
@@ -426,9 +442,9 @@ const CHARACTER_LOOKS_AND_RULES = (
   src = "the notes",
 ) => `${LOOKS(w, surface)}
 
-Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface === "scene", surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w)}${surface === "scene" ? "" : ` ${DIRECTION_RULE}`}
+Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface === "scene", surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w)}${surface === "scene" ? "" : ` ${DIRECTION_RULE(w)}`}
 
-Return only the prompt as plain text.`;
+${w.id === "ideogram" ? ideogramFormat(surface === "diptych" ? "diptych" : "photo") : "Return only the prompt as plain text."}`;
 
 /* The light and the look of steps 4 and 5, then the rules. */
 const CHARACTER_LIGHT_AND_RULES = (
@@ -470,6 +486,11 @@ const PERSONALITY_POSE = (source = "the notes give her") =>
 const POSE_WORDS =
   "then the pose that trait gives her, in concrete words: where she is in the place and the part of it she stands, leans, sits, kneels or lies on or against, her stance and where her weight sits, her head, her arms and her hands.";
 
+const describePicture = (w: ArtWords, image: string, limit: string) =>
+  w.id === "ideogram"
+    ? `Plan the picture using these steps. Write a structured caption, ${limit}, in the JSON format below:`
+    : `Write one cohesive paragraph of plain natural language${image ? ` describing the finished ${image}` : ""}, ${limit}, in this order:`;
+
 /* A Subject's regular cover shows one person in one frame. */
 const SUBJECT_ART_PROMPT = (
   w: ArtWords,
@@ -477,7 +498,7 @@ const SUBJECT_ART_PROMPT = (
 
 ${CHARACTER_SOURCE(w)} ${PERSONALITY_POSE()} ${STATE_RULE(w)}
 
-Write one cohesive paragraph of plain natural language describing the finished ${w.photo}, at most ${w.words.cover} words, in this order:
+${describePicture(w, w.photo, `at most ${w.words.cover} words`)}
 1. The subject and framing. One subject in a full-length portrait, fully in the frame from head to feet, her face clearly visible, looking at or just past the camera.
 2. The subject in four or five sentences: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, an expression that shows her temperament, ${POSE_WORDS} Then clothing and body. ${FRONT_EXPOSURE(w)} Mention distinctive visible features such as tattoos, piercings or jewellery.
 ${CHARACTER_SCENE(w, "", "cover")}`;
@@ -494,7 +515,7 @@ const SUBJECT_DIPTYCH_ART_PROMPT = (
 
 The cover shows the subject as you could meet her in everyday life, in a private moment caught by someone she knows: relaxed, unposed and believable. Use only what the notes say about her looks and temperament, and only what a ${w.photo} can show. Leave out her job, her story and the rest of her life: no uniform or work clothes, no tools, devices, pets or other props, no voice, scent or sexual experience, and no invented features, people or text. ${NAMES_RULE(w)} ${STATE_RULE(w)}
 
-Write one cohesive paragraph of plain natural language describing the finished diptych, at most ${w.words.diptych} words, in this order:
+${describePicture(w, "diptych", `at most ${w.words.diptych} words`)}
 1. The diptych and framing. Two tall vertical panels of equal width side by side, divided by a thin straight seam, her whole body in each, head to feet. In the left panel she faces the camera, her face clearly visible, looking at or just past the camera. In the right panel she has turned around, her back to the camera, and looks back over her shoulder toward it.
 2. The subject in three or four sentences: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, and an expression that shows her temperament. Mention tattoos and piercings only where the notes give them.
 3. Her clothing. Whatever the reason she is undressed, such as changing, just out of the shower or getting ready for bed, she wears at most two garments in her everyday style, their cut, colour and material named, open, pulled down or slipping off so that her breasts, ${w.vulva} and ${w.ass} are bare: her breasts and ${w.vulva} in full view in the left panel, her ${w.ass} in full view in the right panel. Say where each garment ends up. Below the waist she wears nothing, or one garment pushed all the way down around her ankles. A garment that opens at the front hangs off her shoulders or arms, and nothing she wears covers her ${w.ass} from behind. Describe her nipples and areolas, and her pubic hair as the notes give it, such as shaved, trimmed or natural, and its colour.
@@ -511,7 +532,7 @@ const GROUP_ART_PROMPT = (
 
 ${CHARACTER_SOURCE(w)} ${PERSONALITY_POSE()} ${STATE_RULE(w)}
 
-Write one cohesive paragraph of plain natural language describing the finished ${w.photo}, at most ${w.words.pair} words for two subjects and ${w.words.trio} for three, in this order:
+${describePicture(w, w.photo, `at most ${w.words.pair} words for two subjects and ${w.words.trio} for three`)}
 1. The subjects and framing: a full-length or knee-up group photo with each subject anchored "on the left", "in the centre" or "on the right", side by side with space between them so that no body hides another. Every face is clearly visible, looking at or just past the camera, and every subject is fully in the frame, head to feet for a full-length photo, head to knees for a knee-up photo.
 2. Each subject in four or five sentences, finishing one before starting the next: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, an expression that shows her temperament, ${POSE_WORDS} Then clothing and body. ${FRONT_EXPOSURE(w)} Mention distinctive visible features such as tattoos, piercings or jewellery.
 ${CHARACTER_SCENE(w, "", "group")}`;
@@ -529,7 +550,7 @@ Use only what the notes establish about the world and its people, and only what 
 
 The poster shows three subjects. Where the owner's direction asks for another number of subjects, from one up, show that number instead.
 
-Write one cohesive paragraph of plain natural language, at most ${w.words.poster} words plus ${w.words.posterEach} for each subject, ${w.words.poster + 3 * w.words.posterEach} for three, in this order:
+${describePicture(w, "", `at most ${w.words.poster} words plus ${w.words.posterEach} for each subject, ${w.words.poster + 3 * w.words.posterEach} for three`)}
 1. The subjects and framing: the unnamed subjects of this world, each a kind of person its People describe or would plausibly hold, such as a dockside smuggler or a temple novice, looking and dressed as the People give, each anchored "on the left", "in the centre" or "on the right", and with more than three also in front or behind, with space between them so that no body hides another, and where each is in relation to the others and the place. Every face is clearly visible, looking at or just past the camera, and every subject is fully in the frame.
 2. Each subject in four or five sentences, finishing one before starting the next: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, an expression that shows her temperament, ${POSE_WORDS} Then clothing and body. ${FRONT_EXPOSURE(w)} Mention distinctive visible features such as tattoos, piercings or jewellery.
 3. The place and time of day the Location names, and nowhere else, in one short phrase, the only words in the prompt about the place besides where step 2 puts each subject. Without a Location, or for the place or time it leaves out, use where the premise begins.
@@ -537,9 +558,9 @@ Write one cohesive paragraph of plain natural language, at most ${w.words.poster
 5. The look: cinematic and dramatic, the subjects sharp, as a film still of the era the notes set the story in. For a story set in the 1950s to the 1990s, the colour, contrast and period details of a film of that decade, named as in 1970s. For a story set in any era before the 1950s, a black and white film still of that era. Otherwise a present-day film.
 6. The title: the Title from the notes, written exactly as given inside quotation marks, as large movie poster title lettering across the top or the bottom of the image, clear of every face, its typeface style and colour named to fit the genre, mood and era. Without a Title, the image holds no lettering.
 
-Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true)} ${DIRECTION_RULE}
+Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true)} ${DIRECTION_RULE(w)}
 
-Return only the prompt as plain text.`;
+${w.id === "ideogram" ? ideogramFormat("poster") : "Return only the prompt as plain text."}`;
 
 /** System prompt for writing a card, by kind. */
 export const CARD_SYSTEM_PROMPTS: Readonly<Record<CreatorKind, string>> = {
@@ -634,6 +655,7 @@ export const ART_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<Creator
   krea2: artMetaprompts(ART_WORDS.krea2),
   moss: artMetaprompts(ART_WORDS.moss),
   h3: artMetaprompts(ART_WORDS.h3),
+  ideogram: artMetaprompts(ART_WORDS.ideogram),
   general: artMetaprompts(ART_WORDS.general),
 };
 
@@ -642,6 +664,7 @@ export const SUBJECT_DIPTYCH_METAPROMPTS: Readonly<Record<ArtFamily, string>> = 
   krea2: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.krea2),
   moss: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.moss),
   h3: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.h3),
+  ideogram: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.ideogram),
   general: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.general),
 };
 
@@ -753,7 +776,7 @@ const SCENE_ART_PROMPT = (w: ArtWords, kind: CreatorKind) => {
 
 ${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression, eyes and clothing as the latest turns leave them. Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits the moment. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose. ${SCENE_LOOKS(c)} ${c.frame} The excerpt names people; describe ${c.them} and never write a name.
 
-${kind === "subject" ? "Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears now.\n\n" : ""}Write one cohesive paragraph of plain natural language describing the finished ${w.photo}, ${c.words(w.words)}, in this order:
+${kind === "subject" ? "Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears now.\n\n" : ""}${describePicture(w, w.photo, c.words(w.words))}
 1. ${c.framing}
 2. ${c.person}: age, ethnicity and phenotype, figure, skin, face and hair as they look now. Then exactly what they are doing and how they hold themselves now: their position in the place, their posture, the head, the arms and the hands. Then the face as it is now: the expression the latest turns give, the eyes (open, closed or half-lidded, where they look, tears, a stare or a glance) and the mouth. Then the clothing as it is now: each garment the excerpt leaves on, off, open, undone or moved, with its final position named; where the excerpt has not touched the clothing, the notes' usual style. Covered, the figure is what the clothing makes of it, over ${c.fromCard ? "the portrait and the notes" : "the notes"}: a binder flattens the chest, a minimiser or sports bra makes it smaller and flatter, a padded or push-up bra makes it larger, higher and fuller, a corset or shapewear smooths and narrows the waist, so the breasts' size word names the size the clothing gives them, not the cup size, and their true size and shape show only where the excerpt bares them. Where the excerpt leaves the body bare, name what shows in plain words: the breasts and nipples, the ${w.vulva} with its pubic hair and its shape, such as ${w.vulvaShapes}, and the ${w.ass}; nothing is bare that the excerpt does not bare. Mention distinctive visible features such as tattoos, piercings or jewellery.
 3. The place and time of day the excerpt leaves ${c.them} in, in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day; when the excerpt gives none, the notes' Location or background.
@@ -772,6 +795,7 @@ export const SCENE_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<Creat
     krea2: sceneMetaprompts(ART_WORDS.krea2),
     moss: sceneMetaprompts(ART_WORDS.moss),
     h3: sceneMetaprompts(ART_WORDS.h3),
+    ideogram: sceneMetaprompts(ART_WORDS.ideogram),
     general: sceneMetaprompts(ART_WORDS.general),
   };
 
@@ -793,11 +817,31 @@ const H3_SCENE_REFERENCE: Readonly<Record<"subject" | "group", string>> = {
 };
 
 /**
- * The image prompt a workflow's reference graph runs with a character's
- * portrait as its picture: for MiniMax H3 Image the written prompt behind the
- * sentences that bind it to <Picture 1>, for every other family the prompt as
- * written. A Scenario has no portrait of its people and no reference.
+ * The reference prompt for prose families. A Scenario has no portrait
+ * of its people and no reference.
  */
-export function sceneReferencePrompt(family: ArtFamily, kind: CreatorKind, prompt: string): string {
+export function sceneReferencePrompt(
+  family: Exclude<ArtFamily, "ideogram">,
+  kind: CreatorKind,
+  prompt: string,
+): string {
   return family === "h3" && kind !== "scenario" ? `${H3_SCENE_REFERENCE[kind]} ${prompt}` : prompt;
+}
+
+/** Always keep a standalone prompt for a worker that cannot use the reference. */
+export function artWorkflowPrompts(
+  family: ArtFamily,
+  kind: CreatorKind,
+  surface: "cover" | "scene",
+  prompt: string,
+  hasReference: boolean,
+) {
+  const reference = hasReference && surface === "scene" && kind !== "scenario";
+  if (family === "ideogram") {
+    const poster = surface === "cover" && kind === "scenario";
+    return ideogramPrompts(prompt, reference ? "reference" : poster ? "poster" : "photo");
+  }
+  return reference
+    ? { prompt, referencePrompt: sceneReferencePrompt(family, kind, prompt) }
+    : { prompt };
 }

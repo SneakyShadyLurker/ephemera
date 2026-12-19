@@ -13,7 +13,7 @@ import {
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { detectionPortrait, faceReference } from "../src/comfyui/face.ts";
-import type { WorkflowGraph } from "../src/comfyui/workflow.ts";
+import { createWorkflowRegistry, type WorkflowGraph } from "../src/comfyui/workflow.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { toPortrait, toSceneReference } from "../src/images.ts";
 import { type FakeComfyuiOptions, fakeComfyui, fakePng, UPSTREAM_SECRET } from "./fake-comfyui.ts";
@@ -25,7 +25,12 @@ import {
 } from "./fake-upstream.ts";
 import { postJson, TEST_USER, testApp } from "./helpers.ts";
 import { imageMetadata } from "./image-fixtures.ts";
-import { storeUserWorkflow, TEST_WORKFLOWS, userGraph } from "./test-workflows.ts";
+import {
+  publicWorkflowFiles,
+  storeUserWorkflow,
+  TEST_WORKFLOWS,
+  userGraph,
+} from "./test-workflows.ts";
 import { until } from "./vitest-helpers.ts";
 
 const COMFY = "https://comfy.test:8188";
@@ -65,7 +70,7 @@ async function setup(options: Setup = {}) {
     {
       fetch,
       comfyuiSocket: comfy.socket,
-      workflows: TEST_WORKFLOWS,
+      workflows: options.comfy?.workflows ?? TEST_WORKFLOWS,
     },
     { sceneReference: options.detect ? "sam3" : "classic" },
   );
@@ -145,6 +150,58 @@ function expectContentFree(lines: string[], extra: string[] = []) {
 }
 
 describe("POST /api/scene", () => {
+  it.each(["reference", "tiny", "missing", "plain"] as const)(
+    "sends the Ideogram edit only to the reference graph (%s)",
+    async (path) => {
+      // Reuse a pair of graphs the fake already knows, with a different prompt family.
+      const workflows = createWorkflowRegistry({
+        files: publicWorkflowFiles().map(({ file, source }) => ({
+          file: file.replace("krea2-gonzalomo", "ideogram-example"),
+          source,
+        })),
+        defaultWorkflow: "ideogram-example",
+      });
+      const prompt = JSON.stringify({
+        high_level_description: IMAGE_PROMPT,
+        style_description: {
+          aesthetics: "quiet",
+          lighting: "lamplight",
+          photo: "snapshot",
+          medium: "photograph",
+        },
+        compositional_deconstruction: {
+          background: "A cabin.",
+          elements: [{ type: "obj", desc: "A keeper by the lamp." }],
+        },
+      });
+      const { app, upstream, comfy, characterId, stores, lines } = await setup({
+        upstream: { chunks: [prompt] },
+        comfy: {
+          workflows,
+          mode: path === "plain" ? "plain" : "private",
+          missingNodes: path === "missing" ? ["TextEncodeKrea2OstrisEdit"] : [],
+        },
+      });
+      if (path !== "tiny")
+        stores.characters.setPortrait(characterId, await toPortrait(fakePng(512, 768)));
+      const events = await sceneEvents(
+        await app.request(
+          "/api/scene",
+          postJson(request(characterId, { workflow: workflows.defaultWorkflow })),
+        ),
+      );
+      expect(events.at(-1)).toEqual({ type: "done" });
+      expect(sent(upstream).system?.content).toBe(SCENE_METAPROMPTS.ideogram.subject);
+      expect(upstream.records).toHaveLength(1);
+      expect(comfy.state.uploads).toHaveLength(path === "reference" ? 1 : 0);
+      const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+      if (path === "reference")
+        expect(graph?.["8"]?.inputs.prompt).toContain('"instruction_caption"');
+      else expect(graph?.["4"]?.inputs.text).toBe(prompt);
+      await until(() => comfy.clean());
+      expectContentFree(lines);
+    },
+  );
   it("streams binary PNGs with phase controls for the scene's one-image batch", async () => {
     const { app, comfy, characterId } = await setup({
       comfy: { mode: "private", silent: true },

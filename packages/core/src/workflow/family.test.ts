@@ -4,12 +4,13 @@ import { ART_FAMILIES } from "../creator/prompts.ts";
 import { artFamilySchema, fileFamilyOf, renderSizeOf } from "./family.ts";
 
 describe("fileFamilyOf", () => {
-  it("names krea2, moss and h3 by the first word of a workflow id", () => {
+  it("names a family by the first word of a workflow id", () => {
     expect(fileFamilyOf("krea2-x")).toBe("krea2");
     expect(fileFamilyOf("krea2-second")).toBe("krea2");
     expect(fileFamilyOf("moss-x")).toBe("moss");
     expect(fileFamilyOf("moss")).toBe("moss");
     expect(fileFamilyOf("h3-image")).toBe("h3");
+    expect(fileFamilyOf("ideogram-example")).toBe("ideogram");
   });
 
   it("makes every other first word a General workflow", () => {
@@ -28,8 +29,8 @@ describe("fileFamilyOf", () => {
 });
 
 describe("artFamilySchema", () => {
-  it("accepts the four families and nothing else", () => {
-    expect(artFamilySchema.options).toEqual(["krea2", "moss", "h3", "general"]);
+  it("accepts the five families and nothing else", () => {
+    expect(artFamilySchema.options).toEqual(["krea2", "moss", "h3", "ideogram", "general"]);
     expect(artFamilySchema.safeParse("flux").success).toBe(false);
   });
 });
@@ -53,8 +54,14 @@ describe("renderSizeOf", () => {
     expect(renderSizeOf("h3", "scene")).toEqual({ width: 1664, height: 2496 });
   });
 
+  it("renders scaled Ideogram covers and scenes at about four megapixels", () => {
+    for (const surface of ["cover", "scene"] as const) {
+      expect(renderSizeOf("ideogram", surface)).toEqual({ width: 1664, height: 2496 });
+    }
+  });
+
   it("renders every other family at the portrait size for either use", () => {
-    for (const family of ART_FAMILIES.filter((f) => f !== "h3")) {
+    for (const family of ART_FAMILIES.filter((f) => f !== "h3" && f !== "ideogram")) {
       for (const surface of ["cover", "scene"] as const) {
         expect(renderSizeOf(family, surface)).toEqual({
           width: CREATOR_ART.width,

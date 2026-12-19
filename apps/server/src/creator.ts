@@ -964,7 +964,9 @@ export function createCreatorApi(deps: CreatorDeps) {
                         (await characters.portrait(reference.characterId, "full"))?.bytes,
                     }),
                 instructions: artMetaprompt(workflow.family, kind, composition),
-                text: (portrait) => artPrompt(source, direction ?? null, portrait, chosenLook),
+                kind,
+                text: (portrait) =>
+                  artPrompt(source, direction ?? null, portrait, chosenLook, workflow.family),
               };
             },
             send,
