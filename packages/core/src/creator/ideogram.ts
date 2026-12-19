@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readJsonAnswer } from "./json-answer.ts";
 
 /*
  * Ideogram 4.6 dev has separate caption formats for a photograph and an
@@ -130,24 +131,9 @@ function instructionCaption(target: Caption) {
   });
 }
 
-/*
- * The writer's answer as JSON. A writer now and then stops one brace short
- * of closing a long caption, so a second reading supplies that brace; the
- * schema checks whatever parses.
- */
-function read(raw: string): unknown {
-  const text = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw.trim())?.[1] ?? raw.trim();
-  for (const candidate of [text, `${text}}`]) {
-    try {
-      return JSON.parse(candidate);
-    } catch {}
-  }
-  return undefined;
-}
-
 /** A malformed caption fails before either graph sees it. Never return the raw answer in an error. */
 export function ideogramPrompts(raw: string, mode: "photo" | "poster" | "reference") {
-  const parsed = caption.safeParse(read(raw));
+  const parsed = caption.safeParse(readJsonAnswer(raw));
   if (!parsed.success) return null;
   const target = parsed.data;
   const { elements } = target.compositional_deconstruction;

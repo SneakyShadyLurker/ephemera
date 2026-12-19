@@ -4,10 +4,12 @@ import {
   type ArtStreamEvent,
   artMetaprompt,
   artPrompt,
+  type BoxedCover,
   BRAINSTORM_CLASSIFY_PROMPT,
   BRAINSTORM_PROMPTS,
   type BrainstormOption,
   blankCard,
+  boxedCover,
   brainstormRetryPrompt,
   CARD_LIMITS,
   CARD_SYSTEM_PROMPTS,
@@ -68,6 +70,30 @@ const COMFY = "https://comfy.test:8188";
 const DESCRIPTION = "canary-creator-desc-4b1e a placeholder lighthouse keeper";
 const CARD_CANARY = "canary-creator-card-8d2f";
 const IMAGE_PROMPT = "canary-creator-image-prompt-c7a0 a keeper on a placeholder pier at dusk";
+/* What a writer answers on each cover whose people a model places by box: slots, never coordinates. */
+const LAYOUT_ANSWERS: Readonly<Record<BoxedCover, string>> = {
+  group: JSON.stringify({
+    summary: IMAGE_PROMPT,
+    items: [
+      { slot: "left", caption: "A keeper in oilskins." },
+      { slot: "right", caption: "A sailor in blue." },
+    ],
+  }),
+  diptych: JSON.stringify({
+    summary: IMAGE_PROMPT,
+    items: [
+      { slot: "left panel", caption: "A keeper facing the camera." },
+      { slot: "right panel", caption: "The keeper seen from behind." },
+    ],
+  }),
+  poster: JSON.stringify({
+    summary: IMAGE_PROMPT,
+    items: [
+      { slot: "centre", caption: "A keeper in oilskins." },
+      { slot: "top", text: "The Long Pier", caption: "Bold serif lettering in white." },
+    ],
+  }),
+};
 const SOURCE = "canary-creator-source-19e3 tall, placeholder build";
 const UPSTREAM_TEXT = "upstream-error-text-creator-5a7d";
 const NOTES = "canary-image-card-notes-2c8e a placeholder baker at golden hour, 85mm";
@@ -1376,7 +1402,11 @@ describe("POST /api/creator/art", () => {
     "routes $workflow composition $composition into the outbound system prompt for $kind",
     async ({ workflow, kind, composition }) => {
       const model = workflow === "moss-fixture" ? "moss" : "krea2";
-      const { app, upstream, comfy } = setup({ upstream: { chunks: [IMAGE_PROMPT] } });
+      // A cover the model places by box is answered in JSON with slots, any other in prose.
+      const boxed = boxedCover(model, kind, composition);
+      const { app, upstream, comfy } = setup({
+        upstream: { chunks: [boxed === null ? IMAGE_PROMPT : LAYOUT_ANSWERS[boxed]] },
+      });
       const all = await artEvents(
         await app.request(
           "/api/creator/art",
@@ -1713,6 +1743,58 @@ describe("POST /api/creator/art with a reference portrait", () => {
 });
 
 describe("the art's workflow", () => {
+  it("turns a MOSS cover's slots into the model's layout prompt and stops an answer that breaks them before dispatch", async () => {
+    for (const valid of [true, false]) {
+      const { app, upstream, lines, comfy } = setup({
+        upstream: { chunks: [valid ? LAYOUT_ANSWERS.group : IMAGE_PROMPT] },
+      });
+      const events = await artEvents(
+        await app.request(
+          "/api/creator/art",
+          postJson({
+            ...artRequest,
+            kind: "group",
+            workflow: "moss-fixture",
+            direction: "At dawn",
+          }),
+        ),
+      );
+      expect(upstream.records[0]?.body).toMatchObject({
+        messages: [
+          { role: "system", content: ART_METAPROMPTS.moss.group },
+          { role: "user", content: expect.stringContaining("the JSON answer") },
+        ],
+      });
+      if (valid) {
+        expect(events.at(-1)).toEqual({ type: "done" });
+        const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+        // The slots became boxes in pixels from the centre of the canvas the graph renders.
+        expect(JSON.parse(String(graph?.["4"]?.inputs.text))).toEqual({
+          summary: { caption: IMAGE_PROMPT },
+          items: [
+            { label: "character", caption: "A keeper in oilskins.", bbox: [-707, -451, 707, -30] },
+            { label: "character", caption: "A sailor in blue.", bbox: [-707, 30, 707, 451] },
+          ],
+          bbox_coord_space: "abs_centralized",
+          bbox_format: "yxyx",
+        });
+        expect(graph?.["6"]?.inputs).toMatchObject({ width: 1024, height: 1536 });
+      } else {
+        expect(events.at(-1)).toEqual({ type: "error", code: "upstream" });
+        expect(comfy.state.prompts.size).toBe(0);
+        expect(
+          lines.some(
+            (line) =>
+              line.includes('"event":"creator.art.error"') &&
+              line.includes('"errorClass":"InvalidImagePrompt"'),
+          ),
+        ).toBe(true);
+      }
+      await until(() => comfy.clean());
+      expectContentFree(lines, [IMAGE_PROMPT, "A keeper in oilskins."]);
+    }
+  });
+
   it("normalizes the Ideogram caption for an imported workflow and stops malformed answers before dispatch", async () => {
     const caption = JSON.stringify({
       high_level_description: IMAGE_PROMPT,

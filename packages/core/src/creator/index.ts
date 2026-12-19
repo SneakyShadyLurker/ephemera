@@ -10,6 +10,7 @@ export {
 } from "./brainstorm.ts";
 export { incompleteForAutomaticKeep } from "./complete.ts";
 export { ART_FAMILIES, type ArtFamily } from "./families.ts";
+export { type BoxedCover, boxedCover } from "./layout.ts";
 export { legacyBlocks } from "./legacy-blocks.ts";
 export { CREATOR_ART, CREATOR_LIMITS } from "./limits.ts";
 export { formatLocationLine } from "./location.ts";

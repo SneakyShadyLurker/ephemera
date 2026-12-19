@@ -148,7 +148,9 @@
   the place in a few sentences: its surfaces, and the furniture and
   ordinary things such a place holds, with nothing added to what a person
   wears, holds or uses. The other families name the place in one short
-  phrase. A Diptych subject stands relaxed in both panels, her temperament in
+  phrase. With MOSS Image, a group cover, a Diptych and a Scenario poster
+  also give each person, and the poster's title, a fixed part of the
+  frame. A Diptych subject stands relaxed in both panels, her temperament in
   her face and one small gesture. A state the card's notes or the art
   direction give, such as drunk or exhausted, leads over the temperament on every
   cover, shown in visible cues and at most one prop that carries it. A scene picture

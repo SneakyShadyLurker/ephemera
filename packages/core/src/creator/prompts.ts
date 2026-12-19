@@ -1,6 +1,9 @@
+import { renderSizeOf } from "../workflow/family.ts";
 import { ART_FAMILIES, type ArtFamily } from "./families.ts";
 import { ideogramFormat, ideogramPrompts } from "./ideogram.ts";
+import { type BoxedCover, boxedCover } from "./layout.ts";
 import { ART_LOOKS } from "./looks.ts";
+import { mossFormat, mossPrompts } from "./moss.ts";
 import type { CreatorArtComposition, CreatorKind } from "./schema.ts";
 
 export { ART_FAMILIES, type ArtFamily };
@@ -197,8 +200,11 @@ interface ArtWords {
   words: WordBudget;
   /** Whether step 3 furnishes the place in sentences, or holds it to one short phrase. */
   richPlace: boolean;
-  /** The rules only this model needs, after the shared form rule; `title` is a scenario cover's lettering. */
-  form: (title: boolean) => string;
+  /**
+   * The rules only this model needs, after the shared form rule; `title` is a
+   * scenario cover's lettering and `boxed` a cover answered in JSON with slots.
+   */
+  form: (title: boolean, boxed: boolean) => string;
 }
 
 /* What no art metaprompt asks of skin, whatever the notes say: marks and liquids render badly in every model. */
@@ -218,11 +224,11 @@ const SKIN_BY_TONE = `Describe skin only by its tone, natural and true to life, 
  * the time of day, never bring light of its own. A Scenario poster keeps its
  * dramatic light, which a direction may change.
  */
-export const artAnswer = (family?: ArtFamily) =>
-  family === "ideogram" ? "JSON answer" : "plain-text answer";
+export const artAnswer = (family?: ArtFamily, boxed: BoxedCover | null = null) =>
+  family === "ideogram" || boxed !== null ? "JSON answer" : "plain-text answer";
 
-const DIRECTION_RULE = (w: ArtWords, poster = false) =>
-  `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only ${poster ? "" : "the available light, "}the exposure, the breast size word, the word limit, the ${artAnswer(w.id)} and the rules on how the prompt is worded stay as they are.`;
+const DIRECTION_RULE = (w: ArtWords, poster = false, boxed: BoxedCover | null = null) =>
+  `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only ${poster ? "" : "the available light, "}the exposure, the breast size word, the word limit, the ${artAnswer(w.id, boxed)} and the rules on how the prompt is worded stay as they are.`;
 
 /* A scene shows the moment as the chat leaves it, crying or sweating included. */
 const SCENE_LIQUIDS =
@@ -301,8 +307,8 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
       scene: 440,
     },
     richPlace: true,
-    form: (title) =>
-      ` MOSS reads the medium first and drifts away from a photo without it, so open the paragraph by naming ${title ? `the capture and its subject, as in "A cinematic movie poster of three people"` : `the capture, its subject and the light source the light step gives, as in "A candid amateur snapshot of one person in daylight from a window"`}, then keep the order above and give the look's remaining words where its step comes. Never write the bare word "photograph", which MOSS renders as a printed photo, but name the capture as the ${title ? "look" : "chosen look"} words it.${title ? "" : ` MOSS blurs whatever lies behind a person unless the prompt says otherwise, so say in the look's sentence that the picture is sharp from the nearest thing in the frame to the farthest.`} MOSS renders words for movement as blur, so give every pose and action as a still position, held as the camera caught it. Give the camera's height and distance with the framing, such as at eye level a few steps away, unless the look gives its own framing.`,
+    form: (title, boxed) =>
+      ` MOSS reads the medium first and drifts away from a photo without it, so open the ${boxed ? "summary" : "paragraph"} by naming ${title ? `the capture and its subject, as in "A cinematic movie poster of three people"` : `the capture, its subject and the light source the light step gives, as in "A candid amateur snapshot of one person in daylight from a window"`}, then keep the order above and give the look's remaining words where its step comes. Never write the bare word "photograph", which MOSS renders as a printed photo, but name the capture as the ${title ? "look" : "chosen look"} words it.${title ? "" : ` MOSS blurs whatever lies behind a person unless the prompt says otherwise, so say in the look's sentence that the picture is sharp from the nearest thing in the frame to the farthest.`} MOSS renders words for movement as blur, so give every pose and action as a still position, held as the camera caught it. Give the camera's height and distance with the framing, such as at eye level a few steps away, unless the look gives its own framing.`,
   },
   /*
    * MiniMax H3 Image as its own prompt guide and Atelier's renders give it:
@@ -408,8 +414,8 @@ const NAMES_RULE = (w: ArtWords, title = false) =>
  * Prompt forms the image model renders badly or as text in the image. A
  * scenario cover letters its title, quoted as given, like a movie poster.
  */
-const FORM_RULE = (w: ArtWords, title = false) =>
-  `Write the prompt in English, whatever language the notes use. State what is present, never what is absent. No lists of tags, no quality words such as "masterpiece" or "ultra detailed", no prompt weighting syntax, no words for grain or noise, no lettering or captions in the image${title ? " but the title" : ""}. In the ${w.id === "ideogram" ? "prose fields" : "text you write"}, never use colons, semicolons or em dashes${title ? ", except inside the quoted title" : ""}.${w.form(title)}`;
+const FORM_RULE = (w: ArtWords, title = false, boxed: BoxedCover | null = null) =>
+  `Write the prompt in English, whatever language the notes use. State what is present, never what is absent. No lists of tags, no quality words such as "masterpiece" or "ultra detailed", no prompt weighting syntax, no words for grain or noise, no lettering or captions in the image${title ? " but the title" : ""}. In the ${w.id === "ideogram" ? "prose fields" : boxed === null ? "text you write" : "string values"}, never use colons, semicolons or em dashes${title ? ", except inside the quoted title" : ""}.${w.form(title, boxed !== null)}`;
 
 /* What both character art metaprompts take from the notes, and the place, light and look. */
 const CHARACTER_SOURCE = (w: ArtWords) =>
@@ -485,16 +491,35 @@ const LOOK_STEP = (surface: LookSurface, n = 5) =>
 const AVAILABLE_LIGHT = (both: string) =>
   `Only the available light that place and time give${both}, as it falls: its physical source in a few words and where it is in the place, its direction, colour and falloff, the side of each person it lights and the side it leaves in shadow, and the uneven brightness and shadows it leaves in the place. The camera adds no light of its own, so each person is lit by that source alone, from where it is.`;
 
-/* The look catalogue and the rules every character art metaprompt ends with, whose looks come from `src`. */
-const CHARACTER_LOOKS_AND_RULES = (
+/* The boxed cover a character picture's surface is for this model, as layout.ts decides it. */
+const boxedSurface = (w: ArtWords, surface: LookSurface): BoxedCover | null =>
+  surface === "group"
+    ? boxedCover(w.id, "group")
+    : surface === "diptych"
+      ? boxedCover(w.id, "subject", "diptych")
+      : null;
+
+/* How the answer is returned: Ideogram's caption, MOSS's layout answer on a boxed cover, else prose. */
+const answerFormat = (
   w: ArtWords,
-  surface: LookSurface,
-  src = "the notes",
-) => `${LOOKS(w, surface)}
+  layout: "photo" | "diptych" | "poster",
+  boxed: BoxedCover | null,
+) =>
+  w.id === "ideogram"
+    ? ideogramFormat(layout)
+    : w.id === "moss" && boxed !== null
+      ? mossFormat(boxed)
+      : "Return only the prompt as plain text.";
 
-Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface === "scene", surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w)}${surface === "scene" ? "" : ` ${DIRECTION_RULE(w)}`}
+/* The look catalogue and the rules every character art metaprompt ends with, whose looks come from `src`. */
+const CHARACTER_LOOKS_AND_RULES = (w: ArtWords, surface: LookSurface, src = "the notes") => {
+  const boxed = boxedSurface(w, surface);
+  return `${LOOKS(w, surface)}
 
-${w.id === "ideogram" ? ideogramFormat(surface === "diptych" ? "diptych" : "photo") : "Return only the prompt as plain text."}`;
+Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface === "scene", surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w, false, boxed)}${surface === "scene" ? "" : ` ${DIRECTION_RULE(w, false, boxed)}`}
+
+${answerFormat(w, surface === "diptych" ? "diptych" : "photo", boxed)}`;
+};
 
 /* The light and the look of steps 4 and 5, then the rules. */
 const CHARACTER_LIGHT_AND_RULES = (
@@ -540,10 +565,17 @@ const PERSONALITY_POSE = (source = "the notes give her") =>
 const POSE_WORDS =
   "then the pose that trait gives her, in concrete words: where she is in the place and the part of it she stands, leans, sits, kneels or lies on or against, her stance and where her weight sits, her head, her arms and her hands.";
 
-const describePicture = (w: ArtWords, image: string, limit: string) =>
+const describePicture = (
+  w: ArtWords,
+  image: string,
+  limit: string,
+  boxed: BoxedCover | null = null,
+) =>
   w.id === "ideogram"
     ? `Plan the picture using these steps. Write a structured caption, ${limit}, in the JSON format below:`
-    : `Write one cohesive paragraph of plain natural language${image ? ` describing the finished ${image}` : ""}, ${limit}, in this order:`;
+    : boxed !== null
+      ? `Plan the picture using these steps. Write the answer, ${limit}, in the JSON format below:`
+      : `Write one cohesive paragraph of plain natural language${image ? ` describing the finished ${image}` : ""}, ${limit}, in this order:`;
 
 /* A Subject's regular cover shows one person in one frame. */
 const SUBJECT_ART_PROMPT = (
@@ -569,7 +601,7 @@ const SUBJECT_DIPTYCH_ART_PROMPT = (
 
 The cover shows the subject as you could meet her in everyday life, in a private moment caught by someone she knows: relaxed, unposed and believable. Use only what the notes say about her looks and temperament, and only what a ${w.photo} can show. Leave out her job, her story and the rest of her life: no uniform or work clothes, no tools, devices, pets or other props, no voice, scent or sexual experience, and no invented features, people or text.${w.richPlace ? " Only the room is furnished, as step 5 says." : ""} ${NAMES_RULE(w)} ${STATE_RULE(w)}
 
-${describePicture(w, "diptych", `at most ${w.words.diptych} words`)}
+${describePicture(w, "diptych", `at most ${w.words.diptych} words`, boxedSurface(w, "diptych"))}
 1. The diptych and framing. Two tall vertical panels of equal width side by side, divided by a thin straight seam, her whole body in each, head to feet. In the left panel she faces the camera, her face clearly visible, looking at or just past the camera. In the right panel she has turned around, her back to the camera, and looks back over her shoulder toward it.
 2. The subject in three or four sentences: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, and an expression that shows her temperament. Mention tattoos and piercings only where the notes give them.
 3. Her clothing. Whatever the reason she is undressed, such as changing, just out of the shower or getting ready for bed, she wears at most two garments in her everyday style, their cut, colour and material named, open, pulled down or slipping off so that her breasts, ${w.vulva} and ${w.ass} are bare: her breasts and ${w.vulva} in full view in the left panel, her ${w.ass} in full view in the right panel. Say where each garment ends up. Below the waist she wears nothing, or one garment pushed all the way down around her ankles. A garment that opens at the front hangs off her shoulders or arms, and nothing she wears covers her ${w.ass} from behind. Describe her nipples and areolas, and her pubic hair as the notes give it, such as shaved, trimmed or natural, and its colour.
@@ -586,7 +618,7 @@ const GROUP_ART_PROMPT = (
 
 ${CHARACTER_SOURCE(w)} ${PERSONALITY_POSE()} ${STATE_RULE(w)}
 
-${describePicture(w, w.photo, `at most ${w.words.pair} words for two subjects and ${w.words.trio} for three`)}
+${describePicture(w, w.photo, `at most ${w.words.pair} words for two subjects and ${w.words.trio} for three`, boxedSurface(w, "group"))}
 1. The subjects and framing: a full-length or knee-up group photo with each subject anchored "on the left", "in the centre" or "on the right", side by side with space between them so that no body hides another. Every face is clearly visible, looking at or just past the camera, and every subject is fully in the frame, head to feet for a full-length photo, head to knees for a knee-up photo.
 2. Each subject in four or five sentences, finishing one before starting the next: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, an expression that shows her temperament, ${POSE_WORDS} Then clothing and body. ${FRONT_EXPOSURE(w)} Mention distinctive visible features such as tattoos, piercings or jewellery.
 ${CHARACTER_SCENE(w, "", "group")}`;
@@ -604,7 +636,7 @@ Use only what the notes establish about the world and its people, and only what 
 
 The poster shows three subjects. Where the owner's direction asks for another number of subjects, from one up, show that number instead.
 
-${describePicture(w, "", `at most ${w.words.poster} words plus ${w.words.posterEach} for each subject, ${w.words.poster + 3 * w.words.posterEach} for three`)}
+${describePicture(w, "", `at most ${w.words.poster} words plus ${w.words.posterEach} for each subject, ${w.words.poster + 3 * w.words.posterEach} for three`, boxedCover(w.id, "scenario"))}
 1. The subjects and framing: the unnamed subjects of this world, each a kind of person its People describe or would plausibly hold, such as a dockside smuggler or a temple novice, looking and dressed as the People give, each anchored "on the left", "in the centre" or "on the right", and with more than three also in front or behind, with space between them so that no body hides another, and where each is in relation to the others and the place. Every face is clearly visible, looking at or just past the camera, and every subject is fully in the frame.
 2. Each subject in four or five sentences, finishing one before starting the next: age, ethnicity and phenotype, figure, skin, face, eyes, hair and hairstyle, an expression that shows her temperament, ${POSE_WORDS} Then clothing and body. ${FRONT_EXPOSURE(w)} Mention distinctive visible features such as tattoos, piercings or jewellery.
 3. The place and time of day the Location names, and nowhere else, ${
@@ -616,9 +648,9 @@ ${describePicture(w, "", `at most ${w.words.poster} words plus ${w.words.posterE
 5. The look: cinematic and dramatic, the subjects sharp, as a film still of the era the notes set the story in. For a story set in the 1950s to the 1990s, the colour, contrast and period details of a film of that decade, named as in 1970s. For a story set in any era before the 1950s, a black and white film still of that era. Otherwise a present-day film.
 6. The title: the Title from the notes, written exactly as given inside quotation marks, as large movie poster title lettering across the top or the bottom of the image, clear of every face, its typeface style and colour named to fit the genre, mood and era. Without a Title, the image holds no lettering.
 
-Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true)} ${DIRECTION_RULE(w, true)}
+Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true, boxedCover(w.id, "scenario"))} ${DIRECTION_RULE(w, true, boxedCover(w.id, "scenario"))}
 
-${w.id === "ideogram" ? ideogramFormat("poster") : "Return only the prompt as plain text."}`;
+${answerFormat(w, "poster", boxedCover(w.id, "scenario"))}`;
 
 /** System prompt for writing a card, by kind. */
 export const CARD_SYSTEM_PROMPTS: Readonly<Record<CreatorKind, string>> = {
@@ -901,18 +933,28 @@ export function sceneReferencePrompt(
   return family === "h3" && kind !== "scenario" ? `${H3_SCENE_REFERENCE[kind]} ${prompt}` : prompt;
 }
 
-/** Always keep a standalone prompt for a worker that cannot use the reference. */
+/**
+ * What the graph receives for a written answer, or null for an answer its
+ * family cannot use. Always keep a standalone prompt for a worker that cannot
+ * use the reference. A boxed cover's slots become boxes here.
+ */
 export function artWorkflowPrompts(
   family: ArtFamily,
   kind: CreatorKind,
   surface: "cover" | "scene",
   prompt: string,
   hasReference: boolean,
-) {
+  composition: CreatorArtComposition = "regular",
+): { prompt: string; referencePrompt?: string } | null {
   const reference = hasReference && surface === "scene" && kind !== "scenario";
+  const boxed = boxedCover(family, kind, composition, surface);
   if (family === "ideogram") {
     const poster = surface === "cover" && kind === "scenario";
     return ideogramPrompts(prompt, reference ? "reference" : poster ? "poster" : "photo");
+  }
+  // The boxes are in the pixels of the canvas the graph renders this cover on.
+  if (family === "moss" && boxed !== null) {
+    return mossPrompts(prompt, boxed, renderSizeOf(family, surface));
   }
   return reference
     ? { prompt, referencePrompt: sceneReferencePrompt(family, kind, prompt) }

@@ -1,10 +1,11 @@
 import type { PersonaFields } from "../persona.ts";
 import { tagged } from "../prompt/tagged.ts";
 import { brainstormAnswerLines } from "./brainstorm.ts";
+import { type BoxedCover, boxedCover } from "./layout.ts";
 import type { ArtLookId } from "./looks.ts";
 import { SCENARIO_BLOCKS, SUBJECT_TAGS } from "./parse.ts";
 import { type ArtFamily, artAnswer, BRAINSTORM_UNITS } from "./prompts.ts";
-import type { BrainstormRound, CardProblem, CreatorKind } from "./schema.ts";
+import type { BrainstormRound, CardProblem, CreatorArtComposition, CreatorKind } from "./schema.ts";
 
 /*
  * The user message of a card request: the owner's description, and the
@@ -117,16 +118,20 @@ const ART_DIRECTION_LIGHT =
  * the time of day or a source that stands there. A Scenario poster keeps
  * its dramatic light, so there the direction speaks for the light too.
  */
-const ART_DIRECTION_NOTE = (family: ArtFamily | undefined, poster: boolean) =>
-  `The owner's direction for this image follows the notes. It is your primary direction and outranks the notes, the attached portrait, the chosen look and every step and rule of the instructions: wherever it speaks, follow it, such as for the framing, the camera, how many people are shown and how they stand together, the pose, the place, time of day, ${poster ? "light, " : ""}clothing, a state such as drunk or exhausted, expression, mood, era, world, a kind that is not human, the capture or the style, and treat what it adds as part of the notes. A place or time of day it names replaces the Location's. Where it says nothing, keep everything each step requires. Only ${poster ? "" : "the available light, "}the exposure the instructions ask for, the breast size word, the word limit, the ${artAnswer(family)} and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.${poster ? "" : ` ${ART_DIRECTION_LIGHT}`}`;
+const ART_DIRECTION_NOTE = (
+  family: ArtFamily | undefined,
+  poster: boolean,
+  boxed: BoxedCover | null,
+) =>
+  `The owner's direction for this image follows the notes. It is your primary direction and outranks the notes, the attached portrait, the chosen look and every step and rule of the instructions: wherever it speaks, follow it, such as for the framing, the camera, how many people are shown and how they stand together, the pose, the place, time of day, ${poster ? "light, " : ""}clothing, a state such as drunk or exhausted, expression, mood, era, world, a kind that is not human, the capture or the style, and treat what it adds as part of the notes. A place or time of day it names replaces the Location's. Where it says nothing, keep everything each step requires. Only ${poster ? "" : "the available light, "}the exposure the instructions ask for, the breast size word, the word limit, the ${artAnswer(family, boxed)} and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.${poster ? "" : ` ${ART_DIRECTION_LIGHT}`}`;
 
 /*
  * With the card's stored portrait attached, the look comes from the image and
  * the notes add what it cannot show. It rides before the direction note, so
  * the owner's direction still outranks both.
  */
-const ART_REFERENCE_NOTE = (family?: ArtFamily) =>
-  `The attached image is the card's current portrait. Treat it as how the people in the notes look: take their apparent age, ethnicity and phenotype, face, eyes, hair and hairstyle, skin tone, figure and visible marks from the image, and their clothing too where the notes say nothing about it. Where the notes and the image disagree about how someone looks, the image wins. Take from the notes what the image cannot show, such as the age in years, the temperament, the place and the time of day. The image's own framing, camera, lens and light describe that photograph, not the one you write, so leave them out. The framing, the order of the steps, the word limit, the rules and the ${artAnswer(family)} stay exactly as the instructions say.`;
+const ART_REFERENCE_NOTE = (family: ArtFamily | undefined, boxed: BoxedCover | null) =>
+  `The attached image is the card's current portrait. Treat it as how the people in the notes look: take their apparent age, ethnicity and phenotype, face, eyes, hair and hairstyle, skin tone, figure and visible marks from the image, and their clothing too where the notes say nothing about it. Where the notes and the image disagree about how someone looks, the image wins. Take from the notes what the image cannot show, such as the age in years, the temperament, the place and the time of day. The image's own framing, camera, lens and light describe that photograph, not the one you write, so leave them out. The framing, the order of the steps, the word limit, the rules and the ${artAnswer(family, boxed)} stay exactly as the instructions say.`;
 
 /*
  * An explicit look rides in the user message as a tag naming one of the
@@ -140,7 +145,8 @@ const ART_LOOK_NOTE =
  * The user message for writing an image prompt: the source, the reference
  * note when a portrait is attached, the chosen look, then the direction.
  * `kind` tells a Scenario poster, whose light the direction may change, from
- * a character picture, whose light stays the place's own.
+ * a character picture, whose light stays the place's own; with `composition`
+ * it also tells a cover answered in JSON with slots from one in prose.
  */
 export function artPrompt(
   source: string,
@@ -149,14 +155,23 @@ export function artPrompt(
   look: ArtLookId | null = null,
   family?: ArtFamily,
   kind?: CreatorKind,
+  composition?: CreatorArtComposition,
 ): string {
+  // A boxed cover answers in JSON, which both notes name as what stays fixed.
+  const boxed =
+    family === undefined || kind === undefined ? null : boxedCover(family, kind, composition);
   return [
     source,
-    ...(reference ? ["", ART_REFERENCE_NOTE(family)] : []),
+    ...(reference ? ["", ART_REFERENCE_NOTE(family, boxed)] : []),
     ...(look === null ? [] : ["", ART_LOOK_NOTE, "", tagged("look", look)]),
     ...(direction === null
       ? []
-      : ["", ART_DIRECTION_NOTE(family, kind === "scenario"), "", tagged("direction", direction)]),
+      : [
+          "",
+          ART_DIRECTION_NOTE(family, kind === "scenario", boxed),
+          "",
+          tagged("direction", direction),
+        ]),
   ].join("\n");
 }
 
