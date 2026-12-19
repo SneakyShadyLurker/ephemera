@@ -3,6 +3,16 @@ import { type ReactNode, useId } from "react";
 import { cn } from "@/lib/cn";
 import { EXPLANATION } from "@/sheet/fields.ts";
 
+const SWITCH_ROOT_BASE =
+  "group/switch relative inline-flex shrink-0 items-center rounded-full border border-control-edge bg-surface-hover p-0.5 transition-[background-color,border-color] duration-(--duration-tint-quick) ease-fade after:absolute after:-inset-x-2 after:-inset-y-3 touch:after:inset-auto touch:after:top-1/2 touch:after:left-1/2 touch:after:size-11 touch:after:-translate-1/2 data-checked:border-ink data-checked:bg-ink data-disabled:cursor-default data-disabled:border-rush data-disabled:bg-rush";
+const SWITCH_THUMB_BASE =
+  "pointer-events-none block rounded-full bg-control-edge transition-[translate,background-color] duration-(--duration-arrive) ease-spring motion-reduce:transition-[background-color] motion-reduce:duration-(--duration-tint-arrive) data-checked:bg-canvas group-data-disabled/switch:bg-text-disabled";
+
+const SWITCH_ROOT_DEFAULT = `${SWITCH_ROOT_BASE} h-5 w-9`;
+const SWITCH_ROOT_SM = `${SWITCH_ROOT_BASE} h-4 w-7`;
+const SWITCH_THUMB_DEFAULT = `${SWITCH_THUMB_BASE} size-3.5 data-checked:translate-x-4`;
+const SWITCH_THUMB_SM = `${SWITCH_THUMB_BASE} size-2.5 data-checked:translate-x-3`;
+
 /**
  * On or off. On is Ink, never Dusk (Dusk is the screen's one primary action);
  * the thumb travels on the spring. `sm` sits in dense rows such as prompt
@@ -13,25 +23,17 @@ function Switch({
   size = "default",
   ...props
 }: SwitchPrimitive.Root.Props & { size?: "default" | "sm" }) {
+  const rootClass = size === "sm" ? SWITCH_ROOT_SM : SWITCH_ROOT_DEFAULT;
   return (
     <SwitchPrimitive.Root
       data-slot="switch"
       data-size={size}
-      className={cn(
-        "group/switch relative inline-flex shrink-0 items-center rounded-full border border-control-edge bg-surface-hover p-0.5 transition-[background-color,border-color] duration-(--duration-tint-quick) ease-fade after:absolute after:-inset-x-2 after:-inset-y-3 touch:after:inset-auto touch:after:top-1/2 touch:after:left-1/2 touch:after:size-11 touch:after:-translate-1/2 data-checked:border-ink data-checked:bg-ink data-disabled:cursor-default data-disabled:border-rush data-disabled:bg-rush",
-        size === "sm" ? "h-4 w-7" : "h-5 w-9",
-        className,
-      )}
+      className={className === undefined ? rootClass : cn(rootClass, className)}
       {...props}
     >
       <SwitchPrimitive.Thumb
         data-slot="switch-thumb"
-        className={cn(
-          "pointer-events-none block rounded-full bg-control-edge transition-[translate,background-color] duration-(--duration-arrive) ease-spring motion-reduce:transition-[background-color] motion-reduce:duration-(--duration-tint-arrive) data-checked:bg-canvas group-data-disabled/switch:bg-text-disabled",
-          size === "sm"
-            ? "size-2.5 data-checked:translate-x-3"
-            : "size-3.5 data-checked:translate-x-4",
-        )}
+        className={size === "sm" ? SWITCH_THUMB_SM : SWITCH_THUMB_DEFAULT}
       />
     </SwitchPrimitive.Root>
   );
@@ -105,4 +107,4 @@ function SwitchField({
   );
 }
 
-export { Switch, SwitchField };
+export { SWITCH_ROOT_SM, SWITCH_THUMB_SM, Switch, SwitchField };

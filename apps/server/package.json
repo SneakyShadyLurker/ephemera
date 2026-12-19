@@ -3,12 +3,12 @@
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.109",
     "@ephemera/core": "workspace:*",
-    "@hono/bun": "^1.0.1",
+    "@hono/bun": "^1.0.2",
     "@hono/zod-validator": "^0.9.1",
     "ai": "^7.1.15",
     "drizzle-orm": "^0.45.4",
     "gpt-tokenizer": "4.1.2",
-    "hono": "^4.13.23",
+    "hono": "^4.13.27",
     "sharp": "^0.35.6",
     "zod": "^4.6.7"
   },

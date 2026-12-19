@@ -1168,9 +1168,7 @@
       display: none;
     }
   }
-  main:not([data-writing]):has(form textarea:focus:not(:placeholder-shown))
-    &[data-listen]
-    [data-rim="ring"] {
+  main[data-composer-lit]:not([data-writing]) &[data-listen] [data-rim="ring"] {
     opacity: 0.25;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -2170,7 +2168,7 @@ details[open] > summary .disclosure-chevron {
         transition: scale var(--duration-surface) var(--ease-spring);
       }
     }
-    &:has([data-composer]:focus:not(:placeholder-shown)) .chat-choices::before {
+    &[data-composer-lit] .chat-choices::before {
       scale: 1;
     }
     & [type="submit"] {

@@ -8,7 +8,7 @@ import {
   type LorebookEntry,
   newEntry,
 } from "@ephemera/core";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
@@ -319,12 +319,46 @@ export function LorebookEditor<Saved extends { revision: number }>({
     onEntry(Math.min(removed.index, entries.length), false);
   };
 
+  const handleBookPatch = useCallback(
+    (patch: Partial<Lorebook>) =>
+      setEdited((state) => ({
+        ...state,
+        fields: { ...state.fields, book: { ...(state.fields.book ?? blankLorebook()), ...patch } },
+      })),
+    [],
+  );
+
+  const handleOpenEntry = useCallback(
+    (index: number) => {
+      listScroll.current = scroller.current?.scrollTop ?? 0;
+      onEntry(index, !split);
+    },
+    [onEntry, split],
+  );
+
+  const handleToggleEnabled = useCallback(
+    (index: number) =>
+      setEdited((state) => {
+        const latest = state.fields.book ?? blankLorebook();
+        const existing = latest.entries[index];
+        if (existing === undefined) return state;
+        return {
+          ...state,
+          fields: {
+            ...state.fields,
+            book: withEntry(latest, index, { enabled: !existing.enabled }),
+          },
+        };
+      }),
+    [],
+  );
+
   const context: BookContext = {
     name: fields.name,
     onName: (name) => setEdited((state) => ({ ...state, fields: { ...state.fields, name } })),
     book: book ?? blankLorebook(),
     exists: book !== null,
-    onBook: (patch) => updateBook((latest) => ({ ...(latest ?? blankLorebook()), ...patch })),
+    onBook: handleBookPatch,
     entries: entries.length,
     status: autosave.status,
     flush: autosave.flush,
@@ -411,12 +445,9 @@ export function LorebookEditor<Saved extends { revision: number }>({
           keys={keys}
           open={open}
           focusRequest={focusRequest}
-          onOpen={(index) => {
-            listScroll.current = scroller.current?.scrollTop ?? 0;
-            onEntry(index, !split);
-          }}
-          onBook={context.onBook}
-          onEnabled={(index, enabled) => change(index, { enabled })}
+          onOpen={handleOpenEntry}
+          onBook={handleBookPatch}
+          onToggleEnabled={handleToggleEnabled}
           find={find}
           onFind={setFind}
         />

@@ -93,8 +93,8 @@ export function useSetting<T extends NonNullable<unknown> | null>(
   select: (settings: Settings) => T,
 ): T {
   const saved = useQuery({ ...settingsQuery, select }).data;
-  const unloaded = useStore(unloadedChanges);
-  return saved !== undefined ? saved : select(beforeLoad(unloaded));
+  const unloaded = useStore(unloadedChanges, (changes) => select(beforeLoad(changes)));
+  return saved !== undefined ? saved : unloaded;
 }
 
 // Once the server's settings arrive, the changes made before them are laid over them.
@@ -254,6 +254,15 @@ const settingsSave = mutationOptions({
   mutationFn: saveSettings,
   retry: (count, error) => error.message === "unreachable" && count < 3,
 });
+
+/** Applies a settings patch immediately and queues its server save without subscribing the caller. */
+export function updateSettings(patch: SettingsPatch): void {
+  applySettings(
+    Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
+  );
+  // Match `useMutation().mutate`: failure stays in the mutation cache, never an unhandled rejection.
+  void queueSettingsSave(patch).catch(() => undefined);
+}
 
 export function useUpdateSettings(): (patch: SettingsPatch) => void {
   const mutation = useMutation(settingsSave);

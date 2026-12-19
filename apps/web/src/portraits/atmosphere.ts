@@ -48,6 +48,8 @@ function oklab(r8: number, g8: number, b8: number): [number, number, number] {
   ];
 }
 
+const tintCache = new WeakMap<Uint8ClampedArray, Partial<Record<Scheme, Tint | null>>>();
+
 /**
  * The tint of RGBA pixels: the chroma-weighted hue of the colourful,
  * mid-light pixels, and a mix from their mean chroma up to the scheme's cap,
@@ -55,6 +57,8 @@ function oklab(r8: number, g8: number, b8: number): [number, number, number] {
  * Null when too few pixels are colourful.
  */
 export function tintFromPixels(data: Uint8ClampedArray, scheme: Scheme): Tint | null {
+  const byScheme = tintCache.get(data);
+  if (byScheme !== undefined && scheme in byScheme) return byScheme[scheme] ?? null;
   const pixels = Math.floor(data.length / 4);
   let survivors = 0;
   let chroma = 0;
@@ -71,15 +75,21 @@ export function tintFromPixels(data: Uint8ClampedArray, scheme: Scheme): Tint | 
     sumA += a;
     sumB += b;
   }
-  if (pixels === 0 || survivors / pixels < MIN_SURVIVORS) return null;
-  const hue = ((Math.atan2(sumB, sumA) * 180) / Math.PI + 360) % 360;
-  // How much the colours agree, 0 to 1, squared: a portrait split between
-  // distant hues averages to a hue it does not contain, so it leans the room
-  // far less, while a portrait of one hue keeps its full lean.
-  const agreement = (Math.hypot(sumA, sumB) / chroma) ** 2;
-  const cap = TINT_CAP[scheme];
-  const mix = Math.min(cap, (cap * chroma) / survivors / FULL_CHROMA) * agreement;
-  return { hue, mix };
+  let result: Tint | null = null;
+  if (pixels > 0 && survivors / pixels >= MIN_SURVIVORS) {
+    const hue = ((Math.atan2(sumB, sumA) * 180) / Math.PI + 360) % 360;
+    // How much the colours agree, 0 to 1, squared: a portrait split between
+    // distant hues averages to a hue it does not contain, so it leans the room
+    // far less, while a portrait of one hue keeps its full lean.
+    const agreement = (Math.hypot(sumA, sumB) / chroma) ** 2;
+    const cap = TINT_CAP[scheme];
+    const mix = Math.min(cap, (cap * chroma) / survivors / FULL_CHROMA) * agreement;
+    result = { hue, mix };
+  }
+  const entry = byScheme ?? {};
+  entry[scheme] = result;
+  tintCache.set(data, entry);
+  return result;
 }
 
 /** The thumb drawn small; the browser does the downsampling. */
@@ -131,6 +141,7 @@ export function useAtmosphere(character: CharacterSummary | undefined, scheme: S
 
 /** Bumped by every change, so a fade-out that finishes late leaves a newer tint alone. */
 let applied = 0;
+let lastTint: Tint | null = null;
 
 /**
  * Leans the root's surfaces toward the tint (styles.css `data-atmosphere`),
@@ -139,8 +150,18 @@ let applied = 0;
  */
 export function applyAtmosphere(tint: Tint | null): void {
   const root = document.documentElement;
+  if (
+    tint !== null &&
+    lastTint !== null &&
+    root.dataset.atmosphere !== undefined &&
+    tint.hue === lastTint.hue &&
+    tint.mix === lastTint.mix
+  ) {
+    return;
+  }
   const change = ++applied;
   if (tint === null) {
+    lastTint = null;
     if (root.dataset.atmosphere === undefined) return;
     root.style.setProperty("--tint-mix", "0%");
     const fade = root
@@ -161,6 +182,7 @@ export function applyAtmosphere(tint: Tint | null): void {
     else fade.finished.then(drop, () => undefined);
     return;
   }
+  lastTint = tint;
   const previous = Number.parseFloat(root.style.getPropertyValue("--tint-h"));
   if (Number.isNaN(previous)) {
     // A first tint takes its hue at once, while the mix is still nothing, so

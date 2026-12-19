@@ -37,11 +37,14 @@ for reading width, scaling and accessibility.
   presence. Closing surfaces become inert immediately. Drawers close on
   `--duration-panel-out`, fading only under reduced motion. Measured
   Collapsible panels resize Session. Native details use `interpolate-size`
-  and discrete `content-visibility`. `NoticeSlot`, Rework docks and Events
-  Undo retain outgoing content with `AnimatePresence` and `useIsPresent`.
-  Reduced motion holds size through the fade. Keep domain timers independent.
-  `NoticeSlot` loads `domAnimation` synchronously. Drag and layout use lazy
-  `domMax`. Avoid `popLayout` and Motion view helpers that inject style tags.
+  and discrete `content-visibility`. `NoticeSlot` retains outgoing content
+  and animates height and opacity with the Web Animations API, exposing
+  presence through `useNoticePresent` so Motion stays out of the initial
+  bundle. Rework docks and Events Undo retain outgoing content with
+  `AnimatePresence` and `useIsPresent`. Reduced motion holds size through
+  the fade. Keep domain timers independent. Motion loads `domMax` lazily
+  through `app/motion-loader.ts` (warmed by `app/preload.ts`). Avoid
+  `popLayout` and Motion view helpers that inject style tags.
 - **Transitions.** Gallery order and tag changes use typed React transitions.
   Search applies immediately. Creation and portrait viewing start native
   transitions manually (`creator-complete`, `portrait-viewer`). Only the
@@ -83,7 +86,10 @@ During a locked Rework, saved card state reads Card unchanged without a
 check or announcement; pending saves and failures retain precedence.
 
 `app/Navigation.tsx` groups Chat, collections and Settings. Compact rails
-retain labels. Phones open a sheet with theme and Appearance controls.
+retain labels. Phones open a lazily loaded sheet (`app/NavSheet.tsx`, warmed
+by `app/preload.ts`) with theme and Appearance controls, falling back to a
+native modal `<dialog>` with the same controls if the drawer chunk fails to
+load.
 Collection headers keep a labelled toolbar below the title on phones and
 hide redundant button icons on narrow tablets. `app/Browse.tsx` spans the
 portrait and name with one Chat button. Its decorative cue shares the

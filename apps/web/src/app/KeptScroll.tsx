@@ -46,14 +46,21 @@ export function useOnScreen(ref: RefObject<HTMLElement | null>, active: boolean)
     const element = ref.current;
     if (!active || element === null) return;
     const scroller = element.closest<HTMLElement>("[data-skip-target]");
-    const measure = () => {
-      const rect = element.getBoundingClientRect();
-      const bounds = scroller?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
-      setOnScreen(rect.bottom > bounds.top && rect.top < bounds.bottom);
-    };
-    measure();
-    scroller?.addEventListener("scroll", measure, { passive: true });
-    return () => scroller?.removeEventListener("scroll", measure);
+    // Measure synchronously before paint so an arriving view transition knows
+    // immediately whether the restored scroll position kept this element on screen.
+    const rect = element.getBoundingClientRect();
+    const bounds = scroller?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+    setOnScreen(rect.bottom > bounds.top && rect.top < bounds.bottom);
+    if (typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const latest = entries.at(-1);
+        if (latest !== undefined) setOnScreen(latest.isIntersecting);
+      },
+      { root: scroller, threshold: 0 },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [ref, active]);
   return onScreen;
 }

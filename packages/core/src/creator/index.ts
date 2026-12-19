@@ -9,6 +9,7 @@ export {
   pitchKey,
 } from "./brainstorm.ts";
 export { incompleteForAutomaticKeep } from "./complete.ts";
+export { ART_FAMILIES, type ArtFamily } from "./families.ts";
 export { legacyBlocks } from "./legacy-blocks.ts";
 export { CREATOR_ART, CREATOR_LIMITS } from "./limits.ts";
 export { formatLocationLine } from "./location.ts";
@@ -34,9 +35,7 @@ export {
   validateCardAnswer,
 } from "./parse.ts";
 export {
-  ART_FAMILIES,
   ART_METAPROMPTS,
-  type ArtFamily,
   artMetaprompt,
   artWorkflowPrompts,
   BRAINSTORM_CLASSIFY_PROMPT,

@@ -14,10 +14,26 @@ export type Token = `--${string}`;
  */
 export const staggerStep = (step: number): CSSProperties => ({ "--step": step }) as CSSProperties;
 
+const tokenCache = new Map<Token, string>();
+let reducedMotionWatcher: MediaQueryList | undefined;
+
+function ensureWatcher(): void {
+  if (reducedMotionWatcher !== undefined || typeof window === "undefined") return;
+  if (typeof window.matchMedia !== "function") return;
+  reducedMotionWatcher = window.matchMedia("(prefers-reduced-motion: reduce)");
+  reducedMotionWatcher.addEventListener("change", () => tokenCache.clear());
+}
+
 /** A motion token from styles.css, as it applies now; "" outside a document (a static render). */
 export function motionToken(name: Token): string {
   if (typeof document === "undefined") return "";
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  ensureWatcher();
+  const cached = tokenCache.get(name);
+  if (cached !== undefined) return cached;
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  // Never cache an empty read before the stylesheet loads.
+  if (value !== "") tokenCache.set(name, value);
+  return value;
 }
 
 /**

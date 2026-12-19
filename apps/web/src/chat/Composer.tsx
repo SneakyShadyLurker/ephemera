@@ -15,7 +15,7 @@ import { cn } from "@/lib/cn";
 import { isComposing } from "@/lib/keys.ts";
 import { UPSTREAM_NOTE } from "@/lib/text";
 import { useContextWindow } from "../api.ts";
-import { currentSettings, useSettings } from "../settings/settings.ts";
+import { currentSettings, useSetting, useSettings } from "../settings/settings.ts";
 import { useSignedIn } from "../signin/hooks.ts";
 import { signIn } from "../signin/signin.ts";
 import { ChatChoices } from "./ChatChoices.tsx";
@@ -56,14 +56,6 @@ const MACRO_NOTICE: Record<MacroNotice, string> = {
 };
 
 export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | null> }) {
-  const draft = useChat((state) => state.draft);
-  const generating = useChat((state) => state.generating);
-  const impersonating = useChat((state) => state.generationMode === "impersonate");
-  const impersonation = useChat((state) => state.impersonation);
-  const macroNotice = useChat((state) => state.macroNotice);
-  // Only while the chat still waits for the greeting: once it is under way the greeting is past.
-  const greetingFailed = useChat((state) => state.greetingFailed && awaitsGreeting(state));
-  const inspectorUnavailable = useUi((state) => state.inspectorUnavailable);
   const settings = useSettings();
   const { model } = settings;
   // Without a model or a known window nothing can be sent; ModelNotice says why and offers the way out.
@@ -75,12 +67,9 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
   const blocked = useModelBlocker().blocker !== null;
   const arrivalReady = !blocked && model !== null && window !== null && window !== "loading";
   const describedBy = blocked ? MODEL_NOTICE_BODY : undefined;
-  // An empty draft goes too when the prompt preset sends its Send If Empty text instead.
-  const canSend = useChat((state) => state.draft.trim() !== "") && sendable;
-  const persona = useChatPersona();
-  const character = useChatCharacter();
-  const empty = useChat((state) => state.messages.length === 0);
-  const { setDraft, send, stop, impersonate, startEdit } = chatStore.getState();
+  const characterId = useSetting((current) => current.characterId);
+  const { send } = chatStore.getState();
+
   useLayoutEffect(
     () =>
       registerNewChatFocus((arrival) => {
@@ -93,7 +82,7 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
           !matchMedia("(pointer: fine)").matches ||
           state.epoch !== arrival.epoch ||
           current.characterId !== arrival.characterId ||
-          settings.characterId !== arrival.characterId ||
+          characterId !== arrival.characterId ||
           current.model !== model ||
           signIn.store.getState().phase !== "active" ||
           !arrivalReady ||
@@ -116,15 +105,130 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
           return;
         node.focus({ preventScroll: true });
       }),
-    [field, settings.characterId, model, arrivalReady],
+    [field, characterId, model, arrivalReady],
   );
-  // When Stop leaves the slot while it has focus, focus goes back to the field, not the page.
-  const slotHadFocus = useRef(false);
-  useEffect(() => {
-    if (!generating && slotHadFocus.current && document.activeElement === document.body) {
-      field.current?.focus();
-    }
-  }, [generating, field]);
+
+  return (
+    <form
+      className={cn(
+        SCRIPT_FRAME,
+        "shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] tablet:pb-[calc(1.25rem+env(safe-area-inset-bottom))]",
+      )}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void send();
+        field.current?.focus();
+      }}
+    >
+      <div className="grid gap-1.5">
+        <ComposerNotices />
+        {/* An inset outline leaves the message row aligned with the story. */}
+        <div className="writing-desk grid min-w-0 rounded-xl bg-surface shadow-leaf outline-1 -outline-offset-1 outline-control-edge transition-[outline-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:shadow-focus focus-within:outline-dusk-line">
+          <div className="flex min-w-0 items-end gap-1 p-2">
+            <ComposerField field={field} blocked={blocked} describedBy={describedBy} />
+            <ComposerActions field={field} sendable={sendable} describedBy={describedBy} />
+          </div>
+          <ChatChoices />
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function ComposerNotices() {
+  const generating = useChat((state) => state.generating);
+  const impersonating = useChat((state) => state.generationMode === "impersonate");
+  const impersonation = useChat((state) => state.impersonation);
+  const macroNotice = useChat((state) => state.macroNotice);
+  // Only while the chat still waits for the greeting: once it is under way the greeting is past.
+  const greetingFailed = useChat((state) => state.greetingFailed && awaitsGreeting(state));
+  const inspectorUnavailable = useUi((state) => state.inspectorUnavailable);
+  const persona = useChatPersona();
+
+  const status = impersonating
+    ? `Writing ${persona ? `${persona.name}'s` : "your"} next message…`
+    : impersonation === null
+      ? null
+      : impersonation.refusal !== undefined
+        ? IMPERSONATION_REFUSAL[impersonation.refusal]
+        : impersonation.upstream !== undefined && impersonation.status === "failed"
+          ? impersonation.upstream === "upstream_busy" && impersonation.retryAfterS
+            ? `Write for me failed. The model is busy. Try again in ${impersonation.retryAfterS}s.`
+            : `Write for me failed. ${UPSTREAM_NOTE[impersonation.upstream]}`
+          : IMPERSONATION_NOTE[impersonation.status];
+  const notSent = macroNotice === null || generating ? null : MACRO_NOTICE[macroNotice];
+
+  return (
+    <>
+      {status && (
+        <InlineStatus
+          as="p"
+          key={status}
+          role="status"
+          className="flex items-center gap-2 pl-1 fade-quick"
+        >
+          <WriteForMeIcon size={16} className="shrink-0" />
+          {status}
+        </InlineStatus>
+      )}
+      {notSent && (
+        <InlineStatus as="p" key={notSent} role="status" className="pl-1 fade-quick">
+          {notSent}
+        </InlineStatus>
+      )}
+      {greetingFailed && !generating && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-1 fade-quick">
+          <InlineStatus as="p" role="status" className="min-w-0 flex-1">
+            The greeting didn't load: the chosen character, persona or presets didn't load.
+          </InlineStatus>
+          <Button variant="outline" onClick={retryGreeting}>
+            Try again
+          </Button>
+        </div>
+      )}
+      {inspectorUnavailable && (
+        <InlineStatus as="p" role="status" className="flex items-center gap-2 pl-1 fade-quick">
+          <InspectIcon size={16} className="shrink-0" />
+          The prompt inspector didn't load; a reload brings it back and ends the chat.
+        </InlineStatus>
+      )}
+    </>
+  );
+}
+
+/** Owns the live `draft` subscription so keystrokes never re-render ChatChoices or buttons. */
+function ComposerField({
+  field,
+  blocked,
+  describedBy,
+}: {
+  field: RefObject<HTMLTextAreaElement | null>;
+  blocked: boolean;
+  describedBy: string | undefined;
+}) {
+  const draft = useChat((state) => state.draft);
+  const generating = useChat((state) => state.generating);
+  const impersonating = useChat((state) => state.generationMode === "impersonate");
+  const character = useChatCharacter();
+  const empty = useChat((state) => state.messages.length === 0);
+  const [focused, setFocused] = useState(false);
+  const { setDraft, send, stop, startEdit } = chatStore.getState();
+  const lit = focused && !impersonating && draft !== "";
+
+  // Toggle `data-composer-lit` only when focused-and-nonempty flips, avoiding
+  // `:has(textarea:focus:not(:placeholder-shown))` ancestor invalidation on every keystroke.
+  useLayoutEffect(() => {
+    const node = field.current;
+    const desk = node?.closest<HTMLElement>(".writing-desk");
+    const main = node?.closest<HTMLElement>("main");
+    desk?.toggleAttribute("data-composer-lit", lit);
+    main?.toggleAttribute("data-composer-lit", lit);
+    return () => {
+      desk?.removeAttribute("data-composer-lit");
+      main?.removeAttribute("data-composer-lit");
+    };
+  }, [field, lit]);
+
   // When Write for me finishes, the draft is the user's to edit: focus lands at its end.
   const wasImpersonating = useRef(false);
   useEffect(() => {
@@ -135,14 +239,6 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
     }
     wasImpersonating.current = impersonating;
   }, [impersonating, field]);
-  const trackFocus = {
-    onFocus: () => {
-      slotHadFocus.current = true;
-    },
-    onBlur: () => {
-      slotHadFocus.current = false;
-    },
-  };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const composing = isComposing(event);
@@ -179,139 +275,116 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
     : empty
       ? "Write the first line"
       : "Write your reply";
-  const status = impersonating
-    ? `Writing ${persona ? `${persona.name}'s` : "your"} next message…`
-    : impersonation === null
-      ? null
-      : impersonation.refusal !== undefined
-        ? IMPERSONATION_REFUSAL[impersonation.refusal]
-        : impersonation.upstream !== undefined && impersonation.status === "failed"
-          ? impersonation.upstream === "upstream_busy" && impersonation.retryAfterS
-            ? `Write for me failed. The model is busy. Try again in ${impersonation.retryAfterS}s.`
-            : `Write for me failed. ${UPSTREAM_NOTE[impersonation.upstream]}`
-          : IMPERSONATION_NOTE[impersonation.status];
-  const notSent = macroNotice === null || generating ? null : MACRO_NOTICE[macroNotice];
+
+  if (impersonating) {
+    return (
+      // Read-only while the model writes it, with the caret every stream carries.
+      <div
+        aria-live="off"
+        className="caret-after max-h-[min(12rem,28dvh)] min-h-9 flex-1 self-center overflow-y-auto py-1.5 pl-2.5 text-ink text-turn whitespace-pre-wrap break-words touch:py-2.5"
+      >
+        <p>{draft}</p>
+      </div>
+    );
+  }
 
   return (
-    <form
+    <textarea
+      data-composer=""
+      data-skip-target=""
+      ref={field}
+      aria-label="Message"
+      aria-describedby={describedBy}
+      placeholder={placeholder}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      onChange={(event) => setDraft(event.target.value)}
+      onKeyDown={onKeyDown}
+      autoComplete="off"
+      rows={1}
       className={cn(
-        SCRIPT_FRAME,
-        "shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] tablet:pb-[calc(1.25rem+env(safe-area-inset-bottom))]",
+        "max-h-[min(12rem,28dvh)] min-h-9 min-w-0 flex-1 resize-none self-center bg-transparent py-1.5 pl-2.5 text-ink text-turn placeholder:text-reed focus-visible:outline-none touch:min-h-11 touch:py-2.5",
+        // Empty, one line: long names in the placeholder never grow the composer.
+        draft === "" ? "[field-sizing:fixed] placeholder:truncate" : "[field-sizing:content]",
       )}
-      onSubmit={(event) => {
-        event.preventDefault();
-        void send();
-        field.current?.focus();
-      }}
-    >
-      <div className="grid gap-1.5">
-        {status && (
-          <InlineStatus
-            as="p"
-            key={status}
-            role="status"
-            className="flex items-center gap-2 pl-1 fade-quick"
+    />
+  );
+}
+
+/** Subscribes only to boolean emptiness so typing past the first character skips button re-renders. */
+function ComposerActions({
+  field,
+  sendable,
+  describedBy,
+}: {
+  field: RefObject<HTMLTextAreaElement | null>;
+  sendable: boolean;
+  describedBy: string | undefined;
+}) {
+  const generating = useChat((state) => state.generating);
+  const draftEmpty = useChat((state) => state.draft === "");
+  // An empty draft goes too when the prompt preset sends its Send If Empty text instead.
+  const canSend = useChat((state) => state.draft.trim() !== "") && sendable;
+  const { stop, impersonate } = chatStore.getState();
+
+  // When Stop leaves the slot while it has focus, focus goes back to the field, not the page.
+  const slotHadFocus = useRef(false);
+  useEffect(() => {
+    if (!generating && slotHadFocus.current && document.activeElement === document.body) {
+      field.current?.focus();
+    }
+  }, [generating, field]);
+
+  const trackFocus = {
+    onFocus: () => {
+      slotHadFocus.current = true;
+    },
+    onBlur: () => {
+      slotHadFocus.current = false;
+    },
+  };
+
+  return (
+    <>
+      {!generating && (
+        <Tooltip
+          label={draftEmpty ? "Write for me" : "Write for me works on an empty draft"}
+          side="top"
+        >
+          <Button
+            size="icon"
+            aria-label="Write for me"
+            disabled={!sendable || !draftEmpty}
+            onClick={() => void impersonate()}
           >
-            <WriteForMeIcon size={16} className="shrink-0" />
-            {status}
-          </InlineStatus>
-        )}
-        {notSent && (
-          <InlineStatus as="p" key={notSent} role="status" className="pl-1 fade-quick">
-            {notSent}
-          </InlineStatus>
-        )}
-        {greetingFailed && !generating && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-1 fade-quick">
-            <InlineStatus as="p" role="status" className="min-w-0 flex-1">
-              The greeting didn't load: the chosen character, persona or presets didn't load.
-            </InlineStatus>
-            <Button variant="outline" onClick={retryGreeting}>
-              Try again
+            <WriteForMeIcon />
+          </Button>
+        </Tooltip>
+      )}
+      {/* One slot: Send, or Stop while anything is written. */}
+      <div className="grid w-20 shrink-0 *:col-start-1 *:row-start-1 *:*:w-full tablet:w-24">
+        {generating ? (
+          <span key="stop" className={SWAP}>
+            <StopButton onStop={stop} {...trackFocus} />
+          </span>
+        ) : (
+          <span key="send" className={SWAP}>
+            <Button
+              type="submit"
+              variant="primary"
+              className="gap-1.5 px-2 disabled:bg-surface-selected disabled:text-reed data-disabled:bg-surface-selected data-disabled:text-reed touch:px-2"
+              disabled={!canSend}
+              aria-describedby={describedBy}
+              {...trackFocus}
+            >
+              Send
+              <SendIcon size={16} />
             </Button>
-          </div>
+          </span>
         )}
-        {inspectorUnavailable && (
-          <InlineStatus as="p" role="status" className="flex items-center gap-2 pl-1 fade-quick">
-            <InspectIcon size={16} className="shrink-0" />
-            The prompt inspector didn't load; a reload brings it back and ends the chat.
-          </InlineStatus>
-        )}
-        {/* An inset outline leaves the message row aligned with the story. */}
-        <div className="writing-desk grid min-w-0 rounded-xl bg-surface shadow-leaf outline-1 -outline-offset-1 outline-control-edge transition-[outline-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:shadow-focus focus-within:outline-dusk-line">
-          <div className="flex min-w-0 items-end gap-1 p-2">
-            {impersonating ? (
-              // Read-only while the model writes it, with the caret every stream carries.
-              <div
-                aria-live="off"
-                className="caret-after max-h-[min(12rem,28dvh)] min-h-9 flex-1 self-center overflow-y-auto py-1.5 pl-2.5 text-ink text-turn whitespace-pre-wrap break-words touch:py-2.5"
-              >
-                <p>{draft}</p>
-              </div>
-            ) : (
-              <textarea
-                data-composer=""
-                data-skip-target=""
-                ref={field}
-                aria-label="Message"
-                aria-describedby={describedBy}
-                placeholder={placeholder}
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={onKeyDown}
-                autoComplete="off"
-                rows={1}
-                className={cn(
-                  "max-h-[min(12rem,28dvh)] min-h-9 min-w-0 flex-1 resize-none self-center bg-transparent py-1.5 pl-2.5 text-ink text-turn placeholder:text-reed focus-visible:outline-none touch:min-h-11 touch:py-2.5",
-                  // Empty, one line: long names in the placeholder never grow the composer.
-                  draft === ""
-                    ? "[field-sizing:fixed] placeholder:truncate"
-                    : "[field-sizing:content]",
-                )}
-              />
-            )}
-            {!generating && (
-              <Tooltip
-                label={draft === "" ? "Write for me" : "Write for me works on an empty draft"}
-                side="top"
-              >
-                <Button
-                  size="icon"
-                  aria-label="Write for me"
-                  disabled={!sendable || draft !== ""}
-                  onClick={() => void impersonate()}
-                >
-                  <WriteForMeIcon />
-                </Button>
-              </Tooltip>
-            )}
-            {/* One slot: Send, or Stop while anything is written. */}
-            <div className="grid w-20 shrink-0 *:col-start-1 *:row-start-1 *:*:w-full tablet:w-24">
-              {generating ? (
-                <span key="stop" className={SWAP}>
-                  <StopButton onStop={stop} {...trackFocus} />
-                </span>
-              ) : (
-                <span key="send" className={SWAP}>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    className="gap-1.5 px-2 disabled:bg-surface-selected disabled:text-reed data-disabled:bg-surface-selected data-disabled:text-reed touch:px-2"
-                    disabled={!canSend}
-                    aria-describedby={describedBy}
-                    {...trackFocus}
-                  >
-                    Send
-                    <SendIcon size={16} />
-                  </Button>
-                </span>
-              )}
-            </div>
-          </div>
-          <ChatChoices />
-        </div>
       </div>
-    </form>
+    </>
   );
 }
 

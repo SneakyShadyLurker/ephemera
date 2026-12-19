@@ -48,13 +48,20 @@ function inertImage(node: Element): Element {
 
 function transform(node: Node): void {
   if (!("children" in node)) return;
-  node.children = node.children.map((child) => {
-    if (child.type !== "element") return child;
-    if (child.tagName === "a") return inertLink(child);
-    if (child.tagName === "img") return inertImage(child);
-    return child;
-  }) as typeof node.children;
-  for (const child of node.children) transform(child);
+  const children = node.children;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child === undefined || child.type !== "element") continue;
+    if (child.tagName === "a") {
+      const next = inertLink(child);
+      children[i] = next;
+      transform(next);
+    } else if (child.tagName === "img") {
+      children[i] = inertImage(child);
+    } else {
+      transform(child);
+    }
+  }
 }
 
 /**

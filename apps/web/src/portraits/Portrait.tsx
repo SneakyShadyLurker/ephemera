@@ -307,8 +307,10 @@ export function Leaf({
  * leaf inside a link or button is decoration beside the name, and its letter
  * would otherwise join the control's visible words that speech input matches.
  */
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 const initial = (name: string): string => {
-  const [first] = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(name.trim());
+  const [first] = GRAPHEMES.segment(name.trim());
   return first?.segment.toLocaleUpperCase() ?? "";
 };
 

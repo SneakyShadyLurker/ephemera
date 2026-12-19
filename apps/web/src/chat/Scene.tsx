@@ -94,12 +94,22 @@ export function SceneButton({ wide }: { wide: boolean }) {
   );
 }
 
+const EMPTY_SCENE_IDS: readonly string[] = [];
+
 /** The pictures that follow the message `anchorId`, in the order they were asked for. */
 export function SceneItems({ anchorId, enter }: { anchorId: string; enter: boolean }) {
   const ids = useChat(
-    useShallow((state) =>
-      state.scenes.filter((item) => item.anchorId === anchorId).map((item) => item.id),
-    ),
+    useShallow((state) => {
+      if (state.scenes.length === 0) return EMPTY_SCENE_IDS;
+      let matching: string[] | undefined;
+      for (const item of state.scenes) {
+        if (item.anchorId === anchorId) {
+          matching ??= [];
+          matching.push(item.id);
+        }
+      }
+      return matching ?? EMPTY_SCENE_IDS;
+    }),
   );
   return ids.map((id) => <SceneItem key={id} id={id} enter={enter} />);
 }

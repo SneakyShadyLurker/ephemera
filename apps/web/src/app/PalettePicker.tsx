@@ -27,9 +27,11 @@ import {
   closeDraft,
   currentDraft,
   editSaved,
-  type PaletteDraft,
   startDraft,
-  usePaletteDraft,
+  usePaletteDraftEditingSlot,
+  usePaletteDraftName,
+  usePaletteDraftNewSlot,
+  usePaletteDraftSession,
 } from "../palettes/draft.ts";
 import { PaletteEditor } from "../palettes/PaletteEditor.tsx";
 import { customPalettesQuery } from "../palettes/queries.ts";
@@ -163,7 +165,10 @@ export function PalettePicker({ labelId }: { labelId: string }) {
   const scheme = useScheme();
   const list = useQuery(customPalettesQuery);
   const customs = list.data ?? [];
-  const draft = usePaletteDraft();
+  const draftSession = usePaletteDraftSession();
+  const newDraftSlot = usePaletteDraftNewSlot();
+  const editingSlot = usePaletteDraftEditingSlot();
+  const hasDraft = draftSession !== null;
   const [open, setOpen] = useState(() => isCustomPalette(palette));
   const [pending, setPending] = useState<(() => void) | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -192,7 +197,6 @@ export function PalettePicker({ labelId }: { labelId: string }) {
   };
 
   const saved = (slot: CustomSlot) => customs.find((custom) => custom.slot === slot);
-  const newDraft = draft !== null && !draft.saved ? draft : null;
   const freeSlot = CUSTOM_SLOTS.find((slot) => saved(slot) === undefined);
   const selected = isCustomPalette(palette) ? saved(customPaletteSlot(palette)) : undefined;
   const names = customs.map((custom) => custom.name);
@@ -220,7 +224,7 @@ export function PalettePicker({ labelId }: { labelId: string }) {
           they line up as one 3x3 (2 columns on phones).
         */}
         <Collapsible.Root
-          open={open || draft !== null}
+          open={open || hasDraft}
           onOpenChange={setOpen}
           className="grid grid-cols-2 gap-3 tablet:grid-cols-3"
         >
@@ -252,7 +256,7 @@ export function PalettePicker({ labelId }: { labelId: string }) {
             <DisclosureChevron className="mt-0.5 text-reed" />
           </Collapsible.Trigger>
           <Collapsible.Panel
-            inert={!(open || draft !== null)}
+            inert={!(open || hasDraft)}
             className="col-span-full -m-1 unfold grid grid-cols-subgrid"
           >
             <div className="col-span-full grid grid-cols-subgrid gap-3 p-1">
@@ -266,9 +270,9 @@ export function PalettePicker({ labelId }: { labelId: string }) {
               >
                 {CUSTOM_SLOTS.map((slot) => {
                   const custom = saved(slot);
-                  if (newDraft?.slot === slot) return <DraftTile key={slot} draft={newDraft} />;
+                  if (newDraftSlot === slot) return <DraftTile key={slot} slot={slot} />;
                   if (custom !== undefined) {
-                    const editing = draft?.slot === slot;
+                    const editing = editingSlot === slot;
                     return (
                       <PaletteTile
                         key={slot}
@@ -298,7 +302,7 @@ export function PalettePicker({ labelId }: { labelId: string }) {
                     );
                   }
                   // The one way to a new palette, once the saved ones are known.
-                  if (slot !== freeSlot || newDraft !== null || !list.isSuccess) return null;
+                  if (slot !== freeSlot || newDraftSlot !== null || !list.isSuccess) return null;
                   return (
                     <NewTile
                       key={slot}
@@ -314,11 +318,10 @@ export function PalettePicker({ labelId }: { labelId: string }) {
         </Collapsible.Root>
       </ViewTransition>
       {/* Closed or saved, the editor folds away with its last contents, inert at once. */}
-      <NoticeSlot value={draft}>
-        {(shown) => (
+      <NoticeSlot value={draftSession}>
+        {(session) => (
           <PaletteEditor
-            key={shown.session}
-            draft={shown}
+            key={session}
             customs={customs}
             onClose={closeEditor}
             coloursOf={(base) => paletteColours(base, customs)}
@@ -345,12 +348,13 @@ export function PalettePicker({ labelId }: { labelId: string }) {
 }
 
 /** A palette being made, not saved yet: its live swatch, not choosable. */
-function DraftTile({ draft }: { draft: PaletteDraft }) {
+function DraftTile({ slot }: { slot: CustomSlot }) {
+  const name = usePaletteDraftName();
   return (
     <div className={cn(TILE, "border-dashed border-dusk-line")}>
-      <Swatch palette={customPaletteId(draft.slot)} />
+      <Swatch palette={customPaletteId(slot)} />
       <span className="flex min-w-0 items-center gap-2 px-1 text-ink text-ui">
-        <span className="truncate">{draft.name.trim() || "New palette"}</span>
+        <span className="truncate">{name.trim() || "New palette"}</span>
         <span className="ml-auto shrink-0 text-meta text-reed">Editing</span>
       </span>
     </div>

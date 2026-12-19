@@ -221,16 +221,36 @@ export async function* streamReply(
       let text = "";
       let reasoning = "";
       let promptShown = false;
+      let yieldedAccounting: CallAccounting | undefined;
+      let lastYielded:
+        | {
+            text: string;
+            reasoning: string;
+            prompt: InspectedPrompt | undefined;
+            accounting: CallAccounting | undefined;
+            finishReason: PartialReplyFinishReason | undefined;
+            inputTokens: number | undefined;
+          }
+        | undefined;
       for await (const message of messages) {
-        text = message.parts
-          .filter(isTextUIPart)
-          .map((part) => part.text)
-          .join("");
-        reasoning = message.parts
-          .filter(isReasoningUIPart)
-          .map((part) => part.text)
-          .join("");
+        let nextText = "";
+        let nextReasoning = "";
+        for (const part of message.parts) {
+          if (isTextUIPart(part)) nextText += part.text;
+          else if (isReasoningUIPart(part)) nextReasoning += part.text;
+        }
+        text = nextText;
+        reasoning = nextReasoning;
         promptShown ||= extra.prompt !== undefined;
+        yieldedAccounting = extra.accounting;
+        lastYielded = {
+          text,
+          reasoning,
+          prompt: extra.prompt,
+          accounting: extra.accounting,
+          finishReason: extra.finishReason,
+          inputTokens: extra.inputTokens,
+        };
         yield { text, reasoning, ...extra };
       }
       if (reset && !failed && !seen.error && !seen.abort && !seen.finish) {
@@ -239,8 +259,21 @@ export async function* streamReply(
         continue;
       }
       // A request that failed before any output was still sent: the inspector shows it.
-      if ((!promptShown && extra.prompt !== undefined) || extra.accounting !== undefined)
+      if (
+        (!promptShown && extra.prompt !== undefined) ||
+        (extra.accounting !== undefined && extra.accounting !== yieldedAccounting)
+      ) {
+        yieldedAccounting = extra.accounting;
+        lastYielded = {
+          text,
+          reasoning,
+          prompt: extra.prompt,
+          accounting: extra.accounting,
+          finishReason: extra.finishReason,
+          inputTokens: extra.inputTokens,
+        };
         yield { text, reasoning, ...extra };
+      }
       signal.throwIfAborted();
       // The server ended the generation, e.g. at its lifetime bound.
       if (seen.abort) throw new GenerationError("aborted");
@@ -248,7 +281,17 @@ export async function* streamReply(
       if (seen.error) throw new GenerationError("provider", undefined, upstream, retryAfterS);
       if (unreadable) throw new GenerationError("unreadable");
       if (failed || !seen.finish) throw new GenerationError("stream");
-      yield { text, reasoning, ...extra };
+      if (
+        lastYielded === undefined ||
+        lastYielded.text !== text ||
+        lastYielded.reasoning !== reasoning ||
+        lastYielded.prompt !== extra.prompt ||
+        lastYielded.accounting !== extra.accounting ||
+        lastYielded.finishReason !== extra.finishReason ||
+        lastYielded.inputTokens !== extra.inputTokens
+      ) {
+        yield { text, reasoning, ...extra };
+      }
       return;
     }
   } finally {

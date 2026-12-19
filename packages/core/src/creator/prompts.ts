@@ -1,6 +1,9 @@
+import { ART_FAMILIES, type ArtFamily } from "./families.ts";
 import { ideogramFormat, ideogramPrompts } from "./ideogram.ts";
 import { ART_LOOKS } from "./looks.ts";
 import type { CreatorArtComposition, CreatorKind } from "./schema.ts";
+
+export { ART_FAMILIES, type ArtFamily };
 
 /*
  * The approved creator prompts: a card prompt per kind and an art metaprompt
@@ -127,7 +130,7 @@ Write your answer as these sections, each wrapped in a tag of the same name, in 
 - firstMessage: the opening and nothing more, in exactly this shape: ${SUBJECT_OPENING_SHAPE}
 - creatorNotes: one or two sentences that tell the player what this card offers.`;
 
-const SUBJECT_CARD_PROMPT = subjectCardPrompt({
+const SUBJECT_CARD_PROMPT = /* @__PURE__ */ subjectCardPrompt({
   cast: "this character",
   subjects:
     "exactly one subject, the person the description centres on. Anyone else it mentions belongs in that subject's story and gets no block of their own",
@@ -135,7 +138,7 @@ const SUBJECT_CARD_PROMPT = subjectCardPrompt({
   naming: ONE_SUBJECT_NAMING,
 });
 
-const GROUP_CARD_PROMPT = subjectCardPrompt({
+const GROUP_CARD_PROMPT = /* @__PURE__ */ subjectCardPrompt({
   cast: "these characters",
   subjects:
     "the subjects it calls for: at least two, at most three. Each subject's <backgroundstory> also gives their shared history with the others and how they feel about each, and their <vocabulary> what they call each other",
@@ -143,7 +146,8 @@ const GROUP_CARD_PROMPT = subjectCardPrompt({
   naming: CAST_NAMING,
 });
 
-const SCENARIO_CARD_PROMPT = `You write scenario cards for a private text-based roleplay app, read by another language model that runs the scenario as narrator and plays everyone but the player across a long session. ${contentPolicy("the description")} ${playerAsksWin("the description")}
+const SCENARIO_CARD_PROMPT = /* @__PURE__ */ (() =>
+  `You write scenario cards for a private text-based roleplay app, read by another language model that runs the scenario as narrator and plays everyone but the player across a long session. ${contentPolicy("the description")} ${playerAsksWin("the description")}
 
 A real person the description names gets their line in <Setting>, with an instruction to portray them as accurately as the model knows them. A franchise the description names is the setting, by name, at a stated point in its timeline; only the canon figures the description names or the premise centres on get their lines in <Setting>.
 
@@ -159,15 +163,7 @@ Write your answer as these sections, each wrapped in a tag of the same name, in 
 - name: the scenario's title.
 - description: the four blocks and nothing else.
 - firstMessage: the opening and nothing more, in the style set by <Tone> and in exactly this shape: ${SCENARIO_OPENING_SHAPE}
-- creatorNotes: one or two sentences that tell the player what this scenario offers.`;
-
-/*
- * The image-model families a workflow belongs to, each with its own art
- * metaprompt wording: Krea 2, MOSS Image, MiniMax H3 Image, Ideogram and General for
- * any other model.
- */
-export const ART_FAMILIES = ["krea2", "moss", "h3", "ideogram", "general"] as const;
-export type ArtFamily = (typeof ART_FAMILIES)[number];
+- creatorNotes: one or two sentences that tell the player what this scenario offers.`)();
 
 /* The most words a prompt may run to, by what it paints. */
 interface WordBudget {
@@ -701,9 +697,9 @@ export const BRAINSTORM_UNITS: Readonly<Record<CreatorKind, string>> = {
 
 /** System prompt for writing ten brainstorm ideas, by kind. */
 export const BRAINSTORM_PROMPTS: Readonly<Record<CreatorKind, string>> = {
-  subject: brainstormPrompt(BRAINSTORM_WORDS.subject),
-  group: brainstormPrompt(BRAINSTORM_WORDS.group),
-  scenario: brainstormPrompt(BRAINSTORM_WORDS.scenario),
+  subject: /* @__PURE__ */ brainstormPrompt(BRAINSTORM_WORDS.subject),
+  group: /* @__PURE__ */ brainstormPrompt(BRAINSTORM_WORDS.group),
+  scenario: /* @__PURE__ */ brainstormPrompt(BRAINSTORM_WORDS.scenario),
 };
 
 const artMetaprompts = (w: ArtWords): Readonly<Record<CreatorKind, string>> => ({
@@ -714,20 +710,20 @@ const artMetaprompts = (w: ArtWords): Readonly<Record<CreatorKind, string>> => (
 
 /** The metaprompt that turns the art source into one image prompt, by image model and kind. */
 export const ART_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<CreatorKind, string>>>> = {
-  krea2: artMetaprompts(ART_WORDS.krea2),
-  moss: artMetaprompts(ART_WORDS.moss),
-  h3: artMetaprompts(ART_WORDS.h3),
-  ideogram: artMetaprompts(ART_WORDS.ideogram),
-  general: artMetaprompts(ART_WORDS.general),
+  krea2: /* @__PURE__ */ artMetaprompts(ART_WORDS.krea2),
+  moss: /* @__PURE__ */ artMetaprompts(ART_WORDS.moss),
+  h3: /* @__PURE__ */ artMetaprompts(ART_WORDS.h3),
+  ideogram: /* @__PURE__ */ artMetaprompts(ART_WORDS.ideogram),
+  general: /* @__PURE__ */ artMetaprompts(ART_WORDS.general),
 };
 
 /** The explicit front/rear option for Subject portraits. */
 export const SUBJECT_DIPTYCH_METAPROMPTS: Readonly<Record<ArtFamily, string>> = {
-  krea2: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.krea2),
-  moss: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.moss),
-  h3: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.h3),
-  ideogram: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.ideogram),
-  general: SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.general),
+  krea2: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.krea2),
+  moss: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.moss),
+  h3: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.h3),
+  ideogram: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.ideogram),
+  general: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.general),
 };
 
 /** Absent composition means regular; other kinds always keep their own framing. */
@@ -783,7 +779,7 @@ const SCENE_CASTS: Readonly<Record<CreatorKind, SceneCast>> = {
     frame:
       "The character is alone in the frame: {{user}} and anyone else the excerpt mentions are not shown, and nothing in the frame stands in for them.",
     words: (b) => `at most ${b.scene} words`,
-    framing: SCENE_FRAMING("the character"),
+    framing: /* @__PURE__ */ SCENE_FRAMING("the character"),
     person: "The character in three or four sentences",
     fromCard: true,
   },
@@ -809,7 +805,7 @@ const SCENE_CASTS: Readonly<Record<CreatorKind, SceneCast>> = {
     frame:
       "That person is alone in the frame: {{user}} and anyone else the excerpt mentions are not shown, and nothing in the frame stands in for them.",
     words: (b) => `at most ${b.scene} words`,
-    framing: SCENE_FRAMING("that person"),
+    framing: /* @__PURE__ */ SCENE_FRAMING("that person"),
     person: "That person in three or four sentences",
     fromCard: false,
   },
@@ -869,11 +865,11 @@ const sceneMetaprompts = (w: ArtWords): Readonly<Record<CreatorKind, string>> =>
 /** The metaprompt that turns a scene source into one image prompt, by image model and card kind. */
 export const SCENE_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<CreatorKind, string>>>> =
   {
-    krea2: sceneMetaprompts(ART_WORDS.krea2),
-    moss: sceneMetaprompts(ART_WORDS.moss),
-    h3: sceneMetaprompts(ART_WORDS.h3),
-    ideogram: sceneMetaprompts(ART_WORDS.ideogram),
-    general: sceneMetaprompts(ART_WORDS.general),
+    krea2: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.krea2),
+    moss: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.moss),
+    h3: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.h3),
+    ideogram: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.ideogram),
+    general: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.general),
   };
 
 /*

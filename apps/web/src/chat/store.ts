@@ -57,6 +57,7 @@ import {
   shownText,
   shownTurns,
 } from "./messages.ts";
+import { preserveReplyTopology } from "./reply-topology.ts";
 import { PREVIEW_DEBOUNCE_MS } from "./request.ts";
 import { createSceneSlice, type SceneDeps, type SceneSliceState } from "./scene-slice.ts";
 import { shownReply } from "./shown-reply.ts";
@@ -875,11 +876,23 @@ export function createChatStore(
     /** Replaces one message by id, through `change`. */
     const patchMessage = (id: string, change: (message: ChatMessage) => ChatMessage) =>
       set((state) => {
-        const messages = state.messages.map((message) =>
-          message.id === id ? change(message) : message,
-        );
+        let sameReplyIds = true;
+        const messages = state.messages.map((message) => {
+          if (message.id !== id) return message;
+          const next = change(message);
+          if (
+            next.role !== message.role ||
+            (message.role === "assistant" &&
+              next.role === "assistant" &&
+              message.replies[message.shown]?.id !== next.replies[next.shown]?.id)
+          ) {
+            sameReplyIds = false;
+          }
+          return next;
+        });
         const ids = idsOf.get(state.messages);
         if (ids !== undefined) idsOf.set(messages, ids);
+        if (sameReplyIds) preserveReplyTopology(state.messages, messages);
         return { messages };
       });
 

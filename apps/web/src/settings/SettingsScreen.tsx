@@ -34,7 +34,7 @@ import { cn } from "@/lib/cn";
 import { formatCount, sentence } from "@/lib/text";
 import { SECTION_HEADING } from "@/sheet/fields.ts";
 import { useModelOptions } from "../api.ts";
-import { usePaletteDraft } from "../palettes/draft.ts";
+import { usePaletteDraftOpen } from "../palettes/draft.ts";
 import { PersonaOptions } from "../personas/PersonaSelect.tsx";
 import { personasQuery } from "../personas/queries.ts";
 import { PortraitLeaf } from "../portraits/Portrait.tsx";
@@ -52,8 +52,10 @@ import {
   memoryPatch,
   REPLY_MODEL,
   retryFailedSettings,
+  updateSettings,
   useFailedSettingsSave,
   useRefusedSettingsSave,
+  useSetting,
   useSettings,
   useUpdateSettings,
 } from "./settings.ts";
@@ -112,8 +114,8 @@ export function SettingsScreen({
     scroller.current?.scrollTo({ top: 0 });
   };
   const category = shown === null ? null : SECTION_TEXT[shown];
-  const paletteDraft = usePaletteDraft();
-  const editingPalette = shown === "appearance" && paletteDraft !== null;
+  const hasPaletteDraft = usePaletteDraftOpen();
+  const editingPalette = shown === "appearance" && hasPaletteDraft;
   const frame = cn(
     SETTINGS_FRAME,
     editingPalette &&
@@ -325,8 +327,7 @@ function SaveAlerts() {
 
 function AppearanceSettings() {
   const paletteLabel = useId();
-  const { atmosphere } = useSettings();
-  const updateSettings = useUpdateSettings();
+  const atmosphere = useSetting((settings) => settings.atmosphere);
   return (
     <SettingGroup>
       <SettingRow

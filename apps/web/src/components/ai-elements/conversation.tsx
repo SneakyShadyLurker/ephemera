@@ -14,6 +14,7 @@ import {
   use,
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -194,8 +195,11 @@ function KeepTail({ escaped }: { escaped: RefObject<boolean> }) {
       else if (state.isAtBottom) {
         // The library's target is one pixel short. Our Latest affordance reflects
         // the physical end, so a following view takes that final pixel as well.
-        restoreScrollTop(scroller.scrollHeight - scroller.clientHeight);
-        void scrollToBottom({ animation: "instant", preserveScrollPosition: true });
+        const end = scroller.scrollHeight - scroller.clientHeight;
+        if (Math.abs(scroller.scrollTop - end) > 0.5) {
+          restoreScrollTop(end);
+          void scrollToBottom({ animation: "instant", preserveScrollPosition: true });
+        }
       }
     });
     observer.observe(scroller);
@@ -207,8 +211,9 @@ function KeepTail({ escaped }: { escaped: RefObject<boolean> }) {
     // against a stale write and mistake the layout change for upward input.
     const clamped = new MutationObserver(() => {
       if (escaped.current || !state.isAtBottom) return;
+      const previous = Math.max(state.lastScrollTop ?? 0, state.ignoreScrollToTop ?? 0);
+      if (previous <= 0) return;
       const top = scroller.scrollTop;
-      const previous = Math.max(state.lastScrollTop ?? top, state.ignoreScrollToTop ?? top);
       if (top < previous && top === Math.max(0, scroller.scrollHeight - scroller.clientHeight))
         restoreScrollTop(top);
     });
@@ -299,36 +304,42 @@ export const Conversation = ({
     },
     [scrollRef, follow, adoptFollowing],
   );
+  const readingValue = useMemo(
+    () => ({
+      following: () => !escaped.current && live.current.isAtBottom,
+      movement,
+      rejoin,
+      restoringFocus,
+      restoreScrollTop,
+      restoreTail,
+      focusRestored: (target: HTMLElement) => {
+        restoringFocus.current = true;
+        target.focus({ preventScroll: true });
+        restoringFocus.current = false;
+      },
+    }),
+    [restoreScrollTop, restoreTail],
+  );
+  const stickInstance = useMemo(
+    () => ({
+      ...instance,
+      // scrollToBottom reacquires the lock before a scroll event clears the
+      // library's escaped flag, including a one-pixel rejoin at its target.
+      escapedFromLock: instance.escapedFromLock && !instance.state.isAtBottom,
+      stopScroll,
+      scrollToBottom,
+    }),
+    [instance, stopScroll, scrollToBottom],
+  );
   return (
     <StickToBottom
       className={cn("relative flex min-h-0 flex-1 flex-col", className)}
-      instance={{
-        ...instance,
-        // scrollToBottom reacquires the lock before a scroll event clears the
-        // library's escaped flag, including a one-pixel rejoin at its target.
-        escapedFromLock: instance.escapedFromLock && !instance.state.isAtBottom,
-        stopScroll,
-        scrollToBottom,
-      }}
+      instance={stickInstance}
       role="log"
       {...props}
     >
       {(context) => (
-        <ConversationReading
-          value={{
-            following: () => !escaped.current && live.current.isAtBottom,
-            movement,
-            rejoin,
-            restoringFocus,
-            restoreScrollTop,
-            restoreTail,
-            focusRestored: (target) => {
-              restoringFocus.current = true;
-              target.focus({ preventScroll: true });
-              restoringFocus.current = false;
-            },
-          }}
-        >
+        <ConversationReading value={readingValue}>
           {typeof children === "function" ? children(context) : children}
           <KeepTail escaped={escaped} />
         </ConversationReading>

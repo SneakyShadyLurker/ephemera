@@ -237,7 +237,11 @@ function NameShown({
     if (!scroller || !content || !chat) return;
     const inView = new Set<Element>();
     let observer: IntersectionObserver | undefined;
+    let currentMargin = "";
     const watch = () => {
+      const margin = `-${Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75}px 0px 0px 0px`;
+      if (observer !== undefined && margin === currentMargin) return;
+      currentMargin = margin;
       observer?.disconnect();
       inView.clear();
       observer = new IntersectionObserver(
@@ -250,7 +254,7 @@ function NameShown({
         },
         {
           root: scroller,
-          rootMargin: `-${Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75}px 0px 0px 0px`,
+          rootMargin: margin,
           threshold: [0, 0.5],
         },
       );
@@ -261,6 +265,7 @@ function NameShown({
       if (names.length === 0) chat.removeAttribute("data-name-shown");
       for (const name of names) observer.observe(name);
     };
+    watch();
     const resized = new ResizeObserver(watch);
     resized.observe(scroller);
     return () => {

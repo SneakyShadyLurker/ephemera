@@ -8,6 +8,7 @@ import {
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { baseBefore, type ChatCast, currentRegister, keeperTargetUncovered } from "./cast-slice.ts";
+import { replyTopology } from "./reply-topology.ts";
 import { chatStore, useChat } from "./session.ts";
 import { type ChatState, shownReply } from "./store.ts";
 
@@ -70,7 +71,7 @@ export interface CastChange {
   fields: ReadonlyMap<string, ReadonlySet<CastTextField>>;
 }
 
-const changes = new WeakMap<ChatState["messages"], WeakMap<ChatCast, CastChange | null>>();
+const changes = new WeakMap<object, WeakMap<ChatCast, CastChange | null>>();
 
 const publicEntry = (state: ChatState, entry: CastEntry): CastEntry =>
   discoveredCastEntry(entry, state.cast.corrections[entry.id]?.anchor);
@@ -116,10 +117,11 @@ function findChange(state: ChatState): CastChange | null {
   return null;
 }
 
-/** The newest snapshot's changes; the same object while the messages and the cast are. */
+/** The newest snapshot's changes; the same object while the shown reply IDs and the cast are. */
 export function latestChange(state: ChatState): CastChange | null {
-  const byCast = changes.get(state.messages) ?? new WeakMap<ChatCast, CastChange | null>();
-  changes.set(state.messages, byCast);
+  const topology = replyTopology(state.messages);
+  const byCast = changes.get(topology) ?? new WeakMap<ChatCast, CastChange | null>();
+  changes.set(topology, byCast);
   const known = byCast.get(state.cast);
   if (known !== undefined) return known;
   const change = findChange(state);

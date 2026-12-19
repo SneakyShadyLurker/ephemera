@@ -102,7 +102,7 @@ const isBlank = (node: ElementContent) => node.type === "text" && node.value.tri
 /** The paragraph's cue as its own element, and how the line is marked; null without a cue. */
 function cue(paragraph: Element): { children: ElementContent[]; line: string } | null {
   const [first, ...after] = paragraph.children;
-  if (first?.type !== "text") return null;
+  if (first?.type !== "text" || !first.value.includes(":")) return null;
   const split = splitCue(textOf(paragraph.children));
   if (split === null) return null;
   const prefix = split.cue + split.separator;

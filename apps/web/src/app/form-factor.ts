@@ -9,10 +9,8 @@ type FormFactor = "phone" | "tablet" | "desktop";
 type Query = "desktop" | "tablet" | "dock" | "coarse";
 
 /** Matches from a breakpoint in styles.css, where it is defined once (`@theme static`). */
-function atLeast(name: "tablet" | "desktop" | "dock"): MediaQueryList {
-  const value = getComputedStyle(document.documentElement)
-    .getPropertyValue(`--breakpoint-${name}`)
-    .trim();
+function atLeast(style: CSSStyleDeclaration, name: "tablet" | "desktop" | "dock"): MediaQueryList {
+  const value = style.getPropertyValue(`--breakpoint-${name}`).trim();
   // Without the stylesheet (a failed asset) the app still runs unstyled, as phone, keeping the chat.
   return window.matchMedia(value === "" ? "not all" : `(width >= ${value})`);
 }
@@ -25,22 +23,41 @@ const coarse = () => (touch ??= window.matchMedia("(pointer: coarse)"));
 
 /** Built on first use, never at module load, so the stylesheet is in place by then. */
 function queries(): Record<Query, MediaQueryList> {
-  lists ??= {
-    desktop: atLeast("desktop"),
-    tablet: atLeast("tablet"),
-    /** Rail, full-width thread and Session panel side by side; below this Session overlays. */
-    dock: atLeast("dock"),
-    coarse: coarse(),
-  };
+  if (lists === undefined) {
+    const style = getComputedStyle(document.documentElement);
+    lists = {
+      desktop: atLeast(style, "desktop"),
+      tablet: atLeast(style, "tablet"),
+      /** Rail, full-width thread and Session panel side by side; below this Session overlays. */
+      dock: atLeast(style, "dock"),
+      coarse: coarse(),
+    };
+  }
   return lists;
 }
 
-function subscribe(onChange: () => void): () => void {
-  const all = Object.values(queries());
-  for (const query of all) query.addEventListener("change", onChange);
+function subscribeFormFactor(onChange: () => void): () => void {
+  const { desktop, tablet } = queries();
+  desktop.addEventListener("change", onChange);
+  tablet.addEventListener("change", onChange);
+  return () => {
+    desktop.removeEventListener("change", onChange);
+    tablet.removeEventListener("change", onChange);
+  };
+}
+
+function subscribeCoarse(onChange: () => void): () => void {
+  const query = coarse();
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+function subscribeCanDock(onChange: () => void): () => void {
+  const { dock } = queries();
+  dock.addEventListener("change", onChange);
   window.addEventListener("resize", onChange);
   return () => {
-    for (const query of all) query.removeEventListener("change", onChange);
+    dock.removeEventListener("change", onChange);
     window.removeEventListener("resize", onChange);
   };
 }
@@ -52,40 +69,52 @@ function formFactor(): FormFactor {
 }
 
 export function useFormFactor(): FormFactor {
-  return useSyncExternalStore(subscribe, formFactor);
+  return useSyncExternalStore(subscribeFormFactor, formFactor);
+}
+
+/** Static `@theme static` rem sums cached on first read so resize never re-parses six CSS variables. */
+let dockRemTokens: { minimumRem: number; usefulRem: number } | undefined;
+
+function getDockRemTokens(): { minimumRem: number; usefulRem: number } {
+  if (dockRemTokens !== undefined) return dockRemTokens;
+  const style = getComputedStyle(document.documentElement);
+  const minimumRem = Number.parseFloat(style.getPropertyValue("--breakpoint-dock"));
+  const usefulRem = [
+    "--container-story",
+    "--container-entries",
+    "--container-rail",
+    "--inset-story-start",
+    "--inset-story-end",
+  ].reduce((sum, token) => sum + Number.parseFloat(style.getPropertyValue(token)), 0);
+  if (!Number.isNaN(minimumRem) && !Number.isNaN(usefulRem)) {
+    dockRemTokens = { minimumRem, usefulRem };
+  }
+  return { minimumRem, usefulRem };
 }
 
 /** Whether Session can dock beside the thread, read now. */
 export const canDock = (): boolean => {
-  const style = getComputedStyle(document.documentElement);
+  if (!queries().dock.matches) return false;
+  const { minimumRem, usefulRem } = getDockRemTokens();
   // Container widths scale with the root above full HD; media-query rems do not.
-  const minimum =
-    Number.parseFloat(style.getPropertyValue("--breakpoint-dock")) *
-    Number.parseFloat(style.fontSize);
-  const useful =
-    [
-      "--container-story",
-      "--container-entries",
-      "--container-rail",
-      "--inset-story-start",
-      "--inset-story-end",
-    ].reduce((sum, token) => sum + Number.parseFloat(style.getPropertyValue(token)), 0) *
-    Number.parseFloat(style.fontSize);
+  const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const minimum = minimumRem * rootPx;
+  const useful = usefulRem * rootPx;
   // Stable scroll gutters, where the browser reserves them, consume real story width too.
   const thread = document.querySelector<HTMLElement>('[role="log"] > div');
   const gutters = thread ? thread.offsetWidth - thread.clientWidth : 0;
-  return queries().dock.matches && window.innerWidth >= Math.max(minimum, useful + gutters);
+  return window.innerWidth >= Math.max(minimum, useful + gutters);
 };
 
 export function useCanDock(): boolean {
-  return useSyncExternalStore(subscribe, canDock);
+  return useSyncExternalStore(subscribeCanDock, canDock);
 }
 
 /** Whether the primary pointer is touch, read now. */
 export const isCoarsePointer = (): boolean => coarse().matches;
 
 export function useCoarsePointer(): boolean {
-  return useSyncExternalStore(subscribe, isCoarsePointer);
+  return useSyncExternalStore(subscribeCoarse, isCoarsePointer);
 }
 
 /**

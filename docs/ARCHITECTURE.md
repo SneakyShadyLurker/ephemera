@@ -65,11 +65,11 @@ dependency ranges, `bun.lock` records their resolutions and
 | Layer | Choice | Purpose |
 |---|---|---|
 | Runtime | Bun 1.4 | Server runtime, package manager, scripts |
-| Build | Vite 8, `@vitejs/plugin-react` 6 | Dev server with Fast Refresh, production build, native React Compiler (`oxc-transform-react`, marked experimental upstream) |
+| Build | Vite 8, `@vitejs/plugin-react` 6 | Dev server with Fast Refresh, production build (target Chrome 130 / Safari 18.4), native React Compiler (`oxc-transform-react`, marked experimental upstream), build-time compiled `cn` tables and `.br`/`.gz` asset precompression |
 | UI | React 19 with React Compiler | Components, native View Transitions, automatic memoization |
 | Routing | TanStack Router | Typed screens. One lorebook editor serves `/characters/$id/lorebook` and `/lorebooks/$id`. The `entry` parameter selects an entry by index. Settings accepts a model ID in `window`, opens Model setup, scrolls to Context, focuses an available window or limit field and clears the parameter |
 | Server data | TanStack Query 5 | Caches persistent entities and serializes [settings saves](STORAGE.md#ui-settings) |
-| Chat state | Zustand 5 | In-memory tree without `persist`. `chat/store.ts` owns edits, deletion, greetings, usage and Clear. Generation, memory, cast and scene slices share types and pure helpers. The thread subscribes to IDs and turns read their own message so streaming updates stay local |
+| Chat state | Zustand 5 | In-memory tree without `persist`. `chat/store.ts` owns edits, deletion, greetings, usage and Clear. Generation, memory, cast and scene slices share types and pure helpers. The thread subscribes to IDs and turns read their own message so streaming updates stay local; visible-tab stream updates coalesce on a leading-edge 16 ms cadence and flush immediately on end or stop |
 | Styling | Tailwind CSS 4 | CSS-first tokens, built-in and custom palettes, responsive layout |
 | Components | shadcn/ui on Base UI | Locally owned primitives in `components/ui`. Use the shadcn CLI on demand |
 | Chat UI | AI Elements, Streamdown, remark-breaks, remark-smartypants, micromark-extension-directive | Conversation scrolling, inert streaming Markdown, line breaks, typographic punctuation, highlight and thought directives |
@@ -77,7 +77,7 @@ dependency ranges, `bun.lock` records their resolutions and
 | Type and art | Geist, Marcellus, Atkinson Hyperlegible Next, local SVG and WebP | Interface, display headings, story text, icons and engravings |
 | Tracked changes | jsdiff (`diff`) 9 | AI Rework's word diffs in the browser: bounded, whitespace-preserving word diffs (`diffWordsWithSpace`), with direct insert/delete or passage rendering when diffing is unnecessary or exceeds its bound; results are memoized and cleared with the review |
 | Dates | dayjs with `utc`, `timezone`, `duration` and `relativeTime` | Date macros, UTC offsets and relative differences in `packages/core`; naive dates use the browser's zone, including DST. It reaches the browser in the shared API chunk |
-| API | Hono 4 with `@hono/bun`, Zod 4 | Validated routes, streaming, typed RPC client, static SPA |
+| API | Hono 4 with `@hono/bun`, Zod 4 | Validated routes, streaming, typed RPC client, precompressed static SPA |
 | LLM | AI SDK 7, `@ai-sdk/openai-compatible` | Streaming, abort, reasoning parts, provider quirks |
 | Storage | `bun:sqlite`, Drizzle ORM, `node:crypto` | [Per-user in-memory database](STORAGE.md#library-schema), encrypted snapshots and portrait files |
 | Cards | Own PNG chunk walker, own Zod schemas | Native character JSON uses a strict versioned envelope. Native PNG reads and writes one base64 `ephemera` text chunk. Import-only readers accept foreign V2/V3 `ccv3` then `chara` chunks. Native data takes precedence; duplicates, unsupported versions, mixed shapes and malformed native markers fail closed. Recognized foreign fields become typed camelCase data and unknown metadata is dropped with an import report. Import fits lorebook keywords, names and tags to their limits. Compact serialization and UTF-8 limits live in `packages/core`. The bounded PNG walker strips compressed text before portrait decoding and validates at most one ICC profile within a 1 MiB inflation limit; portrait output strips metadata |
@@ -195,7 +195,16 @@ The Hono server sends the Content Security Policy of principle 2 on every
 response, with Trusted Types enforced; the SPA therefore runs Zod without
 code generation (`jitless`, set by a module every `zod` import is aliased
 to, so it holds before any schema is created) and bundles micromark's
-table-based entity decoder instead of its `innerHTML` browser build. The Vite dev server needs an inline React
+table-based entity decoder instead of its `innerHTML` browser build. Vite
+also compiles `cn` class-merge tables at build time (`cn/engine`), gives
+Streamdown's `tailwind-merge` import its own compiled table, stubs the
+unused `rehype-raw` and `rehype-harden` modules (Markdown renders with raw
+HTML off and explicit inert/voice rehype plugins), and emits `.br` and `.gz`
+sidecars for built `.js`, `.css` and `.svg` assets. In production Hono
+serves those sidecars with `serveStatic({ precompressed: true })` while
+keeping HTML entries uncompressed for per-request `HTMLRewriter` theme and
+identity attributes and retaining `Cache-Control: no-store, no-transform` on
+every static response. The Vite dev server needs an inline React
 Refresh script, so the policy applies to the built app only; e2e tests fail
 on any policy violation but one: an image, script, stylesheet or font the
 simulated sign-in redirect sent to the portal, which the policy refuses as

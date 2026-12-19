@@ -7,6 +7,8 @@ describe("Find", () => {
     expect(matches("laurent INES", "Inès Laurent")).toBe(true);
     expect(matches("ines mara", "Inès Laurent")).toBe(false);
     expect(matches("ferry mara", "The ferry", "Mara")).toBe(true);
+    expect(matches("alice", "Al^ice")).toBe(true);
+    expect(matches("alice", "Al`ice")).toBe(true);
   });
 
   it("matches everything for an empty query", () => {

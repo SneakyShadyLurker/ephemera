@@ -40,6 +40,8 @@ const sealed = (node: Nodes, quote: Quote) =>
   node.type === "linkReference" ||
   (node.type === "emphasis" && quote.closers === null);
 
+const QUOTE_MARK = /["“”„«»]/;
+
 /**
  * SmartyPants curls a quotation mark as a closing one where it opens speech
  * after a space and before an ellipsis (`she waits. "...Why?"`), or straight
@@ -49,16 +51,21 @@ const sealed = (node: Nodes, quote: Quote) =>
  */
 function reopenQuotes(node: Nodes, quote: Quote): void {
   if (node.type === "text") {
-    let value = "";
-    for (let i = 0; i < node.value.length; i++) {
-      let char = node.value[i] ?? "";
+    const raw = node.value;
+    if (!QUOTE_MARK.test(raw)) return;
+    let value: string | undefined;
+    for (let i = 0; i < raw.length; i++) {
+      let char = raw[i] ?? "";
       if (quote.closers === null) {
-        if (char === "”" && /\S/.test(node.value[i + 1] ?? "")) char = "“";
+        if (char === "”" && /\S/.test(raw[i + 1] ?? "")) {
+          char = "“";
+          value ??= raw.slice(0, i);
+        }
         quote.closers = CLOSERS[char] ?? null;
       } else if (quote.closers.includes(char)) quote.closers = null;
-      value += char;
+      if (value !== undefined) value += char;
     }
-    node.value = value;
+    if (value !== undefined) node.value = value;
   } else if ("children" in node) {
     const inner = sealed(node, quote) ? { closers: null } : quote;
     for (const child of node.children) reopenQuotes(child, inner);
@@ -118,6 +125,8 @@ const animatedOptions = (): AnimateOptions =>
   });
 /** More characters than this in one update and the rest of a reply appears without fading in. */
 const FADE_BURST_LIMIT = 5_000;
+/** Stable reference so Streamdown's React.memo and StreamdownContext stay memoized across chunks. */
+const NO_LINK_SAFETY = { enabled: false } as const;
 
 /** Untrusted Markdown from cards and models, rendered inert (PRINCIPLES.md 3). */
 export function Markdown({ children, streaming }: { children: string; streaming: boolean }) {
@@ -131,8 +140,8 @@ export function Markdown({ children, streaming }: { children: string; streaming:
   // each fading word is an element of its own, and React places a run of new
   // sibling elements at a cost that grows with the square of their number.
   const [shown, setShown] = useState(streaming ? 0 : children.length);
-  if (shown !== children.length) {
-    if (fresh && children.length - shown > FADE_BURST_LIMIT) setFresh(false);
+  if (fresh && streaming && children.length !== shown) {
+    if (children.length - shown > FADE_BURST_LIMIT) setFresh(false);
     setShown(children.length);
   }
   // What was shown before the reply streamed: nothing of a new reply, all of
@@ -148,7 +157,7 @@ export function Markdown({ children, streaming }: { children: string; streaming:
       animated={streaming && fresh && animatedOptions()}
       controls={false}
       remend={remend}
-      linkSafety={{ enabled: false }}
+      linkSafety={NO_LINK_SAFETY}
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
     >

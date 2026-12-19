@@ -1,4 +1,4 @@
-import type { PlacedChange, ReworkField, TextKey } from "@ephemera/core";
+import type { PlacedChange, TextKey } from "@ephemera/core";
 import type { ReviewChange } from "./store.ts";
 
 /*
@@ -19,35 +19,66 @@ const TEXT_RANK: Record<TextKey, number> = {
 /** An entry's parts as its row shows them: title, keywords, content. */
 const PART_RANK = { name: 0, keys: 1, content: 2 } as const;
 
-/** A field's place on the sheet as a tuple compared in order. */
-function fieldRank(field: ReworkField, at: number): number[] {
-  switch (field.kind) {
-    case "text":
-      return [TEXT_RANK[field.key]];
-    case "tags":
-      return [1];
-    case "entry":
-      return [5, field.index, PART_RANK[field.part]];
-    case "entry_new":
-      return [6, field.number, PART_RANK[field.part]];
-    case "alternate":
-      return [8, field.index];
-    case "alternate_new":
-      return [9, at];
+/** A field's place on the sheet compared without allocating rank tuples. */
+function compareField(a: PlacedChange, b: PlacedChange): number {
+  const fa = a.field;
+  const fb = b.field;
+  const a0 =
+    fa.kind === "text"
+      ? TEXT_RANK[fa.key]
+      : fa.kind === "tags"
+        ? 1
+        : fa.kind === "entry"
+          ? 5
+          : fa.kind === "entry_new"
+            ? 6
+            : fa.kind === "alternate"
+              ? 8
+              : 9;
+  const b0 =
+    fb.kind === "text"
+      ? TEXT_RANK[fb.key]
+      : fb.kind === "tags"
+        ? 1
+        : fb.kind === "entry"
+          ? 5
+          : fb.kind === "entry_new"
+            ? 6
+            : fb.kind === "alternate"
+              ? 8
+              : 9;
+  if (a0 !== b0) return a0 - b0;
+  if (fa.kind === "entry" && fb.kind === "entry") {
+    return fa.index - fb.index || PART_RANK[fa.part] - PART_RANK[fb.part];
   }
-}
-
-function compare(a: PlacedChange, b: PlacedChange): number {
-  const ra = [...fieldRank(a.field, a.at), a.start, a.at];
-  const rb = [...fieldRank(b.field, b.at), b.start, b.at];
-  for (let i = 0; i < Math.max(ra.length, rb.length); i += 1) {
-    const d = (ra[i] ?? -1) - (rb[i] ?? -1);
-    if (d !== 0) return d;
+  if (fa.kind === "entry_new" && fb.kind === "entry_new") {
+    return fa.number - fb.number || PART_RANK[fa.part] - PART_RANK[fb.part];
+  }
+  if (fa.kind === "alternate" && fb.kind === "alternate") {
+    return fa.index - fb.index;
+  }
+  if (fa.kind === "alternate_new" && fb.kind === "alternate_new") {
+    return a.at - b.at;
   }
   return 0;
 }
 
+function compare(a: PlacedChange, b: PlacedChange): number {
+  return compareField(a, b) || a.start - b.start || a.at - b.at;
+}
+
+const orderCache = new WeakMap<readonly ReviewChange[], PlacedChange[]>();
+
 /** The placed changes in sheet order; changes that could not be placed are not reviewed in place. */
 export function reviewOrder(changes: readonly ReviewChange[]): PlacedChange[] {
-  return changes.flatMap((change) => (change.ok ? [change.change] : [])).sort(compare);
+  const known = orderCache.get(changes);
+  if (known !== undefined) return known;
+  const placed: PlacedChange[] = [];
+  for (let i = 0; i < changes.length; i += 1) {
+    const change = changes[i];
+    if (change?.ok) placed.push(change.change);
+  }
+  placed.sort(compare);
+  orderCache.set(changes, placed);
+  return placed;
 }

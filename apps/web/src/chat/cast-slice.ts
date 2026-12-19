@@ -32,6 +32,7 @@ import {
 } from "@ephemera/core";
 import type { StoreApi } from "zustand/vanilla";
 import type { CastFailure, CastSheetOutcome, CastUpdateOutcome } from "../cast/queries.ts";
+import { replyTopology } from "./reply-topology.ts";
 import { shownReply } from "./shown-reply.ts";
 import type { AssistantMessage, ChatMessage } from "./store.ts";
 import { boundedTracker, type UsageHandle } from "./usage.ts";
@@ -484,17 +485,19 @@ export function memoryContextAt(state: CastView, boundary: number) {
   return register.entries.length === 0 ? undefined : memoryCastContext(register);
 }
 
-/** By the messages and the cast it was read from: held no longer than they are. */
-const currents = new WeakMap<ChatMessage[], WeakMap<ChatCast, CastRegister>>();
+/** By the shown-reply topology and the cast it was read from: held no longer than they are. */
+const currents = new WeakMap<object, WeakMap<ChatCast, CastRegister>>();
 
 /**
  * The register as it stands after the newest message: what the next
  * request, the next keeper base and the panel read. The same object while
- * the messages and the cast are, so a component can select it.
+ * the shown reply IDs and the cast are, so a component can select it without
+ * recomputing on streamed text chunks.
  */
 export function currentRegister(state: CastView): CastRegister {
-  const byCast = currents.get(state.messages) ?? new WeakMap<ChatCast, CastRegister>();
-  currents.set(state.messages, byCast);
+  const topology = replyTopology(state.messages);
+  const byCast = currents.get(topology) ?? new WeakMap<ChatCast, CastRegister>();
+  currents.set(topology, byCast);
   const known = byCast.get(state.cast);
   if (known !== undefined) return known;
   const register = registerAt(state, state.messages.length);
