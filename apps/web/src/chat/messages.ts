@@ -131,6 +131,9 @@ export function lastReply(state: ChatState): AssistantMessage | undefined {
 export function canGenerateAlternate(state: ChatState): boolean {
   const reply = lastReply(state);
   if (reply === undefined || reply.greeting) return false;
-  const before = sentMessages(state.messages.slice(0, -1)).at(-1);
-  return before?.role === "user";
+  for (let index = state.messages.length - 2; index >= 0; index--) {
+    const message = state.messages[index];
+    if (message !== undefined && isSent(message)) return message.role === "user";
+  }
+  return false;
 }

@@ -1,7 +1,7 @@
 import { type CharacterSummary, hasTag } from "@ephemera/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useId, useRef, useState, ViewTransition } from "react";
+import { memo, useId, useRef, useState, ViewTransition } from "react";
 import { useShallow } from "zustand/shallow";
 import { HeaderAction, ListLoadFailed, PortraitTile } from "@/app/Browse.tsx";
 import { ChoiceList } from "@/app/ChoicePicker.tsx";
@@ -55,10 +55,16 @@ import { cn } from "@/lib/cn";
 import { fold } from "@/lib/find";
 import { useStartChat } from "../chat/StartChat.tsx";
 import { KeptNote } from "../creator/KeptNote.tsx";
-import { filterCharacters, isFiltering, type Order, repeatedNames, tagCounts } from "./filter.ts";
+import {
+  countFilteredCharacters,
+  filterCharacters,
+  isFiltering,
+  type Order,
+  repeatedNames,
+  tagCounts,
+} from "./filter.ts";
 import {
   clearFilters,
-  filtersOf,
   REORDER,
   setOpened,
   setOrder,
@@ -178,8 +184,8 @@ export function GalleryScreen() {
 
 /** "Characters" with the count; while filtering, "2 of 9", also announced politely. */
 function GalleryTitle({ list }: { list: CharacterSummary[] }) {
-  const { query, tags, order } = useGallery(useShallow(filtersOf));
-  const shown = filterCharacters(list, { query, tags, order }).length;
+  const { query, tags } = useGallery(useShallow(({ query, tags }) => ({ query, tags })));
+  const shown = countFilteredCharacters(list, { query, tags });
   const filtering = isFiltering({ query, tags });
   const count = filtering ? `${shown} of ${list.length}` : String(list.length);
   return (
@@ -522,29 +528,51 @@ function Cast({
           enter={{ [REORDER]: "glide", default: "none" }}
           exit={{ [REORDER]: "glide", default: "none" }}
         >
-          <li data-character={character.id}>
-            <PortraitTile
-              owner="characters"
-              id={character.id}
-              name={character.name}
-              version={character.portrait}
-              arriving={arrived.includes(character.id)}
-              transition={opened === character.id}
-              onOpen={() => setOpened(character.id)}
-              onChat={() => onChat(character.id, character.name)}
-              caption={[
-                repeated.has(fold(character.name)) ? character.creator : "",
-                character.tags.join(", "),
-              ]
-                .filter(Boolean)
-                .join("; ")}
-            />
-          </li>
+          <CharacterTile
+            character={character}
+            arriving={arrived.includes(character.id)}
+            transition={opened === character.id}
+            showCreator={repeated.has(fold(character.name))}
+            onChat={onChat}
+          />
         </ViewTransition>
       ))}
     </ul>
   );
 }
+
+const CharacterTile = memo(function CharacterTile({
+  character,
+  arriving,
+  transition,
+  showCreator,
+  onChat,
+}: {
+  character: CharacterSummary;
+  arriving: boolean;
+  transition: boolean;
+  showCreator: boolean;
+  onChat: (id: string, name: string) => void;
+}) {
+  const caption = [showCreator ? character.creator : "", character.tags.join(", ")]
+    .filter(Boolean)
+    .join("; ");
+  return (
+    <li data-character={character.id}>
+      <PortraitTile
+        owner="characters"
+        id={character.id}
+        name={character.name}
+        version={character.portrait}
+        arriving={arriving}
+        transition={transition}
+        onOpen={() => setOpened(character.id)}
+        onChat={() => onChat(character.id, character.name)}
+        caption={caption}
+      />
+    </li>
+  );
+});
 
 /**
  * Empty library: one primary Import and up to two quiet actions, New and

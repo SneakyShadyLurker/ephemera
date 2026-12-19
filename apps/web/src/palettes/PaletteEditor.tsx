@@ -3,7 +3,6 @@ import {
   builtInBase,
   type ContrastShortfall,
   type CustomPalette,
-  contrastShortfalls,
   customPaletteId,
   isCustomPalette,
   PALETTE_NAME_LENGTH,
@@ -13,7 +12,7 @@ import {
   type PaletteScheme,
 } from "@ephemera/core";
 import { useBlocker } from "@tanstack/react-router";
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useId, useRef, useState } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import type { Scheme } from "@/app/theme.tsx";
 import { MoonIcon, SunIcon } from "@/components/icons";
@@ -35,6 +34,7 @@ import { FIELD_LABEL, HELP, LINE_FIELD, SECTION_HEADING } from "../sheet/fields.
 import { identity } from "../signin/identity.ts";
 import { ColourField, shortfallText } from "./ColourField.tsx";
 import {
+  cachedContrastShortfalls,
   closeDraft,
   currentDraft,
   draftInput,
@@ -45,6 +45,7 @@ import {
   showScheme,
   startOver,
   stillOpen,
+  usePaletteDraft,
 } from "./draft.ts";
 import { deleteCustomPalette, saveCustomPalette } from "./queries.ts";
 import {
@@ -79,19 +80,21 @@ const fieldId = (slot: number, role: PaletteRole) => `palette-${slot}-${role}`;
  * until Save; Cancel or Escape puts the saved palette back.
  */
 export function PaletteEditor({
-  draft,
   customs,
   onClose,
   coloursOf,
   nameOf,
 }: {
-  /** The open draft; once closed, the last one, so the leaving editor keeps its contents. */
-  draft: PaletteDraft;
   customs: readonly CustomPalette[];
   onClose: () => void;
   coloursOf: (base: PaletteChoice) => Record<Scheme, PaletteScheme>;
   nameOf: (base: PaletteChoice) => string;
 }) {
+  const live = usePaletteDraft();
+  // Once closed, keep the last draft while `NoticeSlot` plays the closing fold.
+  const [kept, setKept] = useState<PaletteDraft | null>(() => live ?? currentDraft());
+  if (live !== null && live !== kept) setKept(live);
+  const draft = live ?? kept;
   const { palette, setPalette, followPalette } = useTheme();
   const heading = useRef<HTMLHeadingElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -124,11 +127,13 @@ export function PaletteEditor({
     withResolver: true,
   });
 
+  if (draft === null) return null;
+
   const { scheme, slot } = draft;
   const id = customPaletteId(slot);
   const shortfalls = {
-    light: contrastShortfalls(draft.light),
-    dark: contrastShortfalls(draft.dark),
+    light: cachedContrastShortfalls(draft.light),
+    dark: cachedContrastShortfalls(draft.dark),
   };
   const shortOf = (role: PaletteRole) => shortfalls[scheme].find((short) => short.role === role);
   const handSetCount = draft.handSet[scheme].length;
@@ -444,7 +449,7 @@ export function PaletteEditor({
   );
 }
 
-function SampleScene({ compact = false }: { compact?: boolean }) {
+const SampleScene = memo(function SampleScene({ compact = false }: { compact?: boolean }) {
   return (
     <figure
       aria-label="Sample scene"
@@ -485,7 +490,7 @@ function SampleScene({ compact = false }: { compact?: boolean }) {
       )}
     </figure>
   );
-}
+});
 
 /** Which colours may be hard to read, by scheme, each a way to its field. Advice, never a refusal. */
 function Summary({

@@ -31,7 +31,11 @@ function ComboboxTrigger({
 }
 
 /** Coarse pointers open on the list with the keyboard down; a tap on the field brings it up. */
-const coarsePointer = () => window.matchMedia("(pointer: coarse)").matches;
+let coarseQuery: MediaQueryList | undefined;
+function coarsePointer(): boolean {
+  coarseQuery ??= window.matchMedia("(pointer: coarse)");
+  return coarseQuery.matches;
+}
 
 /**
  * The popup: `label` names it, the find field (`find`) heads it, `status`

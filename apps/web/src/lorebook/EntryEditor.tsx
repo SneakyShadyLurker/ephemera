@@ -8,7 +8,6 @@ import {
   type EntrySettings,
   type EntrySettingsPatch,
   entryActivation,
-  entrySettings,
   entryTitle,
   LOREBOOK_RULES,
   type LorebookEntry,
@@ -30,7 +29,13 @@ import { charLimit, countOf } from "@/lib/text";
 import { COMPACT_LABEL, FIELD, FIELD_LABEL, HELP, TITLE_FIELD } from "../sheet/fields.ts";
 import { Labelled } from "../sheet/Labelled.tsx";
 import { DepthField, RoleField } from "../sheet/RoleFields.tsx";
-import { activationChange, entryKeyProblems, isActivation, secondaryKeyProblems } from "./book.ts";
+import {
+  activationChange,
+  cachedEntrySettings,
+  entryKeyProblems,
+  isActivation,
+  secondaryKeyProblems,
+} from "./book.ts";
 import {
   ACTIVATION_TEXT,
   chainingAnswer,
@@ -138,7 +143,7 @@ interface EntryEditorProps {
  */
 export function EntryEditor(props: EntryEditorProps) {
   const { entry, index, menu, onChange, onSettings } = props;
-  const settings = entrySettings(entry);
+  const settings = cachedEntrySettings(entry);
   const titleId = "entry-title";
   const contentId = useId();
   const constant = entry.constant === true;

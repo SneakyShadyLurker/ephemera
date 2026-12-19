@@ -2,13 +2,14 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { loadMarkdown } from "../chat/markdown-chunk.ts";
 import { loadInspector } from "../chat/open-inspector.ts";
 import { loadTransport } from "../chat/session.ts";
-import { loadMotionFeatures } from "./motion.tsx";
+import { loadMotionFeatures } from "./motion-loader.ts";
+import { loadNavSheet } from "./nav-sheet-loader.ts";
 
 /**
- * Code the chat loads on demand, through each chunk's own loader: the
- * Markdown renderer, the inspector, the stream decoder, gestures.
+ * Code the chat and shell load on demand, through each chunk's own loader: the
+ * Markdown renderer, the inspector, the stream decoder, gestures and phone nav.
  */
-const CHAT_CHUNKS = [loadMarkdown, loadInspector, loadTransport, loadMotionFeatures];
+const CHAT_CHUNKS = [loadMarkdown, loadInspector, loadTransport, loadMotionFeatures, loadNavSheet];
 
 /** The preload waits for the first idle moment after the first paint at most this long. */
 const AFTER_FIRST_PAINT_MS = 2_000;

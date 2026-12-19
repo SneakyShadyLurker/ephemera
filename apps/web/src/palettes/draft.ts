@@ -1,10 +1,12 @@
-import type {
-  CustomPalette,
-  CustomPaletteInput,
-  CustomSlot,
-  PaletteChoice,
-  PaletteRole,
-  PaletteScheme,
+import {
+  type ContrastShortfall,
+  type CustomPalette,
+  type CustomPaletteInput,
+  type CustomSlot,
+  contrastShortfalls,
+  type PaletteChoice,
+  type PaletteRole,
+  type PaletteScheme,
 } from "@ephemera/core";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -45,6 +47,42 @@ const store = createStore<{ draft: PaletteDraft | null }>(() => ({ draft: null }
 let sessions = 0;
 
 export const usePaletteDraft = () => useStore(store, (state) => state.draft);
+
+/** Only whether an editor is open, so Settings chrome skips colour-drag re-renders. */
+export const usePaletteDraftOpen = (): boolean => useStore(store, (state) => state.draft !== null);
+
+/** Only the active session id (`null` when closed), so picker/NoticeSlot skip colour-drag re-renders. */
+export const usePaletteDraftSession = (): number | null =>
+  useStore(store, (state) => state.draft?.session ?? null);
+
+/** Only the slot of a new unsaved draft (`null` when none or editing a saved palette). */
+export const usePaletteDraftNewSlot = (): CustomSlot | null =>
+  useStore(store, (state) =>
+    state.draft !== null && !state.draft.saved ? state.draft.slot : null,
+  );
+
+/** Only the slot currently open in the editor (`null` when none). */
+export const usePaletteDraftEditingSlot = (): CustomSlot | null =>
+  useStore(store, (state) => state.draft?.slot ?? null);
+
+/** Only the draft's live name, so `DraftTile` skips colour-drag re-renders. */
+export const usePaletteDraftName = (): string =>
+  useStore(store, (state) => state.draft?.name ?? "");
+
+/** Only the scheme (`light` | `dark` | `null`), so colour edits never re-render `useScheme` callers. */
+export const usePaletteDraftScheme = (): Scheme | null =>
+  useStore(store, (state) => state.draft?.scheme ?? null);
+
+const shortfallsCache = new WeakMap<PaletteScheme, ContrastShortfall[]>();
+
+/** `contrastShortfalls(scheme)` cached per immutable scheme object. */
+export function cachedContrastShortfalls(scheme: PaletteScheme): ContrastShortfall[] {
+  const known = shortfallsCache.get(scheme);
+  if (known !== undefined) return known;
+  const shortfalls = contrastShortfalls(scheme);
+  shortfallsCache.set(scheme, shortfalls);
+  return shortfalls;
+}
 
 export const currentDraft = () => store.getState().draft;
 

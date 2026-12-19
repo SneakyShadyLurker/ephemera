@@ -1,5 +1,5 @@
 import { type CharacterSummary, hasTag, tagKey, uniqueTags } from "@ephemera/core";
-import { byName, fold, matches } from "@/lib/find";
+import { byName, fold, matchesFolded, searchWords } from "@/lib/find";
 
 export type Order = "recent" | "name";
 
@@ -7,6 +7,30 @@ interface GalleryFilter {
   query: string;
   tags: string[];
   order: Order;
+}
+
+const haystackCache = new WeakMap<CharacterSummary, string>();
+
+function characterHaystack(character: CharacterSummary): string {
+  const known = haystackCache.get(character);
+  if (known !== undefined) return known;
+  const parts = [character.name, character.nickname, character.creator, ...character.tags];
+  const folded = fold(parts.join("\n"));
+  haystackCache.set(character, folded);
+  return folded;
+}
+
+function matchesCharacter(
+  character: CharacterSummary,
+  words: readonly string[],
+  tags: readonly string[],
+): boolean {
+  for (let i = 0; i < tags.length; i += 1) {
+    const tag = tags[i];
+    if (tag !== undefined && !hasTag(character.tags, tag)) return false;
+  }
+  if (words.length === 0) return true;
+  return matchesFolded(words, characterHaystack(character));
 }
 
 /**
@@ -17,19 +41,39 @@ export function filterCharacters(
   characters: CharacterSummary[],
   { query, tags, order }: GalleryFilter,
 ): CharacterSummary[] {
-  const found = characters.filter(
-    (character) =>
-      tags.every((tag) => hasTag(character.tags, tag)) &&
-      matches(query, character.name, character.nickname, character.creator, ...character.tags),
-  );
+  const words = searchWords(query);
+  const found: CharacterSummary[] = [];
+  for (let i = 0; i < characters.length; i += 1) {
+    const character = characters[i];
+    if (character !== undefined && matchesCharacter(character, words, tags)) {
+      found.push(character);
+    }
+  }
   return found.sort((a, b) =>
     order === "name" ? byName(a.name, b.name) : b.updatedAt - a.updatedAt,
   );
 }
 
+/** Count of characters matching the active search and tag filters, without sorting. */
+export function countFilteredCharacters(
+  characters: readonly CharacterSummary[],
+  { query, tags }: Pick<GalleryFilter, "query" | "tags">,
+): number {
+  const words = searchWords(query);
+  if (words.length === 0 && tags.length === 0) return characters.length;
+  let count = 0;
+  for (let i = 0; i < characters.length; i += 1) {
+    const character = characters[i];
+    if (character !== undefined && matchesCharacter(character, words, tags)) count += 1;
+  }
+  return count;
+}
+
 /** Whether a search or a tag filter narrows the list. */
 export const isFiltering = ({ query, tags }: Pick<GalleryFilter, "query" | "tags">): boolean =>
   query.trim() !== "" || tags.length > 0;
+
+const tagCountsCache = new WeakMap<readonly CharacterSummary[], [tag: string, count: number][]>();
 
 /**
  * Every tag with the number of characters carrying it, most used first.
@@ -37,6 +81,8 @@ export const isFiltering = ({ query, tags }: Pick<GalleryFilter, "query" | "tags
  * used spelling.
  */
 export function tagCounts(characters: CharacterSummary[]): [tag: string, count: number][] {
+  const known = tagCountsCache.get(characters);
+  if (known !== undefined) return known;
   const groups = new Map<string, Map<string, number>>();
   for (const character of characters) {
     for (const tag of uniqueTags(character.tags)) {
@@ -56,11 +102,17 @@ export function tagCounts(characters: CharacterSummary[]): [tag: string, count: 
     }
     return [shown, total];
   });
-  return counts.sort(([a, x], [b, y]) => y - x || byName(a, b));
+  counts.sort(([a, x], [b, y]) => y - x || byName(a, b));
+  tagCountsCache.set(characters, counts);
+  return counts;
 }
+
+const repeatedNamesCache = new WeakMap<readonly CharacterSummary[], Set<string>>();
 
 /** Names shared by more than one character, whose captions then show the creator. */
 export function repeatedNames(characters: CharacterSummary[]): Set<string> {
+  const known = repeatedNamesCache.get(characters);
+  if (known !== undefined) return known;
   const seen = new Set<string>();
   const repeated = new Set<string>();
   for (const { name } of characters) {
@@ -68,5 +120,6 @@ export function repeatedNames(characters: CharacterSummary[]): Set<string> {
     if (seen.has(key)) repeated.add(key);
     seen.add(key);
   }
+  repeatedNamesCache.set(characters, repeated);
   return repeated;
 }

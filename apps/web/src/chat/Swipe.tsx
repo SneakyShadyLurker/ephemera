@@ -181,9 +181,10 @@ function SwipePanel({
   const travel: Travel = usePresenceData();
   const content = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | null>(travel.from);
+  const needsHeight = present && !travel.still && !travel.streaming && travel.from !== null;
   useLayoutEffect(() => {
     const element = content.current;
-    if (!element || !present) return;
+    if (!element || !needsHeight) return;
     let frame = 0;
     const measure = () => {
       cancelAnimationFrame(frame);
@@ -197,7 +198,7 @@ function SwipePanel({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [present]);
+  }, [needsHeight]);
   return (
     <m.div
       {...props}

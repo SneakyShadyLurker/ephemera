@@ -1,4 +1,7 @@
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { PROXY_KEY_HEADER } from "@ephemera/server/boundary";
 import { BUILD_REVISION } from "@ephemera/server/build";
 import { DEFAULT_PORT } from "@ephemera/server/config";
@@ -6,7 +9,10 @@ import { BOUND_USER_HEADER, USER_HEADER } from "@ephemera/server/identity";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
+import { compileToSource, mergeConfigs } from "cn/compiler";
+import { defaultConfig } from "cn/config";
 import { defineConfig, loadEnv, type Plugin } from "vite";
+import { TEXT_SIZES } from "./src/lib/cn-sizes.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const DEV_PORT = 5173;
@@ -23,6 +29,122 @@ const routerWithoutReload: Plugin = {
   resolveId(source, importer) {
     if (source !== "@tanstack/react-router" || importer === routerPackage) return null;
     return routerPackage;
+  },
+};
+
+/**
+ * Replaces `src/lib/cn.ts` with precompiled merge tables (`cn/engine`) in Vite
+ * builds so the browser never downloads or executes `cn/config`'s runtime
+ * compiler and class-group definitions.
+ */
+const cnEntry = fileURLToPath(new URL("./src/lib/cn.ts", import.meta.url));
+const streamdownCnEntry = fileURLToPath(
+  new URL("./src/chat/tailwind-merge-cn.ts", import.meta.url),
+);
+const CN_TABLES_ID = "\0ephemera:cn-tables";
+const STREAMDOWN_CN_TABLES_ID = "\0ephemera:streamdown-cn-tables";
+/** Streamdown-only logical-property conflict rules; kept off app-wide `cn` so `-mr-2 ms-auto` stays intact. */
+const STREAMDOWN_CN_CONFLICTS = {
+  ps: ["pl", "pr"],
+  pe: ["pl", "pr"],
+  pl: ["ps", "pe"],
+  pr: ["ps", "pe"],
+  px: ["ps", "pe"],
+  ms: ["ml", "mr"],
+  me: ["ml", "mr"],
+  ml: ["ms", "me"],
+  mr: ["ms", "me"],
+  mx: ["ms", "me"],
+  "border-w-s": ["border-w-l", "border-w-r"],
+  "border-w-e": ["border-w-l", "border-w-r"],
+  "border-w-l": ["border-w-s", "border-w-e"],
+  "border-w-r": ["border-w-s", "border-w-e"],
+  "border-w-x": ["border-w-s", "border-w-e"],
+  start: ["left", "right"],
+  end: ["left", "right"],
+  left: ["start", "end"],
+  right: ["start", "end"],
+  "inset-x": ["start", "end"],
+};
+
+const compiledCn: Plugin = {
+  name: "ephemera:compiled-cn",
+  enforce: "pre",
+  resolveId(source) {
+    if (source === CN_TABLES_ID || source === STREAMDOWN_CN_TABLES_ID) return source;
+    return null;
+  },
+  load(id) {
+    if (id === CN_TABLES_ID) {
+      return compileToSource(
+        mergeConfigs(defaultConfig(), {
+          extend: { classGroups: { "font-size": [{ text: TEXT_SIZES }] } },
+        }),
+      );
+    }
+    if (id === STREAMDOWN_CN_TABLES_ID) {
+      return compileToSource(
+        mergeConfigs(defaultConfig(), {
+          extend: { conflictingClassGroups: STREAMDOWN_CN_CONFLICTS },
+        }),
+      );
+    }
+    if (id === cnEntry) {
+      return [
+        'import { createCn } from "cn/engine";',
+        `import tables from ${JSON.stringify(CN_TABLES_ID)};`,
+        'export { TEXT_SIZES } from "./cn-sizes.ts";',
+        "export const cn = createCn(tables);",
+      ].join("\n");
+    }
+    if (id === streamdownCnEntry) {
+      return [
+        'import { createCn } from "cn/engine";',
+        `import tables from ${JSON.stringify(STREAMDOWN_CN_TABLES_ID)};`,
+        "const merge = createCn(tables);",
+        "export const extendTailwindMerge = () => merge;",
+        "export const twMerge = merge;",
+      ].join("\n");
+    }
+    return null;
+  },
+};
+
+const COMPRESSIBLE = /\.(js|css|svg)$/;
+const MIN_COMPRESS_BYTES = 1_024;
+
+/**
+ * Emits `.br` and `.gz` sidecars for built assets so the server serves
+ * precompressed bytes (`serveStatic({ precompressed: true })`) with zero
+ * runtime compression cost. HTML entries stay uncompressed because `userShell`
+ * rewrites them per request.
+ */
+const precompressAssets: Plugin = {
+  name: "ephemera:precompress-assets",
+  apply: "build",
+  async closeBundle() {
+    const assetsDir = fileURLToPath(new URL("./dist/assets", import.meta.url));
+    const entries = await readdir(assetsDir, { withFileTypes: true }).catch(() => []);
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isFile() && COMPRESSIBLE.test(entry.name))
+        .map(async (entry) => {
+          const full = join(assetsDir, entry.name);
+          const raw = await readFile(full);
+          if (raw.byteLength < MIN_COMPRESS_BYTES) return;
+          const br = brotliCompressSync(raw, {
+            params: {
+              [constants.BROTLI_PARAM_QUALITY]: 11,
+              [constants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+            },
+          });
+          const gz = gzipSync(raw, { level: 9 });
+          await Promise.all([
+            br.byteLength < raw.byteLength ? writeFile(`${full}.br`, br) : Promise.resolve(),
+            gz.byteLength < raw.byteLength ? writeFile(`${full}.gz`, gz) : Promise.resolve(),
+          ]);
+        }),
+    );
   },
 };
 
@@ -48,6 +170,7 @@ export default defineConfig(({ command, mode }) => ({
   define: { "import.meta.env.EPHEMERA_BUILD": JSON.stringify(buildRevision(mode)) },
   // Router plugin before React, so it can split routes before JSX is compiled.
   plugins: [
+    compiledCn,
     routerWithoutReload,
     tanstackRouter({ target: "react", autoCodeSplitting: true }),
     // A component the compiler would skip fails `vite build`; the dev server only
@@ -59,6 +182,7 @@ export default defineConfig(({ command, mode }) => ({
       },
     }),
     tailwindcss(),
+    precompressAssets,
   ],
   resolve: {
     tsconfigPaths: true,
@@ -68,6 +192,27 @@ export default defineConfig(({ command, mode }) => ({
       {
         find: /^decode-named-character-reference$/,
         replacement: fileURLToPath(import.meta.resolve("decode-named-character-reference")),
+      },
+      // Markdown renders with raw HTML off (PRINCIPLES.md 3) and excludes
+      // `defaultRehypePlugins.raw`; stubbing `rehype-raw` drops `parse5` and its
+      // HTML entity table from the Markdown chunk.
+      {
+        find: /^rehype-raw$/,
+        replacement: fileURLToPath(new URL("./src/chat/rehype-raw-disabled.ts", import.meta.url)),
+      },
+      // Markdown passes explicit `rehypePlugins` (`rehypeInert` + `rehypeVoices`)
+      // and never uses `defaultRehypePlugins.harden`.
+      {
+        find: /^rehype-harden$/,
+        replacement: fileURLToPath(
+          new URL("./src/chat/rehype-harden-disabled.ts", import.meta.url),
+        ),
+      },
+      // Streamdown pulls in `tailwind-merge` solely for class merging; reuse the
+      // build-time compiled `cn` engine already loaded in the shell.
+      {
+        find: /^tailwind-merge$/,
+        replacement: fileURLToPath(new URL("./src/chat/tailwind-merge-cn.ts", import.meta.url)),
       },
       // Zod must be jitless before any schema exists (CSP and Trusted Types forbid
       // new Function); the wrapper sets it and re-exports Zod unchanged.
@@ -83,7 +228,12 @@ export default defineConfig(({ command, mode }) => ({
     renewed: fileURLToPath(new URL("./auth/renewed.html", import.meta.url)),
   },
   // Every asset stays a same-origin file: the CSP allows no data: URLs.
-  build: { assetsInlineLimit: 0 },
+  build: {
+    assetsInlineLimit: 0,
+    modulePreload: { polyfill: false },
+    target: ["chrome130", "safari18.4"],
+    cssTarget: ["chrome130", "safari18.4"],
+  },
   server: command === "serve" ? devServer(loadEnv(mode, repoRoot, "EPHEMERA_")) : {},
 }));
 

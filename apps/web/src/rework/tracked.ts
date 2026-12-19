@@ -65,7 +65,30 @@ const MEMO_SIZE = 20_000;
 const DIFF_BOUNDS = { maxEditLength: 1_000, timeout: 100 } as const;
 
 const WORD = /\S+/gu;
-const countWords = (text: string): number => text.match(WORD)?.length ?? 0;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ASCII fast-path check
+const NON_ASCII = /[^\x00-\x7F]/;
+
+function countWords(text: string): number {
+  if (!NON_ASCII.test(text)) {
+    let count = 0;
+    let inWord = false;
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      const space = code === 32 || (code >= 9 && code <= 13);
+      if (space) {
+        inWord = false;
+      } else if (!inWord) {
+        inWord = true;
+        count += 1;
+      }
+    }
+    return count;
+  }
+  WORD.lastIndex = 0;
+  let count = 0;
+  while (WORD.exec(text) !== null) count += 1;
+  return count;
+}
 
 /** A change's word diff and how it reads. */
 interface Tracked {
@@ -135,9 +158,25 @@ function trackedChange(find: string, replace: string): Tracked {
   return tracked;
 }
 
+const sentenceBoundsMemo = new Map<string, Intl.SegmentData[]>();
+const MAX_SENTENCE_TEXTS = 64;
+
+function sentenceBoundsOf(text: string): Intl.SegmentData[] {
+  const known = sentenceBoundsMemo.get(text);
+  if (known !== undefined) return known;
+  const bounds = [...sentences.segment(text)];
+  if (sentenceBoundsMemo.size >= MAX_SENTENCE_TEXTS) {
+    const oldest = sentenceBoundsMemo.keys().next();
+    if (!oldest.done) sentenceBoundsMemo.delete(oldest.value);
+  }
+  sentenceBoundsMemo.set(text, bounds);
+  return bounds;
+}
+
 /** Forgets every remembered diff; the review calls it when its drafts are cleared. */
 export function clearWordDiffs(): void {
   memo.clear();
+  sentenceBoundsMemo.clear();
 }
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
@@ -215,7 +254,7 @@ function unchanged(
  * stack in text order. `ordered` is sorted by start and does not overlap.
  */
 function reasonOffsets(text: string, ordered: readonly PlacedChange[]): number[] {
-  const bounds = [...sentences.segment(text)];
+  const bounds = sentenceBoundsOf(text);
   const offsets = ordered.map((change) => {
     if (change.end >= text.length) return change.end;
     const last = change.end > change.start ? change.end - 1 : change.start;

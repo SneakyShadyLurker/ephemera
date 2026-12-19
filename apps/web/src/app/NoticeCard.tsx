@@ -1,17 +1,20 @@
-import { AnimatePresence, domAnimation, useIsPresent } from "motion/react";
-import * as m from "motion/react-m";
 import {
   type ComponentProps,
+  createContext,
   createElement,
   type FocusEventHandler,
   type ReactNode,
   type Ref,
+  use,
+  useEffectEvent,
   useLayoutEffect,
+  useRef,
+  useState,
 } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { cn } from "@/lib/cn";
-import { fade, MotionScope, spring } from "./motion.tsx";
+import { motionMs, motionToken } from "./motion-tokens.ts";
 import { useReducedMotion } from "./reduced-motion.ts";
 
 const SWAP = "fade-quick";
@@ -49,6 +52,11 @@ export function InlineStatus({
   );
 }
 
+const NoticePresenceContext = createContext(true);
+
+/** Whether the enclosing `NoticeSlot` is currently present (false while folding out). */
+export const useNoticePresent = (): boolean => use(NoticePresenceContext);
+
 type NoticeFrameProps = {
   ref?: Ref<HTMLDivElement>;
   onFocusCapture?: FocusEventHandler<HTMLDivElement>;
@@ -61,43 +69,152 @@ export function NoticeSlot<T>({
   children,
   ...props
 }: NoticeFrameProps & { value: T | null; children: (value: T) => ReactNode }) {
+  const [retained, setRetained] = useState<T | null>(value);
+  if (value !== null && retained !== value) setRetained(value);
+  const shown = value ?? retained;
+  if (shown === null) return null;
   return (
-    <MotionScope features={domAnimation}>
-      <AnimatePresence>
-        {value !== null && (
-          <NoticePresenter key="notice" {...props}>
-            {children(value)}
-          </NoticePresenter>
-        )}
-      </AnimatePresence>
-    </MotionScope>
+    <NoticePresenter present={value !== null} onExited={() => setRetained(null)} {...props}>
+      {children(shown)}
+    </NoticePresenter>
   );
 }
 
-/** The retained notice becomes unavailable immediately, then folds or fades out. */
+function assignRef(ref: Ref<HTMLDivElement> | undefined, node: HTMLDivElement | null): void {
+  if (typeof ref === "function") ref(node);
+  else if (ref !== undefined && ref !== null) ref.current = node;
+}
+
+/**
+ * The retained notice becomes unavailable immediately, then folds or fades out
+ * using the Web Animations API so notices stay responsive without pulling
+ * Motion into the initial entry bundle or relying on `transitionend`.
+ */
 function NoticePresenter({
+  present,
+  onExited,
+  ref,
   className,
   children,
   ...props
-}: NoticeFrameProps & { children: ReactNode }) {
-  const present = useIsPresent();
+}: NoticeFrameProps & { present: boolean; onExited: () => void; children: ReactNode }) {
   const reduced = useReducedMotion();
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const interrupted = useRef<{ height: number; opacity: number } | null>(null);
+  const mounted = useRef(false);
+  const finishExit = useEffectEvent(onExited);
+
+  useLayoutEffect(() => {
+    const element = nodeRef.current;
+    if (element === null) return;
+    if (typeof element.animate !== "function") {
+      if (!present) finishExit();
+      return;
+    }
+
+    let cancelled = false;
+    const animations: Animation[] = [];
+    const springEase = motionToken("--ease-spring") || "ease";
+    const fadeCurve = motionToken("--ease-fade") || "ease";
+    const prior = interrupted.current;
+    interrupted.current = null;
+
+    if (present) {
+      const duration = motionMs("--duration-panel-in");
+      const firstMount = !mounted.current;
+      mounted.current = true;
+      if (
+        document.visibilityState === "hidden" ||
+        duration <= 0 ||
+        (!firstMount && prior === null)
+      ) {
+        element.style.overflow = "";
+        return;
+      }
+      element.style.overflow = "clip";
+      const targetHeight = element.scrollHeight;
+      const fromOpacity = prior?.opacity ?? 0;
+      const fromHeight = prior?.height ?? (reduced ? targetHeight : 0);
+      animations.push(
+        element.animate([{ opacity: fromOpacity }, { opacity: 1 }], {
+          duration,
+          easing: fadeCurve,
+        }),
+      );
+      if (!reduced) {
+        animations.push(
+          element.animate([{ height: `${fromHeight}px` }, { height: `${targetHeight}px` }], {
+            duration,
+            easing: springEase,
+          }),
+        );
+      }
+      void Promise.all(animations.map((animation) => animation.finished)).then(
+        () => {
+          if (!cancelled) element.style.overflow = "";
+        },
+        () => {},
+      );
+    } else {
+      const duration = motionMs("--duration-panel-out");
+      if (document.visibilityState === "hidden" || duration <= 0) {
+        finishExit();
+        return;
+      }
+      const fromHeight = prior?.height ?? element.getBoundingClientRect().height;
+      const computedOpacity = Number.parseFloat(getComputedStyle(element).opacity);
+      const fromOpacity = prior?.opacity ?? (Number.isNaN(computedOpacity) ? 1 : computedOpacity);
+      element.style.overflow = "clip";
+      animations.push(
+        element.animate([{ opacity: fromOpacity }, { opacity: 0 }], {
+          duration,
+          easing: fadeCurve,
+          fill: "forwards",
+        }),
+      );
+      if (!reduced) {
+        animations.push(
+          element.animate([{ height: `${fromHeight}px` }, { height: "0px" }], {
+            duration,
+            easing: springEase,
+            fill: "forwards",
+          }),
+        );
+      }
+      void Promise.all(animations.map((animation) => animation.finished)).then(
+        () => {
+          if (!cancelled) finishExit();
+        },
+        () => {},
+      );
+    }
+
+    return () => {
+      cancelled = true;
+      if (animations.some((animation) => animation.playState === "running")) {
+        const computedOpacity = Number.parseFloat(getComputedStyle(element).opacity);
+        interrupted.current = {
+          height: element.getBoundingClientRect().height,
+          opacity: Number.isNaN(computedOpacity) ? (present ? 1 : 0) : computedOpacity,
+        };
+      }
+      for (const animation of animations) animation.cancel();
+    };
+  }, [present, reduced]);
+
   return (
-    <m.div
+    <div
       {...props}
+      ref={(node) => {
+        nodeRef.current = node;
+        assignRef(ref, node);
+      }}
       inert={!present}
       aria-hidden={!present || undefined}
-      initial={{ height: reduced ? "auto" : 0, opacity: 0, overflow: "clip" }}
-      animate={{ height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } }}
-      exit={{ height: reduced ? "auto" : 0, opacity: 0, overflow: "clip" }}
-      transition={{
-        height: spring(present ? "--duration-panel-in" : "--duration-panel-out"),
-        opacity: fade(present ? "--duration-panel-in" : "--duration-panel-out"),
-      }}
       className={cn(!present && "overflow-clip", className)}
     >
-      {children}
-    </m.div>
+      <NoticePresenceContext value={present}>{children}</NoticePresenceContext>
+    </div>
   );
 }
 

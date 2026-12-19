@@ -1,13 +1,21 @@
 import {
   entryActivation,
-  entrySettings,
   entryTitle,
   LOREBOOK_RULES,
   type Lorebook,
   type LorebookEntry,
 } from "@ephemera/core";
 import { Link } from "@tanstack/react-router";
-import { type KeyboardEvent, useDeferredValue, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  memo,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { NextIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -15,14 +23,15 @@ import { DisclosureChevron } from "@/components/ui/disclosure";
 import { NumberField } from "@/components/ui/number-field";
 import { ROW_CONTENT, rowLayout } from "@/components/ui/row-layout";
 import { SearchField } from "@/components/ui/search-field";
-import { Switch, SwitchField } from "@/components/ui/switch";
+import { SWITCH_ROOT_SM, SWITCH_THUMB_SM, SwitchField } from "@/components/ui/switch";
 import { cn } from "@/lib/cn";
 import { countOf, formatCount } from "@/lib/text";
 import { HELP } from "../sheet/fields.ts";
 import {
   bookSettings,
+  cachedEntrySettings,
   entriesToFix,
-  entryKeyProblems,
+  entryBadKeys,
   findEntries,
   type ListGroup,
   listOrder,
@@ -49,7 +58,7 @@ interface ListProps {
   open: number | null;
   onOpen: (index: number) => void;
   onBook: (change: Partial<Lorebook>) => void;
-  onEnabled: (index: number, enabled: boolean) => void;
+  onToggleEnabled: (index: number) => void;
   /** Find text and scroll position, kept while an entry is open on narrow screens. */
   find: { query: string; toFix: boolean };
   onFind: (find: { query: string; toFix: boolean }) => void;
@@ -88,8 +97,19 @@ export function focusChaining() {
  * defaults, and Chaining. Closed under "Book settings" with its answer
  * beside it, so the entries lead the pane.
  */
-function BookSettings({ book, onBook }: Pick<ListProps, "book" | "onBook">) {
-  const { depth, effectiveDepth: shownDepth, budget, chaining } = bookSettings(book);
+const BookSettings = memo(function BookSettings({
+  depth,
+  effectiveDepth: shownDepth,
+  budget,
+  chaining,
+  onBook,
+}: {
+  depth: number | null;
+  effectiveDepth: number;
+  budget: number | null;
+  chaining: boolean;
+  onBook: ListProps["onBook"];
+}) {
   const answer = `Last ${countOf(shownDepth, "message")}, ${budget === null ? "default budget" : `${formatCount(budget)} tokens`}, chaining ${chaining ? "on" : "off"}`;
   return (
     <details className={cn(LIST_X, "disclosure pt-2")}>
@@ -155,7 +175,7 @@ function BookSettings({ book, onBook }: Pick<ListProps, "book" | "onBook">) {
       </section>
     </details>
   );
-}
+});
 
 /** Focuses an entry's row in the list, scrolled into view. */
 function focusRow(list: HTMLElement | null, index: number | undefined) {
@@ -194,9 +214,12 @@ export function EntryList(props: ListProps) {
   const deferredBook = useDeferredValue(book);
   const deferredKeys = useDeferredValue(keys);
   const listed = deferredKeys === keys ? deferredBook : book;
-  const shown = findEntries(listed.entries, query, find.toFix);
-  const toFix = entriesToFix(listed.entries);
-  const order = listOrder(shown);
+  const shown = useMemo(
+    () => findEntries(listed.entries, query, find.toFix),
+    [listed.entries, query, find.toFix],
+  );
+  const toFix = useMemo(() => entriesToFix(listed.entries), [listed.entries]);
+  const order = useMemo(() => listOrder(shown), [shown]);
   // Rows that arrive after the list first shows (a placement change, a new entry) fade in;
   // nothing animates on load.
   const [settled, setSettled] = useState(false);
@@ -206,6 +229,7 @@ export function EntryList(props: ListProps) {
   // One tab stop: the row last focused, else the open one, else the first.
   const stop = [focus, open].find((index) => index !== null && order.includes(index)) ?? order[0];
   const filtering = query.trim() !== "" || find.toFix;
+  const { depth, effectiveDepth, budget, chaining } = bookSettings(book);
 
   useEffect(() => {
     if (focusRequest === null) return;
@@ -237,58 +261,23 @@ export function EntryList(props: ListProps) {
         }
         return;
       case " ": {
-        const entry = focus === null ? undefined : book.entries[focus];
-        if (focus === null || entry === undefined) return;
+        if (focus === null || book.entries[focus] === undefined) return;
         event.preventDefault();
-        props.onEnabled(focus, !entry.enabled);
+        props.onToggleEnabled(focus);
         return;
       }
     }
   };
 
-  const rows = (group: ShownGroup) =>
-    group.indexes.map((index) => {
-      // The groups and order follow the deferred book; a row shows its entry as it is now
-      // (its index is the book's own: `listed` lags only while the keys are unchanged).
-      const entry = book.entries[index];
-      const key = keys[index] ?? String(index);
-      if (entry === undefined) return null;
-      return (
-        <Row
-          // A row that changes group is a new row there: it fades in rather than glides.
-          key={`${group.group}:${key}`}
-          index={index}
-          entry={entry}
-          open={open === index}
-          tabStop={stop === index}
-          arrives={settled}
-          onFocus={setFocus}
-          onOpen={props.onOpen}
-          onEnabled={props.onEnabled}
-        />
-      );
-    });
-  const group = (id: ListGroup) => {
-    const found = shown.find((item) => item.group === id);
-    if (found === undefined) return null;
-    return (
-      <>
-        <GroupHead
-          label={GROUP_TEXT[id].label}
-          meta={GROUP_TEXT[id].meta}
-          count={found.indexes.length}
-          total={found.total}
-          filtering={filtering}
-        />
-        {rows(found)}
-      </>
-    );
-  };
-  const chatRegion = shown.some((item) => item.group === "authorsNote" || item.group === "chat");
-
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] pb-10">
-      <BookSettings book={book} onBook={props.onBook} />
+      <BookSettings
+        depth={depth}
+        effectiveDepth={effectiveDepth}
+        budget={budget}
+        chaining={chaining}
+        onBook={props.onBook}
+      />
       <div
         className={cn(
           LIST_X,
@@ -331,23 +320,116 @@ export function EntryList(props: ListProps) {
           onKeyDown={onKeyDown}
           className="grid min-w-0 grid-cols-[minmax(0,1fr)] border-rush border-t"
         >
-          {group("before")}
-          {props.band.kind === "character" ? (
-            <CharacterBand id={props.band.id} name={props.band.name} />
-          ) : (
-            <DefinitionBand />
-          )}
-          {group("after")}
-          {group("examples")}
-          {chatRegion && <ChatBand />}
-          {group("authorsNote")}
-          {group("chat")}
-          {group("notSent")}
+          <EntryGroups
+            entries={listed.entries}
+            shown={shown}
+            keys={keys}
+            open={open}
+            stop={stop}
+            settled={settled}
+            filtering={filtering}
+            bandKind={props.band.kind}
+            bandId={props.band.kind === "character" ? props.band.id : undefined}
+            bandName={props.band.kind === "character" ? props.band.name : undefined}
+            onFocus={setFocus}
+            onOpen={props.onOpen}
+            onToggleEnabled={props.onToggleEnabled}
+          />
         </ol>
       )}
     </div>
   );
 }
+
+/**
+ * The rendered entry groups and bands. Memoized on the deferred `entries` so
+ * urgent keystrokes in the entry editor skip traversing thousands of rows,
+ * while per-row `memo` updates only the single changed entry on the deferred pass.
+ */
+const EntryGroups = memo(function EntryGroups({
+  entries,
+  shown,
+  keys,
+  open,
+  stop,
+  settled,
+  filtering,
+  bandKind,
+  bandId,
+  bandName,
+  onFocus,
+  onOpen,
+  onToggleEnabled,
+}: {
+  entries: readonly LorebookEntry[];
+  shown: readonly ShownGroup[];
+  keys: readonly string[];
+  open: number | null;
+  stop: number | undefined;
+  settled: boolean;
+  filtering: boolean;
+  bandKind: ListBand["kind"];
+  bandId: string | undefined;
+  bandName: string | undefined;
+  onFocus: (index: number) => void;
+  onOpen: (index: number) => void;
+  onToggleEnabled: (index: number) => void;
+}) {
+  const rows = (group: ShownGroup) =>
+    group.indexes.map((index) => {
+      const entry = entries[index];
+      const key = keys[index] ?? String(index);
+      if (entry === undefined) return null;
+      return (
+        <Row
+          // A row that changes group is a new row there: it fades in rather than glides.
+          key={`${group.group}:${key}`}
+          index={index}
+          entry={entry}
+          open={open === index}
+          tabStop={stop === index}
+          arrives={settled}
+          onFocus={onFocus}
+          onOpen={onOpen}
+          onToggleEnabled={onToggleEnabled}
+        />
+      );
+    });
+  const group = (id: ListGroup) => {
+    const found = shown.find((item) => item.group === id);
+    if (found === undefined) return null;
+    return (
+      <>
+        <GroupHead
+          label={GROUP_TEXT[id].label}
+          meta={GROUP_TEXT[id].meta}
+          count={found.indexes.length}
+          total={found.total}
+          filtering={filtering}
+        />
+        {rows(found)}
+      </>
+    );
+  };
+  const chatRegion = shown.some((item) => item.group === "authorsNote" || item.group === "chat");
+
+  return (
+    <>
+      {group("before")}
+      {bandKind === "character" && bandId !== undefined && bandName !== undefined ? (
+        <CharacterBand id={bandId} name={bandName} />
+      ) : (
+        <DefinitionBand />
+      )}
+      {group("after")}
+      {group("examples")}
+      {chatRegion && <ChatBand />}
+      {group("authorsNote")}
+      {group("chat")}
+      {group("notSent")}
+    </>
+  );
+});
 
 function GroupHead({
   label,
@@ -412,7 +494,21 @@ function DefinitionBand() {
   );
 }
 
-function Row({
+const ROW_LI_BASE =
+  "relative grid grid-cols-[minmax(0,1fr)_auto] items-center pr-3 [contain-intrinsic-size:auto_3.5rem] [content-visibility:auto] tablet:pr-4";
+const ROW_LI_OPEN = `${ROW_LI_BASE} bg-surface-selected`;
+const ROW_LI_ARRIVES = `${ROW_LI_BASE} change-arrive`;
+const ROW_LI_OPEN_ARRIVES = `${ROW_LI_BASE} bg-surface-selected change-arrive`;
+const ROW_BUTTON_CLASS = cn(rowLayout("entry"), "grid-cols-[2.25rem_minmax(0,1fr)_auto]");
+const ROW_CONTENT_CLASS = cn(ROW_CONTENT, "col-start-2 row-start-1");
+const ROW_TITLE_ON =
+  "truncate text-ui transition-colors duration-(--duration-tint-quick) ease-fade text-ink";
+const ROW_TITLE_OFF =
+  "truncate text-ui transition-colors duration-(--duration-tint-quick) ease-fade text-reed";
+const ROW_KEY_GOOD = "underline decoration-dotted underline-offset-3 decoration-control-edge";
+const ROW_KEY_BAD = "underline decoration-dotted underline-offset-3 text-ember decoration-ember";
+
+const Row = memo(function Row({
   index,
   entry,
   open,
@@ -420,7 +516,7 @@ function Row({
   arrives,
   onFocus,
   onOpen,
-  onEnabled,
+  onToggleEnabled,
 }: {
   index: number;
   entry: LorebookEntry;
@@ -430,22 +526,22 @@ function Row({
   arrives: boolean;
   onFocus: (index: number) => void;
   onOpen: (index: number) => void;
-  onEnabled: (index: number, enabled: boolean) => void;
+  onToggleEnabled: (index: number) => void;
 }) {
   const title = entryTitle(entry, index);
-  const bad = new Set(entryKeyProblems(entry).map((problem) => problem.key));
-  const settings = entrySettings(entry);
+  const bad = entryBadKeys(entry);
+  const settings = cachedEntrySettings(entry);
   const cues = entryCues(entry, settings);
   const pools = settings.poolNames;
+  const rowClass = open
+    ? arrives
+      ? ROW_LI_OPEN_ARRIVES
+      : ROW_LI_OPEN
+    : arrives
+      ? ROW_LI_ARRIVES
+      : ROW_LI_BASE;
   return (
-    <li
-      data-entry={index}
-      className={cn(
-        "relative grid grid-cols-[minmax(0,1fr)_auto] items-center pr-3 [contain-intrinsic-size:auto_3.5rem] [content-visibility:auto] tablet:pr-4",
-        open && "bg-surface-selected",
-        arrives && "change-arrive",
-      )}
-    >
+    <li data-entry={index} className={rowClass}>
       {open && (
         <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-ink" />
       )}
@@ -461,15 +557,10 @@ function Row({
         aria-current={open ? "true" : undefined}
         onFocus={() => onFocus(index)}
         onClick={() => onOpen(index)}
-        className={cn(rowLayout("entry"), "grid-cols-[2.25rem_minmax(0,1fr)_auto]")}
+        className={ROW_BUTTON_CLASS}
       >
-        <span className={cn(ROW_CONTENT, "col-start-2 row-start-1")}>
-          <span
-            className={cn(
-              "truncate text-ui transition-colors duration-(--duration-tint-quick) ease-fade",
-              entry.enabled ? "text-ink" : "text-reed",
-            )}
-          >
+        <span className={ROW_CONTENT_CLASS}>
+          <span className={entry.enabled ? ROW_TITLE_ON : ROW_TITLE_OFF}>
             <span className="name-only">Edit </span>
             {title}
             {pools.length > 0 && (
@@ -509,14 +600,7 @@ function Row({
                   // biome-ignore lint/suspicious/noArrayIndexKey: an imported book may repeat a key
                   <span key={`${at}-${key}`}>
                     {at > 0 && ", "}
-                    <span
-                      className={cn(
-                        "underline decoration-dotted underline-offset-3",
-                        bad.has(key) ? "text-ember decoration-ember" : "decoration-control-edge",
-                      )}
-                    >
-                      {key}
-                    </span>
+                    <span className={bad.has(key) ? ROW_KEY_BAD : ROW_KEY_GOOD}>{key}</span>
                   </span>
                 ))}
                 {entry.keys.length > ROW_KEYS &&
@@ -532,15 +616,28 @@ function Row({
         </span>
         <NextIcon size={16} className="col-start-3 row-start-1 text-reed" />
       </button>
-      <label className="grid size-9 place-items-center touch:size-11">
-        <span className="sr-only">{title} enabled</span>
-        <Switch
-          size="sm"
+      <span className="grid size-9 place-items-center touch:size-11">
+        <button
+          type="button"
+          role="switch"
+          aria-label={`${title} enabled`}
+          aria-checked={entry.enabled}
+          data-slot="switch"
+          data-size="sm"
+          data-checked={entry.enabled ? "" : undefined}
+          data-unchecked={entry.enabled ? undefined : ""}
           tabIndex={-1}
-          checked={entry.enabled}
-          onCheckedChange={(enabled) => onEnabled(index, enabled)}
-        />
-      </label>
+          onClick={() => onToggleEnabled(index)}
+          className={SWITCH_ROOT_SM}
+        >
+          <span
+            data-slot="switch-thumb"
+            data-checked={entry.enabled ? "" : undefined}
+            data-unchecked={entry.enabled ? undefined : ""}
+            className={SWITCH_THUMB_SM}
+          />
+        </button>
+      </span>
     </li>
   );
-}
+});

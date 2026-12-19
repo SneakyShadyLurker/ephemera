@@ -113,7 +113,7 @@ const app = createApp(config, {
   workflows,
   allowlist,
   ...(staticDir && {
-    staticFiles: [serveStatic({ root: staticDir })],
+    staticFiles: [serveStatic({ root: staticDir, precompressed: true })],
     appShell: serveStatic({ root: staticDir, path: "index.html" }),
     renewalPage: serveStatic({ root: staticDir, path: "auth/renewed.html" }),
   }),

@@ -32,7 +32,8 @@ export function ActivationMark({
   className?: string;
 }) {
   const Mark = MARKS[activation];
-  return <Mark size={16} className={cn(off && "opacity-50", className)} />;
+  const merged = off ? (className ? `opacity-50 ${className}` : "opacity-50") : className;
+  return <Mark size={16} {...(merged === undefined ? {} : { className: merged })} />;
 }
 
 /** "42 entries, 40 on" or "1 entry, all on"; "No entries" for an empty book. */

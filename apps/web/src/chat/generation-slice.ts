@@ -64,7 +64,7 @@ import type {
   Target,
   UserMessage,
 } from "./store.ts";
-import type { PartialReplyFinishReason, PreviewResult } from "./transport.ts";
+import type { PartialReplyFinishReason, PreviewResult, ReplyUpdate } from "./transport.ts";
 import { countCacheBreak, type UsageHandle } from "./usage.ts";
 
 /*
@@ -509,6 +509,67 @@ export function createGenerationSlice(
     let arrived = false;
     let retryNow = false;
     let ended: GenerationEnd | null = null;
+    // Throttle high-frequency streamed text/reasoning chunks to ~60 Hz on a
+    // leading-edge macrotask timer in visible browser tabs. Running outside
+    // `requestAnimationFrame` avoids pushing React/Markdown commits into
+    // WebKit's pre-composite frame budget, while keeping 0 ms latency on normal
+    // token streams and synchronous delivery on first content / terminal state.
+    const STREAM_FRAME_MS = 16;
+    let frameTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastDelivered = 0;
+    let buffered: { update: ReplyUpdate; prompt: InspectedPrompt | undefined } | null = null;
+    let sawFirstUpdate = false;
+    let sawFirstText = false;
+    const cancelFrame = () => {
+      if (frameTimer !== undefined) {
+        clearTimeout(frameTimer);
+        frameTimer = undefined;
+      }
+    };
+    const flushBuffered = () => {
+      cancelFrame();
+      const pending = buffered;
+      buffered = null;
+      if (pending !== null && current()) {
+        lastDelivered = now();
+        target.update(pending.update, pending.prompt);
+      }
+    };
+    const deliverUpdate = (update: ReplyUpdate, prompt: InspectedPrompt | undefined) => {
+      const canThrottle = typeof document !== "undefined" && document.visibilityState === "visible";
+      const elapsed = now() - lastDelivered;
+      const immediate =
+        !canThrottle ||
+        update.reset === true ||
+        !sawFirstUpdate ||
+        (!sawFirstText && update.text !== "") ||
+        (frameTimer === undefined && elapsed >= STREAM_FRAME_MS);
+      sawFirstUpdate = true;
+      if (update.reset) sawFirstText = false;
+      if (update.text !== "") sawFirstText = true;
+      if (immediate) {
+        cancelFrame();
+        buffered = null;
+        lastDelivered = now();
+        target.update(update, prompt);
+        return;
+      }
+      buffered = { update, prompt };
+      if (frameTimer === undefined) {
+        const wait = Math.max(1, Math.ceil(STREAM_FRAME_MS - elapsed));
+        frameTimer = setTimeout(() => {
+          frameTimer = undefined;
+          // Preserve `buffered` on abort so the terminal `flushBuffered()` delivers the last partial text.
+          if (controller.signal.aborted) return;
+          const pending = buffered;
+          buffered = null;
+          if (pending !== null && current()) {
+            lastDelivered = now();
+            target.update(pending.update, pending.prompt);
+          }
+        }, wait);
+      }
+    };
     try {
       for await (const update of streamReply(request, controller.signal)) {
         if (!arrived) {
@@ -580,9 +641,10 @@ export function createGenerationSlice(
           };
           set((state) => (state.lastSent ? { lastSent: { ...state.lastSent, ...usage } } : {}));
         }
-        target.update(update, sentPrompt);
+        deliverUpdate(update, sentPrompt);
         finishReason = update.finishReason;
       }
+      flushBuffered();
       // A stream can end without an error after an abort; Stop still wins.
       if (current()) {
         ended = controller.signal.aborted ? "stopped" : "complete";
@@ -592,6 +654,7 @@ export function createGenerationSlice(
         });
       }
     } catch (error) {
+      flushBuffered();
       // Only a refusal carries a refusal code; an abort's DOMException has a numeric `code` too.
       const refused = (error as { reason?: string }).reason === "refused";
       const code = refused ? (error as { code?: RefusalCode }).code : undefined;
@@ -622,6 +685,8 @@ export function createGenerationSlice(
         });
       }
     } finally {
+      cancelFrame();
+      buffered = null;
       accounting.finish(
         receivedUsage
           ? undefined

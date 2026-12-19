@@ -93,10 +93,18 @@ export const highlightRemarkPlugins: Pluggable[] = [remarkTextDirectives, remark
  */
 const DIRECTIVE_NAME = /[^\s\p{P}\p{S}](?:[^\s\p{P}\p{S}]|[-_])*(?<![-_])\[/uy;
 const TRAILING_NAME = /:([a-z]+)$/;
-const FENCE_INDENT = /^[ \t>]*$/;
-const BLANK = /^[ \t>]*$/;
 /** Deeper nesting is degenerate output; it is left open, as cheap plain text. */
 const MAX_OPEN = 8;
+
+/** Whether `text[from..to)` contains only spaces, tabs or blockquote markers (zero slice). */
+function isIndentOnly(text: string, from: number, to: number): boolean {
+  for (let i = from; i < to; i++) {
+    const code = text.charCodeAt(i);
+    // ' ' (32), '\t' (9), '>' (62)
+    if (code !== 32 && code !== 9 && code !== 62) return false;
+  }
+  return true;
+}
 
 interface OpenLabel {
   /** Where the label's text starts. */
@@ -125,7 +133,7 @@ function openLabels(
     const char = text[i];
     if (char === "\n") {
       // Labels, code spans and links end with their paragraph.
-      if (!fenced && BLANK.test(text.slice(lineStart, i))) {
+      if (!fenced && isIndentOnly(text, lineStart, i)) {
         for (const label of open) abandoned.push(label.start - 1);
         if (paren !== null) abandoned.push(paren);
         open.length = 0;
@@ -137,7 +145,7 @@ function openLabels(
     if (char === "`" || char === "~") {
       let run = 1;
       while (text[i + run] === char) run++;
-      if (run >= 3 && codeSpan === 0 && FENCE_INDENT.test(text.slice(lineStart, i))) {
+      if (run >= 3 && codeSpan === 0 && isIndentOnly(text, lineStart, i)) {
         fenced = fenced === char ? false : fenced || char;
       } else if (char === "`" && !fenced) {
         codeSpan = codeSpan === 0 ? run : codeSpan === run ? 0 : codeSpan;
@@ -220,6 +228,7 @@ function completeLabel(prefix: string, closed: string): string {
  * label as a link.
  */
 function completeHighlight(text: string): string {
+  if (!text.includes(":")) return text;
   const scan = openLabels(text);
   if (scan === null) return text;
   // remend would complete these as links to its placeholder, shown as text:
@@ -253,7 +262,19 @@ function completeHighlight(text: string): string {
   return held.slice(0, outermost.start) + closed;
 }
 
-const PARAGRAPH_BREAK = /\n[ \t]*\n/g;
+/** Finds the start offset of the last paragraph (after the final `\n[ \t]*\n`) in O(last paragraph). */
+function lastParagraphStart(text: string): number {
+  let pos = text.length;
+  while (pos > 0) {
+    const nl = text.lastIndexOf("\n", pos - 1);
+    if (nl <= 0) return 0;
+    let prev = nl - 1;
+    while (prev >= 0 && (text.charCodeAt(prev) === 32 || text.charCodeAt(prev) === 9)) prev--;
+    if (prev >= 0 && text.charCodeAt(prev) === 10) return nl + 1;
+    pos = nl;
+  }
+  return 0;
+}
 
 /**
  * While a reply streams, a last paragraph that may yet open with a cue
@@ -263,26 +284,44 @@ const PARAGRAPH_BREAK = /\n[ \t]*\n/g;
  * and stays.
  */
 function holdCue(text: string, settled: number): string {
-  let start = 0;
-  for (const match of text.matchAll(PARAGRAPH_BREAK)) start = match.index + match[0].length;
+  const start = lastParagraphStart(text);
   return start >= settled && opensCue(text.slice(start)) ? text.slice(0, start).trimEnd() : text;
 }
+
+let zeroRemendOptions: RemendOptions | undefined;
+const remendOptionsCache = new Map<number, RemendOptions>();
+const MAX_REMEND_CACHE = 32;
+
+const buildStreamingFrom = (settled: number): RemendOptions => ({
+  handlers: [
+    {
+      name: "highlight",
+      handle: (text) => holdCue(completeHighlight(text), settled),
+      priority: 18,
+    },
+  ],
+});
 
 /**
  * Streamdown's `remend` options: its own completions plus highlights and
  * cues, for a reply whose first `settled` characters were shown before it
- * streamed.
+ * streamed. Cached by `settled` so Streamdown keeps a stable options object
+ * across every streamed chunk.
  */
 export function streamingFrom(settled: number): RemendOptions {
-  return {
-    handlers: [
-      {
-        name: "highlight",
-        handle: (text) => holdCue(completeHighlight(text), settled),
-        priority: 18,
-      },
-    ],
-  };
+  if (settled === 0) {
+    zeroRemendOptions ??= buildStreamingFrom(0);
+    return zeroRemendOptions;
+  }
+  const cached = remendOptionsCache.get(settled);
+  if (cached !== undefined) return cached;
+  const options = buildStreamingFrom(settled);
+  if (remendOptionsCache.size >= MAX_REMEND_CACHE) {
+    const firstKey = remendOptionsCache.keys().next().value;
+    if (firstKey !== undefined) remendOptionsCache.delete(firstKey);
+  }
+  remendOptionsCache.set(settled, options);
+  return options;
 }
 
 interface SanitizeSchema {

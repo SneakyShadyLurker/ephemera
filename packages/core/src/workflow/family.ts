@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { ART_FAMILIES, type ArtFamily } from "../creator/families.ts";
 import { CREATOR_ART } from "../creator/limits.ts";
-import { ART_FAMILIES, type ArtFamily } from "../creator/prompts.ts";
 
 export const artFamilySchema = z.enum(ART_FAMILIES);
 

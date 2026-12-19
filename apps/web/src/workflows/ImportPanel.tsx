@@ -1,7 +1,6 @@
 import { WORKFLOW_LIMITS, type WorkflowSummary, workflowInspectSchema } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
-import { useIsPresent } from "motion/react";
 import {
   type ReactNode,
   type RefObject,
@@ -12,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { InlineStatus } from "@/app/NoticeCard.tsx";
+import { InlineStatus, useNoticePresent } from "@/app/NoticeCard.tsx";
 import { queryClient } from "@/app/query.ts";
 import { scrollBehavior } from "@/app/reduced-motion.ts";
 import { CautionIcon, SavingIcon } from "@/components/icons";
@@ -152,7 +151,7 @@ export function ImportPanel({
   const address = useSetting((settings) => settings.comfyuiBaseUrl);
   const notReached = useNotReached();
   // Closed, the panel stays a moment while it folds away; leaving, it guards nothing.
-  const present = useIsPresent();
+  const present = useNoticePresent();
   const dirty = present && isDirty(state);
   useAnswerArrival(heading, draft.file, state, present);
 
