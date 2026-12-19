@@ -63,30 +63,9 @@ export function ColourField({
           onChange={(event) => setColour(role, event.target.value.toLowerCase())}
           className="colour-swatch"
         />
-        <div className="grid min-w-0 flex-1 gap-0.5">
-          <label htmlFor={hexId} className={cn(FIELD_LABEL, "break-words")}>
-            {label}
-          </label>
-          {follows && (
-            <span id={statusId} className="flex items-center gap-2 text-meta text-reed">
-              {follows.handSet ? (
-                <>
-                  <span>Set by you</span>
-                  <Button
-                    variant="link"
-                    size="inline"
-                    onClick={() => followAgain(role)}
-                    className="text-meta"
-                  >
-                    Follow {follows.key} again
-                  </Button>
-                </>
-              ) : (
-                `Follows ${follows.key}`
-              )}
-            </span>
-          )}
-        </div>
+        <label htmlFor={hexId} className={cn(FIELD_LABEL, "min-w-0 flex-1 break-words")}>
+          {label}
+        </label>
         <input
           id={hexId}
           value={text}
@@ -108,11 +87,33 @@ export function ColourField({
           className={cn(
             COMPACT_FIELD,
             // Open on the row at rest, so a list of colours stays quiet; an edge under the pointer.
-            "w-[5.75rem] shrink-0 border-transparent bg-transparent font-mono text-meta uppercase hover:border-rush focus:bg-canvas",
+            "w-[5.75rem] shrink-0 border-transparent bg-transparent font-mono text-meta uppercase hover:border-rush focus:bg-canvas touch:w-28 touch:text-lead",
             malformed && "border-ember",
           )}
         />
       </div>
+      {follows && (
+        <span
+          id={statusId}
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-11 text-meta text-reed touch:pl-14"
+        >
+          {follows.handSet ? (
+            <>
+              <span>Set by you</span>
+              <Button
+                variant="link"
+                size="inline"
+                onClick={() => followAgain(role)}
+                className="text-left text-meta whitespace-normal touch:min-h-11 touch:after:inset-0"
+              >
+                Follow {follows.key} again
+              </Button>
+            </>
+          ) : (
+            `Follows ${follows.key}`
+          )}
+        </span>
+      )}
       {malformed && (
         <p id={`${noteId}-hex`} className="pl-11 text-meta text-ember touch:pl-14">
           Use six hex digits, like #3a2f28. The colour stays as it was until then.

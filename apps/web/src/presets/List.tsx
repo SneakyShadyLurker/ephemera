@@ -161,7 +161,7 @@ function PresetList({
 
   return (
     <section aria-labelledby={headingId} className="grid content-start gap-3">
-      <div className="flex h-9 items-center gap-2">
+      <div className="flex min-h-9 items-center gap-2 touch:min-h-11">
         <span className="text-dusk-line">{icon}</span>
         <h2 id={headingId} className={cn(COLLECTION_HEADING, "flex-1")}>
           {title}

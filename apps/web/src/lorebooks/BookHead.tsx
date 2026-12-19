@@ -170,7 +170,7 @@ function Description({ value, onChange }: { value: string; onChange: (value: str
           window.addEventListener("click", close);
           window.addEventListener("pointercancel", close);
         }}
-        className={cn(FIELD, "text-ui")}
+        className={cn(FIELD, "text-ui touch:text-lead")}
       />
       <p className={HELP}>For you; the model doesn't read it.</p>
     </div>

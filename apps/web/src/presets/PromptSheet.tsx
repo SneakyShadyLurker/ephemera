@@ -36,7 +36,7 @@ import { depthText, ROLE_NAMES } from "@/lib/roles";
 import { isNotFound } from "../api.ts";
 import { useAutosave } from "../sheet/autosave.ts";
 import { ConflictNotice, useReload } from "../sheet/ConflictNotice.tsx";
-import { AuthoringField, AuthoringInput } from "../sheet/FieldFeedback.tsx";
+import { AuthoringField, AuthoringInput, FieldSaving } from "../sheet/FieldFeedback.tsx";
 import {
   COMPACT_LABEL,
   FIELD,
@@ -443,7 +443,11 @@ function PromptPresetEditor({
               )}
             </ol>
             {removed !== null && (
-              <InlineStatus as="p" role="status" className="flex items-center gap-2 arrive">
+              <InlineStatus
+                as="p"
+                role="status"
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 arrive"
+              >
                 {blockName(removed.block)} removed.
                 {customCount >= PRESET_LIMITS.customBlocks ? (
                   <span>
@@ -595,7 +599,7 @@ function ActionsSection({
                 rows={1}
                 placeholder="Nothing extra is sent while this is empty."
                 onChange={(event) => onChange({ [key]: event.target.value })}
-                className={cn(FIELD, "font-mono text-note")}
+                className={cn(FIELD, "font-mono text-note touch:text-lead")}
               />
               <p id={`${id}-help`} className={HELP}>
                 {help}
@@ -652,7 +656,10 @@ function ReasoningSection({
               aria-invalid={!tagValid}
               aria-describedby={`${tagId}-help`}
               onChange={(event) => onChange({ tag: event.target.value.trim() })}
-              className={cn(FIELD, "h-9 min-h-0 flex-1 py-0 font-mono text-note touch:h-11")}
+              className={cn(
+                FIELD,
+                "h-9 min-h-0 flex-1 py-0 font-mono text-note touch:h-11 touch:text-lead",
+              )}
             />
             <span aria-hidden="true">&gt;</span>
           </div>
@@ -885,7 +892,7 @@ function OpenBlock({
     block.kind !== "source" || sourceTemplateSchema.safeParse(block.template ?? "").success;
   return (
     <div className="grid gap-3">
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 tablet:gap-3">
         {toggle}
         {movingBefore ? (
           <MoveBefore
@@ -1001,7 +1008,7 @@ function OpenBlock({
                   }
                 />
                 {depth !== null && (
-                  <span className="flex items-center gap-2 text-ink text-ui">
+                  <span className="flex flex-wrap items-center gap-2 text-ink text-ui">
                     <NumberField
                       value={depth}
                       min={0}
@@ -1025,14 +1032,14 @@ function OpenBlock({
             </div>
             {depth !== null && (
               <div className="grid gap-1.5 tablet:col-span-2">
-                <span className="flex items-center gap-2 text-ink text-ui">
+                <span className="flex flex-wrap items-center gap-2 text-ink text-ui">
                   <NumberField
                     value={blockOrder(placeable)}
                     min={-PRESET_LIMITS.maxOrder}
                     max={PRESET_LIMITS.maxOrder}
                     step={1}
                     label="Order"
-                    className="w-28 touch:w-40"
+                    className="w-40 touch:w-48"
                     onValueChange={(value) => {
                       if (value !== null) onOrder(value);
                     }}
@@ -1144,25 +1151,27 @@ function MoveBefore({
       <span id={labelId} className="text-ink text-ui">
         Move before
       </span>
-      <Select
-        value={target}
-        items={Object.fromEntries(others.map((other) => [other.id, blockName(other)]))}
-        onValueChange={(value) => setTarget(typeof value === "string" ? value : null)}
-      >
-        <SelectTrigger
-          ref={trigger}
-          aria-labelledby={labelId}
-          placeholder="Choose a block"
-          className="w-56"
-        />
-        <SelectContent label="Blocks">
-          {others.map((other) => (
-            <SelectItem key={other.id} value={other.id}>
-              {blockName(other)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <FieldSaving value={null}>
+        <Select
+          value={target}
+          items={Object.fromEntries(others.map((other) => [other.id, blockName(other)]))}
+          onValueChange={(value) => setTarget(typeof value === "string" ? value : null)}
+        >
+          <SelectTrigger
+            ref={trigger}
+            aria-labelledby={labelId}
+            placeholder="Choose a block"
+            className="w-56 max-w-full"
+          />
+          <SelectContent label="Blocks">
+            {others.map((other) => (
+              <SelectItem key={other.id} value={other.id}>
+                {blockName(other)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </FieldSaving>
       <Button
         variant="outline"
         disabled={target === null}

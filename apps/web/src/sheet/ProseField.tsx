@@ -37,6 +37,7 @@ export function ProseField({
           if (ref) ref.current = element;
         }}
         readOnly={readOnly || !editing}
+        data-locked={readOnly ? "" : undefined}
         onPointerDown={(event) => {
           if (!readOnly) setEditing(true);
           onPointerDown?.(event);
@@ -62,8 +63,10 @@ export function ProseField({
         className={cn(
           className,
           "pr-8",
-          !editing && "border-transparent bg-transparent shadow-none",
-          !readOnly && "read-only:cursor-text",
+          !editing &&
+            !readOnly &&
+            "border-transparent border-b-rush bg-transparent shadow-none hover:border-rush hover:bg-surface-hover",
+          !readOnly && "cursor-text",
         )}
       />
       {!readOnly && (

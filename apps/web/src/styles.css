@@ -924,7 +924,13 @@
   container-type: scroll-state;
   margin-bottom: 0.25rem;
   background: var(--canvas);
-  box-shadow: 0 -0.75rem 0 var(--canvas);
+  /* Extend past the portrait frame's -0.25rem halo without changing the nameplate's box. */
+  box-shadow:
+    -0.5rem 0 0 var(--canvas),
+    0.5rem 0 0 var(--canvas),
+    -0.5rem -0.75rem 0 var(--canvas),
+    0.5rem -0.75rem 0 var(--canvas),
+    0 -0.75rem 0 var(--canvas);
   color: var(--ink);
   overflow-wrap: anywhere;
   &[data-voice="story"] {
@@ -972,7 +978,7 @@
   &::after {
     content: "";
     position: absolute;
-    inset-inline: 0;
+    inset-inline: -0.5rem;
     top: 100%;
     height: 1.5rem;
     background: linear-gradient(var(--canvas), transparent);
@@ -1588,8 +1594,13 @@ details[open] > summary .disclosure-chevron {
 
 /* A portrait grows out of its place into the viewer and settles back: the longest travel, so a longer spring. */
 ::view-transition-group(portrait-viewer) {
+  z-index: var(--z-overlay);
   animation-duration: var(--duration-travel);
   animation-timing-function: var(--ease-spring);
+}
+::view-transition-old(portrait-viewer),
+::view-transition-new(portrait-viewer) {
+  animation-duration: var(--duration-travel);
 }
 
 /*
@@ -1985,6 +1996,7 @@ details[open] > summary .disclosure-chevron {
  * travelling portrait or the reply rim.
  */
 @utility portrait-frame {
+  isolation: isolate;
   &::before {
     content: "";
     pointer-events: none;
@@ -2005,11 +2017,18 @@ details[open] > summary .disclosure-chevron {
       opacity var(--duration-tint-panel) var(--ease-fade),
       translate var(--duration-surface) var(--ease-spring);
   }
-  &:has(> button:focus-visible)::before {
-    border-color: var(--dusk-line);
+  &:has(> button:focus-visible) {
+    &::before {
+      border-color: var(--dusk-line);
+      box-shadow: 0 0 2.75rem color-mix(in oklab, var(--dusk) 28%, transparent);
+    }
+    & > svg {
+      opacity: 1;
+      translate: 0 calc(-1 * var(--rise));
+    }
   }
   @media (hover: hover) {
-    &:has(> button:hover, > button:focus-visible) {
+    &:has(> button:hover) {
       &::before {
         border-color: var(--dusk-line);
         box-shadow: 0 0 2.75rem color-mix(in oklab, var(--dusk) 28%, transparent);

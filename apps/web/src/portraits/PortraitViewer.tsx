@@ -1,6 +1,7 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { type ReactNode, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { startViewTransitionSafe } from "@/app/view-transition.ts";
 import { CloseIcon } from "@/components/icons";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -54,17 +55,31 @@ export function PortraitViewer({
     }
     const run = ++runs.current;
     if (next) source.style.viewTransitionName = VIEWER_TRANSITION;
-    const transition = document.startViewTransition({
-      update: () => {
-        source.style.viewTransitionName = next ? "" : VIEWER_TRANSITION;
-        flushSync(() => setOpen(next));
-        if (!next) source.focus({ preventScroll: true });
-      },
-      types: [VIEWER_TRANSITION],
-    });
-    void transition.finished.finally(() => {
+    const transition = startViewTransitionSafe(async () => {
+      source.style.viewTransitionName = next ? "" : VIEWER_TRANSITION;
+      flushSync(() => setOpen(next));
+      if (!next) {
+        source.focus({ preventScroll: true });
+        return;
+      }
+      // Let a cached/revalidating portrait decode before WebKit captures the new snapshot.
+      const img = document.querySelector<HTMLImageElement>(
+        "[data-portrait-viewer] [data-portrait-travel] img",
+      );
+      if (img) {
+        await Promise.race([
+          img.decode().catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, 120)),
+        ]);
+      }
+    }, [VIEWER_TRANSITION]);
+    if (transition === null) {
       if (runs.current === run) source.style.viewTransitionName = "";
-    });
+    } else {
+      void transition.finished.finally(() => {
+        if (runs.current === run) source.style.viewTransitionName = "";
+      });
+    }
   };
 
   return (
@@ -97,7 +112,7 @@ export function PortraitViewer({
           <DialogPrimitive.Popup
             render={(props, state) => <div {...props} inert={!state.open} />}
             data-portrait-viewer=""
-            className="pointer-events-none fixed inset-0 z-(--z-overlay) grid place-items-center p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))] outline-none tablet:p-10"
+            className="pointer-events-none fixed inset-0 z-(--z-overlay) grid place-items-center pt-[calc(1rem+env(safe-area-inset-top))] pr-[calc(1rem+env(safe-area-inset-right))] pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] outline-none tablet:pt-[calc(2.5rem+env(safe-area-inset-top))] tablet:pr-[calc(2.5rem+env(safe-area-inset-right))] tablet:pb-[calc(2.5rem+env(safe-area-inset-bottom))] tablet:pl-[calc(2.5rem+env(safe-area-inset-left))]"
           >
             <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
             {open && (
@@ -106,7 +121,7 @@ export function PortraitViewer({
                   data-portrait-travel=""
                   style={{ viewTransitionName: VIEWER_TRANSITION }}
                   className={cn(
-                    "pointer-events-auto relative isolate aspect-[2/3] w-[min(100%,calc((100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))] overflow-hidden rounded-xl bg-surface-hover shadow-overlay tablet:w-[min(100%,calc((100dvh-5rem)*2/3))]",
+                    "pointer-events-auto relative isolate aspect-[2/3] w-[min(100%,calc((100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))] overflow-hidden rounded-xl bg-surface-hover shadow-overlay tablet:w-[min(100%,calc((100dvh-5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))]",
                     LEAF_EDGE,
                   )}
                 >

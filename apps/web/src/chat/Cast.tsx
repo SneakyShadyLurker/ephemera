@@ -500,7 +500,7 @@ function Entry({
         "group press relative grid rounded-sm py-0.5 text-left touch:min-h-11",
         // Room around the glyphs, so the focus ring never touches them; the names stay put.
         stack
-          ? "w-full min-w-0 content-center px-1.5 touch:h-11"
+          ? "-mx-1.5 w-[calc(100%+0.75rem)] min-w-0 content-center px-1.5 touch:h-11"
           : row
             ? "-mx-1 px-1 whitespace-nowrap"
             : "-mx-1.5 w-[calc(100%+0.75rem)] px-1.5",
@@ -991,7 +991,10 @@ function BandRoster({
   const items = withRemoval(present.slice(0, count), removal, true);
   return (
     <div data-cast="" className="mt-3 grid">
-      <div ref={row} className="flex flex-wrap items-baseline gap-x-4 font-story">
+      <div
+        ref={row}
+        className="flex flex-wrap items-baseline gap-x-4 gap-y-1 font-story touch:gap-y-3"
+      >
         <Heading passing={passing} band />
         {items.length > 0 && (
           <ul aria-label="Cast" className="contents">
@@ -1473,7 +1476,7 @@ function Field({
 /** Revert, under the corrected field: a quiet line taking it back to the recorded value. */
 function Revert({ entry, field }: { entry: CastEntry; field: TextField }) {
   return (
-    <div className="mt-1 grid justify-items-start">
+    <div className="mt-1 grid justify-items-start touch:mt-2.5">
       <Button
         variant="link"
         size="inline"
@@ -1905,7 +1908,7 @@ function EditableValue({
         onChange={(event) => setDraft({ ...draft, text: event.target.value })}
         onBlur={() => finish(true, false)}
         onKeyDown={onKeyDown}
-        className={cn(PROSE_FIELD, "-mx-2 w-[calc(100%+1rem)] text-ink")}
+        className={cn(PROSE_FIELD, "-mx-2 w-[calc(100%+1rem)] text-ink touch:text-lead")}
       />
       <Button
         variant="outline"

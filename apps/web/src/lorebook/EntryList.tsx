@@ -287,7 +287,7 @@ export function EntryList(props: ListProps) {
   const chatRegion = shown.some((item) => item.group === "authorsNote" || item.group === "chat");
 
   return (
-    <div className="grid pb-10">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] pb-10">
       <BookSettings book={book} onBook={props.onBook} />
       <div
         className={cn(
@@ -329,7 +329,7 @@ export function EntryList(props: ListProps) {
           ref={list}
           aria-label="Entries in prompt order"
           onKeyDown={onKeyDown}
-          className="grid border-rush border-t"
+          className="grid min-w-0 grid-cols-[minmax(0,1fr)] border-rush border-t"
         >
           {group("before")}
           {props.band.kind === "character" ? (
@@ -388,12 +388,12 @@ function ChatBand() {
 /** Where the character's own definition sits: the entries fall on either side of it. */
 function CharacterBand({ id, name }: { id: string; name: string }) {
   return (
-    <li className="relative mx-5 my-2 border-control-edge border-y tablet:mx-6 dark:bg-surface">
+    <li className="relative mx-5 my-2 min-w-0 border-control-edge border-y tablet:mx-6 dark:bg-surface">
       <Link
         to="/characters/$id"
         params={{ id }}
         tabIndex={-1}
-        className="block py-2.5 pl-4 before:absolute before:top-2.5 before:bottom-2.5 before:left-0 before:w-0.5 before:rounded-full before:bg-control-edge row"
+        className="block min-w-0 py-2.5 pr-3 pl-4 before:absolute before:top-2.5 before:bottom-2.5 before:left-0 before:w-0.5 before:rounded-full before:bg-control-edge row"
       >
         <span className="block truncate font-medium text-ink text-ui italic">{name}</span>
         <span className="block text-meta text-reed">Description</span>

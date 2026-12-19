@@ -53,7 +53,7 @@ export function NoteEditor({
           className={FIELD}
         />
       </div>
-      <div className="grid grid-cols-2 gap-x-3 gap-y-3 tablet:grid-cols-4">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-3 desktop:grid-cols-4">
         <Labelled label="Position">
           {(labelId) => (
             <Select

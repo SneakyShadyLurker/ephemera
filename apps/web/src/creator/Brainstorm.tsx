@@ -595,7 +595,7 @@ export function Brainstorm({ scroller }: { scroller: RefObject<HTMLDivElement | 
           }}
         />
       ) : (
-        <div className="grid justify-items-start gap-1.5">
+        <div className="grid justify-items-start gap-1.5 touch:gap-3.5">
           <Button
             variant="link"
             size="inline"

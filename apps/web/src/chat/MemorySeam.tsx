@@ -159,10 +159,10 @@ export function MemorySeam() {
           {status === "remembering" && <span className="lamplight-edge" />}
         </span>
       </div>
-      {/* Three columns, the outer two equal, so the line stays under the title whether Edit and
-          Forget, which hover reveals, are seen or not. */}
-      <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center text-note text-reed">
-        <div className="col-start-2 flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5">
+      {/* Three columns from tablet up, the outer two equal, so the line stays under the title
+          whether Edit and Forget are shown; phones keep status centered with actions below. */}
+      <div className="grid w-full grid-cols-1 justify-items-center gap-y-0.5 text-note text-reed tablet:grid-cols-[1fr_auto_1fr] tablet:items-center">
+        <div className="flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5 tablet:col-start-2">
           <InlineStatus as="p" role="status" className="px-1">
             {status === "remembering"
               ? "Remembering…"
@@ -200,7 +200,7 @@ export function MemorySeam() {
           )}
         </div>
         {status === "idle" && latest !== null && (
-          <span className="flex justify-self-start opacity-0 transition-opacity duration-(--duration-quick) ease-fade group-focus-within/seam:opacity-100 group-hover/seam:opacity-100 touch:opacity-100">
+          <span className="flex justify-self-center opacity-0 transition-opacity duration-(--duration-quick) ease-fade group-focus-within/seam:opacity-100 group-hover/seam:opacity-100 tablet:justify-self-start touch:opacity-100">
             {stored !== undefined && openEpisode !== null && (
               <Button variant="quiet" className={ACTION} onClick={() => openEpisode(stored.id)}>
                 Edit

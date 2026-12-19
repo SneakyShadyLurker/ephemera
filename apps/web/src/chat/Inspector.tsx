@@ -75,9 +75,9 @@ export function Inspector() {
       swipeDirection={phone ? "down" : "right"}
       showSwipeHandle={phone}
     >
-      <DrawerContent className="data-[swipe-axis=y]:[--drawer-content-max-height:92dvh] tablet:data-[swipe-axis=x]:[--drawer-content-width:min(calc(100vw-5rem),clamp(44rem,40vw,56rem))]">
-        <DrawerHeader>
-          <DrawerTitle className="flex-1">Prompt</DrawerTitle>
+      <DrawerContent className="data-[swipe-axis=y]:[--drawer-content-max-height:calc(92dvh-env(safe-area-inset-top))] tablet:data-[swipe-axis=x]:[--drawer-content-width:min(calc(100vw-5rem),clamp(44rem,40vw,56rem))]">
+        <DrawerHeader className="h-auto min-h-14 py-2">
+          <DrawerTitle className="min-w-0 flex-1 truncate">Prompt</DrawerTitle>
           <ToggleGroup
             aria-label="Show"
             value={[shown]}
@@ -635,7 +635,7 @@ function HistoryBand({
     <>
       {/* Closed, the band hides where the break is: the rule sits above it. */}
       {breakAt !== null && !open && <CacheRule />}
-      <li className="relative border-control-edge border-y py-1 pl-3 before:absolute before:top-3 before:bottom-3 before:left-0 before:w-0.5 before:rounded-full before:bg-control-edge dark:bg-surface">
+      <li className="relative border-control-edge border-y py-1 pr-5 pl-3 before:absolute before:top-3 before:bottom-3 before:left-0 before:w-0.5 before:rounded-full before:bg-control-edge dark:bg-surface">
         <button
           type="button"
           aria-expanded={open}

@@ -151,7 +151,7 @@ export function Greetings({
             />
           </ReviewField>
         </div>
-        <div className="flex h-9 items-center justify-between">
+        <div className="flex min-h-9 items-center justify-between touch:min-h-11">
           <span className={FIELD_LABEL}>
             Alternates
             {alternates.length > 0 && (

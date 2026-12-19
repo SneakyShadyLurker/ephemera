@@ -40,6 +40,7 @@ export function LinkedBooks({
   const [creatingFor, setCreating] = useState<string | null>(null);
   const creating = id !== null && creatingFor === id;
   const [createFailed, setCreateFailed] = useState<string | null>(null);
+  const [createErrorCount, setCreateErrorCount] = useState(0);
   // New lorebook: one id and name per character until made and linked.
   const [creates] = useState(() => creations<NewLorebook>());
   const list = useRef<HTMLDivElement>(null);
@@ -90,7 +91,9 @@ export function LinkedBooks({
         const book = take({ name: NEW_LOREBOOK_NAME });
         const created = await createLorebook(book.id, book.payload.name);
         if (!created.ok) {
+          links.clearError();
           setCreateFailed(`Not created: ${created.reason}.`);
+          setCreateErrorCount((count) => count + 1);
           return created;
         }
         // A refused or failed link says why itself (links.error) and reloads the library.
@@ -151,6 +154,7 @@ export function LinkedBooks({
       onToggle={(choice, checked) => {
         if (id === null) return;
         setDone(null);
+        setCreateFailed(null);
         void links
           .change({ lorebookId: choice.id, characterId: id, character: name, linked: checked })
           .then((ok) => {
@@ -159,6 +163,13 @@ export function LinkedBooks({
             setOpen(false);
           });
       }}
+      noticeKey={
+        links.error !== null
+          ? `link:${links.errorCount}`
+          : createFailed !== null
+            ? `create:${createErrorCount}`
+            : undefined
+      }
       notice={
         (links.error ?? createFailed) !== null && (
           <InlineStatus tone="error" as="p" role="alert" className="px-2.5 pb-1.5">

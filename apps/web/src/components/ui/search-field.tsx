@@ -30,7 +30,7 @@ export function SearchField({
         aria-label={label}
         autoComplete="off"
         {...props}
-        className="min-w-0 flex-1 bg-transparent text-ink text-ui outline-none placeholder:text-reed"
+        className="min-w-0 flex-1 bg-transparent text-ink text-ui outline-none placeholder:text-reed touch:text-lead"
       />
     </label>
   );

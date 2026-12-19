@@ -246,10 +246,10 @@ function Row({
                 label={`${origin.name}: edit ${entry.title}`}
                 className={cn(
                   buttonVariants({ variant: "link", size: "inline" }),
-                  "min-w-0 max-w-[60%] shrink truncate text-meta",
+                  "min-w-0 max-w-[60%] shrink text-meta",
                 )}
               >
-                {origin.name}
+                <span className="min-w-0 truncate">{origin.name}</span>
               </EntryLink>
             ))}
         </span>

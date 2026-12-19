@@ -754,7 +754,7 @@ function WhatItMatches({
   const bookMessages = countOf(bookDepth, "message");
   return (
     <>
-      <div className="grid gap-4 @md:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)] @md:gap-3">
+      <div className="grid gap-4 @xl:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)] @xl:gap-3">
         <Labelled label="Scan depth" note={`Blank uses the book's: ${bookMessages}`}>
           {() => (
             <NumberField

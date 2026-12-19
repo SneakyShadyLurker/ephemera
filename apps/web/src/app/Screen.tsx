@@ -137,7 +137,6 @@ export function ScreenHeader({
       <HeaderTitle
         className={cn(
           "min-w-0 flex-1 truncate text-ink tablet:px-0",
-          phone && collection && "overflow-visible text-clip",
           lead || back ? "pr-2 pl-1" : "px-2",
           story
             ? "font-[450] font-story text-heading"
@@ -152,7 +151,7 @@ export function ScreenHeader({
         <HeaderActions
           className={
             collection
-              ? "tablet:max-[52rem]:[&>button]:px-2 tablet:max-[52rem]:[&>button]:gap-1 tablet:max-[48rem]:[&>button>svg]:hidden"
+              ? "tablet:max-[52rem]:[&>:is(a,button)]:px-2 tablet:max-[52rem]:[&>:is(a,button)]:gap-1 tablet:max-[48rem]:[&>:is(a,button)>svg]:hidden"
               : undefined
           }
         >
@@ -244,7 +243,7 @@ export function SkipToContent() {
   return (
     <button
       type="button"
-      className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-(--z-overlay) focus-visible:rounded-md focus-visible:bg-surface focus-visible:px-3 focus-visible:py-2 focus-visible:text-ink focus-visible:text-ui"
+      className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-[calc(0.5rem+env(safe-area-inset-top))] focus-visible:left-[calc(0.5rem+env(safe-area-inset-left))] focus-visible:z-(--z-overlay) focus-visible:rounded-md focus-visible:bg-surface focus-visible:px-3 focus-visible:py-2 focus-visible:text-ink focus-visible:text-ui"
       onClick={() => document.querySelector<HTMLElement>("[data-skip-target]")?.focus()}
     >
       Skip to content

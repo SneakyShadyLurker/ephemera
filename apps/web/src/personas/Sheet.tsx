@@ -373,7 +373,7 @@ function GoesWith({ id }: { id: string }) {
                   type="button"
                   aria-label={`${character.name} no longer goes with ${persona?.name ?? "this persona"}`}
                   onClick={() => void toggle(character, false)}
-                  className="press relative grid size-8 place-items-center rounded-sm text-reed after:absolute after:-inset-1.5 hover:bg-surface-pressed hover:text-ink touch:size-10"
+                  className="press relative grid size-8 place-items-center rounded-sm text-reed hover:bg-surface-pressed hover:text-ink touch:size-11"
                 >
                   <CloseIcon size={16} />
                 </button>

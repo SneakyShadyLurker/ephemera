@@ -194,7 +194,7 @@ function ModelRow({
             </Button>
           </span>
         ) : (
-          <span data-field="window" className="flex items-center gap-2 arrive">
+          <span data-field="window" className="flex flex-wrap items-center gap-2 arrive">
             <NumberField
               {...(fallback === null ? { describedBy: hintId } : { defaultValue: fallback })}
               min={CONTEXT_WINDOW_RANGE.min}

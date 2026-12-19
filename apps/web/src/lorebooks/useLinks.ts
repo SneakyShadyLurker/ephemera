@@ -26,6 +26,12 @@ export function useLinks() {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
+  const [errorCount, setErrorCount] = useState(0);
+
+  const fail = (message: string) => {
+    setError(message);
+    setErrorCount((count) => count + 1);
+  };
 
   const change = async (link: LinkChange): Promise<boolean> => {
     const key = keyOf(link);
@@ -36,9 +42,9 @@ export function useLinks() {
     if (outcome === "done")
       updateCachedLink(queryClient, link.lorebookId, link.characterId, link.linked);
     const verb = link.linked ? "Not linked" : "Not unlinked";
-    if (outcome === "full") setError(`${verb}: ${link.character} already has ${LINKS_FULL_TEXT}.`);
-    else if (outcome === "gone") setError(`${verb}: the lorebook or the character was deleted.`);
-    else if (outcome === "failed") setError(`${verb}: ${notReached()}.`);
+    if (outcome === "full") fail(`${verb}: ${link.character} already has ${LINKS_FULL_TEXT}.`);
+    else if (outcome === "gone") fail(`${verb}: the lorebook or the character was deleted.`);
+    else if (outcome === "failed") fail(`${verb}: ${notReached()}.`);
     await refreshLibrary(queryClient, link.lorebookId);
     return outcome === "done";
   };
@@ -48,6 +54,7 @@ export function useLinks() {
     pendingOf: (lorebookId: string, characterId: string): boolean | undefined =>
       pending[keyOf({ lorebookId, characterId })],
     error,
+    errorCount,
     clearError: () => setError(null),
     change,
   };

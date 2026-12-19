@@ -42,7 +42,7 @@ import { type AssistantMessage, canGenerateAlternate, shownReply } from "./store
 /** Compact icon buttons for message actions; 44px on touch. */
 const ICON = "size-11";
 const LABELLED =
-  "size-11 gap-1.5 p-0 text-note touch:p-0 @min-[22rem]/reply-actions:w-auto @min-[22rem]/reply-actions:px-1.5 touch:@min-[22rem]/reply-actions:px-1.5";
+  "size-11 gap-1.5 p-0 text-note touch:p-0 @min-[24rem]/reply-actions:w-auto @min-[24rem]/reply-actions:px-1.5 touch:@min-[24rem]/reply-actions:px-1.5";
 /** The reply footer's occupied slot, also reserved while its controls wait for a reply. */
 export const REPLY_ACTION_ROW = "@container/reply-actions flex h-11 items-center gap-1";
 
@@ -290,8 +290,8 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
           }}
           className={LABELLED}
         >
-          <RegenerateIcon size={16} className="@min-[22rem]/reply-actions:hidden" />
-          <span className="sr-only @min-[22rem]/reply-actions:not-sr-only">New reply</span>
+          <RegenerateIcon size={16} className="@min-[24rem]/reply-actions:hidden" />
+          <span className="sr-only @min-[24rem]/reply-actions:not-sr-only">New reply</span>
         </Button>
       </Tooltip>
     );
@@ -299,9 +299,9 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
     <div className={REPLY_ACTION_ROW}>
       {newReply}
       {continuing ? (
-        <p className="flex size-11 shrink-0 items-center justify-center text-note text-reed @min-[22rem]/reply-actions:w-auto @min-[22rem]/reply-actions:px-1.5">
-          <WriteForMeIcon size={16} className="@min-[22rem]/reply-actions:hidden" />
-          <span className="sr-only @min-[22rem]/reply-actions:not-sr-only">Continuing…</span>
+        <p className="flex size-11 shrink-0 items-center justify-center text-note text-reed @min-[24rem]/reply-actions:w-auto @min-[24rem]/reply-actions:px-1.5">
+          <WriteForMeIcon size={16} className="@min-[24rem]/reply-actions:hidden" />
+          <span className="sr-only @min-[24rem]/reply-actions:not-sr-only">Continuing…</span>
         </p>
       ) : (
         canContinue && (
@@ -312,8 +312,8 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
               onClick={() => void chatStore.getState().continueReply()}
               className={LABELLED}
             >
-              <WriteForMeIcon size={16} className="@min-[22rem]/reply-actions:hidden" />
-              <span className="sr-only @min-[22rem]/reply-actions:not-sr-only">Continue</span>
+              <WriteForMeIcon size={16} className="@min-[24rem]/reply-actions:hidden" />
+              <span className="sr-only @min-[24rem]/reply-actions:not-sr-only">Continue</span>
             </Button>
           </Tooltip>
         )
