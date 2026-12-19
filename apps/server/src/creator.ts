@@ -1134,8 +1134,17 @@ export function createCreatorApi(deps: CreatorDeps) {
                     }),
                 instructions: artMetaprompt(workflow.family, kind, composition),
                 kind,
+                ...(composition === undefined ? {} : { composition }),
                 text: (portrait) =>
-                  artPrompt(source, direction ?? null, portrait, chosenLook, workflow.family, kind),
+                  artPrompt(
+                    source,
+                    direction ?? null,
+                    portrait,
+                    chosenLook,
+                    workflow.family,
+                    kind,
+                    composition,
+                  ),
               };
             },
             send,

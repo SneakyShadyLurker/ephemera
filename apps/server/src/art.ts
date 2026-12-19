@@ -4,6 +4,7 @@ import {
   type ArtStreamEvent,
   artBatchGuard,
   artWorkflowPrompts,
+  type CreatorArtComposition,
   type CreatorArtStatus,
   type CreatorErrorCode,
   type CreatorKind,
@@ -177,6 +178,8 @@ export interface ArtSource {
   portrait?: () => Promise<Uint8Array | undefined>;
   /** The stored kind on scenes, the requested kind on covers. */
   kind: CreatorKind;
+  /** A Subject cover's framing, which decides the answer the prompt's writer gives; scenes have none. */
+  composition?: CreatorArtComposition;
   instructions: string;
   /** The user text, told whether the portrait goes with it. */
   text: (portrait: boolean) => string;
@@ -341,6 +344,7 @@ export async function paint(
     surface,
     prompt,
     reference !== undefined,
+    source.composition,
   );
   if (!prompts) {
     log.warn({ event: `${event}.error`, model, errorClass: "InvalidImagePrompt" });

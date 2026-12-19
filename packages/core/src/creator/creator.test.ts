@@ -9,6 +9,7 @@ import wplusplus from "../../test-fixtures/saved-cards/wplusplus.json" with { ty
 import { normalizeCard } from "../card/import.ts";
 import { textLength } from "../card/limits.ts";
 import { sheetFieldsSchema } from "../card/schema.ts";
+import { ideogramFormat } from "./ideogram.ts";
 import {
   ART_FAMILIES,
   ART_LOOK_IDS,
@@ -18,6 +19,7 @@ import {
   artMetaprompt,
   artPrompt,
   artSource,
+  artWorkflowPrompts,
   CARD_SYSTEM_PROMPTS,
   CREATOR_LIMITS,
   type CreatorKind,
@@ -42,6 +44,8 @@ import {
   toSheetFields,
   validateCardAnswer,
 } from "./index.ts";
+import { boxedCover } from "./layout.ts";
+import { mossFormat } from "./moss.ts";
 import {
   CARD_STYLE,
   LOCATION_OPENING,
@@ -243,6 +247,146 @@ describe("creator requests and events", () => {
     await expect(rendered).toMatchFileSnapshot("./__snapshots__/subject-portrait-metaprompts.txt");
   });
 
+  it("leaves every metaprompt outside the boxed covers byte for byte as it was", async () => {
+    // A digest per prompt pins all of them without a second copy of their text.
+    const digest = async (text: string) =>
+      Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))),
+      )
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+    const lines: string[] = [];
+    for (const family of ART_FAMILIES) {
+      for (const kind of ["subject", "group", "scenario"] as const) {
+        for (const composition of creatorArtCompositionSchema.options) {
+          if (boxedCover(family, kind, composition) !== null) continue;
+          const prompt = artMetaprompt(family, kind, composition);
+          lines.push(`cover ${family} ${kind} ${composition} ${await digest(prompt)}`);
+        }
+        lines.push(`scene ${family} ${kind} ${await digest(SCENE_METAPROMPTS[family][kind])}`);
+      }
+    }
+    await expect(`${lines.join("\n")}\n`).toMatchFileSnapshot(
+      "./__snapshots__/unboxed-metaprompt-digests.txt",
+    );
+  });
+
+  it("asks for a JSON answer with slots on the covers a family places by box, and for prose everywhere else", () => {
+    const prose = "Return only the prompt as plain text.";
+    const covers = [
+      ["group", "regular", "photo"],
+      ["subject", "diptych", "diptych"],
+      ["scenario", "regular", "poster"],
+    ] as const;
+    for (const [kind, composition, layout] of covers) {
+      const boxed = boxedCover("moss", kind, composition);
+      if (boxed === null) throw new Error("MOSS boxes this cover");
+      const moss = artMetaprompt("moss", kind, composition);
+      expect(moss.endsWith(mossFormat(boxed))).toBe(true);
+      expect(moss).toMatch(
+        /Plan the picture using these steps\. Write the answer, at most [^:]+, in the JSON format below:\n1\. /,
+      );
+      expect(moss).toContain("In the string values, never use colons, semicolons or em dashes");
+      expect(moss).not.toContain(prose);
+      expect(moss).not.toContain("Write one cohesive paragraph of plain natural language");
+      expect(moss).not.toContain("open the paragraph");
+
+      // Ideogram 4.6 keeps its own caption, positions in words, and no other model takes boxes.
+      const ideogram = artMetaprompt("ideogram", kind, composition);
+      expect(ideogram.endsWith(ideogramFormat(layout))).toBe(true);
+      expect(ideogram).not.toContain("slot");
+      for (const family of ["krea2", "h3", "general"] as const) {
+        const other = artMetaprompt(family, kind, composition);
+        expect(other.endsWith(prose)).toBe(true);
+        expect(other).not.toContain("slot");
+      }
+    }
+    // No metaprompt gives the writer a coordinate or names a box.
+    for (const family of ART_FAMILIES) {
+      for (const [kind, composition] of covers) {
+        expect(artMetaprompt(family, kind, composition)).not.toMatch(/bbox|\[\d+, ?\d+/);
+      }
+    }
+    for (const prompt of [ART_METAPROMPTS.moss.subject, ...Object.values(SCENE_METAPROMPTS.moss)]) {
+      expect(prompt.endsWith(prose)).toBe(true);
+      expect(prompt).not.toContain("slot");
+    }
+  });
+
+  it("compiles a boxed cover's answer for its graph and passes every other prompt through as written", () => {
+    const answer = JSON.stringify({
+      summary: "A candid amateur snapshot of two people in daylight from a window.",
+      items: [
+        { slot: "right", caption: "A placeholder person on the right." },
+        { slot: "left", caption: "A placeholder person on the left." },
+      ],
+    });
+    const compiled = artWorkflowPrompts("moss", "group", "cover", answer, false);
+    expect(JSON.parse(compiled?.prompt ?? "")).toEqual({
+      summary: { caption: "A candid amateur snapshot of two people in daylight from a window." },
+      items: [
+        {
+          label: "character",
+          caption: "A placeholder person on the left.",
+          bbox: [-707, -451, 707, -30],
+        },
+        {
+          label: "character",
+          caption: "A placeholder person on the right.",
+          bbox: [-707, 30, 707, 451],
+        },
+      ],
+      bbox_coord_space: "abs_centralized",
+      bbox_format: "yxyx",
+    });
+    expect(compiled?.referencePrompt).toBeUndefined();
+    // The owner's direction may change the head count: one person takes the centre, and more
+    // than the slots hold are painted from plain text, everyone in it.
+    const alone = JSON.stringify({
+      summary: "A candid amateur snapshot of one person in daylight from a window.",
+      items: [{ slot: "centre", caption: "A placeholder person." }],
+    });
+    expect(
+      JSON.parse(artWorkflowPrompts("moss", "group", "cover", alone, false)?.prompt ?? "").items,
+    ).toEqual([
+      { label: "character", caption: "A placeholder person.", bbox: [-707, -256, 707, 256] },
+    ]);
+    const crowd = JSON.stringify({
+      summary: "A candid amateur snapshot of four people in daylight from a window.",
+      items: ["One.", "Two.", "Three.", "Four."].map((caption) => ({ caption })),
+    });
+    expect(artWorkflowPrompts("moss", "group", "cover", crowd, false)).toEqual({
+      prompt:
+        "A candid amateur snapshot of four people in daylight from a window. One. Two. Three. Four.",
+    });
+    // An answer that breaks the cover's slot rules, or is not JSON at all, never reaches a graph.
+    expect(artWorkflowPrompts("moss", "group", "cover", "A plain paragraph.", false)).toBeNull();
+    expect(artWorkflowPrompts("moss", "subject", "cover", answer, false, "diptych")).toBeNull();
+    expect(artWorkflowPrompts("moss", "scenario", "cover", "A plain paragraph.", true)).toBeNull();
+    // Ideogram 4.6 answers in its own caption on every picture, and a slot there is not read.
+    expect(artWorkflowPrompts("ideogram", "group", "cover", answer, false)).toBeNull();
+    // Every picture outside the boxed covers keeps the prompt exactly as written.
+    const prose = "A candid amateur snapshot of one person in daylight from a window.";
+    expect(artWorkflowPrompts("moss", "subject", "cover", prose, false)).toEqual({ prompt: prose });
+    expect(artWorkflowPrompts("moss", "subject", "cover", prose, false, "regular")).toEqual({
+      prompt: prose,
+    });
+    for (const kind of KINDS) {
+      expect(artWorkflowPrompts("moss", kind, "scene", prose, false)).toEqual({ prompt: prose });
+      for (const family of ["krea2", "h3", "general"] as const) {
+        for (const composition of creatorArtCompositionSchema.options) {
+          expect(artWorkflowPrompts(family, kind, "cover", prose, false, composition)).toEqual({
+            prompt: prose,
+          });
+        }
+      }
+    }
+    expect(artWorkflowPrompts("moss", "group", "scene", prose, true)).toEqual({
+      prompt: prose,
+      referencePrompt: prose,
+    });
+  });
+
   it("asks MOSS for a named capture and the words its users write, never a bare photograph", () => {
     for (const kind of KINDS) {
       const prompt = ART_METAPROMPTS.moss[kind];
@@ -271,10 +415,12 @@ describe("creator requests and events", () => {
       SUBJECT_DIPTYCH_METAPROMPTS.moss,
       ...Object.values(SCENE_METAPROMPTS.moss),
     ];
+    // A cover answered in JSON opens its summary with them, a prose prompt its one paragraph.
+    const summarised = [ART_METAPROMPTS.moss.group, SUBJECT_DIPTYCH_METAPROMPTS.moss];
     for (const prompt of characters) {
       // The light source opens the prompt beside the capture, so the capture's name does not light the picture by itself.
       expect(prompt).toContain(
-        'open the paragraph by naming the capture, its subject and the light source the light step gives, as in "A candid amateur snapshot of one person in daylight from a window"',
+        `open the ${summarised.includes(prompt) ? "summary" : "paragraph"} by naming the capture, its subject and the light source the light step gives, as in "A candid amateur snapshot of one person in daylight from a window"`,
       );
       expect(prompt).toContain("name the capture as the chosen look words it");
       expect(prompt).toContain("sharp from the nearest thing in the frame to the farthest.");
@@ -283,7 +429,7 @@ describe("creator requests and events", () => {
     }
     // A poster keeps its cinematic look, so it opens as one and takes no whole-frame sharpness.
     expect(ART_METAPROMPTS.moss.scenario).toContain(
-      'open the paragraph by naming the capture and its subject, as in "A cinematic movie poster of three people"',
+      'open the summary by naming the capture and its subject, as in "A cinematic movie poster of three people"',
     );
     expect(ART_METAPROMPTS.moss.scenario).not.toContain("snapshot of one person");
     expect(ART_METAPROMPTS.moss.scenario).not.toContain("sharp from the nearest thing");
@@ -884,18 +1030,21 @@ describe("creator requests and events", () => {
 
   it("tells every cover, in its own rules, that the owner's direction outranks its steps", () => {
     for (const model of ART_FAMILIES) {
-      const answer = model === "ideogram" ? "JSON" : "plain-text";
+      // Ideogram always answers in JSON, and so does any model on a cover whose people it places by slot.
+      const answerOf = (boxed: boolean) => (model === "ideogram" || boxed ? "JSON" : "plain-text");
       // A character cover's light stays the place's own, whatever the direction asks.
-      for (const prompt of [
-        ART_METAPROMPTS[model].subject,
-        ART_METAPROMPTS[model].group,
-        SUBJECT_DIPTYCH_METAPROMPTS[model],
-      ]) {
+      for (const [prompt, boxed] of [
+        [ART_METAPROMPTS[model].subject, false],
+        [ART_METAPROMPTS[model].group, boxedCover(model, "group") !== null],
+        [SUBJECT_DIPTYCH_METAPROMPTS[model], boxedCover(model, "subject", "diptych") !== null],
+      ] as const) {
+        const answer = answerOf(boxed);
         expect(prompt).toContain(
           `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the available light, the exposure, the breast size word, the word limit, the ${answer} answer and the rules on how the prompt is worded stay as they are.`,
         );
       }
       // A poster keeps its dramatic light, which the direction may change.
+      const answer = answerOf(boxedCover(model, "scenario") !== null);
       expect(ART_METAPROMPTS[model].scenario).toContain(
         `the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${answer} answer and the rules on how the prompt is worded stay as they are.`,
       );
@@ -1687,6 +1836,25 @@ describe("artPrompt", () => {
     expect(artPrompt(SOURCE, "x").split("<direction>")[0]).not.toMatch(
       /flash|studio|professional/i,
     );
+  });
+
+  it("names the JSON answer as fixed in both notes on a cover a family places by box", () => {
+    for (const [kind, composition] of [
+      ["group", undefined],
+      ["subject", "diptych"],
+      ["scenario", undefined],
+    ] as const) {
+      const boxed = artPrompt(SOURCE, "Golden hour.", true, null, "moss", kind, composition);
+      expect(boxed.match(/the JSON answer/g)).toHaveLength(2);
+      expect(boxed).not.toContain("plain-text answer");
+      const prose = artPrompt(SOURCE, "Golden hour.", true, null, "krea2", kind, composition);
+      expect(prose.match(/the plain-text answer/g)).toHaveLength(2);
+    }
+    // A regular Subject cover on MOSS stays prose, with or without the composition named.
+    for (const composition of [undefined, "regular"] as const) {
+      const prose = artPrompt(SOURCE, "Golden hour.", true, null, "moss", "subject", composition);
+      expect(prose.match(/the plain-text answer/g)).toHaveLength(2);
+    }
   });
 
   it("adds the reference note after the notes when a portrait is attached, the direction still last", () => {

@@ -395,6 +395,21 @@ and in server memory for one request.
   it `missing`, so portrait and scene consumers skip generation before
   sending the image prompt. A graph that requests `ideogram4` also needs
   a `CLIPLoader` that lists that mode.
+  On a group cover, a Subject diptych and a Scenario poster, MOSS Image
+  takes a layout prompt: a summary of the picture, and an item with a box
+  for each person and for the poster's title. The writer answers in JSON
+  with a `summary` and `items` and names a slot for each person (`left`,
+  `centre` and `right`, or `left panel` and `right panel`) and for the
+  title (`top` or `bottom`), never a coordinate. Core's `layout.ts` owns
+  the boxes and which covers carry them (`boxedCover`), and `moss.ts`
+  checks the answer and compiles the prompt in the form the makers'
+  layout node emits, its boxes in whole pixels from the centre of the
+  render canvas. Past three people, or where the owner's direction asks
+  for a framing no slot fits, no person names a slot: they stay in the
+  summary, and only a poster's title is boxed. A stray key in the answer
+  is ignored; an answer that breaks the slot rules, or that writes a box
+  of its own, stops before submission.
+  Every other MOSS Image picture keeps its prose prompt.
   Ideogram 4.6 uses a [structured caption](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev#prompting-guide).
   Core's `ideogram.ts` checks the writer's JSON and orders the description,
   photographic style, background and elements. The background holds the
