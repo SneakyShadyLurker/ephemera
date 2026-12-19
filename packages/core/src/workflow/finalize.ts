@@ -281,6 +281,30 @@ export function finalizeWorkflow(
     );
   }
 
+  // Ideogram's noise schedule depends on the sampled latent's dimensions.
+  // A later pass may sample a different size, so only follow direct links.
+  const schedules = new Set<string>();
+  for (const id of branch) {
+    const sampler = nodes.get(id);
+    if (sampler?.class_type !== "SamplerCustomAdvanced") continue;
+    const { latent_image: image, sigmas } = sampler.inputs;
+    if (!isLink(image) || image[0] !== latentId || !isLink(sigmas)) continue;
+    const schedule = nodes.get(sigmas[0]);
+    if (
+      schedule?.class_type === "Ideogram4Scheduler" &&
+      Object.hasOwn(schedule.inputs, "width") &&
+      Object.hasOwn(schedule.inputs, "height")
+    ) {
+      schedules.add(sigmas[0]);
+    }
+  }
+  for (const node of schedules) {
+    width.push({ node, input: "width" });
+    height.push({ node, input: "height" });
+    changed.push(`Matched the schedule of ${named(node)} to the requested image size.`);
+  }
+  if (width.length > 4) return refuse("too_many_targets");
+
   // 3. The prompt: every text input of the chosen encoders.
   const present = ({ node, input }: SlotTarget): boolean =>
     Object.hasOwn(nodes.get(node)?.inputs ?? {}, input);

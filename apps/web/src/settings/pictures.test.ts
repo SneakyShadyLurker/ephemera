@@ -134,6 +134,7 @@ describe("the workflows list in Settings", () => {
     ["krea2", "Krea 2"],
     ["moss", "MOSS"],
     ["h3", "MiniMax H3"],
+    ["ideogram", "Ideogram 4.6"],
     ["general", "General"],
   ] as const)("names the %s family as text", (family, name) => {
     expect(FAMILY_NAMES[family]).toBe(name);

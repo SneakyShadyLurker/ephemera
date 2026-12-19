@@ -3,7 +3,6 @@ import {
   SCENE_METAPROMPTS,
   savedCardKind,
   scenePrompt,
-  sceneReferencePrompt,
   sceneRequestSchema,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
@@ -84,16 +83,14 @@ export function createSceneApi(deps: SceneDeps) {
             if (character === undefined) return "not_found";
             const kind = savedCardKind(character.card.tags);
             return {
+              kind,
               ...(kind === "scenario"
                 ? {}
                 : {
                     portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
-                    referenceGraph: kind,
-                    referencePrompt: (prompt: string) =>
-                      sceneReferencePrompt(workflow.family, kind, prompt),
                   }),
               instructions: SCENE_METAPROMPTS[workflow.family][kind],
-              text: (portrait) => scenePrompt(source, portrait),
+              text: (portrait) => scenePrompt(source, portrait, workflow.family),
             };
           },
           recording: { recorder, purpose: "scene.prompt" },

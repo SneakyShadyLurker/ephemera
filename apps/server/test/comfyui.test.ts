@@ -12,6 +12,7 @@ import {
   type GenerateInput,
   type RecoveryTiming,
 } from "../src/comfyui/client.ts";
+import { missing } from "../src/comfyui/shared.ts";
 import {
   describeWorkflow,
   discoverWorkflows,
@@ -109,6 +110,28 @@ const withOdd = (odd: Uint8Array) => ({ images: [fakePng(), fakePng(), fakePng()
 const BASE = "https://comfy.test:8188";
 const PROMPT = "A synthetic lighthouse keeper at dusk";
 const workflows = TEST_WORKFLOWS;
+
+it("requires the Ideogram scheduler and CLIP loader mode, even with the right encoder installed", () => {
+  const graph = {
+    "1": { class_type: "CLIPLoader", inputs: { clip_name: "test.safetensors", type: "ideogram4" } },
+    "2": { class_type: "Ideogram4Scheduler", inputs: {} },
+  };
+  const allow = createAllowlist([]);
+  expect(allow.allows("Ideogram4Scheduler", "file")).toBe(true);
+  expect(allow.allows("Ideogram4Scheduler", "import")).toBe(true);
+  const status = (types: string[]) =>
+    missing(
+      { graph, output: "3" },
+      nodeMetaFrom(
+        objectInfoSchema.parse({
+          CLIPLoader: { input: { required: { clip_name: [["test.safetensors"]], type: [types] } } },
+          Ideogram4Scheduler: { input: {} },
+        }),
+      ),
+    );
+  expect(status(["flux"])).toEqual({ missingNodes: ["CLIPLoader"], missingModels: [] });
+  expect(status(["flux", "ideogram4"])).toEqual({ missingNodes: [], missingModels: [] });
+});
 const template = workflows.get(workflows.defaultWorkflow).graph;
 
 describe("phase-aware completion and private recovery", () => {

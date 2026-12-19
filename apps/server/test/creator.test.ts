@@ -1536,6 +1536,49 @@ describe("POST /api/creator/art with a reference portrait", () => {
 });
 
 describe("the art's workflow", () => {
+  it("normalizes the Ideogram caption for an imported workflow and stops malformed answers before dispatch", async () => {
+    const caption = JSON.stringify({
+      high_level_description: IMAGE_PROMPT,
+      style_description: {
+        aesthetics: "quiet",
+        lighting: "sunlight",
+        photo: "snapshot",
+        medium: "photograph",
+      },
+      compositional_deconstruction: {
+        background: "A harbour.",
+        elements: [{ type: "obj", desc: "A sailor in blue." }],
+      },
+    });
+    for (const valid of [true, false]) {
+      const { app, upstream, lines, comfy, stores } = setup({
+        upstream: { chunks: [valid ? `\`\`\`json\n${caption}\n\`\`\`` : IMAGE_PROMPT] },
+      });
+      const { id } = storeUserWorkflow(stores.workflows, { family: "ideogram" });
+      const events = await artEvents(
+        await app.request(
+          "/api/creator/art",
+          postJson({ ...artRequest, workflow: id, direction: "At dawn" }),
+        ),
+      );
+      expect(upstream.records[0]?.body).toMatchObject({
+        messages: [
+          { role: "system", content: ART_METAPROMPTS.ideogram.subject },
+          { role: "user", content: expect.stringContaining("JSON answer") },
+        ],
+      });
+      if (valid) {
+        expect(events.at(-1)).toEqual({ type: "done" });
+        const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+        expect(graph?.["4"]?.inputs.text).toBe(caption);
+      } else {
+        expect(events.at(-1)).toMatchObject({ type: "error", code: "upstream" });
+        expect(comfy.state.prompts.size).toBe(0);
+      }
+      await until(() => comfy.clean());
+      expectContentFree(lines, [IMAGE_PROMPT]);
+    }
+  });
   it("paints with the workflow the request names, or the saved one when it names none", async () => {
     for (const [workflow, unet] of [
       ["krea2-fixture", "krea2-fixture-unet.safetensors"],

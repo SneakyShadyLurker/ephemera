@@ -61,6 +61,7 @@ export const ART_LOOKS: readonly ArtLook[] = [
       krea2: "an amateur snapshot, raw and true to life",
       moss: "a candid amateur snapshot, sharp, raw and true to life",
       h3: "an amateur snapshot, raw and true to life",
+      ideogram: "an amateur snapshot, raw and true to life",
       general: "an amateur snapshot, raw and true to life",
     },
   },
@@ -75,6 +76,7 @@ export const ART_LOOKS: readonly ArtLook[] = [
       krea2: "a smartphone selfie, raw and true to life",
       moss: "a candid smartphone selfie, sharp, raw and true to life",
       h3: "a smartphone selfie, raw and true to life",
+      ideogram: "a smartphone selfie, raw and true to life",
       general: "a smartphone selfie, raw and true to life",
     },
     framing: {
@@ -100,6 +102,8 @@ export const ART_LOOKS: readonly ArtLook[] = [
         "an amateur 35mm colour film snapshot from the <decade>, true to life, in that decade's colours, dress and surroundings",
       moss: "a candid amateur 35mm colour film snapshot from the <decade>, in sharp focus, the colours of that era's film in its dress and surroundings",
       h3: "an amateur 35mm colour film snapshot from the <decade>, true to life, in that decade's colours, dress and surroundings",
+      ideogram:
+        "an amateur 35mm colour film snapshot from the <decade>, true to life, in that decade's colours, dress and surroundings",
       general:
         "an amateur 35mm colour film snapshot from the <decade>, true to life, in that decade's colours, dress and surroundings",
     },
@@ -107,6 +111,7 @@ export const ART_LOOKS: readonly ArtLook[] = [
       krea2: "an amateur 35mm colour film snapshot, true to life",
       moss: "a candid amateur 35mm colour film snapshot, in sharp focus",
       h3: "an amateur 35mm colour film snapshot, true to life",
+      ideogram: "an amateur 35mm colour film snapshot, true to life",
       general: "an amateur 35mm colour film snapshot, true to life",
     },
   },
@@ -121,6 +126,8 @@ export const ART_LOOKS: readonly ArtLook[] = [
         "an amateur digital snapshot from the early 2000s, true to life, in the saturated colour of early digital and that decade's dress and surroundings",
       moss: "a candid amateur digital snapshot from the early 2000s, sharp, in the saturated colour of early digital and that decade's dress and surroundings",
       h3: "an amateur digital snapshot from the early 2000s, true to life, in the saturated colour of early digital and that decade's dress and surroundings",
+      ideogram:
+        "an amateur digital snapshot from the early 2000s, true to life, in the saturated colour of early digital and that decade's dress and surroundings",
       general:
         "an amateur digital snapshot from the early 2000s, true to life, in the saturated colour of early digital and that decade's dress and surroundings",
     },
@@ -128,6 +135,8 @@ export const ART_LOOKS: readonly ArtLook[] = [
       krea2: "an amateur digital snapshot, true to life, in the saturated colour of early digital",
       moss: "a candid amateur digital snapshot, sharp, in the saturated colour of early digital",
       h3: "an amateur digital snapshot, true to life, in the saturated colour of early digital",
+      ideogram:
+        "an amateur digital snapshot, true to life, in the saturated colour of early digital",
       general:
         "an amateur digital snapshot, true to life, in the saturated colour of early digital",
     },
@@ -140,6 +149,8 @@ export const ART_LOOKS: readonly ArtLook[] = [
         "an amateur black and white film snapshot from <the era>, named as in the 1920s, true to life, in that era's dress and surroundings",
       moss: "a candid amateur black and white film snapshot from <the era>, named as in the 1920s, in sharp focus, in that era's dress and surroundings",
       h3: "an amateur black and white film snapshot from <the era>, named as in the 1920s, true to life, in that era's dress and surroundings",
+      ideogram:
+        "an amateur black and white film snapshot from <the era>, named as in the 1920s, true to life, in that era's dress and surroundings",
       general:
         "an amateur black and white film snapshot from <the era>, named as in the 1920s, true to life, in that era's dress and surroundings",
     },
@@ -147,6 +158,7 @@ export const ART_LOOKS: readonly ArtLook[] = [
       krea2: "an amateur black and white film snapshot, true to life",
       moss: "a candid amateur black and white film snapshot, in sharp focus",
       h3: "an amateur black and white film snapshot, true to life",
+      ideogram: "an amateur black and white film snapshot, true to life",
       general: "an amateur black and white film snapshot, true to life",
     },
   },

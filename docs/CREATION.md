@@ -16,7 +16,7 @@ and in server memory for one request.
   of 5,500 estimated tokens per subject block or 10,000 per Scenario
   description, and a portrait batch is four 1024 x 1536 images. Card
   prompts share layouts, style (`CARD_STYLE`), openings and naming with
-  Rework; each image model family (Krea 2, MOSS Image, MiniMax H3 Image and
+  Rework. Each image model family (Krea 2, MOSS Image, MiniMax H3 Image, Ideogram 4.6 and
   General) has its own vocabulary, ceilings and form rules in `ART_WORDS`.
   The look catalogue (`looks.ts`) supplies cover and scene Auto selection,
   per-model and undated wording, and any framing that replaces the camera
@@ -137,7 +137,7 @@ and in server memory for one request.
   `artPrompt` note and the direction in `<direction>` tags. The note ranks
   the direction above the notes, the portrait, the chosen look and the
   metaprompt's steps and rules, all but its exposure, breast size word,
-  word limit, plain-text answer and wording rules, so the approved
+  word limit, answer format and wording rules, so the approved
   metaprompt is sent unchanged either way. A sheet's new art may add
   `reference: { characterId }`: the server looks the character up in the
   requester's own instance (none found: error `not_found`, nothing sent),
@@ -309,7 +309,7 @@ and in server memory for one request.
   display name, and the `user-` prefix is reserved. Optional top-level
   `ephemera` metadata (`{ family?, name? }`) overrides family or name and
   is stripped from the graph. Otherwise the first hyphen-separated word
-  selects `krea2`, `moss` or `h3`; other prefixes use General and are
+  selects `krea2`, `moss`, `h3` or `ideogram`. Other prefixes use General and are
   reported at startup (`startup.workflows` with the file name). The
   registry admits at most 64 server workflows.
   **Workflows directory.** `EPHEMERA_WORKFLOWS_DIR` names an optional
@@ -347,14 +347,18 @@ and in server memory for one request.
   numeric `batch_size` differs from 1. The dimensions are 1024 x 1536, unless the
   template has `{{scale}}`: it then renders at its family's render size
   for the picture's use (core's `renderSizeOf`: for MiniMax H3 Image
-  2304 x 3456 for a cover and 1664 x 2496 for a scene picture, the portrait
+  2304 x 3456 for a cover and 1664 x 2496 for a scene picture,
+  1664 x 2496 for both with Ideogram 4.6, the portrait
   size for every other family) and `{{scale}}` carries portrait width over
   render width, for an `ImageScaleBy` that shrinks the result back to
   1024 x 1536. A MOSS-family graph gets the MOSS Image metaprompts, a
-  Krea 2 graph the Krea 2 ones, a MiniMax H3 graph the MiniMax H3 ones and
-  any other the General ones. An imported graph always has `{{count}}`
+  Krea 2 graph the Krea 2 ones, a MiniMax H3 graph the MiniMax H3 ones,
+  an Ideogram graph the Ideogram 4.6 ones and any other the General ones.
+  An imported graph always has `{{count}}`
   and no `{{scale}}`, and an H3 graph, which has no empty latent, cannot be
-  imported. The PNG decoder requires exactly the requested
+  imported. On import, an `Ideogram4Scheduler` wired to a
+  `SamplerCustomAdvanced` that samples the chosen latent takes that latent's
+  width and height. The PNG decoder requires exactly the requested
   dimensions: an imported graph gets its `ImageScale` from finalization,
   and a server file with a hires pass must scale its final decode back to
   the requested size itself (such as an `ImageScale` before
@@ -369,16 +373,25 @@ and in server memory for one request.
   allowlist; a missing node class, model or LoRA, or a class the live
   ComfyUI reports as an output node other than `SaveImageWebsocket`, makes
   it `missing`, so portrait and scene consumers skip generation before
-  sending the image prompt.
+  sending the image prompt. A graph that requests `ideogram4` also needs
+  a `CLIPLoader` that lists that mode.
+  Ideogram 4.6 uses a [structured caption](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev#prompting-guide).
+  Core's `ideogram.ts` checks the writer's JSON and orders the description,
+  photographic style, background and elements. A Scenario cover can include
+  a title element. Invalid answers stop before submission. Even if the writer
+  sees a portrait, the text graph receives a complete description. For
+  Subject and Multiple Subjects scenes, the reference graph gets an edit
+  instruction built from the same description. It keeps matching identities
+  from image 1 where the scene leaves them unchanged. A top-third crop
+  smaller than 256 pixels on either side selects the text graph.
   A file `<id>.reference.json` is the reference graph of workflow `<id>`
   (the registry's `referenceOf`), registered separately from selectable
   workflows; one without its `<id>.json`, or without the
   `{{referenceImage}}` placeholder, stops the start. A workflow may ship a
   companion reference graph; the bundled Krea 2 workflow has one. A family
-  may bind the picture in words: the reference graph then runs core's
-  `sceneReferencePrompt` text while the text graph runs the written prompt,
-  since MiniMax H3 Image names the portrait `<Picture 1>` and needs the
-  prompt to say what the target image keeps from it. A leased worker can
+  may bind the picture in words. For MiniMax H3 Image, core's
+  `sceneReferencePrompt` names the portrait `<Picture 1>` and says
+  what the target image keeps from it. A leased worker can
   use a supplied reference graph and image when its live `/object_info`
   inventory and handshake allowlist admit the transformed graph; missing
   reference dependencies log `comfyui.reference` and select the text

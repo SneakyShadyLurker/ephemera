@@ -383,6 +383,9 @@ describe("detectWorkflow's family guess", () => {
       inputs: { clip: ["4", 1], text: "a portrait" },
     };
     expect(detect(h3Node).detection.familyGuess).toBe("h3");
+    const ideogram = flux();
+    Object.assign(ideogram["1"]?.inputs ?? {}, { unet_name: "Ideogram-4.6-dev.safetensors" });
+    expect(detect(ideogram).detection.familyGuess).toBe("ideogram");
     const unrelatedH3 = sdxl();
     Object.assign(unrelatedH3["4"]?.inputs ?? {}, { ckpt_name: "sdxl-portrait-h3.safetensors" });
     expect(detect(unrelatedH3).detection.familyGuess).toBe("general");
@@ -395,6 +398,27 @@ describe("detectWorkflow's family guess", () => {
 
   it("traces the prompt through FluxGuidance to the guider", () => {
     expect(detect(flux()).detection.prompt.chosen).toEqual([{ node: "6", input: "text" }]);
+  });
+
+  it("binds the dimensions of an Ideogram schedule to those of its sampled latent", () => {
+    const graph = flux();
+    graph["17"] = {
+      class_type: "Ideogram4Scheduler",
+      inputs: { steps: 12, width: 1024, height: 1024 },
+    };
+    const { normalized, detection } = detect(graph);
+    expect(detection.familyGuess).toBe("ideogram");
+    const result = finalizeWorkflow(normalized, detection, {});
+    if (!result.ok) throw new Error(result.refusal.error);
+    expect(result.template["17"]?.inputs).toEqual({
+      steps: 12,
+      width: "{{width}}",
+      height: "{{height}}",
+    });
+    expect(result.template["27"]?.inputs).toMatchObject({
+      width: "{{width}}",
+      height: "{{height}}",
+    });
   });
 });
 

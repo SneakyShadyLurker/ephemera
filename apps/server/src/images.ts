@@ -164,12 +164,22 @@ export async function toVisionImage(portraitPng: Uint8Array): Promise<Uint8Array
  * The crop carries the face where the whole portrait, scaled down by the
  * graph, does not. The stored portrait is unchanged.
  */
-export async function toSceneReference(portraitPng: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+export function toSceneReference(portraitPng: Uint8Array): Promise<Uint8Array<ArrayBuffer>>;
+export function toSceneReference(
+  portraitPng: Uint8Array,
+  minEdge: number,
+): Promise<Uint8Array<ArrayBuffer> | undefined>;
+export async function toSceneReference(
+  portraitPng: Uint8Array,
+  minEdge = 1,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
   try {
     const input = portraitInput(portraitPng);
     const { width, height } = await readImageHeader(input);
+    const cropHeight = Math.max(1, Math.floor(height / 3));
+    if (Math.min(width, cropHeight) < minEdge) return undefined;
     const png = await sharp(input, decodeOptions)
-      .extract({ left: 0, top: 0, width, height: Math.max(1, Math.floor(height / 3)) })
+      .extract({ left: 0, top: 0, width, height: cropHeight })
       .png()
       .toBuffer();
     return new Uint8Array(png);

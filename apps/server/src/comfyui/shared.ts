@@ -138,7 +138,8 @@ export function missing(
   allowedNodes?: readonly string[],
   blocked: readonly string[] = [],
 ) {
-  const classes = new Set(Object.values(workflow.graph).map((node) => node.class_type));
+  const nodes = Object.values(workflow.graph);
+  const classes = new Set(nodes.map((node) => node.class_type));
   const output = Object.hasOwn(workflow.graph, workflow.output)
     ? workflow.graph[workflow.output]?.class_type
     : undefined;
@@ -147,6 +148,9 @@ export function missing(
     return (
       blocked.includes(name) ||
       node === undefined ||
+      (name === "CLIPLoader" &&
+        nodes.some((n) => n.class_type === name && n.inputs.type === "ideogram4") &&
+        !node.inputs.type?.choices?.includes("ideogram4")) ||
       (node.outputNode && name !== output) ||
       (allowedNodes !== undefined && !allowedNodes.includes(name))
     );

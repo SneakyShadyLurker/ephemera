@@ -3,9 +3,11 @@ import {
   ART_STREAM_TYPE,
   type ArtStreamEvent,
   artBatchGuard,
+  artWorkflowPrompts,
   type CallPurpose,
   type CreatorArtStatus,
   type CreatorErrorCode,
+  type CreatorKind,
   creatorOutputTokens,
   encodeArtFrame,
   type ModelInfo,
@@ -173,13 +175,8 @@ export function admittedWorkflow(
 export interface ArtSource {
   /** The stored portrait (PNG) that goes to a model reading images, read where its failure answers `reference`. */
   portrait?: () => Promise<Uint8Array | undefined>;
-  /** The stored card kind governs which crop the private reference graph can use. */
-  referenceGraph?: "subject" | "group";
-  /**
-   * What the workflow's reference graph runs in place of the written prompt,
-   * when its family binds the picture in words.
-   */
-  referencePrompt?: (prompt: string) => string;
+  /** The stored kind on scenes, the requested kind on covers. */
+  kind: CreatorKind;
   instructions: string;
   /** The user text, told whether the portrait goes with it. */
   text: (portrait: boolean) => string;
@@ -256,9 +253,11 @@ export async function paint(
       const stored = await source.portrait();
       if (stored !== undefined) {
         if (resolved.info?.images !== false) portrait = await toVisionImage(stored);
-        if (source.referenceGraph !== undefined && workflow.reference !== undefined) {
-          reference = await toSceneReference(stored);
-          if (source.referenceGraph === "subject") subjectPortrait = stored;
+        if (event === "scene" && source.kind !== "scenario" && workflow.reference !== undefined) {
+          // A portrait fits 1024 x 1536. At 256 px per edge its top third
+          // also fits Ideogram's 6:1 limit. Smaller crops use text alone.
+          reference = await toSceneReference(stored, workflow.family === "ideogram" ? 256 : 1);
+          if (reference && source.kind === "subject") subjectPortrait = stored;
         }
         if (ended()) return;
       }
@@ -290,6 +289,18 @@ export async function paint(
     log.warn({ event: `${event}.error`, model, errorClass: "EmptyImagePrompt" });
     return send({ type: "error", code: "upstream" });
   }
+  const surface = event === "scene" ? "scene" : "cover";
+  const prompts = artWorkflowPrompts(
+    workflow.family,
+    source.kind,
+    surface,
+    prompt,
+    reference !== undefined,
+  );
+  if (!prompts) {
+    log.warn({ event: `${event}.error`, model, errorClass: "InvalidImagePrompt" });
+    return send({ type: "error", code: "upstream" });
+  }
   send({ type: "progress", phase: "prompt", value: 1, max: 1 });
 
   let referenceGraph = false;
@@ -299,15 +310,12 @@ export async function paint(
     const run = comfyui.generate({
       baseUrl,
       workflow,
-      prompt,
+      ...prompts,
       seed: randomSeed(),
       count: options.count,
-      surface: event === "scene" ? "scene" : "cover",
+      surface,
       ...(reference === undefined ? {} : { reference }),
       ...(subjectPortrait === undefined ? {} : { subjectPortrait }),
-      ...(reference === undefined || source.referencePrompt === undefined
-        ? {}
-        : { referencePrompt: source.referencePrompt(prompt) }),
       signal,
     });
     for await (const progress of run) {
