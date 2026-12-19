@@ -7,6 +7,47 @@ export interface JsonObject {
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** Model answers alone may have a trailing comma. JSON.parse still checks the entire value. */
+export function parseModelJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (!text.includes(",")) return undefined;
+  }
+
+  // Only remove a comma between a possible value end and a closer. In
+  // particular, [,] and [1,,] must not become an empty or shorter array.
+  let quoted = false;
+  let previous = "";
+  let comma = -1;
+  let start = 0;
+  const parts: string[] = [];
+  for (let at = 0; at < text.length; at++) {
+    const char = text.charAt(at);
+    if (quoted) {
+      if (char === "\\") at++;
+      else if (char === '"') quoted = false;
+      continue;
+    }
+    if (char === " " || char === "\n" || char === "\t" || char === "\r") continue;
+    if (char === '"') quoted = true;
+    if (comma !== -1 && (char === "]" || char === "}")) {
+      parts.push(text.slice(start, comma));
+      start = comma + 1;
+    }
+    // Strings, containers, numbers and the last letters of true, false and null.
+    comma = char === "," && /["}\]0-9el]/.test(previous) ? at : -1;
+    previous = char;
+  }
+  if (start === 0) return undefined;
+  parts.push(text.slice(start));
+  try {
+    return JSON.parse(parts.join(""));
+  } catch {
+    return undefined;
+  }
+}
+
 /** A finite number, or a non-blank string naming one; undefined for anything else. */
 export function finiteNumber(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;

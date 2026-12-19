@@ -625,6 +625,24 @@ describe("cast keeper", () => {
     expect(body.max_tokens).toBe(small - input);
   });
 
+  it("recovers a trailing comma in a keeper change but still retries missing values", async () => {
+    const text = JSON.stringify(FAKE_KEEPER_CHANGES);
+    for (const [ending, count] of [
+      ['"tending the bar",}', 1],
+      [",}", 2],
+    ] as const) {
+      const { app, characterId, calls, lines } = setup([
+        { chunks: [text.replace('"tending the bar"}', ending)] },
+        answer(FAKE_KEEPER_CHANGES),
+      ]);
+      const response = await postUpdate(app, update(characterId));
+      const { changes } = castUpdateResponseSchema.parse(await response.json());
+      expect(changes).toMatchObject(FAKE_KEEPER_CHANGES);
+      expect(calls()).toBe(count);
+      noCanary(lines);
+    }
+  });
+
   it("asks once more after an unusable answer, then answers cast_failed, logging class only", async () => {
     const retried = setup([unusable, answer(FAKE_KEEPER_CHANGES)]);
     const ok = await postUpdate(retried.app, update(retried.characterId));

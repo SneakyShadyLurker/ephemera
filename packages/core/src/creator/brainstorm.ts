@@ -1,3 +1,4 @@
+import { parseModelJson } from "../json.ts";
 import { CREATOR_LIMITS as C } from "./limits.ts";
 import {
   type BrainstormOption,
@@ -46,11 +47,7 @@ export function parseBrainstormOption(line: string): BrainstormOption | null {
   if (text.endsWith(",")) text = text.slice(0, -1).trimEnd();
   if (text.endsWith("]")) text = text.slice(0, -1).trimEnd();
   if (!text.startsWith("{") || !text.endsWith("}")) return null;
-  try {
-    return optionOf(JSON.parse(text));
-  } catch {
-    return null;
-  }
+  return optionOf(parseModelJson(text));
 }
 
 /** The ideas accepted so far: new by `pitchKey`, at most `brainstormOptions`. */
@@ -112,15 +109,22 @@ function arrayOptions(answer: string): BrainstormOption[] {
   const start = answer.indexOf("[");
   const end = answer.lastIndexOf("]");
   if (start === -1 || end < start) return [];
-  let value: unknown;
-  try {
-    value = JSON.parse(answer.slice(start, end + 1));
-  } catch {
-    return [];
-  }
+  const value = parseModelJson(answer.slice(start, end + 1));
   if (!Array.isArray(value)) return [];
   const list = optionList();
   for (const element of value) list.accept(optionOf(element));
+  return list.options;
+}
+
+/** No live ideas or array. Accept only a complete sequence of ten distinct flat objects. */
+function multilineOptions(answer: string): BrainstormOption[] {
+  // Raw newlines cannot occur in JSON strings. Each object starts on its own line.
+  const objects = answer.split(/\n(?=[ \t]*\{)/, C.brainstormOptions + 1);
+  if (objects.length !== C.brainstormOptions) return [];
+  const list = optionList();
+  for (const object of objects) {
+    if (!list.accept(optionOf(parseModelJson(object)))) return [];
+  }
   return list.options;
 }
 
@@ -139,7 +143,8 @@ export function parseBrainstormAnswer(answer: string): {
   reader.end();
   const lines = reader.options;
   const array = lines.length < C.brainstormOptions ? arrayOptions(answer) : [];
-  const options = array.length > lines.length ? array : lines;
+  const best = array.length > lines.length ? array : lines;
+  const options = best.length === 0 ? multilineOptions(answer.trim()) : best;
   return { ok: options.length === C.brainstormOptions, options };
 }
 

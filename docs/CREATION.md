@@ -59,6 +59,9 @@ and in server memory for one request.
   idea per answer line (`brainstormReader`, which `parseBrainstormAnswer`
   reuses so live and final lists agree), skipping a repeated pitch and
   refusing, never cutting, a pitch or brief past `descriptionLength`.
+  The readers tolerate a trailing comma after a JSON value. When neither
+  lines nor an array yield any ideas, the final check also accepts exactly
+  ten distinct valid ideas written as separate multiline objects.
   `brainstormMessages` in `message.ts` rebuilds the conversation from the
   request and the earlier lists with what followed each.
 - **`POST /api/creator/card`** (`apps/server/src/creator.ts`): a

@@ -576,6 +576,17 @@ describe("memory API", () => {
     expect(calls()).toBe(1);
   });
 
+  it("keeps the complete memory after a trailing comma without paying for a correction", async () => {
+    const text = JSON.stringify(reply).replace('"storm"]', '"storm", ]');
+    const { app, characterId, calls, lines } = setup([{ chunks: [text] }]);
+    const response = await remember(app, request(characterId));
+    const body = rememberResponseSchema.parse(await response.json());
+    expect(body.episode.cues).toEqual(object.cues);
+    expect(body.notebook.notebook).toEqual(object.notebook);
+    expect(calls()).toBe(1);
+    noCanary(lines);
+  });
+
   it("keeps an answer past its bounds once clamped, without a second call", async () => {
     const over = {
       ...reply,

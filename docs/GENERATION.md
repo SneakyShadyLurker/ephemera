@@ -231,7 +231,10 @@ can retry without it. Leave the budget empty for the provider's default.
    **Compatibility.** On a 400 or 422, `upstream-compat.ts` reads up to
    64 KiB of the error in memory. An explicit unsupported-field error can
    remove the named cache field, thinking budget, streamed usage request or
-   `response_format`. The server can rename `max_tokens` to
+   `response_format`. When every FastAPI validation issue explicitly
+   rejects a sent top-level optional field as `extra_forbidden`, the server
+   removes those fields together on the next send. Mixed errors keep
+   the single-field rule. The server can rename `max_tokens` to
    `max_completion_tokens` or lower it to a stated maximum. It keeps the
    cap in either case. Renaming and lowering can both happen, each at most
    once per call. After a successful response the server remembers the changes

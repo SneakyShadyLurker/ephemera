@@ -191,7 +191,10 @@ replay carries it.
    validated memory answer can change the notebook. Core's `repairObject`
    keeps the last candidate that parses and validates within a scan budget
    of eight times the answer length; a parsed object owns its nested
-   objects. If none validates, the first object may be repaired with up to
+   objects. For memory and cast answers, a single trailing comma after a
+   value before `]` or `}` can be removed outside strings. The result must
+   still parse and pass the same checks.
+   If none validates, the first object may be repaired with up to
    two closing delimiters (never an answer cut off inside a value). Before
    validation, the clamp brings values within `MEMORY_LIMITS`: it removes
    unknown keys and blank lines, caps lists and trims long prose in UTF-16
@@ -199,7 +202,11 @@ replay carries it.
    surrogate pairs. Only a complete answer can update memory. A cut
    answer remains unusable even if a prefix parses. A cut or invalid
    answer can trigger one correction, with `memory_failed` if no usable
-   answer remains. Explicit content refusals follow the
+   answer remains. Memory and cast retry a cut or blank answer without
+   sending the draft back. A reminder to return the complete JSON object
+   goes at the end of the user message if it fits the window. Otherwise
+   the correction is skipped. Other corrections include the answer.
+   Explicit content refusals follow the
    [generation rules](GENERATION.md). A correction shares the original
    deadline and refusal allowance. Busy, sign-in and quota failures keep
    their own codes. The chapter call follows the same protocol with its

@@ -64,9 +64,31 @@ function parameterName(
   return name;
 }
 
-/** Adjust one named parameter. Never treat a context error or an echoed
+type Adjustment = { field: Field; maximum?: number };
+
+/** Batch only explicit FastAPI rejections of fields sent in that exact
+ * location. Mixed errors keep the ordinary first-issue handling below. */
+function forbiddenFields(
+  issues: { type: string; loc: (string | number)[] }[],
+  body: Body,
+  headers: Headers,
+): Adjustment[] | undefined {
+  const changes: Adjustment[] = [];
+  for (const { type, loc } of issues) {
+    if (type !== "extra_forbidden" || loc.length !== 2) return;
+    const field = fields.find((value) => value === loc[1]);
+    if (!field || field === "max_tokens") return;
+    if (field === "x-session-affinity") {
+      if (loc[0] !== "header" || !headers.has(field)) return;
+    } else if (loc[0] !== "body" || !Object.hasOwn(body, field)) return;
+    changes.push({ field });
+  }
+  return changes;
+}
+
+/** Never treat a context error or an echoed
  * request mentioning a field as evidence that the endpoint lacks it. */
-function adjustment(text: string, body: Body, headers: Headers) {
+function adjustments(text: string, body: Body, headers: Headers): Adjustment[] | undefined {
   const json = parseBody(text);
   const kind = failureKind(undefined, json);
   if (kind !== undefined && kind !== "permanent") return;
@@ -74,6 +96,10 @@ function adjustment(text: string, body: Body, headers: Headers) {
   // An unsupported parameter can be corrected without replaying the rejected request.
   if (kind === "permanent" && parsed?.error?.code !== "unsupported_parameter") return;
   const detail = parsed?.detail;
+  if (!parsed?.error && Array.isArray(detail) && detail.length > 1) {
+    const batch = forbiddenFields(detail, body, headers);
+    if (batch) return batch;
+  }
   const issue = Array.isArray(detail) ? detail[0] : undefined;
   const message =
     parsed?.error?.message ??
@@ -92,7 +118,7 @@ function adjustment(text: string, body: Body, headers: Headers) {
       maximum < sent &&
       (issue?.type === "less_than_equal" || /completion tokens/i.test(message))
     ) {
-      return { field: "outputLimit" as const, maximum };
+      return [{ field: "outputLimit", maximum }];
     }
     // Preserve user limits even on a provider that changed the field name.
     if (!/\bmax_completion_tokens\b/i.test(message) || field !== "max_tokens") return;
@@ -105,7 +131,7 @@ function adjustment(text: string, body: Body, headers: Headers) {
     !unsupported.test(message)
   )
     return;
-  return { field };
+  return [{ field }];
 }
 
 function apply(body: Body, field: Field, maximum?: number) {
@@ -186,13 +212,14 @@ export function compatibility(ask: UpstreamFetch, log: Logger) {
       );
       if (!bytes) break;
       body ??= z.looseObject({}).parse(JSON.parse(init.body));
-      const change = adjustment(new TextDecoder().decode(bytes), body, headers);
-      if (!change || changes.has(change.field)) break;
-      const { field, maximum } = change;
-      changes.set(field, maximum);
+      const batch = adjustments(new TextDecoder().decode(bytes), body, headers);
+      if (!batch || batch.some(({ field }) => changes.has(field))) break;
       await response.body?.cancel().catch(() => {});
-      if (field === "x-session-affinity") headers.delete(field);
-      else apply(body, field, maximum);
+      for (const { field, maximum } of batch) {
+        changes.set(field, maximum);
+        if (field === "x-session-affinity") headers.delete(field);
+        else apply(body, field, maximum);
+      }
       sentLimit(body.max_tokens ?? body.max_completion_tokens);
       response = await post({ ...init, headers, body: JSON.stringify(body) });
     }

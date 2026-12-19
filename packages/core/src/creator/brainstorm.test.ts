@@ -179,6 +179,30 @@ describe("brainstormReader", () => {
 });
 
 describe("parseBrainstormAnswer", () => {
+  it("recovers trailing commas in streamed options and a whole array without changing strings", () => {
+    const options = ten().map((idea) => ({ ...idea, brief: 'A note with ",}" and ,] inside.' }));
+    const lines = options.map((idea) => `${line(idea).slice(0, -1)}, }`);
+    const reader = brainstormReader();
+    expect(reader.push(`${lines.join("\n")}\n`)).toEqual(options);
+    expect(parseBrainstormAnswer(`[${lines.join(",")},]`)).toEqual({ ok: true, options });
+    expect(parseBrainstormAnswer(`[${lines.join(",")},,]`).ok).toBe(false);
+  });
+
+  it("reads a complete sequence of multiline ideas only when each validates and is distinct", () => {
+    const pretty = ten().map((idea) => JSON.stringify(idea, null, 2));
+    const answer = pretty.join("\r\n  ");
+    expect(parseBrainstormAnswer(answer)).toEqual({ ok: true, options: ten() });
+    for (const bad of [
+      pretty.slice(1).join("\n"),
+      [...pretty.slice(1), pretty[1]].join("\n"),
+      `${answer}\n${pretty[0]}`,
+      `${answer}...continued`,
+      answer.replace('"brief"', '"extra"'),
+    ]) {
+      expect(parseBrainstormAnswer(bad)).toEqual({ ok: false, options: [] });
+    }
+  });
+
   it("is ok with ten ideas", () => {
     expect(parseBrainstormAnswer(answerOf(ten()))).toEqual({ ok: true, options: ten() });
   });

@@ -295,6 +295,17 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
         attempt,
       });
       if (correctionSent) break;
+      if (truncated || text.trim() === "") {
+        // A cut draft can consume the whole answer reserve on replay.
+        // Skip the correction if even a short reminder won't fit.
+        const content = `${options.message}\n\nReturn only the complete valid JSON object, without surrounding prose.`;
+        const next = roomFor(call, [options.instructions, content], event);
+        if (next === null) break;
+        messages = [{ role: "user", content }];
+        room = next;
+        correctionSent = true;
+        continue;
+      }
       const correction =
         "Return the complete valid JSON object requested above, without surrounding prose. The previous answer was unusable or cut short.";
       if (!retryWith(correction)) break;

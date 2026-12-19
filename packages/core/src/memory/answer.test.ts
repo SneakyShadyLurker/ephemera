@@ -36,6 +36,29 @@ const member = (seq: number, extra: Partial<StoredEpisode> = {}): StoredEpisode 
 });
 
 describe("repairObject", () => {
+  it("recovers trailing commas without changing quoted punctuation or answer selection", () => {
+    const summary = 'She said "wait,}" and left a note reading \\,] and a backslash \\';
+    const text = `{"title":"The harbour","summary":${JSON.stringify(summary)},"cues":["harbour",\t],\r\n}`;
+    expect(repairObject(`${JSON.stringify(draft)}\n${text}`, chapterOutputSchema)).toEqual({
+      ...final,
+      summary,
+    });
+    expect(repairObject(`${text}\n${JSON.stringify(draft)}`, chapterOutputSchema)).toEqual(draft);
+    expect(repairObject(`{"wrapper":${text},}`, chapterOutputSchema)).toBeUndefined();
+  });
+
+  it("requires a real value before every trailing comma and a matching closer", () => {
+    const schema = z.strictObject({ items: z.array(z.unknown()) });
+    expect(repairObject('{"items":[true,false,null,1,{},[0,],],}', schema)).toEqual({
+      items: [true, false, null, 1, {}, [0]],
+    });
+    for (const items of ["[,]", "[1, ,]", "[,1]", "[{,}]", "[1,}", "[1,] ,", "[1,2,,]"]) {
+      expect(repairObject(`{"items":${items},}`, schema)).toBeUndefined();
+    }
+    expect(repairObject('{"items":,}', schema)).toBeUndefined();
+    expect(repairObject('{"title":"Draft",}', chapterOutputSchema)).toBeUndefined();
+  });
+
   it("takes the final object after a draft, not the draft", () => {
     const text = `Draft:\n${JSON.stringify(draft)}\nOn reflection, the final answer:\n${JSON.stringify(final)}`;
     expect(repairObject(text, chapterOutputSchema)).toEqual(final);
@@ -82,6 +105,11 @@ describe("repairObject", () => {
     expect(repairObject('Here: {"note":{"lines":["a","b"]', nested)).toEqual({
       note: { lines: ["a", "b"] },
     });
+    expect(repairObject('{"note":{"lines":["a","b",]', nested)).toEqual({
+      note: { lines: ["a", "b"] },
+    });
+    expect(repairObject('{"note":{"lines":["a",,]', nested)).toBeUndefined();
+    expect(repairObject('{"note":{"lines":["a",], "more":', nested)).toBeUndefined();
     // A closed object that validates still wins over the fallback.
     expect(repairObject(`{"note":{"lines":["a"]} ${whole}`, chapterOutputSchema)).toEqual(final);
     // Closers out of order are not this repair's case.

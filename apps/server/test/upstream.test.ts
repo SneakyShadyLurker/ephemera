@@ -803,6 +803,82 @@ const has = (field: string) => (body: Record<string, unknown>) => Object.hasOwn(
 const loggedEvents = (lines: string[], name: string) =>
   lines.map((line) => JSON.parse(line)).filter((line) => line.event === name);
 
+describe("simultaneous FastAPI field rejections", () => {
+  const cache = { type: "extra_forbidden", loc: ["body", "prompt_cache_key"] };
+  const budget = { type: "extra_forbidden", loc: ["body", "thinking_budget"] };
+  const reject = (...detail: unknown[]) => Response.json({ detail }, { status: 422 });
+
+  it("removes all explicitly rejected fields once, then remembers only that model", async () => {
+    const fake = refusing((body) =>
+      body.model === "first" && has("prompt_cache_key")(body)
+        ? reject(cache, budget, { type: "extra_forbidden", loc: ["header", "x-session-affinity"] })
+        : undefined,
+    );
+    const affinity: (string | null)[] = [];
+    const client = createUpstream(
+      config,
+      (input, init) => {
+        affinity.push(new Headers(init?.headers).get("x-session-affinity"));
+        return fake.fetch(input, init);
+      },
+      quiet,
+    );
+    const recorder = callRecorder();
+    for (const model of ["first", "first", "second"]) {
+      await generateText({
+        model: client.model(model, null, { recorder, purpose: "cast.update" }),
+        prompt: "synthetic",
+        maxOutputTokens: 512,
+        ...client.settings({}, "key", 128),
+      });
+    }
+    expect(affinity).toEqual(["key", null, null, "key"]);
+    for (const field of ["prompt_cache_key", "thinking_budget"])
+      expect(fake.bodies.map(has(field))).toEqual([true, false, false, true]);
+    for (const body of fake.bodies) expect(body.max_tokens).toBe(512);
+    expect(recorder.snapshot().calls.map((call) => call.httpAttempts)).toEqual([2, 1, 1]);
+  });
+
+  it("does not learn a batch that led to a failed request", async () => {
+    const fake = refusing((body) =>
+      has("prompt_cache_key")(body) ? reject(cache, budget) : new Response(null, { status: 400 }),
+    );
+    const client = createUpstream(config, fake.fetch, quiet);
+    for (let i = 0; i < 2; i++)
+      await expect(
+        generateText({
+          model: client.model("first"),
+          prompt: "synthetic",
+          ...client.settings({}, "key", 128),
+        }),
+      ).rejects.toThrow();
+    for (const field of ["prompt_cache_key", "thinking_budget"])
+      expect(fake.bodies.map(has(field))).toEqual([true, false, true, false]);
+  });
+
+  it.each([
+    { type: "extra_forbidden", loc: ["body", "messages", 0, "thinking_budget"] },
+    { type: "extra_forbidden", loc: ["header", "thinking_budget"] },
+    { type: "extra_forbidden", loc: ["body", "response_format"] },
+    { type: "extra_forbidden", loc: [], msg: "thinking_budget is not supported" },
+    { type: "extra_forbidden", loc: ["body", "max_tokens"], msg: "Use max_completion_tokens" },
+    { type: "less_than_equal", loc: ["body", "max_tokens"], ctx: { le: 256 } },
+  ])("keeps the first-field fallback on a mixed or ambiguous error (%#)", async (issue) => {
+    const fake = refusing((body) =>
+      has("prompt_cache_key")(body) ? reject(cache, budget, issue) : undefined,
+    );
+    const client = createUpstream(config, fake.fetch, quiet);
+    await generateText({
+      model: client.model("first"),
+      prompt: "synthetic",
+      maxOutputTokens: 512,
+      ...client.settings({}, "key", 128),
+    });
+    expect(fake.bodies.map(has("prompt_cache_key"))).toEqual([true, false]);
+    expect(fake.bodies[1]).toMatchObject({ thinking_budget: 128, max_tokens: 512 });
+  });
+});
+
 describe("an upstream that refuses the output cap", () => {
   /** OpenAI's answer to a cap above the model's, with a canary that must never reach a log. */
   const tooLarge = () =>

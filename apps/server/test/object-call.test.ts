@@ -4,7 +4,8 @@ import { createLogger } from "../src/log.ts";
 import { helperInputTokens, objectCaller, roomFor } from "../src/object-call.ts";
 import { objectFormat } from "../src/object-format.ts";
 import { createUpstream } from "../src/upstream.ts";
-import { fakeUpstream } from "./fake-upstream.ts";
+import { callRecorder } from "../src/usage.ts";
+import { type FakeTurn, fakeUpstream } from "./fake-upstream.ts";
 import { config } from "./helpers.ts";
 
 const target = {
@@ -37,6 +38,91 @@ function assertStrict(node: unknown): void {
     expect(["string", "integer"]).toContain(node.type);
   }
 }
+
+describe("object repairs", () => {
+  const event = "memory.opening";
+  const instructions = "Return JSON.";
+  const message = "Write a short opening.";
+  const original = [instructions, message];
+  const corrected = `${message}\n\nReturn only the complete valid JSON object, without surrounding prose.`;
+  const cut = {
+    chunks: ['{"opening":"Do not accept."}', " lost".repeat(4_000)],
+    finishReason: "length",
+  };
+  const good = { chunks: ['{"opening":"At the harbour."}'] };
+  const reserve = MEMORY_LIMITS.openingReserve;
+
+  async function repair(turns: FakeTurn[], spare = 100) {
+    const fake = fakeUpstream({ turns });
+    const log = createLogger(() => {});
+    const upstream = createUpstream(config, fake.fetch, log);
+    const recorder = callRecorder();
+    const call = { ...target, structuredOutput: "schema" as const, ratio: 1.25 };
+    const input = helperInputTokens(original) + objectFormat(call, event).tokens;
+    call.window = Math.ceil(input * call.ratio) + reserve + spare;
+    const result = await objectCaller({ log, upstream })(call, {
+      event,
+      instructions,
+      message,
+      room: reserve + spare,
+      schema: openingAnswerSchema,
+      clamp: (value) => value,
+      failure: "memory_failed",
+      signal: new AbortController().signal,
+      recorder,
+    });
+    return {
+      result,
+      call,
+      bodies: fake.records.map((record) => record.body),
+      calls: recorder.snapshot().calls,
+    };
+  }
+
+  it.each([cut, { chunks: ["  \n"], finishReason: "stop" }])(
+    "retries a cut or blank answer in one user message (%#)",
+    async (first) => {
+      const { result, call, bodies, calls } = await repair([first, good]);
+      expect(result).toMatchObject({ ok: true, value: { opening: "At the harbour." } });
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toMatchObject({
+        messages: [
+          { role: "system", content: instructions },
+          { role: "user", content: corrected },
+        ],
+        max_tokens: roomFor(call, [instructions, corrected], event),
+        response_format: objectFormat(call, event).format,
+        prompt_cache_key: target.cacheKey,
+      });
+      expect(calls.map(({ httpAttempts }) => httpAttempts)).toEqual([1, 1]);
+    },
+  );
+
+  it("avoids a duplicate call when even the reminder would consume the reserve", async () => {
+    const { result, bodies, call } = await repair([cut, good], 0);
+    expect(roomFor(call, [instructions, corrected], event)).toBeNull();
+    expect(bodies).toHaveLength(1);
+    expect(result).toEqual({ ok: false, error: "memory_failed" });
+  });
+
+  it("never accepts a parseable draft from either truncated attempt", async () => {
+    const { result, calls } = await repair([cut, cut, good]);
+    expect(calls.map(({ finishReason }) => finishReason)).toEqual(["length", "length"]);
+    expect(result).toEqual({ ok: false, error: "memory_failed" });
+  });
+
+  it("still shows a nonblank invalid answer to the model for correction", async () => {
+    const { bodies } = await repair([{ chunks: ['{"opening":""}'] }, good]);
+    expect(bodies[1]).toMatchObject({
+      messages: [
+        { role: "system", content: instructions },
+        { role: "user", content: message },
+        { role: "assistant", content: '{"opening":""}' },
+        { role: "user", content: expect.stringContaining("complete valid JSON object") },
+      ],
+    });
+  });
+});
 
 describe("object response formats", () => {
   it.each(["memory.opening", "memory.chapter", "memory.remember"] as const)(

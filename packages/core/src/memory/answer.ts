@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { CREATOR_LIMITS } from "../creator/limits.ts";
+import { parseModelJson } from "../json.ts";
 import { readMemoryCastLine } from "./cast.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import { withUserPlaceholder } from "./prompt.ts";
@@ -115,14 +116,8 @@ export function repairObject<T>(
     const end = closingBrace(text, start, budget);
     let next = start + 1;
     if (end !== -1) {
-      let value: unknown;
-      let read = true;
-      try {
-        value = JSON.parse(text.slice(start, end + 1));
-      } catch {
-        read = false;
-      }
-      if (read) {
+      const value = parseModelJson(text.slice(start, end + 1));
+      if (value !== undefined) {
         const parsed = schema.safeParse(clamp(value));
         if (parsed.success) found = parsed.data;
         // A block that read as JSON is one candidate: the objects inside it are its own.
@@ -136,7 +131,9 @@ export function repairObject<T>(
   const closed = first === -1 ? undefined : closedAtEnd(text, first);
   if (closed === undefined) return undefined;
   try {
-    const parsed = schema.safeParse(clamp(JSON.parse(closed)));
+    const value = parseModelJson(closed);
+    if (value === undefined) return undefined;
+    const parsed = schema.safeParse(clamp(value));
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;

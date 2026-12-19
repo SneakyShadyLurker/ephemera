@@ -933,6 +933,19 @@ describe("POST /api/creator/brainstorm", () => {
     expectContentFree(lines, [IDEA_CANARY]);
   });
 
+  it("takes ten multiline ideas with trailing commas without a rewrite", async () => {
+    const written = ideas(10)
+      .map((option) => `${JSON.stringify(option, null, 2).slice(0, -2)},\n}`)
+      .join("\n");
+    const { app, upstream, lines } = setup({ upstream: { chunks: pieces(written) } });
+    const all = await brainstormEvents(
+      await app.request("/api/creator/brainstorm", postJson(brainstormRequest({ kind: "group" }))),
+    );
+    expect(all.at(-1)).toEqual({ type: "result", options: ideas(10) });
+    expect(upstream.records).toHaveLength(1);
+    expectContentFree(lines, [IDEA_CANARY]);
+  });
+
   it("reads a compact array with one element per line as its ten, without a retry", async () => {
     const compact = `[${ideas(10)
       .map((option) => JSON.stringify(option))
