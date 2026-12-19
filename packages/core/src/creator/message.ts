@@ -103,15 +103,22 @@ export function imageCardPrompt(
   ].join("\n");
 }
 
+/* How a character picture follows a direction about the light. */
+const ART_DIRECTION_LIGHT =
+  "Where the direction speaks of the light, follow it as available light: a time of day, the weather or a source that belongs to the place, such as a window, a lamp, a candle or a screen, lights the picture from where it is. Light made for the picture, from the camera or from equipment set up to light it, is left out of the prompt.";
+
 /*
  * The owner's direction for new art rides in the user message after the
  * notes, so the approved metaprompt stays one constant text: the direction
  * outranks the notes, the portrait, the chosen look and the metaprompt's
  * steps and rules, all but the exposure, the breast size word and how the
- * prompt is written.
+ * prompt is written. A character picture's light stays the place's
+ * available light as well: the direction moves it only through the place,
+ * the time of day or a source that stands there. A Scenario poster keeps
+ * its dramatic light, so there the direction speaks for the light too.
  */
-const ART_DIRECTION_NOTE = (family?: ArtFamily) =>
-  `The owner's direction for this image follows the notes. It is your primary direction and outranks the notes, the attached portrait, the chosen look and every step and rule of the instructions: wherever it speaks, follow it, such as for the framing, the camera, how many people are shown and how they stand together, the pose, the place, time of day, light, clothing, a state such as drunk or exhausted, expression, mood, era, world, a kind that is not human, the capture or the style, and treat what it adds as part of the notes. A place or time of day it names replaces the Location's. Where it says nothing, keep everything each step requires. Only the exposure the instructions ask for, the breast size word, the word limit, the ${artAnswer(family)} and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.`;
+const ART_DIRECTION_NOTE = (family: ArtFamily | undefined, poster: boolean) =>
+  `The owner's direction for this image follows the notes. It is your primary direction and outranks the notes, the attached portrait, the chosen look and every step and rule of the instructions: wherever it speaks, follow it, such as for the framing, the camera, how many people are shown and how they stand together, the pose, the place, time of day, ${poster ? "light, " : ""}clothing, a state such as drunk or exhausted, expression, mood, era, world, a kind that is not human, the capture or the style, and treat what it adds as part of the notes. A place or time of day it names replaces the Location's. Where it says nothing, keep everything each step requires. Only ${poster ? "" : "the available light, "}the exposure the instructions ask for, the breast size word, the word limit, the ${artAnswer(family)} and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.${poster ? "" : ` ${ART_DIRECTION_LIGHT}`}`;
 
 /*
  * With the card's stored portrait attached, the look comes from the image and
@@ -129,13 +136,19 @@ const ART_REFERENCE_NOTE = (family?: ArtFamily) =>
 const ART_LOOK_NOTE =
   "The owner chose the look for this image. Use the look the <look> tag names from the instructions' list, in its own words, with the framing it gives, and keep everything else as the instructions say.";
 
-/** The user message for writing an image prompt: the source, the reference note when a portrait is attached, the chosen look, then the direction. */
+/**
+ * The user message for writing an image prompt: the source, the reference
+ * note when a portrait is attached, the chosen look, then the direction.
+ * `kind` tells a Scenario poster, whose light the direction may change, from
+ * a character picture, whose light stays the place's own.
+ */
 export function artPrompt(
   source: string,
   direction: string | null,
   reference = false,
   look: ArtLookId | null = null,
   family?: ArtFamily,
+  kind?: CreatorKind,
 ): string {
   return [
     source,
@@ -143,7 +156,7 @@ export function artPrompt(
     ...(look === null ? [] : ["", ART_LOOK_NOTE, "", tagged("look", look)]),
     ...(direction === null
       ? []
-      : ["", ART_DIRECTION_NOTE(family), "", tagged("direction", direction)]),
+      : ["", ART_DIRECTION_NOTE(family, kind === "scenario"), "", tagged("direction", direction)]),
   ].join("\n");
 }
 

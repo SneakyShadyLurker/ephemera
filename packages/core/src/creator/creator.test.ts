@@ -595,6 +595,52 @@ describe("creator requests and events", () => {
     );
   });
 
+  it("keeps only the place's own light in a scene picture, whatever light the chat describes", () => {
+    for (const family of ART_FAMILIES) {
+      for (const prompt of Object.values(SCENE_METAPROMPTS[family])) {
+        expect(prompt).toContain(
+          "Of the light the excerpt describes, keep what belongs to the place and time, such as daylight, a lamp, a fire or a screen. Light made for a picture, from a camera or from equipment set up to light one, is not part of the scene, so leave it out and take the light the place has without it.",
+        );
+        expect(prompt).not.toMatch(/flash|studio|professional/i);
+      }
+      for (const prompt of [
+        ...Object.values(ART_METAPROMPTS[family]),
+        SUBJECT_DIPTYCH_METAPROMPTS[family],
+      ]) {
+        expect(prompt).not.toContain("Of the light the excerpt describes");
+      }
+    }
+  });
+
+  it("opens an H3 prompt as the kind of image it is, a poster only for a Scenario cover", () => {
+    for (const prompt of [
+      ART_METAPROMPTS.h3.subject,
+      ART_METAPROMPTS.h3.group,
+      SUBJECT_DIPTYCH_METAPROMPTS.h3,
+      ...Object.values(SCENE_METAPROMPTS.h3),
+    ]) {
+      expect(prompt).toContain(
+        'open the paragraph by naming the kind of image and its subject, as in "An amateur snapshot of one person", then keep the order above',
+      );
+      expect(prompt).not.toMatch(/poster|cinematic|film still/i);
+    }
+    expect(ART_METAPROMPTS.h3.scenario).toContain(
+      'open the paragraph by naming the kind of image and its subject, as in "A movie poster of three people", then keep the order above',
+    );
+    expect(ART_METAPROMPTS.h3.scenario).not.toContain("An amateur snapshot of one person");
+    // No character or scene metaprompt of any family borrows the poster's look.
+    for (const family of ART_FAMILIES) {
+      for (const prompt of [
+        ART_METAPROMPTS[family].subject,
+        ART_METAPROMPTS[family].group,
+        SUBJECT_DIPTYCH_METAPROMPTS[family],
+        ...Object.values(SCENE_METAPROMPTS[family]),
+      ]) {
+        expect(prompt).not.toMatch(/poster|cinematic|dramatic|film still/i);
+      }
+    }
+  });
+
   it("has the place's light fall on each person from its source, never from the camera", () => {
     for (const family of ART_FAMILIES) {
       for (const prompt of [
@@ -745,7 +791,7 @@ describe("creator requests and events", () => {
       }
     }
     expect(artPrompt("<Location>\nx\n</Location>", "Drunk.")).toContain(
-      "the pose, the place, time of day, light, clothing, a state such as drunk or exhausted, expression, mood",
+      "the pose, the place, time of day, clothing, a state such as drunk or exhausted, expression, mood",
     );
   });
 
@@ -779,14 +825,24 @@ describe("creator requests and events", () => {
 
   it("tells every cover, in its own rules, that the owner's direction outranks its steps", () => {
     for (const model of ART_FAMILIES) {
+      const answer = model === "ideogram" ? "JSON" : "plain-text";
+      // A character cover's light stays the place's own, whatever the direction asks.
       for (const prompt of [
-        ...Object.values(ART_METAPROMPTS[model]),
+        ART_METAPROMPTS[model].subject,
+        ART_METAPROMPTS[model].group,
         SUBJECT_DIPTYCH_METAPROMPTS[model],
       ]) {
         expect(prompt).toContain(
-          `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${model === "ideogram" ? "JSON" : "plain-text"} answer and the rules on how the prompt is worded stay as they are.`,
+          `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the available light, the exposure, the breast size word, the word limit, the ${answer} answer and the rules on how the prompt is worded stay as they are.`,
         );
       }
+      // A poster keeps its dramatic light, which the direction may change.
+      expect(ART_METAPROMPTS[model].scenario).toContain(
+        `the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${answer} answer and the rules on how the prompt is worded stay as they are.`,
+      );
+      expect(ART_METAPROMPTS[model].scenario).toContain(
+        "4. Dramatic light that place and time give, matching the mood in the notes",
+      );
       // A scene picture has no direction.
       for (const prompt of Object.values(SCENE_METAPROMPTS[model])) {
         expect(prompt).not.toContain("The owner's direction, when the message gives one");
@@ -1549,10 +1605,29 @@ describe("artPrompt", () => {
     expect(prompt).toContain("the capture or the style");
     expect(prompt).toContain("A place or time of day it names replaces the Location's.");
     expect(prompt).toContain(
-      "Only the exposure the instructions ask for, the breast size word, the word limit, the plain-text answer and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.",
+      "Only the available light, the exposure the instructions ask for, the breast size word, the word limit, the plain-text answer and the rules on how the prompt is worded (names, numbers, skin and form) stay exactly as the instructions say.",
     );
     expect(prompt).not.toContain("The framing, the order of the steps");
     expect(prompt.endsWith("<direction>\nGolden hour on a rooftop.\n</direction>")).toBe(true);
+  });
+
+  it("keeps a character picture in available light under any direction, and leaves a poster's light to it", () => {
+    const light =
+      "Where the direction speaks of the light, follow it as available light: a time of day, the weather or a source that belongs to the place, such as a window, a lamp, a candle or a screen, lights the picture from where it is. Light made for the picture, from the camera or from equipment set up to light it, is left out of the prompt.";
+    for (const kind of ["subject", "group", undefined] as const) {
+      const prompt = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "krea2", kind);
+      expect(prompt).toContain("the pose, the place, time of day, clothing,");
+      expect(prompt).toContain("Only the available light, the exposure the instructions ask for");
+      expect(prompt).toContain(light);
+    }
+    const poster = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "krea2", "scenario");
+    expect(poster).toContain("the pose, the place, time of day, light, clothing,");
+    expect(poster).toContain("Only the exposure the instructions ask for");
+    expect(poster).not.toContain("available light");
+    // The note names no kind of added light, so it cannot put one in the writer's mind.
+    expect(artPrompt(SOURCE, "x").split("<direction>")[0]).not.toMatch(
+      /flash|studio|professional/i,
+    );
   });
 
   it("adds the reference note after the notes when a portrait is attached, the direction still last", () => {
