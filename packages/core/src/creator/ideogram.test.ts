@@ -39,6 +39,26 @@ describe("Ideogram 4.6 captions", () => {
       expect(prompt.includes('"type":"text"')).toBe(prompt === poster);
     }
     expect(diptych).toContain("once in each panel");
+    for (const prompt of [
+      ...Object.values(ART_METAPROMPTS.ideogram),
+      diptych,
+      ...Object.values(SCENE_METAPROMPTS.ideogram),
+    ]) {
+      // The makers' own caption writer: an empty place in background, people and things as entries.
+      expect(prompt).toContain(
+        "background gives the place of the steps above as it would look empty",
+      );
+      expect(prompt).toContain('Give each person\'s entry "person":true');
+      expect(prompt).toContain("Nothing the background names appears again in an entry.");
+      // A warm word tints the whole picture, and a lens word brings a shot the look does not ask for.
+      expect(prompt).toContain("Never call the light or the picture warm.");
+      expect(prompt).toContain("name no lens, aperture or blur");
+      expect(prompt).not.toContain("lens feel");
+    }
+    expect(poster).toContain(
+      "Set a Title of four or more words on stacked lines, with \\n in text where each line ends at a natural word break",
+    );
+    expect(poster).toContain("name one typeface category");
     for (const note of [
       artPrompt("notes", "dusk", true, "film", "ideogram"),
       scenePrompt("scene", true, "ideogram"),
@@ -71,6 +91,29 @@ describe("Ideogram 4.6 captions", () => {
     expect(ideogramPrompts(raw, "reference")).toBeNull();
   });
 
+  it("reads a caption that stops one brace short or leaves out the fixed medium", () => {
+    const raw = JSON.stringify(target);
+    expect(ideogramPrompts(raw.slice(0, -1), "photo")).toEqual({ prompt: raw });
+    expect(ideogramPrompts(`\`\`\`json\n${raw.slice(0, -1)}\n\`\`\``, "photo")).toEqual({
+      prompt: raw,
+    });
+    const { medium: _, ...style } = target.style_description;
+    expect(
+      ideogramPrompts(JSON.stringify({ ...target, style_description: style }), "photo"),
+    ).toEqual({ prompt: raw });
+    // Only the last brace is supplied, and only the one medium passes.
+    expect(ideogramPrompts(raw.slice(0, -2), "photo")).toBeNull();
+    expect(
+      ideogramPrompts(
+        JSON.stringify({
+          ...target,
+          style_description: { ...target.style_description, medium: "painting" },
+        }),
+        "photo",
+      ),
+    ).toBeNull();
+  });
+
   it("keeps the standalone caption and binds both people only in the edit", () => {
     const raw = JSON.stringify(target);
     expect(ideogramPrompts(raw, "photo")).toEqual({ prompt: raw });
@@ -93,6 +136,47 @@ describe("Ideogram 4.6 captions", () => {
     ]);
     expect(edit.style_change_instructions[0].desc).toContain("red sunset");
     expect(edit.style_change_instructions[0].desc).toContain("eye level");
+    // Every person carried over is named with image 1 before anything else about them.
+    for (const entry of edit.content_change_instructions.slice(1)) {
+      expect(entry.type).toBe("character_reference:character_modify");
+      expect(entry.desc.startsWith("Show the matching person from image 1")).toBe(true);
+    }
+  });
+
+  it("keeps the person mark out of the caption and adds the place's things in the edit", () => {
+    const marked = {
+      ...target,
+      compositional_deconstruction: {
+        background: "A harbour in winter.",
+        elements: [
+          { type: "obj", desc: "A green bench against the wall on the right." },
+          { type: "obj", person: true, desc: "A sailor in blue on the left." },
+          { type: "obj", person: false, desc: "A coil of rope at her feet." },
+        ],
+      },
+    };
+    const result = ideogramPrompts(JSON.stringify(marked), "reference");
+    const caption = JSON.parse(result?.prompt ?? "{}");
+    expect(caption.compositional_deconstruction.elements).toEqual([
+      { type: "obj", desc: "A green bench against the wall on the right." },
+      { type: "obj", desc: "A sailor in blue on the left." },
+      { type: "obj", desc: "A coil of rope at her feet." },
+    ]);
+    expect(result?.prompt).not.toContain("person");
+    expect(ideogramPrompts(JSON.stringify(marked), "photo")?.prompt).toBe(result?.prompt);
+    const edit = JSON.parse(result?.referencePrompt ?? "{}").instruction_caption;
+    expect(edit.content_change_instructions).toEqual([
+      { type: "background_variation", desc: expect.stringContaining("harbour") },
+      {
+        type: "object_add",
+        desc: "Add this to the new setting. A green bench against the wall on the right.",
+      },
+      {
+        type: "character_reference:character_modify",
+        desc: "Show the matching person from image 1 in this pose, expression and clothing. A sailor in blue on the left.",
+      },
+      { type: "object_add", desc: "Add this to the new setting. A coil of rope at her feet." },
+    ]);
   });
 
   it("refuses partial, blank or wrong-kind captions", () => {
