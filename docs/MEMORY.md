@@ -120,22 +120,28 @@ replay carries it.
    the connection open through Cloudflare (`keepalive.ts`), a JSON parser
    skips them, and one JSON text ends the body, the memory or `{ error }`
    for a refusal decided after the call.
-3. **The call.** `generateText` for plain text, with helper input counted as
-   framed system/user/assistant messages plus the global primer
-   (`helperInputTokens`), multiplied by the model's calibration ratio.
-   `roomFor` refuses through core's `answerRoom` when less than 8,192 tokens remain. Every
-   `object-call.ts` caller shares `CREATOR_LIMITS.maxOutputTokens`, 100,000,
-   capped by the remaining window and the model's reported output limit. The current call's raw reported input usage
-   updates per-model calibration under chat's admission rule (`calibrate` in
-   `generation.ts`: `MIN_CALIBRATION_SAMPLE`, `MAX_CALIBRATED_MODELS`),
-   independently of accounting's record bound.
-   Missing counters stay unknown; reported zero stays zero. The call uses
-   the reasoning middleware, the request's deadline, the character's cache
-   key (a keyed hash of the character id under a random salt the instance
-   holds in memory only) and the AI SDK's retries of a busy or failing
-   provider. No `response_format` is sent, since some providers (GLM
-   Flash, muapi) refuse any, so the instructions (Ephemera's own
-   text) describe the object key by key and ask for dense, event-first
+3. **The call.** `helperInputTokens` counts the system, user and assistant
+   messages plus the primer. The server adds the response schema's token
+   cost, applies the model's calibration ratio and checks the remaining
+   window again before a correction.
+   Memory and cast updates need 8,192 tokens free and allow up to 100,000
+   output tokens. Chapters need 4,096 and allow 16,384. Openings need
+   1,024 and allow 4,096. Cast sheets need 4,096 and allow 32,768.
+   The remaining window and the model's output limit can lower each cap.
+   Reported input usage updates calibration under chat's admission rules
+   independently of the accounting record bound.
+
+   Helpers use the same deadline and scoped cache key across attempts.
+   For fixed memory objects the server can request JSON Schema when the
+   model advertises `json_schema` or `structured_outputs`. With
+   `response_format` alone it requests JSON mode. Recognized modern
+   OpenAI and Codex text models can use schema mode by default.
+   An explicit negative capability without a positive format selects
+   plain text. Unknown models also start with plain text.
+   If a provider rejects the format as unsupported, the server can drop
+   that field. Every path still validates the answer locally.
+
+   The memory instructions explain each key and ask for dense, event-first
    prose, a summary of about one word per fifteen of the span (60 to 400)
    that opens with the in-story time when the span gives it and tells what
    happened without restating what the current notebook holds (what the
@@ -190,16 +196,15 @@ replay carries it.
    validation, the clamp brings values within `MEMORY_LIMITS`: it removes
    unknown keys and blank lines, caps lists and trims long prose in UTF-16
    units, preferring a word break and preserving complete placeholders and
-   surrogate pairs. An answer that ends
-   at its output limit (`length`) is unusable even when it parses; an
-   unusable answer runs the call a second time, then answers
-   `memory_failed`. A failed call is
-   not repeated: past the retries it answers `upstream_busy` (with
-   `retryAfterS` when the provider said) for a provider still busy,
-   `upstream_signed_out` for one without a working sign-in, else
-   `memory_failed`. The chapter call
-   follows the same protocol with its own instructions, schema and clamp;
-   its message carries canon matched against the members, the notebook as
+   surrogate pairs. Only a complete answer can update memory. A cut
+   answer remains unusable even if a prefix parses. A cut or invalid
+   answer can trigger one correction, with `memory_failed` if no usable
+   answer remains. Explicit content refusals follow the
+   [generation rules](GENERATION.md). A correction shares the original
+   deadline and refusal allowance. Busy, sign-in and quota failures keep
+   their own codes. The chapter call follows the same protocol with its
+   own instructions, schema and clamp. Its message carries canon matched
+   against the members, the notebook as
    already kept, and the members, a chapter among them marked as such, in
    `<canon>`, `<notebook>` and `<memories>`. A chapter's summary has its own
    bound (core `chapterRoom`): a quarter of the recap budget it lives in, four

@@ -262,7 +262,14 @@ export function createGeneration(
       const held = memoryFor === null ? [] : (request.memoryState?.held ?? []);
       // Timed starts inside folded turns exist only for a request that carries memory.
       const folds = request.memoryState;
-      const reserve = replyReserve(sampler?.maxOutputTokens ?? null, window.tokens);
+      // Fit and send the same ceiling. Leave an unset limit to the provider
+      // and keep the original value in the saved sampler.
+      const settings = callSettings(sampler, request.reasoningEffort);
+      const outputLimit = resolved.info?.outputLimit;
+      if (settings.maxOutputTokens !== undefined && outputLimit != null) {
+        settings.maxOutputTokens = Math.min(settings.maxOutputTokens, outputLimit);
+      }
+      const reserve = replyReserve(settings.maxOutputTokens ?? null, window.tokens);
       const input = {
         preset,
         ...(request.macroState === undefined ? {} : { macroState: request.macroState }),
@@ -425,7 +432,6 @@ export function createGeneration(
       }
 
       // An effort the model does not offer goes as the one `effortFor` puts in its place; the inspector says so.
-      const settings = callSettings(sampler, request.reasoningEffort);
       let reasoningNotOffered: InspectedPrompt["reasoningNotOffered"] = null;
       if (settings.reasoning !== undefined) {
         const effort = effortFor(resolved.info, settings.reasoning);

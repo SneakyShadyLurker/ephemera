@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { LampFlameIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -100,14 +100,32 @@ function RequestText() {
 function Summary() {
   const summary = useCollection(runSummary);
   const left = useCollection((state) => remaining(state).length);
+  const retryAt = useCollection((state) => state.pause?.retryAt ?? 0);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!retryAt) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current < retryAt) timer = setTimeout(check, retryAt - current);
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [retryAt]);
+  const waiting = now < retryAt;
   if (summary === null) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <p className="min-w-0 text-pretty text-reed text-ui">{summary}</p>
+      <p className="min-w-0 text-pretty text-reed text-ui">
+        {summary}
+        {waiting && ` Try again after ${new Date(retryAt).toLocaleTimeString()}.`}
+      </p>
       {left > 0 && (
         <Button
           variant="outline"
           className="max-tablet:h-11"
+          disabled={waiting}
           onClick={() => collectionStore.getState().reworkRemaining()}
         >
           Rework remaining {left}

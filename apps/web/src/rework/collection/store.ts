@@ -77,6 +77,7 @@ export type CardFailure =
 
 const TERMINAL: ReadonlySet<CardFailure> = new Set<CardFailure>([
   "not_found",
+  "upstream_refused",
   "too_large",
   "context_window_unknown",
   "payload_too_large",
@@ -163,6 +164,7 @@ export type WritePass = "apply" | "undo";
 
 /** The request, model and reasoning as sent; a rerun sends them again. */
 interface Sent {
+  cacheKey: string;
   request: string;
   model: string;
   reasoning: ReasoningEffort;
@@ -195,6 +197,11 @@ export interface CollectionState {
   cards: CollectionCard[];
   /** Whether the owner stopped the run (the summary line says so). */
   stopped: boolean;
+  /** Stop dispatching on a provider-wide error. Already sent cards can still finish. */
+  pause: {
+    reason: "upstream_signed_out" | "upstream_quota" | "upstream_busy";
+    retryAt: number;
+  } | null;
   filter: ReviewFilter;
   /** Whether the owner chose a filter or opened a row: the run then leaves the filter. */
   touched: boolean;
@@ -449,6 +456,7 @@ const NO_RUN = {
   phase: "composing",
   cards: [],
   stopped: false,
+  pause: null,
   filter: "all",
   touched: false,
   open: [],
@@ -515,6 +523,18 @@ export function createCollectionStore(deps: CollectionDeps) {
         toReview(false);
         return;
       }
+      if (state.pause !== null) {
+        if (inFlight(state) === 0) {
+          // A login renewal must not restart a provider-paused queue.
+          for (const card of state.cards)
+            if (card.step === "held") {
+              dispose(card.store);
+              patchCard(card.id, UNREAD);
+            }
+          toReview(false);
+        }
+        return;
+      }
       if (!deps.signedIn()) return;
       // A held card keeps its slot: a renewal never puts more than the cap in flight.
       let busy = state.cards.filter(
@@ -544,14 +564,36 @@ export function createCollectionStore(deps: CollectionDeps) {
         if (step === null) return;
         if (next.changes !== previous.changes) set({ applyProblem: null });
         patchCard(id, { step, run: runOf(next) });
-        if (step === "ended") pump();
+        if (step === "ended" && previous.phase !== "review" && get().phase === "running") {
+          const reason = next.failure;
+          // Busy here has already exhausted the server's transient retry policy.
+          if (
+            reason === "upstream_signed_out" ||
+            reason === "upstream_quota" ||
+            reason === "upstream_busy"
+          ) {
+            const previousPause = get().pause;
+            set({
+              pause: {
+                reason: reason === "upstream_busy" ? (previousPause?.reason ?? reason) : reason,
+                retryAt: Math.max(
+                  previousPause?.retryAt ?? 0,
+                  Date.now() + (next.retryAfterS ?? 0) * 1000,
+                ),
+              },
+            });
+          }
+          pump();
+        } else if (step === "held" && get().pause !== null) pump();
       });
 
     /** Sends the card's precise request against the card as read. */
     const send = (id: string, card: ReworkCard, revision: number) => {
       if (sent === null) return;
+      const { cacheKey } = sent;
       const cardStore = createReworkStore({
-        streamRework: (request, signal) => deps.streamRework({ ...request, precise: true }, signal),
+        streamRework: (request, signal) =>
+          deps.streamRework({ ...request, cacheKey, precise: true }, signal),
         signedIn: deps.signedIn,
         // The collection owns the tab's word diffs: one card's start keeps the others' reviews.
         clearWordDiffs: () => {},
@@ -587,6 +629,10 @@ export function createCollectionStore(deps: CollectionDeps) {
         (stored) => {
           if (!current()) return;
           fetches.delete(id);
+          if (get().pause !== null) {
+            patchCard(id, UNREAD);
+            return pump();
+          }
           if (stored === null) return end("not_found");
           const card = storedReworkCard(stored.card);
           if (card === null) return end("invalid_card");
@@ -595,6 +641,10 @@ export function createCollectionStore(deps: CollectionDeps) {
         (error: unknown) => {
           if (!current()) return;
           fetches.delete(id);
+          if (get().pause !== null) {
+            patchCard(id, UNREAD);
+            return pump();
+          }
           if (!(error instanceof SignedOut)) return end("unavailable");
           // A refusal older than the last renewal says nothing about the session now: once more,
           // then the card ends for Rework remaining, since no renewal is left to wake a held one.
@@ -696,7 +746,7 @@ export function createCollectionStore(deps: CollectionDeps) {
             }),
           );
         const epoch = dropAll();
-        sent = { request, model, reasoning };
+        sent = { request, model, reasoning, cacheKey: crypto.randomUUID() };
         set({ ...NO_RUN, epoch, phase: "running", cards, sentModel: model });
         pump();
         return true;
@@ -722,6 +772,7 @@ export function createCollectionStore(deps: CollectionDeps) {
 
       reworkRemaining: () => {
         if (get().phase !== "review" || sent === null) return;
+        if ((get().pause?.retryAt ?? 0) > Date.now()) return;
         const rerun = remaining(get());
         if (rerun.length === 0) return;
         // The earlier attempt's proposals and decisions go; its events land nowhere.
@@ -731,6 +782,7 @@ export function createCollectionStore(deps: CollectionDeps) {
           epoch: state.epoch + 1,
           phase: "running",
           stopped: false,
+          pause: null,
           applyProblem: null,
           cards: state.cards.map((card) => (ids.has(card.id) ? { ...card, ...UNREAD } : card)),
         }));
@@ -844,7 +896,7 @@ export function createCollectionStore(deps: CollectionDeps) {
       resume: () => {
         const state = get();
         // A held card goes again only when a request may: after the renewal's saves, as a new one.
-        if (state.phase !== "running" || !deps.signedIn()) return;
+        if (state.phase !== "running" || state.pause !== null || !deps.signedIn()) return;
         for (const card of state.cards) {
           if (card.step !== "held") continue;
           if (card.store === null) read(card.id);

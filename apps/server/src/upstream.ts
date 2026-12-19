@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import {
   type CallPurpose,
@@ -7,7 +8,7 @@ import {
   type EffectiveWindow,
   effectiveWindow,
   effortFor,
-  MAX_RETRY_AFTER_S,
+  isRecord,
   type ModelInfo,
   modelInfo,
   REQUEST_TIMEOUT,
@@ -23,16 +24,18 @@ import {
   type FinishReason,
   type LanguageModel,
   type LanguageModelCallOptions,
+  type LanguageModelMiddleware,
   type LogWarningsFunction,
   RetryError,
   wrapLanguageModel,
 } from "ai";
-import { z } from "zod";
 import type { Catalog, UpstreamFetch } from "./catalog.ts";
 import type { AppConfig } from "./config.ts";
 import { readBounded } from "./lifetime.ts";
 import { errorClass, type LogFields, type Logger } from "./log.ts";
 import { startReasoningMiddleware } from "./reasoning.ts";
+import { compatibility } from "./upstream-compat.ts";
+import { failureKind, localTarget, parseBody, retryAfter } from "./upstream-policy.ts";
 import type { CallRecorder } from "./usage.ts";
 
 /*
@@ -135,75 +138,99 @@ export interface CallFailure {
    * the model (401, or its "no auth available" answer). Absent otherwise.
    */
   upstream?: UpstreamFailure;
+  refused?: true;
+  quota?: true;
   /** Seconds a busy provider asked to wait, when it said. */
   retryAfterS?: number;
 }
 
-/** The provider's `retry-after-ms` or `Retry-After` (seconds or a date), in whole seconds. */
-function retryAfter(headers: Record<string, string> | undefined): number | undefined {
-  const ms = headers?.["retry-after-ms"];
-  const after = headers?.["retry-after"];
-  let seconds: number | undefined;
-  if (ms !== undefined) seconds = Number(ms) / 1_000;
-  else if (after !== undefined) {
-    const value = Number(after);
-    seconds = Number.isNaN(value) ? (Date.parse(after) - Date.now()) / 1_000 : value;
-  }
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return undefined;
-  return Math.min(Math.ceil(seconds), MAX_RETRY_AFTER_S);
-}
-
-/** The error codes an OpenAI-compatible proxy (CLIProxyAPI) answers when it holds no usable credential. */
-const SIGNED_OUT_CODES = new Set([
-  "upstream_authentication_required",
-  "auth_unavailable",
-  "auth_not_found",
-]);
-/** The same answer's message prefixes, for the variants whose code is generic. */
-const SIGNED_OUT_MESSAGE = /^auth_(?:unavailable|not_found):/;
-
-/** The fields of an OpenAI-style error body this reads; anything else is ignored. */
-const errorBodySchema = z.object({
-  error: z.object({ code: z.string().optional(), message: z.string().optional() }),
-});
-
-/**
- * Whether the provider refused the sign-in (401) or said it has no usable
- * credential for the model, whatever its status. Only the verdict leaves.
- */
-function signedOut(error: APICallError): boolean {
-  if (error.statusCode === 401) return true;
-  if (error.responseBody === undefined) return false;
-  let json: unknown;
-  try {
-    json = JSON.parse(error.responseBody);
-  } catch {
-    return false;
-  }
-  const body = errorBodySchema.safeParse(json);
-  if (!body.success) return false;
-  const { code, message } = body.data.error;
-  return (
-    (code !== undefined && SIGNED_OUT_CODES.has(code)) ||
-    (message !== undefined && SIGNED_OUT_MESSAGE.test(message))
-  );
-}
-
+/** Both HTTP failures and the SDK's error parts inside a successful SSE response. */
 export function callFailure(error: unknown): CallFailure {
   const last = RetryError.isInstance(error) ? error.lastError : error;
-  if (!APICallError.isInstance(last)) return { errorClass: errorClass(last) };
-  const status = last.statusCode;
-  const upstream = signedOut(last)
-    ? UPSTREAM_SIGNED_OUT
-    : status === 429 || status === 503
-      ? UPSTREAM_BUSY
-      : undefined;
-  const wait = upstream === UPSTREAM_BUSY ? retryAfter(last.responseHeaders) : undefined;
+  const api = APICallError.isInstance(last) ? last : undefined;
+  const status = api?.statusCode;
+  const kind = failureKind(
+    status,
+    api === undefined ? last : api.responseBody ? parseBody(api.responseBody) : api.data,
+  );
+  const upstream =
+    kind === "auth"
+      ? UPSTREAM_SIGNED_OUT
+      : kind === "refusal"
+        ? "upstream_refused"
+        : kind === "quota"
+          ? "upstream_quota"
+          : kind === "busy" || status === 429 || status === 503
+            ? UPSTREAM_BUSY
+            : undefined;
+  const wait = upstream === UPSTREAM_BUSY ? retryAfter(api?.responseHeaders) : undefined;
   return {
     errorClass: errorClass(last),
     ...(status === undefined ? {} : { status }),
     ...(upstream === undefined ? {} : { upstream }),
+    ...(kind === "refusal" ? { refused: true } : {}),
+    ...(kind === "quota" ? { quota: true } : {}),
     ...(wait === undefined ? {} : { retryAfterS: wait }),
+  };
+}
+
+/** The SDK decides whether to retry before callbacks run. A proxy already
+ * owns transient HTTP retries. Never retry a long wait using a shorter
+ * default backoff, or turn a terminal provider response into extra calls. */
+function retryPolicy(proxy: boolean): LanguageModelMiddleware {
+  // The SDK handles exponential backoff and Retry-After. Stagger the
+  // fallback only when a retry actually starts, within this call's deadline.
+  let stagger = false;
+  async function beforeRetry(signal: AbortSignal | undefined) {
+    stagger = false;
+    await delay(Math.floor(Math.random() * 500), undefined, signal ? { signal } : {});
+  }
+  // Some compatible endpoints use their native stop reason verbatim.
+  // Only an explicit provider signal can turn an unknown finish into a refusal.
+  function normalize<T extends { finishReason: { unified: string; raw?: string | undefined } }>(
+    result: T,
+  ): T {
+    const reason = result.finishReason;
+    if (reason.unified !== "other" || failureKind(undefined, { code: reason.raw }) !== "refusal")
+      return result;
+    return { ...result, finishReason: { ...reason, unified: "content-filter" } };
+  }
+  function check(error: unknown): never {
+    if (!APICallError.isInstance(error) || !error.isRetryable) throw error;
+    const body = error.responseBody ? parseBody(error.responseBody) : error.data;
+    const kind = failureKind(error.statusCode, body);
+    const detail = isRecord(body) && isRecord(body.error) ? body.error : body;
+    const terminal =
+      (isRecord(detail) && detail.retryable === false) ||
+      (kind !== undefined && (kind !== "busy" || error.statusCode === 502));
+    const wait = retryAfter(error.responseHeaders);
+    if (!proxy && !terminal && (wait ?? 0) < 60) {
+      stagger = wait === undefined;
+      throw error;
+    }
+    throw new APICallError({ ...error, message: error.message, isRetryable: false });
+  }
+  return {
+    wrapGenerate: async ({ doGenerate, params }) => {
+      if (stagger) await beforeRetry(params.abortSignal);
+      return Promise.resolve(doGenerate()).then(normalize).catch(check);
+    },
+    wrapStream: async ({ doStream, params }) => {
+      if (stagger) await beforeRetry(params.abortSignal);
+      const { stream, ...rest } = await Promise.resolve(doStream()).catch(check);
+      return {
+        ...rest,
+        stream: stream.pipeThrough(
+          new TransformStream({
+            transform(part, controller) {
+              controller.enqueue(part.type === "finish" ? normalize(part) : part);
+              // A provider can append a misleading finish after an error.
+              if (part.type === "error") controller.terminate();
+            },
+          }),
+        ),
+      };
+    },
   };
 }
 
@@ -266,7 +293,7 @@ export function streamLogging(
   return {
     callbacks: {
       onError: ({ error }: { error: unknown }) => {
-        failure = logCallError(log, { event: events.error, ...fields }, error);
+        failure ??= logCallError(log, { event: events.error, ...fields }, error);
       },
       onEnd: ({ finishReason }: { finishReason: FinishReason }) =>
         log.info({ event: events.end, ...fields, finishReason, durationMs: durationMs() }),
@@ -324,152 +351,32 @@ export async function resolveModel(
   return { info: modelInfo(models, id), window: effectiveWindow(id, models, settings) };
 }
 
-/** Far past any provider's refusal; a longer error body is not read for a field's name. */
-const MAX_REFUSAL_BYTES = 64 * 1024;
-
-/**
- * Request fields some OpenAI-compatible providers refuse, by the names a
- * refusal of each carries: the session cache key with its header
- * (`upstreamSettings`), the output cap the AI SDK sends as `max_tokens`, and
- * the optional chat thinking budget and streamed usage report (`includeUsage`).
- */
-const REFUSABLE = {
-  cache: {
-    names: ["prompt_cache_key"],
-    fields: ["prompt_cache_key"],
-    header: "x-session-affinity",
-  },
-  outputCap: {
-    names: ["max_tokens", "max_completion_tokens"],
-    fields: ["max_tokens", "max_completion_tokens"],
-  },
-  thinkingBudget: { names: ["thinking_budget"], fields: ["thinking_budget"] },
-  streamUsage: { names: ["stream_options", "include_usage"], fields: ["stream_options"] },
-} as const satisfies Record<
-  string,
-  { names: readonly string[]; fields: readonly string[]; header?: string }
->;
-type Refusable = keyof typeof REFUSABLE;
-const REFUSABLES = Object.keys(REFUSABLE) as Refusable[];
-const requestBodySchema = z.looseObject({});
-type RequestBody = z.infer<typeof requestBodySchema>;
-
-/**
- * A completion request's JSON body; undefined for any other request. The
- * body is chat content: parsed in memory for this call only.
- */
-function requestBody(init: RequestInit | undefined): RequestBody | undefined {
-  if (init?.method !== "POST" || typeof init.body !== "string") return undefined;
-  try {
-    const body = requestBodySchema.safeParse(JSON.parse(init.body));
-    return body.success ? body.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-const carries = (body: RequestBody, refusable: Refusable) =>
-  REFUSABLE[refusable].fields.some((field) => Object.hasOwn(body, field));
-
-/** The request without `dropped`'s fields and headers. */
-function without(init: RequestInit, body: RequestBody, dropped: Iterable<Refusable>): RequestInit {
-  const rest = { ...body };
-  const headers = new Headers(init.headers);
-  for (const refusable of dropped) {
-    const extension: { fields: readonly string[]; header?: string } = REFUSABLE[refusable];
-    for (const field of extension.fields) delete rest[field];
-    if (extension.header !== undefined) headers.delete(extension.header);
-  }
-  return { ...init, body: JSON.stringify(rest), headers };
-}
-
-/**
- * An error answer's text, to look for a refused field's name. A clone is
- * read, at most `MAX_REFUSAL_BYTES`, so the answer stays whole for the AI
- * SDK; the text is the provider's message, compared and dropped, never
- * logged. Undefined when it cannot be read.
- */
-async function refusalText(response: Response, signal: AbortSignal | undefined) {
-  const body = response.clone().body;
-  if (body === null) return undefined;
-  const bytes = await readBounded(body, MAX_REFUSAL_BYTES, signal).catch(() => undefined);
-  return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
-}
-
-/**
- * The configured upstream: any OpenAI-compatible provider's chat models.
- * Some providers refuse a field Ephemera sends (`REFUSABLE`): a call they
- * answer with a 400 or 422 naming it is sent once more without it, each
- * field at most once per call; an error that names none is returned as it
- * came. Once a call without the cache key or the stream usage request
- * answers, this upstream sends that one no more; the output cap goes again
- * with the next call, as its value is that call's.
- */
 export function createUpstream(
   config: Pick<AppConfig, "upstreamBaseUrl" | "upstreamApiKey" | "upstreamSessionCache"> &
-    Partial<Pick<AppConfig, "warmModel">>,
+    Partial<Pick<AppConfig, "warmModel" | "localModels" | "localHosts">>,
   fetch: UpstreamFetch,
   log: Logger,
 ) {
-  const off = { cache: false, streamUsage: false };
+  const url = new URL(config.upstreamBaseUrl);
   let nextWarmAt = 0;
   /** The configured upstream and nothing else: a redirect comes back as the 3xx it is (PRINCIPLES.md 2). */
   const ask = (input: string | URL | Request, init?: RequestInit) =>
     fetch(input, { ...init, redirect: "manual" });
-  async function send(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-    let request = init;
-    if (off.cache) {
-      const body = requestBody(init);
-      if (init !== undefined && body !== undefined && carries(body, "cache")) {
-        request = without(init, body, ["cache"]);
-      }
-    }
-    let response = await ask(input, request);
-    const dropped = new Set<Refusable>();
-    while (response.status === 400 || response.status === 422) {
-      const body = requestBody(request);
-      if (request === undefined || body === undefined) break;
-      const carried = REFUSABLES.filter((name) => !dropped.has(name) && carries(body, name));
-      if (carried.length === 0) break;
-      const text = await refusalText(response, init?.signal ?? undefined);
-      if (text === undefined) break;
-      const refused = carried.filter((name) =>
-        REFUSABLE[name].names.some((field) => text.includes(field)),
-      );
-      if (refused.length === 0) break;
-      for (const name of refused) dropped.add(name);
-      await response.body?.cancel().catch(() => {});
-      request = without(request, body, refused);
-      response = await ask(input, request);
-    }
-    if (response.ok) {
-      if (dropped.has("cache") && !off.cache) {
-        off.cache = true;
-        log.warn({ event: "upstream.cache_extensions_off" });
-      }
-      if (dropped.has("streamUsage") && !off.streamUsage) {
-        off.streamUsage = true;
-        log.warn({ event: "upstream.stream_usage_off" });
-      }
-    }
-    return response;
-  }
   const provider = createOpenAICompatible({
     name: UPSTREAM_PROVIDER,
     baseURL: config.upstreamBaseUrl,
     // None sends no Authorization header, for a local server that needs no key.
     ...(config.upstreamApiKey === undefined ? {} : { apiKey: config.upstreamApiKey }),
     includeUsage: true,
-    // The provider's own hook leaves the usage request out once the upstream refused it.
-    transformRequestBody: (body) => {
-      if (!off.streamUsage) return body;
-      const { stream_options: _usage, ...rest } = body;
-      return rest;
-    },
-    // Bun's fetch type adds `preconnect`; a no-op keeps the wrapper assignable in every runtime.
-    fetch: Object.assign(send, { preconnect: () => {} }),
+    ...compatibility(ask, log),
   });
   return {
+    /** Spend only after explicit refusal. Share across repairs of the same
+     * request, never between unrelated members of a batch. */
+    refusalBudget(model: string) {
+      let left = localTarget(url, model, config.localModels, config.localHosts) ? 5 : 0;
+      return () => left-- > 0;
+    },
     /** One synthetic completion per upstream every two minutes. No retries or chat settings. */
     async warm(model: string, signal: AbortSignal) {
       if (model !== config.warmModel || signal.aborted || Date.now() < nextWarmAt) return;
@@ -515,7 +422,10 @@ export function createUpstream(
       tag: string | null = DEFAULT_PROMPT_REASONING.tag,
       recording?: { recorder: CallRecorder; purpose: CallPurpose },
     ): Exclude<LanguageModel, string> {
-      const model = provider.chatModel(id);
+      const model = wrapLanguageModel({
+        model: provider.chatModel(id),
+        middleware: retryPolicy(url.port === "8317"),
+      });
       const reasoned =
         tag === null
           ? model

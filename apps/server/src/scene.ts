@@ -1,10 +1,4 @@
-import {
-  type ArtStreamEvent,
-  SCENE_METAPROMPTS,
-  savedCardKind,
-  scenePrompt,
-  sceneRequestSchema,
-} from "@ephemera/core";
+import { SCENE_METAPROMPTS, savedCardKind, scenePrompt, sceneRequestSchema } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import {
@@ -17,7 +11,6 @@ import {
 import type { CreatorDeps } from "./creator.ts";
 import { boundedBody, requestLifetime } from "./lifetime.ts";
 import { invalid, invalidRequest } from "./routes.ts";
-import { callRecorder } from "./usage.ts";
 import type { UserEnv } from "./user.ts";
 
 /*
@@ -52,20 +45,7 @@ export function createSceneApi(deps: SceneDeps) {
       const saved = c.var.user.stores.settings.get();
       const workflow = admittedWorkflow(deps.catalogFor(c), body.workflow, saved.comfyuiWorkflow);
       if (workflow === undefined) return invalidRequest(c);
-      return artEventStream(c, deps.stopping, { log, event: SCENE_ERROR }, (sendEvent, signal) => {
-        const recorder = callRecorder();
-        let reported = false;
-        // The prompt call's receipt rides on its end, or on the error that ends the run first.
-        const send = (event: ArtStreamEvent) => {
-          if (
-            !reported &&
-            (event.type === "error" ||
-              (event.type === "progress" && event.phase === "prompt" && event.value === event.max))
-          ) {
-            reported = true;
-            sendEvent({ ...event, accounting: recorder.snapshot() });
-          } else sendEvent(event);
-        };
+      return artEventStream(c, deps.stopping, { log, event: SCENE_ERROR }, (send, signal) => {
         return paint(deps, {
           event: "scene",
           model,
@@ -93,7 +73,8 @@ export function createSceneApi(deps: SceneDeps) {
               text: (portrait) => scenePrompt(source, portrait, workflow.family),
             };
           },
-          recording: { recorder, purpose: "scene.prompt" },
+          cacheKey: body.cacheKey,
+          ratio: c.var.user.calibration.get(model) ?? 1,
           send,
           signal,
         });

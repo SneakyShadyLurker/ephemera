@@ -1,4 +1,4 @@
-import { COMFYUI_BUSY, MODEL_BUSY, MODEL_SIGNED_OUT } from "@/lib/text";
+import { COMFYUI_BUSY, UPSTREAM_NOTE } from "@/lib/text";
 import type { ArtRun } from "./art-slice.ts";
 
 type ArtFailureCode = Extract<ArtRun, { status: "failed" }>["code"];
@@ -49,9 +49,12 @@ export function artFailureReason(code: ArtFailureCode, noun: ArtNoun = "portrait
     case "upstream":
       return "The model could not write the image prompt.";
     case "upstream_busy":
-      return MODEL_BUSY;
     case "upstream_signed_out":
-      return MODEL_SIGNED_OUT;
+    case "upstream_quota":
+    case "upstream_refused":
+      return UPSTREAM_NOTE[code];
+    case "too_large":
+      return "The image prompt source is too long for this model. Choose a model with a larger context window.";
     case "timeout":
       return words.timeout;
     case "not_configured":

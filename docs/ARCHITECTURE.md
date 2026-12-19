@@ -113,17 +113,21 @@ dependency ranges, `bun.lock` records their resolutions and
 
 ## Usage accounting
 
-Chat, scene, memory and cast report bounded provider-attempt receipts when
-available. Core shares the `callAccountingSchema` validator and
-`CallAccounting` type between server and browser. Middleware in
-`apps/server/src/usage.ts` records actual provider attempts, including SDK
-retries and helper repair calls, with purpose, model, status, duration,
-finish reason and numeric reported counters only. Narration carries a
-`data-usage` stream part; memory/chapter, opening and cast update/sheet
-responses carry `accounting`, and the scene art stream carries it on the
-prompt-complete control frame or the first error frame.
-Image generation is excluded. Shared sheet jobs and memory retries reuse
-their receipt ids so the tab can deduplicate them.
+The server and browser validate bounded receipts with `callAccountingSchema`.
+Middleware in `apps/server/src/usage.ts` records one row per model attempt,
+including SDK retries, refusal retries and helper repairs. Rows identify the
+purpose, model, status and finish reason. When available they include
+duration, time to first text, the requested and sent output caps, and
+reported input, cache read, cache write, output and reasoning tokens.
+`httpAttempts` counts HTTP sends within that attempt, including compatibility
+adjustments. A receipt with no calls means no model work was dispatched.
+
+Narration sends `data-usage`. Memory and cast responses carry `accounting`,
+as do terminal card, brainstorm and rework events. Cover and scene streams
+report the prompt call once, on prompt completion or the first error.
+Image generation is excluded. The image-card integration keeps accounting
+in the request only and sends no receipt. Shared sheet jobs and memory
+retries reuse receipt IDs so the tab can deduplicate them.
 
 The inspector's Usage section shows attempts for This request and totals by
 purpose for This session. `reportedUsage` uses raw numeric presence: omitted

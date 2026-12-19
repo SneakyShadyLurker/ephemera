@@ -136,6 +136,17 @@ const noCanary = (lines: string[]) => {
 };
 
 describe("cast keeper", () => {
+  it("requests sparse JSON and rejects a filtered keeper answer before validation", async () => {
+    const model = "gpt-5";
+    const { app, upstream, characterId, calls } = setup(
+      [{ ...answer(FAKE_KEEPER_CHANGES), finishReason: "content_filter" }],
+      { catalog: [catalogEntry(model)] },
+    );
+    const result = await postUpdate(app, update(characterId, { model }));
+    expect(await result.json()).toMatchObject({ error: "upstream_refused" });
+    expect(calls()).toBe(1);
+    expect(upstream.records[0]?.body).toMatchObject({ response_format: { type: "json_object" } });
+  });
   it("keeps a Scenario NPC when one discovery lacks its basis", async () => {
     const text = "Ilse Brandt sets a glass on the bar. Her cropped black hair catches the light.";
     const keeperAnswer = {
@@ -776,6 +787,14 @@ describe("cast sheets", () => {
       expect(stores.castSheets.get(characterId)?.entries).toHaveLength(2);
     });
 
+    it("never stores filtered output from an otherwise valid second answer", async () => {
+      const { app, characterId, calls } = group([
+        answer(one),
+        { ...answer(two), finishReason: "content_filter" },
+      ]);
+      expect(await namesOf(await postSheet(app, characterId))).toEqual(["Maren Holt"]);
+      expect(calls()).toBe(2);
+    });
     it("keeps the first answer when the second is unusable or says the same", async () => {
       const failed = group([answer(one), unusable]);
       expect(await namesOf(await postSheet(failed.app, failed.characterId))).toEqual([

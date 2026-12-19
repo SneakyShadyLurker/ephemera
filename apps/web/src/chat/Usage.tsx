@@ -5,11 +5,23 @@ import { ROW_CONTENT, rowLayout } from "@/components/ui/row-layout";
 import { cn } from "@/lib/cn";
 import { countOf, formatCount } from "@/lib/text";
 import { FIELD_LABEL } from "@/sheet/fields.ts";
-import { type LedgerCall, sumUsage, type UsageLedger, type UsageRequest } from "./usage.ts";
+import {
+  BREAK_LABELS,
+  type LedgerCall,
+  sumUsage,
+  type UsageLedger,
+  type UsageRequest,
+} from "./usage.ts";
 
 const PURPOSE: Record<CallPurpose, string> = {
   narration: "Narration",
   "scene.prompt": "Scene prompt",
+  "creator.card": "Card",
+  "creator.classify": "Idea classification",
+  "creator.brainstorm": "Brainstorm",
+  "creator.imageCard": "Card from image",
+  "creator.art": "Portrait prompt",
+  rework: "Rework",
   "cast.update": "Cast keeper",
   "cast.sheet": "Cast sheet",
   "memory.remember": "Memory",
@@ -48,6 +60,48 @@ const callStatus = ({ record, unknown }: LedgerCall): string => {
   return record.status === "completed" ? "" : record.status;
 };
 
+/** Fixed columns stay readable on narrow screens. Expand the per-attempt figures below them. */
+export function Attempts({ calls }: { calls: LedgerCall[] }) {
+  if (calls.length === 0) return null;
+  return (
+    <details className="min-w-0">
+      <summary className="cursor-pointer py-2 text-ink">Attempt details</summary>
+      <ol className="grid gap-2 wrap-anywhere">
+        {calls.map(({ record, unknown }, index) => (
+          <li key={record.id}>
+            <p className="text-ink">
+              {index + 1}. {PURPOSE[record.purpose]} · {record.model}
+            </p>
+            <p>
+              {record.status}
+              {record.finishReason ? ` (${record.finishReason})` : ""}
+              {unknown ? ", no receipt" : ""}
+            </p>
+            {!unknown && (
+              <>
+                <p>
+                  HTTP attempts {count(record.httpAttempts)} · First text{" "}
+                  {count(record.firstTextMs)} ms · Total {count(record.durationMs)} ms
+                </p>
+                <p>
+                  Output limit requested {count(record.requestedMaxTokens)} · Sent{" "}
+                  {count(record.sentMaxTokens)}
+                </p>
+                <p>
+                  Read {count(record.usage.inputTokens)} · Cache read{" "}
+                  {count(record.usage.cachedTokens)} · Cache write{" "}
+                  {count(record.usage.cacheWriteTokens)} · Wrote {count(record.usage.outputTokens)}{" "}
+                  · Reasoning {count(record.usage.reasoningTokens)}
+                </p>
+              </>
+            )}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 export function UsageSection({
   ledger,
   generation,
@@ -80,6 +134,25 @@ export function UsageSection({
         truncated={ledger.truncated}
         session
       />
+      {ledger.cacheBreaks && (
+        <details className="text-meta text-reed">
+          <summary className="cursor-pointer py-2">Prompt changes by source</summary>
+          <p>
+            First difference between consecutive prompts sent to the same model. Actual cache hits
+            depend on the provider.
+          </p>
+          <ul className="pt-1 tabular-nums">
+            {(Object.keys(BREAK_LABELS) as (keyof typeof BREAK_LABELS)[]).map((source) => {
+              const n = ledger.cacheBreaks?.[source];
+              return n === undefined ? null : (
+                <li key={source}>
+                  {BREAK_LABELS[source]} · {formatCount(n)}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
     </section>
   );
 }
@@ -129,7 +202,7 @@ export function UsageDisclosure({
       <Unfold show={open} id={panelId} keepMounted>
         <table
           aria-label={`${label} usage`}
-          className="w-full table-fixed text-left text-meta tabular-nums"
+          className="w-full table-fixed wrap-anywhere text-left text-meta tabular-nums"
         >
           <thead className="text-reed">
             <tr>
@@ -263,6 +336,7 @@ export function UsageDisclosure({
           </tfoot>
         </table>
         <div className="grid gap-1 pt-1 pb-3 text-meta text-reed">
+          {open && <Attempts calls={calls} />}
           {([sums.input, sums.cached, sums.output].some((field) => !field.complete) ||
             running.length > 0) && (
             <p>

@@ -1,5 +1,6 @@
 import { useStore } from "zustand";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
+import { trackedStream } from "@/tracked-stream";
 import { createCharacter } from "../characters/queries.ts";
 import { signIn } from "../signin/signin.ts";
 import { artSessionDeps } from "./art-session-deps.ts";
@@ -11,8 +12,8 @@ export { hasUnsavedCard, keeping } from "./store.ts";
 /** The tab's one creator session; it loads with the create screen. */
 export const creatorStore = createCreatorStore({
   ...artSessionDeps,
-  streamCard,
-  streamBrainstorm,
+  streamCard: trackedStream("creator.card", streamCard),
+  streamBrainstorm: trackedStream("creator.brainstorm", streamBrainstorm),
   // Keep goes through the existing create call.
   saveCard: createCharacter,
 });

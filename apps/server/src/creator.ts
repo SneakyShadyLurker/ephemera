@@ -34,12 +34,10 @@ import {
   creatorCardRequestSchema,
   creatorImageCardEventSchema,
   creatorKindSchema,
-  creatorOutputTokens,
   fitsNativeFile,
   type GeneratedCard,
   imageCardPrompt,
   incompleteForAutomaticKeep,
-  type ModelInfo,
   parseBrainstormAnswer,
   parseBrainstormKind,
   parseReworkAnswer,
@@ -72,10 +70,10 @@ import {
   userTurn,
 } from "./art.ts";
 import { type CatalogFor, runWorkflow } from "./comfyui/catalog.ts";
+import { creatorRoom } from "./creator-budget.ts";
 import { toPortrait, toVisionImage } from "./images.ts";
-import { boundedBody, requestLifetime } from "./lifetime.ts";
+import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
-import { promptRoom } from "./object-call.ts";
 import { IMAGE_CARD_PATH } from "./paths.ts";
 import type { Portrait } from "./persistence/store.ts";
 import { chosenPersona } from "./personas.ts";
@@ -98,7 +96,8 @@ import {
   streamLogging,
   waitOf,
 } from "./upstream.ts";
-import type { UserEnv } from "./user.ts";
+import { type CallRecorder, callRecorder } from "./usage.ts";
+import { perUserMap, type UserEnv } from "./user.ts";
 
 /*
  * AI card creation (PRINCIPLES.md 1). The owner's description, the card the
@@ -208,15 +207,16 @@ const REWORK_EVENTS: CallEvents = {
  * away) aborts `run`'s signal, as do the request's deadline and the process
  * stopping.
  */
-function eventStream<Event>(
+function eventStream<Event extends { type: string }>(
   c: StreamContext,
   schema: z.ZodType<Event>,
   stopping: AbortSignal | undefined,
   /** Where a run that throws is logged: the route's own error event, class only. */
   failure: { log: Logger; event: string },
-  run: (send: (event: Event) => void, signal: AbortSignal) => Promise<void>,
+  run: (send: (event: Event) => void, signal: AbortSignal, recorder: CallRecorder) => Promise<void>,
 ): Response {
   const { cancelled, signal } = streamSignal(c, stopping);
+  const recorder = callRecorder();
   /*
    * Runs send a typed error for every failure they expect, saving included;
    * only an event that fails its schema, or an unexpected throw such as a
@@ -229,7 +229,20 @@ function eventStream<Event>(
       cancelled,
       failure: { ...failure, code: "invalid_event" },
     },
-    (write) => run((event) => write(`${JSON.stringify(schema.parse(event))}\n`), signal),
+    (write) =>
+      run(
+        (event) => {
+          // Atelier consumes a separate, strict wire format with no receipts.
+          const terminal = event.type === "error" || event.type === "result";
+          const payload =
+            terminal && failure.event !== IMAGE_CARD_ERROR
+              ? { ...event, accounting: recorder.snapshot() }
+              : event;
+          write(`${JSON.stringify(schema.parse(payload))}\n`);
+        },
+        signal,
+        recorder,
+      ),
   );
 }
 
@@ -326,7 +339,8 @@ function cardCallEnd(
  * correction sent back, when that still fits the window.
  */
 async function writeCheckedCard<Checked extends { ok: boolean }>(options: {
-  write: (messages: ModelMessage[], attempt: 1 | 2) => Promise<CardCall>;
+  room: number;
+  write: (messages: ModelMessage[], attempt: 1 | 2, room: number) => Promise<CardCall>;
   /** Earlier turns sent before `user` in both attempts: a brainstorm's lists and what followed them. */
   history?: ModelMessage[];
   /** The request's user turn: the description, or an image and its text. */
@@ -335,19 +349,21 @@ async function writeCheckedCard<Checked extends { ok: boolean }>(options: {
   check: (answer: string) => Checked;
   /** The user turn after a rejected answer (core's `cardRetryPrompt`). */
   correction: (checked: Checked) => string;
-  /** Whether the request, the first answer and the correction fit the window. */
-  fits: (answer: string, correction: string) => boolean;
+  /** Recalculate space after adding the rejected answer and its correction. */
+  retryRoom: (answer: string, correction: string) => number | null;
   /** The retry is starting. */
   onRetry: (checked: Checked) => void;
 }): Promise<Ended | { end?: undefined; checked: Checked }> {
   const { write, user, signal, check, history = [] } = options;
-  const first = await write([...history, user], 1);
+  const first = await write([...history, user], 1, options.room);
   const firstEnd = cardCallEnd(first, signal);
   if (firstEnd !== undefined) return firstEnd;
   const checked = check(first.answer);
   if (checked.ok) return { checked };
   const correction = options.correction(checked);
-  if (!options.fits(first.answer, correction)) return { checked };
+  const room =
+    first.answer.trim() === "" ? options.room : options.retryRoom(first.answer, correction);
+  if (room === null) return { checked };
   // One more call in the same request: the answer and what it lacks go back to the model.
   // An empty answer (all of it reasoning, say) has nothing to correct, and an empty
   // assistant turn is one some backends refuse, so it is asked for again from the start.
@@ -362,6 +378,7 @@ async function writeCheckedCard<Checked extends { ok: boolean }>(options: {
           { role: "user", content: correction },
         ],
     2,
+    room,
   );
   const secondEnd = cardCallEnd(second, signal);
   if (secondEnd !== undefined) return secondEnd;
@@ -373,8 +390,68 @@ type ImageCardCheck =
   | { ok: true; card: GeneratedCard }
   | { ok: false; problems: CardProblem[]; empty: string[] };
 
+type ImageListener = (event: CreatorImageCardEvent) => void;
+interface ImageJob {
+  controller: AbortController;
+  listeners: Set<ImageListener>;
+  last?: CreatorImageCardEvent;
+  done: Promise<void>;
+}
+
+// A retried upload joins the same owner's in-flight keep. Each stream has its
+// own lifetime. Only the last disconnect cancels shared work early.
+// A later join cannot extend the original job's deadline.
+async function joinImageJob(
+  jobs: Map<string, ImageJob>,
+  id: string,
+  listener: ImageListener,
+  signal: AbortSignal,
+  timeout: AbortSignal,
+  run: (send: ImageListener, signal: AbortSignal) => Promise<void>,
+) {
+  if (signal.aborted) return listener({ type: "error", code: abortedCode(signal) });
+  let job = jobs.get(id);
+  if (!job || job.controller.signal.aborted) {
+    const current: ImageJob = {
+      controller: new AbortController(),
+      listeners: new Set(),
+      done: Promise.resolve(),
+    };
+    current.done = Promise.resolve()
+      .then(() =>
+        run(
+          (event) => {
+            current.last = event;
+            for (const send of current.listeners) send(event);
+          },
+          AbortSignal.any([current.controller.signal, timeout]),
+        ),
+      )
+      .finally(() => {
+        if (jobs.get(id) === current) jobs.delete(id);
+      });
+    job = current;
+    jobs.set(id, job);
+  }
+  job.listeners.add(listener);
+  try {
+    if (job.last) listener(job.last);
+    await untilAborted(job.done, signal);
+    if (signal.aborted && job.last?.type !== "error" && job.last?.type !== "result") {
+      listener({ type: "error", code: abortedCode(signal) });
+    }
+  } finally {
+    job.listeners.delete(listener);
+    if (job.listeners.size === 0 && signal.aborted) {
+      job.controller.abort(signal.reason);
+      await job.done;
+    }
+  }
+}
+
 export function createCreatorApi(deps: CreatorDeps) {
   const { log, catalog, upstream, comfyui } = deps;
+  const imageJobs = perUserMap<ImageJob>();
 
   /**
    * One streamed call, a card's, an image card's or a rework's, through a
@@ -386,8 +463,16 @@ export function createCreatorApi(deps: CreatorDeps) {
     model: string;
     instructions: string;
     messages: ModelMessage[];
-    /** The model's catalog entry, for its output limit (`creatorOutputTokens`). */
-    info: ModelInfo | undefined;
+    purpose:
+      | "creator.card"
+      | "creator.classify"
+      | "creator.brainstorm"
+      | "creator.imageCard"
+      | "rework";
+    recorder: CallRecorder;
+    room: number;
+    retryRefusal: () => boolean;
+    onReset?: () => void;
     /** The effort, narrowed to the model's (`effortSettings`); none sends the model default. */
     settings: CallSettings;
     /** The request's cache key, the same for its retry. */
@@ -403,49 +488,70 @@ export function createCreatorApi(deps: CreatorDeps) {
     onReasoning?: () => void;
   }): Promise<CardCall> {
     const { model, attempt, signal } = options;
-    // Ends this call alone, at once, when the stream reports an error.
-    const call = new AbortController();
-    let failed = false;
-    const logging = streamLogging(log, options.events, {
-      model,
-      ...(attempt === undefined ? {} : { attempt }),
-    });
-    const result = streamText({
-      model: upstream.model(model),
-      instructions: options.instructions,
-      messages: options.messages,
-      maxOutputTokens: creatorOutputTokens(options.info),
-      ...upstream.settings(options.settings, options.cacheKey),
-      // Ends upstream work, retries' waits included, when the client disconnects or the
-      // lifetime bound passes.
-      abortSignal: AbortSignal.any([signal, call.signal]),
-      ...logging.callbacks,
-      onError: (event) => {
-        failed = true;
-        logging.callbacks.onError(event);
-      },
-    });
-    let answer = "";
-    let finish: FinishReason | undefined;
-    try {
-      for await (const part of result.stream) {
-        if (part.type === "text-delta" && part.text !== "") {
-          answer += part.text;
-          options.onText?.(part.text);
-        } else if (part.type === "reasoning-delta") {
-          options.onReasoning?.();
-        } else if (part.type === "finish") {
-          finish = part.finishReason;
-        } else if (part.type === "error") {
+    while (!signal.aborted) {
+      // Ends this call alone, at once, when the stream reports an error.
+      const call = new AbortController();
+      let failed = false;
+      const logging = streamLogging(log, options.events, {
+        model,
+        ...(attempt === undefined ? {} : { attempt }),
+      });
+      const result = streamText({
+        model: upstream.model(model, undefined, {
+          recorder: options.recorder,
+          purpose: options.purpose,
+        }),
+        instructions: options.instructions,
+        messages: options.messages,
+        maxOutputTokens: options.room,
+        ...upstream.settings(options.settings, options.cacheKey),
+        // Ends upstream work, retries' waits included, when the client disconnects or the
+        // lifetime bound passes.
+        abortSignal: AbortSignal.any([signal, call.signal]),
+        ...logging.callbacks,
+        onError: (event) => {
           failed = true;
-          call.abort();
-          break;
+          logging.callbacks.onError(event);
+        },
+      });
+      let answer = "";
+      let finish: FinishReason | undefined;
+      try {
+        for await (const part of result.stream) {
+          if (part.type === "text-delta" && part.text !== "") {
+            answer += part.text;
+            options.onText?.(part.text);
+          } else if (part.type === "reasoning-delta") {
+            options.onReasoning?.();
+          } else if (part.type === "finish") {
+            finish = part.finishReason;
+          } else if (part.type === "error") {
+            logging.callbacks.onError(part);
+            failed = true;
+            call.abort();
+            break;
+          }
         }
+      } catch (error) {
+        failed = true;
+        logging.callbacks.onError({ error });
       }
-    } catch {
-      failed = true;
+      const failure = logging.failure();
+      if (!signal.aborted && (finish === "content-filter" || failure?.refused)) {
+        if (options.retryRefusal()) {
+          options.onReset?.();
+          continue;
+        }
+        return { answer: "", failed: false, failure, finish: "content-filter" };
+      }
+      return {
+        answer,
+        failed: failed || signal.aborted || (finish !== "stop" && finish !== "length"),
+        failure,
+        finish,
+      };
     }
-    return { answer, failed: failed || signal.aborted, failure: logging.failure(), finish };
+    return { answer: "", failed: true, failure: undefined, finish: undefined };
   }
 
   return new Hono<UserEnv>()
@@ -455,7 +561,14 @@ export function createCreatorApi(deps: CreatorDeps) {
       boundedBody(MAX_CREATOR_BODY_BYTES),
       zValidator("json", creatorCardRequestSchema, invalid),
       (c) => {
-        const { kind, description, model, reasoning, personaId } = c.req.valid("json");
+        const {
+          kind,
+          description,
+          model,
+          reasoning,
+          personaId,
+          cacheKey: groupKey,
+        } = c.req.valid("json");
         // A persona deleted since it was chosen leaves {{user}} to the description, as in chat.
         const prompt = cardPrompt(
           description,
@@ -470,33 +583,38 @@ export function createCreatorApi(deps: CreatorDeps) {
           creatorCardEventSchema,
           deps.stopping,
           { log, event: CARD_ERROR },
-          async (send, signal) => {
+          async (send, signal, recorder) => {
             // An unknown window does not refuse: the catalog reports none for some models.
             const resolved = await resolveModel(catalog, model, settings.get(), signal);
             if (resolved === null) return send({ type: "error", code: abortedCode(signal) });
-            const { window } = resolved;
-            // One cache key for the request's calls, its retry included.
-            const cacheKey = requestCacheKey();
-            const fits = (...retry: string[]) =>
-              window === null ||
-              promptRoom(window.tokens, calibration.get(model) ?? 1, [
+            const cacheKey = groupKey ?? requestCacheKey();
+            const retryRefusal = upstream.refusalBudget(model);
+            const available = (...retry: string[]) =>
+              creatorRoom("card", resolved, calibration.get(model) ?? 1, [
                 instructions,
                 prompt,
                 ...retry,
-              ]) !== null;
-            if (!fits()) {
+              ]);
+            const room = available();
+            if (room === null) {
               log.warn({ event: CARD_ERROR, model, errorClass: "PromptTooLarge" });
               return send({ type: "error", code: "too_large" });
             }
 
             const onReasoning = thinkingThrottle(send);
             const run = await writeCheckedCard({
-              write: (messages, attempt) =>
+              room,
+              retryRoom: available,
+              write: (messages, attempt, remaining) =>
                 writeCard({
                   model,
                   instructions,
                   messages,
-                  info: resolved.info,
+                  purpose: "creator.card",
+                  recorder,
+                  room: remaining,
+                  retryRefusal,
+                  onReset: () => send({ type: "reset" }),
                   // The effort as the model offers it, whatever the tab's catalog said.
                   settings: effortSettings(resolved.info, reasoning),
                   cacheKey,
@@ -510,8 +628,6 @@ export function createCreatorApi(deps: CreatorDeps) {
               signal,
               check: (answer) => validateCardAnswer(kind, answer),
               correction: (checked) => (checked.ok ? "" : cardRetryPrompt(checked.problems)),
-              // The retry carries the first answer back: it runs only when that still fits the window.
-              fits: (answer, correction) => fits(answer, correction),
               onRetry: (checked) => {
                 if (!checked.ok) send({ type: "retry", problems: checked.problems });
               },
@@ -552,19 +668,16 @@ export function createCreatorApi(deps: CreatorDeps) {
           creatorBrainstormEventSchema,
           deps.stopping,
           { log, event: BRAINSTORM_ERROR },
-          async (send, signal) => {
+          async (send, signal, recorder) => {
             // An unknown window does not refuse, as for a card: Describe shares the model picker.
             const resolved = await resolveModel(catalog, model, settings.get(), signal);
             if (resolved === null) {
               return send({ type: "error", code: abortedCode(signal) });
             }
-            const { window, info } = resolved;
-            // One cache key for the request's calls: the classifier, the list and its retry.
-            const cacheKey = requestCacheKey();
+            const { info } = resolved;
+            const cacheKey = request.cacheKey ?? requestCacheKey();
             const callSettings = effortSettings(info, reasoning);
-            const fits = (texts: string[]) =>
-              window === null ||
-              promptRoom(window.tokens, calibration.get(model) ?? 1, texts) !== null;
+            const ratio = calibration.get(model) ?? 1;
             const tooLarge = () => {
               log.warn({ event: BRAINSTORM_ERROR, model, errorClass: "PromptTooLarge" });
               send({ type: "error", code: "too_large" });
@@ -573,12 +686,19 @@ export function createCreatorApi(deps: CreatorDeps) {
             // A first round reads the request as one of the three kinds; later ones name it.
             let kind = request.kind;
             if (kind === undefined) {
-              if (!fits([BRAINSTORM_CLASSIFY_PROMPT, description])) return tooLarge();
+              const room = creatorRoom("classify", resolved, ratio, [
+                BRAINSTORM_CLASSIFY_PROMPT,
+                description,
+              ]);
+              if (room === null) return tooLarge();
               const call = await writeCard({
                 model,
                 instructions: BRAINSTORM_CLASSIFY_PROMPT,
                 messages: [{ role: "user", content: description }],
-                info,
+                purpose: "creator.classify",
+                recorder,
+                room,
+                retryRefusal: upstream.refusalBudget(model),
                 settings: callSettings,
                 cacheKey,
                 signal,
@@ -597,7 +717,11 @@ export function createCreatorApi(deps: CreatorDeps) {
             const instructions = BRAINSTORM_PROMPTS[kind];
             const turns = brainstormMessages(description, rounds, kind);
             const texts = [instructions, ...turns.map((turn) => turn.content)];
-            if (!fits(texts)) return tooLarge();
+            const available = (...retry: string[]) =>
+              creatorRoom("brainstorm", resolved, ratio, [...texts, ...retry]);
+            const room = available();
+            if (room === null) return tooLarge();
+            const retryRefusal = upstream.refusalBudget(model);
             const history: ModelMessage[] = turns.slice(0, -1);
             // The last turn is always the player's: the request, or what followed the last list.
             const user: ModelMessage = {
@@ -622,14 +746,23 @@ export function createCreatorApi(deps: CreatorDeps) {
             };
             const onReasoning = thinkingThrottle(send);
             const run = await writeCheckedCard({
-              write: (messages, current) => {
+              room,
+              retryRoom: available,
+              write: (messages, current, remaining) => {
                 reader = brainstormReader();
                 attempt = current;
                 return writeCard({
                   model,
                   instructions,
                   messages,
-                  info,
+                  purpose: "creator.brainstorm",
+                  recorder,
+                  room: remaining,
+                  retryRefusal,
+                  onReset: () => {
+                    reader = brainstormReader();
+                    send({ type: "reset" });
+                  },
                   settings: callSettings,
                   cacheKey,
                   signal,
@@ -650,8 +783,6 @@ export function createCreatorApi(deps: CreatorDeps) {
                 return checked;
               },
               correction: (checked) => brainstormRetryPrompt(checked.options.length),
-              // The retry carries the first answer back: it runs only when that still fits the window.
-              fits: (answer, correction) => fits([...texts, answer, correction]),
               onRetry: () => send({ type: "retry" }),
             });
             if (run.end !== undefined) {
@@ -678,7 +809,18 @@ export function createCreatorApi(deps: CreatorDeps) {
         // The requester's own instance: a kept character, and the retry that finds it, stay theirs.
         const { user } = c.var;
         const { characters, settings } = user.stores;
-        // A replayed id (a retry after a lost result) names the kept character, with no image or model work.
+        // A prior keep may finish either before this attempt or while its upload decodes.
+        const replay = async (send: ImageListener, name: string) => {
+          // An earlier save whose flush failed is made durable before its result is named.
+          try {
+            await user.flushIfDirty();
+          } catch (error) {
+            log.error({ event: IMAGE_CARD_ERROR, errorClass: errorClass(error) });
+            send({ type: "error", code: "save_failed" });
+            return;
+          }
+          send({ type: "result", id, name });
+        };
         const kept = characters.get(id);
         if (kept !== undefined) {
           return eventStream<CreatorImageCardEvent>(
@@ -686,17 +828,7 @@ export function createCreatorApi(deps: CreatorDeps) {
             creatorImageCardEventSchema,
             deps.stopping,
             { log, event: IMAGE_CARD_ERROR },
-            async (send) => {
-              // An earlier save whose flush failed is made durable before its result is named.
-              try {
-                await user.flushIfDirty();
-              } catch (error) {
-                log.error({ event: IMAGE_CARD_ERROR, errorClass: errorClass(error) });
-                send({ type: "error", code: "save_failed" });
-                return;
-              }
-              send({ type: "result", id, name: kept.card.name });
-            },
+            (send) => replay(send, kept.card.name),
           );
         }
         let portrait: Portrait;
@@ -717,119 +849,147 @@ export function createCreatorApi(deps: CreatorDeps) {
           creatorImageCardEventSchema,
           deps.stopping,
           { log, event: IMAGE_CARD_ERROR },
-          async (send, signal) => {
-            const stopped = () => send({ type: "error", code: abortedCode(signal) });
-            const refuse = (
-              code: CreatorImageCardErrorCode,
-              errorClass: string,
-              model?: string,
-            ) => {
-              log.warn({
-                event: IMAGE_CARD_ERROR,
-                ...(model === undefined ? {} : { model }),
-                errorClass,
-              });
-              send({ type: "error", code });
-            };
+          async (listener, caller, recorder) => {
             try {
-              const saved = settings.get();
-              const { model } = saved;
-              if (model === null) return refuse("no_model", "NoModel");
-              const resolved = await resolveModel(catalog, model, saved, signal);
-              if (resolved === null) return stopped();
-              // A catalog silent on images proceeds with the image, as rework does.
-              if (resolved.info?.images === false) {
-                return refuse("text_only_model", "TextOnlyModel", model);
-              }
-              const { window } = resolved;
-              if (window === null) {
-                return refuse("context_window_unknown", "ContextWindowUnknown", model);
-              }
-              const fits = (...retry: string[]) =>
-                promptRoom(
-                  window.tokens,
-                  user.calibration.get(model) ?? 1,
-                  [CARD_SYSTEM_PROMPTS[kind], text, ...retry],
-                  REWORK_LIMITS.portraitTokens,
-                ) !== null;
-              if (!fits()) return refuse("too_large", "PromptTooLarge", model);
+              await joinImageJob(
+                imageJobs(user),
+                id,
+                listener,
+                caller,
+                c.get("requestTimeout"),
+                async (send, signal) => {
+                  const stopped = () => send({ type: "error", code: abortedCode(signal) });
+                  const refuse = (
+                    code: CreatorImageCardErrorCode,
+                    errorClass: string,
+                    model?: string,
+                  ) => {
+                    log.warn({
+                      event: IMAGE_CARD_ERROR,
+                      ...(model === undefined ? {} : { model }),
+                      errorClass,
+                    });
+                    send({ type: "error", code });
+                  };
+                  try {
+                    const savedCard = characters.get(id);
+                    if (savedCard !== undefined) return replay(send, savedCard.card.name);
+                    const saved = settings.get();
+                    const { model } = saved;
+                    if (model === null) return refuse("no_model", "NoModel");
+                    const resolved = await resolveModel(catalog, model, saved, signal);
+                    if (resolved === null) return stopped();
+                    // A catalog silent on images proceeds with the image, as rework does.
+                    if (resolved.info?.images === false) {
+                      return refuse("text_only_model", "TextOnlyModel", model);
+                    }
+                    const { window } = resolved;
+                    if (window === null) {
+                      return refuse("context_window_unknown", "ContextWindowUnknown", model);
+                    }
+                    const available = (...retry: string[]) =>
+                      creatorRoom(
+                        "card",
+                        resolved,
+                        user.calibration.get(model) ?? 1,
+                        [CARD_SYSTEM_PROMPTS[kind], text, ...retry],
+                        REWORK_LIMITS.portraitTokens,
+                      );
+                    const room = available();
+                    if (room === null) return refuse("too_large", "PromptTooLarge", model);
+                    const retryRefusal = upstream.refusalBudget(model);
 
-              send({ type: "status", phase: "writing" });
-              const cacheKey = requestCacheKey();
-              const run = await writeCheckedCard<ImageCardCheck>({
-                write: (messages, attempt) =>
-                  // No effort, and no text to the caller: the model writes at its default.
-                  writeCard({
-                    model,
-                    instructions: CARD_SYSTEM_PROMPTS[kind],
-                    messages,
-                    info: resolved.info,
-                    settings: {},
-                    cacheKey,
-                    signal,
-                    attempt,
-                    events: IMAGE_CARD_EVENTS,
-                  }),
-                // The vision copy of the stored portrait, as rework sends it.
-                user: userTurn(text, vision),
-                signal,
-                check: (answer) => {
-                  const checked = validateCardAnswer(kind, answer);
-                  if (!checked.ok) return { ok: false, problems: checked.problems, empty: [] };
-                  const empty = incompleteForAutomaticKeep(kind, checked.card, checked.blocks);
-                  return empty.length === 0
-                    ? { ok: true, card: checked.card }
-                    : { ok: false, problems: [], empty };
+                    send({ type: "status", phase: "writing" });
+                    const cacheKey = requestCacheKey();
+                    const run = await writeCheckedCard<ImageCardCheck>({
+                      room,
+                      retryRoom: available,
+                      write: (messages, attempt, remaining) =>
+                        // No effort, and no text to the caller: the model writes at its default.
+                        writeCard({
+                          model,
+                          instructions: CARD_SYSTEM_PROMPTS[kind],
+                          messages,
+                          purpose: "creator.imageCard",
+                          recorder,
+                          room: remaining,
+                          retryRefusal,
+                          settings: {},
+                          cacheKey,
+                          signal,
+                          attempt,
+                          events: IMAGE_CARD_EVENTS,
+                        }),
+                      // The vision copy of the stored portrait, as rework sends it.
+                      user: userTurn(text, vision),
+                      signal,
+                      check: (answer) => {
+                        const checked = validateCardAnswer(kind, answer);
+                        if (!checked.ok)
+                          return { ok: false, problems: checked.problems, empty: [] };
+                        const empty = incompleteForAutomaticKeep(
+                          kind,
+                          checked.card,
+                          checked.blocks,
+                        );
+                        return empty.length === 0
+                          ? { ok: true, card: checked.card }
+                          : { ok: false, problems: [], empty };
+                      },
+                      correction: (checked) =>
+                        checked.ok ? "" : cardRetryPrompt(checked.problems, checked.empty),
+                      onRetry: () => {
+                        log.warn({ event: IMAGE_CARD_ERROR, model, errorClass: "UnusableAnswer" });
+                        send({ type: "status", phase: "rewriting" });
+                      },
+                    });
+                    /*
+                     * The caller's codes: a filtered answer is a refusal, which ends as a
+                     * failed call does; a cut one is an unusable card, never retried.
+                     */
+                    if (run.end === "filtered" || run.end === "upstream_refused")
+                      return refuse("upstream", "ContentFiltered", model);
+                    if (run.end === "upstream_quota")
+                      return refuse("upstream", "QuotaExceeded", model);
+                    if (run.end === "cut") return refuse("invalid_card", "AnswerCut", model);
+                    if (run.end !== undefined) {
+                      return send({ type: "error", code: run.end, ...waitOf(run) });
+                    }
+                    if (!run.checked.ok) return refuse("invalid_card", "UnusableAnswers", model);
+                    send({ type: "status", phase: "saving" });
+                    const fields = toSheetFields(kind, run.checked.card);
+                    const card = applySheetPatch(blankCard(fields.name), fields);
+                    if (!fitsNativeFile("ephemera.character", card))
+                      return refuse("invalid_card", "CardTooLarge", model);
+                    if (signal.aborted) return stopped();
+                    let name: string;
+                    try {
+                      // The click in Atelier is the user's Keep: the card and its portrait become character data.
+                      characters.create(card, portrait, id);
+                      // A concurrent first request with this id may have saved first: name what exists, not this draft.
+                      const stored = characters.get(id);
+                      if (stored === undefined) throw new Error("character_missing");
+                      name = stored.card.name;
+                      // The result is relied on as kept: the encrypted file holds it before the result is sent.
+                      await user.flushIfDirty();
+                    } catch (error) {
+                      // Also when the create committed and only the read-back or the flush failed.
+                      log.error({
+                        event: IMAGE_CARD_ERROR,
+                        model,
+                        errorClass: errorClass(error),
+                      });
+                      send({ type: "error", code: "save_failed" });
+                      return;
+                    }
+                    send({ type: "result", id, name });
+                  } catch (error) {
+                    // Any other fault, such as a failed settings read: one typed error, logged by class.
+                    log.error({ event: IMAGE_CARD_ERROR, errorClass: errorClass(error) });
+                    send({ type: "error", code: "internal" });
+                  }
                 },
-                correction: (checked) =>
-                  checked.ok ? "" : cardRetryPrompt(checked.problems, checked.empty),
-                fits: (answer, correction) => fits(answer, correction),
-                onRetry: () => {
-                  log.warn({ event: IMAGE_CARD_ERROR, model, errorClass: "UnusableAnswer" });
-                  send({ type: "status", phase: "rewriting" });
-                },
-              });
-              /*
-               * The caller's codes: a filtered answer is a refusal, which ends as a
-               * failed call does; a cut one is an unusable card, never retried.
-               */
-              if (run.end === "filtered") return refuse("upstream", "ContentFiltered", model);
-              if (run.end === "cut") return refuse("invalid_card", "AnswerCut", model);
-              if (run.end !== undefined) {
-                return send({ type: "error", code: run.end, ...waitOf(run) });
-              }
-              if (!run.checked.ok) return refuse("invalid_card", "UnusableAnswers", model);
-              send({ type: "status", phase: "saving" });
-              const fields = toSheetFields(kind, run.checked.card);
-              const card = applySheetPatch(blankCard(fields.name), fields);
-              if (!fitsNativeFile("ephemera.character", card))
-                return refuse("invalid_card", "CardTooLarge", model);
-              if (signal.aborted) return stopped();
-              let name: string;
-              try {
-                // The click in Atelier is the user's Keep: the card and its portrait become character data.
-                characters.create(card, portrait, id);
-                // A concurrent first request with this id may have saved first: name what exists, not this draft.
-                const stored = characters.get(id);
-                if (stored === undefined) throw new Error("character_missing");
-                name = stored.card.name;
-                // The result is relied on as kept: the encrypted file holds it before the result is sent.
-                await user.flushIfDirty();
-              } catch (error) {
-                // Also when the create committed and only the read-back or the flush failed.
-                log.error({
-                  event: IMAGE_CARD_ERROR,
-                  model,
-                  errorClass: errorClass(error),
-                });
-                send({ type: "error", code: "save_failed" });
-                return;
-              }
-              send({ type: "result", id, name });
-            } catch (error) {
-              // Any other fault, such as a failed settings read: one typed error, logged by class.
-              log.error({ event: IMAGE_CARD_ERROR, errorClass: errorClass(error) });
-              send({ type: "error", code: "internal" });
+              );
             } finally {
               release();
             }
@@ -853,7 +1013,7 @@ export function createCreatorApi(deps: CreatorDeps) {
           reworkEventSchema,
           deps.stopping,
           { log, event: REWORK_ERROR },
-          async (send, signal) => {
+          async (send, signal, recorder) => {
             const refuse = (code: "not_found" | "context_window_unknown" | "too_large") => {
               const errorClass = {
                 not_found: "CharacterNotFound",
@@ -890,8 +1050,9 @@ export function createCreatorApi(deps: CreatorDeps) {
             const instructions = request.precise
               ? REWORK_PRECISE_SYSTEM_PROMPT
               : REWORK_SYSTEM_PROMPT;
-            const room = promptRoom(
-              window.tokens,
+            const room = creatorRoom(
+              "rework",
+              resolved,
               calibration.get(model) ?? 1,
               [instructions, text],
               portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens,
@@ -903,14 +1064,20 @@ export function createCreatorApi(deps: CreatorDeps) {
               model,
               instructions,
               messages: [userTurn(text, portrait)],
-              info: resolved.info,
+              purpose: "rework",
+              recorder,
+              room,
+              retryRefusal: upstream.refusalBudget(model),
+              onReset: () => send({ type: "reset" }),
               settings: effortSettings(resolved.info, request.reasoning),
-              cacheKey: requestCacheKey(),
+              cacheKey: request.cacheKey ?? requestCacheKey(),
               signal,
               events: REWORK_EVENTS,
               onText: (text) => send({ type: "delta", text }),
             });
             if (call.failed) return send({ type: "error", ...failedCode(call.failure, signal) });
+            if (call.finish === "content-filter")
+              return send({ type: "error", code: "upstream_refused" });
             /** The model hit its output ceiling, even between two change blocks. */
             const cut = call.finish === "length";
             const { answer } = call;
@@ -942,6 +1109,8 @@ export function createCreatorApi(deps: CreatorDeps) {
         return artEventStream(c, deps.stopping, { log, event: ART_ERROR }, (send, signal) =>
           paint(deps, {
             event: "creator.art",
+            cacheKey: body.cacheKey,
+            ratio: c.var.user.calibration.get(model) ?? 1,
             model,
             reasoning,
             settings: saved,

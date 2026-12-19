@@ -489,7 +489,7 @@ export function createMemoryApi(deps: MemoryDeps) {
             notebook: notebook.notebook,
             members: merged,
           }),
-        (chapterInput) => roomFor(call, [chapterSystem, chapterInput]),
+        (chapterInput) => roomFor(call, [chapterSystem, chapterInput], "memory.chapter"),
       );
       if (fitted === null) {
         log.warn({ event: "memory.chapter", model, errorClass: "prompt_too_long" });
@@ -608,7 +608,7 @@ export function createMemoryApi(deps: MemoryDeps) {
       // The newest of the story that fit, in story order, as a new chat is told them.
       episodes: storyBefore(book, call.window),
     });
-    const room = roomFor(call, [instructions, message]);
+    const room = roomFor(call, [instructions, message], "memory.opening");
     if (room === null) return { ok: false, error: "prompt_too_long" };
     const recorder = callRecorder();
     const work = async (): Promise<OpeningResponse | OpeningRefused> => {

@@ -65,7 +65,7 @@ import type {
   UserMessage,
 } from "./store.ts";
 import type { PartialReplyFinishReason, PreviewResult } from "./transport.ts";
-import type { UsageHandle } from "./usage.ts";
+import { countCacheBreak, type UsageHandle } from "./usage.ts";
 
 /*
  * The chat's generations (PRINCIPLES.md 1): the one run every reply,
@@ -549,12 +549,14 @@ export function createGenerationSlice(
           // The next timed state commits with the prompt, whatever becomes of the
           // reply: the next request drops effects of a chat that did not advance.
           set({
+            usage: countCacheBreak(get().usage, get().lastSent?.prompt, update.prompt),
             lastSent: {
               generation,
               prompt: update.prompt,
               sentAt: Date.now(),
               inputTokens: null,
               cachedTokens: null,
+              cacheWriteTokens: null,
               outputTokens: null,
               reasoningTokens: null,
               speakers: speakers.slice(folded),
@@ -572,6 +574,7 @@ export function createGenerationSlice(
           const usage = {
             inputTokens,
             cachedTokens: update.cachedTokens ?? null,
+            cacheWriteTokens: update.cacheWriteTokens ?? null,
             outputTokens: update.outputTokens ?? null,
             reasoningTokens: update.reasoningTokens ?? null,
           };
@@ -594,7 +597,10 @@ export function createGenerationSlice(
       const code = refused ? (error as { code?: RefusalCode }).code : undefined;
       if (!isSignedOut(error) && !refused)
         unknownUsage = controller.signal.aborted ? "aborted" : "failed";
-      const upstream = (error as { upstream?: UpstreamFailure }).upstream;
+      const { upstream, retryAfterS } = error as {
+        upstream?: UpstreamFailure;
+        retryAfterS?: number;
+      };
       if (current() && !arrived && isSignedOut(error) && !controller.signal.aborted) {
         target.wait();
         set({ pending: target.pending });
@@ -612,6 +618,7 @@ export function createGenerationSlice(
           ...(code === undefined ? {} : { refusal: code }),
           ...(upstream === undefined || controller.signal.aborted ? {} : { upstream }),
           ...(failure === undefined ? {} : { failure }),
+          ...(retryAfterS === undefined || controller.signal.aborted ? {} : { retryAfterS }),
         });
       }
     } finally {
@@ -632,6 +639,22 @@ export function createGenerationSlice(
           void rememberSpan(false, undefined, 2, generation);
       }
     }
+  };
+
+  // A failed attempt can add a notice to the old reply, but cannot change its
+  // content, finish reason, macro eligibility, timing or cast identity.
+  const restored = (
+    { failedUpstream: _prior, retryAfterS: _wait, ...before }: Reply,
+    failed: "replace" | "continue",
+    { finishReason, upstream, retryAfterS }: Parameters<Target["end"]>[0],
+  ): Reply => {
+    const cause = finishReason === "content-filter" ? "upstream_refused" : upstream;
+    return {
+      ...before,
+      failed,
+      ...(cause === undefined ? {} : { failedUpstream: cause }),
+      ...(retryAfterS === undefined ? {} : { retryAfterS }),
+    };
   };
 
   /**
@@ -663,42 +686,43 @@ export function createGenerationSlice(
     });
     let thinkingFrom: number | null = null;
     let thought = false;
-    const started = now();
+    let started = now();
     let wrote = false;
     // The text as the model writes it; its macros are filled once, when it ends.
     let raw = "";
     let sent: InspectedPrompt | undefined;
     /** The reply's end: status and macros filled once; a failed Replace puts the old one back. */
-    const endReply = ({
-      status,
-      refusal,
-      upstream,
-      failure,
-      finishReason,
-    }: Parameters<Target["end"]>[0]) => {
-      if (status === "failed" && replaced !== undefined) {
+    const endReply = (outcome: Parameters<Target["end"]>[0]) => {
+      const { status, refusal, upstream, failure, finishReason, retryAfterS } = outcome;
+      const filtered = finishReason === "content-filter" || upstream === "upstream_refused";
+      if (replaced !== undefined && (status === "failed" || filtered || raw.trim() === "")) {
         const previous = replaced;
         patchMessage(messageId, (message) =>
           message.role === "assistant"
             ? {
                 ...message,
                 replies: message.replies.map((other) =>
-                  other.id === reply.id ? { ...previous, failed: "replace" } : other,
+                  other.id === reply.id
+                    ? status === "stopped"
+                      ? previous
+                      : restored(previous, "replace", outcome)
+                    : other,
                 ),
               }
             : message,
         );
-        return;
+        return false;
       }
       const patch: Partial<Reply> = {
         status,
+        ...(retryAfterS === undefined ? {} : { retryAfterS }),
         ...(refusal === undefined ? {} : { refusal }),
         ...(upstream === undefined ? {} : { upstream }),
         ...(failure === undefined ? {} : { failure }),
         ...(finishReason === undefined ? {} : { finishReason }),
       };
       if (thinkingFrom !== null && !thought) patch.thoughtMs = now() - thinkingFrom;
-      if (status !== "failed" && subject !== null && raw !== "") {
+      if (status !== "failed" && !filtered && subject !== null && raw !== "") {
         const filled = fill(raw, sentWith(subject, sent), before, type);
         if (filled === null) {
           // Past the macro limits: kept as the model wrote it and sent as shown from now
@@ -709,20 +733,28 @@ export function createGenerationSlice(
             text: raw,
           }));
           set({ macroNotice: "output" });
-          return;
+          return true;
         }
         patch.text = filled.content;
         if (filled.content !== raw) patch.rawText = raw;
         commitMacros(filled.macroState);
       }
       patchReply(messageId, reply.id, patch);
+      return true;
     };
     return run(
       "reply",
       type,
       before,
       {
-        update: ({ text, reasoning = "" }, prompt) => {
+        update: ({ text, reasoning = "", reset }, prompt) => {
+          if (reset) {
+            thinkingFrom = null;
+            thought = false;
+            wrote = false;
+            started = now();
+            changeReply(messageId, reply.id, () => reply);
+          }
           raw = text;
           sent = prompt;
           if (reasoning !== "" && thinkingFrom === null) thinkingFrom = now();
@@ -742,9 +774,8 @@ export function createGenerationSlice(
           patchReply(messageId, reply.id, patch);
         },
         end: (outcome) => {
-          endReply(outcome);
-          // The alternate replaced goes with its snapshot; a failed Replace put both back.
-          if (outcome.status !== "failed" && replaced !== undefined) cast.take([replaced.id]);
+          if (!endReply(outcome)) return;
+          if (replaced !== undefined) cast.take([replaced.id]);
           if (outcome.status === "complete" && outcome.finishReason === undefined)
             cast.replied(messageId);
         },
@@ -785,10 +816,15 @@ export function createGenerationSlice(
     if (locked(state.messages.length - 1)) return;
     if (selection().model === null) return;
     const before = shownReply(message);
-    if (before.text === "" || before.status === "failed") return;
+    if (
+      before.text === "" ||
+      before.status === "failed" ||
+      before.finishReason === "content-filter"
+    )
+      return;
     const replyId = before.id;
     endEditOf(message.id);
-    const { failed: _failed, ...rest } = before;
+    const { failed: _failed, failedUpstream: _prior, retryAfterS: _wait, ...rest } = before;
     const { finishReason: _finishReason, ...continuing } = rest;
     // The model continues the reply as it is sent: a generated one as the model wrote it,
     // an edited one as shown. Only what it adds is filled, once.
@@ -804,23 +840,27 @@ export function createGenerationSlice(
       castVersion: (before.castVersion ?? 0) + 1,
     }));
     /** The continued reply's end; a failed Continue puts the reply back as it was. */
-    const endContinue = ({ status, finishReason }: Parameters<Target["end"]>[0]) => {
-      // The reply as it was before, with its raw text and what of it is filled again.
-      if (status === "failed") {
-        changeReply(message.id, replyId, () => ({ ...rest, failed: "continue" }));
-        return;
+    const endContinue = (outcome: Parameters<Target["end"]>[0]) => {
+      const { status, finishReason } = outcome;
+      if (status === "failed" || finishReason === "content-filter") {
+        changeReply(message.id, replyId, () => restored(before, "continue", outcome));
+        return false;
       }
       if (status === "complete")
         added = joinContinuation(before.text, output).slice(before.text.length);
       const ending = { status, ...(finishReason === undefined ? {} : { finishReason }) };
-      if (added === "") {
-        // The text is as it was: so is its cast version.
-        changeReply(message.id, replyId, ({ castVersion: _version, ...current }) => ({
-          ...current,
-          ...ending,
-          ...(before.castVersion === undefined ? {} : { castVersion: before.castVersion }),
-        }));
-        return;
+      if (added.trim() === "") {
+        // A complete, echoed prefix was already in the reply. Dropping that
+        // echo is a successful no-op, distinct from receiving no answer.
+        const echo = status === "complete" && output.trim() !== "" && finishReason === undefined;
+        changeReply(message.id, replyId, () =>
+          status === "stopped"
+            ? { ...rest, status }
+            : echo
+              ? rest
+              : restored(before, "continue", outcome),
+        );
+        return false;
       }
       const shown = joinContinuation(before.text, added, { echo: false });
       const filled =
@@ -836,7 +876,7 @@ export function createGenerationSlice(
           ...ending,
         }));
         set({ macroNotice: "output" });
-        return;
+        return true;
       }
       const raw = joinContinuation(beforeRaw, added, { echo: false });
       const text = joinContinuation(before.text, filled.content, { echo: false });
@@ -854,6 +894,7 @@ export function createGenerationSlice(
         ...ending,
       }));
       if (filled.macroState !== null) commitMacros(filled.macroState);
+      return true;
     };
     await run(
       "continue",
@@ -876,7 +917,7 @@ export function createGenerationSlice(
           });
         },
         end: (outcome) => {
-          endContinue(outcome);
+          if (!endContinue(outcome)) return;
           if (outcome.status === "complete" && outcome.finishReason === undefined)
             cast.replied(message.id);
           // Stopped after it added text: the reply's snapshot no longer reads it, so it goes
@@ -911,7 +952,11 @@ export function createGenerationSlice(
           sent = prompt;
           set({ draft: text });
         },
-        end: ({ status, refusal, upstream }) => {
+        end: ({ status, refusal, upstream, finishReason, retryAfterS }) => {
+          if (finishReason === "content-filter" || upstream === "upstream_refused") {
+            set({ draft: "", impersonation: { status: "failed", upstream: "upstream_refused" } });
+            return;
+          }
           if (status !== "failed" && subject !== null && raw !== "") {
             const filled = fill(raw, sentWith(subject, sent), state.messages, "impersonate");
             if (filled !== null) {
@@ -922,9 +967,12 @@ export function createGenerationSlice(
           set({
             impersonation:
               status === "complete"
-                ? null
+                ? finishReason === "length"
+                  ? { status: "length" }
+                  : null
                 : {
                     status,
+                    ...(retryAfterS === undefined ? {} : { retryAfterS }),
                     ...(refusal === undefined ? {} : { refusal }),
                     ...(upstream === undefined ? {} : { upstream }),
                   },

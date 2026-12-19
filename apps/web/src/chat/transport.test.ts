@@ -136,6 +136,38 @@ describe("streamReply", () => {
     expect(receive).toHaveBeenCalledWith(accounting);
     expect(parts).toEqual([{ type: "progress", phase: "prompt", value: 1, max: 1 }]);
   });
+  it("starts a fresh parser after a refused partial even with reused part IDs", async () => {
+    vi.stubGlobal("fetch", async () =>
+      sseResponse([
+        { type: "start" },
+        { type: "data-prompt", data: prompt, transient: true },
+        { type: "reasoning-start", id: "r" },
+        { type: "reasoning-delta", id: "r", delta: "discarded" },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "abandoned" },
+        { type: "data-reset", data: { attempt: 2 }, transient: true },
+        ...text.slice(1),
+        { type: "finish", finishReason: "stop" },
+      ]),
+    );
+    const received = await updates();
+    expect(received).toContainEqual(
+      expect.objectContaining({ text: "abandoned", reasoning: "discarded" }),
+    );
+    expect(received).toContainEqual(
+      expect.objectContaining({ reset: true, text: "", reasoning: "" }),
+    );
+    expect(received.at(-1)).toMatchObject({ text: "Hello", reasoning: "" });
+  });
+  it("carries the busy provider's wait into the failure", async () => {
+    vi.stubGlobal("fetch", async () =>
+      sseResponse([
+        { type: "data-wait", data: { retryAfterS: 120 }, transient: true },
+        { type: "error", errorText: "upstream_busy" },
+      ]),
+    );
+    await expect(updates()).rejects.toMatchObject({ upstream: "upstream_busy", retryAfterS: 120 });
+  });
   it("reads usage settlement without adding it to reply parts", async () => {
     const accounting: CallAccounting = {
       calls: [
@@ -314,6 +346,8 @@ describe("streamReply", () => {
 
   it.each([
     ["upstream_busy", "upstream_busy"],
+    ["upstream_refused", "upstream_refused"],
+    ["upstream_quota", "upstream_quota"],
     ["upstream_signed_out", "upstream_signed_out"],
     ["generation_failed", undefined],
     ["x", undefined],
@@ -357,6 +391,8 @@ describe("streamReply", () => {
       "a prompt part that is not a prompt",
       [{ type: "start" }, { type: "data-prompt", data: { model: 1 } }, ...text.slice(1)],
     ],
+    ["a reset out of order", [...text, { type: "data-reset", data: { attempt: 8 } }]],
+    ["an invalid wait", [...text, { type: "data-wait", data: { retryAfterS: -1 } }]],
     ["a usage part that is not usage", [...text, { type: "data-usage", data: { calls: "many" } }]],
     ["a chunk of no known type", [...text, { type: "text-flood", id: "t" }]],
   ])("tells %s apart from a dropped connection", async (_label, chunks) => {

@@ -2,13 +2,14 @@ import { createContext, useContext } from "react";
 import { useStore } from "zustand";
 import { setInFlight } from "@/app/in-flight.ts";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
+import { trackedStream } from "@/tracked-stream";
 import { signIn } from "../signin/signin.ts";
 import { createReworkStore, isLocked, type ReworkState, type ReworkStore } from "./store.ts";
 import { streamRework } from "./stream.ts";
 
 /** The tab's one rework session; the sheet binds it to its character and clears it on leaving. */
 export const reworkStore = createReworkStore({
-  streamRework,
+  streamRework: trackedStream("rework", streamRework),
   signedIn: signIn.signedIn,
   // The navigation lamp reads the app in-flight registry; a rework is model writing too.
   writing: (active) => setInFlight("rework", active),

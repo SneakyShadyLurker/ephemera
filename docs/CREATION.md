@@ -10,9 +10,20 @@ and in server memory for one request.
   event schemas, the tolerant tag parser (`parse.ts`), limits
   (`limits.ts`, including description length and subject counts) and
   prompts (`prompts.ts`: a card system prompt per kind and an art metaprompt
-  per kind for each image model family). Every creator call requests up to 100,000
-  `maxOutputTokens`, lowered to the model's reported output limit by
-  `creatorOutputTokens`. Results report estimated block sizes against caps
+  per kind for each image model family). The server counts the calibrated
+  prompt, including any portrait and correction, before each call. If the
+  window is known, `creatorRoom` checks the space left and caps output at
+  that space, the task ceiling or the reported model limit, whichever is
+  smallest. Reasoning counts toward output.
+
+  | Task | Minimum space left in a known window | Output ceiling |
+  |---|---:|---:|
+  | Card, image card or rework | 8,192 | 32,768 |
+  | Brainstorm classification | 128 | 2,048 |
+  | Brainstorm list | 2,048 | 16,384 |
+  | Cover or scene prompt | 1,024 | 8,192 |
+
+  Results report estimated block sizes against caps
   of 5,500 estimated tokens per subject block or 10,000 per Scenario
   description, and a portrait batch is four 1024 x 1536 images. Card
   prompts share layouts, style (`CARD_STYLE`), openings and naming with
@@ -52,11 +63,9 @@ and in server memory for one request.
   request and the earlier lists with what followed each.
 - **`POST /api/creator/card`** (`apps/server/src/creator.ts`): a
   `streamText` call with the kind's system prompt and the description as
-  the user message. When the catalog or the owner gives the model a context
-  window, a system prompt and description that leave the answer less than
-  `MEMORY_LIMITS.replyReserve` are refused first (`too_large`), counted and
-  calibrated as object calls are (`promptRoom` in `object-call.ts`, the one
-  fit rule); an unknown window refuses nothing. When the request names a persona (the current one when
+  the user message. A known window with too little room ends the request
+  with `too_large`. Cards can proceed with an unknown window. When the
+  request names a persona (the current one when
   Create was pressed), the server reads it as chat does and core's
   `cardPrompt` puts its name and description ahead of the description, so
   the model knows who `{{user}}` is; the card still calls them `{{user}}`.
@@ -65,15 +74,14 @@ and in server memory for one request.
   says the model offers (`effortFor`, as for rework, art and memory): one
   it lacks goes as the nearest lower one it offers, and as the model's
   default when it offers nothing lower. The picker offers only those
-  levels, and none means the model's default. Each request's calls, its
-  retry included, share one random cache key. A provider still busy (429
-  or 503) after the AI SDK's retries ends the run with `upstream_busy`,
-  with `retryAfterS` when the provider said, and one without a working
-  sign-in with `upstream_signed_out`; card, image card, rework and art
-  alike.
-  Card generation uses tagged plain text with streaming text output only,
-  needing no structured-output support, so every model behind the upstream can
-  write cards. Card and rework calls go through
+  levels. Each run keeps its cache key across calls and repairs. A busy
+  provider returns `upstream_busy` with `retryAfterS` when known. Sign-in
+  and quota errors have separate codes. The
+  [generation rules](GENERATION.md) apply to all creator calls, including
+  the five-retry allowance for local content refusals. Cloud and unknown
+  targets stop immediately.
+  Card generation streams tagged plain text and needs no structured
+  output support. Card and rework calls go through
   chat's Auto-Parse middleware (`reasoning.ts`) with the `think` tag, so a
   leading think block reaches the stream as reasoning, never as answer
   text the parser reads. While reasoning arrives, the stream says
@@ -81,20 +89,18 @@ and in server memory for one request.
   to the browser as NDJSON, then one result: the validation, and estimated
   tokens per subject block (or for the scenario description) from the
   token module's `countText` (`tokens.ts`). A block over its cap is reported, never
-  cut. The finish reason decides what is checked: the output ceiling ends
-  the run with `cut` and the provider's content filter with `filtered`,
-  both unchecked; an in-stream error aborts the upstream call and ends the
-  run at once. An answer that finished normally and fails validation is
-  written once more in the same request when the retry fits a known
-  window: the stream says `retry` with the problems, and a second call
-  sends the first answer as the assistant turn with core's
-  `cardRetryPrompt` for a nonblank answer, or repeats the original request
-  without an empty assistant turn if the first answer was blank (the same
-  rule applies to brainstorm and image-card retries). The second answer gets the same checks; if it is
-  also invalid, the result says so. Both answers live in the request's
-  memory only; the log carries the finish reason and which attempt ended.
-  The answer has no separate byte cap; sending the shared output limit
-  avoids a lower provider default, and the request uses chat's deadline.
+  cut. Only a normal stop reaches validation. An output limit ends the
+  run with `cut`. A final refusal ends it with `filtered`. Before a local
+  refusal retry, `reset` clears the previous attempt's streamed content.
+  A connection failure ends the stream without replaying partial text.
+
+  A complete but invalid card gets one correction if it fits. The stream
+  sends `retry` with the problems. The next call includes the rejected
+  answer and `cardRetryPrompt`. For a blank answer it repeats the original
+  request without an empty assistant turn. Brainstorm and image cards use
+  the same rule. A correction does not renew the refusal allowance or the
+  deadline. The result reports any remaining validation problems. Drafts
+  stay in memory. Logs include the attempt and finish reason without draft text.
 - **`POST /api/creator/brainstorm`**: a request with no kind is classified
   first, a call of its own with the classifier prompt and the request
   alone; no kind word in the answer ends the run with `kind_unclear`, else
@@ -107,10 +113,10 @@ and in server memory for one request.
   retry rule above and `brainstormRetryPrompt` for a nonblank answer) when
   that still fits; the result is the better attempt (keeping a nonempty
   first list even if the retry errors), never fewer ideas than the first
-  gave, and no idea at all is `unusable`. Both calls share one cache key, the card's
-  `maxOutputTokens` and its error codes. The server keeps nothing between
-  rounds: the browser sends the request and the earlier lists each time,
-  and the log carries operational fields only.
+  gave, and no idea at all is `unusable`. Classification and list writing
+  have separate refusal allowances. A list `reset` starts a fresh reader
+  at index zero. One cache key follows the brainstorm across rounds. The
+  browser sends the earlier lists each time. The server keeps no drafts.
 - **`POST /api/creator/art`**: the browser sends back the art source from
   the card it holds, the image prompt's model and reasoning effort (the
   card's unless others are chosen under New art, the model being the
@@ -131,8 +137,8 @@ and in server memory for one request.
   metaprompt stays one per model, kind and composition. The log carries no
   look field. Each subject's own personality guides visible posing;
   a scene's explicit current pose and action always take priority.
-  One `generateText` call with the metaprompt of the kind, composition and workflow's image model
-  writes the image prompt at that effort; the
+  `generateText` uses the metaprompt for the kind, composition and
+  workflow's image model to write the image prompt. The
   user message is the art source, followed, with a direction, by core's
   `artPrompt` note and the direction in `<direction>` tags. The note ranks
   the direction above the notes, the portrait, the chosen look and the
@@ -147,9 +153,11 @@ and in server memory for one request.
   the source and any direction. A portrait removed since paints without
   one; a failure preparing it is error `reference`. The log adds only
   `reference` and `referenceGraph` (always false here) as booleans. The
-  art and scene routes share one run (`paint` in `creator.ts`). The
-  ComfyUI client then runs the chosen
-  workflow with a random seed. A one-picture workflow paints the batch as
+  art and scene routes share `paint` in `art.ts`. A known window must fit
+  the prompt and any vision input. ComfyUI receives a prompt only after a
+  normal stop and successful validation. A refused, cut or empty answer
+  starts no image job. The client runs the chosen workflow with a random
+  seed. A one-picture workflow paints the batch as
   serial single-picture jobs with the same image prompt and the next seed;
   image frames use zero-based indices across the batch, while progress
   events carry one-based `picture.number` and the batch total in
@@ -677,30 +685,28 @@ and in server memory for one request.
   system prompt's rules while preserving required sections, tag order,
   description blocks, the opening Location line and the kind's subject
   count.
-  The saved reply model writes with the kind's system prompt at its default
-  effort, the creators' one `maxOutputTokens` and chat's lifetime. Before
-  the call the run ends with `no_model`, `text_only_model`,
-  `context_window_unknown` or `too_large` (the system prompt, the message
-  and the portrait's 1,600 tokens against the window, by `promptRoom`). The call, its
-  think-block reading, its finish reasons and its one retry are the card
-  route's: a refusal (the content filter, `filtered` there) ends with
-  `upstream`, and an answer the output ceiling cut (`cut` there) with
-  `invalid_card`, neither checked nor retried. An answer that finished
-  normally is unusable when the validator reports problems or core's
+  The saved reply model uses its default effort and the card budget.
+  Before generation, the server checks the model, image support and
+  context window, counting 1,600 tokens for the portrait. Failures return
+  `no_model`, `text_only_model`, `context_window_unknown` or `too_large`.
+  The integration keeps its existing error codes. A final content refusal
+  or quota error returns `upstream`. A cut answer returns `invalid_card`.
+  Neither goes through validation. A complete answer is unusable when the
+  validator reports problems or core's
   `incompleteForAutomaticKeep` finds empty creator notes, an empty inner
   block of a subject, or, on a Scenario, an empty Roleplay, Setting,
   People or Tone. It is written once more (`rewriting`) when the retry
   fits the window, using the shared card retry (`cardRetryPrompt` reports
   validation problems and empty parts). A second unusable answer, or a
-  first with no room for the retry, ends with `invalid_card`; `upstream`,
-  `upstream_busy`, `upstream_signed_out` and `timeout` get no retry. A
-  usable card maps as `POST /api/characters` maps it, with its kind's tag,
-  and must fit a native character file (a size refusal ends with
-  `invalid_card` before the transaction); then it is saved with its
-  portrait in one transaction under the caller's id, so the later of two
-  concurrent first requests with one id saves nothing, and the result names the character
-  read back from the row, once its portrait file and the user's database
-  are flushed. A failed save, read-back or flush ends with
+  first with no room for the retry, ends with `invalid_card`. The server
+  maps a usable card as `POST /api/characters` does, with its kind's tag,
+  and checks that it fits a native character file before saving.
+
+  After image conversion, concurrent requests for the same user instance
+  and ID share one model run and save. Each listener can leave separately.
+  The last disconnect cancels outstanding work. The server saves the card
+  and portrait in one transaction and returns the stored name only after
+  flushing the portrait and database. A failed save, read-back or flush ends with
   `save_failed`; when only the read-back or the flush failed, the card is
   kept in memory and a retry flushes it before naming it. Any other unexpected fault, such as a failed settings read,
   ends with `internal`. The NDJSON
@@ -711,14 +717,11 @@ and in server memory for one request.
   `creator.image_card.end`, `.abort` and `.error` with the model, duration,
   status, finish reason, attempt and error class only.
 
-Card creation differs from chat in four ways: card writing uses the
-submitted description and optional stored persona rather than full chat
-assembly, with no context budget beyond the window check; the model writes
-tagged plain text that the browser parses as it arrives, not an AI SDK UI
-message stream; card, brainstorm and rework streams are NDJSON with
-blank-line keepalives (`keepalive.ts`) rather than SSE comments, while
-painting uses the framed art stream described above; and the art request
-reaches a second upstream, ComfyUI.
+The card prompt uses the submitted description and optional stored
+persona. The browser parses the tagged answer as it arrives. Card,
+brainstorm and rework streams carry NDJSON with blank-line keepalives and
+a final [usage receipt](ARCHITECTURE.md#usage-accounting). Painting uses
+the framed art stream described above.
 
 The settings row holds `comfyuiBaseUrl` (empty, or an http or https address
 without credentials, query or fragment) and `comfyuiWorkflow` (the id of a
@@ -791,17 +794,19 @@ reaches the database or the browser.
   carries the sheet's fields and the whole lorebook. The character must
   exist and the model must have a window from `effectiveWindow`; the
   selected system prompt and user message, plus 1,600 tokens only when a
-  portrait is sent, must leave the answer its room (`promptRoom`), or the
+  portrait is sent, must leave the answer its room (`creatorRoom`), or the
   run ends with `not_found`, `context_window_unknown` or `too_large` before
   the model is called. With the switch on and a model that does not read
   text only, the shared `userTurn` helper places the vision JPEG before the
   text, and the compatible adapter sends it as an `image_url` data URL. The
   vision copy (`toVisionImage`) is a metadata-free JPEG at quality 80
   fitted within 1024 px without enlargement: under 800 KB even for full-size
-  noise, where a 4.5 MB upstream limit answers 413 for a full-size noise PNG. One
-  `streamText` call; the answer streams as NDJSON `delta` events, then one
-  `result` with the answer's problems (`incomplete`, `no_summary`) or one
-  content-free `error` (`upstream`, `timeout` and the refusals). Logs
+  noise, where a 4.5 MB upstream limit answers 413 for a full-size noise PNG.
+  The answer streams as NDJSON `delta` events. A refusal retry sends
+  `reset` to clear the old proposals. A final refusal discards them.
+  A length limit marks the result `incomplete` even between complete
+  change blocks. The last event is a `result` with any problems
+  (`incomplete`, `no_summary`) or a content-free `error`. Logs
   (`creator.rework.end`, `.abort` and `.error`) carry the model and
   duration on completion or abort, the finish reason on completion, and
   operational error fields on failure.
@@ -850,8 +855,13 @@ reaches the database or the browser.
   that sends `precise: true` with neither persona nor portrait; the tracked
   views and the lorebook and greetings reviews read the store of their
   card through a React context (`ReworkStoreContext` in `session.ts`),
-  whose default is the sheet's store. At most three cards are in flight
-  (`COLLECTION_PARALLEL`); each card read (`read.ts`) bypasses the query
+  whose default is the sheet's store. A run shares one cache key across
+  cards, with up to three in flight (`COLLECTION_PARALLEL`). A content
+  refusal ends only that card and excludes it from Rework remaining.
+  A busy, signed-out or out-of-quota provider pauses new work. Active
+  calls can finish and their results stay available for review. After
+  any requested wait, Rework remaining resumes eligible cards with the
+  same key. Each card read (`read.ts`) bypasses the query
   cache, uses `SAVE_TIMEOUT_MS` and returns its revision to build a
   `ReworkCard` (`card.ts`). A current sign-in refusal holds the card until
   renewal and pending saves settle (`followSignIn`, `maySend`); a stale

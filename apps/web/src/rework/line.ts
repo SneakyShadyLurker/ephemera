@@ -1,4 +1,4 @@
-import { andList, countOf, MODEL_BUSY, MODEL_SIGNED_OUT } from "@/lib/text";
+import { andList, countOf, UPSTREAM_NOTE } from "@/lib/text";
 import { isFailure, type SaveStatus, saveStatusText } from "../sheet/autosave.ts";
 import { type ApplyProblem, invalidField, type ReworkView } from "./store.ts";
 
@@ -94,11 +94,12 @@ export function lineOf(
     const text =
       state.failure === "invalid_request"
         ? refusedText(state)
-        : state.failure === "upstream_busy"
-          ? `${MODEL_BUSY} ${arrived(state.changes.length)}`
-          : state.failure === "upstream_signed_out"
-            ? `${MODEL_SIGNED_OUT} ${arrived(state.changes.length)}`
-            : `The model stopped before it finished. ${arrived(state.changes.length)}`;
+        : state.failure === "upstream_busy" ||
+            state.failure === "upstream_signed_out" ||
+            state.failure === "upstream_quota" ||
+            state.failure === "upstream_refused"
+          ? `${UPSTREAM_NOTE[state.failure]} ${arrived(state.changes.length)}`
+          : `The model stopped before it finished. ${arrived(state.changes.length)}`;
     return { text, announce: text, failure: true };
   }
   if (placed.length === 0) {

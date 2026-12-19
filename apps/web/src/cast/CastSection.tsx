@@ -38,6 +38,8 @@ function castReadFailure(reason: CastReadFailure): {
     case "signed_out":
     case "timeout":
     case "upstream_busy":
+    case "upstream_refused":
+    case "upstream_quota":
     case "upstream_signed_out":
     case "invalid":
     case "context_window_unknown":

@@ -302,7 +302,8 @@ export const chatStore = createChatStore(
       changed: memoryChanged,
     },
     scene: {
-      streamScene,
+      streamScene: (request, signal, onAccounting) =>
+        streamScene({ ...request, cacheKey: chatStore.getState().cacheKey }, signal, onAccounting),
       // Asked when the button is pressed, so a status changed in Settings meanwhile counts.
       artStatus: (workflow) => queryClient.query(artStatusQuery(workflow)),
       workflow: () => currentSettings().comfyuiWorkflow,

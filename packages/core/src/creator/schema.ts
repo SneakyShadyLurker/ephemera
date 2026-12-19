@@ -36,6 +36,7 @@ export const streamErrorEvent = <T extends z.ZodType>(code: T) =>
   z.strictObject({
     type: z.literal("error"),
     code,
+    accounting: callAccountingSchema.exactOptional(),
     /** With `upstream_busy`, when the provider said how long to wait. */
     retryAfterS: retryAfterSchema.exactOptional(),
   });
@@ -45,6 +46,7 @@ export const creatorCardRequestSchema = z.strictObject({
   kind: creatorKindSchema,
   description: z.string().trim().min(1).max(C.descriptionLength),
   model: modelIdSchema,
+  cacheKey: z.uuid().exactOptional(),
   reasoning: creatorReasoningSchema,
   /** The persona {{user}} is; absent, the card leaves {{user}} to the description. */
   personaId: z.uuid().optional(),
@@ -82,6 +84,7 @@ export const creatorBrainstormRequestSchema = z
     /** Earlier real lists, oldest first, each with what followed it. */
     rounds: z.array(brainstormRoundSchema).max(C.brainstormRounds),
     model: modelIdSchema,
+    cacheKey: z.uuid().exactOptional(),
     reasoning: creatorReasoningSchema,
   })
   .refine((request) => request.kind !== undefined || request.rounds.length === 0, {
@@ -96,6 +99,7 @@ export const creatorArtRequestSchema = z.strictObject({
   /** An explicit look for Subject and Group covers; absent, the model chooses (Auto). Ignored for Scenario. */
   look: artLookIdSchema.optional(),
   model: modelIdSchema,
+  cacheKey: z.uuid().exactOptional(),
   /** The card's effort, so the image prompt is written as the card was. */
   reasoning: creatorReasoningSchema,
   /** What `artSource` made from the card in memory. */
@@ -167,6 +171,7 @@ export type BlockTokens = z.infer<typeof blockTokensSchema>;
 
 /** Why an art request stopped; content-free, the web app explains each one. */
 export const creatorErrorCodeSchema = z.enum([
+  "too_large",
   /** The model call failed. */
   "upstream",
   ...UPSTREAM_FAILURES,
@@ -255,6 +260,7 @@ export type CreatorCardErrorCode = z.infer<typeof creatorCardErrorCodeSchema>;
  * more: the text so far is dropped, and the second answer's text follows.
  */
 export const creatorCardEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("reset") }),
   z.strictObject({ type: z.literal("delta"), text: z.string() }),
   z.strictObject({ type: z.literal("thinking") }),
   z.strictObject({
@@ -263,6 +269,7 @@ export const creatorCardEventSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("result"),
+    accounting: callAccountingSchema.exactOptional(),
     validation: cardValidationSchema,
     /** Counted for a valid card only; empty otherwise. */
     tokens: z.array(blockTokensSchema).max(C.subjects),
@@ -288,6 +295,7 @@ export type CreatorBrainstormErrorCode = z.infer<typeof creatorBrainstormErrorCo
  * held fewer than ten usable ideas: the list is written again from the start.
  */
 export const creatorBrainstormEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("reset") }),
   /** The kind the request was read as (classified rounds only). */
   z.strictObject({ type: z.literal("kind"), kind: creatorKindSchema }),
   z.strictObject({ type: z.literal("thinking") }),
@@ -304,6 +312,7 @@ export const creatorBrainstormEventSchema = z.discriminatedUnion("type", [
   /** The list as validated: ten, or the best attempt's fewer. */
   z.strictObject({
     type: z.literal("result"),
+    accounting: callAccountingSchema.exactOptional(),
     options: z.array(brainstormOptionSchema).min(1).max(C.brainstormOptions),
   }),
   streamErrorEvent(creatorBrainstormErrorCodeSchema),
@@ -314,7 +323,8 @@ export type CreatorBrainstormEvent = z.infer<typeof creatorBrainstormEventSchema
 const creatorImageCardErrorCodeSchema = z.enum([
   /** The model call failed, or the model refused (its content filter stopped the answer). */
   "upstream",
-  ...UPSTREAM_FAILURES,
+  "upstream_busy",
+  "upstream_signed_out",
   /** The request ran past its deadline. */
   "timeout",
   /** No reply model is saved. */
@@ -353,7 +363,7 @@ export const creatorImageCardEventSchema = z.discriminatedUnion("type", [
     /** The persisted character's name. */
     name: z.string().min(1).max(L.nameLength),
   }),
-  streamErrorEvent(creatorImageCardErrorCodeSchema),
+  streamErrorEvent(creatorImageCardErrorCodeSchema).omit({ accounting: true }),
 ]);
 export type CreatorImageCardEvent = z.infer<typeof creatorImageCardEventSchema>;
 

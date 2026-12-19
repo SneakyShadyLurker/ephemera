@@ -109,6 +109,8 @@ export type SharedCallFailure =
   | "unreachable"
   | "signed_out"
   | "timeout"
+  | "upstream_refused"
+  | "upstream_quota"
   | "upstream_busy"
   | "upstream_signed_out"
   | "invalid"
@@ -133,6 +135,16 @@ export function sharedCallFailure(
       return { words: "you were signed out", action: "retry" };
     case "timeout":
       return { words: `the ${model} model took too long`, action: "retry" };
+    case "upstream_refused":
+      return {
+        words: `the ${model} model declined this request. Revise it or choose another model`,
+        action: "settings",
+      };
+    case "upstream_quota":
+      return {
+        words: `the ${model} model's provider is out of quota. Check the account or choose another model`,
+        action: "settings",
+      };
     case "upstream_busy":
       return {
         words: `${modelBusyText(`the ${model} model`)}. Try again in a moment`,

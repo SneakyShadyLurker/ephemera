@@ -211,6 +211,7 @@ export function createArtSlice(
 > {
   const signedIn = deps.signedIn ?? (() => true);
   let running: AbortController | undefined;
+  let affinity: { epoch: number; key: string } | undefined;
 
   const setPending = (pending: boolean) => {
     set({ artPending: pending });
@@ -282,8 +283,10 @@ export function createArtSlice(
       if (!current()) return;
       const reference = await deps.reference?.(model);
       if (!current()) return;
+      if (affinity?.epoch !== epoch) affinity = { epoch, key: crypto.randomUUID() };
       const events = await deps.streamArt(
         {
+          cacheKey: affinity.key,
           kind: subject.kind,
           ...(subject.kind === "subject" ? { composition } : {}),
           ...(subject.kind !== "scenario" && look !== "auto" ? { look } : {}),

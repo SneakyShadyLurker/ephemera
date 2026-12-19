@@ -245,7 +245,12 @@ export const UPSTREAM_BUSY = "upstream_busy" as const;
  */
 export const UPSTREAM_SIGNED_OUT = "upstream_signed_out" as const;
 /** The provider's own failures every model call can end in, each a content-free code. */
-export const UPSTREAM_FAILURES = [UPSTREAM_BUSY, UPSTREAM_SIGNED_OUT] as const;
+export const UPSTREAM_FAILURES = [
+  UPSTREAM_BUSY,
+  UPSTREAM_SIGNED_OUT,
+  "upstream_refused",
+  "upstream_quota",
+] as const;
 export type UpstreamFailure = (typeof UPSTREAM_FAILURES)[number];
 /** The longest wait, in seconds, a provider's request to wait is taken as. */
 export const MAX_RETRY_AFTER_S = 86_400;
@@ -284,7 +289,12 @@ export const refusalBodySchema = <const T extends readonly [string, ...string[]]
  * the inspector (`inspectedPromptSchema`), and the reply's call accounting
  * (`callAccountingSchema`).
  */
-export const CHAT_DATA_PARTS = { prompt: "data-prompt", usage: "data-usage" } as const;
+export const CHAT_DATA_PARTS = {
+  prompt: "data-prompt",
+  usage: "data-usage",
+  reset: "data-reset",
+  wait: "data-wait",
+} as const;
 
 /** Why a chat stream ended in an error: its error part's text. */
 export const streamFailureSchema = z.enum(["generation_failed", ...UPSTREAM_FAILURES]);

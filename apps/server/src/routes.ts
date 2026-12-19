@@ -7,6 +7,7 @@ import {
   type PreCallRefusalStatus,
   type portraitResponseSchema,
   REQUEST_TIMEOUT,
+  type UpstreamFailure,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { type Context, Hono } from "hono";
@@ -106,8 +107,10 @@ export const COMMON_REFUSAL_STATUSES = {
   prompt_too_long: 422,
   upstream_busy: 409,
   upstream_signed_out: 409,
+  upstream_refused: 409,
+  upstream_quota: 409,
 } as const satisfies RefusalStatuses<
-  "context_window_unknown" | "prompt_too_long" | "upstream_busy" | "upstream_signed_out"
+  "context_window_unknown" | "prompt_too_long" | UpstreamFailure
 >;
 
 /**

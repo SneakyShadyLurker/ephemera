@@ -2,6 +2,7 @@ import { z } from "zod";
 import { characterNoteSchema } from "../../card/character-note.ts";
 import { lorebookSchema, sheetFieldsSchema } from "../../card/schema.ts";
 import { modelIdSchema, UPSTREAM_FAILURES } from "../../chat.ts";
+import { callAccountingSchema } from "../../usage.ts";
 import { creatorReasoningSchema, streamErrorEvent } from "../schema.ts";
 import { REWORK_LIMITS as R } from "./limits.ts";
 
@@ -38,6 +39,7 @@ export const reworkRequestSchema = z
   .strictObject({
     characterId: z.uuid(),
     model: modelIdSchema,
+    cacheKey: z.uuid().exactOptional(),
     /** How long the model thinks before writing; absent, its default. */
     reasoning: creatorReasoningSchema,
     request: z.string().trim().min(1).max(R.requestLength),
@@ -86,9 +88,11 @@ export type ReworkProblem = z.infer<typeof reworkProblemSchema>;
 
 /** One event of the rework stream: text as written, then one result, or an error. */
 export const reworkEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("reset") }),
   z.strictObject({ type: z.literal("delta"), text: z.string() }),
   z.strictObject({
     type: z.literal("result"),
+    accounting: callAccountingSchema.exactOptional(),
     problems: z.array(reworkProblemSchema).max(reworkProblemSchema.options.length),
   }),
   streamErrorEvent(reworkErrorCodeSchema),

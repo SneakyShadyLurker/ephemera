@@ -43,7 +43,7 @@ const HOSTILE_GREETING = [
 const composer = (page: Page) => page.getByLabel("Message", { exact: true });
 
 for (const initial of ["length", "filter"] as const) {
-  test(`a ${initial} finish is explained, and streamed Continue replaces then clears its reason`, async ({
+  test(`a ${initial} finish keeps filtered output out of subsequent continuations`, async ({
     page,
   }) => {
     await openChat(page, "mock-fast");
@@ -52,28 +52,39 @@ for (const initial of ["length", "filter"] as const) {
     const limited = "Cut off at the output limit. Continue writes on from here.";
     const filtered = "Stopped by the provider's content filter.";
     const first = initial === "length" ? limited : filtered;
-    const second = initial === "length" ? filtered : limited;
+    const second = "Continue failed; the reply is as it was.";
     await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
     await expect(lastReply(page).getByText(first, { exact: true })).toBeVisible();
     await expect(lastReply(page).locator("[data-prose]")).toContainText(
       line.replaceAll("-in-", "-out-"),
     );
 
+    if (initial === "filter") {
+      await expect(
+        replyActions(page).getByRole("button", { name: "Continue", exact: true }),
+      ).toHaveCount(0);
+      expect(await upstreamRecords(line)).toHaveLength(6);
+      return;
+    }
     await replyActions(page).getByRole("button", { name: "Continue", exact: true }).click();
     await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
     await expect(lastReply(page).getByText(first, { exact: true })).toHaveCount(0);
-    await expect(lastReply(page).getByText(second, { exact: true })).toBeVisible();
+    await expect(lastReply(page).getByText(second)).toBeVisible();
     await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-    await expect(lastReply(page).locator("[data-prose]")).toContainText("First continuation.");
+    await expect(lastReply(page).locator("[data-prose]")).not.toContainText("First continuation.");
+    await expect(lastReply(page).locator("[data-prose]")).toContainText(
+      line.replaceAll("-in-", "-out-"),
+    );
+    expect(await upstreamRecords(line)).toHaveLength(7);
 
     await replyActions(page).getByRole("button", { name: "Continue", exact: true }).click();
     await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
-    await expect(lastReply(page).getByText(second, { exact: true })).toHaveCount(0);
+    await expect(lastReply(page).getByText(second)).toHaveCount(0);
     await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
     await expect(lastReply(page).locator("[data-prose]")).toContainText("Finished continuation.");
     await expect(lastReply(page)).not.toContainText("Cut off at the output limit");
     await expect(lastReply(page)).not.toContainText("provider's content filter");
-    expect(await upstreamRecords(line)).toHaveLength(3);
+    expect(await upstreamRecords(line)).toHaveLength(8);
   });
 }
 

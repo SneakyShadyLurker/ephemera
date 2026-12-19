@@ -356,6 +356,30 @@ describe("a catalog past its bounds", () => {
 });
 
 describe("the catalog for generation", () => {
+  it("respects rate limits across sequential refreshes and previews without a plain fallback", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fetch = vi.fn<UpstreamFetch>(
+        async () => new Response(null, { status: 429, headers: { "Retry-After": "60" } }),
+      );
+      const catalog = createCatalog(
+        config,
+        fetch,
+        createLogger(() => {}),
+      );
+      const signal = new AbortController().signal;
+      await catalog.current(signal);
+      vi.advanceTimersByTime(59_000);
+      await catalog.current(signal);
+      await catalog.load(signal);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1_000);
+      await catalog.current(signal);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("keeps using the last good catalog while the upstream cannot answer", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -464,7 +488,7 @@ describe("the catalog for generation", () => {
         }
         richQueries += 1;
         return richQueries === 1
-          ? new Response(null, { status: 429 })
+          ? new Response(null, { status: 404 })
           : upstream.fetch(input, init);
       },
       createLogger(() => {}),

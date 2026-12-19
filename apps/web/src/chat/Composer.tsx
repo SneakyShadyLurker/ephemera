@@ -40,6 +40,7 @@ export const COMPOSER = "textarea[data-composer]";
 const IMPERSONATION_NOTE: Record<NonNullable<ImpersonationNote>["status"], string> = {
   stopped: "Write for me stopped; the draft keeps what it wrote.",
   failed: "Write for me failed; nothing more was written.",
+  length: "Write for me reached the output limit. The draft keeps what it wrote.",
 };
 
 /** Why nothing went out, or a reply's macros were not filled; the draft is always kept. Never the message itself. */
@@ -185,7 +186,9 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
       : impersonation.refusal !== undefined
         ? IMPERSONATION_REFUSAL[impersonation.refusal]
         : impersonation.upstream !== undefined && impersonation.status === "failed"
-          ? `Write for me failed. ${UPSTREAM_NOTE[impersonation.upstream]}`
+          ? impersonation.upstream === "upstream_busy" && impersonation.retryAfterS
+            ? `Write for me failed. The model is busy. Try again in ${impersonation.retryAfterS}s.`
+            : `Write for me failed. ${UPSTREAM_NOTE[impersonation.upstream]}`
           : IMPERSONATION_NOTE[impersonation.status];
   const notSent = macroNotice === null || generating ? null : MACRO_NOTICE[macroNotice];
 

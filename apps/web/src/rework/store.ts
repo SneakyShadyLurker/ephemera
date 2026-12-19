@@ -150,6 +150,7 @@ export interface ReworkState {
    * off, or a request the server refused before the model saw it.
    */
   failure: ReworkErrorCode | Refused | "stream" | null;
+  retryAfterS: number | null;
   /** What is wrong with a complete answer as a whole. */
   problems: ReworkProblem[];
   /** Set when Apply refused the accepted changes; cleared by the next decision. */
@@ -318,6 +319,7 @@ type Run = Pick<
   | "summary"
   | "ended"
   | "failure"
+  | "retryAfterS"
   | "problems"
   | "applyProblem"
   | "applied"
@@ -334,6 +336,7 @@ const NO_RUN: Run = {
   summary: null,
   ended: null,
   failure: null,
+  retryAfterS: null,
   problems: [],
   applyProblem: null,
   applied: null,
@@ -357,6 +360,7 @@ export function createReworkStore(deps: ReworkDeps) {
     let controller: AbortController | undefined;
     /** The request of the current run, kept to send again after a sign-in. */
     let sent: ReworkRequest | undefined;
+    let cacheKey: string | undefined;
     /** The current run's change blocks as read, for placing each new one against the earlier ones. */
     let raw: RawChange[] = [];
 
@@ -421,8 +425,24 @@ export function createReworkStore(deps: ReworkDeps) {
           if (event.type === "delta") {
             set((state) => ({ answer: state.answer + event.text }));
             readNew(base);
-          } else if (event.type === "error") {
-            set({ phase: "review", ended: "failed", failure: event.code });
+          } else if (event.type === "reset" || event.type === "error") {
+            const discard = event.type === "reset" || event.code === "upstream_refused";
+            if (discard) {
+              raw = [];
+              forgetDiffs();
+            }
+            set({
+              ...(discard ? { answer: "", parsedUpTo: 0, changes: [], malformed: 0 } : {}),
+              ...(event.type === "error"
+                ? {
+                    phase: "review" as const,
+                    ended: "failed" as const,
+                    failure: event.code,
+                    retryAfterS: event.retryAfterS ?? null,
+                  }
+                : {}),
+            });
+            if (event.type === "error") return;
           } else {
             const { summary } = parseReworkAnswer(get().answer);
             // An answer cut off at the output ceiling, or one with neither a change nor a summary,
@@ -486,7 +506,9 @@ export function createReworkStore(deps: ReworkDeps) {
         if ((bound !== null && bound !== characterId) || request.trim() === "") return false;
         if (phase !== "idle" && phase !== "applied") return false;
         const epoch = drop();
+        cacheKey ??= crypto.randomUUID();
         sent = {
+          cacheKey,
           characterId,
           model,
           ...effortOf({ reasoning }),
@@ -590,7 +612,10 @@ export function createReworkStore(deps: ReworkDeps) {
         if (phase === "applied" || phase === "review") end();
       },
 
-      clear: () => set({ ...EMPTY, epoch: drop() }),
+      clear: () => {
+        cacheKey = undefined;
+        set({ ...EMPTY, epoch: drop() });
+      },
 
       resume: () => {
         if (get().phase === "waiting") void run(true);

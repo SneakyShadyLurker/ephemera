@@ -1,7 +1,7 @@
 import type { CallPurpose, CallRecord } from "@ephemera/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { UsageDisclosure, usageSummary } from "./Usage.tsx";
+import { Attempts, UsageDisclosure, usageSummary } from "./Usage.tsx";
 import type { LedgerCall, UsageRequest } from "./usage.ts";
 
 const call = (
@@ -47,6 +47,33 @@ const cells = (html: string): string[] =>
   );
 
 describe("usage coverage and disclosures", () => {
+  it("shows attempt outcomes and measured cache and transport costs without inventing limits", () => {
+    const item = call(
+      { inputTokens: 10, cachedTokens: 0, cacheWriteTokens: 5 },
+      "failed",
+      "creator.card",
+    );
+    Object.assign(item.record, {
+      httpAttempts: 2,
+      firstTextMs: 120,
+      durationMs: 450,
+      requestedMaxTokens: 700,
+      finishReason: "content-filter",
+    });
+    const text = renderToStaticMarkup(<Attempts calls={[item]} />).replace(/<[^>]+>/g, "");
+    for (const word of [
+      "Card",
+      "failed (content-filter)",
+      "HTTP attempts 2",
+      "First text 120 ms",
+      "Total 450 ms",
+      "requested 700",
+      "Sent –not reported",
+      "Cache read 0",
+      "Cache write 5",
+    ])
+      expect(text).toContain(word);
+  });
   it("counts running and finished calls together, retaining complete zero cache sums", () => {
     const calls = [call({ inputTokens: 20, cachedTokens: 0, outputTokens: 4 }), call({})];
     expect(usageSummary(calls, 1)).toBe(

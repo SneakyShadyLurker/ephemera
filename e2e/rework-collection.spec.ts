@@ -293,6 +293,50 @@ test("review, Apply and Undo: exactly the accepted changes are saved and undone,
   });
 });
 
+test("a provider cooldown survives an early timer and resumes only the unfinished card", async ({
+  page,
+}) => {
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await createCollection(page.request, [
+    { name: "Fern", script: "two" },
+    { name: "Gus", script: "two" },
+  ]);
+  await page.goto("/characters");
+  await openCollectionRework(page);
+  const calls: string[] = [];
+  await page.route("**/api/creator/rework", async (route) => {
+    const { characterId } = route.request().postDataJSON();
+    calls.push(characterId);
+    if (calls.length > 1) return route.continue();
+    // Both cards must be in flight when the first response pauses dispatch.
+    await expect.poll(() => calls.length).toBe(2);
+    await route.fulfill({
+      contentType: "application/x-ndjson",
+      body: `${JSON.stringify({ type: "error", code: "upstream_busy", retryAfterS: 60 })}\n`,
+    });
+  });
+  await submitCollection(page, {
+    request: ownerRequest(baseOf("rccooldown"), "cooldown"),
+    model: "mock-fast",
+    count: 2,
+  });
+  const resume = page.getByRole("button", { name: "Rework remaining 1" });
+  await expect(resume).toBeDisabled();
+  await expect(dockLine(page)).toHaveText("2 changes in 1 character to apply");
+  // The timer fires on schedule, but the wall clock has moved backwards.
+  await page.clock.setSystemTime(start - 120_000);
+  await page.clock.fastForward(61_000);
+  await expect(resume).toBeDisabled();
+  await page.clock.fastForward(150_000);
+  await expect(resume).toBeEnabled();
+  await resume.click();
+  await expect(dockLine(page)).toHaveText("4 changes in 2 characters to apply");
+  expect(calls).toHaveLength(3);
+  expect(calls[0]).not.toBe(calls[1]);
+  expect(calls[2]).toBe(calls[0]);
+});
+
 test("Stop keeps what arrived and Rework remaining reads the rest", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   // A stalled card's first attempt stops after its first change and holds the stream open.

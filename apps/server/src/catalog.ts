@@ -2,6 +2,7 @@ import { type ModelInfo, modelsFromCatalog } from "@ephemera/core";
 import type { AppConfig } from "./config.ts";
 import { readBoundedJson, untilAborted } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
+import { retryAfter } from "./upstream-policy.ts";
 
 /** Below Bun's 10 s idle timeout, which would otherwise cut the request first; both requests share it. */
 const CATALOG_TIMEOUT_MS = 8_000;
@@ -32,6 +33,7 @@ export function createCatalog(config: AppConfig, fetch: UpstreamFetch, log: Logg
   /** `rich` when the catalog came from the rich query; a plain list never replaces such a one. */
   let cached: { models: ModelInfo[]; at: number; rich: boolean } | undefined;
   let refreshing: Promise<CatalogResult> | undefined;
+  let retryAt = 0;
   const servedRich = () => cached?.rich === true;
 
   /** One model list request; `fallback` when a plain list may still answer. */
@@ -59,7 +61,11 @@ export function createCatalog(config: AppConfig, fetch: UpstreamFetch, log: Logg
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       log.warn({ event: "upstream.models", status: response.status });
-      const refused = response.status >= 400 && response.status < 500;
+      const refused = [400, 404, 405, 422].includes(response.status);
+      if (!signal.aborted && !refused) {
+        const wait = retryAfter(Object.fromEntries(response.headers));
+        retryAt = Math.max(retryAt, Date.now() + (wait ?? 5) * 1_000);
+      }
       return { result: { ok: false, error: "upstream_unavailable" }, fallback: refused };
     }
     let body: Awaited<ReturnType<typeof readBoundedJson>>;
@@ -79,12 +85,12 @@ export function createCatalog(config: AppConfig, fetch: UpstreamFetch, log: Logg
   }
 
   /**
-   * The rich catalog, else, when the upstream refuses its query (4xx) or
+   * The rich catalog, else, when the upstream refuses the query shape or
    * answers something else, the plain `/models` list, both within one budget.
    * Once a rich catalog was served, a failed rich query keeps it instead of
    * asking for the plain list, whose windows are all unknown.
    */
-  async function load(signal: AbortSignal): Promise<CatalogResult> {
+  async function refresh(signal: AbortSignal): Promise<CatalogResult> {
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(CATALOG_TIMEOUT_MS)]);
     const base = `${config.upstreamBaseUrl}/models`;
     const rich = await ask(`${base}?client_version=&detailed=true`, signal, bounded);
@@ -98,6 +104,14 @@ export function createCatalog(config: AppConfig, fetch: UpstreamFetch, log: Logg
     if (result.ok && !servedRich()) {
       cached = { models: result.models, at: Date.now(), rich: false };
     }
+    return result;
+  }
+
+  /** Draft previews and explicit refreshes share the upstream's cooldown. */
+  async function load(signal: AbortSignal): Promise<CatalogResult> {
+    if (Date.now() < retryAt) return { ok: false, error: "upstream_unavailable" };
+    const result = await refresh(signal);
+    if (!result.ok && !signal.aborted) retryAt = Math.max(retryAt, Date.now() + 5_000);
     return result;
   }
 

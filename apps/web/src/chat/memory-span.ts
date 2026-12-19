@@ -45,7 +45,6 @@ export function latestMemory(
 export const TRANSIENT_FAILURES: ReadonlySet<RememberFailure> = new Set([
   "memory_failed",
   "upstream_busy",
-  "upstream_signed_out",
   "timeout",
   "memory_off",
 ]);

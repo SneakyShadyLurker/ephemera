@@ -181,6 +181,7 @@ describe("the sheet-art store", () => {
     context.store.getState().requestArt();
     await waitFor(() => expect(context.art.calls).toHaveLength(1));
     expect(context.art.calls[0]?.request).toEqual({
+      cacheKey: expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
       kind: "scenario",
       model: "vision",
       // A Scenario's cover letters the card's title.

@@ -1,6 +1,7 @@
 import { useStore } from "zustand";
 import { setInFlight } from "@/app/in-flight.ts";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
+import { trackedStream } from "@/tracked-stream";
 import { queryClient } from "../../app/query.ts";
 import { refreshCharacters, saveCharacter } from "../../characters/queries.ts";
 import { signIn } from "../../signin/signin.ts";
@@ -11,7 +12,7 @@ import { type CollectionState, createCollectionStore, followSignIn, maySend } fr
 /** The tab's one collection rework; the screen clears it on leaving. */
 export const collectionStore = createCollectionStore({
   fetchCard: createCardRead(),
-  streamRework,
+  streamRework: trackedStream("rework", streamRework),
   saveCharacter,
   refresh: (id) => void refreshCharacters(queryClient, id),
   signedIn: maySend(signIn),

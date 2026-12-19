@@ -291,52 +291,87 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
             : undefined;
         const recorder = callRecorder();
 
-        const logging = streamLogging(
-          log,
-          { error: "generation.error", end: "generation.end", abort: "generation.abort" },
-          { model },
-        );
-        const result = streamText({
-          // Auto-Parse: reasoning a model writes inside its reply, in the preset's tag, is read out.
-          model: upstream.model(model, reasoning.autoParse ? reasoning.tag : null, {
-            recorder,
-            purpose: "narration",
-          }),
-          messages: prompt.messages.map(({ role, content }) => ({ role, content })),
-          // Native block order puts system blocks between turns; chat turns themselves can
-          // only be user or assistant (generateRequestSchema), so every system message is
-          // one the owner's preset, character or persona produced.
-          allowSystemInMessages: true,
-          ...upstream.settings(prompt.settings, request.cacheKey, thinkingBudget),
-          // Ends upstream work, retries' waits included, when the client disconnects or the
-          // lifetime bound passes.
-          abortSignal: deadline,
-          ...logging.callbacks,
-        });
+        const retryRefusal = upstream.refusalBudget(model);
         const stream = createUIMessageStream({
           execute: async ({ writer }) => {
             writer.write({ type: "start" });
             // First, the exact prompt sent, for the inspector (ARCHITECTURE.md § Generation flow).
             writer.write({ type: CHAT_DATA_PARTS.prompt, data: prompt, transient: true });
-            const reply = toUIMessageStream({
-              stream: result.stream,
-              sendStart: false,
-              // Reasoning is chat content for the reply's disclosure; stated, not left to the default.
-              sendReasoning: true,
-              // A provider still busy after the retries, or signed out, is told apart (upstream.ts).
-              onError: streamFailure,
-              // The model's own count calibrates later estimates and reaches the inspector,
-              // with the share the provider's prompt cache served (unknown when omitted) and
-              // what the model wrote, when the provider says.
-              messageMetadata: ({ part }): PromptUsage | undefined => {
-                if (part.type !== "finish") return undefined;
-                const { inputTokens, ...rest } = reportedUsage(part.totalUsage);
-                calibrate(user.calibration, model, uncalibrated, inputTokens);
-                return inputTokens === undefined ? undefined : { inputTokens, ...rest };
-              },
-            });
-            // Drain before settlement metadata: keepalive response headers have already left.
-            for await (const part of reply) writer.write(part);
+            // Only explicit refusals may replay. Never replay a dropped partial stream.
+            for (let attempt = 1; !deadline.aborted; attempt++) {
+              const call = new AbortController();
+              const logging = streamLogging(
+                log,
+                { error: "generation.error", end: "generation.end", abort: "generation.abort" },
+                { model },
+              );
+              const result = streamText({
+                // Auto-Parse: reasoning a model writes inside its reply, in the preset's tag, is read out.
+                model: upstream.model(model, reasoning.autoParse ? reasoning.tag : null, {
+                  recorder,
+                  purpose: "narration",
+                }),
+                messages: prompt.messages.map(({ role, content }) => ({ role, content })),
+                // Native block order puts system blocks between turns; chat turns themselves can
+                // only be user or assistant (generateRequestSchema), so every system message is
+                // one the owner's preset, character or persona produced.
+                allowSystemInMessages: true,
+                ...upstream.settings(prompt.settings, request.cacheKey, thinkingBudget),
+                // Ends upstream work, retries' waits included, when the client disconnects or the
+                // lifetime bound passes.
+                abortSignal: AbortSignal.any([deadline, call.signal]),
+                ...logging.callbacks,
+              });
+              const reply = toUIMessageStream({
+                stream: result.stream,
+                sendStart: false,
+                // Reasoning is chat content for the reply's disclosure; stated, not left to the default.
+                sendReasoning: true,
+                // A provider still busy after the retries, or signed out, is told apart (upstream.ts).
+                onError: streamFailure,
+                // The model's own count calibrates later estimates and reaches the inspector,
+                // with the share the provider's prompt cache served (unknown when omitted) and
+                // what the model wrote, when the provider says.
+                messageMetadata: ({ part }): PromptUsage | undefined => {
+                  if (part.type !== "finish") return undefined;
+                  const { inputTokens, ...rest } = reportedUsage(part.totalUsage);
+                  calibrate(user.calibration, model, uncalibrated, inputTokens);
+                  return inputTokens === undefined ? undefined : { inputTokens, ...rest };
+                },
+              });
+              let retry = false;
+              for await (const part of reply) {
+                const refused =
+                  (part.type === "finish" && part.finishReason === "content-filter") ||
+                  (part.type === "error" && part.errorText === "upstream_refused");
+                if (refused && !deadline.aborted && retryRefusal()) {
+                  // A provider can leave its stream open after an error. Cancel only this attempt.
+                  call.abort();
+                  retry = true;
+                  break;
+                }
+                if (part.type === "error") {
+                  call.abort();
+                  const retryAfterS = logging.failure()?.retryAfterS;
+                  if (retryAfterS !== undefined)
+                    writer.write({
+                      type: CHAT_DATA_PARTS.wait,
+                      data: { retryAfterS },
+                      transient: true,
+                    });
+                  writer.write(part);
+                  break;
+                }
+                writer.write(part);
+              }
+              if (!retry || deadline.aborted) break;
+              writer.write({
+                type: CHAT_DATA_PARTS.reset,
+                data: { attempt: attempt + 1 },
+                transient: true,
+              });
+            }
+            // One settlement covers every attempt, including discarded streams.
             writer.write({
               type: CHAT_DATA_PARTS.usage,
               data: recorder.snapshot(),

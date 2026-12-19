@@ -1,7 +1,13 @@
-import { type ReworkEvent, type ReworkRequest, reworkEventSchema } from "@ephemera/core";
+import {
+  type CallAccounting,
+  type ReworkEvent,
+  type ReworkRequest,
+  reworkEventSchema,
+} from "@ephemera/core";
 import { z } from "zod";
 import { api } from "../api.ts";
 import { CreatorStreamError, readEvents } from "../creator/stream.ts";
+import { refusedBeforeCall } from "../model-call.ts";
 import { type Refused, ReworkRefused } from "./store.ts";
 
 const REFUSED: Record<Refused, true> = { payload_too_large: true, invalid_request: true };
@@ -24,8 +30,10 @@ const refusedBody = z.object({
 export async function streamRework(
   request: ReworkRequest,
   signal: AbortSignal,
+  onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<ReworkEvent>> {
   const response = await api.creator.rework.$post({ json: request }, { init: { signal } });
+  refusedBeforeCall(response.status, onAccounting);
   if (response.status === 400 || response.status === 413) {
     const refused = refusedBody.safeParse(await response.json().catch(() => undefined));
     if (refused.success) throw new ReworkRefused(refused.data.error);

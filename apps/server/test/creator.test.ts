@@ -130,6 +130,7 @@ const cacheKeys = (upstream: ReturnType<typeof fakeUpstream>) =>
   });
 
 interface Setup {
+  local?: boolean;
   upstream?: FakeUpstreamOptions;
   comfy?: FakeComfyuiOptions;
   /** The saved ComfyUI address; empty means none. */
@@ -154,20 +155,37 @@ function setup(options: Setup = {}) {
       workflows: TEST_WORKFLOWS,
       comfyuiTiming: { ...QUICK_COMFYUI, timing: { ...QUICK_COMFYUI.timing, ...options.timing } },
     },
-    options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs },
+    {
+      ...(options.local ? { upstreamBaseUrl: "http://localhost:11434/v1" } : {}),
+      ...(options.requestTimeoutMs === undefined
+        ? {}
+        : { requestTimeoutMs: options.requestTimeoutMs }),
+    },
   );
   const { stores } = instances.instance(TEST_USER);
   stores.settings.update({ comfyuiBaseUrl: options.address ?? COMFY });
   return { app, lines, upstream, comfy, stores, instances };
 }
 
-async function events<T>(response: Response, parse: (value: unknown) => T): Promise<T[]> {
+async function events<T extends { type: string }>(
+  response: Response,
+  parse: (value: unknown) => T,
+  external = false,
+): Promise<T[]> {
   const text = await response.text();
   expect(text.endsWith("\n")).toBe(true);
   return text
     .split("\n")
     .filter((line) => line !== "")
-    .map((line) => parse(JSON.parse(line)));
+    .map((line) => {
+      const event = parse(JSON.parse(line));
+      // Validate receipts on the wire, then compare the remaining payload exactly.
+      if (!external && (event.type === "error" || event.type === "result")) {
+        expect(event).toMatchObject({ accounting: { calls: expect.any(Array), truncated: false } });
+        Reflect.deleteProperty(event, "accounting");
+      }
+      return event;
+    });
 }
 
 const cardEvents = (response: Response): Promise<CreatorCardEvent[]> =>
@@ -178,7 +196,16 @@ async function artEvents(response: Response): Promise<ArtStreamEvent[]> {
     yield new Uint8Array(await response.arrayBuffer());
   }
   const all: ArtStreamEvent[] = [];
-  for await (const event of decodeArtFrames(chunks())) all.push(event);
+  let receipts = 0;
+  for await (const event of decodeArtFrames(chunks())) {
+    if ("accounting" in event) {
+      receipts++;
+      for (const call of event.accounting.calls) expect(call.purpose).toBe("creator.art");
+      const { accounting: _accounting, ...rest } = event;
+      all.push(rest);
+    } else all.push(event);
+  }
+  expect(receipts).toBe(1);
   return all;
 }
 
@@ -258,7 +285,7 @@ describe("POST /api/creator/card", () => {
       stream: boolean;
     };
     expect(sent.stream).toBe(true);
-    expect(sent.max_tokens).toBe(CREATOR_LIMITS.maxOutputTokens);
+    expect(sent.max_tokens).toBe(32_768);
     expect(sent.messages).toEqual([
       { role: "system", content: CARD_SYSTEM_PROMPTS[kind] },
       { role: "user", content: DESCRIPTION },
@@ -408,7 +435,7 @@ describe("POST /api/creator/card", () => {
       messages: { role: string; content: string }[];
       max_tokens?: number;
     };
-    expect(second.max_tokens).toBe(CREATOR_LIMITS.maxOutputTokens);
+    expect(second.max_tokens).toBe(32_768);
     expect(second.messages).toEqual([
       { role: "system", content: CARD_SYSTEM_PROMPTS.subject },
       { role: "user", content: DESCRIPTION },
@@ -451,9 +478,94 @@ describe("POST /api/creator/card", () => {
       tokens: [],
     });
     expect(upstream.records).toHaveLength(1);
+    expect(upstream.records[0]?.body).toMatchObject({ max_tokens: MEMORY_LIMITS.replyReserve + 8 });
     expectContentFree(lines);
   });
 
+  it("clears a late local refusal and accounts for both attempts under the same batch key", async () => {
+    const { app, upstream } = setup({
+      local: true,
+      upstream: {
+        turns: [
+          { chunks: ["refused prefix"], finishReason: "content_filter" },
+          { chunks: [SUBJECT_ANSWER] },
+        ],
+      },
+    });
+    const cacheKey = crypto.randomUUID();
+    const response = await app.request(
+      "/api/creator/card",
+      postJson({ ...cardRequest(), cacheKey }),
+    );
+    const all = (await response.text())
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => creatorCardEventSchema.parse(JSON.parse(line)));
+    expect(all.map((event) => event.type)).toEqual(["delta", "reset", "delta", "result"]);
+    expect(text(all.slice(2))).toBe(SUBJECT_ANSWER);
+    expect(all.at(-1)).toMatchObject({
+      type: "result",
+      validation: { ok: true },
+      accounting: {
+        calls: [{ purpose: "creator.card" }, { purpose: "creator.card" }],
+        truncated: false,
+      },
+    });
+    expect(cacheKeys(upstream)).toEqual([cacheKey, cacheKey]);
+  });
+
+  it("shares five local retries between validation attempts", async () => {
+    const refused = { chunks: ["discard"], finishReason: "content_filter" };
+    const { app, upstream } = setup({
+      local: true,
+      upstream: {
+        turns: [
+          refused,
+          refused,
+          { chunks: [BROKEN] },
+          refused,
+          refused,
+          refused,
+          refused,
+          { chunks: [SUBJECT_ANSWER] },
+        ],
+      },
+    });
+    const all = await cardEvents(await app.request("/api/creator/card", postJson(cardRequest())));
+    expect(all.filter((event) => event.type === "reset")).toHaveLength(5);
+    expect(all.filter((event) => event.type === "retry")).toHaveLength(1);
+    expect(all.at(-1)).toEqual({ type: "error", code: "filtered" });
+    expect(upstream.records).toHaveLength(7);
+    expect(new Set(cacheKeys(upstream)).size).toBe(1);
+  });
+
+  it("stops a cloud HTTP refusal before trying a repair", async () => {
+    const { app, upstream } = setup({
+      upstream: {
+        failWith: {
+          status: 400,
+          body: JSON.stringify({ error: { code: "content_filter", message: "blocked" } }),
+        },
+      },
+    });
+    const all = await cardEvents(await app.request("/api/creator/card", postJson(cardRequest())));
+    expect(all).toEqual([{ type: "error", code: "filtered" }]);
+    expect(upstream.records).toHaveLength(1);
+  });
+
+  it("leaves an empty receipt when the prompt will not fit", async () => {
+    const { app, upstream } = setup({
+      upstream: { catalog: [{ ...catalogEntry("fake-model"), context_window: 64 }] },
+    });
+    const response = await app.request("/api/creator/card", postJson(cardRequest()));
+    expect(creatorCardEventSchema.parse(JSON.parse(await response.text()))).toEqual({
+      type: "error",
+      code: "too_large",
+      accounting: { calls: [], truncated: false },
+    });
+    expect(upstream.records).toHaveLength(0);
+  });
   it.each([
     ["length", "cut"],
     ["content_filter", "filtered"],
@@ -496,6 +608,9 @@ describe("POST /api/creator/card", () => {
     await until(() => upstream.records[0]?.aborted === true);
     expect(upstream.records[0]?.completed).toBe(false);
     expect(upstream.records).toHaveLength(1);
+    expect(JSON.parse(body.trim().split("\n").at(-1) ?? "")).toMatchObject({
+      accounting: { calls: [{ status: "failed", finishReason: "error" }] },
+    });
     expect(body).not.toContain(UPSTREAM_TEXT);
     expectContentFree(lines, [UPSTREAM_TEXT]);
   });
@@ -676,6 +791,32 @@ const sentOf = (upstream: ReturnType<typeof fakeUpstream>, call: number) =>
   upstream.records[call]?.body as Sent;
 
 describe("POST /api/creator/brainstorm", () => {
+  it("resets the live reader and gives classification and list generation separate refusal budgets", async () => {
+    const refused = { chunks: ["subject"], finishReason: "content_filter" };
+    const { app, upstream } = setup({
+      local: true,
+      upstream: {
+        turns: [
+          ...Array.from({ length: 5 }, () => refused),
+          { chunks: ["subject"] },
+          { chunks: [`${ideaLines(ideas(2))}\n`], finishReason: "content_filter" },
+          { chunks: [ideaLines(ideas(10, 2))] },
+        ],
+      },
+    });
+    const all = await brainstormEvents(
+      await app.request("/api/creator/brainstorm", postJson(brainstormRequest())),
+    );
+    const reset = all.findIndex((event) => event.type === "reset");
+    expect(reset).toBe(3);
+    expect(optionEvents(all.slice(reset))).toEqual(
+      ideas(10, 2).map((option, index) => ({ type: "option", index, option })),
+    );
+    expect(all.at(-1)).toEqual({ type: "result", options: ideas(10, 2) });
+    expect(upstream.records).toHaveLength(8);
+    expect(sentOf(upstream, 0).max_tokens).toBe(2_048);
+    expect(new Set(cacheKeys(upstream)).size).toBe(1);
+  });
   it("classifies a request without a kind, then streams ten ideas as their lines complete", async () => {
     const written = ideaLines(ideas(10));
     const { app, lines, upstream } = setup({
@@ -742,7 +883,7 @@ describe("POST /api/creator/brainstorm", () => {
           "Same request, as ideas for a Subject card: one person to meet instead: ten new ideas.",
       },
     ]);
-    expect(sent.max_tokens).toBe(CREATOR_LIMITS.maxOutputTokens);
+    expect(sent.max_tokens).toBe(16_384);
     expect(upstream.records[0]?.body).toMatchObject({ reasoning_effort: "high" });
     expectContentFree(lines, [IDEA_CANARY, FEEDBACK]);
   });
@@ -751,15 +892,15 @@ describe("POST /api/creator/brainstorm", () => {
     const { app, upstream } = setup({
       upstream: {
         turns: [{ chunks: ["subject"] }, { chunks: [ideaLines(ideas(10))] }],
-        catalog: [{ ...catalogEntry("fake-model"), max_completion_tokens: 32_000 }],
+        catalog: [{ ...catalogEntry("fake-model"), max_completion_tokens: 1_000 }],
       },
     });
     await brainstormEvents(
       await app.request("/api/creator/brainstorm", postJson(brainstormRequest())),
     );
     expect(upstream.records.map((record) => record.body)).toMatchObject([
-      { max_tokens: 32_000 },
-      { max_tokens: 32_000 },
+      { max_tokens: 1_000 },
+      { max_tokens: 1_000 },
     ]);
   });
 
@@ -1087,7 +1228,7 @@ describe("POST /api/creator/art", () => {
     ]);
     const [graph] = [...comfy.state.prompts.values()] as { "4"?: { inputs: { text: string } } }[];
     expect(graph?.["4"]?.inputs.text).toBe(IMAGE_PROMPT);
-    expect((sent as { max_tokens?: number }).max_tokens).toBe(CREATOR_LIMITS.maxOutputTokens);
+    expect((sent as { max_tokens?: number }).max_tokens).toBe(8_192);
     // Cleanup runs on after the stream ended, on bounds of its own.
     await until(() => comfy.clean());
     expectContentFree(lines, [png]);
@@ -1926,6 +2067,16 @@ describe("POST /api/creator/rework", () => {
     all.flatMap((event) => (event.type === "delta" ? [event.text] : [])).join("");
   const drafts = [REQUEST, FIELD];
 
+  it("does not accept an otherwise complete rework stopped by the cloud filter", async () => {
+    const { app, upstream, characterId } = reworkSetup({
+      upstream: { chunks: [REWORK_ANSWER], finishReason: "content_filter" },
+    });
+    const all = await reworkEvents(
+      await app.request("/api/creator/rework", postJson(reworkRequest(characterId))),
+    );
+    expect(all.at(-1)).toEqual({ type: "error", code: "upstream_refused" });
+    expect(upstream.records).toHaveLength(1);
+  });
   type Part =
     | { type: "text"; text: string }
     | { type: "image_url"; image_url: { url: string } }
@@ -1966,7 +2117,7 @@ describe("POST /api/creator/rework", () => {
       messages: { role: string; content: unknown }[];
       max_tokens?: number;
     };
-    expect(sent.max_tokens).toBe(CREATOR_LIMITS.maxOutputTokens);
+    expect(sent.max_tokens).toBe(32_768);
     expect(sent.messages[0]).toEqual({ role: "system", content: REWORK_SYSTEM_PROMPT });
     const text = textOnly(upstream.records[0]);
     expect(text).toContain(REQUEST);
@@ -2349,7 +2500,11 @@ describe("POST /api/creator/rework", () => {
         .filter((line) => line !== "")
         .map((line) => reworkEventSchema.parse(JSON.parse(line)));
       expect(reworkText(all)).toBe(REWORK_ANSWER);
-      expect(all.at(-1)).toEqual({ type: "result", problems: [] });
+      expect(all.at(-1)).toEqual({
+        type: "result",
+        problems: [],
+        accounting: { calls: [expect.objectContaining({ purpose: "rework" })], truncated: false },
+      });
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -2478,7 +2633,7 @@ describe("POST /api/creator/card/from-image", () => {
   });
 
   const imageEvents = (response: Response): Promise<CreatorImageCardEvent[]> =>
-    events(response, (value) => creatorImageCardEventSchema.parse(value));
+    events(response, (value) => creatorImageCardEventSchema.parse(value), true);
 
   const phases = (all: CreatorImageCardEvent[]) =>
     all.flatMap((event) => (event.type === "status" ? [event.phase] : []));
@@ -2528,7 +2683,7 @@ describe("POST /api/creator/card/from-image", () => {
     await imageEvents(await app.request(ROUTE, send(await form({ notes: `  ${NOTES}  ` }))));
     const sent = sentBody(upstream.records[0]);
     expect(sent.model).toBe("fake-model");
-    expect(sent.max_tokens).toBe(CREATOR_LIMITS.maxOutputTokens);
+    expect(sent.max_tokens).toBe(32_768);
     expect(sent).not.toHaveProperty("reasoning_effort");
     expect(sent.messages[0]).toEqual({ role: "system", content: CARD_SYSTEM_PROMPTS.subject });
     const parts = sent.messages[1]?.content;
@@ -3085,6 +3240,23 @@ describe("POST /api/creator/card/from-image", () => {
     expect(stores.characters.list().map((character) => character.id)).toEqual([id]);
   });
 
+  it("keeps a shared image call alive when its first listener disconnects", async () => {
+    const gate = Promise.withResolvers<boolean>();
+    const { app, upstream, stores } = imageSetup({
+      upstream: { chunks: [SUBJECT_ANSWER], pauseAfter: { index: 0, wait: () => gate.promise } },
+    });
+    const id = crypto.randomUUID();
+    const first = await app.request(ROUTE, send(await form({ id })));
+    await until(() => upstream.records.length === 1);
+    const second = await app.request(ROUTE, send(await form({ id })));
+    await first.body?.cancel();
+    gate.resolve(true);
+    const all = await imageEvents(second);
+    expect(all.at(-1)).toEqual({ type: "result", id, name: "Ada Reed" });
+    expect(upstream.records).toHaveLength(1);
+    expect(upstream.records[0]?.aborted).toBe(false);
+    expect(stores.characters.list()).toHaveLength(1);
+  });
   it("names the one stored character when two first requests share an id", async () => {
     const { app, upstream, stores } = imageSetup({
       upstream: {
@@ -3102,8 +3274,7 @@ describe("POST /api/creator/card/from-image", () => {
       app.request(ROUTE, send(await form({ id }))),
     ]);
     const results = [(await imageEvents(first)).at(-1), (await imageEvents(second)).at(-1)];
-    // Both passed the replay check before either saved; the read-back names the one that exists.
-    expect(upstream.records).toHaveLength(2);
+    expect(upstream.records).toHaveLength(1);
     const name = stores.characters.get(id)?.card.name;
     expect(results).toEqual([
       { type: "result", id, name },

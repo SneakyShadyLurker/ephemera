@@ -1,5 +1,6 @@
 import {
   type ArtStreamEvent,
+  type CallAccounting,
   type ComfyuiWorkflowOption,
   type CreatorArtRequest,
   type CreatorArtStatus,
@@ -15,6 +16,7 @@ import {
 } from "@ephemera/core";
 import type { z } from "zod";
 import { api } from "../api.ts";
+import { refusedBeforeCall } from "../model-call.ts";
 
 /*
  * The creator's card, brainstorm and art streams (PRINCIPLES.md 1): the
@@ -95,8 +97,10 @@ export async function events<Event>(
 export async function streamCard(
   request: CreatorCardRequest,
   signal: AbortSignal,
+  onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<CreatorCardEvent>> {
   const response = await api.creator.card.$post({ json: request }, { init: { signal } });
+  refusedBeforeCall(response.status, onAccounting);
   return events(response, creatorCardEventSchema);
 }
 
@@ -104,8 +108,10 @@ export async function streamCard(
 export async function streamBrainstorm(
   request: CreatorBrainstormRequest,
   signal: AbortSignal,
+  onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<CreatorBrainstormEvent>> {
   const response = await api.creator.brainstorm.$post({ json: request }, { init: { signal } });
+  refusedBeforeCall(response.status, onAccounting);
   return events(response, creatorBrainstormEventSchema);
 }
 
@@ -113,8 +119,10 @@ export async function streamBrainstorm(
 export async function streamArt(
   request: CreatorArtRequest,
   signal: AbortSignal,
+  onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<ArtStreamEvent>> {
   const response = await api.creator.art.$post({ json: request }, { init: { signal } });
+  refusedBeforeCall(response.status, onAccounting);
   return artEvents(response);
 }
 

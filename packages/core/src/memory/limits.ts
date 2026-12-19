@@ -85,6 +85,10 @@ export const MEMORY_LIMITS = {
    * below `RECAP_IDS` even when its window never fills.
    */
   held: 40,
-  /** Tokens every object call (memory, cast keeper and sheet) keeps for its answer (`answerRoom`). */
+  /** Smaller minimums leave room for input on short or single-purpose tasks. */
+  openingReserve: 1_024,
+  chapterReserve: 4_096,
+  sheetReserve: 4_096,
+  /** Default minimum answer room for a full notebook or keeper update. */
   replyReserve: 8_192,
 } as const;

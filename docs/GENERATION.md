@@ -15,9 +15,8 @@ to send a `thinking_budget` in tokens for that model's chat replies.
 The server requires `EPHEMERA_WARM_MODEL` when the budget is set. The
 budget applies to low or unspecified effort, even with session caching
 off. Other explicit efforts, helper calls and warm-ups keep their usual
-settings. If the provider rejects the field by name with 400 or 422,
-the server retries that call without it. Leave the budget empty for
-the provider's default.
+settings. If a 400 or 422 identifies the field as unsupported, the server
+can retry without it. Leave the budget empty for the provider's default.
 
 1. The web app sends one request with the chat so far, the selected
    character, persona and presets, the generation mode (a reply, a
@@ -36,7 +35,7 @@ the provider's default.
    carry none).
    Model limits come from the upstream's model catalog. The server asks the
    configured base URL for `/models?client_version=&detailed=true` first
-   to request richer metadata. A 4xx or invalid catalog
+   to request richer metadata. A 400, 404, 405, 422 or invalid catalog
    permits one plain `/models` request within the shared eight-second
    deadline, unless a rich catalog is already cached. Redirects and
    interrupted bodies fail without fallback, and a plain response cannot
@@ -48,9 +47,11 @@ the provider's default.
    window from `context_window`, `max_model_len`, `context_length`,
    `max_context_length`, `top_provider.context_length` or
    `metadata.context_length` (never llama.cpp's `meta.n_ctx_train`, the
-   training context rather than the serving limit); the output limit from
-   `max_completion_tokens`, `top_provider.max_completion_tokens` or
-   `max_output_tokens`; image input from
+   training context). For output, the server checks
+   `max_completion_tokens`, `top_provider.max_completion_tokens`,
+   `max_output_tokens` and `max_tokens` in order. Only rich entries with
+   `slug` and a valid `context_window` qualify for the last field.
+   Image input comes from
    `input_modalities`, `architecture.input_modalities`,
    `capabilities.vision` or a `vision` tag in `metadata.tags`; reasoning
    levels from `supported_reasoning_levels`, `effort.supported_levels`,
@@ -63,17 +64,13 @@ the provider's default.
    the first valid, visible entry for each ID winning. Both requests log
    operational fields only (`upstream.models` with status or error class)
    and carry no `Authorization` header when no key is configured. Generation
-   reuses model metadata for one minute, shares pending refreshes and falls
-   back to the last successful catalog if a refresh fails (it is model
-   metadata, not chat content); the model-list endpoint loads fresh
-   metadata. A
-   request whose client left while the catalog loaded is not assembled.
-   For a model CLIProxyAPI has no registry metadata for, its catalog clones
-   a template entry (v8.0.32: a 272k window, image input and efforts low to
-   xhigh) and overwrites only what the model's config gives, so that
-   window, image input and those efforts are not measured
-   values; the owner's per-model context limit below is what caps the
-   window. A model with no reported window uses
+   reuses model metadata for one minute and shares pending refreshes. A
+   failed refresh keeps the last successful catalog. A failed load puts
+   previews and explicit refreshes on hold for at least five seconds,
+   longer when the provider asks for more time. Cancellation while loading
+   stops prompt assembly. A proxy can supply template metadata, so check
+   the serving window and lower the per-model context limit if needed.
+   A model with no reported window uses
    the one the owner set in Settings, else nothing is sent to it.
    `effectiveWindow` in `packages/core` caps that window by the owner's
    limit for the model (`DEFAULT_CONTEXT_LIMIT`, 131,072, unless set), and
@@ -216,58 +213,65 @@ the provider's default.
    preset's is, beside the one sent in `settings`. Without
    a configured key no `Authorization` header is sent, for a local server
    that needs none.
-   CLIProxyAPI v8.0.32's Codex translator drops `temperature`, `top_p` and
-   `max_tokens` and sends `reasoning.effort` medium when none is given, so
-   on the GPT (Codex) models behind it the sampler preset's values have no
-   effect and only an effort does. A request
-   with a `cacheKey` sends it as body `prompt_cache_key` (an option the
-   OpenAI-compatible provider spreads into the body) and header
-   `x-session-affinity`, held only for the request. CLIProxyAPI forwards
-   both: its Fireworks provider has `support-prompt-cache-key: true`, and
-   in v8.0.32 `X-Session-Affinity` is a general session-affinity input to
-   its credential selection, ahead of `prompt_cache_key`. Generation calls
-   use one per creator request or per character for memory. Warm-ups
-   never send one. A
-   provider that refuses the field (a 400 or 422 whose error body names
-   `prompt_cache_key`, read in memory up to 64 KiB and never logged) gets
-   the call once more without the field and the header; once such a retry
-   succeeds, the upstream sends neither again until the server restarts,
-   and logs `upstream.cache_extensions_off` once. The same fallback covers
-   the optional chat thinking budget, the output cap and usage. A
-   refusal naming `max_tokens` or
-   `max_completion_tokens` gets the call once more without the cap, which
-   the next call sends again. A refusal naming `stream_options` or
-   `include_usage` gets it once more without `stream_options`; once that
-   succeeds, the provider's `transformRequestBody` leaves the field out
-   until the server restarts, the upstream logs
-   `upstream.stream_usage_off` once and stops requesting streamed usage.
-   One call drops each field at most once. An error that names none of
-   the fields the call sent is not retried. `EPHEMERA_UPSTREAM_SESSION_CACHE`
-   (`on` unless set to `off`) switches both off from the start; the key is
-   then left out of every call (`Upstream.settings`). Before output, the AI
-   SDK retries 408, 409, 429 and 5xx twice; it honors `retry-after-ms` or
-   `Retry-After` below 60 seconds, otherwise waits 2 s then 4 s, subject to
-   the request's deadline. A 401 or recognized authentication error body
-   maps to `upstream_signed_out` without a suggested retry delay (a
-   retryable status may already have incurred SDK waits), and the reply
-   says to check the provider's key or login: any status whose JSON error
-   body has the `code`
-   `upstream_authentication_required`, `auth_unavailable` or
-   `auth_not_found`, or a `message` starting `auth_unavailable:` or
-   `auth_not_found:` (CLIProxyAPI's answers when no credential is usable;
-   `callFailure` in `upstream.ts` keeps only the verdict, never the body).
-   A remaining 429 or 503 ends it with `upstream_busy` and displays the
-   busy note; other provider failures end it with `generation_failed` and
-   display a failure or partial-reply message. Every model call's route names the same two codes. The AI SDK's
-   warnings are logged as `ai.warning` with the model, the warning's type
-   and its feature or setting, never its message or details. The finish
-   part's metadata carries the counts the provider reported, read by
-   `reportedUsage` in `usage.ts` as every call's are: the model's
-   `inputTokens`, and its `cachedTokens`, `outputTokens` and
-   `reasoningTokens` when the provider gives them. Finish metadata and
-   calibration require a reported `inputTokens`; the separate `data-usage`
-   receipt carries any reported counters, including output-only usage (see
-   [Usage accounting](ARCHITECTURE.md#usage-accounting)). The response is an AI SDK UI message stream that
+   An explicit sampler output limit is capped at the model's reported
+   maximum before fitting the prompt. The inspector shows the effective
+   setting and reserve. The saved preset keeps the chosen value.
+   CLIProxyAPI v8.1.31's Codex translator maps `max_tokens` to
+   `max_output_tokens`, defaults reasoning to medium, accepts
+   `prompt_cache_key` and ignores `prompt_cache_retention`. Its Claude
+   translator adds cache controls automatically.
+
+   **Cache keys.** With session caching enabled, `Upstream.settings` sends
+   the key in `prompt_cache_key` and the `x-session-affinity` header. Chat
+   reuses one key until a new chat or Clear. Related creator calls can share
+   a key across a run, including repairs. Memory and cast derive keys from
+   their scope and a salt held in the user's instance. Previews and warm-ups
+   send no key. `EPHEMERA_UPSTREAM_SESSION_CACHE=off` omits both fields.
+
+   **Compatibility.** On a 400 or 422, `upstream-compat.ts` reads up to
+   64 KiB of the error in memory. An explicit unsupported-field error can
+   remove the named cache field, thinking budget, streamed usage request or
+   `response_format`. The server can rename `max_tokens` to
+   `max_completion_tokens` or lower it to a stated maximum. It keeps the
+   cap in either case. Renaming and lowering can both happen, each at most
+   once per call. After a successful response the server remembers the changes
+   for that model for 15 minutes, with space for 512 models. A context error or an echoed
+   parameter alone does not trigger a retry.
+
+   **Content refusals.** An explicit provider refusal or `content-filter`
+   finish stops a cloud or unknown target on the first attempt. On a
+   recognized local target, the same request may run up to five more
+   times within its original deadline. Repairs share those five retries.
+   Each batch item has its own allowance, as do the brainstorm classifier
+   and list. The server checks provider signals, never words in a reply.
+   Known cloud hosts, provider prefixes and cloud model names take
+   precedence over both local settings. List dedicated inference hosts
+   in `EPHEMERA_LOCAL_HOSTS`, separated by commas, without schemes or
+   ports. Names match with or without the `.local` suffix. Loopback and
+   `host.docker.internal` work by default. On CLIProxyAPI's port 8317
+   the gateway address alone cannot establish that a model runs locally.
+   On port 8317, a gateway reached by loopback, a listed host, a private
+   IPv4 address, a single-label name or a `.local` name can identify the
+   target by the first segment of the model ID. For example, listing
+   `node-a` makes `node-a/weights` eligible for local retries.
+   For other aliases, set `EPHEMERA_LOCAL_MODELS` to a comma-separated
+   list of exact local model IDs.
+
+   **Other failures.** Before output, the SDK can retry transient errors
+   twice. Without a provider wait, direct retries add up to half a second
+   of jitter to the SDK's backoff. On port 8317 the proxy handles transient HTTP retries. A wait of
+   60 seconds or more goes back to the caller instead of a short retry.
+   Busy providers return `upstream_busy` with `retryAfterS` when known.
+   Sign-in errors return `upstream_signed_out` and exhausted quota returns
+   `upstream_quota`. Neither starts a refusal retry. A broken connection
+   after a partial reply never starts a fresh generation automatically.
+   Provider warnings log the model, type and feature or setting only.
+
+   **Usage.** `reportedUsage` in `usage.ts` reads the token counts the
+   provider supplies. Finish metadata and calibration require a reported
+   input count. The `data-usage` receipt also carries output-only usage.
+   See [Usage accounting](ARCHITECTURE.md#usage-accounting).
+   The response is an AI SDK UI message stream that
    begins with a `start` part, then a transient `data-prompt` part carrying
    the exact assembled prompt and its mode; reasoning streams as its own
    parts. The server aborts upstream when
@@ -301,10 +305,13 @@ the provider's default.
    Deleting one message drops the record of an event that fired on it and
    moves later records down by one; deleting a message and everything after
    it drops the records from there on.
-   Provider finish reasons `length` and `content-filter` remain on the reply
-   for its footer, including reasoning-only endings. Continue clears the old
-   reason and takes its own finish reason; a partial continuation invalidates
-   the cast snapshot until a complete reply can be processed.
+   A `data-reset` before a local retry clears the previous attempt's text,
+   reasoning and timings. A final `content-filter` reply can remain visible,
+   but Continue, memory and subsequent prompts skip it. A `length` ending
+   can be continued. An empty or refused Continue or Replace restores the
+   previous reply and its ending. A partial continuation invalidates its
+   cast snapshot until a complete reply can be processed. An impersonation
+   cut short by length keeps the draft, while a refusal clears it.
 5. The store requests a dry-run preview of the next request after a pause
    whenever the chat, the draft or the selection changes (never while a
    reply streams). The context meter and the inspector's preview read it; random macros, lorebook trigger chances,

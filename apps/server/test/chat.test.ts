@@ -63,6 +63,9 @@ describe("POST /api/chat", () => {
     const response = await app.request("/api/chat", postJson(request, { signal: client.signal }));
     const reader = response.body?.getReader();
     await reader?.read();
+    // The prompt frame may arrive before fetch starts. Exercise cancellation
+    // of an actual in-flight call, not the pre-dispatch abort guard.
+    await until(() => upstream.records.length === 1);
     client.abort();
     await until(() => upstream.records[0]?.aborted === true);
     expect(upstream.records[0]?.completed).toBe(false);
@@ -108,6 +111,94 @@ describe("POST /api/chat", () => {
     }
   });
 
+  it.each([
+    ["http://localhost:9000/v1", 6],
+    ["https://openrouter.ai/api/v1", 1],
+  ] as const)(
+    "bounds content-filter retries on %s and settles every attempt once",
+    async (upstreamBaseUrl, count) => {
+      const upstream = fakeUpstream({ finishReason: "content_filter", chunks: ["partial"] });
+      const { app } = testApp({ fetch: upstream.fetch }, { upstreamBaseUrl });
+      const parts = streamParts(await readAll(await app.request("/api/chat", postJson(request))));
+      expect(upstream.records).toHaveLength(count);
+      expect(parts.filter((part) => part.type === "data-prompt")).toHaveLength(1);
+      expect(parts.filter((part) => part.type === "data-reset").map((part) => part.data)).toEqual(
+        Array.from({ length: count - 1 }, (_, n) => ({ attempt: n + 2 })),
+      );
+      expect(parts.filter((part) => part.type === "finish")).toMatchObject([
+        { finishReason: "content-filter" },
+      ]);
+      expect(parts.filter((part) => part.type === "error")).toHaveLength(0);
+      expect(parts.filter((part) => part.type === "data-usage")).toMatchObject([
+        {
+          data: {
+            calls: Array.from({ length: count }, () => ({ finishReason: "content-filter" })),
+          },
+        },
+      ]);
+    },
+  );
+  it("replays an explicit local refusal with the same prompt and no abandoned terminal event", async () => {
+    const upstream = fakeUpstream({
+      turns: [
+        {
+          failWith: {
+            status: 400,
+            body: JSON.stringify({
+              error: { code: "content_policy_violation", message: UPSTREAM_TEXT },
+            }),
+          },
+        },
+        { chunks: ["partial"], finishReason: "content_filter" },
+        { chunks: ["accepted"] },
+      ],
+    });
+    const { app } = testApp(
+      { fetch: upstream.fetch },
+      { upstreamBaseUrl: "http://localhost:9000/v1" },
+    );
+    const body = await readAll(await app.request("/api/chat", postJson(request)));
+    const parts = streamParts(body);
+    expect(upstream.records).toHaveLength(3);
+    expect(upstream.records[2]?.body).toEqual(upstream.records[0]?.body);
+    expect(parts.filter((part) => part.type === "data-reset")).toHaveLength(2);
+    expect(parts.filter((part) => part.type === "finish")).toMatchObject([
+      { finishReason: "stop" },
+    ]);
+    expect(parts.filter((part) => part.type === "error")).toHaveLength(0);
+    expect(body).toContain("accepted");
+    expect(body).not.toContain(UPSTREAM_TEXT);
+  });
+  it("cancels a hanging local stream on an ordinary error without replaying it", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], streamError: UPSTREAM_TEXT });
+    const { app } = testApp(
+      { fetch: upstream.fetch },
+      { upstreamBaseUrl: "http://localhost:9000/v1" },
+    );
+    const body = await readAll(await app.request("/api/chat", postJson(request)));
+    expect(upstream.records).toHaveLength(1);
+    expect(upstream.records[0]?.aborted).toBe(true);
+    expect(body).toContain('"delta":"partial"');
+    expect(body).toContain('"errorText":"generation_failed"');
+    expect(streamParts(body).find((part) => part.type === "data-usage")).toMatchObject({
+      data: { calls: [{ status: "failed", finishReason: "error" }] },
+    });
+    expect(body).not.toContain(UPSTREAM_TEXT);
+  });
+  it("reports the remaining wait after a busy provider's long Retry-After", async () => {
+    const upstream = fakeUpstream({
+      failWith: { status: 429, body: "{}", headers: { "Retry-After": "120" } },
+    });
+    const { app } = testApp({ fetch: upstream.fetch });
+    const body = await readAll(await app.request("/api/chat", postJson(request)));
+    expect(upstream.records).toHaveLength(1);
+    expect(streamParts(body)).toContainEqual({
+      type: "data-wait",
+      data: { retryAfterS: 120 },
+      transient: true,
+    });
+    expect(body).toContain('"errorText":"upstream_busy"');
+  });
   it("does not retry a call the provider refused", async () => {
     const upstream = fakeUpstream({ failWith: { status: 400, body: "{}" } });
     const { app } = testApp({ fetch: upstream.fetch });
@@ -170,6 +261,7 @@ describe("POST /api/chat", () => {
     const { app, lines } = testApp({ fetch: upstream.fetch });
     const body = await readAll(await app.request("/api/chat", postJson(request)));
     expect(body).toContain('"errorText":"upstream_signed_out"');
+    expect(upstream.records).toHaveLength(1);
     expect(body).not.toContain("upstream_busy");
     expect(body).not.toContain(UPSTREAM_TEXT);
     const error = lines

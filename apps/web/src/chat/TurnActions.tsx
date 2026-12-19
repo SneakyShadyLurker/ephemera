@@ -237,7 +237,8 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
   const reply = shownReply(message);
   const count = message.replies.length;
   const atLast = message.shown === count - 1;
-  const canContinue = reply.text !== "" && reply.status !== "failed";
+  const canContinue =
+    reply.text !== "" && reply.status !== "failed" && reply.finishReason !== "content-filter";
   // A reply that failed before any text is replaced in place: New reply would keep it as an empty alternate.
   const newReply =
     reply.status === "failed" && reply.text === "" ? null : (
