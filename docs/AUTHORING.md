@@ -144,7 +144,11 @@
   Every subject on a regular or group cover, a Scenario's unnamed subjects
   included, poses by her dominant personality trait that a picture can
   show: the image prompt names her pose and where she is in the place in
-  words. A Diptych subject stands relaxed in both panels, her temperament in
+  words. With MOSS Image and Ideogram 4.6 the image prompt also describes
+  the place in a few sentences: its surfaces, and the furniture and
+  ordinary things such a place holds, with nothing added to what a person
+  wears, holds or uses. The other families name the place in one short
+  phrase. A Diptych subject stands relaxed in both panels, her temperament in
   her face and one small gesture. A state the card's notes or the art
   direction give, such as drunk or exhausted, leads over the temperament on every
   cover, shown in visible cues and at most one prop that carries it. A scene picture

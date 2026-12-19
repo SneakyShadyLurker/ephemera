@@ -298,7 +298,7 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("keeps skin to its tone and the shorter prompt for every family but MOSS", () => {
+  it("keeps skin to its tone for every family but MOSS, and the shorter prompt where the place stays a phrase", () => {
     for (const family of ART_FAMILIES.filter((family) => family !== "moss")) {
       for (const prompt of [
         ...Object.values(ART_METAPROMPTS[family]),
@@ -310,20 +310,75 @@ describe("creator requests and events", () => {
         );
         expect(prompt).not.toMatch(/natural texture|still position|sharp from the nearest/);
       }
-      expect(ART_METAPROMPTS[family].subject).toContain("at most 260 words");
+      const rich = family === "ideogram";
+      expect(ART_METAPROMPTS[family].subject).toContain(`at most ${rich ? 340 : 260} words`);
       expect(ART_METAPROMPTS[family].group).toContain(
-        "at most 290 words for two subjects and 370 for three",
+        rich
+          ? "at most 370 words for two subjects and 450 for three"
+          : "at most 290 words for two subjects and 370 for three",
       );
+      expect(SCENE_METAPROMPTS[family].subject).toContain(`at most ${rich ? 300 : 220} words`);
     }
-    expect(ART_METAPROMPTS.moss.subject).toContain("at most 320 words");
+    expect(ART_METAPROMPTS.moss.subject).toContain("at most 400 words");
     expect(ART_METAPROMPTS.moss.group).toContain(
-      "at most 380 words for two subjects and 480 for three",
+      "at most 460 words for two subjects and 560 for three",
     );
-    expect(SCENE_METAPROMPTS.moss.subject).toContain("at most 300 words");
-    expect(SCENE_METAPROMPTS.moss.scenario).toContain("at most 300 words");
+    expect(SCENE_METAPROMPTS.moss.subject).toContain("at most 380 words");
+    expect(SCENE_METAPROMPTS.moss.scenario).toContain("at most 380 words");
     expect(SCENE_METAPROMPTS.moss.group).toContain(
-      "at most 300 words for one subject, 380 for two and 480 for three",
+      "at most 380 words for one subject, 460 for two and 560 for three",
     );
+  });
+
+  it("furnishes the place for MOSS and Ideogram 4.6 and holds it to a phrase for the other families", () => {
+    const sight =
+      "what kind of place it is, its walls and its floor or ground with their materials and colours, the furniture and the ordinary things that stand in it and where they stand, and what shows behind the people, near and far";
+    const ordinary =
+      "Furnish it only with what such a place holds on an ordinary day: nothing from a job or a story, no lettering and no one else.";
+    for (const family of ART_FAMILIES) {
+      const rich = family === "moss" || family === "ideogram";
+      const { subject, group, scenario } = ART_METAPROMPTS[family];
+      const diptych = SUBJECT_DIPTYCH_METAPROMPTS[family];
+      const scenes = Object.values(SCENE_METAPROMPTS[family]);
+      // Ideogram 4.6 writes a caption of keys, not one paragraph, so its format divides the place.
+      const length =
+        family === "ideogram"
+          ? "in a few sentences, which the format below divides between background and elements"
+          : "in up to three sentences";
+      for (const prompt of [subject, group, scenario, diptych, ...scenes]) {
+        expect(prompt.includes(sight)).toBe(rich);
+        // A furnished place is still only the place: nothing the people wear, hold or use is invented.
+        expect(prompt.includes("Only the place is furnished, as step 3 says.")).toBe(
+          rich && prompt !== diptych && prompt !== scenario,
+        );
+      }
+      for (const prompt of [subject, group]) {
+        expect(prompt).toContain(
+          rich
+            ? `3. The place and time of day the Location names, ${length}: ${sight}. ${ordinary}`
+            : "3. The place and time of day the Location names, in one short phrase, the only words in the prompt about the place",
+        );
+        expect(prompt.includes("no invented features, people, props or text")).toBe(!rich);
+      }
+      expect(diptych).toContain(
+        rich
+          ? `Give it in two sentences, seen from the same spot in both panels: ${sight}. ${ordinary}`
+          : "5. The place and time of day in one short phrase, the same in both panels and the only words about the place",
+      );
+      expect(diptych.includes("Only the room is furnished, as step 5 says.")).toBe(rich);
+      expect(scenario).toContain(
+        rich
+          ? "Furnish it only with what the notes' world would hold in such a place, with no lettering but the title and no one but the subjects."
+          : "3. The place and time of day the Location names, and nowhere else, in one short phrase",
+      );
+      for (const prompt of scenes) {
+        expect(prompt).toContain(
+          rich
+            ? "Furnish it with what the excerpt names there, then only with what such a place in its world ordinarily holds, with no lettering and no one else."
+            : "in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day",
+        );
+      }
+    }
   });
 
   it("lists every look in the model's words on every cover metaprompt, an explicit tag winning over Auto", () => {
@@ -394,8 +449,10 @@ describe("creator requests and events", () => {
       );
       expect(prompt).toContain(
         model === "moss"
-          ? "at most 200 words plus 90 for each subject, 470 for three"
-          : "at most 180 words plus 80 for each subject, 420 for three",
+          ? "at most 260 words plus 90 for each subject, 530 for three"
+          : model === "ideogram"
+            ? "at most 240 words plus 80 for each subject, 480 for three"
+            : "at most 180 words plus 80 for each subject, 420 for three",
       );
       expect(prompt).not.toContain("two or three");
     }
@@ -541,7 +598,9 @@ describe("creator requests and events", () => {
       expect(diptych).not.toContain("jewellery");
       expect(diptych).not.toContain("besides where step 2 puts each subject");
       expect(diptych).toContain("in the available light of step 6");
-      expect(diptych).toContain(`at most ${model === "moss" ? 300 : 220} words`);
+      expect(diptych).toContain(
+        `at most ${model === "moss" ? 360 : model === "ideogram" ? 300 : 220} words`,
+      );
       for (const kind of ["group", "scenario"] as const) {
         expect(artMetaprompt(model, kind, "diptych")).toBe(ART_METAPROMPTS[model][kind]);
       }
