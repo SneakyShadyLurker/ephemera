@@ -311,22 +311,22 @@ describe("creator requests and events", () => {
         expect(prompt).not.toMatch(/natural texture|still position|sharp from the nearest/);
       }
       const rich = family === "ideogram";
-      expect(ART_METAPROMPTS[family].subject).toContain(`at most ${rich ? 340 : 260} words`);
+      expect(ART_METAPROMPTS[family].subject).toContain(`at most ${rich ? 400 : 260} words`);
       expect(ART_METAPROMPTS[family].group).toContain(
         rich
-          ? "at most 370 words for two subjects and 450 for three"
+          ? "at most 480 words for two subjects and 580 for three"
           : "at most 290 words for two subjects and 370 for three",
       );
-      expect(SCENE_METAPROMPTS[family].subject).toContain(`at most ${rich ? 300 : 220} words`);
+      expect(SCENE_METAPROMPTS[family].subject).toContain(`at most ${rich ? 360 : 220} words`);
     }
-    expect(ART_METAPROMPTS.moss.subject).toContain("at most 400 words");
+    expect(ART_METAPROMPTS.moss.subject).toContain("at most 450 words");
     expect(ART_METAPROMPTS.moss.group).toContain(
-      "at most 460 words for two subjects and 560 for three",
+      "at most 560 words for two subjects and 680 for three",
     );
-    expect(SCENE_METAPROMPTS.moss.subject).toContain("at most 380 words");
-    expect(SCENE_METAPROMPTS.moss.scenario).toContain("at most 380 words");
+    expect(SCENE_METAPROMPTS.moss.subject).toContain("at most 440 words");
+    expect(SCENE_METAPROMPTS.moss.scenario).toContain("at most 440 words");
     expect(SCENE_METAPROMPTS.moss.group).toContain(
-      "at most 380 words for one subject, 460 for two and 560 for three",
+      "at most 440 words for one subject, 560 for two and 680 for three",
     );
   });
 
@@ -449,9 +449,9 @@ describe("creator requests and events", () => {
       );
       expect(prompt).toContain(
         model === "moss"
-          ? "at most 260 words plus 90 for each subject, 530 for three"
+          ? "at most 300 words plus 100 for each subject, 600 for three"
           : model === "ideogram"
-            ? "at most 240 words plus 80 for each subject, 480 for three"
+            ? "at most 280 words plus 100 for each subject, 580 for three"
             : "at most 180 words plus 80 for each subject, 420 for three",
       );
       expect(prompt).not.toContain("two or three");
@@ -599,7 +599,7 @@ describe("creator requests and events", () => {
       expect(diptych).not.toContain("besides where step 2 puts each subject");
       expect(diptych).toContain("in the available light of step 6");
       expect(diptych).toContain(
-        `at most ${model === "moss" ? 360 : model === "ideogram" ? 300 : 220} words`,
+        `at most ${model === "moss" ? 420 : model === "ideogram" ? 360 : 220} words`,
       );
       for (const kind of ["group", "scenario"] as const) {
         expect(artMetaprompt(model, kind, "diptych")).toBe(ART_METAPROMPTS[model][kind]);
