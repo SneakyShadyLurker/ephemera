@@ -1,5 +1,24 @@
 # Generation flow
 
+An operator can set `EPHEMERA_WARM_MODEL` to one exact reply model ID.
+Leave it empty to disable warming. When the catalog lists that model,
+opening Chat with it selected or switching to it sends the ID alone to
+`POST /api/models/warm`. The server checks the ID again. At most once
+per two minutes across the server, it asks for one token on a fixed
+synthetic prompt. This can incur a charge. No chat, identity, presets or
+cache key accompany it. The call has a 60-second ceiling, follows the
+request's cancellation and never retries. Sending a reply does not wait
+for it.
+
+Optionally set `EPHEMERA_WARM_MODEL_CHAT_BUDGET` to a positive integer
+to send a `thinking_budget` in tokens for that model's chat replies.
+The server requires `EPHEMERA_WARM_MODEL` when the budget is set. The
+budget applies to low or unspecified effort, even with session caching
+off. Other explicit efforts, helper calls and warm-ups keep their usual
+settings. If the provider rejects the field by name with 400 or 422,
+the server retries that call without it. Leave the budget empty for
+the provider's default.
+
 1. The web app sends one request with the chat so far, the selected
    character, persona and presets, the generation mode (a reply, a
    continuation of the last reply, or the user's next message for the
@@ -206,14 +225,16 @@
    `x-session-affinity`, held only for the request. CLIProxyAPI forwards
    both: its Fireworks provider has `support-prompt-cache-key: true`, and
    in v8.0.32 `X-Session-Affinity` is a general session-affinity input to
-   its credential selection, ahead of `prompt_cache_key`. Every model call
-   sends one: the creator's per request, memory's per character. A
+   its credential selection, ahead of `prompt_cache_key`. Generation calls
+   use one per creator request or per character for memory. Warm-ups
+   never send one. A
    provider that refuses the field (a 400 or 422 whose error body names
    `prompt_cache_key`, read in memory up to 64 KiB and never logged) gets
    the call once more without the field and the header; once such a retry
    succeeds, the upstream sends neither again until the server restarts,
    and logs `upstream.cache_extensions_off` once. The same fallback covers
-   two more fields. A refusal naming `max_tokens` or
+   the optional chat thinking budget, the output cap and usage. A
+   refusal naming `max_tokens` or
    `max_completion_tokens` gets the call once more without the cap, which
    the next call sends again. A refusal naming `stream_options` or
    `include_usage` gets it once more without `stream_options`; once that

@@ -70,6 +70,11 @@ const envSchema = z.object({
   EPHEMERA_UPSTREAM_SESSION_CACHE: optional(z.enum(["on", "off"])).transform(
     (value) => value !== "off",
   ),
+  EPHEMERA_WARM_MODEL: optional(modelIdSchema),
+  EPHEMERA_WARM_MODEL_CHAT_BUDGET: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.coerce.number().int().positive().optional(),
+  ),
   EPHEMERA_PROXY_KEY: envRules.proxyKey,
   /** Atelier's key for the image card route only; unset closes that route to everyone but SWAG. */
   EPHEMERA_INTEGRATION_KEY: optional(z.string().min(32)),
@@ -118,6 +123,8 @@ export interface AppConfig {
   upstreamApiKey: string | undefined;
   /** Whether a call's cache key reaches the upstream (upstream.ts). */
   upstreamSessionCache: boolean;
+  warmModel: string | undefined;
+  warmModelChatBudget: number | undefined;
   proxyKey: string;
   /** Opens `POST /api/creator/card/from-image` only (boundary.ts); never equal to `proxyKey`. */
   integrationKey: string | undefined;
@@ -174,6 +181,9 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     throw new ConfigError([...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))]);
   }
   const e = parsed.data;
+  if (e.EPHEMERA_WARM_MODEL_CHAT_BUDGET !== undefined && e.EPHEMERA_WARM_MODEL === undefined) {
+    throw new ConfigError(["EPHEMERA_WARM_MODEL_CHAT_BUDGET", "EPHEMERA_WARM_MODEL"]);
+  }
   const comfyuiCa =
     e.COMFYUI_CA_FILE === undefined ? undefined : readCertificate(e.COMFYUI_CA_FILE);
   if (e.COMFYUI_CA_FILE !== undefined && comfyuiCa === undefined) {
@@ -194,6 +204,8 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     upstreamBaseUrl: e.EPHEMERA_UPSTREAM_BASE_URL,
     upstreamApiKey: e.EPHEMERA_UPSTREAM_API_KEY,
     upstreamSessionCache: e.EPHEMERA_UPSTREAM_SESSION_CACHE,
+    warmModel: e.EPHEMERA_WARM_MODEL,
+    warmModelChatBudget: e.EPHEMERA_WARM_MODEL_CHAT_BUDGET,
     proxyKey: e.EPHEMERA_PROXY_KEY,
     integrationKey: e.EPHEMERA_INTEGRATION_KEY,
     origin: e.EPHEMERA_ORIGIN,

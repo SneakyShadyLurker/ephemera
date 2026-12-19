@@ -20,6 +20,8 @@ export const config: AppConfig = {
   upstreamBaseUrl: "http://upstream.test/v1",
   upstreamApiKey: "upstream-secret-key-value",
   upstreamSessionCache: true,
+  warmModel: undefined,
+  warmModelChatBudget: undefined,
   proxyKey: "p".repeat(40),
   integrationKey: INTEGRATION_KEY,
   origin: "https://ephemera.test",

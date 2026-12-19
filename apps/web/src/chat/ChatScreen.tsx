@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { api, useModelInfo } from "../api.ts";
 import { OpenEpisodeContext, useEpisodeEditor } from "../memory/EpisodeEditor.tsx";
 import { applyAtmosphere, useAtmosphere } from "../portraits/atmosphere.ts";
 import { useSetting } from "../settings/settings.ts";
@@ -83,6 +84,7 @@ export function ChatScreen() {
   useChatShortcuts();
   useGreetings();
   usePreviewOnArrival();
+  useWarmReplyModel();
   useRoomTint();
   const composer = useRef<HTMLTextAreaElement>(null);
   const sessionToggle = useRef<HTMLButtonElement>(null);
@@ -305,6 +307,28 @@ function ChatMenu({
       {clear.dialog}
     </>
   );
+}
+
+/** Only the operator's opt-in model gets a hint, independent of previews and replies. */
+function useWarmReplyModel() {
+  const selected = useSetting((settings) => settings.model);
+  const model = useModelInfo(selected)?.warmOnChat ? selected : null;
+  useEffect(() => {
+    if (model === null) return;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    window.addEventListener("pagehide", abort);
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      void api.models.warm
+        .$post({ json: { model } }, { init: { signal: controller.signal } })
+        .catch(() => undefined);
+    });
+    return () => {
+      window.removeEventListener("pagehide", abort);
+      abort();
+    };
+  }, [model]);
 }
 
 /**

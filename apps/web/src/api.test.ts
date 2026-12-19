@@ -5,7 +5,7 @@ import {
   type SceneRequest,
 } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, apiFetch, isSignedOut } from "./api.ts";
+import { api, apiFetch, isSignedOut, modelsQuery } from "./api.ts";
 import { queryClient } from "./app/query.ts";
 import { streamScene } from "./chat/scene-stream.ts";
 import { streamArt } from "./creator/stream.ts";
@@ -47,6 +47,29 @@ function boundPage(user: string) {
 
 const boundUser = (init: RequestInit | undefined) =>
   new Headers(init?.headers).get("X-Ephemera-User");
+
+it("marks only the advertised reply model and sends only its ID in a bound hint", async () => {
+  boundPage("owner");
+  const model = "vendor/chat";
+  const limits = { contextWindow: null, outputLimit: null, reasoning: null, images: null };
+  const models = [
+    { id: model, ...limits },
+    { id: "another", ...limits },
+  ];
+  const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === "POST" ? json(204, null) : json(200, { models, warmModel: model }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  expect(await queryClient.fetchQuery(modelsQuery)).toEqual([
+    { ...models[0], warmOnChat: true },
+    models[1],
+  ]);
+  await api.models.warm.$post({ json: { model } });
+  const [url, init] = fetch.mock.calls[1] ?? [];
+  expect(String(url)).toBe("/api/models/warm");
+  expect(boundUser(init)).toBe("owner");
+  expect(JSON.parse(String(init?.body))).toEqual({ model });
+});
 
 describe("signed-out detection", () => {
   it("recognizes the sign-in redirect and a 401", () => {

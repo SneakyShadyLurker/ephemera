@@ -2,6 +2,7 @@ import {
   CHAT_DATA_PARTS,
   generateRequestSchema,
   MAX_CHAT_BODY_BYTES,
+  modelIdSchema,
   type modelsResponseSchema,
   type PromptUsage,
   previewRequestSchema,
@@ -17,7 +18,7 @@ import {
 } from "ai";
 import { Hono } from "hono";
 import type { ApplyGlobalResponse } from "hono/client";
-import type { z } from "zod";
+import { z } from "zod";
 import { ART_TIMEOUT_MS } from "./art.ts";
 import { createCastApi } from "./cast.ts";
 import { createCatalog, type UpstreamFetch } from "./catalog.ts";
@@ -216,8 +217,22 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     .get("/models", async (c) => {
       const result = await catalog.load(c.req.raw.signal);
       if (!result.ok) return c.json({ error: result.error }, 502);
-      return c.json({ models: result.models } satisfies z.input<typeof modelsResponseSchema>, 200);
+      const models = result.models;
+      const warmModel = models.find((entry) => entry.id === config.warmModel)?.id;
+      return c.json({ models, warmModel } satisfies z.input<typeof modelsResponseSchema>, 200);
     })
+    .post(
+      "/models/warm",
+      requestLifetime(Math.min(60_000, config.requestTimeoutMs), deps.onStreamingRequest),
+      boundedBody(2048),
+      zValidator("json", z.strictObject({ model: modelIdSchema }), invalid),
+      async (c) => {
+        const deadline = c.get("deadline");
+        const signal = deps.shutdown ? AbortSignal.any([deadline, deps.shutdown.signal]) : deadline;
+        await upstream.warm(c.req.valid("json").model, signal);
+        return c.body(null, 204);
+      },
+    )
     .post(
       "/chat/preview",
       requestLifetime(config.requestTimeoutMs),
@@ -268,6 +283,12 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
             PROMPT_REFUSAL_STATUSES,
           );
         const { prompt, uncalibrated, reasoning } = prepared;
+        // A higher effort narrowed to low by the catalog is still an explicit choice.
+        const effort = prompt.reasoningNotOffered ?? prompt.settings.reasoning;
+        const thinkingBudget =
+          model === config.warmModel && (effort === undefined || effort === "low")
+            ? config.warmModelChatBudget
+            : undefined;
         const recorder = callRecorder();
 
         const logging = streamLogging(
@@ -286,7 +307,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
           // only be user or assistant (generateRequestSchema), so every system message is
           // one the owner's preset, character or persona produced.
           allowSystemInMessages: true,
-          ...upstream.settings(prompt.settings, request.cacheKey),
+          ...upstream.settings(prompt.settings, request.cacheKey, thinkingBudget),
           // Ends upstream work, retries' waits included, when the client disconnects or the
           // lifetime bound passes.
           abortSignal: deadline,

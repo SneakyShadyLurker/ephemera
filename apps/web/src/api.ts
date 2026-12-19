@@ -107,13 +107,18 @@ export const isNotFound = (error: unknown): boolean =>
 export const entityRetry = (count: number, error: Error): boolean =>
   retryable(error) && !isNotFound(error) && count < 2;
 
+type ListedModel = ModelInfo & { warmOnChat?: true };
+
 /** The models the provider lists, with each one's context window and reasoning levels where reported. */
 export const modelsQuery = queryOptions({
   queryKey: ["models"],
   queryFn: async ({ signal }) => {
     const response = await api.models.$get(undefined, { init: { signal } });
     if (!response.ok) throw new Error("unavailable");
-    return modelsResponseSchema.parse(await response.json()).models;
+    const { models, warmModel } = modelsResponseSchema.parse(await response.json());
+    return models.map(
+      (model): ListedModel => (model.id === warmModel ? { ...model, warmOnChat: true } : model),
+    );
   },
   staleTime: 5 * 60_000,
 });
@@ -130,7 +135,7 @@ export function useModelOptions(current: string | null): string[] {
 }
 
 /** A model's catalog entry; undefined while loading, when unlisted or when the list failed. */
-export function useModelInfo(id: string | null): ModelInfo | undefined {
+export function useModelInfo(id: string | null): ListedModel | undefined {
   const { data } = useQuery(modelsQuery);
   return id === null ? undefined : data?.find((model) => model.id === id);
 }

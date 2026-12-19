@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { characterCardSchema, characterSummarySchema } from "./card/schema.ts";
+import { modelIdSchema } from "./chat.ts";
 import { storedEventSchema } from "./events/event.ts";
 import { importReportSchema } from "./imports/report.ts";
 import { lorebookLinksSchema, lorebookSummarySchema } from "./lorebook/stored.ts";
@@ -91,7 +92,10 @@ export const samplerPresetsResponseSchema = z.object({
 export const samplerPresetResponseSchema = z.object({ preset: storedSamplerPresetSchema });
 
 /** The models the provider offers. */
-export const modelsResponseSchema = z.object({ models: z.array(modelInfoSchema) });
+export const modelsResponseSchema = z.object({
+  models: z.array(modelInfoSchema),
+  warmModel: modelIdSchema.optional(),
+});
 
 /** A book in a character's card, as the library lists it: the character's name and its entry count. */
 const embeddedLorebookSchema = z.object({

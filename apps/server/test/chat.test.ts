@@ -245,6 +245,86 @@ describe("POST /api/chat", () => {
   });
 });
 
+describe("the optional chat thinking budget", () => {
+  const settings = { warmModel: request.model, warmModelChatBudget: 256 };
+
+  it.each([undefined, "low"] as const)(
+    "limits %s effort on the selected model only",
+    async (reasoningEffort) => {
+      const upstream = fakeUpstream({ models: [request.model, "another"] });
+      const { app } = testApp({ fetch: upstream.fetch }, settings);
+      const cacheKey = crypto.randomUUID();
+      for (const model of [request.model, "another"]) {
+        await readAll(
+          await app.request(
+            "/api/chat",
+            postJson({ ...request, model, reasoningEffort, cacheKey }),
+          ),
+        );
+      }
+      expect(upstream.records[0]?.body).toMatchObject({
+        thinking_budget: 256,
+        prompt_cache_key: cacheKey,
+      });
+      expect(upstream.records[0]?.affinity).toBe(cacheKey);
+      expect(upstream.records[1]?.body).not.toHaveProperty("thinking_budget");
+    },
+  );
+
+  it("leaves explicit efforts alone, including a preset narrowed to low by the catalog", async () => {
+    const upstream = fakeUpstream({
+      catalog: [
+        {
+          slug: request.model,
+          context_window: 8192,
+          supported_reasoning_levels: [{ effort: "low" }],
+        },
+      ],
+    });
+    const { app, instances } = testApp({ fetch: upstream.fetch }, settings);
+    const samplerPresetId = instances
+      .instance(TEST_USER)
+      .stores.presets.sampler.create(
+        { name: "Deep", values: { ...defaultSamplerPreset().values, reasoning: "max" } },
+        crypto.randomUUID(),
+      );
+    for (const reasoningEffort of [undefined, "high", "none", "low"]) {
+      await readAll(
+        await app.request("/api/chat", postJson({ ...request, samplerPresetId, reasoningEffort })),
+      );
+    }
+    expect(upstream.records[0]?.body).toMatchObject({ reasoning_effort: "low" });
+    for (const record of upstream.records.slice(0, 3)) {
+      expect(record.body).not.toHaveProperty("thinking_budget");
+    }
+    expect(upstream.records[3]?.body).toMatchObject({
+      reasoning_effort: "low",
+      thinking_budget: 256,
+    });
+  });
+
+  it("retries without only the refused budget while cache affinity is disabled", async () => {
+    const upstream = fakeUpstream({
+      turns: [
+        { failWith: { status: 422, body: "unsupported thinking_budget" } },
+        { chunks: ["Aye."] },
+      ],
+    });
+    const { app } = testApp(
+      { fetch: upstream.fetch },
+      { ...settings, upstreamSessionCache: false },
+    );
+    const result = await readAll(
+      await app.request("/api/chat", postJson({ ...request, cacheKey: crypto.randomUUID() })),
+    );
+    expect(result).toContain("Aye.");
+    expect(upstream.records[0]?.body).toMatchObject({ thinking_budget: 256 });
+    expect(upstream.records[0]?.body).not.toHaveProperty("prompt_cache_key");
+    expect(upstream.records[1]?.body).not.toHaveProperty("thinking_budget");
+    expect(upstream.records[1]?.affinity).toBeNull();
+  });
+});
+
 describe("the chat's cache affinity id", () => {
   const cacheKey = crypto.randomUUID();
 
