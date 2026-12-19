@@ -105,10 +105,11 @@
   session; the Settings image prompt model, when set, in place of the
   card's model), so the art changes without writing the card again. A short
   direction typed under the four portraits, up to 2,000 characters, such
-  as a place, light, outfit, framing, style or era, steers the next image
-  prompt: the model follows it before the card's notes, the portrait, the
-  chosen look and the prompt's own rules, all but its exposure, breast
-  sizes, length and wording; Enter paints with it, and it stays until the card is dropped. A Subject's
+  as a place, time of day, outfit, framing, style or era, steers the next
+  image prompt: the model follows it before the card's notes, the portrait,
+  the chosen look and the prompt's own rules, all but its exposure, breast
+  sizes, length and wording, and off a Scenario poster its available
+  light; Enter paints with it, and it stays until the card is dropped. A Subject's
   portrait defaults to one person in a single frame. Its Composition choice,
   before creation and under New art, also offers a Diptych of two tall panels:
   the same subject a few seconds apart, standing, facing the camera on the
@@ -121,7 +122,11 @@
   Settings in the same tab; clearing the session or choosing another kind
   resets it to regular.
   The image prompt asks for an amateur capture in available light, without
-  flash or staged lighting. Its Look, for Subject and Multiple
+  flash or staged lighting. An art direction can change the place and the
+  time of day, and with them the light found there, but adds no lighting
+  of its own; scene pictures keep to the place's own light in the same
+  way. Only a Scenario's movie poster has dramatic film light, which its
+  art direction may change. Its Look, for Subject and Multiple
   Subjects before creation and under New art, is Auto by default: the
   model fits the capture to the card, an amateur snapshot unless the card
   calls for another, a mirror selfie for someone whose life is posting

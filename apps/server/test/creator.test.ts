@@ -1266,6 +1266,29 @@ describe("POST /api/creator/art", () => {
     expectContentFree(lines, [DIRECTION]);
   });
 
+  it("leaves a Scenario poster's light to the direction and keeps a character cover's as the place gives it", async () => {
+    const DIRECTION = "canary-art-direction-5b2d under stage lamps";
+    const { app, upstream, comfy } = setup({ upstream: { chunks: [IMAGE_PROMPT] } });
+    for (const kind of ["scenario", "group"] as const) {
+      const all = await artEvents(
+        await app.request(
+          "/api/creator/art",
+          postJson({ ...artRequest, kind, direction: DIRECTION }),
+        ),
+      );
+      expect(all.at(-1)).toEqual({ type: "done" });
+    }
+    const users = upstream.records.map(
+      (record) =>
+        (record.body as { messages: { role: string; content: string }[] }).messages[1]?.content,
+    );
+    expect(users[0]).toBe(artPrompt(SOURCE, DIRECTION, false, null, "krea2", "scenario"));
+    expect(users[0]).toContain("the place, time of day, light, clothing");
+    expect(users[1]).toBe(artPrompt(SOURCE, DIRECTION, false, null, "krea2", "group"));
+    expect(users[1]).toContain("Only the available light, the exposure the instructions ask for");
+    await until(() => comfy.clean());
+  });
+
   it("rides an explicit look in the user message after the notes, and none for Auto", async () => {
     const DIRECTION = "canary-art-direction-7c1e at dusk";
     const { app, lines, upstream, comfy } = setup({ upstream: { chunks: [IMAGE_PROMPT] } });

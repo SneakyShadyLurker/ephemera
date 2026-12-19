@@ -147,7 +147,13 @@ and in server memory for one request.
   the direction above the notes, the portrait, the chosen look and the
   metaprompt's steps and rules, all but its exposure, breast size word,
   word limit, answer format and wording rules, so the approved
-  metaprompt is sent unchanged either way. A sheet's new art may add
+  metaprompt is sent unchanged either way. On a character cover the
+  available light stays fixed too: a direction moves it only through the
+  place, the time of day or a source that stands in the place, and light
+  made for the picture is left out. `artPrompt` takes the kind for this:
+  a Scenario poster keeps its dramatic light, which its direction may
+  change. A scene picture takes from the chat excerpt only the light that
+  belongs to the place. A sheet's new art may add
   `reference: { characterId }`: the server looks the character up in the
   requester's own instance (none found: error `not_found`, nothing sent),
   and unless the catalog says the model reads text only, sends the stored

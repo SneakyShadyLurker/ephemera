@@ -215,13 +215,16 @@ const SKIN_BY_TONE = `Describe skin only by its tone, natural and true to life, 
 
 /*
  * A cover's steps and rules give way to the owner's direction, as its note in
- * the message says (creator/message.ts), all but what stays fixed there.
+ * the message says (creator/message.ts), all but what stays fixed there. A
+ * character cover's light is fixed too: a direction can move the place and
+ * the time of day, never bring light of its own. A Scenario poster keeps its
+ * dramatic light, which a direction may change.
  */
 export const artAnswer = (family?: ArtFamily) =>
   family === "ideogram" ? "JSON answer" : "plain-text answer";
 
-const DIRECTION_RULE = (w: ArtWords) =>
-  `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only the exposure, the breast size word, the word limit, the ${artAnswer(w.id)} and the rules on how the prompt is worded stay as they are.`;
+const DIRECTION_RULE = (w: ArtWords, poster = false) =>
+  `The owner's direction, when the message gives one, outranks every step and rule above, the place, the pose and the look included; only ${poster ? "" : "the available light, "}the exposure, the breast size word, the word limit, the ${artAnswer(w.id)} and the rules on how the prompt is worded stay as they are.`;
 
 /* A scene shows the moment as the chat leaves it, crying or sweating included. */
 const SCENE_LIQUIDS =
@@ -316,7 +319,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     skin: SKIN_BY_TONE,
     words: SHARED_WORDS,
     form: (title) =>
-      ` MiniMax H3 reads the kind of image first, so open the paragraph by naming the kind of image and its subject, as in "An amateur snapshot of one person" or "A movie poster of three people", then keep the order above and give the look's remaining words where its step comes. Within one frame or panel, keep left and right, the way each body faces the camera and what each hand touches or rests on the same wherever the paragraph returns to them. MiniMax H3 renders the word "athletic" as visible muscle definition, so write that word only for a subject the notes make visibly muscular, and name every other build in plain words, such as slim with a narrow waist. It has no negative prompt and takes exclusions as one plain closing sentence, the one place where the prompt says what is absent, so end the paragraph with ${title ? `"No lettering other than the title and no additional people appear.", or with "No lettering or additional people appear." when the notes give no Title.` : `"No lettering or additional people appear."`}`,
+      ` MiniMax H3 reads the kind of image first, so open the paragraph by naming the kind of image and its subject, as in ${title ? `"A movie poster of three people"` : `"An amateur snapshot of one person"`}, then keep the order above and give the look's remaining words where its step comes. Within one frame or panel, keep left and right, the way each body faces the camera and what each hand touches or rests on the same wherever the paragraph returns to them. MiniMax H3 renders the word "athletic" as visible muscle definition, so write that word only for a subject the notes make visibly muscular, and name every other build in plain words, such as slim with a narrow waist. It has no negative prompt and takes exclusions as one plain closing sentence, the one place where the prompt says what is absent, so end the paragraph with ${title ? `"No lettering other than the title and no additional people appear.", or with "No lettering or additional people appear." when the notes give no Title.` : `"No lettering or additional people appear."`}`,
   },
   ideogram: {
     id: "ideogram",
@@ -558,7 +561,7 @@ ${describePicture(w, "", `at most ${w.words.poster} words plus ${w.words.posterE
 5. The look: cinematic and dramatic, the subjects sharp, as a film still of the era the notes set the story in. For a story set in the 1950s to the 1990s, the colour, contrast and period details of a film of that decade, named as in 1970s. For a story set in any era before the 1950s, a black and white film still of that era. Otherwise a present-day film.
 6. The title: the Title from the notes, written exactly as given inside quotation marks, as large movie poster title lettering across the top or the bottom of the image, clear of every face, its typeface style and colour named to fit the genre, mood and era. Without a Title, the image holds no lettering.
 
-Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true)} ${DIRECTION_RULE(w)}
+Rules: ${ETHNICITY_RULE()} Where the notes give none, each subject takes an ethnicity that fits the People. ${FIGURE_RULE("the notes", true)} ${w.skin} ${FORM_RULE(w, true)} ${DIRECTION_RULE(w, true)}
 
 ${w.id === "ideogram" ? ideogramFormat("poster") : "Return only the prompt as plain text."}`;
 
@@ -770,11 +773,18 @@ const SCENE_LOOKS = (c: SceneCast) =>
 const SCENARIO_SCENE_SOURCE = (w: ArtWords) =>
   `Use the notes for the world and its people, and only what a ${w.photo} can show: no voice, scent or sexual experience, and no invented people, props or text. ${NAMES_RULE(w)}`;
 
+/*
+ * A chat may describe a camera firing or a set lit for a shoot. A scene
+ * picture keeps only the light that belongs to the place, as step 4 asks.
+ */
+const SCENE_LIGHT =
+  "Of the light the excerpt describes, keep what belongs to the place and time, such as daylight, a lamp, a fire or a screen. Light made for a picture, from a camera or from equipment set up to light one, is not part of the scene, so leave it out and take the light the place has without it.";
+
 const SCENE_ART_PROMPT = (w: ArtWords, kind: CreatorKind) => {
   const c = SCENE_CASTS[kind];
   return `You write image prompts for ${w.imageModel}. From the ${c.notes} and the chat excerpt you receive, write one prompt for a vertical 2:3 ${w.photo} of ${c.who}, as they are at the end of the excerpt: where they are, what they are doing and how they look at that moment.
 
-${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression, eyes and clothing as the latest turns leave them. Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits the moment. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose. ${SCENE_LOOKS(c)} ${c.frame} The excerpt names people; describe ${c.them} and never write a name.
+${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression, eyes and clothing as the latest turns leave them. ${SCENE_LIGHT} Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits the moment. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose. ${SCENE_LOOKS(c)} ${c.frame} The excerpt names people; describe ${c.them} and never write a name.
 
 ${kind === "subject" ? "Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears now.\n\n" : ""}${describePicture(w, w.photo, c.words(w.words))}
 1. ${c.framing}
