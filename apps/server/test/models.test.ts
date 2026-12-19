@@ -1,8 +1,92 @@
+import { modelsResponseSchema } from "@ephemera/core";
 import { describe, expect, it, vi } from "vitest";
 import { createCatalog, type UpstreamFetch } from "../src/catalog.ts";
 import { createLogger } from "../src/log.ts";
 import { FAKE_WINDOW, fakeUpstream } from "./fake-upstream.ts";
 import { CLOCK, config, ownerHeaders, PICK_SEED, postJson, testApp } from "./helpers.ts";
+
+describe("POST /api/models/warm", () => {
+  const path = "/api/models/warm";
+  const model = "vendor/chat";
+
+  it("advertises only the configured model when listed", async () => {
+    for (const warmModel of [model, "other", undefined]) {
+      const upstream = fakeUpstream({ models: [model] });
+      const { app } = testApp({ fetch: upstream.fetch }, { warmModel });
+      const response = await app.request("/api/models", { headers: ownerHeaders() });
+      const listing = modelsResponseSchema.parse(await response.json());
+      expect(listing.warmModel).toBe(warmModel === model ? model : undefined);
+    }
+  });
+
+  it("ignores disabled or different IDs and rejects unbound or extra data", async () => {
+    const fetch = vi.fn(async () => new Response());
+    const disabled = testApp({ fetch });
+    expect((await disabled.app.request(path, postJson({ model }))).status).toBe(204);
+    const { app } = testApp({ fetch }, { warmModel: model });
+    expect((await app.request(path, postJson({ model: "chat" }))).status).toBe(204);
+    expect((await app.request(path, postJson({ model, draft: "unused" }))).status).toBe(400);
+    const headers = ownerHeaders({ "X-Ephemera-User": "other" });
+    expect((await app.request(path, postJson({ model }, { headers }))).status).toBe(412);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends a single synthetic completion, suppresses retries and shares the cooldown", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fetch = vi.fn<UpstreamFetch>(
+        async () => new Response("private-error", { status: 503 }),
+      );
+      const { app, lines } = testApp({ fetch }, { warmModel: model });
+      const warm = () => app.request(path, postJson({ model }));
+      const [first, second] = await Promise.all([warm(), warm()]);
+      expect(first.status).toBe(204);
+      expect(second.status).toBe(204);
+      expect(lines.join(" ")).not.toContain("private-error");
+      const [url, init] = fetch.mock.calls[0] ?? [];
+      expect(url).toBe(`${config.upstreamBaseUrl}/chat/completions`);
+      expect(init?.redirect).toBe("manual");
+      expect(init?.method).toBe("POST");
+      expect(init?.headers).toEqual({
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${config.upstreamApiKey}`,
+      });
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model,
+        messages: [{ role: "user", content: "." }],
+        max_tokens: 1,
+        stream: false,
+      });
+      vi.setSystemTime(Date.now() + 119_999);
+      await warm();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 1);
+      await warm();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the upstream on disconnect without propagating its error", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const fetch: UpstreamFetch = async (_, init) => {
+      if (!init?.signal) throw new Error("signal missing");
+      started.resolve(init.signal);
+      return new Promise((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new Error("private-error")));
+      });
+    };
+    const { app, lines } = testApp({ fetch }, { warmModel: model });
+    const controller = new AbortController();
+    const response = app.request(path, postJson({ model }, { signal: controller.signal }));
+    const signal = await started.promise;
+    controller.abort();
+    expect(signal.aborted).toBe(true);
+    expect((await response).status).toBe(204);
+    expect(lines.join(" ")).not.toContain("private-error");
+  });
+});
 
 describe("GET /api/models", () => {
   it("lists each listed model's window and reasoning from the catalog, using the server-held key", async () => {

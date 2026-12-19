@@ -223,6 +223,19 @@ describe("the session cache extensions", () => {
     expect(fake.records[0]?.affinity).toBeNull();
   });
 
+  it("keeps the chat budget out of helper calls to the very same model", async () => {
+    const fake = fakeUpstream();
+    const settings = { ...config, warmModel: "fake-model", warmModelChatBudget: 256 };
+    const upstream = createUpstream(settings, fake.fetch, quiet);
+    await generateText({
+      model: upstream.model("fake-model", null),
+      prompt: "synthetic",
+      ...upstream.settings({ reasoning: "low" }, cacheKey),
+    });
+    expect(fake.records[0]?.body).toMatchObject({ reasoning_effort: "low" });
+    expect(fake.records[0]?.body).not.toHaveProperty("thinking_budget");
+  });
+
   it("leave every call's settings without a cache key when off", async () => {
     const fake = fakeUpstream({ chunks: ["ok"] });
     const upstream = createUpstream({ ...config, upstreamSessionCache: false }, fake.fetch, quiet);

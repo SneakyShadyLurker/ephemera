@@ -66,15 +66,24 @@ true satisfies Same<ReasoningEffort, SdkEffort>;
  * `x-session-affinity`; it lives as long as the call. Server calls go
  * through `Upstream.settings`, which honours `EPHEMERA_UPSTREAM_SESSION_CACHE`.
  */
-export function upstreamSettings(settings: CallSettings, cacheKey: string | undefined) {
+export function upstreamSettings(
+  settings: CallSettings,
+  cacheKey: string | undefined,
+  thinkingBudget?: number,
+) {
   return {
     ...settings,
-    ...(cacheKey === undefined
+    ...(cacheKey === undefined && thinkingBudget === undefined
       ? {}
       : {
-          providerOptions: { [UPSTREAM_PROVIDER]: { prompt_cache_key: cacheKey } },
-          headers: { "x-session-affinity": cacheKey },
+          providerOptions: {
+            [UPSTREAM_PROVIDER]: {
+              ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
+              ...(thinkingBudget === undefined ? {} : { thinking_budget: thinkingBudget }),
+            },
+          },
         }),
+    ...(cacheKey === undefined ? {} : { headers: { "x-session-affinity": cacheKey } }),
     maxRetries: UPSTREAM_RETRIES,
   };
 }
@@ -322,7 +331,7 @@ const MAX_REFUSAL_BYTES = 64 * 1024;
  * Request fields some OpenAI-compatible providers refuse, by the names a
  * refusal of each carries: the session cache key with its header
  * (`upstreamSettings`), the output cap the AI SDK sends as `max_tokens`, and
- * the streamed usage report (`includeUsage`).
+ * the optional chat thinking budget and streamed usage report (`includeUsage`).
  */
 const REFUSABLE = {
   cache: {
@@ -334,6 +343,7 @@ const REFUSABLE = {
     names: ["max_tokens", "max_completion_tokens"],
     fields: ["max_tokens", "max_completion_tokens"],
   },
+  thinkingBudget: { names: ["thinking_budget"], fields: ["thinking_budget"] },
   streamUsage: { names: ["stream_options", "include_usage"], fields: ["stream_options"] },
 } as const satisfies Record<
   string,
@@ -396,11 +406,13 @@ async function refusalText(response: Response, signal: AbortSignal | undefined) 
  * with the next call, as its value is that call's.
  */
 export function createUpstream(
-  config: Pick<AppConfig, "upstreamBaseUrl" | "upstreamApiKey" | "upstreamSessionCache">,
+  config: Pick<AppConfig, "upstreamBaseUrl" | "upstreamApiKey" | "upstreamSessionCache"> &
+    Partial<Pick<AppConfig, "warmModel">>,
   fetch: UpstreamFetch,
   log: Logger,
 ) {
   const off = { cache: false, streamUsage: false };
+  let nextWarmAt = 0;
   /** The configured upstream and nothing else: a redirect comes back as the 3xx it is (PRINCIPLES.md 2). */
   const ask = (input: string | URL | Request, init?: RequestInit) =>
     fetch(input, { ...init, redirect: "manual" });
@@ -458,9 +470,39 @@ export function createUpstream(
     fetch: Object.assign(send, { preconnect: () => {} }),
   });
   return {
+    /** One synthetic completion per upstream every two minutes. No retries or chat settings. */
+    async warm(model: string, signal: AbortSignal) {
+      if (model !== config.warmModel || signal.aborted || Date.now() < nextWarmAt) return;
+      nextWarmAt = Date.now() + 120_000;
+      try {
+        const response = await ask(`${config.upstreamBaseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(config.upstreamApiKey === undefined
+              ? {}
+              : { Authorization: `Bearer ${config.upstreamApiKey}` }),
+          },
+          body: JSON.stringify({
+            model: config.warmModel,
+            messages: [{ role: "user", content: "." }],
+            max_tokens: 1,
+            stream: false,
+          }),
+          signal,
+        });
+        if (response.body) await readBounded(response.body, 16_384, signal);
+      } catch {
+        // A failed hint must not affect the next real call or reveal upstream errors.
+      }
+    },
     /** A call's settings (`upstreamSettings`), its cache key left out while the session cache is off. */
-    settings(settings: CallSettings, cacheKey: string | undefined) {
-      return upstreamSettings(settings, config.upstreamSessionCache ? cacheKey : undefined);
+    settings(settings: CallSettings, cacheKey: string | undefined, thinkingBudget?: number) {
+      return upstreamSettings(
+        settings,
+        config.upstreamSessionCache ? cacheKey : undefined,
+        thinkingBudget,
+      );
     },
     /**
      * The chat model for an id. Reasoning a model writes inside its answer,

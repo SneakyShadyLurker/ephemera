@@ -76,6 +76,29 @@ describe("loadConfig", () => {
     }
   });
 
+  it("requires an explicit, valid model ID for a warm-up", () => {
+    expect(loadConfig(valid).warmModel).toBeUndefined();
+    expect(loadConfig({ ...valid, EPHEMERA_WARM_MODEL: "" }).warmModel).toBeUndefined();
+    expect(loadConfig({ ...valid, EPHEMERA_WARM_MODEL: "vendor/chat" }).warmModel).toBe(
+      "vendor/chat",
+    );
+    expect(() => loadConfig({ ...valid, EPHEMERA_WARM_MODEL: "x".repeat(201) })).toThrowError(
+      /EPHEMERA_WARM_MODEL$/,
+    );
+  });
+
+  it("accepts a positive chat thinking budget only with an exact model configured", () => {
+    const env = { ...valid, EPHEMERA_WARM_MODEL: "vendor/chat" };
+    const key = "EPHEMERA_WARM_MODEL_CHAT_BUDGET";
+    expect(loadConfig(env).warmModelChatBudget).toBeUndefined();
+    expect(loadConfig({ ...env, [key]: "" }).warmModelChatBudget).toBeUndefined();
+    expect(loadConfig({ ...env, [key]: "256" }).warmModelChatBudget).toBe(256);
+    for (const value of ["0", "-1", "3.5", "invalid"]) {
+      expect(() => loadConfig({ ...env, [key]: value })).toThrowError(key);
+    }
+    expect(() => loadConfig({ ...valid, [key]: "256" })).toThrowError("EPHEMERA_WARM_MODEL");
+  });
+
   it("reads the default model new libraries start with; empty counts as unset", () => {
     expect(loadConfig(valid).defaultModel).toBeUndefined();
     expect(loadConfig({ ...valid, EPHEMERA_DEFAULT_MODEL: "" }).defaultModel).toBeUndefined();
