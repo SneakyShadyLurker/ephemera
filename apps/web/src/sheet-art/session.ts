@@ -1,7 +1,7 @@
 import { useStore } from "zustand";
 import { setInFlight } from "@/app/in-flight.ts";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
-import { artSessionDeps, modelInfo } from "../creator/art-session-deps.ts";
+import { artSessionDeps } from "../creator/art-session-deps.ts";
 import { reworkStore } from "../rework/session.ts";
 import { isLocked } from "../rework/store.ts";
 import { currentSettings } from "../settings/settings.ts";
@@ -12,7 +12,6 @@ import { createSheetArtStore, type SheetArtState } from "./store.ts";
 export const sheetArtStore = createSheetArtStore({
   ...artSessionDeps,
   savedModel: () => currentSettings().model,
-  modelInfo,
   reworkLocked: () => isLocked(reworkStore.getState()),
   // The navigation lamp reads the app in-flight registry; new art is model work too.
   writing: (active) => setInFlight("sheet-art", active),

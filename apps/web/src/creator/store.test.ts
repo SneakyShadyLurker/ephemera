@@ -446,11 +446,14 @@ describe("creator store", () => {
   });
 
   it("New art writes the image prompt with the model and effort chosen for it, narrowed to what it offers", async () => {
-    // model-b offers no xhigh; the stub stands in for `effortFor` and answers the model default.
-    const efforts: Record<string, string[]> = { "model-a": ["xhigh"], "model-b": ["low"] };
     const context = setup({ state: "ready" }, () => true, {
-      artEffort: async (model, reasoning) =>
-        efforts[model]?.includes(reasoning) ? reasoning : "provider-default",
+      modelInfo: async (id) => ({
+        id,
+        contextWindow: null,
+        outputLimit: null,
+        images: null,
+        reasoning: id === "model-a" ? ["xhigh"] : ["low", "high"],
+      }),
     });
     context.store.getState().choose("subject");
     context.store.getState().setDescription("A placeholder lighthouse keeper");
@@ -468,8 +471,7 @@ describe("creator store", () => {
     context.store.getState().requestArt();
     await waitFor(() => expect(context.art.calls).toHaveLength(2));
     const request = context.art.calls[1]?.request;
-    expect(request).toMatchObject({ model: "model-b" });
-    expect(request).not.toHaveProperty("reasoning");
+    expect(request).toMatchObject({ model: "model-b", reasoning: "high" });
     // The card itself is not written again, and keeps its own model.
     expect(context.card.calls).toHaveLength(1);
     expect(context.store.getState().card).toMatchObject({ model: "model-a", reasoning: "xhigh" });
@@ -889,9 +891,9 @@ describe("creator store", () => {
   it("art whose model lookup the sign-in refused waits, and narrows the effort when resumed", async () => {
     let refusals = 1;
     const context = setup({ state: "ready" }, () => true, {
-      artEffort: async () => {
+      modelInfo: async (id) => {
         if (refusals-- > 0) throw new SignedOut();
-        return "provider-default";
+        return { id, contextWindow: null, outputLimit: null, images: null, reasoning: [] };
       },
     });
     context.store.getState().choose("subject");

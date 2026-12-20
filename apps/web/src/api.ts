@@ -109,17 +109,19 @@ export const entityRetry = (count: number, error: Error): boolean =>
 
 type ListedModel = ModelInfo & { warmOnChat?: true };
 
+export async function fetchModels(signal: AbortSignal): Promise<ListedModel[]> {
+  const response = await api.models.$get(undefined, { init: { signal } });
+  if (!response.ok) throw new Error("unavailable");
+  const { models, warmModel } = modelsResponseSchema.parse(await response.json());
+  return models.map(
+    (model): ListedModel => (model.id === warmModel ? { ...model, warmOnChat: true } : model),
+  );
+}
+
 /** The models the provider lists, with each one's context window and reasoning levels where reported. */
 export const modelsQuery = queryOptions({
   queryKey: ["models"],
-  queryFn: async ({ signal }) => {
-    const response = await api.models.$get(undefined, { init: { signal } });
-    if (!response.ok) throw new Error("unavailable");
-    const { models, warmModel } = modelsResponseSchema.parse(await response.json());
-    return models.map(
-      (model): ListedModel => (model.id === warmModel ? { ...model, warmOnChat: true } : model),
-    );
-  },
+  queryFn: ({ signal }) => fetchModels(signal),
   staleTime: 5 * 60_000,
 });
 

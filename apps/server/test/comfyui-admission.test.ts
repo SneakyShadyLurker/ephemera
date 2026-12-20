@@ -151,6 +151,75 @@ describe("current private admission and independent inventory reads", () => {
     expect(fake.clean()).toBe(true);
   });
 
+  it.each(["headers", "body", "overall"] as const)(
+    "times out a stalled lease after a busy reply (%s) without submitting again",
+    async (stall) => {
+      const { client, fake } = setup(
+        { mode: "private", admission: { busyResponses: 1, retryAfter: "0" } },
+        (fetch) => async (input, init) => {
+          const response = await fetch(input, init);
+          if (!jobPost(String(input), init?.method ?? "GET") || !response.ok) return response;
+          // The worker has granted the lease. Lose its acknowledgement or only its body.
+          await response.body?.cancel();
+          if (stall === "body") return new Response(new ReadableStream());
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.throwIfAborted();
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+              once: true,
+            });
+          });
+        },
+        stall === "overall"
+          ? { admissionMs: 100, acknowledgementMs: 60_000 }
+          : { admissionMs: 60_000, acknowledgementMs: 100 },
+      );
+      await expect(collect(client)).rejects.toMatchObject({ reason: "not_ready", code: "timeout" });
+      expect(fake.state.requests.filter(({ url, method }) => jobPost(url, method))).toHaveLength(2);
+      expect(fake.state.prompts.size).toBe(0);
+      expect(fake.state.released).toHaveLength(1);
+      expect(fake.clean()).toBe(true);
+    },
+  );
+
+  it("waits between pictures but delivers the batch while the final release is pending", async () => {
+    const first = Promise.withResolvers<void>();
+    const last = Promise.withResolvers<void>();
+    let releases = 0;
+    const { client, fake } = setup(
+      { mode: "private", installedWorkflow: "h3-image" },
+      (fetch) => async (input, init) => {
+        if (init?.method === "DELETE") {
+          if (++releases === 1) await first.promise;
+          else await last.promise;
+        }
+        return fetch(input, init);
+      },
+    );
+    const run = client.generate({ ...INPUT, workflow: serverRun("h3-image"), count: 2 });
+    const received = vi.fn();
+    const complete = (async () => {
+      for await (const event of run) {
+        if (event.type === "images") received();
+      }
+    })();
+    try {
+      await vi.waitFor(() => expect(releases).toBe(1));
+      expect(received).toHaveBeenCalledOnce();
+      expect(fake.state.requests.filter(({ url, method }) => jobPost(url, method))).toHaveLength(1);
+      first.resolve();
+      await complete;
+      expect(received).toHaveBeenCalledTimes(2);
+      expect(releases).toBe(2);
+      expect(fake.state.released).toHaveLength(1);
+    } finally {
+      first.resolve();
+      last.resolve();
+      await client.settled();
+    }
+    expect(fake.state.released).toHaveLength(2);
+    expect(fake.clean()).toBe(true);
+  });
+
   it.each(["caller", "shutdown", "outer", "admission"] as const)(
     "interrupts a long Retry-After wait on %s without a lease or graph",
     async (ending) => {

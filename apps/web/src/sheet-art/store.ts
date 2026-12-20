@@ -1,6 +1,5 @@
 import {
   type CreatorKind,
-  type ModelInfo,
   type SheetFields,
   savedCardArtSource,
   savedCardKind,
@@ -81,8 +80,6 @@ interface SheetArtDeps
   extends Omit<ArtSliceDeps, "subject" | "reference" | "locked" | "register" | "onArtPending"> {
   /** The model the image prompt defaults to without Settings' image prompt model: the saved one. */
   savedModel: () => string | null;
-  /** The catalog entry for a model, or undefined; throws `SignedOut` when the sign-in refused the list. */
-  modelInfo: (model: string) => Promise<ModelInfo | undefined>;
   /** Uploads the PNG as the character's portrait (the existing upload), ended by `signal`. */
   savePortrait: (id: string, png: ArtImage, signal: AbortSignal) => Promise<PortraitResult>;
   /** While an AI Rework works or is under review, the portrait waits. */
@@ -149,10 +146,10 @@ export function createSheetArtStore(deps: SheetArtDeps) {
           };
         },
         // The stored portrait goes to the prompt model as the switch shows it for the same model.
-        reference: async (model) => {
+        reference: (info) => {
           const bound = binding;
           if (bound === undefined || bound.card().portrait === null) return undefined;
-          const shown = portraitDefault(await deps.modelInfo(model), true);
+          const shown = portraitDefault(info, true);
           const on = shown.enabled && (get().reference ?? shown.on);
           return on ? { characterId: bound.characterId } : undefined;
         },
