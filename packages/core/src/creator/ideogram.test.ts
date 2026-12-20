@@ -117,7 +117,18 @@ describe("Ideogram 4.6 captions", () => {
   it("keeps the standalone caption and binds both people only in the edit", () => {
     const raw = JSON.stringify(target);
     expect(ideogramPrompts(raw, "photo")).toEqual({ prompt: raw });
-    const result = ideogramPrompts(raw, "reference");
+    expect(ideogramPrompts(raw, "reference")).toBeNull();
+    const marked = {
+      ...target,
+      compositional_deconstruction: {
+        ...target.compositional_deconstruction,
+        elements: target.compositional_deconstruction.elements.map((entry) => ({
+          ...entry,
+          person: true,
+        })),
+      },
+    };
+    const result = ideogramPrompts(JSON.stringify(marked), "reference");
     expect(result?.prompt).toBe(raw);
     const edit = JSON.parse(result?.referencePrompt ?? "{}").instruction_caption;
     expect(Object.keys(edit)).toEqual([

@@ -1,10 +1,12 @@
 import { clipText } from "../card/limits.ts";
 import { tagged } from "../prompt/tagged.ts";
+import type { PictureRequirements } from "./composition.ts";
 import { CREATOR_LIMITS as C } from "./limits.ts";
 import { locationLine } from "./location.ts";
 import {
   type AnswerBlock,
   descriptionBlocks,
+  descriptionOutline,
   type ScenarioBlock,
   type SubjectTag,
 } from "./parse.ts";
@@ -82,6 +84,35 @@ export function artSource(
   const location = locationLine(opening);
   if (location !== "") parts.unshift(tagged("Location", location));
   return clipText([...scenarioTitle(kind, title), ...parts].join("\n\n"), C.artSourceLength);
+}
+
+export function coverRequirements(
+  kind: CreatorKind,
+  source: string,
+  directed: boolean,
+): PictureRequirements {
+  if (kind === "scenario") {
+    const title = /^<Title>\n([\s\S]*?)\n<\/Title>/.exec(source)?.[1] ?? null;
+    return { title, directed, people: 3 };
+  }
+  if (kind === "subject") return { people: 1, directed };
+  if (source.length >= C.artSourceLength) return { directed };
+  const { blocks, outside } = descriptionOutline(source);
+  const people = blocks.filter((block) => block.name !== "Location");
+  // Only count complete, creator-shaped sources. An imported description can contain any tags.
+  if (
+    outside ||
+    !people.length ||
+    people.some(
+      (block) =>
+        block.state !== "complete" ||
+        block.name === "description" ||
+        block.blocks.map((child) => child.name).join(",") !== "background,appearance,temperament" ||
+        block.blocks.some((child) => child.state !== "complete"),
+    )
+  )
+    return { directed };
+  return { people: people.length, directed };
 }
 
 /** A Scenario's title as its art source opens with it; nothing for other kinds or no title. */

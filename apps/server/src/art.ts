@@ -3,6 +3,7 @@ import {
   ART_STREAM_TYPE,
   type ArtStreamEvent,
   artBatchGuard,
+  artLayout,
   artWorkflowPrompts,
   type CreatorArtComposition,
   type CreatorArtStatus,
@@ -10,6 +11,9 @@ import {
   type CreatorKind,
   encodeArtFrame,
   type ModelInfo,
+  mossProfileHint,
+  type PictureRequirements,
+  REPAIR_ART,
   REWORK_LIMITS,
   type ReasoningEffort,
   randomSeed,
@@ -180,6 +184,7 @@ export interface ArtSource {
   kind: CreatorKind;
   /** A Subject cover's framing, which decides the answer the prompt's writer gives; scenes have none. */
   composition?: CreatorArtComposition;
+  requirements?: PictureRequirements;
   instructions: string;
   /** The user text, told whether the portrait goes with it. */
   text: (portrait: boolean) => string;
@@ -270,10 +275,19 @@ export async function paint(
       const stored = await source.portrait();
       if (stored !== undefined) {
         if (resolved.info?.images !== false) portrait = await toVisionImage(stored);
-        if (event === "scene" && source.kind !== "scenario" && workflow.reference !== undefined) {
+        if (
+          event === "scene" &&
+          source.kind !== "scenario" &&
+          workflow.reference !== undefined &&
+          (workflow.family !== "moss" || source.kind === "subject")
+        ) {
           // A portrait fits 1024 x 1536. At 256 px per edge its top third
-          // also fits Ideogram's 6:1 limit. Smaller crops use text alone.
-          reference = await toSceneReference(stored, workflow.family === "ideogram" ? 256 : 1);
+          // also fits Ideogram's 6:1 limit. MOSS resizes to multiples of 16.
+          // Smaller crops use text alone.
+          reference = await toSceneReference(
+            stored,
+            workflow.family === "ideogram" ? 256 : workflow.family === "moss" ? 16 : 1,
+          );
           if (reference && source.kind === "subject") subjectPortrait = stored;
         }
         if (ended()) return;
@@ -285,19 +299,31 @@ export async function paint(
     }
   }
   const text = source.text(portrait !== undefined);
-  const room = creatorRoom(
-    "art",
-    resolved,
-    options.ratio,
-    [source.instructions, text],
-    portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens,
-  );
-  if (room === null) return send({ type: "error", code: "too_large" });
-  send({ type: "progress", phase: "prompt", value: 0, max: 1 });
+  const surface = event === "scene" ? "scene" : "cover";
+  const structured =
+    workflow.family === "ideogram" ||
+    artLayout(workflow, source.kind, surface, source.composition) !== null;
+  let instructions = workflow.mossProfile
+    ? `${mossProfileHint(workflow.mossProfile)}\n\n${source.instructions}`
+    : source.instructions;
+  let repairing = false;
   const retryRefusal = upstream.refusalBudget(model);
   const cacheKey = options.cacheKey ?? requestCacheKey();
-  let prompt: string;
+  let prompts: ReturnType<typeof artWorkflowPrompts>;
+  let startedWriting = false;
   for (;;) {
+    const room = creatorRoom(
+      "art",
+      resolved,
+      options.ratio,
+      [instructions, text],
+      portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens,
+    );
+    if (room === null) return send({ type: "error", code: "too_large" });
+    if (!startedWriting) {
+      send({ type: "progress", phase: "prompt", value: 0, max: 1 });
+      startedWriting = true;
+    }
     if (signal.aborted) {
       if (!ended()) send({ type: "error", code: "timeout" });
       return;
@@ -308,7 +334,7 @@ export async function paint(
           recorder,
           purpose: event === "scene" ? "scene.prompt" : "creator.art",
         }),
-        instructions: source.instructions,
+        instructions,
         messages: [userTurn(text, portrait)],
         maxOutputTokens: room,
         ...upstream.settings(effortSettings(resolved.info, options.reasoning), cacheKey),
@@ -324,8 +350,25 @@ export async function paint(
       }
       // A parseable prefix is still incomplete. Never submit it to ComfyUI.
       if (result.finishReason !== "stop") return send({ type: "error", code: "upstream" });
-      prompt = result.text.trim();
-      break;
+      const prompt = result.text.trim();
+      if (prompt === "") {
+        log.warn({ event: `${event}.error`, model, errorClass: "EmptyImagePrompt" });
+        return send({ type: "error", code: "upstream" });
+      }
+      prompts = artWorkflowPrompts(
+        workflow.family,
+        source.kind,
+        surface,
+        prompt,
+        reference !== undefined,
+        source.composition,
+        workflow,
+        source.requirements,
+      );
+      if (prompts || !structured || repairing) break;
+      // Rewrite from the original source only. Never echo the failed answer or resubmit a partial completion.
+      repairing = true;
+      instructions += `\n\n${REPAIR_ART}`;
     } catch (error) {
       if (ended()) return;
       const failure = logCallError(log, { event: `${event}.error`, model }, error);
@@ -333,19 +376,6 @@ export async function paint(
       return send({ type: "error", ...failedCode(failure, signal) });
     }
   }
-  if (prompt === "") {
-    log.warn({ event: `${event}.error`, model, errorClass: "EmptyImagePrompt" });
-    return send({ type: "error", code: "upstream" });
-  }
-  const surface = event === "scene" ? "scene" : "cover";
-  const prompts = artWorkflowPrompts(
-    workflow.family,
-    source.kind,
-    surface,
-    prompt,
-    reference !== undefined,
-    source.composition,
-  );
   if (!prompts) {
     log.warn({ event: `${event}.error`, model, errorClass: "InvalidImagePrompt" });
     return send({ type: "error", code: "upstream" });

@@ -132,6 +132,46 @@ it("requires the Ideogram scheduler and CLIP loader mode, even with the right en
   expect(status(["flux"])).toEqual({ missingNodes: ["CLIPLoader"], missingModels: [] });
   expect(status(["flux", "ideogram4"])).toEqual({ missingNodes: [], missingModels: [] });
 });
+it("admits MOSS profiles and exact triggers only on direct server text graphs", () => {
+  const base = workflows.get("moss-fixture").graph;
+  const settings = { mossTrigger: "word.\n\n", mossProfile: "snapshot" };
+  const file = (ephemera: unknown) => ({
+    file: "moss-example.json",
+    source: { ...base, ephemera },
+  });
+  const found = discoverWorkflows([file(settings)]).workflows.get("moss-example");
+  expect(found).toMatchObject(settings);
+  expect(found?.graph).toEqual(base);
+  for (const meta of [
+    { mossTrigger: " " },
+    { mossTrigger: "a".repeat(129) },
+    { mossProfile: "unknown" },
+    { ...settings, family: "general" },
+  ]) {
+    expect(() => discoverWorkflows([file(meta)])).toThrow();
+  }
+  expect(() =>
+    discoverWorkflows([
+      file(settings),
+      {
+        file: "moss-example.reference.json",
+        source: { ...workflows.referenceOf("h3-sample")?.graph, ephemera: settings },
+      },
+    ]),
+  ).toThrow();
+  expect(() =>
+    discoverWorkflows([
+      {
+        file: "moss-example.json",
+        source: {
+          ...base,
+          ephemera: settings,
+          "4": { class_type: "StringConcatenate", inputs: { string_b: "{{prompt}}" } },
+        },
+      },
+    ]),
+  ).toThrow();
+});
 const template = workflows.get(workflows.defaultWorkflow).graph;
 
 describe("phase-aware completion and private recovery", () => {

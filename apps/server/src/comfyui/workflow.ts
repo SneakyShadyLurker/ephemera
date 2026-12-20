@@ -169,7 +169,7 @@ interface RequiredModel {
   file: string;
 }
 
-export interface Workflow {
+export interface Workflow extends Pick<EphemeraMeta, "mossTrigger" | "mossProfile"> {
   graph: WorkflowGraph;
   /** The SaveImageWebsocket node whose binary frames are the batch. */
   output: string;
@@ -295,6 +295,21 @@ function admitted(
   try {
     const { graph, meta } = stripEphemeraKey(source);
     const parsed = workflow(graph, meta.family ?? fileFamilyOf(id), allowlist);
+    if (meta.mossTrigger !== undefined || meta.mossProfile !== undefined) {
+      if (reference || parsed.family !== "moss")
+        throw new Error("MOSS settings require a MOSS text workflow");
+      const targets = Object.values(parsed.graph).filter((node) =>
+        Object.values(node.inputs).includes("{{prompt}}"),
+      );
+      if (
+        targets.length !== 1 ||
+        targets[0]?.class_type !== "CLIPTextEncode" ||
+        targets[0].inputs.text !== "{{prompt}}"
+      )
+        throw new Error("MOSS settings need a direct prompt encoder");
+      parsed.mossTrigger = meta.mossTrigger;
+      parsed.mossProfile = meta.mossProfile;
+    }
     dryFill(parsed.graph, reference);
     return { workflow: parsed, meta };
   } catch (error) {
@@ -308,7 +323,7 @@ function admitted(
  * Every graph given: `<id>.json` is the workflow `<id>`, and
  * `<id>.reference.json` its reference graph, which is never a workflow of
  * its own. A file may carry the reserved top-level `ephemera` key
- * (`{ family?, name? }`), which never reaches the graph. A file that is not a
+ * for its name, family and MOSS settings, which never reaches the graph. A file that is not a
  * valid workflow, whose placeholders `fillWorkflow` would refuse, whose name
  * uses the reserved `user-` prefix or is an id already found, or a reference
  * graph without its workflow, stops the server; so does a node class outside

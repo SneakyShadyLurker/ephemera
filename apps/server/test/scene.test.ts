@@ -150,6 +150,78 @@ function expectContentFree(lines: string[], extra: string[] = []) {
 }
 
 describe("POST /api/scene", () => {
+  it.each(["private", "plain", "group", "missing", "clip", "format", "tiny", "scenario"] as const)(
+    "limits MOSS edits to supported private Subject scenes (%s)",
+    async (path) => {
+      const base = TEST_WORKFLOWS.get("moss-fixture").graph;
+      const original = TEST_WORKFLOWS.referenceOf("h3-sample");
+      if (!original) throw new Error("Missing test companion");
+      const graph = structuredClone(original.graph);
+      graph["2"] = base["2"] ?? { class_type: "CLIPLoader", inputs: {} };
+      for (const node of Object.values(graph))
+        if (node.class_type === "TextEncodeQwenImageEdit") {
+          node.class_type = "TextEncodeMOSSImageEdit";
+          node.inputs.edit_format = "Moss-Image-Edit";
+        }
+      const workflows = createWorkflowRegistry({
+        files: [
+          {
+            file: "moss-example.json",
+            source: { ...base, ephemera: { mossProfile: "phone", mossTrigger: "capture.\n\n" } },
+          },
+          { file: "moss-example.reference.json", source: graph },
+        ],
+        defaultWorkflow: "moss-example",
+      });
+      const kind = path === "group" || path === "scenario" ? path : "subject";
+      const { app, comfy, upstream, characterId, stores, lines } = await setup({
+        kind,
+        upstream: {
+          chunks: [
+            path === "group"
+              ? JSON.stringify({
+                  summary: IMAGE_PROMPT,
+                  items: [
+                    { slot: "left", caption: "A." },
+                    { slot: "right", caption: "B." },
+                  ],
+                })
+              : IMAGE_PROMPT,
+          ],
+        },
+        comfy: {
+          workflows,
+          mode: path === "plain" ? "plain" : "private",
+          missingNodes: path === "missing" ? ["TextEncodeMOSSImageEdit"] : [],
+          missingModels:
+            path === "clip" ? ["moss_image"] : path === "format" ? ["Moss-Image-Edit"] : [],
+        },
+      });
+      if (path === "tiny")
+        stores.characters.setPortrait(characterId, await toPortrait(fakePng(16, 24)));
+      const all = await sceneEvents(
+        await app.request(
+          "/api/scene",
+          postJson(request(characterId, { workflow: workflows.defaultWorkflow })),
+        ),
+      );
+      expect(all.at(-1)).toEqual({ type: "done" });
+      expect(comfy.state.uploads).toHaveLength(path === "private" ? 1 : 0);
+      expect(sent(upstream).system?.content).toContain("natural handheld perspective");
+      const [painted] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+      if (path === "private") {
+        expect(painted?.["8"]?.inputs.prompt).toContain("Use the picture for identity alone");
+        expect(painted?.["8"]?.inputs.prompt).not.toContain("capture.");
+      } else if (path === "group") {
+        expect(JSON.parse(String(painted?.["4"]?.inputs.text)).summary).toEqual({
+          canvas: "single",
+          caption: `capture.\n\n${IMAGE_PROMPT}`,
+        });
+      } else expect(painted?.["4"]?.inputs.text).toBe(`capture.\n\n${IMAGE_PROMPT}`);
+      await until(() => comfy.clean());
+      expectContentFree(lines);
+    },
+  );
   it.each(["reference", "tiny", "missing", "plain"] as const)(
     "sends the Ideogram edit only to the reference graph (%s)",
     async (path) => {
@@ -473,7 +545,7 @@ describe("POST /api/scene", () => {
       role: "system",
       content: SCENE_METAPROMPTS.moss.group,
     });
-    // MOSS has no reference graph: the text graph runs, and the portrait is not uploaded.
+    // This workflow has no reference graph. Only the text graph runs.
     expect(comfy.state.uploads).toEqual([]);
     await until(() => comfy.clean());
   });

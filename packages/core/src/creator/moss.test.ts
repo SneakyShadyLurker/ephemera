@@ -228,7 +228,7 @@ describe("MOSS Image answer format", () => {
       "- items holds one entry for each person, in the order step 1 gives them. Each caption describes that person in full sentences",
     ],
     diptych: [
-      '{"summary":"...","items":[{"slot":"...","caption":"..."}]}',
+      '{"summary":"...","identity":"...","items":[{"slot":"...","caption":"..."}]}',
       '- Give each entry "slot": "left panel" for the view facing the camera and "right panel" for the view from behind. Where the owner\'s direction asks for more people or another framing than these two panels, no entry has a slot.',
       "- items holds two entries for the one subject, one for each panel, in the order step 1 gives them. Each caption describes her as that panel shows her in full sentences",
     ],

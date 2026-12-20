@@ -1,9 +1,11 @@
 import { renderSizeOf } from "../workflow/family.ts";
+import type { EphemeraMeta } from "../workflow/graph.ts";
+import { estimatedImageTokens, type PictureRequirements } from "./composition.ts";
 import { ART_FAMILIES, type ArtFamily } from "./families.ts";
 import { ideogramFormat, ideogramPrompts } from "./ideogram.ts";
-import { type BoxedCover, boxedCover } from "./layout.ts";
+import { artLayout, type BoxedCover, boxedCover } from "./layout.ts";
 import { ART_LOOKS } from "./looks.ts";
-import { mossFormat, mossPrompts } from "./moss.ts";
+import { mossFormat, mossPrompts, prefixed } from "./moss.ts";
 import type { CreatorArtComposition, CreatorKind } from "./schema.ts";
 
 export { ART_FAMILIES, type ArtFamily };
@@ -207,12 +209,14 @@ interface ArtWords {
   form: (title: boolean, boxed: boolean) => string;
 }
 
-/* What no art metaprompt asks of skin, whatever the notes say: marks and liquids render badly in every model. */
+/* The general skin rule. MOSS and Ideogram carry identifying marks at a visible scale. */
 const SKIN_MARKS = `veins, scars, stretch marks, blemishes, goosebumps, sweat and any liquid on the body, even where the notes mention them`;
 
 /*
  * All families except MOSS describe skin by tone alone.
  */
+const FRAME_DETAIL =
+  "Keep explicitly established identifying marks such as a scar or birthmark on the right person in the same place where visible. Never invent marks. Leave out veins, stretch marks, blemishes, goosebumps, sweat and any liquid. At full length and in groups, favour proportions, gestures, clothing and the fall of light over tiny details.";
 const SKIN_BY_TONE = `Describe skin only by its tone, natural and true to life, leaving out pores, ${SKIN_MARKS}.`;
 
 /*
@@ -275,7 +279,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     vulva: "pussy",
     vulvaShapes: "full outer labia, a closed slit or visible inner labia",
     ass: "ass",
-    skin: `Describe skin by its tone and its natural texture, with fine visible pores and subtle variation in tone, true to life, leaving out ${SKIN_MARKS}.`,
+    skin: `Describe skin by its tone and its natural texture, with fine visible pores only in a close-up where they can be resolved. ${FRAME_DETAIL}`,
     words: {
       cover: 450,
       diptych: 420,
@@ -326,7 +330,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     vulva: "vulva",
     vulvaShapes: "full outer labia, closed outer labia or visible inner labia",
     ass: "buttocks",
-    skin: SKIN_BY_TONE,
+    skin: `Describe skin only by its tone, natural and true to life, leaving out pores. ${FRAME_DETAIL}`,
     words: {
       cover: 400,
       diptych: 360,
@@ -482,21 +486,27 @@ const answerFormat = (
   w: ArtWords,
   layout: "photo" | "diptych" | "poster",
   boxed: BoxedCover | null,
+  scene = false,
 ) =>
   w.id === "ideogram"
-    ? ideogramFormat(layout)
+    ? ideogramFormat(layout, scene)
     : w.id === "moss" && boxed !== null
       ? mossFormat(boxed)
       : "Return only the prompt as plain text.";
 
 /* The look catalogue and the rules every character art metaprompt ends with, whose looks come from `src`. */
-const CHARACTER_LOOKS_AND_RULES = (w: ArtWords, surface: LookSurface, src = "the notes") => {
-  const boxed = boxedSurface(w, surface);
+const CHARACTER_LOOKS_AND_RULES = (
+  w: ArtWords,
+  surface: LookSurface,
+  src = "the notes",
+  layoutScene = false,
+) => {
+  const boxed = layoutScene ? "group" : boxedSurface(w, surface);
   return `${LOOKS(w, surface)}
 
 Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface === "scene", surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w, false, boxed)}${surface === "scene" ? "" : ` ${DIRECTION_RULE(w, false, boxed)}`}
 
-${answerFormat(w, surface === "diptych" ? "diptych" : "photo", boxed)}`;
+${layoutScene ? mossFormat("group", true) : answerFormat(w, surface === "diptych" ? "diptych" : "photo", boxed, surface === "scene")}`;
 };
 
 /* The light and the look of steps 4 and 5, then the rules. */
@@ -505,10 +515,11 @@ const CHARACTER_LIGHT_AND_RULES = (
   both: string,
   surface: LookSurface,
   src = "the notes",
+  layoutScene = false,
 ) => `4. ${AVAILABLE_LIGHT(both)}
 ${LOOK_STEP(surface)}
 
-${CHARACTER_LOOKS_AND_RULES(w, surface, src)}`;
+${CHARACTER_LOOKS_AND_RULES(w, surface, src, layoutScene)}`;
 
 const CHARACTER_SCENE = (
   w: ArtWords,
@@ -847,22 +858,28 @@ const SCENARIO_SCENE_SOURCE = (w: ArtWords) =>
 const SCENE_LIGHT =
   "Of the light the excerpt describes, keep what belongs to the place and time, such as daylight, a lamp, a fire or a screen. Light made for a picture, from a camera or from equipment set up to light one, is not part of the scene, so leave it out and take the light the place has without it.";
 
-const SCENE_ART_PROMPT = (w: ArtWords, kind: CreatorKind) => {
+const GROUP_ACTION =
+  "The subjects and framing: choose a crop that shows the action and the place. Each face is visible unless the pose turns it away. Anchor each visible person from the viewer’s side, left, centre or right, near or far. Leave space between people unless the moment calls for contact or overlap. Keep the action in one frozen instant. Say who looks at whom, what supports each person’s weight, who stands in front of whom and which hand touches what. Describe each shared object once and relate both gestures to that same object.";
+
+const SCENE_ART_PROMPT = (w: ArtWords, kind: CreatorKind, layoutScene = false) => {
   const c = SCENE_CASTS[kind];
   return `You write image prompts for ${w.imageModel}. From the ${c.notes} and the chat excerpt you receive, write one prompt for a vertical 2:3 ${w.photo} of ${c.who}, as they are at the end of the excerpt: where they are, what they are doing and how they look at that moment.
 
 ${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression, eyes and clothing as the latest turns leave them. ${SCENE_LIGHT} Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits the moment. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose. ${SCENE_LOOKS(c)} ${c.frame} The excerpt names people; describe ${c.them} and never write a name.
 
-${kind === "subject" ? "Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears now.\n\n" : ""}${describePicture(w, w.photo, c.words(w.words))}
-1. ${c.framing}
+${kind === "subject" ? "Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears now.\n\n" : ""}${describePicture(w, w.photo, c.words(w.words), layoutScene ? "group" : null)}
+1. ${kind === "group" && (w.id === "moss" || w.id === "ideogram") ? GROUP_ACTION : c.framing}
 2. ${c.person}: age, ethnicity and phenotype, figure, skin, face and hair as they look now. Then exactly what they are doing and how they hold themselves now: their position in the place, their posture, the head, the arms and the hands. Then the face as it is now: the expression the latest turns give, the eyes (open, closed or half-lidded, where they look, tears, a stare or a glance) and the mouth. Then the clothing as it is now: each garment the excerpt leaves on, off, open, undone or moved, with its final position named; where the excerpt has not touched the clothing, the notes' usual style. Covered, the figure is what the clothing makes of it, over ${c.fromCard ? "the portrait and the notes" : "the notes"}: a binder flattens the chest, a minimiser or sports bra makes it smaller and flatter, a padded or push-up bra makes it larger, higher and fuller, a corset or shapewear smooths and narrows the waist, so the breasts' size word names the size the clothing gives them, not the cup size, and their true size and shape show only where the excerpt bares them. Where the excerpt leaves the body bare, name what shows in plain words: the breasts and nipples, the ${w.vulva} with its pubic hair and its shape, such as ${w.vulvaShapes}, and the ${w.ass}; nothing is bare that the excerpt does not bare. Mention distinctive visible features such as tattoos, piercings or jewellery.
 3. The place and time of day the excerpt leaves ${c.them} in, ${
     w.richPlace
       ? `${PLACE_LENGTH(w)}: the visible details of its setting that matter to the moment first, then ${PLACE_SIGHT}. Furnish it with what the excerpt names there, then only with what such a place in its world ordinarily holds, with no lettering and no one else. When the excerpt gives no place or time, use the notes' Location or background.`
       : "in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day; when the excerpt gives none, the notes' Location or background."
   }
-${CHARACTER_LIGHT_AND_RULES(w, "", "scene", c.fromCard ? "the notes" : "the excerpt or the notes")}`;
+${CHARACTER_LIGHT_AND_RULES(w, "", "scene", c.fromCard ? "the notes" : "the excerpt or the notes", layoutScene)}`;
 };
+
+/** A profiled MOSS text graph accepts direct layouts for separated groups. */
+export const MOSS_GROUP_SCENE = /* @__PURE__ */ SCENE_ART_PROMPT(ART_WORDS.moss, "group", true);
 
 const sceneMetaprompts = (w: ArtWords): Readonly<Record<CreatorKind, string>> => ({
   subject: SCENE_ART_PROMPT(w, "subject"),
@@ -905,6 +922,8 @@ export function sceneReferencePrompt(
   kind: CreatorKind,
   prompt: string,
 ): string {
+  if (family === "moss" && kind === "subject")
+    return `Create a new scene with the person in image 1. Use the picture for identity alone. Keep facial structure, age, hair, skin tone and distinguishing features wherever the description leaves them unchanged. Replace the pose, clothes, surroundings, light and framing with this scene. ${prompt}`;
   return family === "h3" && kind !== "scenario" ? `${H3_SCENE_REFERENCE[kind]} ${prompt}` : prompt;
 }
 
@@ -920,18 +939,59 @@ export function artWorkflowPrompts(
   prompt: string,
   hasReference: boolean,
   composition: CreatorArtComposition = "regular",
+  settings: Pick<EphemeraMeta, "mossTrigger" | "mossProfile"> = {},
+  requirements: PictureRequirements = {},
 ): { prompt: string; referencePrompt?: string } | null {
-  const reference = hasReference && surface === "scene" && kind !== "scenario";
-  const boxed = boxedCover(family, kind, composition, surface);
+  const reference =
+    hasReference &&
+    surface === "scene" &&
+    kind !== "scenario" &&
+    (family !== "moss" || kind === "subject");
+  if (family !== "moss" && family !== "ideogram")
+    return reference
+      ? { prompt, referencePrompt: sceneReferencePrompt(family, kind, prompt) }
+      : { prompt };
+  const expected =
+    surface === "scene"
+      ? kind === "group"
+        ? {}
+        : { people: 1 }
+      : { ...requirements, diptych: kind === "subject" && composition === "diptych" };
+  let compiled: { prompt: string; referencePrompt?: string } | null;
   if (family === "ideogram") {
     const poster = surface === "cover" && kind === "scenario";
-    return ideogramPrompts(prompt, reference ? "reference" : poster ? "poster" : "photo");
+    compiled = ideogramPrompts(
+      prompt,
+      reference ? "reference" : poster ? "poster" : "photo",
+      expected,
+    );
+  } else {
+    const boxed = artLayout(
+      { family, mossProfile: settings.mossProfile },
+      kind,
+      surface,
+      composition,
+    );
+    compiled = boxed
+      ? mossPrompts(
+          prompt,
+          boxed,
+          renderSizeOf(family, surface),
+          expected,
+          settings.mossTrigger,
+          !!settings.mossProfile,
+        )
+      : {
+          prompt: prefixed(prompt, settings.mossTrigger ?? ""),
+          ...(reference ? { referencePrompt: sceneReferencePrompt(family, kind, prompt) } : {}),
+        };
   }
-  // The boxes are in the pixels of the canvas the graph renders this cover on.
-  if (family === "moss" && boxed !== null) {
-    return mossPrompts(prompt, boxed, renderSizeOf(family, surface));
-  }
-  return reference
-    ? { prompt, referencePrompt: sceneReferencePrompt(family, kind, prompt) }
-    : { prompt };
+  const limit = family === "ideogram" ? 2048 : 4096;
+  if (
+    !compiled ||
+    estimatedImageTokens(compiled.prompt) > limit ||
+    (compiled.referencePrompt && estimatedImageTokens(compiled.referencePrompt) > limit)
+  )
+    return null;
+  return compiled;
 }

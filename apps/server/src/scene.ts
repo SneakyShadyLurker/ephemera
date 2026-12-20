@@ -1,4 +1,11 @@
-import { SCENE_METAPROMPTS, savedCardKind, scenePrompt, sceneRequestSchema } from "@ephemera/core";
+import {
+  artLayout,
+  MOSS_GROUP_SCENE,
+  SCENE_METAPROMPTS,
+  savedCardKind,
+  scenePrompt,
+  sceneRequestSchema,
+} from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import {
@@ -62,6 +69,7 @@ export function createSceneApi(deps: SceneDeps) {
             const character = characters.get(characterId);
             if (character === undefined) return "not_found";
             const kind = savedCardKind(character.card.tags);
+            const layoutScene = artLayout(workflow, kind, "scene") !== null;
             return {
               kind,
               ...(kind === "scenario"
@@ -69,8 +77,10 @@ export function createSceneApi(deps: SceneDeps) {
                 : {
                     portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
                   }),
-              instructions: SCENE_METAPROMPTS[workflow.family][kind],
-              text: (portrait) => scenePrompt(source, portrait, workflow.family),
+              instructions: layoutScene
+                ? MOSS_GROUP_SCENE
+                : SCENE_METAPROMPTS[workflow.family][kind],
+              text: (portrait) => scenePrompt(source, portrait, workflow.family, layoutScene),
             };
           },
           cacheKey: body.cacheKey,

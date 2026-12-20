@@ -144,10 +144,12 @@ export const workflowNameSchema = z
 export const sameWorkflowName = (a: string, b: string): boolean => asciiLower(a) === asciiLower(b);
 const asciiLower = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
-/** The reserved top-level `ephemera` key of a server file: its family and name, both optional. */
+/** Only server workflows use these fields. Keep trigger punctuation and whitespace verbatim. */
 const ephemeraMetaSchema = z.strictObject({
   family: artFamilySchema.optional(),
   name: workflowNameSchema.optional(),
+  mossTrigger: z.string().max(128).regex(/\S/).optional(),
+  mossProfile: z.enum(["phone", "film", "detail", "snapshot", "amateur"]).optional(),
 });
 export type EphemeraMeta = z.infer<typeof ephemeraMetaSchema>;
 

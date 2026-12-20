@@ -1,4 +1,4 @@
-export { artSource } from "./art-source.ts";
+export { artSource, coverRequirements } from "./art-source.ts";
 export * from "./art-stream.ts";
 export {
   brainstormAnswerLines,
@@ -9,8 +9,9 @@ export {
   pitchKey,
 } from "./brainstorm.ts";
 export { incompleteForAutomaticKeep } from "./complete.ts";
+export { type PictureRequirements, REPAIR_ART } from "./composition.ts";
 export { ART_FAMILIES, type ArtFamily } from "./families.ts";
-export { type BoxedCover, boxedCover } from "./layout.ts";
+export { artLayout, type BoxedCover, boxedCover } from "./layout.ts";
 export { legacyBlocks } from "./legacy-blocks.ts";
 export { CREATOR_ART, CREATOR_LIMITS } from "./limits.ts";
 export { formatLocationLine } from "./location.ts";
@@ -25,6 +26,7 @@ export {
   cardRetryPrompt,
   imageCardPrompt,
 } from "./message.ts";
+export { mossProfileHint } from "./moss.ts";
 export {
   type AnswerBlock,
   type AnswerState,
@@ -43,6 +45,7 @@ export {
   BRAINSTORM_PROMPTS,
   BRAINSTORM_UNITS,
   CARD_SYSTEM_PROMPTS,
+  MOSS_GROUP_SCENE,
   NO_EM_DASHES,
   SCENE_METAPROMPTS,
   SUBJECT_DIPTYCH_METAPROMPTS,

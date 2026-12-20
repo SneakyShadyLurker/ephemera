@@ -1,0 +1,62 @@
+import { z } from "zod";
+
+/** Counts come from the card, never guesses about names in prose or the chat. */
+export interface PictureRequirements {
+  people?: number;
+  title?: string | null;
+  directed?: boolean;
+  diptych?: boolean;
+}
+
+// An unrelated direction (such as time of day) must not relax the composition checks.
+export const changedFields = z
+  .array(z.enum(["people", "title", "views"]))
+  .max(3)
+  .optional();
+export const changesRule = (layout: "photo" | "group" | "poster" | "diptych") =>
+  `Only if the owner's direction explicitly changes the composition, add a top-level "changed" array listing the affected fields ("people" for a different number of people${layout === "poster" ? ', "title" for different lettering' : layout === "diptych" ? ', "views" for different panels' : ""}). Otherwise omit it.`;
+export const IDENTITY =
+  'In "identity" give the one shared description of build, face, hair, clothing and identifying features. Keep it compact. Give only the visible pose, expression and details particular to each view in that view’s entry. If the direction changes the head count or replaces the two views, use "changed" as below, omit identity and view markers and describe each person fully instead.';
+
+export function pairedViews(expected: PictureRequirements, changed: z.infer<typeof changedFields>) {
+  return expected.diptych && !changed?.includes("views") && !changed?.includes("people");
+}
+
+export function matchesPicture(
+  expected: PictureRequirements,
+  changed: z.infer<typeof changedFields>,
+  people: number,
+  title?: string,
+): boolean {
+  if (changed?.length && !expected.directed) return false;
+  if (
+    expected.people !== undefined &&
+    !changed?.includes("people") &&
+    !changed?.includes("views") &&
+    people !== expected.people
+  )
+    return false;
+  if (changed?.includes("views") && !expected.diptych) return false;
+  if (changed?.includes("title") && expected.title === undefined) return false;
+  if (expected.title === undefined || changed?.includes("title")) return true;
+  // Long titles can be stacked at an existing word boundary.
+  return expected.title === null
+    ? title === undefined
+    : title !== undefined && title.replace(/\r?\n/g, " ") === expected.title.replace(/\r?\n/g, " ");
+}
+
+/** Estimate the encoder input after serialization, including duplicate identities, keys and escapes. */
+export function estimatedImageTokens(prompt: string): number {
+  let tokens = 16;
+  for (const [part] of prompt.matchAll(/[A-Za-z]+|\d{1,3}|[^\s]/gu)) {
+    tokens += /^[A-Za-z]/.test(part)
+      ? Math.ceil(part.length / 4)
+      : part.charCodeAt(0) > 127
+        ? 2
+        : 1;
+  }
+  return tokens;
+}
+
+export const REPAIR_ART =
+  "Rebuild one complete valid answer from the original notes and instructions. Check the requested people, views, shared identity, exact title, field names and placement. Keep descriptions concise. Remove repetition and secondary scenery before shortening any identifying details or action. Return only the requested answer.";
