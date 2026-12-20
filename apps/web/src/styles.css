@@ -903,6 +903,36 @@
 }
 
 /*
+ * The sent slip lifts through the gap above the reply. Its trailing edge
+ * leads into the hairline, which opens back toward the next speaker.
+ * The reply itself is readable at once, even on a fast stream.
+ */
+@utility sent-line {
+  transition:
+    opacity var(--duration-arrive) var(--ease-fade),
+    translate var(--duration-travel) var(--ease-fade);
+  @starting-style {
+    opacity: 0;
+    @media (prefers-reduced-motion: no-preference) {
+      translate: 0 1.5rem;
+    }
+  }
+}
+
+@utility open-reply {
+  @media (prefers-reduced-motion: no-preference) {
+    /* Only the line travels. The star on its parent stays beside the name. */
+    & [data-nameplate-line] {
+      transform-origin: right;
+      transition: transform var(--duration-travel) var(--ease-fade) var(--delay-follow);
+      @starting-style {
+        transform: scaleX(0);
+      }
+    }
+  }
+}
+
+/*
  * Nameplates: each turn opens with its speaker's name.
  * The character's is in ink, the loudest name in the story, with a
  * hairline from it to the story's edge that opens the reply; the owner's
@@ -947,7 +977,11 @@
       flex: 1 0 1.5rem;
       height: 1px;
       margin-top: 0.75rem;
-      background: var(--rush);
+      & > [data-nameplate-line] {
+        position: absolute;
+        inset: 0;
+        background: var(--rush);
+      }
     }
   }
   &[data-voice="line"] {
@@ -2106,7 +2140,9 @@ details[open] > summary .disclosure-chevron {
       }
     }
     & > [data-nameplate-rule] {
-      background: linear-gradient(90deg, var(--dusk-line), var(--rush) 64%, transparent);
+      & > [data-nameplate-line] {
+        background: linear-gradient(90deg, var(--dusk-line), var(--rush) 64%, transparent);
+      }
       &::before {
         content: "";
         position: absolute;

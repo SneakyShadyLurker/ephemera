@@ -107,7 +107,7 @@ export function Nameplate({
       </p>
       {voice === "story" && (
         <span aria-hidden="true" data-nameplate-rule="">
-          {writing && <span className="lamplight-edge" />}
+          <span data-nameplate-line="">{writing && <span className="lamplight-edge" />}</span>
         </span>
       )}
       {actions}
@@ -178,6 +178,7 @@ export function Turn({
   id,
   index,
   enter,
+  sending,
   last,
   folded = false,
   locked = false,
@@ -187,6 +188,7 @@ export function Turn({
   /** Its place in the thread's messages, as the thread last rendered it. */
   index: number;
   enter: boolean;
+  sending: boolean;
   last: boolean;
   /** Folded into a memory and shown on request: dimmed. */
   folded?: boolean;
@@ -202,6 +204,9 @@ export function Turn({
     return at?.id === id ? at : undefined;
   });
   const editing = useChat((state) => state.editing?.id === id && state.editing.target === "text");
+  // Only Send mounts a fresh pair while a reply starts. Keep its entrance through
+  // a fast finish; an alternate or a retry reuses the already mounted turns.
+  const [sent] = useState(enter && sending && !folded);
   // Phones keep a turn's More in its nameplate row, so a short turn is not buried in a row of controls.
   const phone = useFormFactor() === "phone";
   if (message === undefined) return null;
@@ -214,7 +219,7 @@ export function Turn({
       data-role="user"
       data-status="complete"
       data-folded={folded ? "" : undefined}
-      className={cn("group relative", enter && "arrive", folded && FOLDED)}
+      className={cn("group relative", sent ? "sent-line" : enter && "arrive", folded && FOLDED)}
     >
       <PersonaNameplate
         personaId={message.personaId}
@@ -238,6 +243,7 @@ export function Turn({
     <ReplyTurn
       message={message}
       enter={enter}
+      sent={sent}
       last={last}
       editing={editing}
       folded={folded}
@@ -340,6 +346,7 @@ function WindowRefusal() {
 function ReplyTurn({
   message,
   enter,
+  sent,
   last,
   editing,
   folded,
@@ -349,6 +356,7 @@ function ReplyTurn({
 }: {
   message: AssistantMessage;
   enter: boolean;
+  sent: boolean;
   last: boolean;
   editing: boolean;
   folded: boolean;
@@ -358,7 +366,7 @@ function ReplyTurn({
 }) {
   // Entrance belongs to this turn's arrival, not to later portrait handoffs.
   // Retiring the previous reply must never change its rendered prose or attributes.
-  const [arriving] = useState(enter && !presence);
+  const [arriving] = useState(enter && !sent && !presence);
   const chosen = useChatCharacter();
   const character = chosen?.name ?? "Model";
   // One light for the reply: the portrait's rim where the float shows one (Presence), else the hairline.
@@ -388,6 +396,7 @@ function ReplyTurn({
       <Nameplate
         voice="story"
         name={character}
+        className={cn(sent && "open-reply")}
         writing={streaming && !rim}
         actions={phone ? actions : undefined}
       />
