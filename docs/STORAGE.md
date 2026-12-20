@@ -15,7 +15,7 @@ for the boundary between library and chat.
 | `cast_sheets` | One per character with card fingerprint, up to eight fixed records and revision. Memory and sheet rows cascade with the character |
 | `custom_palettes` | Three slots with name, base, colours by scheme and manual roles. Deleting the selection restores its base or Tokyo Night atomically |
 | `workflows` | Up to 24 ASCII case-insensitively unique names. Store image family, finalized API template with `{{prompt}}`, node count and revision. Deleting the selection restores the default atomically |
-| Settings | One row. Deleted references clear. `memoryOpening` defaults true. A null cast model or effort inherits memory’s choice. A null image prompt model uses the surface default |
+| Settings | One row. Deleted references clear. `memoryOpening` defaults true. `castFrequency` defaults to `every` for new and existing rows. Other values are `paired` and `off`. A null cast model or effort inherits memory’s choice. A null image prompt model uses the surface default |
 | Portraits | Exactly one owner per row. Dimensions, version, thumbnail and encrypted PNG and medium WebP file references change transactionally with the owner. Flush files before snapshots that name them |
 
 Characters, personas, presets, lorebooks, events, notebooks, memories and

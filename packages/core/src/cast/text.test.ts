@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { CastRegister } from "./register.ts";
-import { castAnchorsText, castPeopleNotes, castStateText } from "./text.ts";
+import { type CastRegister, emptyCastAnchor, emptyCastState } from "./register.ts";
+import { castAnchorsText, castPeopleNotes, castStateText, narratorCast } from "./text.ts";
 
 const register: CastRegister = {
   entries: [
@@ -92,6 +92,35 @@ const withMinorPresent = (): CastRegister => ({
 });
 
 describe("the register as the narrator reads it", () => {
+  it("keeps seven of eight away entries when joining the names exceeds the budget by one", () => {
+    const away: CastRegister = {
+      entries: Array.from({ length: 8 }, (_, i) => ({
+        id: String(i),
+        role: "minor",
+        anchor: emptyCastAnchor(`Clerk ${i}`, "other"),
+        aka: [],
+        state: emptyCastState(false),
+        seen: i,
+      })),
+    };
+    const limit = castAnchorsText(away).length + castStateText(away).length - 1;
+    const output = narratorCast(away, [], "Rowan", false, { count: (text) => text.length, limit });
+    const kept = { entries: away.entries.slice(1) };
+    expect(output.anchors).toBe(castAnchorsText(kept));
+    expect(output.state).toBe(castStateText(kept));
+    expect(output.anchors.length + output.state.length).toBeLessThanOrEqual(limit);
+  });
+
+  it("prioritizes the latest question without bringing an away character back on stage", () => {
+    const output = narratorCast(register, ["Jonas calls.", "What about Ana?"], "Rowan", false, {
+      count: (text) => text.length,
+      limit: 420,
+    });
+    expect(output.state).toContain("Ana Pires details: ethnicity: Portuguese");
+    expect(output.state).toContain("Away: Ana Pires");
+    expect(output.state).not.toContain("red coat");
+    expect(output.anchors.length + output.state.length).toBeLessThanOrEqual(420);
+  });
   it("writes the <cast> block: a principal's whole anchor under its keys, a minor's identity", () => {
     expect(castAnchorsText(register)).toBe(
       [

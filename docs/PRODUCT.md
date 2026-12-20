@@ -325,6 +325,14 @@ it cannot be enabled until valid instructions are supplied.
 
 ### Cast
 
+- In Settings, under Memory & cast, **Cast updates** defaults to **Every
+  reply**. **Every two replies** still reads the greeting and first reply
+  right away. The keeper then reads ordinary replies in pairs to save
+  calls, so the cast can lag by one reply. **Off** hides the panel and
+  stops automatic sheet and keeper requests. The chat leaves cast details
+  out of narration, pictures and memory updates. Notebook memory and
+  manual sheet actions still work. Turning updates back on restores your
+  corrections in this chat. Catching up on skipped replies can cost extra.
 - The chat keeps a cast register: one entry per person in the story but
   the persona, men and women alike, each with a fixed record (age,
   ethnicity, skin, face, sexual experience, relationship, height, weight,
@@ -364,7 +372,7 @@ it cannot be enabled until valid instructions are supplied.
   add a development, continuity cue, discovery or hidden fact. Ending a hidden
   field needs no quote. Matching tolerates differences in typography and
   wording and does not establish that the keeper interpreted the passage
-  correctly. After each reply or
+  correctly. By default, after each reply or
   Continue that completes, a keeper call reads the turns since its last
   answer in chronological batches, covering the entire gap before publishing
   a snapshot, and answers with what changed. Each call carries the whole record
@@ -401,17 +409,20 @@ it cannot be enabled until valid instructions are supplied.
   snapshot: a swipe shows the cast as it stood after that variant, and
   editing or deleting history invalidates dependent snapshots, so catch-up
   starts from the last valid one. Deletion's Undo restores the snapshots.
-- The narrator reads the register with every reply: the fixed records in
+- The narrator gets a selection from the register. People named in the
+  latest turn and those present get priority. When space runs short,
+  the selection can shrink or drop out without changing the roster.
+  The narrator reads the fixed records in
   the preset's Cast block, after the description in the default preset (a
   preset without the block gets them at the same place, and the preset
   editor can add it back), and who is present and how as a "Cast now"
   message just before the latest turn. Every line names its fields ("hair:
   short black curls; eyes: dark brown hooded eyes"), so a value that holds
   commas stays one value. The Cast block holds a principal's whole record
-  and, of a minor, the name, gender, age, build and hair; a present minor's
-  other fields go with the Cast now message, which changes with every reply
-  anyway, so the block stays the same from reply to reply and a provider can
-  cache it. The baseline stays in the stable block; current durable overrides
+  and, of a minor, the name, gender, age, build and hair. A minor's other
+  details go with Cast now when present or named in the latest turns.
+  Naming an absent person keeps them away. The baseline stays in the
+  stable block so a provider can reuse it. Current durable overrides
   and continuity join the dynamic state message, each knowledge item as a
   pair of its own, and a present person's hidden state follows their state
   on a line labelled as hidden from the player. When the newest reply has
@@ -451,7 +462,7 @@ it cannot be enabled until valid instructions are supplied.
   read from the card alone by the cast model when a chat with it first
   starts, and read again at the next chat once the card or the
   instructions for reading it change. A reading
-  with fewer people than the card's kind promises is asked for once more. Every chat with the character
+  with fewer people than the card's kind promises is asked for once more. Every chat with cast updates on
   starts with them in the cast. The sheet is character data, kept per
   user and encrypted, never part of an export, and deleted with its
   character; the character sheet's Cast section lists its people by name

@@ -82,6 +82,17 @@ export async function editRecord(
  * and comes back, through the main navigation, so the open chat stays in the tab.
  */
 export async function chooseCastModel(page: Page, label: string) {
+  await chooseCastSetting(page, "Cast model", label);
+}
+
+export async function chooseCastFrequency(
+  page: Page,
+  label: "Every reply" | "Every two replies" | "Off",
+) {
+  await chooseCastSetting(page, "Cast updates", label);
+}
+
+async function chooseCastSetting(page: Page, setting: string, label: string) {
   const main = page.getByRole("navigation", { name: "Main" });
   await main.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
@@ -92,7 +103,7 @@ export async function chooseCastModel(page: Page, label: string) {
       response.request().method() === "PATCH" &&
       response.ok(),
   );
-  await choose(page, "Cast model", label);
+  await choose(page, setting, label);
   await saved;
   await main.getByRole("link", { name: "Chat", exact: true }).click();
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();

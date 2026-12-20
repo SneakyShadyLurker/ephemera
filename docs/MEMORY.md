@@ -124,8 +124,9 @@ replay carries it.
    messages plus the primer. The server adds the response schema's token
    cost, applies the model's calibration ratio and checks the remaining
    window again before a correction.
-   Memory and cast updates need 8,192 tokens free and allow up to 100,000
-   output tokens. Chapters need 4,096 and allow 16,384. Openings need
+   Memory updates need 8,192 tokens free. Cast updates reserve 2,048,
+   or 4,096 for a greeting or more than four turns, up to the model's output
+   limit. Both allow up to 100,000 output tokens. Chapters need 4,096 and allow 16,384. Openings need
    1,024 and allow 4,096. Cast sheets need 4,096 and allow 32,768.
    The remaining window and the model's output limit can lower each cap.
    Reported input usage updates calibration under chat's admission rules
@@ -186,7 +187,12 @@ replay carries it.
    kept or logged. The optional `castContext` comes only from the newest
    valid snapshot at or before the remembered span's boundary, or is omitted.
    It carries effective anchors and voice/goals/knowledge continuity, without
-   scene ids, aliases, roles, volatile or hidden state. The archivist reads it as
+   scene ids, aliases, roles, volatile or hidden state. The server selects
+   people named in the span, or the sole candidate if nobody is named.
+   It removes matching notebook facts and budgets up to 2,048 tokens
+   within an eighth of the window after the answer reserve. If the prompt
+   cannot fit, the server checks again without this context before making
+   a call. The archivist reads it as
    context that may lag, never as a direct persistence write. Only the
    validated memory answer can change the notebook. Core's `repairObject`
    keeps the last candidate that parses and validates within a scan budget

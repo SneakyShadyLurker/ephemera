@@ -46,6 +46,97 @@ const answers = [
 const privateMark = "PRIVATE_RESPONSE_AND_REASONING_MARKER";
 
 describe("synthetic prompt comparison", () => {
+  it("plans only paired cast probes offline, with the same cap and no cache experiment", async () => {
+    const fetch = vi.fn<ComparisonFetch>();
+    const cast = [...args, "--comparison", "cast"];
+    const report = await runComparison(cast, { fetch });
+    expect(report).toMatchObject({
+      code: "offline",
+      comparison: "cast",
+      calls: 0,
+      plannedCalls: 20,
+      cacheDiagnostics: [],
+    });
+    if (!("diagnostics" in report)) throw new Error("missing diagnostics");
+    for (const row of report.diagnostics) {
+      if (!("withCastEstimatedPromptTokens" in row)) throw new Error("mislabelled cast probe");
+      expect(row.withCastEstimatedPromptTokens).toBeGreaterThan(
+        row.withoutCastEstimatedPromptTokens,
+      );
+    }
+    await expect(runComparison([...cast, "--max-calls", "19"], { fetch })).resolves.toMatchObject({
+      code: "call_budget_exceeded",
+    });
+    await expect(
+      runComparison([...cast, "--fixtures", "callback"], { fetch }),
+    ).resolves.toMatchObject({ code: "unknown_fixture" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("varies only the register and scores named away recall without exposing prompts or answers", async () => {
+    const wires: { role: string; content: string }[][] = [];
+    const fetch = vi.fn<ComparisonFetch>(async (_url, init) => {
+      const { messages } = JSON.parse(String(init?.body));
+      wires.push(messages);
+      return reply(
+        `${answers[4]} ${wires.length === 1 ? "Pavel has pale blue eyes." : "Pavel has grey eyes. Mara's are blue."} ${privateMark}`,
+      );
+    });
+    const report = await runComparison(
+      [
+        ...args,
+        "--live",
+        "--fixtures",
+        "cast-recall",
+        "--comparison",
+        "cast",
+        "--repetitions",
+        "1",
+        "--max-calls",
+        "2",
+      ],
+      { env, fetch },
+    );
+    expect(wires).toHaveLength(2);
+    expect(JSON.stringify(wires[0])).toContain("pale blue deep-set eyes");
+    expect(JSON.stringify(wires[1])).not.toContain("pale blue deep-set eyes");
+    expect(
+      wires[0]?.filter(
+        ({ content }) => !content.startsWith("<cast>") && !content.startsWith("[Cast now"),
+      ),
+    ).toEqual(wires[1]);
+    expect(report).toMatchObject({
+      calls: 2,
+      quality: "measured",
+      cacheExperiment: [],
+      regressions: [{ fixture: "cast-recall", check: "away-minor", losses: 1 }],
+      variants: {
+        "with-cast": { calls: 1, usage: { inputTokens: { total: 100 } } },
+        "without-cast": { calls: 1, usage: { cachedTokens: { total: 80 } } },
+      },
+    });
+    expect(JSON.stringify(report)).not.toMatch(
+      /PRIVATE_RESPONSE|Pavel|Tobin|Ilse|SYNTHETIC_PRIVATE_KEY/,
+    );
+  });
+
+  it("reports an incomplete cast comparison even if one pair shows a benefit", async () => {
+    const fetch = vi
+      .fn<ComparisonFetch>()
+      .mockResolvedValueOnce(reply("Pavel has blue eyes."))
+      .mockResolvedValueOnce(reply("Pavel has grey eyes."))
+      .mockResolvedValueOnce(reply("Incomplete", "length"))
+      .mockResolvedValueOnce(reply("Pavel has blue eyes."));
+    const report = await runComparison(
+      [...args, "--live", "--comparison", "cast", "--fixtures", "cast-recall"],
+      { env, fetch },
+    );
+    expect(report).toMatchObject({
+      quality: "incomplete",
+      regressions: [{ fixture: "cast-recall", check: "away-minor", losses: 1 }],
+    });
+  });
+
   it("defaults to offline without environment reads, network or output samples", async () => {
     const fetch = vi.fn<ComparisonFetch>();
     const report = await runComparison(args, {
@@ -147,8 +238,10 @@ describe("synthetic prompt comparison", () => {
     const report = await runComparison(args);
     expect("diagnostics" in report && report.diagnostics).toHaveLength(FIXTURE_IDS.length);
     if (!("diagnostics" in report)) throw new Error("missing diagnostics");
-    for (const row of report.diagnostics)
+    for (const row of report.diagnostics) {
+      if (!("conciseEstimatedPromptTokens" in row)) throw new Error("mislabelled reminder probe");
       expect(row.conciseEstimatedPromptTokens).toBeLessThan(row.currentEstimatedPromptTokens);
+    }
     const input = fixture("developments", "current");
     expect(input.cast?.entries[0]).toMatchObject({
       anchor: { hair: "long brown hair", relationship: "single" },

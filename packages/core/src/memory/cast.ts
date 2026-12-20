@@ -1,3 +1,4 @@
+import { type MemoryCastContext, namedInTurns } from "../cast/effective.ts";
 import { castKey } from "../cast/key.ts";
 import { CAST_LIMITS, castFieldLimit } from "../cast/limits.ts";
 import {
@@ -19,6 +20,40 @@ export function readMemoryCastLine(line: string): RememberedCastAnchor | null {
   } catch {
     return null;
   }
+}
+
+/** Span-end identities only. A single candidate remains useful for pronoun-only spans. */
+export function fitMemoryCast(
+  context: MemoryCastContext,
+  lines: readonly string[],
+  shown: readonly string[],
+  player: string,
+  budget: number,
+  count: (text: string) => number,
+): MemoryCastContext {
+  if (context.length === 0 || budget <= 0) return [];
+  const named = namedInTurns(context, shown, player);
+  const recorded = lines.map(readMemoryCastLine);
+  const selected: MemoryCastContext = [];
+  let room = budget - count("[]");
+  for (const [at, item] of context.entries()) {
+    if (context.length > 1 && !named.has(at)) continue;
+    const anchor = { ...item.anchor };
+    const matches = recorded.filter((known) => known?.name === anchor.name);
+    const known = matches.length === 1 ? matches[0] : null;
+    if (known && known.gender === anchor.gender) {
+      for (const field of CAST_ANCHOR_FIELDS) {
+        if (anchor[field] === known[field]) delete anchor[field];
+      }
+      if (item.continuity === undefined && Object.keys(anchor).length === 2) continue;
+    }
+    const candidate = { ...item, anchor };
+    const tokens = count(JSON.stringify(candidate)) + count(",");
+    if (tokens > room) continue;
+    room -= tokens;
+    selected.push(candidate);
+  }
+  return selected;
 }
 
 /** Chat-local ids, minor roles and empty missing fields; admission belongs to `withSheet`. */

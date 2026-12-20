@@ -364,6 +364,7 @@ export const settings = sqliteTable(
     memoryKeepTurns: integer().notNull().default(4),
     /** The most estimated tokens of a chat's episodes before a roll-up; null leaves it to the window. */
     memoryRecapTokens: integer(),
+    castFrequency: text().$type<Settings["castFrequency"]>().notNull().default("every"),
     /** The model cast calls use; null uses memory's. */
     castModel: text(),
     /** The cast calls' reasoning effort; null uses memory's. */

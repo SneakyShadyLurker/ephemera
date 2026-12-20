@@ -8,6 +8,7 @@ import {
   groundedCastChanges,
   memoryCastContext,
   memoryCastContextSchema,
+  namedInTurns,
 } from "./effective.ts";
 import { keeperInstructions, keeperMessage, sheetInstructions } from "./prompt.ts";
 import {
@@ -21,6 +22,14 @@ import {
   emptyCastState,
 } from "./register.ts";
 import { castAnchorsText, castPeopleNotes, castStateText } from "./text.ts";
+
+it("does not introduce a second person through an alias owned by another person or player", () => {
+  const names = [
+    { anchor: { name: "Ilse Brandt" }, aka: ["Mara Holt", "Rowan Gray"] },
+    { anchor: { name: "Mara Holt" } },
+  ];
+  expect(namedInTurns(names, ["Rowan Gray greets Mara Holt."], "Rowan Gray")).toEqual(new Set([1]));
+});
 
 const person = (): CastEntry => ({
   id: "00000000-0000-4000-8000-000000000001",
@@ -827,6 +836,12 @@ describe("an introduction by name", () => {
     expect(introduced(sisters, ["Anna waves."])).toEqual([]);
     expect(introduced(sisters, ["Anna Meyer waves."])).toEqual(["Anna Meyer"]);
     expect(introduced(sisters, ["You bow to the Baroness."])).toEqual(["Anna Schmidt"]);
+  });
+
+  it("does not introduce the holder of a short alias when a namesake appears", () => {
+    const entries = [away(1, "Maren Holt", { aka: ["Maren"] }), away(2, "Maren Voss")];
+    expect(introduced(entries, ["Maren Voss waves."])).toEqual(["Maren Voss"]);
+    expect(introduced(entries, ["Maren waves."])).toEqual([]);
   });
 
   it("reads names as whole words, as written", () => {

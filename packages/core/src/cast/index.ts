@@ -18,6 +18,7 @@ export {
 } from "./api.ts";
 export {
   applyCastChanges,
+  bindSheetIds,
   castAdmitsNew,
   resolveCastEntry,
   withKnownIdentities,

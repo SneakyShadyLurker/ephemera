@@ -89,6 +89,6 @@ export const MEMORY_LIMITS = {
   openingReserve: 1_024,
   chapterReserve: 4_096,
   sheetReserve: 4_096,
-  /** Default minimum answer room for a full notebook or keeper update. */
+  /** Default minimum answer room for a full notebook. */
   replyReserve: 8_192,
 } as const;

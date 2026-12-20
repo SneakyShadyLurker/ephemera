@@ -1,0 +1,1 @@
+ALTER TABLE `settings` ADD `cast_frequency` text DEFAULT 'every' NOT NULL;

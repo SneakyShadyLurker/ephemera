@@ -38,6 +38,8 @@ export interface ObjectCallTarget {
   window: number;
   /** The most an answer may ask for: the model's output limit, when lower (`creatorOutputTokens`). */
   maxOutput: number;
+  /** Minimum space a keeper batch needs, also on a repair attempt. */
+  keeperReserve?: number;
   ratio: number;
   /**
    * The chosen effort as the model offers it (`effortSettings`): one it lacks
@@ -114,9 +116,11 @@ export function roomFor(
   event: ObjectCallEvent = "memory.remember",
 ): number | null {
   const budget =
-    event === "memory.remember" || event === "cast.update"
-      ? { reserve: MEMORY_LIMITS.replyReserve, cap: call.maxOutput }
-      : budgets[event];
+    event === "cast.update"
+      ? { reserve: Math.min(call.keeperReserve ?? 2048, call.maxOutput), cap: call.maxOutput }
+      : event === "memory.remember"
+        ? { reserve: MEMORY_LIMITS.replyReserve, cap: call.maxOutput }
+        : budgets[event];
   const estimate = (helperInputTokens(texts) + objectFormat(call, event).tokens) * call.ratio;
   const room = answerRoom(call.window, estimate, budget.reserve);
   return room === null ? null : Math.min(room, call.maxOutput, budget.cap);

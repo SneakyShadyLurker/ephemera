@@ -31,16 +31,42 @@ import {
 
 export { type ComparisonFetch, numericUsage, usageTotals } from "./transport.ts";
 
-const VARIANTS: Variant[] = ["current", "concise"];
+type Arm = Variant | "with-cast" | "without-cast";
+const CAST_FIXTURES: FixtureId[] = [
+  "developments",
+  "agency-injury",
+  "cast-recall",
+  "hidden-fact",
+  "knowledge-two",
+];
 const LAYOUTS: Layout[] = ["current-layout", "tail-layout"];
 
 interface ComparisonOptions extends RunOptions {
+  comparison: "reminder" | "cast";
   fixtures: FixtureId[];
 }
 
-/** Both variants of every chosen fixture per repetition, then the four cache-experiment calls. */
+/** The reminder comparison alone includes the four cache-experiment calls. */
 const planned = (options: ComparisonOptions): number =>
-  options.repetitions * options.fixtures.length * VARIANTS.length + 4;
+  options.repetitions * options.fixtures.length * 2 + (options.comparison === "cast" ? 0 : 4);
+
+function probe(id: FixtureId, variant: Arm) {
+  if (variant === "current" || variant === "concise") return messages(fixture(id, variant));
+  const input = fixture(id, "current");
+  if (id === "cast-recall") {
+    input.history = input.history.map((turn) =>
+      turn.role !== "user"
+        ? turn
+        : {
+            ...turn,
+            content:
+              "Mara, what colour are Ilse's eyes? What is unusual about Tobin's eyes? And what colour were Pavel's eyes when you saw him last?",
+          },
+    );
+  }
+  if (variant === "without-cast") delete input.cast;
+  return messages(input);
+}
 
 /**
  * No flag reads config or writes anything. Repetitions 3 exceeds the full
@@ -53,11 +79,18 @@ export function parseOptions(args: string[]): ComparisonOptions {
     maxCalls: 32,
     outputCap: 1536,
     settings: { reasoning: "low", temperature: 1, topP: 0.95 },
+    comparison: "reminder",
     fixtures: [...FIXTURE_IDS],
   };
+  let fixtures: string | undefined;
   parseFlags(args, options, 32, (flag, value) => {
+    if (flag === "--comparison") {
+      if (value !== "cast" && value !== "reminder") throw new Refusal("invalid_arguments");
+      options.comparison = value;
+      return true;
+    }
     if (flag === "--fixtures") {
-      options.fixtures = chosenFixtures(value, FIXTURE_IDS);
+      fixtures = value;
       return true;
     }
     if (flag !== "--output-cap") return false;
@@ -66,6 +99,8 @@ export function parseOptions(args: string[]): ComparisonOptions {
     options.outputCap = number;
     return true;
   });
+  const allowed = options.comparison === "cast" ? CAST_FIXTURES : FIXTURE_IDS;
+  options.fixtures = fixtures === undefined ? [...allowed] : chosenFixtures(fixtures, allowed);
   if (planned(options) > options.maxCalls) throw new Refusal("call_budget_exceeded");
   return options;
 }
@@ -133,17 +168,29 @@ export async function runComparison(args: string[], dependencies: RunDependencie
     return { version: 1, code: error instanceof Refusal ? error.code : "invalid_arguments" };
   }
   const plannedCalls = planned(options);
+  const cast = options.comparison === "cast";
+  const variants: [Arm, Arm] = cast ? ["with-cast", "without-cast"] : ["current", "concise"];
+  const layouts = cast ? [] : LAYOUTS;
+  const checks = (id: FixtureId): readonly string[] =>
+    cast && id === "cast-recall" ? [...CHECK_IDS[id], "away-minor"] : CHECK_IDS[id];
   const diagnostics = options.fixtures.map((id) => {
-    const current = messages(fixture(id, "current"));
-    const concise = messages(fixture(id, "concise"));
+    const first = probe(id, variants[0]);
+    const second = probe(id, variants[1]);
     return {
       fixture: id,
-      currentEstimatedPromptTokens: estimate(current),
-      conciseEstimatedPromptTokens: estimate(concise),
-      estimatedCommonPrefix: estimatedPrefix(current, concise),
+      ...(cast
+        ? {
+            withCastEstimatedPromptTokens: estimate(first),
+            withoutCastEstimatedPromptTokens: estimate(second),
+          }
+        : {
+            currentEstimatedPromptTokens: estimate(first),
+            conciseEstimatedPromptTokens: estimate(second),
+          }),
+      estimatedCommonPrefix: estimatedPrefix(first, second),
     };
   });
-  const cacheDiagnostics = LAYOUTS.map((layout) => {
+  const cacheDiagnostics = layouts.map((layout) => {
     const first = messages(loreFixture(layout, "Harbor"));
     const second = messages(loreFixture(layout, "Market"));
     return {
@@ -155,9 +202,10 @@ export async function runComparison(args: string[], dependencies: RunDependencie
   });
   const base = {
     ...reportBase(options, plannedCalls),
+    comparison: options.comparison,
     scoring: "bounded_heuristics_not_immersion_proof",
     prefix: "local_estimate_not_provider_cache",
-    layout: "experiment_changes_authored_placement_semantics",
+    layout: cast ? "unchanged" : "experiment_changes_authored_placement_semantics",
     diagnostics,
     cacheDiagnostics,
   };
@@ -166,8 +214,7 @@ export async function runComparison(args: string[], dependencies: RunDependencie
   if ("code" in upstream) return { ...base, code: upstream.code, calls: 0, quality: "not_run" };
   const { endpoint, apiKey } = upstream;
   const budget = callBudget(options.maxCalls, options.deadlineMs);
-  const rows: { id: FixtureId; variant: Variant; repetition: number; observation: Observation }[] =
-    [];
+  const rows: { id: FixtureId; variant: Arm; repetition: number; observation: Observation }[] = [];
   const cacheRows: { layout: Layout; step: number; observation: Observation }[] = [];
   const rootKey = crypto.randomUUID();
   const call = async (wire: WireMessage[], key: string) => {
@@ -186,13 +233,20 @@ export async function runComparison(args: string[], dependencies: RunDependencie
     for (let repetition = 0; repetition < options.repetitions; repetition++) {
       for (const [index, id] of options.fixtures.entries()) {
         // Alternate the first variant across fixtures and repetitions.
-        for (const variant of (repetition + index) % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
+        for (const variant of (repetition + index) % 2 === 0 ? variants : [...variants].reverse()) {
           const result = await call(
-            messages(fixture(id, variant)),
+            probe(id, variant),
             callKey(options, `${rootKey}-${id}-${variant}`),
           );
           if (result === undefined) continue;
-          if (result.text !== undefined) result.observation.checks = score(id, result.text);
+          if (result.text !== undefined) {
+            result.observation.checks = score(id, result.text);
+            if (cast && id === "cast-recall")
+              result.observation.checks["away-minor"] =
+                /\b(?:Pavel\b[^.,;!?\n]{0,60}\bblue|blue\b[^.,;!?\n]{0,60}\bPavel)\b/i.test(
+                  result.text,
+                );
+          }
           rows.push({ id, variant, repetition, observation: result.observation });
         }
       }
@@ -200,7 +254,7 @@ export async function runComparison(args: string[], dependencies: RunDependencie
     // Interleave layouts; only the pair within a layout shares an affinity key, under `--spread`
     // too: the pair measures the provider's cache, which a fresh key per call would defeat.
     for (const [step, place] of (["Harbor", "Market"] as const).entries()) {
-      for (const layout of LAYOUTS) {
+      for (const layout of layouts) {
         const result = await call(messages(loreFixture(layout, place)), `${rootKey}-${layout}`);
         if (result !== undefined)
           cacheRows.push({ layout, step: step + 1, observation: result.observation });
@@ -210,18 +264,18 @@ export async function runComparison(args: string[], dependencies: RunDependencie
     budget.close();
   }
   const regressions = options.fixtures.flatMap((id) =>
-    CHECK_IDS[id].flatMap((check) => {
+    checks(id).flatMap((check) => {
       let losses = 0;
       for (let repetition = 0; repetition < options.repetitions; repetition++) {
-        const current = rows.find(
-          (row) => row.id === id && row.repetition === repetition && row.variant === "current",
+        const baseline = rows.find(
+          (row) => row.id === id && row.repetition === repetition && row.variant === variants[0],
         );
-        const concise = rows.find(
-          (row) => row.id === id && row.repetition === repetition && row.variant === "concise",
+        const candidate = rows.find(
+          (row) => row.id === id && row.repetition === repetition && row.variant === variants[1],
         );
         if (
-          current?.observation.checks?.[check] === true &&
-          concise?.observation.checks?.[check] === false
+          baseline?.observation.checks?.[check] === true &&
+          candidate?.observation.checks?.[check] === false
         )
           losses++;
       }
@@ -238,30 +292,37 @@ export async function runComparison(args: string[], dependencies: RunDependencie
     code: budget.signal.aborted ? "overall_deadline" : "finished",
     calls,
     unattemptedCalls: plannedCalls - calls,
+    // Losing facts when the cast is removed is evidence of its contribution.
     quality:
-      regressions.length > 0 ? "regression" : incomplete ? "incomplete" : "no_checked_regression",
+      !cast && regressions.length > 0
+        ? "regression"
+        : incomplete
+          ? "incomplete"
+          : cast
+            ? "measured"
+            : "no_checked_regression",
     regressions,
     fixtures: options.fixtures.map((id) => ({
       fixture: id,
       variants: Object.fromEntries(
-        VARIANTS.map((variant) => [
+        variants.map((variant) => [
           variant,
           aggregate(
             rows
               .filter((row) => row.id === id && row.variant === variant)
               .map((row) => row.observation),
-            CHECK_IDS[id],
+            checks(id),
           ),
         ]),
       ),
     })),
     variants: Object.fromEntries(
-      VARIANTS.map((variant) => [
+      variants.map((variant) => [
         variant,
         aggregate(rows.filter((row) => row.variant === variant).map((row) => row.observation)),
       ]),
     ),
-    cacheExperiment: LAYOUTS.map((layout) => ({
+    cacheExperiment: layouts.map((layout) => ({
       layout,
       ...aggregate(cacheRows.filter((row) => row.layout === layout).map((row) => row.observation)),
       steps: cacheRows

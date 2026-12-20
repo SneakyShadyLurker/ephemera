@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCastChanges, withSheet } from "./apply.ts";
+import { applyCastChanges, bindSheetIds, withSheet } from "./apply.ts";
 import { CAST_LIMITS } from "./limits.ts";
 import {
   type CastChanges,
@@ -142,6 +142,58 @@ describe("resolving a change to an entry", () => {
     });
     expect(calls).toBe(1);
     expect(names(result)).toEqual(["Mara Battin", "Mara Voss", "Mara"]);
+  });
+
+  it("resolves historical full names and explicit renames before a current first-name guess", () => {
+    const base = register(entry(1, "Maren"));
+    const previous = register(entry(1, "Maren"), entry(2, "Maren Voss"));
+    for (const cast of [
+      { "Maren Voss": { state: { mood: "calm" } } },
+      { "Maren Holt": { was: "Maren Voss", state: { mood: "calm" } } },
+    ]) {
+      for (const removed of [new Set<string>(), new Set([uuid(2)])]) {
+        const { result, calls } = apply(base, { cast }, { previous, removed });
+        expect(calls).toBe(0);
+        expect(result.entries[0]).toMatchObject({
+          id: uuid(1),
+          anchor: { name: "Maren" },
+          state: { mood: "" },
+        });
+        expect(result.entries[1]).toMatchObject({
+          id: uuid(2),
+          state: { mood: removed.size ? "" : "calm" },
+        });
+      }
+    }
+  });
+
+  it("keeps a live first name or alias despite namesakes on other branches", () => {
+    for (const aka of [[], ["Maren"]]) {
+      const holt = entry(1, "Maren Holt", { aka });
+      for (const other of ["Maren Voss", "Maren"]) {
+        for (const removed of [new Set<string>(), new Set([uuid(2)])]) {
+          const { result, calls } = apply(
+            register(holt),
+            { cast: { Maren: { state: { mood: "calm" } } } },
+            { previous: register(entry(2, other), holt), removed },
+          );
+          expect(calls).toBe(0);
+          expect(result.entries).toMatchObject([{ id: uuid(1), state: { mood: "calm" } }]);
+        }
+      }
+    }
+  });
+
+  it("does not resolve a shared first name through a partial identity index", () => {
+    for (const aka of [[], ["Maren"]]) {
+      const holt = entry(1, "Maren Holt", { aka });
+      const base = register(holt, entry(2, "Maren Voss"));
+      for (const previous of [register(), register(holt)]) {
+        const answer = { cast: { Maren: { state: { mood: "calm" } } } };
+        const { result } = apply(base, answer, { previous });
+        expect(result.entries.slice(0, 2).map((person) => person.state.mood)).toEqual(["", ""]);
+      }
+    }
   });
 });
 
@@ -711,6 +763,43 @@ describe("the cast sheet", () => {
     );
     const overlaid = withSheet({ entries: [sheetEntry(2, "Lena Holt")] }, full);
     expect(overlaid.entries).toHaveLength(CAST_LIMITS.entries);
+  });
+
+  it("reserves primary names before aliases in either sheet order", () => {
+    const base = register(red(1, "Maren Holt", ["Maren"]));
+    const items = [
+      sheetEntry(2, "Maren Holt", { eyes: "blue" }),
+      sheetEntry(3, "Maren", { eyes: "green" }),
+    ];
+    for (const entries of [items, [...items].reverse()]) {
+      const merged = withSheet({ entries }, base);
+      expect(merged.entries.map((person) => [person.id, person.anchor.eyes])).toEqual([
+        [uuid(1), "blue"],
+        [uuid(3), "green"],
+      ]);
+      expect(withSheet({ entries }, merged)).toEqual(merged);
+    }
+  });
+
+  it("keeps a short alias distinct when an unmatched sheet namesake competes for it", () => {
+    for (const aliasInChat of [true, false]) {
+      const base = register(aliasInChat ? red(1, "Maren Holt", ["Maren"]) : red(1, "Maren"));
+      const items = [
+        aliasInChat
+          ? sheetEntry(2, "Maren", { eyes: "green" })
+          : { ...sheetEntry(2, "Maren Holt", { eyes: "green" }), aka: ["Maren"] },
+        sheetEntry(3, "Maren Voss", { eyes: "blue" }),
+      ];
+      for (const entries of [items, [...items].reverse()]) {
+        expect(bindSheetIds(entries, base.entries)).toEqual(entries);
+        const once = withSheet({ entries }, base);
+        expect(once.entries).toEqual([
+          ...base.entries,
+          ...entries.map((person) => ({ ...person, state: emptyCastState(false) })),
+        ]);
+        expect(withSheet({ entries }, once)).toEqual(once);
+      }
+    }
   });
 });
 

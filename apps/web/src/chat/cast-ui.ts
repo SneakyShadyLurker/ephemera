@@ -168,10 +168,14 @@ const store = createStore<{ surface: CastSurface; removal: CastRemoval | null }>
   removal: null,
 }));
 
-// A Clear (and `pagehide`) empties the surface, its anchor in the old thread included, and drops
-// the line: nothing of the old chat stays referenced here.
+// Clear, pagehide and switching casting off also remove the surface's anchor.
 chatStore.subscribe((state, previous) => {
-  if (state.epoch !== previous.epoch) store.setState({ surface: CLOSED, removal: null });
+  if (
+    state.epoch !== previous.epoch ||
+    (state.cast.frequency === "off" && previous.cast.frequency !== "off")
+  ) {
+    store.setState({ surface: CLOSED, removal: null });
+  }
 });
 
 export const useCastSurface = <T>(selector: (state: CastSurface) => T): T =>
@@ -297,7 +301,8 @@ export const busyOf = (state: ChatState): boolean =>
 
 /** Shown as `castVisible` says, and while a removal's line stands, the last woman's included. */
 export function useCastVisible(): boolean {
+  const enabled = useChat((state) => state.cast.frequency !== "off");
   const visible = useChat(castVisible);
   const removal = useCastRemoval();
-  return visible || removal !== null;
+  return enabled && (visible || removal !== null);
 }

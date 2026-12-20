@@ -283,7 +283,6 @@ export function createGeneration(
         random: draws.random,
         mode,
         event: roll?.fired == null ? null : { text: roll.fired.text },
-        ...(request.cast === undefined ? {} : { cast: request.cast }),
         ...(request.castBehind === true ? { castBehind: true } : {}),
       };
       const linked =
@@ -332,6 +331,8 @@ export function createGeneration(
       // The model's post-processing, set in Settings: fitted as sent, shown in the inspector.
       const { promptProcessing } = userSettings;
       const processing = promptProcessing[request.model] ?? "none";
+      const budget = promptBudget(window.tokens, reserve);
+      const castLimit = request.cast?.entries.length ? Math.min(4096, Math.floor(budget / 5)) : 0;
       type Attempt = {
         assembly: ReturnType<typeof assemblePrompt>;
         fitted: ReturnType<typeof fitProcessed>;
@@ -340,18 +341,34 @@ export function createGeneration(
         turns: number,
         memory: NonNullable<AssemblyInput["memory"]> | null,
       ): Attempt => {
-        draws.rewind();
-        const assembly = assemblePrompt({ ...input, ...folding(turns), memory });
-        const fitted = fitProcessed({
-          assembly,
-          budget: promptBudget(window.tokens, reserve),
-          count: messageCount,
-          priming: PRIMING,
-          calibration: ratio,
-          mode: processing,
-          names,
-        });
-        return { assembly, fitted };
+        // A large card or wrapper can leave less room than the cast's share.
+        // Try a tighter selection once, then let an otherwise viable prompt through.
+        let limit = castLimit;
+        for (;;) {
+          draws.rewind();
+          const assembly = assemblePrompt({
+            ...input,
+            ...folding(turns),
+            memory,
+            ...(limit > 0 && request.cast !== undefined
+              ? { cast: request.cast, castBudget: { limit, count: textCount } }
+              : {}),
+          });
+          const fitted = fitProcessed({
+            assembly,
+            budget,
+            count: messageCount,
+            priming: PRIMING,
+            calibration: ratio,
+            mode: processing,
+            names,
+          });
+          const used = assembly.castTokens ?? 0;
+          if (fitted.ok || used === 0) return { assembly, fitted };
+          // Shrink the rendered payload, even when it used little of the allowance.
+          const overflow = Math.max(1, fitted.estimate - budget);
+          limit = limit === castLimit ? Math.max(0, Math.floor(used - overflow)) : 0;
+        }
       };
       let folded: { result: Attempt; spans: number; turns: number };
       try {

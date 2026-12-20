@@ -817,6 +817,7 @@ export function createChatStore(
     const live = (messages: ChatMessage[]) => messages.slice(get().memory.horizon);
 
     const scene = createSceneSlice(set, get, deps.scene, {
+      castEnabled: () => get().cast.frequency !== "off",
       chosen: () => selection(),
       moment: () => {
         const { messages } = get();
@@ -1358,7 +1359,7 @@ export function createChatStore(
           pending: null,
           memory: NO_MEMORY,
           scenes: [],
-          cast: EMPTY_CAST,
+          cast: { ...EMPTY_CAST, frequency: get().cast.frequency },
         }));
       },
     };

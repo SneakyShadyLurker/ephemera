@@ -129,7 +129,12 @@ export function createCastApi(deps: CastDeps) {
       signal,
     );
     if (!target.ok) return target;
-    const { call } = target;
+    // A seed or a catch-up beyond two exchanges may introduce several people.
+    // This is minimum room to admit the batch, not a cap on its actual output.
+    const call = {
+      ...target.call,
+      keeperReserve: request.mode === "seed" || request.turns.length > 4 ? 4096 : 2048,
+    };
     const persona = chosenPersona(stores.personas, request.personaId);
     const names = { char: card?.name ?? NO_CHARACTER_NAME, user: persona?.name ?? NO_PERSONA_NAME };
     let canon: string | null = null;

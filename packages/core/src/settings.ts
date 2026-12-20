@@ -123,6 +123,8 @@ export const settingsSchema = z.strictObject({
    * into a chapter; null leaves it to the window (`recapBudget`).
    */
   memoryRecapTokens: ranged(MEMORY_LIMITS.recapTokens).nullable(),
+  /** Automatic chat casting only. Reading a character's sheet manually is independent. */
+  castFrequency: z.enum(["every", "paired", "off"]),
   /** The model the cast keeper and the cast sheet use; null uses memory's (`castModelOf`). */
   castModel: modelIdSchema.nullable(),
   /** The cast calls' reasoning effort; null uses memory's (`castReasoningOf`). */
@@ -155,6 +157,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memorySpanTokens: MEMORY_LIMITS.spanTokens.default,
   memoryKeepTurns: MEMORY_LIMITS.keepTurns.default,
   memoryRecapTokens: null,
+  castFrequency: "every",
   castModel: null,
   castReasoning: null,
 };

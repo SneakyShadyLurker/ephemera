@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { withKnownIdentities, withSheet } from "../cast/apply.ts";
 import { emptyCastAnchor, emptyCastState } from "../cast/register.ts";
 import { unnamedAnswer } from "./answer.ts";
-import { fillMemoryCastEntries, memoryCastEntries, readMemoryCastLine } from "./cast.ts";
+import {
+  fillMemoryCastEntries,
+  fitMemoryCast,
+  memoryCastEntries,
+  readMemoryCastLine,
+} from "./cast.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import {
   applyMemoryAnswer,
@@ -36,6 +41,28 @@ const answer = () =>
   });
 
 describe("notebook cast", () => {
+  it("limits the span's cast to relevant facts beyond the notebook", () => {
+    const context = [
+      {
+        anchor: {
+          name: "Ilse Brandt",
+          gender: "female" as const,
+          age: "31",
+          hair: "black bob",
+          eyes: "blue",
+        },
+      },
+      { anchor: { name: "Mara", gender: "female" as const, hair: "braid" } },
+    ];
+    const select = (turn: string, limit = 500) =>
+      fitMemoryCast(context, [line], [turn], "Rowan", limit, (value) => value.length);
+    expect(select("Ilse nods.")).toEqual([
+      { anchor: { name: "Ilse Brandt", gender: "female", eyes: "blue" } },
+    ]);
+    expect(select("She nods.")).toEqual([]);
+    expect(select("Ilse nods.", 10)).toEqual([]);
+    expect(context[0]?.anchor.hair).toBe("black bob");
+  });
   it("accepts fixed partial anchors only and leaves invalid owner lines editable", () => {
     expect(readMemoryCastLine(line)).toMatchObject({ name: "Ilse Brandt", age: "31" });
     for (const extra of [

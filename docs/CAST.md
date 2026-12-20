@@ -63,8 +63,8 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    reply and the final batch's usage (the usage ledger records individual
    attempt receipts for the run). The register before a message is the
    newest snapshot before it, with the acknowledged sheet laid over it
-   (`withSheet` reserves exact id, name and `aka` matches first, then
-   accepts an unambiguous first-name match claimed by no other sheet entry;
+   (`withSheet` matches each person once, by id before primary name,
+   then by unambiguous alias or first name;
    the chat keeps its name, filled sheet fields overlay the anchor, only a
    known sheet gender replaces the chat gender since `other` also marks an
    unstated gender, and unmatched sheet entries start away while room
@@ -84,7 +84,10 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    dependent branch's snapshots out (a deletion's Undo puts them back),
    and editing the newest reply, a Continue or a greeting refilled to new
    text raises the reply's `castVersion`, so a keeper answer for the old
-   text is dropped.
+   text is dropped. A snapshot of the old text can still be displayed
+   during Continue, but retry and catch-up start before that reply until
+   its new version has a snapshot. Undo also drops snapshots made during
+   the deletion for replies previously uncovered.
    When an edit or stopped Continue leaves a gap, `withKnownIdentities`
    recovers only identities held by the invalidated snapshots from the chat
    index into the keeper input before optional notebook admission and corrections,
@@ -92,7 +95,7 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    supersede. Only state corrections and hidden endings actually sent and
    unchanged since the call began yield; later corrections and removals hold. Successful catch-up
    consumes those recovery memberships; deletion removes them and Undo restores them.
-3. **The keeper.** After a reply or a continuation ends complete, the
+3. **The keeper.** By default, after a reply or a continuation ends complete, the
    slice sends `POST /api/cast/update` with the character and persona,
    the cast model (`castModelOf`, falling back from cast to memory to
    reply) and effort (`castReasoningOf`, falling back from cast to memory,
@@ -102,6 +105,15 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    entries, the anchor fields the owner set to empty (`cleared`, by entry
    id, when there are any), and every shown turn since the last
    valid snapshot in chronological batches of at most `CAST_LIMITS.turns`, 12.
+   With `castFrequency: "paired"` a complete ordinary reply can wait when
+   the preceding reply has a current snapshot, the corrections have not
+   changed and no keeper work is pending. The greeting and first reply
+   still run immediately. A deferred reply has no snapshot, so the next
+   call reads both exchanges. Off cancels the tab's waits and requests,
+   ignores late answers and omits the cast from chat prompts and the panel.
+   Snapshots and corrections remain in the tab. Resuming reloads the sheet
+   and notebook seeds for the selected character and can seed an uncovered
+   greeting. The next update covers any replies skipped while off.
    Each batch feeds its updated register into the next. Completed batches form
    a private checkpoint until the full gap succeeds; a retry resumes at the first
    unfinished batch, including when unchanged history has grown. The checkpoint
@@ -152,7 +164,10 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    `retryAfterS` when supplied for a busy provider) once the call settles.
    The keeper and cast sheet use the same validated object calls as
    [memory](MEMORY.md). Their optional fields and dynamic names use JSON
-   mode on capable models, with plain text as the fallback. The keeper
+   mode on capable models, with plain text as the fallback. An update
+   reserves 2,048 output tokens, or 4,096 for a greeting or a batch of
+   more than four turns, bounded by the model's output limit even on
+   repair. This is the minimum room to start the call. The keeper
    starts with static instructions so providers can reuse the prefix. The
    next message includes canon, the batch's lore, the player, the
    register as compact JSON (ids and empty fields left out, hidden state
@@ -232,9 +247,12 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    introduction rule asks for what those turns show or tell the player
    under `discovered` in the same change, since a model otherwise tends to
    send the introduction alone.
-5. **Applying changes.** `applyCastChanges` resolves each change by name
-   or `aka`, then by `was`, then by a single first-name match, then by an
-   identity the chat knew before (`previous`), else adds an entry. A batch
+5. **Applying changes.** `applyCastChanges` checks for an exact name or
+   unambiguous alias, then the earlier name in `was`, then a first-name
+   match. At each step the current register takes priority over history.
+   A short name that fits a current first name stays with the current
+   register. History cannot break a tie between current namesakes.
+   A current record wins over another version of the same id. A batch
    that leaves the register over `CAST_LIMITS.entries` retires, for each
    entry over, first an entry the owner removed, in register order and
    whatever else it is (no reader is shown it, so it should not cost a live
@@ -338,12 +356,13 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    than two people; the first valid sheet stands if the correction does
    not fit or the second call fails to produce a usable answer. The sheet is never part of a card export, and its
    row cascades with the character.
-7. **The chat's sheet.** The slice asks for the sheet once per chat and
+7. **The chat's sheet.** While enabled the slice asks for the sheet once per chat and
    character: at a chat's start, and before a request or a keeper call
    when the chat's character changed. After the available sheet and
    notebook loads settle, either source can seed the newest greeting when
-   it lacks a snapshot, with no keeper call active or matching failure
-   awaiting retry. Without a usable cast model (none chosen, or one whose
+   it lacks a snapshot. Switching greetings supersedes a pending seed
+   for the previous one. A matching failure
+   waits for retry. Without a usable cast model (none chosen, or one whose
    context window is not known yet, as the server requires;
    `castWindowKnown` and `followCastModel` in `apps/web/src/chat/session.ts`)
    the sheet waits instead of failing, and is asked for as soon as one
@@ -358,6 +377,8 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    The opening keeper awaits both sources when available, in either completion
    order. Generation awaits only the saved notebook query; the model-derived
    sheet loads in the background and overlays every base when it lands.
+   `bindSheetIds` matches a late sheet to identities already established
+   in this chat so corrections and removals also apply on alternates.
    Memory off or unavailable lends no seeds. Stop releases a generation's wait
    immediately without cancelling the shared notebook query.
    Sheet entries take admission priority, then remembered lines in notebook
@@ -387,26 +408,35 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    only through the corrected register, excluding cast lines from the story
    memory block; archivist and opening prompts read the full notebook.
 8. **Placements.** Assembly takes the register as `cast` on the
-   generation request and adds nothing for an empty one. Its anchors go
-   in as one system message, `<cast>` and a line per entry in register
+   generation request and adds nothing for an empty one. Preview and send
+   use `narratorCast` with a fifth of the calibrated input budget, up to
+   4,096 tokens. Names in the latest turn come first, then people present,
+   other recent mentions, principals and people with durable changes.
+   Recency breaks ties. Large foreground entries can be shortened. If
+   joining the selected lines pushes them over budget, the narrator keeps
+   the highest-priority entries that fit. If the minimum prompt still
+   exceeds the window, assembly subtracts the overflow from the measured
+   cast size and tries once more. It omits the cast if necessary. These
+   checks run locally and leave the full register intact. Its anchors go
+   in as one system message, `<cast>` and a line per selected entry in register
    order, present and away alike, at the preset's optional `castAnchors`
    block (labelled "Cast"), which the default preset holds after the
    description. A line is the name, then each filled field under its key,
    joined by "; " because values hold commas (`name; gender: female; age: 29
    years old; hair: red bob`). A principal's line carries its baseline
    fields, and a minor's carries age, build and hair; both include gender
-   only when known. The block sits before the chat history and goes out
-   with every reply, so it stays small and changes only when an entry
-   does, which permits provider prefix reuse.
+   only when known. Keeping the same order before the chat history lets
+   providers reuse the prefix while the selection and anchors stay stable.
    Its one-sentence header states the precedence of current durable
    overrides once. A preset without the block gets it after the description
    when that is on, else before the lorebook's after block, else before
    the chat history, or at the end if none of those blocks exists
    (`castAnchorsPlace`); the preset editor adds it back at the same place. The state goes in as a user
    message, `[Cast now: ...]` with current durable overrides, continuity cues,
-   a line per present entry (`name; present; outfit: ...`), after a present
-   minor's line the anchor fields `<cast>` leaves out as they stand now
-   (`name details: ...`), and the away
+   a line per present entry (`name; present; outfit: ...`) and the anchor
+   fields `<cast>` leaves out for present or recently named minors
+   (`name details: ...`). Away people contribute continuity only when
+   named. The message lists the away
    ones by name, at depth 1, one order past the in-chat notes', so it
    follows the Author's Note at that depth; it is user, not system,
    because some backends move mid-chat system messages into the system

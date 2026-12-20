@@ -80,6 +80,7 @@ describe("settings", () => {
       memorySpanTokens: 6_000,
       memoryKeepTurns: 4,
       memoryRecapTokens: 3_000,
+      castFrequency: "paired",
       castModel: "glm-5-air",
       castReasoning: null,
     };
@@ -97,6 +98,7 @@ describe("settings", () => {
     { palette: "custom-4" },
     { characterId: "not-a-uuid" },
     { model: "" },
+    { castFrequency: "sometimes" },
     { messages: [{ role: "user", content: "canary" }] },
     { draft: "canary" },
     { promptProcessing: { m: "none" } },

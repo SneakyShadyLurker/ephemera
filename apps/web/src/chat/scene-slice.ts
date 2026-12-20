@@ -68,7 +68,7 @@ interface SceneSnapshot {
   /** The people present then, as the cast register had them (`castPeopleNotes`); "" for none. */
   people?: string;
   /** Built on the first run from the card and `turns`; every later run sends it as it is. */
-  written?: { kind: CreatorKind; source: string; name: string };
+  written?: { kind: CreatorKind; source: string; withoutCast?: string; name: string };
 }
 
 /**
@@ -114,6 +114,7 @@ interface SceneHost {
     generation?: string | null;
   };
   trackUsage?: (model: string, generation: string | null) => UsageHandle;
+  castEnabled: () => boolean;
   generating: () => boolean;
   signedIn: () => boolean;
   /** Registers a controller with the store's in-flight set; returns its release. */
@@ -205,16 +206,13 @@ export function createSceneSlice(
         const { card } = subject;
         const names = { user: subject.persona ?? "You", char: card.name };
         const kind = savedCardKind(card.tags);
+        const scene = { kind, card, excerpt: sceneExcerpt(request.turns, names), names };
         written = {
           kind,
           name: card.name,
-          source: sceneSource({
-            kind,
-            card,
-            excerpt: sceneExcerpt(request.turns, names),
-            names,
-            ...(request.people === undefined ? {} : { people: request.people }),
-          }),
+          source: sceneSource({ ...scene, people: request.people ?? "" }),
+          // A retry after switching off must still use the card and turns at the press.
+          ...(request.people ? { withoutCast: sceneSource(scene) } : {}),
         };
         request = { ...request, written };
         update(id, { request });
@@ -238,7 +236,7 @@ export function createSceneSlice(
           workflow: request.workflow,
           characterId: request.characterId,
           kind: written.kind,
-          source: written.source,
+          source: host.castEnabled() ? written.source : (written.withoutCast ?? written.source),
         },
         controller.signal,
         (receipt) => {

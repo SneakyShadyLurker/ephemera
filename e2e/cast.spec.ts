@@ -15,6 +15,7 @@ import {
   castRecord,
   castStatus,
   castUpdating,
+  chooseCastFrequency,
   chooseCastModel,
   editRecord,
   openRecord,
@@ -78,6 +79,51 @@ const FACTORS = [
 const SEEDED = keeperWoman([]);
 /** The status line while the shown reply has no snapshot and no call is writing one. */
 const STALE = "As of the previous reply";
+
+test("cast updates persist, skip automatic calls while Off and pair replies on resume", async ({
+  page,
+  request,
+}) => {
+  await castChat(request, { greeting: false });
+  await page.goto("/");
+  await chooseCastFrequency(page, "Off");
+  expect((await readSettings(request)).castFrequency).toBe("off");
+  const updates: Request[] = [];
+  const sheets: Request[] = [];
+  page.on("request", (sent) => {
+    if (sent.method() !== "POST") return;
+    if (sent.url().includes("/api/cast/update")) updates.push(sent);
+    if (sent.url().includes("/api/cast/sheets/")) sheets.push(sent);
+  });
+  await page.reload();
+  await exchange(page, "A knock.");
+  await expect(castPanel(page)).toHaveCount(0);
+  expect(sheets).toHaveLength(0);
+  expect(updates).toHaveLength(0);
+  await chooseCastFrequency(page, "Every two replies");
+  expect((await readSettings(request)).castFrequency).toBe("paired");
+  const first = mark();
+  await exchange(page, first);
+  await expect(castEntry(page, womanOf(first))).toBeVisible();
+  expect(updates).toHaveLength(1);
+  expect(updates[0]?.postDataJSON().turns).toHaveLength(4);
+  await exchange(page, "Open the door.");
+  await expect(castStatus(page)).toContainText(STALE);
+  expect(updates).toHaveLength(1);
+  const third = mark();
+  await exchange(page, third);
+  await expect(castEntry(page, womanOf(third))).toBeVisible();
+  expect(updates).toHaveLength(2);
+  expect(updates[1]?.postDataJSON().turns).toHaveLength(4);
+  const record = await openRecord(page, womanOf(third));
+  await chooseCastFrequency(page, "Off");
+  await expect(castPanel(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Close the cast" })).toHaveCount(0);
+  await chooseCastFrequency(page, "Every reply");
+  await expect(castEntry(page, womanOf(third))).toBeVisible();
+  await expect(record).toHaveCount(0);
+  expect(updates).toHaveLength(2);
+});
 
 test.describe("Cast header target", () => {
   test.use({ hasTouch: true });

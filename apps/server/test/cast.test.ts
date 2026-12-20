@@ -16,7 +16,6 @@ import {
   emptyCastAnchor,
   emptyCastState,
   KEEPER_OPENING,
-  MEMORY_LIMITS,
   SHEET_OPENING,
 } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
@@ -136,6 +135,39 @@ const noCanary = (lines: string[]) => {
 };
 
 describe("cast keeper", () => {
+  it.each(["update", "seed"])(
+    "fits a %s and repair inside a small model's real output limit",
+    async (mode) => {
+      const { app, upstream, characterId } = setup([unusable, answer(FAKE_KEEPER_CHANGES)], {
+        catalog: [{ ...catalogEntry("small"), context_window: 4608, max_completion_tokens: 1024 }],
+      });
+      const response = await postUpdate(app, update(characterId, { model: "small", mode }));
+      castUpdateResponseSchema.parse(await response.json());
+      expect(upstream.records).toHaveLength(2);
+      for (const index of [0, 1]) expect(sent(upstream, index).body.max_tokens).toBe(1024);
+    },
+  );
+
+  it("admits a normal 8K update and reserves more space for a seed or a long catch-up", async () => {
+    const { app, characterId, calls } = setup([answer(FAKE_KEEPER_CHANGES)], {
+      catalog: [
+        { ...catalogEntry("small"), context_window: 6144 },
+        { ...catalogEntry("normal"), context_window: 8192 },
+      ],
+    });
+    const small = update(characterId, { model: "small" });
+    expect((await postUpdate(app, { ...small, mode: "seed" })).status).toBe(422);
+    expect((await postUpdate(app, { ...small, turns: Array(6).fill(small.turns[0]) })).status).toBe(
+      422,
+    );
+    expect(calls()).toBe(0);
+    for (const model of ["small", "normal"]) {
+      const response = await postUpdate(app, update(characterId, { model }));
+      castUpdateResponseSchema.parse(await response.json());
+    }
+    expect(calls()).toBe(2);
+  });
+
   it("requests sparse JSON and rejects a filtered keeper answer before validation", async () => {
     const model = "gpt-5";
     const { app, upstream, characterId, calls } = setup(
@@ -580,10 +612,7 @@ describe("cast keeper", () => {
 
   it("refuses malformed requests, a missing character, an unknown window and a prompt too long", async () => {
     const { app, lines, characterId, calls } = setup([], {
-      catalog: [
-        catalogEntry("fake-model"),
-        { ...catalogEntry("tiny"), context_window: MEMORY_LIMITS.replyReserve + 64 },
-      ],
+      catalog: [catalogEntry("fake-model"), { ...catalogEntry("tiny"), context_window: 4096 }],
     });
     for (const body of [
       update(characterId, { turns: [] }),
