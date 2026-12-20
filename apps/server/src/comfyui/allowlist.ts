@@ -88,10 +88,6 @@ export const CURATED_NODE_CLASSES: ReadonlySet<string> = new Set([
   "KSamplerAdvanced",
   // custom_nodes/websocket_image_save.py
   OUTPUT_CLASS,
-  // custom_nodes/ComfyUI-Krea2-Ostris-Edit: not stock ComfyUI, a custom node
-  // pack the bundled Krea 2 reference graph uses
-  "Krea2OstrisEditModelPatch",
-  "TextEncodeKrea2OstrisEdit",
   // comfy_extras/nodes_slg.py: patches the model's sampling in memory
   "SkipLayerGuidanceDiTSimple",
   "SkipLayerGuidanceDiT",
@@ -152,7 +148,6 @@ export const CURATED_NODE_CLASSES: ReadonlySet<string> = new Set([
   "ModelMergeCosmosPredict2_2B",
   "ModelMergeCosmosPredict2_14B",
   "ModelMergeQwenImage",
-  "ModelMergeKrea2",
   "ModelMergeMOSSImage",
   // comfy_extras/nodes_upscale_model.py
   "UpscaleModelLoader",

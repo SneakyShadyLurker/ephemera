@@ -532,7 +532,7 @@ describe("database", () => {
       contextWindows: { "model-a": 32_768 },
       reasoningOpen: true,
       comfyuiBaseUrl: "",
-      // The legacy SQL default the migration wrote; reads normalise it (settings.ts).
+      // With no operator override the bundled workflow is the default.
       comfyuiWorkflow: settingsTable.comfyuiWorkflow.default,
       castModel: null,
       castReasoning: null,

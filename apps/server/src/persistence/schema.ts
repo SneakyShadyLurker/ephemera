@@ -347,14 +347,11 @@ export const settings = sqliteTable(
     /** The owner's ComfyUI for card portraits; empty for none. */
     comfyuiBaseUrl: text().notNull().default(""),
     /**
-     * A workflow id. The SQL default is the legacy one the migration wrote;
+     * A workflow id. The SQL default names the bundled workflow;
      * every insert names the server's default, and a stored id without a
      * graph reads as that default (settings.ts).
      */
-    comfyuiWorkflow: text()
-      .$type<Settings["comfyuiWorkflow"]>()
-      .notNull()
-      .default("krea2-intorealism"),
+    comfyuiWorkflow: text().$type<Settings["comfyuiWorkflow"]>().notNull().default("h3-image"),
     /** New chats open on the memory's opening (on by default). */
     memoryOpening: integer({ mode: "boolean" }).notNull().default(true),
     /** The model memory calls use; null uses the reply's. */

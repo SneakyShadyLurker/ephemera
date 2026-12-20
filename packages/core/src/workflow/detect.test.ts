@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import bundled from "../../../../apps/server/src/comfyui/workflows/krea2-gonzalomo.json" with {
+import fixture from "../../../../apps/server/test/fixtures/workflows/moss-fixture.json" with {
   type: "json",
 };
 import { detectWorkflow } from "./detect.ts";
@@ -43,9 +43,9 @@ const refusalOf = (graph: WorkflowGraph, meta?: NodeMetaMap) => {
   return result.ok ? undefined : result.refusal.error;
 };
 
-/** The bundled graph as a user's export carries it: literal values, no placeholders. */
-function krea(): WorkflowGraph {
-  const graph: WorkflowGraph = structuredClone(bundled);
+/** The fixture graph as a user's export carries it: literal values, no placeholders. */
+function mossExport(): WorkflowGraph {
+  const graph: WorkflowGraph = structuredClone(fixture);
   Object.assign(graph["4"]?.inputs ?? {}, { text: "a lighthouse at dusk, oil on canvas" });
   Object.assign(graph["6"]?.inputs ?? {}, { width: 1024, height: 1536, batch_size: 1 });
   Object.assign(graph["7"]?.inputs ?? {}, { seed: 1234567 });
@@ -142,27 +142,27 @@ function flux(): WorkflowGraph {
   };
 }
 
-describe("detectWorkflow on the bundled graph", () => {
+describe("detectWorkflow on the fixture graph", () => {
   it("detects every place with no choice needed and no changes", () => {
-    const { normalized, detection } = detect(krea());
+    const { normalized, detection } = detect(mossExport());
     expect(normalized.changed).toEqual([]);
     expect(normalized.skipped).toEqual([]);
     expect(detection.output.chosen).toBe("9");
     expect(detection.latent.chosen).toBe("6");
     expect(detection.prompt.chosen).toEqual([{ node: "4", input: "text" }]);
     expect(detection.seed).toEqual([{ node: "7", input: "seed" }]);
-    expect(detection.familyGuess).toBe("krea2");
+    expect(detection.familyGuess).toBe("moss");
   });
 
   it("finalizes with only the ImageScale added", () => {
-    const { normalized, detection } = detect(krea());
+    const { normalized, detection } = detect(mossExport());
     const result = finalizeWorkflow(normalized, detection, {});
     if (!result.ok) throw new Error(result.refusal.error);
-    const { 11: scale, ...rest } = result.template;
+    const { 13: scale, ...rest } = result.template;
     expect(scale?.class_type).toBe("ImageScale");
     expect(rest).toEqual({
-      ...bundled,
-      9: { class_type: "SaveImageWebsocket", inputs: { images: ["11", 0] } },
+      ...fixture,
+      9: { class_type: "SaveImageWebsocket", inputs: { images: ["13", 0] } },
     });
     expect(result.skipped).toEqual([]);
   });
@@ -369,7 +369,7 @@ describe("detectWorkflow's refusals", () => {
 
 describe("detectWorkflow's family guess", () => {
   it("reads loader files and class names", () => {
-    expect(detect(krea()).detection.familyGuess).toBe("krea2");
+    expect(detect(mossExport()).detection.familyGuess).toBe("moss");
     expect(detect(flux()).detection.familyGuess).toBe("general");
     const moss = flux();
     Object.assign(moss["1"]?.inputs ?? {}, { unet_name: "MOSS-Image-v1.safetensors" });
@@ -441,7 +441,7 @@ describe("finalizing a detection", () => {
   });
 
   it("inserts the ImageScale after an ImageCrop between the decode and the output", () => {
-    const graph = krea();
+    const graph = mossExport();
     graph["20"] = {
       class_type: "ImageCrop",
       inputs: { image: ["8", 0], width: 900, height: 1400, x: 0, y: 0 },
@@ -458,7 +458,7 @@ describe("finalizing a detection", () => {
   });
 
   it("adds no ImageScale when the last node already scales to the latent's size", () => {
-    const graph = krea();
+    const graph = mossExport();
     graph["20"] = {
       class_type: "ImageScale",
       inputs: {

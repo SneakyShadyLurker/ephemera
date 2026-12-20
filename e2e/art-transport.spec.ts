@@ -31,7 +31,7 @@ test("large noisy portraits reach Chromium as binary frames after socket loss", 
   await expect(portraits(page).locator("canvas")).toHaveCount(4);
   expect(art.contentType()).toBe(ART_STREAM_TYPE);
   await scope.expectClean();
-  expect((await scope.state()).prompts).toBe(1);
+  expect((await scope.state()).prompts).toBe(4);
 });
 
 test("large noisy scene reaches Chromium through a silent healthy socket's private status", async ({

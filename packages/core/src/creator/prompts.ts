@@ -211,9 +211,7 @@ interface ArtWords {
 const SKIN_MARKS = `veins, scars, stretch marks, blemishes, goosebumps, sweat and any liquid on the body, even where the notes mention them`;
 
 /*
- * Fine skin detail renders badly in Krea 2, so its prompts name skin by tone
- * alone; a smooth finish renders as airbrushed, so skin stays natural. The
- * other families but MOSS share the wording.
+ * All families except MOSS describe skin by tone alone.
  */
 const SKIN_BY_TONE = `Describe skin only by its tone, natural and true to life, leaving out pores, ${SKIN_MARKS}.`;
 
@@ -243,8 +241,7 @@ const STATE_RULE = (w: ArtWords) =>
   `Where the notes or the owner's direction give a person a state, such as drunk, exhausted, crying or hurt, show it in what a ${w.photo} can see: the expression, the eyes, the flush or pallor of the skin, the hair, the posture and balance, and any disorder in the clothing, ahead of the temperament for the expression and the pose, with a prop the notes or the direction name for it, such as a drink in hand, even where these instructions otherwise allow no props.`;
 
 /*
- * The ceilings Krea 2 holds a prompt's detail within. MiniMax H3 and General
- * share them; MOSS and Ideogram 4.6 take longer prompts with a furnished place.
+ * MiniMax H3 and General share these ceilings. MOSS and Ideogram 4.6 take longer prompts with a furnished place.
  */
 const SHARED_WORDS: WordBudget = {
   cover: 260,
@@ -258,33 +255,15 @@ const SHARED_WORDS: WordBudget = {
 
 const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
   /*
-   * The words the NSFW Krea 2 checkpoints answer to: "pussy" over "vagina"
-   * or "genitals", with the pubic hair and shape named.
-   */
-  krea2: {
-    id: "krea2",
-    model: "Krea 2",
-    imageModel: "the Krea 2 image model",
-    photo: "photograph",
-    vulva: "pussy",
-    vulvaShapes: "puffy outer lips, a closed slit or visible inner lips",
-    ass: "ass",
-    skin: SKIN_BY_TONE,
-    words: SHARED_WORDS,
-    richPlace: false,
-    form: () => "",
-  },
-  /*
    * MOSS Image Base and its realism LoRAs, as their makers and users prompt
    * them. The capture and its subject open the prompt, since the model reads
    * the medium first and drifts from a photo without it, and a bare
    * "photograph" renders as a printed photo. A character picture's opening
    * names the light source too: an amateur capture named alone, far ahead of
    * the light step, renders lit from the camera. Its long-caption training takes
-   * a longer prompt than Krea 2 does, and its makers' prompt guide asks for
+   * long prompts, and its makers' prompt guide asks for
    * the setting, its materials and colours, so step 3 furnishes the place
-   * (PLACE below). Skin texture is named, which the
-   * model resolves and Krea 2 does not. It blurs backgrounds and movement by
+   * (PLACE below). Name the skin texture. The model blurs backgrounds and movement by
    * default, so the prompt states a sharp frame and a still pose. The
    * anatomical words are the ones its users and the LoRAs' makers write.
    */
@@ -377,8 +356,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
 };
 
 /*
- * Krea 2 renders a default look unless each person's ethnicity is spelled
- * out. `src` names where the looks are given: the notes, or for a scenario's
+ * `src` names where the looks are given: the notes, or for a scenario's
  * scene, whom only the chat describes, the excerpt first. A character cover
  * leaves the kind to EVERYDAY_RULE.
  */
@@ -393,9 +371,9 @@ const EVERYDAY_RULE =
   "The cover shows someone you could meet in everyday life. A person the notes make not human is shown as an ordinary human of the age she looks: name no kind, and leave out what no human has, such as pointed ears, horns, a tail, fur, scales, or skin or eyes of an unnatural colour. An invented world, such as fantasy or sci-fi, becomes the present day, with today's clothing and places, and an era before the 1900s becomes the 1900s. The owner's direction may keep any of these as the notes give it: when it asks for their kind, name it and show its visible traits from the notes, and when it asks for their world or era, keep that world's or era's clothing and places.";
 
 /*
- * The cards keep European units, but Krea 2 renders numbers poorly, so every
+ * The cards keep European units, while every
  * art metaprompt turns every number into words and spells out the figure.
- * The age is the one exception, kept as "25 years old" so Krea 2 renders the
+ * The age is the one exception, kept as "25 years old" to keep the
  * exact age the card gives rather than guessing one from a range; a scenario
  * cover's quoted title keeps its own digits too, and so do the decade and the
  * 35mm a look's wording names (looks.ts).
@@ -431,7 +409,7 @@ const NOTHING_INVENTED = (w: ArtWords) =>
     : "and no invented features, people, props or text";
 
 /*
- * Step 3's place. Krea 2, MiniMax H3 and General hold it to one short
+ * Step 3's place. MiniMax H3 and General hold it to one short
  * phrase. MOSS and Ideogram 4.6 are trained on long captions that describe
  * the setting, so theirs says what the place is made of and what stands in
  * it, furnished only with what such a place ordinarily holds.
@@ -742,7 +720,6 @@ const artMetaprompts = (w: ArtWords): Readonly<Record<CreatorKind, string>> => (
 
 /** The metaprompt that turns the art source into one image prompt, by image model and kind. */
 export const ART_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<CreatorKind, string>>>> = {
-  krea2: /* @__PURE__ */ artMetaprompts(ART_WORDS.krea2),
   moss: /* @__PURE__ */ artMetaprompts(ART_WORDS.moss),
   h3: /* @__PURE__ */ artMetaprompts(ART_WORDS.h3),
   ideogram: /* @__PURE__ */ artMetaprompts(ART_WORDS.ideogram),
@@ -751,7 +728,6 @@ export const ART_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<Creator
 
 /** The explicit front/rear option for Subject portraits. */
 export const SUBJECT_DIPTYCH_METAPROMPTS: Readonly<Record<ArtFamily, string>> = {
-  krea2: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.krea2),
   moss: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.moss),
   h3: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.h3),
   ideogram: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.ideogram),
@@ -897,7 +873,6 @@ const sceneMetaprompts = (w: ArtWords): Readonly<Record<CreatorKind, string>> =>
 /** The metaprompt that turns a scene source into one image prompt, by image model and card kind. */
 export const SCENE_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<CreatorKind, string>>>> =
   {
-    krea2: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.krea2),
     moss: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.moss),
     h3: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.h3),
     ideogram: /* @__PURE__ */ sceneMetaprompts(ART_WORDS.ideogram),

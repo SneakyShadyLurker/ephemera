@@ -753,7 +753,7 @@ export function createComfyui(deps: ComfyuiDeps) {
       input.subjectPortrait !== undefined &&
       input.reference !== undefined &&
       input.workflow.reference !== undefined &&
-      (input.workflow.family === "krea2" || input.workflow.family === "h3")
+      input.workflow.family === "h3"
     ) {
       const signal = AbortSignal.any([input.signal, stopping]);
       if (signal.aborted) throw failure(signal.reason, signal);

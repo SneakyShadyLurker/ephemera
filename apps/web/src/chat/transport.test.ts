@@ -126,7 +126,7 @@ describe("streamReply", () => {
         characterId: crypto.randomUUID(),
         kind: "subject",
         source: "Synthetic",
-        workflow: "krea2-gonzalomo",
+        workflow: "h3-image",
       },
       new AbortController().signal,
       receive,

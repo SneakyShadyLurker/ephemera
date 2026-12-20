@@ -32,7 +32,7 @@ const MOSS: WorkflowSummary = {
   revision: 3,
   updatedAt: 0,
 };
-const NAMES: ListNames = { yours: [MOSS], server: ["Krea 2 Gonzalomo"] };
+const NAMES: ListNames = { yours: [MOSS], server: ["MiniMax H3 Image"] };
 const NOT_REACHED = "Ephemera could not be reached";
 
 const reading: PanelAction[] = [
@@ -259,7 +259,7 @@ describe("the import panel", () => {
     expect(save(named("")).disabled).toBe(true);
     expect(text(named("Moss Studio"))).toContain("You already have a workflow called Moss Studio.");
     expect(save(named("Moss Studio")).disabled).toBe(true);
-    const server = named("Krea 2 Gonzalomo");
+    const server = named("MiniMax H3 Image");
     expect(text(server)).toContain(SERVER_NAME_NOTE);
     expect(save(server).disabled).toBe(false);
   });

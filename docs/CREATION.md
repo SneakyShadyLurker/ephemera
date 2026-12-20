@@ -27,7 +27,7 @@ and in server memory for one request.
   of 5,500 estimated tokens per subject block or 10,000 per Scenario
   description, and a portrait batch is four 1024 x 1536 images. Card
   prompts share layouts, style (`CARD_STYLE`), openings and naming with
-  Rework. Each image model family (Krea 2, MOSS Image, MiniMax H3 Image, Ideogram 4.6 and
+  Rework. Each image model family (MOSS Image, MiniMax H3 Image, Ideogram 4.6 and
   General) has its own vocabulary, ceilings and form rules in `ART_WORDS`.
   Its `richPlace` says whether step 3 furnishes the place in a few
   sentences (MOSS Image and Ideogram 4.6, which also get longer ceilings)
@@ -294,7 +294,7 @@ and in server memory for one request.
 - **Scene face detection** is optional. `EPHEMERA_SCENE_REFERENCE` accepts
   `classic` (the default, also used when empty) or `sam3`. Enable `sam3`
   only if the private worker may receive the whole stored portrait. Each
-  Krea 2 or H3 Subject scene with a usable server reference graph can run
+  H3 Subject scene with a usable server reference graph can run
   one extra job under the scene deadline. The worker must advertise and
   allow `AtelierLoadImage`, `CheckpointLoaderSimple`, `CLIPTextEncode`,
   `SAM3_Detect`, `MaskToImage` and `AtelierSaveImages`, and list
@@ -329,7 +329,7 @@ and in server memory for one request.
   display name, and the `user-` prefix is reserved. Optional top-level
   `ephemera` metadata (`{ family?, name? }`) overrides family or name and
   is stripped from the graph. Otherwise the first hyphen-separated word
-  selects `krea2`, `moss`, `h3` or `ideogram`. Other prefixes use General and are
+  selects `moss`, `h3` or `ideogram`. Other prefixes use General and are
   reported at startup (`startup.workflows` with the file name). The
   registry admits at most 64 server workflows.
   **Workflows directory.** `EPHEMERA_WORKFLOWS_DIR` names an optional
@@ -354,10 +354,9 @@ and in server memory for one request.
   list stays listed, reads `missing` and never runs. An
   external `<id>.reference.json` may pair with a bundled `<id>.json`, but
   no file replaces another. The effective default is
-  `EPHEMERA_DEFAULT_WORKFLOW` when set, else core's `krea2-gonzalomo`; it
-  seeds every new user's settings row, and a stored id without a graph,
-  the SQL column's legacy default `krea2-intorealism` included, reads as
-  it. Saving an unknown id is refused with 422.
+  `EPHEMERA_DEFAULT_WORKFLOW` when set, else the bundled MiniMax H3 Image workflow
+  (`h3-image`). It seeds new users' settings and replaces any missing
+  workflow on read. Saving an unknown id is refused with 422.
   A graph keeps its sampler, scheduler, steps and CFG fixed; Ephemera
   supplies only the prompt, the seed, the dimensions and, through
   `{{count}}`, the count, four for portraits or one for scenes. A template
@@ -372,7 +371,7 @@ and in server memory for one request.
   size for every other family) and `{{scale}}` carries portrait width over
   render width, for an `ImageScaleBy` that shrinks the result back to
   1024 x 1536. A MOSS-family graph gets the MOSS Image metaprompts, a
-  Krea 2 graph the Krea 2 ones, a MiniMax H3 graph the MiniMax H3 ones,
+  MiniMax H3 graph the MiniMax H3 ones,
   an Ideogram graph the Ideogram 4.6 ones and any other the General ones.
   An imported graph always has `{{count}}`
   and no `{{scale}}`, and an H3 graph, which has no empty latent, cannot be
@@ -387,7 +386,7 @@ and in server memory for one request.
   any string input whose spec is a combo and whose name ends in `_name` or
   `_path`, with core's `MODEL_INPUT_EXCEPTIONS`; without one (server files
   at start), the `_name` inputs of loader classes ending in `Loader` and of
-  `LoraLoaderModelOnly`. The reference graphs' ReID LoRA counts too. The
+  `LoraLoaderModelOnly`. The
   status check compares the selected text graph's dependencies with a
   fresh `/object_info` read and, in private mode, the worker's submission
   allowlist; a missing node class, model or LoRA, or a class the live
@@ -431,7 +430,7 @@ and in server memory for one request.
   (the registry's `referenceOf`), registered separately from selectable
   workflows; one without its `<id>.json`, or without the
   `{{referenceImage}}` placeholder, stops the start. A workflow may ship a
-  companion reference graph; the bundled Krea 2 workflow has one. A family
+  companion reference graph. The bundled workflow has one. A family
   may bind the picture in words. For MiniMax H3 Image, core's
   `sceneReferencePrompt` names the portrait `<Picture 1>` and says
   what the target image keeps from it. A leased worker can

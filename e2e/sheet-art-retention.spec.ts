@@ -80,7 +80,7 @@ async function paintFromDirection(
   await art.expectPortraits(base);
   await expectBatch(page);
   expect(await upstreamRecords(mark(base, "steer"))).toHaveLength(1);
-  expect((await scope.state(mark(base, "prompt"))).containing).toBe(1);
+  expect((await scope.state(mark(base, "prompt"))).containing).toBe(4);
   await scope.expectClean();
   return { base, id, candidates: art.images() };
 }

@@ -14,7 +14,7 @@ import { serverRun } from "./test-workflows.ts";
 const BASE = "https://comfy.test:8188";
 const INPUT: GenerateInput = {
   baseUrl: BASE,
-  workflow: serverRun("krea2-gonzalomo"),
+  workflow: serverRun("h3-sample"),
   prompt: "Synthetic keeper 雨",
   seed: 42,
   count: 1,
@@ -446,7 +446,7 @@ describe("current private admission and independent inventory reads", () => {
   it("falls back to text when only the reference LoRA is absent and logs no filenames", async () => {
     const { client, fake, logs } = setup({
       mode: "private",
-      missingModels: ["krea2_reid_rank32.safetensors"],
+      missingModels: ["fixture-edit.safetensors"],
     });
     expect(await status(client)).toMatchObject({ reachable: true, missingModels: [] });
     expect((await collect(client, { reference: new Uint8Array(fakePng()) })).at(-1)).toMatchObject({
@@ -579,9 +579,9 @@ describe("current private admission and independent inventory reads", () => {
     const first = setup({ missingModels: files });
     const second = setup();
     expect(await status(first.client)).toMatchObject({ missingModels: [] });
-    files.push("qwen_image_vae.safetensors");
+    files.push("fixture-vae.safetensors");
     expect(await status(first.client)).toMatchObject({
-      missingModels: ["qwen_image_vae.safetensors"],
+      missingModels: ["fixture-vae.safetensors"],
     });
     expect(await status(second.client)).toMatchObject({ missingModels: [] });
     expect(

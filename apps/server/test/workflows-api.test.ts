@@ -16,8 +16,8 @@ import {
   loadWorkflowFixture,
   loadWorkflowFixtures,
 } from "../../../packages/core/test-fixtures/workflows.ts";
-import bundled from "../src/comfyui/workflows/krea2-gonzalomo.json" with { type: "json" };
 import { type FakeComfyuiOptions, fakeComfyui } from "./fake-comfyui.ts";
+import fixture from "./fixtures/workflows/h3-sample.json" with { type: "json" };
 import { formRequest, ownerHeaders, requestJson, TEST_USER, testApp } from "./helpers.ts";
 import { storeUserWorkflow, TEST_WORKFLOWS } from "./test-workflows.ts";
 
@@ -34,7 +34,7 @@ interface Setup {
 }
 
 function setup(options: Setup = {}) {
-  const comfy = fakeComfyui(options.comfy);
+  const comfy = fakeComfyui({ installedWorkflow: "h3-sample", ...options.comfy });
   const fetch = options.wrap?.(comfy.fetch) ?? comfy.fetch;
   const { app, lines, instances } = testApp({ fetch, workflows: TEST_WORKFLOWS });
   const { stores } = instances.instance(TEST_USER);
@@ -42,10 +42,10 @@ function setup(options: Setup = {}) {
   return { app, lines, stores };
 }
 
-/** The bundled graph as a user's API export carries it: literal values, a node title, no placeholders. */
+/** The fixture graph as a user's API export carries it: literal values, a node title, no placeholders. */
 function exported(extra: WorkflowGraph = {}): Record<string, unknown> {
   const graph: Record<string, { class_type: string; inputs: Record<string, unknown> }> =
-    structuredClone(bundled);
+    structuredClone(fixture);
   Object.assign(graph["4"]?.inputs ?? {}, { text: "a lighthouse at dusk" });
   Object.assign(graph["6"]?.inputs ?? {}, { width: 1024, height: 1536, batch_size: 1 });
   Object.assign(graph["7"]?.inputs ?? {}, { seed: 1234567 });
@@ -62,7 +62,7 @@ function exported(extra: WorkflowGraph = {}): Record<string, unknown> {
 
 const CHOICES = { output: "9", latent: "6", prompt: ["4"] };
 
-/** The bundled export sampling a latent read from ComfyUI's files, which nothing may admit. */
+/** The fixture export sampling a latent read from ComfyUI's files, which nothing may admit. */
 function readsLatent(): Record<string, unknown> {
   const graph = exported({ "12": { class_type: "LoadLatent", inputs: { latent: "x.latent" } } });
   Object.assign((graph["7"] as { inputs: Record<string, unknown> }).inputs, {
@@ -108,7 +108,7 @@ function sdxl(): WorkflowGraph {
 const createBody = (overrides: Record<string, unknown> = {}) => ({
   id: crypto.randomUUID(),
   name: "Lighthouse",
-  family: "krea2",
+  family: "h3",
   graph: exported(),
   choices: CHOICES,
   ...overrides,
@@ -135,7 +135,7 @@ describe("POST /api/workflows", () => {
     const { app } = setup();
     const { workflow, checked } = await created(app);
     expect(checked).toBe(true);
-    expect(workflow).toMatchObject({ name: "Lighthouse", family: "krea2", revision: 0 });
+    expect(workflow).toMatchObject({ name: "Lighthouse", family: "h3", revision: 0 });
     expect(workflow.graph["4"]?.inputs.text).toBe("{{prompt}}");
     expect(workflow.graph["7"]?.inputs.seed).toBe("{{seed}}");
     expect(JSON.stringify(workflow.graph)).not.toContain("_meta");

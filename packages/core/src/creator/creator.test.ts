@@ -196,10 +196,7 @@ describe("creator requests and events", () => {
   it("keys every prompt by kind, and every art metaprompt by image model too", () => {
     for (const kind of KINDS) {
       expect(CARD_SYSTEM_PROMPTS[kind]).toContain("Write your answer as these sections");
-      expect(ART_METAPROMPTS.krea2[kind]).toContain("the Krea 2 image model");
-      expect(ART_METAPROMPTS.krea2[kind]).not.toContain("MOSS");
       expect(ART_METAPROMPTS.moss[kind]).toContain("the MOSS image model");
-      expect(ART_METAPROMPTS.moss[kind]).not.toContain("Krea");
     }
   });
 
@@ -212,7 +209,7 @@ describe("creator requests and events", () => {
     for (const prompt of prompts) {
       expect(prompt).toContain("You write image prompts for the image model.");
       expect(prompt).toMatch(/The image model does not know names/);
-      expect(prompt).not.toMatch(/Krea|MOSS|pussy|bare word|\u2014/);
+      expect(prompt).not.toMatch(/MOSS|pussy|bare word|\u2014/);
       expect(prompt).not.toContain("the image model image model");
     }
     expect(ART_METAPROMPTS.general.subject).toContain("vertical 2:3 photograph");
@@ -295,7 +292,7 @@ describe("creator requests and events", () => {
       const ideogram = artMetaprompt("ideogram", kind, composition);
       expect(ideogram.endsWith(ideogramFormat(layout))).toBe(true);
       expect(ideogram).not.toContain("slot");
-      for (const family of ["krea2", "h3", "general"] as const) {
+      for (const family of ["h3", "general"] as const) {
         const other = artMetaprompt(family, kind, composition);
         expect(other.endsWith(prose)).toBe(true);
         expect(other).not.toContain("slot");
@@ -373,7 +370,7 @@ describe("creator requests and events", () => {
     });
     for (const kind of KINDS) {
       expect(artWorkflowPrompts("moss", kind, "scene", prose, false)).toEqual({ prompt: prose });
-      for (const family of ["krea2", "h3", "general"] as const) {
+      for (const family of ["h3", "general"] as const) {
         for (const composition of creatorArtCompositionSchema.options) {
           expect(artWorkflowPrompts(family, kind, "cover", prose, false, composition)).toEqual({
             prompt: prose,
@@ -570,7 +567,7 @@ describe("creator requests and events", () => {
 
   it("binds an H3 scene's picture in words for a Subject or Group, leaving every other prompt as written", () => {
     const written = "A keeper reads by a lamp at night.";
-    for (const family of ["krea2", "moss", "general"] as const) {
+    for (const family of ["moss", "general"] as const) {
       for (const kind of KINDS) expect(sceneReferencePrompt(family, kind, written)).toBe(written);
     }
     expect(sceneReferencePrompt("h3", "scenario", written)).toBe(written);
@@ -642,17 +639,13 @@ describe("creator requests and events", () => {
 
   it("asks a scene metaprompt for one moment in the model's words, bared only as the excerpt bares", () => {
     for (const kind of KINDS) {
-      const krea = SCENE_METAPROMPTS.krea2[kind];
+      const general = SCENE_METAPROMPTS.general[kind];
       const moss = SCENE_METAPROMPTS.moss[kind];
-      expect(krea).toContain("the Krea 2 image model");
-      expect(krea).toContain("vertical 2:3 photograph");
-      expect(krea).toContain("the pussy with its pubic hair");
-      expect(krea).not.toContain("MOSS");
       expect(moss).toContain("the MOSS image model");
       expect(moss).toContain("vertical 2:3 candid photo");
       expect(moss).toContain("the pussy with its pubic hair");
       expect(moss.match(/photograph/g)).toHaveLength(1);
-      for (const prompt of [krea, moss]) {
+      for (const prompt of [general, moss]) {
         expect(prompt).toContain("at the end of the excerpt");
         expect(prompt).toContain("nothing is bare that the excerpt does not bare");
         expect(prompt).toContain("unless the pose turns it away");
@@ -664,40 +657,44 @@ describe("creator requests and events", () => {
         expect(prompt).toContain("Return only the prompt as plain text.");
       }
     }
-    expect(SCENE_METAPROMPTS.krea2.subject).toContain("at most 220 words");
-    expect(SCENE_METAPROMPTS.krea2.subject).toContain("The character is alone in the frame");
-    expect(SCENE_METAPROMPTS.krea2.subject).toContain("then the attached portrait");
-    expect(SCENE_METAPROMPTS.krea2.group).toContain("290 for two and 370 for three");
-    expect(SCENE_METAPROMPTS.krea2.group).toContain('anchored "on the left"');
-    expect(SCENE_METAPROMPTS.krea2.scenario).toContain("the one person the latest turns focus on");
-    expect(SCENE_METAPROMPTS.krea2.scenario).toContain("at most 220 words");
+    expect(SCENE_METAPROMPTS.general.subject).toContain("at most 220 words");
+    expect(SCENE_METAPROMPTS.general.subject).toContain("The character is alone in the frame");
+    expect(SCENE_METAPROMPTS.general.subject).toContain("then the attached portrait");
+    expect(SCENE_METAPROMPTS.general.group).toContain("290 for two and 370 for three");
+    expect(SCENE_METAPROMPTS.general.group).toContain('anchored "on the left"');
+    expect(SCENE_METAPROMPTS.general.scenario).toContain(
+      "the one person the latest turns focus on",
+    );
+    expect(SCENE_METAPROMPTS.general.scenario).toContain("at most 220 words");
     // A Scenario sends no portrait and fixes no one: its person looks as the chat showed them.
-    expect(SCENE_METAPROMPTS.krea2.scenario).not.toContain("portrait");
-    expect(SCENE_METAPROMPTS.krea2.scenario).not.toContain("cast");
-    expect(SCENE_METAPROMPTS.krea2.scenario).toContain("then how the excerpt has described them");
+    expect(SCENE_METAPROMPTS.general.scenario).not.toContain("portrait");
+    expect(SCENE_METAPROMPTS.general.scenario).not.toContain("cast");
+    expect(SCENE_METAPROMPTS.general.scenario).toContain("then how the excerpt has described them");
     // Its person exists only in the chat, so the rules take age and ethnicity from the excerpt first.
-    expect(SCENE_METAPROMPTS.krea2.scenario).toContain("age as given in the excerpt or the notes");
-    expect(SCENE_METAPROMPTS.krea2.scenario).toContain(
+    expect(SCENE_METAPROMPTS.general.scenario).toContain(
+      "age as given in the excerpt or the notes",
+    );
+    expect(SCENE_METAPROMPTS.general.scenario).toContain(
       "the phenotype the excerpt or the notes give",
     );
-    expect(SCENE_METAPROMPTS.krea2.subject).toContain("age as given in the notes");
+    expect(SCENE_METAPROMPTS.general.subject).toContain("age as given in the notes");
     // A covered chest looks as its clothing shapes it; the true size shows only once bared.
     for (const kind of ["subject", "group", "scenario"] as const) {
-      expect(SCENE_METAPROMPTS.krea2[kind]).toContain(
+      expect(SCENE_METAPROMPTS.general[kind]).toContain(
         "names the size the clothing gives them, not the cup size",
       );
       // The shared figure rule must not override it with an unconditional cup-size word.
-      expect(SCENE_METAPROMPTS.krea2[kind]).not.toContain(
+      expect(SCENE_METAPROMPTS.general[kind]).not.toContain(
         'one size word placed directly before "breasts", from the EU cup size:',
       );
-      expect(SCENE_METAPROMPTS.krea2[kind]).toContain(
+      expect(SCENE_METAPROMPTS.general[kind]).toContain(
         "from the EU cup size where they are bare and, while clothing covers them, the size the clothing gives them",
       );
     }
-    expect(ART_METAPROMPTS.krea2.subject).toContain(
+    expect(ART_METAPROMPTS.moss.subject).toContain(
       'one size word placed directly before "breasts", from the EU cup size:',
     );
-    expect(SCENE_METAPROMPTS.krea2.subject).toContain("over the portrait and the notes");
+    expect(SCENE_METAPROMPTS.general.subject).toContain("over the portrait and the notes");
   });
 
   it("defaults to one Subject in one frame and offers an explicit front/rear diptych for both models", () => {
@@ -714,8 +711,7 @@ describe("creator requests and events", () => {
       const diptych = artMetaprompt(model, "subject", "diptych");
       expect(diptych).toBe(SUBJECT_DIPTYCH_METAPROMPTS[model]);
       expect(diptych).toContain("two tall vertical panels");
-      const [vulva, ass] =
-        model === "krea2" || model === "moss" ? ["pussy", "ass"] : ["vulva", "buttocks"];
+      const [vulva, ass] = model === "moss" ? ["pussy", "ass"] : ["vulva", "buttocks"];
       // Two snapshots seconds apart, front then turned around: no impossible same-moment rear camera.
       expect(diptych).toContain("the same subject a few seconds apart");
       expect(diptych).toContain("In the right panel she has turned around, her back to the camera");
@@ -751,8 +747,8 @@ describe("creator requests and events", () => {
         expect(artMetaprompt(model, kind, "diptych")).toBe(ART_METAPROMPTS[model][kind]);
       }
     }
-    expect(ART_METAPROMPTS.krea2.group).toContain("group photo");
-    expect(ART_METAPROMPTS.krea2.group).not.toContain("panel");
+    expect(ART_METAPROMPTS.moss.group).toContain("group photo");
+    expect(ART_METAPROMPTS.moss.group).not.toContain("panel");
   });
 
   it("keeps where play begins out of Subject and Group descriptions, in the opening alone", () => {
@@ -792,10 +788,10 @@ describe("creator requests and events", () => {
   });
 
   it("lights Subject and Group covers only by the place's available light", () => {
-    expect(ART_METAPROMPTS.krea2.subject).toContain(
+    expect(ART_METAPROMPTS.moss.subject).toContain(
       "Only the available light that place and time give",
     );
-    expect(ART_METAPROMPTS.krea2.group).toContain(
+    expect(ART_METAPROMPTS.moss.group).toContain(
       "Only the available light that place and time give",
     );
   });
@@ -866,10 +862,10 @@ describe("creator requests and events", () => {
   });
 
   it("bares every subject on every cover in the words the image model answers to", () => {
-    expect(ART_METAPROMPTS.krea2.subject).toContain("her breasts and pussy are bare");
-    expect(ART_METAPROMPTS.krea2.subject).toContain("Her pose keeps her pussy in view");
-    expect(ART_METAPROMPTS.krea2.group).toContain("her breasts and pussy are bare");
-    expect(ART_METAPROMPTS.krea2.scenario).toContain("her breasts and pussy are bare");
+    expect(ART_METAPROMPTS.moss.subject).toContain("her breasts and pussy are bare");
+    expect(ART_METAPROMPTS.moss.subject).toContain("Her pose keeps her pussy in view");
+    expect(ART_METAPROMPTS.moss.group).toContain("her breasts and pussy are bare");
+    expect(ART_METAPROMPTS.moss.scenario).toContain("her breasts and pussy are bare");
     for (const prompt of ART_FAMILIES.flatMap((model) =>
       KINDS.map((kind) => ART_METAPROMPTS[model][kind]),
     )) {
@@ -1142,7 +1138,7 @@ describe("creator requests and events", () => {
   });
 
   it("letters only a Scenario cover, with the card's title as a movie poster's", () => {
-    for (const model of ["krea2", "moss"] as const) {
+    for (const model of ["general", "moss"] as const) {
       expect(ART_METAPROMPTS[model].scenario).toContain("movie poster title lettering");
       expect(ART_METAPROMPTS[model].scenario).toContain(
         "no lettering or captions in the image but the title",
@@ -1823,12 +1819,12 @@ describe("artPrompt", () => {
     const light =
       "Where the direction speaks of the light, follow it as available light: a time of day, the weather or a source that belongs to the place, such as a window, a lamp, a candle or a screen, lights the picture from where it is. Light made for the picture, from the camera or from equipment set up to light it, is left out of the prompt.";
     for (const kind of ["subject", "group", undefined] as const) {
-      const prompt = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "krea2", kind);
+      const prompt = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "general", kind);
       expect(prompt).toContain("the pose, the place, time of day, clothing,");
       expect(prompt).toContain("Only the available light, the exposure the instructions ask for");
       expect(prompt).toContain(light);
     }
-    const poster = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "krea2", "scenario");
+    const poster = artPrompt(SOURCE, "Lit by a ring of lamps.", false, null, "general", "scenario");
     expect(poster).toContain("the pose, the place, time of day, light, clothing,");
     expect(poster).toContain("Only the exposure the instructions ask for");
     expect(poster).not.toContain("available light");
@@ -1847,7 +1843,7 @@ describe("artPrompt", () => {
       const boxed = artPrompt(SOURCE, "Golden hour.", true, null, "moss", kind, composition);
       expect(boxed.match(/the JSON answer/g)).toHaveLength(2);
       expect(boxed).not.toContain("plain-text answer");
-      const prose = artPrompt(SOURCE, "Golden hour.", true, null, "krea2", kind, composition);
+      const prose = artPrompt(SOURCE, "Golden hour.", true, null, "general", kind, composition);
       expect(prose.match(/the plain-text answer/g)).toHaveLength(2);
     }
     // A regular Subject cover on MOSS stays prose, with or without the composition named.

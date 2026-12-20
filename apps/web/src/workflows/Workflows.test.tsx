@@ -24,7 +24,7 @@ vi.mock("@/app/form-factor.ts", async (original) => ({
 
 const FLUX = "0b6f7c3e-2d4a-4f8e-9a1b-5c6d7e8f9a0b";
 const MOSS = "1c7f8d4e-3e5b-4f9e-8a2b-6d7e8f9a0b1c";
-const SERVER = "krea2-gonzalomo";
+const SERVER = "h3-image";
 // The catalog, the settings and the status queries name a user workflow by its `user-` id.
 const FLUX_ID = userWorkflowId(FLUX);
 const MOSS_ID = userWorkflowId(MOSS);
@@ -42,7 +42,7 @@ const YOURS: WorkflowSummary[] = [
   summary(MOSS, "Moss Studio", "moss", 22),
 ];
 const OPTIONS: ComfyuiWorkflowOption[] = [
-  { id: SERVER, name: "Krea 2 Gonzalomo", family: "krea2", scope: "server" },
+  { id: SERVER, name: "MiniMax H3 Image", family: "h3", scope: "server" },
   { id: FLUX_ID, name: "Flux Dev Portrait", family: "general", scope: "user" },
   { id: MOSS_ID, name: "Moss Studio", family: "moss", scope: "user" },
 ];
@@ -144,12 +144,12 @@ describe("the workflows list in Settings > Pictures", () => {
     expect(markup).toContain("Import a workflow");
     expect(markup.indexOf("Yours")).toBeLessThan(markup.indexOf("Flux Dev Portrait"));
     expect(markup.indexOf("Moss Studio")).toBeLessThan(markup.indexOf("On this server"));
-    expect(markup.indexOf("On this server")).toBeLessThan(markup.indexOf("Krea 2 Gonzalomo"));
+    expect(markup.indexOf("On this server")).toBeLessThan(markup.indexOf("MiniMax H3 Image"));
     expect(rowOf(markup, "Flux Dev Portrait")).toContain("General");
     expect(rowOf(markup, "Flux Dev Portrait")).toContain("38 nodes");
     expect(rowOf(markup, "Moss Studio")).toContain("MOSS");
     // Server rows carry no node count.
-    expect(rowOf(markup, "Krea 2 Gonzalomo")).not.toContain("nodes");
+    expect(rowOf(markup, "MiniMax H3 Image")).not.toContain("nodes");
   });
 
   it("puts words beside every dot and marks the workflow in use", () => {
@@ -161,7 +161,7 @@ describe("the workflows list in Settings > Pictures", () => {
     }
     expect(rowOf(markup, "Flux Dev Portrait")).toContain("Selected");
     expect(rowOf(markup, "Flux Dev Portrait")).toContain("Ready");
-    expect(rowOf(markup, "Krea 2 Gonzalomo")).not.toContain("Selected");
+    expect(rowOf(markup, "MiniMax H3 Image")).not.toContain("Selected");
     const moss = rowOf(markup, "Moss Studio");
     expect(moss).toContain("Missing requirements");
     expect(moss).toContain("Install what is missing on the picture server to use it.");
@@ -184,11 +184,11 @@ describe("the workflows list in Settings > Pictures", () => {
     expect(rowOf(off, "Flux Dev Portrait")).toContain("Add the address");
     expect(rowOf(off, "Flux Dev Portrait")).not.toContain("Choose another");
     expect(rowOf(off, "Moss Studio")).toContain("No address");
-    expect(rowOf(off, "Krea 2 Gonzalomo")).toContain("No address");
+    expect(rowOf(off, "MiniMax H3 Image")).toContain("No address");
     const asking = render({ statuses: {} });
     expect(rowOf(asking, "Flux Dev Portrait")).toContain("Selected");
     expect(rowOf(asking, "Moss Studio")).toContain("Checking");
-    expect(rowOf(asking, "Krea 2 Gonzalomo")).toContain("Checking");
+    expect(rowOf(asking, "MiniMax H3 Image")).toContain("Checking");
   });
 
   const stateCases: {
@@ -278,7 +278,7 @@ describe("the workflows list in Settings > Pictures", () => {
       });
       const selected = rowOf(markup, "Flux Dev Portrait") ?? "";
       const unselected = rowOf(markup, "Moss Studio") ?? "";
-      const server = rowOf(markup, "Krea 2 Gonzalomo") ?? "";
+      const server = rowOf(markup, "MiniMax H3 Image") ?? "";
       expect(selected).toContain('class="text-reed">Selected</span>');
       expect(unselected).not.toContain("Selected");
       const escapedWords = entry.words.replaceAll("'", "&#x27;");
@@ -376,7 +376,7 @@ describe("the workflows list in Settings > Pictures", () => {
       'aria-label="Actions for Flux Dev Portrait"',
     );
     expect(rowOf(markup, "Moss Studio")).toContain('aria-label="Actions for Moss Studio"');
-    expect(rowOf(markup, "Krea 2 Gonzalomo")).not.toContain("Actions for");
+    expect(rowOf(markup, "MiniMax H3 Image")).not.toContain("Actions for");
   });
 
   it("keeps Import focusable at the limit and says why it does nothing", () => {
@@ -409,7 +409,7 @@ describe("the workflows list in Settings > Pictures", () => {
     expect(markup).toContain(
       "Nothing of yours yet. Import a workflow from ComfyUI and it appears here, ready to paint.",
     );
-    expect(markup).toContain("Krea 2 Gonzalomo");
+    expect(markup).toContain("MiniMax H3 Image");
   });
 
   it("keeps the last rows when the list could not be refreshed", () => {

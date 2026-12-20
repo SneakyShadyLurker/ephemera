@@ -16,12 +16,10 @@ export const FIXTURE_WORKFLOWS_DIR = new URL("./fixtures/workflows", import.meta
 
 /** The public graphs only, whatever else the bundled directory holds. */
 export const publicWorkflowFiles = () =>
-  readWorkflowFiles(BUNDLED_WORKFLOWS_DIR).filter(({ file }) =>
-    file.startsWith("krea2-gonzalomo."),
-  );
+  readWorkflowFiles(BUNDLED_WORKFLOWS_DIR).filter(({ file }) => file.startsWith("h3-image."));
 
 /**
- * The public graphs plus the synthetic fixtures (`krea2-fixture` with its
+ * The public graphs plus the synthetic fixtures (`h3-sample` with its
  * reference graph, `moss-fixture` without one, and `h3-fixture`, which paints
  * one picture per run at its render size, scales it down and has a reference
  * graph whose conditioning loads the picture): every test
@@ -35,7 +33,8 @@ export function testWorkflows(defaultWorkflow?: WorkflowId): ServerWorkflows {
   });
 }
 
-export const TEST_WORKFLOWS = testWorkflows();
+// Run batch and upload tests on the synthetic batch graph. The public default paints one image per run.
+export const TEST_WORKFLOWS = testWorkflows("h3-sample");
 
 /**
  * The text of a `flux-general.json`: the MOSS fixture's graph, whose first
@@ -49,7 +48,7 @@ export function fluxGeneralSource(ephemera?: unknown): string {
 }
 
 /**
- * The default workflow's graph as a user's stored template, with the
+ * The batch fixture's graph as a user's stored template, with the
  * sampler's steps changed so a run on it is told from one on the file.
  */
 export function userGraph(steps = 5, extra: WorkflowFields["graph"] = {}): WorkflowFields["graph"] {
@@ -65,7 +64,7 @@ export function userGraph(steps = 5, extra: WorkflowFields["graph"] = {}): Workf
 /** Stores a user workflow and answers the id it goes by (`user-<uuid>`). */
 export function storeUserWorkflow(
   store: WorkflowStore,
-  { name = "Mine", family = "krea2", graph = userGraph() }: Partial<WorkflowFields> = {},
+  { name = "Mine", family = "h3", graph = userGraph() }: Partial<WorkflowFields> = {},
 ): { id: string; uuid: string } {
   const uuid = crypto.randomUUID();
   if (store.create({ name, family, graph }, uuid) !== "created") {

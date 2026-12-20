@@ -6,7 +6,7 @@ export const artFamilySchema = z.enum(ART_FAMILIES);
 
 /*
  * The family a workflow file's id names: its first hyphen-separated word when
- * that is a known family, so "krea2-gonzalomo" runs Krea 2, and
+ * that is a known family, so "h3-image" runs MiniMax H3 Image, and
  * General for any other first word.
  */
 export function fileFamilyOf(id: string): ArtFamily {

@@ -234,7 +234,7 @@ test.describe("Describe optional controls", () => {
       await page.goto("/characters/create");
       const details = describeOptions(page);
       await expect(details).not.toHaveAttribute("open");
-      if (portraits) await expect(details.locator("summary")).toContainText("Krea 2 Gonzalomo");
+      if (portraits) await expect(details.locator("summary")).toContainText("MiniMax H3 Image");
       await details.locator("summary").click();
       for (const kind of ["subject", "group", "scenario"] as const) {
         if (kind !== "subject") {
@@ -315,7 +315,7 @@ test.describe("Describe optional controls", () => {
         response.request().method() === "PATCH" &&
         new URL(response.url()).pathname === "/api/settings",
     );
-    await choose(page, "Workflow", "Krea 2 Second");
+    await choose(page, "Workflow", "Studio Second");
     const savedWorkflow = (await workflowSaved).request().postDataJSON();
     expect(Object.keys(savedWorkflow)).toEqual(["comfyuiWorkflow"]);
     expect((await readSettings(request)).comfyuiWorkflow).toBe(savedWorkflow.comfyuiWorkflow);
@@ -324,7 +324,7 @@ test.describe("Describe optional controls", () => {
         response.request().method() === "PATCH" &&
         new URL(response.url()).pathname === "/api/settings",
     );
-    await choose(page, "Workflow", "Krea 2 Gonzalomo");
+    await choose(page, "Workflow", "MiniMax H3 Image");
     const generationWorkflow = (await restored).request().postDataJSON().comfyuiWorkflow;
     await expect(page.getByRole("button", { name: "Portraits available: details" })).toBeVisible();
     await choose(page, "Reasoning", "Extra high");
@@ -471,7 +471,7 @@ test.describe("Describe optional controls", () => {
         release.resolve();
         await expect(describeOptions(page).locator("summary")).toHaveAccessibleName(
           update === "portraits"
-            ? /Workflow Krea 2 Gonzalomo/
+            ? /Workflow MiniMax H3 Image/
             : /Persona Renamed persona arriving late/,
         );
         await expect(field).toBeFocused();
@@ -824,9 +824,9 @@ test("Scenario: written with portraits from Atelier's private worker and kept wi
   );
   const kept = (await listCharacters(request)).filter((character) => character.name === name);
   expect(kept).toEqual([expect.objectContaining({ portrait: expect.any(Number) })]);
-  // The lease was released: the private worker holds nothing of the run.
+  // All four leases were released: the private worker holds nothing of the run.
   await scope.expectClean();
-  expect((await scope.state()).released).toBe(1);
+  expect((await scope.state()).released).toBe(4);
 });
 
 test("without a ComfyUI address the card is kept without art", async ({ page, request }) => {
@@ -1069,31 +1069,31 @@ test("the workflow under New art paints the next batch without writing the card 
   await expectBatch(page);
   const newArt = page.getByRole("button", { name: "New art" });
   const workflow = page.getByRole("combobox", { name: "Workflow", exact: true });
-  await expect(workflow).toHaveText("Krea 2 Gonzalomo");
+  await expect(workflow).toHaveText("MiniMax H3 Image");
 
   // The mock ComfyUI holds only the default workflow's model files.
-  await choose(page, "Workflow", "Krea 2 Second");
+  await choose(page, "Workflow", "Studio Second");
   const checked = page.waitForRequest("**/api/creator/art/status?*");
   await newArt.click();
-  expect(new URL((await checked).url()).searchParams.get("workflow")).toBe("krea2-second");
+  expect(new URL((await checked).url()).searchParams.get("workflow")).toBe("studio-second");
   await expect(page.getByText("New art failed. The current portraits are kept.")).toBeVisible({
     timeout: ART_TIMEOUT,
   });
   await expect(page.getByText(/missing nodes or models the chosen workflow needs/)).toBeVisible();
   await expectBatch(page);
 
-  await choose(page, "Workflow", "Krea 2 Gonzalomo");
+  await choose(page, "Workflow", "MiniMax H3 Image");
   const painted = page.waitForRequest(
     (sent) => new URL(sent.url()).pathname === "/api/creator/art" && sent.method() === "POST",
   );
   await newArt.click();
-  expect((await painted).postDataJSON()).toMatchObject({ workflow: "krea2-gonzalomo" });
+  expect((await painted).postDataJSON()).toMatchObject({ workflow: "h3-image" });
   // A second whole batch, painted and shown; the skipped run reached neither the app server's art route nor ComfyUI.
   await art.expectPortraits(base, 2);
   await expect(newArt).toBeEnabled({ timeout: ART_TIMEOUT });
   await expect(page.getByText("New art failed")).toHaveCount(0);
   await expectBatch(page);
-  expect((await scope.state()).prompts).toBe(2);
+  expect((await scope.state()).prompts).toBe(8);
   await scope.expectClean();
   expect(cards).toBe(1);
 });
@@ -1220,7 +1220,7 @@ test("Look is chosen before the first batch, rides as a look tag, and Auto sends
   await expectBatch(page);
   // The metaprompt stays the approved one; the owner's look follows the notes in the user turn.
   const [call] = (await upstreamRecords(mark(base, "card"))).filter(
-    (record) => record.messages[0]?.content === ART_METAPROMPTS.krea2.subject,
+    (record) => record.messages[0]?.content === ART_METAPROMPTS.h3.subject,
   );
   expect(call?.messages[1]?.content).toContain("<look>\nfilm\n</look>");
 
@@ -1266,7 +1266,7 @@ test("a direction under the four steers the next image prompt, and Enter paints 
   });
   // The approved metaprompt goes as it is; the direction follows the notes in the user turn.
   const [call] = await upstreamRecords(mark(base, "steer"));
-  expect(call?.messages[0]).toEqual({ role: "system", content: ART_METAPROMPTS.krea2.subject });
+  expect(call?.messages[0]).toEqual({ role: "system", content: ART_METAPROMPTS.h3.subject });
   expect(call?.messages[1]?.content.endsWith(`<direction>\n${direction}\n</direction>`)).toBe(true);
   // It stays to be refined, without a line break from Enter.
   await expect(field).toHaveValue(`  ${direction}  `);
@@ -1448,11 +1448,11 @@ test("the portrait workflow is chosen beside the model, checked against ComfyUI 
 
   await comfy({ mode: "plain" });
   await openDescribe();
-  await expect(workflow).toHaveText("Krea 2 Gonzalomo");
+  await expect(workflow).toHaveText("MiniMax H3 Image");
   await expect(portraitsStatus("available")).toBeVisible();
   await workflow.click();
   // The bundled workflows and, in file name order among them, the external directory's.
-  await expect(page.getByRole("option")).toContainText(["Krea 2 Gonzalomo", "Krea 2 Second"]);
+  await expect(page.getByRole("option")).toContainText(["MiniMax H3 Image", "Studio Second"]);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("listbox")).toHaveCount(0);
 
@@ -1462,14 +1462,14 @@ test("the portrait workflow is chosen beside the model, checked against ComfyUI 
       new URL(response.url()).pathname === "/api/settings" &&
       response.request().method() === "PATCH",
   );
-  await choose(page, "Workflow", "Krea 2 Second");
+  await choose(page, "Workflow", "Studio Second");
   await expect(portraitsStatus("unavailable")).toBeVisible();
   expect((await saved).status()).toBe(200);
   await page.reload();
   await openDescribe();
-  await expect(workflow).toHaveText("Krea 2 Second");
+  await expect(workflow).toHaveText("Studio Second");
 
-  await choose(page, "Workflow", "Krea 2 Gonzalomo");
+  await choose(page, "Workflow", "MiniMax H3 Image");
   await expect(portraitsStatus("available")).toBeVisible();
 });
 

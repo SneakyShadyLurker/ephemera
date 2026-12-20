@@ -54,7 +54,8 @@ export function createSettingsStore(
   const row = () => db.select().from(settings).where(eq(settings.id, SETTINGS_ROW_ID)).get();
 
   const values = ({ id: _id, updatedAt: _updatedAt, ...rest }: typeof settings.$inferSelect) =>
-    rest satisfies Settings;
+    // A retired selection cleared by migration follows the configured default.
+    ({ ...rest, comfyuiWorkflow: rest.comfyuiWorkflow || defaultWorkflow }) satisfies Settings;
 
   /** Reads the row, creating it, or pointing it at a preset, when needed. */
   const get = (): Settings => {

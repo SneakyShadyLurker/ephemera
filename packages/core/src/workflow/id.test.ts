@@ -14,7 +14,7 @@ describe("user workflow ids", () => {
 
   it("reads the uuid back and recognises only user ids", () => {
     expect(userWorkflowUuid(userWorkflowId(UUID))).toBe(UUID);
-    for (const id of ["krea2-gonzalomo", "user-", "user-flux", `user-${UUID}-x`, UUID]) {
+    for (const id of ["h3-image", "user-", "user-flux", `user-${UUID}-x`, UUID]) {
       expect(userWorkflowUuid(id)).toBeUndefined();
     }
   });

@@ -339,11 +339,11 @@ describe("settings API", () => {
       ).settings;
     expect(await read()).toMatchObject({
       comfyuiBaseUrl: "",
-      comfyuiWorkflow: "krea2-gonzalomo",
+      comfyuiWorkflow: "h3-sample",
     });
 
     for (const comfyuiBaseUrl of ["https://comfy.test:8188", "http://192.0.2.7:8188/comfy", ""]) {
-      const body = { comfyuiBaseUrl, comfyuiWorkflow: "krea2-gonzalomo" };
+      const body = { comfyuiBaseUrl, comfyuiWorkflow: "h3-sample" };
       expect((await app.request("/api/settings", requestJson("PATCH", body))).status).toBe(200);
       expect(await read()).toMatchObject(body);
     }
@@ -367,14 +367,14 @@ describe("settings API", () => {
     }
     expect(await read()).toMatchObject({
       comfyuiBaseUrl: "https://comfy.test",
-      comfyuiWorkflow: "krea2-gonzalomo",
+      comfyuiWorkflow: "h3-sample",
     });
 
     // Any workflow the server has a graph for; an id it has none for is an unknown reference.
-    const other = { comfyuiWorkflow: "krea2-fixture" };
+    const other = { comfyuiWorkflow: "h3-image" };
     expect((await app.request("/api/settings", requestJson("PATCH", other))).status).toBe(200);
     expect(await read()).toMatchObject(other);
-    const unknown = { comfyuiWorkflow: "krea2-unknown" };
+    const unknown = { comfyuiWorkflow: "moss-unknown" };
     const refused = await app.request("/api/settings", requestJson("PATCH", unknown));
     expect(refused.status).toBe(422);
     expect(await refused.json()).toEqual({ error: "unknown_reference" });

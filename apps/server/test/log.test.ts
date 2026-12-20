@@ -24,9 +24,9 @@ describe("logger", () => {
     createLogger((line) => lines.push(line)).error({
       event: "startup.workflows",
       errorClass: "WorkflowFileError",
-      file: "krea2-broken.json",
+      file: "moss-broken.json",
     });
-    expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ file: "krea2-broken.json" });
+    expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ file: "moss-broken.json" });
   });
 
   it("reports an error's class, never its message", () => {

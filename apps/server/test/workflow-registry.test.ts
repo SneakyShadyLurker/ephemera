@@ -53,48 +53,49 @@ function directory(from: string, files: string[], extra: Record<string, string> 
 const ids = (registry: ServerWorkflows) => registry.list.workflows.map(({ id }) => id);
 
 describe("the workflow registry", () => {
-  it("without either variable holds the bundled set, with krea2-gonzalomo as the default", () => {
+  it("without either variable holds the bundled set, with h3-image as the default", () => {
     const registry = loadWorkflowRegistry({});
     const bundled = discoverWorkflows(readWorkflowFiles(BUNDLED_WORKFLOWS_DIR));
     expect(ids(registry)).toEqual([...bundled.workflows.keys()]);
-    expect(ids(registry)).toContain("krea2-gonzalomo");
-    expect(DEFAULT_SETTINGS.comfyuiWorkflow).toBe("krea2-gonzalomo");
-    expect(registry.defaultWorkflow).toBe("krea2-gonzalomo");
-    expect(registry.referenceOf("krea2-gonzalomo")).toBeDefined();
+    expect(ids(registry)).toContain("h3-image");
+    expect(DEFAULT_SETTINGS.comfyuiWorkflow).toBe("h3-image");
+    expect(registry.defaultWorkflow).toBe("h3-image");
+    expect(registry.referenceOf("h3-image")).toMatchObject({
+      family: "h3",
+      single: true,
+      scaled: true,
+    });
   });
 
   it("joins an external directory's graphs in file name order", () => {
-    const bundled = directory(BUNDLED_WORKFLOWS_DIR, [
-      "krea2-gonzalomo.json",
-      "krea2-gonzalomo.reference.json",
-    ]);
+    const bundled = directory(BUNDLED_WORKFLOWS_DIR, ["h3-image.json", "h3-image.reference.json"]);
     const registry = loadWorkflowRegistry({
       bundledDir: bundled,
       workflowsDir: FIXTURE_WORKFLOWS_DIR,
     });
     expect(registry.list.workflows).toEqual([
       { id: "h3-fixture", name: "H3 Fixture", family: "h3", scope: "server" },
-      { id: "krea2-fixture", name: "Krea 2 Fixture", family: "krea2", scope: "server" },
-      { id: "krea2-gonzalomo", name: "Krea 2 Gonzalomo", family: "krea2", scope: "server" },
+      { id: "h3-image", name: "MiniMax H3 Image", family: "h3", scope: "server" },
+      { id: "h3-sample", name: "H3 Sample", family: "h3", scope: "server" },
       { id: "moss-fixture", name: "MOSS Fixture", family: "moss", scope: "server" },
     ]);
     expect(registry.get("moss-fixture").family).toBe("moss");
     expect(registry.get("h3-fixture").family).toBe("h3");
-    expect(registry.referenceOf("krea2-fixture")).toBeDefined();
+    expect(registry.referenceOf("h3-sample")).toBeDefined();
     expect(registry.referenceOf("moss-fixture")).toBeUndefined();
-    expect(registry.defaultWorkflow).toBe("krea2-gonzalomo");
+    expect(registry.defaultWorkflow).toBe("h3-image");
   });
 
   it("pairs an external reference graph with a bundled workflow", () => {
-    const bundled = directory(FIXTURE_WORKFLOWS_DIR, ["krea2-fixture.json"]);
-    const external = directory(FIXTURE_WORKFLOWS_DIR, ["krea2-fixture.reference.json"]);
+    const bundled = directory(FIXTURE_WORKFLOWS_DIR, ["h3-sample.json"]);
+    const external = directory(FIXTURE_WORKFLOWS_DIR, ["h3-sample.reference.json"]);
     const registry = loadWorkflowRegistry({
       bundledDir: bundled,
       workflowsDir: external,
-      defaultWorkflow: "krea2-fixture",
+      defaultWorkflow: "h3-sample",
     });
-    expect(ids(registry)).toEqual(["krea2-fixture"]);
-    expect(registry.referenceOf("krea2-fixture")?.family).toBe("krea2");
+    expect(ids(registry)).toEqual(["h3-sample"]);
+    expect(registry.referenceOf("h3-sample")?.family).toBe("h3");
   });
 
   it("admits a file whose first word names no family as a General workflow and logs it once", () => {
@@ -192,11 +193,13 @@ describe("the workflow registry", () => {
     },
   );
 
-  it.each(["krea2-gonzalomo.json", "krea2-gonzalomo.reference.json"])(
+  it.each(["h3-fixture.json", "h3-fixture.reference.json"])(
     "refuses a second %s, naming the file",
     (file) => {
-      const external = directory(BUNDLED_WORKFLOWS_DIR, [file]);
-      const thrown = thrownBy(() => loadWorkflowRegistry({ workflowsDir: external }));
+      const external = directory(FIXTURE_WORKFLOWS_DIR, [file]);
+      const thrown = thrownBy(() =>
+        loadWorkflowRegistry({ bundledDir: FIXTURE_WORKFLOWS_DIR, workflowsDir: external }),
+      );
       expect(thrown).toBeInstanceOf(WorkflowFileError);
       expect((thrown as WorkflowFileError).message).toBe(`workflow file name is taken: ${file}`);
       expect((thrown as WorkflowFileError).file).toBe(file);
@@ -204,8 +207,8 @@ describe("the workflow registry", () => {
   );
 
   it.each([
-    ["krea2-broken.json", "{ not json", "workflow file is not readable JSON: krea2-broken.json"],
-    ["krea2-shape.json", '{"1": {}}', "workflow file is not a valid workflow: krea2-shape.json"],
+    ["moss-broken.json", "{ not json", "workflow file is not readable JSON: moss-broken.json"],
+    ["moss-shape.json", '{"1": {}}', "workflow file is not a valid workflow: moss-shape.json"],
   ])("refuses %s, naming the file only", (file, text, message) => {
     const external = directory(FIXTURE_WORKFLOWS_DIR, [], { [file]: text });
     const thrown = thrownBy(() => loadWorkflowRegistry({ workflowsDir: external }));
@@ -264,17 +267,17 @@ describe("the workflow registry", () => {
 
   it("admits the e2e suite's synthetic graph", () => {
     const registry = loadWorkflowRegistry({ workflowsDir: E2E_WORKFLOWS_DIR });
-    expect(ids(registry)).toContain("krea2-second");
+    expect(ids(registry)).toContain("studio-second");
   });
 
   it("refuses a reference graph without its workflow, naming the file", () => {
-    const external = directory(FIXTURE_WORKFLOWS_DIR, ["krea2-fixture.reference.json"]);
+    const external = directory(FIXTURE_WORKFLOWS_DIR, ["h3-sample.reference.json"]);
     const thrown = thrownBy(() => loadWorkflowRegistry({ workflowsDir: external }));
     expect(thrown).toBeInstanceOf(WorkflowFileError);
     expect((thrown as WorkflowFileError).message).toBe(
-      "reference graph has no workflow: krea2-fixture.reference.json",
+      "reference graph has no workflow: h3-sample.reference.json",
     );
-    expect((thrown as WorkflowFileError).file).toBe("krea2-fixture.reference.json");
+    expect((thrown as WorkflowFileError).file).toBe("h3-sample.reference.json");
   });
 
   it("accepts an empty external directory, as the Compose placeholder binds", () => {
@@ -290,9 +293,9 @@ describe("the workflow registry", () => {
       defaultWorkflow: "moss-fixture",
     });
     expect(registry.defaultWorkflow).toBe("moss-fixture");
-    expect(registry.known("krea2-removed")).toBe("moss-fixture");
-    expect(registry.requested(undefined, "krea2-removed")).toBe("moss-fixture");
-    expect(() => loadWorkflowRegistry({ defaultWorkflow: "krea2-removed" })).toThrow(
+    expect(registry.known("moss-removed")).toBe("moss-fixture");
+    expect(registry.requested(undefined, "moss-removed")).toBe("moss-fixture");
+    expect(() => loadWorkflowRegistry({ defaultWorkflow: "moss-removed" })).toThrow(
       "the default workflow has no file",
     );
     expect(() => createWorkflowRegistry({ files: [] })).toThrow("the default workflow has no file");
@@ -300,12 +303,12 @@ describe("the workflow registry", () => {
 
   it("refuses more server workflows than the list allows", () => {
     const [bundled] = readWorkflowFiles(BUNDLED_WORKFLOWS_DIR).filter(
-      ({ file }) => file === "krea2-gonzalomo.json",
+      ({ file }) => file === "h3-image.json",
     );
     if (bundled === undefined) throw new Error("the bundled workflow is missing");
     const copies = (count: number) => [
       bundled,
-      ...Array.from({ length: count - 1 }, (_, i) => ({ ...bundled, file: `krea2-copy${i}.json` })),
+      ...Array.from({ length: count - 1 }, (_, i) => ({ ...bundled, file: `moss-copy${i}.json` })),
     ];
     expect(createWorkflowRegistry({ files: copies(64) }).list.workflows).toHaveLength(64);
     expect(() => createWorkflowRegistry({ files: copies(65) })).toThrow(
@@ -332,9 +335,9 @@ describe("workflow configuration", () => {
       loadConfig({
         ...env,
         EPHEMERA_WORKFLOWS_DIR: "/run/workflows",
-        EPHEMERA_DEFAULT_WORKFLOW: "krea2-fixture",
+        EPHEMERA_DEFAULT_WORKFLOW: "h3-sample",
       }),
-    ).toMatchObject({ workflowsDir: "/run/workflows", defaultWorkflow: "krea2-fixture" });
+    ).toMatchObject({ workflowsDir: "/run/workflows", defaultWorkflow: "h3-sample" });
   });
 
   it("reads EPHEMERA_COMFYUI_EXTRA_NODES as a trimmed comma list, empty entries ignored", () => {
@@ -393,18 +396,16 @@ describe("the saved workflow under a configured default", () => {
     ).settings.comfyuiWorkflow;
 
   it("seeds a new user's settings with the configured default", async () => {
-    const { app, instances } = testApp({ workflows: testWorkflows("krea2-fixture") });
-    expect(await read(app)).toBe("krea2-fixture");
-    expect(instances.instance(TEST_USER).stores.settings.get().comfyuiWorkflow).toBe(
-      "krea2-fixture",
-    );
+    const { app, instances } = testApp({ workflows: testWorkflows("h3-sample") });
+    expect(await read(app)).toBe("h3-sample");
+    expect(instances.instance(TEST_USER).stores.settings.get().comfyuiWorkflow).toBe("h3-sample");
   });
 
   it("keeps an existing user's saved choice", async () => {
     const stores = createStores(openUserDatabase(undefined).db, createMemoryPortraitFiles());
     stores.settings.update({ comfyuiWorkflow: "moss-fixture" });
     const { app } = testApp({
-      workflows: testWorkflows("krea2-fixture"),
+      workflows: testWorkflows("h3-sample"),
       instances: sharedStores(stores),
     });
     expect(await read(app)).toBe("moss-fixture");
@@ -412,15 +413,15 @@ describe("the saved workflow under a configured default", () => {
 
   it("reads a vanished choice as the default and refuses an unknown one on write", async () => {
     const stores = createStores(openUserDatabase(undefined).db, createMemoryPortraitFiles());
-    stores.settings.update({ comfyuiWorkflow: "krea2-removed" });
+    stores.settings.update({ comfyuiWorkflow: "moss-removed" });
     const { app } = testApp({
-      workflows: testWorkflows("krea2-fixture"),
+      workflows: testWorkflows("h3-sample"),
       instances: sharedStores(stores),
     });
-    expect(await read(app)).toBe("krea2-fixture");
+    expect(await read(app)).toBe("h3-sample");
     const refused = await app.request(
       "/api/settings",
-      requestJson("PATCH", { comfyuiWorkflow: "krea2-removed" }),
+      requestJson("PATCH", { comfyuiWorkflow: "moss-removed" }),
     );
     expect(refused.status).toBe(422);
     expect(await refused.json()).toEqual({ error: "unknown_reference" });

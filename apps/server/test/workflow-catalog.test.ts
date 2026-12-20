@@ -44,9 +44,9 @@ describe("the workflow catalog", () => {
     const graph = userGraph(5);
     const { id } = storeUserWorkflow(stores.workflows, { graph, family: "general" });
     const asFile = createWorkflowRegistry({
-      files: [{ file: "krea2-mine.json", source: graph }],
-      defaultWorkflow: "krea2-mine",
-    }).get("krea2-mine");
+      files: [{ file: "moss-mine.json", source: graph }],
+      defaultWorkflow: "moss-mine",
+    }).get("moss-mine");
     const catalog = catalogOf(stores);
     expect(catalog.has(id)).toBe(true);
     expect(catalog.get(id)).toEqual({
@@ -126,7 +126,7 @@ describe("the workflow catalog", () => {
     const catalog = catalogOf(stores);
     expect(catalog.defaultWorkflow).toBe(SERVER.defaultWorkflow);
     expect(catalog.referenceOf(id)).toBeUndefined();
-    expect(catalog.referenceOf("krea2-fixture")).toEqual(SERVER.referenceOf("krea2-fixture"));
+    expect(catalog.referenceOf("h3-sample")).toEqual(SERVER.referenceOf("h3-sample"));
   });
 
   it("reads each request's own rows: a replaced graph shows in the next catalog", () => {
@@ -146,13 +146,11 @@ describe("the workflow catalog", () => {
     const run = runWorkflow(catalog, id);
     expect(run).toEqual({ id, ...catalog.get(id) });
     expect(run).not.toHaveProperty("reference");
-    expect(runWorkflow(catalog, "krea2-fixture")).toEqual({
-      id: "krea2-fixture",
-      ...catalog.get("krea2-fixture"),
-      reference: SERVER.referenceOf("krea2-fixture"),
+    expect(runWorkflow(catalog, "h3-sample")).toEqual({
+      id: "h3-sample",
+      ...catalog.get("h3-sample"),
+      reference: SERVER.referenceOf("h3-sample"),
     });
-    expect(runWorkflow(catalog, SERVER.defaultWorkflow)).toMatchObject({
-      reference: SERVER.referenceOf(SERVER.defaultWorkflow),
-    });
+    expect(runWorkflow(catalog, "moss-fixture")).not.toHaveProperty("reference");
   });
 });

@@ -2,22 +2,22 @@
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "gonzalomo_krea2_v4_int8_convrot.safetensors",
+      "unet_name": "h3-sample-unet.safetensors",
       "weight_dtype": "default"
     }
   },
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "qwen3vl_4b_bf16.safetensors",
-      "type": "krea2",
+      "clip_name": "fixture-text-encoder.safetensors",
+      "type": "minimax",
       "device": "default"
     }
   },
   "3": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "qwen_image_vae.safetensors"
+      "vae_name": "fixture-vae.safetensors"
     }
   },
   "4": {
