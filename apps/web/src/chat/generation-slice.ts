@@ -110,7 +110,7 @@ interface GenerationHost {
     follow: () => boolean;
     ready: () => Promise<void>;
     take: (replyIds: readonly string[], invalidate?: boolean) => CastTaken;
-    replied: (messageId: string) => void;
+    replied: (messageId: string, ordinary?: boolean) => void;
   };
   /** The memory slice: what a request carries and folds, and the call a settled reply asks for. */
   memory: {
@@ -842,7 +842,7 @@ export function createGenerationSlice(
           if (!endReply(outcome)) return;
           if (replaced !== undefined) cast.take([replaced.id]);
           if (outcome.status === "complete" && outcome.finishReason === undefined)
-            cast.replied(messageId);
+            cast.replied(messageId, type === "normal");
         },
         wait: () => {
           if (replaced === undefined) {

@@ -27,7 +27,7 @@ import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select"
 import { Button } from "@/components/ui/button";
 import { Infotip } from "@/components/ui/infotip";
 import { NumberField } from "@/components/ui/number-field";
-import { Select, SelectContent, SelectTrigger } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { SwitchField } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { cn } from "@/lib/cn";
@@ -602,6 +602,7 @@ function MemorySettings() {
 function CastSettings() {
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
+  const frequencyLabel = useId();
   const modelLabel = useId();
   const effortLabel = useId();
   const { castModel } = settings;
@@ -616,8 +617,43 @@ function CastSettings() {
   return (
     <SettingGroup
       title="Cast"
-      lead="After each reply a keeper notes who is in the scene: how each person looks, what they wear and where they are."
+      lead="A keeper tracks who is in the scene, how each person looks, what they wear and where they are."
     >
+      <SettingRow
+        label="Cast updates"
+        labelId={frequencyLabel}
+        about={
+          <p>
+            Every two replies saves calls after the greeting and first reply. The cast can lag by
+            one reply. Off hides the cast and pauses automatic updates. Memory and your corrections
+            stay intact. When you turn it back on, catching up on skipped replies can cost extra.
+          </p>
+        }
+      >
+        <Select
+          value={settings.castFrequency}
+          onValueChange={(castFrequency) => {
+            if (castFrequency !== null) updateSettings({ castFrequency });
+          }}
+        >
+          <SelectTrigger
+            aria-labelledby={frequencyLabel}
+            className={ROW_SELECT}
+            placeholder="Every reply"
+          >
+            {settings.castFrequency === "every"
+              ? "Every reply"
+              : settings.castFrequency === "paired"
+                ? "Every two replies"
+                : "Off"}
+          </SelectTrigger>
+          <SelectContent label="Cast updates">
+            <SelectItem value="every">Every reply</SelectItem>
+            <SelectItem value="paired">Every two replies</SelectItem>
+            <SelectItem value="off">Off</SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingRow>
       <SettingRow
         label="Cast model"
         labelId={modelLabel}

@@ -1,7 +1,7 @@
 import type { CharacterCard } from "../card/index.ts";
 import type { Lorebook, LorebookEntry } from "../card/schema.ts";
 import type { CastRegister } from "../cast/register.ts";
-import { castAnchorsText, castStateText } from "../cast/text.ts";
+import { narratorCast } from "../cast/text.ts";
 import { type ChatTurn, type GenerationMode, type MacroRuntime, speakerOf } from "../chat.ts";
 import { eventMessage } from "../events/event.ts";
 import { activateLorebooks, type SentEntry } from "../lorebook/activate.ts";
@@ -71,6 +71,8 @@ type Segment =
 
 export interface Assembly {
   segments: Segment[];
+  /** Calibrated cost of the selected cast text before preset and message framing. */
+  castTokens?: number;
   macroState?: MacroState;
   generationType?: GenerationType;
   /** Which lorebook entries went in and why; null without a lorebook to read. */
@@ -144,6 +146,7 @@ export interface AssemblyInput {
    * nothing.
    */
   cast?: CastRegister;
+  castBudget?: { limit: number; count: (text: string) => number };
   /**
    * Whether `cast` was read before the newest reply: the state message then
    * says so and puts the latest turns first.
@@ -693,7 +696,17 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
       continue;
     text.set(block, macros(block.content));
   }
-  const castAnchors = input.cast === undefined ? "" : castAnchorsText(input.cast);
+  const cast =
+    input.cast === undefined
+      ? undefined
+      : narratorCast(
+          input.cast,
+          input.history.slice(-2).map((turn) => turn.scanText ?? turn.content),
+          context.user,
+          input.castBehind === true,
+          input.castBudget,
+        );
+  const castAnchors = cast?.anchors ?? "";
   const blocks = castAnchors === "" ? preset.blocks : castAnchorsPlace(preset.blocks);
   for (const block of blocks) {
     // The memory block keeps the history's place even when the preset sends no history.
@@ -766,8 +779,7 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
       afterMemory += 1;
     }
   }
-  const castState =
-    input.cast === undefined ? "" : castStateText(input.cast, input.castBehind === true);
+  const castState = cast?.state ?? "";
   if (castState !== "") {
     const message: PromptMessage = {
       role: "user",
@@ -818,6 +830,7 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
   };
   return {
     segments,
+    ...(cast?.tokens === undefined ? {} : { castTokens: cast.tokens }),
     ...finalize(rendered),
     ...(lore === null ? {} : { lorebookDelivery: { entries: provenance, finalize } }),
     ...(input.event == null ? {} : { eventSent: event !== null }),

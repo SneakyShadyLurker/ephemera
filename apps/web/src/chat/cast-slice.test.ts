@@ -20,7 +20,14 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import type { CastFailure, CastSheetOutcome, CastUpdateOutcome } from "../cast/queries.ts";
 import { tick } from "../testing.ts";
-import { currentRegister, memoryContextAt, recordedHidden, stale } from "./cast-slice.ts";
+import {
+  castBehindAt,
+  currentRegister,
+  keeperTargetUncovered,
+  memoryContextAt,
+  recordedHidden,
+  stale,
+} from "./cast-slice.ts";
 import { discoveredRegister } from "./cast-ui.ts";
 import type { StreamScene } from "./scene-slice.ts";
 import {
@@ -94,6 +101,7 @@ function castChat(
   }[] = [];
   const scenes: SceneRequest[] = [];
   const castSettings = {
+    frequency: "every" as "every" | "paired" | "off",
     model: "cast-model" as string | null,
     reasoning: null as ReasoningEffort | null,
     windowKnown: true,
@@ -221,6 +229,140 @@ const SHEET_ENTRY = {
     fetishes: "",
   },
 };
+
+describe("cast frequency", () => {
+  it("releases a paused generation and ignores stale notebook seeds on resume", async () => {
+    const held = deferred<CharacterMemory>();
+    let loads = 0;
+    const chat = castChat(() =>
+      ++loads === 1 ? held.promise : Promise.resolve(remembered([], 2)),
+    );
+    const sending = chat.say("One");
+    await tick();
+    expect(chat.generated).toHaveLength(0);
+    chat.castSettings.frequency = "off";
+    chat.state().syncCastFrequency();
+    await sending;
+    expect(chat.generated[0]?.cast).toBeUndefined();
+    chat.state().receiveCastMemory(CHARACTER, remembered([NPC_LINE]));
+    chat.castSettings.frequency = "every";
+    chat.state().syncCastFrequency();
+    held.resolve(remembered([NPC_LINE]));
+    await tick();
+    expect(names(chat.state())).toEqual([]);
+    expect(chat.state().cast.memory?.revision).toBe(2);
+    expect(chat.keeper).toHaveLength(0);
+  });
+
+  it.each(["continue", "swipe"])("reads a %s immediately when paired", async (action) => {
+    const chat = castChat();
+    chat.castSettings.frequency = "paired";
+    chat.state().syncCastFrequency();
+    await chat.say("One");
+    await chat.answer(upsert("Ilse"));
+    await chat.say("Two");
+    if (action === "continue") await chat.state().continueReply();
+    else await chat.state().swipe(1);
+    await tick();
+    expect(chat.keeper).toHaveLength(2);
+    expect(chat.keeper.at(-1)?.request.turns.at(-1)?.content).toContain("reply 3");
+  });
+  it("keeps the greeting and first reply, then reads pairs without claiming the deferred reply", async () => {
+    const chat = castChat();
+    chat.castSettings.frequency = "paired";
+    chat.state().syncCastFrequency();
+    chat.state().setGreetings(["Ava Lind waves."]);
+    await chat.sheet([SHEET_ENTRY]);
+    await chat.answer(upsert("Ava Lind"));
+    await chat.say("One");
+    expect(chat.keeper).toHaveLength(2);
+    await chat.answer(upsert("Ava Lind"));
+    await chat.say("Two");
+    expect(chat.keeper).toHaveLength(2);
+    expect(castBehindAt(chat.state(), chat.state().messages.length)).toBe(true);
+    await chat.say("Three");
+    expect(chat.generated.at(-1)?.castBehind).toBe(true);
+    expect(chat.keeper[2]?.request.turns.map((turn) => turn.content)).toEqual([
+      "Two",
+      "reply 2",
+      "Three",
+      "reply 3",
+    ]);
+    await chat.refuse("unreachable");
+    chat.state().retryCast();
+    chat.state().retryCast();
+    await tick();
+    expect(chat.keeper).toHaveLength(4);
+    expect(chat.keeper[3]?.request.turns).toEqual(chat.keeper[2]?.request.turns);
+    await chat.answer(upsert("Ava Lind"));
+    chat.state().correctCast(SHEET_ENTRY.id, { state: { mood: "calm" } });
+    await chat.say("Four");
+    expect(chat.keeper).toHaveLength(5);
+  });
+
+  it("pauses all automatic casting and omits the register until the next enabled update", async () => {
+    const chat = castChat();
+    await chat.say("One");
+    await chat.answer(upsert("Ilse", { outfit: "red dress" }));
+    chat.state().correctCast(uuid(100), { anchor: { hair: "black" } });
+    chat.state().pictureScene();
+    await tick();
+    expect(chat.scenes[0]?.source).toContain("<people>");
+    await chat.say("Two");
+    chat.castSettings.frequency = "off";
+    chat.state().syncCastFrequency();
+    expect(chat.sheets[0]?.signal.aborted).toBe(true);
+    expect(chat.keeper[1]?.signal.aborted).toBe(true);
+    await chat.answer(upsert("Late"));
+    await chat.sheet([SHEET_ENTRY]);
+    chat.state().retryCast();
+    await chat.say("Three");
+    await chat.state().requestPreview();
+    expect(chat.generated.at(-1)?.cast).toBeUndefined();
+    expect(chat.previews.at(-1)?.cast).toBeUndefined();
+    expect(memoryContextAt(chat.state(), 6)).toBeUndefined();
+    expect(names(chat.state())).toEqual([]);
+    chat.state().retryScene(chat.state().scenes[0]?.id ?? "");
+    await tick();
+    expect(chat.scenes[1]?.source).toBeDefined();
+    expect(chat.scenes[1]?.source).not.toContain("<people>");
+    expect(chat.keeper).toHaveLength(2);
+    expect(chat.sheets).toHaveLength(1);
+    chat.castSettings.frequency = "paired";
+    chat.state().syncCastFrequency();
+    expect(chat.sheets).toHaveLength(2);
+    expect(names(chat.state())).toEqual(["Ilse"]);
+    expect(entry(chat.state(), "Ilse")?.anchor.hair).toBe("black");
+    await chat.say("Four");
+    expect(chat.keeper[2]?.request.turns.map((turn) => turn.content)).toEqual([
+      "Two",
+      "reply 2",
+      "Three",
+      "reply 3",
+      "Four",
+      "reply 4",
+    ]);
+  });
+
+  it("starts the chosen sheet and an uncovered greeting only once after Off, including after Clear", async () => {
+    const chat = castChat();
+    chat.castSettings.frequency = "off";
+    chat.state().syncCastFrequency();
+    chat.state().clear();
+    chat.selection.characterId = OTHER_CHARACTER;
+    chat.state().setGreetings(["Ava Lind waves."]);
+    chat.state().retryCast();
+    expect(chat.sheets).toHaveLength(0);
+    expect(chat.keeper).toHaveLength(0);
+    chat.castSettings.frequency = "every";
+    chat.state().syncCastFrequency();
+    chat.state().syncCastFrequency();
+    expect(chat.sheets.map((sheet) => sheet.characterId)).toEqual([OTHER_CHARACTER]);
+    await chat.sheet([SHEET_ENTRY]);
+    expect(chat.keeper).toHaveLength(1);
+    expect(chat.keeper[0]?.request.turns[0]?.content).toBe("Ava Lind waves.");
+  });
+});
 
 describe("cast keeper calls", () => {
   it.each(["length", "content-filter"] as const)(
@@ -1420,6 +1562,50 @@ describe("cast snapshots", () => {
     expect(names(chat.state())).toEqual(["Continued"]);
   });
 
+  it.each(["retry", "append"])(
+    "replays the whole Continue after keeper failure on %s",
+    async (action) => {
+      const chat = castChat();
+      await chat.say("Hi");
+      await chat.answer(upsert("First"));
+      await chat.state().continueReply();
+      await tick();
+      await chat.refuse("cast_failed");
+      expect(keeperTargetUncovered(chat.state())).toBe(true);
+      expect(stale(chat.state())).toBe(true);
+      expect(castBehindAt(chat.state(), 2)).toBe(true);
+      if (action === "retry") chat.state().retryCast();
+      else await chat.say("Next");
+      await tick();
+      expect(chat.keeper[2]?.request.turns.map((turn) => turn.content)).toEqual([
+        "Hi",
+        "reply 1 reply 2",
+        ...(action === "append" ? ["Next", "reply 3"] : []),
+      ]);
+      expect(chat.keeper[2]?.request.register.entries).toEqual([]);
+      await chat.answer(upsert("Continued"));
+      expect(names(chat.state())).toEqual(["Continued"]);
+      expect(stale(chat.state())).toBe(false);
+    },
+  );
+
+  it("drops a retry snapshot built during deletion when Undo restores uncovered history", async () => {
+    const chat = castChat();
+    await chat.say("I told Ava");
+    chat.sheets.at(-1)?.settle({ ok: false, reason: "cast_failed" });
+    await chat.refuse("cast_failed");
+    chat.state().remove(chat.state().messages[0]?.id ?? "");
+    chat.state().retryCast();
+    await chat.sheet([]);
+    await chat.answer(upsert("Wrong"));
+    expect(names(chat.state())).toEqual(["Wrong"]);
+    chat.state().undoDelete();
+    expect(names(chat.state())).toEqual([]);
+    expect(stale(chat.state())).toBe(true);
+    await chat.say("Next");
+    expect(chat.keeper.at(-1)?.request.turns[0]?.content).toBe("I told Ava");
+  });
+
   it("go when the newest reply is edited, and a late answer for its old text is dropped", async () => {
     const chat = castChat();
     await chat.say("Hi");
@@ -2098,6 +2284,40 @@ describe("cast corrections", () => {
 });
 
 describe("cast sheet", () => {
+  it.each(["before", "after"])(
+    "keeps a removed person out of alternates when the sheet arrives %s the keeper",
+    async (when) => {
+      const chat = castChat(async () => undefined);
+      await chat.say("Ava Lind joins us.");
+      if (when === "before") await chat.sheet([SHEET_ENTRY]);
+      await chat.answer(upsert("Ava Lind"));
+      if (when === "after") await chat.sheet([SHEET_ENTRY]);
+      const ava = discoveredRegister(chat.state()).entries[0];
+      expect(ava?.anchor.name).toBe("Ava Lind");
+      chat.state().removeCast(ava?.id ?? "");
+      await chat.state().swipe(1);
+      await tick();
+      expect(chat.generated).toHaveLength(2);
+      expect(chat.generated[1]?.cast?.entries ?? []).toEqual([]);
+      expect(chat.keeper[1]?.request.register.entries).toEqual([]);
+      await chat.answer(upsert("Ava Lind"));
+      expect(names(chat.state())).toEqual([]);
+    },
+  );
+
+  it("seeds a changed greeting while the previous greeting's keeper is running", async () => {
+    const chat = castChat(async () => undefined);
+    chat.state().setGreetings(["Hello", "Other hello"]);
+    await chat.sheet([SHEET_ENTRY]);
+    chat.state().pickGreeting(1);
+    await tick();
+    expect(chat.keeper[0]?.signal.aborted).toBe(true);
+    expect(chat.keeper[1]?.request.turns.at(-1)?.content).toBe("Other hello");
+    await chat.answer(upsert("Wrong"), 0);
+    await chat.answer(upsert("Chosen"), 1);
+    expect(names(chat.state())).toEqual(["Ava Lind", "Chosen"]);
+    expect(stale(chat.state())).toBe(false);
+  });
   it("landing after a send overlays the register without a seed; the next call names its fingerprint", async () => {
     const chat = castChat();
     chat.state().setGreetings(["Hello"]);

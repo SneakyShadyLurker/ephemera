@@ -1,5 +1,6 @@
 import {
   applyCastChanges,
+  bindSheetIds,
   CAST_ANCHOR_FIELDS,
   CAST_LIMITS,
   type CallAccounting,
@@ -27,6 +28,7 @@ import {
   NO_PERSONA_NAME,
   type ReasoningEffort,
   resolveCastEntry,
+  type Settings,
   withKnownIdentities,
   withSheet,
 } from "@ephemera/core";
@@ -49,6 +51,9 @@ import { boundedTracker, type UsageHandle } from "./usage.ts";
 /** The register as a keeper call left it after one reply. */
 interface CastSnapshot {
   register: CastRegister;
+  correctionVersion?: number;
+  /** A Continue keeps the reply id while changing its contents. */
+  replyVersion?: number;
   /** Unused notebook admissions, recomposed after established people and the card. */
   seedOnly?: readonly string[];
   usage: CallUsage | null;
@@ -94,6 +99,7 @@ export interface CastCall {
 }
 
 export interface ChatCast {
+  frequency: Settings["castFrequency"];
   /** A replaceable notebook overlay, never a second memory query cache. */
   memory: {
     characterId: string;
@@ -122,6 +128,7 @@ export interface ChatCast {
 }
 
 export const EMPTY_CAST: ChatCast = {
+  frequency: "every",
   memory: null,
   sheet: null,
   sheetStatus: "idle",
@@ -139,6 +146,7 @@ export type CastField = keyof CastAnchor | keyof CastState;
 
 export interface CastSliceState {
   cast: ChatCast;
+  syncCastFrequency: () => void;
   /** Writes the owner's correction of an entry's fields, as the record shows them. */
   correctCast: (entryId: string, patch: CastCorrectionPatch) => void;
   /** Takes back the correction of one field, so the recorded value shows again. */
@@ -179,6 +187,7 @@ export interface CastDeps {
    * sheet waits for one, as the server cannot read the card without it.
    */
   settings: () => {
+    frequency?: Settings["castFrequency"];
     model: string | null;
     reasoning: ReasoningEffort | null;
     windowKnown: boolean;
@@ -212,11 +221,22 @@ type CastStore = CastSliceState & CastView & { epoch: number };
 const isAssistant = (message: ChatMessage | undefined): message is AssistantMessage =>
   message?.role === "assistant";
 
-/** The newest assistant message before `index` whose shown reply has a snapshot; -1 for none. */
-function baseIndex(state: CastView, index: number): number {
+function covered(state: CastView, message: AssistantMessage): boolean {
+  const reply = shownReply(message);
+  const snapshot = state.cast.snapshots[reply.id];
+  return snapshot !== undefined && (snapshot.replyVersion ?? 0) === (reply.castVersion ?? 0);
+}
+
+/** The old snapshot remains displayable during Continue, but cannot advance keeper coverage. */
+function baseIndex(state: CastView, index: number, currentOnly = false): number {
   for (let at = Math.min(index, state.messages.length) - 1; at >= 0; at--) {
     const message = state.messages[at];
-    if (isAssistant(message) && state.cast.snapshots[shownReply(message).id] !== undefined) {
+    if (
+      isAssistant(message) &&
+      (currentOnly
+        ? covered(state, message)
+        : state.cast.snapshots[shownReply(message).id] !== undefined)
+    ) {
       return at;
     }
   }
@@ -232,7 +252,7 @@ function baseIndex(state: CastView, index: number): number {
 export function castBehindAt(state: CastView, index: number): boolean {
   const end = Math.min(index, state.messages.length);
   return state.messages
-    .slice(baseIndex(state, index) + 1, end)
+    .slice(baseIndex(state, index, true) + 1, end)
     .some((message) => isAssistant(message) && shownReply(message).text !== "");
 }
 
@@ -474,12 +494,18 @@ const withoutRemoved = (register: CastRegister, removed: ReadonlySet<string>): C
 
 /** The register as it stands before message `index`, removed entries left out. */
 export const registerAt = (state: CastView, index: number): CastRegister =>
-  withoutRemoved(chainAt(state, index), removedIds(state.cast.corrections));
+  state.cast.frequency === "off"
+    ? EMPTY_REGISTER
+    : withoutRemoved(chainAt(state, index), removedIds(state.cast.corrections));
 
 /** Only a shown snapshot at/before the archival boundary lends context, never current seeds. */
 export function memoryContextAt(state: CastView, boundary: number) {
+  if (state.cast.frequency === "off") return undefined;
   const register = withoutRemoved(
-    withAnchorCorrections(baseBefore(state, boundary), state.cast.corrections),
+    withAnchorCorrections(
+      baseBefore(state, baseIndex(state, boundary, true) + 1),
+      state.cast.corrections,
+    ),
     removedIds(state.cast.corrections),
   );
   return register.entries.length === 0 ? undefined : memoryCastContext(register);
@@ -528,13 +554,13 @@ const newestKeeperTarget = (messages: readonly ChatMessage[]): AssistantMessage 
 /** Whether the newest eligible shown completion still needs keeper coverage. */
 export function keeperTargetUncovered(state: CastView): boolean {
   const target = newestKeeperTarget(state.messages);
-  return target !== undefined && state.cast.snapshots[shownReply(target).id] === undefined;
+  return target !== undefined && !covered(state, target);
 }
 
 /** The newest reply has no snapshot and no call is writing one: the panel shows the previous one. */
 export function stale(state: CastView): boolean {
   const newest = newestReply(state.messages);
-  if (newest === undefined || state.cast.snapshots[shownReply(newest).id] !== undefined) {
+  if (newest === undefined || covered(state, newest)) {
     return false;
   }
   return state.cast.status !== "updating" && state.cast.status !== "seeding";
@@ -566,6 +592,9 @@ export function createCastSlice(
 ) {
   /** The keeper call in flight; one at a time. */
   let calling: AbortController | undefined;
+  let started = false;
+  const frequency = () => deps?.settings().frequency ?? "every";
+  const paused = () => get().cast.frequency === "off";
   type Start = {
     generation: string | null;
     epoch: number;
@@ -622,6 +651,7 @@ export function createCastSlice(
   const sourceValid = (source: readonly ChatMessage[]) =>
     source.every((message, at) => get().messages[at] === message);
   const startValid = (start: Start) =>
+    !paused() &&
     get().epoch === start.epoch &&
     host.chosen().characterId === start.characterId &&
     host.chosen().personaId === start.personaId &&
@@ -663,6 +693,7 @@ export function createCastSlice(
   let sheetLoading: Promise<void> | undefined;
   let memoryFor: { epoch: number; characterId: string; token: object; loaded: boolean } | undefined;
   let memoryLoading: Promise<void> | undefined;
+  let releaseMemory: (() => void) | undefined;
   const seedIds = new Map<string, string>();
   const established = new Set<string>();
   const playerNow = () => {
@@ -718,7 +749,12 @@ export function createCastSlice(
   /** An owner's change to the corrections: the next prompt's preview follows. */
   const correct = (change: (cast: ChatCast) => Partial<ChatCast>) => {
     const before = get().cast.corrections;
-    patchCast(change);
+    patchCast((cast) => {
+      const patch = change(cast);
+      return patch.corrections === undefined
+        ? patch
+        : { ...patch, correctionVersion: cast.correctionVersion + 1 };
+    });
     if (get().cast.corrections !== before) {
       // Single-request corrections retain their existing merge/revert semantics. A dependent
       // batch chain, however, cannot reuse results computed under another correction context.
@@ -755,7 +791,7 @@ export function createCastSlice(
   };
 
   const receiveMemory = (characterId: string, memory: CharacterMemory | undefined) => {
-    if (host.chosen().characterId !== characterId) return;
+    if (paused() || host.chosen().characterId !== characterId) return;
     const revision = memory?.state?.revision ?? -1;
     const on = memory !== undefined && memoryIsOn(memory.state);
     const prior = get().cast.memory;
@@ -798,9 +834,12 @@ export function createCastSlice(
     const token = {};
     const epoch = get().epoch;
     memoryFor = { epoch, characterId, token, loaded: false };
-    const loading = deps
-      .memory(characterId)
-      .catch(() => undefined)
+    // Let a generation waiting for notebook seeds proceed immediately when
+    // casting is paused. The shared notebook query itself remains independent.
+    const pausedLoad = new Promise<undefined>((resolve) => {
+      releaseMemory = () => resolve(undefined);
+    });
+    const loading = Promise.race([deps.memory(characterId).catch(() => undefined), pausedLoad])
       .then((memory) => {
         if (
           memoryFor?.token !== token ||
@@ -811,7 +850,10 @@ export function createCastSlice(
         receiveMemory(characterId, memory);
       })
       .finally(() => {
-        if (memoryLoading === loading) memoryLoading = undefined;
+        if (memoryLoading === loading) {
+          memoryLoading = undefined;
+          releaseMemory = undefined;
+        }
       });
     memoryLoading = loading;
     void loading.then(seedGreeting);
@@ -839,7 +881,7 @@ export function createCastSlice(
       )?.waitForSheet,
     }: { reloadSheet?: boolean; waitForSheet?: Promise<void> | undefined } = {},
   ) => {
-    if (deps === undefined || deps.settings().model === null) return;
+    if (paused() || deps === undefined || deps.settings().model === null) return;
     const state = get();
     const message = newestKeeperTarget(state.messages);
     if (message?.id !== messageId) return;
@@ -915,7 +957,7 @@ export function createCastSlice(
     const { model, reasoning } = deps.settings();
     if (model === null) return;
     const { characterId, personaId } = host.chosen();
-    const base = baseIndex(state, index);
+    const base = baseIndex(state, index, true);
     const turns = host.turns(base + 1, index + 1);
     if (turns.length === 0) return;
     const { corrections } = state.cast;
@@ -931,7 +973,7 @@ export function createCastSlice(
       return id === undefined || ids === undefined ? [] : [{ id, ids }];
     });
     const candidates = new Set(recovering.flatMap(({ ids }) => ids));
-    const sheeted = sheetedAt(state, index, {
+    const sheeted = sheetedAt(state, base + 1, {
       entries: previous.entries.filter((entry) => candidates.has(entry.id)),
     });
     const recorded = withStateCorrections(sheeted, corrections);
@@ -1089,7 +1131,14 @@ export function createCastSlice(
           player,
           newId: deps.newId,
           removed: removedIds(get().cast.corrections),
-          previous: progress.previous,
+          // A sheet that landed mid-call may already own the id of a
+          // person this answer introduces for the first time.
+          previous:
+            progress.sheet === get().cast.sheet
+              ? progress.previous
+              : {
+                  entries: [...known.values()],
+                },
           // Read now, as the corrections are: a sheet may land while a single call runs.
           sheet: get().cast.sheet?.entries ?? [],
           shown: batch.map((turn) => turn.scanText ?? turn.content),
@@ -1191,7 +1240,17 @@ export function createCastSlice(
           get().cast.corrections[id] === undefined,
       );
       patchCast((cast) => ({
-        snapshots: { ...cast.snapshots, [call.replyId]: { register, seedOnly, usage, at } },
+        snapshots: {
+          ...cast.snapshots,
+          [call.replyId]: {
+            register,
+            replyVersion: call.replyVersion,
+            correctionVersion: call.correctionVersion,
+            seedOnly,
+            usage,
+            at,
+          },
+        },
         // State corrections and hidden endings the call read yield to its snapshot; later ones
         // stay, and so do those of entries its request did not carry (one a re-read reply
         // introduced, a removed one): the keeper never saw them, so they hold until a call that
@@ -1234,16 +1293,20 @@ export function createCastSlice(
 
   /** A seed call over the greeting, while it is the newest reply, has no snapshot and a sheet landed. */
   const seedGreeting = () => {
+    if (paused()) return;
     const { messages, cast } = get();
     const newest = messages.findLast(isAssistant);
     if (newest === undefined || !newest.greeting || (cast.sheet === null && cast.memory === null))
       return;
     if (deps?.memory !== undefined && (sheetLoading !== undefined || memoryLoading !== undefined))
       return;
-    if (cast.activeCall !== null) return;
+    if (cast.activeCall !== null) {
+      if (running === undefined || startValid(running)) return;
+      cancelKeep();
+    }
     const failed = failedStarts.get(shownReply(newest).id);
     if (failed !== undefined && matches(failed, newest)) return;
-    if (cast.snapshots[shownReply(newest).id] !== undefined) return;
+    if (covered(get(), newest)) return;
     void keep(newest.id);
   };
 
@@ -1297,18 +1360,26 @@ export function createCastSlice(
       failed();
       return;
     }
-    const { sheet } = outcome;
+    const identities = new Map(known);
+    if (continuation !== undefined && !continuation.multibatch) {
+      for (const entry of continuation.chain.entries) identities.set(entry.id, entry);
+    }
+    for (const entry of baseBefore(get(), get().messages.length).entries)
+      identities.set(entry.id, entry);
+    const sheet =
+      outcome.sheet === null
+        ? null
+        : {
+            fingerprint: outcome.sheet.fingerprint,
+            entries: bindSheetIds(outcome.sheet.entries, [...identities.values()]),
+          };
     const prior = get().cast.sheet;
     const changed =
       prior?.fingerprint !== sheet?.fingerprint ||
       JSON.stringify(prior?.entries) !== JSON.stringify(sheet?.entries);
     const install = () =>
       patchCast({
-        sheet: !changed
-          ? prior
-          : sheet === null
-            ? null
-            : { fingerprint: sheet.fingerprint, entries: sheet.entries },
+        sheet: changed ? sheet : prior,
         sheetStatus: "idle",
       });
     if (changed && continuation?.multibatch) handoffContext(install);
@@ -1330,7 +1401,8 @@ export function createCastSlice(
    * dropped without one. True when this chat's request for it is already made.
    */
   function follow(retryMemory = true): boolean {
-    if (deps === undefined) return false;
+    started = true;
+    if (paused() || deps === undefined) return false;
     const overlay = get().cast.memory;
     if (overlay !== null && overlay.player !== playerNow())
       replaceSeedOverlay({ ...overlay, player: playerNow() });
@@ -1361,7 +1433,28 @@ export function createCastSlice(
   }
 
   const actions: CastSliceState = {
-    cast: EMPTY_CAST,
+    cast: { ...EMPTY_CAST, frequency: frequency() },
+    syncCastFrequency: () => {
+      const next = frequency();
+      const prior = get().cast.frequency;
+      if (next === prior) return;
+      patchCast({ frequency: next });
+      if (next === "off") {
+        cancelKeep(true);
+        sheetFor?.controller.abort();
+        sheetFor = undefined;
+        sheetLoading = undefined;
+        memoryFor = undefined;
+        releaseMemory?.();
+        releaseMemory = undefined;
+        memoryLoading = undefined;
+        if (get().cast.memory !== null) replaceSeedOverlay(null);
+        patchCast({ sheet: null, sheetStatus: "idle" });
+      } else if (prior === "off" && started) {
+        if (follow()) seedGreeting();
+      }
+      host.changed();
+    },
     receiveCastMemory: receiveMemory,
 
     correctCast: (entryId, patch) => {
@@ -1455,6 +1548,7 @@ export function createCastSlice(
       }),
 
     retryCast: () => {
+      if (paused()) return;
       followMemory();
       const sheetFailed = get().cast.sheetStatus === "failed";
       const newest = newestKeeperTarget(get().messages);
@@ -1534,8 +1628,33 @@ export function createCastSlice(
 
   return {
     actions,
-    /** A reply ended complete: the keeper reads it. */
-    replied: (messageId: string) => void keep(messageId),
+    /** In paired mode defer only a clean user/reply pair after a covered, non-greeting reply.
+     * No snapshot is recorded for it, so the next call also reads the deferred turns. */
+    replied: (messageId: string, ordinary = false) => {
+      const { messages, cast } = get();
+      if (
+        ordinary &&
+        cast.frequency === "paired" &&
+        cast.status === "idle" &&
+        !pending &&
+        !running &&
+        !queued &&
+        !replacement &&
+        !continuation
+      ) {
+        const previous = messages.at(-3);
+        if (
+          isAssistant(previous) &&
+          !previous.greeting &&
+          messages.at(-2)?.role === "user" &&
+          messages.at(-1)?.id === messageId &&
+          covered(get(), previous) &&
+          cast.snapshots[shownReply(previous).id]?.correctionVersion === cast.correctionVersion
+        )
+          return;
+      }
+      keep(messageId);
+    },
     seedGreeting,
     /**
      * A chat's greeting was set: the character's sheet is asked for once per
@@ -1573,7 +1692,6 @@ export function createCastSlice(
         else recovery.set(id, ids);
       }
       const { snapshots } = taken;
-      if (Object.keys(snapshots).length === 0) return;
       // Undo restores chat identities, while seed-only people come from today's overlay.
       const seedOnly = new Set([...seedIds.values()].filter((id) => !established.has(id)));
       const restored = Object.fromEntries(
@@ -1587,16 +1705,25 @@ export function createCastSlice(
           },
         ]),
       );
-      patchCast((cast) => ({ snapshots: { ...cast.snapshots, ...restored } }));
+      // A retry can finish while a turn is deleted. Restore absence too
+      // for every affected reply that previously lacked a snapshot.
+      patchCast((cast) => {
+        const snapshots = { ...cast.snapshots };
+        for (const id of Object.keys(taken.recovery)) delete snapshots[id];
+        return { snapshots: { ...snapshots, ...restored } };
+      });
     },
     /** Clear: the call and the sheet wait end, and the chat's identities go; the store empties `cast`. */
     reset: () => {
+      started = false;
       known.clear();
       recovery.clear();
       established.clear();
       seedIds.clear();
       failedStarts.clear();
       memoryFor = undefined;
+      releaseMemory?.();
+      releaseMemory = undefined;
       memoryLoading = undefined;
       sheetLoading = undefined;
       pending = undefined;

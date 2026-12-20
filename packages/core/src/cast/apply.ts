@@ -93,18 +93,42 @@ export function withKnownIdentities(register: CastRegister, previous: CastRegist
   return { entries };
 }
 
-/** The entry whose name or an `aka` is `name`; -1 for none. */
-const exactly = (entries: readonly CastEntry[], name: string): number => {
+/** A primary name outranks an alias; never guess between competing aliases. */
+const exactly = (entries: readonly CastSheetEntry[], name: string): number => {
   const key = castKey(name);
-  return entries.findIndex((entry) => named(entry, key));
+  const primary = entries.findIndex((entry) => castKey(entry.anchor.name) === key);
+  if (primary !== -1) return primary;
+  const alias = uniqueIndex(entries, (entry) => entry.aka.some((other) => castKey(other) === key));
+  if (
+    alias !== -1 &&
+    isOneWord(name) &&
+    entries.some(
+      (entry) => entry.id !== entries[alias]?.id && firstWordKey(entry.anchor.name) === key,
+    )
+  )
+    return -1;
+  return alias;
 };
+
+function uniqueIndex(
+  entries: readonly CastSheetEntry[],
+  matches: (entry: CastSheetEntry) => boolean,
+): number {
+  let at = -1;
+  for (const [index, entry] of entries.entries()) {
+    if (!matches(entry)) continue;
+    if (at === -1) at = index;
+    else if (entries[at]?.id !== entry.id) return -1;
+  }
+  return at;
+}
 
 /** The single entry that `name` is a first name of, or that is a first name of `name`; else -1. */
 function byFirstName(entries: readonly CastEntry[], name: string): number {
-  const matches = entries.flatMap((entry, at) =>
-    firstNameOf(name, entry.anchor.name) || firstNameOf(entry.anchor.name, name) ? [at] : [],
+  return uniqueIndex(
+    entries,
+    (entry) => firstNameOf(name, entry.anchor.name) || firstNameOf(entry.anchor.name, name),
   );
-  return matches.length === 1 ? (matches[0] ?? -1) : -1;
 }
 
 /**
@@ -115,15 +139,35 @@ function byFirstName(entries: readonly CastEntry[], name: string): number {
  */
 function locate(
   entries: readonly CastEntry[],
+  knownAs: readonly CastEntry[],
   name: string,
   change: CastChange,
-): { at: number; renamed: boolean } {
-  const exact = exactly(entries, name);
-  if (exact !== -1) return { at: exact, renamed: false };
-  const was = change.was === undefined ? -1 : exactly(entries, change.was);
-  if (was !== -1) return { at: was, renamed: true };
+): { at: number; earlier?: number; renamed: boolean } {
+  // Within each tier the active branch wins. The identity index can
+  // include discarded alternatives, or only one of two live namesakes.
+  let ambiguous = false;
+  for (const candidate of [name, change.was]) {
+    if (candidate === undefined) continue;
+    const renamed = candidate !== name;
+    const at = exactly(entries, candidate);
+    if (at !== -1) return { at, renamed };
+    const key = castKey(candidate);
+    const matches = entries.filter(
+      (entry) => named(entry, key) || firstNameOf(candidate, entry.anchor.name),
+    );
+    // A short name in history must not steal a live first-name match.
+    // Still consider an explicit rename before inferring the person.
+    if (matches.length > 0) {
+      if (!renamed) ambiguous = matches.length > 1;
+      continue;
+    }
+    const earlier = exactly(knownAs, candidate);
+    if (earlier !== -1) return { at: -1, earlier, renamed };
+  }
+  if (ambiguous) return { at: -1, renamed: false };
   const at = byFirstName(entries, name);
-  return { at, renamed: at !== -1 && firstNameOf(entries[at]?.anchor.name ?? "", name) };
+  if (at === -1) return { at, earlier: byFirstName(knownAs, name), renamed: false };
+  return { at, renamed: firstNameOf(entries[at]?.anchor.name ?? "", name) };
 }
 
 /**
@@ -393,7 +437,7 @@ export function applyCastChanges(
   for (const [name, change] of Object.entries(changes.cast)) {
     if (isPlayer(name, player)) continue;
     // A fuller name for a one-word entry is that entry learning its name, as `was` says.
-    const { at, renamed } = locate(entries, name, change);
+    const { at, earlier, renamed } = locate(entries, knownAs, name, change);
     const entry = entries[at];
     if (entry !== undefined) {
       if (removed.has(entry.id)) continue;
@@ -408,8 +452,7 @@ export function applyCastChanges(
     // Known to the chat before (`previous`): the entry keeps its id, found as above (a `was` and a
     // rename included); in the register under another name, that entry; a removed one stays.
     // What it lends is who she is and her looks, never her state: the turns read describe that.
-    const earlier = previous === undefined ? undefined : locate(knownAs, name, change);
-    const found = earlier === undefined ? undefined : previous?.entries[earlier.at];
+    const found = earlier === undefined ? undefined : previous?.entries[earlier];
     if (found !== undefined) {
       const known: CastEntry = { ...castIdentity(found), state: emptyCastState(false) };
       const here = entries.findIndex((other) => other.id === known.id);
@@ -418,7 +461,9 @@ export function applyCastChanges(
         if (here === -1 && hasRoom(entries)) entries.push(known);
         continue;
       }
-      const next = changed(reconciled(target, known, name), change, corrected[target.id]?.anchor);
+      const identity =
+        here !== -1 && named(target, castKey(name)) ? target : reconciled(target, known, name);
+      const next = changed(identity, change, corrected[target.id]?.anchor);
       if (here !== -1) {
         spared.add(next.id);
         entries[here] = next;
@@ -472,6 +517,64 @@ export function applyCastChanges(
   return { entries: seenNow(withinCapacity(settled, added, spared, removed), removed) };
 }
 
+/** One-to-one matches. Reserve stronger claims before considering weaker ones. */
+function sheetTargets(items: readonly CastSheetEntry[], entries: readonly CastEntry[]): number[] {
+  const targets = items.map((item) => entries.findIndex((entry) => entry.id === item.id));
+  const claim = (find: (item: CastSheetEntry) => number) => {
+    const candidates = items.map((item, i) => (targets[i] === -1 ? find(item) : -1));
+    for (const [i, at] of candidates.entries()) {
+      if (
+        at !== -1 &&
+        !targets.includes(at) &&
+        candidates.indexOf(at) === candidates.lastIndexOf(at)
+      )
+        targets[i] = at;
+    }
+  };
+  claim((item) => {
+    const key = castKey(item.anchor.name);
+    return uniqueIndex(entries, (entry) => castKey(entry.anchor.name) === key);
+  });
+  // An unmatched subject that would also fit the short name makes it
+  // ambiguous, even before either has been appended to the register.
+  const candidatesFor = (item: CastSheetEntry) => {
+    const others = items.filter((other, i) => other !== item && targets[i] === -1);
+    const aliases = item.aka.filter(
+      (alias) => !others.some((other) => firstNameOf(alias, other.anchor.name)),
+    );
+    return { people: [...entries, ...others], names: [item.anchor.name, ...aliases] };
+  };
+  claim((item) => {
+    const { people, names } = candidatesFor(item);
+    const matches = new Set(names.map((name) => exactly(people, name)));
+    matches.delete(-1);
+    const at = matches.size === 1 ? ([...matches][0] ?? -1) : -1;
+    return at < entries.length ? at : -1;
+  });
+  claim((item) => {
+    const { people, names } = candidatesFor(item);
+    const at = uniqueIndex(people, (entry) =>
+      names.some(
+        (name) => firstNameOf(name, entry.anchor.name) || firstNameOf(entry.anchor.name, name),
+      ),
+    );
+    return at < entries.length ? at : -1;
+  });
+  return targets;
+}
+
+/** Bind a late sheet to chat ids even on branches without the matching snapshot. */
+export function bindSheetIds(
+  items: CastSheetEntry[],
+  known: readonly CastEntry[],
+): CastSheetEntry[] {
+  const targets = sheetTargets(items, known);
+  return items.map((item, i) => {
+    const match = known[targets[i] ?? -1];
+    return match === undefined ? item : { ...item, id: match.id };
+  });
+}
+
 /**
  * The sheet laid over a register (the web's overlay): for every sheet entry,
  * the register entry with its id, else the one a sheet name resolves to as
@@ -495,40 +598,7 @@ export function withSheet(
     };
   }
   const entries = [...register.entries];
-  // Every sheet entry is resolved first: by id, else exactly by a name or `aka`. The rest are
-  // appended unless a first name finds them a register entry. Those appended count as people too:
-  // a first name that also fits one of them, or more than one person, or that another sheet
-  // entry claims, or that an exact match took, is no one's. So a second pass decides the same.
-  const exact = sheet.entries.map((item) => {
-    const at = register.entries.findIndex((entry) => entry.id === item.id);
-    return at !== -1
-      ? at
-      : [item.anchor.name, ...item.aka].reduce(
-          (found, name) => (found === -1 ? exactly(register.entries, name) : found),
-          -1,
-        );
-  });
-  const appended = sheet.entries.filter((_, index) => exact[index] === -1);
-  const found = sheet.entries.map((item, index) => {
-    const at = exact[index] ?? -1;
-    if (at !== -1) return { at, exact: true };
-    const people = [
-      ...register.entries,
-      ...appended
-        .filter((other) => other !== item)
-        .map((other) => ({ ...other, state: emptyCastState(false) })),
-    ];
-    const match = [item.anchor.name, ...item.aka].reduce(
-      (found, name) => (found === -1 ? byFirstName(people, name) : found),
-      -1,
-    );
-    return { at: match < register.entries.length ? match : -1, exact: false };
-  });
-  const claims = (at: number, exact: boolean) =>
-    found.filter((other) => other.at === at && other.exact === exact).length;
-  const targets = found.map(({ at, exact }) =>
-    at === -1 || exact || (claims(at, false) === 1 && claims(at, true) === 0) ? at : -1,
-  );
+  const targets = sheetTargets(sheet.entries, entries);
   for (const [index, item] of sheet.entries.entries()) {
     const at = targets[index] ?? -1;
     const entry = entries[at];

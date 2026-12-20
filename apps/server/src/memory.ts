@@ -14,6 +14,7 @@ import {
   clampOpeningAnswer,
   episodePatchRequestSchema,
   fitChapterMembers,
+  fitMemoryCast,
   MAX_CHAT_BODY_BYTES,
   MacroLimitError,
   MEMORY_LIMITS,
@@ -410,16 +411,28 @@ export function createMemoryApi(deps: MemoryDeps) {
       words: summaryWords(transcript),
       room: notebookChars,
     });
-    const message = rememberMessage({
+    const parts = {
       canon: canon.canon,
       notebook: state.notebook,
       // The story just before the span: the held memories are its newest part.
       previous: previousEpisodes([...recap, ...held], book),
       transcript,
-      ...(request.castContext === undefined ? {} : { castContext: request.castContext }),
       room: notebookChars,
-    });
-    const room = roomFor(call, [instructions, message]);
+    };
+    const castContext = fitMemoryCast(
+      request.castContext ?? [],
+      state.notebook.cast,
+      request.turns.map((turn) => turn.scanText ?? turn.content),
+      names.user,
+      Math.min(2048, Math.floor((call.window - MEMORY_LIMITS.replyReserve) / 8)),
+      (text) => countText(text) * call.ratio,
+    );
+    let message = rememberMessage({ ...parts, castContext });
+    let room = roomFor(call, [instructions, message]);
+    if (room === null && castContext.length > 0) {
+      message = rememberMessage(parts);
+      room = roomFor(call, [instructions, message]);
+    }
     if (room === null) return { ok: false, error: "prompt_too_long" };
 
     // The model phase runs on the attempt's signal, not this request's (attemptOnce).

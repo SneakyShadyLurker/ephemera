@@ -246,6 +246,16 @@ entry for an in-memory bundle piped to `bun - --model <id>`;
 bundling with `write: false` keeps the executable in memory too. Neither entry
 changes saved settings or prompt defaults.
 
+`--comparison cast` pairs the same narrator prompt with and without its
+cast register. It uses the current reminder and the five fixtures with cast
+data, including recall of a named minor who is away. It skips the lorebook
+experiment. The default two repetitions plan 20 calls, all gated by
+`--live`. Each reported loss is a check that passed with the cast and
+failed without it. A completed cast comparison reports `measured` and
+exits successfully even when removing the cast loses facts. Incomplete
+runs still fail. Compare the estimated prompt sizes offline and the
+reported token usage by variant on a live run.
+
 `bun scripts/roleplay/keeper.ts --model <id>` runs the product's cast keeper
 prompt over twenty-seven synthetic fixtures and reads each answer as the product
 does: object repair with the keeper's clamp and schema, then

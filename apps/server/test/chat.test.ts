@@ -6,7 +6,7 @@ import {
 } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { plainPromptPreset } from "../../../packages/core/test-fixtures/preset.ts";
-import { type FakeUpstreamOptions, fakeUpstream } from "./fake-upstream.ts";
+import { catalogEntry, type FakeUpstreamOptions, fakeUpstream } from "./fake-upstream.ts";
 import {
   CLOCK,
   config,
@@ -560,6 +560,116 @@ describe("the chat's cast register", () => {
       content: `[Cast now:\nIlse ${CANARY}; present; mood: wary]`,
     });
     expect(lines.join("\n")).not.toContain(CANARY);
+  });
+
+  it("fits 40 people in 8K and supplies details for a named away minor in preview and send", async () => {
+    const upstream = fakeUpstream({
+      chunks: ["Aye."],
+      catalog: [{ ...catalogEntry(request.model), context_window: 8192 }],
+    });
+    const { app } = testApp({ fetch: upstream.fetch });
+    const entries = Array.from({ length: 40 }, (_, i) => ({
+      ...cast.entries[0],
+      id: crypto.randomUUID(),
+      anchor: {
+        ...cast.entries[0]?.anchor,
+        name: i === 39 ? "Pavel Novak" : `Clerk ${i}`,
+        hair: "dark hair ".repeat(20),
+        eyes: "pale blue eyes",
+      },
+      state: { ...cast.entries[0]?.state, present: i === 0 },
+      continuity: { knowledge: [`knows berth ${i}`, ...Array(7).fill("a story ".repeat(15))] },
+    }));
+    const body = {
+      ...request,
+      cast: { entries },
+      messages: [
+        {
+          role: "assistant",
+          macroEligible: true,
+          content: "Someone arrives.",
+          scanText: "Pavel Novak calls.",
+        },
+        { role: "user", content: "What colour are his eyes?" },
+      ],
+    };
+    const preview = await app.request("/api/chat/preview", postJson(body));
+    const { prompt } = previewResponseSchema.parse(await preview.json());
+    expect(prompt.estimate).toBeLessThanOrEqual(6144);
+    const contents = prompt.messages.map((message) => message.content);
+    const state = contents.find((text) => text.startsWith("[Cast now:"));
+    expect(state).toContain("Pavel Novak details: eyes: pale blue eyes");
+    expect(state).toContain("knows berth 39");
+    expect(state).not.toContain("Pavel Novak; present");
+    expect(state).toContain("Clerk 0; present");
+    expect(state).not.toContain("knows berth 1");
+    await readAll(await app.request("/api/chat", postJson(body)));
+    const sent = upstream.records[0]?.body as { messages: { content: string }[] };
+    expect(sent.messages.map((message) => message.content)).toEqual(contents);
+  });
+
+  it("keeps foreground cast when the latest turn leaves less room than the rendered cast", async () => {
+    const upstream = fakeUpstream({
+      chunks: ["Aye."],
+      catalog: [{ ...catalogEntry(request.model), context_window: 8192 }],
+    });
+    const { app, instances } = testApp({ fetch: upstream.fetch });
+    const promptPresetId = instances
+      .instance(TEST_USER)
+      .stores.presets.prompt.create(plainPromptPreset(), crypto.randomUUID());
+    // The full cast costs less than half its allowance, but the latest turn
+    // leaves room for only part of it. Halving the allowance changes nothing.
+    const entries = Array.from({ length: 7 }, (_, i) => ({
+      ...cast.entries[0],
+      id: crypto.randomUUID(),
+      anchor: {
+        ...cast.entries[0]?.anchor,
+        name: i === 6 ? "Pavel Novak" : `Clerk ${i}`,
+        hair: "dark hair ".repeat(18),
+        eyes: "pale blue eyes",
+      },
+      state: { ...cast.entries[0]?.state, present: i === 0 },
+    }));
+    const content = `${"word ".repeat(5800)}What colour are Pavel Novak's eyes?`;
+    const body = {
+      ...request,
+      promptPresetId,
+      cast: { entries },
+      messages: [{ role: "user", content }],
+    };
+    const preview = await app.request("/api/chat/preview", postJson(body));
+    const { prompt } = previewResponseSchema.parse(await preview.json());
+    expect(prompt.estimate).toBeLessThanOrEqual(6144);
+    const contents = prompt.messages.map((message) => message.content);
+    expect(contents.at(-1)).toBe(content);
+    const state = contents.find((text) => text.startsWith("[Cast now:"));
+    expect(state).toContain("Pavel Novak details: eyes: pale blue eyes");
+    expect(state).toContain("Clerk 0; present");
+    expect(contents.join("\n")).not.toContain("Clerk 5");
+    await readAll(await app.request("/api/chat", postJson(body)));
+    expect(upstream.records).toHaveLength(1);
+    const sent = upstream.records[0]?.body as { messages: { content: string }[] };
+    expect(sent.messages.map((message) => message.content)).toEqual(contents);
+  });
+
+  it("omits optional cast when a single mandatory turn leaves no room", async () => {
+    const upstream = fakeUpstream({
+      catalog: [{ ...catalogEntry(request.model), context_window: 4096 }],
+    });
+    const { app, instances } = testApp({ fetch: upstream.fetch });
+    const promptPresetId = instances
+      .instance(TEST_USER)
+      .stores.presets.prompt.create(plainPromptPreset(), crypto.randomUUID());
+    const input = {
+      ...request,
+      promptPresetId,
+      cast,
+      messages: [{ role: "user", content: "word ".repeat(2990) }],
+    };
+    const result = await app.request("/api/chat/preview", postJson(input));
+    const { prompt } = previewResponseSchema.parse(await result.json());
+    expect(prompt.messages.at(-1)?.content).toContain("word ".repeat(2989));
+    expect(prompt.messages.some((message) => message.source.kind === "castState")).toBe(false);
   });
 
   it("says in the state message when the tab read the register before the newest reply", async () => {

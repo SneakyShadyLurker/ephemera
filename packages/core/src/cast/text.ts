@@ -1,5 +1,5 @@
 import { tagged } from "../prompt/tagged.ts";
-import { effectiveCastAnchor } from "./effective.ts";
+import { effectiveCastAnchor, namedInTurns } from "./effective.ts";
 import {
   CAST_ANCHOR_FIELDS,
   CAST_STATE_FIELDS,
@@ -9,6 +9,8 @@ import {
   type CastRegister,
   type CastState,
   type CastStateField,
+  emptyCastAnchor,
+  emptyCastState,
 } from "./register.ts";
 
 /*
@@ -61,6 +63,13 @@ const anchorLine = ({ anchor, role }: CastEntry): string =>
     ...anchorParts(anchor, role === "minor" ? MINOR_IDENTITY : CAST_ANCHOR_FIELDS),
   ]);
 
+const header =
+  "Every NPC's card or initial baseline, the player excepted and minor figures in brief: preserve these details unless current durable overrides in Cast now take precedence for changed fields.";
+const opening = (behind: boolean) =>
+  behind
+    ? "Cast now, recorded before the latest reply; where the latest turns differ, they win:"
+    : "Cast now:";
+
 /**
  * The `<cast>` source block: one line per entry in register order, present
  * and away alike (an away NPC may return); a principal's whole baseline
@@ -69,19 +78,12 @@ const anchorLine = ({ anchor, role }: CastEntry): string =>
  */
 export function castAnchorsText(register: CastRegister): string {
   if (register.entries.length === 0) return "";
-  return tagged(
-    "cast",
-    [
-      "Every NPC's card or initial baseline, the player excepted and minor figures in brief: preserve these details unless current durable overrides in Cast now take precedence for changed fields.",
-      ...register.entries.map(anchorLine),
-    ].join("\n"),
-  );
+  return tagged("cast", [header, ...register.entries.map(anchorLine)].join("\n"));
 }
 
 /**
  * A present entry's lines: its state in state order, then what the turns
- * established beyond the player's perception, then for a minor the anchor
- * fields `<cast>` leaves out, as they stand now.
+ * established beyond the player's perception.
  */
 function presentLines(entry: CastEntry): string[] {
   const { name } = entry.anchor;
@@ -93,54 +95,160 @@ function presentLines(entry: CastEntry): string[] {
   const hidden = line(
     CAST_STATE_FIELDS.map((field) => labelled(field, entry.hidden?.[field] ?? "")),
   );
-  const details =
-    entry.role === "minor" ? line(anchorParts(effectiveCastAnchor(entry), MINOR_DETAILS)) : "";
+  return [state, ...(hidden === "" ? [] : [`${name} ${HIDDEN_LABEL}: ${hidden}`])];
+}
+
+function detailsOf(entry: CastEntry): string[] {
+  if (entry.role !== "minor") return [];
+  const details = line(anchorParts(effectiveCastAnchor(entry), MINOR_DETAILS));
+  return details === "" ? [] : [`${entry.anchor.name} details: ${details}`];
+}
+
+function continuityLines(entry: CastEntry, named: ReadonlySet<string>): string[] {
+  const effective = effectiveCastAnchor(entry);
+  const overrides = Object.keys(entry.developments ?? {}).map((key) => {
+    const field = key as keyof NonNullable<CastEntry["developments"]>;
+    return `${field}: ${effective[field] || "unknown"}`;
+  });
+  const {
+    voice = "",
+    goals = "",
+    knowledge = [],
+  } = (entry.state.present || named.has(entry.id) ? entry.continuity : undefined) ?? {};
+  const cues = [
+    labelled("voice", voice),
+    labelled("goals", goals),
+    ...knowledge.map((item) => labelled("knowledge", item)),
+  ].filter((cue) => cue !== "");
   return [
-    state,
-    ...(hidden === "" ? [] : [`${name} ${HIDDEN_LABEL}: ${hidden}`]),
-    ...(details === "" ? [] : [`${name} details: ${details}`]),
+    ...(overrides.length === 0
+      ? []
+      : [`${effective.name} current durable overrides: ${overrides.join("; ")}`]),
+    ...(cues.length === 0 ? [] : [`${effective.name} continuity: ${cues.join("; ")}`]),
   ];
 }
 
 /**
  * The `Cast now` message the narrator reads at depth 1: every entry's
- * durable overrides and continuity cues (each knowledge item a pair of its
- * own), a state line per present entry (with what is hidden from the player
- * and a present minor's remaining details), then the away ones by name.
+ * durable overrides, cues and minor details for present or recently named
+ * people, scene state for present people only, then the away ones by name.
  * "" for an empty register. `behind` says the register was read before the
  * newest reply: the opening line then puts the latest turns first.
  */
-export function castStateText(register: CastRegister, behind = false): string {
+export function castStateText(
+  register: CastRegister,
+  behind = false,
+  named = new Set<string>(),
+): string {
   if (register.entries.length === 0) return "";
   const present = register.entries.filter((entry) => entry.state.present);
   const away = register.entries.filter((entry) => !entry.state.present);
   const lines = [
-    ...register.entries.flatMap((entry) => {
-      const effective = effectiveCastAnchor(entry);
-      const overrides = Object.keys(entry.developments ?? {}).map((key) => {
-        const field = key as keyof NonNullable<CastEntry["developments"]>;
-        return `${field}: ${effective[field] || "unknown"}`;
-      });
-      const { voice = "", goals = "", knowledge = [] } = entry.continuity ?? {};
-      const cues = [
-        labelled("voice", voice),
-        labelled("goals", goals),
-        ...knowledge.map((item) => labelled("knowledge", item)),
-      ].filter((cue) => cue !== "");
-      return [
-        ...(overrides.length === 0
-          ? []
-          : [`${effective.name} current durable overrides: ${overrides.join("; ")}`]),
-        ...(cues.length === 0 ? [] : [`${effective.name} continuity: ${cues.join("; ")}`]),
-      ];
-    }),
-    ...present.flatMap(presentLines),
+    ...register.entries.flatMap((entry) => continuityLines(entry, named)),
+    ...present.flatMap((entry) => [...presentLines(entry), ...detailsOf(entry)]),
+    ...away.flatMap((entry) => (named.has(entry.id) ? detailsOf(entry) : [])),
     ...(away.length === 0 ? [] : [`Away: ${away.map((entry) => entry.anchor.name).join(", ")}`]),
   ];
-  const opening = behind
-    ? "Cast now, recorded before the latest reply; where the latest turns differ, they win:"
-    : "Cast now:";
-  return `[${opening}\n${lines.join("\n")}]`;
+  return `[${opening(behind)}\n${lines.join("\n")}]`;
+}
+
+/** Request-only selection. Keep register order in the prefix even when priority changes. */
+export function narratorCast(
+  register: CastRegister,
+  shown: readonly string[],
+  player: string,
+  behind: boolean,
+  budget?: { limit: number; count: (text: string) => number },
+): { anchors: string; state: string; tokens?: number } {
+  const { entries } = register;
+  const latest = namedInTurns(entries, shown.slice(-1), player);
+  const mentions = new Set([...latest, ...namedInTurns(entries, shown.slice(0, -1), player)]);
+  const requested = new Set(entries.filter((_, at) => latest.has(at)));
+  const named = new Set(entries.filter((_, at) => mentions.has(at)).map((entry) => entry.id));
+  const render = (selected: CastRegister) => ({
+    anchors: castAnchorsText(selected),
+    state: castStateText(selected, behind, named),
+  });
+  if (budget === undefined || entries.length === 0) return render(register);
+  const { count, limit } = budget;
+  // Charge the shared wrappers once, then each row once. The final prompt
+  // fit additionally counts message framing, preset templates and joins.
+  const overhead = count(tagged("cast", header)) + count(`[${opening(behind)}\nAway: ]`);
+  let room = limit - overhead;
+  const priority = (entry: CastEntry) =>
+    requested.has(entry)
+      ? 4
+      : entry.state.present
+        ? 3
+        : named.has(entry.id)
+          ? 2
+          : entry.role === "principal" || entry.developments
+            ? 1
+            : 0;
+  const ranked = entries.toSorted(
+    (a, b) => priority(b) - priority(a) || (b.seen ?? 0) - (a.seen ?? 0),
+  );
+  const selected = new Map<CastEntry, CastEntry>();
+  const admit = (entry: CastEntry, candidate: CastEntry) => {
+    const tokens =
+      count(`${anchorLine(candidate)}\n`) +
+      count(
+        [
+          ...continuityLines(candidate, named),
+          ...(candidate.state.present ? presentLines(candidate) : [candidate.anchor.name]),
+          ...(candidate.state.present || named.has(candidate.id) ? detailsOf(candidate) : []),
+          "",
+        ].join("\n"),
+      );
+    if (tokens > room) return false;
+    room -= tokens;
+    selected.set(entry, candidate);
+    return true;
+  };
+  for (const entry of ranked) {
+    if (room <= 0) break;
+    if (admit(entry, entry) || priority(entry) < 2) continue;
+    const { continuity: _cues, ...withoutCues } = entry;
+    if (entry.continuity && admit(entry, withoutCues)) continue;
+    // Keep an oversized foreground identity, without stale baselines or a
+    // partial quote. Avoid presenting an away person's last scene as current.
+    const anchor = effectiveCastAnchor(entry);
+    const { age, hair, eyes, build } = anchor;
+    const compact = {
+      id: entry.id,
+      role: entry.role,
+      aka: [],
+      anchor: { ...emptyCastAnchor(anchor.name, anchor.gender), age, hair, eyes, build },
+      state: emptyCastState(entry.state.present),
+    };
+    if (entry.state.present && admit(entry, { ...compact, state: entry.state })) continue;
+    if (!admit(entry, compact))
+      admit(entry, { ...compact, anchor: emptyCastAnchor(anchor.name, anchor.gender) });
+  }
+  const measure = (rows: ReadonlyMap<CastEntry, CastEntry>) => {
+    const output = render({ entries: entries.flatMap((entry) => rows.get(entry) ?? []) });
+    const tokens = rows.size === 0 ? 0 : count(output.anchors) + count(output.state);
+    return { ...output, tokens };
+  };
+  const full = measure(selected);
+  if (full.tokens <= limit) return full;
+  // Joins can cost more than the per-row estimates. Find the longest
+  // fitting priority prefix, still rendering it in register order.
+  const rankedRows = [...selected];
+  let low = 0;
+  let high = rankedRows.length;
+  let best = { anchors: "", state: "", tokens: 0 };
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = measure(new Map(rankedRows.slice(0, mid)));
+    if (candidate.tokens <= limit) {
+      best = candidate;
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  return best;
 }
 
 /** The anchor fields a scene picture shows: the looks. */

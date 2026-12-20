@@ -14,6 +14,16 @@ const read = async (app: ReturnType<typeof setup>["app"]) => {
   return settingsResponseSchema.parse(await response.json()).settings.comfyuiWorkflow;
 };
 
+it("defaults to every reply and persists each automatic cast frequency", async () => {
+  const { app, stores } = setup();
+  expect(stores.settings.get().castFrequency).toBe("every");
+  for (const castFrequency of ["paired", "off", "every"]) {
+    const response = await app.request("/api/settings", requestJson("PATCH", { castFrequency }));
+    expect(response.status).toBe(200);
+    expect(stores.settings.get().castFrequency).toBe(castFrequency);
+  }
+});
+
 describe("the settings' workflow", () => {
   it("saves a user's workflow that exists and refuses one that does not", async () => {
     const { app, stores } = setup();

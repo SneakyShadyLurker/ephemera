@@ -206,7 +206,7 @@ const JOINER = "[-\\u2010\\u2011]";
  * is a name, never a detail.
  */
 export function namedInTurns(
-  entries: readonly Pick<CastEntry, "anchor" | "aka">[],
+  entries: readonly { anchor: Pick<CastAnchor, "name">; aka?: readonly string[] }[],
   shown: readonly string[],
   player: string | null,
 ): Set<number> {
@@ -222,24 +222,26 @@ export function namedInTurns(
     );
     return texts.some((text) => pattern.test(text));
   };
-  const words = (name: string) => castKey(name).split(" ");
-  const playerWords = player === null ? [] : words(player);
-  const taken = (form: string, at: number): boolean => {
-    const key = castKey(form);
-    return (
-      playerWords.includes(key) ||
-      entries.some(
-        (other, index) =>
-          index !== at &&
-          [other.anchor.name, ...other.aka].some((name) => words(name).includes(key)),
-      )
-    );
+  // A full alias or name part is usable only for its sole owner. The
+  // player and ambiguous forms share a sentinel that matches no entry.
+  const owners = new Map<string, number>();
+  const claim = (name: string, at: number) => {
+    const form = castKey(name);
+    for (const key of [form, ...form.split(" ")]) {
+      owners.set(key, (owners.get(key) ?? at) === at ? at : -1);
+    }
   };
+  if (player !== null) claim(player, -1);
+  for (const [at, entry] of entries.entries()) {
+    claim(entry.anchor.name, at);
+    for (const alias of entry.aka ?? []) claim(alias, at);
+  }
   for (const [at, entry] of entries.entries()) {
     const first = givenName(entry.anchor.name);
     if (
-      [entry.anchor.name, ...entry.aka].some(written) ||
-      (first !== null && !taken(first, at) && written(first))
+      written(entry.anchor.name) ||
+      entry.aka?.some((alias) => owners.get(castKey(alias)) === at && written(alias)) ||
+      (first !== null && owners.get(castKey(first)) === at && written(first))
     )
       named.add(at);
   }

@@ -325,6 +325,7 @@ export const chatStore = createChatStore(
         const settings = currentSettings();
         return {
           model: castModelOf(settings),
+          frequency: settings.castFrequency,
           reasoning: castReasoningOf(settings),
           windowKnown: castWindowKnown(settings),
         };
@@ -449,6 +450,7 @@ function followSelection(): () => void {
     const before = settings;
     settings = currentSettings();
     if (settings === before) return;
+    if (before.castFrequency !== settings.castFrequency) chatStore.getState().syncCastFrequency();
     if (sameSubject(before, settings) && sameReads(before, settings, settings.model)) return;
     chatStore.getState().schedulePreview();
     if (settings.model !== null && before.model !== settings.model) resumeIfReady();
