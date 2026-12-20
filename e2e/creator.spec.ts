@@ -1696,7 +1696,7 @@ test("Stop ends New art at once, keeps the portraits and the choice, and returns
     const newArt = page.getByRole("button", { name: "New art" });
     await newArt.click();
     await expect(
-      page.getByRole("status").filter({ hasText: "Writing the image prompt" }),
+      page.getByRole("status").filter({ hasText: "Preparing the art request" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Stop" }).click();
     await expect(newArt).toBeEnabled();
@@ -1745,7 +1745,7 @@ test("new art arriving while the portrait is open replaces it in the viewer", as
   const newArt = page.getByRole("button", { name: "New art" });
   await newArt.click();
   await expect(
-    page.getByRole("status").filter({ hasText: "Writing the image prompt" }),
+    page.getByRole("status").filter({ hasText: "Preparing the art request" }),
   ).toBeVisible();
   await expect(newArt).toBeDisabled();
   const label = `Portrait of ${name}, option 1 of 4`;

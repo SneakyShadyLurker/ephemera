@@ -53,6 +53,7 @@ export interface RecoveryTiming {
   admissionMs: number;
   /** How long a run waits for a worker that is starting up or briefly unreachable. */
   startingMs: number;
+  /** One lease or prompt submission, including the response body. */
   acknowledgementMs: number;
   /** The pause between status reads, and between handshakes while the worker starts. */
   statusPollMs: number;
@@ -812,7 +813,8 @@ export function createComfyui(deps: ComfyuiDeps) {
         if (size > MAX_BATCH_BYTES) throw new ComfyuiError("oversized");
         yield event;
       }
-      await released;
+      // Only a following picture needs the slot. The final release stays tracked by settled().
+      if (index + 1 < input.count) await released;
     }
   }
 
@@ -905,14 +907,19 @@ export function createComfyui(deps: ComfyuiDeps) {
           AbortSignal.timeout(recoveryTiming.admissionMs),
         ]);
         let waiting = false;
+        let attempt: AbortSignal | undefined;
         /** The waiting-list place last said; undefined when the worker does not say it. */
         let position: number | undefined;
         try {
           for (;;) {
             admission.throwIfAborted();
+            attempt = AbortSignal.any([
+              admission,
+              AbortSignal.timeout(recoveryTiming.acknowledgementMs),
+            ]);
             // An unanswered POST might have created a lease. Only definite busy permits another POST.
             leaseMayExist = true;
-            const response = await call(baseUrl, `/atelier/v1/jobs/${promptId}`, admission, {
+            const response = await call(baseUrl, `/atelier/v1/jobs/${promptId}`, attempt, {
               method: "POST",
               body: { previews: false, imageOutputs: true, executionTimeoutSeconds },
             });
@@ -921,9 +928,10 @@ export function createComfyui(deps: ComfyuiDeps) {
               const retryAfter = response.headers.get("Retry-After");
               const busy = z
                 .strictObject({ error: z.literal("worker_busy") })
-                .safeParse(await readJson(response, MAX_SMALL_BYTES, admission));
+                .safeParse(await readJson(response, MAX_SMALL_BYTES, attempt));
               if (!busy.success) throw new ComfyuiError("not_ready");
               leaseMayExist = false;
+              attempt = undefined;
               const place = queuePosition(response.headers.get("Atelier-Queue-Position"));
               if (!waiting || place !== position)
                 yield {
@@ -945,15 +953,15 @@ export function createComfyui(deps: ComfyuiDeps) {
               continue;
             }
             const lease = leaseSchema.safeParse(
-              await readJson(await ok(response), MAX_SMALL_BYTES, admission),
+              await readJson(await ok(response), MAX_SMALL_BYTES, attempt),
             );
             if (!lease.success) throw new ComfyuiError("not_ready");
             break;
           }
         } catch (error) {
-          // Busy throughout: the worker stayed occupied with other jobs. A first POST that never answered keeps the deadline's code.
-          if (!signal.aborted && admission.aborted)
-            throw new ComfyuiError("not_ready", waiting ? "comfyui_busy" : "timeout");
+          // A previous busy reply says nothing about a new POST whose answer never arrived.
+          if (!signal.aborted && (admission.aborted || attempt?.aborted))
+            throw new ComfyuiError("not_ready", waiting && !attempt ? "comfyui_busy" : "timeout");
           throw error;
         }
       }

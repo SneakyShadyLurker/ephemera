@@ -125,6 +125,12 @@ export function artProgress(art: ArtRun | null, noun: ArtNoun = "portraits"): Ar
         line: "pending",
         quiet: { text: "ComfyUI is slow to answer.", after: 10_000 },
       };
+    case "preparing":
+      return {
+        label: "Preparing the art request",
+        line: "pending",
+        quiet: { text: "The request is taking a while to start.", after: 15_000 },
+      };
     case "prompt":
       // Written: the server hands it to ComfyUI.
       return value < max

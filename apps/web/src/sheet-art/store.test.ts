@@ -1,5 +1,7 @@
 import { type ArtStreamEvent, type ModelInfo, savedCardArtSource } from "@ephemera/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { queryClient } from "../app/query.ts";
+import { artSessionDeps } from "../creator/art-session-deps.ts";
 import type { StreamArt } from "../creator/art-slice.ts";
 import type { PortraitResult } from "../portraits/queries.ts";
 import { SignedOut } from "../signin/signin.ts";
@@ -131,6 +133,84 @@ async function paint(context: ReturnType<typeof setup>) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("New art preparation in a hidden tab", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", { visibilityState: "hidden", documentElement: { dataset: {} } });
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function start() {
+    const art = controlled<ArtStreamEvent>();
+    const store = createSheetArtStore({
+      ...artSessionDeps,
+      savedModel: () => "vision",
+      imagePromptModel: () => null,
+      workflow: () => "h3-image",
+      streamArt: art.open,
+      reworkLocked: () => false,
+      writing: () => {},
+    });
+    store.getState().open(bind().binding);
+    store.getState().requestArt();
+    return { store, art };
+  }
+
+  it("retries both GETs without focus and waits for server progress before saying Writing", async () => {
+    let checks = 0;
+    let lists = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      if (String(input).includes("/art/status")) {
+        if (++checks > 1) return Response.json({ state: "ready" });
+      } else if (String(input).endsWith("/models") && ++lists > 1) {
+        return Response.json({ models: [MODELS.vision] });
+      }
+      return new Response(null, { status: 503 });
+    });
+    const { store, art } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().art).toMatchObject({ phase: "status" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(store.getState().art).toMatchObject({ phase: "preparing" });
+    expect(art.calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(art.calls).toHaveLength(1);
+    expect(art.calls[0]?.request).toMatchObject({ reference: { characterId: ID } });
+    expect(store.getState().art).toMatchObject({ phase: "preparing" });
+    art.push({ type: "progress", phase: "prompt", value: 0, max: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().art).toMatchObject({ phase: "prompt" });
+    art.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    store.getState().requestArt();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(art.calls).toHaveLength(2);
+    expect(checks).toBe(3);
+    expect(lists).toBe(2);
+    art.finish();
+  });
+
+  it.each([true, false])(
+    "limits readiness to one retry unless stopped (stop: %s)",
+    async (stop) => {
+      const read = vi.fn(async () => new Response(null, { status: 503 }));
+      vi.stubGlobal("fetch", read);
+      const { store, art } = start();
+      await vi.advanceTimersByTimeAsync(0);
+      if (stop) store.getState().stopArt();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(read).toHaveBeenCalledTimes(stop ? 1 : 2);
+      expect(store.getState().art?.status).toBe(stop ? "stopped" : "skipped");
+      expect(art.calls).toHaveLength(0);
+    },
+  );
 });
 
 describe("the sheet-art store", () => {

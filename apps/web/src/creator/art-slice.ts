@@ -8,7 +8,9 @@ import {
   type CreatorErrorCode,
   type CreatorKind,
   DEFAULT_SETTINGS,
+  effortFor,
   imagePromptModelOf,
+  type ModelInfo,
   type ReasoningEffort,
 } from "@ephemera/core";
 import type { StoreApi } from "zustand/vanilla";
@@ -34,6 +36,7 @@ export type StreamArt = (
  */
 export type ArtPhase =
   | "status"
+  | "preparing"
   | Extract<ArtStreamEvent, { type: "progress" }>["phase"]
   | "receiving";
 
@@ -122,23 +125,19 @@ export interface ArtSliceState {
 export interface ArtSliceDeps {
   streamArt: StreamArt;
   /** The portrait status when a run starts; art is asked for only when it is ready. */
-  artStatus: (workflow: string) => Promise<CreatorArtStatus>;
+  artStatus: (workflow: string, signal: AbortSignal) => Promise<CreatorArtStatus>;
   /** The workflow this tab shows, read when art starts; the default without one. */
   workflow?: () => string;
   /** Settings' image prompt model, read when art starts; none without this (`imagePromptModelOf`). */
   imagePromptModel?: () => string | null;
-  /** The effort the image prompt's `model` takes for the chosen `reasoning`; that one without this. */
-  artEffort?: (model: string, reasoning: ReasoningEffort) => Promise<ReasoningEffort>;
+  /** One catalog entry for both effort and portrait support. A sign-in refusal waits for renewal. */
+  modelInfo?: (model: string, signal: AbortSignal) => Promise<ModelInfo | undefined>;
   /** False while the Authelia session is gone. */
   signedIn?: () => boolean;
   /** The host's subject when New art is pressed; null refuses the run silently (nothing bound). */
   subject: () => ArtSubject | null;
-  /**
-   * Asynchronous preparation after the effort is narrowed and before the
-   * request: the sheet decides the reference here. A sign-in refusal waits,
-   * another throw fails the run as `stream`.
-   */
-  reference?: (model: string) => Promise<{ characterId: string } | undefined>;
+  /** The sheet decides whether to send its current portrait to the prompt model. */
+  reference?: (info: ModelInfo | undefined) => { characterId: string } | undefined;
   /** The host forbids art now (the creator while Keep saves; the sheet while held). */
   locked: () => boolean;
   /** Every in-flight controller, so the host's drop aborts it; returns its release. */
@@ -268,7 +267,7 @@ export function createArtSlice(
       const direction = get().artDirection.trim();
       const composition = get().artComposition;
       const look = get().artLook;
-      const status = await deps.artStatus(workflow).catch((error: unknown) => {
+      const status = await deps.artStatus(workflow, controller.signal).catch((error: unknown) => {
         if (error instanceof SignedOut) throw error;
         return undefined;
       });
@@ -277,12 +276,12 @@ export function createArtSlice(
         set({ art: { status: "skipped", reason: status?.state ?? "unknown" } });
         return;
       }
-      // ComfyUI answered; the server writes the image prompt first.
-      progress("prompt", 0, 1);
-      const reasoning = (await deps.artEffort?.(model, chosen)) ?? chosen;
+      // Only the server knows when the model starts writing.
+      progress("preparing", 0, 1);
+      const info = await deps.modelInfo?.(model, controller.signal);
       if (!current()) return;
-      const reference = await deps.reference?.(model);
-      if (!current()) return;
+      const reasoning = effortFor(info, chosen);
+      const reference = deps.reference?.(info);
       if (affinity?.epoch !== epoch) affinity = { epoch, key: crypto.randomUUID() };
       const events = await deps.streamArt(
         {
