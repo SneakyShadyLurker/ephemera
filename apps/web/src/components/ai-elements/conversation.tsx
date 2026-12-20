@@ -49,7 +49,13 @@ export function useConversationReading() {
  * even a slight one, and Latest or a send sets it again. The context's `isAtBottom` is no lock:
  * it also holds a little way up, near the bottom.
  */
-function KeepTail({ escaped }: { escaped: RefObject<boolean> }) {
+function KeepTail({
+  escaped,
+  restoredTop,
+}: {
+  escaped: RefObject<boolean>;
+  restoredTop: RefObject<number | undefined>;
+}) {
   const { scrollRef, contentRef, state, scrollToBottom, stopScroll } = useStickToBottomContext();
   const { movement, restoringFocus, restoreScrollTop } = useConversationReading();
   useLayoutEffect(() => {
@@ -72,6 +78,7 @@ function KeepTail({ escaped }: { escaped: RefObject<boolean> }) {
     // a pending follow frame or a simultaneous viewport shrink can overwrite an upward scroll.
     const onScroll = (event: Event) => {
       if (event.target !== scroller) return;
+      restoredTop.current = undefined;
       const top = scroller.scrollTop;
       const end = scroller.scrollHeight - scroller.clientHeight;
       // A late library write may leave its target one pixel short after our
@@ -191,8 +198,19 @@ function KeepTail({ escaped }: { escaped: RefObject<boolean> }) {
       // A negative content resize can make the library re-lock an escaped view.
       // Reconcile that callback before its next animation frame, using the same
       // stop API as user escape. Only Latest/send explicitly release this intent.
-      if (escaped.current) stopScroll();
-      else if (state.isAtBottom) {
+      if (escaped.current) {
+        stopScroll();
+        // The library also clamps a manual return to its one-pixel-short
+        // target. Correct that write before paint, without rejoining or
+        // moving a reader who scrolled up or restored an Undo bookmark.
+        const top = scroller.scrollTop;
+        if (
+          top === state.ignoreScrollToTop &&
+          top !== restoredTop.current &&
+          Math.abs(top - state.targetScrollTop) <= 0.5
+        )
+          restoreScrollTop(scroller.scrollHeight - scroller.clientHeight);
+      } else if (state.isAtBottom) {
         // The library's target is one pixel short. Our Latest affordance reflects
         // the physical end, so a following view takes that final pixel as well.
         const end = scroller.scrollHeight - scroller.clientHeight;
@@ -239,6 +257,7 @@ function KeepTail({ escaped }: { escaped: RefObject<boolean> }) {
     scrollToBottom,
     stopScroll,
     escaped,
+    restoredTop,
     movement,
     restoringFocus,
     restoreScrollTop,
@@ -260,6 +279,7 @@ export const Conversation = ({
   // Intent belongs to this scroll owner alone. The library may reset its public
   // escaped state on shrink; this ref lets KeepTail reconcile that known case.
   const escaped = useRef(false);
+  const restoredTop = useRef<number | undefined>(undefined);
   const movement = useRef(0);
   const rejoin = useRef({ version: 0, movement: 0 });
   const restoringFocus = useRef(false);
@@ -274,6 +294,7 @@ export const Conversation = ({
   }, [scrollRef]);
   const restoreScrollTop = useCallback((top: number) => {
     live.current.scrollTop = top;
+    restoredTop.current = live.current.scrollTop;
   }, []);
   const restoreTail = useCallback(() => {
     // Undo preserves the chosen intent; it is not another owner rejoin.
@@ -341,7 +362,7 @@ export const Conversation = ({
       {(context) => (
         <ConversationReading value={readingValue}>
           {typeof children === "function" ? children(context) : children}
-          <KeepTail escaped={escaped} />
+          <KeepTail escaped={escaped} restoredTop={restoredTop} />
         </ConversationReading>
       )}
     </StickToBottom>

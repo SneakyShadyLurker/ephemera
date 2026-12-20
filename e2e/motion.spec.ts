@@ -799,8 +799,37 @@ for (const width of [390, 1440]) {
         await expect(latest).toBeVisible();
         await ordering.evaluate((trace) => trace.mark("one-pixel-escape"));
         await view.evaluate((node) => {
+          // Force a content resize in the same frame as the manual return
+          // instead of depending on when the last Markdown layout finishes.
+          const turn = node.querySelector<HTMLElement>('[data-role="user"]');
+          if (!turn) throw new Error("Missing user turn");
+          turn.style.marginBottom = "1rem";
           node.scrollTop = node.scrollHeight - node.clientHeight;
         });
+        await expect(latest).toBeHidden();
+        await expect
+          .poll(() =>
+            view.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop),
+          )
+          .toBe(0);
+        // Shrink after scroll events for this frame have run. The resize
+        // observer sees the new end before the next scroll event does.
+        const shrink = await view.evaluate(async (node) => {
+          const turn = node.querySelector<HTMLElement>('[data-role="user"]');
+          if (!turn) throw new Error("Missing user turn");
+          const before = node.scrollHeight;
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              turn.style.marginBottom = "";
+              requestAnimationFrame(() => resolve());
+            });
+          });
+          return {
+            shorter: node.scrollHeight < before,
+            gap: node.scrollHeight - node.clientHeight - node.scrollTop,
+          };
+        });
+        expect(shrink).toEqual({ shorter: true, gap: 0 });
         await expect(latest).toBeHidden();
         const kept = await view.evaluate((node) => node.scrollTop);
         await page.setViewportSize({ width, height: 480 });
