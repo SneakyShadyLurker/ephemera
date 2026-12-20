@@ -61,7 +61,12 @@ function trimPoint(state: ChatState): { before: string; count: number } | null {
 export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement | null> }) {
   // Ids only, so a streaming turn re-renders itself, not the thread.
   const ids = useChat(useShallow(messageIds));
-  const generating = useChat((state) => state.generating);
+  const generationMode = useChat((state) => state.generationMode);
+  // Retries also generate a reply. Only Send appends a pair, and unfolding
+  // history during a retry mounts existing turns without changing this count.
+  const [beforeReply, setBeforeReply] = useState(ids.length);
+  if (generationMode !== "reply" && beforeReply !== ids.length) setBeforeReply(ids.length);
+  const sending = generationMode === "reply" && ids.length === beforeReply + 2;
   // Where the tombstone goes: at the deleted messages' place, or after the reply an alternate left.
   const deletedAt = useChat((state) =>
     state.deleted === null
@@ -104,7 +109,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
 
   return (
     // Busy while a reply streams, so screen readers announce it once complete, not per fragment.
-    <Conversation aria-label="Story" aria-busy={generating}>
+    <Conversation aria-label="Story" aria-busy={generationMode !== null}>
       <DeletionView>
         <FollowWriting />
         <ConversationContent
@@ -136,6 +141,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
                             id={id}
                             index={index}
                             enter={settled}
+                            sending={sending && index >= beforeReply}
                             last={index === ids.length - 1}
                             folded={index < horizon}
                             locked={index < locked}

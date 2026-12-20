@@ -3010,6 +3010,105 @@ function rowOffsets(page: Page) {
   );
 }
 
+for (const reducedMotion of ["no-preference", "reduce"] as const) {
+  test(`Send lifts the line and opens the reply only once (${reducedMotion})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion });
+    await openChat(page, "mock-fast");
+    // Listen before Enter so even a fast answer cannot race a locator for the new turns.
+    const motion = await page.evaluateHandle(() => {
+      const trace = { started: [] as string[], lift: 0 };
+      document.addEventListener("transitionrun", (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.matches('[data-message][data-role="user"]')) {
+          trace.started.push(`line:${event.propertyName}`);
+          if (event.propertyName !== "translate") return;
+          const lift = target
+            .getAnimations()
+            .find(
+              (animation) =>
+                animation instanceof CSSTransition && animation.transitionProperty === "translate",
+            )?.effect;
+          if (lift instanceof KeyframeEffect) {
+            const start = String(lift.getKeyframes()[0]?.translate);
+            trace.lift = Number.parseFloat(start.split(" ")[1] ?? "");
+          }
+        } else if (target.matches("[data-nameplate-line]")) {
+          trace.started.push(`rule:${event.propertyName}`);
+        }
+      });
+      return trace;
+    });
+    const expected =
+      reducedMotion === "reduce"
+        ? ["line:opacity"]
+        : ["line:opacity", "line:translate", "rule:transform"];
+    const recorded = () => motion.evaluate(({ started }) => started.toSorted());
+    await send(page, canary("in"));
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+    await expect.poll(recorded).toEqual(expected);
+    if (reducedMotion === "no-preference") {
+      expect(await motion.evaluate(({ lift }) => lift)).toBeGreaterThan(4);
+    }
+    await expect(messages(page).first()).toHaveCSS("translate", "none");
+    await expect(lastReply(page).locator("[data-nameplate-line]")).toHaveCSS("transform", "none");
+
+    await replyActions(page).getByRole("button", { name: "New reply" }).click();
+    await expect(replyCounter(page)).toContainText("2 / 2");
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+    expect(await recorded()).toEqual(expected);
+    await motion.dispose();
+  });
+}
+
+test("phone Send opens the line beside a stationary star and a readable reply", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const characterId = await createCharacterViaApi(request, "Mara", { firstMessage: "Welcome." });
+  await patchSettings(request, { characterId, model: "mock-slow" });
+  await page.goto("/");
+  await expect(page.locator("[data-greeting]")).toBeVisible();
+  const motion = await page.evaluateHandle(() => {
+    const openings: { opacity: string; transform: string; star: string; right: number }[] = [];
+    document.addEventListener("transitionrun", (event) => {
+      const line = event.target;
+      if (!(line instanceof Element) || !line.matches("[data-nameplate-line]")) return;
+      if (event.propertyName !== "transform") return;
+      const rule = line.closest("[data-nameplate-rule]");
+      const reply = line.closest('[data-message][data-role="assistant"]');
+      if (!rule || !reply) return;
+      openings.push({
+        opacity: getComputedStyle(reply).opacity,
+        transform: getComputedStyle(rule).transform,
+        star: getComputedStyle(rule, "::before").clipPath,
+        right: rule.getBoundingClientRect().right,
+      });
+    });
+    return openings;
+  });
+  await page.getByLabel("Message", { exact: true }).fill("Hello.");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(lastReply(page)).toContainText("Reply:");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  await expect(lastReply(page).locator("[data-prose]")).toBeInViewport();
+  // Enter during generation keeps the draft without starting another turn.
+  await send(page, "Next time.");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("Next time.");
+  await expect(messages(page)).toHaveCount(3);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "stopped");
+  const right = await lastReply(page).evaluate((reply) => reply.getBoundingClientRect().right);
+  const rule = lastReply(page).locator("[data-nameplate-rule]");
+  expect(await rule.evaluate((node) => node.getBoundingClientRect().right)).toBeCloseTo(right, 0);
+  expect(await motion.jsonValue()).toEqual([
+    { opacity: "1", transform: "none", star: expect.stringMatching(/^polygon\(/), right },
+  ]);
+  await motion.dispose();
+});
+
 test("New reply removes the outgoing alternate under normal motion, including repeated fast replies", async ({
   page,
 }) => {

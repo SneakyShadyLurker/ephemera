@@ -180,11 +180,11 @@ function MoreMenu({
 
 /**
  * Kept out of sight while anything is written (the thread is busy) and on the
- * last reply, whose own row has them, in CSS alone: a streaming reply then
- * changes nothing in the turns before it.
+ * last reply, whose own row has them. Its reserved row also hides More
+ * from layout so the phone hairline keeps its full width as writing ends.
  */
 const QUIET_WHEN =
-  "[[aria-busy=true]_&]:invisible [li:has(+li[data-reply-actions])_&]:hidden [li:has([data-reply-actions])_&]:hidden";
+  "[[aria-busy=true]_&]:invisible [li:has(+li[data-reply-actions])_&]:hidden [li:has([data-reply-actions],[data-reply-actions-reserved])_&]:hidden";
 
 /**
  * A turn's one More button. Tablet and desktop: just outside the story's
