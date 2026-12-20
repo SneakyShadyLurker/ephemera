@@ -21,6 +21,21 @@ const BOXED: Readonly<Partial<Record<ArtFamily, readonly BoxedCover[]>>> = {
   moss: ["group", "diptych", "poster"],
 };
 
+/** A profiled MOSS text graph accepts direct layouts for separated group scenes too. */
+export function artLayout(
+  workflow: { family: ArtFamily; mossProfile?: string | undefined },
+  kind: CreatorKind,
+  surface: "cover" | "scene",
+  composition?: CreatorArtComposition,
+): BoxedCover | null {
+  return surface === "scene" &&
+    workflow.family === "moss" &&
+    workflow.mossProfile &&
+    kind === "group"
+    ? "group"
+    : boxedCover(workflow.family, kind, composition, surface);
+}
+
 /** The boxed cover a picture is, or null for a picture whose positions stay in prose. */
 export function boxedCover(
   family: ArtFamily,

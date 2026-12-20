@@ -277,11 +277,12 @@ and in server memory for one request.
   `SCENE_REFERENCE_NOTE`: the portrait wins on looks over the notes, except
   a non-human's kind and its traits, which the notes keep since a cover
   shows them as a human, and a change the excerpt makes wins over
-  both. A Scenario card sends none. One `generateText`
-  call with `SCENE_METAPROMPTS[model][kind]` for the workflow's image model
-  writes the image prompt (the scene request carries no look: the
-  metaprompt picks the capture from the catalogue by the era the notes and
-  the excerpt give, the selfie only when the excerpt has one), and the ComfyUI client paints one picture
+  both. A Scenario card sends none. The server calls `generateText`
+  with `SCENE_METAPROMPTS[model][kind]` or the profiled MOSS group variant.
+  A malformed structured answer can trigger one repair. The scene
+  request carries no look. The writer picks the capture from the catalogue
+  for the era the notes and excerpt give, choosing a selfie only when the
+  excerpt includes one. The ComfyUI client paints one picture
   (`count: 1`), with the portrait's top third as the default reference crop
   where a reference graph runs (below). The stream is the art route's framed format with
   one image at index 0, under the same deadline and body bound. The log
@@ -327,8 +328,8 @@ and in server memory for one request.
   replaced or deleted graph is never served stale. For bundled files in
   `comfyui/workflows/`, a file's basename supplies its id and default
   display name, and the `user-` prefix is reserved. Optional top-level
-  `ephemera` metadata (`{ family?, name? }`) overrides family or name and
-  is stripped from the graph. Otherwise the first hyphen-separated word
+  `ephemera` metadata can override `family` and `name`. The loader strips
+  the metadata before dispatch. Otherwise the first hyphen-separated word
   selects `moss`, `h3` or `ideogram`. Other prefixes use General and are
   reported at startup (`startup.workflows` with the file name). The
   registry admits at most 64 server workflows.
@@ -394,6 +395,12 @@ and in server memory for one request.
   it `missing`, so portrait and scene consumers skip generation before
   sending the image prompt. A graph that requests `ideogram4` also needs
   a `CLIPLoader` that lists that mode.
+  Server MOSS text workflows that feed `{{prompt}}` directly to a single
+  `CLIPTextEncode` can set two more fields under `ephemera`. The
+  `mossTrigger` prefix (up to 128 characters, including punctuation
+  and spacing) goes on the positive prose or inside the layout's
+  `summary.caption`. The `mossProfile` hint (`phone`, `film`, `snapshot`,
+  `detail` or `amateur`) yields to the requested look, action and lighting.
   On a group cover, a Subject diptych and a Scenario poster, MOSS Image
   takes a layout prompt: a summary of the picture, and an item with a box
   for each person and for the poster's title. The writer answers in JSON
@@ -408,7 +415,16 @@ and in server memory for one request.
   summary, and only a poster's title is boxed. A stray key in the answer
   is ignored; an answer that breaks the slot rules, or that writes a box
   of its own, stops before submission.
-  Every other MOSS Image picture keeps its prose prompt.
+  A profiled graph also accepts a layout for a group scene. The writer
+  assigns slots to clearly separated figures and omits the slots for
+  contact or overlap, so the compiler sends prose. Profiled layouts use a
+  single canvas except for the two views of a diptych.
+  A MOSS Edit companion can take the top third of a Subject portrait
+  for a chat scene on the private worker. It uses the picture for identity
+  and the new description for action, clothes and surroundings. Groups,
+  scenarios and crops under 16 pixels on either edge use the text graph.
+  The worker must offer the requested MOSS loader mode and edit format.
+  The text graph retains its own prompt if the edit graph is unavailable.
   Ideogram 4.6 uses a [structured caption](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev#prompting-guide).
   Core's `ideogram.ts` checks the writer's JSON and orders the description,
   photographic style, background and elements. The background holds the
@@ -423,9 +439,18 @@ and in server memory for one request.
   Subject and Multiple Subjects scenes, the reference graph gets an edit
   instruction built from the same description. It names each marked person
   as the matching person from image 1, adds each thing of the place, and
-  keeps matching identities where the scene leaves them unchanged. A caption
-  that marks no one counts every element as a person. A top-third crop
-  smaller than 256 pixels on either side selects the text graph.
+  keeps matching identities where the scene leaves them unchanged. Only a
+  lone unmarked object can stand in for a person in an edit. A top-third
+  crop smaller than 256 pixels on either side selects the text graph.
+  Both families use one shared description of the person across a
+  diptych and a separate pose for each view. Ideogram receives positions
+  in words. The compiler checks known cover counts, views and poster
+  titles, allowing line breaks and changes the writer marks in response
+  to an owner's direction. It estimates the final input length including
+  repeated descriptions and edit instructions (4,096 tokens for MOSS,
+  2,048 for Ideogram). A completed but invalid structured answer gets
+  one rewrite from the original source. A second failure stops the request
+  before rendering. The server never substitutes the raw notes.
   A file `<id>.reference.json` is the reference graph of workflow `<id>`
   (the registry's `referenceOf`), registered separately from selectable
   workflows; one without its `<id>.json`, or without the

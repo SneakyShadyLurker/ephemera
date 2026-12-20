@@ -80,6 +80,7 @@ const LAYOUT_ANSWERS: Readonly<Record<BoxedCover, string>> = {
     ],
   }),
   diptych: JSON.stringify({
+    identity: "A keeper in blue, with dark hair.",
     summary: IMAGE_PROMPT,
     items: [
       { slot: "left panel", caption: "A keeper facing the camera." },
@@ -89,8 +90,9 @@ const LAYOUT_ANSWERS: Readonly<Record<BoxedCover, string>> = {
   poster: JSON.stringify({
     summary: IMAGE_PROMPT,
     items: [
+      { slot: "left", caption: "A sailor in blue." },
       { slot: "centre", caption: "A keeper in oilskins." },
-      { slot: "top", text: "The Long Pier", caption: "Bold serif lettering in white." },
+      { slot: "right", caption: "A traveller in green." },
     ],
   }),
 };
@@ -1743,6 +1745,36 @@ describe("POST /api/creator/art with a reference portrait", () => {
 });
 
 describe("the art's workflow", () => {
+  it("repairs an incomplete layout once from the source without sending the bad answer anywhere", async () => {
+    const bad = JSON.stringify({
+      summary: "discarded-answer-canary",
+      items: [{ slot: "centre", caption: "A keeper." }],
+    });
+    const { app, upstream, comfy, lines } = setup({
+      upstream: { turns: [{ chunks: [bad] }, { chunks: [LAYOUT_ANSWERS.group] }] },
+    });
+    const source = ["one", "two"]
+      .map(
+        (name) =>
+          `<${name}>\n<background>sea</background>\n<appearance>blue</appearance>\n<temperament>calm</temperament>\n</${name}>`,
+      )
+      .join("\n");
+    const events = await artEvents(
+      await app.request(
+        "/api/creator/art",
+        postJson({ ...artRequest, source, kind: "group", workflow: "moss-fixture" }),
+      ),
+    );
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(upstream.records).toHaveLength(2);
+    expect(JSON.stringify(upstream.records[1]?.body)).toContain(
+      "Rebuild one complete valid answer",
+    );
+    expect(JSON.stringify(upstream.records[1]?.body)).not.toContain("discarded-answer-canary");
+    expect(comfy.state.prompts.size).toBe(1);
+    expectContentFree(lines, [source, "discarded-answer-canary"]);
+    await until(() => comfy.clean());
+  });
   it("turns a MOSS cover's slots into the model's layout prompt and stops an answer that breaks them before dispatch", async () => {
     for (const valid of [true, false]) {
       const { app, upstream, lines, comfy } = setup({
@@ -1765,6 +1797,7 @@ describe("the art's workflow", () => {
           { role: "user", content: expect.stringContaining("the JSON answer") },
         ],
       });
+      expect(upstream.records).toHaveLength(valid ? 1 : 2);
       if (valid) {
         expect(events.at(-1)).toEqual({ type: "done" });
         const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];

@@ -378,10 +378,7 @@ describe("creator requests and events", () => {
         }
       }
     }
-    expect(artWorkflowPrompts("moss", "group", "scene", prose, true)).toEqual({
-      prompt: prose,
-      referencePrompt: prose,
-    });
+    expect(artWorkflowPrompts("moss", "group", "scene", prose, true)).toEqual({ prompt: prose });
   });
 
   it("asks MOSS for a named capture and the words its users write, never a bare photograph", () => {
@@ -434,7 +431,7 @@ describe("creator requests and events", () => {
       expect(prompt).toContain("give every pose and action as a still position");
       expect(prompt).toContain("Give the camera's height and distance with the framing");
       expect(prompt).toContain(
-        "Describe skin by its tone and its natural texture, with fine visible pores",
+        "Describe skin by its tone and its natural texture, with fine visible pores only in a close-up",
       );
       expect(prompt).not.toContain("leaving out pores");
       expect(prompt).toContain("stretch marks, blemishes, goosebumps, sweat and any liquid");
@@ -449,7 +446,9 @@ describe("creator requests and events", () => {
         ...Object.values(SCENE_METAPROMPTS[family]),
       ]) {
         expect(prompt).toContain(
-          "Describe skin only by its tone, natural and true to life, leaving out pores, veins, scars,",
+          family === "ideogram"
+            ? "Describe skin only by its tone, natural and true to life, leaving out pores. Keep explicitly established identifying marks"
+            : "Describe skin only by its tone, natural and true to life, leaving out pores, veins, scars,",
         );
         expect(prompt).not.toMatch(/natural texture|still position|sharp from the nearest/);
       }
@@ -565,11 +564,14 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("binds an H3 scene's picture in words for a Subject or Group, leaving every other prompt as written", () => {
+  it("binds a scene picture only for supported subjects and families", () => {
     const written = "A keeper reads by a lamp at night.";
-    for (const family of ["moss", "general"] as const) {
-      for (const kind of KINDS) expect(sceneReferencePrompt(family, kind, written)).toBe(written);
-    }
+    for (const kind of KINDS) expect(sceneReferencePrompt("general", kind, written)).toBe(written);
+    for (const kind of ["group", "scenario"] as const)
+      expect(sceneReferencePrompt("moss", kind, written)).toBe(written);
+    expect(sceneReferencePrompt("moss", "subject", written)).toContain(
+      "Use the picture for identity alone",
+    );
     expect(sceneReferencePrompt("h3", "scenario", written)).toBe(written);
     for (const kind of ["subject", "group"] as const) {
       const prompt = sceneReferencePrompt("h3", kind, written);

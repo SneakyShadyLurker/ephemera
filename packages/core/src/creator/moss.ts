@@ -1,4 +1,13 @@
 import { z } from "zod";
+import type { EphemeraMeta } from "../workflow/graph.ts";
+import {
+  changedFields,
+  changesRule,
+  IDENTITY,
+  matchesPicture,
+  type PictureRequirements,
+  pairedViews,
+} from "./composition.ts";
 import { readJsonAnswer } from "./json-answer.ts";
 import { type BoxedCover, coverLayout, type GridBox, mossPixels } from "./layout.ts";
 
@@ -27,16 +36,16 @@ const SLOT_SENTENCES: Readonly<Record<BoxedCover, string>> = {
 const TITLE_SENTENCE =
   '- Only when there is a Title, add one final entry with "text". Copy the exact Title into text in its original script, with only JSON quoting, and nowhere else in the answer. Give it "slot": "top" or "bottom", where step 6 puts the title. Set a Title of four or more words on stacked lines, with \\n in text where each line ends at a natural word break and every character otherwise unchanged. In its caption, describe the lettering: one typeface category, such as serif, sans-serif, display or script, one weight, the size and the colour.';
 
-export const mossFormat = (cover: BoxedCover): string => {
+export const mossFormat = (cover: BoxedCover, scene = false): string => {
   const poster = cover === "poster";
   const diptych = cover === "diptych";
   return `Return only one JSON object, with exactly these keys in this order and without Markdown:
-{"summary":"...","items":[{"slot":"...","caption":"..."}${poster ? ',{"slot":"...","text":"...","caption":"..."}' : ""}]}
+{"summary":"...",${diptych ? '"identity":"...",' : ""}"items":[{"slot":"...","caption":"..."}${poster ? ',{"slot":"...","text":"...","caption":"..."}' : ""}]}
 
 Count only the words in the values toward the word limit.
 - summary is one cohesive paragraph of plain natural language about the whole picture, in the order of the steps: the capture and who it shows in a few words, the framing, the place, the light and the look. It leaves each person's own description to items.
-- items holds ${diptych ? "two entries for the one subject, one for each panel" : "one entry for each person"}, in the order step 1 gives them. Each caption describes ${diptych ? "her as that panel shows her" : "that person"} in full sentences, complete in itself: looks, expression, pose, clothing and body, as the steps ask.
-${SLOT_SENTENCES[cover]}
+- items holds ${diptych ? "two entries for the one subject, one for each panel" : "one entry for each person"}, in the order step 1 gives them. Each caption describes ${diptych ? "her as that panel shows her in full sentences, adding only what is specific to the view." : "that person in full sentences, complete in itself: looks, expression, pose, clothing and body, as the steps ask."}
+${scene ? 'Only for two or three clearly separated figures standing side by side, give every person a "slot" from the viewer’s side: "left" and "right" for two, "left", "centre" and "right" for three. For contact, overlap, different depths, seated figures, a close crop or a lone person, omit every slot and describe positions and interactions in words.' : `${SLOT_SENTENCES[cover]}\n${diptych ? `${IDENTITY}\n` : ""}${changesRule(cover)}`}
 ${poster ? `${TITLE_SENTENCE}\n` : ""}A slot is always one of these words, and the app places it in the frame.`;
 };
 
@@ -63,9 +72,26 @@ const title = z.object({
 });
 const answer = z.object({
   summary: detail,
+  identity: detail.optional(),
+  changed: changedFields,
   items: z.array(z.union([title, person])).min(1),
   ...unboxed,
 });
+
+const profiles = {
+  phone: "Use natural handheld perspective, everyday exposure and broad focus.",
+  film: "If film suits the chosen look, reflect the era in its colour and tonal response.",
+  detail: "Show differences between materials through the way the available light falls on them.",
+  snapshot: "Prefer unposed timing and incidental everyday detail.",
+  amateur: "Prefer informal timing and slightly imperfect framing in available light.",
+};
+
+export function mossProfileHint(profile: NonNullable<EphemeraMeta["mossProfile"]>): string {
+  return `Only where consistent with the direction, chosen look, scene, era and lighting rules: ${profiles[profile]}`;
+}
+
+export const prefixed = (text: string, trigger: string) =>
+  text.startsWith(trigger) ? text : trigger + text;
 
 type Person = z.infer<typeof person>;
 type Title = z.infer<typeof title>;
@@ -75,16 +101,28 @@ export function mossPrompts(
   raw: string,
   cover: BoxedCover,
   size: { readonly width: number; readonly height: number },
+  requirements: PictureRequirements = {},
+  trigger = "",
+  profiled = false,
 ): { prompt: string } | null {
   const parsed = answer.safeParse(readJsonAnswer(raw));
   if (!parsed.success) return null;
-  const { summary, items } = parsed.data;
+  const { items, identity, changed } = parsed.data;
+  const summary = prefixed(parsed.data.summary, trigger);
   const people: Person[] = [];
   const titles: Title[] = [];
   for (const item of items) {
     if (item.text !== undefined) titles.push(item);
     else people.push(item);
   }
+  const paired = pairedViews(requirements, changed);
+  if (!matchesPicture(requirements, changed, paired ? 1 : people.length, titles[0]?.text))
+    return null;
+  if (paired && (!identity || people.length !== 2 || people.some((entry) => !entry.slot)))
+    return null;
+  if (identity && !paired) return null;
+  if (requirements.diptych && !paired && people.some((entry) => entry.slot !== undefined))
+    return null;
   const layout = coverLayout(
     cover,
     people.map((entry) => entry.slot),
@@ -103,13 +141,20 @@ export function mossPrompts(
   const placed: { readonly box: GridBox; readonly caption: string }[] = [];
   boxed?.forEach((box, index) => {
     const entry = people[index];
-    if (entry !== undefined) placed.push({ box, caption: entry.caption });
+    if (entry !== undefined) {
+      const view =
+        entry.slot === "left panel" ? "Left panel, front view." : "Right panel, rear view.";
+      placed.push({
+        box,
+        caption: identity ? `${view} ${identity} ${entry.caption}` : entry.caption,
+      });
+    }
   });
   placed.sort((a, b) => a.box[1] - b.box[1]);
 
   return {
     prompt: JSON.stringify({
-      summary: { caption },
+      summary: { ...(profiled ? { canvas: paired ? "multi_panel" : "single" } : {}), caption },
       items: [
         ...placed.map((entry) => ({
           label: "character",

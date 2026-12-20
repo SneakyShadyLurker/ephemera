@@ -149,8 +149,20 @@ export function missing(
       blocked.includes(name) ||
       node === undefined ||
       (name === "CLIPLoader" &&
-        nodes.some((n) => n.class_type === name && n.inputs.type === "ideogram4") &&
-        !node.inputs.type?.choices?.includes("ideogram4")) ||
+        nodes.some(
+          (n) =>
+            n.class_type === name &&
+            (n.inputs.type === "ideogram4" ||
+              (classes.has("TextEncodeMOSSImageEdit") && n.inputs.type === "moss_image")) &&
+            !node.inputs.type?.choices?.includes(n.inputs.type),
+        )) ||
+      (name === "TextEncodeMOSSImageEdit" &&
+        nodes.some(
+          (n) =>
+            n.class_type === name &&
+            typeof n.inputs.edit_format === "string" &&
+            !node.inputs.edit_format?.choices?.includes(n.inputs.edit_format),
+        )) ||
       (node.outputNode && name !== output) ||
       (allowedNodes !== undefined && !allowedNodes.includes(name))
     );

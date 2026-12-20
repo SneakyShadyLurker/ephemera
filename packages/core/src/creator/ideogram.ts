@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  changedFields,
+  changesRule,
+  IDENTITY,
+  matchesPicture,
+  type PictureRequirements,
+  pairedViews,
+} from "./composition.ts";
 import { readJsonAnswer } from "./json-answer.ts";
 
 /*
@@ -14,15 +22,17 @@ import { readJsonAnswer } from "./json-answer.ts";
  * capture names no lens. `person` is ours, not the model's: it tells the
  * edit which entries come from image 1, and never reaches a graph.
  */
-export const ideogramFormat = (layout: "photo" | "diptych" | "poster") =>
+export const ideogramFormat = (layout: "photo" | "diptych" | "poster", scene = false) =>
   `Return only one JSON object. Use exactly these keys in this order, without Markdown, coordinates, palettes or generation settings:
-{"high_level_description":"...","style_description":{"aesthetics":"...","lighting":"...","photo":"...","medium":"photograph"},"compositional_deconstruction":{"background":"...","elements":[{"type":"obj","person":true,"desc":"..."},{"type":"obj","desc":"..."}]}}
+{${layout === "diptych" ? '"identity":"...",' : ""}"high_level_description":"...","style_description":{"aesthetics":"...","lighting":"...","photo":"...","medium":"photograph"},"compositional_deconstruction":{"background":"...","elements":[{"type":"obj","person":true,${layout === "diptych" ? '"view":"front",' : ""}"desc":"..."},{"type":"obj","desc":"..."}]}}
 
 Describe the finished picture in full, even when you see a portrait. Never refer to a source image, the notes or an edit. Count only the words in the values toward the word limit. Keep the whole JSON under 5000 characters. Use concrete, positive visual descriptions. Omit unwanted things entirely. Give one definite detail wherever a choice is needed.
 - high_level_description opens with the kind of photograph and its subjects. Sum up the action and composition in one sentence of at most 50 words.
 - style_description holds the look of the whole picture. Use a short string of mood and composition keywords for aesthetics. Put the physical light source, direction, colour and shadows in lighting. Never call the light or the picture warm. Name a warm-coloured source by what it is, such as a candle or a sodium street lamp, and give the colour of its light where it falls. Put the capture, the viewpoint and the focus in photo, in plain words, and name no lens, aperture or blur. Keep camera effects out of the other descriptions. Use neutral colour balance unless the look calls for another treatment.
 - background gives the place of the steps above as it would look empty: its walls, floor or ground, ceiling or sky, windows and doors, with their materials and colours, the time and weather, and what lies in the distance.
-- elements holds the people and the things in the place, farthest first, each in its own obj entry with its position from the viewer's side. Give each person's entry "person":true, and keep that person's appearance, build, clothing, pose, hands and held objects together in its desc. ${layout === "diptych" ? "Describe the same person twice, once in each panel, clearly identifying the left and right views and keeping her identity consistent." : "Use a separate entry for each person."} Give each piece of furniture and each thing the steps put in the place an entry without that key: what it is, its material and colour and where it stands. Nothing the background names appears again in an entry.
+- elements holds the people and the things in the place, farthest first, each in its own obj entry with its position from the viewer's side. Give each person's entry "person":true, ${layout === "diptych" ? "and describe its view in desc." : "and keep that person's appearance, build, clothing, pose, hands and held objects together in its desc."} ${layout === "diptych" ? "Describe the same person twice, once in each panel. Use 'view' with value 'front' for the left and 'rear' for the right. Omit it on objects." : "Use a separate entry for each person."} Give each piece of furniture and each thing the steps put in the place an entry without that key: what it is, its material and colour and where it stands. Nothing the background names appears again in an entry.
+- Plan in words within the vertical frame. Keep the requested crop, leave room for gestures, and state what stands behind what. Give the subject and action priority over incidental furniture. Describe a shared object once and say which person touches which part.
+${layout === "diptych" ? `${IDENTITY}\n` : ""}${scene ? "" : changesRule(layout)}
 ${layout === "poster" ? '- Only when there is a Title, add one final {"type":"text","text":"...","desc":"..."} element. Copy the exact Title into text in its original script, with only JSON quoting. Set a Title of four or more words on stacked lines, with \\n in text where each line ends at a natural word break and every character otherwise unchanged. In desc, name one typeface category, such as serif, sans-serif, display or script, one weight, the size, the colour and the placement.' : "- Use only obj entries."}`;
 
 const detail = z.string().trim().min(1);
@@ -30,6 +40,7 @@ const detail = z.string().trim().min(1);
 const object = z.object({
   type: z.literal("obj"),
   person: z.boolean().optional(),
+  view: z.enum(["front", "rear"]).optional(),
   desc: detail,
 });
 const title = z.object({ type: z.literal("text"), text: z.string().regex(/\S/), desc: detail });
@@ -37,6 +48,8 @@ const title = z.object({ type: z.literal("text"), text: z.string().regex(/\S/), 
 // Rebuild in the trained key order, stripping any other fields.
 const caption = z.object({
   high_level_description: detail,
+  identity: detail.optional(),
+  changed: changedFields,
   style_description: z.object({
     aesthetics: z.union([
       detail,
@@ -74,14 +87,9 @@ function trained(target: Caption) {
   };
 }
 
-/*
- * Whether an entry is someone the portrait shows. A caption that marks no
- * one predates the mark or ignored it, so every entry counts as a person,
- * as each did before the place was furnished.
- */
-function people(elements: readonly Entry[]): (entry: Entry) => boolean {
-  const marked = elements.some((entry) => entry.type === "obj" && entry.person === true);
-  return (entry) => entry.type === "obj" && (!marked || entry.person === true);
+/** An edit allows a missing person marker only on a single object. */
+function person(entry: Entry, count: number) {
+  return entry.type === "obj" && (entry.person ?? count === 1);
 }
 
 /*
@@ -96,17 +104,16 @@ function instructionCaption(target: Caption) {
     style_description: style,
     compositional_deconstruction: scene,
   } = target;
-  const person = people(scene.elements);
   return JSON.stringify({
     instruction_caption: {
-      high_level_instruction: `Place the matching people from image 1 in this new scene. ${summary}`,
+      high_level_instruction: `Use image 1 for identity alone. Compose a new photograph of the matching people with the framing, depth, contact and lighting described here. ${summary}`,
       content_change_instructions: [
         {
           type: "background_variation",
           desc: `Replace the setting of image 1 with this one. ${scene.background}`,
         },
         ...scene.elements.map((entry) =>
-          person(entry)
+          person(entry, scene.elements.length)
             ? {
                 type: "character_reference:character_modify",
                 desc: `Show the matching person from image 1 in this pose, expression and clothing. ${entry.desc}`,
@@ -117,7 +124,7 @@ function instructionCaption(target: Caption) {
       content_that_stay_the_same: [
         {
           type: "character_reference:character_same",
-          desc: "Keep the identity of only the people from image 1 described in the new scene. Match each by appearance. Preserve facial structure, apparent age, skin tone and distinguishing features wherever the new description leaves them unchanged.",
+          desc: "Keep the identity of only the people from image 1 described in the new scene. Match each by appearance. Preserve each person's facial structure, apparent age, proportions, hair, skin tone and distinguishing features wherever the new description leaves them unchanged. Use the described pose, clothing, setting and viewpoint regardless of the crop of image 1.",
         },
       ],
       style_change_instructions: [
@@ -132,7 +139,11 @@ function instructionCaption(target: Caption) {
 }
 
 /** A malformed caption fails before either graph sees it. Never return the raw answer in an error. */
-export function ideogramPrompts(raw: string, mode: "photo" | "poster" | "reference") {
+export function ideogramPrompts(
+  raw: string,
+  mode: "photo" | "poster" | "reference",
+  requirements: PictureRequirements = {},
+) {
   const parsed = caption.safeParse(readJsonAnswer(raw));
   if (!parsed.success) return null;
   const target = parsed.data;
@@ -140,6 +151,31 @@ export function ideogramPrompts(raw: string, mode: "photo" | "poster" | "referen
   if (!elements.some((entry) => entry.type === "obj")) return null;
   const titles = elements.filter((entry) => entry.type === "text");
   if (titles.length > (mode === "poster" ? 1 : 0)) return null;
+  const { identity, changed } = target;
+  const paired = pairedViews(requirements, changed);
+  const persons = elements.filter((entry) => entry.type === "obj" && entry.person === true);
+  // One unmarked entry is unambiguous. Never bind a list of unmarked objects as people.
+  if (
+    !persons.length &&
+    (requirements.people !== undefined || mode === "reference") &&
+    (elements.length !== 1 || elements[0]?.type !== "obj" || elements[0].person === false)
+  )
+    return null;
+  if (!matchesPicture(requirements, changed, paired ? 1 : persons.length || 1, titles[0]?.text))
+    return null;
+  if (paired && (!identity || persons.length !== 2)) return null;
+  if (identity && !paired) return null;
+  const views = new Set<string>();
+  for (const entry of elements) {
+    if (entry.type !== "obj") continue;
+    if (entry.view && !(paired && entry.person)) return null;
+    if (paired && entry.person) {
+      if (!entry.view || views.has(entry.view)) return null;
+      views.add(entry.view);
+      const view = entry.view === "front" ? "Left panel, front view." : "Right panel, rear view.";
+      entry.desc = `${view} ${identity} ${entry.desc}`;
+    }
+  }
   const prompt = JSON.stringify(trained(target));
   return mode === "reference"
     ? { prompt, referencePrompt: instructionCaption(target) }

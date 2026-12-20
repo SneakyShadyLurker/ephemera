@@ -25,6 +25,7 @@ import {
   type CreatorKind,
   cardPrompt,
   cardRetryPrompt,
+  coverRequirements,
   creatorArtRequestSchema,
   creatorArtStatusQuerySchema,
   creatorArtStatusSchema,
@@ -1133,6 +1134,7 @@ export function createCreatorApi(deps: CreatorDeps) {
                         (await characters.portrait(reference.characterId, "full"))?.bytes,
                     }),
                 instructions: artMetaprompt(workflow.family, kind, composition),
+                requirements: coverRequirements(kind, source, !!direction),
                 kind,
                 ...(composition === undefined ? {} : { composition }),
                 text: (portrait) =>
