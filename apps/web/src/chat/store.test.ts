@@ -5085,7 +5085,7 @@ describe("scenes", () => {
           if (status.now instanceof Error) throw status.now;
           return status.now;
         },
-        workflow: () => "krea2-second",
+        workflow: () => "moss-second",
         imagePromptModel: () => settings.imagePromptModel,
         subject: async (characterId): Promise<SceneSubject | null> => {
           subjects.push(characterId);
@@ -5186,7 +5186,7 @@ describe("scenes", () => {
     expect(chat.item()?.anchorId).toBe(chat.store.getState().messages.at(-1)?.id);
     expect(request).toMatchObject({
       model: "model-a",
-      workflow: "krea2-second",
+      workflow: "moss-second",
       characterId: CHARACTER_ID,
       kind: "subject",
     });

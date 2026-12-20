@@ -19,7 +19,7 @@ import {
   type Stores,
 } from "../src/persistence/index.ts";
 
-const DEFAULT = "krea2-fixture";
+const DEFAULT = "h3-sample";
 
 const graph = (nodes = 1): WorkflowFields["graph"] =>
   Object.fromEntries(
@@ -208,7 +208,7 @@ describe("workflows migration", () => {
     await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  it("applies on a database from before it, with references intact", async () => {
+  async function beforeMigration(tag: RegExp) {
     const dir = await mkdtemp(join(tmpdir(), "ephemera-workflows-"));
     dirs.push(dir);
     const source = join(import.meta.dirname, "../drizzle");
@@ -217,28 +217,67 @@ describe("workflows migration", () => {
       if (file.endsWith(".sql")) await copyFile(join(source, file), join(dir, file));
     }
     const journal = JSON.parse(await readFile(join(source, "meta/_journal.json"), "utf8"));
-    const workflows = journal.entries.findIndex((entry: { tag: string }) =>
-      /workflows/.test(entry.tag),
-    );
-    expect(workflows).toBeGreaterThan(0);
-    journal.entries = journal.entries.slice(0, workflows);
+    const index = journal.entries.findIndex((entry: { tag: string }) => tag.test(entry.tag));
+    expect(index).toBeGreaterThan(0);
+    journal.entries = journal.entries.slice(0, index);
     await writeFile(join(dir, "meta/_journal.json"), JSON.stringify(journal));
 
     const old = new Database(":memory:", { strict: true });
     migrate(drizzle({ client: old }), { migrationsFolder: dir });
+    onTestFinished(() => old.close());
+    return old;
+  }
+
+  it("preserves imported graphs when their prompt family retires", async () => {
+    const old = await beforeMigration(/^0030_/);
+    const insert = old.query(
+      "INSERT INTO workflows (id, name, family, graph, nodes, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1, 1)",
+    );
     old
       .query(
-        "INSERT INTO settings (id, theme, comfyui_workflow, updated_at) VALUES (1, 'dark', 'krea2-moss', 1)",
+        "INSERT INTO settings (id, theme, comfyui_workflow, updated_at) VALUES (1, 'dark', 'krea2-gonzalomo', 1)",
+      )
+      .run();
+    const retired = crypto.randomUUID();
+    const kept = crypto.randomUUID();
+    insert.run(retired, "Harbour", "krea2", JSON.stringify(graph()));
+    insert.run(kept, "Pier", "moss", JSON.stringify(graph()));
+    const upgraded = openUserDatabase(old.serialize());
+    onTestFinished(upgraded.close);
+    const stores = createStores(upgraded.db, createMemoryPortraitFiles(), {
+      defaultWorkflow: DEFAULT,
+    });
+    expect(stores.settings.get().comfyuiWorkflow).toBe(DEFAULT);
+    expect(stores.settings.update({ theme: "light" })?.comfyuiWorkflow).toBe(DEFAULT);
+    expect(stores.settings.update({ comfyuiWorkflow: "h3-image" })?.comfyuiWorkflow).toBe(
+      "h3-image",
+    );
+    expect(stores.workflows.get(retired)).toMatchObject({
+      name: "Harbour",
+      family: "general",
+      graph: graph(),
+    });
+    expect(stores.workflows.get(kept)).toMatchObject({
+      name: "Pier",
+      family: "moss",
+      graph: graph(),
+    });
+  });
+
+  it("applies on a database from before it, with references intact", async () => {
+    const old = await beforeMigration(/workflows/);
+    old
+      .query(
+        "INSERT INTO settings (id, theme, comfyui_workflow, updated_at) VALUES (1, 'dark', 'moss-saved', 1)",
       )
       .run();
     const upgraded = openUserDatabase(old.serialize());
     onTestFinished(upgraded.close);
-    old.close();
     expect(upgraded.client.query("PRAGMA foreign_key_check").all()).toEqual([]);
     const stores = createStores(upgraded.db, createMemoryPortraitFiles(), {
       defaultWorkflow: DEFAULT,
     });
-    expect(stores.settings.get().comfyuiWorkflow).toBe("krea2-moss");
+    expect(stores.settings.get().comfyuiWorkflow).toBe("moss-saved");
     const id = crypto.randomUUID();
     expect(stores.workflows.create(fields("Portrait"), id)).toBe("created");
     expect(stores.workflows.create(fields("portrait"), crypto.randomUUID())).toBe("name_taken");

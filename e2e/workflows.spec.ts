@@ -38,7 +38,7 @@ import {
  */
 
 /** The default workflow Create with AI goes back to. */
-const DEFAULT_WORKFLOW = "Krea 2 Gonzalomo";
+const DEFAULT_WORKFLOW = "MiniMax H3 Image";
 
 const READY = "Every node and model file is there.";
 
@@ -197,7 +197,7 @@ test("a selected workflow with a failed status query says Couldn't check without
 }, testInfo) => {
   const sequence: Round13Request[] = [];
   await page.route("**/api/creator/art/status?*", (route) => {
-    if (new URL(route.request().url()).searchParams.get("workflow") === "krea2-gonzalomo") {
+    if (new URL(route.request().url()).searchParams.get("workflow") === "h3-image") {
       sequence.push({ ordinal: sequence.length + 1, result: "refused" });
     }
     return route.abort();
@@ -430,7 +430,7 @@ for (const held of [
     });
     const sequence: Round13Request[] = [];
     await page.route("**/api/creator/art/status?*", async (route) => {
-      if (new URL(route.request().url()).searchParams.get("workflow") === "krea2-gonzalomo") {
+      if (new URL(route.request().url()).searchParams.get("workflow") === "h3-image") {
         sequence.push({ ordinal: sequence.length + 1, result: failed ? "refused" : current.state });
       }
       if (failed) await pending;
@@ -439,12 +439,12 @@ for (const held of [
     const success = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === "/api/creator/art/status" &&
-        new URL(response.url()).searchParams.get("workflow") === "krea2-gonzalomo" &&
+        new URL(response.url()).searchParams.get("workflow") === "h3-image" &&
         response.ok(),
     );
     await openSettings(page);
     await (await success).finished();
-    const row = page.locator('[data-workflow="krea2-gonzalomo"]');
+    const row = page.locator('[data-workflow="h3-image"]');
     const knownWords =
       held.state === "ready"
         ? "Ready"
@@ -519,13 +519,13 @@ test("Round13 retained rows suppress only duplicate check causes until list reco
     return listFailed ? route.abort() : route.fallback();
   });
   await page.route("**/api/creator/art/status?*", (route) => {
-    if (new URL(route.request().url()).searchParams.get("workflow") === "krea2-gonzalomo") {
+    if (new URL(route.request().url()).searchParams.get("workflow") === "h3-image") {
       sequence.push({ route: "selected status", result: statusFailed ? "refused" : "off" });
     }
     return statusFailed ? route.abort() : route.fulfill({ json: { state: "off" } });
   });
   await page.reload();
-  const row = page.locator('[data-workflow="krea2-gonzalomo"]');
+  const row = page.locator('[data-workflow="h3-image"]');
   await expect(row.getByText("No address", { exact: true })).toBeVisible();
   await expect(workflowRow(page, name)).toBeVisible();
   listFailed = true;

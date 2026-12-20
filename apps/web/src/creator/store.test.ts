@@ -73,7 +73,7 @@ function setup(
       checked.push(workflow);
       return status;
     },
-    workflow: () => "krea2-second",
+    workflow: () => "moss-second",
     signedIn,
     ...saved.deps,
     ...extra,
@@ -135,8 +135,8 @@ describe("creator store", () => {
     // The model default sends no effort, for the card and its art alike.
     expect(request).not.toHaveProperty("reasoning");
     // The status checked and the art painted are the workflow the tab shows.
-    expect(context.checked).toEqual(["krea2-second"]);
-    expect(request).toMatchObject({ workflow: "krea2-second" });
+    expect(context.checked).toEqual(["moss-second"]);
+    expect(request).toMatchObject({ workflow: "moss-second" });
   });
 
   it("marks the model thinking until its text arrives, keeping nothing of the thought", async () => {

@@ -139,8 +139,8 @@ guarantee.
   (written from the card and the chat's latest turns) and, on Atelier's
   private worker only, a crop of a Subject or Multiple Subjects card's
   stored portrait as an in-memory input for the reference graph. The crop
-  defaults to the top third. With `EPHEMERA_SCENE_REFERENCE=sam3`, a Krea 2
-  or H3 Subject scene can first send the whole stored portrait to that
+  defaults to the top third. With `EPHEMERA_SCENE_REFERENCE=sam3`, an
+  H3 Subject scene can first send the whole stored portrait to that
   worker to locate the face. The detector receives no scene text. Its
   mask stays between worker and server. Each job's lease owns its inputs
   and outputs and removes them on release. A plain ComfyUI never receives the

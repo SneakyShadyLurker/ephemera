@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import bundled from "../../../../apps/server/src/comfyui/workflows/krea2-gonzalomo.json" with {
+import fixture from "../../../../apps/server/test/fixtures/workflows/h3-sample.json" with {
   type: "json",
 };
 import { type Candidate, type Detection, finalizeWorkflow, type Normalized } from "./finalize.ts";
 import type { WorkflowGraph } from "./graph.ts";
 import type { NodeMetaMap } from "./meta.ts";
 
-const TEMPLATE: WorkflowGraph = bundled;
+const TEMPLATE: WorkflowGraph = fixture;
 
-/** The bundled template with its placeholders replaced by values a user's export would carry. */
+/** The fixture template with its placeholders replaced by values a user's export would carry. */
 function literal(): WorkflowGraph {
   const graph = structuredClone(TEMPLATE);
   Object.assign(graph["4"]?.inputs ?? {}, { text: "a lighthouse at dusk, oil on canvas" });
@@ -24,7 +24,7 @@ const candidate = (node: string, classType: string, inputs: string[]): Candidate
   inputs,
 });
 
-/** What detection finds in the bundled graph: one encoder, one latent, one sampler, one saver. */
+/** What detection finds in the fixture graph: one encoder, one latent, one sampler, one saver. */
 function detection(overrides: Partial<Detection> = {}): Detection {
   return {
     prompt: {
@@ -34,19 +34,19 @@ function detection(overrides: Partial<Detection> = {}): Detection {
     latent: { chosen: "6", candidates: [candidate("6", "EmptySD3LatentImage", ["width"])] },
     seed: [{ node: "7", input: "seed" }],
     output: { chosen: "9", candidates: [candidate("9", "SaveImageWebsocket", ["images"])] },
-    familyGuess: "krea2",
+    familyGuess: "h3",
     ...overrides,
   };
 }
 
 const normalized = (graph: WorkflowGraph): Normalized => ({ graph, changed: [], skipped: [] });
 
-describe("finalizeWorkflow on the bundled graph", () => {
+describe("finalizeWorkflow on the fixture graph", () => {
   it("finds a free id for the ImageScale when a node id is past the safe integers", () => {
     const graph = literal();
     const huge = "10000000000000000";
     const save = graph["9"];
-    if (save === undefined) throw new Error("the bundled graph has no node 9");
+    if (save === undefined) throw new Error("the fixture graph has no node 9");
     delete graph["9"];
     graph[huge] = save;
     const result = finalizeWorkflow(
@@ -61,7 +61,7 @@ describe("finalizeWorkflow on the bundled graph", () => {
     expect(result.template["9"]?.class_type).toBe("ImageScale");
   });
 
-  it("reproduces the bundled template, with the exact-size ImageScale inserted before the save", () => {
+  it("reproduces the fixture template, with the exact-size ImageScale inserted before the save", () => {
     const result = finalizeWorkflow(normalized(literal()), detection(), {});
     if (!result.ok) throw new Error(result.refusal.error);
     const { 11: scale, ...rest } = result.template;
@@ -246,7 +246,7 @@ describe("finalizeWorkflow refusals", () => {
 });
 
 describe("finalizeWorkflow choices", () => {
-  /** The bundled graph with a second saver behind its own upscale, the one a user picks between. */
+  /** The fixture graph with a second saver behind its own upscale, the one a user picks between. */
   function twoOutputs(): { graph: WorkflowGraph; found: Detection } {
     const graph = literal();
     graph["12"] = { class_type: "ImageScaleBy", inputs: { image: ["8", 0], scale_by: 2 } };

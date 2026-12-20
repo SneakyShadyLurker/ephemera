@@ -171,7 +171,7 @@ describe("boxed covers", () => {
     for (const kind of ["subject", "group", "scenario"] as const) {
       expect(boxedCover("moss", kind, "diptych", "scene")).toBeNull();
     }
-    for (const family of ["krea2", "h3", "ideogram", "general"] as const) {
+    for (const family of ["h3", "ideogram", "general"] as const) {
       for (const kind of ["subject", "group", "scenario"] as const) {
         expect(boxedCover(family, kind, "diptych")).toBeNull();
         expect(boxedCover(family, kind)).toBeNull();

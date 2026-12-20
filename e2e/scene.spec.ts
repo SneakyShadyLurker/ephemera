@@ -76,7 +76,7 @@ test("Picture this scene paints one picture of the moment, which no reply carrie
   expect(more).toEqual([]);
   expect(call?.messages[0]).toMatchObject({
     role: "system",
-    content: SCENE_METAPROMPTS.krea2.subject,
+    content: SCENE_METAPROMPTS.h3.subject,
   });
   const user = call?.messages.find((message) => message.role === "user")?.content ?? "";
   expect(user).toContain(line);

@@ -269,7 +269,7 @@ describe("transactional native data upgrade", () => {
       // Written as SQL: today's settings store names columns later migrations add.
       database.client
         .query(
-          "INSERT INTO settings (id, theme, prompt_preset_id, updated_at) VALUES (1, 'system', ?, 1)",
+          "INSERT INTO settings (id, theme, prompt_preset_id, comfyui_workflow, updated_at) VALUES (1, 'system', ?, 'moss-saved', 1)",
         )
         .run(ids.prompt);
       upgradeNativeData(database.client);

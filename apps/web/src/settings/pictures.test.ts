@@ -80,12 +80,12 @@ describe("the portrait status in Settings", () => {
       portraitStatusLine({
         state: "missing",
         nodes: ["ModelAttentionBackend"],
-        models: ["qwen_image_vae.safetensors"],
+        models: ["flux2-vae.safetensors"],
       }),
     ).toEqual({
       tone: "problem",
       text: "Unavailable. The picture server lacks parts the chosen workflow needs: install them, or choose another workflow.",
-      missing: { nodes: ["ModelAttentionBackend"], models: ["qwen_image_vae.safetensors"] },
+      missing: { nodes: ["ModelAttentionBackend"], models: ["flux2-vae.safetensors"] },
     });
   });
 
@@ -131,7 +131,6 @@ describe("the workflows list in Settings", () => {
   });
 
   it.each([
-    ["krea2", "Krea 2"],
     ["moss", "MOSS"],
     ["h3", "MiniMax H3"],
     ["ideogram", "Ideogram 4.6"],
@@ -160,12 +159,12 @@ describe("the workflows list in Settings", () => {
     ["a".repeat(65), "Keep the name to 64 characters."],
     ["Moss\u0007Studio", "Leave control characters out of the name."],
   ])("checks the new name %j against the list", (name, problem) => {
-    expect(renameProblem(name, ["Moss Studio", "Krea 2 Gonzalomo", "Émile"])).toBe(problem);
+    expect(renameProblem(name, ["Moss Studio", "MiniMax H3 Image", "Émile"])).toBe(problem);
   });
 
   it("says once which workflow a deleted one in use falls back to", () => {
-    expect(deletedLine("Flux Dev Portrait", "Krea 2 Gonzalomo")).toBe(
-      "Flux Dev Portrait was deleted; back to Krea 2 Gonzalomo.",
+    expect(deletedLine("Flux Dev Portrait", "MiniMax H3 Image")).toBe(
+      "Flux Dev Portrait was deleted; back to MiniMax H3 Image.",
     );
   });
 

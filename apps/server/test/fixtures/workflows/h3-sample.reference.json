@@ -2,22 +2,22 @@
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "gonzalomo_krea2_v4_int8_convrot.safetensors",
+      "unet_name": "h3-sample-unet.safetensors",
       "weight_dtype": "default"
     }
   },
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "qwen3vl_4b_bf16.safetensors",
-      "type": "krea2",
+      "clip_name": "fixture-text-encoder.safetensors",
+      "type": "minimax",
       "device": "default"
     }
   },
   "3": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "qwen_image_vae.safetensors"
+      "vae_name": "fixture-vae.safetensors"
     }
   },
   "4": {
@@ -39,23 +39,16 @@
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
       "model": ["10", 0],
-      "lora_name": "krea2_reid_rank32.safetensors",
+      "lora_name": "fixture-edit.safetensors",
       "strength_model": 1.0
     }
   },
-  "7": {
-    "class_type": "Krea2OstrisEditModelPatch",
-    "inputs": {
-      "model": ["6", 0],
-      "kv_cache": true
-    }
-  },
   "8": {
-    "class_type": "TextEncodeKrea2OstrisEdit",
+    "class_type": "TextEncodeQwenImageEdit",
     "inputs": {
       "clip": ["2", 0],
       "vae": ["3", 0],
-      "image1": ["5", 0],
+      "image": ["5", 0],
       "prompt": "{{prompt}}"
     }
   },
@@ -87,11 +80,11 @@
     }
   },
   "13": {
-    "class_type": "TextEncodeKrea2OstrisEdit",
+    "class_type": "TextEncodeQwenImageEdit",
     "inputs": {
       "clip": ["2", 0],
       "vae": ["3", 0],
-      "image1": ["5", 0],
+      "image": ["5", 0],
       "prompt": ""
     }
   },
@@ -106,7 +99,7 @@
   "15": {
     "class_type": "KSampler",
     "inputs": {
-      "model": ["7", 0],
+      "model": ["6", 0],
       "positive": ["11", 0],
       "negative": ["12", 0],
       "latent_image": ["14", 0],

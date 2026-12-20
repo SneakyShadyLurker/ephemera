@@ -12,10 +12,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { dataDirContaining, filesContaining, holds } from "../../../e2e/support/scan.ts";
 import { loadWorkflowFixture } from "../../../packages/core/test-fixtures/workflows.ts";
-import bundled from "../src/comfyui/workflows/krea2-gonzalomo.json" with { type: "json" };
 import { createLogger } from "../src/log.ts";
 import { createInstanceRegistry, type InstanceRegistry } from "../src/persistence/index.ts";
 import { fakeComfyui } from "./fake-comfyui.ts";
+import fixture from "./fixtures/workflows/h3-sample.json" with { type: "json" };
 import { ownerHeaders, requestJson, TEST_USER, testApp } from "./helpers.ts";
 import { TEST_WORKFLOWS } from "./test-workflows.ts";
 
@@ -33,9 +33,9 @@ const CHOICES = { output: "9", latent: "6", prompt: ["4"] };
 
 type Node = { class_type: string; inputs: Record<string, unknown> };
 
-/** The bundled graph as a user's API export carries it, its prompt place holding `text`. */
+/** The fixture graph as a user's API export carries it, its prompt place holding `text`. */
 function exported(text: string): Record<string, Node> {
-  const graph: Record<string, Node> = structuredClone(bundled);
+  const graph: Record<string, Node> = structuredClone(fixture);
   Object.assign(graph["4"]?.inputs ?? {}, { text });
   Object.assign(graph["6"]?.inputs ?? {}, { width: 1024, height: 1536, batch_size: 1 });
   Object.assign(graph["7"]?.inputs ?? {}, { seed: 1234567 });
@@ -116,7 +116,7 @@ describe("workflow retention", () => {
     const key = randomBytes(32);
     const lines: string[] = [];
     const log = createLogger((line) => lines.push(line));
-    const comfy = fakeComfyui();
+    const comfy = fakeComfyui({ installedWorkflow: "h3-sample" });
     registry = createInstanceRegistry({
       dataDir,
       key,
@@ -188,7 +188,7 @@ describe("workflow retention", () => {
       requestJson("POST", {
         id,
         name: "Lighthouse",
-        family: "krea2",
+        family: "h3",
         graph: exported(first),
         choices: CHOICES,
       }),
@@ -231,7 +231,7 @@ describe("workflow retention", () => {
       requestJson("POST", {
         id: crypto.randomUUID(),
         name: "Linked",
-        family: "krea2",
+        family: "h3",
         graph: linked(fromNode),
         choices: CHOICES,
       }),

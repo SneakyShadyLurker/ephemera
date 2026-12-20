@@ -15,6 +15,7 @@ import { detectionPortrait, faceReference } from "../src/comfyui/face.ts";
 import { createWorkflowRegistry, type WorkflowGraph } from "../src/comfyui/workflow.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { toPortrait, toSceneReference } from "../src/images.ts";
+import { readWorkflowFiles } from "../src/persistence/workflow-files.ts";
 import { type FakeComfyuiOptions, fakeComfyui, fakePng, UPSTREAM_SECRET } from "./fake-comfyui.ts";
 import {
   type CatalogEntry,
@@ -25,7 +26,7 @@ import {
 import { postJson, TEST_USER, testApp } from "./helpers.ts";
 import { imageMetadata } from "./image-fixtures.ts";
 import {
-  publicWorkflowFiles,
+  FIXTURE_WORKFLOWS_DIR,
   storeUserWorkflow,
   TEST_WORKFLOWS,
   userGraph,
@@ -90,7 +91,7 @@ const request = (characterId: string, extra: Record<string, unknown> = {}) => ({
   characterId,
   kind: "subject",
   source: SOURCE,
-  workflow: "krea2-gonzalomo",
+  workflow: "h3-sample",
   ...extra,
 });
 
@@ -154,10 +155,12 @@ describe("POST /api/scene", () => {
     async (path) => {
       // Reuse a pair of graphs the fake already knows, with a different prompt family.
       const workflows = createWorkflowRegistry({
-        files: publicWorkflowFiles().map(({ file, source }) => ({
-          file: file.replace("krea2-gonzalomo", "ideogram-example"),
-          source,
-        })),
+        files: readWorkflowFiles(FIXTURE_WORKFLOWS_DIR)
+          .filter(({ file }) => file.startsWith("h3-sample."))
+          .map(({ file, source }) => ({
+            file: file.replace("h3-sample", "ideogram-example"),
+            source,
+          })),
         defaultWorkflow: "ideogram-example",
       });
       const prompt = JSON.stringify({
@@ -178,7 +181,7 @@ describe("POST /api/scene", () => {
         comfy: {
           workflows,
           mode: path === "plain" ? "plain" : "private",
-          missingNodes: path === "missing" ? ["TextEncodeKrea2OstrisEdit"] : [],
+          missingNodes: path === "missing" ? ["TextEncodeQwenImageEdit"] : [],
         },
       });
       if (path !== "tiny")
@@ -255,7 +258,7 @@ describe("POST /api/scene", () => {
     expect(all.slice(-2).map((event) => event.type)).toEqual(["image", "done"]);
 
     const { system, user, maxTokens } = sent(upstream);
-    expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.krea2.subject });
+    expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.h3.subject });
     expect(maxTokens).toBe(8_192);
     if (typeof user === "string" || user === undefined) throw new Error("expected parts");
     expect(user[0]?.type).toBe("image_url");
@@ -291,14 +294,13 @@ describe("POST /api/scene", () => {
     const load = Object.values(graph ?? {}).find((node) => node.class_type === "AtelierLoadImage");
     expect(load?.inputs.image).toMatch(new RegExp(`^${upload?.lease}:[0-9a-f-]{36}$`));
     expect(JSON.stringify(graph)).toContain(IMAGE_PROMPT);
-    // Krea 2 binds the picture through the graph, so its reference graph runs the written prompt.
-    expect(JSON.stringify(graph)).not.toContain("<Picture 1>");
+    expect(JSON.stringify(graph)).toContain("<Picture 1>");
     expect(logged(lines, "scene.end")).toMatchObject({ reference: true, referenceGraph: true });
     await until(() => comfy.clean());
     expectContentFree(lines);
   });
 
-  it.each(["krea2-gonzalomo", "h3-fixture"])(
+  it.each(["h3-sample", "h3-fixture"])(
     "keeps the detection pass private and sends the padded face crop to %s",
     async (workflow) => {
       const mask = await faceMask();
@@ -385,7 +387,7 @@ describe("POST /api/scene", () => {
   it("does not detect when a reference node is missing and the scene must run from text", async () => {
     const { app, comfy, characterId, lines } = await setup({
       detect: true,
-      comfy: { mode: "private", sam3: true, missingNodes: ["TextEncodeKrea2OstrisEdit"] },
+      comfy: { mode: "private", sam3: true, missingNodes: ["TextEncodeQwenImageEdit"] },
     });
     const all = await sceneEvents(await app.request("/api/scene", postJson(request(characterId))));
     expect(all.at(-1)).toEqual({ type: "done" });
@@ -408,10 +410,10 @@ describe("POST /api/scene", () => {
   });
 
   it.each([
-    ["subject", "plain", "krea2-gonzalomo", 0],
+    ["subject", "plain", "h3-sample", 0],
     ["subject", "private", "moss-fixture", 0],
-    ["scenario", "private", "krea2-gonzalomo", 0],
-    ["group", "private", "krea2-gonzalomo", 1],
+    ["scenario", "private", "h3-sample", 0],
+    ["group", "private", "h3-sample", 1],
   ] as const)("skips detection for %s on %s using %s", async (kind, mode, workflow, uploads) => {
     const { app, comfy, characterId, stored } = await setup({
       detect: true,
@@ -452,7 +454,7 @@ describe("POST /api/scene", () => {
     );
     expect(all.at(-1)).toEqual({ type: "done" });
     const { system, user } = sent(upstream);
-    expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.krea2.scenario });
+    expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.h3.scenario });
     expect(user).toBe(SOURCE);
     expect(comfy.state.uploads).toEqual([]);
     await until(() => comfy.clean());
@@ -579,7 +581,7 @@ describe("POST /api/scene", () => {
   it("refuses a bad body or an unknown workflow before calling anything", async () => {
     const { app, upstream, comfy, characterId } = await setup();
     for (const body of [
-      request(characterId, { workflow: "krea2-removed" }),
+      request(characterId, { workflow: "moss-removed" }),
       request(characterId, { extra: true }),
       request(characterId, { source: " " }),
       request("ava"),

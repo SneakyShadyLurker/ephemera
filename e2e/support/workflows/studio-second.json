@@ -1,23 +1,24 @@
 {
+  "ephemera": { "family": "moss" },
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "krea2-fixture-unet.safetensors",
+      "unet_name": "moss-fixture-base.safetensors",
       "weight_dtype": "default"
     }
   },
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "fixture-text-encoder.safetensors",
-      "type": "krea2",
+      "clip_name": "fixture-moss-text-encoder.safetensors",
+      "type": "moss_image",
       "device": "default"
     }
   },
   "3": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "fixture-vae.safetensors"
+      "vae_name": "fixture-moss-vae.safetensors"
     }
   },
   "4": {
@@ -28,13 +29,14 @@
     }
   },
   "5": {
-    "class_type": "ConditioningZeroOut",
+    "class_type": "CLIPTextEncode",
     "inputs": {
-      "conditioning": ["4", 0]
+      "clip": ["2", 0],
+      "text": "worst quality, bad anatomy, watermark, jpeg artifact"
     }
   },
   "6": {
-    "class_type": "EmptySD3LatentImage",
+    "class_type": "EmptyFlux2LatentImage",
     "inputs": {
       "width": "{{width}}",
       "height": "{{height}}",
@@ -49,9 +51,9 @@
       "negative": ["5", 0],
       "latent_image": ["6", 0],
       "seed": "{{seed}}",
-      "steps": 8,
-      "cfg": 1.0,
-      "sampler_name": "euler",
+      "steps": 50,
+      "cfg": 3.0,
+      "sampler_name": "er_sde",
       "scheduler": "simple",
       "denoise": 1.0
     }
@@ -72,8 +74,26 @@
   "10": {
     "class_type": "ModelAttentionBackend",
     "inputs": {
-      "model": ["1", 0],
+      "model": ["11", 0],
       "attention": "comfy kitchen attention"
+    }
+  },
+  "11": {
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "inputs": {
+      "model": ["12", 0],
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    }
+  },
+  "12": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": ["1", 0],
+      "lora_name": "moss-fixture-lora.safetensors",
+      "strength_model": 1.0
     }
   }
 }

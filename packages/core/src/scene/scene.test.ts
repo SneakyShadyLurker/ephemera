@@ -211,7 +211,7 @@ describe("sceneRequestSchema", () => {
   };
 
   it("takes a request and refuses extra keys, an empty source or a bad character id", () => {
-    expect(sceneRequestSchema.parse({ ...valid, workflow: "krea2-second" })).toMatchObject(valid);
+    expect(sceneRequestSchema.parse({ ...valid, workflow: "moss-second" })).toMatchObject(valid);
     expect(sceneRequestSchema.safeParse({ ...valid, extra: 1 }).success).toBe(false);
     expect(sceneRequestSchema.safeParse({ ...valid, source: "  " }).success).toBe(false);
     expect(sceneRequestSchema.safeParse({ ...valid, characterId: "ava" }).success).toBe(false);

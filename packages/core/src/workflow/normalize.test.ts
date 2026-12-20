@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import bundled from "../../../../apps/server/src/comfyui/workflows/krea2-gonzalomo.json" with {
+import fixture from "../../../../apps/server/test/fixtures/workflows/moss-fixture.json" with {
   type: "json",
 };
 import type { WorkflowGraph } from "./graph.ts";
@@ -53,10 +53,10 @@ const metaOf = (entries: Record<string, Partial<NodeMeta>>): NodeMetaMap =>
   );
 
 describe("normalizeWorkflow", () => {
-  it("leaves the bundled graph as it is", () => {
-    const graph: WorkflowGraph = structuredClone(bundled);
+  it("leaves the fixture graph as it is", () => {
+    const graph: WorkflowGraph = structuredClone(fixture);
     const result = normalize(graph);
-    expect(result).toEqual({ graph: bundled, changed: [], skipped: [] });
+    expect(result).toEqual({ graph: fixture, changed: [], skipped: [] });
   });
 
   it("swaps the one saver for SaveImageWebsocket and drops a leaf preview, without meta", () => {

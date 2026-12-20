@@ -93,7 +93,7 @@
   say so, with what to try instead.
 - With a ComfyUI address in Settings, the model writes an image prompt from
   the card (the image prompt model from Settings, when one is set), worded for the image model family of the workflow
-  chosen beside the model (Krea 2, MOSS Image, MiniMax H3 Image,
+  chosen beside the model (MOSS Image, MiniMax H3 Image,
   Ideogram 4.6 or General for any other), and ComfyUI paints a batch of four portraits
   (2:3, 1024 x 1536) with it, one at a time for a model that paints one
   picture per run, such as MiniMax H3 Image; the owner's own imported workflows are offered
@@ -193,7 +193,7 @@
   On phones, "All found in this file" sits below that label; on larger layouts
   it sits beside it. Choices and mapping problems stay open. Changes and omissions wait under Import
   details and the nodes a refusal concerns under a disclosure; it
-  saves the workflow under a name and a family (Krea 2, MOSS, MiniMax H3,
+  saves the workflow under a name and a family (MOSS, MiniMax H3,
   Ideogram 4.6 or General for any other model). Choose Ideogram 4.6 for
   workflows that take a structured JSON caption with a separate description
   for each person. Closing an unsaved import asks whether to

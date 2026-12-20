@@ -31,7 +31,7 @@ const summary = (id: string, name: string): WorkflowSummary => ({
   revision: 3,
   updatedAt: 0,
 });
-const NAMES = { yours: [summary(OTHER_ID, "Moss Studio")], server: ["Krea 2 Gonzalomo"] };
+const NAMES = { yours: [summary(OTHER_ID, "Moss Studio")], server: ["MiniMax H3 Image"] };
 
 const run = (...actions: PanelAction[]): PanelState => actions.reduce(panelReducer, INITIAL_PANEL);
 
@@ -232,12 +232,12 @@ describe("the draft", () => {
     expect(saveCheck(named("moss studio"), NAMES).enabled).toBe(false);
     const replacing = { mode: "replace" as const, workflow: summary(OTHER_ID, "Moss Studio") };
     expect(nameCheck(draftIn(named("Moss Studio", replacing)), NAMES).problem).toBeNull();
-    const server = nameCheck(draftIn(named("krea 2 gonzalomo")), NAMES);
+    const server = nameCheck(draftIn(named("minimax h3 image")), NAMES);
     expect(server).toEqual({
       problem: null,
       note: "A server workflow has this name too; both are listed.",
     });
-    expect(saveCheck(named("Krea 2 Gonzalomo"), NAMES).enabled).toBe(true);
+    expect(saveCheck(named("MiniMax H3 Image"), NAMES).enabled).toBe(true);
   });
 
   it("disables Save while reading, on a refusal and with a blocked node", () => {
@@ -266,11 +266,11 @@ describe("the draft", () => {
   it("keeps choices, name and family through every recoverable failure", () => {
     let state = panelReducer(inspected(), { type: "choose", place: "output", node: "7" });
     state = panelReducer(state, { type: "name", name: "Harbour" });
-    state = panelReducer(state, { type: "family", family: "krea2" });
+    state = panelReducer(state, { type: "family", family: "moss" });
     state = panelReducer(state, { type: "save" });
     expect(state.phase).toBe("saving");
     expect(saveCheck(state, NAMES).enabled).toBe(false);
-    const kept = { choices: { output: "7" }, name: "Harbour", family: "krea2" };
+    const kept = { choices: { output: "7" }, name: "Harbour", family: "moss" };
 
     const unreachable = panelReducer(state, {
       type: "saveFailed",

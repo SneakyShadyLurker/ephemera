@@ -28,7 +28,6 @@ const TEXT_INPUTS: ReadonlyMap<string, readonly string[]> = new Map<string, read
   ["TextEncodeQwenImageEditPlus", ["prompt"]],
   ["TextEncodeQwenImage21", ["prompt"]],
   ["TextEncodeMOSSImageEdit", ["prompt"]],
-  ["TextEncodeKrea2OstrisEdit", ["prompt"]],
   ["MOSSImageLayoutPrompt", ["prompt"]],
 ]);
 
@@ -93,7 +92,6 @@ function familyOf(graph: WorkflowGraph): ArtFamily {
       return typeof value === "string" ? [value] : [];
     }),
   ]);
-  if (names.some((name) => /krea/i.test(name))) return "krea2";
   if (names.some((name) => /moss/i.test(name))) return "moss";
   if (names.some((name) => /minimax[-_.\s]*h3(?![0-9])/i.test(name))) return "h3";
   if (names.some((name) => /ideogram[-_.\s]*4(?![0-9])/i.test(name))) return "ideogram";

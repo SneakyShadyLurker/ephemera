@@ -92,7 +92,7 @@ function setup({
   const store = createSheetArtStore({
     streamArt: art.open as StreamArt,
     artStatus: status,
-    workflow: () => "krea2-second",
+    workflow: () => "moss-second",
     savedModel: () => context.saved,
     imagePromptModel: () => context.imagePrompt,
     modelInfo: async (model) => MODELS[model],
@@ -186,7 +186,7 @@ describe("the sheet-art store", () => {
       model: "vision",
       // A Scenario's cover letters the card's title.
       source: savedCardArtSource("scenario", FIELDS, "The Lighthouse"),
-      workflow: "krea2-second",
+      workflow: "moss-second",
       reference: { characterId: ID },
     });
     expect(context.art.calls[0]?.request).toMatchObject({

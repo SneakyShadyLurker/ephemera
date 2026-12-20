@@ -148,7 +148,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reasoningOpen: false,
   showHiddenReasoning: false,
   comfyuiBaseUrl: "",
-  comfyuiWorkflow: "krea2-gonzalomo",
+  comfyuiWorkflow: "h3-image",
   memoryOpening: true,
   memoryModel: null,
   memoryReasoning: null,

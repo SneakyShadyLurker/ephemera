@@ -63,9 +63,9 @@ describe("image prompt model", () => {
 describe("comfyuiWorkflowOptionSchema", () => {
   it("carries the family and whether the server or the user owns the workflow", () => {
     const option = {
-      id: "krea2-gonzalomo",
-      name: "Krea 2 Gonzalomo",
-      family: "krea2",
+      id: "h3-image",
+      name: "MiniMax H3 Image",
+      family: "h3",
       scope: "server",
     };
     expect(comfyuiWorkflowOptionSchema.parse(option)).toEqual(option);

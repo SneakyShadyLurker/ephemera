@@ -70,13 +70,15 @@ function batchSize(graph: unknown): number {
 }
 
 /** The graph's batch of portraits marked from the image prompt in it; `distinct`: noisy ones. */
-function portraits(graph: unknown, distinct: boolean, large: boolean): Uint8Array[] {
+function portraits(graph: unknown, distinct: boolean, large: boolean, index: number): Uint8Array[] {
   const base = baseOf(JSON.stringify(graph), "prompt") ?? "unmarked";
   const paint = distinct ? noisyPortraitPng : portraitPng;
-  return Array.from({ length: batchSize(graph) }, (_, i) =>
+  // H3 paints one picture per job, including scenes without an EmptyImage.
+  const h3 = JSON.stringify(graph).includes('"class_type":"MiniMaxH3ImageConditioning"');
+  return Array.from({ length: h3 ? 1 : batchSize(graph) }, (_, i) =>
     large
-      ? noisyPortraitPng(mark(base, `img${i}`), CREATOR_ART.height)
-      : paint(mark(base, `img${i}`)),
+      ? noisyPortraitPng(mark(base, `img${h3 ? index : i}`), CREATOR_ART.height)
+      : paint(mark(base, `img${h3 ? index : i}`)),
   );
 }
 
@@ -139,15 +141,23 @@ Bun.serve({
     if (control !== undefined) {
       if (request.method === "PUT") {
         const options = (await request.json()) as ScopeOptions;
+        let picture = 0;
         scopes.set(
           control,
           fakeComfyui({
+            installedWorkflow: "h3-image",
             mode: options.mode ?? "plain",
             dropSocket: options.dropSocket === true,
             silent: options.silent === true,
             executionError: options.fail === true,
             hang: options.stall === true,
-            images: (graph) => portraits(graph, options.distinct === true, options.large === true),
+            images: (graph) =>
+              portraits(
+                graph,
+                options.distinct === true,
+                options.large === true,
+                picture++ % CREATOR_ART.count,
+              ),
             ...(options.objectInfo === undefined ? {} : { objectInfo: options.objectInfo }),
           }),
         );

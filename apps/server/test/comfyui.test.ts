@@ -1087,7 +1087,7 @@ async function collect(
   try {
     for await (const event of client.generate({
       baseUrl: BASE,
-      workflow: serverRun("krea2-gonzalomo"),
+      workflow: serverRun("h3-sample"),
       prompt: PROMPT,
       seed: 42,
       count: CREATOR_ART.count,
@@ -1170,8 +1170,8 @@ describe("workflow substitution", () => {
   it("finds every workflow file, names it, and fills each one", () => {
     expect(workflows.list.workflows).toEqual([
       { id: "h3-fixture", name: "H3 Fixture", family: "h3", scope: "server" },
-      { id: "krea2-fixture", name: "Krea 2 Fixture", family: "krea2", scope: "server" },
-      { id: "krea2-gonzalomo", name: "Krea 2 Gonzalomo", family: "krea2", scope: "server" },
+      { id: "h3-image", name: "MiniMax H3 Image", family: "h3", scope: "server" },
+      { id: "h3-sample", name: "H3 Sample", family: "h3", scope: "server" },
       { id: "moss-fixture", name: "MOSS Fixture", family: "moss", scope: "server" },
     ]);
     for (const { id } of workflows.list.workflows) {
@@ -1184,30 +1184,27 @@ describe("workflow substitution", () => {
       expect(JSON.stringify(filled)).not.toMatch(/\{\{\w+\}\}/);
     }
     const fallback = workflows.defaultWorkflow;
-    expect(workflows.known("krea2-removed")).toBe(fallback);
+    expect(workflows.known("h3-removed")).toBe(fallback);
     expect(workflows.known("moss-fixture")).toBe("moss-fixture");
     expect(workflows.known("moss-fixture-lenovo")).toBe(fallback);
-    expect(workflows.requested("krea2-fixture", fallback)).toBe("krea2-fixture");
-    expect(workflows.requested(undefined, "krea2-removed")).toBe(fallback);
-    expect(workflows.requested("krea2-removed", fallback)).toBeUndefined();
-    expect(() => workflows.get("krea2-removed")).toThrow();
+    expect(workflows.requested("moss-fixture", fallback)).toBe("moss-fixture");
+    expect(workflows.requested(undefined, "h3-removed")).toBe(fallback);
+    expect(workflows.requested("h3-removed", fallback)).toBeUndefined();
+    expect(() => workflows.get("h3-removed")).toThrow();
   });
 
-  it("gives each Krea 2 workflow a reference graph that fills only with a reference image, and MOSS none", () => {
-    const krea = workflows.list.workflows
-      .map(({ id }) => id)
-      .filter((id) => id.startsWith("krea2-"));
-    expect(krea).toEqual(["krea2-fixture", "krea2-gonzalomo"]);
+  it("fills each H3 reference graph only with a reference image, and gives MOSS none", () => {
     expect(workflows.referenceOf("moss-fixture")).toBeUndefined();
-    for (const id of krea) {
+    for (const id of ["h3-sample", "h3-image", "h3-fixture"]) {
       const reference = workflows.referenceOf(id);
       if (reference === undefined) throw new Error("no reference graph");
-      expect(reference.family).toBe("krea2");
-      const filled = fillWorkflow(reference.graph, { ...values, referenceImage: "lease:asset" });
+      expect(reference.family).toBe("h3");
+      const input = { ...values, count: 1, ...(reference.scaled ? { scale: 0.5 } : {}) };
+      const filled = fillWorkflow(reference.graph, { ...input, referenceImage: "lease:asset" });
       const load = Object.values(filled).filter((node) => node.class_type === "LoadImage");
       expect(load.map((node) => node.inputs.image)).toEqual(["lease:asset"]);
       expect(JSON.stringify(filled)).not.toMatch(/\{\{\w+\}\}/);
-      expect(() => fillWorkflow(reference.graph, values)).toThrow(/placeholder/);
+      expect(() => fillWorkflow(reference.graph, input)).toThrow(/placeholder/);
     }
     // A text graph has no image input to fill.
     expect(() => fillWorkflow(template, { ...values, referenceImage: "lease:asset" })).toThrow(
@@ -1218,19 +1215,19 @@ describe("workflow substitution", () => {
   it("stops discovery at a reference graph without its workflow", () => {
     const reference = workflows.referenceOf(workflows.defaultWorkflow)?.graph;
     const found = discoverWorkflows([
-      { file: "krea2-copy.json", source: template },
-      { file: "krea2-copy.reference.json", source: reference },
+      { file: "h3-copy.json", source: template },
+      { file: "h3-copy.reference.json", source: reference },
     ]);
-    expect([...found.workflows.keys()]).toEqual(["krea2-copy"]);
-    expect([...found.references.keys()]).toEqual(["krea2-copy"]);
+    expect([...found.workflows.keys()]).toEqual(["h3-copy"]);
+    expect([...found.references.keys()]).toEqual(["h3-copy"]);
     expect(() =>
-      discoverWorkflows([{ file: "krea2-stray.reference.json", source: reference }]),
+      discoverWorkflows([{ file: "h3-stray.reference.json", source: reference }]),
     ).toThrow(/reference graph has no workflow/);
     // A reference graph must use its image input; a text graph under its name is refused.
     expect(() =>
       discoverWorkflows([
-        { file: "krea2-copy.json", source: template },
-        { file: "krea2-copy.reference.json", source: template },
+        { file: "h3-copy.json", source: template },
+        { file: "h3-copy.reference.json", source: template },
       ]),
     ).toThrow(/not a valid workflow/);
   });
@@ -1244,13 +1241,13 @@ describe("workflow substitution", () => {
     }),
   );
 
-  it("knows the save node and the model files of the default workflow", () => {
-    const workflow = workflows.get(workflows.defaultWorkflow);
+  it("knows the save node and model files of the bundled H3 workflow", () => {
+    const workflow = workflows.get("h3-image");
     expect(workflow.graph[workflow.output]?.class_type).toBe("SaveImageWebsocket");
     expect(requiredModels(workflow.graph, loaderMeta).map((model) => model.file)).toEqual([
-      "gonzalomo_krea2_v4_int8_convrot.safetensors",
-      "qwen3vl_4b_bf16.safetensors",
-      "qwen_image_vae.safetensors",
+      "minimax_h3_image_pruned_int8_convrot.safetensors",
+      "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "minimax_h3_image_vae_fp16.safetensors",
     ]);
   });
 
@@ -1287,10 +1284,10 @@ describe("workflow substitution", () => {
       "fixture-h3-text-encoder.safetensors",
       "fixture-h3-vae.safetensors",
     ]);
-    for (const id of ["krea2-fixture", "krea2-gonzalomo", "moss-fixture"]) {
+    for (const id of ["h3-sample", "moss-fixture"]) {
       expect(workflows.get(id)).toMatchObject({ single: false, scaled: false });
     }
-    expect(workflows.referenceOf("krea2-fixture")).toMatchObject({ single: false, scaled: false });
+    expect(workflows.referenceOf("h3-sample")).toMatchObject({ single: false, scaled: false });
   });
 
   it("fills a one-picture graph only for one picture, and its scale only when given", () => {
@@ -1316,34 +1313,27 @@ describe("workflow substitution", () => {
   it("refuses a one-picture graph with a fixed batch size above one", () => {
     const batch = structuredClone(template);
     if (batch["6"]) batch["6"].inputs.batch_size = 4;
-    expect(() => describeWorkflow(batch, "krea2")).toThrow(/fixed batch size/);
-    expect(() => discoverWorkflows([{ file: "krea2-lost-count.json", source: batch }])).toThrow(
+    expect(() => describeWorkflow(batch, "h3")).toThrow(/fixed batch size/);
+    expect(() => discoverWorkflows([{ file: "h3-lost-count.json", source: batch }])).toThrow(
       /not a valid workflow/,
     );
     if (batch["6"]) batch["6"].inputs.batch_size = 1;
-    expect(describeWorkflow(batch, "krea2")).toMatchObject({ single: true, scaled: false });
-    expect(describeWorkflow(template, "krea2")).toMatchObject({ single: false, scaled: false });
+    expect(describeWorkflow(batch, "h3")).toMatchObject({ single: true, scaled: false });
+    expect(describeWorkflow(template, "h3")).toMatchObject({ single: false, scaled: false });
   });
 
-  it("detects model-only LoRA dependencies in a MOSS graph and every reference graph", () => {
+  it("detects model-only LoRA dependencies in a MOSS graph and the batch reference graph", () => {
     expect(requiredModels(workflows.get("moss-fixture").graph, loaderMeta)).toContainEqual({
       classType: "LoraLoaderModelOnly",
       input: "lora_name",
       file: "moss-fixture-lora.safetensors",
     });
     expect(
-      requiredModels(workflows.referenceOf("krea2-gonzalomo")?.graph ?? {}, loaderMeta),
+      requiredModels(workflows.referenceOf("h3-sample")?.graph ?? {}, loaderMeta),
     ).toContainEqual({
       classType: "LoraLoaderModelOnly",
       input: "lora_name",
-      file: "krea2_reid_rank32.safetensors",
-    });
-    expect(
-      requiredModels(workflows.referenceOf("krea2-fixture")?.graph ?? {}, loaderMeta),
-    ).toContainEqual({
-      classType: "LoraLoaderModelOnly",
-      input: "lora_name",
-      file: "krea2-fixture-reid.safetensors",
+      file: "fixture-edit.safetensors",
     });
   });
 });
@@ -1352,7 +1342,7 @@ describe("ComfyUI status", () => {
   const status = (client: ReturnType<typeof setup>["client"], baseUrl = BASE) =>
     client.status({
       baseUrl,
-      workflow: serverRun("krea2-gonzalomo"),
+      workflow: serverRun("h3-sample"),
       signal: new AbortController().signal,
     });
 
@@ -1376,12 +1366,12 @@ describe("ComfyUI status", () => {
   it("lists missing node classes and model files, in both combo formats", async () => {
     const { client } = setup({
       missingNodes: ["ModelAttentionBackend"],
-      missingModels: ["qwen3vl_4b_bf16.safetensors", "qwen_image_vae.safetensors"],
+      missingModels: ["fixture-text-encoder.safetensors", "fixture-vae.safetensors"],
     });
     expect(await status(client)).toEqual({
       reachable: true,
       missingNodes: ["ModelAttentionBackend"],
-      missingModels: ["qwen3vl_4b_bf16.safetensors", "qwen_image_vae.safetensors"],
+      missingModels: ["fixture-text-encoder.safetensors", "fixture-vae.safetensors"],
     });
   });
 
@@ -1561,7 +1551,7 @@ describe("ComfyUI inspection", () => {
     });
     expect(answer.meta.get("CLIPLoader")?.inputs.clip_name).toEqual({
       kind: "COMBO",
-      choices: ["qwen3vl_4b_bf16.safetensors", "other.safetensors"],
+      choices: ["fixture-text-encoder.safetensors", "other.safetensors"],
     });
     expect(Object.keys(answer)).toEqual(["reachable", "meta", "missing"]);
   });
@@ -1632,7 +1622,7 @@ describe("allowed origins", () => {
     expect(
       await client.status({
         baseUrl: elsewhere,
-        workflow: serverRun("krea2-gonzalomo"),
+        workflow: serverRun("h3-sample"),
         signal: new AbortController().signal,
       }),
     ).toEqual({ reachable: false, reason: "not_allowed" });
@@ -1649,7 +1639,7 @@ describe("allowed origins", () => {
     expect(
       await client.status({
         baseUrl: BASE,
-        workflow: serverRun("krea2-gonzalomo"),
+        workflow: serverRun("h3-sample"),
         signal: new AbortController().signal,
       }),
     ).toEqual({ reachable: false, reason: "unreachable" });
@@ -1755,7 +1745,7 @@ describe("ComfyUI generation", () => {
 
     it("keeps a batch workflow at one job without a picture tag", async () => {
       const { fake, client } = setup();
-      const events = await collect(client, { workflow: serverRun("krea2-fixture") });
+      const events = await collect(client, { workflow: serverRun("moss-fixture") });
       expect(fake.state.prompts.size).toBe(1);
       expect(events.filter((event) => event.type === "images")).toHaveLength(1);
       expect(events.some((event) => "picture" in event)).toBe(false);
@@ -1939,7 +1929,7 @@ describe("ComfyUI generation", () => {
     const run = (async () => {
       for await (const event of client.generate({
         baseUrl: BASE,
-        workflow: serverRun("krea2-gonzalomo"),
+        workflow: serverRun("h3-sample"),
         prompt: PROMPT,
         seed: 1,
         count: CREATOR_ART.count,
@@ -1964,7 +1954,7 @@ describe("ComfyUI generation", () => {
     const run = (async () => {
       for await (const event of client.generate({
         baseUrl: BASE,
-        workflow: serverRun("krea2-gonzalomo"),
+        workflow: serverRun("h3-sample"),
         prompt: PROMPT,
         seed: 1,
         count: CREATOR_ART.count,
@@ -2088,7 +2078,7 @@ describe("ComfyUI generation", () => {
     const run = (async () => {
       for await (const _event of client.generate({
         baseUrl: BASE,
-        workflow: serverRun("krea2-gonzalomo"),
+        workflow: serverRun("h3-sample"),
         prompt: PROMPT,
         seed: 1,
         count: CREATOR_ART.count,
@@ -2112,7 +2102,7 @@ describe("ComfyUI generation", () => {
     const run = (async () => {
       for await (const event of client.generate({
         baseUrl: BASE,
-        workflow: serverRun("krea2-gonzalomo"),
+        workflow: serverRun("h3-sample"),
         prompt: PROMPT,
         seed: 42,
         count: CREATOR_ART.count,
@@ -2306,7 +2296,7 @@ describe("ComfyUI generation", () => {
         lines: all,
       } = setup({
         mode: "private",
-        missingNodes: ["Krea2OstrisEditModelPatch"],
+        missingNodes: ["TextEncodeQwenImageEdit"],
       });
       const events = await collect(client, { count: 1, reference: IMAGE });
       expect(events.at(-1)).toMatchObject({ type: "images", referenceGraph: false });

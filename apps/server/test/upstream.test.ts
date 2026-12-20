@@ -334,7 +334,7 @@ describe("reported provider attempt usage", () => {
       characterId,
       kind: "subject",
       source: "Synthetic scene",
-      workflow: "krea2-gonzalomo",
+      workflow: "h3-image",
     };
     const response = await app.request("/api/scene", postJson(body));
     async function* chunks() {

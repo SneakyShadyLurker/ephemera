@@ -73,7 +73,7 @@ describe("settings", () => {
       reasoningOpen: false,
       showHiddenReasoning: true,
       comfyuiBaseUrl: "https://comfy.test:8188",
-      comfyuiWorkflow: "krea2-gonzalomo",
+      comfyuiWorkflow: "h3-image",
       memoryOpening: false,
       memoryModel: null,
       memoryReasoning: "low",
@@ -105,7 +105,7 @@ describe("settings", () => {
     { comfyuiBaseUrl: "ftp://comfy.test" },
     { comfyuiBaseUrl: ["https://user", "placeholder@comfy.test"].join(":") },
     { comfyuiWorkflow: "Custom Workflow" },
-    { comfyuiWorkflow: "../krea2-gonzalomo" },
+    { comfyuiWorkflow: "../h3-image" },
   ])("rejects %j", (patch) => {
     expect(settingsPatchSchema.safeParse(patch).success).toBe(false);
   });

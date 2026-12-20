@@ -204,7 +204,7 @@ test("Session's Image model saves the workflow pictures are painted with", async
       response.request().method() === "PATCH" &&
       new URL(response.url()).pathname === "/api/settings",
   );
-  await choose(page, "Image model", "Krea 2 Second");
+  await choose(page, "Image model", "Studio Second");
   const savedWorkflow = (await saved).request().postDataJSON();
   expect(Object.keys(savedWorkflow)).toEqual(["comfyuiWorkflow"]);
   expect((await readSettings(request)).comfyuiWorkflow).toBe(savedWorkflow.comfyuiWorkflow);
@@ -212,6 +212,6 @@ test("Session's Image model saves the workflow pictures are painted with", async
   await page.reload();
   await openSession(page);
   await expect(page.getByRole("combobox", { name: "Image model", exact: true })).toContainText(
-    "Krea 2 Second",
+    "Studio Second",
   );
 });

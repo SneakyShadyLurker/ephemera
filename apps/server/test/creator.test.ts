@@ -244,7 +244,7 @@ const artRequest = {
   kind: "subject",
   model: "fake-model",
   source: SOURCE,
-  workflow: "krea2-gonzalomo",
+  workflow: "h3-sample",
 };
 
 const text = (all: CreatorCardEvent[]) =>
@@ -1186,10 +1186,10 @@ describe("POST /api/creator/art", () => {
   it("paints a one-picture workflow's batch from one image prompt, indexing its images across runs", async () => {
     const { app, upstream, comfy } = setup({
       upstream: { chunks: [IMAGE_PROMPT] },
-      comfy: { installedWorkflow: "h3-fixture" },
+      comfy: { installedWorkflow: "h3-image" },
     });
     const all = await artEvents(
-      await app.request("/api/creator/art", postJson({ ...artRequest, workflow: "h3-fixture" })),
+      await app.request("/api/creator/art", postJson({ ...artRequest, workflow: "h3-image" })),
     );
     expect(upstream.records).toHaveLength(1);
     expect(comfy.state.prompts.size).toBe(4);
@@ -1262,7 +1262,7 @@ describe("POST /api/creator/art", () => {
     };
     expect(sent.stream).not.toBe(true);
     expect(sent.messages).toEqual([
-      { role: "system", content: ART_METAPROMPTS.krea2.subject },
+      { role: "system", content: ART_METAPROMPTS.h3.subject },
       { role: "user", content: SOURCE },
     ]);
     const [graph] = [...comfy.state.prompts.values()] as { "4"?: { inputs: { text: string } } }[];
@@ -1285,7 +1285,7 @@ describe("POST /api/creator/art", () => {
     expect(all.at(-1)).toEqual({ type: "done" });
     const sent = upstream.records[0]?.body as { messages: { role: string; content: string }[] };
     expect(sent.messages).toEqual([
-      { role: "system", content: ART_METAPROMPTS.krea2.subject },
+      { role: "system", content: ART_METAPROMPTS.h3.subject },
       { role: "user", content: artPrompt(SOURCE, DIRECTION) },
     ]);
     await until(() => comfy.clean());
@@ -1308,9 +1308,9 @@ describe("POST /api/creator/art", () => {
       (record) =>
         (record.body as { messages: { role: string; content: string }[] }).messages[1]?.content,
     );
-    expect(users[0]).toBe(artPrompt(SOURCE, DIRECTION, false, null, "krea2", "scenario"));
+    expect(users[0]).toBe(artPrompt(SOURCE, DIRECTION, false, null, "h3", "scenario"));
     expect(users[0]).toContain("the place, time of day, light, clothing");
-    expect(users[1]).toBe(artPrompt(SOURCE, DIRECTION, false, null, "krea2", "group"));
+    expect(users[1]).toBe(artPrompt(SOURCE, DIRECTION, false, null, "h3", "group"));
     expect(users[1]).toContain("Only the available light, the exposure the instructions ask for");
     await until(() => comfy.clean());
   });
@@ -1330,11 +1330,11 @@ describe("POST /api/creator/art", () => {
       (record) => (record.body as { messages: { role: string; content: string }[] }).messages,
     );
     expect(sent[0]).toEqual([
-      { role: "system", content: ART_METAPROMPTS.krea2.subject },
+      { role: "system", content: ART_METAPROMPTS.h3.subject },
       { role: "user", content: artPrompt(SOURCE, null, false, "film") },
     ]);
     expect(sent[1]).toEqual([
-      { role: "system", content: ART_METAPROMPTS.krea2.subject },
+      { role: "system", content: ART_METAPROMPTS.h3.subject },
       { role: "user", content: SOURCE },
     ]);
     const directed = sent[2]?.[1]?.content ?? "";
@@ -1389,7 +1389,7 @@ describe("POST /api/creator/art", () => {
   });
 
   it.each(
-    ["krea2-gonzalomo", "moss-fixture"].flatMap((workflow) =>
+    ["h3-sample", "moss-fixture"].flatMap((workflow) =>
       (["subject", "group", "scenario"] as const).flatMap((kind) =>
         ([undefined, "regular", "diptych"] as const).map((composition) => ({
           workflow,
@@ -1401,7 +1401,7 @@ describe("POST /api/creator/art", () => {
   )(
     "routes $workflow composition $composition into the outbound system prompt for $kind",
     async ({ workflow, kind, composition }) => {
-      const model = workflow === "moss-fixture" ? "moss" : "krea2";
+      const model = workflow === "moss-fixture" ? "moss" : "h3";
       // A cover the model places by box is answered in JSON with slots, any other in prose.
       const boxed = boxedCover(model, kind, composition);
       const { app, upstream, comfy } = setup({
@@ -1601,7 +1601,7 @@ describe("POST /api/creator/art with a reference portrait", () => {
   /** The user message as it went upstream: a string, or parts with the portrait. */
   const userContent = (record: { body: unknown } | undefined): Part[] | string => {
     const sent = record?.body as { messages: { role: string; content: Part[] | string }[] };
-    expect(sent.messages[0]).toEqual({ role: "system", content: ART_METAPROMPTS.krea2.subject });
+    expect(sent.messages[0]).toEqual({ role: "system", content: ART_METAPROMPTS.h3.subject });
     const user = sent.messages.at(-1);
     expect(user?.role).toBe("user");
     return user?.content ?? [];
@@ -1840,11 +1840,11 @@ describe("the art's workflow", () => {
   });
   it("paints with the workflow the request names, or the saved one when it names none", async () => {
     for (const [workflow, unet] of [
-      ["krea2-fixture", "krea2-fixture-unet.safetensors"],
-      [undefined, "gonzalomo_krea2_v4_int8_convrot.safetensors"],
+      ["moss-fixture", "moss-fixture-base.safetensors"],
+      [undefined, "h3-sample-unet.safetensors"],
     ] as const) {
       const { app, comfy, stores } = setup({ upstream: { chunks: [IMAGE_PROMPT] } });
-      stores.settings.update({ comfyuiWorkflow: "krea2-gonzalomo" });
+      stores.settings.update({ comfyuiWorkflow: "h3-sample" });
       const sent = await app.request("/api/creator/art", postJson({ ...artRequest, workflow }));
       expect((await artEvents(sent)).at(-1)).toEqual({ type: "done" });
       const graphs = [...comfy.state.prompts.values()] as WorkflowGraph[];
@@ -1854,7 +1854,7 @@ describe("the art's workflow", () => {
 
   it("refuses a named workflow without a graph instead of painting another, calling no one", async () => {
     const { app, upstream, comfy } = setup({ upstream: { chunks: [IMAGE_PROMPT] } });
-    const body = { ...artRequest, workflow: "krea2-removed" };
+    const body = { ...artRequest, workflow: "moss-removed" };
     const response = await app.request("/api/creator/art", postJson(body));
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "invalid_request" });
@@ -1970,7 +1970,7 @@ describe("a user's workflow", () => {
     });
     const response = await app.request("/api/creator/art/workflows", { headers: ownerHeaders() });
     expect(creatorArtWorkflowsSchema.parse(await response.json()).workflows).toEqual([
-      { id: blocked.id, name: "Blocked", family: "krea2", scope: "user" },
+      { id: blocked.id, name: "Blocked", family: "h3", scope: "user" },
       { id: mine.id, name: "Mine", family: "moss", scope: "user" },
       ...TEST_WORKFLOWS.list.workflows,
     ]);
@@ -2014,13 +2014,13 @@ describe("GET /api/creator/art/status", () => {
     const { app } = setup({
       comfy: {
         missingNodes: ["ModelAttentionBackend"],
-        missingModels: ["qwen_image_vae.safetensors"],
+        missingModels: ["fixture-vae.safetensors"],
       },
     });
     expect(await status(app)).toEqual({
       state: "missing",
       nodes: ["ModelAttentionBackend"],
-      models: ["qwen_image_vae.safetensors"],
+      models: ["fixture-vae.safetensors"],
     });
   });
 
@@ -2060,18 +2060,18 @@ describe("GET /api/creator/art/status", () => {
     // The fake holds only the default workflow's model files.
     const other = {
       state: "missing",
-      nodes: [],
+      nodes: ["EmptyFlux2LatentImage", "SkipLayerGuidanceDiTSimple", "LoraLoaderModelOnly"],
       models: [
-        "krea2-fixture-unet.safetensors",
-        "fixture-text-encoder.safetensors",
-        "fixture-vae.safetensors",
+        "moss-fixture-base.safetensors",
+        "fixture-moss-text-encoder.safetensors",
+        "fixture-moss-vae.safetensors",
       ],
     };
-    expect(await status(app, "krea2-fixture")).toEqual(other);
-    stores.settings.update({ comfyuiWorkflow: "krea2-fixture" });
+    expect(await status(app, "moss-fixture")).toEqual(other);
+    stores.settings.update({ comfyuiWorkflow: "moss-fixture" });
     expect(await status(app)).toEqual(other);
     const asked = comfy.state.requests.length;
-    for (const workflow of ["krea2-removed", "../x"]) {
+    for (const workflow of ["moss-removed", "../x"]) {
       const refused = await app.request(`/api/creator/art/status?workflow=${workflow}`, {
         headers: ownerHeaders(),
       });
@@ -2079,11 +2079,11 @@ describe("GET /api/creator/art/status", () => {
     }
     expect(comfy.state.requests).toHaveLength(asked);
     // A saved choice whose file is gone reads, and is checked, as the default.
-    stores.settings.update({ comfyuiWorkflow: "krea2-removed" });
+    stores.settings.update({ comfyuiWorkflow: "moss-removed" });
     expect(await status(app)).toEqual({ state: "ready" });
     const saved = await app.request("/api/settings", { headers: ownerHeaders() });
     expect(await saved.json()).toMatchObject({
-      settings: { comfyuiWorkflow: "krea2-gonzalomo" },
+      settings: { comfyuiWorkflow: "h3-sample" },
     });
   });
 
@@ -2120,15 +2120,15 @@ describe("GET /api/creator/art/workflows", () => {
     const { workflows } = creatorArtWorkflowsSchema.parse(await response.json());
     expect(workflows).toEqual(TEST_WORKFLOWS.list.workflows);
     expect(workflows).toContainEqual({
-      id: "krea2-fixture",
-      name: "Krea 2 Fixture",
-      family: "krea2",
+      id: "h3-sample",
+      name: "H3 Sample",
+      family: "h3",
       scope: "server",
     });
     expect(workflows).toContainEqual({
-      id: "krea2-gonzalomo",
-      name: "Krea 2 Gonzalomo",
-      family: "krea2",
+      id: "h3-image",
+      name: "MiniMax H3 Image",
+      family: "h3",
       scope: "server",
     });
     expect(comfy.state.requests).toEqual([]);
@@ -2675,7 +2675,7 @@ describe("creator request validation", () => {
     ["/api/creator/card", { ...cardRequest(), extra: DESCRIPTION }],
     ["/api/creator/art", { kind: "subject", model: "m", source: "" }],
     ["/api/creator/art", { kind: "subject", source: SOURCE }],
-    ["/api/creator/art", { ...artRequest, workflow: "Krea 2" }],
+    ["/api/creator/art", { ...artRequest, workflow: "MOSS Image" }],
   ])("rejects an invalid body for %s without echoing it", async (path, body) => {
     const { app, lines, upstream, comfy } = setup();
     const response = await app.request(path, postJson(body));

@@ -245,7 +245,7 @@ export function requiredModels(graph: WorkflowGraph, meta: NodeMetaMap): Require
 const ACRONYMS: ReadonlySet<string> = new Set(["moss", "sft", "h3"]);
 
 /**
- * The name on screen, from the id: "krea2-gonzalomo" is "Krea 2 Gonzalomo",
+ * The name on screen, from the id:
  * "moss-sample-sft" is "MOSS Sample SFT", "h3-image" is "H3 Image".
  */
 function workflowName(id: WorkflowId): string {

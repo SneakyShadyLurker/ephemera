@@ -95,7 +95,7 @@ async function showcase(
   expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(1);
   await art.expectPortraits(base);
   await expectBatch(page);
-  expect((await scope.state(mark(base, "prompt"))).containing).toBe(1);
+  expect((await scope.state(mark(base, "prompt"))).containing).toBe(4);
   return { base, art };
 }
 
@@ -145,7 +145,7 @@ matrixRow(
     await expectBatch(page);
     expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(2);
     await scope.expectClean();
-    expect((await scope.state(mark(base, "prompt"))).containing).toBe(2);
+    expect((await scope.state(mark(base, "prompt"))).containing).toBe(8);
   },
   CREATOR,
 );

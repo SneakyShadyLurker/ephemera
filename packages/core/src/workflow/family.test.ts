@@ -5,8 +5,6 @@ import { artFamilySchema, fileFamilyOf, renderSizeOf } from "./family.ts";
 
 describe("fileFamilyOf", () => {
   it("names a family by the first word of a workflow id", () => {
-    expect(fileFamilyOf("krea2-x")).toBe("krea2");
-    expect(fileFamilyOf("krea2-second")).toBe("krea2");
     expect(fileFamilyOf("moss-x")).toBe("moss");
     expect(fileFamilyOf("moss")).toBe("moss");
     expect(fileFamilyOf("h3-image")).toBe("h3");
@@ -14,23 +12,15 @@ describe("fileFamilyOf", () => {
   });
 
   it("makes every other first word a General workflow", () => {
-    for (const id of [
-      "flux-x",
-      "flux-dev",
-      "krea2x-realism",
-      "mossy-image",
-      "h3x-image",
-      "general-x",
-      "",
-    ]) {
+    for (const id of ["flux-x", "flux-dev", "mossy-image", "h3x-image", "general-x", ""]) {
       expect(fileFamilyOf(id)).toBe("general");
     }
   });
 });
 
 describe("artFamilySchema", () => {
-  it("accepts the five families and nothing else", () => {
-    expect(artFamilySchema.options).toEqual(["krea2", "moss", "h3", "ideogram", "general"]);
+  it("accepts the four families and nothing else", () => {
+    expect(artFamilySchema.options).toEqual(["moss", "h3", "ideogram", "general"]);
     expect(artFamilySchema.safeParse("flux").success).toBe(false);
   });
 });
