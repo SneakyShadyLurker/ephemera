@@ -8,6 +8,8 @@ import {
   previewRequestSchema,
   type previewResponseSchema,
   type RefusalCode,
+  releaseRequestSchema,
+  resumeRequestSchema,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import {
@@ -36,7 +38,8 @@ import type { AppConfig } from "./config.ts";
 import { createCreatorApi } from "./creator.ts";
 import { createEventsApi } from "./events.ts";
 import { calibrate, createGeneration, type EntryDigest } from "./generation.ts";
-import { KEEPALIVE_INTERVAL_MS, withKeepalive } from "./keepalive.ts";
+import { createHeldReplies } from "./held.ts";
+import { DEADLINE_GRACE_MS, KEEPALIVE_INTERVAL_MS, withKeepalive } from "./keepalive.ts";
 import { boundedBody, requestLifetime } from "./lifetime.ts";
 import type { Logger } from "./log.ts";
 import { createLorebooksApi } from "./lorebooks.ts";
@@ -48,6 +51,7 @@ import { createPresetsApi } from "./presets.ts";
 import {
   COMMON_REFUSAL_STATUSES,
   invalid,
+  invalidRequest,
   type RefusalStatuses,
   refusedBeforeCall,
 } from "./routes.ts";
@@ -117,6 +121,12 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     ...deps.comfyuiTiming,
   });
   deps.shutdown?.drain(comfyui.settled);
+  // A reply's request bound and closing grace, then its hold: nothing of it is kept longer.
+  const held = createHeldReplies({
+    holdMs: config.replyHoldMs,
+    lifetimeMs: config.requestTimeoutMs + DEADLINE_GRACE_MS + config.replyHoldMs,
+    ...(deps.shutdown ? { stopping: deps.shutdown.signal } : {}),
+  });
 
   // Every route reads the requester's own stores (user.ts).
   return new Hono<UserEnv>()
@@ -268,11 +278,10 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
       zValidator("json", generateRequestSchema, invalid),
       async (c) => {
         const request = c.req.valid("json");
-        const { model } = request;
-        const deadline = c.get("deadline");
+        const { model, streamId } = request;
         // The stream's callbacks calibrate the requester's estimates, after the handler returned.
         const { user } = c.var;
-        const prepared = await generation.prepare(request, deadline, user, "send");
+        const prepared = await generation.prepare(request, c.get("deadline"), user, "send");
         if (!prepared.ok)
           return refusedBeforeCall(
             c,
@@ -282,7 +291,13 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
             prepared.error,
             PROMPT_REFUSAL_STATUSES,
           );
+        // A stream id names one reply: a request repeating one held now is not a second reply.
+        if (streamId !== undefined && held.has(user, streamId)) return invalidRequest(c);
         const { prompt, uncalibrated, reasoning } = prepared;
+        // From here the reply answers to its hold, not to this connection (held.ts): the
+        // request's lifetime from arrival, and the hold's end, stop the model call.
+        const stop = new AbortController();
+        const deadline = AbortSignal.any([c.get("requestTimeout"), stop.signal]);
         // A higher effort narrowed to low by the catalog is still an explicit choice.
         const effort = prompt.reasoningNotOffered ?? prompt.settings.reasoning;
         const thinkingBudget =
@@ -317,7 +332,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
                 // one the owner's preset, character or persona produced.
                 allowSystemInMessages: true,
                 ...upstream.settings(prompt.settings, request.cacheKey, thinkingBudget),
-                // Ends upstream work, retries' waits included, when the client disconnects or the
+                // Ends upstream work, retries' waits included, when the reply's hold ends or the
                 // lifetime bound passes.
                 abortSignal: AbortSignal.any([deadline, call.signal]),
                 ...logging.callbacks,
@@ -383,12 +398,42 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
         // The instance stays in use until the stream ends (user.ts).
         markStreaming(c);
         // The AI SDK's comment frames keep a silent stream open through Cloudflare; the
-        // deadline still ends it (keepalive.ts).
-        return withKeepalive(
-          createUIMessageStreamResponse({ stream, keepAliveMs: KEEPALIVE_INTERVAL_MS }),
-          deadline,
-          null,
+        // deadline still ends it (keepalive.ts). The hold reads it whoever is connected.
+        return held.hold(
+          user,
+          streamId,
+          withKeepalive(
+            createUIMessageStreamResponse({ stream, keepAliveMs: KEEPALIVE_INTERVAL_MS }),
+            deadline,
+            null,
+          ),
+          () => stop.abort(),
+          c.get("disconnected"),
         );
+      },
+    )
+    .post(
+      "/chat/resume",
+      requestLifetime(config.requestTimeoutMs, deps.onStreamingRequest),
+      boundedBody(1024),
+      zValidator("json", resumeRequestSchema, invalid),
+      (c) => {
+        const { streamId, offset } = c.req.valid("json");
+        const attached = held.attach(c.var.user, streamId, offset, c.get("disconnected"));
+        if (attached === "gone") return c.json({ error: "not_found" }, 404);
+        if (attached === "complete") return c.body(null, 204);
+        markStreaming(c);
+        return attached;
+      },
+    )
+    .post(
+      "/chat/release",
+      requestLifetime(config.requestTimeoutMs),
+      boundedBody(1024),
+      zValidator("json", releaseRequestSchema, invalid),
+      (c) => {
+        held.release(c.var.user, c.req.valid("json").streamId);
+        return c.body(null, 204);
       },
     );
 }

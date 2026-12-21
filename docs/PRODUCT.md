@@ -50,6 +50,9 @@ fresh chat. Clear drops the conversation, draft, inspector, pictures and cast.
 Session’s reasoning override and separate editor drafts have their own
 lifetimes. Replacing a chat with user content or leaving an unkept card
 requires confirmation. On page exit Ephemera requests a browser warning.
+A reply being written is also held in server memory for its tab, at most
+five minutes after its connection was lost unless the operator changed
+that, and never stored.
 See [retention limits](PRINCIPLES.md#1-zero-retention) for external services,
 browsers and operating systems.
 
@@ -719,9 +722,13 @@ it cannot be enabled until valid instructions are supplied.
   the space. You can continue it. An empty or refused Continue or Replace
   leaves the original reply and its ending intact. A partial continuation
   leaves the cast snapshot stale until a complete reply can be processed.
-- A failed reply explains what happened beside Try again. If the
-  connection drops after text arrives, the partial reply stays visible
-  and Ephemera waits for you to retry. A reply you stop says Stopped.
+- A reply survives a lost connection. Switch apps or lock your phone
+  while it is written: the server keeps writing it, for up to five
+  minutes with no tab reading, and the tab picks it up where it stopped
+  when you come back. While it reconnects in view, the reply says so.
+- A failed reply explains what happened beside Try again. If a reply
+  cannot be picked up again, the partial reply stays visible and Ephemera
+  waits for you to retry. A reply you stop says Stopped.
 - Prompt inspector: the prompt sent and the provider's reported input,
   output, cached and reasoning token counts when available. For the same
   model, the preview marks where it first differs from this tab's last prompt.

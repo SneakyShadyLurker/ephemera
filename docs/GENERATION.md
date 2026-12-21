@@ -277,16 +277,53 @@ can retry without it. Leave the budget empty for the provider's default.
    The response is an AI SDK UI message stream that
    begins with a `start` part, then a transient `data-prompt` part carrying
    the exact assembled prompt and its mode; reasoning streams as its own
-   parts. The server aborts upstream when
-   the client disconnects and releases all request data when the stream
-   ends. While the stream is open the AI SDK writes an SSE comment frame
+   parts. While the stream is open the AI SDK writes an SSE comment frame
    (`: keep-alive`, no content) after every 20 s without a part
    (`keepAliveMs`), because Cloudflare ends a response after 125 s without
    bytes and a model can reason silently for longer; the client's
-   event-stream parser skips comments. A stalled reader queues no
-   keepalives and errors immediately at the request's deadline, releasing
-   what it queued; a draining reader gets up to five seconds to receive
-   the closing abort part (`keepalive.ts`).
+   event-stream parser skips comments. At the request's deadline the
+   stream gets up to five seconds to write the closing abort part
+   (`keepalive.ts`).
+
+   **Held replies.** A phone that switches apps or locks its screen
+   suspends the browser and ends its connections, and no web API keeps a
+   stream alive in the background. So the reply does not depend on its
+   connection (`held.ts`): the server reads the stream into memory under
+   the request's `streamId`, the model call runs on, and the response is
+   one reader of those bytes. The tab counts the bytes it received. When
+   its connection breaks off before the stream's last frame, it asks
+   `POST /api/chat/resume` with the stream id and that count, and gets the
+   rest from exactly there: 200 with the stream, 204 when it already has
+   all of it, 404 when nothing is held. `POST /api/chat/release` ends the
+   reply; the tab sends it when the reply arrived, on Stop, on Clear and
+   when the page is left. A release can overtake its own request (Stop
+   right after Send): the server remembers one that found nothing for a
+   minute, up to sixteen per user, and the request it meets is stopped at
+   once and not held. Without a release, the hold ends after
+   `EPHEMERA_REPLY_HOLD_S` (default 300 seconds) with no reader, and in
+   any case one request lifetime plus that hold after it began. Each user
+   has at most eight held replies: a further one replaces the oldest
+   nobody reads, or is not held while all are being read. A reply that is
+   not held is not read into memory: with the setting at 0, for a request
+   without a `streamId`, or past that count, the response is the stream
+   itself and the server aborts upstream when the client disconnects.
+   When a hold ends, each response still reading it is ended at once,
+   whatever a stalled connection left unread.
+
+   A held reply's responses carry `X-Ephemera-Reply-Held`. The tab
+   (`held-stream.ts`) then also drops a connection that says nothing for
+   45 seconds, or for 3 seconds after the page came back into view, and
+   reads on over a new one: a phone can hand a tab back a connection it
+   ended without an error. A request whose answer never arrived while the
+   page was hidden is asked for from its first byte, and so is one still
+   unanswered 3 seconds after the page came back, once the server holds
+   its reply. A try the server does not answer within 10 seconds counts as
+   unanswered. It is repeated after 0.3, 1, 2, 4 and then every 8 seconds,
+   for about a minute with the page in view and for as long as it is
+   hidden; coming back into view drops a try still out and retries at
+   once. The reply's footer says
+   "Connection lost. Reconnecting." after the first failed try in view. A
+   reply that is gone fails as a dropped connection does.
 4. The web app reads the stream into the Zustand chat store, accepting parts
    only for the current session epoch. The store owns alternate replies,
    each with its reasoning, which is shown. A request carries only the
@@ -342,7 +379,8 @@ can retry without it. Leave the budget empty for the provider's default.
    a failure leaves the greeting unfilled with Try again, which refetches
    failed reads. An older fill cannot replace a newer greeting or survive Clear.
 
-The server holds chat content only for the duration of one request.
+The server holds chat content only for the duration of one request, and a
+chat reply for its hold (step 3).
 
 `MacroInput` is the shared greeting, user-text and model-display input:
 loaded character/persona, selected preset and preference flags, history,

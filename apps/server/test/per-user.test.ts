@@ -607,6 +607,62 @@ describe("instances on disk", () => {
     await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
   });
 
+  it("flushes once for a stream the client aborts while its next chunk is awaited", async () => {
+    const { instances, writes, clock, reader } = await openStream(
+      { fetch: fakeUpstream({ chunks: ["Aye."], hang: true }).fetch },
+      (app) => app.request("/api/chat", json(TEST_USER, "POST", chatBody())),
+    );
+    // Reads until one stays unanswered: the upstream hangs, so the next chunk never comes.
+    let pending = reader.read();
+    for (;;) {
+      const waiting = new Promise<"waiting">((resolve) => setTimeout(resolve, 50, "waiting"));
+      if ((await Promise.race([pending, waiting])) === "waiting") break;
+      pending = reader.read();
+    }
+    writes.failNext = true;
+    await reader.cancel();
+    expect((await pending).done).toBe(true);
+    // The one flush failed and stays the only one: the instance keeps its write for the next.
+    await vi.waitFor(() => expect(writes.calls).toBe(1), { interval: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(writes.calls).toBe(1);
+    clock.now += 2_000;
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
+    expect(writes.calls).toBe(2);
+  });
+
+  it("releases the instance of a held chat its tab let go, though the connection stopped taking it", async () => {
+    const streamId = crypto.randomUUID();
+    let release = async () => {};
+    const { instances, clock, reader } = await openStream(
+      {
+        fetch: fakeUpstream({ chunks: ["Aye. ", "More. ", "Yet more. ", "And more."], hang: true })
+          .fetch,
+      },
+      (app) => {
+        release = async () => {
+          const released = await app.request(
+            "/api/chat/release",
+            json(TEST_USER, "POST", { streamId }),
+          );
+          expect(released.status).toBe(204);
+        };
+        return app.request("/api/chat", json(TEST_USER, "POST", chatBody({ streamId })));
+      },
+    );
+    // The connection stalls after its first chunk: more wait in its queues, and nothing asks on.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const ended = expect(reader.closed).rejects.toBeUndefined();
+    await release();
+    // Its response ends there, without another read.
+    await ended;
+    await instances.instance(TEST_USER).flushIfDirty();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(instances.size).toBe(1);
+    clock.now += 2_000;
+    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
+  });
+
   it("flushes a stream whose source errors mid-stream and releases the instance", async () => {
     let fail: (error: Error) => void = () => {};
     const source: MiddlewareHandler = async (c) => {

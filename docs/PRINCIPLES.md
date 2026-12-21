@@ -66,6 +66,11 @@ guarantee.
   in the same memory and is renewed on Clear. The affinity id leaves the
   tab only with a generation request; previews, logs and storage never
   carry it, and the server holds it for the request alone.
+- A generation request names its reply's stream with a random id made for
+  that request and kept in the same memory. It leaves the tab only with
+  the request, with the tab's calls to read the reply on after a lost
+  connection, and with the release that ends the reply; logs and storage
+  never carry it.
 - Ephemera sets `Cache-Control: no-store, no-transform` on app responses,
   streams included, overwriting library defaults such as the AI SDK's
   `no-cache`; `no-transform` keeps proxies such as Cloudflare from rewriting
@@ -93,10 +98,24 @@ guarantee.
 
 ### Container
 
-- Chat requests stream upstream and are forgotten when the response ends:
-  no database rows, files, temp files (tmpfs included), caches or queues
-  hold content. The server aborts the upstream call when the client
-  disconnects and bounds every request's lifetime.
+- Chat requests stream upstream and are forgotten when the reply ends: no
+  database rows, files, temp files (tmpfs included), caches or queues hold
+  content. The server bounds every request's lifetime.
+- A reply's stream is held in process memory for the tab that asked for
+  it, under that tab's stream id and its user alone, so a tab whose
+  connection was cut (a phone that suspended its browser) reads on from
+  where it stopped. The hold ends, its model call aborted and its bytes
+  dropped, at the first of: the tab's release (the reply arrived, Stop,
+  Clear, leaving the page), `EPHEMERA_REPLY_HOLD_S` without a reader
+  (default 300 seconds), and the request lifetime plus that hold, whoever
+  still reads. Each user has at most eight held replies. With the setting
+  at 0, or for a request that names no stream, nothing is read into
+  memory and the server aborts the upstream call when the client
+  disconnects. A stopping server holds nothing past its last reader, and
+  nothing held outlives the process.
+- A stream that ends early (a deadline, a released hold, an error) ends
+  its response at once: nothing stays queued for a connection that
+  stopped reading.
 - The persistence layer accepts only character, persona, preset, lorebook,
   event, memory, cast sheet, workflow and settings schemas, so chat objects
   have no path to the writable data mount. An event is its definition; which event

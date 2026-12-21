@@ -179,6 +179,11 @@ export const generateRequestSchema = z
     ...selection,
     /** The chat's cache affinity id; chat metadata, tab memory only. */
     cacheKey: z.uuid().optional(),
+    /**
+     * Names this reply's stream, so the tab that lost its connection can read
+     * on (`resumeRequestSchema`); the tab's own for one request, memory only.
+     */
+    streamId: z.uuid().optional(),
     mode: generationModeSchema.default("reply"),
     messages: z.array(chatTurnSchema).max(MAX_CHAT_TURNS),
   })
@@ -214,6 +219,25 @@ export const generateRequestSchema = z
     heldWithinMessages(ctx);
   });
 export type GenerateRequest = z.infer<typeof generateRequestSchema>;
+
+/**
+ * Reads a held reply on from `offset`, the bytes of its stream the tab has
+ * already received.
+ */
+export const resumeRequestSchema = z.strictObject({
+  streamId: z.uuid(),
+  offset: z.number().int().nonnegative(),
+});
+
+/** The tab is done with a reply's stream: the server stops and forgets it. */
+export const releaseRequestSchema = z.strictObject({ streamId: z.uuid() });
+
+/**
+ * On a reply's response when the server holds the reply past its connection:
+ * the tab may then drop a connection that went silent and read on over
+ * another, which would end a reply that is not held.
+ */
+export const REPLY_HELD_HEADER = "X-Ephemera-Reply-Held";
 
 /** A dry run: the chat so far, with the draft as its last turn when there is one. */
 export const previewRequestSchema = z

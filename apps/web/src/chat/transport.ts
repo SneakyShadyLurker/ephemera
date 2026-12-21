@@ -9,6 +9,7 @@ import {
   type PreviewRequest,
   previewResponseSchema,
   promptUsageSchema,
+  REPLY_HELD_HEADER,
   type RefusalCode,
   refusalCodeSchema,
   streamFailureSchema,
@@ -29,7 +30,17 @@ import {
 import { z } from "zod";
 import { api } from "../api.ts";
 import { refusedBeforeCall } from "../model-call.ts";
-import { SignedOut } from "../signin/signin.ts";
+import { IdentityChanged } from "../signin/identity.ts";
+import { SignedOut, signIn } from "../signin/signin.ts";
+import {
+  type HeldStreamDeps,
+  heldStream,
+  hiddenSince,
+  pageReturn,
+  type Reattached,
+  reattached,
+  SILENCE_MS,
+} from "./held-stream.ts";
 
 const refusalSchema = z.object({ error: refusalCodeSchema });
 
@@ -107,29 +118,246 @@ async function refusal(response: Response): Promise<RefusalCode | undefined> {
   return parsed.success ? parsed.data.error : undefined;
 }
 
-/** Streams one reply from the server. */
+/** Resolves once the tab is signed in again; rejects when `signal` aborts. */
+function signedInAgain(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (end: () => void) => {
+      unsubscribe();
+      signal.removeEventListener("abort", aborted);
+      end();
+    };
+    const aborted = () => settle(() => reject(signal.reason));
+    const unsubscribe = signIn.store.subscribe(() => {
+      if (signIn.signedIn()) settle(resolve);
+    });
+    signal.addEventListener("abort", aborted, { once: true });
+    if (signal.aborted) aborted();
+    else if (signIn.signedIn()) settle(resolve);
+  });
+}
+
+/**
+ * How long the server may take to answer a request for a held reply. It
+ * answers from memory at once, so longer means the request or its answer was
+ * lost on the way (a phone's network coming back) and it is asked again.
+ */
+export const RESUME_ANSWER_MS = 10_000;
+
+/**
+ * `send`'s answer, given up when none came within `ms`. Only the wait for
+ * the answer is bounded: a stream it carries ends with `signal` alone.
+ */
+async function answeredWithin<T>(
+  ms: number,
+  signal: AbortSignal,
+  send: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const unanswered = new AbortController();
+  const timer = setTimeout(() => unanswered.abort(new TypeError("The server did not answer")), ms);
+  try {
+    return await send(AbortSignal.any([signal, unanswered.signal]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Asks the server for the rest of the reply it holds under `streamId`
+ * (`heldStream`). A sign-in that ran out while the tab was away is waited
+ * for, so the reply is read on once the session is back; another user's
+ * session ends it.
+ */
+async function reattach(
+  streamId: string,
+  offset: number,
+  signal: AbortSignal,
+): Promise<Reattached> {
+  for (;;) {
+    let response: Awaited<ReturnType<typeof api.chat.resume.$post>>;
+    try {
+      response = await answeredWithin(RESUME_ANSWER_MS, signal, (asking) =>
+        api.chat.resume.$post({ json: { streamId, offset } }, { init: { signal: asking } }),
+      );
+    } catch (error) {
+      if (error instanceof IdentityChanged) return "gone";
+      if (!(error instanceof SignedOut)) throw error;
+      // Refused for an older sign-in: asked again at once.
+      if (!error.stale) await signedInAgain(signal);
+      continue;
+    }
+    if (response.status === 204) return "complete";
+    if (response.ok && response.body !== null) return response.body;
+    // A proxy's error page says nothing about the reply: it is asked for again.
+    if (response.status >= 500) throw new Error("unavailable");
+    return "gone";
+  }
+}
+
+/**
+ * Streams one reply from the server. The request names its stream, so the
+ * server holds the reply while the tab's connection is gone (a phone that
+ * suspended its browser) and the tab reads on from where it stopped;
+ * `onReconnecting` says when that takes more than one try. However the
+ * stream ends here, the server is told to forget it.
+ */
 export async function* streamReply(
   request: GenerateRequest,
   signal: AbortSignal,
+  onReconnecting?: (reconnecting: boolean) => void,
 ): AsyncGenerator<ReplyUpdate> {
+  signal.throwIfAborted();
+  const streamId = crypto.randomUUID();
+  /** Whether the server may hold this reply: from the request's departure until the tab lets go. */
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    // `keepalive` lets it out while the page is being left.
+    void api.chat.release
+      .$post({ json: { streamId } }, { init: { keepalive: true } })
+      .catch(() => {});
+  };
+  // Stop, Clear and leaving the page end the reply on the server now, not at its hold's end.
+  signal.addEventListener("abort", release, { once: true });
+  try {
+    yield* readReply(request, streamId, signal, onReconnecting, () => {
+      held = false;
+    });
+  } finally {
+    signal.removeEventListener("abort", release);
+    release();
+  }
+}
+
+/**
+ * Looks for the reply on the server when its request is still unanswered a
+ * moment after the page came back into view: a phone can end that request's
+ * connection in the background and say nothing. `found` settles with the
+ * reply's stream once the server holds it; asked once per return, and while
+ * the server holds nothing (the request may not have got there yet) the
+ * request's own answer is waited for. `stop` ends the look and hands back a
+ * stream it found, for the caller to read or cancel.
+ */
+function heldElsewhere(signal: AbortSignal, reconnect: HeldStreamDeps) {
+  const { promise: found, resolve } = Promise.withResolvers<ReadableStream<Uint8Array>>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends a look still under way. A stream it found answers to `signal` alone. */
+  let looking: AbortController | undefined;
+  let reply: ReadableStream<Uint8Array> | undefined;
+  let stopped = false;
+  const unsubscribe = pageReturn(() => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (looking !== undefined) return;
+      const look = new AbortController();
+      looking = look;
+      void reattached(0, AbortSignal.any([signal, look.signal]), reconnect).then(
+        (answer) => {
+          looking = undefined;
+          if (typeof answer === "string") return;
+          if (stopped) void answer.cancel().catch(() => {});
+          else {
+            reply = answer;
+            resolve(answer);
+          }
+        },
+        () => {
+          looking = undefined;
+        },
+      );
+    }, SILENCE_MS.returned);
+  });
+  return {
+    found,
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+      unsubscribe();
+      looking?.abort();
+      return reply;
+    },
+  };
+}
+
+/**
+ * Sends the request and answers with the reply's first connection, and
+ * whether the server holds the reply past it. `unheld` says the server holds
+ * nothing of the request.
+ */
+async function opened(
+  request: GenerateRequest,
+  streamId: string,
+  signal: AbortSignal,
+  reconnect: HeldStreamDeps,
+  unheld: () => void,
+): Promise<{ body: ReadableStream<Uint8Array>; held: boolean }> {
+  const away = hiddenSince();
+  /** Drops the request once its reply is read over another connection. */
+  const superseded = new AbortController();
+  const elsewhere = heldElsewhere(signal, reconnect);
+  let taken: ReadableStream<Uint8Array> | undefined;
   let response: Awaited<ReturnType<typeof api.chat.$post>>;
   try {
-    response = await api.chat.$post({ json: request }, { init: { signal } });
+    const first = await Promise.race([
+      api.chat.$post(
+        { json: { ...request, streamId } },
+        { init: { signal: AbortSignal.any([signal, superseded.signal]) } },
+      ),
+      elsewhere.found,
+    ]);
+    if (first instanceof ReadableStream) {
+      taken = first;
+      superseded.abort();
+      return { body: first, held: true };
+    }
+    response = first;
   } catch (error) {
+    elsewhere.stop();
+    // The request never reached the server.
+    if (error instanceof SignedOut || error instanceof IdentityChanged) unheld();
     // Refused before anything was generated: the store waits for the session.
     // A stale refusal also waits: signed in again, the store retries it at once.
     if (error instanceof SignedOut) throw new GenerationError("signed_out");
-    throw error;
+    // A phone that suspended its browser between the request and its answer
+    // lost the answer, not the request: the server may hold the reply all the
+    // same, so it is asked for from its first byte. With the page in view all
+    // along, the network failed and the reply fails as it did.
+    if (!(error instanceof TypeError) || signal.aborted || !away.seen()) throw error;
+    const reply = await reattached(0, signal, reconnect);
+    if (typeof reply === "string") throw error;
+    return { body: reply, held: true };
+  } finally {
+    // Found in the moment the request was answered after all: one connection reads the reply.
+    const found = elsewhere.stop();
+    if (found !== taken) void found?.cancel().catch(() => {});
+    away.stop();
   }
   if (!response.ok || response.body === null) {
+    unheld();
     const code = response.body === null ? undefined : await refusal(response);
     throw code === undefined && !refusedBeforeCall(response.status)
       ? new GenerationError("http")
       : new GenerationError("refused", code);
   }
+  return { body: response.body, held: response.headers.has(REPLY_HELD_HEADER) };
+}
 
+/** `streamReply` without its release; `unheld` says the server holds nothing of the request. */
+async function* readReply(
+  request: GenerateRequest,
+  streamId: string,
+  signal: AbortSignal,
+  onReconnecting: ((reconnecting: boolean) => void) | undefined,
+  unheld: () => void,
+): AsyncGenerator<ReplyUpdate> {
+  const reconnect: HeldStreamDeps = {
+    attach: (offset, attachSignal) => reattach(streamId, offset, attachSignal),
+    onReconnecting,
+  };
+  const { body, held } = await opened(request, streamId, signal, reconnect, unheld);
   const reader = parseJsonEventStream({
-    stream: response.body,
+    // A reply that is not held ends with its connection, however silent that is.
+    stream: heldStream(body, signal, held ? { ...reconnect, silence: SILENCE_MS } : reconnect),
     schema: uiMessageChunkSchema,
   }).getReader();
   try {

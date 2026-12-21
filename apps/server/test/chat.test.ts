@@ -3,6 +3,7 @@ import {
   CAST_STATE_FIELDS,
   defaultSamplerPreset,
   previewResponseSchema,
+  REPLY_HELD_HEADER,
 } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { plainPromptPreset } from "../../../packages/core/test-fixtures/preset.ts";
@@ -56,7 +57,7 @@ describe("POST /api/chat", () => {
     expect(sent?.messages.at(-1)).toEqual({ role: "user", content: `Say ${CANARY}` });
   });
 
-  it("aborts the upstream call when the client disconnects", async () => {
+  it("aborts the upstream call when a client that named no stream disconnects", async () => {
     const upstream = fakeUpstream({ chunks: Array.from({ length: 50 }, () => "x"), delayMs: 20 });
     const { app } = testApp({ fetch: upstream.fetch });
     const client = new AbortController();
@@ -334,6 +335,185 @@ describe("POST /api/chat", () => {
       postJson(request, { headers: ownerHeaders({ "Remote-User": "Intruder" }) }),
     );
     expect(response.status).toBe(403);
+  });
+});
+
+describe("a reply held for its tab", () => {
+  const WORDS = Array.from({ length: 40 }, (_, index) => `w${index} `);
+  const resume = (streamId: string, offset: number, init?: RequestInit) =>
+    postJson({ streamId, offset }, init);
+
+  /** Sends the request under a stream id, a new one by default, and reads until `mark` arrived, then disconnects. */
+  async function leftAfter(
+    app: ReturnType<typeof testApp>["app"],
+    mark: string,
+    body: Record<string, unknown> = request,
+    streamId: string = crypto.randomUUID(),
+  ) {
+    const client = new AbortController();
+    const response = await app.request(
+      "/api/chat",
+      postJson({ ...body, streamId }, { signal: client.signal }),
+    );
+    const reader = response.body?.getReader();
+    const decoder = new TextDecoder();
+    let received = "";
+    while (!received.includes(mark)) {
+      const chunk = await reader?.read();
+      if (chunk === undefined || chunk.done) throw new Error("the stream ended early");
+      received += decoder.decode(chunk.value, { stream: true });
+    }
+    client.abort();
+    return { streamId, received, held: response.headers.get(REPLY_HELD_HEADER) };
+  }
+
+  it("keeps writing after its tab disconnects and gives the rest from the tab's offset", async () => {
+    const upstream = fakeUpstream({ chunks: WORDS, delayMs: 5 });
+    const { app, lines } = testApp({ fetch: upstream.fetch });
+    const { streamId, received, held } = await leftAfter(app, '"delta":"w3 "');
+    expect(held).toBe("1");
+    await until(() => upstream.records[0]?.completed === true);
+    expect(upstream.records[0]?.aborted).toBe(false);
+
+    const resumed = await app.request("/api/chat/resume", resume(streamId, received.length));
+    expect(resumed.status).toBe(200);
+    expect(resumed.headers.get(REPLY_HELD_HEADER)).toBe("1");
+    expect(resumed.headers.get("Content-Type")).toContain("text/event-stream");
+    expect(resumed.headers.get("Cache-Control")).toBe("no-store, no-transform");
+    const whole = received + (await readAll(resumed));
+    expect(whole.endsWith("data: [DONE]\n\n")).toBe(true);
+    const written = streamParts(whole)
+      .filter((part) => part.type === "text-delta")
+      .map((part) => part.delta)
+      .join("");
+    expect(written).toBe(WORDS.join(""));
+
+    // The tab has all of it: nothing more to read, and its release forgets the reply.
+    const complete = await app.request("/api/chat/resume", resume(streamId, whole.length));
+    expect(complete.status).toBe(204);
+    const released = await app.request("/api/chat/release", postJson({ streamId }));
+    expect(released.status).toBe(204);
+    const gone = await app.request("/api/chat/resume", resume(streamId, 0));
+    expect(gone.status).toBe(404);
+    expect(lines.join("\n")).not.toContain(streamId);
+    expect(lines.join("\n")).not.toContain(CANARY);
+  });
+
+  it("stops the model call when the tab releases the reply", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch });
+    const { streamId } = await leftAfter(app, '"delta":"partial"');
+    expect(upstream.records[0]?.aborted).toBe(false);
+    await app.request("/api/chat/release", postJson({ streamId }));
+    await until(() => upstream.records[0]?.aborted === true);
+    expect((await app.request("/api/chat/resume", resume(streamId, 0))).status).toBe(404);
+  });
+
+  it("stops the model call once nobody read the reply for the hold window", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch }, { replyHoldMs: 30 });
+    const { streamId } = await leftAfter(app, '"delta":"partial"');
+    expect(upstream.records[0]?.aborted).toBe(false);
+    await until(() => upstream.records[0]?.aborted === true);
+    expect((await app.request("/api/chat/resume", resume(streamId, 0))).status).toBe(404);
+  });
+
+  it("with the hold off, ends the reply with its connection", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch }, { replyHoldMs: 0 });
+    const { streamId, held } = await leftAfter(app, '"delta":"partial"');
+    expect(held).toBeNull();
+    await until(() => upstream.records[0]?.aborted === true);
+    expect((await app.request("/api/chat/resume", resume(streamId, 0))).status).toBe(404);
+  });
+
+  it("with the hold off, gives a reply still streaming to no second connection", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch }, { replyHoldMs: 0 });
+    const streamId = crypto.randomUUID();
+    const client = new AbortController();
+    const response = await app.request(
+      "/api/chat",
+      postJson({ ...request, streamId }, { signal: client.signal }),
+    );
+    await until(() => upstream.records.length === 1);
+    expect((await app.request("/api/chat/resume", resume(streamId, 0))).status).toBe(404);
+    expect(upstream.records[0]?.aborted).toBe(false);
+    client.abort();
+    await until(() => upstream.records[0]?.aborted === true);
+    await response.body?.cancel().catch(() => {});
+  });
+
+  it("stops a reply its tab released before the request arrived", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch });
+    const streamId = crypto.randomUUID();
+    expect((await app.request("/api/chat/release", postJson({ streamId }))).status).toBe(204);
+    // The tab's connection still stands: nothing but the release ends this model call.
+    const response = await app.request("/api/chat", postJson({ ...request, streamId }));
+    expect(response.headers.get(REPLY_HELD_HEADER)).toBeNull();
+    expect(await readAll(response)).not.toContain('"delta":"partial"');
+    expect(upstream.records.every((record) => record.aborted)).toBe(true);
+    expect((await app.request("/api/chat/resume", resume(streamId, 0))).status).toBe(404);
+
+    // That one request was released, not the id for good.
+    const { held } = await leftAfter(app, '"delta":"partial"', request, streamId);
+    expect(held).toBe("1");
+    await app.request("/api/chat/release", postJson({ streamId }));
+  });
+
+  it("still ends an unread reply's model call at the request lifetime bound", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch }, { requestTimeoutMs: 150 });
+    const { streamId, received } = await leftAfter(app, '"delta":"partial"');
+    await until(() => upstream.records[0]?.aborted === true);
+    const resumed = await app.request("/api/chat/resume", resume(streamId, received.length));
+    expect(await readAll(resumed)).toContain('"type":"abort"');
+  });
+
+  it("gives a reply to its own user only", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch });
+    const { streamId } = await leftAfter(app, '"delta":"partial"');
+    const other = { headers: ownerHeaders({ "Remote-User": "second" }) };
+    expect((await app.request("/api/chat/resume", resume(streamId, 0, other))).status).toBe(404);
+    // Another user's release ends nothing of it.
+    await app.request("/api/chat/release", postJson({ streamId }, other));
+    expect(upstream.records[0]?.aborted).toBe(false);
+    const own = await app.request("/api/chat/resume", resume(streamId, 0));
+    expect(own.status).toBe(200);
+    await own.body?.cancel();
+    await app.request("/api/chat/release", postJson({ streamId }));
+    await until(() => upstream.records[0]?.aborted === true);
+  });
+
+  it("refuses a second reply under a stream id it holds", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch });
+    const { streamId } = await leftAfter(app, '"delta":"partial"');
+    const second = await app.request("/api/chat", postJson({ ...request, streamId }));
+    expect(second.status).toBe(400);
+    expect(upstream.records).toHaveLength(1);
+    await app.request("/api/chat/release", postJson({ streamId }));
+  });
+
+  it.each([
+    ["a stream id that is no UUID", { streamId: "mine", offset: 0 }, 400],
+    ["a negative offset", { streamId: crypto.randomUUID(), offset: -1 }, 400],
+    ["an unknown field", { streamId: crypto.randomUUID(), offset: 0, more: true }, 400],
+    ["a stream nobody holds", { streamId: crypto.randomUUID(), offset: 0 }, 404],
+  ] as const)("answers a resume with %s without a stream", async (_, body, status) => {
+    const { app } = testApp({ fetch: fakeUpstream().fetch });
+    expect((await app.request("/api/chat/resume", postJson(body))).status).toBe(status);
+  });
+
+  it("answers an offset past what was written as gone", async () => {
+    const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
+    const { app } = testApp({ fetch: upstream.fetch });
+    const { streamId } = await leftAfter(app, '"delta":"partial"');
+    const past = await app.request("/api/chat/resume", resume(streamId, 10_000_000));
+    expect(past.status).toBe(404);
+    await app.request("/api/chat/release", postJson({ streamId }));
   });
 });
 

@@ -50,9 +50,9 @@ import {
 /** The AI SDK stream decoder: with the first message or preview, not with the page. */
 export const loadTransport = () => import("./transport.ts");
 
-const streamReply: StreamReply = async function* (request, signal) {
+const streamReply: StreamReply = async function* (request, signal, onReconnecting) {
   const transport = await loadTransport();
-  yield* transport.streamReply(request, signal);
+  yield* transport.streamReply(request, signal, onReconnecting);
 };
 const fetchPreview: FetchPreview = async (request, signal) => {
   const transport = await loadTransport();

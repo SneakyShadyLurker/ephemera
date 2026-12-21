@@ -399,7 +399,7 @@ The [retention rules](PRINCIPLES.md#1-zero-retention) apply at each hop.
 |---|---|
 | Browser | The in-memory chat store clears on `pagehide`. Clear aborts work, advances the session epoch and renews the pick seed and cache affinity id. The leave guard and sign-in recovery protect the current tab. See [Users and storage](STORAGE.md#identity-and-storage-lifecycle) for response caching and the [retention matrix](#retention-matrix) for storage and navigation checks. |
 | Authentication proxy | Request and response buffering off, tmpfs body spill, no proxy cache, content-free access log, no error log, long stream timeouts |
-| Container | Chat streams keep turns in memory. Entity stores in `apps/server/src/persistence/` validate durable data, including portraits and custom palettes. `encrypted-file.ts` writes ciphertext. Logging is operational-only; [Deployment](#deployment) covers container filesystem, logging and swap restrictions. |
+| Container | Chat streams keep turns in memory. A reply is held in memory for its tab until released, unread for `EPHEMERA_REPLY_HOLD_S`, or past its lifetime (`held.ts`). Entity stores in `apps/server/src/persistence/` validate durable data, including portraits and custom palettes. `encrypted-file.ts` writes ciphertext. Logging is operational-only; [Deployment](#deployment) covers container filesystem, logging and swap restrictions. |
 | Model upstream | Disable request and debug logging and error dumps. Run a synthetic canary after upgrades ([deployment checks](#deployment-checks)). |
 | ComfyUI | Plain ComfyUI receives the image prompt and returns images over the WebSocket. A capable private worker can also receive a cropped reference portrait and return ordered images from lease-scoped memory. Cleanup releases the lease or retires the native job, history and executor cache. Principle 1 covers deployment prerequisites and the remaining risk after a crash or failed cleanup. |
 | Evidence | The matrix below checks content that each producer first proves existed. Separately, `e2e/retention.spec.ts` checks that two sends share an affinity id, Clear changes it, and neither id appears in previews, browser storage, URLs, the closed profile, the main server's data or its log. |
@@ -473,6 +473,7 @@ user folder. The two restart rows inspect their own servers separately.
 | Upstream error | `err` | M | M | M | M | M | S | S | S | S | S |
 | Cancellation (Stop) | `stop` | M | M | M | M | M | S | S | S | S | S |
 | Clear during streaming | `clear` | M | M | M | M | M | S | S | S | S | S |
+| Connection lost mid-reply (the server holds the reply; the tab reads on) | `drop` | M | M | M | M | M | S | S | S | S | S |
 | Oversized chat (413, and a prompt past the window) | `big` | M | M | M | M | M | S | S | S | S | S |
 | Back/forward | `bf` | M | M | M | n/a | M | S | S | S | S | S |
 | Reload | `reload` | M | M | n/a | M | M | S | S | S | S | S |
@@ -534,6 +535,14 @@ inspector and upstream only. `macro` checks the same preview and reset
 boundaries for local and global variables; only their reading templates
 persist.
 
+`drop` takes a reply's connection away three times mid-stream, from inside
+the page: broken with the page hidden, left open and silent with the page
+hidden, and broken in view while the tab cannot reach the server. Each
+time the mock upstream's call runs on unaborted and the reply arrives
+whole, every part once; in view the footer says it is reconnecting. Read
+to its end, the reply's stream answers 404. A fourth reply is stopped while
+reconnecting, which aborts its call.
+
 The memory rows chat with a character whose memory is on and carry the
 canary in the first line, which with the four newest messages kept out is
 the span Remember now sends; each proves the canary at the mock upstream's
@@ -579,8 +588,10 @@ and for every row in a full run.
   directories and captured output under `.e2e/restart/`), killed mid-stream
   in the steps "rst: SIGKILL mid-stream, then a restart" and "rst: SIGTERM
   mid-stream, then a restart"; then the steps `B-store`, `B-url`, `B-bf`,
-  `B-clip`, `B-disk`, `S-data`, `S-tmp`, `S-log` and `S-home`. Its S-repo
-  cell is "S-repo holds no rst canary".
+  `B-clip`, `B-disk`, `S-data`, `S-tmp`, `S-log` and `S-home`. While the
+  server is gone the tab says it is reconnecting; the restarted server
+  holds nothing of the reply, answers so, and the reply fails with its
+  text kept. Its S-repo cell is "S-repo holds no rst canary".
 - **CA** `e2e/cast-retention.spec.ts` marks keeper output and owner
   corrections, checks them in the panel, preview, inspector or next request,
   and exercises echoing-error failure and Clear during a call (aborting it). A
@@ -718,6 +729,11 @@ across the container and its callers.
 | Bun image | `BUN_VERSION`, `BUN_VARIANT` and `BUN_DIGEST` in `infra/docker/Dockerfile` | `package.json` pins `@types/bun` to the same version (a unit test, `infra/docker/dockerfile.test.ts`, keeps them equal). The digest lives only in the Dockerfile. |
 | ComfyUI CA mount point `/run/comfyui-ca.pem` | `infra/docker/docker-compose.yml` | the Dockerfile's mount point, `CA_TARGET` in `infra/docker/contract.ts` |
 | Workflows mount point `/run/workflows` | `infra/docker/docker-compose.yml` | the Dockerfile's mount point, `WORKFLOWS_TARGET` in `infra/docker/contract.ts` |
+
+`EPHEMERA_REPLY_HOLD_S` (default 300, at most 3,600) is how long a chat
+reply stays in server memory with no reader, for a tab that lost its
+connection; 0 ends every reply with its connection, and a blank value
+counts as unset ([held replies](GENERATION.md#generation-flow)).
 
 For image-card integration, configure the caller's deadline below
 `EPHEMERA_REQUEST_TIMEOUT_MS` (default 600,000 ms). Atelier's
@@ -992,7 +1008,11 @@ older Bun is installed.
 ## Browser baseline
 
 Ephemera supports current Chromium-based browsers on desktop and Android. iOS
-is unsupported. Playwright uses its bundled desktop Chromium (not branded
+is unsupported: every browser there runs WebKit, which no test here covers.
+iOS suspends a browser in the background and ends its connections, so a
+chat reply is [held](GENERATION.md#generation-flow) for its tab and read
+on when the tab returns; other long calls end with their connection there.
+Playwright uses its bundled desktop Chromium (not branded
 Chrome), so profile evidence covers that build. Same-document View
 Transitions, `@starting-style`, popovers, `field-sizing`, anchor positioning
 and scroll-driven animations are safe to use.

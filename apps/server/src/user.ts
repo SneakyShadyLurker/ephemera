@@ -42,7 +42,9 @@ export const logFlushError = (log: Logger) => (error: unknown) => {
  * that flush fails; when the client goes away the flush runs on its own once
  * the stream's work settled. The instance counts as in use until the
  * response is done and its work settled, so idle eviction never drops it
- * mid-stream.
+ * mid-stream. A stream that breaks off ends its response at once, however
+ * far behind the client is: nothing queued for a stalled connection is kept,
+ * and the instance is no longer in use for it.
  */
 export function withUser(registry: InstanceRegistry, log: Logger) {
   return createMiddleware<UserEnv>(async (c, next) => {
@@ -78,29 +80,64 @@ export function withUser(registry: InstanceRegistry, log: Logger) {
     const response = c.res;
     const streaming = c.get("streaming");
     if (streaming !== undefined && response.body !== null) {
-      // `cancel` is in the Streams standard and Bun runs it; the DOM and Bun type libraries lack it.
-      const transformer: Transformer<Uint8Array, Uint8Array> & { cancel: () => void } = {
-        async flush(controller) {
-          try {
-            await streaming;
-            await user.flushIfDirty();
-          } catch (error) {
-            failed(error);
-            controller.error(new TypeError("flush_failed"));
-          } finally {
-            leave();
-          }
-        },
-        // The client went away (or an inner stream errored): the writes are flushed all the same,
-        // once the work that may still write settled.
-        cancel() {
-          void streaming
-            .then(() => user.flushIfDirty())
-            .catch(failed)
-            .finally(leave);
-        },
+      const source = response.body.getReader();
+      let settled = false;
+      let cancelled = false;
+      // The client went away or the stream broke off: the writes are flushed all the same,
+      // once the work that may still write settled.
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        void streaming
+          .then(() => user.flushIfDirty())
+          .catch(failed)
+          .finally(leave);
       };
-      c.res = new Response(response.body.pipeThrough(new TransformStream(transformer)), {
+      let outer: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            outer = controller;
+          },
+          async pull(controller) {
+            const { done, value } = await source.read();
+            // The client went away meanwhile: its cancel settles the stream, once.
+            if (cancelled) return;
+            if (!done) {
+              controller.enqueue(value);
+              return;
+            }
+            settled = true;
+            let flushed = true;
+            try {
+              await streaming;
+              await user.flushIfDirty();
+            } catch (error) {
+              failed(error);
+              flushed = false;
+            } finally {
+              leave();
+            }
+            if (cancelled) return;
+            if (flushed) controller.close();
+            else controller.error(new TypeError("flush_failed"));
+          },
+          cancel(reason) {
+            cancelled = true;
+            settle();
+            return source.cancel(reason);
+          },
+        },
+        // Nothing is read ahead of the client, as a pipe through a transform would not.
+        { highWaterMark: 0 },
+      );
+      // Not left to the next read: a client that stopped reading would never make one, and a
+      // pipe passes an error on only after the write it has under way (Streams, pipeTo).
+      source.closed.catch((error: unknown) => {
+        settle();
+        outer?.error(error);
+      });
+      c.res = new Response(body, {
         status: response.status,
         statusText: response.statusText,
         headers: response.headers,

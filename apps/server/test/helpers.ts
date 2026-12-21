@@ -26,6 +26,7 @@ export const config: AppConfig = {
   integrationKey: INTEGRATION_KEY,
   origin: "https://ephemera.test",
   requestTimeoutMs: 60_000,
+  replyHoldMs: 300_000,
   comfyuiApiKey: undefined,
   comfyuiCa: undefined,
   sceneReference: "classic",

@@ -113,6 +113,18 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...valid, [key]: "256" })).toThrowError("EPHEMERA_WARM_MODEL");
   });
 
+  it("reads how long a reply is held; blank counts as unset, and only a written 0 turns it off", () => {
+    const key = "EPHEMERA_REPLY_HOLD_S";
+    expect(loadConfig(valid).replyHoldMs).toBe(300_000);
+    expect(loadConfig({ ...valid, [key]: "" }).replyHoldMs).toBe(300_000);
+    expect(loadConfig({ ...valid, [key]: "  " }).replyHoldMs).toBe(300_000);
+    expect(loadConfig({ ...valid, [key]: "0" }).replyHoldMs).toBe(0);
+    expect(loadConfig({ ...valid, [key]: "45" }).replyHoldMs).toBe(45_000);
+    for (const value of ["-1", "3601", "1.5", "long"]) {
+      expect(() => loadConfig({ ...valid, [key]: value })).toThrowError(key);
+    }
+  });
+
   it("reads the default model new libraries start with; empty counts as unset", () => {
     expect(loadConfig(valid).defaultModel).toBeUndefined();
     expect(loadConfig({ ...valid, EPHEMERA_DEFAULT_MODEL: "" }).defaultModel).toBeUndefined();

@@ -571,7 +571,10 @@ export function createGenerationSlice(
       }
     };
     try {
-      for await (const update of streamReply(request, controller.signal)) {
+      const reconnecting = (lost: boolean) => {
+        if (current()) set({ reconnecting: lost });
+      };
+      for await (const update of streamReply(request, controller.signal, reconnecting)) {
         if (!arrived) {
           arrived = true;
           started?.();
@@ -696,7 +699,7 @@ export function createGenerationSlice(
       );
       inFlight.delete(controller);
       if (current()) {
-        set({ generating: false, generationMode: null, generationEnd: ended });
+        set({ generating: false, reconnecting: false, generationMode: null, generationEnd: ended });
         get().schedulePreview();
         if (retryNow) void get().resume();
         // A reply settled: the story may have grown enough to remember.

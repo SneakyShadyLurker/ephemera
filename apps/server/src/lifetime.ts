@@ -1,7 +1,14 @@
 import { createMiddleware } from "hono/factory";
 import { payloadTooLarge, requestTimeout } from "./routes.ts";
 
-export type LifetimeEnv = { Variables: { deadline: AbortSignal; requestTimeout: AbortSignal } };
+export type LifetimeEnv = {
+  Variables: {
+    deadline: AbortSignal;
+    requestTimeout: AbortSignal;
+    /** The client went away; the deadline follows it too. */
+    disconnected: AbortSignal;
+  };
+};
 
 /**
  * Bounds a streaming request's whole lifetime from arrival, body upload
@@ -17,6 +24,7 @@ export function requestLifetime(
     onStreamingRequest?.(c.req.raw);
     const timeout = AbortSignal.timeout(timeoutMs);
     c.set("requestTimeout", timeout);
+    c.set("disconnected", c.req.raw.signal);
     c.set("deadline", AbortSignal.any([c.req.raw.signal, timeout]));
     await next();
   });

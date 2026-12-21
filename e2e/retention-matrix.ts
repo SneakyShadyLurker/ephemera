@@ -25,6 +25,7 @@ export const MATRIX_ROWS = {
   err: { row: "upstream error", owner: "retention.spec.ts" },
   stop: { row: "cancellation", owner: "retention.spec.ts" },
   clear: { row: "Clear during streaming", owner: "retention.spec.ts" },
+  drop: { row: "connection lost mid-reply", owner: "retention.spec.ts" },
   big: { row: "oversized chat", owner: "retention.spec.ts" },
   bf: { row: "back/forward", owner: "retention.spec.ts" },
   reload: { row: "reload", owner: "retention.spec.ts" },
