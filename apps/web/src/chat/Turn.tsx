@@ -48,6 +48,9 @@ const STATUS_NOTE: Partial<Record<MessageStatus, string>> = {
   waiting: "The reply hasn't started yet.",
 };
 
+/** A reply whose connection dropped while the server kept writing it (held-stream.ts). */
+const RECONNECTING_NOTE = "Connection lost. Reconnecting.";
+
 /**
  * A failed reply says what happened, apart from a stop: cut off once text
  * had arrived, and why (the rest could not be read, the provider answered
@@ -257,6 +260,8 @@ export function Turn({
 /** The reply footer also explains provider-ended partial replies. */
 export function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
   const busy = useChat((state) => state.generating);
+  // Only one reply is written at a time: the note is the streaming one's.
+  const reconnecting = useChat((state) => state.reconnecting) && reply.status === "streaming";
   const writable = useSignedIn();
   const partial =
     reply.status !== "complete"
@@ -292,7 +297,9 @@ export function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
         ? providerNote
         : reply.status === "failed"
           ? failedNote(reply)
-          : (STATUS_NOTE[reply.status] ?? partial);
+          : reconnecting
+            ? RECONNECTING_NOTE
+            : (STATUS_NOTE[reply.status] ?? partial);
   const ember =
     reply.failed !== undefined ||
     reply.status === "failed" ||

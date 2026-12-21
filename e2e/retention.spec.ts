@@ -12,6 +12,8 @@ import {
   openChat,
   replyActions,
   send,
+  setPageHidden,
+  severableReplies,
   turns,
   upstreamRecords,
 } from "./support/chat.ts";
@@ -53,6 +55,7 @@ import {
 import { dataDirContaining, filesContaining } from "./support/scan.ts";
 import { notice, sendExpired, signInThroughPortal } from "./support/signin.ts";
 import { appOrigin, expect, test, unsafe } from "./support/test.ts";
+import { MOCK_SLOW_REPEATS } from "./support/upstream.ts";
 import { letPass } from "./support/waits.ts";
 
 /*
@@ -690,6 +693,98 @@ matrixRow("clear", async ({ page }) => {
     await expect(composer(page)).toHaveValue("");
   }
   expect(await page.content()).not.toContain(CANARY_MARKER);
+});
+
+matrixRow("drop", async ({ page }) => {
+  await openChat(page, "mock-slow");
+  const sever = await severableReplies(page);
+  const whole = (line: string) => `Reply: ${line}${" more".repeat(MOCK_SLOW_REPEATS)}`;
+  const note = lastReply(page).getByText("Connection lost. Reconnecting.", { exact: true });
+  // Nothing of the tab's asking for its reply reaches the server.
+  const unreachable = () =>
+    page.route("**/api/chat/resume", (route) => route.abort("internetdisconnected"));
+  const reachable = () => page.unroute("**/api/chat/resume");
+  const written = (line: string) =>
+    expect
+      .poll(async () =>
+        (await upstreamRecords(line)).map(({ aborted, completed }) => ({ aborted, completed })),
+      )
+      .toEqual([{ aborted: false, completed: true }]);
+
+  // A phone that switches apps mid-reply: the page is hidden and its connection is cut.
+  const away = canary("drop");
+  const sent = page.waitForRequest(
+    (candidate) => new URL(candidate.url()).pathname === "/api/chat",
+  );
+  await send(page, away);
+  const streamId: unknown = (await sent).postDataJSON().streamId;
+  expect(streamId).toEqual(expect.any(String));
+  await expect(lastReply(page)).toContainText(away);
+  await unreachable();
+  await setPageHidden(page, true);
+  await sever("break");
+  // The server writes the reply to its end meanwhile; the tab keeps it as it was and says nothing.
+  await written(away);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  await expect(note).toHaveCount(0);
+  await expect(lastReply(page).locator("[data-prose]")).not.toHaveText(whole(away));
+  // Back in the app: the rest arrives at once, every part of the reply once.
+  await reachable();
+  await setPageHidden(page, false);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await expect(lastReply(page).locator("[data-prose]")).toHaveText(whole(away));
+
+  // Read to its end, the reply is forgotten: nothing answers for its stream any more.
+  const held = () =>
+    page.evaluate(async (id) => {
+      const response = await fetch("/api/chat/resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ streamId: id, offset: 0 }),
+      });
+      return response.status;
+    }, streamId);
+  await expect.poll(held).toBe(404);
+
+  // A phone can also hand the connection back silent, with no error at all: back in
+  // view, the tab gives it a moment to speak, then reads on over a new one.
+  const silent = canary("drop");
+  await send(page, silent);
+  await expect(lastReply(page)).toContainText(silent);
+  await setPageHidden(page, true);
+  await sever("stall");
+  await written(silent);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  await setPageHidden(page, false);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+  await expect(note).toHaveCount(0);
+  await expect(lastReply(page).locator("[data-prose]")).toHaveText(whole(silent));
+
+  // A connection lost with the page in view says so, and the reply is read on while it is written.
+  const blip = canary("drop");
+  await send(page, blip);
+  await expect(lastReply(page)).toContainText(blip);
+  await unreachable();
+  await sever("break");
+  await expect(note).toBeVisible();
+  await reachable();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(note).toHaveCount(0);
+  await expect(lastReply(page).locator("[data-prose]")).toHaveText(whole(blip));
+  await written(blip);
+
+  // Stop while reconnecting ends the reply on the server too.
+  const stopped = canary("drop");
+  await send(page, stopped);
+  await expect(lastReply(page)).toContainText(stopped);
+  await unreachable();
+  await sever("break");
+  await expect(note).toBeVisible();
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "stopped");
+  await expect(note).toHaveCount(0);
+  await expectUpstreamAborted(stopped);
+  await reachable();
 });
 
 matrixRow("big", async ({ page }) => {

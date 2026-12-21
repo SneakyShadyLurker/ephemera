@@ -59,7 +59,9 @@ work are scoped to the user's instance. Once a minute the registry checks
 disk-backed instances idle for at least ten minutes. It drops one only after
 a successful flush if it has no request or stream in flight and stayed idle. A route marks a streamed response
 (`markStreaming`, `streams.ts`) with the work it answers, and `withUser`
-keeps the instance in use until the stream ends and that work settled.
+keeps the instance in use until the stream ends and that work settled. A
+stream that breaks off ends its response at once, so a client that stopped
+reading does not keep the instance in use.
 
 **Creation retries.** Library New and Copy, prompt and sampler preset New,
 and New lorebook on a character's LinkedBooks hold a client-chosen id and

@@ -78,17 +78,20 @@ function controlledReply() {
   const calls: {
     request: GenerateRequest;
     signal: AbortSignal;
+    /** The transport's word on a connection it is restoring. */
+    reconnecting: (lost: boolean) => void;
     push: (update: string | ReplyUpdate) => void;
     finish: (error?: Error) => void;
   }[] = [];
 
-  const streamReply: StreamReply = (request, signal) => {
+  const streamReply: StreamReply = (request, signal, onReconnecting) => {
     const queue: ReplyUpdate[] = [];
     let done: { error?: Error } | undefined;
     let wake: () => void = () => {};
     calls.push({
       request,
       signal,
+      reconnecting: (lost) => onReconnecting?.(lost),
       push: (update) => {
         queue.push(typeof update === "string" ? { text: update } : update);
         wake();
@@ -232,6 +235,53 @@ describe("chat store", () => {
       mode: "reply",
       messages: [{ role: "user", content: "hello" }],
     });
+  });
+
+  it("says a reply is reconnecting until its connection is back or the reply ended", async () => {
+    const { store, reply } = readyStore();
+    const sending = store.getState().send();
+    reply.push("Hi");
+    await tick();
+    expect(store.getState().reconnecting).toBe(false);
+    reply.calls[0]?.reconnecting(true);
+    expect(store.getState().reconnecting).toBe(true);
+    expect(last(store.getState())).toMatchObject({ text: "Hi", status: "streaming" });
+    reply.calls[0]?.reconnecting(false);
+    expect(store.getState().reconnecting).toBe(false);
+    // The reply fails before the transport says anything more.
+    reply.calls[0]?.reconnecting(true);
+    reply.finish(new GenerationError("stream"));
+    await sending;
+    expect(store.getState().reconnecting).toBe(false);
+    expect(last(store.getState())).toMatchObject({ text: "Hi", status: "failed" });
+  });
+
+  it("stops reconnecting with the reply it was stopped in", async () => {
+    const { store, reply } = readyStore();
+    const sending = store.getState().send();
+    reply.push("Hi");
+    await tick();
+    reply.calls[0]?.reconnecting(true);
+    store.getState().stop();
+    reply.finish(new DOMException("Aborted", "AbortError"));
+    await sending;
+    expect(store.getState()).toMatchObject({ generating: false, reconnecting: false });
+    expect(last(store.getState())).toMatchObject({ text: "Hi", status: "stopped" });
+  });
+
+  it("forgets on Clear that a reply was reconnecting, whatever its stream says after", async () => {
+    const { store, reply } = readyStore();
+    const sending = store.getState().send();
+    reply.push("Hi");
+    await tick();
+    reply.calls[0]?.reconnecting(true);
+    store.getState().clear();
+    expect(store.getState().reconnecting).toBe(false);
+    reply.calls[0]?.reconnecting(true);
+    expect(store.getState().reconnecting).toBe(false);
+    reply.finish(new DOMException("Aborted", "AbortError"));
+    await sending;
+    expect(store.getState().reconnecting).toBe(false);
   });
 
   it("does not send without a model, with a blank draft, or while generating", async () => {

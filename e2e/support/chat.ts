@@ -90,6 +90,72 @@ export async function send(page: Page, text: string) {
   await page.getByLabel("Message", { exact: true }).press("Enter");
 }
 
+/**
+ * Lets a test take away the connection a chat reply streams over, as a phone
+ * does when it suspends its browser. `break` fails the page's read and
+ * cancels the request; `stall` leaves the connection open and silent, the
+ * way a phone can hand it back without an error. Either way the server may
+ * still be writing. Called once the page is open; a navigation undoes it.
+ */
+export async function severableReplies(
+  page: Page,
+): Promise<(how: "break" | "stall") => Promise<void>> {
+  await page.evaluate(() => {
+    const hooks = window as unknown as { __severReply?: (how: "break" | "stall") => void };
+    const real = window.fetch;
+    const severable = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await real(input, init);
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (url.pathname !== "/api/chat" || response.body === null) return response;
+      const reader = response.body.getReader();
+      let severed = false;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          hooks.__severReply = (how) => {
+            severed = true;
+            if (how === "stall") return;
+            controller.error(new TypeError("Load failed"));
+            void reader.cancel();
+          };
+        },
+        async pull(controller) {
+          const { done, value } = await reader.read();
+          // Severed, nothing more is passed on: a stalled read stays open for good.
+          if (severed) return;
+          if (done) controller.close();
+          else controller.enqueue(value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+      });
+      return new Response(body, response);
+    };
+    window.fetch = Object.assign(severable, real);
+  });
+  return (how) =>
+    page.evaluate(
+      (mode) =>
+        (window as unknown as { __severReply?: (how: "break" | "stall") => void }).__severReply?.(
+          mode,
+        ),
+      how,
+    );
+}
+
+/** Tells the page it was hidden or shown again, as switching apps on a phone does. */
+export async function setPageHidden(page: Page, hidden: boolean) {
+  await page.evaluate(
+    (state) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => state === "hidden",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    hidden ? "hidden" : "visible",
+  );
+}
+
 export const messages = (page: Page) => page.locator("[data-message]");
 
 /** The chat's turns without a card's greeting, which a new chat may open on. */

@@ -22,9 +22,11 @@ import { expect, test } from "./support/test.ts";
 /*
  * Retention matrix, server restart mid-stream (docs/ARCHITECTURE.md
  * § Retention matrix, row R): a server process of its own, killed while a
- * reply streams, with SIGKILL and with SIGTERM, then restarted. Its data,
- * temp and home directories and its output are its own, so its server cells
- * are asserted here; the main check scans the repository through the manifest.
+ * reply streams, with SIGKILL and with SIGTERM, then restarted. A reply
+ * held for its tab (server `held.ts`) lives in that process alone, so the
+ * tab reconnecting to the new one finds nothing. Its data, temp and home
+ * directories and its output are its own, so its server cells are asserted
+ * here; the main check scans the repository through the manifest.
  */
 
 const RESTART = appServer(RESTART_PORT, `${E2E_DIR}restart/`);
@@ -67,12 +69,18 @@ test(`retention matrix: ${MATRIX_ROWS.rst.row}`, async ({
         await chooseModel(page, "mock-stall");
         const line = await sendHeld(page);
         await stopServer(server, signal);
+        // With the server gone the tab keeps asking for its reply, and says so.
+        await expect(
+          lastReply(page).getByText("Connection lost. Reconnecting.", { exact: true }),
+        ).toBeVisible({ timeout: 15_000 });
+        await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+        // The server that comes back holds nothing of it: asked again, it says so, and the reply fails.
+        server = await startServer();
         await expect(lastReply(page)).toHaveAttribute("data-status", "failed", {
           timeout: 15_000,
         });
         // The chat stays in the tab.
         await expect(turns(page).filter({ hasText: line })).toHaveCount(2);
-        server = await startServer();
         await chooseModel(page, "mock-fast");
         const again = canary("rst");
         await send(page, again);

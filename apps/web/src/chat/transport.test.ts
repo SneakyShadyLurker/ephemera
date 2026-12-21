@@ -3,16 +3,26 @@ import {
   type CallAccounting,
   encodeArtFrame,
   type InspectedPrompt,
+  REPLY_HELD_HEADER,
 } from "@ephemera/core";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { MODEL_SIGNED_OUT } from "@/lib/text";
 import { signIn } from "../signin/signin.ts";
+import { RETRY_DELAYS_MS, SILENCE_MS } from "./held-stream.ts";
 import { streamScene } from "./scene-stream.ts";
-import { createChatStore, type Reply, shownReply } from "./store.ts";
+import { useChat } from "./session.ts";
+import { type ChatState, createChatStore, type Reply, shownReply } from "./store.ts";
 import { ReplyNote } from "./Turn.tsx";
-import { fetchPreview, GenerationError, type ReplyUpdate, streamReply } from "./transport.ts";
+import {
+  fetchPreview,
+  GenerationError,
+  RESUME_ANSWER_MS,
+  type ReplyUpdate,
+  streamReply,
+} from "./transport.ts";
 
 vi.mock("./session.ts", async () => {
   const { createChatStore } = await import("./store.ts");
@@ -60,9 +70,39 @@ const prompt: InspectedPrompt = {
   lorebookState: null,
 };
 
-function sseResponse(chunks: object[]): Response {
-  const body = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("");
+const DONE = "data: [DONE]\n\n";
+const frame = (chunk: object) => `data: ${JSON.stringify(chunk)}\n\n`;
+
+/** A UI message stream as the server ends it; `cut` leaves its last frame out, as a dropped body does. */
+function sseResponse(chunks: object[], cut = false): Response {
+  const body = chunks.map(frame).join("") + (cut ? "" : DONE);
   return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+/**
+ * Answers the chat request with `reply` and records every call. The server
+ * holds nothing here: asked for the rest of a reply, it says the reply is
+ * gone, unless `resume` answers.
+ */
+function stubChat(
+  reply: (signal: AbortSignal | undefined) => Response | Promise<Response>,
+  resume?: (offset: number, signal: AbortSignal | undefined) => Response | Promise<Response>,
+) {
+  const calls: { path: string; body: unknown; streamId: unknown; keepalive: boolean }[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input), "http://localhost").pathname;
+    const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    const { streamId } = z.looseObject({ streamId: z.unknown() }).parse(body);
+    calls.push({ path, body, streamId, keepalive: init?.keepalive === true });
+    if (path === "/api/chat/release") return new Response(null, { status: 204 });
+    if (path === "/api/chat/resume") {
+      return resume
+        ? resume((body as { offset: number }).offset, init?.signal ?? undefined)
+        : Response.json({ error: "not_found" }, { status: 404 });
+    }
+    return reply(init?.signal ?? undefined);
+  });
+  return calls;
 }
 
 const text = [
@@ -72,6 +112,35 @@ const text = [
   { type: "text-delta", id: "t", delta: "lo" },
   { type: "text-end", id: "t" },
 ];
+
+/** A request that gets no answer and no error of its own, until it is aborted. */
+const unanswered = (signal: AbortSignal | undefined) =>
+  new Promise<Response>((_resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+
+/** The document's visibility, as a phone changes it when its owner switches apps. */
+function fakeDocument(state: "visible" | "hidden" = "visible") {
+  const document = Object.assign(new EventTarget(), { visibilityState: state });
+  vi.stubGlobal("document", document);
+  return (next: "visible" | "hidden") => {
+    document.visibilityState = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+}
+
+/** A body that delivers `sent`, then breaks off as a dropped connection does. */
+function brokenAfter(sent: string): Response {
+  let step = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      step += 1;
+      if (step === 1) controller.enqueue(new TextEncoder().encode(sent));
+      else controller.error(new TypeError("Load failed"));
+    },
+  });
+  return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+}
 
 async function updates(): Promise<ReplyUpdate[]> {
   const all: ReplyUpdate[] = [];
@@ -84,6 +153,7 @@ async function collect(): Promise<string[]> {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -181,17 +251,16 @@ describe("streamReply", () => {
       ],
       truncated: false,
     };
-    const fetch = vi.fn(async () => {
-      return sseResponse([
+    const calls = stubChat(() =>
+      sseResponse([
         ...text,
         { type: "finish" },
         { type: "data-usage", data: accounting, transient: true },
-      ]);
-    });
-    vi.stubGlobal("fetch", fetch);
+      ]),
+    );
     const received = await updates();
     expect(received.at(-1)).toMatchObject({ text: "Hello", accounting });
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(calls.filter((call) => call.path === "/api/chat")).toHaveLength(1);
   });
   it.each(["length", "content-filter"] as const)(
     "preserves the SDK finish reason %s",
@@ -251,26 +320,362 @@ describe("streamReply", () => {
       [...text, { type: "error", errorText: "x" }, { type: "finish" }],
       "provider",
     ],
-    ["a stream cut before finish", text, "stream"],
-    ["a stream cut before any text", [{ type: "start" }], "stream"],
     ["a server abort", [...text, { type: "abort" }], "aborted"],
   ])("fails on %s", async (_label, chunks, reason) => {
     vi.stubGlobal("fetch", async () => sseResponse(chunks));
     await expect(collect()).rejects.toMatchObject({ name: "GenerationError", reason });
   });
 
+  it.each([
+    ["before finish", text],
+    ["before any text", [{ type: "start" }]],
+  ])("fails on a stream cut %s whose reply the server no longer holds", async (_label, chunks) => {
+    const calls = stubChat(() => sseResponse(chunks, true));
+    await expect(collect()).rejects.toMatchObject({ name: "GenerationError", reason: "stream" });
+    expect(calls.map((call) => call.path)).toEqual([
+      "/api/chat",
+      "/api/chat/resume",
+      "/api/chat/release",
+    ]);
+  });
+
   it("tells a body that breaks off apart from the provider's error", async () => {
-    const encoder = new TextEncoder();
-    vi.stubGlobal("fetch", async () => {
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "start" })}\n\n`));
-          controller.error(new TypeError("network error"));
-        },
-      });
-      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
-    });
+    stubChat(() => brokenAfter(frame({ type: "start" })));
     await expect(collect()).rejects.toMatchObject({ reason: "stream", upstream: undefined });
+  });
+
+  it("names its stream, and tells the server to forget it once the reply arrived", async () => {
+    const calls = stubChat(() => sseResponse([...text, { type: "finish" }]));
+    expect((await collect()).at(-1)).toBe("Hello");
+    const streamId = calls[0]?.streamId;
+    expect(streamId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(calls.map((call) => call.path)).toEqual(["/api/chat", "/api/chat/release"]);
+    expect(calls[1]).toMatchObject({ body: { streamId }, keepalive: true });
+  });
+
+  it("reads a reply on from the byte its connection dropped at", async () => {
+    const whole = [...text, { type: "finish", finishReason: "stop" }].map(frame).join("") + DONE;
+    // Cut inside a frame: the parser sees one unbroken stream all the same.
+    const cut = whole.indexOf('"delta":"lo"') + 4;
+    const offsets: number[] = [];
+    const calls = stubChat(
+      () => brokenAfter(whole.slice(0, cut)),
+      (offset) => {
+        offsets.push(offset);
+        return new Response(whole.slice(offset));
+      },
+    );
+    const received = await updates();
+    expect(received.at(-1)).toMatchObject({ text: "Hello" });
+    expect(offsets).toEqual([cut]);
+    const streamId = calls[0]?.streamId;
+    expect(streamId).toEqual(expect.any(String));
+    expect(calls[1]).toMatchObject({ path: "/api/chat/resume", body: { streamId, offset: cut } });
+    expect(calls.at(-1)).toMatchObject({ path: "/api/chat/release", body: { streamId } });
+  });
+
+  describe("a request whose answer never arrived", () => {
+    const whole = [...text, { type: "finish", finishReason: "stop" }].map(frame).join("") + DONE;
+    const lost = () => {
+      throw new TypeError("Load failed");
+    };
+    /** The page as a phone leaves it when it switches apps. */
+    const hidePage = () =>
+      vi.stubGlobal("document", {
+        visibilityState: "hidden",
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+
+    it("reads the reply from its first byte when the page was hidden meanwhile", async () => {
+      hidePage();
+      const calls = stubChat(lost, (offset) => new Response(whole.slice(offset)));
+      expect((await collect()).at(-1)).toBe("Hello");
+      const streamId = calls[0]?.streamId;
+      expect(calls.map(({ path, body }) => ({ path, body }))).toEqual([
+        { path: "/api/chat", body: { ...request, streamId } },
+        { path: "/api/chat/resume", body: { streamId, offset: 0 } },
+        { path: "/api/chat/release", body: { streamId } },
+      ]);
+    });
+
+    it("fails as the request did when the server holds nothing of it", async () => {
+      hidePage();
+      const calls = stubChat(lost);
+      await expect(collect()).rejects.toThrow(new TypeError("Load failed"));
+      expect(calls.map((call) => call.path)).toEqual([
+        "/api/chat",
+        "/api/chat/resume",
+        "/api/chat/release",
+      ]);
+    });
+
+    it("fails at once with the page in view all along", async () => {
+      const calls = stubChat(lost, (offset) => new Response(whole.slice(offset)));
+      await expect(collect()).rejects.toThrow(new TypeError("Load failed"));
+      expect(calls.map((call) => call.path)).toEqual(["/api/chat", "/api/chat/release"]);
+    });
+  });
+
+  describe("a request still unanswered after the page came back", () => {
+    const whole = [...text, { type: "finish", finishReason: "stop" }].map(frame).join("") + DONE;
+    const paths = (calls: { path: string }[]) => calls.map((call) => call.path);
+
+    it("reads the reply the server holds over another connection, and drops the request", async () => {
+      vi.useFakeTimers();
+      const show = fakeDocument();
+      let posted: AbortSignal | undefined;
+      const calls = stubChat(
+        (signal) => {
+          posted = signal;
+          return unanswered(signal);
+        },
+        (offset) => new Response(whole.slice(offset)),
+      );
+      const reading = collect();
+      show("hidden");
+      await vi.advanceTimersByTimeAsync(60_000);
+      // Away, nothing is asked: the request may yet be answered.
+      expect(paths(calls)).toEqual(["/api/chat"]);
+      show("visible");
+      await vi.advanceTimersByTimeAsync(SILENCE_MS.returned - 1);
+      expect(paths(calls)).toEqual(["/api/chat"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await reading).at(-1)).toBe("Hello");
+      expect(posted?.aborted).toBe(true);
+      expect(calls[1]).toMatchObject({ path: "/api/chat/resume", body: { offset: 0 } });
+      expect(paths(calls)).toEqual(["/api/chat", "/api/chat/resume", "/api/chat/release"]);
+    });
+
+    it("asks nothing when the answer arrives soon after", async () => {
+      vi.useFakeTimers();
+      const show = fakeDocument();
+      const calls = stubChat(
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60_000 + SILENCE_MS.returned - 1));
+          return sseResponse([...text, { type: "finish" }]);
+        },
+        (offset) => new Response(whole.slice(offset)),
+      );
+      const reading = collect();
+      show("hidden");
+      await vi.advanceTimersByTimeAsync(60_000);
+      show("visible");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await reading).at(-1)).toBe("Hello");
+      expect(paths(calls)).toEqual(["/api/chat", "/api/chat/release"]);
+    });
+
+    it("waits for the request's own answer while the server holds nothing", async () => {
+      vi.useFakeTimers();
+      const show = fakeDocument();
+      // The server is still assembling the prompt: it holds no reply yet.
+      const calls = stubChat(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 90_000));
+        return sseResponse([...text, { type: "finish" }]);
+      });
+      const reading = collect();
+      show("hidden");
+      await vi.advanceTimersByTimeAsync(60_000);
+      show("visible");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await reading).at(-1)).toBe("Hello");
+      expect(paths(calls)).toEqual(["/api/chat", "/api/chat/resume", "/api/chat/release"]);
+    });
+
+    it("stops looking once the reply is stopped", async () => {
+      vi.useFakeTimers();
+      const show = fakeDocument();
+      const controller = new AbortController();
+      const calls = stubChat(unanswered, (offset) => new Response(whole.slice(offset)));
+      const reading = (async () => {
+        for await (const _ of streamReply(request, controller.signal));
+      })();
+      const stopped = expect(reading).rejects.toMatchObject({ name: "AbortError" });
+      show("hidden");
+      show("visible");
+      controller.abort();
+      await stopped;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(paths(calls)).toEqual(["/api/chat", "/api/chat/release"]);
+    });
+  });
+
+  describe("a request for the rest of a reply", () => {
+    const whole = [...text, { type: "finish", finishReason: "stop" }].map(frame).join("") + DONE;
+    const cut = whole.indexOf('"delta":"lo"');
+
+    it("is asked again when the server gave no answer in time", async () => {
+      vi.useFakeTimers();
+      let asked = 0;
+      stubChat(
+        () => brokenAfter(whole.slice(0, cut)),
+        (offset, signal) => {
+          asked += 1;
+          return asked === 1 ? unanswered(signal) : new Response(whole.slice(offset));
+        },
+      );
+      const reading = collect();
+      await vi.advanceTimersByTimeAsync(RESUME_ANSWER_MS - 1);
+      expect(asked).toBe(1);
+      await vi.advanceTimersByTimeAsync(1 + (RETRY_DELAYS_MS[0] ?? 0));
+      expect(asked).toBe(2);
+      expect((await reading).at(-1)).toBe("Hello");
+    });
+
+    it("bounds the wait for the answer, not the stream it carries", async () => {
+      vi.useFakeTimers();
+      const calls = stubChat(
+        () => brokenAfter(whole.slice(0, cut)),
+        (offset, signal) =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(body) {
+                signal?.addEventListener("abort", () => body.error(signal.reason));
+                // The model writes on long after the answer came.
+                setTimeout(() => {
+                  body.enqueue(new TextEncoder().encode(whole.slice(offset)));
+                  body.close();
+                }, 6 * RESUME_ANSWER_MS);
+              },
+            }),
+          ),
+      );
+      const reading = collect();
+      await vi.advanceTimersByTimeAsync(6 * RESUME_ANSWER_MS);
+      expect((await reading).at(-1)).toBe("Hello");
+      expect(calls.filter((call) => call.path === "/api/chat/resume")).toHaveLength(1);
+    });
+  });
+
+  describe("a connection that says nothing more", () => {
+    const whole = [...text, { type: "finish", finishReason: "stop" }].map(frame).join("") + DONE;
+    const cut = whole.indexOf('"delta":"lo"');
+    /** Delivers the reply up to `cut`, then stays open and silent until its request is aborted. */
+    const silentAfterCut = (signal: AbortSignal | undefined, headers?: HeadersInit) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(body) {
+            body.enqueue(new TextEncoder().encode(whole.slice(0, cut)));
+            signal?.addEventListener("abort", () => body.error(signal.reason));
+          },
+        }),
+        headers === undefined ? {} : { headers },
+      );
+
+    it("is dropped for a reply the server holds, which is read on", async () => {
+      vi.useFakeTimers();
+      const calls = stubChat(
+        (signal) => silentAfterCut(signal, { [REPLY_HELD_HEADER]: "1" }),
+        (offset) => new Response(whole.slice(offset)),
+      );
+      const reading = collect();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await reading).at(-1)).toBe("Hello");
+      expect(calls.map((call) => call.path)).toEqual([
+        "/api/chat",
+        "/api/chat/resume",
+        "/api/chat/release",
+      ]);
+      expect(calls[1]?.body).toMatchObject({ offset: cut });
+    });
+
+    it("is waited out for a reply the server does not hold", async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const calls = stubChat(
+        (signal) => silentAfterCut(signal),
+        (offset) => new Response(whole.slice(offset)),
+      );
+      const seen: string[] = [];
+      const reading = (async () => {
+        for await (const update of streamReply(request, controller.signal)) seen.push(update.text);
+      })();
+      const stopped = expect(reading).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(seen.at(-1)).toBe("Hel");
+      expect(calls.map((call) => call.path)).toEqual(["/api/chat"]);
+      controller.abort();
+      await stopped;
+    });
+  });
+
+  it("takes a reply the server says it already sent whole as complete", async () => {
+    const whole = [...text, { type: "finish", finishReason: "stop" }].map(frame).join("");
+    // The body ended clean but without its last frame, as a proxy can cut it.
+    stubChat(
+      () => new Response(whole),
+      () => new Response(null, { status: 204 }),
+    );
+    expect((await collect()).at(-1)).toBe("Hello");
+  });
+
+  it("waits for the sign-in a reply's reconnection met, then reads on", async () => {
+    const whole = [...text, { type: "finish", finishReason: "stop" }].map(frame).join("") + DONE;
+    const cut = whole.indexOf('"delta":"lo"');
+    let asked = 0;
+    stubChat(
+      () => brokenAfter(whole.slice(0, cut)),
+      (offset) => {
+        asked += 1;
+        if (asked > 1) return new Response(whole.slice(offset));
+        const redirect = new Response(null, { status: 200 });
+        Object.defineProperties(redirect, {
+          type: { value: "opaqueredirect" },
+          status: { value: 0 },
+          ok: { value: false },
+        });
+        return redirect;
+      },
+    );
+    const reading = collect();
+    await vi.waitFor(() => expect(signIn.signedIn()).toBe(false));
+    expect(asked).toBe(1);
+    signIn.reset();
+    expect((await reading).at(-1)).toBe("Hello");
+    expect(asked).toBe(2);
+  });
+
+  it.each([
+    ["Stop while the reply streams", 0],
+    ["Stop while it reconnects", 1],
+  ])("tells the server to end the reply on %s", async (_label, resumes) => {
+    const controller = new AbortController();
+    const calls = stubChat(
+      (signal) =>
+        resumes === 0
+          ? new Response(
+              // Open until its request is aborted, as a fetched body is.
+              new ReadableStream<Uint8Array>({
+                start(body) {
+                  body.enqueue(new TextEncoder().encode(text.map(frame).join("")));
+                  signal?.addEventListener("abort", () => body.error(signal.reason));
+                },
+              }),
+            )
+          : brokenAfter(text.map(frame).join("")),
+      // The server stays out of reach: the stream keeps trying.
+      () => Promise.reject(new TypeError("Load failed")),
+    );
+    const seen: string[] = [];
+    const reading = (async () => {
+      for await (const update of streamReply(request, controller.signal)) seen.push(update.text);
+    })();
+    await vi.waitFor(() => {
+      expect(seen.at(-1)).toBe("Hello");
+      expect(calls.filter((call) => call.path === "/api/chat/resume")).toHaveLength(resumes);
+    });
+    controller.abort();
+    // Told as the signal aborts, not once the stream has unwound.
+    expect(calls.at(-1)).toMatchObject({ path: "/api/chat/release", keepalive: true });
+    await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls.filter((call) => call.path === "/api/chat/release")).toHaveLength(1);
+  });
+
+  it.each([403, 422])("holds nothing to release after a %i refusal", async (status) => {
+    const calls = stubChat(() => Response.json({ error: "prompt_too_long" }, { status }));
+    await expect(collect()).rejects.toBeInstanceOf(GenerationError);
+    expect(calls.map((call) => call.path)).toEqual(["/api/chat"]);
   });
 
   it("fails as signed out when the sign-in redirect answers", async () => {
@@ -408,7 +813,7 @@ describe("streamReply", () => {
       "fetch",
       async () =>
         new Response(
-          `data: ${JSON.stringify({ type: "start" })}\n\ndata: {"type":\n\ndata: ${JSON.stringify({ type: "finish" })}\n\n`,
+          `data: ${JSON.stringify({ type: "start" })}\n\ndata: {"type":\n\ndata: ${JSON.stringify({ type: "finish" })}\n\n${DONE}`,
           { headers: { "Content-Type": "text/event-stream" } },
         ),
     );
@@ -434,6 +839,23 @@ describe("partial reply footer", () => {
   };
   const render = (change: Partial<Reply>, last = true) =>
     renderToStaticMarkup(createElement(ReplyNote, { reply: { ...reply, ...change }, last }));
+
+  it("says the reply being written lost its connection and is reconnecting", () => {
+    const state = { generating: true, reconnecting: true } as ChatState;
+    vi.mocked(useChat).mockImplementation((selector) => selector(state));
+    try {
+      const out = render({ status: "streaming", text: "Sto" });
+      expect(out).toContain("Connection lost. Reconnecting.");
+      expect(out).toContain("text-reed");
+      expect(out).toContain('role="status"');
+      // Only the streaming reply carries it.
+      expect(render({ status: "complete" })).not.toContain("Reconnecting");
+      state.reconnecting = false;
+      expect(render({ status: "streaming", text: "Sto" })).not.toContain("Reconnecting");
+    } finally {
+      vi.mocked(useChat).mockReset();
+    }
+  });
 
   it.each([
     [

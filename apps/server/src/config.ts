@@ -89,6 +89,15 @@ const envSchema = z.object({
   EPHEMERA_HOST: z.string().min(1).default(DEFAULT_HOST),
   EPHEMERA_PORT: envRules.port.default(DEFAULT_PORT),
   EPHEMERA_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
+  /**
+   * How long a chat reply is held for a tab that lost its connection; 0 ends
+   * it with the connection. Blank counts as unset: only a written 0 turns the
+   * hold off.
+   */
+  EPHEMERA_REPLY_HOLD_S: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(0).max(3600).default(300),
+  ),
   EPHEMERA_STATIC_DIR: z.string().min(1).optional(),
   /** The deployed commit, set by the image; unset in development and tests. */
   EPHEMERA_BUILD_REVISION: optional(z.string().regex(BUILD_REVISION)),
@@ -137,6 +146,8 @@ export interface AppConfig {
   integrationKey: string | undefined;
   origin: string;
   requestTimeoutMs: number;
+  /** How long a chat reply stays in memory without a reader (held.ts); 0 holds none. */
+  replyHoldMs: number;
   /** Sent to ComfyUI only, never stored or shown (PRINCIPLES.md 2). */
   comfyuiApiKey: string | undefined;
   /** The pinned CA's PEM text, read once at startup. */
@@ -219,6 +230,7 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     integrationKey: e.EPHEMERA_INTEGRATION_KEY,
     origin: e.EPHEMERA_ORIGIN,
     requestTimeoutMs: e.EPHEMERA_REQUEST_TIMEOUT_MS,
+    replyHoldMs: e.EPHEMERA_REPLY_HOLD_S * 1000,
     comfyuiApiKey: e.COMFYUI_API_KEY,
     comfyuiCa,
     comfyuiAllowedOrigins: e.COMFYUI_ALLOWED_ORIGINS,

@@ -200,10 +200,15 @@ export type Deleted =
 
 export type EditTarget = "text" | "reasoning";
 
-/** Yields the reply so far, update by update; throws when generation fails. */
+/**
+ * Yields the reply so far, update by update; throws when generation fails.
+ * `onReconnecting` says when the stream lost its connection and is being
+ * picked up again, and when that ended.
+ */
 export type StreamReply = (
   request: GenerateRequest,
   signal: AbortSignal,
+  onReconnecting?: (reconnecting: boolean) => void,
 ) => AsyncIterable<ReplyUpdate>;
 export type FetchPreview = (request: PreviewRequest, signal: AbortSignal) => Promise<PreviewResult>;
 
@@ -473,6 +478,11 @@ export interface ChatState extends SceneSliceState, CastSliceState {
   messages: ChatMessage[];
   draft: string;
   generating: boolean;
+  /**
+   * The running generation lost its connection and is being picked up again
+   * from the server, which holds it meanwhile. Not chat content.
+   */
+  reconnecting: boolean;
   /** What the running generation writes; null when none runs. */
   generationMode: GenerationMode | null;
   /**
@@ -986,6 +996,7 @@ export function createChatStore(
       messages: [],
       draft: "",
       generating: false,
+      reconnecting: false,
       generationMode: null,
       generationEnd: null,
       deleted: null,
@@ -1349,6 +1360,7 @@ export function createChatStore(
           messages: [],
           draft: "",
           generating: false,
+          reconnecting: false,
           generationMode: null,
           generationEnd: null,
           deleted: null,
