@@ -2,6 +2,7 @@ import {
   answerRoom,
   type CallSettings,
   creatorOutputTokens,
+  MacroLimitError,
   MEMORY_LIMITS,
   type ReasoningEffort,
   repairObject,
@@ -88,6 +89,20 @@ type ObjectCallRefused<F extends string> = {
   error: "aborted" | F | UpstreamFailure;
   retryAfterS?: number;
 };
+
+/**
+ * What `build` makes of a prompt's parts, or undefined when none can be
+ * built: names filled into them pass the macro bound, or their lorebooks
+ * exhaust their work allowance.
+ */
+export function withinMacros<T>(build: () => T): T | undefined {
+  try {
+    return build();
+  } catch (error) {
+    if (error instanceof MacroLimitError) return undefined;
+    throw error;
+  }
+}
 
 /** The tokens `texts` take as an object call's messages, before calibration. */
 export const helperInputTokens = (texts: readonly string[]): number =>

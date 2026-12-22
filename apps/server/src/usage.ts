@@ -107,8 +107,14 @@ export function callRecorder() {
     };
   }
 
+  const snapshot = (): CallAccounting => ({ calls: [...calls], truncated });
   return {
-    snapshot: (): CallAccounting => ({ calls: [...calls], truncated }),
+    snapshot,
+    /** What `work` came to, or `fault` made of an unexpected error, with the receipt of its calls. */
+    async settle<T extends object>(work: () => Promise<T>, fault: (error: unknown) => T) {
+      const outcome = await work().catch(fault);
+      return { ...outcome, accounting: snapshot() };
+    },
     middleware: (purpose: CallPurpose, model: string): LanguageModelMiddleware => ({
       wrapGenerate: async ({ doGenerate, params }) => {
         const call = record(purpose, model, params);
