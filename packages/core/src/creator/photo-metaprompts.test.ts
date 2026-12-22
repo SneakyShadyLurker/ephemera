@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { PHOTO_KINDS } from "../scene/photo.ts";
+import {
+  ART_FAMILIES,
+  ART_LOOKS,
+  MOSS_GROUP_SCENE,
+  SCENE_METAPROMPTS,
+  sceneMetaprompt,
+} from "./index.ts";
+
+const KINDS = ["subject", "group", "scenario"] as const;
+
+/** The metaprompt's numbered step. */
+const step = (prompt: string, n: number) =>
+  prompt.split("\n").find((line) => line.startsWith(`${n}. `)) ?? "";
+
+describe("the metaprompt for a photo the chat talks about", () => {
+  it("is the scene's own without a photo", () => {
+    for (const family of ART_FAMILIES)
+      for (const kind of KINDS)
+        expect(sceneMetaprompt(family, kind)).toBe(SCENE_METAPROMPTS[family][kind]);
+    expect(sceneMetaprompt("moss", "group", { layout: true })).toBe(MOSS_GROUP_SCENE);
+  });
+
+  it("sets every step at the photo's instant, not at the end of the excerpt", () => {
+    for (const family of ART_FAMILIES) {
+      for (const kind of KINDS) {
+        for (const photo of PHOTO_KINDS) {
+          const prompt = sceneMetaprompt(family, kind, { photo });
+          expect(prompt).toContain(`which is the ${photo} the excerpt talks about`);
+          expect(prompt).not.toContain("as they are at the end of the excerpt");
+          expect(step(prompt, 2)).toContain(`how they hold themselves in the ${photo}`);
+          expect(step(prompt, 2)).not.toMatch(/\bnow\b|latest turns/);
+          expect(step(prompt, 3)).toContain(`the excerpt gives the ${photo}`);
+          expect(step(prompt, 4)).toBe(step(SCENE_METAPROMPTS[family][kind], 4));
+        }
+      }
+    }
+  });
+
+  it("never makes anyone younger than the notes do, and leaves a childhood photo out", () => {
+    for (const family of ART_FAMILIES) {
+      for (const kind of KINDS) {
+        for (const photo of PHOTO_KINDS) {
+          const prompt = sceneMetaprompt(family, kind, { photo });
+          expect(prompt).toContain(
+            "Show everyone at the age the notes give them, however long ago",
+          );
+          expect(prompt).toContain(
+            "or someone as a child or a teenager, write the moment at the end of the excerpt instead",
+          );
+          expect(prompt).toContain(
+            `leave the ${photo} itself and what it shows out of the picture`,
+          );
+        }
+      }
+    }
+  });
+
+  it("frames a selfie in step 1 alone: the reaching arm, or the phone in a mirror", () => {
+    const selfie = ART_LOOKS.find((look) => look.id === "selfie");
+    for (const family of ART_FAMILIES) {
+      for (const kind of KINDS) {
+        const prompt = sceneMetaprompt(family, kind, { photo: "selfie" });
+        expect(step(prompt, 1)).toContain("one arm reaches toward a lower corner");
+        expect(step(prompt, 1)).toContain("In a mirror the reflection fills the frame");
+        expect(step(prompt, 5)).toContain("take the selfie unless another plainly fits");
+        expect(prompt).toContain(selfie?.wording[family]);
+        expect(prompt).not.toContain(selfie?.framing?.scene);
+        // A photo someone else may have taken keeps the scene's framing and the whole choice of looks.
+        const photo = sceneMetaprompt(family, kind, { photo: "photo" });
+        const framing = step(SCENE_METAPROMPTS[family][kind], 1);
+        expect(step(photo, 1).startsWith(framing)).toBe(true);
+        expect(step(photo, 1)).toContain(
+          "When a subject takes their own picture, keep them in view",
+        );
+        expect(step(photo, 1)).toContain("the phone visible in a mirror");
+        expect(step(photo, 1)).not.toContain("whoever took it is out of sight");
+        expect(photo).toContain(selfie?.framing?.scene);
+        expect(photo).toContain("which may be another era than the story's");
+      }
+    }
+  });
+
+  it("words a selfie as each family reads one, and keeps the family's length, light and answer", () => {
+    const moss = sceneMetaprompt("moss", "subject", { photo: "selfie" });
+    expect(moss).toContain('"A candid smartphone selfie of one person in daylight from a window"');
+    expect(moss).toContain("say in plain words where the reaching arm goes");
+    expect(moss.match(/photograph/g)).toHaveLength(1);
+    const h3 = sceneMetaprompt("h3", "subject", { photo: "selfie" });
+    expect(h3).toContain('"A smartphone selfie of one person"');
+    expect(h3).toContain("give every left and right once");
+    const ideogram = sceneMetaprompt("ideogram", "subject", { photo: "selfie" });
+    expect(ideogram).toContain("Name the smartphone selfie in high_level_description");
+    expect(ideogram).toContain("never a second entry for the reflection");
+    // Only a selfie takes the selfie's words.
+    for (const family of ART_FAMILIES)
+      expect(sceneMetaprompt(family, "subject", { photo: "photo" })).not.toMatch(
+        /reaching arm|smartphone selfie of one person/,
+      );
+
+    const answer = (prompt: string) => prompt.slice(prompt.lastIndexOf("\n\nReturn only"));
+    const limit = (prompt: string) => /at most [^:]+?(?=, in )/.exec(prompt)?.[0];
+    for (const family of ART_FAMILIES) {
+      for (const kind of KINDS) {
+        for (const photo of PHOTO_KINDS) {
+          const prompt = sceneMetaprompt(family, kind, { photo });
+          expect(answer(prompt)).toBe(answer(SCENE_METAPROMPTS[family][kind]));
+          expect(limit(prompt)).toBe(limit(SCENE_METAPROMPTS[family][kind]));
+        }
+      }
+    }
+    // A profiled MOSS graph's group may still place side by side figures by slot, never a close crop.
+    const layout = sceneMetaprompt("moss", "group", { layout: true, photo: "selfie" });
+    expect(answer(layout)).toBe(answer(MOSS_GROUP_SCENE));
+    expect(layout).toContain("a close crop or a lone person, omit every slot");
+  });
+});

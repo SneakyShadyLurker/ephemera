@@ -11,6 +11,7 @@ import { useSignedIn } from "../signin/hooks.ts";
 import { speakerName, useChatCharacter, usePersona } from "./character.ts";
 import { EditField } from "./EditField.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
+import { PhotoOffer } from "./PhotoOffer.tsx";
 import { Presence } from "./Presence.tsx";
 import { HiddenReasoning, Reasoning } from "./Reasoning.tsx";
 import { REFUSAL_NOTE, WINDOW_UNKNOWN } from "./refusal.ts";
@@ -240,6 +241,7 @@ export function Turn({
           <Prose text={message.text} streaming={false} />
         )}
       </div>
+      {last && !editing && <PhotoOffer enter={enter} className="flex justify-end pt-3" />}
       {!phone && actions}
     </li>
   ) : (
@@ -460,6 +462,7 @@ function ReplyTurn({
                   )}
                 </div>
               )}
+            {last && <PhotoOffer enter={enter} className="pt-2" />}
           </>
         )}
       </div>

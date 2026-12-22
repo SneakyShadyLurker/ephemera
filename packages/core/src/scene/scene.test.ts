@@ -216,6 +216,10 @@ describe("sceneRequestSchema", () => {
     expect(sceneRequestSchema.safeParse({ ...valid, source: "  " }).success).toBe(false);
     expect(sceneRequestSchema.safeParse({ ...valid, characterId: "ava" }).success).toBe(false);
     expect(sceneRequestSchema.safeParse({ ...valid, kind: "other" }).success).toBe(false);
+    expect(sceneRequestSchema.parse({ ...valid, photo: "selfie" })).toMatchObject({
+      photo: "selfie",
+    });
+    expect(sceneRequestSchema.safeParse({ ...valid, photo: "video" }).success).toBe(false);
     expect(
       sceneRequestSchema.safeParse({ ...valid, source: "x".repeat(SCENE_LIMITS.sourceLength + 1) })
         .success,

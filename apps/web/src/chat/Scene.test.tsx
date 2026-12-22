@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { charactersQuery } from "../characters/queries.ts";
 import { settingsQuery } from "../settings/settings.ts";
+import { photoOffer } from "./photo-offer.ts";
 import { type SceneBitmap, SceneButton, SceneView } from "./Scene.tsx";
 import type { SceneItem, SceneRun } from "./scene-slice.ts";
 import { chatStore } from "./session.ts";
@@ -81,12 +82,13 @@ function withQueries(
     model: "model-a",
     imagePromptModel: null,
   },
+  characterId: string | null = "ava",
 ) {
   const client = new QueryClient();
   client.setQueryData(settingsQuery.queryKey, {
     ...DEFAULT_SETTINGS,
     ...models,
-    characterId: "ava",
+    characterId,
     comfyuiBaseUrl: address,
   });
   client.setQueryData(charactersQuery.queryKey, [
@@ -218,6 +220,59 @@ describe("Picture this scene", () => {
     const out = withQueries(<SceneButton wide />);
     expect(out).toContain(`aria-disabled="true"`);
     expect(out).toContain('aria-describedby="scene-stage-s1"');
+  });
+});
+
+describe("the offer to develop a photo", () => {
+  const messages = (text: string): ChatMessage[] => [
+    { id: "u1", role: "user", text: "Hi", personaId: null, sentAt: 0 },
+    {
+      id: "a1",
+      role: "assistant",
+      greeting: false,
+      edited: false,
+      shown: 0,
+      replies: [{ id: "r1", text, reasoning: "", thoughtMs: null, status: "complete" }],
+    },
+  ];
+  const thread = (address?: string) =>
+    withQueries(<Thread composer={{ current: null }} />, address);
+
+  it("follows a turn that talks about one, by its name, and needs a ComfyUI address", () => {
+    chatStore.setState({ messages: messages("A selfie."), scenes: [], memory: NO_MEMORY });
+    expect(thread()).toContain("Develop this selfie");
+    expect(thread("")).not.toContain("Develop this");
+    chatStore.setState({ messages: messages("A photo.") });
+    expect(thread()).toContain("Develop this photo");
+    // A chat with no character has no one to picture.
+    expect(
+      withQueries(<Thread composer={{ current: null }} />, undefined, undefined, null),
+    ).not.toContain("Develop this");
+    chatStore.setState({ messages: messages("Good evening.") });
+    expect(thread()).not.toContain("Develop this");
+  });
+
+  it("gives its place to the picture, captioned as a photo", () => {
+    const picture: SceneItem = {
+      id: "s1",
+      anchorId: "a1",
+      run: { status: "complete" },
+      request: {
+        characterId: "ava",
+        personaId: null,
+        model: "model-a",
+        workflow: "w",
+        turns: [],
+      },
+    };
+    chatStore.setState({ messages: messages("A photo."), scenes: [], memory: NO_MEMORY });
+    const photo = photoOffer(chatStore.getState());
+    if (photo !== null) picture.request.photo = photo;
+    chatStore.setState({ scenes: [picture] });
+    const out = thread();
+    expect(out).not.toContain("Develop this");
+    expect(out).toContain("Photo of Ava");
+    expect(out).not.toContain("Scene with Ava");
   });
 });
 

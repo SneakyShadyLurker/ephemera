@@ -2120,6 +2120,71 @@ details[open] > summary .disclosure-chevron {
   }
 }
 
+/*
+ * The offer to develop a photo the chat talks about (chat/PhotoOffer.tsx).
+ * Its one moment is its arrival: the small print slides out from behind its
+ * foot, its picture comes up out of blur, and one light passes along the
+ * button's edge. At rest nothing moves; the tilted print straightens and
+ * lifts for a pointer or keyboard focus. Reduced motion keeps the fade alone.
+ */
+@keyframes print-out {
+  from {
+    clip-path: inset(0 0 100% 0);
+    translate: 0 100%;
+  }
+  to {
+    clip-path: inset(0);
+    translate: 0 0;
+  }
+}
+
+@keyframes print-develop {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+
+@utility photo-offer {
+  & [data-print] {
+    color: var(--dusk-line);
+    rotate: -6deg;
+    transition:
+      rotate var(--duration-panel-in) var(--ease-spring),
+      translate var(--duration-panel-in) var(--ease-spring),
+      color var(--duration-tint) var(--ease-fade);
+  }
+  & [data-print-paper] {
+    fill: var(--dusk-wash);
+  }
+  & [data-disabled] [data-print] {
+    color: var(--text-disabled);
+  }
+  & .lamplight-edge::before {
+    animation-iteration-count: 1;
+    animation-delay: var(--duration-surface);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    &[data-arriving] [data-print] {
+      animation: print-out var(--duration-surface) var(--ease-spring) backwards;
+    }
+    &[data-arriving] [data-print-image] {
+      animation: print-develop var(--duration-settle) var(--ease-fade) var(--duration-travel)
+        backwards;
+    }
+    & button:focus-visible:not([data-disabled]) [data-print] {
+      rotate: 0deg;
+      translate: 0 calc(-0.5 * var(--rise));
+    }
+    @media (hover: hover) {
+      & button:hover:not([data-disabled]) [data-print] {
+        rotate: 0deg;
+        translate: 0 calc(-0.5 * var(--rise));
+      }
+    }
+  }
+}
+
 /* Character chats share one light, from the name rule to the writing surface. */
 @utility character-chat {
   @container chat (width < 24rem) {

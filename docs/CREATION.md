@@ -279,6 +279,13 @@ and in server memory for one request.
   shows them as a human, and a change the excerpt makes wins over
   both. A Scenario card sends none. The server calls `generateText`
   with `SCENE_METAPROMPTS[model][kind]` or the profiled MOSS group variant.
+  The optional `photo` field selects the family's `selfie` or `photo`
+  variant in `sceneMetaprompt`. It keeps the light rules, word limits
+  and answer format. The writer describes the latest photo at capture
+  time. A self-portrait shows the extended arm or the phone in a mirror,
+  even when the chat calls it a picture. Everyone keeps the age in the
+  notes. For a photo of only `{{user}}` or of a child or teenager, the
+  writer returns to the current moment and leaves the photo out.
   A malformed structured answer can trigger one repair. The scene
   request carries no look. The writer picks the capture from the catalogue
   for the era the notes and excerpt give, choosing a selfie only when the
@@ -709,10 +716,18 @@ and in server memory for one request.
   anchored to it or, deleting from it onward, to any later one, and Undo
   does not bring them back. The thread renders each item after its anchor,
   under the anchor's own fold: a 2:3 plate whose canvas `role="img"` is
-  named "Scene with {name}", decoded with `decodePng` only while it is
+  named "Scene with {name}", or "Photo of {name}" for an offered photo, decoded with `decodePng` only while it is
   within a viewport of view and closed when it leaves. The button under the
   portrait (`Presence.tsx`) is absent without a saved ComfyUI address. A
   request a sign-in refused waits and runs once after renewal.
+  `photo-offer.ts` reads the newest exchange with core's `photoMention`
+  (`packages/core/src/scene/photo.ts`), which skips the Location line, and
+  `PhotoOffer.tsx` shows the offer in the newest turn. Its press runs the
+  same action with the photo's kind and the exchange it was offered at; the
+  item keeps both, so a retry asks for the same photo and the offer stays away
+  while its picture is in the thread, until an edit or Continue changes the
+  words. A keyboard press moves focus to the plate. The
+  request carries the photo's kind as `photo`; the source stays the same.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
   Match choice and the Use run. Core's `savedCardArtSource`

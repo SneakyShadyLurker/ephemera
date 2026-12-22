@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { SCENE_METAPROMPTS } from "../packages/core/src/creator/prompts.ts";
+import { SCENE_METAPROMPTS, sceneMetaprompt } from "../packages/core/src/creator/prompts.ts";
 import { clearChat, lastReply, send } from "./support/chat.ts";
 import { ART_TIMEOUT } from "./support/creator.ts";
 import { keptBase, mark } from "./support/creator-fixtures.ts";
@@ -129,8 +129,88 @@ test("on a phone the button sits under the band's portrait and paints there too"
   await expect(sceneItems(page)).toHaveCount(1);
 });
 
-test("without a ComfyUI address the button is not there", async ({ page, request }) => {
-  const name = await sceneChat(page, request, `In the hall ${mark(keptBase(), "steer")}`);
+const photoOffer = (page: Page) =>
+  page.getByRole("button", { name: "Develop this selfie", exact: true });
+
+test("a turn about a selfie offers to develop it, and the picture takes the offer's place", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain" });
+  const line = `Send me a selfie ${mark(keptBase(), "steer")}`;
+  const name = await sceneChat(page, request, line);
+  await expect(photoOffer(page)).toBeEnabled();
+  await expect(photoOffer(page)).toBeInViewport({ ratio: 1 });
+  // Its entrance ends: at rest nothing in it moves.
+  await expect
+    .poll(() =>
+      page
+        .locator("[data-photo-offer]")
+        .evaluate((item) => item.getAnimations({ subtree: true }).length),
+    )
+    .toBe(0);
+
+  await photoOffer(page).click();
+  await expect(photoOffer(page)).toHaveCount(0);
+  await expect(page.getByRole("img", { name: `Photo of ${name}`, exact: true })).toBeVisible({
+    timeout: ART_TIMEOUT,
+  });
+  await expect(photoOffer(page)).toHaveCount(0);
+  const [call, ...more] = await sceneCalls(line);
+  expect(more).toEqual([]);
+  // Written with the workflow family's own selfie metaprompt, from the same turns.
+  expect(call?.messages[0]).toMatchObject({
+    role: "system",
+    content: sceneMetaprompt("h3", "subject", { photo: "selfie" }),
+  });
+
+  // The next exchange is about something else: the picture stays, no offer follows.
+  await send(page, `Good night ${crypto.randomUUID()}`);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await expect(sceneItems(page)).toHaveCount(1);
+  await expect(photoOffer(page)).toHaveCount(0);
+});
+
+test("developed from the keyboard, focus goes on to the picture and stays there as it ends", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const scope = await comfy({ mode: "plain", stall: true });
+  const name = await sceneChat(page, request, `Send me a selfie ${mark(keptBase(), "steer")}`);
+  const plate = sceneItems(page).getByRole("group", { name: "Picture", exact: true });
+
+  // Stop is the next control from the plate; hidden, the photo is offered again.
+  await photoOffer(page).press("Enter");
+  await expect(plate).toBeFocused();
+  await expect(photoOffer(page)).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  const stop = page.getByRole("button", { name: "Stop the picture", exact: true });
+  await expect(stop).toBeFocused();
+  await stop.press("Enter");
+  await expect(sceneItems(page)).toHaveAttribute("data-status", "stopped");
+  await page.getByRole("button", { name: "Hide this picture", exact: true }).click();
+  await expect(sceneItems(page)).toHaveCount(0);
+
+  // The run's own end takes Stop away, not the focus.
+  await scope.configure({ mode: "plain" });
+  await photoOffer(page).press("Enter");
+  await expect(page.getByRole("img", { name: `Photo of ${name}`, exact: true })).toBeVisible({
+    timeout: ART_TIMEOUT,
+  });
+  await expect(plate).toBeFocused();
+});
+
+test("without a ComfyUI address the button is not there, nor the offer of a photo", async ({
+  page,
+  request,
+}) => {
+  const name = await sceneChat(page, request, `A photo in the hall ${mark(keptBase(), "steer")}`);
   await expect(chatPortrait(page, name)).toBeVisible();
   await expect(sceneButton(page)).toHaveCount(0);
+  await expect(page.locator("[data-photo-offer]")).toHaveCount(0);
 });

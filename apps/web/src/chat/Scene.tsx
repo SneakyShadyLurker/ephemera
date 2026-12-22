@@ -13,6 +13,7 @@ import type { ArtImage } from "../creator/art-slice.ts";
 import { artFailureReason, artProgress, artSkippedReason } from "../creator/progress.ts";
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
+import type { ScenePhoto } from "./photo-offer.ts";
 import { onItsWay, type SceneRun } from "./scene-slice.ts";
 import { chatStore, useChat } from "./session.ts";
 
@@ -37,8 +38,12 @@ const QUICK_FADE = "fade-quick";
 /** The small controls under a plate: quiet, at the caption's size. */
 const CONTROL = "h-8 px-2 text-note touch:h-11";
 
-/** The press whose new plate brings itself into view once, if it is out of view. */
-let revealing: string | null = null;
+/**
+ * The press whose new plate brings itself into view once, if it is out of
+ * view. `focus`: the pressed button leaves as the plate arrives, so keyboard
+ * focus goes on to the plate, which stays however the run ends; Stop is next.
+ */
+let revealing: { id: string; focus: boolean } | null = null;
 
 /** Pictures that developed once; they come back with a quick fade. Held by their bytes, so they go with them. */
 const developed = new WeakSet<ArtImage>();
@@ -52,15 +57,13 @@ const skipped = (run: Extract<SceneRun, { status: "skipped" }>): string =>
   artSkippedReason(run.reason, "picture");
 
 /**
- * Under the portrait, in the float and in the phone band: one picture of the
- * moment per press. Hidden while no ComfyUI address is saved; held while a
- * reply or a picture is on its way and before the chat shows a turn. A
- * column under 10rem shows "Picture" beside the icon; the name is always
- * the whole action.
+ * What a press needs, read by both buttons that ask for a picture: a saved
+ * ComfyUI address, the model its image prompt goes to as pictureScene
+ * resolves it, the picture on its way, and a chat that shows a turn and
+ * writes none.
  */
-export function SceneButton({ wide }: { wide: boolean }) {
+export function useScenePress() {
   const address = useSetting((settings) => settings.comfyuiBaseUrl);
-  // The model the picture's image prompt goes to, as pictureScene resolves it.
   const model = useSetting((settings) =>
     imagePromptModelOf(null, settings.imagePromptModel, settings.model),
   );
@@ -68,21 +71,39 @@ export function SceneButton({ wide }: { wide: boolean }) {
   const ready = useChat(
     (state) => !state.generating && state.messages.length > state.memory.horizon,
   );
-  if (address === "") return null;
-  const press = () => {
-    const before = chatStore.getState().scenes.at(-1);
-    chatStore.getState().pictureScene();
-    const added = chatStore.getState().scenes.at(-1);
-    if (added !== undefined && added !== before) revealing = added.id;
+  return {
+    offered: address !== "",
+    disabled: !ready || model === null || running !== undefined,
+    describedBy: running === undefined ? undefined : stageId(running),
   };
+}
+
+/** Asks for a picture, of the moment or of `photo`, and has its plate bring itself into view. */
+export function pressScene(photo?: ScenePhoto, focus = false) {
+  const before = chatStore.getState().scenes.at(-1);
+  chatStore.getState().pictureScene(photo);
+  const added = chatStore.getState().scenes.at(-1);
+  if (added !== undefined && added !== before) revealing = { id: added.id, focus };
+}
+
+/**
+ * Under the portrait, in the float and in the phone band: one picture of the
+ * moment per press. Hidden while no ComfyUI address is saved; held while a
+ * reply or a picture is on its way and before the chat shows a turn. A
+ * column under 10rem shows "Picture" beside the icon; the name is always
+ * the whole action.
+ */
+export function SceneButton({ wide }: { wide: boolean }) {
+  const { offered, disabled, describedBy } = useScenePress();
+  if (!offered) return null;
   return (
     <Button
       variant="quiet"
       aria-label="Picture this scene"
-      aria-describedby={running === undefined ? undefined : stageId(running)}
-      disabled={!ready || model === null || running !== undefined}
+      aria-describedby={describedBy}
+      disabled={disabled}
       focusableWhenDisabled
-      onClick={press}
+      onClick={() => pressScene()}
       className="w-full justify-start gap-1.5 px-1.5 text-note"
     >
       <SceneIcon size={16} />
@@ -128,6 +149,7 @@ function SceneItem({ id, enter }: { id: string; enter: boolean }) {
       id={id}
       run={item.run}
       name={item.request.written?.name ?? character?.name ?? ""}
+      photo={item.request.photo !== undefined}
       decoded={decoded}
       enter={enter}
       plateRef={plate}
@@ -153,6 +175,7 @@ export function SceneView({
   id,
   run,
   name,
+  photo = false,
   decoded,
   enter = true,
   plateRef,
@@ -163,6 +186,8 @@ export function SceneView({
   id: string;
   run: SceneRun;
   name: string;
+  /** A photo the chat talks about, not the moment: it is captioned as one. */
+  photo?: boolean;
   decoded: SceneBitmap;
   enter?: boolean;
   plateRef?: RefObject<HTMLDivElement | null>;
@@ -172,7 +197,7 @@ export function SceneView({
 }) {
   const painting = run.status === "running";
   const progress = artProgress(run, "picture");
-  const label = `Scene with ${name}`;
+  const label = photo ? `Photo of ${name}` : `Scene with ${name}`;
   const retry = useRef<HTMLButtonElement>(null);
   const stopping = useRef(false);
   // Stop leaves with focus: it moves to Paint it again, which takes its place.
@@ -256,7 +281,14 @@ export function SceneView({
       data-status={run.status}
       className={cn("grid justify-items-start gap-2.5", enter && "surface-in")}
     >
-      <div ref={plateRef} className="relative isolate w-full tablet:w-[min(100%,32rem)]">
+      {/* biome-ignore lint/a11y/useSemanticElements: a fieldset groups form controls; this holds a picture. */}
+      <div
+        ref={plateRef}
+        role="group"
+        aria-label="Picture"
+        tabIndex={-1}
+        className="relative isolate w-full rounded-lg tablet:w-[min(100%,32rem)]"
+      >
         <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface">
           {bitmap !== undefined && (
             <ArtCanvas
@@ -398,10 +430,12 @@ function useSceneBitmap(png: ArtImage | undefined, near: boolean): SceneBitmap {
 function useRevealOnce(id: string, ref: RefObject<HTMLElement | null>) {
   const { scrollRef } = useStickToBottomContext();
   useEffect(() => {
-    if (revealing !== id) return;
+    if (revealing?.id !== id) return;
+    const { focus } = revealing;
     revealing = null;
     const element = ref.current?.closest("li") ?? ref.current;
     const scroller = scrollRef.current;
+    if (focus) ref.current?.focus({ preventScroll: true });
     if (element == null || scroller === null) return;
     const rect = element.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();

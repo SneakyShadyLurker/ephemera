@@ -6,6 +6,7 @@ import {
   type CreatorKind,
   decodeArtFrames,
   SCENE_METAPROMPTS,
+  sceneMetaprompt,
   scenePrompt,
   sceneReferencePrompt,
 } from "@ephemera/core";
@@ -531,6 +532,31 @@ describe("POST /api/scene", () => {
     expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.h3.scenario });
     expect(user).toBe(SOURCE);
     expect(comfy.state.uploads).toEqual([]);
+    await until(() => comfy.clean());
+  });
+
+  it("writes a photo's prompt with its family's own photo metaprompt, and refuses an unknown kind", async () => {
+    const { app, upstream, comfy, characterId } = await setup({
+      kind: "group",
+      comfy: { mode: "private", installedWorkflow: "moss-fixture" },
+    });
+    const all = await sceneEvents(
+      await app.request(
+        "/api/scene",
+        postJson(request(characterId, { workflow: "moss-fixture", photo: "selfie" })),
+      ),
+    );
+    expect(all.at(-1)).toEqual({ type: "done" });
+    expect(sent(upstream).system).toEqual({
+      role: "system",
+      content: sceneMetaprompt("moss", "group", { photo: "selfie" }),
+    });
+    const refused = await app.request(
+      "/api/scene",
+      postJson({ ...request(characterId), photo: "video" }),
+    );
+    expect(refused.status).toBe(400);
+    expect(upstream.records).toHaveLength(1);
     await until(() => comfy.clean());
   });
 
