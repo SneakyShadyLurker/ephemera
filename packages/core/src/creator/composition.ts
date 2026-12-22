@@ -58,5 +58,16 @@ export function estimatedImageTokens(prompt: string): number {
   return tokens;
 }
 
+/*
+ * Closes what every image model reads about the whole picture, whatever its
+ * family, surface or graph. Core adds it after the writer's answer, so the
+ * metaprompts never mention it and no writer can drop or reword it.
+ */
+const REALISM =
+  "Highly realistic anatomy and anatomical details. Realistic skin details including subtle natural imperfections.";
+
+export const withRealism = (text: string) =>
+  `${text}${/[.!?…]["'”’)]*$/.test(text) ? "" : "."} ${REALISM}`;
+
 export const REPAIR_ART =
   "Rebuild one complete valid answer from the original notes and instructions. Check the requested people, views, shared identity, exact title, field names and placement. Keep descriptions concise. Remove repetition and secondary scenery before shortening any identifying details or action. Return only the requested answer.";

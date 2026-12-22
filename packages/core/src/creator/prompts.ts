@@ -1,6 +1,6 @@
 import { renderSizeOf } from "../workflow/family.ts";
 import type { EphemeraMeta } from "../workflow/graph.ts";
-import { estimatedImageTokens, type PictureRequirements } from "./composition.ts";
+import { estimatedImageTokens, type PictureRequirements, withRealism } from "./composition.ts";
 import { ART_FAMILIES, type ArtFamily } from "./families.ts";
 import { ideogramFormat, ideogramPrompts } from "./ideogram.ts";
 import { artLayout, type BoxedCover, boxedCover } from "./layout.ts";
@@ -928,8 +928,8 @@ export function sceneReferencePrompt(
 }
 
 /**
- * What the graph receives for a written answer, or null for an answer its
- * family cannot use. Always keep a standalone prompt for a worker that cannot
+ * What the graph receives for a written answer, the realism line added, or
+ * null for an answer its family cannot use. Always keep a standalone prompt for a worker that cannot
  * use the reference. A boxed cover's slots become boxes here.
  */
 export function artWorkflowPrompts(
@@ -947,10 +947,12 @@ export function artWorkflowPrompts(
     surface === "scene" &&
     kind !== "scenario" &&
     (family !== "moss" || kind === "subject");
+  // A structured answer takes the realism line inside its own fields; prose ends on it.
+  const prose = withRealism(prompt);
   if (family !== "moss" && family !== "ideogram")
     return reference
-      ? { prompt, referencePrompt: sceneReferencePrompt(family, kind, prompt) }
-      : { prompt };
+      ? { prompt: prose, referencePrompt: sceneReferencePrompt(family, kind, prose) }
+      : { prompt: prose };
   const expected =
     surface === "scene"
       ? kind === "group"
@@ -982,8 +984,8 @@ export function artWorkflowPrompts(
           !!settings.mossProfile,
         )
       : {
-          prompt: prefixed(prompt, settings.mossTrigger ?? ""),
-          ...(reference ? { referencePrompt: sceneReferencePrompt(family, kind, prompt) } : {}),
+          prompt: prefixed(prose, settings.mossTrigger ?? ""),
+          ...(reference ? { referencePrompt: sceneReferencePrompt(family, kind, prose) } : {}),
         };
   }
   const limit = family === "ideogram" ? 2048 : 4096;

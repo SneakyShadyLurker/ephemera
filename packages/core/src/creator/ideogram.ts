@@ -6,6 +6,7 @@ import {
   matchesPicture,
   type PictureRequirements,
   pairedViews,
+  withRealism,
 } from "./composition.ts";
 import { readJsonAnswer } from "./json-answer.ts";
 
@@ -176,6 +177,7 @@ export function ideogramPrompts(
       entry.desc = `${view} ${identity} ${entry.desc}`;
     }
   }
+  target.high_level_description = withRealism(target.high_level_description);
   const prompt = JSON.stringify(trained(target));
   return mode === "reference"
     ? { prompt, referencePrompt: instructionCaption(target) }

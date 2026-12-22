@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withRealism } from "./composition.ts";
 import type { BoxedCover } from "./layout.ts";
 import { mossFormat, mossPrompts } from "./moss.ts";
 
@@ -18,7 +19,7 @@ const trio = [
   { slot: "centre", caption: CENTRE },
 ];
 
-const TRIO_PROMPT = `{"summary":{"caption":"${SUMMARY}"},"items":[{"label":"character","caption":"${LEFT}","bbox":[-707,-472,707,-184]},{"label":"character","caption":"${CENTRE}","bbox":[-707,-144,707,144]},{"label":"character","caption":"${RIGHT}","bbox":[-707,184,707,472]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`;
+const TRIO_PROMPT = `{"summary":{"caption":"${withRealism(SUMMARY)}"},"items":[{"label":"character","caption":"${LEFT}","bbox":[-707,-472,707,-184]},{"label":"character","caption":"${CENTRE}","bbox":[-707,-144,707,144]},{"label":"character","caption":"${RIGHT}","bbox":[-707,184,707,472]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`;
 
 function permutations<T>(list: readonly T[]): T[][] {
   if (list.length <= 1) return [[...list]];
@@ -49,7 +50,7 @@ describe("MOSS Image layout prompts", () => {
       { slot: "left panel", caption: front },
     ]);
     expect(mossPrompts(raw, "diptych", SIZE)?.prompt).toBe(
-      `{"summary":{"caption":"${summary}"},"items":[{"label":"character","caption":"${front}","bbox":[-707,-472,707,-20]},{"label":"character","caption":"${back}","bbox":[-707,20,707,472]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`,
+      `{"summary":{"caption":"${withRealism(summary)}"},"items":[{"label":"character","caption":"${front}","bbox":[-707,-472,707,-20]},{"label":"character","caption":"${back}","bbox":[-707,20,707,472]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`,
     );
   });
 
@@ -61,7 +62,7 @@ describe("MOSS Image layout prompts", () => {
       { slot: "top", text: "The Long Night\nCrossing North", caption: lettering },
     ]);
     expect(mossPrompts(raw, "poster", SIZE)?.prompt).toBe(
-      `{"summary":{"caption":"${summary}"},"items":[{"label":"character","caption":"${LEFT}","bbox":[-492,-256,707,256]},{"label":"text","caption":"${lettering}","text":"The Long Night\\nCrossing North","bbox":[-722,-451,-522,451]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`,
+      `{"summary":{"caption":"${withRealism(summary)}"},"items":[{"label":"character","caption":"${LEFT}","bbox":[-492,-256,707,256]},{"label":"text","caption":"${lettering}","text":"The Long Night\\nCrossing North","bbox":[-722,-451,-522,451]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`,
     );
   });
 
@@ -74,7 +75,7 @@ describe("MOSS Image layout prompts", () => {
       "A man in his fifties in a brown cap.",
     ];
     const people = crowd.map((caption) => ({ caption }));
-    const joined = `${summary} ${crowd.join(" ")}`;
+    const joined = withRealism(`${summary} ${crowd.join(" ")}`);
     const lettering = "Bold red sans-serif letters, medium size, along the bottom.";
     const titled = mossPrompts(
       answer(summary, [...people, { slot: "bottom", text: "Pier", caption: lettering }]),
@@ -94,16 +95,16 @@ describe("MOSS Image layout prompts", () => {
     expect(
       mossPrompts(answer(SUMMARY, [{ slot: "centre", caption: LEFT }]), "group", SIZE)?.prompt,
     ).toBe(
-      `{"summary":{"caption":"${SUMMARY}"},"items":[{"label":"character","caption":"${LEFT}","bbox":[-707,-256,707,256]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`,
+      `{"summary":{"caption":"${withRealism(SUMMARY)}"},"items":[{"label":"character","caption":"${LEFT}","bbox":[-707,-256,707,256]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}`,
     );
     // More people than a group has slots, or a diptych reframed, is plain text with everyone in it.
     const four = [LEFT, CENTRE, RIGHT, "A man in his fifties in a brown cap."];
     const crowd = four.map((caption) => ({ caption }));
-    const joined = `${SUMMARY} ${four.join(" ")}`;
+    const joined = withRealism(`${SUMMARY} ${four.join(" ")}`);
     expect(mossPrompts(answer(SUMMARY, crowd), "group", SIZE)).toEqual({ prompt: joined });
     expect(mossPrompts(answer(SUMMARY, crowd), "diptych", SIZE)).toEqual({ prompt: joined });
     expect(mossPrompts(answer(SUMMARY, [{ caption: LEFT }]), "diptych", SIZE)).toEqual({
-      prompt: `${SUMMARY} ${LEFT}`,
+      prompt: withRealism(`${SUMMARY} ${LEFT}`),
     });
   });
 
@@ -114,7 +115,7 @@ describe("MOSS Image layout prompts", () => {
     ]);
     const parsed: unknown = JSON.parse(mossPrompts(raw, "poster", SIZE)?.prompt ?? "");
     expect(parsed).toMatchObject({
-      summary: { caption: SUMMARY },
+      summary: { caption: withRealism(SUMMARY) },
       items: [
         { label: "character", caption: LEFT },
         { label: "text", caption: "Thin black script, small.", text: "  Dawn  " },

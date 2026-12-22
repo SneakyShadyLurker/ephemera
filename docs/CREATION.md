@@ -442,6 +442,12 @@ and in server memory for one request.
   keeps matching identities where the scene leaves them unchanged. Only a
   lone unmarked object can stand in for a person in an edit. A top-third
   crop smaller than 256 pixels on either side selects the text graph.
+  Core's `withRealism` adds one fixed line on realistic anatomy and skin
+  to every image prompt after the writer's answer, for all families,
+  covers, scenes and reference graphs. Prose ends on it. A MOSS layout
+  carries it at the end of `summary.caption` and an Ideogram caption at
+  the end of `high_level_description`, which its edit instruction repeats.
+  The metaprompts do not mention it.
   Both families use one shared description of the person across a
   diptych and a separate pose for each view. Ideogram receives positions
   in words. The compiler checks known cover counts, views and poster
