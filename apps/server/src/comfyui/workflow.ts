@@ -34,6 +34,8 @@ export { WorkflowFileError };
 
 export type WorkflowId = string;
 
+type WorkflowFiles = ReturnType<typeof readWorkflowFiles>;
+
 /** The curated node classes alone, for callers that configure no extras. */
 const DEFAULT_ALLOWLIST = createAllowlist([]);
 
@@ -323,7 +325,7 @@ function admitted(
  * Every graph given: `<id>.json` is the workflow `<id>`, and
  * `<id>.reference.json` its reference graph, which is never a workflow of
  * its own. A file may carry the reserved top-level `ephemera` key
- * for its name, family and MOSS settings, which never reaches the graph. A file that is not a
+ * for its name, family, override and MOSS settings, which never reaches the graph. A file that is not a
  * valid workflow, whose placeholders `fillWorkflow` would refuse, whose name
  * uses the reserved `user-` prefix or is an id already found, or a reference
  * graph without its workflow, stops the server; so does a node class outside
@@ -452,10 +454,34 @@ export function createWorkflowRegistry({
   };
 }
 
+/** Whether a file's `ephemera` key asks to replace a bundled workflow; `admitted` validates the key. */
+const overrides = (source: unknown): boolean =>
+  (source as { ephemera?: { overrides?: unknown } | null } | null)?.ephemera?.overrides === true;
+
+/**
+ * The bundled files without those of each workflow an external file
+ * overrides: its text graph and its reference graph both go, so an override
+ * never runs beside a reference graph it did not bring. An override with no
+ * bundled workflow of its id stops the server.
+ */
+function withoutOverridden(bundled: WorkflowFiles, external: WorkflowFiles): WorkflowFiles {
+  const names = new Set(bundled.map(({ file }) => file));
+  const replaced = new Set<string>();
+  for (const { file, source } of external) {
+    if (!overrides(source)) continue;
+    if (file.endsWith(REFERENCE_SUFFIX) || !names.has(file)) {
+      throw new WorkflowFileError(`workflow file overrides no bundled workflow: ${file}`, file);
+    }
+    replaced.add(file).add(file.replace(/\.json$/, REFERENCE_SUFFIX));
+  }
+  return bundled.filter(({ file }) => !replaced.has(file));
+}
+
 /**
  * The registry over the bundled graphs and, when configured, the graphs of
  * `EPHEMERA_WORKFLOWS_DIR`, which may add workflows or reference graphs for
- * bundled ones but never replace a file.
+ * bundled ones, and replace a bundled workflow only by declaring
+ * `overrides` under `ephemera`.
  */
 export function loadWorkflowRegistry({
   bundledDir = BUNDLED_WORKFLOWS_DIR,
@@ -471,11 +497,9 @@ export function loadWorkflowRegistry({
   allowlist?: NodeAllowlist | undefined;
   log?: Logger | undefined;
 }): ServerWorkflows {
+  const external = workflowsDir === undefined ? [] : readWorkflowFiles(workflowsDir);
   return createWorkflowRegistry({
-    files: [
-      ...readWorkflowFiles(bundledDir),
-      ...(workflowsDir === undefined ? [] : readWorkflowFiles(workflowsDir)),
-    ],
+    files: [...withoutOverridden(readWorkflowFiles(bundledDir), external), ...external],
     defaultWorkflow,
     allowlist,
     log,

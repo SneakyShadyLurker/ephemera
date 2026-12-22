@@ -266,6 +266,8 @@ for (const hasTouch of [true]) {
 test("reply actions keep their origin and keyboard owner across alternate counts", async ({
   page,
 }) => {
+  // A hundred replies measured at every width take most of the default budget on an idle machine.
+  test.setTimeout(90_000);
   await openChat(page, "mock-fast");
   await send(page, canary("stable-actions"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");

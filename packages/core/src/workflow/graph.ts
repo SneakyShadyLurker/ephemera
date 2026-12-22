@@ -148,6 +148,8 @@ const asciiLower = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.t
 const ephemeraMetaSchema = z.strictObject({
   family: artFamilySchema.optional(),
   name: workflowNameSchema.optional(),
+  /** This file replaces the bundled workflow of the same id. */
+  overrides: z.literal(true).optional(),
   mossTrigger: z.string().max(128).regex(/\S/).optional(),
   mossProfile: z.enum(["phone", "film", "detail", "snapshot", "amateur"]).optional(),
 });
