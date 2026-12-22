@@ -9,6 +9,7 @@ import wplusplus from "../../test-fixtures/saved-cards/wplusplus.json" with { ty
 import { normalizeCard } from "../card/import.ts";
 import { textLength } from "../card/limits.ts";
 import { sheetFieldsSchema } from "../card/schema.ts";
+import { withRealism } from "./composition.ts";
 import { ideogramFormat } from "./ideogram.ts";
 import {
   ART_FAMILIES,
@@ -44,7 +45,7 @@ import {
   toSheetFields,
   validateCardAnswer,
 } from "./index.ts";
-import { boxedCover } from "./layout.ts";
+import { artLayout, boxedCover } from "./layout.ts";
 import { mossFormat } from "./moss.ts";
 import {
   CARD_STYLE,
@@ -310,7 +311,7 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("compiles a boxed cover's answer for its graph and passes every other prompt through as written", () => {
+  it("compiles a boxed cover's answer for its graph and sends every other prompt as written", () => {
     const answer = JSON.stringify({
       summary: "A candid amateur snapshot of two people in daylight from a window.",
       items: [
@@ -320,7 +321,9 @@ describe("creator requests and events", () => {
     });
     const compiled = artWorkflowPrompts("moss", "group", "cover", answer, false);
     expect(JSON.parse(compiled?.prompt ?? "")).toEqual({
-      summary: { caption: "A candid amateur snapshot of two people in daylight from a window." },
+      summary: {
+        caption: withRealism("A candid amateur snapshot of two people in daylight from a window."),
+      },
       items: [
         {
           label: "character",
@@ -353,8 +356,9 @@ describe("creator requests and events", () => {
       items: ["One.", "Two.", "Three.", "Four."].map((caption) => ({ caption })),
     });
     expect(artWorkflowPrompts("moss", "group", "cover", crowd, false)).toEqual({
-      prompt:
+      prompt: withRealism(
         "A candid amateur snapshot of four people in daylight from a window. One. Two. Three. Four.",
+      ),
     });
     // An answer that breaks the cover's slot rules, or is not JSON at all, never reaches a graph.
     expect(artWorkflowPrompts("moss", "group", "cover", "A plain paragraph.", false)).toBeNull();
@@ -362,23 +366,65 @@ describe("creator requests and events", () => {
     expect(artWorkflowPrompts("moss", "scenario", "cover", "A plain paragraph.", true)).toBeNull();
     // Ideogram 4.6 answers in its own caption on every picture, and a slot there is not read.
     expect(artWorkflowPrompts("ideogram", "group", "cover", answer, false)).toBeNull();
-    // Every picture outside the boxed covers keeps the prompt exactly as written.
+    // Every picture outside the boxed covers keeps the prompt as written, then the realism line.
     const prose = "A candid amateur snapshot of one person in daylight from a window.";
-    expect(artWorkflowPrompts("moss", "subject", "cover", prose, false)).toEqual({ prompt: prose });
+    const sent = withRealism(prose);
+    expect(artWorkflowPrompts("moss", "subject", "cover", prose, false)).toEqual({ prompt: sent });
     expect(artWorkflowPrompts("moss", "subject", "cover", prose, false, "regular")).toEqual({
-      prompt: prose,
+      prompt: sent,
     });
     for (const kind of KINDS) {
-      expect(artWorkflowPrompts("moss", kind, "scene", prose, false)).toEqual({ prompt: prose });
+      expect(artWorkflowPrompts("moss", kind, "scene", prose, false)).toEqual({ prompt: sent });
       for (const family of ["h3", "general"] as const) {
         for (const composition of creatorArtCompositionSchema.options) {
           expect(artWorkflowPrompts(family, kind, "cover", prose, false, composition)).toEqual({
-            prompt: prose,
+            prompt: sent,
           });
         }
       }
     }
-    expect(artWorkflowPrompts("moss", "group", "scene", prose, true)).toEqual({ prompt: prose });
+    expect(artWorkflowPrompts("moss", "group", "scene", prose, true)).toEqual({ prompt: sent });
+  });
+
+  it("sends the realism line once in every image prompt, inside a structured one's description", () => {
+    const line =
+      "Highly realistic anatomy and anatomical details. Realistic skin details including subtle natural imperfections.";
+    const times = (text: string | undefined) => (text ?? "").split(line).length - 1;
+    const person = { slot: "centre", caption: "A placeholder person." };
+    const boxed = JSON.stringify({ summary: "A snapshot", items: [person] });
+    const caption = JSON.stringify({
+      high_level_description: "A snapshot",
+      style_description: { aesthetics: "quiet", lighting: "daylight", photo: "eye level" },
+      compositional_deconstruction: {
+        background: "A pier.",
+        elements: [{ type: "obj", person: true, desc: "A placeholder person." }],
+      },
+    });
+    for (const family of ART_FAMILIES) {
+      for (const kind of KINDS) {
+        for (const surface of ["cover", "scene"] as const) {
+          for (const reference of [false, true]) {
+            const layout = artLayout({ family }, kind, surface) !== null;
+            const answer = family === "ideogram" ? caption : layout ? boxed : "A snapshot";
+            const label = [family, kind, surface, reference].join(" ");
+            const sent = artWorkflowPrompts(family, kind, surface, answer, reference);
+            expect(times(sent?.prompt), label).toBe(1);
+            // A last sentence left open is closed before the line.
+            const whole = `A snapshot. ${line}`;
+            if (family === "ideogram")
+              expect(JSON.parse(sent?.prompt ?? "").high_level_description, label).toBe(whole);
+            else if (layout)
+              expect(JSON.parse(sent?.prompt ?? "").summary.caption, label).toBe(whole);
+            else expect(sent?.prompt, label).toBe(whole);
+            // A graph that takes the portrait gets the line too.
+            const edit = reference && surface === "scene" && kind !== "scenario";
+            if (edit && (family !== "moss" || kind === "subject"))
+              expect(times(sent?.referencePrompt), label).toBe(1);
+            else expect(sent?.referencePrompt, label).toBeUndefined();
+          }
+        }
+      }
+    }
   });
 
   it("asks MOSS for a named capture and the words its users write, never a bare photograph", () => {

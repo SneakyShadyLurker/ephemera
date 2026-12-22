@@ -36,6 +36,8 @@ import { until } from "./vitest-helpers.ts";
 const COMFY = "https://comfy.test:8188";
 const SOURCE = "canary-scene-source-7d21 Ava: She takes off her coat by the lamp.";
 const IMAGE_PROMPT = "canary-scene-image-prompt-4e90 a keeper by a lamp at night";
+/** What a prose graph gets for `IMAGE_PROMPT`: core closes every image prompt with this line. */
+const SENT_PROMPT = `${IMAGE_PROMPT}. Highly realistic anatomy and anatomical details. Realistic skin details including subtle natural imperfections.`;
 const UPSTREAM_TEXT = "upstream-error-text-scene-1b6c";
 
 const withModalities = (input_modalities: unknown): CatalogEntry[] => [
@@ -215,9 +217,9 @@ describe("POST /api/scene", () => {
       } else if (path === "group") {
         expect(JSON.parse(String(painted?.["4"]?.inputs.text)).summary).toEqual({
           canvas: "single",
-          caption: `capture.\n\n${IMAGE_PROMPT}`,
+          caption: `capture.\n\n${SENT_PROMPT}`,
         });
-      } else expect(painted?.["4"]?.inputs.text).toBe(`capture.\n\n${IMAGE_PROMPT}`);
+      } else expect(painted?.["4"]?.inputs.text).toBe(`capture.\n\n${SENT_PROMPT}`);
       await until(() => comfy.clean());
       expectContentFree(lines);
     },
@@ -271,7 +273,7 @@ describe("POST /api/scene", () => {
       const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
       if (path === "reference")
         expect(graph?.["8"]?.inputs.prompt).toContain('"instruction_caption"');
-      else expect(graph?.["4"]?.inputs.text).toBe(prompt);
+      else expect(graph?.["4"]?.inputs.text).toBe(prompt.replace(IMAGE_PROMPT, SENT_PROMPT));
       await until(() => comfy.clean());
       expectContentFree(lines);
     },
@@ -338,7 +340,7 @@ describe("POST /api/scene", () => {
 
     // A plain instance runs the text graph, one image, and never receives the portrait.
     const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
-    expect(graph?.["4"]?.inputs.text).toBe(IMAGE_PROMPT);
+    expect(graph?.["4"]?.inputs.text).toBe(SENT_PROMPT);
     expect(graph?.["6"]?.inputs.batch_size).toBe(1);
     expect(comfy.state.requests.some((r) => r.url.includes("/inputs/"))).toBe(false);
     expect(logged(lines, "scene.end")).toMatchObject({
@@ -574,8 +576,8 @@ describe("POST /api/scene", () => {
     expect(all.at(-1)).toEqual({ type: "done" });
     expect(comfy.state.uploads).toHaveLength(1);
     const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
-    const referencePrompt = sceneReferencePrompt("h3", "subject", IMAGE_PROMPT);
-    expect(referencePrompt).not.toBe(IMAGE_PROMPT);
+    const referencePrompt = sceneReferencePrompt("h3", "subject", SENT_PROMPT);
+    expect(referencePrompt).not.toBe(SENT_PROMPT);
     expect(graph?.["4"]?.inputs).toMatchObject({
       prompt: referencePrompt,
       width: 1664,
@@ -600,7 +602,7 @@ describe("POST /api/scene", () => {
     expect(comfy.state.uploads).toEqual([]);
     const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
     expect(graph?.["20"]).toBeUndefined();
-    expect(graph?.["4"]?.inputs).toMatchObject({ prompt: IMAGE_PROMPT, width: 1664, height: 2496 });
+    expect(graph?.["4"]?.inputs).toMatchObject({ prompt: SENT_PROMPT, width: 1664, height: 2496 });
     await until(() => comfy.clean());
   });
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { scenePrompt } from "../scene/message.ts";
+import { withRealism } from "./composition.ts";
 import { ideogramPrompts } from "./ideogram.ts";
 import { artPrompt } from "./message.ts";
 import { ART_METAPROMPTS, SCENE_METAPROMPTS, SUBJECT_DIPTYCH_METAPROMPTS } from "./prompts.ts";
@@ -20,6 +21,14 @@ const target = {
     ],
   },
 };
+
+/* The caption a graph gets for `target`, the realism line closing its description. */
+const sent = (changes = {}) =>
+  JSON.stringify({
+    ...target,
+    high_level_description: withRealism(target.high_level_description),
+    ...changes,
+  });
 
 describe("Ideogram 4.6 captions", () => {
   it("uses the native form across covers and scenes, including direction and portrait notes", () => {
@@ -85,7 +94,7 @@ describe("Ideogram 4.6 captions", () => {
       high_level_description: target.high_level_description,
     });
     expect(ideogramPrompts(`\`\`\`json\n${raw}\n\`\`\``, "poster")).toEqual({
-      prompt: JSON.stringify({ ...target, compositional_deconstruction: composition }),
+      prompt: sent({ compositional_deconstruction: composition }),
     });
     expect(ideogramPrompts(raw, "photo")).toBeNull();
     expect(ideogramPrompts(raw, "reference")).toBeNull();
@@ -93,14 +102,15 @@ describe("Ideogram 4.6 captions", () => {
 
   it("reads a caption that stops one brace short or leaves out the fixed medium", () => {
     const raw = JSON.stringify(target);
-    expect(ideogramPrompts(raw.slice(0, -1), "photo")).toEqual({ prompt: raw });
+    const prompt = sent();
+    expect(ideogramPrompts(raw.slice(0, -1), "photo")).toEqual({ prompt });
     expect(ideogramPrompts(`\`\`\`json\n${raw.slice(0, -1)}\n\`\`\``, "photo")).toEqual({
-      prompt: raw,
+      prompt,
     });
     const { medium: _, ...style } = target.style_description;
     expect(
       ideogramPrompts(JSON.stringify({ ...target, style_description: style }), "photo"),
-    ).toEqual({ prompt: raw });
+    ).toEqual({ prompt });
     // Only the last brace is supplied, and only the one medium passes.
     expect(ideogramPrompts(raw.slice(0, -2), "photo")).toBeNull();
     expect(
@@ -116,7 +126,7 @@ describe("Ideogram 4.6 captions", () => {
 
   it("keeps the standalone caption and binds both people only in the edit", () => {
     const raw = JSON.stringify(target);
-    expect(ideogramPrompts(raw, "photo")).toEqual({ prompt: raw });
+    expect(ideogramPrompts(raw, "photo")).toEqual({ prompt: sent() });
     expect(ideogramPrompts(raw, "reference")).toBeNull();
     const marked = {
       ...target,
@@ -129,7 +139,7 @@ describe("Ideogram 4.6 captions", () => {
       },
     };
     const result = ideogramPrompts(JSON.stringify(marked), "reference");
-    expect(result?.prompt).toBe(raw);
+    expect(result?.prompt).toBe(sent());
     const edit = JSON.parse(result?.referencePrompt ?? "{}").instruction_caption;
     expect(Object.keys(edit)).toEqual([
       "high_level_instruction",

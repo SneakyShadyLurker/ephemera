@@ -7,6 +7,7 @@ import {
   matchesPicture,
   type PictureRequirements,
   pairedViews,
+  withRealism,
 } from "./composition.ts";
 import { readJsonAnswer } from "./json-answer.ts";
 import { type BoxedCover, coverLayout, type GridBox, mossPixels } from "./layout.ts";
@@ -133,8 +134,9 @@ export function mossPrompts(
 
   // People who name no slot stay in the summary, as the node would read them.
   const boxed = layout.people;
-  const caption =
-    boxed === null ? [summary, ...people.map((entry) => entry.caption)].join(" ") : summary;
+  const caption = withRealism(
+    boxed === null ? [summary, ...people.map((entry) => entry.caption)].join(" ") : summary,
+  );
   if (boxed === null && layout.title === null) return { prompt: caption };
 
   // The node lists people left to right whatever order the writer gave them.

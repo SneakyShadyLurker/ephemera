@@ -70,6 +70,8 @@ const COMFY = "https://comfy.test:8188";
 const DESCRIPTION = "canary-creator-desc-4b1e a placeholder lighthouse keeper";
 const CARD_CANARY = "canary-creator-card-8d2f";
 const IMAGE_PROMPT = "canary-creator-image-prompt-c7a0 a keeper on a placeholder pier at dusk";
+/** What a prose graph gets for `IMAGE_PROMPT`: core closes every image prompt with this line. */
+const SENT_PROMPT = `${IMAGE_PROMPT}. Highly realistic anatomy and anatomical details. Realistic skin details including subtle natural imperfections.`;
 /* What a writer answers on each cover whose people a model places by box: slots, never coordinates. */
 const LAYOUT_ANSWERS: Readonly<Record<BoxedCover, string>> = {
   group: JSON.stringify({
@@ -1268,7 +1270,7 @@ describe("POST /api/creator/art", () => {
       { role: "user", content: SOURCE },
     ]);
     const [graph] = [...comfy.state.prompts.values()] as { "4"?: { inputs: { text: string } } }[];
-    expect(graph?.["4"]?.inputs.text).toBe(IMAGE_PROMPT);
+    expect(graph?.["4"]?.inputs.text).toBe(SENT_PROMPT);
     expect((sent as { max_tokens?: number }).max_tokens).toBe(8_192);
     // Cleanup runs on after the stream ended, on bounds of its own.
     await until(() => comfy.clean());
@@ -1382,7 +1384,7 @@ describe("POST /api/creator/art", () => {
         "5"?: { inputs: { text: string } };
       }[];
       expect(graph?.["1"]?.inputs.unet_name).toBe("moss-fixture-base.safetensors");
-      expect(graph?.["4"]?.inputs.text).toBe(IMAGE_PROMPT);
+      expect(graph?.["4"]?.inputs.text).toBe(SENT_PROMPT);
       expect(graph?.["5"]?.inputs.text).toBe(
         "worst quality, bad anatomy, watermark, jpeg artifact",
       );
@@ -1511,7 +1513,7 @@ describe("POST /api/creator/art", () => {
     const all = await artEvents(await app.request("/api/creator/art", postJson(artRequest)));
     expect(all.at(-1)).toEqual({ type: "done" });
     const [graph] = [...comfy.state.prompts.values()] as { "4"?: { inputs: { text: string } } }[];
-    expect(graph?.["4"]?.inputs.text).toBe(IMAGE_PROMPT);
+    expect(graph?.["4"]?.inputs.text).toBe(SENT_PROMPT);
   });
 
   it("answers not_configured without any outbound call when no address is saved", async () => {
@@ -1803,7 +1805,7 @@ describe("the art's workflow", () => {
         const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
         // The slots became boxes in pixels from the centre of the canvas the graph renders.
         expect(JSON.parse(String(graph?.["4"]?.inputs.text))).toEqual({
-          summary: { caption: IMAGE_PROMPT },
+          summary: { caption: SENT_PROMPT },
           items: [
             { label: "character", caption: "A keeper in oilskins.", bbox: [-707, -451, 707, -30] },
             { label: "character", caption: "A sailor in blue.", bbox: [-707, 30, 707, 451] },
@@ -1862,7 +1864,7 @@ describe("the art's workflow", () => {
       if (valid) {
         expect(events.at(-1)).toEqual({ type: "done" });
         const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
-        expect(graph?.["4"]?.inputs.text).toBe(caption);
+        expect(graph?.["4"]?.inputs.text).toBe(caption.replace(IMAGE_PROMPT, SENT_PROMPT));
       } else {
         expect(events.at(-1)).toMatchObject({ type: "error", code: "upstream" });
         expect(comfy.state.prompts.size).toBe(0);
