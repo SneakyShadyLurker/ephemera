@@ -16,6 +16,7 @@ import {
   normalizeWorkflow,
   REQUEST_TIMEOUT,
   type ReportLine,
+  type StoredWorkflow,
   stripEphemeraKey,
   titleOf,
   utf8Bytes,
@@ -28,6 +29,7 @@ import {
   type WorkflowSaveError,
   walkDepth,
   withoutMeta,
+  withoutUndefined,
   workflowCreateSchema,
   type workflowDeleteResponseSchema,
   workflowGraphReplaceSchema,
@@ -48,7 +50,7 @@ import type { Comfyui, ComfyuiInspection } from "./comfyui/client.ts";
 import { describeWorkflow, dryFill, type Workflow } from "./comfyui/workflow.ts";
 import { boundedBody, type LifetimeEnv, requestLifetime } from "./lifetime.ts";
 import { errorClass, type LogFields, type Logger } from "./log.ts";
-import type { Stores, UserInstance, WorkflowStore } from "./persistence/store.ts";
+import type { Stores, Updated, UserInstance, WorkflowStore } from "./persistence/store.ts";
 import {
   answerUpdate,
   idParam,
@@ -120,7 +122,7 @@ const refusedWorkflow = (c: Context<WorkflowsEnv>, { error, nodes }: WorkflowRef
   refused(c, 422, {
     error: "invalid_workflow",
     code: error,
-    ...(nodes === undefined ? {} : { nodes }),
+    ...withoutUndefined({ nodes }),
   });
 
 /**
@@ -190,6 +192,13 @@ function nameSuggestion(source: unknown, format: WorkflowFormat, fileName: strin
     .slice(0, WORKFLOW_LIMITS.nameLength)
     .trim();
 }
+
+/** An edit's result with the written workflow as its route answers it. */
+const updatedTo = <T>(
+  result: Updated<StoredWorkflow>,
+  answer: (value: StoredWorkflow) => T,
+): Updated<T> =>
+  result.status === "updated" ? { ...result, value: answer(result.value) } : result;
 
 export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps) {
   const { log, allowlist, comfyui } = deps;
@@ -290,27 +299,26 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
       });
     });
 
-  /** The body within the upload bound (middleware), refused when too deep before Zod parses it. */
-  async function read<T>(c: Context<WorkflowsEnv>, schema: z.ZodType<T>): Promise<Read<T>> {
-    let json: unknown;
-    try {
-      json = await c.req.json();
-    } catch {
-      return { ok: false, refusal: invalidRequest(c) };
-    }
-    // The body wraps the graph one level deeper than a file holds it.
-    if (!walkDepth(json, WORKFLOW_LIMITS.jsonDepth + 1)) {
-      return {
-        ok: false,
-        refusal: refused(c, 422, { error: "invalid_workflow", code: "too_deep" }),
-      };
-    }
-    const parsed = schema.safeParse(
-      isRecord(json) ? { ...json, graph: withoutMeta(json.graph) } : json,
-    );
+  /**
+   * The body within the upload bound (middleware), refused when too deep
+   * before Zod parses it, or when `accept` answers nothing for it.
+   */
+  async function read<T>(
+    c: Context<WorkflowsEnv>,
+    schema: z.ZodType<T>,
+    accept: (json: unknown) => unknown,
+  ): Promise<Read<T>> {
+    const json = await c.req.json<unknown>().catch(() => undefined);
+    // The body wraps the graph or the file one level deeper than it holds itself.
+    if (!walkDepth(json, WORKFLOW_LIMITS.jsonDepth + 1))
+      return { ok: false, refusal: refusedWorkflow(c, { error: "too_deep" }) };
+    const parsed = schema.safeParse(accept(json));
     if (!parsed.success) return { ok: false, refusal: invalidRequest(c) };
     return { ok: true, body: parsed.data };
   }
+  /** A save's body, its graph without what the tab's file carried beside it. */
+  const graphOnly = (json: unknown) =>
+    isRecord(json) ? { ...json, graph: withoutMeta(json.graph) } : json;
 
   /**
    * The template a save stores, or the answer refusing it: normalization
@@ -355,12 +363,8 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
     const listed = blocked.filter(({ reason }) => reason !== "output_node");
     const shown = listed.length > 0 ? listed : blocked;
     if (shown.length > 0) {
-      return fail(
-        refused(c, 422, {
-          error: "blocked_nodes",
-          nodes: shown.map(({ classType }) => classType),
-        }),
-      );
+      const nodes = shown.map(({ classType }) => classType);
+      return fail(refused(c, 422, { error: "blocked_nodes", nodes }));
     }
 
     if (!finalized.ok) return invalidWorkflow(finalized.refusal);
@@ -370,16 +374,13 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
     try {
       dryFill(result);
     } catch {
-      return fail(refused(c, 422, { error: "invalid_workflow", code: "embedded_placeholder" }));
+      return invalidWorkflow({ error: "embedded_placeholder" });
     }
     // Finalization may add a node, so the template is bounded again as the store holds it.
     const bounded = apiGraphSchema.safeParse(result);
-    if (!bounded.success) {
-      return fail(refused(c, 422, { error: "invalid_workflow", code: "too_many_nodes" }));
-    }
-    if (utf8Bytes(JSON.stringify(bounded.data)) > WORKFLOW_LIMITS.graphBytes) {
+    if (!bounded.success) return invalidWorkflow({ error: "too_many_nodes" });
+    if (utf8Bytes(JSON.stringify(bounded.data)) > WORKFLOW_LIMITS.graphBytes)
       return fail(payloadTooLarge(c));
-    }
     return { ok: true, template: bounded.data, checked };
   }
 
@@ -391,20 +392,11 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
       oneInspect,
       boundedBody(WORKFLOW_LIMITS.uploadBytes),
       async (c) => {
-        let json: unknown;
-        try {
-          json = await c.req.json();
-        } catch {
-          return invalidRequest(c);
-        }
-        // The body wraps the file one level deeper than the file holds itself.
-        if (!walkDepth(json, WORKFLOW_LIMITS.jsonDepth + 1)) {
-          return refused(c, 422, { error: "invalid_workflow", code: "too_deep" });
-        }
-        if (hasReservedKey(json)) return invalidRequest(c);
-        const parsed = workflowInspectSchema.safeParse(json);
-        if (!parsed.success) return invalidRequest(c);
-        const { source, fileName } = parsed.data;
+        const input = await read(c, workflowInspectSchema, (json) =>
+          hasReservedKey(json) ? undefined : json,
+        );
+        if (!input.ok) return input.refusal;
+        const { source, fileName } = input.body;
         const format = detectFormat(source);
         if (format === undefined) return refusedWorkflow(c, { error: "not_a_workflow" });
         c.set("logged", { format, checked: false });
@@ -498,7 +490,7 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
       requestLifetime(deps.requestTimeoutMs),
       boundedBody(WORKFLOW_LIMITS.uploadBytes),
       async (c) => {
-        const input = await read(c, workflowCreateSchema);
+        const input = await read(c, workflowCreateSchema, graphOnly);
         if (!input.ok) return input.refusal;
         const { id, name, family, graph, choices } = input.body;
         const saved = await template(c, graph, choices);
@@ -527,15 +519,9 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
         const { revision, ...patch } = c.req.valid("json");
         const result = store(c).update(c.req.valid("param").id, patch, revision);
         if (result === "name_taken") return refused(c, 409, { error: "name_taken" });
-        return answerUpdate(
-          c,
-          result.status === "updated"
-            ? {
-                ...result,
-                value: { workflow: result.value } satisfies z.input<typeof workflowResponseSchema>,
-              }
-            : result,
-        );
+        const answer = (workflow: StoredWorkflow) =>
+          ({ workflow }) satisfies z.input<typeof workflowResponseSchema>;
+        return answerUpdate(c, updatedTo(result, answer));
       },
     )
     .put(
@@ -547,24 +533,17 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
       async (c) => {
         const { id } = c.req.valid("param");
         if (store(c).get(id) === undefined) return notFound(c);
-        const input = await read(c, workflowGraphReplaceSchema);
+        const input = await read(c, workflowGraphReplaceSchema, graphOnly);
         if (!input.ok) return input.refusal;
         const { revision, graph, choices } = input.body;
         const saved = await template(c, graph, choices);
         if (!saved.ok) return saved.refusal;
         const result = store(c).replaceGraph(id, saved.template, revision);
-        return answerUpdate(
-          c,
-          result.status === "updated"
-            ? {
-                ...result,
-                value: {
-                  workflow: result.value,
-                  checked: saved.checked,
-                } satisfies z.input<typeof workflowSavedResponseSchema>,
-              }
-            : result,
-        );
+        const answer = (workflow: StoredWorkflow) =>
+          ({ workflow, checked: saved.checked }) satisfies z.input<
+            typeof workflowSavedResponseSchema
+          >;
+        return answerUpdate(c, updatedTo(result, answer));
       },
     )
     .delete("/:id", logged("workflows.delete"), idParam, (c) => {

@@ -12,6 +12,7 @@ import {
   encodeArtFrame,
   type ModelInfo,
   mossProfileHint,
+  own,
   type PictureRequirements,
   REPAIR_ART,
   REWORK_LIMITS,
@@ -19,11 +20,11 @@ import {
   randomSeed,
   type Settings,
   WORKFLOW_LIMITS,
+  withoutUndefined,
 } from "@ephemera/core";
 import { generateText, type ModelMessage } from "ai";
-import type { Catalog } from "./catalog.ts";
 import type { Comfyui, ComfyuiStatus } from "./comfyui/client.ts";
-import { ComfyuiError } from "./comfyui/failure.ts";
+import { ComfyuiError, type ComfyuiFailure } from "./comfyui/failure.ts";
 import type { RunWorkflow, WorkflowCatalog, WorkflowId } from "./comfyui/workflow.ts";
 import { creatorRoom } from "./creator-budget.ts";
 import { toSceneReference, toVisionImage } from "./images.ts";
@@ -34,12 +35,12 @@ import {
   type CallFailure,
   effortSettings,
   logCallError,
+  type ModelRouteDeps,
   requestCacheKey,
   resolveModel,
-  type Upstream,
   waitOf,
 } from "./upstream.ts";
-import { callRecorder } from "./usage.ts";
+import { type CallRecorder, callRecorder } from "./usage.ts";
 
 /*
  * Shared AI image-prompt + ComfyUI art pipeline used by card creation
@@ -53,10 +54,7 @@ export const MAX_CREATOR_BODY_BYTES = 1024 * 1024;
 /** The art request's own lifetime: an image prompt, then a ComfyUI batch of four. */
 export const ART_TIMEOUT_MS = 10 * 60_000;
 
-export interface ArtDeps {
-  log: Logger;
-  catalog: Pick<Catalog, "current">;
-  upstream: Upstream;
+export interface ArtDeps extends Pick<ModelRouteDeps, "log" | "catalog" | "upstream"> {
   comfyui: Comfyui;
 }
 
@@ -127,22 +125,20 @@ export function shownNames(names: readonly string[]): string[] {
   return [...new Set(shown)].slice(0, WORKFLOW_LIMITS.missingNames);
 }
 
+/** Why an instance is not ready, as far as the status answer tells it; any other reason is `unreachable`. */
+const STATUS_REASONS = {
+  not_allowed: "not_allowed",
+  unauthorized: "unauthorized",
+  not_ready: "not_ready",
+  insecure: "insecure",
+  invalid_response: "invalid_response",
+  oversized: "invalid_response",
+} as const satisfies Partial<Record<ComfyuiFailure, string>>;
+
 /** The client's status as the route reports it; node and model names are configuration. */
 export function artStatus(status: ComfyuiStatus): CreatorArtStatus {
-  if (!status.reachable) {
-    const { reason } = status;
-    if (
-      reason === "not_allowed" ||
-      reason === "unauthorized" ||
-      reason === "not_ready" ||
-      reason === "insecure"
-    )
-      return { state: "unavailable", reason };
-    if (reason === "invalid_response" || reason === "oversized") {
-      return { state: "unavailable", reason: "invalid_response" };
-    }
-    return { state: "unavailable", reason: "unreachable" };
-  }
+  if (!status.reachable)
+    return { state: "unavailable", reason: own(STATUS_REASONS, status.reason) ?? "unreachable" };
   const nodes = shownNames(status.missingNodes);
   const models = shownNames(status.missingModels);
   return nodes.length === 0 && models.length === 0
@@ -190,6 +186,16 @@ export interface ArtSource {
   text: (portrait: boolean) => string;
 }
 
+/** An art run's end as its stream says it, once it was logged. */
+class ArtFailure extends Error {
+  override name = "ArtFailure";
+  readonly answer: { code: CreatorErrorCode; retryAfterS?: number };
+  constructor(answer: ArtFailure["answer"]) {
+    super(answer.code);
+    this.answer = answer;
+  }
+}
+
 /**
  * One art run, the art route's and the scene's: the model writes an image
  * prompt from the route's source, the vision copy of a portrait before the
@@ -219,117 +225,159 @@ export async function paint(
     signal: AbortSignal;
   },
 ): Promise<void> {
-  const { log, catalog, upstream, comfyui } = deps;
-  const { event, model, settings, workflow, send: sendEvent, signal } = options;
+  const { log, comfyui } = deps;
+  const { event, model, settings, workflow, count, signal } = options;
   const recorder = callRecorder();
   let reported = false;
   // Report the prompt once, at its end or on an earlier failure.
   const send = (event: ArtStreamEvent) => {
-    if (
-      !reported &&
-      (event.type === "error" ||
-        (event.type === "progress" && event.phase === "prompt" && event.value === event.max))
-    ) {
-      reported = true;
-      sendEvent({ ...event, accounting: recorder.snapshot() });
-    } else sendEvent(event);
+    const settled =
+      event.type === "error" ||
+      (event.type === "progress" && event.phase === "prompt" && event.value === event.max);
+    const receipt = settled && !reported ? { accounting: recorder.snapshot() } : {};
+    reported ||= settled;
+    options.send({ ...event, ...receipt });
   };
-  const baseUrl = settings.comfyuiBaseUrl;
-  if (baseUrl === "") return send({ type: "error", code: "not_configured" });
-  // An address saved before the server stopped allowing its origin: nothing is sent anywhere.
-  if (!comfyui.allows(baseUrl)) {
-    log.warn({ event: `${event}.comfyui`, model, errorClass: "not_allowed" });
-    return send({ type: "error", code: "not_allowed" });
-  }
   const started = performance.now();
-  const elapsed = () => Math.round(performance.now() - started);
-  /** The vision copy of the stored portrait (images.ts), when one goes to the model. */
-  let portrait: Uint8Array | undefined;
+  const elapsed = () => ({ durationMs: Math.round(performance.now() - started) });
   /** The owner stopped the picture or left: an ended run, not a failure. */
-  const ended = () => {
-    if (!signal.aborted || timedOut(signal)) return false;
-    log.info({
-      event: `${event}.abort`,
-      model,
-      reference: portrait !== undefined,
-      durationMs: elapsed(),
+  const left = () => signal.aborted && !timedOut(signal);
+  /** Whether a vision copy of the stored portrait went to the model. */
+  let reference = false;
+  try {
+    const baseUrl = settings.comfyuiBaseUrl;
+    if (baseUrl === "") throw new ArtFailure({ code: "not_configured" });
+    // An address saved before the server stopped allowing its origin: nothing is sent anywhere.
+    if (!comfyui.allows(baseUrl)) throw new ComfyuiError("not_allowed", "not_allowed");
+    const written = await writePrompts(deps, { ...options, send }, recorder, () => {
+      reference = true;
     });
-    return true;
+    send({ type: "progress", phase: "prompt", value: 1, max: 1 });
+
+    const surface = surfaceOf(event);
+    const run = comfyui.generate({
+      baseUrl,
+      workflow,
+      ...written,
+      seed: randomSeed(),
+      count,
+      surface,
+      signal,
+    });
+    let referenceGraph = false;
+    /** The next image's place in the batch, across a one-picture workflow's runs. */
+    let index = 0;
+    for await (const painted of run) {
+      if (painted.type === "progress") {
+        send(painted);
+        continue;
+      }
+      referenceGraph = painted.referenceGraph;
+      for (const png of painted.pngs)
+        send({ type: "image", index: index++, png: new Uint8Array(png) });
+    }
+    log.info({ event: `${event}.end`, model, reference, referenceGraph, ...elapsed() });
+    send({ type: "done" });
+  } catch (error) {
+    if (left()) return log.info({ event: `${event}.abort`, model, reference, ...elapsed() });
+    if (error instanceof ArtFailure) return send({ type: "error", ...error.answer });
+    const { reason, code } =
+      error instanceof ComfyuiError
+        ? error
+        : { reason: errorClass(error), code: "comfyui" as const };
+    log.error({ event: `${event}.comfyui`, model, errorClass: reason, ...elapsed() });
+    send({ type: "error", code });
+  }
+}
+
+const surfaceOf = (event: "creator.art" | "scene") => (event === "scene" ? "scene" : "cover");
+
+/**
+ * What ComfyUI paints from: the image prompts the model wrote from the
+ * route's source, and for a scene the portrait its reference graph loads.
+ * `seen` hears that the model gets a portrait. Throws an `ArtFailure`, logged.
+ */
+async function writePrompts(
+  deps: ArtDeps,
+  options: Parameters<typeof paint>[1],
+  recorder: CallRecorder,
+  seen: () => void,
+) {
+  const { log, catalog, upstream } = deps;
+  const { event, model, settings, workflow, send, signal } = options;
+  const { family } = workflow;
+  /** The deadline ends the run as a timeout. */
+  const running = () => {
+    if (timedOut(signal)) throw new ArtFailure({ code: "timeout" });
+    signal.throwIfAborted();
   };
+  /** Ends the run, logged by class unless the failed call was; never for an owner who left. */
+  const failed = (code: CreatorErrorCode, errorClass?: string): never => {
+    running();
+    if (errorClass !== undefined) log.warn({ event: `${event}.error`, model, errorClass });
+    throw new ArtFailure({ code });
+  };
+
   // What the model offers: the effort it is sent at and whether it reads a reference.
   const resolved = await resolveModel(catalog, model, settings, signal);
-  if (resolved === null) {
-    if (!ended()) send({ type: "error", code: "timeout" });
-    return;
-  }
+  running();
+  if (resolved === null) throw signal.reason;
   const source = options.source(resolved.info);
-  if (source === "not_found") {
-    log.warn({ event: `${event}.error`, model, errorClass: "CharacterNotFound" });
-    return send({ type: "error", code: "not_found" });
-  }
+  if (source === "not_found") return failed("not_found", "CharacterNotFound");
+  /** The vision copy of the stored portrait (images.ts), when one goes to the model. */
+  let portrait: Uint8Array | undefined;
   /** The face reference the private worker's reference graph loads. */
   let reference: Uint8Array<ArrayBuffer> | undefined;
   let subjectPortrait: Uint8Array | undefined;
-  if (source.portrait !== undefined) {
-    try {
-      const stored = await source.portrait();
-      if (stored !== undefined) {
-        if (resolved.info?.images !== false) portrait = await toVisionImage(stored);
-        if (
-          event === "scene" &&
-          source.kind !== "scenario" &&
-          workflow.reference !== undefined &&
-          (workflow.family !== "moss" || source.kind === "subject")
-        ) {
-          // A portrait fits 1024 x 1536. At 256 px per edge its top third
-          // also fits Ideogram's 6:1 limit. MOSS resizes to multiples of 16.
-          // Smaller crops use text alone.
-          reference = await toSceneReference(
-            stored,
-            workflow.family === "ideogram" ? 256 : workflow.family === "moss" ? 16 : 1,
-          );
-          if (reference && source.kind === "subject") subjectPortrait = stored;
-        }
-        if (ended()) return;
-      }
-    } catch (error) {
-      if (ended()) return;
-      log.error({ event: `${event}.error`, model, errorClass: errorClass(error) });
-      return send({ type: "error", code: "reference" });
+  try {
+    const stored = await source.portrait?.();
+    if (stored !== undefined && resolved.info?.images !== false) {
+      portrait = await toVisionImage(stored);
+      seen();
     }
+    if (
+      stored !== undefined &&
+      event === "scene" &&
+      source.kind !== "scenario" &&
+      workflow.reference !== undefined &&
+      (family !== "moss" || source.kind === "subject")
+    ) {
+      // A portrait fits 1024 x 1536. At 256 px per edge its top third
+      // also fits Ideogram's 6:1 limit. MOSS resizes to multiples of 16.
+      // Smaller crops use text alone.
+      const minEdge = family === "ideogram" ? 256 : family === "moss" ? 16 : 1;
+      reference = await toSceneReference(stored, minEdge);
+      if (reference && source.kind === "subject") subjectPortrait = stored;
+    }
+  } catch (error) {
+    if (signal.aborted && !timedOut(signal)) throw error;
+    log.error({ event: `${event}.error`, model, errorClass: errorClass(error) });
+    throw new ArtFailure({ code: "reference" });
   }
+
   const text = source.text(portrait !== undefined);
-  const surface = event === "scene" ? "scene" : "cover";
+  const surface = surfaceOf(event);
   const structured =
-    workflow.family === "ideogram" ||
-    artLayout(workflow, source.kind, surface, source.composition) !== null;
+    family === "ideogram" || artLayout(workflow, source.kind, surface, source.composition) !== null;
   let instructions = workflow.mossProfile
     ? `${mossProfileHint(workflow.mossProfile)}\n\n${source.instructions}`
     : source.instructions;
   let repairing = false;
   const retryRefusal = upstream.refusalBudget(model);
-  const cacheKey = options.cacheKey ?? requestCacheKey();
-  let prompts: ReturnType<typeof artWorkflowPrompts>;
-  let startedWriting = false;
-  for (;;) {
-    const room = creatorRoom(
-      "art",
-      resolved,
-      options.ratio,
-      [instructions, text],
-      portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens,
-    );
-    if (room === null) return send({ type: "error", code: "too_large" });
-    if (!startedWriting) {
-      send({ type: "progress", phase: "prompt", value: 0, max: 1 });
-      startedWriting = true;
-    }
-    if (signal.aborted) {
-      if (!ended()) send({ type: "error", code: "timeout" });
-      return;
-    }
+  const callSettings = upstream.settings(
+    effortSettings(resolved.info, options.reasoning),
+    options.cacheKey ?? requestCacheKey(),
+  );
+  const portraitTokens = portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens;
+  for (let begun = false; ; begun = true) {
+    const texts = [instructions, text];
+    const room = creatorRoom("art", resolved, options.ratio, texts, portraitTokens);
+    if (room === null) return failed("too_large");
+    if (!begun) send({ type: "progress", phase: "prompt", value: 0, max: 1 });
+    running();
+    let result: Awaited<ReturnType<typeof generateText>>;
     try {
-      const result = await generateText({
+      result = await generateText({
         model: upstream.model(model, undefined, {
           recorder,
           purpose: event === "scene" ? "scene.prompt" : "creator.art",
@@ -337,94 +385,38 @@ export async function paint(
         instructions,
         messages: [userTurn(text, portrait)],
         maxOutputTokens: room,
-        ...upstream.settings(effortSettings(resolved.info, options.reasoning), cacheKey),
+        ...callSettings,
         abortSignal: signal,
       });
-      if (signal.aborted) {
-        if (!ended()) send({ type: "error", code: "timeout" });
-        return;
-      }
-      if (result.finishReason === "content-filter") {
-        if (retryRefusal()) continue;
-        return send({ type: "error", code: "upstream_refused" });
-      }
-      // A parseable prefix is still incomplete. Never submit it to ComfyUI.
-      if (result.finishReason !== "stop") return send({ type: "error", code: "upstream" });
-      const prompt = result.text.trim();
-      if (prompt === "") {
-        log.warn({ event: `${event}.error`, model, errorClass: "EmptyImagePrompt" });
-        return send({ type: "error", code: "upstream" });
-      }
-      prompts = artWorkflowPrompts(
-        workflow.family,
-        source.kind,
-        surface,
-        prompt,
-        reference !== undefined,
-        source.composition,
-        workflow,
-        source.requirements,
-      );
-      if (prompts || !structured || repairing) break;
-      // Rewrite from the original source only. Never echo the failed answer or resubmit a partial completion.
-      repairing = true;
-      instructions += `\n\n${REPAIR_ART}`;
     } catch (error) {
-      if (ended()) return;
+      if (signal.aborted && !timedOut(signal)) throw error;
       const failure = logCallError(log, { event: `${event}.error`, model }, error);
       if (!signal.aborted && failure.upstream === "upstream_refused" && retryRefusal()) continue;
-      return send({ type: "error", ...failedCode(failure, signal) });
+      throw new ArtFailure(failedCode(failure, signal));
     }
-  }
-  if (!prompts) {
-    log.warn({ event: `${event}.error`, model, errorClass: "InvalidImagePrompt" });
-    return send({ type: "error", code: "upstream" });
-  }
-  send({ type: "progress", phase: "prompt", value: 1, max: 1 });
-
-  let referenceGraph = false;
-  /** The next image's place in the batch, across a one-picture workflow's runs. */
-  let index = 0;
-  try {
-    const run = comfyui.generate({
-      baseUrl,
-      workflow,
-      ...prompts,
-      seed: randomSeed(),
-      count: options.count,
+    running();
+    if (result.finishReason === "content-filter") {
+      if (retryRefusal()) continue;
+      return failed("upstream_refused");
+    }
+    // A parseable prefix is still incomplete. Never submit it to ComfyUI.
+    if (result.finishReason !== "stop") return failed("upstream");
+    const prompt = result.text.trim();
+    if (prompt === "") return failed("upstream", "EmptyImagePrompt");
+    const prompts = artWorkflowPrompts(
+      family,
+      source.kind,
       surface,
-      ...(reference === undefined ? {} : { reference }),
-      ...(subjectPortrait === undefined ? {} : { subjectPortrait }),
-      signal,
-    });
-    for await (const progress of run) {
-      if (progress.type === "progress") {
-        send(progress);
-        continue;
-      }
-      referenceGraph = progress.referenceGraph;
-      for (const png of progress.pngs) {
-        send({ type: "image", index, png: new Uint8Array(png) });
-        index++;
-      }
-    }
-  } catch (error) {
-    if (ended()) return;
-    const code: CreatorErrorCode = error instanceof ComfyuiError ? error.code : "comfyui";
-    log.error({
-      event: `${event}.comfyui`,
-      model,
-      errorClass: error instanceof ComfyuiError ? error.reason : errorClass(error),
-      durationMs: elapsed(),
-    });
-    return send({ type: "error", code });
+      prompt,
+      reference !== undefined,
+      source.composition,
+      workflow,
+      source.requirements,
+    );
+    if (prompts) return { ...prompts, ...withoutUndefined({ reference, subjectPortrait }) };
+    if (!structured || repairing) return failed("upstream", "InvalidImagePrompt");
+    // Rewrite from the original source only. Never echo the failed answer or resubmit a partial completion.
+    repairing = true;
+    instructions += `\n\n${REPAIR_ART}`;
   }
-  log.info({
-    event: `${event}.end`,
-    model,
-    reference: portrait !== undefined,
-    referenceGraph,
-    durationMs: elapsed(),
-  });
-  send({ type: "done" });
 }
