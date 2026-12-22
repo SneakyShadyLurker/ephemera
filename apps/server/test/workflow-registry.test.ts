@@ -98,6 +98,54 @@ describe("the workflow registry", () => {
     expect(registry.referenceOf("h3-sample")?.family).toBe("h3");
   });
 
+  describe("a file that overrides a bundled workflow", () => {
+    const sample = (file: string, ephemera?: object) =>
+      JSON.stringify({
+        ...JSON.parse(readFileSync(join(FIXTURE_WORKFLOWS_DIR, file), "utf8")),
+        ...(ephemera === undefined ? {} : { ephemera }),
+      });
+    const override = { overrides: true, name: "Replacement" };
+
+    it("takes its id, name and place as the default, and drops the bundled reference graph", () => {
+      const external = directory(FIXTURE_WORKFLOWS_DIR, [], {
+        "h3-image.json": sample("h3-fixture.json", override),
+      });
+      const registry = loadWorkflowRegistry({ workflowsDir: external });
+      expect(registry.list.workflows).toEqual([
+        { id: "h3-image", name: "Replacement", family: "h3", scope: "server" },
+      ]);
+      expect(registry.defaultWorkflow).toBe("h3-image");
+      expect(registry.get("h3-image").graph).toEqual(
+        JSON.parse(readFileSync(join(FIXTURE_WORKFLOWS_DIR, "h3-fixture.json"), "utf8")),
+      );
+      expect(registry.referenceOf("h3-image")).toBeUndefined();
+    });
+
+    it("brings its own reference graph", () => {
+      const external = directory(FIXTURE_WORKFLOWS_DIR, [], {
+        "h3-image.json": sample("h3-sample.json", override),
+        "h3-image.reference.json": sample("h3-sample.reference.json"),
+      });
+      expect(
+        loadWorkflowRegistry({ workflowsDir: external }).referenceOf("h3-image")?.graph,
+      ).toEqual(
+        JSON.parse(readFileSync(join(FIXTURE_WORKFLOWS_DIR, "h3-sample.reference.json"), "utf8")),
+      );
+    });
+
+    it.each([
+      ["h3-other.json", "h3-fixture.json"],
+      ["h3-image.reference.json", "h3-sample.reference.json"],
+    ])("refuses %s, which names no bundled workflow to replace", (file, from) => {
+      const external = directory(FIXTURE_WORKFLOWS_DIR, [], { [file]: sample(from, override) });
+      const thrown = thrownBy(() => loadWorkflowRegistry({ workflowsDir: external }));
+      expect(thrown).toBeInstanceOf(WorkflowFileError);
+      expect((thrown as WorkflowFileError).message).toBe(
+        `workflow file overrides no bundled workflow: ${file}`,
+      );
+    });
+  });
+
   it("admits a file whose first word names no family as a General workflow and logs it once", () => {
     const external = directory(FIXTURE_WORKFLOWS_DIR, [], {
       "flux-thing.json": fluxGeneralSource(),

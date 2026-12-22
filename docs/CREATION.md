@@ -340,7 +340,7 @@ and in server memory for one request.
   and passes it to every route that paints. A file that is not readable
   JSON or not a valid template (one save node, every placeholder
   `fillWorkflow` needs and no other), a name with the reserved prefix, an
-  id two files share, or a default without a graph stops the start, and
+  id two files share without an override, or a default without a graph stops the start, and
   the `startup.workflows` log names the file, never its content. A node class
   outside the allowlist (`comfyui/allowlist.ts`: the curated in-memory
   classes plus the operator's `EPHEMERA_COMFYUI_EXTRA_NODES`) stops it the
@@ -353,8 +353,12 @@ and in server memory for one request.
   imported graph meets the same allowlist, with `LoadImage` refused since
   it paints from text only; a stored graph whose class later leaves the
   list stays listed, reads `missing` and never runs. An
-  external `<id>.reference.json` may pair with a bundled `<id>.json`, but
-  no file replaces another. The effective default is
+  external `<id>.reference.json` may pair with a bundled `<id>.json`. An
+  external `<id>.json` replaces the bundled workflow of that id only when
+  its `ephemera` metadata sets `overrides` to `true`. The bundled reference
+  graph goes with it, so the override brings its own `<id>.reference.json`
+  or paints from text alone. An override of an id that is not bundled stops
+  the start. The effective default is
   `EPHEMERA_DEFAULT_WORKFLOW` when set, else the bundled MiniMax H3 Image workflow
   (`h3-image`). It seeds new users' settings and replaces any missing
   workflow on read. Saving an unknown id is refused with 422.
