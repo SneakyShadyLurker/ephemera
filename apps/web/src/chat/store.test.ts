@@ -27,6 +27,7 @@ import { z } from "zod";
 import type { RememberOutcome } from "../memory/queries.ts";
 import { SignedOut } from "../signin/signin.ts";
 import { tick } from "../testing.ts";
+import { photoOffer } from "./photo-offer.ts";
 import type { SceneSubject } from "./scene-slice.ts";
 import {
   type ChatMessage,
@@ -5431,6 +5432,82 @@ describe("scenes", () => {
     expect(hasChatContent(chat.store.getState())).toBe(true);
     // A chat switch waiting on the persona list gives way to the picture.
     expect(contentChangedSince(untouched, chat.store.getState())).toBe(true);
+  });
+
+  it("ask for the photo the exchange talks about, whose offer ends with the press and not with a scene's", async () => {
+    const chat = sceneChat();
+    const offer = () => photoOffer(chat.store.getState());
+    await chat.exchange("Send me a selfie?", "*She lifts her phone.* There.");
+    const photo = offer();
+    expect(photo).toMatchObject({ kind: "selfie" });
+
+    await chat.paint();
+    expect(chat.calls[0]?.request.source).not.toContain("the picture is the selfie");
+    expect(offer()).toEqual(photo);
+
+    chat.store.getState().pictureScene(photo ?? undefined);
+    await tick();
+    expect(offer()).toBeNull();
+    expect(chat.calls[1]?.request.source).toContain("the picture is the selfie");
+    expect(chat.calls[1]?.request.source).toContain("Send me a selfie?");
+
+    // Stopped, it is painted again as the same photo; hidden, it is offered again.
+    chat.store.getState().stopScene();
+    expect(offer()).toBeNull();
+    chat.store.getState().retryScene(chat.item()?.id ?? "");
+    await tick();
+    expect(chat.calls[2]?.request.source).toBe(chat.calls[1]?.request.source);
+    chat.store.getState().stopScene();
+    chat.store.getState().hideScene(chat.item()?.id ?? "");
+    expect(offer()).toEqual(photo);
+  });
+
+  it("offer a photo only from the newest exchange, once its reply is written", async () => {
+    const chat = sceneChat();
+    const offer = () => photoOffer(chat.store.getState());
+    expect(offer()).toBeNull();
+    chat.store.getState().setDraft("Hi");
+    const sending = chat.store.getState().send();
+    chat.reply.push("Here is a photo.");
+    expect(offer()).toBeNull();
+    chat.reply.finish();
+    await sending;
+    expect(offer()).toMatchObject({ kind: "photo" });
+
+    // Without its reply, the user's line is the exchange: the photo before it is past.
+    await chat.exchange("Lovely.", "Thank you.");
+    expect(offer()).toBeNull();
+    await chat.exchange("Lovely.", "Another photo?");
+    chat.store.getState().remove(chat.store.getState().messages.at(-1)?.id ?? "");
+    expect(offer()).toBeNull();
+
+    // Nor is it back when the line between two replies goes and leaves them side by side.
+    chat.store.getState().undoDelete();
+    await chat.exchange("Good night.", "Sleep well.");
+    chat.store.getState().remove(chat.store.getState().messages.at(-2)?.id ?? "");
+    expect(chat.store.getState().messages.at(-2)?.role).toBe("assistant");
+    expect(offer()).toBeNull();
+  });
+
+  it("offer a photo again once an edit tells of another, and keep the first one's picture", async () => {
+    const chat = sceneChat();
+    const offer = () => photoOffer(chat.store.getState());
+    await chat.exchange("Hi", "*She sends a selfie from the pier.*");
+    chat.store.getState().pictureScene(offer() ?? undefined);
+    await tick();
+    chat.calls[0]?.send(image());
+    chat.calls[0]?.send(done);
+    await tick();
+    expect(offer()).toBeNull();
+    chat.store.getState().startEdit(chat.store.getState().messages.at(-1)?.id ?? "");
+    chat.store.getState().setEditText("*She sends a selfie from the train.*");
+    chat.store.getState().saveEdit();
+    expect(offer()).toMatchObject({ kind: "selfie" });
+    chat.store.getState().pictureScene(offer() ?? undefined);
+    await tick();
+    expect(chat.store.getState().scenes).toHaveLength(2);
+    expect(chat.calls[1]?.request.source).toContain("from the train");
+    chat.store.getState().stopScene();
   });
 
   it("are hidden only once they are not on their way", async () => {

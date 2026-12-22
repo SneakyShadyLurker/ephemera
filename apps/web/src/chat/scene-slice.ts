@@ -15,6 +15,7 @@ import {
 import type { StoreApi } from "zustand/vanilla";
 import type { ArtImage, ArtPhase, ArtRun } from "../creator/art-slice.ts";
 import { SignedOut } from "../signin/signin.ts";
+import type { ScenePhoto } from "./photo-offer.ts";
 import type { UsageHandle } from "./usage.ts";
 
 /*
@@ -67,6 +68,8 @@ interface SceneSnapshot {
   turns: ChatTurn[];
   /** The people present then, as the cast register had them (`castPeopleNotes`); "" for none. */
   people?: string;
+  /** The photo the chat talks about, asked for instead of the moment. */
+  photo?: ScenePhoto;
   /** Built on the first run from the card and `turns`; every later run sends it as it is. */
   written?: { kind: CreatorKind; source: string; withoutCast?: string; name: string };
 }
@@ -90,8 +93,11 @@ export interface SceneItem {
 export interface SceneSliceState {
   /** Beside `messages`, never in them. */
   scenes: SceneItem[];
-  /** Pictures the moment after the newest message; refused while a reply or a picture is on its way. */
-  pictureScene: () => void;
+  /**
+   * Pictures the moment after the newest message, or the `photo` its exchange talks about;
+   * refused while a reply or a picture is on its way.
+   */
+  pictureScene: (photo?: ScenePhoto) => void;
   /** Paints a failed, stopped or skipped item again in place, from its snapshot. */
   retryScene: (id: string) => void;
   /** Ends the picture on its way, if any; the item stays, stopped. */
@@ -206,7 +212,13 @@ export function createSceneSlice(
         const { card } = subject;
         const names = { user: subject.persona ?? "You", char: card.name };
         const kind = savedCardKind(card.tags);
-        const scene = { kind, card, excerpt: sceneExcerpt(request.turns, names), names };
+        const scene = {
+          kind,
+          card,
+          excerpt: sceneExcerpt(request.turns, names),
+          names,
+          photo: request.photo?.kind,
+        };
         written = {
           kind,
           name: card.name,
@@ -299,7 +311,7 @@ export function createSceneSlice(
   const actions: SceneSliceState = {
     scenes: [],
 
-    pictureScene: () => {
+    pictureScene: (photo) => {
       if (deps === undefined || busy()) return;
       const chosen = host.chosen();
       const { characterId, personaId } = chosen;
@@ -320,6 +332,7 @@ export function createSceneSlice(
           workflow: deps.workflow(),
           turns,
           people,
+          ...(photo === undefined ? {} : { photo }),
           ...(generation === undefined ? {} : { generation }),
         },
       };

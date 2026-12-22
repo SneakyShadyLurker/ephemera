@@ -709,10 +709,18 @@ and in server memory for one request.
   anchored to it or, deleting from it onward, to any later one, and Undo
   does not bring them back. The thread renders each item after its anchor,
   under the anchor's own fold: a 2:3 plate whose canvas `role="img"` is
-  named "Scene with {name}", decoded with `decodePng` only while it is
+  named "Scene with {name}", or "Photo of {name}" for an offered photo, decoded with `decodePng` only while it is
   within a viewport of view and closed when it leaves. The button under the
   portrait (`Presence.tsx`) is absent without a saved ComfyUI address. A
   request a sign-in refused waits and runs once after renewal.
+  `photo-offer.ts` reads the newest exchange with core's `photoMention`
+  (`packages/core/src/scene/photo.ts`), which skips the Location line, and
+  `PhotoOffer.tsx` shows the offer in the newest turn. Its press runs the
+  same action with the photo's kind and the exchange it was offered at; the
+  item keeps both, so a retry asks for the same photo and the offer stays away
+  while its picture is in the thread, until an edit or Continue changes the
+  words. A keyboard press moves focus to the plate. `sceneSource` then ends with what to
+  picture. The request and the server route are the same.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
   Match choice and the Use run. Core's `savedCardArtSource`

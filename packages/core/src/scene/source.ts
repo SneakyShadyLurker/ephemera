@@ -11,6 +11,7 @@ import {
   utf8Bytes,
 } from "../tokens.ts";
 import { SCENE_LIMITS } from "./limits.ts";
+import type { PhotoKind } from "./photo.ts";
 
 /*
  * The scene source: what the prompt model reads to picture the chat's
@@ -60,11 +61,29 @@ export function sceneExcerpt(
 }
 
 /**
+ * The photo the chat talks about, asked for in place of the moment around
+ * it. The scene metaprompt pictures the end of the excerpt, so this names
+ * the instant its words about the moment mean instead, and leaves who is
+ * shown, the light and the answer to it.
+ */
+const photoNote = (kind: PhotoKind) =>
+  [
+    `This time the picture is the ${kind} the excerpt talks about, the latest one if there are several, instead of a view of the moment around it. Write the prompt for that ${kind} itself, as its viewer sees it: never a phone, a screen, a print or a frame with the ${kind} on it.`,
+    `Wherever the instructions speak of the moment, the end of the excerpt, the latest turns or how someone is now, they mean the instant this ${kind} was taken, even if the story has moved on since.`,
+    `Take what it shows from what the excerpt says about it: the pose, the expression, the clothing, the place, the time of day and the framing. Where the excerpt leaves one of these open, choose what fits that instant. A ${kind} only asked for or promised so far is taken now, the way the excerpt asks for it.`,
+    kind === "selfie"
+      ? "It counts as the person taking a picture of themselves with their phone, so it has the selfie look even before the excerpt has them take it, unless the excerpt's era has no such phones."
+      : "It has the selfie look only if the person in it takes it themselves with their phone.",
+    `Who may be in the frame stays as the instructions say. If the ${kind} would show only {{user}} or no one the instructions allow, picture the moment at the end of the excerpt after all.`,
+  ].join(" ");
+
+/**
  * The user message's source for a scene: the card's notes as its new art
  * reads them, the people present as the chat's cast register has them
  * (`castPeopleNotes`), who speaks in the excerpt, and the excerpt. Over
  * `SCENE_LIMITS.sourceLength`, the notes are cut first, then the people;
- * the excerpt holds the moment.
+ * the excerpt holds the moment. With `photo`, it ends by asking for the photo
+ * the excerpt talks about.
  */
 export function sceneSource(input: {
   kind: CreatorKind;
@@ -73,6 +92,7 @@ export function sceneSource(input: {
   names: SpeakerNames;
   /** The present people's notes; "" or absent leaves the block out. */
   people?: string;
+  photo?: PhotoKind | undefined;
 }): string {
   const { user, char } = input.names;
   // A Scenario's name is its title: the narrator speaks under it, and no one is called that.
@@ -84,6 +104,7 @@ export function sceneSource(input: {
     `${speaker} "${user}" is {{user}}, the other voice in the excerpt: context only, never shown.`,
     "",
     tagged("excerpt", input.excerpt),
+    ...(input.photo === undefined ? [] : ["", photoNote(input.photo)]),
   ].join("\n");
   const block = (tag: string, text: string) => (text === "" ? "" : `${tagged(tag, text)}\n\n`);
   const assemble = (notes: string, people: string) =>

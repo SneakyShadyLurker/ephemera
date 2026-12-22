@@ -703,6 +703,18 @@ it cannot be enabled until valid instructions are supplied.
   stop. It is never sent to the text model and lives in the open tab only:
   Clear, a reload, leaving the page or deleting the message it follows
   takes it.
+- **Develop this photo**: when the newest reply, or your line it answers,
+  mentions a selfie, a photo or a picture someone takes, sends or shows, a
+  button under that reply offers to develop it, named for a selfie or a
+  photo. It needs what Picture this scene needs and paints the same way, but
+  the prompt asks for the photo the chat talks about, with the pose, clothes,
+  place and framing the story gives it, instead of the moment around it. A
+  photo only asked for is taken as the chat asks. The character is still the
+  only one shown. The button arrives once the reply is written, gives way to
+  the picture and returns if you hide that picture. The next message about
+  something else takes it away. Finding the words happens in the tab, in
+  English and for a few words other languages share, and sends nothing
+  before the press.
 - With an empty draft, Left and Right swipe the latest reply unless a
   focused control owns the arrows. Ctrl+Enter or Command+Enter regenerates.
   Alt+Enter continues. From an empty composer, Up edits the last message and

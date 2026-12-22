@@ -119,6 +119,8 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     ["apps/web/src/chat/scene-slice.ts", ["chat", "creator"]],
     ["apps/web/src/chat/scene-stream.ts", ["chat", "creator"]],
     ["apps/web/src/chat/Scene.tsx", ["chat", "creator"]],
+    ["apps/web/src/chat/photo-offer.ts", ["chat", "creator"]],
+    ["apps/web/src/chat/PhotoOffer.tsx", ["chat", "creator"]],
     // The cast register: the chat's slice and its panel.
     ["apps/web/src/chat/cast-slice.ts", ["chat"]],
     ["apps/web/src/chat/Cast.tsx", ["chat"]],
