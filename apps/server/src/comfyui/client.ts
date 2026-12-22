@@ -37,7 +37,7 @@ import {
   type RecoveryTiming,
   STATUS_TIMEOUT_MS,
 } from "./timing.ts";
-import { answer, type ComfyHost, createTransport, sleep } from "./transport.ts";
+import { answer, type ComfyHost, createTransport, isTransient, sleep } from "./transport.ts";
 import {
   fillWorkflow,
   missing,
@@ -522,10 +522,11 @@ export function createComfyui(deps: ComfyuiDeps) {
       let ambiguous = false;
       try {
         const response = await host.call("/prompt", bounded, { method: "POST", body });
+        // The status settles it: a body lost after it does not unsay that the prompt was taken.
+        submitted.answered = !isTransient(response.status);
         const acknowledged = await answer(response, submitSchema, bounded, {
           failures: { 400: "rejected" },
         });
-        submitted.answered = true;
         if (acknowledged.prompt_id !== promptId) {
           submitted.ids.push(acknowledged.prompt_id);
           throw new ComfyuiError("invalid_response");
@@ -534,7 +535,6 @@ export function createComfyui(deps: ComfyuiDeps) {
           throw new ComfyuiError("rejected");
       } catch (error) {
         const definitive = error instanceof ComfyuiError && !error.transient;
-        if (definitive) submitted.answered = true;
         if (!lease || signal.aborted || definitive) throw error;
         // The original POST may still be admitted. Its existing lease is read, never POSTed again.
         ambiguous = true;

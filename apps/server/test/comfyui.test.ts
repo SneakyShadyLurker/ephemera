@@ -2083,6 +2083,22 @@ describe("ComfyUI generation", () => {
     return { fake, client, signal: controller.signal };
   }
 
+  it("watches a running prompt to its own limit when only the submit's body was lost", async () => {
+    const controller = new AbortController();
+    // It stops after the limit for an unanswered submit, and well before the one for a running prompt.
+    const { client, fake } = setup(
+      { submit: "stalled_body", hang: true, stopDelay: 150 },
+      undefined,
+      { pollTimeoutMs: 20, uncertainLimitMs: 40, runningLimitMs: 5_000 },
+    );
+    const run = collect(client, { signal: controller.signal });
+    await until(() => fake.state.running !== undefined);
+    controller.abort();
+    expect(await failure(run)).toMatchObject({ reason: "aborted" });
+    expect(fake.state.history.size).toBe(0);
+    expect(fake.clean()).toBe(true);
+  });
+
   it("removes a prompt ComfyUI queues after its submit was aborted", async () => {
     const { fake, client, signal } = abortedAtSubmit({ lateSubmit: 20 });
     const error = await failure(collect(client, { signal }));

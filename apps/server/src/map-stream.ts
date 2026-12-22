@@ -16,11 +16,14 @@ export function mapStream<T>(
 ): ReadableStream<T> {
   const { chunk, last, end, settled } = handlers;
   const reader = source.getReader();
+  /** The reader left: a read still pending then ends without a word of its own. */
+  let left = false;
   return new ReadableStream<T>({
     async pull(controller) {
       try {
         for (let given = 0; given === 0; ) {
           const next = await reader.read();
+          if (left) return;
           const over = next.done || last?.(next.value) === true;
           const chunks = next.done ? (end?.() ?? []) : chunk(next.value);
           for (const each of chunks) controller.enqueue(each);
@@ -32,11 +35,13 @@ export function mapStream<T>(
           return;
         }
       } catch (error) {
+        if (left) return;
         settled?.("failed");
         controller.error(error);
       }
     },
     cancel(reason) {
+      left = true;
       settled?.("cancelled");
       return reader.cancel(reason);
     },

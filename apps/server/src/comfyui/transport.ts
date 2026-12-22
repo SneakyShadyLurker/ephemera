@@ -41,14 +41,16 @@ export const discard = async (response: Response) => {
   await response.body?.cancel().catch(() => {});
 };
 
+/** An error status that says nothing about the request itself: it may still have been taken. */
+export const isTransient = (status: number) => status === 408 || status === 429 || status >= 500;
+
 /** Fails an error status without reading its body, which may echo the prompt. */
 export async function ok(response: Response, failures: StatusFailures = {}): Promise<Response> {
   if (response.ok) return response;
   await discard(response);
   const { status } = response;
-  const transient = status === 408 || status === 429 || status >= 500;
   const reason = failures[status] ?? STATUS_FAILURES[status] ?? "unreachable";
-  throw new ComfyuiError(reason, "comfyui", transient);
+  throw new ComfyuiError(reason, "comfyui", isTransient(status));
 }
 
 interface AnswerBounds {
