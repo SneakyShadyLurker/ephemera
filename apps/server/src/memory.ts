@@ -58,7 +58,6 @@ import {
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { z } from "zod";
-import type { Catalog } from "./catalog.ts";
 import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
 import { type ObjectCallTarget, objectCaller, objectCallTarget, roomFor } from "./object-call.ts";
@@ -79,7 +78,7 @@ import {
 } from "./routes.ts";
 import { type StreamContext, streamedJson, streamSignal } from "./streams.ts";
 import { countText } from "./tokens.ts";
-import { refusalBody, type Upstream } from "./upstream.ts";
+import { type ModelRouteDeps, refusalBody } from "./upstream.ts";
 import { callRecorder, emptyAccounting } from "./usage.ts";
 import { perUserMap, type UserEnv } from "./user.ts";
 
@@ -94,17 +93,6 @@ import { perUserMap, type UserEnv } from "./user.ts";
 
 /** Answers kept per instance for repeated attempts: a retry after a lost answer gets the same memory. */
 export const KEPT_ATTEMPTS = 16;
-
-export interface MemoryDeps {
-  log: Logger;
-  /** The model catalog: the call's context window and the efforts the model offers. */
-  catalog: Pick<Catalog, "current">;
-  /** The configured upstream's chat models (api.ts). */
-  upstream: Upstream;
-  /** The remember request's lifetime: chat's. */
-  requestTimeoutMs: number;
-  onStreamingRequest?: (request: Request) => void;
-}
 
 /** Why a remember request got no memory: a refusal its body names, or the request ended. */
 type Refusal = MemoryRefusal | "aborted";
@@ -345,7 +333,7 @@ const memoryView = (
   episodes: stores.memory.list(characterId),
 });
 
-export function createMemoryApi(deps: MemoryDeps) {
+export function createMemoryApi(deps: ModelRouteDeps) {
   const { log, catalog, upstream } = deps;
 
   const objectCall = objectCaller({ log, upstream });

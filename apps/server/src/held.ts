@@ -61,7 +61,7 @@ export type Attached = Response | "complete" | "gone";
 export function createHeldReplies(options: {
   holdMs: number;
   lifetimeMs: number;
-  stopping?: AbortSignal;
+  stopping?: AbortSignal | undefined;
 }) {
   const { stopping } = options;
   const heldBy = perUserMap<Held>();

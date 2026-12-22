@@ -69,7 +69,7 @@ interface ComfyuiDeps {
   /** The app's one outbound fetch (app.ts); tests pass a fake. */
   fetch: UpstreamFetch;
   /** Bun's native WebSocket unless a test passes a fake. */
-  socket?: ComfySocketFactory;
+  socket?: ComfySocketFactory | undefined;
   /** `COMFYUI_API_KEY`: sent as a bearer token on every request and the WebSocket. */
   apiKey: string | undefined;
   /** `COMFYUI_CA_FILE`'s PEM text: the CA the instance's certificate must chain to. */
@@ -82,7 +82,7 @@ interface ComfyuiDeps {
   /** Where a cleanup that stays unresolved is reported, by reason code only. */
   log?: Logger;
   /** The process is stopping (index.ts): follow-ups make their last check at once. */
-  stopping?: AbortSignal;
+  stopping?: AbortSignal | undefined;
   timing?: Partial<CleanupTiming>;
   recoveryTiming?: Partial<RecoveryTiming>;
 }

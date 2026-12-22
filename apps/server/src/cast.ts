@@ -33,9 +33,8 @@ import {
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
-import type { Catalog } from "./catalog.ts";
 import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
-import { errorClass, type Logger } from "./log.ts";
+import { errorClass } from "./log.ts";
 import { type ObjectCallTarget, objectCaller, objectCallTarget, roomFor } from "./object-call.ts";
 import type { UserInstance } from "./persistence/store.ts";
 import { chosenPersona } from "./personas.ts";
@@ -50,7 +49,7 @@ import {
 } from "./routes.ts";
 import { streamedJson, streamSignal } from "./streams.ts";
 import { countText } from "./tokens.ts";
-import { refusalBody, type Upstream } from "./upstream.ts";
+import { type ModelRouteDeps, refusalBody } from "./upstream.ts";
 import { type CallRecorder, callRecorder, emptyAccounting, reportedUsage } from "./usage.ts";
 import { logFlushError, perUserMap, type UserEnv } from "./user.ts";
 
@@ -62,17 +61,6 @@ import { logFlushError, perUserMap, type UserEnv } from "./user.ts";
  * alone: its job reads the card by id, never a request body, and writes
  * only the sheet.
  */
-
-export interface CastDeps {
-  log: Logger;
-  /** The model catalog: the call's context window and the efforts the model offers. */
-  catalog: Pick<Catalog, "current">;
-  /** The configured upstream's chat models (api.ts). */
-  upstream: Upstream;
-  /** A keeper request's lifetime, and a sheet job's: chat's. */
-  requestTimeoutMs: number;
-  onStreamingRequest?: (request: Request) => void;
-}
 
 /** Why a keeper or sheet call gave no result: a refusal its body names. */
 type Refused = { ok: false; error: CastRefusal; retryAfterS?: number };
@@ -97,7 +85,7 @@ const REFUSAL_STATUSES = {
   cast_failed: 409,
 } as const satisfies RefusalStatuses<CastRefusal>;
 
-export function createCastApi(deps: CastDeps) {
+export function createCastApi(deps: ModelRouteDeps) {
   const { log, catalog, upstream } = deps;
   const objectCall = objectCaller({ log, upstream });
 

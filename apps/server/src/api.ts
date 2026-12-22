@@ -54,8 +54,8 @@ import {
 } from "./routes.ts";
 import { createSceneApi } from "./scene.ts";
 import { createSettingsApi } from "./settings.ts";
-import { markStreaming } from "./streams.ts";
-import { createUpstream, streamFailure, streamLogging } from "./upstream.ts";
+import { markStreaming, streamSignal } from "./streams.ts";
+import { callEvents, createUpstream, streamFailure, streamLogging } from "./upstream.ts";
 import { callRecorder, reportedUsage } from "./usage.ts";
 import type { UserEnv } from "./user.ts";
 import { createWorkflowsApi } from "./workflows.ts";
@@ -81,24 +81,28 @@ export interface ApiDeps {
   log: Logger;
   fetch: UpstreamFetch;
   /** Lifts the runtime's idle timeout for a long-lived stream (Bun: `server.timeout(req, 0)`). */
-  onStreamingRequest?: (request: Request) => void;
+  onStreamingRequest?: ((request: Request) => void) | undefined;
   /** Uniform in [0, 1) for `{{random}}` and `{{roll}}`; the platform CSPRNG unless a test pins it. */
-  random?: () => number;
+  random?: (() => number) | undefined;
   /** A lorebook entry's digest for its timed state (app.ts supplies Bun's native hash). */
   digest: EntryDigest;
   /** ComfyUI's WebSocket; Bun's native one unless a test passes a fake. */
-  comfyuiSocket?: ComfySocketFactory;
+  comfyuiSocket?: ComfySocketFactory | undefined;
   /** ComfyUI's cleanup and recovery waits; the client's own unless a test shortens them. */
-  comfyuiTiming?: { timing?: Partial<CleanupTiming>; recoveryTiming?: Partial<RecoveryTiming> };
+  comfyuiTiming?:
+    | { timing?: Partial<CleanupTiming>; recoveryTiming?: Partial<RecoveryTiming> }
+    | undefined;
   /** The workflows the server runs, built once at startup (index.ts). */
   workflows: WorkflowCatalog;
   /** The server's node policy (index.ts): a user's stored graph outside it is listed, never run. */
   allowlist: NodeAllowlist;
-  shutdown?: Shutdown;
+  shutdown?: Shutdown | undefined;
 }
 
 export function createApi(config: AppConfig, deps: ApiDeps) {
-  const { log, workflows, allowlist } = deps;
+  const { log, workflows, allowlist, onStreamingRequest } = deps;
+  const { requestTimeoutMs } = config;
+  const stopping = deps.shutdown?.signal;
   // Built for each request from the requester's own rows; nothing keeps a user's graph past it.
   const catalogFor: CatalogFor = (c) =>
     createWorkflowCatalog(workflows, c.var.user.stores.workflows, allowlist);
@@ -107,23 +111,25 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
   const upstream = createUpstream(config, deps.fetch, log);
   const comfyui = createComfyui({
     fetch: deps.fetch,
-    ...(deps.comfyuiSocket ? { socket: deps.comfyuiSocket } : {}),
+    socket: deps.comfyuiSocket,
     apiKey: config.comfyuiApiKey,
     ca: config.comfyuiCa,
     allowedOrigins: config.comfyuiAllowedOrigins,
     sceneReference: config.sceneReference,
     executionTimeoutMs: ART_TIMEOUT_MS,
     log,
-    ...(deps.shutdown ? { stopping: deps.shutdown.signal } : {}),
+    stopping,
     ...deps.comfyuiTiming,
   });
   deps.shutdown?.drain(comfyui.settled);
   // A reply's request bound and closing grace, then its hold: nothing of it is kept longer.
   const held = createHeldReplies({
     holdMs: config.replyHoldMs,
-    lifetimeMs: config.requestTimeoutMs + DEADLINE_GRACE_MS + config.replyHoldMs,
-    ...(deps.shutdown ? { stopping: deps.shutdown.signal } : {}),
+    lifetimeMs: requestTimeoutMs + DEADLINE_GRACE_MS + config.replyHoldMs,
+    stopping,
   });
+  const models = { log, catalog, upstream, requestTimeoutMs, onStreamingRequest };
+  const pictures = { ...models, comfyui, catalogFor, stopping };
 
   // Every route reads the requester's own stores (user.ts).
   return new Hono<UserEnv>()
@@ -143,26 +149,8 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
       "/events",
       createEventsApi((c) => c.var.user.stores.events),
     )
-    .route(
-      "/memory",
-      createMemoryApi({
-        log,
-        catalog,
-        upstream,
-        requestTimeoutMs: config.requestTimeoutMs,
-        ...(deps.onStreamingRequest ? { onStreamingRequest: deps.onStreamingRequest } : {}),
-      }),
-    )
-    .route(
-      "/cast",
-      createCastApi({
-        log,
-        catalog,
-        upstream,
-        requestTimeoutMs: config.requestTimeoutMs,
-        ...(deps.onStreamingRequest ? { onStreamingRequest: deps.onStreamingRequest } : {}),
-      }),
-    )
+    .route("/memory", createMemoryApi(models))
+    .route("/cast", createCastApi(models))
     .route(
       "/presets",
       createPresetsApi((c) => c.var.user.stores.presets, {
@@ -193,34 +181,11 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
         allowlist,
         comfyui,
         catalogFor,
-        requestTimeoutMs: config.requestTimeoutMs,
+        requestTimeoutMs,
       }),
     )
-    .route(
-      MOUNTS.creator,
-      createCreatorApi({
-        log,
-        catalog,
-        upstream,
-        comfyui,
-        catalogFor,
-        requestTimeoutMs: config.requestTimeoutMs,
-        ...(deps.onStreamingRequest ? { onStreamingRequest: deps.onStreamingRequest } : {}),
-        ...(deps.shutdown ? { stopping: deps.shutdown.signal } : {}),
-      }),
-    )
-    .route(
-      "/scene",
-      createSceneApi({
-        log,
-        catalog,
-        upstream,
-        comfyui,
-        catalogFor,
-        ...(deps.onStreamingRequest ? { onStreamingRequest: deps.onStreamingRequest } : {}),
-        ...(deps.shutdown ? { stopping: deps.shutdown.signal } : {}),
-      }),
-    )
+    .route(MOUNTS.creator, createCreatorApi(pictures))
+    .route("/scene", createSceneApi(pictures))
     .get("/models", async (c) => {
       const result = await catalog.load(c.req.raw.signal);
       if (!result.ok) return c.json({ error: result.error }, 502);
@@ -230,19 +195,17 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     })
     .post(
       "/models/warm",
-      requestLifetime(Math.min(60_000, config.requestTimeoutMs), deps.onStreamingRequest),
+      requestLifetime(Math.min(60_000, requestTimeoutMs), onStreamingRequest),
       boundedBody(2048),
       zValidator("json", z.strictObject({ model: modelIdSchema }), invalid),
       async (c) => {
-        const deadline = c.get("deadline");
-        const signal = deps.shutdown ? AbortSignal.any([deadline, deps.shutdown.signal]) : deadline;
-        await upstream.warm(c.req.valid("json").model, signal);
+        await upstream.warm(c.req.valid("json").model, streamSignal(c, stopping).signal);
         return c.body(null, 204);
       },
     )
     .post(
       "/chat/preview",
-      requestLifetime(config.requestTimeoutMs),
+      requestLifetime(requestTimeoutMs),
       boundedBody(MAX_CHAT_BODY_BYTES),
       zValidator("json", previewRequestSchema, invalid),
       async (c) => {
@@ -270,7 +233,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     )
     .post(
       "/chat",
-      requestLifetime(config.requestTimeoutMs, deps.onStreamingRequest),
+      requestLifetime(requestTimeoutMs, onStreamingRequest),
       boundedBody(MAX_CHAT_BODY_BYTES),
       zValidator("json", generateRequestSchema, invalid),
       async (c) => {
@@ -312,11 +275,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
             // Only explicit refusals may replay. Never replay a dropped partial stream.
             for (let attempt = 1; !deadline.aborted; attempt++) {
               const call = new AbortController();
-              const logging = streamLogging(
-                log,
-                { error: "generation.error", end: "generation.end", abort: "generation.abort" },
-                { model },
-              );
+              const logging = streamLogging(log, callEvents("generation"), { model });
               const result = streamText({
                 // Auto-Parse: reasoning a model writes inside its reply, in the preset's tag, is read out.
                 model: upstream.model(model, reasoning.autoParse ? reasoning.tag : null, {
@@ -411,7 +370,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     )
     .post(
       "/chat/resume",
-      requestLifetime(config.requestTimeoutMs, deps.onStreamingRequest),
+      requestLifetime(requestTimeoutMs, onStreamingRequest),
       boundedBody(1024),
       zValidator("json", resumeRequestSchema, invalid),
       (c) => {
@@ -425,7 +384,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     )
     .post(
       "/chat/release",
-      requestLifetime(config.requestTimeoutMs),
+      requestLifetime(requestTimeoutMs),
       boundedBody(1024),
       zValidator("json", releaseRequestSchema, invalid),
       (c) => {

@@ -77,16 +77,11 @@ export function createApp(config: AppConfig, deps: AppDeps) {
   app.route(
     API_PATH,
     createApi(config, {
+      ...deps,
       log,
       fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
-      ...(deps.onStreamingRequest ? { onStreamingRequest: deps.onStreamingRequest } : {}),
-      ...(deps.random ? { random: deps.random } : {}),
       digest: deps.digest ?? entryDigest,
-      workflows: deps.workflows,
       allowlist: deps.allowlist ?? createAllowlist([]),
-      ...(deps.comfyuiSocket ? { comfyuiSocket: deps.comfyuiSocket } : {}),
-      ...(deps.comfyuiTiming ? { comfyuiTiming: deps.comfyuiTiming } : {}),
-      ...(deps.shutdown ? { shutdown: deps.shutdown } : {}),
     }),
   );
   app.all(`${API_PATH}/*`, (c) => c.json({ error: "not_found" }, 404));

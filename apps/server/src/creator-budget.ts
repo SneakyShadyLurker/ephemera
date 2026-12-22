@@ -16,8 +16,10 @@ const budgets = {
   art: { reserve: 1_024, cap: 8_192 },
 };
 
+export type CreatorTask = keyof typeof budgets;
+
 export function creatorRoom(
-  task: keyof typeof budgets,
+  task: CreatorTask,
   { info, window }: { info: ModelInfo | undefined; window: EffectiveWindow | null },
   ratio: number,
   texts: readonly string[],

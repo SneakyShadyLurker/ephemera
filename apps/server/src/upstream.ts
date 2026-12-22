@@ -251,12 +251,19 @@ export const refusalBody = <E extends string>(refused: {
 export const streamFailure = (error: unknown): StreamFailure =>
   callFailure(error).upstream ?? "generation_failed";
 
-/** A route's log events for one call. */
+/** A route's log events for one call: `error` is the route's own, the rest the call's. */
 export interface CallEvents {
   error: string;
   end: string;
   abort: string;
 }
+
+/** The events of calls logged under `name`, their failures under `route`. */
+export const callEvents = (name: string, route = name): CallEvents => ({
+  error: `${route}.error`,
+  end: `${name}.end`,
+  abort: `${name}.abort`,
+});
 
 /**
  * A `streamText` call's callbacks, logging its end, abort or error with
@@ -423,3 +430,16 @@ export function createUpstream(
 }
 
 export type Upstream = ReturnType<typeof createUpstream>;
+
+/** What every route that calls a model takes (api.ts). */
+export interface ModelRouteDeps {
+  log: Logger;
+  /** The model catalog: the call's context window and the efforts the model offers. */
+  catalog: Pick<Catalog, "current">;
+  /** The configured upstream's chat models. */
+  upstream: Upstream;
+  /** A request's lifetime: chat's. */
+  requestTimeoutMs: number;
+  /** Lifts the runtime's idle timeout for a long-lived stream (Bun: `server.timeout(req, 0)`). */
+  onStreamingRequest?: ((request: Request) => void) | undefined;
+}
