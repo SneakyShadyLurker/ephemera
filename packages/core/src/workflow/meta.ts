@@ -63,16 +63,13 @@ const keysOf = (key: z.ZodString) => (value: unknown) =>
     : value;
 
 /** One input group: name -> `[type, options?]`, read leniently by `inputMeta`. */
-const inputGroupSchema = z.preprocess(
-  keysOf(inputNameSchema),
-  z.record(inputNameSchema, z.unknown()),
-);
+const inputGroupSchema = z.preprocess(keysOf(inputNameSchema), z.record(z.string(), z.unknown()));
 
 /** A parsed `/object_info` answer, keeping only what `nodeMetaFrom` reads. */
 export const objectInfoSchema = z.preprocess(
   keysOf(classTypeSchema),
   z.record(
-    classTypeSchema,
+    z.string(),
     z.object({
       input: z
         .object({ required: inputGroupSchema.optional(), optional: inputGroupSchema.optional() })

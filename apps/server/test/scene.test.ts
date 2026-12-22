@@ -413,6 +413,10 @@ describe("POST /api/scene", () => {
       await until(() => comfy.clean());
       expect(comfy.state.released).toEqual(comfy.state.uploads.map((upload) => upload.lease));
       expect(new Set(comfy.state.released).size).toBe(2);
+      // Both jobs judge their graphs by one inventory.
+      expect(comfy.state.requests.filter(({ url }) => url.endsWith("/object_info"))).toHaveLength(
+        1,
+      );
       expectContentFree(lines, [characterId, sha256(mask), sha256(frame.png)]);
     },
   );
