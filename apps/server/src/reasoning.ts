@@ -1,4 +1,5 @@
 import type { LanguageModelMiddleware } from "ai";
+import { mapStream } from "./map-stream.ts";
 
 /*
  * Auto-Parse: a reply that opens with
@@ -11,10 +12,12 @@ import type { LanguageModelMiddleware } from "ai";
 type WrapStream = NonNullable<LanguageModelMiddleware["wrapStream"]>;
 type Streamed = Awaited<ReturnType<Parameters<WrapStream>[0]["doStream"]>>;
 type Part = Streamed["stream"] extends ReadableStream<infer T> ? T : never;
-type WrapGenerate = NonNullable<LanguageModelMiddleware["wrapGenerate"]>;
-type Generated = Awaited<ReturnType<Parameters<WrapGenerate>[0]["doGenerate"]>>;
-type Content = Generated["content"][number];
-type Text = Extract<Content, { type: "text" }>;
+
+/** What a reply's text settles to, in order: the block's start, its text and its end, then the reply. */
+interface Piece {
+  type: "open" | "reasoning" | "close" | "text";
+  text: string;
+}
 
 /** The length of the longest end of `text` that begins `tag`: the tag may arrive in pieces. */
 function partialTail(text: string, tag: string): number {
@@ -24,157 +27,104 @@ function partialTail(text: string, tag: string): number {
   return 0;
 }
 
-interface TextPart {
-  phase: "start" | "reasoning" | "text";
-  /** Text not yet sent on: a possible tag, or the reply's start before it is decided. */
-  buffer: string;
-  /** Held until the part's first text, so reasoning comes first. */
-  start: Part | null;
-  /** After the reasoning block, the reply's leading whitespace is dropped. */
-  trimLead: boolean;
+/**
+ * Reads one text that arrives in pieces. Only a possible tag is held back,
+ * until more text or the end settles it; a block never closed is reasoning
+ * to its end, and the whitespace after a closed one is dropped.
+ */
+function leadingBlock(tag: string) {
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  let phase: "start" | "reasoning" | "closed" | "text" = "start";
+  let held = "";
+  return function* read(delta: string, end = false): Generator<Piece> {
+    held += delta;
+    if (phase === "start") {
+      const lead = held.trimStart();
+      if (!end && lead.length < open.length && open.startsWith(lead)) return;
+      phase = lead.startsWith(open) ? "reasoning" : "text";
+      if (phase === "reasoning") {
+        held = lead.slice(open.length);
+        yield { type: "open", text: "" };
+      }
+    }
+    if (phase === "reasoning") {
+      const at = held.indexOf(close);
+      const settled = at !== -1 ? at : held.length - (end ? 0 : partialTail(held, close));
+      if (settled > 0) yield { type: "reasoning", text: held.slice(0, settled) };
+      held = held.slice(settled);
+      if (at === -1 && !end) return;
+      yield { type: "close", text: "" };
+      held = held.slice(close.length);
+      phase = "closed";
+    }
+    if (phase === "closed") {
+      held = held.trimStart();
+      if (held !== "") phase = "text";
+    }
+    if (held !== "") yield { type: "text", text: held };
+    held = "";
+  };
 }
 
 export function startReasoningMiddleware(tag: string): LanguageModelMiddleware {
-  const open = `<${tag}>`;
-  const close = `</${tag}>`;
-
-  /** A whole reply's text read as its stream would be: a leading block is reasoning. */
-  const split = (part: Text): Content[] => {
-    const lead = part.text.trimStart();
-    if (!lead.startsWith(open)) return [part];
-    const end = lead.indexOf(close, open.length);
-    if (end === -1) return [{ type: "reasoning", text: lead.slice(open.length) }];
-    const after = lead.slice(end + close.length).trimStart();
-    return [
-      { type: "reasoning", text: lead.slice(open.length, end) },
-      ...(after === "" ? [] : [{ ...part, text: after }]),
-    ];
-  };
-
   return {
     // The stream sends a reply's text as one part, so its pieces are read as one text here too.
     wrapGenerate: async ({ doGenerate }) => {
       const result = await doGenerate();
-      const texts = result.content.filter((part): part is Text => part.type === "text");
+      const texts = result.content.filter((part) => part.type === "text");
+      const pieces = [...leadingBlock(tag)(texts.map((part) => part.text).join(""), true)];
+      if (pieces[0]?.type !== "open") return result;
+      const joined = (type: "reasoning" | "text") =>
+        pieces.map((piece) => (piece.type === type ? piece.text : "")).join("");
       const [first] = texts;
-      if (first === undefined) return result;
-      const whole = { ...first, text: texts.map((part) => part.text).join("") };
+      const text = joined("text");
       return {
         ...result,
-        content: result.content.flatMap((part) =>
-          part.type !== "text" ? [part] : part === first ? split(whole) : [],
-        ),
+        content: result.content.flatMap((part): typeof result.content => {
+          if (part.type !== "text") return [part];
+          if (part !== first) return [];
+          const block = { type: "reasoning" as const, text: joined("reasoning") };
+          return text === "" ? [block] : [block, { ...part, text }];
+        }),
       };
     },
     wrapStream: async ({ doStream }) => {
       const { stream, ...rest } = await doStream();
-      const parts = new Map<string, TextPart>();
-      const reasoningId = (id: string) => `${id}-reasoning`;
-
-      const transform = new TransformStream<Part, Part>({
-        transform(chunk, controller) {
-          const text = (id: string, delta: string, part: TextPart) => {
-            const value = part.trimLead ? delta.trimStart() : delta;
-            if (value === "") return;
-            part.trimLead = false;
-            if (part.start !== null) controller.enqueue(part.start);
-            part.start = null;
-            controller.enqueue({ type: "text-delta", id, delta: value });
-          };
-          const reasoning = (id: string, delta: string) => {
-            if (delta !== "")
-              controller.enqueue({ type: "reasoning-delta", id: reasoningId(id), delta });
-          };
-          /** Sends on what the buffer settles, keeping only a possible tag. */
-          const settle = (id: string, part: TextPart) => {
-            if (part.phase === "start") {
-              const lead = part.buffer.trimStart();
-              if (lead.length < open.length && open.startsWith(lead)) return;
-              if (!lead.startsWith(open)) {
-                part.phase = "text";
-                text(id, part.buffer, part);
-                part.buffer = "";
-                return;
-              }
-              part.phase = "reasoning";
-              part.buffer = lead.slice(open.length);
-              controller.enqueue({ type: "reasoning-start", id: reasoningId(id) });
+      /** Each open text: its reader, and its start part, held so that reasoning comes first. */
+      const texts = new Map<string, { read: ReturnType<typeof leadingBlock>; start: Part[] }>();
+      const settle = (id: string, delta: string, end: boolean): Part[] => {
+        const text = texts.get(id);
+        if (text === undefined) return [];
+        const block = `${id}-reasoning`;
+        return [...text.read(delta, end)].flatMap((piece): Part[] => {
+          if (piece.type === "open") return [{ type: "reasoning-start", id: block }];
+          if (piece.type === "close") return [{ type: "reasoning-end", id: block }];
+          if (piece.type === "reasoning")
+            return [{ type: "reasoning-delta", id: block, delta: piece.text }];
+          return [...text.start.splice(0), { type: "text-delta", id, delta: piece.text }];
+        });
+      };
+      return {
+        ...rest,
+        stream: mapStream<Part>(stream, {
+          chunk(part) {
+            if (part.type === "text-start") {
+              texts.set(part.id, { read: leadingBlock(tag), start: [part] });
+              return [];
             }
-            if (part.phase === "reasoning") {
-              const end = part.buffer.indexOf(close);
-              if (end === -1) {
-                const kept = partialTail(part.buffer, close);
-                reasoning(id, part.buffer.slice(0, part.buffer.length - kept));
-                part.buffer = part.buffer.slice(part.buffer.length - kept);
-                return;
-              }
-              reasoning(id, part.buffer.slice(0, end));
-              controller.enqueue({ type: "reasoning-end", id: reasoningId(id) });
-              const after = part.buffer.slice(end + close.length);
-              part.phase = "text";
-              part.buffer = "";
-              part.trimLead = true;
-              text(id, after, part);
-            }
-          };
-
-          switch (chunk.type) {
-            case "text-start":
-              parts.set(chunk.id, { phase: "start", buffer: "", start: chunk, trimLead: false });
-              return;
-            case "text-delta": {
-              const part = parts.get(chunk.id);
-              if (part === undefined) break;
-              if (part.phase === "text") {
-                text(chunk.id, chunk.delta, part);
-              } else {
-                part.buffer += chunk.delta;
-                settle(chunk.id, part);
-              }
-              return;
-            }
-            case "text-end": {
-              const part = parts.get(chunk.id);
-              if (part === undefined) break;
-              flush(chunk.id, part, controller);
-              if (part.start !== null) controller.enqueue(part.start);
-              parts.delete(chunk.id);
-              break;
-            }
-          }
-          controller.enqueue(chunk);
-        },
-        // A stream that ends without closing its text still keeps every character.
-        flush(controller) {
-          for (const [id, part] of parts) flush(id, part, controller);
-        },
-      });
-
-      /** What the buffer holds when the text ends: a tag that never came is text. */
-      function flush(
-        id: string,
-        part: TextPart,
-        controller: TransformStreamDefaultController<Part>,
-      ) {
-        if (part.phase === "reasoning") {
-          if (part.buffer !== "") {
-            controller.enqueue({
-              type: "reasoning-delta",
-              id: reasoningId(id),
-              delta: part.buffer,
-            });
-          }
-          controller.enqueue({ type: "reasoning-end", id: reasoningId(id) });
-        } else if (part.buffer !== "") {
-          if (part.start !== null) controller.enqueue(part.start);
-          part.start = null;
-          controller.enqueue({ type: "text-delta", id, delta: part.buffer });
-        }
-        part.buffer = "";
-        part.phase = "text";
-      }
-
-      return { stream: stream.pipeThrough(transform), ...rest };
+            if (part.type === "text-delta" && texts.has(part.id))
+              return settle(part.id, part.delta, false);
+            if (part.type !== "text-end") return [part];
+            const settled = settle(part.id, "", true);
+            const start = texts.get(part.id)?.start ?? [];
+            texts.delete(part.id);
+            return [...settled, ...start, part];
+          },
+          // A stream that ends without closing its text still keeps every character.
+          end: () => [...texts.keys()].flatMap((id) => settle(id, "", true)),
+        }),
+      };
     },
   };
 }

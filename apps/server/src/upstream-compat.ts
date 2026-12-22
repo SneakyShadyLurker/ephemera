@@ -1,8 +1,9 @@
+import { own, parseJson } from "@ephemera/core";
 import { z } from "zod";
 import type { UpstreamFetch } from "./catalog.ts";
 import { readBounded } from "./lifetime.ts";
 import type { Logger } from "./log.ts";
-import { failureKind, parseBody } from "./upstream-policy.ts";
+import { failureKind } from "./upstream-policy.ts";
 import { countHttpAttempt, sentLimit } from "./usage.ts";
 
 type Body = Record<string, unknown>;
@@ -42,6 +43,15 @@ const validation = z.object({
     .catch(undefined),
 });
 
+/** Names providers give a field, or a part of one, that the request sends whole. */
+const ALIASES: Record<string, Field> = {
+  include_usage: "stream_options",
+  "stream_options.include_usage": "stream_options",
+  json_schema: "response_format",
+  "response_format.json_schema": "response_format",
+  "response_format.type": "response_format",
+};
+
 /** Match only the request's top-level field, never an identically named
  * property inside messages or a user-supplied schema. */
 function parameterName(
@@ -53,85 +63,60 @@ function parameterName(
   const name =
     param?.trim().toLowerCase() ||
     path?.join(".").toLowerCase() ||
-    namedField.exec(message)?.[1]?.toLowerCase();
-  if (name === "include_usage" || name === "stream_options.include_usage") return "stream_options";
-  if (
-    name === "json_schema" ||
-    name === "response_format.json_schema" ||
-    name === "response_format.type"
-  )
-    return "response_format";
-  return name;
+    namedField.exec(message)?.[1]?.toLowerCase() ||
+    "";
+  return own(ALIASES, name) ?? name;
 }
 
 type Adjustment = { field: Field; maximum?: number };
 
-/** Batch only explicit FastAPI rejections of fields sent in that exact
- * location. Mixed errors keep the ordinary first-issue handling below. */
-function forbiddenFields(
-  issues: { type: string; loc: (string | number)[] }[],
-  body: Body,
-  headers: Headers,
-): Adjustment[] | undefined {
-  const changes: Adjustment[] = [];
-  for (const { type, loc } of issues) {
-    if (type !== "extra_forbidden" || loc.length !== 2) return;
-    const field = fields.find((value) => value === loc[1]);
-    if (!field || field === "max_tokens") return;
-    if (field === "x-session-affinity") {
-      if (loc[0] !== "header" || !headers.has(field)) return;
-    } else if (loc[0] !== "body" || !Object.hasOwn(body, field)) return;
-    changes.push({ field });
-  }
-  return changes;
-}
+/** Whether this request carries the field, where it is sent. */
+const sends = (field: Field, body: Body, headers: Headers) =>
+  field === "x-session-affinity" ? headers.has(field) : Object.hasOwn(body, field);
 
 /** Never treat a context error or an echoed
  * request mentioning a field as evidence that the endpoint lacks it. */
 function adjustments(text: string, body: Body, headers: Headers): Adjustment[] | undefined {
-  const json = parseBody(text);
+  const json = parseJson(text);
   const kind = failureKind(undefined, json);
-  if (kind !== undefined && kind !== "permanent") return;
-  const parsed = validation.safeParse(json).data;
+  const { error, detail } = validation.safeParse(json).data ?? {};
+  const unsupportedParameter = error?.code === "unsupported_parameter";
   // An unsupported parameter can be corrected without replaying the rejected request.
-  if (kind === "permanent" && parsed?.error?.code !== "unsupported_parameter") return;
-  const detail = parsed?.detail;
-  if (!parsed?.error && Array.isArray(detail) && detail.length > 1) {
-    const batch = forbiddenFields(detail, body, headers);
-    if (batch) return batch;
+  if (kind !== undefined && !(kind === "permanent" && unsupportedParameter)) return;
+  if (!error && Array.isArray(detail) && detail.length > 1) {
+    // Batch only explicit FastAPI rejections of fields sent in that exact
+    // location. Mixed errors keep the ordinary first-issue handling below.
+    const batch = detail.flatMap(({ type, loc }) => {
+      const field = fields.find((value) => value === loc[1]);
+      const place = field === "x-session-affinity" ? "header" : "body";
+      const explicit = type === "extra_forbidden" && loc.length === 2 && loc[0] === place;
+      return explicit && field && field !== "max_tokens" && sends(field, body, headers)
+        ? [{ field }]
+        : [];
+    });
+    if (batch.length === detail.length) return batch;
   }
   const issue = Array.isArray(detail) ? detail[0] : undefined;
   const message =
-    parsed?.error?.message ??
+    error?.message ??
     (typeof detail === "string" ? detail : issue?.msg) ??
     (json === undefined ? text : "");
-  const name = parameterName(parsed?.error?.param, issue?.loc, message);
+  const name = parameterName(error?.param, issue?.loc, message);
   const field = fields.find((value) => value === name);
   if (field === "max_tokens" || name === "max_completion_tokens") {
     const sent = body.max_tokens ?? body.max_completion_tokens;
     if (typeof sent !== "number") return;
     const maximum =
       issue?.ctx?.le ?? Number(/(?:at most|less than or equal to)\s+(\d+)\b/i.exec(message)?.[1]);
-    if (
-      Number.isSafeInteger(maximum) &&
-      maximum > 0 &&
-      maximum < sent &&
-      (issue?.type === "less_than_equal" || /completion tokens/i.test(message))
-    ) {
+    const lower = Number.isSafeInteger(maximum) && maximum > 0 && maximum < sent;
+    if (lower && (issue?.type === "less_than_equal" || /completion tokens/i.test(message)))
       return [{ field: "outputLimit", maximum }];
-    }
     // Preserve user limits even on a provider that changed the field name.
     if (!/\bmax_completion_tokens\b/i.test(message) || field !== "max_tokens") return;
   }
-  if (!field || !(field === "x-session-affinity" ? headers.has(field) : Object.hasOwn(body, field)))
-    return;
-  if (
-    parsed?.error?.code !== "unsupported_parameter" &&
-    issue?.type !== "extra_forbidden" &&
-    !unsupported.test(message)
-  )
-    return;
-  return [{ field }];
+  const refused =
+    unsupportedParameter || issue?.type === "extra_forbidden" || unsupported.test(message);
+  return field && refused && sends(field, body, headers) ? [{ field }] : undefined;
 }
 
 function apply(body: Body, field: Field, maximum?: number) {
@@ -151,22 +136,17 @@ function apply(body: Body, field: Field, maximum?: number) {
 /** Cache only model-level negotiation results, never request bodies, error
  * text or user IDs. Re-probe after a route may have changed. */
 export function compatibility(ask: UpstreamFetch, log: Logger) {
-  const learned = new Map<string, Map<Field, { until: number; maximum?: number }>>();
+  const learned = new Map<string, Map<Field, { until: number; maximum: number | undefined }>>();
   function remember(model: string, field: Field, maximum?: number) {
     const modelFields = learned.get(model) ?? new Map();
     if (!modelFields.has(field)) {
       if (field === "prompt_cache_key") log.warn({ event: "upstream.cache_extensions_off" });
       if (field === "stream_options") log.warn({ event: "upstream.stream_usage_off" });
     }
-    modelFields.set(field, {
-      until: Date.now() + 15 * 60_000,
-      ...(maximum === undefined ? {} : { maximum }),
-    });
+    modelFields.set(field, { until: Date.now() + 15 * 60_000, maximum });
     learned.set(model, modelFields);
-    if (learned.size > 512) {
-      const first = learned.keys().next().value;
-      if (first !== undefined) learned.delete(first);
-    }
+    const [first] = learned.keys();
+    if (learned.size > 512 && first !== undefined) learned.delete(first);
   }
 
   function transformRequestBody(body: Body) {
@@ -190,18 +170,22 @@ export function compatibility(ask: UpstreamFetch, log: Logger) {
       countHttpAttempt();
       return ask(input, request);
     };
-    if (init?.method !== "POST" || typeof init.body !== "string") return post(init);
+    const sent = init?.body;
+    if (init?.method !== "POST" || typeof sent !== "string") return post(init);
     const headers = new Headers(init.headers);
-    let body: Body | undefined;
+    let parsed: Body | undefined;
     // Normal calls never reparse the prompt. Header rejection is exceptional.
+    const body = () => {
+      parsed ??= z.looseObject({}).parse(JSON.parse(sent));
+      return parsed;
+    };
+    const affinity = "x-session-affinity";
     if (
-      headers.has("x-session-affinity") &&
-      [...learned.values()].some((entry) => entry.has("x-session-affinity"))
-    ) {
-      body = z.looseObject({}).parse(JSON.parse(init.body));
-      if (typeof body.model === "string" && learned.get(body.model)?.has("x-session-affinity"))
-        headers.delete("x-session-affinity");
-    }
+      headers.has(affinity) &&
+      [...learned.values()].some((entry) => entry.has(affinity)) &&
+      learned.get(String(body().model))?.has(affinity)
+    )
+      headers.delete(affinity);
     let response = await post({ ...init, headers });
     const changes = new Map<Field, number | undefined>();
     while (response.status === 400 || response.status === 422) {
@@ -211,20 +195,19 @@ export function compatibility(ask: UpstreamFetch, log: Logger) {
         () => undefined,
       );
       if (!bytes) break;
-      body ??= z.looseObject({}).parse(JSON.parse(init.body));
-      const batch = adjustments(new TextDecoder().decode(bytes), body, headers);
+      const batch = adjustments(new TextDecoder().decode(bytes), body(), headers);
       if (!batch || batch.some(({ field }) => changes.has(field))) break;
       await response.body?.cancel().catch(() => {});
       for (const { field, maximum } of batch) {
         changes.set(field, maximum);
-        if (field === "x-session-affinity") headers.delete(field);
-        else apply(body, field, maximum);
+        if (field === affinity) headers.delete(field);
+        else apply(body(), field, maximum);
       }
-      sentLimit(body.max_tokens ?? body.max_completion_tokens);
-      response = await post({ ...init, headers, body: JSON.stringify(body) });
+      sentLimit(body().max_tokens ?? body().max_completion_tokens);
+      response = await post({ ...init, headers, body: JSON.stringify(body()) });
     }
-    if (response.ok && typeof body?.model === "string") {
-      for (const [field, maximum] of changes) remember(body.model, field, maximum);
+    if (response.ok && typeof parsed?.model === "string") {
+      for (const [field, maximum] of changes) remember(parsed.model, field, maximum);
     }
     return response;
   }

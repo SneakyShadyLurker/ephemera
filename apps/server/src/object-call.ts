@@ -6,6 +6,7 @@ import {
   type ReasoningEffort,
   repairObject,
   type UpstreamFailure,
+  withoutUndefined,
 } from "@ephemera/core";
 import { generateText, type LanguageModelUsage, type ModelMessage } from "ai";
 import type { z } from "zod";
@@ -70,9 +71,7 @@ export async function objectCallTarget(
     call: {
       model,
       window: resolved.window.tokens,
-      ...(resolved.info?.structuredOutput === undefined
-        ? {}
-        : { structuredOutput: resolved.info.structuredOutput }),
+      ...withoutUndefined({ structuredOutput: resolved.info?.structuredOutput }),
       maxOutput: creatorOutputTokens(resolved.info),
       ratio: user.calibration.get(model) ?? 1,
       // An effort the model does not offer goes as the nearest lower one it offers, else its default.
@@ -126,6 +125,10 @@ export function roomFor(
   return room === null ? null : Math.min(room, call.maxOutput, budget.cap);
 }
 
+const COMPLETE_OBJECT = "Return only the complete valid JSON object, without surrounding prose.";
+const UNUSABLE_ANSWER =
+  "Return the complete valid JSON object requested above, without surrounding prose. The previous answer was unusable or cut short.";
+
 /**
  * An object call over the configured upstream, logging to `log`.
  *
@@ -160,40 +163,47 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
       recorder?: CallRecorder;
     },
   ): Promise<{ ok: true; value: T; usage: LanguageModelUsage } | ObjectCallRefused<F>> {
-    const { event, signal, failure } = options;
+    const { event, signal, failure, instructions } = options;
     const { model } = call;
+    const aborted = { ok: false, error: "aborted" } as const;
     let messages: ModelMessage[] = [{ role: "user", content: options.message }];
     let room = options.room;
     /** A valid first answer past a bound, while its correction is asked for. */
-    let kept: { value: T; usage: LanguageModelUsage } | undefined;
+    let kept: { ok: true; value: T; usage: LanguageModelUsage } | undefined;
     const retryRefusal = upstream.refusalBudget(model);
     const settings = upstream.settings(call.settings, call.cacheKey);
     const { format, tokens } = objectFormat(call, event);
-    const providerOptions =
-      format === undefined
-        ? {}
-        : {
-            providerOptions: {
-              ...settings.providerOptions,
-              upstream: { ...settings.providerOptions?.upstream, response_format: format },
-            },
-          };
+    const body = { ...settings.providerOptions?.upstream, response_format: format };
+    const providerOptions = format === undefined ? {} : { providerOptions: { upstream: body } };
+    const { recorder } = options;
+    /** The conversation's texts, as counted for a prompt. */
+    const texts = (turns: ModelMessage[]) => [
+      instructions,
+      ...turns.map(({ content }) => (typeof content === "string" ? content : "")),
+    ];
     let correctionSent = false;
+    /** Asks once more with these turns, when the window holds them. */
+    const askAgain = (turns: ModelMessage[]): boolean => {
+      const next = roomFor(call, texts(turns), event);
+      if (next === null) return false;
+      room = next;
+      messages = turns;
+      correctionSent = true;
+      return true;
+    };
     for (let attempt = 1; ; attempt++) {
-      if (signal.aborted) return { ok: false, error: "aborted" };
+      if (signal.aborted) return aborted;
       const started = performance.now();
-      const durationMs = () => Math.round(performance.now() - started);
+      const said = () => ({
+        model,
+        attempt,
+        durationMs: Math.round(performance.now() - started),
+      });
       let result: Awaited<ReturnType<typeof generateText>>;
       try {
         result = await generateText({
-          model: upstream.model(
-            model,
-            undefined,
-            options.recorder === undefined
-              ? undefined
-              : { recorder: options.recorder, purpose: event },
-          ),
-          instructions: options.instructions,
+          model: upstream.model(model, undefined, recorder && { recorder, purpose: event }),
+          instructions,
           messages,
           maxOutputTokens: room,
           ...settings,
@@ -203,117 +213,64 @@ export function objectCaller({ log, upstream }: { log: Logger; upstream: Upstrea
         });
       } catch (error) {
         if (signal.aborted) {
-          log.info({ event: `${event}.abort`, model, durationMs: durationMs(), attempt });
-          return { ok: false, error: "aborted" };
+          log.info({ event: `${event}.abort`, ...said() });
+          return aborted;
         }
-        const failed = logCallError(
-          log,
-          { event: `${event}.error`, model, durationMs: durationMs(), attempt },
-          error,
-        );
-        if (failed.refused && retryRefusal()) continue;
+        const failed = logCallError(log, { event: `${event}.error`, ...said() }, error);
+        if (failed.upstream === "upstream_refused" && retryRefusal()) continue;
         // A correction that failed leaves the first answer, as an unusable one does.
-        if (kept !== undefined) return { ok: true, ...kept };
-        return failed.upstream === undefined
-          ? { ok: false, error: failure }
-          : { ok: false, error: failed.upstream, ...waitOf(failed) };
+        return kept ?? { ok: false, error: failed.upstream ?? failure, ...waitOf(failed) };
       }
-      if (signal.aborted) return { ok: false, error: "aborted" };
+      if (signal.aborted) return aborted;
       const { finishReason, text, usage } = result;
       if (finishReason === "content-filter") {
-        log.warn({
-          event: `${event}.error`,
-          model,
-          durationMs: durationMs(),
-          finishReason,
-          attempt,
-        });
+        log.warn({ event: `${event}.error`, ...said(), finishReason });
         if (retryRefusal()) continue;
-        return kept === undefined
-          ? { ok: false, error: "upstream_refused" }
-          : { ok: true, ...kept };
+        return kept ?? { ok: false, error: "upstream_refused" };
       }
+      const unusable = (errorClass: string) =>
+        log.error({ event: `${event}.error`, ...said(), finishReason, errorClass });
       // An interrupted completion cannot certify an object, even if a draft parses.
       if (finishReason !== "stop" && finishReason !== "length") {
-        log.error({
-          event: `${event}.error`,
-          model,
-          durationMs: durationMs(),
-          finishReason,
-          attempt,
-          errorClass: "IncompleteAnswer",
-        });
+        unusable("IncompleteAnswer");
         break;
       }
-      const promptTexts = (...extra: string[]) => [
-        options.instructions,
-        ...messages.map((message) => (typeof message.content === "string" ? message.content : "")),
-        ...extra,
-      ];
-      const retryWith = (correction: string): boolean => {
-        const next = roomFor(call, promptTexts(text, correction), event);
-        if (next === null) return false;
-        room = next;
-        correctionSent = true;
-        messages = [
-          ...messages,
-          { role: "assistant", content: text },
-          { role: "user", content: correction },
-        ];
-        return true;
-      };
       if (call.calibration !== undefined) {
-        calibrate(
-          call.calibration,
-          model,
-          helperInputTokens(promptTexts()) + tokens,
-          reportedUsage(usage).inputTokens,
-        );
+        const estimate = helperInputTokens(texts(messages)) + tokens;
+        calibrate(call.calibration, model, estimate, reportedUsage(usage).inputTokens);
       }
+      const corrected = (content: string): ModelMessage[] => [
+        ...messages,
+        { role: "assistant", content: text },
+        { role: "user", content },
+      ];
       // An answer its room cut short is no answer, even where a draft before the cut parses.
       const truncated = finishReason === "length";
       const value = truncated ? undefined : repairObject(text, options.schema, options.clamp);
       if (value !== undefined) {
-        const correction = !correctionSent ? (options.correct?.(value) ?? null) : null;
-        if (correction === null || !retryWith(correction)) {
-          log.info({ event, model, durationMs: durationMs(), finishReason, attempt });
-          return { ok: true, value, usage };
+        const answer = { ok: true as const, value, usage };
+        const correction = correctionSent ? null : (options.correct?.(value) ?? null);
+        if (correction === null || !askAgain(corrected(correction))) {
+          log.info({ event, ...said(), finishReason });
+          return answer;
         }
         log.warn({
           event: `${event}.error`,
-          model,
-          durationMs: durationMs(),
-          errorClass: "AnswerPastBound",
+          ...said(),
           finishReason,
-          attempt,
+          errorClass: "AnswerPastBound",
         });
-        kept = { value, usage };
+        kept = answer;
         continue;
       }
-      log.error({
-        event: `${event}.error`,
-        model,
-        durationMs: durationMs(),
-        errorClass: truncated ? "TruncatedAnswer" : "UnusableAnswer",
-        finishReason,
-        attempt,
-      });
-      if (correctionSent) break;
-      if (truncated || text.trim() === "") {
-        // A cut draft can consume the whole answer reserve on replay.
-        // Skip the correction if even a short reminder won't fit.
-        const content = `${options.message}\n\nReturn only the complete valid JSON object, without surrounding prose.`;
-        const next = roomFor(call, [options.instructions, content], event);
-        if (next === null) break;
-        messages = [{ role: "user", content }];
-        room = next;
-        correctionSent = true;
-        continue;
-      }
-      const correction =
-        "Return the complete valid JSON object requested above, without surrounding prose. The previous answer was unusable or cut short.";
-      if (!retryWith(correction)) break;
+      unusable(truncated ? "TruncatedAnswer" : "UnusableAnswer");
+      // A cut draft can consume the whole answer reserve on replay, so only the reminder goes back.
+      const again =
+        truncated || text.trim() === ""
+          ? [{ role: "user" as const, content: `${options.message}\n\n${COMPLETE_OBJECT}` }]
+          : corrected(UNUSABLE_ANSWER);
+      if (correctionSent || !askAgain(again)) break;
     }
-    return kept === undefined ? { ok: false, error: failure } : { ok: true, ...kept };
+    return kept ?? { ok: false, error: failure };
   };
 }

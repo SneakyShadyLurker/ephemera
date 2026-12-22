@@ -538,7 +538,10 @@ export function createCreatorApi(deps: CreatorDeps) {
         logging.callbacks.onError({ error });
       }
       const failure = logging.failure();
-      if (!signal.aborted && (finish === "content-filter" || failure?.refused)) {
+      if (
+        !signal.aborted &&
+        (finish === "content-filter" || failure?.upstream === "upstream_refused")
+      ) {
         if (options.retryRefusal()) {
           options.onReset?.();
           continue;

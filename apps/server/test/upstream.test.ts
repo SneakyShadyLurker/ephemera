@@ -190,7 +190,7 @@ describe("target-aware upstream policy", () => {
     }).stream) {
       if (part.type === "text-delta") text += part.text;
     }
-    expect(errors[0]).toMatchObject({ refused: true, upstream: "upstream_refused" });
+    expect(errors[0]).toMatchObject({ upstream: "upstream_refused" });
     expect(text).toBe("");
     expect(fake.bodies).toHaveLength(1);
   });

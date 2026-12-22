@@ -1,4 +1,4 @@
-import { MAX_RETRY_AFTER_S } from "@ephemera/core";
+import { isRecord, MAX_RETRY_AFTER_S } from "@ephemera/core";
 import { z } from "zod";
 
 const CLOUD_PROVIDER =
@@ -67,74 +67,65 @@ const detailSchema = z.object({
   retryable: z.boolean().optional().catch(undefined),
 });
 
-export function parseBody(body: string): unknown {
-  try {
-    return JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-}
+/** The codes providers name a failure with, by what it means; the first kind that matches wins. */
+const FAILURE_CODES = {
+  auth: [
+    "401",
+    "upstream_authentication_required",
+    "auth_unavailable",
+    "auth_not_found",
+    "authentication_error",
+    "invalid_api_key",
+    "invalid_grant",
+  ],
+  quota: [
+    "402",
+    "insufficient_balance",
+    "insufficient_quota",
+    "daily_usd_limit_exceeded",
+    "daily_rpd_limit_exceeded",
+    "billing_hard_limit_reached",
+  ],
+  refusal: [
+    "content_filter",
+    "content-filter",
+    "content_filtered",
+    "content_policy_violation",
+    "refusal",
+    "safety",
+    "safety_violation",
+    "moderation_blocked",
+  ],
+  context: ["context_length_exceeded", "context_window_exceeded"],
+  busy: [
+    "429",
+    "503",
+    "rate_limit_exceeded",
+    "rate_limit_error",
+    "overloaded_error",
+    "model_cooldown",
+  ],
+};
+type FailureKind = keyof typeof FAILURE_CODES | "permanent";
+const KINDS = Object.entries(FAILURE_CODES) as [keyof typeof FAILURE_CODES, string[]][];
 
 /** Only explicit provider signals are classified. Never match generated prose. */
-export function failureKind(status: number | undefined, payload: unknown) {
+export function failureKind(status: number | undefined, payload: unknown): FailureKind | undefined {
   if (status === 401) return "auth";
   if (status === 402) return "quota";
-  const detail = detailSchema.safeParse(
-    payload && typeof payload === "object" && "error" in payload ? payload.error : payload,
-  ).data;
-  if (!detail) return;
-  const message = detail.message ?? "";
-  const codes = [detail.code?.toString(), detail.type, message.split(":", 1)[0]];
-  const has = (...names: string[]) =>
-    codes.some((value) => value && names.includes(value.toLowerCase()));
-  if (
-    has(
-      "401",
-      "upstream_authentication_required",
-      "auth_unavailable",
-      "auth_not_found",
-      "authentication_error",
-      "invalid_api_key",
-      "invalid_grant",
-    )
-  )
-    return "auth";
-  if (
-    has(
-      "402",
-      "insufficient_balance",
-      "insufficient_quota",
-      "daily_usd_limit_exceeded",
-      "daily_rpd_limit_exceeded",
-      "billing_hard_limit_reached",
-    )
-  )
-    return "quota";
-  if (
-    has(
-      "content_filter",
-      "content-filter",
-      "content_filtered",
-      "content_policy_violation",
-      "refusal",
-      "safety",
-      "safety_violation",
-      "moderation_blocked",
-    )
-  )
-    return "refusal";
-  if (has("context_length_exceeded", "context_window_exceeded")) return "context";
-  if (
-    has(
-      "429",
-      "503",
-      "rate_limit_exceeded",
-      "rate_limit_error",
-      "overloaded_error",
-      "model_cooldown",
-    )
-  )
-    return "busy";
-  if (detail.retryable === false) return "permanent";
-  return;
+  const detail = detailSchema.safeParse(errorOf(payload)).data;
+  if (!detail) return undefined;
+  const codes = [detail.code?.toString(), detail.type, detail.message?.split(":", 1)[0]].map(
+    (code) => code?.toLowerCase() ?? "",
+  );
+  const [kind] = KINDS.find(([, names]) => names.some((name) => codes.includes(name))) ?? [];
+  return kind ?? (detail.retryable === false ? "permanent" : undefined);
 }
+
+/** The error a provider's payload carries, or the payload itself. */
+const errorOf = (payload: unknown) =>
+  isRecord(payload) && "error" in payload ? payload.error : payload;
+
+/** Whether a provider's payload says that the same request can never pass. */
+export const notRetryable = (payload: unknown) =>
+  detailSchema.safeParse(errorOf(payload)).data?.retryable === false;

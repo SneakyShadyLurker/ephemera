@@ -372,7 +372,7 @@ export async function paint(
     } catch (error) {
       if (ended()) return;
       const failure = logCallError(log, { event: `${event}.error`, model }, error);
-      if (!signal.aborted && failure.refused && retryRefusal()) continue;
+      if (!signal.aborted && failure.upstream === "upstream_refused" && retryRefusal()) continue;
       return send({ type: "error", ...failedCode(failure, signal) });
     }
   }

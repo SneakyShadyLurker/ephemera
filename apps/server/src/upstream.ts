@@ -8,9 +8,9 @@ import {
   type EffectiveWindow,
   effectiveWindow,
   effortFor,
-  isRecord,
   type ModelInfo,
   modelInfo,
+  parseJson,
   REQUEST_TIMEOUT,
   type ReasoningEffort,
   type Settings,
@@ -18,6 +18,7 @@ import {
   UPSTREAM_BUSY,
   UPSTREAM_SIGNED_OUT,
   type UpstreamFailure,
+  withoutUndefined,
 } from "@ephemera/core";
 import {
   APICallError,
@@ -33,9 +34,10 @@ import type { Catalog, UpstreamFetch } from "./catalog.ts";
 import type { AppConfig } from "./config.ts";
 import { readBounded } from "./lifetime.ts";
 import { errorClass, type LogFields, type Logger } from "./log.ts";
+import { mapStream } from "./map-stream.ts";
 import { startReasoningMiddleware } from "./reasoning.ts";
 import { compatibility } from "./upstream-compat.ts";
-import { failureKind, localTarget, parseBody, retryAfter } from "./upstream-policy.ts";
+import { failureKind, localTarget, notRetryable, retryAfter } from "./upstream-policy.ts";
 import type { CallRecorder } from "./usage.ts";
 
 /*
@@ -74,18 +76,10 @@ export function upstreamSettings(
   cacheKey: string | undefined,
   thinkingBudget?: number,
 ) {
+  const body = withoutUndefined({ prompt_cache_key: cacheKey, thinking_budget: thinkingBudget });
   return {
     ...settings,
-    ...(cacheKey === undefined && thinkingBudget === undefined
-      ? {}
-      : {
-          providerOptions: {
-            [UPSTREAM_PROVIDER]: {
-              ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
-              ...(thinkingBudget === undefined ? {} : { thinking_budget: thinkingBudget }),
-            },
-          },
-        }),
+    ...(Object.keys(body).length === 0 ? {} : { providerOptions: { [UPSTREAM_PROVIDER]: body } }),
     ...(cacheKey === undefined ? {} : { headers: { "x-session-affinity": cacheKey } }),
     maxRetries: UPSTREAM_RETRIES,
   };
@@ -134,44 +128,40 @@ export interface CallFailure {
   status?: number;
   /**
    * The provider's own failure, as the code every surface names: it stayed
-   * busy (429 or 503) through the retries, or it has no working sign-in for
-   * the model (401, or its "no auth available" answer). Absent otherwise.
+   * busy (429 or 503) through the retries, it has no working sign-in for the
+   * model (401, or its "no auth available" answer), it is out of quota, or it
+   * refused the request. Absent otherwise.
    */
   upstream?: UpstreamFailure;
-  refused?: true;
-  quota?: true;
   /** Seconds a busy provider asked to wait, when it said. */
   retryAfterS?: number;
 }
+
+const UPSTREAM_FAILURE_OF: Partial<Record<string, UpstreamFailure>> = {
+  auth: UPSTREAM_SIGNED_OUT,
+  refusal: "upstream_refused",
+  quota: "upstream_quota",
+  busy: UPSTREAM_BUSY,
+};
+
+/** What a provider's error answer says, as the SDK kept it. */
+const payloadOf = (error: APICallError): unknown =>
+  error.responseBody ? parseJson(error.responseBody) : error.data;
 
 /** Both HTTP failures and the SDK's error parts inside a successful SSE response. */
 export function callFailure(error: unknown): CallFailure {
   const last = RetryError.isInstance(error) ? error.lastError : error;
   const api = APICallError.isInstance(last) ? last : undefined;
   const status = api?.statusCode;
-  const kind = failureKind(
-    status,
-    api === undefined ? last : api.responseBody ? parseBody(api.responseBody) : api.data,
-  );
+  const kind = failureKind(status, api === undefined ? last : payloadOf(api)) ?? "";
   const upstream =
-    kind === "auth"
-      ? UPSTREAM_SIGNED_OUT
-      : kind === "refusal"
-        ? "upstream_refused"
-        : kind === "quota"
-          ? "upstream_quota"
-          : kind === "busy" || status === 429 || status === 503
-            ? UPSTREAM_BUSY
-            : undefined;
-  const wait = upstream === UPSTREAM_BUSY ? retryAfter(api?.responseHeaders) : undefined;
-  return {
+    UPSTREAM_FAILURE_OF[kind] ?? (status === 429 || status === 503 ? UPSTREAM_BUSY : undefined);
+  return withoutUndefined({
     errorClass: errorClass(last),
-    ...(status === undefined ? {} : { status }),
-    ...(upstream === undefined ? {} : { upstream }),
-    ...(kind === "refusal" ? { refused: true } : {}),
-    ...(kind === "quota" ? { quota: true } : {}),
-    ...(wait === undefined ? {} : { retryAfterS: wait }),
-  };
+    status,
+    upstream,
+    retryAfterS: upstream === UPSTREAM_BUSY ? retryAfter(api?.responseHeaders) : undefined,
+  });
 }
 
 /** The SDK decides whether to retry before callbacks run. A proxy already
@@ -181,9 +171,26 @@ function retryPolicy(proxy: boolean): LanguageModelMiddleware {
   // The SDK handles exponential backoff and Retry-After. Stagger the
   // fallback only when a retry actually starts, within this call's deadline.
   let stagger = false;
-  async function beforeRetry(signal: AbortSignal | undefined) {
-    stagger = false;
-    await delay(Math.floor(Math.random() * 500), undefined, signal ? { signal } : {});
+  async function attempt<T>(call: () => PromiseLike<T>, signal: AbortSignal | undefined) {
+    if (stagger) {
+      stagger = false;
+      await delay(Math.floor(Math.random() * 500), undefined, signal ? { signal } : {});
+    }
+    try {
+      return await call();
+    } catch (error) {
+      if (!APICallError.isInstance(error) || !error.isRetryable) throw error;
+      const payload = payloadOf(error);
+      const kind = failureKind(error.statusCode, payload);
+      const terminal =
+        notRetryable(payload) ||
+        (kind !== undefined && (kind !== "busy" || error.statusCode === 502));
+      const wait = retryAfter(error.responseHeaders);
+      if (proxy || terminal || (wait ?? 0) >= 60)
+        throw new APICallError({ ...error, message: error.message, isRetryable: false });
+      stagger = wait === undefined;
+      throw error;
+    }
   }
   // Some compatible endpoints use their native stop reason verbatim.
   // Only an explicit provider signal can turn an unknown finish into a refusal.
@@ -195,40 +202,18 @@ function retryPolicy(proxy: boolean): LanguageModelMiddleware {
       return result;
     return { ...result, finishReason: { ...reason, unified: "content-filter" } };
   }
-  function check(error: unknown): never {
-    if (!APICallError.isInstance(error) || !error.isRetryable) throw error;
-    const body = error.responseBody ? parseBody(error.responseBody) : error.data;
-    const kind = failureKind(error.statusCode, body);
-    const detail = isRecord(body) && isRecord(body.error) ? body.error : body;
-    const terminal =
-      (isRecord(detail) && detail.retryable === false) ||
-      (kind !== undefined && (kind !== "busy" || error.statusCode === 502));
-    const wait = retryAfter(error.responseHeaders);
-    if (!proxy && !terminal && (wait ?? 0) < 60) {
-      stagger = wait === undefined;
-      throw error;
-    }
-    throw new APICallError({ ...error, message: error.message, isRetryable: false });
-  }
   return {
-    wrapGenerate: async ({ doGenerate, params }) => {
-      if (stagger) await beforeRetry(params.abortSignal);
-      return Promise.resolve(doGenerate()).then(normalize).catch(check);
-    },
+    wrapGenerate: async ({ doGenerate, params }) =>
+      normalize(await attempt(doGenerate, params.abortSignal)),
     wrapStream: async ({ doStream, params }) => {
-      if (stagger) await beforeRetry(params.abortSignal);
-      const { stream, ...rest } = await Promise.resolve(doStream()).catch(check);
+      const { stream, ...rest } = await attempt(doStream, params.abortSignal);
       return {
         ...rest,
-        stream: stream.pipeThrough(
-          new TransformStream({
-            transform(part, controller) {
-              controller.enqueue(part.type === "finish" ? normalize(part) : part);
-              // A provider can append a misleading finish after an error.
-              if (part.type === "error") controller.terminate();
-            },
-          }),
-        ),
+        stream: mapStream(stream, {
+          chunk: (part) => [part.type === "finish" ? normalize(part) : part],
+          // A provider can append a misleading finish after an error.
+          last: (part) => part.type === "error",
+        }),
       };
     },
   };
@@ -241,11 +226,8 @@ export function logCallError(
   error: unknown,
 ): CallFailure {
   const failure = callFailure(error);
-  log.error({
-    ...fields,
-    errorClass: failure.errorClass,
-    ...(failure.status === undefined ? {} : { status: failure.status }),
-  });
+  const { errorClass, status } = failure;
+  log.error({ ...fields, ...withoutUndefined({ errorClass, status }) });
   return failure;
 }
 

@@ -1,6 +1,6 @@
 import { type ModelInfo, modelsFromCatalog } from "@ephemera/core";
 import type { AppConfig } from "./config.ts";
-import { readBoundedJson, untilAborted } from "./lifetime.ts";
+import { readBoundedJson, untilAborted, within } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
 import { retryAfter } from "./upstream-policy.ts";
 
@@ -34,54 +34,43 @@ export function createCatalog(config: AppConfig, fetch: UpstreamFetch, log: Logg
   let cached: { models: ModelInfo[]; at: number; rich: boolean } | undefined;
   let refreshing: Promise<CatalogResult> | undefined;
   let retryAt = 0;
+  const headers: Record<string, string> =
+    config.upstreamApiKey === undefined ? {} : { Authorization: `Bearer ${config.upstreamApiKey}` };
   const servedRich = () => cached?.rich === true;
 
-  /** One model list request; `fallback` when a plain list may still answer. */
+  /** One model list request; `refused` when a plain list may still answer. */
   async function ask(
     url: string,
     signal: AbortSignal,
     bounded: AbortSignal,
-  ): Promise<{ result: CatalogResult; fallback: boolean }> {
-    let response: Response;
+  ): Promise<CatalogResult & { refused?: boolean }> {
     try {
-      response = await fetch(url, {
-        headers:
-          config.upstreamApiKey === undefined
-            ? {}
-            : { Authorization: `Bearer ${config.upstreamApiKey}` },
+      const response = await fetch(url, {
+        headers,
         signal: bounded,
         // The configured upstream and nothing else: a redirect is a failure (PRINCIPLES.md 2).
         redirect: "manual",
       });
-    } catch (error) {
-      // A caller that left is no sign of the upstream's health.
-      if (!signal.aborted) log.warn({ event: "upstream.models", errorClass: errorClass(error) });
-      return { result: { ok: false, error: "upstream_unavailable" }, fallback: false };
-    }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      log.warn({ event: "upstream.models", status: response.status });
-      const refused = [400, 404, 405, 422].includes(response.status);
-      if (!signal.aborted && !refused) {
-        const wait = retryAfter(Object.fromEntries(response.headers));
-        retryAt = Math.max(retryAt, Date.now() + (wait ?? 5) * 1_000);
+      const { ok, status } = response;
+      if (!ok) {
+        await response.body?.cancel().catch(() => {});
+        log.warn({ event: "upstream.models", status });
+        const refused = [400, 404, 405, 422].includes(status);
+        const wait = retryAfter(Object.fromEntries(response.headers)) ?? 5;
+        if (!signal.aborted && !refused) retryAt = Math.max(retryAt, Date.now() + wait * 1_000);
+        return { ok: false, error: "upstream_unavailable", refused };
       }
-      return { result: { ok: false, error: "upstream_unavailable" }, fallback: refused };
-    }
-    let body: Awaited<ReturnType<typeof readBoundedJson>>;
-    try {
-      body = await readBoundedJson(response, MAX_CATALOG_BYTES);
-    } catch (error) {
-      // A body that stopped arriving is the upstream failing to answer, not an invalid catalog.
-      if (!signal.aborted) log.warn({ event: "upstream.models", errorClass: errorClass(error) });
-      return { result: { ok: false, error: "upstream_unavailable" }, fallback: false };
-    }
-    const models = modelsFromCatalog(body.ok ? body.json : undefined);
-    if (models === undefined) {
+      const body = await readBoundedJson(response, MAX_CATALOG_BYTES);
+      const models = modelsFromCatalog(body.ok ? body.json : undefined);
+      if (models !== undefined) return { ok: true, models };
       log.warn({ event: "upstream.models", errorClass: "InvalidModelCatalog" });
-      return { result: { ok: false, error: "upstream_invalid" }, fallback: true };
+      return { ok: false, error: "upstream_invalid", refused: true };
+    } catch (error) {
+      // No answer, or a body that stopped arriving, is the upstream failing, not an invalid
+      // catalog. A caller that left is no sign of its health.
+      if (!signal.aborted) log.warn({ event: "upstream.models", errorClass: errorClass(error) });
+      return { ok: false, error: "upstream_unavailable" };
     }
-    return { result: { ok: true, models }, fallback: false };
   }
 
   /**
@@ -91,20 +80,15 @@ export function createCatalog(config: AppConfig, fetch: UpstreamFetch, log: Logg
    * asking for the plain list, whose windows are all unknown.
    */
   async function refresh(signal: AbortSignal): Promise<CatalogResult> {
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(CATALOG_TIMEOUT_MS)]);
+    const bounded = within(signal, CATALOG_TIMEOUT_MS);
     const base = `${config.upstreamBaseUrl}/models`;
     const rich = await ask(`${base}?client_version=&detailed=true`, signal, bounded);
-    if (rich.result.ok) {
-      cached = { models: rich.result.models, at: Date.now(), rich: true };
-      return rich.result;
-    }
-    if (!rich.fallback || servedRich()) return rich.result;
-    const { result } = await ask(base, signal, bounded);
+    if (rich.ok) cached = { models: rich.models, at: Date.now(), rich: true };
+    if (rich.ok || !rich.refused || servedRich()) return rich;
+    const plain = await ask(base, signal, bounded);
     // Checked again: another load's rich catalog may have arrived during this query.
-    if (result.ok && !servedRich()) {
-      cached = { models: result.models, at: Date.now(), rich: false };
-    }
-    return result;
+    if (plain.ok && !servedRich()) cached = { models: plain.models, at: Date.now(), rich: false };
+    return plain;
   }
 
   /** Draft previews and explicit refreshes share the upstream's cooldown. */
