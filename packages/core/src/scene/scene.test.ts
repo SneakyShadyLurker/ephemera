@@ -190,32 +190,6 @@ describe("sceneSource", () => {
   });
 });
 
-describe("sceneSource for a photo the chat talks about", () => {
-  const input = { kind: "subject", card, excerpt: "Ava: *sends a selfie*", names: NAMES } as const;
-
-  it("adds what to picture after the excerpt, and changes nothing before it", () => {
-    const moment = sceneSource(input);
-    for (const photo of ["selfie", "photo"] as const) {
-      const source = sceneSource({ ...input, photo });
-      expect(source.startsWith(`${moment}\n\n`)).toBe(true);
-      expect(source).toContain(`the picture is the ${photo} the excerpt talks about`);
-      // The metaprompt pictures the end of the excerpt: its words for that must point at the photo.
-      expect(source).toContain(`they mean the instant this ${photo} was taken`);
-    }
-  });
-
-  it("keeps the excerpt and the request whole when the notes fill the source", () => {
-    const source = sceneSource({
-      ...input,
-      card: { ...card, description: "Copper hair. ".repeat(SCENE_LIMITS.sourceLength / 10) },
-      photo: "selfie",
-    });
-    expect(textLength(source)).toBeLessThanOrEqual(SCENE_LIMITS.sourceLength);
-    expect(source).toContain(`<excerpt>\n${input.excerpt}\n</excerpt>`);
-    expect(source.endsWith("picture the moment at the end of the excerpt after all.")).toBe(true);
-  });
-});
-
 describe("scenePrompt", () => {
   it("adds the reference note only with a portrait", () => {
     expect(scenePrompt("SOURCE", false)).toBe("SOURCE");
@@ -242,6 +216,10 @@ describe("sceneRequestSchema", () => {
     expect(sceneRequestSchema.safeParse({ ...valid, source: "  " }).success).toBe(false);
     expect(sceneRequestSchema.safeParse({ ...valid, characterId: "ava" }).success).toBe(false);
     expect(sceneRequestSchema.safeParse({ ...valid, kind: "other" }).success).toBe(false);
+    expect(sceneRequestSchema.parse({ ...valid, photo: "selfie" })).toMatchObject({
+      photo: "selfie",
+    });
+    expect(sceneRequestSchema.safeParse({ ...valid, photo: "video" }).success).toBe(false);
     expect(
       sceneRequestSchema.safeParse({ ...valid, source: "x".repeat(SCENE_LIMITS.sourceLength + 1) })
         .success,

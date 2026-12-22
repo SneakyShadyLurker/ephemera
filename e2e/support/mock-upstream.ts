@@ -36,6 +36,7 @@ import {
   BRAINSTORM_PROMPTS,
   CARD_SYSTEM_PROMPTS,
   SCENE_METAPROMPTS,
+  sceneMetaprompt,
 } from "../../packages/core/src/creator/prompts.ts";
 import {
   REWORK_PRECISE_SYSTEM_PROMPT,
@@ -47,6 +48,7 @@ import {
 } from "../../packages/core/src/creator/schema.ts";
 import { DEFAULT_NOTE_PROMPT } from "../../packages/core/src/preset/defaults.ts";
 import { DEFAULT_PROMPT_ACTIONS } from "../../packages/core/src/preset/prompt.ts";
+import { PHOTO_KINDS } from "../../packages/core/src/scene/photo.ts";
 import {
   CAST_MODELS,
   castAnswer,
@@ -227,7 +229,13 @@ function creatorCall(messages: { role: string; content: string }[]) {
     ) {
       return { call: "art" as const, kind };
     }
-    if (ART_FAMILIES.some((model) => system === SCENE_METAPROMPTS[model][kind])) {
+    if (
+      ART_FAMILIES.some(
+        (model) =>
+          system === SCENE_METAPROMPTS[model][kind] ||
+          PHOTO_KINDS.some((photo) => system === sceneMetaprompt(model, kind, { photo })),
+      )
+    ) {
       return { call: "scene" as const, kind };
     }
   }

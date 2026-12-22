@@ -5442,13 +5442,13 @@ describe("scenes", () => {
     expect(photo).toMatchObject({ kind: "selfie" });
 
     await chat.paint();
-    expect(chat.calls[0]?.request.source).not.toContain("the picture is the selfie");
+    expect(chat.calls[0]?.request.photo).toBeUndefined();
     expect(offer()).toEqual(photo);
 
     chat.store.getState().pictureScene(photo ?? undefined);
     await tick();
     expect(offer()).toBeNull();
-    expect(chat.calls[1]?.request.source).toContain("the picture is the selfie");
+    expect(chat.calls[1]?.request.photo).toBe("selfie");
     expect(chat.calls[1]?.request.source).toContain("Send me a selfie?");
 
     // Stopped, it is painted again as the same photo; hidden, it is offered again.
@@ -5456,7 +5456,7 @@ describe("scenes", () => {
     expect(offer()).toBeNull();
     chat.store.getState().retryScene(chat.item()?.id ?? "");
     await tick();
-    expect(chat.calls[2]?.request.source).toBe(chat.calls[1]?.request.source);
+    expect(chat.calls[2]?.request).toEqual(chat.calls[1]?.request);
     chat.store.getState().stopScene();
     chat.store.getState().hideScene(chat.item()?.id ?? "");
     expect(offer()).toEqual(photo);

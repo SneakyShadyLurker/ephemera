@@ -279,6 +279,13 @@ and in server memory for one request.
   shows them as a human, and a change the excerpt makes wins over
   both. A Scenario card sends none. The server calls `generateText`
   with `SCENE_METAPROMPTS[model][kind]` or the profiled MOSS group variant.
+  The optional `photo` field selects the family's `selfie` or `photo`
+  variant in `sceneMetaprompt`. It keeps the light rules, word limits
+  and answer format. The writer describes the latest photo at capture
+  time. A self-portrait shows the extended arm or the phone in a mirror,
+  even when the chat calls it a picture. Everyone keeps the age in the
+  notes. For a photo of only `{{user}}` or of a child or teenager, the
+  writer returns to the current moment and leaves the photo out.
   A malformed structured answer can trigger one repair. The scene
   request carries no look. The writer picks the capture from the catalogue
   for the era the notes and excerpt give, choosing a selfie only when the
@@ -719,8 +726,8 @@ and in server memory for one request.
   same action with the photo's kind and the exchange it was offered at; the
   item keeps both, so a retry asks for the same photo and the offer stays away
   while its picture is in the thread, until an edit or Continue changes the
-  words. A keyboard press moves focus to the plate. `sceneSource` then ends with what to
-  picture. The request and the server route are the same.
+  words. A keyboard press moves focus to the plate. The
+  request carries the photo's kind as `photo`; the source stays the same.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
   Match choice and the Use run. Core's `savedCardArtSource`

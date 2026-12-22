@@ -49,6 +49,7 @@ export {
   NO_EM_DASHES,
   SCENE_METAPROMPTS,
   SUBJECT_DIPTYCH_METAPROMPTS,
+  sceneMetaprompt,
   sceneReferencePrompt,
 } from "./prompts.ts";
 export * from "./rework/index.ts";

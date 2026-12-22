@@ -1,8 +1,7 @@
 import {
   artLayout,
-  MOSS_GROUP_SCENE,
-  SCENE_METAPROMPTS,
   savedCardKind,
+  sceneMetaprompt,
   scenePrompt,
   sceneRequestSchema,
 } from "@ephemera/core";
@@ -46,7 +45,7 @@ export function createSceneApi(deps: SceneDeps) {
     boundedBody(MAX_CREATOR_BODY_BYTES),
     zValidator("json", sceneRequestSchema, invalid),
     (c) => {
-      const { model, reasoning, source, characterId, ...body } = c.req.valid("json");
+      const { model, reasoning, source, characterId, photo, ...body } = c.req.valid("json");
       // The run reads the requester's own stores after the handler returned.
       const { characters } = c.var.user.stores;
       const saved = c.var.user.stores.settings.get();
@@ -77,9 +76,7 @@ export function createSceneApi(deps: SceneDeps) {
                 : {
                     portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
                   }),
-              instructions: layoutScene
-                ? MOSS_GROUP_SCENE
-                : SCENE_METAPROMPTS[workflow.family][kind],
+              instructions: sceneMetaprompt(workflow.family, kind, { layout: layoutScene, photo }),
               text: (portrait) => scenePrompt(source, portrait, workflow.family, layoutScene),
             };
           },

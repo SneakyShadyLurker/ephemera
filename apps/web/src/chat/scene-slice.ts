@@ -212,13 +212,7 @@ export function createSceneSlice(
         const { card } = subject;
         const names = { user: subject.persona ?? "You", char: card.name };
         const kind = savedCardKind(card.tags);
-        const scene = {
-          kind,
-          card,
-          excerpt: sceneExcerpt(request.turns, names),
-          names,
-          photo: request.photo?.kind,
-        };
+        const scene = { kind, card, excerpt: sceneExcerpt(request.turns, names), names };
         written = {
           kind,
           name: card.name,
@@ -248,6 +242,7 @@ export function createSceneSlice(
           workflow: request.workflow,
           characterId: request.characterId,
           kind: written.kind,
+          ...(request.photo === undefined ? {} : { photo: request.photo.kind }),
           source: host.castEnabled() ? written.source : (written.withoutCast ?? written.source),
         },
         controller.signal,

@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { SCENE_METAPROMPTS } from "../packages/core/src/creator/prompts.ts";
+import { SCENE_METAPROMPTS, sceneMetaprompt } from "../packages/core/src/creator/prompts.ts";
 import { clearChat, lastReply, send } from "./support/chat.ts";
 import { ART_TIMEOUT } from "./support/creator.ts";
 import { keptBase, mark } from "./support/creator-fixtures.ts";
@@ -160,8 +160,11 @@ test("a turn about a selfie offers to develop it, and the picture takes the offe
   await expect(photoOffer(page)).toHaveCount(0);
   const [call, ...more] = await sceneCalls(line);
   expect(more).toEqual([]);
-  const user = call?.messages.find((message) => message.role === "user")?.content ?? "";
-  expect(user).toContain("the picture is the selfie the excerpt talks about");
+  // Written with the workflow family's own selfie metaprompt, from the same turns.
+  expect(call?.messages[0]).toMatchObject({
+    role: "system",
+    content: sceneMetaprompt("h3", "subject", { photo: "selfie" }),
+  });
 
   // The next exchange is about something else: the picture stays, no offer follows.
   await send(page, `Good night ${crypto.randomUUID()}`);
