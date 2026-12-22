@@ -10,7 +10,7 @@
  * pixels.
  */
 
-import type { ComfySocket } from "../../apps/server/src/comfyui/client.ts";
+import type { ComfySocket } from "../../apps/server/src/comfyui/socket.ts";
 import { fakeComfyui } from "../../apps/server/test/fake-comfyui.ts";
 import { CREATOR_ART } from "../../packages/core/src/creator/limits.ts";
 import { baseOf, mark, noisyPortraitPng, portraitPng } from "./creator-fixtures.ts";

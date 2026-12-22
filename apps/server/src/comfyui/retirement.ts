@@ -1,186 +1,65 @@
 import { z } from "zod";
 import type { Logger } from "../log.ts";
-import type { CleanupTiming, Unresolved } from "./client.ts";
-import { type ComfyTransport, ComfyuiError, discard, ok, readJson, sleep } from "./shared.ts";
+import type { CleanupTiming } from "./timing.ts";
+import { answer, type ComfyHost, retried, sleep } from "./transport.ts";
 
 /*
- * A plain ComfyUI's retirement (PRINCIPLES.md 1): after every run the client
- * removes its own prompt from the queue and the history and asks the
- * instance to drop its executor cache, with a follow-up for a prompt it
- * could not see leave. Every call runs on its own deadline, never on the
- * request's signal, and holds ids and flags only. The client (client.ts)
- * lends its transport and timing through the host and starts `clean`
- * detached from the run.
+ * What a run leaves behind, removed (PRINCIPLES.md 1). The private worker's
+ * release removes everything at once. On a plain ComfyUI the client removes
+ * its own prompt from the queue and the history and asks the instance to drop
+ * its executor cache, with a follow-up for a prompt it could not see leave.
+ * Every call runs on its own deadline, never on the request's signal, and
+ * holds ids and flags only.
  */
 
-/**
- * Lease release, plain cleanup's queue poll and each later cleanup call run
- * on a deadline of this length each, never on the request's signal.
- */
+/** The deadline of each cleanup call. */
 const CLEANUP_TIMEOUT_MS = 4_000;
-/** Tries of a lease release, history delete or cache release before it counts as failed. */
-const CLEANUP_ATTEMPTS = 3;
 /** Every queued graph, other clients' included. */
 const MAX_QUEUE_BYTES = 16 * 1024 * 1024;
 const queueSchema = z.object({
   queue_running: z.array(z.array(z.unknown())),
   queue_pending: z.array(z.array(z.unknown())),
 });
+const historySchema = z.record(z.string(), z.unknown()).catch({});
 
-/** What the client lends the retirement. */
-interface RetirementHost extends ComfyTransport {
+/** Why a cleanup ended unresolved; the log line's only detail. */
+type Unresolved =
+  | "lease_release"
+  | "queue_delete"
+  | "history_delete"
+  | "cache_release"
+  | "still_queued"
+  | "queue_unreadable";
+
+export function createRetirement({
+  timing,
+  stopping,
+  log,
+}: {
   timing: CleanupTiming;
   /** The process is stopping: follow-ups make their last check at once. */
   stopping: AbortSignal;
-  /** Where a cleanup that stays unresolved is reported, by reason code only. */
   log: Logger | undefined;
-}
-
-export function createRetirement(host: RetirementHost) {
-  const { timing, stopping, call, send } = host;
-
+}) {
   const unresolved = (reason: Unresolved) =>
-    host.log?.warn({ event: "comfyui.cleanup.unresolved", errorClass: reason });
+    log?.warn({ event: "comfyui.cleanup.unresolved", errorClass: reason });
 
-  /** One cleanup request, tried up to `CLEANUP_ATTEMPTS` times on a deadline each; false when all failed. */
-  async function retried(request: (signal: AbortSignal) => Promise<void>): Promise<boolean> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await request(AbortSignal.timeout(CLEANUP_TIMEOUT_MS));
-        return true;
-      } catch {
-        if (attempt === CLEANUP_ATTEMPTS) return false;
-      }
-      await new Promise((resolve) => setTimeout(resolve, timing.retryMs));
-    }
-  }
-
-  /** Where a prompt stands in a plain instance's queue. */
-  async function placed(
-    baseUrl: string,
-    id: string,
-    signal: AbortSignal,
-  ): Promise<"pending" | "running" | "out"> {
-    const response = await ok(await call(baseUrl, "/queue", signal));
-    const queue = queueSchema.safeParse(await readJson(response, MAX_QUEUE_BYTES, signal));
-    if (!queue.success) throw new ComfyuiError("invalid_response");
-    const has = (items: unknown[][]) => items.some((item) => item[1] === id);
-    if (has(queue.data.queue_pending)) return "pending";
-    return has(queue.data.queue_running) ? "running" : "out";
-  }
-
-  /** Whether a plain instance's history holds the prompt; its entry is never read further. */
-  async function inHistory(baseUrl: string, id: string, signal: AbortSignal): Promise<boolean> {
-    const response = await ok(await call(baseUrl, `/history/${id}`, signal));
-    const entries = await readJson(response, MAX_QUEUE_BYTES, signal);
-    return typeof entries === "object" && entries !== null && Object.hasOwn(entries, id);
-  }
-
-  /** Atomic own-job cancellation never falls back to a global interrupt. */
-  async function cancel(baseUrl: string, id: string, signal: AbortSignal) {
-    const response = await call(baseUrl, `/api/jobs/${encodeURIComponent(id)}/cancel`, signal, {
-      method: "POST",
-    });
-    await discard(await ok(response));
-  }
-
-  /** One successful cache release per observation phase, shared by cleanup and follow-up. */
-  interface CacheCleanup {
-    released: boolean;
-    releasedAfterRetirement: boolean;
-  }
-
-  /** Scoped history deletion may repeat; instance-wide eviction needs failure or fresh retirement evidence. */
-  async function forget(baseUrl: string, id: string, cache: CacheCleanup, retired: boolean) {
-    const deleted = await retried((signal) =>
-      send(baseUrl, "/history", signal, { method: "POST", body: { delete: [id] } }),
-    );
-    if (!deleted) unresolved("history_delete");
-    if (cache.released && (!retired || cache.releasedAfterRetirement)) return;
-    const freed = await retried((signal) =>
-      send(baseUrl, "/free", signal, {
-        method: "POST",
-        body: { unload_models: false, free_memory: true },
-      }),
-    );
-    if (!freed) unresolved("cache_release");
-    else {
-      cache.released = true;
-      cache.releasedAfterRetirement = retired;
-    }
-  }
-
-  /** Waits `ms`; true when the follow-up's limit passed or the process is stopping, for a last check. */
-  const pause = (ms: number, limit: AbortSignal) =>
-    sleep(ms, AbortSignal.any([limit, stopping])).then(
-      () => false,
+  const never = new AbortController().signal;
+  /** One cleanup request with its tries, whatever fails it; false, and reported, when all failed. */
+  const settled = (reason: Unresolved, request: (signal: AbortSignal) => Promise<void>) =>
+    retried(request, {
+      signal: never,
+      timeoutMs: CLEANUP_TIMEOUT_MS,
+      pauseMs: timing.retryMs,
+      again: () => true,
+    }).then(
       () => true,
+      () => {
+        unresolved(reason);
+        return false;
+      },
     );
-
-  /**
-   * A prompt cleanup could not settle, tied to no request: one still running
-   * when the poll gave up (such as a batch that finishes its current node
-   * before it stops), one whose submit got no answer, which ComfyUI may still
-   * admit, or one behind a queue that could not be read. It checks the queue
-   * at its interval, repeating scoped cancellation while the id is pending
-   * or running; once it has left the queue, its history entry and the
-   * cache go. Every outcome behind an unreadable queue still gets scoped
-   * history deletion. Cache release repeats only after failure or observed
-   * later retirement. A prompt that may arrive late is
-   * also looked for in the history. It stops at its limit, or after one last check when the process
-   * stops, and logs a prompt it could not see leave.
-   */
-  async function followUp(
-    baseUrl: string,
-    id: string,
-    {
-      late,
-      limitMs,
-      cache,
-      cancelUnknown,
-    }: {
-      late: boolean;
-      limitMs: number;
-      cache: CacheCleanup;
-      cancelUnknown: boolean;
-    },
-  ) {
-    const limit = AbortSignal.timeout(limitMs);
-    let seen = false;
-    let last: "pending" | "running" | "out" | "unknown" = "unknown";
-    for (let final = false; !final; ) {
-      final = await pause(timing.followUpPollMs, limit);
-      // Own history is inserted atomically with retirement; a global queue read need not work.
-      if (await retiredInHistory(baseUrl, id)) {
-        await forget(baseUrl, id, cache, true);
-        return;
-      }
-      const signal = AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
-      last = await placed(baseUrl, id, signal).catch(() => "unknown" as const);
-      if (last === "pending" || last === "running") {
-        seen = true;
-        // A successful cancel can miss native execution's handoff. Only leaving the queue settles it.
-        await cancel(baseUrl, id, signal).catch(() => {});
-      } else if (last === "out") {
-        if (!late || seen || (await inHistory(baseUrl, id, signal).catch(() => false))) {
-          await forget(baseUrl, id, cache, true);
-          return;
-        }
-      } else {
-        // Retirement may have happened during a failed/stalled queue read. Check with a fresh deadline.
-        const retired = await retiredInHistory(baseUrl, id);
-        if (!retired && cancelUnknown)
-          await cancel(baseUrl, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(() => {});
-        await forget(baseUrl, id, cache, retired);
-        if (retired) return;
-      }
-    }
-    if (last === "pending" || last === "running") unresolved("still_queued");
-    else if (last === "unknown") unresolved("queue_unreadable");
-  }
-
-  const retiredInHistory = (baseUrl: string, id: string) =>
-    inHistory(baseUrl, id, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(() => false);
+  const deadline = () => AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
 
   /**
    * Plain ComfyUI: validated success first gets a bounded wait for native
@@ -189,56 +68,131 @@ export function createRetirement(host: RetirementHost) {
    * retirement before deleting history and dropping the cache, but an unreadable
    * queue cannot suppress those attempts past the bounded wait. ComfyUI moves a
    * finished prompt from the queue to its history in one step, so a prompt
-   * in neither stays out. A submit without an answer may still be admitted
-   * later, and a queue that cannot be read says nothing; both, and a prompt
-   * still running when the poll's deadline passes, are left to a follow-up.
+   * in neither stays out. A submit without an answer (`answered`) may still be
+   * admitted later, and a queue that cannot be read says nothing; both, and a
+   * prompt still running when the poll's deadline passes, are left to a follow-up.
    */
-  async function clean(baseUrl: string, id: string, answered: boolean, completed: boolean) {
-    const poll = AbortSignal.timeout(timing.pollTimeoutMs ?? CLEANUP_TIMEOUT_MS);
-    const cache: CacheCleanup = { released: false, releasedAfterRetirement: false };
-    let retired = false;
+  async function retire(
+    host: ComfyHost,
+    id: string,
+    { answered, completed }: { answered: boolean; completed: boolean },
+  ): Promise<void> {
+    /** Where the prompt stands in the queue. */
+    const placed = async (signal: AbortSignal) => {
+      const queue = await answer(await host.call("/queue", signal), queueSchema, signal, {
+        max: MAX_QUEUE_BYTES,
+      });
+      const has = (items: unknown[][]) => items.some((item) => item[1] === id);
+      if (has(queue.queue_pending)) return "pending";
+      return has(queue.queue_running) ? "running" : "out";
+    };
+    /** Whether the history holds the prompt, the proof it left the queue; its entry is never read further. */
+    const inHistory = async (signal: AbortSignal) => {
+      try {
+        const response = await host.call(`/history/${encodeURIComponent(id)}`, signal);
+        const entries = await answer(response, historySchema, signal, { max: MAX_QUEUE_BYTES });
+        return Object.hasOwn(entries, id);
+      } catch {
+        return false;
+      }
+    };
+    /** Atomic own-job cancellation never falls back to a global interrupt. */
+    const cancel = (signal: AbortSignal) =>
+      host.send(`/api/jobs/${encodeURIComponent(id)}/cancel`, signal, { method: "POST" });
+
+    /** Whether the executor cache was dropped, and whether that was after the prompt left. */
+    let freed: "no" | "early" | "retired" = "no";
+    /** Scoped history deletion may repeat; instance-wide eviction needs failure or fresh retirement evidence. */
+    const forget = async (retired: boolean) => {
+      await settled("history_delete", (signal) =>
+        host.send("/history", signal, { method: "POST", body: JSON.stringify({ delete: [id] }) }),
+      );
+      if (freed === "retired" || (freed === "early" && !retired)) return;
+      const body = JSON.stringify({ unload_models: false, free_memory: true });
+      const dropped = await settled("cache_release", (signal) =>
+        host.send("/free", signal, { method: "POST", body }),
+      );
+      if (dropped) freed = retired ? "retired" : "early";
+    };
+
+    const poll = AbortSignal.timeout(timing.pollTimeoutMs);
+    /** Seen in the queue, and whether it ran when last seen. */
     let seen = false;
     let running = false;
+    let retired = false;
     try {
       for (;;) {
-        if (await inHistory(baseUrl, id, poll).catch(() => false)) {
-          retired = true;
-          break;
-        }
-        const where = await placed(baseUrl, id, poll).catch((error: unknown) => {
-          if (completed && !poll.aborted) return "unknown" as const;
+        retired = await inHistory(poll);
+        if (retired) break;
+        // A successful run's unreadable queue is asked again: nothing of it is cancelled.
+        const where = await placed(poll).catch((error: unknown) => {
+          if (completed && !poll.aborted) return "unknown";
           throw error;
         });
-        if (where === "unknown") {
-          await sleep(timing.pollMs, poll);
-          continue;
-        }
-        running = where === "running";
-        if (where === "pending" || where === "running") {
-          seen = true;
-          if (!completed) await cancel(baseUrl, id, poll);
-          await sleep(timing.pollMs, poll);
-        } else {
+        if (where === "out") {
           retired = answered || seen;
           break;
         }
+        if (where !== "unknown") {
+          seen = true;
+          running = where === "running";
+          if (!completed) await cancel(poll);
+        }
+        await sleep(timing.pollMs, poll);
       }
     } catch {
-      // The queue could not be read or the poll gave up: remove the prompt by its id where that cannot touch another.
-      if (!completed && !(await retried((signal) => cancel(baseUrl, id, signal))))
-        unresolved("queue_delete");
+      // The queue could not be read or the poll gave up: the prompt is cancelled by its id.
+      if (!completed) await settled("queue_delete", cancel);
     }
     // A stalled queue must not suppress retention cleanup. History may already prove native retirement.
-    if (!retired) retired = await retiredInHistory(baseUrl, id);
-    await forget(baseUrl, id, cache, retired);
+    retired ||= await inHistory(deadline());
+    await forget(retired);
     if (retired) return;
-    await followUp(baseUrl, id, {
-      late: !answered && !seen,
-      cache,
-      cancelUnknown: !completed,
-      limitMs: running && answered ? timing.runningLimitMs : timing.uncertainLimitMs,
-    });
+
+    /*
+     * The follow-up, tied to no request, for a prompt cleanup could not
+     * settle: one still running when the poll gave up (such as a batch that
+     * finishes its current node before it stops), one whose submit got no
+     * answer, which ComfyUI may still admit, or one behind a queue that could
+     * not be read. It repeats scoped cancellation while the id is pending or
+     * running; once it has left, its history entry and the cache go. A prompt
+     * that may arrive late counts as gone only once it was seen. It stops at
+     * its limit, or after one last check when the process stops, and logs a
+     * prompt it could not see leave.
+     */
+    const limitMs = running && answered ? timing.runningLimitMs : timing.uncertainLimitMs;
+    const limit = AbortSignal.any([AbortSignal.timeout(limitMs), stopping]);
+    seen ||= answered;
+    for (let last = false; ; ) {
+      await sleep(timing.followUpPollMs, limit).catch(() => {
+        last = true;
+      });
+      // Own history is inserted atomically with retirement; a global queue read need not work.
+      if (await inHistory(deadline())) return forget(true);
+      const signal = deadline();
+      const where = await placed(signal).catch(() => "unknown");
+      if (where === "out") {
+        if (seen || (await inHistory(signal))) return forget(true);
+      } else if (where === "unknown") {
+        // Retirement may have happened during a failed or stalled queue read.
+        const left = await inHistory(deadline());
+        if (!left && !completed) await cancel(deadline()).catch(() => {});
+        await forget(left);
+        if (left) return;
+      } else {
+        seen = true;
+        // A successful cancel can miss native execution's handoff. Only leaving the queue settles it.
+        await cancel(signal).catch(() => {});
+      }
+      if (last) {
+        if (where !== "out") unresolved(where === "unknown" ? "queue_unreadable" : "still_queued");
+        return;
+      }
+    }
   }
 
-  return { clean, retried, unresolved };
+  return {
+    retire,
+    release: (request: (signal: AbortSignal) => Promise<void>) => settled("lease_release", request),
+  };
 }

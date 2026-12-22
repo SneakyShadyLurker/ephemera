@@ -7,13 +7,19 @@ export interface JsonObject {
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Model answers alone may have a trailing comma. JSON.parse still checks the entire value. */
-export function parseModelJson(text: string): unknown {
+/** The value of a JSON text; undefined when it is not JSON. */
+export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    if (!text.includes(",")) return undefined;
+    return undefined;
   }
+}
+
+/** Model answers alone may have a trailing comma. JSON.parse still checks the entire value. */
+export function parseModelJson(text: string): unknown {
+  const value = parseJson(text);
+  if (value !== undefined || !text.includes(",")) return value;
 
   // Only remove a comma between a possible value end and a closer. In
   // particular, [,] and [1,,] must not become an empty or shorter array.
@@ -41,11 +47,7 @@ export function parseModelJson(text: string): unknown {
   }
   if (start === 0) return undefined;
   parts.push(text.slice(start));
-  try {
-    return JSON.parse(parts.join(""));
-  } catch {
-    return undefined;
-  }
+  return parseJson(parts.join(""));
 }
 
 /** A finite number, or a non-blank string naming one; undefined for anything else. */

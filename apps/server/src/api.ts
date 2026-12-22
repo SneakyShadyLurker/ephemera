@@ -27,13 +27,10 @@ import { createCatalog, type UpstreamFetch } from "./catalog.ts";
 import { createCharactersApi } from "./characters.ts";
 import type { NodeAllowlist } from "./comfyui/allowlist.ts";
 import { type CatalogFor, createWorkflowCatalog } from "./comfyui/catalog.ts";
-import {
-  type CleanupTiming,
-  type ComfySocketFactory,
-  createComfyui,
-  type RecoveryTiming,
-} from "./comfyui/client.ts";
-import type { ServerWorkflows } from "./comfyui/workflow.ts";
+import { createComfyui } from "./comfyui/client.ts";
+import type { ComfySocketFactory } from "./comfyui/socket.ts";
+import type { CleanupTiming, RecoveryTiming } from "./comfyui/timing.ts";
+import type { WorkflowCatalog } from "./comfyui/workflow.ts";
 import type { AppConfig } from "./config.ts";
 import { createCreatorApi } from "./creator.ts";
 import { createEventsApi } from "./events.ts";
@@ -94,7 +91,7 @@ export interface ApiDeps {
   /** ComfyUI's cleanup and recovery waits; the client's own unless a test shortens them. */
   comfyuiTiming?: { timing?: Partial<CleanupTiming>; recoveryTiming?: Partial<RecoveryTiming> };
   /** The workflows the server runs, built once at startup (index.ts). */
-  workflows: ServerWorkflows;
+  workflows: WorkflowCatalog;
   /** The server's node policy (index.ts): a user's stored graph outside it is listed, never run. */
   allowlist: NodeAllowlist;
   shutdown?: Shutdown;

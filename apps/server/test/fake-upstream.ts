@@ -11,7 +11,7 @@ import {
   SHEET_OPENING,
 } from "@ephemera/core";
 import { z } from "zod";
-import { sleep } from "../src/comfyui/shared.ts";
+import { sleep } from "../src/comfyui/transport.ts";
 
 /** One entry of CLIProxyAPI's model catalog (`/v1/models?client_version=`), fields trimmed. */
 export interface CatalogEntry {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createAllowlist, type NodeAllowlist } from "../src/comfyui/allowlist.ts";
-import { createWorkflowCatalog, runWorkflow } from "../src/comfyui/catalog.ts";
+import { createWorkflowCatalog } from "../src/comfyui/catalog.ts";
 import { createWorkflowRegistry } from "../src/comfyui/workflow.ts";
 import {
   createMemoryPortraitFiles,
@@ -50,6 +50,7 @@ describe("the workflow catalog", () => {
     const catalog = catalogOf(stores);
     expect(catalog.has(id)).toBe(true);
     expect(catalog.get(id)).toEqual({
+      id,
       graph,
       output: asFile.output,
       family: "general",
@@ -57,10 +58,7 @@ describe("the workflow catalog", () => {
       scaled: asFile.scaled,
       blocked: [],
     });
-    expect(catalog.get(SERVER.defaultWorkflow)).toEqual({
-      ...SERVER.get(SERVER.defaultWorkflow),
-      blocked: [],
-    });
+    expect(catalog.get(SERVER.defaultWorkflow)).toEqual(SERVER.get(SERVER.defaultWorkflow));
   });
 
   it("still lists a stored graph whose class the allowlist no longer admits, with the class blocked", () => {
@@ -125,32 +123,19 @@ describe("the workflow catalog", () => {
     const { id } = storeUserWorkflow(stores.workflows);
     const catalog = catalogOf(stores);
     expect(catalog.defaultWorkflow).toBe(SERVER.defaultWorkflow);
-    expect(catalog.referenceOf(id)).toBeUndefined();
-    expect(catalog.referenceOf("h3-sample")).toEqual(SERVER.referenceOf("h3-sample"));
+    expect(catalog.get(id)).not.toHaveProperty("reference");
+    expect(catalog.get("h3-sample").reference).toBeDefined();
+    expect(catalog.get("h3-sample")).toEqual(SERVER.get("h3-sample"));
+    expect(catalog.get("moss-fixture")).not.toHaveProperty("reference");
   });
 
   it("reads each request's own rows: a replaced graph shows in the next catalog", () => {
     const stores = fresh();
     const { id, uuid } = storeUserWorkflow(stores.workflows, { graph: userGraph(5) });
     const first = catalogOf(stores);
-    const pinned = runWorkflow(first, id);
+    const pinned = first.get(id);
     stores.workflows.replaceGraph(uuid, userGraph(9), 0);
     expect(catalogOf(stores).get(id).graph["7"]?.inputs.steps).toBe(9);
     expect(pinned.graph["7"]?.inputs.steps).toBe(5);
-  });
-
-  it("resolves what a run takes, with the reference graph of a server workflow", () => {
-    const stores = fresh();
-    const { id } = storeUserWorkflow(stores.workflows);
-    const catalog = catalogOf(stores);
-    const run = runWorkflow(catalog, id);
-    expect(run).toEqual({ id, ...catalog.get(id) });
-    expect(run).not.toHaveProperty("reference");
-    expect(runWorkflow(catalog, "h3-sample")).toEqual({
-      id: "h3-sample",
-      ...catalog.get("h3-sample"),
-      reference: SERVER.referenceOf("h3-sample"),
-    });
-    expect(runWorkflow(catalog, "moss-fixture")).not.toHaveProperty("reference");
   });
 });

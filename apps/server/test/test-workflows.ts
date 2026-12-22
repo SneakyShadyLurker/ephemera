@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { apiGraphSchema, userWorkflowId, type WorkflowFields } from "@ephemera/core";
-import type { RunWorkflow } from "../src/comfyui/catalog.ts";
 import {
   BUNDLED_WORKFLOWS_DIR,
   createWorkflowRegistry,
-  type ServerWorkflows,
+  type RunWorkflow,
+  type WorkflowCatalog,
   type WorkflowId,
 } from "../src/comfyui/workflow.ts";
 import type { WorkflowStore } from "../src/persistence/store.ts";
@@ -26,7 +26,7 @@ export const publicWorkflowFiles = () =>
  * that needs a second workflow, a MOSS one or a one-picture one uses these,
  * never another bundled graph.
  */
-export function testWorkflows(defaultWorkflow?: WorkflowId): ServerWorkflows {
+export function testWorkflows(defaultWorkflow?: WorkflowId): WorkflowCatalog {
   return createWorkflowRegistry({
     files: [...publicWorkflowFiles(), ...readWorkflowFiles(FIXTURE_WORKFLOWS_DIR)],
     defaultWorkflow,
@@ -75,11 +75,5 @@ export function storeUserWorkflow(
 
 /** A server workflow as a route resolves it for a run (catalog.ts). */
 export function serverRun(id: WorkflowId = TEST_WORKFLOWS.defaultWorkflow): RunWorkflow {
-  const reference = TEST_WORKFLOWS.referenceOf(id);
-  return {
-    id,
-    ...TEST_WORKFLOWS.get(id),
-    blocked: [],
-    ...(reference === undefined ? {} : { reference }),
-  };
+  return TEST_WORKFLOWS.get(id);
 }

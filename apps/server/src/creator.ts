@@ -70,7 +70,7 @@ import {
   paint,
   userTurn,
 } from "./art.ts";
-import { type CatalogFor, runWorkflow } from "./comfyui/catalog.ts";
+import type { CatalogFor } from "./comfyui/catalog.ts";
 import { creatorRoom } from "./creator-budget.ts";
 import { toPortrait, toVisionImage } from "./images.ts";
 import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
@@ -1162,7 +1162,7 @@ export function createCreatorApi(deps: CreatorDeps) {
       const id = catalog.requested(c.req.valid("query").workflow, saved.comfyuiWorkflow);
       if (id === undefined) return invalidRequest(c);
       // A blocked workflow answers `missing` with its blocked classes, never refused.
-      const workflow = runWorkflow(catalog, id);
+      const workflow = catalog.get(id);
       const status: CreatorArtStatus =
         comfyuiBaseStatus(baseUrl, comfyui) ??
         artStatus(await comfyui.status({ baseUrl, workflow, signal: c.req.raw.signal }));

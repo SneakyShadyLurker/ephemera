@@ -1,12 +1,8 @@
 import { CREATOR_ART } from "@ephemera/core";
 import { describe, expect, it, vi } from "vitest";
 import type { UpstreamFetch } from "../src/catalog.ts";
-import {
-  type CleanupTiming,
-  createComfyui,
-  type GenerateInput,
-  type RecoveryTiming,
-} from "../src/comfyui/client.ts";
+import { createComfyui, type GenerateInput } from "../src/comfyui/client.ts";
+import type { CleanupTiming, RecoveryTiming } from "../src/comfyui/timing.ts";
 import { createLogger } from "../src/log.ts";
 import { type FakeComfyuiOptions, fakeComfyui, fakePng } from "./fake-comfyui.ts";
 import { serverRun } from "./test-workflows.ts";

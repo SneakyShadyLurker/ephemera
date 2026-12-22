@@ -2,7 +2,7 @@ import { CHAT_DATA_PARTS, type InspectedPrompt, inspectedPromptSchema } from "@e
 import sharp from "sharp";
 import { type AppDeps, createApp } from "../src/app.ts";
 import { PROXY_KEY_HEADER } from "../src/boundary.ts";
-import { loadWorkflowRegistry, type ServerWorkflows } from "../src/comfyui/workflow.ts";
+import { loadWorkflowRegistry, type WorkflowCatalog } from "../src/comfyui/workflow.ts";
 import type { AppConfig } from "../src/config.ts";
 import { BOUND_USER_HEADER, USER_HEADER, usernameSchema } from "../src/identity.ts";
 import { createLogger } from "../src/log.ts";
@@ -81,7 +81,7 @@ export const QUICK_COMFYUI = {
 } satisfies NonNullable<AppDeps["comfyuiTiming"]>;
 
 /** The bundled workflows with no variable set, as a server without either starts. */
-export const BUNDLED_WORKFLOWS: ServerWorkflows = loadWorkflowRegistry({});
+export const BUNDLED_WORKFLOWS: WorkflowCatalog = loadWorkflowRegistry({});
 
 /**
  * The app over an in-memory registry unless `deps` brings one, the bundled

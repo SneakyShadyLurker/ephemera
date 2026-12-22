@@ -157,7 +157,7 @@ describe("POST /api/scene", () => {
     "limits MOSS edits to supported private Subject scenes (%s)",
     async (path) => {
       const base = TEST_WORKFLOWS.get("moss-fixture").graph;
-      const original = TEST_WORKFLOWS.referenceOf("h3-sample");
+      const original = TEST_WORKFLOWS.get("h3-sample").reference;
       if (!original) throw new Error("Missing test companion");
       const graph = structuredClone(original.graph);
       graph["2"] = base["2"] ?? { class_type: "CLIPLoader", inputs: {} };

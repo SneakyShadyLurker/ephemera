@@ -1,36 +1,55 @@
-import { CREATOR_ART, type NodeMetaMap } from "@ephemera/core";
+import { CREATOR_ART } from "@ephemera/core";
 import { z } from "zod";
-import type { Logger } from "../log.ts";
-import type { RunWorkflow } from "./catalog.ts";
-import type { CleanupTiming, RecoveryTiming, Unresolved, WorkerLimits } from "./client.ts";
-import { canDetectFace } from "./face.ts";
-import {
-  type ComfyTransport,
-  ComfyuiError,
-  discard,
-  isTransientStatus,
-  MAX_SMALL_BYTES,
-  missing,
-  ok,
-  portraitShaped,
-  privateGraph,
-  readJson,
-  STATUS_TIMEOUT_MS,
-  sleep,
-} from "./shared.ts";
-import type { Workflow } from "./workflow.ts";
+import { readBounded, within } from "../lifetime.ts";
+import { ComfyuiError } from "./failure.ts";
+import { portraitShaped } from "./portrait-shape.ts";
+import type { ComfyuiProgress } from "./progress.ts";
+import { type CleanupTiming, type RecoveryTiming, STATUS_TIMEOUT_MS } from "./timing.ts";
+import { answer, bodyOf, type ComfyHost, discard, ok, retried, sleep } from "./transport.ts";
 
 /*
- * The private worker's lease protocol (PRINCIPLES.md 1): whether the
- * reference graph can run, the reference image as an in-memory job input,
- * the lease-scoped status, the memory outputs with the lease renewed while
- * they are read, and the release that removes the job with its inputs and
- * outputs. The client (client.ts) admits the lease and submits under it; it
- * lends its transport, its inventory read and its timing through the host.
+ * Atelier's private worker (PRINCIPLES.md 1): the handshake that tells it
+ * from a plain ComfyUI, and one job's lease: its place in the worker's
+ * waiting list, its reference image as an in-memory input, its status, its
+ * pictures with the lease renewed while they are read, and the release that
+ * removes the job with its inputs and outputs. Native history is never asked for.
  */
 
 const OUTPUT_TIMEOUT_MS = 60_000;
-export const jobStatusSchema = z.strictObject({
+/** Pictures of one batch read at once. */
+const DOWNLOADS_AT_ONCE = 4;
+
+const workerSchema = z.object({
+  protocol: z.literal(2),
+  ready: z.boolean(),
+  capabilities: z.object({
+    job_status: z.literal(true),
+    image_outputs: z.literal(true),
+    preview_control: z.literal(true),
+    lease_renewal: z.literal(true),
+    job_admission: z.literal(true),
+    execution_budget: z.literal(true),
+    residency_tracking: z.literal(true),
+  }),
+  worker_build: z.string().regex(/^[a-f0-9]{64}$/),
+  allowed_nodes: z.array(z.string().min(1)),
+  limits: z.object({
+    max_jobs: z.int().positive(),
+    max_payload_bytes: z.int().positive(),
+    max_image_bytes: z.int().positive(),
+    max_images: z.int().positive(),
+    pre_submit_seconds: z.int().positive(),
+    terminal_idle_seconds: z.int().positive(),
+    terminal_max_seconds: z.int().positive(),
+    max_execution_seconds: z.int().positive(),
+  }),
+});
+export type PrivateWorker = z.infer<typeof workerSchema>;
+
+const leaseSchema = z.object({ protocol: z.literal(2), ready: z.literal(true) });
+const busySchema = z.strictObject({ error: z.literal("worker_busy") });
+const renewedSchema = z.strictObject({ ok: z.literal(true) });
+const statusSchema = z.strictObject({
   state: z.enum(["leased", "queued", "running", "completed", "failed", "released"]),
   outputs: z
     .array(
@@ -42,241 +61,210 @@ export const jobStatusSchema = z.strictObject({
     )
     .max(CREATOR_ART.count),
 });
+type LeaseStatus = z.infer<typeof statusSchema>;
 
-/** What the client lends the lease protocol, the retirement's retry and report included. */
-interface LeaseHost extends ComfyTransport {
-  timing: CleanupTiming;
-  recoveryTiming: RecoveryTiming;
-  /** Where a reference graph that cannot run is reported, by reason only. */
-  log: Logger | undefined;
-  /** The instance's node meta, from an `/object_info` read simultaneous callers share. */
-  inventory: (baseUrl: string, signal: AbortSignal) => Promise<NodeMetaMap>;
-  /** One cleanup request with its tries (retirement.ts); false when all failed. */
-  retried: (request: (signal: AbortSignal) => Promise<void>) => Promise<boolean>;
-  /** Reports a cleanup that ended unresolved (retirement.ts). */
-  unresolved: (reason: Unresolved) => void;
-}
+/** A lease the worker no longer has is a run it ended. */
+const GONE = { 404: "execution" } as const;
 
-export function createLease(host: LeaseHost) {
-  const { timing, recoveryTiming, call, send, inventory, retried, unresolved } = host;
-
-  /**
-   * The workflow's reference graph when the private worker has every node
-   * class and model it needs, read from one `/object_info` answer and the
-   * submission allowlist; otherwise the text graph runs. Logs name reasons only.
-   */
-  async function usableReference(
-    baseUrl: string,
-    workflow: RunWorkflow,
-    signal: AbortSignal,
-    allowedNodes: string[] | undefined,
-    detectFace: boolean,
-  ): Promise<Workflow | undefined> {
-    const { reference } = workflow;
-    if (reference === undefined) return undefined;
-    const meta = await inventory(baseUrl, signal);
-    if (detectFace && (allowedNodes === undefined || !canDetectFace(meta, allowedNodes)))
-      return undefined;
-    const { missingNodes, missingModels } = missing(
-      { ...reference, graph: privateGraph(reference.graph, "readiness") },
-      meta,
-      allowedNodes,
-    );
-    if (missingNodes.length === 0 && missingModels.length === 0) return reference;
-    // Only the render pass knows whether the scene actually falls back to text.
-    if (detectFace) return undefined;
-    host.log?.warn({
-      event: "comfyui.reference",
-      referenceGraph: false,
-      errorClass: missingNodes.length > 0 ? "missing_nodes" : "missing_models",
-    });
+/**
+ * The private worker at an address, or undefined for a plain ComfyUI: only a
+ * missing private endpoint selects native mode, and an invalid handshake or a
+ * worker that would not run for `executionSeconds` fails closed. The worker
+ * may still be starting (`ready`).
+ */
+export async function privateWorker(
+  host: ComfyHost,
+  executionSeconds: number,
+  signal: AbortSignal,
+): Promise<PrivateWorker | undefined> {
+  const response = await host.call("/atelier/v1/privacy", signal);
+  if (response.status === 404) {
+    await discard(response);
     return undefined;
   }
+  const worker = await answer(response, workerSchema, signal, { invalid: "not_ready" });
+  if (!(executionSeconds > 0 && executionSeconds <= worker.limits.max_execution_seconds))
+    throw new ComfyuiError("not_ready");
+  return worker;
+}
 
-  /**
-   * Puts the image into the leased job as an in-memory input, under a fresh
-   * asset id; the lease's release removes it with the job. Answers the
-   * reference the graph's image input names.
-   */
-  async function upload(
-    baseUrl: string,
-    lease: string,
-    image: Uint8Array<ArrayBuffer>,
-    signal: AbortSignal,
-  ) {
+/** A busy worker's waiting-list place, 1 being next; anything but a positive safe integer is unknown. */
+function queuePosition(header: string | null): number | undefined {
+  const place = /^\d+$/.test(header?.trim() ?? "") ? Number(header) : 0;
+  return Number.isSafeInteger(place) && place > 0 ? place : undefined;
+}
+
+/** A busy worker's Retry-After in milliseconds: numeric seconds only, else one; at most five. */
+function busyWait(header: string | null): number {
+  const seconds = /^\d+(\.\d+)?$/.test(header?.trim() ?? "") ? Number(header) : 1;
+  return Math.min(5_000, seconds * 1_000);
+}
+
+/** One job's lease on `worker`, under an id of the caller's choosing. */
+export function createLease(
+  host: ComfyHost,
+  id: string,
+  worker: PrivateWorker,
+  deps: {
+    executionSeconds: number;
+    recovery: RecoveryTiming;
+    cleanup: CleanupTiming;
+  },
+) {
+  const { recovery } = deps;
+  const { limits } = worker;
+  const path = `/atelier/v1/jobs/${id}`;
+  /** The largest picture the worker and Ephemera both take. */
+  const maxImageBytes = Math.min(CREATOR_ART.imageBytes, limits.max_image_bytes);
+  let mayExist = false;
+
+  /** Asks for the lease, waiting its turn while the worker is busy; each new place is said once. */
+  async function* admit(signal: AbortSignal): AsyncGenerator<ComfyuiProgress, void, undefined> {
+    const admission = within(signal, recovery.admissionMs);
+    /** The POST without an answer yet; none while a busy worker's wait runs. */
+    let attempt: AbortSignal | undefined;
+    let said: { position: number | undefined } | undefined;
+    try {
+      for (;;) {
+        admission.throwIfAborted();
+        attempt = within(admission, recovery.acknowledgementMs);
+        // An unanswered POST might have created a lease. Only definite busy permits another POST.
+        mayExist = true;
+        const response = await host.call(path, attempt, {
+          method: "POST",
+          body: JSON.stringify({
+            previews: false,
+            imageOutputs: true,
+            executionTimeoutSeconds: deps.executionSeconds,
+          }),
+        });
+        if (response.status === 409) mayExist = false;
+        if (response.status !== 429) {
+          await answer(response, leaseSchema, attempt, { invalid: "not_ready" });
+          return;
+        }
+        await bodyOf(response, busySchema, attempt, { invalid: "not_ready" });
+        mayExist = false;
+        attempt = undefined;
+        const position = queuePosition(response.headers.get("Atelier-Queue-Position"));
+        if (said === undefined || said.position !== position)
+          yield {
+            type: "progress",
+            phase: "busy",
+            value: 0,
+            max: 1,
+            ...(position === undefined ? {} : { position }),
+          };
+        said = { position };
+        const wait = busyWait(response.headers.get("Retry-After"));
+        await sleep(Math.max(recovery.admissionRetryMinMs, wait), admission);
+      }
+    } catch (error) {
+      // A previous busy reply says nothing about a new POST whose answer never arrived.
+      if (!signal.aborted && (admission.aborted || attempt?.aborted))
+        throw new ComfyuiError("not_ready", said && !attempt ? "comfyui_busy" : "timeout");
+      throw error;
+    }
+  }
+
+  /** Puts the image into the job as an in-memory input, under a fresh asset id; answers its name in the graph. */
+  async function upload(image: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<string> {
     const asset = crypto.randomUUID();
     try {
-      const path = `/atelier/v1/jobs/${lease}/inputs/${asset}`;
-      await discard(await ok(await call(baseUrl, path, signal, { method: "PUT", bytes: image })));
+      await host.send(`${path}/inputs/${asset}`, signal, { method: "PUT", body: image });
     } catch (error) {
       if (signal.aborted) throw error;
       throw new ComfyuiError("upload");
     }
-    return `${lease}:${asset}`;
+    return `${id}:${asset}`;
   }
 
-  /** Sanitized, lease-scoped authority. Native history is never requested in private mode. */
-  async function jobStatus(baseUrl: string, lease: string, signal: AbortSignal) {
-    signal = AbortSignal.any([signal, AbortSignal.timeout(STATUS_TIMEOUT_MS)]);
-    const response = await call(baseUrl, `/atelier/v1/jobs/${lease}`, signal);
-    if (response.status === 404) {
-      await discard(response);
-      throw new ComfyuiError("execution");
-    }
-    const parsed = jobStatusSchema.safeParse(
-      await readJson(await ok(response), MAX_SMALL_BYTES, signal),
-    );
-    if (!parsed.success) throw new ComfyuiError("invalid_response");
-    if (parsed.data.state === "failed" || parsed.data.state === "released")
-      throw new ComfyuiError("execution");
-    return parsed.data;
-  }
-
-  /** Download only this completed lease's ordered assets, each bounded before and during reading. */
-  /** Runs an attempt up to 3 times on network or transient-status failures within `timeoutMs` each. */
-  async function retryTransient<T>(
-    signal: AbortSignal,
-    timeoutMs: number,
-    run: (attemptSignal: AbortSignal, markTransient: (status: number) => void) => Promise<T>,
-  ): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
-      signal.throwIfAborted();
-      const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-      let transient = false;
-      try {
-        return await run(attemptSignal, (status) => {
-          transient = isTransientStatus(status);
-        });
-      } catch (error) {
-        if (signal.aborted || (error instanceof ComfyuiError && !transient) || attempt === 2)
-          throw error;
-        await sleep(timing.retryMs, signal);
-      }
-    }
-  }
-
-  /** Streams one leased output PNG with exact-size allocation and bounded retries. */
-  async function download(
-    baseUrl: string,
-    lease: string,
-    output: z.infer<typeof jobStatusSchema>["outputs"][number],
-    signal: AbortSignal,
-  ) {
-    return retryTransient(signal, OUTPUT_TIMEOUT_MS, async (attemptSignal, markTransient) => {
-      const response = await call(
-        baseUrl,
-        `/atelier/v1/jobs/${lease}/outputs/${output.id}`,
-        attemptSignal,
-      );
-      markTransient(response.status);
-      await ok(response);
-      if (
-        response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "image/png" ||
-        response.body === null
-      ) {
-        await discard(response);
-        throw new ComfyuiError("invalid_output");
-      }
-      const png = new Uint8Array(output.bytes);
-      const reader = response.body.getReader();
-      const cancel = () => {
-        void reader.cancel().catch(() => {});
-      };
-      attemptSignal.addEventListener("abort", cancel, { once: true });
-      if (attemptSignal.aborted) cancel();
-      let offset = 0;
-      try {
-        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-          attemptSignal.throwIfAborted();
-          if (offset + chunk.value.byteLength > png.byteLength) throw new ComfyuiError("oversized");
-          png.set(chunk.value, offset);
-          offset += chunk.value.byteLength;
-        }
-        attemptSignal.throwIfAborted();
-      } finally {
-        attemptSignal.removeEventListener("abort", cancel);
-        await reader.cancel().catch(() => {});
-      }
-      if (offset !== png.byteLength || !(await portraitShaped(png)))
-        throw new ComfyuiError("invalid_output");
-      return png;
+  /** The job's state, the only word on its completion; a job that ended without pictures throws. */
+  async function status(count: number, signal: AbortSignal): Promise<LeaseStatus> {
+    const bounded = within(signal, STATUS_TIMEOUT_MS);
+    const { state, outputs } = await answer(await host.call(path, bounded), statusSchema, bounded, {
+      failures: GONE,
     });
+    if (state === "failed" || state === "released") throw new ComfyuiError("execution");
+    if (
+      state === "completed" &&
+      (outputs.length !== count ||
+        new Set(outputs.map((image) => image.id)).size !== count ||
+        outputs.some((image) => image.bytes > maxImageBytes) ||
+        outputs.reduce((total, image) => total + image.bytes, 0) > CREATOR_ART.batchBytes)
+    )
+      throw new ComfyuiError("invalid_output");
+    return { state, outputs };
   }
+
+  const retry = { timeoutMs: OUTPUT_TIMEOUT_MS, pauseMs: deps.cleanup.retryMs };
+
+  const download = (output: LeaseStatus["outputs"][number], signal: AbortSignal) =>
+    retried(
+      async (attempt) => {
+        const response = await ok(await host.call(`${path}/outputs/${output.id}`, attempt), GONE);
+        const type = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+        if (type !== "image/png" || response.body === null) {
+          await discard(response);
+          throw new ComfyuiError("invalid_output");
+        }
+        const png = await readBounded(response.body, output.bytes, attempt);
+        attempt.throwIfAborted();
+        if (png === undefined) throw new ComfyuiError("oversized");
+        if (png.byteLength !== output.bytes || !(await portraitShaped(png)))
+          throw new ComfyuiError("invalid_output");
+        return png;
+      },
+      { ...retry, signal },
+    );
 
   /** Renewal never creates a lease. A missing lease is terminal, not a reason to retry. */
-  async function renew(baseUrl: string, lease: string, signal: AbortSignal) {
-    return retryTransient(
-      signal,
-      recoveryTiming.renewalTimeoutMs,
-      async (attemptSignal, markTransient) => {
-        const response = await call(baseUrl, `/atelier/v1/jobs/${lease}/renew`, attemptSignal, {
-          method: "POST",
-        });
-        markTransient(response.status);
-        if (response.status === 404) {
-          await discard(response);
-          throw new ComfyuiError("execution");
-        }
-        const answer = z
-          .strictObject({ ok: z.literal(true) })
-          .safeParse(await readJson(await ok(response), MAX_SMALL_BYTES, attemptSignal));
-        if (!answer.success) throw new ComfyuiError("invalid_response");
+  const renew = (signal: AbortSignal) =>
+    retried(
+      async (attempt) => {
+        const response = await host.call(`${path}/renew`, attempt, { method: "POST" });
+        await answer(response, renewedSchema, attempt, { failures: GONE });
       },
+      { ...retry, timeoutMs: recovery.renewalTimeoutMs, signal },
     );
-  }
 
-  /** Owns all output work, including renewal, until every reader/request has stopped. */
+  /**
+   * A completed job's pictures in batch order. `unfinishedAt` is when the job
+   * was last known to run, so its age is never taken as less than it is: a
+   * renewal goes out whenever the lease was left alone for `renewalMs` or half
+   * the worker's idle grace, and reading ends at the terminal bound. Owns all
+   * of this work until every request has stopped.
+   */
   async function retrieve(
-    baseUrl: string,
-    lease: string,
-    outputs: z.infer<typeof jobStatusSchema>["outputs"],
+    outputs: LeaseStatus["outputs"],
+    unfinishedAt: number,
     signal: AbortSignal,
-    earliestCompletion: number,
-    limits: WorkerLimits | undefined,
-  ) {
-    if (limits === undefined) throw new ComfyuiError("not_ready");
-    const budget =
-      Math.min(recoveryTiming.terminalLimitMs, limits.terminal_max_seconds * 1_000) -
-      (performance.now() - earliestCompletion);
+  ): Promise<Uint8Array[]> {
+    const age = performance.now() - unfinishedAt;
+    const budget = Math.min(recovery.terminalLimitMs, limits.terminal_max_seconds * 1_000) - age;
     if (budget <= 0) throw new ComfyuiError("execution");
     const owned = new AbortController();
-    const retrievalSignal = AbortSignal.any([
-      signal,
-      owned.signal,
-      AbortSignal.timeout(Math.ceil(budget)),
-    ]);
-    let renewal: Promise<void> | undefined;
+    const reading = AbortSignal.any([within(signal, Math.ceil(budget)), owned.signal]);
+    const interval = Math.min(recovery.renewalMs, limits.terminal_idle_seconds * 500);
+    const renewal = (async () => {
+      for (let due = Math.max(0, interval - age); ; due = interval) {
+        await sleep(due, reading);
+        await renew(reading);
+      }
+    })().catch((error: unknown) => owned.abort(error));
+    const pngs: Uint8Array[] = new Array(outputs.length);
+    const queue = outputs.entries();
+    const readNext = async () => {
+      for (const [index, output] of queue) pngs[index] = await download(output, reading);
+    };
     try {
-      await renew(baseUrl, lease, retrievalSignal);
-      renewal = (async () => {
-        for (;;) {
-          await sleep(
-            Math.min(recoveryTiming.renewalMs, limits.terminal_idle_seconds * 500),
-            retrievalSignal,
-          );
-          await renew(baseUrl, lease, retrievalSignal);
-        }
-      })().catch((error: unknown) => {
-        if (!retrievalSignal.aborted) owned.abort(error);
-      });
-      const pngs: Uint8Array[] = new Array(outputs.length);
-      let cursor = 0;
-      const workers = Array.from({ length: Math.min(4, outputs.length) }, async () => {
-        try {
-          for (;;) {
-            retrievalSignal.throwIfAborted();
-            const index = cursor++;
-            const output = outputs[index];
-            if (output === undefined) return;
-            pngs[index] = await download(baseUrl, lease, output, retrievalSignal);
-          }
-        } catch (error) {
-          owned.abort(error);
-          throw error;
-        }
-      });
-      await Promise.allSettled(workers);
-      retrievalSignal.throwIfAborted();
+      // The first failure, a renewal's included, ends its siblings.
+      await Promise.all(
+        Array.from({ length: DOWNLOADS_AT_ONCE }, () =>
+          readNext().catch((error: unknown) => owned.abort(error)),
+        ),
+      );
+      reading.throwIfAborted();
       return pngs;
     } finally {
       owned.abort();
@@ -284,17 +272,18 @@ export function createLease(host: LeaseHost) {
     }
   }
 
-  /**
-   * Releases a lease, which removes or interrupts its job without waiting
-   * for ownership silence or its execution budget. An unconfirmed release
-   * is tried again and an exhausted retry is logged.
-   */
-  async function release(baseUrl: string, id: string) {
-    const released = await retried((signal) =>
-      send(baseUrl, `/atelier/v1/jobs/${id}`, signal, { method: "DELETE" }),
-    );
-    if (!released) unresolved("lease_release");
-  }
-
-  return { usableReference, upload, jobStatus, retrieve, release };
+  return {
+    maxImageBytes,
+    /** Whether the worker may hold the lease, so it must be released. */
+    get mayExist() {
+      return mayExist;
+    },
+    admit,
+    upload,
+    status,
+    retrieve,
+    /** Removes or interrupts the job at once; an unconfirmed release is tried again, then reported. */
+    release: (signal: AbortSignal) => host.send(path, signal, { method: "DELETE" }),
+  };
 }
+export type Lease = ReturnType<typeof createLease>;

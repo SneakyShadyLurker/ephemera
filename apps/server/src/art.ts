@@ -22,9 +22,9 @@ import {
 } from "@ephemera/core";
 import { generateText, type ModelMessage } from "ai";
 import type { Catalog } from "./catalog.ts";
-import { type RunWorkflow, runWorkflow, type WorkflowCatalog } from "./comfyui/catalog.ts";
-import { type Comfyui, ComfyuiError, type ComfyuiStatus } from "./comfyui/client.ts";
-import type { WorkflowId } from "./comfyui/workflow.ts";
+import type { Comfyui, ComfyuiStatus } from "./comfyui/client.ts";
+import { ComfyuiError } from "./comfyui/failure.ts";
+import type { RunWorkflow, WorkflowCatalog, WorkflowId } from "./comfyui/workflow.ts";
 import { creatorRoom } from "./creator-budget.ts";
 import { toSceneReference, toVisionImage } from "./images.ts";
 import { timedOut } from "./lifetime.ts";
@@ -172,7 +172,7 @@ export function admittedWorkflow(
 ): RunWorkflow | undefined {
   const id = catalog.requested(named, saved);
   if (id === undefined) return undefined;
-  const workflow = runWorkflow(catalog, id);
+  const workflow = catalog.get(id);
   return workflow.blocked.length > 0 ? undefined : workflow;
 }
 
