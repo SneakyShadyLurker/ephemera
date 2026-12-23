@@ -5,6 +5,7 @@ import { callAccountingSchema, callUsageSchema } from "../usage.ts";
 
 export { type CallUsage, callUsageSchema } from "../usage.ts";
 
+import { CARD_LIMITS } from "../card/limits.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
 import {
   CAST_ANCHOR_FIELDS,
@@ -32,6 +33,20 @@ export const castUpdateRequestSchema = z.strictObject({
   reasoning,
   /** Seeding reads the opening alone; an update reads the turns since the last good snapshot. */
   mode: z.enum(["seed", "update"]),
+  /**
+   * Seeding on a card's greeting: its place in `[firstMessage,
+   * ...alternateGreetings]` and the revision of the sheet the chat holds.
+   * While the turn shows that greeting as the card writes it and that sheet
+   * is the stored and current one, the answer is the card's stored opening,
+   * read once from the card alone (`opening.ts`). Absent when the owner
+   * corrected the cast, which only a call of this chat's own reads.
+   */
+  greeting: z
+    .strictObject({
+      at: z.number().int().min(0).max(CARD_LIMITS.alternateGreetings),
+      sheetRevision: z.number().int().min(0),
+    })
+    .exactOptional(),
   /** The fingerprint of the sheet this chat seeded from, null without one; decides canon. */
   sheetFingerprint: fingerprint.nullable(),
   register: castRegisterSchema,
@@ -82,6 +97,8 @@ export const castSheetRequestSchema = z.strictObject({
   reasoning,
   /** Regenerate even when current (the sheet's button). */
   force: z.boolean().exactOptional(),
+  /** Once the sheet is current, read the card's first greeting over it too, for the chats to come. */
+  opening: z.boolean().exactOptional(),
 });
 export type CastSheetRequest = z.infer<typeof castSheetRequestSchema>;
 

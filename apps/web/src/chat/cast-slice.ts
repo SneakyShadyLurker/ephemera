@@ -21,7 +21,7 @@ import {
   castKey,
   clampCastCorrection,
   emptyCastState,
-  fillMemoryCastEntries,
+  fillCastEntries,
   memoryCastContext,
   memoryCastEntries,
   memoryIsOn,
@@ -108,7 +108,9 @@ export interface ChatCast {
     entries: CastSheetEntry[];
   } | null;
   /** The sheet this chat acknowledged, laid over every base; null without one. */
-  sheet: { fingerprint: string; entries: CastSheetEntry[] } | null;
+  sheet: { fingerprint: string; revision: number; entries: CastSheetEntry[] } | null;
+  /** The persona's name, which the sheet's `{{user}}` reads as; null when none is chosen or known. */
+  player: string | null;
   /** `waiting`: no usable cast model yet (none, or no known window), so nothing was asked. */
   sheetStatus: "idle" | "waiting" | "loading" | "failed";
   /** By reply id, greetings included. */
@@ -131,6 +133,7 @@ export const EMPTY_CAST: ChatCast = {
   frequency: "every",
   memory: null,
   sheet: null,
+  player: null,
   sheetStatus: "idle",
   snapshots: {},
   corrections: {},
@@ -256,6 +259,22 @@ export function castBehindAt(state: CastView, index: number): boolean {
     .some((message) => isAssistant(message) && shownReply(message).text !== "");
 }
 
+/**
+ * The card's greeting a reply shows, over the sheet the chat holds: what the
+ * server answers with the card's stored reading. Nothing for the memory's
+ * opening, or once the owner corrected the cast, which only a call of this
+ * chat's own reads.
+ */
+function cardGreetingOf(
+  reply: { greetingKey?: string },
+  { sheet, corrections }: Pick<ChatCast, "sheet" | "corrections">,
+): Pick<CastUpdateRequest, "greeting"> {
+  const at = /^card:(\d+)$/.exec(reply.greetingKey ?? "")?.[1];
+  return at === undefined || sheet === null || Object.keys(corrections).length > 0
+    ? {}
+    : { greeting: { at: Number(at), sheetRevision: sheet.revision } };
+}
+
 const EMPTY_REGISTER: CastRegister = { entries: [] };
 
 /** The register the newest snapshot before `index` holds; empty without one. */
@@ -369,6 +388,12 @@ function clearedFields(
   );
 }
 
+/** The acknowledged sheet with the persona's name where the card writes `{{user}}`. */
+const namedSheet = ({ sheet, player }: ChatCast): ChatCast["sheet"] =>
+  sheet === null
+    ? null
+    : { ...sheet, entries: fillCastEntries(sheet.entries, player ?? NO_PERSONA_NAME) };
+
 /** The sheet over the base at `index`, with no correction. */
 function sheetedAt(
   state: CastView,
@@ -376,7 +401,8 @@ function sheetedAt(
   recovering: CastRegister = EMPTY_REGISTER,
 ): CastRegister {
   const base = baseBefore(state, index);
-  const { sheet, memory } = state.cast;
+  const { memory } = state.cast;
+  const sheet = namedSheet(state.cast);
   const message = state.messages[baseIndex(state, index)];
   const seedOnly = new Set(
     isAssistant(message) ? state.cast.snapshots[shownReply(message).id]?.seedOnly : [],
@@ -403,7 +429,7 @@ function sheetedAt(
     memory === null
       ? card
       : withSheet(
-          { entries: fillMemoryCastEntries(memory.entries, memory.player ?? NO_PERSONA_NAME) },
+          { entries: fillCastEntries(memory.entries, memory.player ?? NO_PERSONA_NAME) },
           card,
           { fillOnly: true, player: memory.player ?? NO_PERSONA_NAME },
         );
@@ -1039,6 +1065,7 @@ export function createCastSlice(
       model,
       ...(reasoning === null ? {} : { reasoning }),
       mode: kind,
+      ...(kind === "seed" && turns.length === 1 ? cardGreetingOf(reply, state.cast) : {}),
       sheetFingerprint: state.cast.sheet?.fingerprint ?? null,
       register: withoutRemoved(progress.chain, removedIds(corrections)),
       turns: [],
@@ -1291,13 +1318,19 @@ export function createCastSlice(
     }
   };
 
-  /** A seed call over the greeting, while it is the newest reply, has no snapshot and a sheet landed. */
+  /**
+   * A seed call over the greeting, while it is the newest complete reply, has
+   * no snapshot and a sheet landed. Once a message was sent, only for a card's
+   * greeting, which has a stored reading; any other is read with the reply.
+   */
   const seedGreeting = () => {
     if (paused()) return;
     const { messages, cast } = get();
-    const newest = messages.findLast(isAssistant);
+    const newest = newestKeeperTarget(messages);
     if (newest === undefined || !newest.greeting || (cast.sheet === null && cast.memory === null))
       return;
+    const sent = messages.at(-1) !== newest;
+    if (sent && cardGreetingOf(shownReply(newest), cast).greeting === undefined) return;
     if (deps?.memory !== undefined && (sheetLoading !== undefined || memoryLoading !== undefined))
       return;
     if (cast.activeCall !== null) {
@@ -1371,6 +1404,7 @@ export function createCastSlice(
         ? null
         : {
             fingerprint: outcome.sheet.fingerprint,
+            revision: outcome.sheet.revision,
             entries: bindSheetIds(outcome.sheet.entries, [...identities.values()]),
           };
     const prior = get().cast.sheet;
@@ -1384,11 +1418,12 @@ export function createCastSlice(
       });
     if (changed && continuation?.multibatch) handoffContext(install);
     else install();
-    if (changed && sheet !== null) {
+    const named = namedSheet(get().cast);
+    if (changed && named !== null) {
       const register = sheetedAt(get(), get().messages.length);
       // withSheet copies exactly the entries it claims, retaining their chat ids.
       affirm(
-        withSheet(sheet, register).entries.filter((entry, at) => entry !== register.entries[at]),
+        withSheet(named, register).entries.filter((entry, at) => entry !== register.entries[at]),
       );
     }
     host.changed();
@@ -1403,6 +1438,10 @@ export function createCastSlice(
   function follow(retryMemory = true): boolean {
     started = true;
     if (paused() || deps === undefined) return false;
+    if (get().cast.player !== playerNow()) {
+      patchCast({ player: playerNow() });
+      host.changed();
+    }
     const overlay = get().cast.memory;
     if (overlay !== null && overlay.player !== playerNow())
       replaceSeedOverlay({ ...overlay, player: playerNow() });

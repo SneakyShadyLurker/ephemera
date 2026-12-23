@@ -5,7 +5,7 @@
 
 import {
   type CastChanges,
-  type CastSheetAnswer,
+  type castSheetAnswerSchema,
   KEEPER_OPENING,
   SENT_EFFORTS,
   SHEET_OPENING,
@@ -195,7 +195,7 @@ export const FAKE_SHEET_ANSWER = {
       anchor: { age: "29", eyes: "grey, hooded" },
     },
   ],
-} as const satisfies CastSheetAnswer;
+} as const satisfies z.input<typeof castSheetAnswerSchema>;
 
 /** The cast call a completion request is, by its instructions' opening, or null. */
 function castCall(body: unknown): string | null {

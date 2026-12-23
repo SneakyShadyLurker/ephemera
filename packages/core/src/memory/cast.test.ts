@@ -2,12 +2,7 @@ import { describe, expect, it } from "vitest";
 import { withKnownIdentities, withSheet } from "../cast/apply.ts";
 import { emptyCastAnchor, emptyCastState } from "../cast/register.ts";
 import { unnamedAnswer } from "./answer.ts";
-import {
-  fillMemoryCastEntries,
-  fitMemoryCast,
-  memoryCastEntries,
-  readMemoryCastLine,
-} from "./cast.ts";
+import { fillCastEntries, fitMemoryCast, memoryCastEntries, readMemoryCastLine } from "./cast.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import {
   applyMemoryAnswer,
@@ -186,9 +181,7 @@ describe("notebook cast", () => {
       "Met {{user}}",
     );
     const entries = memoryCastEntries(unnamed.notebook.cast.add, () => "chat-id");
-    expect(fillMemoryCastEntries(entries, 'Rae "R" Fox')[0]?.anchor.relationship).toBe(
-      'Met Rae "R" Fox',
-    );
+    expect(fillCastEntries(entries, 'Rae "R" Fox')[0]?.anchor.relationship).toBe('Met Rae "R" Fox');
     expect(entries[0]?.anchor.relationship).toBe("Met {{user}}");
   });
 
@@ -219,6 +212,12 @@ describe("notebook cast", () => {
     expect(withSheet(memory, register, { fillOnly: true })).toEqual(register);
     expect(withSheet(memory, { entries: [] }, { player: "Ilse Brandt" }).entries).toEqual([]);
     expect(withSheet(memory, { entries: [] }).entries[0]?.role).toBe("minor");
+  });
+
+  it("says nothing of what the player knows: a line holds the whole record, learned or not", () => {
+    const [entry] = memoryCastEntries([line], () => "memory");
+    expect(entry).not.toHaveProperty("known");
+    expect(entry).not.toHaveProperty("met");
   });
 
   it("never evicts known entries at capacity, with deterministic seed admission", () => {

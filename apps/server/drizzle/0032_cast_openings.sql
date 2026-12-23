@@ -1,0 +1,1 @@
+ALTER TABLE `cast_sheets` ADD `openings` text DEFAULT '{}' NOT NULL;

@@ -908,3 +908,292 @@ describe("cast sheets", () => {
     expect(calls()).toBe(1);
   });
 });
+
+describe("how a card's greeting opens", () => {
+  const GREETING = "{{char}} waves {{user}} over. The bar is empty.";
+  const ALTERNATE = "Rain. {{char}} locks the door behind {{user}}.";
+  const shown = (text: string, player = "User") =>
+    text.replaceAll("{{char}}", card.name).replaceAll("{{user}}", player);
+  const read = (waving = "waves {{user}} over"): FakeTurn =>
+    answer({
+      cast: {
+        "Maren Holt": {
+          state: { present: true, activity: "waving {{user}} over" },
+          introduce: { evidence: waving },
+        },
+      },
+      absent: [],
+    });
+
+  /** A card with greetings and its sheet read; each seed after that is counted on its own. */
+  async function opened(turns: FakeTurn[] = [], change: Partial<CharacterCard> = {}) {
+    const made = setup([answer(FAKE_SHEET_ANSWER), ...turns]);
+    const characterId = made.stores.characters.create({
+      ...card,
+      firstMessage: GREETING,
+      alternateGreetings: [ALTERNATE],
+      ...change,
+    });
+    const { sheet } = castSheetResponseSchema.parse(
+      await (await postSheet(made.app, characterId)).json(),
+    );
+    const before = made.calls();
+    const seed = async (extra: Record<string, unknown> = {}) => {
+      const response = await postUpdate(
+        made.app,
+        update(characterId, {
+          mode: "seed",
+          greeting: { at: 0, sheetRevision: made.stores.castSheets.get(characterId)?.revision },
+          sheetFingerprint: sheet?.fingerprint ?? null,
+          turns: [{ role: "assistant", content: shown(GREETING) }],
+          ...extra,
+        }),
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    return { ...made, characterId, sheet, seed, seeds: () => made.calls() - before };
+  }
+
+  it("is read once from the card alone, then answers every chat and persona without a call", async () => {
+    const { stores, seed, seeds, upstream, lines } = await opened([read()]);
+    const first = castUpdateResponseSchema.parse(await seed());
+    expect(first.changes.cast["Maren Holt"]?.state?.activity).toBe("waving User over");
+    expect(first.accounting?.calls).toHaveLength(1);
+    // What the chat holds is no part of it: neither the register nor the persona goes out.
+    const { user } = sent(upstream, 1);
+    expect(user).toContain(shown(GREETING, "{{user}}"));
+    expect(user).toContain("The player is {{user}}: never an entry.");
+    expect(user).not.toContain("Guest 0");
+
+    const personaId = randomUUID();
+    stores.personas.create({ name: "Rae Fox", description: "A sailor." }, personaId);
+    const again = castUpdateResponseSchema.parse(
+      await seed({
+        personaId,
+        turns: [{ role: "assistant", content: shown(GREETING, "Rae Fox") }],
+      }),
+    );
+    expect(again.changes.cast["Maren Holt"]).toEqual({
+      state: { present: true, activity: "waving Rae Fox over" },
+      introduce: { evidence: "waves Rae Fox over" },
+    });
+    expect(again).toMatchObject({ usage: {}, accounting: { calls: [], truncated: false } });
+    expect(seeds()).toBe(1);
+    noCanary(lines);
+  });
+
+  it("is read by concurrent chats together, and kept when they all left", async () => {
+    const gate = Promise.withResolvers<void>();
+    let held = false;
+    const made = setup([answer(FAKE_SHEET_ANSWER), read()], {
+      before: () => (held ? gate.promise : Promise.resolve()),
+    });
+    const characterId = made.stores.characters.create({ ...card, firstMessage: GREETING });
+    await (await postSheet(made.app, characterId)).json();
+    held = true;
+    const body = update(characterId, {
+      mode: "seed",
+      greeting: { at: 0, sheetRevision: 0 },
+      sheetFingerprint: made.stores.castSheets.get(characterId)?.fingerprint,
+      turns: [{ role: "assistant", content: shown(GREETING) }],
+    });
+    const [one, two] = [await postUpdate(made.app, body), await postUpdate(made.app, body)];
+    await until(() => made.calls() === 2);
+    await one.body?.cancel();
+    await two.body?.cancel();
+    gate.resolve();
+    await until(() => made.lines.some((line) => JSON.parse(line).event === "cast.update"));
+    const later = castUpdateResponseSchema.parse(await (await postUpdate(made.app, body)).json());
+    expect(later.changes.cast["Maren Holt"]).toBeDefined();
+    expect(made.calls()).toBe(2);
+  });
+
+  it("reads each greeting for itself, and again once its text, its lore or the sheet changed", async () => {
+    const { app, stores, characterId, seed, seeds } = await opened();
+    await seed();
+    await seed({
+      greeting: { at: 1, sheetRevision: 0 },
+      turns: [{ role: "assistant", content: shown(ALTERNATE) }],
+    });
+    await seed();
+    expect(seeds()).toBe(2);
+
+    const revise = (patch: Parameters<Stores["characters"]["update"]>[1]) =>
+      stores.characters.update(
+        characterId,
+        patch,
+        stores.characters.get(characterId)?.revision ?? 0,
+      );
+    const NEXT = "{{char}} waves. The bar is full.";
+    revise({ firstMessage: NEXT });
+    const turns = [{ role: "assistant", content: shown(NEXT) }];
+    await seed({ turns });
+    expect(seeds()).toBe(3);
+    const entry = { keys: ["bar"], content: LORE_CANARY, enabled: true };
+    revise({
+      lorebook: { ...blankLorebook(), entries: [{ ...entry, insertionOrder: 1, useRegex: false }] },
+    });
+    await seed({ turns });
+    await seed({ turns });
+    expect(seeds()).toBe(4);
+    await (await postSheet(app, characterId, { force: true })).json();
+    await seed({ turns });
+    expect(seeds()).toBe(6);
+  });
+
+  it("is left alone by a chat whose opening is its own, which is read and never kept", async () => {
+    const { characterId, seed, seeds } = await opened();
+    const own = [
+      { turns: [{ role: "assistant", content: `${shown(GREETING)} ${TURN_CANARY}` }] },
+      { greeting: undefined },
+      { greeting: { at: 7, sheetRevision: 0 } },
+      // The sheet was read again since this chat took it.
+      { greeting: { at: 0, sheetRevision: 9 } },
+      { sheetFingerprint: null },
+      { mode: "update" },
+      { turns: [...update(characterId).turns] },
+    ];
+    for (const extra of own) await seed(extra);
+    expect(seeds()).toBe(own.length);
+    // None of them left a reading behind: the card's own is still to be made.
+    await seed();
+    expect(seeds()).toBe(own.length + 1);
+  });
+
+  it("answers a failed reading as any keeper call, and the next chat reads it again", async () => {
+    const { seed, seeds } = await opened([unusable, unusable, read()]);
+    expect(await seed()).toMatchObject({ error: "cast_failed" });
+    expect(seeds()).toBe(2);
+    const { changes } = castUpdateResponseSchema.parse(await seed());
+    expect(changes.cast["Maren Holt"]).toBeDefined();
+  });
+
+  it("is read ahead after the sheet when asked, so the first chat makes no call", async () => {
+    const made = setup([answer(FAKE_SHEET_ANSWER), read()]);
+    const characterId = made.stores.characters.create({ ...card, firstMessage: GREETING });
+    const { sheet } = castSheetResponseSchema.parse(
+      await (await postSheet(made.app, characterId, { opening: true })).json(),
+    );
+    await until(() => made.lines.some((line) => JSON.parse(line).event === "cast.update"));
+    const seeded = await postUpdate(
+      made.app,
+      update(characterId, {
+        mode: "seed",
+        greeting: { at: 0, sheetRevision: 0 },
+        sheetFingerprint: sheet?.fingerprint,
+        turns: [{ role: "assistant", content: shown(GREETING) }],
+      }),
+    );
+    castUpdateResponseSchema.parse(await seeded.json());
+    // Asked again for a card already read, nothing is.
+    await (await postSheet(made.app, characterId, { opening: true })).json();
+    expect(made.calls()).toBe(2);
+  });
+
+  it("takes a reading ahead that fails quietly, and no call for a card without a description", async () => {
+    const failing = setup([answer(FAKE_SHEET_ANSWER), unusable, unusable]);
+    const id = failing.stores.characters.create({ ...card, firstMessage: GREETING });
+    const response = await postSheet(failing.app, id, { opening: true });
+    expect(castSheetResponseSchema.parse(await response.json()).current).toBe(true);
+    await until(() => failing.calls() === 3);
+
+    const { app, stores, calls } = setup();
+    const blank = stores.characters.create({ ...card, description: " " });
+    const view = castSheetResponseSchema.parse(await (await postSheet(app, blank)).json());
+    expect(view).toMatchObject({ current: true, sheet: { entries: [] } });
+    expect(calls()).toBe(0);
+  });
+
+  it("is not read ahead for a greeting whose other macros give each chat its own text", async () => {
+    const made = setup([answer(FAKE_SHEET_ANSWER)]);
+    const firstMessage = "It is {{time}}. {{char}} waves {{user}} over.";
+    const characterId = made.stores.characters.create({ ...card, firstMessage });
+    await (await postSheet(made.app, characterId, { opening: true })).json();
+    await (await postSheet(made.app, characterId, { opening: true })).json();
+    expect(made.calls()).toBe(1);
+  });
+
+  it("stays with a greeting that changes places on the card", async () => {
+    const { stores, characterId, seed, seeds } = await opened();
+    await seed();
+    stores.characters.update(
+      characterId,
+      { firstMessage: ALTERNATE, alternateGreetings: [GREETING] },
+      0,
+    );
+    await seed({ turns: [{ role: "assistant", content: shown(ALTERNATE) }] });
+    expect(seeds()).toBe(2);
+    await seed({ greeting: { at: 1, sheetRevision: 0 } });
+    await seed({ turns: [{ role: "assistant", content: shown(ALTERNATE) }] });
+    expect(seeds()).toBe(2);
+  });
+
+  const entry = { keys: ["bar"], enabled: true, insertionOrder: 1, useRegex: false };
+  const lorebook = { ...blankLorebook(), entries: [{ ...entry, content: "Tove runs the bar." }] };
+  it.each([
+    ["text", { firstMessage: ALTERNATE }, ALTERNATE],
+    ["lore", { lorebook }, GREETING],
+  ])("is never replaced by a slower reading of the %s it had before", async (_, patch, now) => {
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    // The second call, the first greeting's, is held until the edited one was read.
+    const made = setup([answer(FAKE_SHEET_ANSWER), read(), read()], {
+      before: () => (calls++ === 1 ? gate.promise : Promise.resolve()),
+    });
+    const { app, stores } = made;
+    const characterId = stores.characters.create({ ...card, firstMessage: GREETING });
+    const { sheet } = castSheetResponseSchema.parse(
+      await (await postSheet(app, characterId, { opening: true })).json(),
+    );
+    await until(() => made.calls() === 2);
+    stores.characters.update(characterId, patch, 0);
+    const seed = async () =>
+      castUpdateResponseSchema.parse(
+        await (
+          await postUpdate(
+            app,
+            update(characterId, {
+              mode: "seed",
+              greeting: { at: 0, sheetRevision: 0 },
+              sheetFingerprint: sheet?.fingerprint,
+              turns: [{ role: "assistant", content: shown(now) }],
+            }),
+          )
+        ).json(),
+      );
+    await seed();
+    const ended = () =>
+      made.lines.filter((line) => JSON.parse(line).event === "cast.update").length;
+    expect(ended()).toBe(1);
+    gate.resolve();
+    await until(() => ended() === 2);
+    await seed();
+    expect(made.calls()).toBe(3);
+  });
+
+  it("outlasts a slower reading of the card as it was", async () => {
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    // The first call, the old card's sheet, is held until the emptied card was read.
+    const made = setup([read(), answer(FAKE_SHEET_ANSWER)], {
+      before: () => (calls++ === 0 ? gate.promise : Promise.resolve()),
+    });
+    const { app, stores } = made;
+    const characterId = stores.characters.create({ ...card, firstMessage: GREETING });
+    const old = await postSheet(app, characterId);
+    await until(() => made.calls() === 1);
+    await old.body?.cancel();
+    stores.characters.update(characterId, { description: "" }, 0);
+    await (await postSheet(app, characterId, { opening: true })).json();
+    const events = () => made.lines.map((line) => JSON.parse(line).event as string);
+    await until(() => events().includes("cast.update"));
+    const kept = stores.castSheets.get(characterId);
+    gate.resolve();
+    await until(() => events().includes("cast.sheet"));
+    // The answer is stored, or not, before the next request is served.
+    expect(await (await getSheet(app, characterId)).json()).toMatchObject({ current: true });
+    expect(stores.castSheets.get(characterId)).toEqual(kept);
+    expect(kept?.entries).toEqual([]);
+  });
+});

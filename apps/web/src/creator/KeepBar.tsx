@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
+import { readSavedCast } from "../cast/read.ts";
 import { setOpened } from "../characters/gallery-state.ts";
 import { charactersQuery, refreshCharacters } from "../characters/queries.ts";
 import { portraitUrl } from "../portraits/queries.ts";
@@ -81,6 +82,7 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
       {
         settle: async (run) => {
           await refreshCharacters(queryClient, run.snapshot.id);
+          readSavedCast(run.snapshot.id);
           if (then === "gallery") {
             await Promise.all([
               queryClient.query(charactersQuery).catch(() => undefined),

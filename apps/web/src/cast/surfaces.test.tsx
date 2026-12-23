@@ -11,8 +11,9 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { updateCachedCharacter } from "../characters/queries.ts";
-import { CAST_KEPT, CastSection, CastSheetView, readCastSheet } from "./CastSection.tsx";
+import { CAST_KEPT, CastSection, CastSheetView } from "./CastSection.tsx";
 import { CAST_SHEET_KEY, ensureCastSheet } from "./queries.ts";
+import { readCastSheet } from "./read.ts";
 
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
@@ -86,9 +87,21 @@ beforeEach(() => vi.mocked(ensureCastSheet).mockReset());
 describe("the character sheet's Cast section", () => {
   it("offers Read now when no sheet was read yet", () => {
     const out = render({ sheet: null, current: false });
-    expect(out).toContain("No cast sheet yet. One is read from the card when a chat starts.");
+    expect(out).toContain(
+      "Not read from the card yet. It is read when you leave this page or start a chat.",
+    );
     expect(out).toContain("Read the cast now");
     expect(out).not.toContain("Regenerate the cast");
+    const off = renderToStaticMarkup(
+      <CastSheetView
+        response={{ sheet: null, current: false }}
+        working={false}
+        automatic={false}
+        failure={null}
+        onRead={() => {}}
+      />,
+    );
+    expect(off).toContain("Not read from the card yet.<");
   });
 
   it("lists every subject by name and age when current, men included, says what the sheet is for, and keeps a quiet Regenerate", () => {
@@ -137,7 +150,7 @@ describe("the character sheet's Cast section", () => {
     expect(await readCastSheet(client, CHARACTER, settings, true)).toBeNull();
     expect(ensureCastSheet).toHaveBeenCalledWith(
       CHARACTER,
-      { model: "cast-model", reasoning: "low", force: true },
+      { model: "cast-model", reasoning: "low", force: true, opening: true },
       expect.any(AbortSignal),
     );
     const out = renderToStaticMarkup(

@@ -659,6 +659,40 @@ describe("the cast sheet", () => {
     ]);
   });
 
+  it("introduces whom the player has met and brings along what they know, once or twice", () => {
+    const known = { hair: "chestnut bob" };
+    const sheet = {
+      entries: [
+        { ...sheetEntry(1, "Ilse Brandt", { hair: "chestnut bob" }), known, met: true },
+        { ...sheetEntry(2, "Mara Voss", { hair: "black" }), known: { hair: "black" } },
+      ],
+    };
+    for (const base of [register(), register(entry(7, "Ilse"), entry(8, "Mara Voss"))]) {
+      const once = withSheet(sheet, base);
+      expect(once.entries.map((at) => [at.introduced, at.met, at.known])).toEqual([
+        [true, true, known],
+        [undefined, undefined, { hair: "black" }],
+      ]);
+      expect(withSheet(sheet, once)).toEqual(once);
+    }
+  });
+
+  it("takes back what an earlier sheet let the player know, and a notebook changes none of it", () => {
+    const person = sheetEntry(1, "Ilse Brandt", { age: "340", hair: "white" });
+    const first = { ...person, known: { age: "340", hair: "white" }, met: true };
+    const base = withSheet({ entries: [first] }, register());
+    const again = { entries: [{ ...person, known: { hair: "white" } }] };
+    const [read] = withSheet(again, base).entries;
+    expect(read?.known).toEqual({ hair: "white" });
+    expect(read).not.toHaveProperty("met");
+    const { known: _known, ...withheld } = first;
+    expect(withSheet({ entries: [withheld] }, base).entries[0]).not.toHaveProperty("known");
+    expect(withSheet({ entries: [person] }, base, { fillOnly: true }).entries[0]).toMatchObject({
+      met: true,
+      known: { age: "340", hair: "white" },
+    });
+  });
+
   it("overlays by id, else by name, adds unmatched entries away, and is idempotent", () => {
     const base = register(
       entry(1, "Mara B.", { anchor: { ...emptyCastAnchor("Mara B.", "other"), age: "19" } }),

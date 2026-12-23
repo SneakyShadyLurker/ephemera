@@ -182,6 +182,15 @@ export const castEntrySchema = z.strictObject({
   /** Player knowledge in this chat; canonical anchor fields stay complete. */
   introduced: z.boolean().exactOptional(),
   discovered: discoveriesChange.exactOptional(),
+  /**
+   * What the player knows of them before the chat finds anything out, by the
+   * anchor's text fields, as the card's sheet says it. The record shows it
+   * where no discovery stands (`discoveredCastAnchor`); what the card keeps
+   * from the player is not in it.
+   */
+  known: castDevelopmentsSchema.exactOptional(),
+  /** The player knows them from before this chat, so `known` shows before a scene has them in it. */
+  met: z.boolean().exactOptional(),
   /** Earlier names the chat used for this entry, for resolution. */
   aka: z.array(name).max(L.aka).default([]),
   /**
@@ -422,14 +431,30 @@ export const clampCastChanges = (value: unknown): unknown =>
         : absent,
   });
 
+/** By anchor field, what the player knows or sees: `true` for the anchor's own value, else its text. */
+const sheetKnownSchema = z.strictObject(
+  Object.fromEntries(
+    Object.keys(castDevelopmentsSchema.shape).map((key) => [
+      key,
+      z.union([z.literal(true), text(key).min(1)]).exactOptional(),
+    ]),
+  ) as Record<
+    keyof CastDevelopments,
+    z.ZodExactOptional<z.ZodUnion<readonly [z.ZodLiteral<true>, z.ZodString]>>
+  >,
+);
+
 const sheetItemSchema = z.strictObject({
   name,
   gender: castAnchorSchema.shape.gender,
   role: castEntrySchema.shape.role.default("principal"),
   anchor: castDevelopmentsSchema,
+  /** Whether the card has the player know them already when the story opens. */
+  met: z.boolean().default(false),
+  known: sheetKnownSchema.default({}),
 });
 
-/** What the sheet call returns: the card's subjects and their anchors. */
+/** What the sheet call returns: the card's subjects, their anchors and what the player knows of them. */
 export const castSheetAnswerSchema = z.strictObject({
   cast: z.array(sheetItemSchema).max(L.sheetEntries),
 });
@@ -447,11 +472,39 @@ export const castSheetEntrySchema = castEntrySchema.omit({
 });
 export type CastSheetEntry = z.infer<typeof castSheetEntrySchema>;
 
+/** A text that opens by saying the field is not known, as models write one they should leave out. */
+const NOT_KNOWN = /^(?:\w+ )?(?:unknown|unclear|not known)\s*(?:[.,;:(].*)?$/i;
+
+/**
+ * What the player knows as a sheet answer writes it: by anchor field, `true`
+ * or a text within the field's bound. A bare list of fields reads as `true`
+ * for each, and the word written as a text as itself. Anything else says
+ * nothing, and must not discard the person.
+ */
+function clampKnown(value: unknown): unknown {
+  const fields = Array.isArray(value)
+    ? Object.fromEntries(
+        value.flatMap((key): [string, true][] => (typeof key === "string" ? [[key, true]] : [])),
+      )
+    : value;
+  if (!isRecord(fields)) return {};
+  return Object.fromEntries(
+    CAST_ANCHOR_FIELDS.flatMap((key): [CastAnchorField, string | true][] => {
+      const said = clampText(castFieldText(fields[key]), castFieldLimit(key));
+      if (said === true || said === "true") return [[key, true]];
+      return typeof said === "string" && said !== "" && said !== "false" && !NOT_KNOWN.test(said)
+        ? [[key, said]]
+        : [];
+    }),
+  );
+}
+
 /**
  * The sheet call's answer, parsed from JSON, brought within `CAST_LIMITS`
  * before `castSheetAnswerSchema` reads it: strings cut, unknown keys
  * dropped, a missing or unreadable gender `other`, nameless and duplicate people (by
- * `castKey`, first wins) dropped, at most `sheetEntries` kept.
+ * `castKey`, first wins) dropped, at most `sheetEntries` kept, and what the
+ * player knows cut to the anchor's fields (`clampKnown`).
  */
 export const clampCastSheetAnswer = (value: unknown): unknown =>
   clampKeys(value, {
@@ -465,6 +518,8 @@ export const clampCastSheetAnswer = (value: unknown): unknown =>
             gender: readGender,
             role: keep,
             anchor: (anchor) => clampKeys(anchor, anchorClamps),
+            met: (met) => met === true,
+            known: clampKnown,
           });
           if (isRecord(clamped)) clamped.gender ??= "other";
           return clamped;
@@ -493,21 +548,48 @@ export const setAnchorFields = (
     }),
   );
 
+/** What a stranger can be known by: the looks a person shows. Traits, ties and history are for someone met. */
+const STRANGER_KNOWS: readonly CastAnchorField[] = [
+  "age",
+  "ethnicity",
+  "skin",
+  "face",
+  "height",
+  "build",
+  "hair",
+  "eyes",
+];
+
 /**
  * The sheet answer as stored entries: one per person in order, `id` from
- * `newId`, missing anchor fields empty. `clampCastSheetAnswer` already
- * dropped duplicates and `castSheetAnswerSchema` bounds the count.
+ * `newId`, missing anchor fields empty, what the player knows as texts: a
+ * `true` is the anchor's own value, and nothing where the anchor has none.
+ * A field the answer leaves out is not known, whoever they are, and a
+ * stranger is known by looks alone (`STRANGER_KNOWS`).
+ * `clampCastSheetAnswer` already dropped duplicates and
+ * `castSheetAnswerSchema` bounds the count.
  */
 export const sheetEntriesFromAnswer = (
   answer: CastSheetAnswer,
   newId: () => string,
 ): CastSheetEntry[] =>
-  answer.cast.map((item) => ({
-    id: newId(),
-    role: item.role,
-    anchor: { ...emptyCastAnchor(item.name, item.gender), ...setAnchorFields(item.anchor) },
-    aka: [],
-  }));
+  answer.cast.map((item) => {
+    const anchor = { ...emptyCastAnchor(item.name, item.gender), ...setAnchorFields(item.anchor) };
+    const known: Partial<Record<CastAnchorField, string>> = {};
+    for (const key of CAST_ANCHOR_FIELDS) {
+      const said = item.met || STRANGER_KNOWS.includes(key) ? item.known[key] : undefined;
+      const value = said === true ? anchor[key] : said || "";
+      if (value !== "") known[key] = value;
+    }
+    return {
+      id: newId(),
+      role: item.role,
+      anchor,
+      aka: [],
+      ...(Object.keys(known).length === 0 ? {} : { known }),
+      ...(item.met ? { met: true } : {}),
+    };
+  });
 
 /** An owner's correction of an entry's fields, as the panel writes it. */
 export interface CastCorrectionPatch {

@@ -1,4 +1,5 @@
 import type {
+  CastChanges,
   CastSheet,
   CastSheetEntry,
   ChapterOutput,
@@ -326,6 +327,20 @@ export interface CastSheetStore {
    * revision. Entries carry anchors only: a `state` key is refused.
    */
   put(characterId: string, sheet: { fingerprint: string; entries: CastSheetEntry[] }): CastSheet;
+  /** How the greeting with `key` opens the story over the stored sheet, or null while it was not read. */
+  opening(characterId: string, key: string): CastChanges | null;
+  /**
+   * Keeps the opening of `greeting` (its digest), one per greeting, beside
+   * those of the greetings still `onCard` (digests); the others go. False
+   * when it is no longer on the card itself, or the sheet it was read over,
+   * at `revision`, is gone or was written again meanwhile.
+   */
+  putOpening(
+    characterId: string,
+    revision: number,
+    opening: { greeting: string; key: string; changes: CastChanges },
+    onCard: readonly string[],
+  ): boolean;
 }
 
 /** Every store, over one database, so references between entities hold. */

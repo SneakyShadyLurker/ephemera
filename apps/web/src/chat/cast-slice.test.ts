@@ -1670,6 +1670,97 @@ describe("cast snapshots", () => {
     expect(chat.keeper[1]?.request.turns).toEqual([{ role: "assistant", content: "Hello again" }]);
   });
 
+  it("name the card's greeting they show, so the server can answer with its stored reading", async () => {
+    const chat = castChat();
+    chat.state().setGreetings(["Hello there", "Good evening"]);
+    await chat.sheet([SHEET_ENTRY]);
+    expect(chat.keeper[0]?.request.greeting).toEqual({ at: 0, sheetRevision: 0 });
+    chat.state().pickGreeting(1);
+    expect(chat.keeper.at(-1)?.request).toMatchObject({
+      mode: "seed",
+      greeting: { at: 1, sheetRevision: 0 },
+    });
+    await chat.answer(upsert("Ava Lind"));
+    await chat.say("Hi");
+    expect(chat.keeper.at(-1)?.request).not.toHaveProperty("greeting");
+  });
+
+  it("leave the memory's opening and a corrected cast to a call of the chat's own", async () => {
+    const memory = castChat();
+    memory.state().setGreetingChoices(() => [{ content: "You are back.", key: "memory" }]);
+    await memory.sheet([SHEET_ENTRY]);
+    expect(memory.keeper[0]?.request.mode).toBe("seed");
+    expect(memory.keeper[0]?.request).not.toHaveProperty("greeting");
+
+    const corrected = castChat();
+    corrected.state().setGreetings(["Hello there"]);
+    await corrected.sheet([SHEET_ENTRY]);
+    await corrected.refuse("unreachable");
+    corrected.state().correctCast(SHEET_ENTRY.id, { state: { mood: "calm" } });
+    corrected.state().retryCast();
+    await tick();
+    expect(corrected.keeper).toHaveLength(2);
+    expect(corrected.keeper[1]?.request).not.toHaveProperty("greeting");
+  });
+
+  it("start the record with what the player knows, under the persona's name, and nothing hidden", async () => {
+    const chat = castChat();
+    chat.selection.personaId = uuid(50);
+    const sheeted = {
+      ...SHEET_ENTRY,
+      anchor: {
+        ...SHEET_ENTRY.anchor,
+        personality: "warm; envious of {{user}} underneath",
+        relationship: "married to {{user}}'s brother",
+      },
+      met: true,
+      known: { hair: "copper", personality: "warm", relationship: "{{user}}'s sister-in-law" },
+    };
+    chat.state().setGreetings(["The house is quiet."]);
+    await chat.sheet([sheeted]);
+    // Known to the player, so listed before any answer, away until a scene has her.
+    const record = () => discoveredRegister(chat.state()).entries[0];
+    expect(record()).toMatchObject({
+      introduced: true,
+      state: { present: false },
+      anchor: {
+        hair: "copper",
+        personality: "warm",
+        relationship: "Rowan's sister-in-law",
+        age: "",
+      },
+    });
+    // The narrator reads the card's truth, the persona named there too.
+    await chat.answer({ cast: {}, absent: [] });
+    await chat.say("Hello?");
+    expect(chat.generated[0]?.cast?.entries[0]?.anchor).toMatchObject({
+      personality: "warm; envious of Rowan underneath",
+      relationship: "married to Rowan's brother",
+    });
+    // The story finds more: the discovery takes the place of what was known.
+    await chat.answer({
+      cast: {
+        "Ava Lind": {
+          discovered: { personality: { value: "envious", basis: "told", evidence: "reply 1" } },
+        },
+      },
+      absent: [],
+    });
+    expect(record()?.anchor).toMatchObject({ hair: "copper", personality: "envious" });
+  });
+
+  it("show a stranger's looks only once a scene has her in it", async () => {
+    const chat = castChat();
+    chat.state().setGreetings(["They say Ava Lind is in town."]);
+    await chat.sheet([{ ...SHEET_ENTRY, known: { hair: "copper" } }]);
+    await chat.answer({ cast: {}, absent: [] });
+    const record = () => discoveredRegister(chat.state()).entries[0];
+    expect(record()).toMatchObject({ introduced: true, anchor: { hair: "" } });
+    await chat.say("I wait.");
+    await chat.answer({ cast: { "Ava Lind": { state: { position: "at the door" } } }, absent: [] });
+    expect(record()?.anchor.hair).toBe("copper");
+  });
+
   it("lists a card's two subjects once the greeting names them, whatever the keeper leaves out", async () => {
     const chat = castChat();
     const lena = {
@@ -2337,6 +2428,56 @@ describe("cast sheet", () => {
     expect(chat.keeper[1]?.request.sheetFingerprint).toBe(FINGERPRINT);
   });
 
+  it("landing while the first reply streams still seeds the card's greeting, and the reply is read over it", async () => {
+    const streamed = deferred<void>();
+    const chat = castChat(undefined, () =>
+      (async function* () {
+        yield { text: "reply" };
+        await streamed.promise;
+      })(),
+    );
+    chat.state().setGreetings(["Hello"]);
+    const sending = chat.say("Hi");
+    await tick();
+    expect(chat.keeper).toHaveLength(0);
+    await chat.sheet([SHEET_ENTRY]);
+    expect(chat.keeper).toHaveLength(1);
+    expect(chat.keeper[0]?.request).toMatchObject({
+      mode: "seed",
+      greeting: { at: 0, sheetRevision: 0 },
+      turns: [{ role: "assistant", content: "Hello" }],
+    });
+    // The reply may end first: its own call waits for the greeting's and starts from it.
+    streamed.resolve();
+    await sending;
+    await tick();
+    expect(chat.keeper).toHaveLength(1);
+    await chat.answer(upsert("Ilse"));
+    expect(chat.keeper).toHaveLength(2);
+    expect(chat.keeper[1]?.request.mode).toBe("update");
+    expect(chat.keeper[1]?.request.turns.map((turn) => turn.content)).toEqual(["Hi", "reply"]);
+    expect(chat.keeper[1]?.request.register.entries.map((e) => e.anchor.name)).toContain("Ilse");
+  });
+
+  it("landing while a reply streams leaves the memory's opening to be read with that reply", async () => {
+    const streamed = deferred<void>();
+    const chat = castChat(undefined, () =>
+      (async function* () {
+        yield { text: "reply" };
+        await streamed.promise;
+      })(),
+    );
+    chat.state().setGreetingChoices(() => [{ content: "You are back.", key: "memory" }]);
+    const sending = chat.say("Hi");
+    await tick();
+    await chat.sheet([SHEET_ENTRY]);
+    expect(chat.keeper).toHaveLength(0);
+    streamed.resolve();
+    await sending;
+    await tick();
+    expect(chat.keeper.map(({ request }) => request.turns.length)).toEqual([3]);
+  });
+
   it("is dropped after Clear or a character change, and a failed one names no fingerprint", async () => {
     const chat = castChat();
     chat.state().setGreetings(["Hello"]);
@@ -2680,7 +2821,10 @@ describe("a sheet that could not be read", () => {
     async (reload) => {
       const chat = castChat();
       chat.store.setState({
-        cast: { ...chat.state().cast, sheet: { fingerprint: FINGERPRINT, entries: [] } },
+        cast: {
+          ...chat.state().cast,
+          sheet: { fingerprint: FINGERPRINT, revision: 0, entries: [] },
+        },
       });
       await chat.say("A");
       const a = shownId(chat.state(), 0) ?? "";
@@ -2733,7 +2877,10 @@ describe("a sheet that could not be read", () => {
     async (context, reload) => {
       const chat = castChat();
       chat.store.setState({
-        cast: { ...chat.state().cast, sheet: { fingerprint: FINGERPRINT, entries: [] } },
+        cast: {
+          ...chat.state().cast,
+          sheet: { fingerprint: FINGERPRINT, revision: 0, entries: [] },
+        },
       });
       await chat.say("A");
       const target = shownId(chat.state(), 0) ?? "";
@@ -2939,7 +3086,7 @@ describe("a sheet that could not be read", () => {
         chat.store.setState({
           cast: {
             ...chat.state().cast,
-            sheet: { fingerprint: FINGERPRINT, entries: [SHEET_ENTRY] },
+            sheet: { fingerprint: FINGERPRINT, revision: 0, entries: [SHEET_ENTRY] },
           },
         });
       await chat.say("Noor arrives");

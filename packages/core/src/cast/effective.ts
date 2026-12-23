@@ -29,13 +29,20 @@ export const effectiveCastAnchor = (
   return { ...anchor, ...correction };
 };
 
-/** The anchor as the player knows it, never a fallback to hidden canon. */
+/**
+ * The anchor as the player knows it, never a fallback to hidden canon: what
+ * the chat discovered, else what the player knew before it (`known`). That
+ * shows at once for someone they have met, and for anyone else once a scene
+ * had them in it: a stranger the story only speaks of has not been seen yet.
+ */
 export const discoveredCastAnchor = (
-  entry: Pick<CastEntry, "anchor" | "discovered">,
+  entry: Pick<CastEntry, "anchor" | "discovered" | "known" | "met" | "seen">,
   correction: Partial<CastAnchor> = {},
 ): CastAnchor => {
+  const known = entry.met === true || entry.seen !== undefined ? entry.known : undefined;
   const anchor = { ...entry.anchor };
-  for (const field of CAST_ANCHOR_FIELDS) anchor[field] = entry.discovered?.[field]?.value ?? "";
+  for (const field of CAST_ANCHOR_FIELDS)
+    anchor[field] = entry.discovered?.[field]?.value ?? known?.[field] ?? "";
   return { ...anchor, ...correction };
 };
 

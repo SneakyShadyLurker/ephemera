@@ -77,8 +77,8 @@ export function memoryCastEntries(
   });
 }
 
-/** Fill only memory's persona placeholder after parsing, preserving the notebook and chat ids. */
-export function fillMemoryCastEntries(
+/** Fill only the persona placeholder of remembered or sheet entries after parsing, preserving ids. */
+export function fillCastEntries(
   entries: readonly CastSheetEntry[],
   user: string,
 ): CastSheetEntry[] {
@@ -87,8 +87,13 @@ export function fillMemoryCastEntries(
       ...entry.anchor,
       name: cutText(fillUserPlaceholder(entry.anchor.name, user), CAST_LIMITS.name),
     };
-    for (const field of CAST_ANCHOR_FIELDS)
-      anchor[field] = cutText(fillUserPlaceholder(anchor[field], user), castFieldLimit(field));
-    return { ...entry, anchor };
+    const known = { ...entry.known };
+    for (const field of CAST_ANCHOR_FIELDS) {
+      const fill = (text: string) =>
+        cutText(fillUserPlaceholder(text, user), castFieldLimit(field));
+      anchor[field] = fill(anchor[field]);
+      if (known[field] !== undefined) known[field] = fill(known[field]);
+    }
+    return { ...entry, anchor, ...(entry.known === undefined ? {} : { known }) };
   });
 }

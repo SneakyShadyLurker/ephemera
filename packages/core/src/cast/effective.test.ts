@@ -701,6 +701,31 @@ describe("player discoveries", () => {
     expect(publicEntry.continuity).toBeUndefined();
   });
 
+  it("shows what the player knew before: at once of someone met, else once a scene had them in it", () => {
+    const known = { hair: "black, to the waist", personality: "charming" };
+    const stranger = { ...person(), known };
+    expect(discoveredCastAnchor(stranger)).toMatchObject({ hair: "", personality: "", age: "" });
+    for (const entry of [
+      { ...stranger, met: true },
+      { ...stranger, seen: 1 },
+    ])
+      expect(discoveredCastAnchor(entry)).toMatchObject({ ...known, age: "" });
+  });
+
+  it("puts a discovery and the owner's correction before what the player knew", () => {
+    const entry: CastEntry = {
+      ...person(),
+      met: true,
+      known: { hair: "black", eyes: "brown", build: "slender" },
+      discovered: { hair: { value: "a wig, red beneath", basis: "seen", evidence: "a wig" } },
+    };
+    expect(discoveredCastAnchor(entry, { eyes: "" })).toMatchObject({
+      hair: "a wig, red beneath",
+      eyes: "",
+      build: "slender",
+    });
+  });
+
   it("retains and refines discoveries without reintroducing someone", () => {
     const initial = applyCastChanges({ entries: [] }, answer, {
       player: null,

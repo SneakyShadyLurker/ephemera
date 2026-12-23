@@ -115,9 +115,23 @@ const SHEET: CastSheetAnswer = castSheetAnswerSchema.parse({
   ],
 });
 
-/** A sheet call's answer: always the two principals above. */
-export function castSheetAnswer(): string {
-  return JSON.stringify(SHEET);
+/** A card carrying this has the player know its woman already, who keeps something from them. */
+export const MET_CARD = "[e2e-cast-met]";
+/** What the player knows of her then, beside her own hair: a tie that names the player. */
+export const MET_TIE = "neighbour, a lamp keeper; single";
+
+/** A sheet call's answer: always the two principals above, the woman known to the player on a marked card. */
+export function castSheetAnswer(messages: { role: string; content: string }[]): string {
+  if (!messages.some(({ content }) => content.includes(MET_CARD))) return JSON.stringify(SHEET);
+  const [woman, ...others] = SHEET.cast;
+  return JSON.stringify(
+    castSheetAnswerSchema.parse({
+      cast: [
+        { ...woman, met: true, known: { hair: true, relationship: `{{user}}'s ${MET_TIE}` } },
+        ...others,
+      ],
+    }),
+  );
 }
 
 /** The `<turn>` block of a keeper message: its turns, one line each, newest last. */
@@ -176,6 +190,8 @@ export function castAnswer(messages: { role: string; content: string }[]): strin
   const development = (TURN_BLOCK.exec(user)?.[1] ?? "").includes(DEVELOPMENT_TURN);
   const concealing = (TURN_BLOCK.exec(user)?.[1] ?? "").includes(HIDDEN_TURN);
   const evidence = discoveryEvidence(user);
+  // As a model does, it leaves alone what the register shows as known already.
+  const known = user.includes(MET_TIE) ? { hair: "", relationship: "" } : {};
   const keeperAnchor = {
     age: "24",
     ethnicity: "Irish",
@@ -197,7 +213,7 @@ export function castAnswer(messages: { role: string; content: string }[]): strin
       [SHEET_WOMAN]: {
         introduce: { evidence },
         discovered: discoveries(
-          { ...SHEET.cast[0]?.anchor, ...(development ? { hair: DEVELOPED_HAIR } : {}) },
+          { ...SHEET.cast[0]?.anchor, ...known, ...(development ? { hair: DEVELOPED_HAIR } : {}) },
           evidence,
         ),
         state: { present: development },

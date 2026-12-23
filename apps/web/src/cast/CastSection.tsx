@@ -1,10 +1,5 @@
-import {
-  type CastSheetResponse,
-  castModelOf,
-  castReasoningOf,
-  type Settings,
-} from "@ephemera/core";
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type CastSheetResponse, castModelOf } from "@ephemera/core";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SectionLoadFailed } from "@/app/Browse.tsx";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -14,10 +9,8 @@ import { currentSettings, useSettings } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
 import { HELP, SHEET_GRID, sheetLabel } from "../sheet/fields.ts";
 import { ageOf } from "./age.ts";
-import { CAST_SHEET_KEY, type CastFailure, castSheetQuery, ensureCastSheet } from "./queries.ts";
-
-/** Why Read now or Regenerate gave no sheet: the call's failure, or no model to ask. */
-type CastReadFailure = CastFailure | "no_model";
+import { castSheetQuery } from "./queries.ts";
+import { type CastReadFailure, readCastSheet } from "./read.ts";
 
 const NOT_READ = "The cast was not read";
 
@@ -64,32 +57,6 @@ function castReadFailure(reason: CastReadFailure): {
 const CAST_ACTION_LABEL = { window: "Set a context window", settings: "Cast settings" } as const;
 
 /**
- * Reads the character's cast sheet from the card now (`force`: even when the
- * stored one is current) and puts it in the sheet's query; the failure when
- * there is none. The server's job outlives a caller that stops waiting, so
- * leaving the sheet does not stop it, and its answer still fills the cache.
- */
-export async function readCastSheet(
-  queryClient: QueryClient,
-  characterId: string,
-  settings: Settings,
-  force: boolean,
-): Promise<CastReadFailure | null> {
-  const model = castModelOf(settings);
-  if (model === null) return "no_model";
-  const reasoning = castReasoningOf(settings);
-  const outcome = await ensureCastSheet(
-    characterId,
-    { model, ...(reasoning === null ? {} : { reasoning }), ...(force ? { force } : {}) },
-    new AbortController().signal,
-  );
-  if (!outcome.ok) return outcome.reason;
-  const { sheet, current } = outcome;
-  queryClient.setQueryData<CastSheetResponse>(CAST_SHEET_KEY(characterId), { sheet, current });
-  return null;
-}
-
-/**
  * The character sheet's Cast section: the people the card names, by name and
  * age, as the cast sheet read them, and what the sheet is for; the way to
  * read it when there is none, to read it again once the card changed, and
@@ -119,6 +86,7 @@ function CastSheetControls({ id }: { id: string }) {
     // Settings as they are at the click, so a model changed meanwhile counts.
     mutationFn: (force: boolean) => readCastSheet(queryClient, id, currentSettings(), force),
   });
+  const automatic = useSettings().castFrequency !== "off";
   const { data } = sheet;
   if (data === undefined) {
     return sheet.isError ? (
@@ -135,6 +103,7 @@ function CastSheetControls({ id }: { id: string }) {
     <CastSheetView
       response={data}
       working={read.isPending}
+      automatic={automatic}
       failure={read.data ?? null}
       onRead={(force) => read.mutate(force)}
     />
@@ -149,20 +118,24 @@ export const CAST_KEPT =
 export function CastSheetView({
   response: { sheet, current },
   working,
+  automatic = true,
   failure,
   onRead,
 }: {
   response: CastSheetResponse;
   working: boolean;
+  /** Cast updates are on, so leaving the page or starting a chat reads the card. */
+  automatic?: boolean;
   failure: CastReadFailure | null;
   /** Read the card now; `force` regenerates a sheet the card has moved past. */
   onRead: (force: boolean) => void;
 }) {
   const stale = sheet !== null && !current;
-  const note =
-    sheet === null
-      ? "No cast sheet yet. One is read from the card when a chat starts."
-      : "The card changed since this was read.";
+  const state =
+    sheet === null ? "Not read from the card yet." : "The card changed since this was read.";
+  const note = automatic
+    ? `${state} It is read${stale ? " again" : ""} when you leave this page or start a chat.`
+    : state;
   return (
     <div className="grid gap-3">
       {sheet !== null &&
