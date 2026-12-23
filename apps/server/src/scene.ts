@@ -63,7 +63,24 @@ export function createSceneApi(deps: CreatorDeps) {
             const character = characters.get(characterId);
             if (character === undefined) return "not_found";
             const kind = savedCardKind(character.card.tags);
-            const layoutScene = artLayout(workflow, kind, "scene") !== null;
+            // The moment is seen through the owner's eyes; a photo keeps its own capture.
+            const writing = (capture?: typeof photo) => {
+              const pov = capture === undefined;
+              const layout = artLayout(workflow, kind, "scene", { pov }) !== null;
+              const instructions = (compact = false) =>
+                sceneMetaprompt(workflow.family, kind, {
+                  layout,
+                  photo: capture,
+                  compact,
+                  fallback: pov && photo !== undefined,
+                });
+              return {
+                instructions: instructions(),
+                ...(pov ? { compactInstructions: () => instructions(true) } : {}),
+                requirements: { pov },
+                text: (portrait: boolean) => scenePrompt(source, portrait, workflow.family, layout),
+              };
+            };
             return {
               kind,
               ...(kind === "scenario"
@@ -71,8 +88,8 @@ export function createSceneApi(deps: CreatorDeps) {
                 : {
                     portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
                   }),
-              instructions: sceneMetaprompt(workflow.family, kind, { layout: layoutScene, photo }),
-              text: (portrait) => scenePrompt(source, portrait, workflow.family, layoutScene),
+              ...writing(photo),
+              ...(photo === undefined ? {} : { moment: () => writing() }),
             };
           },
           cacheKey: body.cacheKey,

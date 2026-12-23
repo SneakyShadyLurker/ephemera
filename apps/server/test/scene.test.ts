@@ -5,6 +5,7 @@ import {
   CREATOR_TAGS,
   type CreatorKind,
   decodeArtFrames,
+  PHOTO_FALLBACK,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
   scenePrompt,
@@ -36,7 +37,7 @@ import { until } from "./vitest-helpers.ts";
 
 const COMFY = "https://comfy.test:8188";
 const SOURCE = "canary-scene-source-7d21 Ava: She takes off her coat by the lamp.";
-const IMAGE_PROMPT = "canary-scene-image-prompt-4e90 a keeper by a lamp at night";
+const IMAGE_PROMPT = "canary-scene-image-prompt-4e90 a POV snapshot of a keeper by a lamp at night";
 /** What a prose graph gets for `IMAGE_PROMPT`: core closes every image prompt with this line. */
 const SENT_PROMPT = `${IMAGE_PROMPT}. Highly realistic anatomy and anatomical details. Realistic skin details including subtle natural imperfections.`;
 const UPSTREAM_TEXT = "upstream-error-text-scene-1b6c";
@@ -115,8 +116,8 @@ async function sceneEvents(response: Response): Promise<ArtStreamEvent[]> {
 
 type Part = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 /** The system and user messages as they went upstream. */
-function sent(upstream: ReturnType<typeof fakeUpstream>) {
-  const body = upstream.records[0]?.body as {
+function sent(upstream: ReturnType<typeof fakeUpstream>, index = 0) {
+  const body = upstream.records[index]?.body as {
     messages: { role: string; content: Part[] | string }[];
     max_tokens?: number;
   };
@@ -151,6 +152,18 @@ function expectContentFree(lines: string[], extra: string[] = []) {
     expect(log).not.toContain(text);
   }
 }
+
+// Reuse a pair of graphs the fake already knows, with a different prompt family.
+const ideogramWorkflows = () =>
+  createWorkflowRegistry({
+    files: readWorkflowFiles(FIXTURE_WORKFLOWS_DIR)
+      .filter(({ file }) => file.startsWith("h3-sample."))
+      .map(({ file, source }) => ({
+        file: file.replace("h3-sample", "ideogram-example"),
+        source,
+      })),
+    defaultWorkflow: "ideogram-example",
+  });
 
 describe("POST /api/scene", () => {
   it.each(["private", "plain", "group", "missing", "clip", "format", "tiny", "scenario"] as const)(
@@ -189,7 +202,10 @@ describe("POST /api/scene", () => {
                     { slot: "right", caption: "B." },
                   ],
                 })
-              : IMAGE_PROMPT,
+              : JSON.stringify({
+                  summary: IMAGE_PROMPT,
+                  items: [{ slot: "centre", caption: "She waits." }],
+                }),
           ],
         },
         comfy: {
@@ -220,7 +236,12 @@ describe("POST /api/scene", () => {
           canvas: "single",
           caption: `capture.\n\n${SENT_PROMPT}`,
         });
-      } else expect(painted?.["4"]?.inputs.text).toBe(`capture.\n\n${SENT_PROMPT}`);
+      } else {
+        // One person alone has no box to set them apart from.
+        expect(painted?.["4"]?.inputs.text).toBe(
+          `capture.\n\n${SENT_PROMPT.replace(IMAGE_PROMPT, `${IMAGE_PROMPT} She waits`)}`,
+        );
+      }
       await until(() => comfy.clean());
       expectContentFree(lines);
     },
@@ -228,16 +249,7 @@ describe("POST /api/scene", () => {
   it.each(["reference", "tiny", "missing", "plain"] as const)(
     "sends the Ideogram edit only to the reference graph (%s)",
     async (path) => {
-      // Reuse a pair of graphs the fake already knows, with a different prompt family.
-      const workflows = createWorkflowRegistry({
-        files: readWorkflowFiles(FIXTURE_WORKFLOWS_DIR)
-          .filter(({ file }) => file.startsWith("h3-sample."))
-          .map(({ file, source }) => ({
-            file: file.replace("h3-sample", "ideogram-example"),
-            source,
-          })),
-        defaultWorkflow: "ideogram-example",
-      });
+      const workflows = ideogramWorkflows();
       const prompt = JSON.stringify({
         high_level_description: IMAGE_PROMPT,
         style_description: {
@@ -316,6 +328,46 @@ describe("POST /api/scene", () => {
     expect(upstream.records).toHaveLength(0);
     expect(comfy.state.prompts.size).toBe(0);
   });
+  it("fits a previously admitted excerpt by shortening only the instructions before calling the writer", async () => {
+    const { app, upstream, characterId } = await setup({
+      kind: "scenario",
+      upstream: { catalog: [{ ...catalogEntry("fake-model"), context_window: 8192 }] },
+    });
+    const source = "scene ".repeat(4770) + SOURCE;
+    const events = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId, { source }))),
+    );
+    expect(events[0]).toEqual({ type: "progress", phase: "prompt", value: 0, max: 1 });
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(upstream.records).toHaveLength(1);
+    const { system, user, maxTokens } = sent(upstream);
+    expect(system?.content).toBe(sceneMetaprompt("h3", "scenario", { compact: true }));
+    expect(user).toBe(source);
+    expect(maxTokens).toBeGreaterThanOrEqual(1024);
+  });
+
+  it("keeps the portrait out of a view from behind a closed door", async () => {
+    const { app, comfy, characterId, lines } = await setup({
+      detect: true,
+      upstream: { chunks: ["VIEW_ONLY\nA closed door in the hallway."] },
+      comfy: { mode: "private", sam3: true },
+    });
+    const events = await sceneEvents(
+      await app.request(
+        "/api/scene",
+        postJson(request(characterId, { source: "I wait outside her closed door." })),
+      ),
+    );
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(comfy.state.uploads).toEqual([]);
+    const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+    expect(graph?.["4"]?.inputs.text).toBe(
+      "A POV shot, seen through the viewer's own eyes. A closed door in the hallway.",
+    );
+    expect(logged(lines, "scene.end")).toMatchObject({ reference: true, referenceGraph: false });
+    await until(() => comfy.clean());
+  });
+
   it("writes the scene's image prompt with the portrait, then streams one picture and done", async () => {
     const { app, lines, upstream, comfy, characterId } = await setup();
     const response = await app.request("/api/scene", postJson(request(characterId)));
@@ -536,6 +588,217 @@ describe("POST /api/scene", () => {
     expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.h3.scenario });
     expect(user).toBe(SOURCE);
     expect(comfy.state.uploads).toEqual([]);
+    await until(() => comfy.clean());
+  });
+
+  it("opens a moment's prompt as a POV shot when the writer left the keyword out, never a photo's", async () => {
+    const written = "A keeper by a lamp at night.";
+    for (const photo of [undefined, "selfie"] as const) {
+      const { app, comfy, characterId } = await setup({
+        upstream: { chunks: [written] },
+        kind: "scenario",
+        comfy: { mode: "private", installedWorkflow: "h3-fixture" },
+      });
+      const extra = { workflow: "h3-fixture", ...(photo === undefined ? {} : { photo }) };
+      const all = await sceneEvents(
+        await app.request("/api/scene", postJson(request(characterId, extra))),
+      );
+      expect(all.at(-1)).toEqual({ type: "done" });
+      const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+      const prompt = String(graph?.["4"]?.inputs.prompt);
+      expect(prompt).toContain(written);
+      expect(prompt.startsWith("A POV shot, seen through the viewer's own eyes. ")).toBe(
+        photo === undefined,
+      );
+      await until(() => comfy.clean());
+    }
+  });
+
+  it.each(["selfie", "photo"] as const)(
+    "switches a user-only %s on a voice call to the actual view without loading a face",
+    async (photo) => {
+      const { app, upstream, comfy, characterId, lines } = await setup({
+        detect: true,
+        upstream: {
+          turns: [{ chunks: [PHOTO_FALLBACK] }, { chunks: ["VIEW_ONLY\nA kitchen window."] }],
+        },
+        comfy: { mode: "private", sam3: true },
+      });
+      const source = `On a voice call from my kitchen I send her a ${photo} of just me.`;
+      const events = await sceneEvents(
+        await app.request("/api/scene", postJson(request(characterId, { source, photo }))),
+      );
+      expect(events.at(-1)).toEqual({ type: "done" });
+      expect(upstream.records).toHaveLength(2);
+      expect(sent(upstream).system?.content).toBe(sceneMetaprompt("h3", "subject", { photo }));
+      expect(sent(upstream, 1).system?.content).toBe(
+        sceneMetaprompt("h3", "subject", { fallback: true }),
+      );
+      expect(sent(upstream, 1).user).toEqual(sent(upstream).user);
+      expect(comfy.state.uploads).toEqual([]);
+      expect(comfy.state.prompts.size).toBe(1);
+      const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+      expect(graph?.["4"]?.inputs.text).toBe(
+        "A POV shot, seen through the viewer's own eyes. A kitchen window.",
+      );
+      expectContentFree(lines, [source, PHOTO_FALLBACK, "A kitchen window."]);
+      await until(() => comfy.clean());
+    },
+  );
+
+  const closedDoor = JSON.stringify({
+    viewOnly: true,
+    high_level_description: "A closed door.",
+    style_description: { aesthetics: "quiet", lighting: "daylight", photo: "eye level" },
+    compositional_deconstruction: {
+      background: "A hallway.",
+      elements: [{ type: "obj", desc: "A closed blue door." }],
+    },
+  });
+
+  it("rejects a misspelled Ideogram visibility key before uploading the portrait", async () => {
+    const workflows = ideogramWorkflows();
+    const { app, upstream, comfy, characterId, stores } = await setup({
+      upstream: { chunks: [closedDoor.replace("viewOnly", "ViewOnly")] },
+      comfy: { mode: "private", workflows },
+    });
+    stores.characters.setPortrait(characterId, await toPortrait(fakePng(512, 768)));
+    const events = await sceneEvents(
+      await app.request(
+        "/api/scene",
+        postJson(request(characterId, { workflow: workflows.defaultWorkflow })),
+      ),
+    );
+    expect(events.at(-1)).toMatchObject({ type: "error", code: "upstream" });
+    expect(upstream.records).toHaveLength(2);
+    expect(comfy.state.uploads).toEqual([]);
+    expect(comfy.state.prompts.size).toBe(0);
+  });
+
+  it("uses the Ideogram text graph for a hidden subject even when the photo had an available edit graph", async () => {
+    const workflows = ideogramWorkflows();
+    const { app, upstream, comfy, characterId, stores } = await setup({
+      upstream: { turns: [{ chunks: [PHOTO_FALLBACK] }, { chunks: [closedDoor] }] },
+      comfy: { mode: "private", workflows },
+    });
+    stores.characters.setPortrait(characterId, await toPortrait(fakePng(512, 768)));
+    const events = await sceneEvents(
+      await app.request(
+        "/api/scene",
+        postJson(
+          request(characterId, {
+            workflow: workflows.defaultWorkflow,
+            photo: "selfie",
+            source: "Outside her closed door I text her a selfie of myself.",
+          }),
+        ),
+      ),
+    );
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(upstream.records).toHaveLength(2);
+    expect(sent(upstream, 1).system?.content).toBe(
+      sceneMetaprompt("ideogram", "subject", { fallback: true }),
+    );
+    expect(comfy.state.uploads).toEqual([]);
+    const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+    const text = String(graph?.["4"]?.inputs.text);
+    expect(JSON.parse(text).high_level_description).toContain("POV shot");
+    expect(text).toContain("A closed blue door.");
+    expect(text).not.toMatch(/viewOnly|instruction_caption|anatomy/);
+    await until(() => comfy.clean());
+  });
+
+  it.each([
+    "VIEW_ONLY\n",
+    "VIEW_ONLY: A hallway.",
+    "VIEW-ONLY\nA closed door.",
+    "VIEW\\_ONLY\nA closed door.",
+    "VIEW ONLY\nA closed door.",
+    "CURRENT_MOMENT.",
+    "CURRENT MOMENT",
+    "CURRENT\\_MOMENT",
+  ])("never paints an incomplete or malformed scene marker %j", async (marker) => {
+    const { app, upstream, comfy, characterId } = await setup({
+      detect: true,
+      upstream: { chunks: [marker] },
+      comfy: { mode: "private", sam3: true },
+    });
+    const events = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId))),
+    );
+    expect(events.at(-1)).toMatchObject({ type: "error", code: "upstream" });
+    expect(upstream.records).toHaveLength(1);
+    expect(comfy.state.uploads).toEqual([]);
+    expect(comfy.state.prompts.size).toBe(0);
+  });
+
+  it("excludes a childhood photo even when it is visible to the viewer", async () => {
+    const { app, upstream, characterId } = await setup({
+      upstream: { turns: [{ chunks: [PHOTO_FALLBACK] }, { chunks: [IMAGE_PROMPT] }] },
+    });
+    const source = "She holds up her childhood photo for me to see.";
+    const events = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId, { photo: "photo", source }))),
+    );
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(sent(upstream, 1).system?.content).toContain(
+      "Leave the requested photo and everything it depicts out",
+    );
+  });
+
+  it("stops a repeated fallback marker before painting or calling the writer a third time", async () => {
+    const { app, upstream, comfy, characterId } = await setup({
+      upstream: { chunks: [PHOTO_FALLBACK] },
+    });
+    const events = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId, { photo: "selfie" }))),
+    );
+    expect(events.at(-1)).toMatchObject({ type: "error", code: "upstream" });
+    expect(upstream.records).toHaveLength(2);
+    expect(comfy.state.prompts.size).toBe(0);
+  });
+
+  it("uses a profiled MOSS moment layout and JSON portrait note after a prose photo falls back", async () => {
+    const workflows = createWorkflowRegistry({
+      files: [
+        {
+          file: "moss-example.json",
+          source: {
+            ...TEST_WORKFLOWS.get("moss-fixture").graph,
+            ephemera: { mossProfile: "phone", mossTrigger: "snapshot" },
+          },
+        },
+      ],
+      defaultWorkflow: "moss-example",
+    });
+    const scene = JSON.stringify({
+      summary: "A sailor.",
+      items: [
+        { slot: "centre", caption: "A sailor in blue." },
+        { viewer: true, slot: "left", caption: "The viewer's hand." },
+      ],
+    });
+    const { app, upstream, comfy, characterId } = await setup({
+      upstream: { turns: [{ chunks: [PHOTO_FALLBACK] }, { chunks: [scene] }] },
+      comfy: { mode: "private", workflows },
+    });
+    const events = await sceneEvents(
+      await app.request(
+        "/api/scene",
+        postJson(request(characterId, { workflow: workflows.defaultWorkflow, photo: "photo" })),
+      ),
+    );
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(upstream.records).toHaveLength(2);
+    expect(JSON.stringify(sent(upstream).user)).toContain("plain-text answer");
+    expect(JSON.stringify(sent(upstream, 1).user)).toContain("JSON answer");
+    expect(sent(upstream, 1).system?.content).toContain(
+      sceneMetaprompt("moss", "subject", { layout: true }),
+    );
+    const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+    const plan = JSON.parse(String(graph?.["4"]?.inputs.text));
+    expect(plan.summary.caption).toMatch(/^snapshot A POV shot/);
+    expect(plan.items).toMatchObject([{ label: "character" }, { label: "object" }]);
     await until(() => comfy.clean());
   });
 

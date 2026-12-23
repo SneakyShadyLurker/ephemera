@@ -3,9 +3,11 @@ import {
   changedFields,
   changesRule,
   IDENTITY,
+  malformedViewKey,
   matchesPicture,
   type PictureRequirements,
   pairedViews,
+  withPov,
   withRealism,
 } from "./composition.ts";
 import { readJsonAnswer } from "./json-answer.ts";
@@ -48,6 +50,7 @@ const title = z.object({ type: z.literal("text"), text: z.string().regex(/\S/), 
 
 // Rebuild in the trained key order, stripping any other fields.
 const caption = z.object({
+  viewOnly: z.boolean().optional(),
   high_level_description: detail,
   identity: detail.optional(),
   changed: changedFields,
@@ -66,7 +69,7 @@ const caption = z.object({
   }),
   compositional_deconstruction: z.object({
     background: detail,
-    elements: z.array(z.discriminatedUnion("type", [object, title])).min(1),
+    elements: z.array(z.discriminatedUnion("type", [object, title])),
   }),
 });
 
@@ -97,9 +100,10 @@ function person(entry: Entry, count: number) {
  * The edit caption for the reference graph. Its makers' guide has every
  * person carried over from a reference named with its image at first
  * mention, and gives a changed pose or outfit its own entry type; a thing
- * the new place holds is added, not carried over.
+ * the new place holds is added, not carried over, and so is the viewer's own
+ * hand. A changed viewpoint is a change of its own beside those.
  */
-function instructionCaption(target: Caption) {
+function instructionCaption(target: Caption, pov: boolean) {
   const {
     high_level_description: summary,
     style_description: style,
@@ -113,6 +117,14 @@ function instructionCaption(target: Caption) {
           type: "background_variation",
           desc: `Replace the setting of image 1 with this one. ${scene.background}`,
         },
+        ...(pov
+          ? [
+              {
+                type: "perspective_shift",
+                desc: `Change the viewpoint of image 1 to this POV shot. ${style.photo}`,
+              },
+            ]
+          : []),
         ...scene.elements.map((entry) =>
           person(entry, scene.elements.length)
             ? {
@@ -145,16 +157,30 @@ export function ideogramPrompts(
   mode: "photo" | "poster" | "reference",
   requirements: PictureRequirements = {},
 ) {
-  const parsed = caption.safeParse(readJsonAnswer(raw));
+  const input = readJsonAnswer(raw);
+  if (requirements.pov && malformedViewKey(input)) return null;
+  const parsed = caption.safeParse(input);
   if (!parsed.success) return null;
   const target = parsed.data;
   const { elements } = target.compositional_deconstruction;
-  if (!elements.some((entry) => entry.type === "obj")) return null;
+  if (!target.viewOnly && !elements.some((entry) => entry.type === "obj")) return null;
   const titles = elements.filter((entry) => entry.type === "text");
   if (titles.length > (mode === "poster" ? 1 : 0)) return null;
   const { identity, changed } = target;
   const paired = pairedViews(requirements, changed);
   const persons = elements.filter((entry) => entry.type === "obj" && entry.person === true);
+  if (target.viewOnly) {
+    if (
+      !requirements.pov ||
+      persons.length ||
+      identity ||
+      changed?.length ||
+      elements.some((e) => e.type !== "obj" || e.view)
+    )
+      return null;
+    target.high_level_description = withPov(target.high_level_description);
+    return { prompt: JSON.stringify(trained(target)) };
+  }
   // One unmarked entry is unambiguous. Never bind a list of unmarked objects as people.
   if (
     !persons.length &&
@@ -177,9 +203,11 @@ export function ideogramPrompts(
       entry.desc = `${view} ${identity} ${entry.desc}`;
     }
   }
-  target.high_level_description = withRealism(target.high_level_description);
+  const { pov = false } = requirements;
+  const summary = target.high_level_description;
+  target.high_level_description = withRealism(pov ? withPov(summary) : summary);
   const prompt = JSON.stringify(trained(target));
   return mode === "reference"
-    ? { prompt, referencePrompt: instructionCaption(target) }
+    ? { prompt, referencePrompt: instructionCaption(target, pov) }
     : { prompt };
 }

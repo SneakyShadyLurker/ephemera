@@ -13,6 +13,7 @@ import {
   type ModelInfo,
   mossProfileHint,
   own,
+  PHOTO_FALLBACK,
   type PictureRequirements,
   REPAIR_ART,
   REWORK_LIMITS,
@@ -173,15 +174,22 @@ export function admittedWorkflow(
 }
 
 /** What an art run paints from: the route's own source for the image prompt. */
-interface ArtSource {
+interface ArtSource extends ArtWriting {
   /** The stored portrait (PNG) that goes to a model reading images, read where its failure answers `reference`. */
   portrait?: () => Promise<Uint8Array | undefined>;
   /** The stored kind on scenes, the requested kind on covers. */
   kind: CreatorKind;
   /** A Subject cover's framing, which decides the answer the prompt's writer gives; scenes have none. */
   composition?: CreatorArtComposition;
+  /** Only a photo may ask for the current moment instead. Keep the same source and portrait. */
+  moment?: () => ArtWriting;
+}
+
+interface ArtWriting {
   requirements?: PictureRequirements;
   instructions: string;
+  /** Same answer format, for a moment whose full instructions would crowd out the reply. */
+  compactInstructions?: () => string;
   /** The user text, told whether the portrait goes with it. */
   text: (portrait: boolean) => string;
 }
@@ -355,13 +363,11 @@ async function writePrompts(
     throw new ArtFailure({ code: "reference" });
   }
 
-  const text = source.text(portrait !== undefined);
   const surface = surfaceOf(event);
-  const structured =
-    family === "ideogram" || artLayout(workflow, source.kind, surface, source.composition) !== null;
-  let instructions = workflow.mossProfile
-    ? `${mossProfileHint(workflow.mossProfile)}\n\n${source.instructions}`
-    : source.instructions;
+  const profile = workflow.mossProfile ? `${mossProfileHint(workflow.mossProfile)}\n\n` : "";
+  let writing: ArtWriting = source;
+  let moment = source.moment;
+  let compact = false;
   let repairing = false;
   const retryRefusal = upstream.refusalBudget(model);
   const callSettings = upstream.settings(
@@ -369,11 +375,20 @@ async function writePrompts(
     options.cacheKey ?? requestCacheKey(),
   );
   const portraitTokens = portrait === undefined ? 0 : REWORK_LIMITS.portraitTokens;
-  for (let begun = false; ; begun = true) {
-    const texts = [instructions, text];
-    const room = creatorRoom("art", resolved, options.ratio, texts, portraitTokens);
-    if (room === null) return failed("too_large");
+  let begun = false;
+  for (;;) {
+    const text = writing.text(portrait !== undefined);
+    const base =
+      compact && writing.compactInstructions ? writing.compactInstructions() : writing.instructions;
+    const instructions = profile + base + (repairing ? `\n\n${REPAIR_ART}` : "");
+    const room = creatorRoom("art", resolved, options.ratio, [instructions, text], portraitTokens);
+    if (room === null) {
+      if (compact || !writing.compactInstructions) return failed("too_large");
+      compact = true;
+      continue;
+    }
     if (!begun) send({ type: "progress", phase: "prompt", value: 0, max: 1 });
+    begun = true;
     running();
     let result: Awaited<ReturnType<typeof generateText>>;
     try {
@@ -403,6 +418,15 @@ async function writePrompts(
     if (result.finishReason !== "stop") return failed("upstream");
     const prompt = result.text.trim();
     if (prompt === "") return failed("upstream", "EmptyImagePrompt");
+    if (event === "scene" && prompt === PHOTO_FALLBACK) {
+      // Only a photo can switch, once. The marker must never be painted.
+      if (!moment) return failed("upstream", "InvalidImagePrompt");
+      writing = moment();
+      moment = undefined;
+      repairing = false;
+      compact = false;
+      continue;
+    }
     const prompts = artWorkflowPrompts(
       family,
       source.kind,
@@ -411,12 +435,21 @@ async function writePrompts(
       reference !== undefined,
       source.composition,
       workflow,
-      source.requirements,
+      writing.requirements,
     );
-    if (prompts) return { ...prompts, ...withoutUndefined({ reference, subjectPortrait }) };
+    // A view with nobody in sight must not load a face or invoke the detector.
+    if (prompts)
+      return prompts.referencePrompt === undefined
+        ? prompts
+        : { ...prompts, ...withoutUndefined({ reference, subjectPortrait }) };
+    const structured =
+      family === "ideogram" ||
+      artLayout(workflow, source.kind, surface, {
+        composition: source.composition,
+        pov: writing.requirements?.pov ?? false,
+      }) !== null;
     if (!structured || repairing) return failed("upstream", "InvalidImagePrompt");
     // Rewrite from the original source only. Never echo the failed answer or resubmit a partial completion.
     repairing = true;
-    instructions += `\n\n${REPAIR_ART}`;
   }
 }

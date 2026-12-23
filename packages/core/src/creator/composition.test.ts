@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { coverRequirements } from "./art-source.ts";
 import { withRealism } from "./composition.ts";
-import { artWorkflowPrompts, MOSS_GROUP_SCENE, SCENE_METAPROMPTS } from "./prompts.ts";
+import { artWorkflowPrompts, SCENE_METAPROMPTS } from "./prompts.ts";
 
 const settings = { mossProfile: "phone", mossTrigger: "capture.\n\n" } as const;
 const identity = "Broad shoulders, dark hair, green jumper.";
@@ -48,7 +48,7 @@ describe("shared composition and dispatch", () => {
     );
   });
 
-  it("keeps MOSS prose unboxed for contact and binds a single reference only in its edit", () => {
+  it("keeps MOSS prose unboxed for people without a side and binds a single reference only in its edit", () => {
     const group = (items: unknown[]) =>
       artWorkflowPrompts(
         "moss",
@@ -72,7 +72,6 @@ describe("shared composition and dispatch", () => {
         ])?.prompt ?? "",
       ).summary,
     ).toEqual({ canvas: "single", caption: settings.mossTrigger + withRealism(summary) });
-    expect(MOSS_GROUP_SCENE).toContain("For contact, overlap");
     const prose = `${settings.mossTrigger}Portrait.`;
     expect(
       artWorkflowPrompts("moss", "subject", "cover", prose, false, "regular", settings)?.prompt,
@@ -89,6 +88,172 @@ describe("shared composition and dispatch", () => {
     expect(edit?.prompt).toBe(settings.mossTrigger + withRealism("A new scene."));
     expect(edit?.referencePrompt).toContain("image 1");
     expect(edit?.referencePrompt).not.toContain(settings.mossTrigger);
+  });
+
+  it("gives the viewer's hand an object region of its own beside the person, and both to the edit as prose", () => {
+    const run = (
+      items: unknown[],
+      kind: "subject" | "group" = "subject",
+      pov = true,
+      contact = false,
+    ) =>
+      artWorkflowPrompts(
+        "moss",
+        kind,
+        "scene",
+        JSON.stringify({ summary: "A POV snapshot of her.", contact, items }),
+        true,
+        "regular",
+        settings,
+        { pov },
+      );
+    const her = { slot: "centre", framing: "waist", depth: "near", caption: "She smiles." };
+    const hand = {
+      viewer: true,
+      slot: "right",
+      reach: "middle",
+      caption: "The viewer's own hand.",
+    };
+    const placed = run([hand, her]);
+    const scene = JSON.parse(placed?.prompt ?? "{}");
+    expect(scene.summary).toEqual({
+      canvas: "single",
+      caption: settings.mossTrigger + withRealism("A POV snapshot of her."),
+    });
+    expect(
+      scene.items.map((e: { label: string; caption: string }) => [e.label, e.caption]),
+    ).toEqual([
+      ["character", "She smiles."],
+      ["object", "The viewer's own hand."],
+    ]);
+    expect(placed?.prompt).not.toMatch(/"(viewer|slot|reach|framing|depth|contact)"/);
+    // The reference graph takes words, never boxes.
+    expect(placed?.referencePrompt).toContain(
+      withRealism("A POV snapshot of her. She smiles. The viewer's own hand."),
+    );
+    expect(placed?.referencePrompt).not.toContain("bbox");
+    // Nothing to set apart, no side, or an unknown word: prose.
+    const alone = settings.mossTrigger + withRealism("A POV snapshot of her. She smiles.");
+    expect(run([her])?.prompt).toBe(alone);
+    expect(run([{ ...her, slot: "somewhere" }])?.prompt).toBe(alone);
+    expect(run([{ caption: "She smiles." }, hand])?.prompt).not.toContain("bbox");
+    // A writer that answers in prose still gets a picture of one person, never of a group.
+    const paragraph = (kind: "subject" | "scenario" | "group") =>
+      artWorkflowPrompts(
+        "moss",
+        kind,
+        "scene",
+        "She waits.",
+        kind === "subject",
+        "regular",
+        settings,
+        { pov: true },
+      );
+    const opened = withRealism("A POV shot, seen through the viewer's own eyes. She waits.");
+    expect(paragraph("scenario")?.prompt).toBe(settings.mossTrigger + opened);
+    expect(paragraph("subject")?.referencePrompt).toContain(opened);
+    expect(paragraph("group")).toBeNull();
+    // People apart are boxed; people who touch stay in words, the viewer's hand with them.
+    const pair = [{ ...her, slot: "left" }, { ...her, slot: "right" }, hand];
+    expect(run(pair, "group")?.prompt).toContain("bbox");
+    expect(run(pair, "group", true, true)?.prompt).toBe(
+      settings.mossTrigger +
+        withRealism("A POV snapshot of her. She smiles. She smiles. The viewer's own hand."),
+    );
+    // The viewer is no second person, takes two arms at most and is in no photo.
+    expect(run([her, her])).toBeNull();
+    expect(run([hand])).toBeNull();
+    expect(run([her, hand, hand, hand])).toBeNull();
+    expect(run([her, her, hand], "group", false)).toBeNull();
+    expect(run([{ ...her, bbox: [0, 0, 1, 1] }])).toBeNull();
+  });
+
+  it("states the POV keyword once in every family's scene prompt, after a MOSS trigger", () => {
+    const opening = "A POV shot, seen through the viewer's own eyes. ";
+    const scene = (
+      family: "moss" | "h3" | "general",
+      kind: "subject" | "group",
+      raw: string,
+      pov = true,
+    ) => artWorkflowPrompts(family, kind, "scene", raw, true, "regular", settings, { pov })?.prompt;
+    for (const family of ["h3", "general"] as const) {
+      expect(scene(family, "subject", "She waits.")).toBe(withRealism(`${opening}She waits.`));
+      expect(scene(family, "subject", "A POV snapshot.")).toBe(withRealism("A POV snapshot."));
+      expect(scene(family, "subject", "A selfie.", false)).toBe(withRealism("A selfie."));
+    }
+    // A photo of one person stays prose on a profiled MOSS graph; the moment answers in JSON.
+    expect(scene("moss", "subject", "A selfie.", false)).toBe(
+      settings.mossTrigger + withRealism("A selfie."),
+    );
+    for (const kind of ["subject", "group"] as const)
+      expect(
+        scene("moss", kind, JSON.stringify({ summary, items: [{ caption: "She waits." }] })),
+      ).toBe(settings.mossTrigger + withRealism(`${opening}${summary} She waits.`));
+  });
+
+  it("separates a leading POV from a bare MOSS trigger in prose and layout captions", () => {
+    const run = (raw: string, profile = true) =>
+      artWorkflowPrompts(
+        "moss",
+        "subject",
+        "scene",
+        raw,
+        true,
+        "regular",
+        { ...(profile ? settings : {}), mossTrigger: "snapshot" },
+        { pov: true },
+      );
+    const opening = "POV shot of a sailor.";
+    for (const profile of [false, true]) {
+      const result = run(opening, profile);
+      expect(result?.prompt).toBe(`snapshot ${withRealism(opening)}`);
+      expect(result?.referencePrompt).toContain(opening);
+      expect(run("A candid amateur POV snapshot.", profile)?.prompt).toMatch(
+        /^snapshot A candid amateur POV/,
+      );
+      expect(run("A sailor.", profile)?.prompt).toMatch(/^snapshot A POV shot/);
+    }
+    const items = [
+      { slot: "centre", caption: "A sailor." },
+      { viewer: true, caption: "My hand." },
+    ];
+    const boxed = run(JSON.stringify({ summary: opening, items }));
+    expect(JSON.parse(boxed?.prompt ?? "{}").summary.caption).toBe(
+      `snapshot ${withRealism(opening)}`,
+    );
+  });
+
+  it("keeps an obstructed view on the text graph only, without relaxing ordinary head counts", () => {
+    const run = (family: "moss" | "ideogram" | "h3" | "general", raw: string) =>
+      artWorkflowPrompts(family, "subject", "scene", raw, true, "regular", settings, { pov: true });
+    const view = "A closed blue door.";
+    const door = { type: "obj", desc: view };
+    const plan = { viewOnly: true, high_level_description: view };
+    const layout = { viewOnly: true, summary: view, items: [] };
+    for (const result of [
+      run("moss", JSON.stringify(layout)),
+      run("ideogram", caption([door], plan)),
+      run("ideogram", caption([], plan)),
+      run("h3", `VIEW_ONLY\n${view}`),
+      run("general", `VIEW_ONLY\n${view}`),
+    ]) {
+      expect(result?.prompt).toContain(view);
+      expect(result?.prompt).toMatch(/\bPOV\b/);
+      expect(result?.prompt).not.toMatch(/VIEW_ONLY|viewOnly|anatomy/);
+      expect(result?.referencePrompt).toBeUndefined();
+    }
+    expect(
+      run("moss", JSON.stringify({ ...layout, items: [{ caption: "A sailor." }] })),
+    ).toBeNull();
+    expect(run("moss", JSON.stringify({ summary: view, items: [] }))).toBeNull();
+    expect(run("ideogram", caption([{ ...door, person: true }], plan))).toBeNull();
+    for (const key of ["ViewOnly", "view_only", "view-only", "view only"]) {
+      expect(run("ideogram", caption([door], { [key]: true }))).toBeNull();
+      expect(
+        run("moss", JSON.stringify({ [key]: true, summary: view, items: [{ caption: view }] })),
+      ).toBeNull();
+    }
+    expect(run("ideogram", caption([]))).toBeNull();
   });
 
   it("keeps the identity in both Ideogram descriptions, rejecting duplicate or missing views", () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  artLayout,
   type BoxedCover,
   boxedCover,
   coverLayout,
@@ -10,9 +11,15 @@ import {
   PERSON_SLOTS,
   personBoxes,
   personSlots,
+  SCENE_DEPTHS,
+  SCENE_FRAMINGS,
+  type ScenePlace,
+  sceneBoxes,
   TITLE_SLOTS,
   type TitleSlot,
   titleBox,
+  VIEWER_REACHES,
+  viewerBox,
 } from "./layout.ts";
 
 const MOSS = { width: 1024, height: 1536 };
@@ -165,12 +172,9 @@ describe("boxed covers", () => {
     expect(boxedCover("moss", "scenario")).toBe("poster");
     expect(boxedCover("moss", "subject", "diptych")).toBe("diptych");
     expect(boxedCover("moss", "subject")).toBeNull();
-    // Only a Subject has a diptych, and a scene picture has no boxes.
+    // Only a Subject has a diptych.
     expect(boxedCover("moss", "group", "diptych")).toBe("group");
     expect(boxedCover("moss", "scenario", "diptych")).toBe("poster");
-    for (const kind of ["subject", "group", "scenario"] as const) {
-      expect(boxedCover("moss", kind, "diptych", "scene")).toBeNull();
-    }
     for (const family of ["h3", "ideogram", "general"] as const) {
       for (const kind of ["subject", "group", "scenario"] as const) {
         expect(boxedCover(family, kind, "diptych")).toBeNull();
@@ -243,5 +247,76 @@ describe("boxed covers", () => {
       ],
       title: null,
     });
+  });
+});
+
+describe("sceneBoxes", () => {
+  const places: ScenePlace[] = PERSON_SLOTS[3].flatMap((slot) =>
+    SCENE_FRAMINGS.flatMap((framing) => SCENE_DEPTHS.map((depth) => ({ slot, framing, depth }))),
+  );
+
+  it("boxes one person or one on each side, whole, on the canvas and in order, and nobody else", () => {
+    const check = (people: ScenePlace[]) => {
+      const boxes = sceneBoxes(people);
+      const sides = people.map(({ slot }) => slot);
+      const wanted =
+        people.length === 1 ||
+        [...sides].sort().join() === [...(personSlots("group", people.length) ?? [])].sort().join();
+      const fail = () => new Error(JSON.stringify({ people, boxes }));
+      if ((boxes !== null) !== wanted) throw fail();
+      if (boxes === null) return;
+      const ordered = people
+        .map(({ slot }, index) => ({
+          side: PERSON_SLOTS[3].indexOf(slot),
+          box: boxes[index] ?? [0, 0, 0, 0],
+        }))
+        .sort((a, b) => a.side - b.side);
+      ordered.forEach(({ box: [top, left, bottom, right] }, index) => {
+        if (!(top >= 0 && left >= 0 && bottom <= 1000 && right <= 1000)) throw fail();
+        if (!(top < bottom && left < right)) throw fail();
+        const next = ordered[index + 1]?.box;
+        if (next === undefined) return;
+        if (next[1] + next[3] <= left + right) throw fail();
+        if (next[1] < right) throw fail();
+      });
+    };
+    for (const a of places) {
+      check([a]);
+      for (const b of places) {
+        check([a, b]);
+        for (const c of places) check([a, b, c]);
+      }
+    }
+  });
+
+  it("shrinks someone far off", () => {
+    const at = (slot: ScenePlace["slot"], depth: ScenePlace["depth"]): ScenePlace => ({
+      slot,
+      framing: "full",
+      depth,
+    });
+    const [near, far] = sceneBoxes([at("left", "middle"), at("right", "far")]) ?? [];
+    const height = (box: GridBox | undefined) => (box === undefined ? 0 : box[2] - box[0]);
+    expect(height(far)).toBeGreaterThan(0);
+    expect(height(far)).toBeLessThan(height(near));
+  });
+
+  it("brings the viewer's arm in from the bottom edge, higher the further it reaches", () => {
+    const tops = VIEWER_REACHES.map((reach) => {
+      const [top, , bottom] = viewerBox({ slot: "right", reach });
+      expect(bottom).toBe(1000);
+      return top;
+    });
+    expect(tops).toEqual([...tops].sort((a, b) => b - a));
+  });
+
+  it("lays out a moment of any card and a group's photo on a profiled MOSS graph alone", () => {
+    const profiled = { family: "moss", mossProfile: "phone" } as const;
+    for (const kind of ["subject", "group", "scenario"] as const) {
+      expect(artLayout(profiled, kind, "scene", { pov: true })).toBe("scene");
+      expect(artLayout(profiled, kind, "scene")).toBe(kind === "group" ? "scene" : null);
+      expect(artLayout({ family: "moss" }, kind, "scene", { pov: true })).toBeNull();
+      expect(artLayout({ family: "ideogram" }, kind, "scene", { pov: true })).toBeNull();
+    }
   });
 });

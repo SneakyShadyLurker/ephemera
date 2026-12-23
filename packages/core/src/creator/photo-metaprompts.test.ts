@@ -3,10 +3,12 @@ import { PHOTO_KINDS } from "../scene/photo.ts";
 import {
   ART_FAMILIES,
   ART_LOOKS,
-  MOSS_GROUP_SCENE,
+  MOSS_SCENE_LAYOUTS,
+  PHOTO_FALLBACK,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
 } from "./index.ts";
+import { mossSceneFormat } from "./moss.ts";
 
 const KINDS = ["subject", "group", "scenario"] as const;
 
@@ -19,7 +21,8 @@ describe("the metaprompt for a photo the chat talks about", () => {
     for (const family of ART_FAMILIES)
       for (const kind of KINDS)
         expect(sceneMetaprompt(family, kind)).toBe(SCENE_METAPROMPTS[family][kind]);
-    expect(sceneMetaprompt("moss", "group", { layout: true })).toBe(MOSS_GROUP_SCENE);
+    for (const kind of KINDS)
+      expect(sceneMetaprompt("moss", kind, { layout: true })).toBe(MOSS_SCENE_LAYOUTS[kind]);
   });
 
   it("sets every step at the photo's instant, not at the end of the excerpt", () => {
@@ -47,14 +50,24 @@ describe("the metaprompt for a photo the chat talks about", () => {
             "Show everyone at the age the notes give them, however long ago",
           );
           expect(prompt).toContain(
-            "or someone as a child or a teenager, write the moment at the end of the excerpt instead",
+            `Where it would show only {{user}} or someone the frame below leaves out, or someone as a child or a teenager, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON.`,
           );
-          expect(prompt).toContain(
-            `leave the ${photo} itself and what it shows out of the picture`,
-          );
+          expect(prompt).toContain("This exception overrides every answer format below.");
         }
       }
     }
+  });
+
+  it("excludes the declined image only on the fallback, including compact prompts", () => {
+    for (const family of ART_FAMILIES)
+      for (const compact of [false, true]) {
+        const ordinary = sceneMetaprompt(family, "subject", { compact });
+        const fallback = sceneMetaprompt(family, "subject", { compact, fallback: true });
+        const exclusion = "Leave the requested photo and everything it depicts out";
+        expect(ordinary).not.toContain(exclusion);
+        expect(fallback).toContain(exclusion);
+        expect(fallback.endsWith(ordinary)).toBe(true);
+      }
   });
 
   it("frames a selfie in step 1 alone: the reaching arm, or the phone in a mirror", () => {
@@ -69,8 +82,8 @@ describe("the metaprompt for a photo the chat talks about", () => {
         expect(prompt).not.toContain(selfie?.framing?.scene);
         // A photo someone else may have taken keeps the scene's framing and the whole choice of looks.
         const photo = sceneMetaprompt(family, kind, { photo: "photo" });
-        const framing = step(SCENE_METAPROMPTS[family][kind], 1);
-        expect(step(photo, 1).startsWith(framing)).toBe(true);
+        expect(step(photo, 1)).toMatch(/^1\. The (subjects and )?framing: /);
+        expect(step(photo, 1)).not.toContain("POV");
         expect(step(photo, 1)).toContain(
           "When a subject takes their own picture, keep them in view",
         );
@@ -110,9 +123,19 @@ describe("the metaprompt for a photo the chat talks about", () => {
         }
       }
     }
-    // A profiled MOSS graph's group may still place side by side figures by slot, never a close crop.
+    // A fallback gets its own request. An eligible photo keeps its own capture.
+    for (const family of ART_FAMILIES)
+      for (const kind of KINDS)
+        for (const photo of PHOTO_KINDS) {
+          const prompt = sceneMetaprompt(family, kind, { photo });
+          expect(prompt).not.toMatch(/\bPOV\b/);
+          expect(prompt).toContain(PHOTO_FALLBACK);
+          expect(sceneMetaprompt(family, kind)).not.toContain(PHOTO_FALLBACK);
+        }
+    // A profiled MOSS graph places a photo's group too, which has no viewer in it.
     const layout = sceneMetaprompt("moss", "group", { layout: true, photo: "selfie" });
-    expect(answer(layout)).toBe(answer(MOSS_GROUP_SCENE));
-    expect(layout).toContain("a close crop or a lone person, omit every slot");
+    expect(layout.endsWith(mossSceneFormat(false))).toBe(true);
+    expect(layout).not.toContain('"viewer":true');
+    expect(MOSS_SCENE_LAYOUTS.group.endsWith(mossSceneFormat(true))).toBe(true);
   });
 });
