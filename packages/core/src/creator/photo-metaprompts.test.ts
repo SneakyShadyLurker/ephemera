@@ -4,6 +4,7 @@ import {
   ART_FAMILIES,
   ART_LOOKS,
   MOSS_SCENE_LAYOUTS,
+  PHOTO_FALLBACK,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
 } from "./index.ts";
@@ -49,14 +50,24 @@ describe("the metaprompt for a photo the chat talks about", () => {
             "Show everyone at the age the notes give them, however long ago",
           );
           expect(prompt).toContain(
-            "or someone as a child or a teenager, write the moment at the end of the excerpt instead",
+            `Where it would show only {{user}} or someone the frame below leaves out, or someone as a child or a teenager, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON.`,
           );
-          expect(prompt).toContain(
-            `leave the ${photo} itself and what it shows out of the picture`,
-          );
+          expect(prompt).toContain("This exception overrides every answer format below.");
         }
       }
     }
+  });
+
+  it("excludes the declined image only on the fallback, including compact prompts", () => {
+    for (const family of ART_FAMILIES)
+      for (const compact of [false, true]) {
+        const ordinary = sceneMetaprompt(family, "subject", { compact });
+        const fallback = sceneMetaprompt(family, "subject", { compact, fallback: true });
+        const exclusion = "Leave the requested photo and everything it depicts out";
+        expect(ordinary).not.toContain(exclusion);
+        expect(fallback).toContain(exclusion);
+        expect(fallback.endsWith(ordinary)).toBe(true);
+      }
   });
 
   it("frames a selfie in step 1 alone: the reaching arm, or the phone in a mirror", () => {
@@ -112,15 +123,14 @@ describe("the metaprompt for a photo the chat talks about", () => {
         }
       }
     }
-    // Only the moment a photo falls back to is a POV shot.
+    // A fallback gets its own request. An eligible photo keeps its own capture.
     for (const family of ART_FAMILIES)
       for (const kind of KINDS)
         for (const photo of PHOTO_KINDS) {
           const prompt = sceneMetaprompt(family, kind, { photo });
-          expect(prompt.match(/\bPOV\b/g)).toHaveLength(2);
-          expect(prompt).toContain(
-            "write the moment at the end of the excerpt instead, as a POV shot through {{user}}'s own eyes",
-          );
+          expect(prompt).not.toMatch(/\bPOV\b/);
+          expect(prompt).toContain(PHOTO_FALLBACK);
+          expect(sceneMetaprompt(family, kind)).not.toContain(PHOTO_FALLBACK);
         }
     // A profiled MOSS graph places a photo's group too, which has no viewer in it.
     const layout = sceneMetaprompt("moss", "group", { layout: true, photo: "selfie" });

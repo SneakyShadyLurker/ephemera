@@ -708,11 +708,13 @@ it cannot be enabled until valid instructions are supplied.
   chat's latest turns (up to 40 turns and about 6,000 tokens), and ComfyUI paints
   it with the workflow last chosen for portraits, in a capture fitted to the era
   the card and the chat give. It is always a POV shot, the scene as the
-  persona sees it from where the chat has them. Only the character is shown
-  as a person, never the persona, of whom at most a hand or the like is in
-  view where the chat has it touch or hold something: a Subject card's subject, the subjects of a Multiple
-  Subjects card the latest turns place in the scene, or the one person of a
-  Scenario card they focus on, who looks as the chat has described them. For
+  persona sees it from where the chat has them. A hand may enter the
+  frame when they reach for something. They never appear as a separate
+  person. The picture shows only the people they can see from there,
+  drawn from the Subject card's character, the Multiple Subjects card's
+  people present in the scene, or the person a Scenario focuses on.
+  If a closed door blocks the view or the persona is on a voice call,
+  the picture shows their side and skips the face reference. For
   Subject and Multiple Subjects cards, the stored portrait goes to the prompt
   model when image support is confirmed or unreported, and on Atelier's
   private worker (an optional hardened ComfyUI backend Ephemera supports),
@@ -736,6 +738,8 @@ it cannot be enabled until valid instructions are supplied.
   The latest photo described sets the pose, clothes, place and framing.
   A photo only asked for is taken as the chat asks. A group photo can show
   the card’s subjects who appear in it. The persona stays out of frame.
+  If the photo would show only the persona, someone excluded from the
+  frame, or a child or teenager, the app requests the current POV scene instead.
   The button arrives once the reply is written, gives way to
   the picture and returns if you hide that picture. The next message about
   something else takes it away. Finding the words happens in the tab, in

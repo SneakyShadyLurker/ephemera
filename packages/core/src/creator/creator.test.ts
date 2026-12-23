@@ -42,6 +42,7 @@ import {
   SUBJECT_DIPTYCH_METAPROMPTS,
   savedCardArtSource,
   savedCardKind,
+  sceneMetaprompt,
   sceneReferencePrompt,
   toSheetFields,
   validateCardAnswer,
@@ -635,6 +636,11 @@ describe("creator requests and events", () => {
         expect(prompt).toContain("never a person in it");
         // Someone who watches from elsewhere keeps their own view of it.
         expect(prompt).toContain("on the screen of a video call, keep that view");
+        expect(prompt).toContain(
+          "only if the viewpoint is unspecified and the subjects are in sight",
+        );
+        expect(prompt).toContain("behind a closed door or on a voice call, skip step 2");
+        expect(prompt).toContain("keeping coverage exactly as the latest turns leave it");
         expect(prompt).toContain(form[model]);
         expect(prompt).not.toContain("how close the camera stands");
       }
@@ -648,6 +654,35 @@ describe("creator requests and events", () => {
     // What shows of the viewer never counts as a person.
     expect(SCENE_METAPROMPTS.ideogram.subject).toContain('give it one entry without "person"');
     expect(MOSS_SCENE_LAYOUTS.subject).toContain("The viewer is never one of the people.");
+  });
+
+  it("retains the viewpoint and family answer in the compact scene instructions", () => {
+    for (const family of ART_FAMILIES)
+      for (const kind of KINDS)
+        for (const layout of family === "moss" ? [true, false] : [false]) {
+          const full = sceneMetaprompt(family, kind, { layout });
+          const compact = sceneMetaprompt(family, kind, { layout, compact: true });
+          expect(compact.length).toBeLessThan(full.length);
+          expect(compact).toContain("through {{user}}'s own eyes");
+          expect(compact).toContain("behind a closed door or on a voice call");
+          expect(compact).toContain(
+            layout || family === "ideogram" ? '"viewOnly":true' : "VIEW_ONLY",
+          );
+          expect(compact).toContain(full.slice(full.lastIndexOf("Return only")));
+        }
+  });
+
+  it("keeps contact and overlap in group moments even with compact instructions", () => {
+    for (const family of ART_FAMILIES)
+      for (const compact of [false, true]) {
+        const moment = sceneMetaprompt(family, "group", { compact });
+        expect(moment).toMatch(/contact, overlap and depth|contact or overlap/);
+        expect(moment).not.toContain("side by side with space between them");
+      }
+    for (const family of ["general", "h3"] as const)
+      expect(sceneMetaprompt(family, "group", { photo: "photo" })).toContain(
+        "side by side with space between them",
+      );
   });
 
   it("binds a scene picture only for supported subjects and families", () => {

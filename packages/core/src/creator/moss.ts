@@ -4,6 +4,7 @@ import {
   changedFields,
   changesRule,
   IDENTITY,
+  malformedViewKey,
   matchesPicture,
   type PictureRequirements,
   pairedViews,
@@ -134,8 +135,10 @@ export function mossProfileHint(profile: NonNullable<EphemeraMeta["mossProfile"]
   return `Only where consistent with the direction, chosen look, scene, era and lighting rules: ${profiles[profile]}`;
 }
 
-export const prefixed = (text: string, trigger: string) =>
-  text.startsWith(trigger) ? text : trigger + text;
+export const prefixed = (text: string, trigger: string, pov = false) =>
+  text.startsWith(trigger)
+    ? text
+    : trigger + (pov && /\w$/.test(trigger) && /^\w/.test(text) ? " " : "") + text;
 
 type Person = z.infer<typeof person>;
 type Title = z.infer<typeof title>;
@@ -246,9 +249,10 @@ const viewerPart = z.object({
   ...unboxed,
 });
 const sceneAnswer = z.object({
+  viewOnly: z.boolean().optional(),
   summary: detail,
   contact: z.boolean().optional().catch(undefined),
-  items: z.array(z.union([viewerPart, scenePerson])).min(1),
+  items: z.array(z.union([viewerPart, scenePerson])),
   ...unboxed,
 });
 
@@ -262,13 +266,15 @@ export function mossScenePrompts(
   size: { readonly width: number; readonly height: number },
   { people: expected, pov = false }: PictureRequirements,
   trigger = "",
-): { prompt: string; prose: string } | null {
+): { prompt: string; prose?: string } | null {
   // Prose about one person is a whole prompt on its own, and holds nothing to place.
   if (expected === 1 && !raw.includes("{")) {
     const prose = withRealism(pov ? withPov(raw) : raw);
-    return { prompt: prefixed(prose, trigger), prose };
+    return { prompt: prefixed(prose, trigger, pov), prose };
   }
-  const parsed = sceneAnswer.safeParse(readJsonAnswer(raw));
+  const input = readJsonAnswer(raw);
+  if (pov && malformedViewKey(input)) return null;
+  const parsed = sceneAnswer.safeParse(input);
   if (!parsed.success) return null;
   const { items, contact = false } = parsed.data;
   const summary = pov ? withPov(parsed.data.summary) : parsed.data.summary;
@@ -278,10 +284,13 @@ export function mossScenePrompts(
     if (item.viewer === true) parts.push(item);
     else people.push(item);
   }
-  if (people.length === 0 || (expected !== undefined && people.length !== expected)) return null;
   // Only a POV shot has a viewer in it, with two arms at most.
   if (parts.length > (pov ? 2 : 0)) return null;
-  const prose = withRealism([summary, ...[...people, ...parts].map((e) => e.caption)].join(" "));
+  const description = [summary, ...[...people, ...parts].map((e) => e.caption)].join(" ");
+  if (parsed.data.viewOnly)
+    return pov && people.length === 0 ? { prompt: prefixed(description, trigger, pov) } : null;
+  if (people.length === 0 || (expected !== undefined && people.length !== expected)) return null;
+  const prose = withRealism(description);
 
   const places = people.flatMap(({ slot, framing = "full", depth = "middle" }): ScenePlace[] =>
     slot === undefined ? [] : [{ slot, framing, depth }],
@@ -289,7 +298,7 @@ export function mossScenePrompts(
   // Boxes keep people apart: of two who touch, one is given the viewer's hand for their own.
   const placed = places.length === people.length && items.length > 1 && !contact;
   const boxes = placed ? sceneBoxes(places) : null;
-  if (boxes === null) return { prompt: prefixed(prose, trigger), prose };
+  if (boxes === null) return { prompt: prefixed(prose, trigger, pov), prose };
   const regions = [
     ...people
       .flatMap(({ caption }, index) => {
@@ -306,7 +315,7 @@ export function mossScenePrompts(
   ];
   return {
     prompt: JSON.stringify({
-      summary: { canvas: "single", caption: prefixed(withRealism(summary), trigger) },
+      summary: { canvas: "single", caption: prefixed(withRealism(summary), trigger, pov) },
       items: regions.map(({ label, caption, box }) => ({
         label,
         caption,

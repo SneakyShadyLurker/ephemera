@@ -10,6 +10,16 @@ export interface PictureRequirements {
   pov?: boolean;
 }
 
+// Check the writer's top-level signal before a schema strips unknown keys.
+// Treating a misspelling as an absent flag could attach a portrait to an empty view.
+export function malformedViewKey(answer: unknown): boolean {
+  return (
+    answer !== null &&
+    typeof answer === "object" &&
+    Object.keys(answer).some((key) => key !== "viewOnly" && /^view[\\_ -]*only$/i.test(key.trim()))
+  );
+}
+
 // An unrelated direction (such as time of day) must not relax the composition checks.
 export const changedFields = z
   .array(z.enum(["people", "title", "views"]))

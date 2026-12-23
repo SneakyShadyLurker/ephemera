@@ -3,6 +3,7 @@ import {
   changedFields,
   changesRule,
   IDENTITY,
+  malformedViewKey,
   matchesPicture,
   type PictureRequirements,
   pairedViews,
@@ -49,6 +50,7 @@ const title = z.object({ type: z.literal("text"), text: z.string().regex(/\S/), 
 
 // Rebuild in the trained key order, stripping any other fields.
 const caption = z.object({
+  viewOnly: z.boolean().optional(),
   high_level_description: detail,
   identity: detail.optional(),
   changed: changedFields,
@@ -67,7 +69,7 @@ const caption = z.object({
   }),
   compositional_deconstruction: z.object({
     background: detail,
-    elements: z.array(z.discriminatedUnion("type", [object, title])).min(1),
+    elements: z.array(z.discriminatedUnion("type", [object, title])),
   }),
 });
 
@@ -155,16 +157,30 @@ export function ideogramPrompts(
   mode: "photo" | "poster" | "reference",
   requirements: PictureRequirements = {},
 ) {
-  const parsed = caption.safeParse(readJsonAnswer(raw));
+  const input = readJsonAnswer(raw);
+  if (requirements.pov && malformedViewKey(input)) return null;
+  const parsed = caption.safeParse(input);
   if (!parsed.success) return null;
   const target = parsed.data;
   const { elements } = target.compositional_deconstruction;
-  if (!elements.some((entry) => entry.type === "obj")) return null;
+  if (!target.viewOnly && !elements.some((entry) => entry.type === "obj")) return null;
   const titles = elements.filter((entry) => entry.type === "text");
   if (titles.length > (mode === "poster" ? 1 : 0)) return null;
   const { identity, changed } = target;
   const paired = pairedViews(requirements, changed);
   const persons = elements.filter((entry) => entry.type === "obj" && entry.person === true);
+  if (target.viewOnly) {
+    if (
+      !requirements.pov ||
+      persons.length ||
+      identity ||
+      changed?.length ||
+      elements.some((e) => e.type !== "obj" || e.view)
+    )
+      return null;
+    target.high_level_description = withPov(target.high_level_description);
+    return { prompt: JSON.stringify(trained(target)) };
+  }
   // One unmarked entry is unambiguous. Never bind a list of unmarked objects as people.
   if (
     !persons.length &&

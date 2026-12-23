@@ -191,6 +191,71 @@ describe("shared composition and dispatch", () => {
       ).toBe(settings.mossTrigger + withRealism(`${opening}${summary} She waits.`));
   });
 
+  it("separates a leading POV from a bare MOSS trigger in prose and layout captions", () => {
+    const run = (raw: string, profile = true) =>
+      artWorkflowPrompts(
+        "moss",
+        "subject",
+        "scene",
+        raw,
+        true,
+        "regular",
+        { ...(profile ? settings : {}), mossTrigger: "snapshot" },
+        { pov: true },
+      );
+    const opening = "POV shot of a sailor.";
+    for (const profile of [false, true]) {
+      const result = run(opening, profile);
+      expect(result?.prompt).toBe(`snapshot ${withRealism(opening)}`);
+      expect(result?.referencePrompt).toContain(opening);
+      expect(run("A candid amateur POV snapshot.", profile)?.prompt).toMatch(
+        /^snapshot A candid amateur POV/,
+      );
+      expect(run("A sailor.", profile)?.prompt).toMatch(/^snapshot A POV shot/);
+    }
+    const items = [
+      { slot: "centre", caption: "A sailor." },
+      { viewer: true, caption: "My hand." },
+    ];
+    const boxed = run(JSON.stringify({ summary: opening, items }));
+    expect(JSON.parse(boxed?.prompt ?? "{}").summary.caption).toBe(
+      `snapshot ${withRealism(opening)}`,
+    );
+  });
+
+  it("keeps an obstructed view on the text graph only, without relaxing ordinary head counts", () => {
+    const run = (family: "moss" | "ideogram" | "h3" | "general", raw: string) =>
+      artWorkflowPrompts(family, "subject", "scene", raw, true, "regular", settings, { pov: true });
+    const view = "A closed blue door.";
+    const door = { type: "obj", desc: view };
+    const plan = { viewOnly: true, high_level_description: view };
+    const layout = { viewOnly: true, summary: view, items: [] };
+    for (const result of [
+      run("moss", JSON.stringify(layout)),
+      run("ideogram", caption([door], plan)),
+      run("ideogram", caption([], plan)),
+      run("h3", `VIEW_ONLY\n${view}`),
+      run("general", `VIEW_ONLY\n${view}`),
+    ]) {
+      expect(result?.prompt).toContain(view);
+      expect(result?.prompt).toMatch(/\bPOV\b/);
+      expect(result?.prompt).not.toMatch(/VIEW_ONLY|viewOnly|anatomy/);
+      expect(result?.referencePrompt).toBeUndefined();
+    }
+    expect(
+      run("moss", JSON.stringify({ ...layout, items: [{ caption: "A sailor." }] })),
+    ).toBeNull();
+    expect(run("moss", JSON.stringify({ summary: view, items: [] }))).toBeNull();
+    expect(run("ideogram", caption([{ ...door, person: true }], plan))).toBeNull();
+    for (const key of ["ViewOnly", "view_only", "view-only", "view only"]) {
+      expect(run("ideogram", caption([door], { [key]: true }))).toBeNull();
+      expect(
+        run("moss", JSON.stringify({ [key]: true, summary: view, items: [{ caption: view }] })),
+      ).toBeNull();
+    }
+    expect(run("ideogram", caption([]))).toBeNull();
+  });
+
   it("keeps the identity in both Ideogram descriptions, rejecting duplicate or missing views", () => {
     const plan = (views: string[]) =>
       artWorkflowPrompts(

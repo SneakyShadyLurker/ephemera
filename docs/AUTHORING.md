@@ -121,8 +121,8 @@
   Composition survives Rewrite, Discard or back to Describe, and visits to
   Settings in the same tab; clearing the session or choosing another kind
   resets it to regular.
-  Every image prompt, scene pictures included, ends its description with
-  the same line asking for realistic anatomy and natural skin.
+  Image descriptions end with a line asking for realistic anatomy and
+  natural skin. A scene with nobody in sight omits that line.
   The image prompt asks for an amateur capture in available light, without
   flash or staged lighting. An art direction can change the place and the
   time of day, and with them the light found there, but adds no lighting

@@ -32,10 +32,11 @@ and in server memory for one request.
   Its `richPlace` says whether step 3 furnishes the place in a few
   sentences (MOSS Image and Ideogram 4.6, which also get longer ceilings)
   or names it in one short phrase.
-  The look catalogue (`looks.ts`) supplies cover and scene Auto selection,
-  per-model and undated wording, and any framing that replaces the camera
-  position, rendered into every character and scene metaprompt; each look
-  keeps the metaprompt's available light. `parse.ts` reads the model's tagged plain-text answer while
+  The look catalogue (`looks.ts`) supplies Auto selection, per-model and
+  undated wording, and framing. A look keeps the available light and
+  never overrides the viewer's position in a current scene. Compact
+  scene instructions use an era-appropriate snapshot without the catalogue.
+  `parse.ts` reads the model's tagged plain-text answer while
   it streams, each section absent, incomplete or complete, and validates
   the finished card: one subject block for a Subject, two or three for
   Multiple Subjects (`group`), each with `<backgroundstory>`,
@@ -279,28 +280,35 @@ and in server memory for one request.
   shows them as a human, and a change the excerpt makes wins over
   both. A Scenario card sends none. The server calls `generateText`
   with `SCENE_METAPROMPTS[model][kind]`, or `MOSS_SCENE_LAYOUTS[kind]` on a
-  profiled MOSS graph.
-  Every moment is a POV shot through `{{user}}`'s own eyes: their place in
-  the latest turns sets the height, angle and crop, and at most a part of
-  their own body that the turns put in sight, such as a hand, enters the
-  frame. Each family names it where its model reads it: MOSS, MiniMax H3
-  and General in the paragraph's opening words, Ideogram in
-  `high_level_description` and `photo`, with the viewer's hand as an entry
-  that is no person and a `perspective_shift` in the edit caption. MOSS
-  gives that hand a box of its own (below).
-  `artWorkflowPrompts` opens a prompt that lacks the keyword `POV` with it.
+  profiled MOSS graph. If those instructions would leave less than
+  the 1,024-token reply reserve, a moment uses a shorter version with
+  the same family, viewpoint and answer format. The full source stays
+  intact. The same budget check applies before a repair.
+  Every moment is a POV shot through `{{user}}`'s own eyes. Their place in
+  the latest turns sets the height, angle and crop. Only a visible part
+  of their body, such as a hand, can enter the frame.
+  A window, video call or closed door keeps the viewer on their
+  own side. If no subject is visible, the writer signals `viewOnly` in
+  JSON or `VIEW_ONLY` before prose. Core removes that signal and the
+  server runs the text graph without a portrait or face detection.
+  MOSS, MiniMax H3 and General name the viewpoint in the opening words.
+  Ideogram uses `high_level_description` and `photo`, with the viewer's
+  hand as an object and a `perspective_shift` in the edit caption.
+  `artWorkflowPrompts` adds a missing `POV` keyword to the prose or summary.
   The optional `photo` field selects the family's `selfie` or `photo`
   variant in `sceneMetaprompt`. It keeps the light rules, word limits
   and answer format. The writer describes the latest photo at capture
   time. A self-portrait shows the extended arm or the phone in a mirror,
   even when the chat calls it a picture. Everyone keeps the age in the
-  notes. A photo is no POV shot. For a photo of only `{{user}}` or of a
-  child or teenager, the writer returns to the current moment, as a POV
-  shot, and leaves the photo out.
-  A malformed structured answer can trigger one repair. The scene
-  request carries no look. The writer picks the capture from the catalogue
-  for the era the notes and excerpt give. The selfie look is offered only
-  for a photo. The ComfyUI client paints one picture
+  notes. If the photo would show only `{{user}}`, someone excluded from
+  the frame, or a child or teenager, the writer returns `CURRENT_MOMENT`.
+  The server then asks the writer for the current POV scene using the
+  same source, excluding the photo and its contents even if visible.
+  This switch can happen only once. The new request has its own repair
+  allowance. An empty view marker, a misspelled separator in an opening
+  marker or the wrong case in the JSON visibility key invalidates the answer.
+  The scene request carries no look. Only a photo request offers the
+  selfie look. The ComfyUI client paints one picture
   (`count: 1`), with the portrait's top third as the default reference crop
   where a reference graph runs (below). The stream is the art route's framed format with
   one image at index 0, under the same deadline and body bound. The log
@@ -312,8 +320,8 @@ and in server memory for one request.
 
 - **Scene face detection** is optional. `EPHEMERA_SCENE_REFERENCE` accepts
   `classic` (the default, also used when empty) or `sam3`. Enable `sam3`
-  only if the private worker may receive the whole stored portrait. Each
-  H3 Subject scene with a usable server reference graph can run
+  only if the private worker may receive the whole stored portrait. An
+  H3 scene with a visible Subject and a usable server reference graph can run
   one extra job under the scene deadline. The worker must advertise and
   allow `AtelierLoadImage`, `CheckpointLoaderSimple`, `CLIPTextEncode`,
   `SAM3_Detect`, `MaskToImage` and `AtelierSaveImages`, and list
@@ -418,8 +426,10 @@ and in server memory for one request.
   `CLIPTextEncode` can set two more fields under `ephemera`. The
   `mossTrigger` prefix (up to 128 characters, including punctuation
   and spacing) goes on the positive prose or inside the layout's
-  `summary.caption`. The `mossProfile` hint (`phone`, `film`, `snapshot`,
-  `detail` or `amateur`) yields to the requested look, action and lighting.
+  `summary.caption`. A space separates a word-ending trigger from a
+  word at the start of a POV prompt. The `mossProfile` hint (`phone`,
+  `film`, `snapshot`, `detail` or `amateur`) yields to the requested look,
+  action and lighting.
   On a group cover, a Subject diptych and a Scenario poster, MOSS Image
   takes a layout prompt: a summary of the picture, and an item with a box
   for each person and for the poster's title. The writer answers in JSON
@@ -434,17 +444,16 @@ and in server memory for one request.
   summary, and only a poster's title is boxed. A stray key in the answer
   is ignored; an answer that breaks the slot rules, or that writes a box
   of its own, stops before submission.
-  A profiled graph also takes a layout for the moment of any card and for a
-  group's photo. The writer names each person's side, framing (`full`,
-  `seated`, `waist`, `close`) and depth, whether they touch, and in a POV
-  shot the side and reach of the viewer's own hand; core's `sceneBoxes` and
-  `viewerBox` turn these into boxes. The hand is an `object` region, never
-  a `character`. One person alone, more than three people, people who
-  touch each other, or people on the same side or without one go as prose,
-  and so does the MOSS Edit companion's prompt. A plain paragraph about
-  one person is used as it is. Ideogram keeps its positions in words, as
-  broad boxes can change a pose or enlarge a prop. Profiled layouts use
-  a single canvas except for the two views of a diptych.
+  Profiled MOSS graphs also accept layouts for current scenes and group
+  photos. The writer gives each person's side, framing (`full`, `seated`,
+  `waist`, `close`) and depth, plus any contact or overlap. In a POV shot
+  the viewer's hand has a side and reach. Core's `sceneBoxes` and
+  `viewerBox` place people and the hand in separate regions. The hand
+  is an `object`. A lone subject without a visible hand from the viewer,
+  more than three people, touching or overlapping people, and ambiguous
+  positions use prose. A single-person prose answer also works directly.
+  The MOSS Edit companion always receives prose. Ideogram takes positions
+  in words because broad boxes can change poses and prop sizes.
   A MOSS Edit companion can take the top third of a Subject portrait
   for a chat scene on the private worker. It uses the picture for identity
   and the new description for action, clothes and surroundings. Groups,
@@ -462,15 +471,15 @@ and in server memory for one request.
   fixed `medium`, is completed; other invalid answers stop before
   submission. Even if the writer
   sees a portrait, the text graph receives a complete description. For
-  Subject and Multiple Subjects scenes, the reference graph gets an edit
+  scenes with visible card subjects, the reference graph gets an edit
   instruction built from the same description. It names each marked person
   as the matching person from image 1, adds each thing of the place, and
   keeps matching identities where the scene leaves them unchanged. Only a
   lone unmarked object can stand in for a person in an edit. A top-third
   crop smaller than 256 pixels on either side selects the text graph.
-  Core's `withRealism` adds one fixed line on realistic anatomy and skin
-  to every image prompt after the writer's answer, for all families,
-  covers, scenes and reference graphs. Prose ends on it. A MOSS layout
+  Core's `withRealism` adds a line on realistic anatomy and skin after
+  the writer's answer unless the scene has nobody in sight.
+  Prose ends on it. A MOSS layout
   carries it at the end of `summary.caption` and an Ideogram caption at
   the end of `high_level_description`, which its edit instruction repeats.
   The metaprompts do not mention it.
