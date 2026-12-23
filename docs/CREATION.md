@@ -393,11 +393,9 @@ and in server memory for one request.
   and a server file with a hires pass must scale its final decode back to
   the requested size itself (such as an `ImageScale` before
   `SaveImageWebsocket`). Model dependencies follow one rule in `comfyui/workflow.ts`
-  for server files and user workflows alike: with a live `/object_info`,
-  any string input whose spec is a combo and whose name ends in `_name` or
-  `_path`, with core's `MODEL_INPUT_EXCEPTIONS`; without one (server files
-  at start), the `_name` inputs of loader classes ending in `Loader` and of
-  `LoraLoaderModelOnly`. The
+  for server files and user workflows alike, read from a live
+  `/object_info`: any string input whose spec is a combo and whose name
+  ends in `_name` or `_path`, with core's `MODEL_INPUT_EXCEPTIONS`. The
   status check compares the selected text graph's dependencies with a
   fresh `/object_info` read and, in private mode, the worker's submission
   allowlist; a missing node class, model or LoRA, or a class the live
