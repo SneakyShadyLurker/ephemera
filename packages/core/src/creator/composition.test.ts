@@ -48,7 +48,7 @@ describe("shared composition and dispatch", () => {
     );
   });
 
-  it("keeps MOSS prose unboxed for contact and binds a single reference only in its edit", () => {
+  it("keeps MOSS prose unboxed for people without a side and binds a single reference only in its edit", () => {
     const group = (items: unknown[]) =>
       artWorkflowPrompts(
         "moss",
@@ -91,12 +91,17 @@ describe("shared composition and dispatch", () => {
   });
 
   it("gives the viewer's hand an object region of its own beside the person, and both to the edit as prose", () => {
-    const run = (items: unknown[], kind: "subject" | "group" = "subject", pov = true) =>
+    const run = (
+      items: unknown[],
+      kind: "subject" | "group" = "subject",
+      pov = true,
+      contact = false,
+    ) =>
       artWorkflowPrompts(
         "moss",
         kind,
         "scene",
-        JSON.stringify({ summary: "A POV snapshot of her.", contact: false, items }),
+        JSON.stringify({ summary: "A POV snapshot of her.", contact, items }),
         true,
         "regular",
         settings,
@@ -132,6 +137,29 @@ describe("shared composition and dispatch", () => {
     expect(run([her])?.prompt).toBe(alone);
     expect(run([{ ...her, slot: "somewhere" }])?.prompt).toBe(alone);
     expect(run([{ caption: "She smiles." }, hand])?.prompt).not.toContain("bbox");
+    // A writer that answers in prose still gets a picture of one person, never of a group.
+    const paragraph = (kind: "subject" | "scenario" | "group") =>
+      artWorkflowPrompts(
+        "moss",
+        kind,
+        "scene",
+        "She waits.",
+        kind === "subject",
+        "regular",
+        settings,
+        { pov: true },
+      );
+    const opened = withRealism("A POV shot, seen through the viewer's own eyes. She waits.");
+    expect(paragraph("scenario")?.prompt).toBe(settings.mossTrigger + opened);
+    expect(paragraph("subject")?.referencePrompt).toContain(opened);
+    expect(paragraph("group")).toBeNull();
+    // People apart are boxed; people who touch stay in words, the viewer's hand with them.
+    const pair = [{ ...her, slot: "left" }, { ...her, slot: "right" }, hand];
+    expect(run(pair, "group")?.prompt).toContain("bbox");
+    expect(run(pair, "group", true, true)?.prompt).toBe(
+      settings.mossTrigger +
+        withRealism("A POV snapshot of her. She smiles. She smiles. The viewer's own hand."),
+    );
     // The viewer is no second person, takes two arms at most and is in no photo.
     expect(run([her, her])).toBeNull();
     expect(run([hand])).toBeNull();

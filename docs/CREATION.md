@@ -438,11 +438,12 @@ and in server memory for one request.
   group's photo. The writer names each person's side, framing (`full`,
   `seated`, `waist`, `close`) and depth, whether they touch, and in a POV
   shot the side and reach of the viewer's own hand; core's `sceneBoxes` and
-  `viewerBox` turn these into boxes, overlapping people who touch. The hand
-  is an `object` region, never a `character`. One person alone, more than
-  three people, or a person without a known side go as prose, and so does
-  the MOSS Edit companion's prompt. Ideogram keeps its positions in words,
-  as broad boxes can change a pose or enlarge a prop. Profiled layouts use
+  `viewerBox` turn these into boxes. The hand is an `object` region, never
+  a `character`. One person alone, more than three people, people who
+  touch each other, or people on the same side or without one go as prose,
+  and so does the MOSS Edit companion's prompt. A plain paragraph about
+  one person is used as it is. Ideogram keeps its positions in words, as
+  broad boxes can change a pose or enlarge a prop. Profiled layouts use
   a single canvas except for the two views of a diptych.
   A MOSS Edit companion can take the top third of a Subject portrait
   for a chat scene on the private worker. It uses the picture for identity

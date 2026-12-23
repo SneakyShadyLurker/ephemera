@@ -179,9 +179,9 @@ export function coverLayout(
 }
 
 /*
- * A scene's people stand at any depth and in any crop and may touch, so
- * their places are named by side, framing and depth and the sizes follow
- * from those and the head count. The viewer's own arm in a POV shot comes in
+ * A scene's people stand at any depth and in any crop, so their places are
+ * named by side, framing and depth and the sizes follow from those and the
+ * head count. People who touch take no boxes (moss.ts). The viewer's own arm in a POV shot comes in
  * at the bottom edge.
  */
 export const SCENE_FRAMINGS = ["full", "seated", "waist", "close"] as const;
@@ -211,23 +211,25 @@ const SCENE_ROWS: Readonly<Record<ScenePlace["framing"], Span>> = {
 /* Someone far off is smaller and higher in the frame, clear of its lower edge. */
 const FAR_ROWS: Span = [230, 800];
 const DEPTH_SCALES = { near: 1.1, middle: 1, far: 0.62 } as const;
-/* People side by side leave clear canvas between them; people who touch overlap. */
+/* What the people share of the width, so that clear canvas is left between them. */
 const APART = 900;
-const TOUCHING = 1180;
 const SIDE_CENTRES = { left: 250, centre: 500, right: 750 } as const;
 
-/** Each person's box in a scene of up to three, in the order given, left to right by their side. */
-export function sceneBoxes(people: readonly ScenePlace[], contact: boolean): readonly GridBox[] {
+/**
+ * Each person's box, in the order given. Null where boxes cannot say how
+ * they stand, more than three people or two on one side: those stay in prose.
+ */
+export function sceneBoxes(people: readonly ScenePlace[]): readonly GridBox[] | null {
   const count = people.length;
-  const order = people
-    .map((_, index) => index)
-    .sort((a, b) => sideOf(people[a]) - sideOf(people[b]) || a - b);
+  const sides = personSlots("group", count);
+  if (sides === null || new Set(people.map(({ slot }) => slot)).size !== count) return null;
+  if (count > 1 && !people.every(({ slot }) => sides.includes(slot))) return null;
+  const widths = people.map(({ framing, depth }) =>
+    Math.min(980, Math.min(SCENE_WIDTHS[framing], APART / count) * DEPTH_SCALES[depth]),
+  );
   return people.map(({ slot, framing, depth }, index) => {
-    const width = Math.min(
-      980,
-      Math.min(SCENE_WIDTHS[framing], (contact ? TOUCHING : APART) / count) * DEPTH_SCALES[depth],
-    );
-    const wanted = count > 1 ? ((order.indexOf(index) + 0.5) * 1000) / count : SIDE_CENTRES[slot];
+    const width = widths[index] ?? 0;
+    const wanted = count === 1 ? SIDE_CENTRES[slot] : ((sides.indexOf(slot) + 0.5) * 1000) / count;
     const centre = Math.max(width / 2, Math.min(1000 - width / 2, wanted));
     const [top, bottom] = SCENE_ROWS[framing];
     const far = depth === "far";
@@ -239,9 +241,6 @@ export function sceneBoxes(people: readonly ScenePlace[], contact: boolean): rea
     ];
   });
 }
-
-const sideOf = (place: ScenePlace | undefined) =>
-  place === undefined ? 0 : PERSON_SLOTS[3].indexOf(place.slot);
 
 const VIEWER_COLUMNS = { left: [0, 460], centre: [270, 730], right: [540, 1000] } as const;
 const VIEWER_TOPS = { low: 700, middle: 520, high: 340 } as const;

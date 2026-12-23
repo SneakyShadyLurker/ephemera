@@ -71,8 +71,8 @@ ${poster ? `${TITLE_SENTENCE}\n` : ""}A slot is always one of these words, and t
 };
 
 /*
- * A scene's answer. Its people take any depth, crop and contact, so each
- * entry names those beside its side. In a POV shot (`pov`) what shows of the
+ * A scene's answer. Its people take any depth and crop, so each entry names
+ * those beside its side. In a POV shot (`pov`) what shows of the
  * viewer is a region of its own: beside the person's box, the model paints
  * the hand at the edge instead of growing a second person from it.
  */
@@ -84,7 +84,7 @@ export const mossSceneFormat = (
 ${COUNTED}
 ${SUMMARY_SENTENCE}
 - items holds one entry for each person, from the viewer's left to right. Each caption describes ${WHOLE_PERSON}
-- "slot" is the person's side of the frame from the viewer's side, "left", "centre" or "right". "framing" is how much of them the frame shows, "full" for head to feet, "seated" for a whole body that sits, kneels or lies, "waist" for the waist up, "close" for the face and shoulders. "depth" is how far away they are, "near", "middle" or "far".
+- "slot" is the person's side of the frame from the viewer's side, "left", "centre" or "right", with "left" and "right" for two people and each word once for three. Where people stand on the same side, such as one behind the other, leave "slot" out for everyone and say it in their captions. "framing" is how much of them the frame shows, "full" for head to feet, "seated" for a whole body that sits, kneels or lies, "waist" for the waist up, "close" for the face and shoulders. "depth" is how far away they are, "near", "middle" or "far".
 - "contact" is true when people in items touch or overlap each other, otherwise false.
 ${
   pov
@@ -254,8 +254,8 @@ const sceneAnswer = z.object({
 
 /**
  * A scene's layout, and the same picture as prose for the reference graph,
- * which takes no layout. One person alone, more than three or anyone without
- * a side stays in prose: a box helps only where it sets regions apart.
+ * which takes no layout. One person alone, or people `sceneBoxes` cannot
+ * place, stay in prose: a box helps only where it sets regions apart.
  */
 export function mossScenePrompts(
   raw: string,
@@ -263,6 +263,11 @@ export function mossScenePrompts(
   { people: expected, pov = false }: PictureRequirements,
   trigger = "",
 ): { prompt: string; prose: string } | null {
+  // Prose about one person is a whole prompt on its own, and holds nothing to place.
+  if (expected === 1 && !raw.includes("{")) {
+    const prose = withRealism(pov ? withPov(raw) : raw);
+    return { prompt: prefixed(prose, trigger), prose };
+  }
   const parsed = sceneAnswer.safeParse(readJsonAnswer(raw));
   if (!parsed.success) return null;
   const { items, contact = false } = parsed.data;
@@ -281,9 +286,10 @@ export function mossScenePrompts(
   const places = people.flatMap(({ slot, framing = "full", depth = "middle" }): ScenePlace[] =>
     slot === undefined ? [] : [{ slot, framing, depth }],
   );
-  if (places.length !== people.length || people.length > 3 || items.length < 2)
-    return { prompt: prefixed(prose, trigger), prose };
-  const boxes = sceneBoxes(places, contact);
+  // Boxes keep people apart: of two who touch, one is given the viewer's hand for their own.
+  const placed = places.length === people.length && items.length > 1 && !contact;
+  const boxes = placed ? sceneBoxes(places) : null;
+  if (boxes === null) return { prompt: prefixed(prose, trigger), prose };
   const regions = [
     ...people
       .flatMap(({ caption }, index) => {

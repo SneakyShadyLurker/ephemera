@@ -255,58 +255,49 @@ describe("sceneBoxes", () => {
     SCENE_FRAMINGS.flatMap((framing) => SCENE_DEPTHS.map((depth) => ({ slot, framing, depth }))),
   );
 
-  it("keeps every box of up to three people whole, on the canvas and in the order of their sides", () => {
-    const check = (people: ScenePlace[], contact: boolean) => {
-      const boxes = sceneBoxes(people, contact);
-      const centres = boxes.map(([top, left, bottom, right]) => {
-        if (
-          !(
-            top >= 0 &&
-            left >= 0 &&
-            bottom <= 1000 &&
-            right <= 1000 &&
-            top < bottom &&
-            left < right
-          )
-        )
-          throw new Error(JSON.stringify({ people, contact, boxes }));
-        return left + right;
-      });
-      people.forEach((a, i) => {
-        people.forEach((b, j) => {
-          const [first, second] = [
-            PERSON_SLOTS[3].indexOf(a.slot),
-            PERSON_SLOTS[3].indexOf(b.slot),
-          ];
-          if (first < second && (centres[i] ?? 0) >= (centres[j] ?? 0))
-            throw new Error(JSON.stringify({ people, contact, boxes }));
-        });
+  it("boxes one person or one on each side, whole, on the canvas and in order, and nobody else", () => {
+    const check = (people: ScenePlace[]) => {
+      const boxes = sceneBoxes(people);
+      const sides = people.map(({ slot }) => slot);
+      const wanted =
+        people.length === 1 ||
+        [...sides].sort().join() === [...(personSlots("group", people.length) ?? [])].sort().join();
+      const fail = () => new Error(JSON.stringify({ people, boxes }));
+      if ((boxes !== null) !== wanted) throw fail();
+      if (boxes === null) return;
+      const ordered = people
+        .map(({ slot }, index) => ({
+          side: PERSON_SLOTS[3].indexOf(slot),
+          box: boxes[index] ?? [0, 0, 0, 0],
+        }))
+        .sort((a, b) => a.side - b.side);
+      ordered.forEach(({ box: [top, left, bottom, right] }, index) => {
+        if (!(top >= 0 && left >= 0 && bottom <= 1000 && right <= 1000)) throw fail();
+        if (!(top < bottom && left < right)) throw fail();
+        const next = ordered[index + 1]?.box;
+        if (next === undefined) return;
+        if (next[1] + next[3] <= left + right) throw fail();
+        if (next[1] < right) throw fail();
       });
     };
-    for (const contact of [false, true])
-      for (const a of places) {
-        check([a], contact);
-        for (const b of places) {
-          check([a, b], contact);
-          for (const c of places) check([a, b, c], contact);
-        }
+    for (const a of places) {
+      check([a]);
+      for (const b of places) {
+        check([a, b]);
+        for (const c of places) check([a, b, c]);
       }
+    }
   });
 
-  it("overlaps people who touch, leaves canvas between those who do not and shrinks someone far off", () => {
-    const at = (slot: ScenePlace["slot"], depth: ScenePlace["depth"] = "middle"): ScenePlace => ({
+  it("shrinks someone far off", () => {
+    const at = (slot: ScenePlace["slot"], depth: ScenePlace["depth"]): ScenePlace => ({
       slot,
       framing: "full",
       depth,
     });
-    const gap = (contact: boolean) => {
-      const [left, right] = sceneBoxes([at("left"), at("right")], contact);
-      return (right?.[1] ?? 0) - (left?.[3] ?? 0);
-    };
-    expect(gap(false)).toBeGreaterThan(0);
-    expect(gap(true)).toBeLessThan(0);
-    const [near, far] = sceneBoxes([at("left"), at("right", "far")], false);
+    const [near, far] = sceneBoxes([at("left", "middle"), at("right", "far")]) ?? [];
     const height = (box: GridBox | undefined) => (box === undefined ? 0 : box[2] - box[0]);
+    expect(height(far)).toBeGreaterThan(0);
     expect(height(far)).toBeLessThan(height(near));
   });
 

@@ -633,6 +633,8 @@ describe("creator requests and events", () => {
         expect(prompt).toContain("The prompt states the keyword POV, in capitals");
         expect(prompt).toContain("put the word POV into the look's name");
         expect(prompt).toContain("never a person in it");
+        // Someone who watches from elsewhere keeps their own view of it.
+        expect(prompt).toContain("on the screen of a video call, keep that view");
         expect(prompt).toContain(form[model]);
         expect(prompt).not.toContain("how close the camera stands");
       }
