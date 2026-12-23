@@ -173,7 +173,7 @@ export function admittedWorkflow(
 }
 
 /** What an art run paints from: the route's own source for the image prompt. */
-export interface ArtSource {
+interface ArtSource {
   /** The stored portrait (PNG) that goes to a model reading images, read where its failure answers `reference`. */
   portrait?: () => Promise<Uint8Array | undefined>;
   /** The stored kind on scenes, the requested kind on covers. */

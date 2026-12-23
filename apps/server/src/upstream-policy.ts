@@ -46,6 +46,10 @@ export function localTarget(
   return direct && url.port !== "8317";
 }
 
+/** The Authorization header of a configured key; none for a server that needs no key. */
+export const bearer = (key: string | undefined): Record<string, string> =>
+  key === undefined ? {} : { Authorization: `Bearer ${key}` };
+
 /** The provider's retry-after-ms or Retry-After (seconds or a date), in whole seconds. */
 export function retryAfter(headers: Record<string, string> | undefined): number | undefined {
   const ms = headers?.["retry-after-ms"];

@@ -2,7 +2,7 @@ import { type ModelInfo, modelsFromCatalog } from "@ephemera/core";
 import type { AppConfig } from "./config.ts";
 import { readBoundedJson, untilAborted, within } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
-import { retryAfter } from "./upstream-policy.ts";
+import { bearer, retryAfter } from "./upstream-policy.ts";
 
 /** Below Bun's 10 s idle timeout, which would otherwise cut the request first; both requests share it. */
 const CATALOG_TIMEOUT_MS = 8_000;
@@ -34,8 +34,7 @@ export function createCatalog(config: AppConfig, fetch: UpstreamFetch, log: Logg
   let cached: { models: ModelInfo[]; at: number; rich: boolean } | undefined;
   let refreshing: Promise<CatalogResult> | undefined;
   let retryAt = 0;
-  const headers: Record<string, string> =
-    config.upstreamApiKey === undefined ? {} : { Authorization: `Bearer ${config.upstreamApiKey}` };
+  const headers = bearer(config.upstreamApiKey);
   const servedRich = () => cached?.rich === true;
 
   /** One model list request; `refused` when a plain list may still answer. */

@@ -37,7 +37,7 @@ import { errorClass, type LogFields, type Logger } from "./log.ts";
 import { mapStream } from "./map-stream.ts";
 import { startReasoningMiddleware } from "./reasoning.ts";
 import { compatibility } from "./upstream-compat.ts";
-import { failureKind, localTarget, notRetryable, retryAfter } from "./upstream-policy.ts";
+import { bearer, failureKind, localTarget, notRetryable, retryAfter } from "./upstream-policy.ts";
 import type { CallRecorder } from "./usage.ts";
 
 /*
@@ -375,9 +375,7 @@ export function createUpstream(
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            ...(config.upstreamApiKey === undefined
-              ? {}
-              : { Authorization: `Bearer ${config.upstreamApiKey}` }),
+            ...bearer(config.upstreamApiKey),
           },
           body: JSON.stringify({
             model: config.warmModel,

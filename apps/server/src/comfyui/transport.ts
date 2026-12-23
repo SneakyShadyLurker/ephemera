@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { UpstreamFetch } from "../catalog.ts";
 import { readBoundedJson, untilAborted, within } from "../lifetime.ts";
+import { bearer } from "../upstream-policy.ts";
 import { ComfyuiError, type ComfyuiFailure } from "./failure.ts";
 import type { ComfySocket, ComfySocketFactory } from "./socket.ts";
 
@@ -125,8 +126,7 @@ export function createTransport(deps: {
   ca: string | undefined;
   allowedOrigins: readonly string[];
 }) {
-  const headers: Record<string, string> =
-    deps.apiKey === undefined ? {} : { Authorization: `Bearer ${deps.apiKey}` };
+  const headers = bearer(deps.apiKey);
   const tls = deps.ca === undefined ? {} : { tls: { ca: deps.ca } };
   const allowedOrigins = new Set(deps.allowedOrigins);
 

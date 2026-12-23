@@ -184,7 +184,7 @@ export interface RunWorkflow extends Workflow {
   blocked: readonly string[];
 }
 
-export type WorkflowList = z.infer<typeof creatorArtWorkflowsSchema>;
+type WorkflowList = z.infer<typeof creatorArtWorkflowsSchema>;
 
 /** The workflows a request may choose from. */
 export interface WorkflowCatalog {
