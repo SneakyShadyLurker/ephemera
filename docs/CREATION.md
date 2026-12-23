@@ -143,7 +143,14 @@ and in server memory for one request.
   `artPrompt` look note and the id in `<look>` tags, so the system
   metaprompt stays one per model, kind and composition. The log carries no
   look field. Each subject's own personality guides visible posing;
-  a scene's explicit current pose and action always take priority.
+  a scene's explicit current pose and action always take priority except where
+  the exposure rule may adjust clothing, pose and crop to keep the required anatomy visible.
+  on covers and for explicit adult subjects in scenes, including explicit photos
+  and compact scenes, each garment is opened or displaced with its final position
+  named: frontal views expose both breasts and genitals; rear views expose both
+  buttocks. Minors and age-ambiguous subjects retain coverage instead. Family-
+  specific intimate detail stays explicit, with only minimal crop changes needed
+  to show it.
   `generateText` uses the metaprompt for the kind, composition and
   workflow's image model to write the image prompt. The
   user message is the art source, followed, with a direction, by core's
