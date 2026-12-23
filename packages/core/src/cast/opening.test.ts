@@ -40,13 +40,20 @@ describe("a card's greeting", () => {
     expect(showsGreeting(greeting, `${shown}\n`, "Rae")).toBe(true);
     expect(showsGreeting(greeting, shown, "Felix")).toBe(false);
     expect(showsGreeting(greeting, `${shown} She yawns.`, "Rae")).toBe(false);
-    const rolled = cardGreeting(card({ firstMessage: "It is {{random::noon::dusk}}." }), 0) ?? "";
-    expect(showsGreeting(rolled, "It is noon.", "Rae")).toBe(false);
+  });
+
+  it("is no greeting of every chat when another macro gives each its own text", () => {
+    for (const firstMessage of ["It is {{random::noon::dusk}}, {{user}}.", "{{ time }} already."])
+      expect(cardGreeting(card({ firstMessage }), 0)).toBeNull();
+    expect(cardGreeting(card({ firstMessage: "Hello <USER>, {{ user }}." }), 0)).toBe(
+      "Hello {{user}}, {{user}}.",
+    );
   });
 });
 
 describe("an opening's key", () => {
-  const key = (of: CharacterCard) => openingKeyInput(of, cardGreeting(of, 2) ?? "", []);
+  const key = (of: CharacterCard) =>
+    openingKeyInput(of, cardGreeting(of, 2) ?? "", [], (text) => text.split(" ").length);
   const book = (...entries: ReturnType<typeof lore>[]) =>
     card({ lorebook: { ...lorebook, entries } as CharacterCard["lorebook"] });
   const lorebook = { name: "Town", entries: [] };
@@ -57,6 +64,14 @@ describe("an opening's key", () => {
     expect(key(book(harbour, lore("The mill burned down.", ["mill"])))).toBe(known);
     expect(key(book(lore("The harbour is run by Jonas.", ["harbour"])))).not.toBe(known);
     expect(key(card({ alternateGreetings: ["", "The harbour is loud."] }))).not.toBe(key(card()));
+  });
+
+  it("follows a book's token budget once it keeps an entry out", () => {
+    const harbour = lore("The harbour is run by Tove.", ["harbour"]);
+    const budget = (tokenBudget: number) =>
+      key(card({ lorebook: { name: "Town", entries: [harbour], tokenBudget } }));
+    expect(budget(500)).toBe(budget(400));
+    expect(budget(1)).not.toBe(budget(500));
   });
 });
 

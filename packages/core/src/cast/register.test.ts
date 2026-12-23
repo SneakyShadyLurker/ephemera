@@ -309,10 +309,20 @@ describe("the sheet answer", () => {
       expect(read({ hair: "x".repeat(400) })?.known?.hair?.length).toBe(CAST_LIMITS.field);
     });
 
-    it("falls back to the plain looks, never a kind or a trait, when the answer names none", () => {
-      for (const missing of [undefined, null, "all", {}, []])
-        expect(read(missing)?.known).toEqual({ hair: "chestnut bob" });
+    it("knows nothing of someone the answer leaves blank, such as a face behind a mask", () => {
+      for (const missing of [undefined, null, "all", {}, [], ["face", 1, false], { hair: false }])
+        expect(read(missing)?.known?.hair).toBeUndefined();
+      expect(read({})).not.toHaveProperty("known");
+      const unsaid = { age: "unknown", ethnicity: "Ethnicity unclear", hair: "hidden by a hood" };
+      expect(read(unsaid)?.known).toEqual({ hair: "hidden by a hood" });
       expect(read({ hair: true }, "yes")).not.toHaveProperty("met");
+    });
+
+    it("knows a stranger by looks alone, whatever else the answer lists", () => {
+      const listed = ["hair", "personality", "relationship", "intimate"];
+      expect(read(listed, false)?.known).toEqual({ hair: "chestnut bob" });
+      const told = { age: "late thirties", personality: true, fetishes: "none" };
+      expect(read(told, false)?.known).toEqual({ age: "late thirties" });
     });
   });
 });

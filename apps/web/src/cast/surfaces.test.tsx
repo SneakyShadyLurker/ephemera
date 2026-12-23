@@ -92,6 +92,16 @@ describe("the character sheet's Cast section", () => {
     );
     expect(out).toContain("Read the cast now");
     expect(out).not.toContain("Regenerate the cast");
+    const off = renderToStaticMarkup(
+      <CastSheetView
+        response={{ sheet: null, current: false }}
+        working={false}
+        automatic={false}
+        failure={null}
+        onRead={() => {}}
+      />,
+    );
+    expect(off).toContain("Not read from the card yet.<");
   });
 
   it("lists every subject by name and age when current, men included, says what the sheet is for, and keeps a quiet Regenerate", () => {

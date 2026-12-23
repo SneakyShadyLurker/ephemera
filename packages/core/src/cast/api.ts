@@ -35,13 +35,18 @@ export const castUpdateRequestSchema = z.strictObject({
   mode: z.enum(["seed", "update"]),
   /**
    * Seeding on a card's greeting: its place in `[firstMessage,
-   * ...alternateGreetings]`. While the turn shows that greeting as the card
-   * writes it and the chat acknowledged the current sheet, the answer is the
-   * card's stored opening, read once from the card alone (`opening.ts`).
-   * Absent when the owner corrected the cast, which only a call of this
-   * chat's own reads.
+   * ...alternateGreetings]` and the revision of the sheet the chat holds.
+   * While the turn shows that greeting as the card writes it and that sheet
+   * is the stored and current one, the answer is the card's stored opening,
+   * read once from the card alone (`opening.ts`). Absent when the owner
+   * corrected the cast, which only a call of this chat's own reads.
    */
-  greeting: z.number().int().min(0).max(CARD_LIMITS.alternateGreetings).exactOptional(),
+  greeting: z
+    .strictObject({
+      at: z.number().int().min(0).max(CARD_LIMITS.alternateGreetings),
+      sheetRevision: z.number().int().min(0),
+    })
+    .exactOptional(),
   /** The fingerprint of the sheet this chat seeded from, null without one; decides canon. */
   sheetFingerprint: fingerprint.nullable(),
   register: castRegisterSchema,

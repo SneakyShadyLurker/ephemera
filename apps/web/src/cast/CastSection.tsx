@@ -86,6 +86,7 @@ function CastSheetControls({ id }: { id: string }) {
     // Settings as they are at the click, so a model changed meanwhile counts.
     mutationFn: (force: boolean) => readCastSheet(queryClient, id, currentSettings(), force),
   });
+  const automatic = useSettings().castFrequency !== "off";
   const { data } = sheet;
   if (data === undefined) {
     return sheet.isError ? (
@@ -102,6 +103,7 @@ function CastSheetControls({ id }: { id: string }) {
     <CastSheetView
       response={data}
       working={read.isPending}
+      automatic={automatic}
       failure={read.data ?? null}
       onRead={(force) => read.mutate(force)}
     />
@@ -116,20 +118,24 @@ export const CAST_KEPT =
 export function CastSheetView({
   response: { sheet, current },
   working,
+  automatic = true,
   failure,
   onRead,
 }: {
   response: CastSheetResponse;
   working: boolean;
+  /** Cast updates are on, so leaving the page or starting a chat reads the card. */
+  automatic?: boolean;
   failure: CastReadFailure | null;
   /** Read the card now; `force` regenerates a sheet the card has moved past. */
   onRead: (force: boolean) => void;
 }) {
   const stale = sheet !== null && !current;
-  const note =
-    sheet === null
-      ? "Not read from the card yet. It is read when you leave this page or start a chat."
-      : "The card changed since this was read. It is read again when you leave this page or start a chat.";
+  const state =
+    sheet === null ? "Not read from the card yet." : "The card changed since this was read.";
+  const note = automatic
+    ? `${state} It is read${stale ? " again" : ""} when you leave this page or start a chat.`
+    : state;
   return (
     <div className="grid gap-3">
       {sheet !== null &&

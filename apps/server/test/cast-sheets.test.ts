@@ -63,7 +63,9 @@ describe("cast sheet store", () => {
       const { sheets, characterId } = setup();
       const sheet = sheets.put(characterId, { fingerprint: FIRST, entries: [entry("Ana Pires")] });
       expect(sheets.opening(characterId, "one")).toBeNull();
-      expect(sheets.putOpening(characterId, sheet.revision, "one", placed("Ana Pires"))).toBe(true);
+      expect(
+        sheets.putOpening(characterId, sheet.revision, { at: 0, key: "one" }, placed("Ana Pires")),
+      ).toBe(true);
       expect(sheets.opening(characterId, "one")).toEqual(placed("Ana Pires"));
       expect(sheets.opening(characterId, "two")).toBeNull();
       // The sheet itself reads as before.
@@ -72,22 +74,29 @@ describe("cast sheet store", () => {
       const next = sheets.put(characterId, { fingerprint: FIRST, entries: [entry("Ana Pires")] });
       expect(sheets.opening(characterId, "one")).toBeNull();
       // One read over the sheet before is too late.
-      expect(sheets.putOpening(characterId, sheet.revision, "one", placed("Ana"))).toBe(false);
+      expect(
+        sheets.putOpening(characterId, sheet.revision, { at: 0, key: "one" }, placed("Ana")),
+      ).toBe(false);
       expect(sheets.opening(characterId, "one")).toBeNull();
       expect(next.revision).toBe(sheet.revision + 1);
     });
 
-    it("keeps the newest sixteen, refuses any other shape and a missing sheet", () => {
+    it("keeps one reading for every greeting of the card, and refuses any other shape", () => {
       const { sheets, characterId } = setup();
-      expect(sheets.putOpening(characterId, 0, "one", placed("Ana"))).toBe(false);
+      expect(sheets.putOpening(characterId, 0, { at: 0, key: "one" }, placed("Ana"))).toBe(false);
       const { revision } = sheets.put(characterId, { fingerprint: FIRST, entries: [] });
       for (let at = 0; at < 18; at++)
-        sheets.putOpening(characterId, revision, `key-${at}`, placed(`Guest ${at}`));
-      expect(sheets.opening(characterId, "key-1")).toBeNull();
-      expect(sheets.opening(characterId, "key-2")).toEqual(placed("Guest 2"));
+        sheets.putOpening(characterId, revision, { at, key: `key-${at}` }, placed(`Guest ${at}`));
+      expect(sheets.opening(characterId, "key-0")).toEqual(placed("Guest 0"));
       expect(sheets.opening(characterId, "key-17")).toEqual(placed("Guest 17"));
+      // A greeting written anew takes the place of its older text.
+      sheets.putOpening(characterId, revision, { at: 0, key: "new" }, placed("Ana"));
+      expect(sheets.opening(characterId, "key-0")).toBeNull();
+      expect(sheets.opening(characterId, "new")).toEqual(placed("Ana"));
       const turns = { ...placed("Ana"), turns: ["never kept"] } as CastChanges;
-      expect(() => sheets.putOpening(characterId, revision, "bad", turns)).toThrow();
+      expect(() =>
+        sheets.putOpening(characterId, revision, { at: 0, key: "bad" }, turns),
+      ).toThrow();
     });
   });
 

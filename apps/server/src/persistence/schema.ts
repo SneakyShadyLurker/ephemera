@@ -235,8 +235,11 @@ export const castSheets = sqliteTable("cast_sheets", {
     .references(() => characters.id, { onDelete: "cascade" }),
   fingerprint: text().notNull(),
   entries: text({ mode: "json" }).$type<CastSheetEntry[]>().notNull(),
-  /** The keeper's reading of the card's greetings over this sheet, by key; every sheet write empties it. */
-  openings: text({ mode: "json" }).$type<Record<string, CastChanges>>().notNull().default({}),
+  /** The keeper's reading of the card's greetings over this sheet, by their place on the card; every sheet write empties it. */
+  openings: text({ mode: "json" })
+    .$type<Record<string, { key: string; changes: CastChanges }>>()
+    .notNull()
+    .default({}),
   /** One more with every write. */
   revision: integer().notNull().default(0),
   createdAt: integer().notNull(),

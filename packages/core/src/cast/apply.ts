@@ -612,17 +612,17 @@ export function withSheet(
       if (hasRoom(entries)) entries.push({ ...item, ...introduced, state: emptyCastState(false) });
       continue;
     }
-    const known = { ...entry.known };
-    for (const field of CAST_ANCHOR_FIELDS) {
-      const said = item.known?.[field];
-      if (said !== undefined && (!options.fillOnly || entry.anchor[field] === ""))
-        known[field] = said;
-    }
+    const { known: _known, met: _met, ...rest } = entry;
     entries[at] = {
-      ...entry,
-      ...introduced,
-      ...(Object.keys(known).length === 0 ? {} : { known }),
-      ...(item.met === true ? { met: true } : {}),
+      // The sheet alone says what the player knew, so one read again takes back what it withdraws.
+      ...(options.fillOnly
+        ? entry
+        : {
+            ...rest,
+            ...introduced,
+            ...(item.known === undefined ? {} : { known: item.known }),
+            ...(item.met === true ? { met: true } : {}),
+          }),
       anchor: {
         ...entry.anchor,
         ...setAnchorFields(

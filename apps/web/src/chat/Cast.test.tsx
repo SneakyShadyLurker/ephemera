@@ -343,7 +343,7 @@ describe("the status line", () => {
         discovered: _discovered,
         ...subject
       } = person(1, "Mara");
-      const sheet = { fingerprint: "f".repeat(64), entries: [subject] };
+      const sheet = { fingerprint: "f".repeat(64), revision: 0, entries: [subject] };
       const show = () => inApp(<CastPanel placement={placement} />);
       chatStore.setState({
         messages: [reply("m1", "r1")],
@@ -413,7 +413,7 @@ describe("the status line", () => {
         messages: [reply("m1", "r1")],
         cast: {
           ...EMPTY_CAST,
-          sheet: { fingerprint: "f".repeat(64), entries: [] },
+          sheet: { fingerprint: "f".repeat(64), revision: 0, entries: [] },
           status: "failed",
           failure: "cast_failed",
           failures: 1,

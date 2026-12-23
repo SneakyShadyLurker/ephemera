@@ -20,12 +20,20 @@ export const ANY_PLAYER = "{{user}}";
 
 type OpeningCard = Pick<CharacterCard, "name" | "firstMessage" | "alternateGreetings" | "lorebook">;
 
-/** The card's greeting at its place in `[firstMessage, ...alternateGreetings]`, its name filled; null for a blank or missing one. */
+/** A macro other than the player's name, which every chat fills for itself. */
+const OTHER_MACRO = /\{\{(?!user\}\})/;
+
+/**
+ * The card's greeting at its place in `[firstMessage, ...alternateGreetings]`,
+ * its name filled; null for a blank or missing one, and for one whose other
+ * macros give each chat a text of its own.
+ */
 export function cardGreeting(card: OpeningCard, index: number): string | null {
   const raw = [card.firstMessage, ...card.alternateGreetings][index] ?? "";
   if (raw.trim() === "") return null;
   try {
-    return fillNames(raw, { char: card.name, user: ANY_PLAYER }).trim();
+    const text = fillNames(raw, { char: card.name, user: ANY_PLAYER }).trim();
+    return OTHER_MACRO.test(text) ? null : text;
   } catch (error) {
     if (error instanceof MacroLimitError) return null;
     throw error;
@@ -41,18 +49,20 @@ export const greetingTurns = (greeting: string): Pick<ChatTurn, "role" | "conten
   { role: "assistant", content: greeting },
 ];
 
-/** Far above any lorebook budget, so a key covers every entry a greeting could bring in. */
+/** Far above any model's window: a key leaves out only what a book's own token budget does. */
 const WHOLE_WINDOW = 1_000_000_000;
 
 /**
  * What an opening's key hashes (sha256 on the server): the greeting, the
- * lorebook entries it brings in and the keeper's instructions. The sheet it
+ * lorebook entries it brings in within the books' own budgets (`count` as the
+ * server counts tokens) and the keeper's instructions. The sheet it
  * was read over is not part of it: writing a sheet drops its openings.
  */
 export function openingKeyInput(
   card: OpeningCard,
   greeting: string,
   linked: Parameters<typeof canonLore>[0]["linked"],
+  count: (text: string) => number,
 ): string {
   let lore: string[];
   try {
@@ -62,7 +72,7 @@ export function openingKeyInput(
       linked,
       turns: greetingTurns(greeting),
       window: WHOLE_WINDOW,
-      count: () => 0,
+      count,
     });
   } catch (error) {
     // The keeper reads such a greeting without lore.

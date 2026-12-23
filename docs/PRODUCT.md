@@ -482,8 +482,10 @@ it cannot be enabled until valid instructions are supplied.
   scene has them in it, with an age as they look and a figure as their
   clothes shape it. What the card keeps from the player, such as a secret, a
   lie or a disguise, is left out or shown as the player takes it to be. What
-  the story then reveals takes the place of what was known. People the memory
-  notebook brings back show the looks it holds once the story names them.
+  the story then reveals takes the place of what was known. Someone the player knows under
+  another name or as someone else counts as a stranger. The memory notebook
+  adds nothing to what the player knows: its lines hold the whole record,
+  so a remembered person's details appear as the story shows them.
 - How a card's greeting opens the story is read from the card too, once for
   every chat that starts on it: who is there, what they wear and do. The
   first greeting is read with the card, an alternate the first time a chat

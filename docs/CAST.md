@@ -43,7 +43,8 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    people, their names, gender and visible scene state, with anchor text
    from discoveries, owner corrections and, where no discovery stands,
    `known`: what the player knew before the chat found anything out, by
-   anchor field, from the sheet or the notebook. It shows at once for someone
+   anchor field, as the sheet alone says it, never a notebook line, which
+   holds the whole record. It shows at once for someone
    `met`, and for anyone else once `seen` is set, since a stranger the story
    only speaks of has not been seen. The keeper reads `known` under
    `discovered`, `true` for the anchor's own value, so it spends no answer on
@@ -73,8 +74,8 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    then by unambiguous alias or first name;
    the chat keeps its name, filled sheet fields overlay the anchor, only a
    known sheet gender replaces the chat gender since `other` also marks an
-   unstated gender, `known` and `met` come along and a `met` entry is
-   introduced, and unmatched sheet entries start away while room
+   unstated gender, `known` and `met` become the sheet's, so a later reading
+   takes back what it withdraws, and a `met` entry is introduced, and unmatched sheet entries start away while room
    remains), then the owner's state
    corrections, then the anchor corrections, without the hidden fields the
    owner ended (`withoutEndedHidden`); removed entries are left
@@ -352,12 +353,13 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    one, then answers 200 at once, keepalives, and the sheet or the
    refusal. A card without a description gets an empty sheet with no call.
    Beside the anchor, each person carries `met`, whether the card has
-   `{{user}}` know them before the story opens, and `known`, by anchor field
+   `{{user}}` know them, under that name and gender, before the story opens,
+   and `known`, by anchor field
    `true` or a short text: the looks for everyone, personality and tie for
    someone met, and nothing the card keeps from `{{user}}`, neither said nor
-   hinted at. `sheetEntriesFromAnswer` stores it as text; an answer that
-   leaves it out gives the plain looks (`PLAIN_LOOKS`), never a kind or a
-   trait. `{{user}}` stays as written in the stored sheet and is filled with
+   hinted at. `sheetEntriesFromAnswer` stores it as text, a stranger's by
+   looks alone whatever the answer lists (`STRANGER_KNOWS`); a field left out
+   is not known, and nothing fills it in. `{{user}}` stays as written in the stored sheet and is filled with
    the persona's name where the chat lays it over the register. A prompt that cannot be built, the card's name filled into its
    description past the macro bound, is refused as `prompt_too_long` before
    a job starts, as one that leaves the answer no room is. The job reads the card by id, never a request body, runs
@@ -379,16 +381,22 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    first greeting too. Nothing is asked with cast updates off or without a
    usable cast model.
    **Openings.** An opening is the keeper's answer to one greeting over the
-   sheet, stored with it by key: sha256 of the greeting, the lorebook entries
-   it brings in whatever the budget, and the keeper's instructions
-   (`openingKeyInput`). Writing a sheet empties them, and a reading made over
-   an earlier revision is not kept. A seed that names a greeting gets it
+   sheet, stored with it by the greeting's place on the card and found by its
+   key: sha256 of the greeting, the lorebook entries it brings in within the
+   books' own budgets, and the keeper's instructions (`openingKeyInput`).
+   Writing a sheet empties them, a reading made over an earlier revision is
+   not kept, and a sheet job that ends after the changed card was read leaves
+   the newer sheet in place. A seed that names a greeting gets it
    while its one turn is that greeting with the two names filled and nothing
-   else (`showsGreeting`) and the chat acknowledged the current sheet: from
+   else (`showsGreeting`) and the chat holds the stored, current sheet at its
+   revision: from
    the row, or from a job that callers join and that outlives them, as the
    sheet's does. The job reads the stored card, sheet and lorebooks alone,
    with the player as `{{user}}` and no persona, and never the request's
-   register or turns. `openingFor` fills the persona's name in, evidence
+   register or turns. A greeting with another macro has no opening
+   (`cardGreeting`), since each chat fills it with a text of its own. When a
+   reply ends before a slow sheet arrives, that chat's keeper reads the
+   greeting with the reply, as it does any gap. `openingFor` fills the persona's name in, evidence
    included, so the browser applies it like any keeper answer. Any other
    seed, one after an owner's correction included, is a keeper call of its
    chat and is never stored.

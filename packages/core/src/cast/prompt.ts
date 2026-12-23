@@ -360,7 +360,7 @@ Return one JSON object with exactly one key, "cast": a list of at most ${L.sheet
 - "gender": "female", "male" or "other".
 - "role": "principal".
 - "anchor": an object with the anchor's keys above.
-- "met": true when the card has {{user}} know them before the story opens; false for a stranger, or when the card does not say.
+- "met": true when the card has {{user}} know them before the story opens, under this very name and gender; false for a stranger, for someone {{user}} knows only by another name or as someone else, or when the card does not say.
 - "known": what {{user}} could tell of them as the story opens, for the player to look up: an object keyed only by the anchor's keys, each value true when it is the anchor's own, else a short text. Take it straight from the card:
   - Always the looks: "age", "ethnicity", "skin", "face", "height", "build", "hair" and "eyes". For a stranger, "age" as they look, such as "late twenties", and "build" as their clothes show it.
   - Only when "met" is true: "personality" as they come across, and "relationship" as who they are to {{user}}, what they do and their status, such as "{{user}}'s upstairs neighbour, a night nurse; single". For {{user}}'s lover also "experience", "intimate" and "fetishes".

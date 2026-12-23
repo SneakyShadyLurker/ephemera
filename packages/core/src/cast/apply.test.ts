@@ -677,6 +677,22 @@ describe("the cast sheet", () => {
     }
   });
 
+  it("takes back what an earlier sheet let the player know, and a notebook changes none of it", () => {
+    const person = sheetEntry(1, "Ilse Brandt", { age: "340", hair: "white" });
+    const first = { ...person, known: { age: "340", hair: "white" }, met: true };
+    const base = withSheet({ entries: [first] }, register());
+    const again = { entries: [{ ...person, known: { hair: "white" } }] };
+    const [read] = withSheet(again, base).entries;
+    expect(read?.known).toEqual({ hair: "white" });
+    expect(read).not.toHaveProperty("met");
+    const { known: _known, ...withheld } = first;
+    expect(withSheet({ entries: [withheld] }, base).entries[0]).not.toHaveProperty("known");
+    expect(withSheet({ entries: [person] }, base, { fillOnly: true }).entries[0]).toMatchObject({
+      met: true,
+      known: { age: "340", hair: "white" },
+    });
+  });
+
   it("overlays by id, else by name, adds unmatched entries away, and is idempotent", () => {
     const base = register(
       entry(1, "Mara B.", { anchor: { ...emptyCastAnchor("Mara B.", "other"), age: "19" } }),

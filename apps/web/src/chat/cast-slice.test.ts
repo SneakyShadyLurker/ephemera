@@ -1674,9 +1674,12 @@ describe("cast snapshots", () => {
     const chat = castChat();
     chat.state().setGreetings(["Hello there", "Good evening"]);
     await chat.sheet([SHEET_ENTRY]);
-    expect(chat.keeper[0]?.request.greeting).toBe(0);
+    expect(chat.keeper[0]?.request.greeting).toEqual({ at: 0, sheetRevision: 0 });
     chat.state().pickGreeting(1);
-    expect(chat.keeper.at(-1)?.request).toMatchObject({ mode: "seed", greeting: 1 });
+    expect(chat.keeper.at(-1)?.request).toMatchObject({
+      mode: "seed",
+      greeting: { at: 1, sheetRevision: 0 },
+    });
     await chat.answer(upsert("Ava Lind"));
     await chat.say("Hi");
     expect(chat.keeper.at(-1)?.request).not.toHaveProperty("greeting");
@@ -2768,7 +2771,10 @@ describe("a sheet that could not be read", () => {
     async (reload) => {
       const chat = castChat();
       chat.store.setState({
-        cast: { ...chat.state().cast, sheet: { fingerprint: FINGERPRINT, entries: [] } },
+        cast: {
+          ...chat.state().cast,
+          sheet: { fingerprint: FINGERPRINT, revision: 0, entries: [] },
+        },
       });
       await chat.say("A");
       const a = shownId(chat.state(), 0) ?? "";
@@ -2821,7 +2827,10 @@ describe("a sheet that could not be read", () => {
     async (context, reload) => {
       const chat = castChat();
       chat.store.setState({
-        cast: { ...chat.state().cast, sheet: { fingerprint: FINGERPRINT, entries: [] } },
+        cast: {
+          ...chat.state().cast,
+          sheet: { fingerprint: FINGERPRINT, revision: 0, entries: [] },
+        },
       });
       await chat.say("A");
       const target = shownId(chat.state(), 0) ?? "";
@@ -3027,7 +3036,7 @@ describe("a sheet that could not be read", () => {
         chat.store.setState({
           cast: {
             ...chat.state().cast,
-            sheet: { fingerprint: FINGERPRINT, entries: [SHEET_ENTRY] },
+            sheet: { fingerprint: FINGERPRINT, revision: 0, entries: [SHEET_ENTRY] },
           },
         });
       await chat.say("Noor arrives");

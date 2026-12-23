@@ -5,9 +5,6 @@ import type { Db } from "./db.ts";
 import { castSheets } from "./schema.ts";
 import type { CastSheetStore } from "./store.ts";
 
-/** Openings a sheet keeps, the newest: more than a card's greetings in use, few enough to stay small. */
-const OPENINGS = 16;
-
 /**
  * Characters' cast sheets (spec: character data derived from the card
  * alone, PRINCIPLES.md 1). Every write parses the core schema first, and a
@@ -58,16 +55,16 @@ export function createCastSheetStore(db: Db): CastSheetStore {
         .get();
     },
 
-    opening: (characterId, key) => openingsOf(characterId)?.openings[key] ?? null,
+    // By key alone: a greeting moved to another place on the card is still that greeting.
+    opening: (characterId, key) =>
+      Object.values(openingsOf(characterId)?.openings ?? {}).find((item) => item.key === key)
+        ?.changes ?? null,
 
-    putOpening(characterId, revision, key, input) {
+    putOpening(characterId, revision, { at, key }, input) {
       const changes = castChangesSchema.parse(input);
       const row = openingsOf(characterId);
       if (row === undefined || row.revision !== revision) return false;
-      const { [key]: _old, ...others } = row.openings;
-      const openings = Object.fromEntries(
-        [...Object.entries(others), [key, changes] as const].slice(-OPENINGS),
-      );
+      const openings = { ...row.openings, [at]: { key, changes } };
       db.update(castSheets)
         .set({ openings })
         .where(and(eq(castSheets.characterId, characterId), eq(castSheets.revision, revision)))

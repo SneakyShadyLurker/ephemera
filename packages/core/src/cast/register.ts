@@ -184,10 +184,9 @@ export const castEntrySchema = z.strictObject({
   discovered: discoveriesChange.exactOptional(),
   /**
    * What the player knows of them before the chat finds anything out, by the
-   * anchor's text fields: read with the card's sheet, or the looks a
-   * remembered person comes back with. The record shows it where no discovery
-   * stands (`discoveredCastAnchor`); what the card keeps from the player is
-   * not in it.
+   * anchor's text fields, as the card's sheet says it. The record shows it
+   * where no discovery stands (`discoveredCastAnchor`); what the card keeps
+   * from the player is not in it.
    */
   known: castDevelopmentsSchema.exactOptional(),
   /** The player knows them from before this chat, so `known` shows before a scene has them in it. */
@@ -473,6 +472,9 @@ export const castSheetEntrySchema = castEntrySchema.omit({
 });
 export type CastSheetEntry = z.infer<typeof castSheetEntrySchema>;
 
+/** A text that only says a field is not known, as models write one they should leave out. */
+const NOT_KNOWN = /\b(?:unknown|unclear|not known)\b/i;
+
 /**
  * What the player knows as a sheet answer writes it: by anchor field, `true`
  * or a text within the field's bound. A bare list of fields reads as `true`
@@ -490,7 +492,9 @@ function clampKnown(value: unknown): unknown {
     CAST_ANCHOR_FIELDS.flatMap((key): [CastAnchorField, string | true][] => {
       const said = clampText(castFieldText(fields[key]), castFieldLimit(key));
       if (said === true || said === "true") return [[key, true]];
-      return typeof said === "string" && said !== "" && said !== "false" ? [[key, said]] : [];
+      return typeof said === "string" && said !== "" && said !== "false" && !NOT_KNOWN.test(said)
+        ? [[key, said]]
+        : [];
     }),
   );
 }
@@ -544,8 +548,10 @@ export const setAnchorFields = (
     }),
   );
 
-/** The looks anyone shows by being there, safe to know of someone when nothing says what is hidden. */
-export const PLAIN_LOOKS: readonly CastAnchorField[] = [
+/** What a stranger can be known by: the looks a person shows. Traits, ties and history are for someone met. */
+const STRANGER_KNOWS: readonly CastAnchorField[] = [
+  "age",
+  "ethnicity",
   "skin",
   "face",
   "height",
@@ -558,7 +564,8 @@ export const PLAIN_LOOKS: readonly CastAnchorField[] = [
  * The sheet answer as stored entries: one per person in order, `id` from
  * `newId`, missing anchor fields empty, what the player knows as texts: a
  * `true` is the anchor's own value, and nothing where the anchor has none.
- * An answer that left it out whole gives the plain looks (`PLAIN_LOOKS`).
+ * A field the answer leaves out is not known, whoever they are, and a
+ * stranger is known by looks alone (`STRANGER_KNOWS`).
  * `clampCastSheetAnswer` already dropped duplicates and
  * `castSheetAnswerSchema` bounds the count.
  */
@@ -567,11 +574,10 @@ export const sheetEntriesFromAnswer = (
   newId: () => string,
 ): CastSheetEntry[] =>
   answer.cast.map((item) => {
-    const answered = Object.keys(item.known).length > 0;
     const anchor = { ...emptyCastAnchor(item.name, item.gender), ...setAnchorFields(item.anchor) };
     const known: Partial<Record<CastAnchorField, string>> = {};
     for (const key of CAST_ANCHOR_FIELDS) {
-      const said = answered ? item.known[key] : PLAIN_LOOKS.includes(key);
+      const said = item.met || STRANGER_KNOWS.includes(key) ? item.known[key] : undefined;
       const value = said === true ? anchor[key] : said || "";
       if (value !== "") known[key] = value;
     }

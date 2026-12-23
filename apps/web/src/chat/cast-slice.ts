@@ -108,7 +108,7 @@ export interface ChatCast {
     entries: CastSheetEntry[];
   } | null;
   /** The sheet this chat acknowledged, laid over every base; null without one. */
-  sheet: { fingerprint: string; entries: CastSheetEntry[] } | null;
+  sheet: { fingerprint: string; revision: number; entries: CastSheetEntry[] } | null;
   /** The persona's name, which the sheet's `{{user}}` reads as; null when none is chosen or known. */
   player: string | null;
   /** `waiting`: no usable cast model yet (none, or no known window), so nothing was asked. */
@@ -259,10 +259,15 @@ export function castBehindAt(state: CastView, index: number): boolean {
     .some((message) => isAssistant(message) && shownReply(message).text !== "");
 }
 
-/** The place among the card's greetings of the one a reply shows; nothing for the memory's opening. */
-function cardGreetingOf(reply: { greetingKey?: string }): { greeting: number } | object {
+/** The card's greeting a reply shows, over the sheet the chat holds; nothing for the memory's opening. */
+function cardGreetingOf(
+  reply: { greetingKey?: string },
+  sheet: ChatCast["sheet"],
+): Pick<CastUpdateRequest, "greeting"> {
   const at = /^card:(\d+)$/.exec(reply.greetingKey ?? "")?.[1];
-  return at === undefined ? {} : { greeting: Number(at) };
+  return at === undefined || sheet === null
+    ? {}
+    : { greeting: { at: Number(at), sheetRevision: sheet.revision } };
 }
 
 const EMPTY_REGISTER: CastRegister = { entries: [] };
@@ -1059,7 +1064,7 @@ export function createCastSlice(
       // while the text is still the card's. A correction is this chat's, and only a call of its
       // own reads one.
       ...(kind === "seed" && turns.length === 1 && Object.keys(corrections).length === 0
-        ? cardGreetingOf(reply)
+        ? cardGreetingOf(reply, state.cast.sheet)
         : {}),
       sheetFingerprint: state.cast.sheet?.fingerprint ?? null,
       register: withoutRemoved(progress.chain, removedIds(corrections)),
@@ -1393,6 +1398,7 @@ export function createCastSlice(
         ? null
         : {
             fingerprint: outcome.sheet.fingerprint,
+            revision: outcome.sheet.revision,
             entries: bindSheetIds(outcome.sheet.entries, [...identities.values()]),
           };
     const prior = get().cast.sheet;
