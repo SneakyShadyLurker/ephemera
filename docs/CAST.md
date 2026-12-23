@@ -498,9 +498,9 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    (`castPeopleNotes`): a line per person, the name first, then each field
    under its key with "; " between them, through the helpers the narrator's
    lines use (`labelled`, `line`), so a value that holds a comma stays one
-   value and the register has one rendering rule. The scene metaprompt sizes a covered chest as its
-   clothing shapes it, a binder or push-up included, and the anchor's true
-   size only where the excerpt bares it. When the source is too
+   value and the register has one rendering rule. The scene metaprompt displaces
+   each established garment for the required frontal or rear exposure, naming
+   its final position and the visible anatomy it establishes. When the source is too
    long, static card notes are cut first, then present people's notes;
    the excerpt keeps priority.
 9. **The inspector.** The Cast block and the "Cast state, depth 1" line

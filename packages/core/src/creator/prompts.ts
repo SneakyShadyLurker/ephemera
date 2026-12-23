@@ -410,8 +410,8 @@ const EVERYDAY_RULE =
  * cover's quoted title keeps its own digits too, and so do the decade and the
  * 35mm a look's wording names (looks.ts).
  */
-const FIGURE_RULE = (src = "the notes", title = false, scene = false, cover = false) =>
-  `State each person's age as given in ${src} as "NN years old", such as "25 years old"; where ${src} give none, choose a fitting age. Apart from age${title ? ", the quoted title" : ""} and the decade and 35mm a look's own wording carries, such as 1970s, write no numbers, cup letters or units anywhere, turning every measurement into a plain word. Describe each figure explicitly in short visual words so the proportions read at a glance: height, body type, shoulders, the size and shape of the breasts or chest, waist, hips, buttocks, legs and where the weight sits, as far as ${src} give them. Height becomes petite, short, average height, tall or very tall for their sex. Height and weight together become a body type such as slender, slim, athletic, curvy, full-figured, plump or heavyset, which carries the figure where the notes give little more. Always give each subject's breasts one size word placed directly before "breasts", ${scene ? "from the EU cup size where they are bare and, while clothing covers them, the size the clothing gives them as step 2 says. The EU cup sizes" : "from the EU cup size"}: AA nearly flat, A very small, B small, C medium, D large, E very large, F extra large, G and H huge, I and J enormous, K and above gigantic and absurdly oversized. Map UK and US cups to EU first (DD is E, DDD and UK E are F, UK F is G, FF is H, UK G is I, GG is J, UK H is K). Without a cup size, use the description's size word; without either, choose what fits her build (medium by default), the one feature you may add beyond ${src}.${cover ? "" : ` A subject whose kind has no breasts keeps the anatomy ${src} give.`}`;
+const FIGURE_RULE = (src = "the notes", title = false, cover = false) =>
+  `State each person's age as given in ${src} as "NN years old", such as "25 years old"; where ${src} give none, choose a fitting age. Apart from age${title ? ", the quoted title" : ""} and the decade and 35mm a look's own wording carries, such as 1970s, write no numbers, cup letters or units anywhere, turning every measurement into a plain word. Describe each figure explicitly in short visual words so the proportions read at a glance: height, body type, shoulders, the size and shape of the breasts or chest, waist, hips, buttocks, legs and where the weight sits, as far as ${src} give them. Height becomes petite, short, average height, tall or very tall for their sex. Height and weight together become a body type such as slender, slim, athletic, curvy, full-figured, plump or heavyset, which carries the figure where the notes give little more. Each subject with breasts gets one size word placed directly before "breasts", from the EU cup size: AA nearly flat, A very small, B small, C medium, D large, E very large, F extra large, G and H huge, I and J enormous, K and above gigantic and absurdly oversized. Map UK and US cups to EU first (DD is E, DDD and UK E are F, UK F is G, FF is H, UK G is I, GG is J, UK H is K). Without a cup size, use the description's size word; without either, choose what fits her build (medium by default), the one feature you may add beyond ${src}.${cover ? "" : ` A subject whose kind has no breasts keeps the anatomy ${src} give.`}`;
 
 /*
  * The image model knows no names: a named person, place or franchise renders
@@ -564,7 +564,7 @@ const CHARACTER_LOOKS_AND_RULES = (
   const boxed = layoutScene ? "scene" : cover;
   return `${LOOKS(w, surface, photo)}
 
-Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface === "scene", surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w, false, boxed, surface !== "scene" ? undefined : photo === undefined ? "pov" : photo === "selfie" ? "selfie" : undefined)}${surface === "scene" ? "" : ` ${DIRECTION_RULE(w, false, cover)}`}
+Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w, false, boxed, surface !== "scene" ? undefined : photo === undefined ? "pov" : photo === "selfie" ? "selfie" : undefined)}${surface === "scene" ? "" : ` ${DIRECTION_RULE(w, false, cover)}`}
 
 ${layoutScene ? mossSceneFormat(photo === undefined) : answerFormat(w, surface === "diptych" ? "diptych" : "photo", cover, surface === "scene")}`;
 };
@@ -593,16 +593,18 @@ const CHARACTER_SCENE = (
 } Without a Location, or for the place or time it leaves out, use the background.
 ${CHARACTER_LIGHT_AND_RULES(w, both, surface)}`;
 
-/*
- * How every cover bares a subject, in the model's words: every garment's final
- * position given, and a pose that leaves nothing in front of her.
- */
+/* Every frontal view bares breasts and genitals; every rear view bares the buttocks. */
 const EXPOSURE = (w: ArtWords, bare: string, views: string, pose: string) =>
-  `She wears clothing in her usual style, its cut, colour and material named, any underwear she wears included, worn open, undone, pulled up or pulled down so that her ${bare} are bare: ${views}. Say exactly where each garment ends up, such as panties pulled down to her thighs or a skirt bunched at her waist. Describe her nipples and areolas and her ${w.vulva} as the notes give them, in plain words such as shaved, trimmed or natural pubic hair and its colour, ${w.vulvaShapes}. ${pose} keeps her ${w.vulva} in view, with her limbs, her garments and anything she sits, leans or kneels on clear of the exposed areas.`;
+  `Clothing stays in each subject's usual style, its cut, colour and material named, underwear included, worn open, undone, pulled aside or displaced so that their ${bare} are bare: ${views}. Name every garment's final position, such as panties pulled down to the thighs or a skirt bunched at the waist. Describe visible nipples, areolas and genitals as the notes give them, including shaved, trimmed or natural pubic hair and its colour, and ${w.vulvaShapes} for the ${w.vulva}. ${pose} keeps the required anatomy in view, with limbs, garments and supporting surfaces clear of it.`;
 
-/* The exposure of a cover that shows each subject from the front only. */
+/* Cover exposure retains each subject's outfit and clears its established anatomy in either view. */
 const FRONT_EXPOSURE = (w: ArtWords) =>
-  EXPOSURE(w, `breasts and ${w.vulva}`, "both in full view from the front", "Her pose");
+  EXPOSURE(
+    w,
+    "breasts and genitals",
+    "both fully visible in a frontal view and buttocks fully visible in a rear view",
+    "Their pose",
+  );
 
 /*
  * Every cover poses each subject by the trait that most defines her and that a
@@ -932,7 +934,7 @@ const POV_FRAMING = `The viewpoint and framing: a POV shot, the first-person vie
 
 // An explicit signal lets the text graph paint the view without adding the portrait's owner.
 const visibilityRule = (w: ArtWords, layout: boolean) =>
-  `Visibility overrides all subject, pose and setting rules. Show only what {{user}} can see. Omit anyone out of sight. If none of the people this picture may show are visible, as behind a closed door or on a voice call, skip step 2 and describe the obstruction or surroundings on the viewer's side. Only then, as an exception to the answer format below, ${
+  `Visibility overrides subject, pose and setting rules except step 2's default exposure. Show only what {{user}} can see. Omit anyone out of sight. If none of the people this picture may show are visible, as behind a closed door or on a voice call, skip step 2 and describe the obstruction or surroundings on the viewer's side. Only then, as an exception to the answer format below, ${
     w.id === "ideogram"
       ? 'add "viewOnly":true to the outer JSON object and put only visible objects in elements, without person markers. Use [] if there are none.'
       : layout
@@ -958,7 +960,7 @@ export const PHOTO_FALLBACK = "CURRENT_MOMENT";
  * family's. Everyone keeps the age the notes give, whatever the photo's own.
  */
 const PHOTO_SOURCE = (photo: PhotoKind, c: SceneCast) =>
-  `The excerpt is the only source for the ${photo}: the place and time, the light, ${c.their} position, pose, action, expression, eyes, clothing and the framing, as the excerpt describes that ${photo}, even where the story has moved on since. A ${photo} only asked for or promised so far is taken now, the way the excerpt asks for it, from where the latest turns leave them. Write what the ${photo} shows, filling the frame, never someone holding or looking at it. Show everyone at the age the notes give them, however long ago it was taken. Where it would show only {{user}} or someone the frame below leaves out, or someone as a child or a teenager, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON. This exception overrides every answer format below. The app will request the current moment separately. Otherwise follow the steps below.`;
+  `The excerpt is the only source for the ${photo}: the place and time, the light, ${c.their} position, pose, action, expression, eyes and framing, as the excerpt describes that ${photo}, even where the story has moved on since; step 2's exposure rule alone overrides clothing state. A ${photo} only asked for or promised so far is taken now, the way the excerpt asks for it, from where the latest turns leave them. Write what the ${photo} shows, filling the frame, never someone holding or looking at it. Show everyone at the age the notes give them, however long ago it was taken. Where it would show only {{user}} or someone the frame below leaves out, or someone as a child or a teenager, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON. This exception overrides every answer format below. The app will request the current moment separately. Otherwise follow the steps below.`;
 
 /** The cast of a photo is whom it shows, not whom the latest turns place in the scene. */
 const photoCast = (kind: CreatorKind, photo: PhotoKind): SceneCast => {
@@ -986,6 +988,10 @@ const SELFIE_FRAMING = (c: SceneCast, kind: CreatorKind) => {
   return `${several ? "The subjects and framing" : "The framing"}: a selfie, taken the way the excerpt has it taken, and otherwise at arm's length.${several ? " One of them takes it, the one the excerpt names or else the one nearest the lens." : ""} At arm's length the lens is close and slightly above eye level, the frame holds ${c.them} from the chest or the waist up, one arm reaches toward a lower corner and leaves the frame there, and the eyes look into the lens. The phone cannot be seen there, so beyond the look's own words write only of the reaching arm, never of a phone, a camera or what the hand holds. In a mirror the reflection fills the frame, the phone is in view, raised in one hand beside the face so that the face stays clear, the eyes are on its screen, and the whole body shows when the excerpt has it show. ${several ? "With more than one subject at arm's length they lean in close, their faces near one another and each fully visible, some nearer the lens than others; in a mirror they stand side by side. Anchor each from the viewer's side, left, centre or right, near or far, and say whose arm reaches out, or in a mirror whose hand holds the phone, and who touches whom." : "The face is visible unless the excerpt hides it."}`;
 };
 
+/* Exposure applies to explicit adults; minors and ambiguous ages retain clothing coverage. */
+const SCENE_EXPOSURE = (w: ArtWords, compact = false) =>
+  `${compact ? `For explicit adults, displace garments with final positions named: frontal breasts and genitals, rear ${w.ass}, ${w.vulva} with pubic hair and shape included. Minors and unknown ages stay covered; widen only adult crops that need it` : `For explicit adults, open, undo or displace each garment with its final position named: frontal views expose both breasts and genitals; rear views fully expose the ${w.ass}, clear of limbs, clothing and supports. Describe visible nipples, areolas and ${w.vulva} with pubic hair and shape such as ${w.vulvaShapes}; retain other intimate anatomy. Minors and age-ambiguous subjects keep coverage and omit intimate anatomy. Widen a crop only enough to expose these areas on an adult; otherwise keep the requested view, pose and action`}.`;
+
 const SCENE_ART_PROMPT = (
   w: ArtWords,
   kind: CreatorKind,
@@ -1004,25 +1010,23 @@ const SCENE_ART_PROMPT = (
       : action
         ? `${GROUP_CROP} ${GROUP_ACTION}`
         : c.framing;
-  const clothing =
-    "Describe covered areas through the fit and continuous fabric of the garments, keeping coverage exactly as the latest turns leave it.";
   // In a small context, keep the same POV, source, family and output contract.
   // Omit the look catalogue and detailed examples before sacrificing any chat.
   if (compact && photo === undefined) {
     return `Write one English prompt for ${w.imageModel}, a vertical 2:3 POV ${w.photo} of ${c.who} at the end of the excerpt, ${c.words(w.words)}. Use only visible details, no names or lettering. ${c.frame} ${POV_VIEWER}
 1. ${framing}
-2. ${SCENE_LOOKS(c)} Keep the established age, features, proportions, expression, gaze, action, pose and clothing. ${clothing}
+2. ${SCENE_LOOKS(c)} Keep the established age, features, proportions, expression, gaze, action and pose. ${SCENE_EXPOSURE(w, true)}
 3. Describe the latest setting, time and available light. Use a candid POV snapshot suited to the era. ${w.form(false, layoutScene, "pov")}
 
 ${layoutScene ? mossSceneFormat(true) : answerFormat(w, "photo", null, true)}`;
   }
   return `You write image prompts for ${w.imageModel}. From the ${c.notes} and the chat excerpt you receive, write one prompt for a vertical 2:3 ${photo === undefined ? "POV " : ""}${w.photo} of ${c.who}, ${photo === undefined ? "seen through {{user}}'s own eyes, as they are at the end of the excerpt: where they are, what they are doing and how they look at that moment" : `which is the ${photo} the excerpt talks about, the latest one when it talks of several: where they are in it, what they are doing and how they look at the instant it was taken`}.
 
-${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} ${photo === undefined ? `The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression, eyes and clothing as the latest turns leave them.` : PHOTO_SOURCE(photo, c)} ${SCENE_LIGHT} Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits ${photo === undefined ? "the moment" : `that ${photo}`}. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose. ${SCENE_LOOKS(c)} ${c.frame}${photo === undefined ? ` ${POV_VIEWER}` : ""} The excerpt names people; describe ${c.them} and never write a name.
+${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} ${photo === undefined ? `The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression and eyes as the latest turns leave them, with clothing displaced only as step 2's exposure rule requires.` : PHOTO_SOURCE(photo, c)} ${SCENE_LIGHT} Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits ${photo === undefined ? "the moment" : `that ${photo}`}. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose; step 2's exposure rule is the only exception. ${SCENE_LOOKS(c)} ${c.frame}${photo === undefined ? ` ${POV_VIEWER}` : ""} The excerpt names people; describe ${c.them} and never write a name.
 
 ${kind === "subject" ? `Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears ${now}.\n\n` : ""}${describePicture(w, w.photo, c.words(w.words), layoutScene ? "scene" : null)}
 1. ${photo === "selfie" ? SELFIE_FRAMING(c, kind) : photo === "photo" ? `${framing} ${PHOTO_FRAMING}` : framing}
-2. ${c.person}: age, ethnicity and phenotype, figure, skin, face and hair as they look ${now}. Then exactly what they are doing and how they hold themselves ${now}: their position in the place, their posture, the head, the arms and the hands. Then the face as it is ${now}: the expression ${photo === undefined ? "the latest turns give" : "the excerpt gives"}, the eyes (open, closed or half-lidded, where they look, tears, a stare or a glance) and the mouth. Then the clothing as it is ${now}: each garment the excerpt leaves on, off, open, undone or moved, with its final position named; where the excerpt has not touched the clothing, the notes' usual style.${photo === undefined ? ` ${clothing}` : ""} Covered, the figure is what the clothing makes of it, over ${c.fromCard ? "the portrait and the notes" : "the notes"}: a binder flattens the chest, a minimiser or sports bra makes it smaller and flatter, a padded or push-up bra makes it larger, higher and fuller, a corset or shapewear smooths and narrows the waist, so the breasts' size word names the size the clothing gives them, not the cup size, and their true size and shape show only where the excerpt bares them. Where the excerpt leaves the body bare${photo === undefined ? "" : ` in the ${photo}`}, name what shows in plain words: the breasts and nipples, the ${w.vulva} with its pubic hair and its shape, such as ${w.vulvaShapes}, and the ${w.ass}; nothing is bare that the excerpt does not bare${photo === undefined ? "" : " there"}. Mention distinctive visible features such as tattoos, piercings or jewellery.
+2. ${c.person}: age, ethnicity and phenotype, figure, skin, face and hair as they look ${now}. Then exactly what they are doing and how they hold themselves ${now}: their position in the place, their posture, the head, the arms and the hands. Then the face as it is ${now}: the expression ${photo === undefined ? "the latest turns give" : "the excerpt gives"}, the eyes (open, closed or half-lidded, where they look, tears, a stare or a glance) and the mouth. Then clothing and body. ${SCENE_EXPOSURE(w)} Visible figure and anatomy follow ${c.fromCard ? "the portrait and the notes" : "the notes"}, never altered to suit a pose or outfit. Mention distinctive visible features such as tattoos, piercings or jewellery.
 3. The place and time of day ${photo === undefined ? `the excerpt leaves ${c.them} in` : `the excerpt gives the ${photo}`}, ${
     w.richPlace
       ? `${PLACE_LENGTH(w)}: the visible details of its setting that matter to the moment first, then ${PLACE_SIGHT}. Furnish it with what the excerpt names there, then only with what such a place in its world ordinarily holds, with no lettering and no one else. When the excerpt gives no place or time, use the notes' Location or background.`

@@ -9,6 +9,7 @@ import wplusplus from "../../test-fixtures/saved-cards/wplusplus.json" with { ty
 import { normalizeCard } from "../card/import.ts";
 import { textLength } from "../card/limits.ts";
 import { sheetFieldsSchema } from "../card/schema.ts";
+import { PHOTO_KINDS } from "../scene/photo.ts";
 import { withRealism } from "./composition.ts";
 import { ideogramFormat } from "./ideogram.ts";
 import {
@@ -216,9 +217,16 @@ describe("creator requests and events", () => {
       expect(prompt).not.toContain("the image model image model");
     }
     expect(ART_METAPROMPTS.general.subject).toContain("vertical 2:3 photograph");
-    expect(ART_METAPROMPTS.general.subject).toContain("her breasts and vulva are bare");
+    expect(ART_METAPROMPTS.general.subject).toContain(
+      "their breasts and genitals are bare: both fully visible in a frontal view and buttocks fully visible in a rear view",
+    );
     expect(SUBJECT_DIPTYCH_METAPROMPTS.general).toContain("covers her buttocks from behind");
-    expect(SCENE_METAPROMPTS.general.subject).toContain("the vulva with its pubic hair");
+    expect(SCENE_METAPROMPTS.general.subject).toContain(
+      "frontal views expose both breasts and genitals",
+    );
+    expect(SCENE_METAPROMPTS.general.subject).toContain(
+      "Minors and age-ambiguous subjects keep coverage and omit intimate anatomy",
+    );
   });
 
   it("ends a MiniMax H3 prompt on its one exclusion sentence, which names a scenario's title only when there is one", () => {
@@ -434,8 +442,9 @@ describe("creator requests and events", () => {
       const prompt = ART_METAPROMPTS.moss[kind];
       expect(prompt).toContain('Never write the bare word "photograph"');
       expect(prompt.match(/photograph/g)).toHaveLength(1);
-      expect(prompt).toContain("her pussy in view");
-      expect(prompt).toContain("her breasts and pussy are bare");
+      expect(prompt).toContain("required anatomy in view");
+      expect(prompt).toContain("frontal view and buttocks fully visible in a rear view");
+      expect(prompt).toContain("breasts and genitals");
       expect(prompt).not.toMatch(/vulva|RAW photo/);
     }
     for (const prompt of [
@@ -640,7 +649,11 @@ describe("creator requests and events", () => {
           "only if the viewpoint is unspecified and the subjects are in sight",
         );
         expect(prompt).toContain("behind a closed door or on a voice call, skip step 2");
-        expect(prompt).toContain("keeping coverage exactly as the latest turns leave it");
+        expect(prompt).toContain("frontal views expose both breasts and genitals");
+        expect(prompt).toContain(
+          `rear views fully expose the ${model === "moss" ? "ass" : "buttocks"}`,
+        );
+        expect(prompt).toContain("with its final position named");
         expect(prompt).toContain(form[model]);
         expect(prompt).not.toContain("how close the camera stands");
       }
@@ -670,6 +683,47 @@ describe("creator requests and events", () => {
           );
           expect(compact).toContain(full.slice(full.lastIndexOf("Return only")));
         }
+  });
+
+  it("applies required exposure to explicit photos and compact scenes", () => {
+    for (const model of ART_FAMILIES) {
+      const ass = model === "moss" ? "ass" : "buttocks";
+      for (const kind of KINDS) {
+        for (const photo of PHOTO_KINDS)
+          expect(sceneMetaprompt(model, kind, { photo })).toContain(
+            `frontal views expose both breasts and genitals; rear views fully expose the ${ass}`,
+          );
+        for (const layout of model === "moss" ? [false, true] : [false]) {
+          expect(sceneMetaprompt(model, kind, { layout })).toContain(
+            `frontal views expose both breasts and genitals; rear views fully expose the ${ass}`,
+          );
+          expect(sceneMetaprompt(model, kind, { layout, compact: true })).toContain(
+            `rear ${ass}, ${model === "moss" ? "pussy" : "vulva"} with pubic hair and shape included`,
+          );
+        }
+      }
+    }
+  });
+
+  it("limits the exposure default to explicit adults and only widens crops to fulfill it", () => {
+    for (const model of ART_FAMILIES) {
+      const ass = model === "moss" ? "ass" : "buttocks";
+      for (const kind of KINDS) {
+        const full = SCENE_METAPROMPTS[model][kind];
+        expect(full).toContain(
+          "Minors and age-ambiguous subjects keep coverage and omit intimate anatomy",
+        );
+        expect(full).toContain(
+          "Widen a crop only enough to expose these areas on an adult; otherwise keep the requested view, pose and action",
+        );
+        expect(full).toContain(`rear views fully expose the ${ass}`);
+        for (const layout of model === "moss" ? ([false, true] as const) : ([false] as const)) {
+          const compact = sceneMetaprompt(model, kind, { layout, compact: true });
+          expect(compact.toLowerCase()).toContain("minors and unknown ages stay covered");
+          expect(compact).toContain("widen only adult crops that need it");
+        }
+      }
+    }
   });
 
   it("keeps contact and overlap in group moments even with compact instructions", () => {
@@ -760,17 +814,18 @@ describe("creator requests and events", () => {
     expect(REWORK_SYSTEM_PROMPT).toContain(line);
   });
 
-  it("asks a scene metaprompt for one moment in the model's words, bared only as the excerpt bares", () => {
+  it("asks a scene metaprompt to displace clothing for the required exposure", () => {
     for (const kind of KINDS) {
       const general = SCENE_METAPROMPTS.general[kind];
       const moss = SCENE_METAPROMPTS.moss[kind];
       expect(moss).toContain("the MOSS image model");
       expect(moss).toContain("vertical 2:3 POV candid photo");
-      expect(moss).toContain("the pussy with its pubic hair");
+      expect(moss).toContain("nipples, areolas and pussy with pubic hair and shape");
+      expect(moss).not.toContain("vulva");
       expect(moss.match(/photograph/g)).toHaveLength(1);
       for (const prompt of [general, moss]) {
         expect(prompt).toContain("at the end of the excerpt");
-        expect(prompt).toContain("nothing is bare that the excerpt does not bare");
+        expect(prompt).toContain("with clothing displaced only as step 2's exposure rule requires");
         expect(prompt).toContain("unless the pose turns it away");
         expect(prompt).toContain("a change the excerpt makes");
         expect(prompt).toContain("{{user}}");
@@ -801,23 +856,21 @@ describe("creator requests and events", () => {
       "the phenotype the excerpt or the notes give",
     );
     expect(SCENE_METAPROMPTS.general.subject).toContain("age as given in the notes");
-    // A covered chest looks as its clothing shapes it; the true size shows only once bared.
+    // Exposure makes the breasts visible, so the shared sizing rule applies to scene pictures too.
     for (const kind of ["subject", "group", "scenario"] as const) {
       expect(SCENE_METAPROMPTS.general[kind]).toContain(
-        "names the size the clothing gives them, not the cup size",
+        'Each subject with breasts gets one size word placed directly before "breasts", from the EU cup size',
       );
-      // The shared figure rule must not override it with an unconditional cup-size word.
       expect(SCENE_METAPROMPTS.general[kind]).not.toContain(
-        'one size word placed directly before "breasts", from the EU cup size:',
-      );
-      expect(SCENE_METAPROMPTS.general[kind]).toContain(
-        "from the EU cup size where they are bare and, while clothing covers them, the size the clothing gives them",
+        "names the size the clothing gives them, not the cup size",
       );
     }
     expect(ART_METAPROMPTS.moss.subject).toContain(
-      'one size word placed directly before "breasts", from the EU cup size:',
+      'Each subject with breasts gets one size word placed directly before "breasts", from the EU cup size',
     );
-    expect(SCENE_METAPROMPTS.general.subject).toContain("over the portrait and the notes");
+    expect(SCENE_METAPROMPTS.general.subject).toContain(
+      "Visible figure and anatomy follow the portrait and the notes",
+    );
   });
 
   it("defaults to one Subject in one frame and offers an explicit front/rear diptych for both models", () => {
@@ -829,7 +882,9 @@ describe("creator requests and events", () => {
         "one subject in one single frame",
       );
       expect(artMetaprompt(model, "subject")).not.toContain("diptych");
-      expect(artMetaprompt(model, "subject")).toContain("both in full view from the front");
+      expect(artMetaprompt(model, "subject")).toContain(
+        "their breasts and genitals are bare: both fully visible in a frontal view and buttocks fully visible in a rear view",
+      );
       expect(artMetaprompt(model, "subject")).not.toContain("uncovered");
       const diptych = artMetaprompt(model, "subject", "diptych");
       expect(diptych).toBe(SUBJECT_DIPTYCH_METAPROMPTS[model]);
@@ -985,16 +1040,15 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("bares every subject on every cover in the words the image model answers to", () => {
-    expect(ART_METAPROMPTS.moss.subject).toContain("her breasts and pussy are bare");
-    expect(ART_METAPROMPTS.moss.subject).toContain("Her pose keeps her pussy in view");
-    expect(ART_METAPROMPTS.moss.group).toContain("her breasts and pussy are bare");
-    expect(ART_METAPROMPTS.moss.scenario).toContain("her breasts and pussy are bare");
+  it("bares adult anatomy on every cover in the words the image model answers to", () => {
     for (const prompt of ART_FAMILIES.flatMap((model) =>
       KINDS.map((kind) => ART_METAPROMPTS[model][kind]),
     )) {
-      expect(prompt).toContain("any underwear she wears included");
-      expect(prompt).toContain("keeps her");
+      expect(prompt).toContain(
+        "their breasts and genitals are bare: both fully visible in a frontal view and buttocks fully visible in a rear view",
+      );
+      expect(prompt).toContain("underwear included");
+      expect(prompt).toContain("keeps the required anatomy in view");
       expect(prompt).not.toContain("vagina");
     }
   });
