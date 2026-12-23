@@ -36,7 +36,7 @@ import { until } from "./vitest-helpers.ts";
 
 const COMFY = "https://comfy.test:8188";
 const SOURCE = "canary-scene-source-7d21 Ava: She takes off her coat by the lamp.";
-const IMAGE_PROMPT = "canary-scene-image-prompt-4e90 a keeper by a lamp at night";
+const IMAGE_PROMPT = "canary-scene-image-prompt-4e90 a POV snapshot of a keeper by a lamp at night";
 /** What a prose graph gets for `IMAGE_PROMPT`: core closes every image prompt with this line. */
 const SENT_PROMPT = `${IMAGE_PROMPT}. Highly realistic anatomy and anatomical details. Realistic skin details including subtle natural imperfections.`;
 const UPSTREAM_TEXT = "upstream-error-text-scene-1b6c";
@@ -189,7 +189,10 @@ describe("POST /api/scene", () => {
                     { slot: "right", caption: "B." },
                   ],
                 })
-              : IMAGE_PROMPT,
+              : JSON.stringify({
+                  summary: IMAGE_PROMPT,
+                  items: [{ slot: "centre", caption: "She waits." }],
+                }),
           ],
         },
         comfy: {
@@ -220,7 +223,12 @@ describe("POST /api/scene", () => {
           canvas: "single",
           caption: `capture.\n\n${SENT_PROMPT}`,
         });
-      } else expect(painted?.["4"]?.inputs.text).toBe(`capture.\n\n${SENT_PROMPT}`);
+      } else {
+        // One person alone has no box to set them apart from.
+        expect(painted?.["4"]?.inputs.text).toBe(
+          `capture.\n\n${SENT_PROMPT.replace(IMAGE_PROMPT, `${IMAGE_PROMPT} She waits`)}`,
+        );
+      }
       await until(() => comfy.clean());
       expectContentFree(lines);
     },
@@ -537,6 +545,29 @@ describe("POST /api/scene", () => {
     expect(user).toBe(SOURCE);
     expect(comfy.state.uploads).toEqual([]);
     await until(() => comfy.clean());
+  });
+
+  it("opens a moment's prompt as a POV shot when the writer left the keyword out, never a photo's", async () => {
+    const written = "A keeper by a lamp at night.";
+    for (const photo of [undefined, "selfie"] as const) {
+      const { app, comfy, characterId } = await setup({
+        upstream: { chunks: [written] },
+        kind: "scenario",
+        comfy: { mode: "private", installedWorkflow: "h3-fixture" },
+      });
+      const extra = { workflow: "h3-fixture", ...(photo === undefined ? {} : { photo }) };
+      const all = await sceneEvents(
+        await app.request("/api/scene", postJson(request(characterId, extra))),
+      );
+      expect(all.at(-1)).toEqual({ type: "done" });
+      const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+      const prompt = String(graph?.["4"]?.inputs.prompt);
+      expect(prompt).toContain(written);
+      expect(prompt.startsWith("A POV shot, seen through the viewer's own eyes. ")).toBe(
+        photo === undefined,
+      );
+      await until(() => comfy.clean());
+    }
   });
 
   it("writes a photo's prompt with its family's own photo metaprompt, and refuses an unknown kind", async () => {

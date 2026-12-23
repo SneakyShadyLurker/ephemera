@@ -358,7 +358,11 @@ async function writePrompts(
   const text = source.text(portrait !== undefined);
   const surface = surfaceOf(event);
   const structured =
-    family === "ideogram" || artLayout(workflow, source.kind, surface, source.composition) !== null;
+    family === "ideogram" ||
+    artLayout(workflow, source.kind, surface, {
+      composition: source.composition,
+      pov: source.requirements?.pov ?? false,
+    }) !== null;
   let instructions = workflow.mossProfile
     ? `${mossProfileHint(workflow.mossProfile)}\n\n${source.instructions}`
     : source.instructions;

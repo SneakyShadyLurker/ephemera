@@ -6,6 +6,8 @@ export interface PictureRequirements {
   title?: string | null;
   directed?: boolean;
   diptych?: boolean;
+  /** A scene's moment, which is always a POV shot. */
+  pov?: boolean;
 }
 
 // An unrelated direction (such as time of day) must not relax the composition checks.
@@ -68,6 +70,13 @@ const REALISM =
 
 export const withRealism = (text: string) =>
   `${text}${/[.!?…]["'”’)]*$/.test(text) ? "" : "."} ${REALISM}`;
+
+/*
+ * A scene's moment is a POV shot, and the image model must read the keyword.
+ * The metaprompts ask for it; an answer that left it out opens with it here.
+ */
+export const withPov = (text: string) =>
+  /\bPOV\b/.test(text) ? text : `A POV shot, seen through the viewer's own eyes. ${text}`;
 
 export const REPAIR_ART =
   "Rebuild one complete valid answer from the original notes and instructions. Check the requested people, views, shared identity, exact title, field names and placement. Keep descriptions concise. Remove repetition and secondary scenery before shortening any identifying details or action. Return only the requested answer.";

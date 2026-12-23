@@ -3,10 +3,11 @@ import { PHOTO_KINDS } from "../scene/photo.ts";
 import {
   ART_FAMILIES,
   ART_LOOKS,
-  MOSS_GROUP_SCENE,
+  MOSS_SCENE_LAYOUTS,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
 } from "./index.ts";
+import { mossSceneFormat } from "./moss.ts";
 
 const KINDS = ["subject", "group", "scenario"] as const;
 
@@ -19,7 +20,8 @@ describe("the metaprompt for a photo the chat talks about", () => {
     for (const family of ART_FAMILIES)
       for (const kind of KINDS)
         expect(sceneMetaprompt(family, kind)).toBe(SCENE_METAPROMPTS[family][kind]);
-    expect(sceneMetaprompt("moss", "group", { layout: true })).toBe(MOSS_GROUP_SCENE);
+    for (const kind of KINDS)
+      expect(sceneMetaprompt("moss", kind, { layout: true })).toBe(MOSS_SCENE_LAYOUTS[kind]);
   });
 
   it("sets every step at the photo's instant, not at the end of the excerpt", () => {
@@ -69,8 +71,8 @@ describe("the metaprompt for a photo the chat talks about", () => {
         expect(prompt).not.toContain(selfie?.framing?.scene);
         // A photo someone else may have taken keeps the scene's framing and the whole choice of looks.
         const photo = sceneMetaprompt(family, kind, { photo: "photo" });
-        const framing = step(SCENE_METAPROMPTS[family][kind], 1);
-        expect(step(photo, 1).startsWith(framing)).toBe(true);
+        expect(step(photo, 1)).toMatch(/^1\. The (subjects and )?framing: /);
+        expect(step(photo, 1)).not.toContain("POV");
         expect(step(photo, 1)).toContain(
           "When a subject takes their own picture, keep them in view",
         );
@@ -110,9 +112,20 @@ describe("the metaprompt for a photo the chat talks about", () => {
         }
       }
     }
-    // A profiled MOSS graph's group may still place side by side figures by slot, never a close crop.
+    // Only the moment a photo falls back to is a POV shot.
+    for (const family of ART_FAMILIES)
+      for (const kind of KINDS)
+        for (const photo of PHOTO_KINDS) {
+          const prompt = sceneMetaprompt(family, kind, { photo });
+          expect(prompt.match(/\bPOV\b/g)).toHaveLength(2);
+          expect(prompt).toContain(
+            "write the moment at the end of the excerpt instead, as a POV shot through {{user}}'s own eyes",
+          );
+        }
+    // A profiled MOSS graph places a photo's group too, which has no viewer in it.
     const layout = sceneMetaprompt("moss", "group", { layout: true, photo: "selfie" });
-    expect(answer(layout)).toBe(answer(MOSS_GROUP_SCENE));
-    expect(layout).toContain("a close crop or a lone person, omit every slot");
+    expect(layout.endsWith(mossSceneFormat(false))).toBe(true);
+    expect(layout).not.toContain('"viewer":true');
+    expect(MOSS_SCENE_LAYOUTS.group.endsWith(mossSceneFormat(true))).toBe(true);
   });
 });

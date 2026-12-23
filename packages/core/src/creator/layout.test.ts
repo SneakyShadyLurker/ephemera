@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  artLayout,
   type BoxedCover,
   boxedCover,
   coverLayout,
@@ -10,9 +11,15 @@ import {
   PERSON_SLOTS,
   personBoxes,
   personSlots,
+  SCENE_DEPTHS,
+  SCENE_FRAMINGS,
+  type ScenePlace,
+  sceneBoxes,
   TITLE_SLOTS,
   type TitleSlot,
   titleBox,
+  VIEWER_REACHES,
+  viewerBox,
 } from "./layout.ts";
 
 const MOSS = { width: 1024, height: 1536 };
@@ -165,12 +172,9 @@ describe("boxed covers", () => {
     expect(boxedCover("moss", "scenario")).toBe("poster");
     expect(boxedCover("moss", "subject", "diptych")).toBe("diptych");
     expect(boxedCover("moss", "subject")).toBeNull();
-    // Only a Subject has a diptych, and a scene picture has no boxes.
+    // Only a Subject has a diptych.
     expect(boxedCover("moss", "group", "diptych")).toBe("group");
     expect(boxedCover("moss", "scenario", "diptych")).toBe("poster");
-    for (const kind of ["subject", "group", "scenario"] as const) {
-      expect(boxedCover("moss", kind, "diptych", "scene")).toBeNull();
-    }
     for (const family of ["h3", "ideogram", "general"] as const) {
       for (const kind of ["subject", "group", "scenario"] as const) {
         expect(boxedCover(family, kind, "diptych")).toBeNull();
@@ -243,5 +247,85 @@ describe("boxed covers", () => {
       ],
       title: null,
     });
+  });
+});
+
+describe("sceneBoxes", () => {
+  const places: ScenePlace[] = PERSON_SLOTS[3].flatMap((slot) =>
+    SCENE_FRAMINGS.flatMap((framing) => SCENE_DEPTHS.map((depth) => ({ slot, framing, depth }))),
+  );
+
+  it("keeps every box of up to three people whole, on the canvas and in the order of their sides", () => {
+    const check = (people: ScenePlace[], contact: boolean) => {
+      const boxes = sceneBoxes(people, contact);
+      const centres = boxes.map(([top, left, bottom, right]) => {
+        if (
+          !(
+            top >= 0 &&
+            left >= 0 &&
+            bottom <= 1000 &&
+            right <= 1000 &&
+            top < bottom &&
+            left < right
+          )
+        )
+          throw new Error(JSON.stringify({ people, contact, boxes }));
+        return left + right;
+      });
+      people.forEach((a, i) => {
+        people.forEach((b, j) => {
+          const [first, second] = [
+            PERSON_SLOTS[3].indexOf(a.slot),
+            PERSON_SLOTS[3].indexOf(b.slot),
+          ];
+          if (first < second && (centres[i] ?? 0) >= (centres[j] ?? 0))
+            throw new Error(JSON.stringify({ people, contact, boxes }));
+        });
+      });
+    };
+    for (const contact of [false, true])
+      for (const a of places) {
+        check([a], contact);
+        for (const b of places) {
+          check([a, b], contact);
+          for (const c of places) check([a, b, c], contact);
+        }
+      }
+  });
+
+  it("overlaps people who touch, leaves canvas between those who do not and shrinks someone far off", () => {
+    const at = (slot: ScenePlace["slot"], depth: ScenePlace["depth"] = "middle"): ScenePlace => ({
+      slot,
+      framing: "full",
+      depth,
+    });
+    const gap = (contact: boolean) => {
+      const [left, right] = sceneBoxes([at("left"), at("right")], contact);
+      return (right?.[1] ?? 0) - (left?.[3] ?? 0);
+    };
+    expect(gap(false)).toBeGreaterThan(0);
+    expect(gap(true)).toBeLessThan(0);
+    const [near, far] = sceneBoxes([at("left"), at("right", "far")], false);
+    const height = (box: GridBox | undefined) => (box === undefined ? 0 : box[2] - box[0]);
+    expect(height(far)).toBeLessThan(height(near));
+  });
+
+  it("brings the viewer's arm in from the bottom edge, higher the further it reaches", () => {
+    const tops = VIEWER_REACHES.map((reach) => {
+      const [top, , bottom] = viewerBox({ slot: "right", reach });
+      expect(bottom).toBe(1000);
+      return top;
+    });
+    expect(tops).toEqual([...tops].sort((a, b) => b - a));
+  });
+
+  it("lays out a moment of any card and a group's photo on a profiled MOSS graph alone", () => {
+    const profiled = { family: "moss", mossProfile: "phone" } as const;
+    for (const kind of ["subject", "group", "scenario"] as const) {
+      expect(artLayout(profiled, kind, "scene", { pov: true })).toBe("scene");
+      expect(artLayout(profiled, kind, "scene")).toBe(kind === "group" ? "scene" : null);
+      expect(artLayout({ family: "moss" }, kind, "scene", { pov: true })).toBeNull();
+      expect(artLayout({ family: "ideogram" }, kind, "scene", { pov: true })).toBeNull();
+    }
   });
 });

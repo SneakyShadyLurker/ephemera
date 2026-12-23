@@ -81,7 +81,7 @@ export function sceneSource(input: {
       ? `"${char}" is the scenario's title, under which the narrator speaks.`
       : `The character is "${char}".`;
   const rest = [
-    `${speaker} "${user}" is {{user}}, the other voice in the excerpt: context only, never shown.`,
+    `${speaker} "${user}" is {{user}}, the other voice in the excerpt, never shown as a person in the picture.`,
     "",
     tagged("excerpt", input.excerpt),
   ].join("\n");

@@ -278,18 +278,29 @@ and in server memory for one request.
   a non-human's kind and its traits, which the notes keep since a cover
   shows them as a human, and a change the excerpt makes wins over
   both. A Scenario card sends none. The server calls `generateText`
-  with `SCENE_METAPROMPTS[model][kind]` or the profiled MOSS group variant.
+  with `SCENE_METAPROMPTS[model][kind]`, or `MOSS_SCENE_LAYOUTS[kind]` on a
+  profiled MOSS graph.
+  Every moment is a POV shot through `{{user}}`'s own eyes: their place in
+  the latest turns sets the height, angle and crop, and at most a part of
+  their own body that the turns put in sight, such as a hand, enters the
+  frame. Each family names it where its model reads it: MOSS, MiniMax H3
+  and General in the paragraph's opening words, Ideogram in
+  `high_level_description` and `photo`, with the viewer's hand as an entry
+  that is no person and a `perspective_shift` in the edit caption. MOSS
+  gives that hand a box of its own (below).
+  `artWorkflowPrompts` opens a prompt that lacks the keyword `POV` with it.
   The optional `photo` field selects the family's `selfie` or `photo`
   variant in `sceneMetaprompt`. It keeps the light rules, word limits
   and answer format. The writer describes the latest photo at capture
   time. A self-portrait shows the extended arm or the phone in a mirror,
   even when the chat calls it a picture. Everyone keeps the age in the
-  notes. For a photo of only `{{user}}` or of a child or teenager, the
-  writer returns to the current moment and leaves the photo out.
+  notes. A photo is no POV shot. For a photo of only `{{user}}` or of a
+  child or teenager, the writer returns to the current moment, as a POV
+  shot, and leaves the photo out.
   A malformed structured answer can trigger one repair. The scene
   request carries no look. The writer picks the capture from the catalogue
-  for the era the notes and excerpt give, choosing a selfie only when the
-  excerpt includes one. The ComfyUI client paints one picture
+  for the era the notes and excerpt give. The selfie look is offered only
+  for a photo. The ComfyUI client paints one picture
   (`count: 1`), with the portrait's top third as the default reference crop
   where a reference graph runs (below). The stream is the art route's framed format with
   one image at index 0, under the same deadline and body bound. The log
@@ -423,10 +434,16 @@ and in server memory for one request.
   summary, and only a poster's title is boxed. A stray key in the answer
   is ignored; an answer that breaks the slot rules, or that writes a box
   of its own, stops before submission.
-  A profiled graph also accepts a layout for a group scene. The writer
-  assigns slots to clearly separated figures and omits the slots for
-  contact or overlap, so the compiler sends prose. Profiled layouts use a
-  single canvas except for the two views of a diptych.
+  A profiled graph also takes a layout for the moment of any card and for a
+  group's photo. The writer names each person's side, framing (`full`,
+  `seated`, `waist`, `close`) and depth, whether they touch, and in a POV
+  shot the side and reach of the viewer's own hand; core's `sceneBoxes` and
+  `viewerBox` turn these into boxes, overlapping people who touch. The hand
+  is an `object` region, never a `character`. One person alone, more than
+  three people, or a person without a known side go as prose, and so does
+  the MOSS Edit companion's prompt. Ideogram keeps its positions in words,
+  as broad boxes can change a pose or enlarge a prop. Profiled layouts use
+  a single canvas except for the two views of a diptych.
   A MOSS Edit companion can take the top third of a Subject portrait
   for a chat scene on the private worker. It uses the picture for identity
   and the new description for action, clothes and surroundings. Groups,

@@ -200,6 +200,38 @@ describe("Ideogram 4.6 captions", () => {
     ]);
   });
 
+  it("carries a POV shot into both captions, the viewer's hand added as a thing and never counted", () => {
+    const pov = (summary: string) => ({
+      ...target,
+      high_level_description: summary,
+      compositional_deconstruction: {
+        background: "A harbour in winter.",
+        elements: [
+          { type: "obj", person: true, desc: "A sailor in blue in the centre." },
+          { type: "obj", desc: "The viewer's own right hand resting on her shoulder." },
+        ],
+      },
+    });
+    const run = (summary: string) =>
+      ideogramPrompts(JSON.stringify(pov(summary)), "reference", { people: 1, pov: true });
+    const named = run("An amateur POV snapshot of one sailor.");
+    expect(JSON.parse(named?.prompt ?? "{}").high_level_description).toBe(
+      withRealism("An amateur POV snapshot of one sailor."),
+    );
+    const edit = JSON.parse(named?.referencePrompt ?? "{}").instruction_caption;
+    expect(edit.high_level_instruction).toContain("POV snapshot");
+    expect(edit.content_change_instructions.map((e: { type: string }) => e.type)).toEqual([
+      "background_variation",
+      "perspective_shift",
+      "character_reference:character_modify",
+      "object_add",
+    ]);
+    // The writer left the keyword out, so the caption opens with it.
+    const unnamed = run("A sailor at dusk.");
+    for (const text of [unnamed?.prompt, unnamed?.referencePrompt])
+      expect(text).toContain("A POV shot, seen through the viewer's own eyes. A sailor at dusk.");
+  });
+
   it("refuses partial, blank or wrong-kind captions", () => {
     for (const raw of [
       "prose",

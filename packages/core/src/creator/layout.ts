@@ -12,6 +12,9 @@ import type { CreatorArtComposition, CreatorKind } from "./schema.ts";
 /** A cover whose people and title carry boxes. */
 export type BoxedCover = "group" | "diptych" | "poster";
 
+/** What an answer with places in it is for: a boxed cover, or a scene picture (`sceneBoxes`). */
+export type Boxed = BoxedCover | "scene";
+
 /*
  * The covers each image model family boxes. This is the one switch: a cover
  * taken out here returns to a prose position in its metaprompt, its answer
@@ -21,19 +24,24 @@ const BOXED: Readonly<Partial<Record<ArtFamily, readonly BoxedCover[]>>> = {
   moss: ["group", "diptych", "poster"],
 };
 
-/** A profiled MOSS text graph accepts direct layouts for separated group scenes too. */
+/**
+ * A profiled MOSS text graph takes a layout for scenes too: of a moment
+ * (`pov`), which can show the viewer's own hand beside its people, and of a
+ * group's photo. A photo of one person has nothing to place.
+ */
 export function artLayout(
   workflow: { family: ArtFamily; mossProfile?: string | undefined },
   kind: CreatorKind,
   surface: "cover" | "scene",
-  composition?: CreatorArtComposition,
-): BoxedCover | null {
-  return surface === "scene" &&
-    workflow.family === "moss" &&
-    workflow.mossProfile &&
-    kind === "group"
-    ? "group"
-    : boxedCover(workflow.family, kind, composition, surface);
+  {
+    composition,
+    pov = false,
+  }: { composition?: CreatorArtComposition | undefined; pov?: boolean } = {},
+): Boxed | null {
+  if (surface === "cover") return boxedCover(workflow.family, kind, composition);
+  return workflow.family === "moss" && workflow.mossProfile && (pov || kind === "group")
+    ? "scene"
+    : null;
 }
 
 /** The boxed cover a picture is, or null for a picture whose positions stay in prose. */
@@ -41,9 +49,7 @@ export function boxedCover(
   family: ArtFamily,
   kind: CreatorKind,
   composition: CreatorArtComposition = "regular",
-  surface: "cover" | "scene" = "cover",
 ): BoxedCover | null {
-  if (surface !== "cover") return null;
   // Only a Subject has a diptych; the other kinds keep their own framing.
   const cover =
     kind === "group"
@@ -170,6 +176,80 @@ export function coverLayout(
   if (slots.length !== people.length) return null;
   const boxes = personBoxes(cover, slots, title);
   return boxes === null ? null : { people: boxes, title: band };
+}
+
+/*
+ * A scene's people stand at any depth and in any crop and may touch, so
+ * their places are named by side, framing and depth and the sizes follow
+ * from those and the head count. The viewer's own arm in a POV shot comes in
+ * at the bottom edge.
+ */
+export const SCENE_FRAMINGS = ["full", "seated", "waist", "close"] as const;
+export const SCENE_DEPTHS = ["near", "middle", "far"] as const;
+export const VIEWER_REACHES = ["low", "middle", "high"] as const;
+type PersonSlot = (typeof PERSON_SLOTS)[3][number];
+
+export interface ScenePlace {
+  readonly slot: PersonSlot;
+  readonly framing: (typeof SCENE_FRAMINGS)[number];
+  readonly depth: (typeof SCENE_DEPTHS)[number];
+}
+
+export interface ViewerPlace {
+  readonly slot: PersonSlot;
+  /** How high in the frame it comes. */
+  readonly reach: (typeof VIEWER_REACHES)[number];
+}
+
+const SCENE_WIDTHS = { full: 620, seated: 620, waist: 800, close: 960 } as const;
+const SCENE_ROWS: Readonly<Record<ScenePlace["framing"], Span>> = {
+  full: [40, 960],
+  seated: [260, 960],
+  waist: [40, 1000],
+  close: [0, 1000],
+};
+/* Someone far off is smaller and higher in the frame, clear of its lower edge. */
+const FAR_ROWS: Span = [230, 800];
+const DEPTH_SCALES = { near: 1.1, middle: 1, far: 0.62 } as const;
+/* People side by side leave clear canvas between them; people who touch overlap. */
+const APART = 900;
+const TOUCHING = 1180;
+const SIDE_CENTRES = { left: 250, centre: 500, right: 750 } as const;
+
+/** Each person's box in a scene of up to three, in the order given, left to right by their side. */
+export function sceneBoxes(people: readonly ScenePlace[], contact: boolean): readonly GridBox[] {
+  const count = people.length;
+  const order = people
+    .map((_, index) => index)
+    .sort((a, b) => sideOf(people[a]) - sideOf(people[b]) || a - b);
+  return people.map(({ slot, framing, depth }, index) => {
+    const width = Math.min(
+      980,
+      Math.min(SCENE_WIDTHS[framing], (contact ? TOUCHING : APART) / count) * DEPTH_SCALES[depth],
+    );
+    const wanted = count > 1 ? ((order.indexOf(index) + 0.5) * 1000) / count : SIDE_CENTRES[slot];
+    const centre = Math.max(width / 2, Math.min(1000 - width / 2, wanted));
+    const [top, bottom] = SCENE_ROWS[framing];
+    const far = depth === "far";
+    return [
+      far ? Math.max(top, FAR_ROWS[0]) : top,
+      Math.round(centre - width / 2),
+      far ? Math.min(bottom, FAR_ROWS[1]) : bottom,
+      Math.round(centre + width / 2),
+    ];
+  });
+}
+
+const sideOf = (place: ScenePlace | undefined) =>
+  place === undefined ? 0 : PERSON_SLOTS[3].indexOf(place.slot);
+
+const VIEWER_COLUMNS = { left: [0, 460], centre: [270, 730], right: [540, 1000] } as const;
+const VIEWER_TOPS = { low: 700, middle: 520, high: 340 } as const;
+
+/** The box of the viewer's own arm or other part, from the bottom edge up to where it reaches. */
+export function viewerBox({ slot, reach }: ViewerPlace): GridBox {
+  const [left, right] = VIEWER_COLUMNS[slot];
+  return [VIEWER_TOPS[reach], left, 1000, right];
 }
 
 /** The band a poster's title is lettered in. */

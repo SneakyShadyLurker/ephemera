@@ -6,6 +6,7 @@ import {
   matchesPicture,
   type PictureRequirements,
   pairedViews,
+  withPov,
   withRealism,
 } from "./composition.ts";
 import { readJsonAnswer } from "./json-answer.ts";
@@ -97,9 +98,10 @@ function person(entry: Entry, count: number) {
  * The edit caption for the reference graph. Its makers' guide has every
  * person carried over from a reference named with its image at first
  * mention, and gives a changed pose or outfit its own entry type; a thing
- * the new place holds is added, not carried over.
+ * the new place holds is added, not carried over, and so is the viewer's own
+ * hand. A changed viewpoint is a change of its own beside those.
  */
-function instructionCaption(target: Caption) {
+function instructionCaption(target: Caption, pov: boolean) {
   const {
     high_level_description: summary,
     style_description: style,
@@ -113,6 +115,14 @@ function instructionCaption(target: Caption) {
           type: "background_variation",
           desc: `Replace the setting of image 1 with this one. ${scene.background}`,
         },
+        ...(pov
+          ? [
+              {
+                type: "perspective_shift",
+                desc: `Change the viewpoint of image 1 to this POV shot. ${style.photo}`,
+              },
+            ]
+          : []),
         ...scene.elements.map((entry) =>
           person(entry, scene.elements.length)
             ? {
@@ -177,9 +187,11 @@ export function ideogramPrompts(
       entry.desc = `${view} ${identity} ${entry.desc}`;
     }
   }
-  target.high_level_description = withRealism(target.high_level_description);
+  const { pov = false } = requirements;
+  const summary = target.high_level_description;
+  target.high_level_description = withRealism(pov ? withPov(summary) : summary);
   const prompt = JSON.stringify(trained(target));
   return mode === "reference"
-    ? { prompt, referencePrompt: instructionCaption(target) }
+    ? { prompt, referencePrompt: instructionCaption(target, pov) }
     : { prompt };
 }

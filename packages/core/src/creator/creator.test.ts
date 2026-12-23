@@ -35,6 +35,7 @@ import {
   type GeneratedCard,
   imageCardPrompt,
   incompleteForAutomaticKeep,
+  MOSS_SCENE_LAYOUTS,
   parseCardAnswer,
   REWORK_SYSTEM_PROMPT,
   SCENE_METAPROMPTS,
@@ -455,12 +456,13 @@ describe("creator requests and events", () => {
       SUBJECT_DIPTYCH_METAPROMPTS.moss,
       ...Object.values(SCENE_METAPROMPTS.moss),
     ];
+    const scenes: string[] = Object.values(SCENE_METAPROMPTS.moss);
     // A cover answered in JSON opens its summary with them, a prose prompt its one paragraph.
     const summarised = [ART_METAPROMPTS.moss.group, SUBJECT_DIPTYCH_METAPROMPTS.moss];
     for (const prompt of characters) {
       // The light source opens the prompt beside the capture, so the capture's name does not light the picture by itself.
       expect(prompt).toContain(
-        `open the ${summarised.includes(prompt) ? "summary" : "paragraph"} by naming the capture, its subject and the light source the light step gives, as in "A candid amateur snapshot of one person in daylight from a window"`,
+        `open the ${summarised.includes(prompt) ? "summary" : "paragraph"} by naming the capture, its subject and the light source the light step gives, as in "A candid amateur ${scenes.includes(prompt) ? "POV " : ""}snapshot of one person in daylight from a window${scenes.includes(prompt) ? ", seen through the viewer's own eyes" : ""}"`,
       );
       expect(prompt).toContain("name the capture as the chosen look words it");
       expect(prompt).toContain("sharp from the nearest thing in the frame to the farthest.");
@@ -475,7 +477,11 @@ describe("creator requests and events", () => {
     expect(ART_METAPROMPTS.moss.scenario).not.toContain("sharp from the nearest thing");
     for (const prompt of [...characters, ART_METAPROMPTS.moss.scenario]) {
       expect(prompt).toContain("give every pose and action as a still position");
-      expect(prompt).toContain("Give the camera's height and distance with the framing");
+      expect(prompt).toContain(
+        scenes.includes(prompt)
+          ? "Give the height of the viewer's eyes, their distance and their angle in the sentence after the opening"
+          : "Give the camera's height and distance with the framing",
+      );
       expect(prompt).toContain(
         "Describe skin by its tone and its natural texture, with fine visible pores only in a close-up",
       );
@@ -597,17 +603,49 @@ describe("creator requests and events", () => {
     for (const model of ART_FAMILIES) {
       for (const kind of KINDS) {
         const prompt = SCENE_METAPROMPTS[model][kind];
-        for (const look of ART_LOOKS) {
+        // A POV shot is no one's selfie, so the moment has no such look to choose.
+        expect(prompt).not.toMatch(/selfie/i);
+        for (const look of ART_LOOKS.filter((look) => look !== selfie)) {
           expect(prompt).toContain(look.wording[model]);
           expect(prompt).toContain(look.when.scene);
           if (look.when.cover !== look.when.scene) expect(prompt).not.toContain(look.when.cover);
         }
         expect(prompt).toContain("Choose by the era the notes and the excerpt give");
-        expect(prompt).toContain(selfie?.framing?.scene);
-        expect(prompt).not.toContain(selfie?.framing?.cover);
         expect(prompt).not.toContain("<look>");
       }
     }
+  });
+
+  it("asks for every scene's moment as a POV shot through {{user}}'s eyes, in each family's own form, and for no cover", () => {
+    const form = {
+      moss: 'as in "A candid amateur POV snapshot of one person in daylight from a window, seen through the viewer\'s own eyes"',
+      h3: 'as in "An amateur POV snapshot of one person, seen through the viewer\'s own eyes"',
+      ideogram: "Name the POV shot in high_level_description",
+      general: "Open the paragraph by naming the POV shot and its subject",
+    };
+    for (const model of ART_FAMILIES) {
+      for (const prompt of [
+        ...Object.values(SCENE_METAPROMPTS[model]),
+        ...(model === "moss" ? Object.values(MOSS_SCENE_LAYOUTS) : []),
+      ]) {
+        expect(prompt).toContain("vertical 2:3 POV ");
+        expect(prompt).toContain("1. The viewpoint and framing: a POV shot");
+        expect(prompt).toContain("The prompt states the keyword POV, in capitals");
+        expect(prompt).toContain("put the word POV into the look's name");
+        expect(prompt).toContain("never a person in it");
+        expect(prompt).toContain(form[model]);
+        expect(prompt).not.toContain("how close the camera stands");
+      }
+      for (const prompt of [
+        ...Object.values(ART_METAPROMPTS[model]),
+        SUBJECT_DIPTYCH_METAPROMPTS[model],
+      ]) {
+        expect(prompt).not.toMatch(/POV|the viewer's own/);
+      }
+    }
+    // What shows of the viewer never counts as a person.
+    expect(SCENE_METAPROMPTS.ideogram.subject).toContain('give it one entry without "person"');
+    expect(MOSS_SCENE_LAYOUTS.subject).toContain("The viewer is never one of the people.");
   });
 
   it("binds a scene picture only for supported subjects and families", () => {
@@ -690,7 +728,7 @@ describe("creator requests and events", () => {
       const general = SCENE_METAPROMPTS.general[kind];
       const moss = SCENE_METAPROMPTS.moss[kind];
       expect(moss).toContain("the MOSS image model");
-      expect(moss).toContain("vertical 2:3 candid photo");
+      expect(moss).toContain("vertical 2:3 POV candid photo");
       expect(moss).toContain("the pussy with its pubic hair");
       expect(moss.match(/photograph/g)).toHaveLength(1);
       for (const prompt of [general, moss]) {
@@ -868,8 +906,9 @@ describe("creator requests and events", () => {
       SUBJECT_DIPTYCH_METAPROMPTS.h3,
       ...Object.values(SCENE_METAPROMPTS.h3),
     ]) {
+      const scene = (Object.values(SCENE_METAPROMPTS.h3) as string[]).includes(prompt);
       expect(prompt).toContain(
-        'open the paragraph by naming the kind of image and its subject, as in "An amateur snapshot of one person", then keep the order above',
+        `open the paragraph by naming the kind of image and its subject, as in "An amateur ${scene ? "POV snapshot of one person, seen through the viewer's own eyes" : "snapshot of one person"}", then keep the order above`,
       );
       expect(prompt).not.toMatch(/poster|cinematic|film still/i);
     }

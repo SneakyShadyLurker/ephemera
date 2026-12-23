@@ -707,9 +707,10 @@ it cannot be enabled until valid instructions are supplied.
   under its name, as the narrator reads them), and the
   chat's latest turns (up to 40 turns and about 6,000 tokens), and ComfyUI paints
   it with the workflow last chosen for portraits, in a capture fitted to the era
-  the card and the chat give, a selfie only when the chat has the
-  character taking one. Only the character is shown,
-  never the persona: a Subject card's subject, the subjects of a Multiple
+  the card and the chat give. It is always a POV shot, the scene as the
+  persona sees it from where the chat has them. Only the character is shown
+  as a person, never the persona, of whom at most a hand or the like is in
+  view where the chat has it touch or hold something: a Subject card's subject, the subjects of a Multiple
   Subjects card the latest turns place in the scene, or the one person of a
   Scenario card they focus on, who looks as the chat has described them. For
   Subject and Multiple Subjects cards, the stored portrait goes to the prompt
