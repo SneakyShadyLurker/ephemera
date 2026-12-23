@@ -2,7 +2,7 @@ import { type Settings, settingsPatchSchema, type settingsResponseSchema } from 
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { z } from "zod";
-import type { WorkflowCatalog } from "./comfyui/catalog.ts";
+import type { WorkflowCatalog } from "./comfyui/workflow.ts";
 import type { Logger } from "./log.ts";
 import type { SettingsStore } from "./persistence/store.ts";
 import { invalid, jsonLimit } from "./routes.ts";

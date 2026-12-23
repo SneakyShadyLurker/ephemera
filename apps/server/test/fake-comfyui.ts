@@ -6,8 +6,8 @@
  * assert what a run left behind.
  */
 import { CREATOR_ART, isRecord } from "@ephemera/core";
-import type { ComfySocket, ComfySocketFactory } from "../src/comfyui/client.ts";
-import type { ServerWorkflows } from "../src/comfyui/workflow.ts";
+import type { ComfySocket, ComfySocketFactory } from "../src/comfyui/socket.ts";
+import type { WorkflowCatalog } from "../src/comfyui/workflow.ts";
 import { cachedPlainPng, commentPng } from "./image-fixtures.ts";
 import { TEST_WORKFLOWS } from "./test-workflows.ts";
 
@@ -69,7 +69,7 @@ export interface FakeComfyuiOptions {
   /** Advertise the private worker's optional face detector and weights. */
   sam3?: boolean;
   /** Where `installedWorkflow` is found; the public graphs and the test fixtures by default. */
-  workflows?: ServerWorkflows;
+  workflows?: WorkflowCatalog;
   /** Node classes and model files `/object_info` leaves out. */
   missingNodes?: string[];
   missingModels?: string[];
@@ -361,9 +361,8 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
       }
       if (options.terminal !== "null") send({ type: "execution_success", data: { prompt_id: id } });
     }
-    if (options.terminal !== "success")
-      send({ type: "executing", data: { node: null, prompt_id: id } });
-    // ComfyUI's worker records history after the last frame, under the queue's lock.
+    // ComfyUI's worker records history after the run's own frames, under the queue's lock, and
+    // only then says that no node runs any more.
     await options.beforeTaskDone?.(id);
     await tick(2);
     stops.delete(id);
@@ -383,6 +382,8 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
         freeMemoryRequested = false;
       }
     }
+    if (options.terminal !== "success")
+      send({ type: "executing", data: { node: null, prompt_id: id } });
   }
 
   function stop(id: string) {
@@ -392,7 +393,7 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
   }
 
   /** The private worker also has the reference graph's nodes, its LoadImage as Atelier's in-memory one. */
-  const reference = workflows.referenceOf(workflowId);
+  const reference = workflows.get(workflowId).reference;
   const referenceNodes =
     mode === "private" && reference !== undefined
       ? Object.values(reference.graph).map((node) => ({

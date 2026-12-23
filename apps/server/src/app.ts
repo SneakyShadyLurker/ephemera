@@ -7,7 +7,7 @@ import { type ApiDeps, createApi } from "./api.ts";
 import { boundary, proxyKeyCheck } from "./boundary.ts";
 import { buildHeader } from "./build.ts";
 import { createAllowlist } from "./comfyui/allowlist.ts";
-import type { ServerWorkflows } from "./comfyui/workflow.ts";
+import type { WorkflowCatalog } from "./comfyui/workflow.ts";
 import type { AppConfig } from "./config.ts";
 import { noStore, requestLog, securityHeaders } from "./http.ts";
 import { createLogger, errorClass } from "./log.ts";
@@ -21,7 +21,7 @@ import { type UserEnv, withUser } from "./user.ts";
 export interface AppDeps extends Partial<Omit<ApiDeps, "workflows">> {
   /* `allowlist`: the curated node classes alone unless given (index.ts gives the configured one). */
   /** The workflows the server runs; their default seeds a new user's settings. */
-  workflows: ServerWorkflows;
+  workflows: WorkflowCatalog;
   /** Every user's instance; tests without one get a registry kept in memory. */
   instances?: InstanceRegistry;
   /** Serves files of the built SPA; the Bun entry supplies it, tests may stub it. */
@@ -77,16 +77,11 @@ export function createApp(config: AppConfig, deps: AppDeps) {
   app.route(
     API_PATH,
     createApi(config, {
+      ...deps,
       log,
       fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
-      ...(deps.onStreamingRequest ? { onStreamingRequest: deps.onStreamingRequest } : {}),
-      ...(deps.random ? { random: deps.random } : {}),
       digest: deps.digest ?? entryDigest,
-      workflows: deps.workflows,
       allowlist: deps.allowlist ?? createAllowlist([]),
-      ...(deps.comfyuiSocket ? { comfyuiSocket: deps.comfyuiSocket } : {}),
-      ...(deps.comfyuiTiming ? { comfyuiTiming: deps.comfyuiTiming } : {}),
-      ...(deps.shutdown ? { shutdown: deps.shutdown } : {}),
     }),
   );
   app.all(`${API_PATH}/*`, (c) => c.json({ error: "not_found" }, 404));

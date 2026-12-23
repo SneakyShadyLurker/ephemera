@@ -9,7 +9,7 @@ import {
   createWorkflowRegistry,
   discoverWorkflows,
   loadWorkflowRegistry,
-  type ServerWorkflows,
+  type WorkflowCatalog,
   WorkflowFileError,
 } from "../src/comfyui/workflow.ts";
 import { ConfigError, loadConfig } from "../src/config.ts";
@@ -50,7 +50,7 @@ function directory(from: string, files: string[], extra: Record<string, string> 
   return dir;
 }
 
-const ids = (registry: ServerWorkflows) => registry.list.workflows.map(({ id }) => id);
+const ids = (registry: WorkflowCatalog) => registry.list.workflows.map(({ id }) => id);
 
 describe("the workflow registry", () => {
   it("without either variable holds the bundled set, with h3-image as the default", () => {
@@ -60,7 +60,7 @@ describe("the workflow registry", () => {
     expect(ids(registry)).toContain("h3-image");
     expect(DEFAULT_SETTINGS.comfyuiWorkflow).toBe("h3-image");
     expect(registry.defaultWorkflow).toBe("h3-image");
-    expect(registry.referenceOf("h3-image")).toMatchObject({
+    expect(registry.get("h3-image").reference).toMatchObject({
       family: "h3",
       single: true,
       scaled: true,
@@ -81,8 +81,8 @@ describe("the workflow registry", () => {
     ]);
     expect(registry.get("moss-fixture").family).toBe("moss");
     expect(registry.get("h3-fixture").family).toBe("h3");
-    expect(registry.referenceOf("h3-sample")).toBeDefined();
-    expect(registry.referenceOf("moss-fixture")).toBeUndefined();
+    expect(registry.get("h3-sample").reference).toBeDefined();
+    expect(registry.get("moss-fixture").reference).toBeUndefined();
     expect(registry.defaultWorkflow).toBe("h3-image");
   });
 
@@ -95,7 +95,7 @@ describe("the workflow registry", () => {
       defaultWorkflow: "h3-sample",
     });
     expect(ids(registry)).toEqual(["h3-sample"]);
-    expect(registry.referenceOf("h3-sample")?.family).toBe("h3");
+    expect(registry.get("h3-sample").reference?.family).toBe("h3");
   });
 
   describe("a file that overrides a bundled workflow", () => {
@@ -118,7 +118,7 @@ describe("the workflow registry", () => {
       expect(registry.get("h3-image").graph).toEqual(
         JSON.parse(readFileSync(join(FIXTURE_WORKFLOWS_DIR, "h3-fixture.json"), "utf8")),
       );
-      expect(registry.referenceOf("h3-image")).toBeUndefined();
+      expect(registry.get("h3-image").reference).toBeUndefined();
     });
 
     it("brings its own reference graph", () => {
@@ -127,7 +127,7 @@ describe("the workflow registry", () => {
         "h3-image.reference.json": sample("h3-sample.reference.json"),
       });
       expect(
-        loadWorkflowRegistry({ workflowsDir: external }).referenceOf("h3-image")?.graph,
+        loadWorkflowRegistry({ workflowsDir: external }).get("h3-image").reference?.graph,
       ).toEqual(
         JSON.parse(readFileSync(join(FIXTURE_WORKFLOWS_DIR, "h3-sample.reference.json"), "utf8")),
       );

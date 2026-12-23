@@ -1,7 +1,8 @@
 import { CREATOR_ART, type NodeMetaMap, type WorkflowGraph } from "@ephemera/core";
 import sharp from "sharp";
 import { imageHeader } from "../images.ts";
-import { missing } from "./shared.ts";
+import { PRIVATE_LOAD_CLASS, PRIVATE_OUTPUT_CLASS } from "./allowlist.ts";
+import { missing } from "./workflow.ts";
 
 const CHECKPOINT = "sam3.1_multiplex_fp16.safetensors";
 export const MASK_OUTPUT = "6";
@@ -10,7 +11,7 @@ export const MASK_OUTPUT = "6";
 export function faceMaskGraph(image: string, lease: string): WorkflowGraph {
   return {
     "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: CHECKPOINT } },
-    "2": { class_type: "AtelierLoadImage", inputs: { image } },
+    "2": { class_type: PRIVATE_LOAD_CLASS, inputs: { image } },
     "3": { class_type: "CLIPTextEncode", inputs: { clip: ["1", 1], text: "face" } },
     "4": {
       class_type: "SAM3_Detect",
@@ -25,7 +26,7 @@ export function faceMaskGraph(image: string, lease: string): WorkflowGraph {
     },
     "5": { class_type: "MaskToImage", inputs: { mask: ["4", 0] } },
     [MASK_OUTPUT]: {
-      class_type: "AtelierSaveImages",
+      class_type: PRIVATE_OUTPUT_CLASS,
       inputs: { images: ["5", 0], job_id: lease },
     },
   };

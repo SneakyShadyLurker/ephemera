@@ -2,21 +2,20 @@ import { deflateSync } from "node:zlib";
 import { CREATOR_ART, nodeMetaFrom, objectInfoSchema } from "@ephemera/core";
 import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { createAllowlist } from "../src/comfyui/allowlist.ts";
-import { createWorkflowCatalog, runWorkflow } from "../src/comfyui/catalog.ts";
+import { createWorkflowCatalog } from "../src/comfyui/catalog.ts";
 import {
-  type CleanupTiming,
-  type ComfyuiError,
   type ComfyuiEvent,
   type ComfyuiInspection,
   createComfyui,
   type GenerateInput,
-  type RecoveryTiming,
 } from "../src/comfyui/client.ts";
-import { missing } from "../src/comfyui/shared.ts";
+import type { ComfyuiError } from "../src/comfyui/failure.ts";
+import type { CleanupTiming, RecoveryTiming } from "../src/comfyui/timing.ts";
 import {
   describeWorkflow,
   discoverWorkflows,
   fillWorkflow,
+  missing,
   requiredModels,
   type WorkflowGraph,
 } from "../src/comfyui/workflow.ts";
@@ -155,7 +154,7 @@ it("admits MOSS profiles and exact triggers only on direct server text graphs", 
       file(settings),
       {
         file: "moss-example.reference.json",
-        source: { ...workflows.referenceOf("h3-sample")?.graph, ephemera: settings },
+        source: { ...workflows.get("h3-sample").reference?.graph, ephemera: settings },
       },
     ]),
   ).toThrow();
@@ -409,7 +408,12 @@ describe("phase-aware completion and private recovery", () => {
     if (failures === 1) expect((await run).at(-1)?.type).toBe("images");
     else
       expect(await failure(run)).toMatchObject({
-        reason: status === 401 || status === 403 ? "unauthorized" : "unreachable",
+        reason:
+          status === 404
+            ? "execution"
+            : status === 401 || status === 403
+              ? "unauthorized"
+              : "unreachable",
       });
     expect(downloads).toBe(attempts);
     expect(
@@ -705,9 +709,36 @@ describe("phase-aware completion and private recovery", () => {
     expect(fake.clean()).toBe(true);
   });
 
-  it("renews before downloading and throughout retrieval beyond the worker's 120-second grace", async () => {
+  it("reads a fresh batch without a renewal", async () => {
+    const { client, fake } = setup({ mode: "private" });
+    expect((await collect(client)).at(-1)?.type).toBe("images");
+    expect(fake.state.requests.some((request) => request.url.endsWith("/renew"))).toBe(false);
+    expect(fake.clean()).toBe(true);
+  });
+
+  it("asks again when ComfyUI says the prompt is done after an answer that it still ran", async () => {
+    const answered = Promise.withResolvers<void>();
+    let reads = 0;
+    const { client, fake } = recovering(
+      // The first word of the end goes out before the worker marks the job done, as ComfyUI sends it.
+      { beforeTaskDone: () => answered.promise },
+      (url, response) => {
+        if (!/\/jobs\/[^/]+$/.test(url.pathname) || fake.state.prompts.size === 0) return response;
+        if (reads++ === 0) answered.resolve();
+        return response;
+      },
+      false,
+      // No status poll of its own ever falls due.
+      { statusPollMs: 60_000 },
+    );
+    expect((await collect(client)).at(-1)?.type).toBe("images");
+    // Still running, then completed; the third is the release.
+    expect(reads).toBe(3);
+    expect(fake.clean()).toBe(true);
+  });
+
+  it("renews throughout retrieval beyond the worker's 120-second grace", async () => {
     let now = 0;
-    let renewedBeforeOutput = false;
     let finishOutput: (() => void) | undefined;
     const { client, fake } = recovering(
       { now: () => now },
@@ -717,7 +748,6 @@ describe("phase-aware completion and private recovery", () => {
           return response;
         }
         if (!url.pathname.includes("/outputs/")) return response;
-        renewedBeforeOutput = fake.state.renewed.length > 0;
         const bytes = new Uint8Array(await response.arrayBuffer());
         return new Response(
           new ReadableStream<Uint8Array>({
@@ -742,8 +772,6 @@ describe("phase-aware completion and private recovery", () => {
       { renewalMs: 5, statusPollMs: 5 },
     );
     expect((await collect(client, { count: 1 })).at(-1)?.type).toBe("images");
-    expect(renewedBeforeOutput).toBe(true);
-    expect(fake.state.renewed[0]?.at).toBe(0);
     expect(fake.state.renewed.some(({ at }) => at === 119_000)).toBe(true);
     expect(now).toBe(150_000);
     expect(fake.state.expired).toHaveLength(0);
@@ -789,7 +817,7 @@ describe("phase-aware completion and private recovery", () => {
     expect(fake.clean()).toBe(true);
   });
 
-  it("cannot renew an expired terminal lease", async () => {
+  it("cannot read an expired terminal lease", async () => {
     let now = 0;
     const { client, fake } = recovering(
       { now: () => now },
@@ -809,7 +837,6 @@ describe("phase-aware completion and private recovery", () => {
     });
     expect(fake.state.expired).toHaveLength(1);
     expect(fake.state.renewed).toHaveLength(0);
-    expect(fake.state.requests.some((request) => request.url.includes("/outputs/"))).toBe(false);
     expect(fake.clean()).toBe(true);
   });
 
@@ -830,7 +857,7 @@ describe("phase-aware completion and private recovery", () => {
         );
       },
       false,
-      { terminalLimitMs: 80, statusPollMs: 5 },
+      { terminalLimitMs: 80, renewalMs: 20, statusPollMs: 5 },
     );
     expect(await failure(collect(client))).toMatchObject({ reason: "unreachable" });
     expect(canceled).toBe(4);
@@ -884,23 +911,41 @@ describe("phase-aware completion and private recovery", () => {
   );
 
   it.each([2, Infinity])(
-    "bounds transient initial renewal failures (%s) before any outputs",
+    "bounds transient renewal failures (%s) while pictures are read",
     async (failures) => {
+      let renewals = 0;
+      const renewed = Promise.withResolvers<void>();
       const { client, fake } = recovering(
         { failing: { renew: failures } },
-        (_url, response) => response,
+        async (url, response) => {
+          if (url.pathname.endsWith("/renew")) {
+            renewals++;
+            if (response.ok) renewed.resolve();
+            return response;
+          }
+          if (!url.pathname.includes("/outputs/")) return response;
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              async start(stream) {
+                await renewed.promise;
+                stream.enqueue(bytes);
+                stream.close();
+              },
+            }),
+            { headers: response.headers },
+          );
+        },
         false,
-        { statusPollMs: 5 },
+        { renewalMs: 5, statusPollMs: 5 },
       );
-      if (failures === 2) expect((await collect(client)).at(-1)?.type).toBe("images");
-      else expect(await failure(collect(client))).toMatchObject({ reason: "unreachable" });
-      expect(fake.state.requests.filter((request) => request.url.endsWith("/renew"))).toHaveLength(
-        3,
-      );
-      if (failures === Infinity)
-        expect(fake.state.requests.some((request) => request.url.includes("/outputs/"))).toBe(
-          false,
-        );
+      if (failures === 2) {
+        expect((await collect(client)).at(-1)?.type).toBe("images");
+        expect(renewals).toBeGreaterThanOrEqual(3);
+      } else {
+        expect(await failure(collect(client))).toMatchObject({ reason: "unreachable" });
+        expect(renewals).toBe(3);
+      }
       expect(fake.clean()).toBe(true);
     },
   );
@@ -961,6 +1006,10 @@ describe("phase-aware completion and private recovery", () => {
       const { client, fake } = recovering(
         {},
         async (url, response, signal) => {
+          if (url.pathname.includes("/outputs/")) {
+            await response.body?.cancel();
+            return new Response(new ReadableStream(), { headers: response.headers });
+          }
           if (!url.pathname.endsWith("/renew")) return response;
           attempts++;
           await response.body?.cancel();
@@ -971,11 +1020,10 @@ describe("phase-aware completion and private recovery", () => {
           });
         },
         false,
-        { renewalTimeoutMs: 10, statusPollMs: 5 },
+        { renewalMs: 5, renewalTimeoutMs: 10, statusPollMs: 5 },
       );
       expect(await failure(collect(client))).toMatchObject({ reason: "unreachable" });
       expect(attempts).toBe(3);
-      expect(fake.state.requests.some((request) => request.url.includes("/outputs/"))).toBe(false);
       expect(fake.clean()).toBe(true);
     },
   );
@@ -1234,9 +1282,9 @@ describe("workflow substitution", () => {
   });
 
   it("fills each H3 reference graph only with a reference image, and gives MOSS none", () => {
-    expect(workflows.referenceOf("moss-fixture")).toBeUndefined();
+    expect(workflows.get("moss-fixture").reference).toBeUndefined();
     for (const id of ["h3-sample", "h3-image", "h3-fixture"]) {
-      const reference = workflows.referenceOf(id);
+      const reference = workflows.get(id).reference;
       if (reference === undefined) throw new Error("no reference graph");
       expect(reference.family).toBe("h3");
       const input = { ...values, count: 1, ...(reference.scaled ? { scale: 0.5 } : {}) };
@@ -1253,13 +1301,13 @@ describe("workflow substitution", () => {
   });
 
   it("stops discovery at a reference graph without its workflow", () => {
-    const reference = workflows.referenceOf(workflows.defaultWorkflow)?.graph;
+    const reference = workflows.get(workflows.defaultWorkflow).reference?.graph;
     const found = discoverWorkflows([
       { file: "h3-copy.json", source: template },
       { file: "h3-copy.reference.json", source: reference },
     ]);
     expect([...found.workflows.keys()]).toEqual(["h3-copy"]);
-    expect([...found.references.keys()]).toEqual(["h3-copy"]);
+    expect(found.workflows.get("h3-copy")?.reference).toBeDefined();
     expect(() =>
       discoverWorkflows([{ file: "h3-stray.reference.json", source: reference }]),
     ).toThrow(/reference graph has no workflow/);
@@ -1327,7 +1375,7 @@ describe("workflow substitution", () => {
     for (const id of ["h3-sample", "moss-fixture"]) {
       expect(workflows.get(id)).toMatchObject({ single: false, scaled: false });
     }
-    expect(workflows.referenceOf("h3-sample")).toMatchObject({ single: false, scaled: false });
+    expect(workflows.get("h3-sample").reference).toMatchObject({ single: false, scaled: false });
   });
 
   it("fills a one-picture graph only for one picture, and its scale only when given", () => {
@@ -1369,7 +1417,7 @@ describe("workflow substitution", () => {
       file: "moss-fixture-lora.safetensors",
     });
     expect(
-      requiredModels(workflows.referenceOf("h3-sample")?.graph ?? {}, loaderMeta),
+      requiredModels(workflows.get("h3-sample").reference?.graph ?? {}, loaderMeta),
     ).toContainEqual({
       classType: "LoraLoaderModelOnly",
       input: "lora_name",
@@ -1549,10 +1597,11 @@ describe("ComfyUI status", () => {
       defaultWorkflow: TEST_WORKFLOWS.defaultWorkflow,
     });
     const { id } = storeUserWorkflow(stores.workflows, { graph: userGraph(5) });
-    const workflow = runWorkflow(
-      createWorkflowCatalog(TEST_WORKFLOWS, stores.workflows, createAllowlist([])),
-      id,
-    );
+    const workflow = createWorkflowCatalog(
+      TEST_WORKFLOWS,
+      stores.workflows,
+      createAllowlist([]),
+    ).get(id);
     const { client } = setup({ outputNodes: ["ModelAttentionBackend"] });
     expect(
       await client.status({ baseUrl: BASE, workflow, signal: new AbortController().signal }),
@@ -2033,6 +2082,22 @@ describe("ComfyUI generation", () => {
     });
     return { fake, client, signal: controller.signal };
   }
+
+  it("watches a running prompt to its own limit when only the submit's body was lost", async () => {
+    const controller = new AbortController();
+    // It stops after the limit for an unanswered submit, and well before the one for a running prompt.
+    const { client, fake } = setup(
+      { submit: "stalled_body", hang: true, stopDelay: 150 },
+      undefined,
+      { pollTimeoutMs: 20, uncertainLimitMs: 40, runningLimitMs: 5_000 },
+    );
+    const run = collect(client, { signal: controller.signal });
+    await until(() => fake.state.running !== undefined);
+    controller.abort();
+    expect(await failure(run)).toMatchObject({ reason: "aborted" });
+    expect(fake.state.history.size).toBe(0);
+    expect(fake.clean()).toBe(true);
+  });
 
   it("removes a prompt ComfyUI queues after its submit was aborted", async () => {
     const { fake, client, signal } = abortedAtSubmit({ lateSubmit: 20 });

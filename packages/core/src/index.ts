@@ -47,7 +47,7 @@ export {
   type ImportReport,
   importReportSchema,
 } from "./imports/report.ts";
-export { own, withoutUndefined } from "./json.ts";
+export { own, parseJson, withoutUndefined } from "./json.ts";
 export * from "./lines.ts";
 export * from "./lorebook/index.ts";
 export * from "./memory/index.ts";

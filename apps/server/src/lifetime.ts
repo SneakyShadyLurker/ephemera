@@ -1,3 +1,4 @@
+import { parseJson } from "@ephemera/core";
 import { createMiddleware } from "hono/factory";
 import { payloadTooLarge, requestTimeout } from "./routes.ts";
 
@@ -33,6 +34,10 @@ export function requestLifetime(
 /** Whether a signal ended on its timeout (`AbortSignal.timeout`), not a disconnect or a stop. */
 export const timedOut = (signal: AbortSignal) =>
   signal.aborted && signal.reason instanceof Error && signal.reason.name === "TimeoutError";
+
+/** `signal`, ended by its own deadline of `ms` as well. */
+export const within = (signal: AbortSignal, ms: number) =>
+  AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 
 /**
  * Reads a body of at most `max` bytes; undefined once it passes them (the
@@ -91,11 +96,7 @@ export async function readBoundedJson(
   const bytes =
     response.body === null ? new Uint8Array() : await readBounded(response.body, max, signal);
   if (bytes === undefined) return { ok: false, reason: "too_large" };
-  try {
-    return { ok: true, json: JSON.parse(new TextDecoder().decode(bytes)) };
-  } catch {
-    return { ok: true, json: undefined };
-  }
+  return { ok: true, json: parseJson(new TextDecoder().decode(bytes)) };
 }
 
 /** Settles as `promise` does, or with undefined once `signal` aborts first. */
@@ -105,6 +106,45 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) stop();
   return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", stop));
+}
+
+/** Work that several requests wait on together, on a signal of its own. */
+export interface SharedWork<T> {
+  result: Promise<T>;
+  waiting: number;
+  ending: AbortController;
+}
+
+/**
+ * Waits on the work `running` holds under `key`, started by `run` when none
+ * does; undefined once `signal` aborts first. A request that leaves ends its
+ * own wait only: the work's signal aborts when the last one waiting leaves,
+ * and ended work is never joined again.
+ */
+export async function joinWork<T>(
+  running: Map<string, SharedWork<T>>,
+  key: string,
+  run: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal,
+): Promise<T | undefined> {
+  let work = running.get(key);
+  if (work === undefined || work.ending.signal.aborted) {
+    const ending = new AbortController();
+    const started: SharedWork<T> = { ending, waiting: 0, result: run(ending.signal) };
+    const settle = () => {
+      if (running.get(key) === started) running.delete(key);
+    };
+    started.result.then(settle, settle);
+    running.set(key, started);
+    work = started;
+  }
+  work.waiting += 1;
+  try {
+    return await untilAborted(work.result, signal);
+  } finally {
+    work.waiting -= 1;
+    if (work.waiting === 0) work.ending.abort(signal.reason);
+  }
 }
 
 /**

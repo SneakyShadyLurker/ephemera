@@ -9,6 +9,7 @@ import {
   fileFamilyOf,
   MODEL_INPUT_EXCEPTIONS,
   type NodeMetaMap,
+  own,
   stripEphemeraKey,
   USER_WORKFLOW_PREFIX,
   WORKFLOW_LIMITS,
@@ -18,7 +19,14 @@ import {
 import { z } from "zod";
 import type { Logger } from "../log.ts";
 import { readWorkflowFiles, WorkflowFileError } from "../persistence/workflow-files.ts";
-import { createAllowlist, type NodeAllowlist, OUTPUT_CLASS } from "./allowlist.ts";
+import {
+  createAllowlist,
+  type NodeAllowlist,
+  OUTPUT_CLASS,
+  PRIVATE_LOAD_CLASS,
+  PRIVATE_OUTPUT_CLASS,
+  REFERENCE_ONLY_CLASS,
+} from "./allowlist.ts";
 
 export type { WorkflowGraph };
 export { WorkflowFileError };
@@ -60,52 +68,23 @@ interface WorkflowValues {
 }
 
 /**
- * Exhaustive execution policy over core's `WORKFLOW_PLACEHOLDERS`: every
- * template must supply the `required` slots; `count` is optional and, when
- * absent, restricts the template to painting one picture per run.
+ * Every placeholder: core's, then the server's own. Only a reference graph
+ * carries `referenceImage` and only a scaled template carries `scale`.
  */
-const SLOT_POLICY = {
-  prompt: "required",
-  seed: "required",
-  width: "required",
-  height: "required",
-  count: "count",
-} as const satisfies Record<keyof typeof WORKFLOW_PLACEHOLDERS, "required" | "count">;
-
-const REQUIRED_PLACEHOLDERS = (
-  Object.entries(SLOT_POLICY) as [keyof typeof SLOT_POLICY, "required" | "count"][]
-)
-  .filter(([, policy]) => policy === "required")
-  .map(([name]) => name);
-
-const COUNT_PLACEHOLDER = "count" satisfies keyof typeof WORKFLOW_PLACEHOLDERS;
-
-/**
- * Server-only optional placeholders: only a reference graph carries
- * `referenceImage` and only a scaled template carries `scale`, and only a
- * value given for one fills it.
- */
-const SERVER_PLACEHOLDERS = {
+const PLACEHOLDERS = {
+  ...WORKFLOW_PLACEHOLDERS,
   referenceImage: "{{referenceImage}}",
   scale: "{{scale}}",
 } as const;
-const OPTIONAL_PLACEHOLDERS = Object.keys(
-  SERVER_PLACEHOLDERS,
-) as (keyof typeof SERVER_PLACEHOLDERS)[];
+type Placeholder = keyof typeof PLACEHOLDERS;
 
-const ALL_PLACEHOLDERS = { ...WORKFLOW_PLACEHOLDERS, ...SERVER_PLACEHOLDERS } as const;
-type Placeholder = keyof typeof ALL_PLACEHOLDERS;
-
-const PLACEHOLDER_BY_TOKEN = new Map<string, Placeholder>(
-  (Object.entries(ALL_PLACEHOLDERS) as [Placeholder, string][]).map(([name, token]) => [
-    token,
-    name,
-  ]),
+const PLACEHOLDER_BY_TOKEN = new Map(
+  (Object.entries(PLACEHOLDERS) as [Placeholder, string][]).map(([name, token]) => [token, name]),
 );
 
 /** Whether some node input of the graph is the whole placeholder `name`. */
 const hasPlaceholder = (graph: WorkflowGraph, name: Placeholder): boolean => {
-  const token = ALL_PLACEHOLDERS[name];
+  const token = PLACEHOLDERS[name];
   return Object.values(graph).some((node) =>
     Object.values(node.inputs).some((value) => value === token),
   );
@@ -152,13 +131,15 @@ export function fillWorkflow(template: WorkflowGraph, values: WorkflowValues): W
     }
     filled[id] = { class_type: node.class_type, inputs };
   }
+  // Every value given has its place; a template without one for the count paints one picture.
   if (
-    REQUIRED_PLACEHOLDERS.some((name) => !used.has(name)) ||
-    OPTIONAL_PLACEHOLDERS.some((name) => values[name] !== undefined && !used.has(name))
+    (Object.keys(PLACEHOLDERS) as Placeholder[]).some(
+      (name) => name !== "count" && values[name] !== undefined && !used.has(name),
+    )
   ) {
     throw new Error("workflow template lacks a placeholder");
   }
-  if (!used.has(COUNT_PLACEHOLDER) && values.count !== 1) {
+  if (!used.has("count") && values.count !== 1) {
     throw new Error("workflow template paints one picture per run");
   }
   return filled;
@@ -186,6 +167,53 @@ export interface Workflow extends Pick<EphemeraMeta, "mossTrigger" | "mossProfil
   readonly scaled: boolean;
 }
 
+/** What a run takes, resolved when the request is admitted: a delete or replace since changes nothing. */
+export interface RunWorkflow extends Workflow {
+  id: WorkflowId;
+  /**
+   * The reference graph of a server workflow that has one. It runs only on
+   * Atelier's private worker, which holds the portrait in memory under the
+   * job's lease; a plain ComfyUI always runs the text graph.
+   */
+  reference?: Workflow;
+  /**
+   * Why an imported graph no longer runs, by class (an operator removed one
+   * from the env list): it stays listed. Always empty for a server workflow,
+   * which the start already checked.
+   */
+  blocked: readonly string[];
+}
+
+type WorkflowList = z.infer<typeof creatorArtWorkflowsSchema>;
+
+/** The workflows a request may choose from. */
+export interface WorkflowCatalog {
+  list: WorkflowList;
+  has(id: WorkflowId): boolean;
+  /** An id `has` does not know throws. */
+  get(id: WorkflowId): RunWorkflow;
+  /** A saved choice that is gone reads as the default, as a deleted preset's reference clears. */
+  known(id: WorkflowId): WorkflowId;
+  /**
+   * The workflow a request runs: the one it names, which must exist (never
+   * another in its place), or, when it names none, the saved one. Undefined
+   * refuses the request.
+   */
+  requested(named: WorkflowId | undefined, saved: WorkflowId): WorkflowId | undefined;
+  /** Always a server workflow. */
+  defaultWorkflow: WorkflowId;
+}
+
+/** A catalog over workflows found by id, with the one rule for a choice that is gone. */
+export function catalogOver(
+  found: Pick<WorkflowCatalog, "list" | "has" | "get" | "defaultWorkflow">,
+): WorkflowCatalog {
+  const known = (id: WorkflowId) => (found.has(id) ? id : found.defaultWorkflow);
+  const requested = (named: WorkflowId | undefined, saved: WorkflowId) =>
+    named === undefined ? known(saved) : found.has(named) ? named : undefined;
+  return { ...found, known, requested };
+}
+
 function workflow(source: unknown, family: ArtFamily, allowlist: NodeAllowlist): Workflow {
   const graph = graphSchema.parse(source);
   if (Object.values(graph).some((node) => !allowlist.allows(node.class_type, "file"))) {
@@ -208,7 +236,7 @@ export function describeWorkflow(graph: WorkflowGraph, family: ArtFamily): Workf
   if (output === undefined || outputs.length !== 1) {
     throw new Error("workflow needs exactly one SaveImageWebsocket node");
   }
-  const single = !hasPlaceholder(graph, COUNT_PLACEHOLDER);
+  const single = !hasPlaceholder(graph, "count");
   if (
     single &&
     Object.values(graph).some(
@@ -241,6 +269,61 @@ export function requiredModels(graph: WorkflowGraph, meta: NodeMetaMap): Require
         : [],
     );
   });
+}
+
+/** The input that picks a model family, for the classes an older ComfyUI may have without that family. */
+const MODE_INPUTS: Record<string, string> = {
+  CLIPLoader: "type",
+  TextEncodeMOSSImageEdit: "edit_format",
+};
+
+/**
+ * What the instance lacks for a workflow: classes it does not have, has
+ * without the mode a node asks for, or reports as output nodes other than the
+ * graph's own save node; classes the submission allowlist or the server's
+ * allowlist (`blocked`, whose reasons that name no class count too) refuses;
+ * and the model files its combos do not list.
+ */
+export function missing(
+  workflow: Pick<Workflow, "graph" | "output">,
+  meta: NodeMetaMap,
+  allowedNodes?: readonly string[],
+  blocked: readonly string[] = [],
+) {
+  const { graph } = workflow;
+  const saver = own(graph, workflow.output)?.class_type;
+  const lacking = Object.values(graph).filter(({ class_type: name, inputs }) => {
+    const node = meta.get(name);
+    if (node === undefined || (node.outputNode && name !== saver)) return true;
+    if (allowedNodes?.includes(name) === false) return true;
+    const mode = own(MODE_INPUTS, name);
+    const value = mode === undefined ? undefined : inputs[mode];
+    if (mode === undefined || typeof value !== "string") return false;
+    return !node.inputs[mode]?.choices?.includes(value);
+  });
+  const files = requiredModels(graph, meta).filter(
+    ({ classType, input, file }) => !meta.get(classType)?.inputs[input]?.choices?.includes(file),
+  );
+  return {
+    missingNodes: [...new Set([...lacking.map((node) => node.class_type), ...blocked])],
+    missingModels: [...new Set(files.map((model) => model.file))],
+  };
+}
+
+/**
+ * The graph as the private worker runs it: its LoadImage reads the job's
+ * in-memory inputs and its save node keeps the pictures under `lease`.
+ */
+export function privateGraph(graph: WorkflowGraph, lease: string): WorkflowGraph {
+  return Object.fromEntries(
+    Object.entries(graph).map(([id, node]) => {
+      if (node.class_type === REFERENCE_ONLY_CLASS)
+        return [id, { ...node, class_type: PRIVATE_LOAD_CLASS }];
+      if (node.class_type !== OUTPUT_CLASS) return [id, node];
+      const inputs = { images: node.inputs.images, job_id: lease };
+      return [id, { class_type: PRIVATE_OUTPUT_CLASS, inputs }];
+    }),
+  );
 }
 
 /** Words of an id written in capitals on screen. */
@@ -337,12 +420,11 @@ export function discoverWorkflows(
   files: readonly { file: string; source: unknown }[],
   allowlist: NodeAllowlist = DEFAULT_ALLOWLIST,
 ): {
-  workflows: ReadonlyMap<WorkflowId, Workflow>;
-  references: ReadonlyMap<WorkflowId, Workflow>;
+  workflows: ReadonlyMap<WorkflowId, RunWorkflow>;
   names: ReadonlyMap<WorkflowId, string>;
   general: readonly string[];
 } {
-  const workflows = new Map<WorkflowId, Workflow>();
+  const workflows = new Map<WorkflowId, RunWorkflow>();
   const references = new Map<WorkflowId, Workflow>();
   const names = new Map<WorkflowId, string>();
   const general: string[] = [];
@@ -355,61 +437,37 @@ export function discoverWorkflows(
     if (id.startsWith(USER_WORKFLOW_PREFIX)) {
       throw new WorkflowFileError(`workflow file name uses the reserved prefix: ${file}`, file);
     }
-    const found = reference ? references : workflows;
-    if (found.has(id)) throw new WorkflowFileError(`workflow file name is taken: ${file}`, file);
+    if ((reference ? references : workflows).has(id))
+      throw new WorkflowFileError(`workflow file name is taken: ${file}`, file);
     const { workflow: loaded, meta } = admitted(file, id, source, reference, allowlist);
-    found.set(id, loaded);
-    if (!reference) names.set(id, meta.name ?? workflowName(id));
+    if (reference) references.set(id, loaded);
+    else {
+      workflows.set(id, { ...loaded, id, blocked: [] });
+      names.set(id, meta.name ?? workflowName(id));
+    }
     if (meta.family === undefined && fileFamilyOf(id) === "general") general.push(file);
   }
-  for (const id of references.keys()) {
-    if (!workflows.has(id)) {
+  for (const [id, reference] of references) {
+    const text = workflows.get(id);
+    if (text === undefined) {
       const file = `${id}${REFERENCE_SUFFIX}`;
       throw new WorkflowFileError(`reference graph has no workflow: ${file}`, file);
     }
+    text.reference = reference;
   }
-  return { workflows, references, names, general };
+  return { workflows, names, general };
 }
 
 /** The workflows shipped with the server. */
 export const BUNDLED_WORKFLOWS_DIR = join(import.meta.dirname, "workflows");
 
-export type WorkflowList = z.infer<typeof creatorArtWorkflowsSchema>;
-
-/**
- * The workflows the server runs, built once at startup (index.ts); each
- * request merges them with the user's own in its catalog (catalog.ts).
- */
-export interface ServerWorkflows {
-  /** The workflows the owner can choose, in file name order. */
-  list: WorkflowList;
-  has(id: WorkflowId): boolean;
-  /** The graph of a workflow `requested` admitted; an id without one throws. */
-  get(id: WorkflowId): Workflow;
-  /** A saved choice whose file is gone falls back to the default, as a deleted preset's reference clears. */
-  known(id: WorkflowId): WorkflowId;
-  /**
-   * The workflow a request runs: the one it names, which must have a graph
-   * (never another in its place), or, when it names none, the saved one.
-   * Undefined refuses the request.
-   */
-  requested(named: WorkflowId | undefined, saved: WorkflowId): WorkflowId | undefined;
-  /**
-   * A workflow's reference graph, or undefined when it has none. One runs
-   * only on Atelier's private worker, which holds the portrait in memory
-   * under the job's lease; a plain ComfyUI always runs the text graph.
-   */
-  referenceOf(id: WorkflowId): Workflow | undefined;
-  /** The configured default, else the core one; it must have a graph. */
-  defaultWorkflow: WorkflowId;
-}
-
 /**
  * The registry over every graph file given, from any number of directories,
  * in file name order. Two files of one name stop the server, as does a
- * default without a graph or more workflows than the list allows. Each file
- * that runs General only because its first word names no family is logged
- * once, by file name.
+ * default without a graph or more workflows than the list allows. Built once
+ * at startup (index.ts); each request merges it with the user's own in its
+ * catalog (catalog.ts). Each file that runs General only because its first
+ * word names no family is logged once, by file name.
  */
 export function createWorkflowRegistry({
   files,
@@ -421,9 +479,9 @@ export function createWorkflowRegistry({
   defaultWorkflow?: WorkflowId | undefined;
   allowlist?: NodeAllowlist | undefined;
   log?: Logger | undefined;
-}): ServerWorkflows {
+}): WorkflowCatalog {
   const sorted = [...files].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-  const { workflows, references, names, general } = discoverWorkflows(sorted, allowlist);
+  const { workflows, names, general } = discoverWorkflows(sorted, allowlist);
   if (!workflows.has(defaultWorkflow)) throw new Error("the default workflow has no file");
   if (workflows.size > WORKFLOW_LIMITS.serverWorkflows) {
     throw new Error(`more than ${WORKFLOW_LIMITS.serverWorkflows} server workflows`);
@@ -437,8 +495,7 @@ export function createWorkflowRegistry({
     })),
   });
   for (const file of general) log?.info({ event: "startup.workflows", family: "general", file });
-  const known = (id: WorkflowId): WorkflowId => (workflows.has(id) ? id : defaultWorkflow);
-  return {
+  return catalogOver({
     list,
     has: (id) => workflows.has(id),
     get(id) {
@@ -446,12 +503,8 @@ export function createWorkflowRegistry({
       if (found === undefined) throw new Error("workflow has no graph");
       return found;
     },
-    known,
-    requested: (named, saved) =>
-      named === undefined ? known(saved) : workflows.has(named) ? named : undefined,
-    referenceOf: (id) => references.get(id),
     defaultWorkflow,
-  };
+  });
 }
 
 /** Whether a file's `ephemera` key asks to replace a bundled workflow; `admitted` validates the key. */
@@ -496,7 +549,7 @@ export function loadWorkflowRegistry({
   /** The node classes files may use; the curated ones alone when not given. */
   allowlist?: NodeAllowlist | undefined;
   log?: Logger | undefined;
-}): ServerWorkflows {
+}): WorkflowCatalog {
   const external = workflowsDir === undefined ? [] : readWorkflowFiles(workflowsDir);
   return createWorkflowRegistry({
     files: [...withoutOverridden(readWorkflowFiles(bundledDir), external), ...external],

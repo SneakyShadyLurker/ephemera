@@ -317,18 +317,17 @@ and in server memory for one request.
 - **ComfyUI client** (`apps/server/src/comfyui/`): the standard API
   (`/object_info`, `/prompt`, `/ws`) through the app's one outbound fetch and
   Bun's WebSocket, with the requested workflow filled by JSON-safe
-  substitution. `createComfyui` (`comfyui/client.ts`) owns the client's
-  types, its transport, the handshake and `/object_info` reads and the run
-  with its socket, and composes two modules that reach it through a host
-  seam: the private worker's lease protocol (`comfyui/lease.ts`: the
-  reference graph's readiness, the image upload, the lease's status, its
-  outputs with their renewal, and its release) and a plain instance's
-  retirement (`comfyui/retirement.ts`: the queue poll, scoped cancellation,
-  history deletion, cache release and the follow-up). A module imports only
-  types from the client; what they share at runtime (the content-free
-  failure, bounded reads, the abortable wait, what an instance lacks for a
-  graph, the private graph and the candidate PNG check) lives in the leaf
-  `comfyui/shared.ts`. The workflows are API-format graphs from two sets, merged
+  substitution. `createComfyui` (`comfyui/client.ts`) runs the jobs and the
+  readiness checks, over one module for each part of the conversation:
+  `transport.ts` (the origin check, token, CA, bounded and validated
+  answers, retries), `socket.ts` (the WebSocket's frames), `progress.ts`
+  (what those frames say of one prompt), `lease.ts` (the private worker's
+  handshake and one job's lease, from its waiting list to its release) and
+  `retirement.ts` (a plain instance's queue poll, scoped cancellation,
+  history deletion, cache release and the follow-up). `timing.ts` holds
+  every wait and `failure.ts` the content-free reasons. What an instance
+  lacks for a graph and the private worker's form of one are in
+  `workflow.ts`. The workflows are API-format graphs from two sets, merged
   for each request into one catalog (`comfyui/catalog.ts`): the user's
   own, stored in their instance and named `user-<uuid>`, then the
   server's files. Nothing of a user's graph outlives the request, so a
@@ -404,8 +403,8 @@ and in server memory for one request.
   allowlist; a missing node class, model or LoRA, or a class the live
   ComfyUI reports as an output node other than `SaveImageWebsocket`, makes
   it `missing`, so portrait and scene consumers skip generation before
-  sending the image prompt. A graph that requests `ideogram4` also needs
-  a `CLIPLoader` that lists that mode.
+  sending the image prompt. A `CLIPLoader` or `TextEncodeMOSSImageEdit`
+  that does not list the mode a graph asks of it counts as missing.
   Server MOSS text workflows that feed `{{prompt}}` directly to a single
   `CLIPTextEncode` can set two more fields under `ephemera`. The
   `mossTrigger` prefix (up to 128 characters, including punctuation
@@ -469,8 +468,7 @@ and in server memory for one request.
   one rewrite from the original source. A second failure stops the request
   before rendering. The server never substitutes the raw notes.
   A file `<id>.reference.json` is the reference graph of workflow `<id>`
-  (the registry's `referenceOf`), registered separately from selectable
-  workflows; one without its `<id>.json`, or without the
+  (its `reference`), never selectable by itself; one without its `<id>.json`, or without the
   `{{referenceImage}}` placeholder, stops the start. A workflow may ship a
   companion reference graph. The bundled workflow has one. A family
   may bind the picture in words. For MiniMax H3 Image, core's
@@ -498,17 +496,18 @@ and in server memory for one request.
   share a request within one client and its credentials. Each caller can
   cancel its own wait; the last caller cancels the upstream read. The read
   has an eight-second cap, including its body, and is discarded when it ends.
+  A run reads it at most once, also when face detection comes first.
   Handshakes, readiness results, prompts and portraits are never cached.
   The client tries the WebSocket before submitting under its own prompt
-  id; native mode requires the socket, while leased mode can submit and
+  id, while it takes the lease and uploads the image; native mode requires the socket, while leased mode can submit and
   follow the job by status if the socket fails.
   Native output collects the `SaveImageWebsocket` node's ordered
   frames and finishes on either `execution_success` or `executing` with
   a null node, failing incomplete output immediately. UI-only `executed`
   events are unnecessary. Metadata PNG frames must name this prompt and
   its output node; sampler previews never become final images. The private
-  handshake (`GET /atelier/v1/privacy`) must pass `privacySchema` in
-  `comfyui/client.ts`: protocol 2, readiness, all seven capabilities
+  handshake (`GET /atelier/v1/privacy`) must pass `workerSchema` in
+  `comfyui/lease.ts`: protocol 2, readiness, all seven capabilities
   (`job_status`, `image_outputs`, `preview_control`, `lease_renewal`,
   `job_admission`, `execution_budget`, `residency_tracking`), a lowercase
   SHA-256 `worker_build` digest, an `allowed_nodes` list and positive integral
@@ -535,7 +534,7 @@ and in server memory for one request.
   `job_id`. For serial single-picture jobs, each picture takes its own
   lease and the client waits for the previous release attempt to finish
   before requesting the next, so the worker never rejects the next picture
-  as busy; cancellation between jobs stops further submission.
+  as busy; the next picture's handshake runs meanwhile; cancellation between jobs stops further submission.
   A private-worker contract change deploys the worker and every consumer
   together in a maintenance window. Rollback restores the worker and matching
   consumer revisions together; there is no private-protocol compatibility
@@ -558,6 +557,10 @@ and in server memory for one request.
   The sink retains ordered PNGs only in the worker's bounded memory store.
   The client polls its own `GET /atelier/v1/jobs/<lease>` at one-second
   intervals, reconciling immediately on socket loss or a terminal signal.
+  ComfyUI sends two of those: `execution_success` before it marks the job
+  done, when the lease may still answer `running`, and `executing` with a
+  null node after. Each one is followed by a read, so a finished job never
+  waits for the next interval.
   The lease's `queued` and `running` states drive queued and loading
   progress, so progress moves without the socket: ComfyUI can silently
   unregister a reconnected socket that reuses its client id. Unreachable
@@ -581,11 +584,12 @@ and in server memory for one request.
   seconds, including its body. At most four downloads run concurrently, with
   ordered delivery and unchanged per-image and aggregate byte limits. One
   failed download aborts its siblings. Each download gets up to three
-  attempts for network failures, timeouts or HTTP 408, 429 or 5xx. The
-  client first awaits a bodyless
-  `POST /atelier/v1/jobs/<lease>/renew` returning `{ok:true}`, then renews
-  at half the advertised `terminal_idle_seconds` interval, capped at 30
-  seconds. Each renewal attempt has four seconds and
+  attempts for network failures, timeouts or HTTP 408, 429 or 5xx. While
+  pictures are read, a bodyless `POST /atelier/v1/jobs/<lease>/renew`
+  returning `{ok:true}` goes out whenever the lease was left alone for half
+  the advertised `terminal_idle_seconds`, at most 30 seconds, counted from
+  the last known nonterminal observation; a batch read sooner needs none.
+  Each renewal attempt has four seconds and
   at most three transient attempts; missing leases cannot be recreated.
   The worker retains terminal outputs for 120 idle seconds, renewed only up
   to 600 seconds from its terminal snapshot, or tighter advertised limits.

@@ -39,7 +39,7 @@ import {
 } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ART_TIMEOUT_MS, shownNames } from "../src/art.ts";
-import type { CleanupTiming } from "../src/comfyui/client.ts";
+import type { CleanupTiming } from "../src/comfyui/timing.ts";
 import type { WorkflowGraph } from "../src/comfyui/workflow.ts";
 import { MAX_REWORK_BODY_BYTES } from "../src/creator.ts";
 import { usernameSchema } from "../src/identity.ts";
@@ -2095,7 +2095,12 @@ describe("GET /api/creator/art/status", () => {
     // The fake holds only the default workflow's model files.
     const other = {
       state: "missing",
-      nodes: ["EmptyFlux2LatentImage", "SkipLayerGuidanceDiTSimple", "LoraLoaderModelOnly"],
+      nodes: [
+        "CLIPLoader",
+        "EmptyFlux2LatentImage",
+        "SkipLayerGuidanceDiTSimple",
+        "LoraLoaderModelOnly",
+      ],
       models: [
         "moss-fixture-base.safetensors",
         "fixture-moss-text-encoder.safetensors",

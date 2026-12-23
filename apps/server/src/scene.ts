@@ -32,12 +32,7 @@ import type { UserEnv } from "./user.ts";
 
 const SCENE_ERROR = "scene.error";
 
-export type SceneDeps = Pick<
-  CreatorDeps,
-  "log" | "catalog" | "upstream" | "comfyui" | "catalogFor" | "onStreamingRequest" | "stopping"
->;
-
-export function createSceneApi(deps: SceneDeps) {
+export function createSceneApi(deps: CreatorDeps) {
   const { log } = deps;
   return new Hono<UserEnv>().post(
     "/",

@@ -13,6 +13,7 @@ import {
   creatorBrainstormEventSchema,
   creatorCardEventSchema,
   decodeArtFrames,
+  parseJson,
 } from "@ephemera/core";
 import type { z } from "zod";
 import { api } from "../api.ts";
@@ -36,6 +37,27 @@ export class CreatorStreamError extends Error {
   }
 }
 
+/** A stream route's answer; one refused before any model call settles its receipt. */
+export async function answered<T extends Response>(
+  call: Promise<T>,
+  onAccounting: ((accounting: CallAccounting) => void) | undefined,
+): Promise<T> {
+  const response = await call;
+  refusedBeforeCall(response.status, onAccounting);
+  return response;
+}
+
+/** A body's bytes as they arrive; an early return (a stopped card) or a failure cancels the rest. */
+async function* chunksOf(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader();
+  try {
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
+      yield chunk.value;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 /**
  * One validated event per line of an NDJSON body, as the bytes arrive in
  * chunks of any size. Blank lines are the server's keepalive and are
@@ -46,49 +68,30 @@ export async function* readEvents<Event>(
   body: ReadableStream<Uint8Array>,
   schema: z.ZodType<Event>,
 ): AsyncGenerator<Event> {
-  const parse = (line: string): Event => {
-    let value: unknown;
-    try {
-      value = JSON.parse(line);
-    } catch {
-      throw new CreatorStreamError("stream");
-    }
-    const event = schema.safeParse(value);
-    if (!event.success) throw new CreatorStreamError("stream");
-    return event.data;
-  };
   const decoder = new TextDecoder();
-  const reader = body.getReader();
   // The open line's text so far, in the pieces it came in: only newly
   // arrived text is searched for its end.
-  const open: string[] = [];
-  try {
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      // A character split across chunks waits for its other bytes.
-      const text = decoder.decode(chunk.value, { stream: true });
-      let start = 0;
-      for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
-        open.push(text.slice(start, end));
-        const line = open.join("");
-        open.length = 0;
-        start = end + 1;
-        if (line.trim() !== "") yield parse(line);
-      }
-      if (start < text.length) open.push(text.slice(start));
+  let open: string[] = [];
+  for await (const chunk of chunksOf(body)) {
+    // A character split across chunks waits for its other bytes.
+    const lines = decoder.decode(chunk, { stream: true }).split("\n");
+    const rest = lines.pop() ?? "";
+    for (const end of lines) {
+      const line = open.concat(end).join("");
+      open = [];
+      if (line.trim() === "") continue;
+      const event = schema.safeParse(parseJson(line));
+      if (!event.success) throw new CreatorStreamError("stream");
+      yield event.data;
     }
-  } finally {
-    // An early return (a stopped card) or a failure cancels the rest of the body.
-    reader.cancel().catch(() => {});
+    open.push(rest);
   }
   open.push(decoder.decode());
   if (open.join("").trim() !== "") throw new CreatorStreamError("stream");
 }
 
 /** The events of an NDJSON `response`; an error status or no body fails at once. */
-export async function events<Event>(
-  response: Response,
-  schema: z.ZodType<Event>,
-): Promise<AsyncGenerator<Event>> {
+export function events<Event>(response: Response, schema: z.ZodType<Event>): AsyncGenerator<Event> {
   if (!response.ok || response.body === null) throw new CreatorStreamError("http");
   return readEvents(response.body, schema);
 }
@@ -99,9 +102,8 @@ export async function streamCard(
   signal: AbortSignal,
   onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<CreatorCardEvent>> {
-  const response = await api.creator.card.$post({ json: request }, { init: { signal } });
-  refusedBeforeCall(response.status, onAccounting);
-  return events(response, creatorCardEventSchema);
+  const call = api.creator.card.$post({ json: request }, { init: { signal } });
+  return events(await answered(call, onAccounting), creatorCardEventSchema);
 }
 
 /** Brainstorms ten ideas for the request: the kind when classified, the ideas as written, then one result or error. */
@@ -110,9 +112,8 @@ export async function streamBrainstorm(
   signal: AbortSignal,
   onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<CreatorBrainstormEvent>> {
-  const response = await api.creator.brainstorm.$post({ json: request }, { init: { signal } });
-  refusedBeforeCall(response.status, onAccounting);
-  return events(response, creatorBrainstormEventSchema);
+  const call = api.creator.brainstorm.$post({ json: request }, { init: { signal } });
+  return events(await answered(call, onAccounting), creatorBrainstormEventSchema);
 }
 
 /** Paints the card's four portraits: progress, the images, then done; or one error. */
@@ -121,25 +122,15 @@ export async function streamArt(
   signal: AbortSignal,
   onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<ArtStreamEvent>> {
-  const response = await api.creator.art.$post({ json: request }, { init: { signal } });
-  refusedBeforeCall(response.status, onAccounting);
-  return artEvents(response);
+  const call = api.creator.art.$post({ json: request }, { init: { signal } });
+  return artEvents(await answered(call, onAccounting));
 }
 
 /** The art stream's events, decoded from its frames as they arrive. */
 export async function* artEvents(response: Response): AsyncGenerator<ArtStreamEvent> {
   if (!response.ok || response.body === null) throw new CreatorStreamError("http");
-  const reader = response.body.getReader();
-  async function* chunks() {
-    try {
-      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
-        yield chunk.value;
-    } finally {
-      await reader.cancel().catch(() => {});
-    }
-  }
   try {
-    yield* decodeArtFrames(chunks());
+    yield* decodeArtFrames(chunksOf(response.body));
   } catch {
     throw new CreatorStreamError("stream");
   }

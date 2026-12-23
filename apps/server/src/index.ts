@@ -3,7 +3,7 @@ import { createApp } from "./app.ts";
 import { createAllowlist } from "./comfyui/allowlist.ts";
 import {
   loadWorkflowRegistry,
-  type ServerWorkflows,
+  type WorkflowCatalog,
   WorkflowFileError,
 } from "./comfyui/workflow.ts";
 import { ConfigError, loadConfig } from "./config.ts";
@@ -55,7 +55,7 @@ const allowlist = createAllowlist(config.extraNodes);
 // The bundled graphs and those of EPHEMERA_WORKFLOWS_DIR, read once; a bad
 // file, a node class outside the allowlist or a default without a graph
 // stops the start.
-let workflows: ServerWorkflows;
+let workflows: WorkflowCatalog;
 try {
   workflows = loadWorkflowRegistry({
     workflowsDir: config.workflowsDir,

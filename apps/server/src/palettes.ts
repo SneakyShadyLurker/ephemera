@@ -10,7 +10,7 @@ import {
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
-import type { WorkflowCatalog } from "./comfyui/catalog.ts";
+import type { WorkflowCatalog } from "./comfyui/workflow.ts";
 import { PALETTES_CSS_PATH } from "./paths.ts";
 import type { CustomPaletteStore, SettingsStore } from "./persistence/store.ts";
 import { invalid, jsonLimit, notFound } from "./routes.ts";

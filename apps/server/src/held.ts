@@ -38,7 +38,7 @@ interface Held {
   drop: () => void;
 }
 
-export type Attached = Response | "complete" | "gone";
+type Attached = Response | "complete" | "gone";
 
 /**
  * Chat replies held for their tabs (PRINCIPLES.md 1). A phone that suspends
@@ -61,7 +61,7 @@ export type Attached = Response | "complete" | "gone";
 export function createHeldReplies(options: {
   holdMs: number;
   lifetimeMs: number;
-  stopping?: AbortSignal;
+  stopping?: AbortSignal | undefined;
 }) {
   const { stopping } = options;
   const heldBy = perUserMap<Held>();
@@ -312,5 +312,3 @@ export function createHeldReplies(options: {
     },
   };
 }
-
-export type HeldReplies = ReturnType<typeof createHeldReplies>;

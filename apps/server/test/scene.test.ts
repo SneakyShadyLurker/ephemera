@@ -157,7 +157,7 @@ describe("POST /api/scene", () => {
     "limits MOSS edits to supported private Subject scenes (%s)",
     async (path) => {
       const base = TEST_WORKFLOWS.get("moss-fixture").graph;
-      const original = TEST_WORKFLOWS.referenceOf("h3-sample");
+      const original = TEST_WORKFLOWS.get("h3-sample").reference;
       if (!original) throw new Error("Missing test companion");
       const graph = structuredClone(original.graph);
       graph["2"] = base["2"] ?? { class_type: "CLIPLoader", inputs: {} };
@@ -413,6 +413,10 @@ describe("POST /api/scene", () => {
       await until(() => comfy.clean());
       expect(comfy.state.released).toEqual(comfy.state.uploads.map((upload) => upload.lease));
       expect(new Set(comfy.state.released).size).toBe(2);
+      // Both jobs judge their graphs by one inventory.
+      expect(comfy.state.requests.filter(({ url }) => url.endsWith("/object_info"))).toHaveLength(
+        1,
+      );
       expectContentFree(lines, [characterId, sha256(mask), sha256(frame.png)]);
     },
   );

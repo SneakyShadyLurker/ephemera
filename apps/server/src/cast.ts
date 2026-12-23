@@ -23,7 +23,6 @@ import {
   keeperInstructions,
   keeperMessage,
   MAX_CHAT_BODY_BYTES,
-  MacroLimitError,
   NO_CHARACTER_NAME,
   NO_PERSONA_NAME,
   sheetEntriesFromAnswer,
@@ -33,10 +32,15 @@ import {
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
-import type { Catalog } from "./catalog.ts";
 import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
-import { errorClass, type Logger } from "./log.ts";
-import { type ObjectCallTarget, objectCaller, objectCallTarget, roomFor } from "./object-call.ts";
+import { errorClass } from "./log.ts";
+import {
+  type ObjectCallTarget,
+  objectCaller,
+  objectCallTarget,
+  roomFor,
+  withinMacros,
+} from "./object-call.ts";
 import type { UserInstance } from "./persistence/store.ts";
 import { chosenPersona } from "./personas.ts";
 import {
@@ -50,7 +54,7 @@ import {
 } from "./routes.ts";
 import { streamedJson, streamSignal } from "./streams.ts";
 import { countText } from "./tokens.ts";
-import { refusalBody, type Upstream } from "./upstream.ts";
+import { type ModelRouteDeps, refusalBody } from "./upstream.ts";
 import { type CallRecorder, callRecorder, emptyAccounting, reportedUsage } from "./usage.ts";
 import { logFlushError, perUserMap, type UserEnv } from "./user.ts";
 
@@ -62,17 +66,6 @@ import { logFlushError, perUserMap, type UserEnv } from "./user.ts";
  * alone: its job reads the card by id, never a request body, and writes
  * only the sheet.
  */
-
-export interface CastDeps {
-  log: Logger;
-  /** The model catalog: the call's context window and the efforts the model offers. */
-  catalog: Pick<Catalog, "current">;
-  /** The configured upstream's chat models (api.ts). */
-  upstream: Upstream;
-  /** A keeper request's lifetime, and a sheet job's: chat's. */
-  requestTimeoutMs: number;
-  onStreamingRequest?: (request: Request) => void;
-}
 
 /** Why a keeper or sheet call gave no result: a refusal its body names. */
 type Refused = { ok: false; error: CastRefusal; retryAfterS?: number };
@@ -97,9 +90,18 @@ const REFUSAL_STATUSES = {
   cast_failed: 409,
 } as const satisfies RefusalStatuses<CastRefusal>;
 
-export function createCastApi(deps: CastDeps) {
+export function createCastApi(deps: ModelRouteDeps) {
   const { log, catalog, upstream } = deps;
   const objectCall = objectCaller({ log, upstream });
+  const lifetime = requestLifetime(deps.requestTimeoutMs, deps.onStreamingRequest);
+
+  /** An unexpected fault of a call, logged by class. */
+  const failed =
+    (event: "cast.update" | "cast.sheet", model: string) =>
+    (error: unknown): Refused => {
+      log.error({ event: `${event}.error`, model, errorClass: errorClass(error) });
+      return { ok: false, error: "cast_failed" };
+    };
 
   /**
    * A keeper call's checks that need no model call, then the call to run:
@@ -151,15 +153,13 @@ export function createCastApi(deps: CastDeps) {
         sheet.fingerprint === fingerprintOf(card);
       // Canon and lore: input for this request only, never stored, kept or logged.
       const count = (text: string) => countText(text) * call.ratio;
-      try {
-        if (!covered) canon = castCanon(card, names, persona?.description);
-      } catch (error) {
-        // Names filled into the description past the macro bound: no prompt can be built.
-        if (!(error instanceof MacroLimitError)) throw error;
-        return { ok: false, error: "prompt_too_long" };
-      }
-      try {
-        lore = castLore({
+      const known = covered
+        ? null
+        : withinMacros(() => castCanon(card, names, persona?.description));
+      if (known === undefined) return { ok: false, error: "prompt_too_long" };
+      canon = known;
+      const found = withinMacros(() =>
+        castLore({
           card,
           names,
           linked: stores.lorebooks.booksOf(characterId),
@@ -167,12 +167,12 @@ export function createCastApi(deps: CastDeps) {
           window: call.window,
           count,
           taken: canon === null ? 0 : count(canon),
-        });
-      } catch (error) {
-        // Lorebooks whose macros exhaust their work allowance: the keeper reads on without lore.
-        if (!(error instanceof MacroLimitError)) throw error;
+        }),
+      );
+      // Lorebooks whose macros exhaust their work allowance: the keeper reads on without lore.
+      if (found === undefined)
         log.warn({ event: "cast.update", model: call.model, errorClass: "LoreMacroLimit" });
-      }
+      lore = found ?? null;
     }
     const instructions = keeperInstructions();
     const message = keeperMessage({
@@ -260,17 +260,12 @@ export function createCastApi(deps: CastDeps) {
       return { ok: true, sheet };
     };
     const settle = async (): Promise<SheetOutcome> => {
-      try {
-        return { ...(await work()), accounting: recorder.snapshot() };
-      } catch (error) {
-        log.error({ event: "cast.sheet.error", model: call.model, errorClass: errorClass(error) });
-        return { ok: false, error: "cast_failed", accounting: recorder.snapshot() };
-      } finally {
-        // Settled: the next caller starts a new job; the sheet is durable before any answer.
-        if (jobs.get(characterId) === outcome) jobs.delete(characterId);
-        await user.flushIfDirty().catch(logFlushError(log));
-        user.leave();
-      }
+      const settled = await recorder.settle(work, failed("cast.sheet", call.model));
+      // The next caller starts a new job; the sheet is durable before any answer.
+      if (jobs.get(characterId) === outcome) jobs.delete(characterId);
+      await user.flushIfDirty().catch(logFlushError(log));
+      user.leave();
+      return settled;
     };
     const outcome = settle();
     jobs.set(characterId, outcome);
@@ -301,26 +296,11 @@ export function createCastApi(deps: CastDeps) {
     if (!target.ok) return target;
     const { call } = target;
     const instructions = sheetInstructions();
-    let message: string | null = null;
-    try {
-      message = sheetMessage(card);
-    } catch (error) {
-      // The card's name filled into its description past the macro bound: no prompt can be built.
-      if (!(error instanceof MacroLimitError)) throw error;
-    }
-    const room = message === null ? null : roomFor(call, [instructions, message], "cast.sheet");
-    if (message === null || room === null) return { ok: false, error: "prompt_too_long" };
-    return {
-      ok: true,
-      outcome: startSheetJob(user, characterId, {
-        call,
-        instructions,
-        message,
-        room,
-        fingerprint,
-        card,
-      }),
-    };
+    const message = withinMacros(() => sheetMessage(card));
+    const room = message && roomFor(call, [instructions, message], "cast.sheet");
+    if (!message || !room) return { ok: false, error: "prompt_too_long" };
+    const job = { call, instructions, message, room, fingerprint, card };
+    return { ok: true, outcome: startSheetJob(user, characterId, job) };
   }
 
   /** A sheet as a caller reads it: with whether it matches the card now. */
@@ -332,7 +312,7 @@ export function createCastApi(deps: CastDeps) {
   return new Hono<UserEnv>()
     .post(
       "/update",
-      requestLifetime(deps.requestTimeoutMs, deps.onStreamingRequest),
+      lifetime,
       boundedBody(MAX_CHAT_BODY_BYTES),
       zValidator("json", castUpdateRequestSchema, invalid),
       async (c) => {
@@ -354,20 +334,14 @@ export function createCastApi(deps: CastDeps) {
         return streamedJson(
           c,
           { cancelled, failure: { log, event: "cast.update.error", code: "cast_failed" } },
-          async () => {
-            const outcome = await prepared.run().catch((error: unknown): Refused => {
-              log.error({
-                event: "cast.update.error",
-                model: request.model,
-                errorClass: errorClass(error),
-              });
-              return { ok: false, error: "cast_failed" };
-            });
-            return {
-              ...("changes" in outcome ? outcome : refusalBody(outcome)),
-              accounting: recorder.snapshot(),
-            };
-          },
+          () =>
+            recorder.settle(
+              async () => {
+                const outcome = await prepared.run();
+                return "changes" in outcome ? outcome : refusalBody(outcome);
+              },
+              (error) => refusalBody(failed("cast.update", request.model)(error)),
+            ),
         );
       },
     )
@@ -380,7 +354,7 @@ export function createCastApi(deps: CastDeps) {
     })
     .post(
       "/sheets/:characterId",
-      requestLifetime(deps.requestTimeoutMs, deps.onStreamingRequest),
+      lifetime,
       characterParam,
       // The body is read within the deadline: the runtime's idle timeout is off here.
       boundedBody(MAX_JSON_BYTES),

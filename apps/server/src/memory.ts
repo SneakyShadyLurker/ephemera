@@ -16,7 +16,6 @@ import {
   fitChapterMembers,
   fitMemoryCast,
   MAX_CHAT_BODY_BYTES,
-  MacroLimitError,
   MEMORY_LIMITS,
   type MemoryRefusal,
   type MemoryState,
@@ -58,10 +57,15 @@ import {
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { z } from "zod";
-import type { Catalog } from "./catalog.ts";
 import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
-import { type ObjectCallTarget, objectCaller, objectCallTarget, roomFor } from "./object-call.ts";
+import {
+  type ObjectCallTarget,
+  objectCaller,
+  objectCallTarget,
+  roomFor,
+  withinMacros,
+} from "./object-call.ts";
 import type { UserInstance } from "./persistence/store.ts";
 import { chosenPersona } from "./personas.ts";
 import {
@@ -79,7 +83,7 @@ import {
 } from "./routes.ts";
 import { type StreamContext, streamedJson, streamSignal } from "./streams.ts";
 import { countText } from "./tokens.ts";
-import { refusalBody, type Upstream } from "./upstream.ts";
+import { type ModelRouteDeps, refusalBody } from "./upstream.ts";
 import { callRecorder, emptyAccounting } from "./usage.ts";
 import { perUserMap, type UserEnv } from "./user.ts";
 
@@ -94,17 +98,6 @@ import { perUserMap, type UserEnv } from "./user.ts";
 
 /** Answers kept per instance for repeated attempts: a retry after a lost answer gets the same memory. */
 export const KEPT_ATTEMPTS = 16;
-
-export interface MemoryDeps {
-  log: Logger;
-  /** The model catalog: the call's context window and the efforts the model offers. */
-  catalog: Pick<Catalog, "current">;
-  /** The configured upstream's chat models (api.ts). */
-  upstream: Upstream;
-  /** The remember request's lifetime: chat's. */
-  requestTimeoutMs: number;
-  onStreamingRequest?: (request: Request) => void;
-}
 
 /** Why a remember request got no memory: a refusal its body names, or the request ended. */
 type Refusal = MemoryRefusal | "aborted";
@@ -297,23 +290,6 @@ const canonFor = (
   input: Omit<Parameters<typeof memoryCanon>[0], "window" | "count">,
 ) => memoryCanon({ ...input, window: call.window, count: (text) => countText(text) * call.ratio });
 
-/**
- * A call's canon before any model call, or not ok when none can be built:
- * names filled into it pass the macro bound, or its lorebooks exhaust their
- * work allowance. The call is then refused as `prompt_too_long`, as the
- * keeper route refuses a description it cannot fill.
- */
-const builtCanon = (
-  build: () => string | null,
-): { ok: true; canon: string | null } | { ok: false } => {
-  try {
-    return { ok: true, canon: build() };
-  } catch (error) {
-    if (!(error instanceof MacroLimitError)) throw error;
-    return { ok: false };
-  }
-};
-
 /** Settles true once `ready` does, or false once `signal` aborts first. */
 const awaitTurn = async (ready: Promise<unknown>, signal: AbortSignal) =>
   (await untilAborted(
@@ -345,10 +321,17 @@ const memoryView = (
   episodes: stores.memory.list(characterId),
 });
 
-export function createMemoryApi(deps: MemoryDeps) {
+export function createMemoryApi(deps: ModelRouteDeps) {
   const { log, catalog, upstream } = deps;
 
   const objectCall = objectCaller({ log, upstream });
+  const lifetime = requestLifetime(deps.requestTimeoutMs, deps.onStreamingRequest);
+
+  /** An unexpected fault of a call, logged by class. */
+  const failed = (event: string, model: string, error: unknown) => {
+    log.error({ event, model, errorClass: errorClass(error) });
+    return { ok: false as const, error: "memory_failed" as const };
+  };
 
   /**
    * Spec § Automatic creation, step 1: every check that needs no model call.
@@ -402,8 +385,10 @@ export function createMemoryApi(deps: MemoryDeps) {
         linked,
         turns,
       });
-    const canon = builtCanon(() => canonOf(request.turns));
-    if (!canon.ok) return { ok: false, error: "prompt_too_long" };
+    // The call is refused when no canon can be built, as the keeper route refuses a
+    // description it cannot fill.
+    const canon = withinMacros(() => canonOf(request.turns));
+    if (canon === undefined) return { ok: false, error: "prompt_too_long" };
     const transcript = transcriptLines(request.turns, names);
     // A window too small for a full notebook tells the call the notebook's room.
     const notebookChars = notebookRoom(call.window);
@@ -412,7 +397,7 @@ export function createMemoryApi(deps: MemoryDeps) {
       room: notebookChars,
     });
     const parts = {
-      canon: canon.canon,
+      canon,
       notebook: state.notebook,
       // The story just before the span: the held memories are its newest part.
       previous: previousEpisodes([...recap, ...held], book),
@@ -555,21 +540,15 @@ export function createMemoryApi(deps: MemoryDeps) {
     };
     return {
       ok: true,
-      run: async (signal: AbortSignal): Promise<Outcome> => {
-        try {
-          return { ...(await work(signal)), accounting: recorder.snapshot() };
-        } catch (error) {
-          log.error({
-            event: committed === undefined ? "memory.remember.error" : "memory.chapter.error",
-            model,
-            errorClass: errorClass(error),
-          });
-          return {
-            ...(committed ?? { ok: false as const, error: "memory_failed" as const }),
-            accounting: recorder.snapshot(),
-          };
-        }
-      },
+      run: (signal) =>
+        recorder.settle<Outcome>(
+          () => work(signal),
+          (error) => {
+            const event = committed ? "memory.chapter.error" : "memory.remember.error";
+            const fault = failed(event, model, error);
+            return committed ?? fault;
+          },
+        ),
     };
   }
 
@@ -604,7 +583,7 @@ export function createMemoryApi(deps: MemoryDeps) {
     const persona = chosenPersona(stores.personas, request.personaId);
     const names: SpeakerNames = { char: character.name, user: persona?.name ?? NO_PERSONA_NAME };
     // Canon: input for this request only, never stored, kept or logged; no turns, so constant entries only.
-    const canon = builtCanon(() =>
+    const canon = withinMacros(() =>
       canonFor(call, {
         card: character,
         names,
@@ -613,10 +592,10 @@ export function createMemoryApi(deps: MemoryDeps) {
         turns: [],
       }),
     );
-    if (!canon.ok) return { ok: false, error: "prompt_too_long" };
+    if (canon === undefined) return { ok: false, error: "prompt_too_long" };
     const instructions = openingInstructions(names);
     const message = openingMessage({
-      canon: canon.canon,
+      canon,
       notebook: state.notebook,
       // The newest of the story that fit, in story order, as a new chat is told them.
       episodes: storyBefore(book, call.window),
@@ -649,14 +628,10 @@ export function createMemoryApi(deps: MemoryDeps) {
     };
     return {
       ok: true,
-      run: async (): Promise<OpeningResponse | OpeningRefused> => {
-        try {
-          return { ...(await work()), accounting: recorder.snapshot() };
-        } catch (error) {
-          log.error({ event: "memory.opening.error", model, errorClass: errorClass(error) });
-          return { ok: false, error: "memory_failed", accounting: recorder.snapshot() };
-        }
-      },
+      run: () =>
+        recorder.settle<OpeningResponse | OpeningRefused>(work, (error) =>
+          failed("memory.opening.error", model, error),
+        ),
     };
   }
 
@@ -795,7 +770,7 @@ export function createMemoryApi(deps: MemoryDeps) {
     )
     .post(
       "/characters/:id/opening",
-      requestLifetime(deps.requestTimeoutMs, deps.onStreamingRequest),
+      lifetime,
       idParam,
       // The body is read within the deadline: the runtime's idle timeout is off here.
       boundedBody(MAX_JSON_BYTES),
@@ -832,7 +807,7 @@ export function createMemoryApi(deps: MemoryDeps) {
     )
     .post(
       "/remember",
-      requestLifetime(deps.requestTimeoutMs, deps.onStreamingRequest),
+      lifetime,
       boundedBody(MAX_CHAT_BODY_BYTES),
       zValidator("json", rememberRequestSchema, invalid),
       async (c) => {
@@ -847,20 +822,7 @@ export function createMemoryApi(deps: MemoryDeps) {
         // One call per character at a time: this one reads the notebook once the one before wrote.
         const place = queueFor(user, request.characterId);
         const start = (prepared: Extract<Awaited<ReturnType<typeof prepare>>, { ok: true }>) =>
-          attemptOnce(
-            user,
-            request.attempt,
-            (call) =>
-              prepared.run(call).catch((error: unknown): Outcome => {
-                log.error({
-                  event: "memory.remember.error",
-                  model: request.model,
-                  errorClass: errorClass(error),
-                });
-                return { ok: false, error: "memory_failed" };
-              }),
-            signal,
-          );
+          attemptOnce(user, request.attempt, prepared.run, signal);
         const resolveOrStart = async (): Promise<
           { ok: true; outcome: Promise<Outcome> } | Refused
         > => {

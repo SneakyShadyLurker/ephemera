@@ -24,6 +24,10 @@ export const OUTPUT_CLASS = SAVER;
 /** The image input reference graphs read; an imported graph paints from text only. */
 export const REFERENCE_ONLY_CLASS = "LoadImage";
 
+/** Atelier's in-memory counterparts of the two, on its private worker only. */
+export const PRIVATE_OUTPUT_CLASS = "AtelierSaveImages";
+export const PRIVATE_LOAD_CLASS = "AtelierLoadImage";
+
 /** Node classes every graph may use, grouped by the ComfyUI source file that defines them. */
 export const CURATED_NODE_CLASSES: ReadonlySet<string> = new Set([
   // nodes.py
@@ -318,39 +322,17 @@ export const CURATED_NODE_CLASSES: ReadonlySet<string> = new Set([
   "StringConcatenate",
 ]);
 
-/** Node classes that write files, show output in ComfyUI or read its outputs; nothing admits them. */
+/** Any class named like a save or preview node is refused, whatever list holds it, `OUTPUT_CLASS` aside. */
+export const REFUSED_PATTERN = /^(Save|Preview)|Save$/;
+
+/** The classes that write files, show output in ComfyUI or read its outputs under another name. */
 export const REFUSED_NODE_CLASSES: ReadonlySet<string> = new Set([
-  "SaveImage",
-  "PreviewImage",
-  "SaveLatent",
-  "SaveAnimatedWEBP",
-  "SaveAnimatedPNG",
-  "SaveImageAdvanced",
-  "SaveSVGNode",
   "MaskPreview",
-  "PreviewAny",
   "LoadImageMask",
   "LoadImageOutput",
   "LoadLatent",
-  "CheckpointSave",
-  "ModelSave",
-  "CLIPSave",
-  "VAESave",
-  "LoraSave",
-  "SaveAudio",
-  "SaveAudioMP3",
-  "SaveAudioOpus",
-  "PreviewAudio",
-  "SaveVideo",
-  "SaveWEBM",
-  "SaveGLB",
-  "Preview3D",
-  "Preview3DAnimation",
   "ImageCropV2",
 ]);
-
-/** Any class named like a save or preview node is refused, whatever list holds it, `OUTPUT_CLASS` aside. */
-export const REFUSED_PATTERN = /^(Save|Preview)|Save$/;
 
 /** Where a graph comes from: a server file at start, or a graph a user imports. */
 type AllowlistContext = "file" | "import";

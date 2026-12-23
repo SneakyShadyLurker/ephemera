@@ -1,5 +1,4 @@
 import {
-  type ArtStreamEvent,
   type ArtSurface,
   CREATOR_ART,
   type NodeMetaMap,
@@ -10,141 +9,67 @@ import {
 } from "@ephemera/core";
 import { z } from "zod";
 import type { UpstreamFetch } from "../catalog.ts";
-import { timedOut } from "../lifetime.ts";
+import { joinWork, type SharedWork, timedOut, within } from "../lifetime.ts";
 import type { Logger } from "../log.ts";
-import type { RunWorkflow } from "./catalog.ts";
-import { detectionPortrait, faceMaskGraph, faceReference, MASK_OUTPUT } from "./face.ts";
-import { createLease, type jobStatusSchema } from "./lease.ts";
+import {
+  canDetectFace,
+  detectionPortrait,
+  faceMaskGraph,
+  faceReference,
+  MASK_OUTPUT,
+} from "./face.ts";
+import { ComfyuiError, type ComfyuiFailure } from "./failure.ts";
+import { createLease, type Lease, type PrivateWorker, privateWorker } from "./lease.ts";
+import { portraitShaped } from "./portrait-shape.ts";
+import { type ComfyuiProgress, type ProgressTracker, trackProgress } from "./progress.ts";
 import { createRetirement } from "./retirement.ts";
 import {
-  ComfyuiError,
-  type ComfyuiFailure,
-  discard,
-  isTransientStatus,
-  MAX_SMALL_BYTES,
-  missing,
-  ok,
-  portraitShaped,
-  privateGraph,
-  readJson,
+  bunSocket,
+  type ComfyLink,
+  type ComfySocketFactory,
+  framedPng,
+  openLink,
+} from "./socket.ts";
+import {
+  CLEANUP_TIMING,
+  type CleanupTiming,
+  RECOVERY_TIMING,
+  type RecoveryTiming,
   STATUS_TIMEOUT_MS,
-  sleep,
-} from "./shared.ts";
-import { fillWorkflow, type Workflow } from "./workflow.ts";
+} from "./timing.ts";
+import { answer, type ComfyHost, createTransport, isTransient, sleep } from "./transport.ts";
+import {
+  fillWorkflow,
+  missing,
+  privateGraph,
+  type RunWorkflow,
+  type Workflow,
+  type WorkflowGraph,
+} from "./workflow.ts";
 
 /*
  * The ComfyUI client for card portraits (PRINCIPLES.md 1 and 2). It sends one
  * image prompt to the address in settings and takes the batch back through
  * leased memory outputs or the native WebSocket; nothing is written anywhere.
- * On a protocol-2 private worker a job
- * lease scopes the run and its release removes it; on a plain ComfyUI the
- * client removes its own prompt from the queue and history after every run
- * and asks the instance to drop its executor cache. A reference image goes
- * only to the private worker, as an in-memory input of the job that its
- * release removes; a plain ComfyUI runs the text graph and never receives it,
- * because its upload route writes to disk. Cleanup runs detached from the
- * run, so a failure is reported at once; `settled` waits for it.
- * Failures carry a reason, never ComfyUI's text.
+ * On a private worker a job lease scopes the run and its release removes it
+ * (lease.ts); on a plain ComfyUI the client removes its own prompt after every
+ * run (retirement.ts). A reference image goes only to the private worker, as
+ * an in-memory input of the job that its release removes; a plain ComfyUI runs
+ * the text graph and never receives it, because its upload route writes to
+ * disk. Cleanup runs detached from the run, so a failure is reported at once;
+ * `settled` waits for it. Failures carry a reason, never ComfyUI's text.
  */
 
-/** Request-owned waits; tests can shorten them without changing worker retention. */
-export interface RecoveryTiming {
-  /** How long a run waits in a busy worker's waiting list for its lease. */
-  admissionMs: number;
-  /** How long a run waits for a worker that is starting up or briefly unreachable. */
-  startingMs: number;
-  /** One lease or prompt submission, including the response body. */
-  acknowledgementMs: number;
-  /** The pause between status reads, and between handshakes while the worker starts. */
-  statusPollMs: number;
-  /** How long status reads may stay unreachable since the last answered one. */
-  statusOutageMs: number;
-  renewalMs: number;
-  renewalTimeoutMs: number;
-  /** Minimum wait after a busy response's Retry-After; tests shorten it. */
-  admissionRetryMinMs?: number;
-  terminalLimitMs: number;
-}
-const RECOVERY_TIMING: RecoveryTiming = {
-  admissionMs: 300_000,
-  startingMs: 60_000,
-  acknowledgementMs: 8_000,
-  statusPollMs: 1_000,
-  statusOutageMs: 30_000,
-  renewalMs: 30_000,
-  renewalTimeoutMs: 4_000,
-  terminalLimitMs: 600_000,
-};
-
-/** The waits of cleanup; tests shorten them. */
-export interface CleanupTiming {
-  /** How often plain cleanup asks whether a stopped prompt has left the queue. */
-  pollMs: number;
-  /** The pause before a failed cleanup request is tried again. */
-  retryMs: number;
-  /** How often the follow-up checks the queue and the history. */
-  followUpPollMs: number;
-  /** A prompt still running when the poll gave up: the follow-up waits this long for it to leave. */
-  runningLimitMs: number;
-  /** How long plain cleanup polls before handing off to follow-up; tests shorten it. */
-  pollTimeoutMs?: number;
-  /** A submit without an answer, or a queue that could not be read: the follow-up watches this long. */
-  uncertainLimitMs: number;
-}
-
-const TIMING: CleanupTiming = {
-  pollMs: 1_000,
-  retryMs: 250,
-  followUpPollMs: 1_000,
-  runningLimitMs: 5 * 60_000,
-  uncertainLimitMs: 60_000,
-};
 /** Every node and model of the install; a large one is a few megabytes. */
 const MAX_OBJECT_INFO_BYTES = 32 * 1024 * 1024;
-/** The whole batch, below four times the per-image cap. */
-const MAX_BATCH_BYTES = CREATOR_ART.batchBytes;
-/** A binary frame's envelope around its image, and room for the run's text frames. */
-const FRAME_SLACK_BYTES = 64 * 1024;
-
-/** The content-free failure (shared.ts), exported here for the client's callers. */
-export { ComfyuiError };
-
-/** The part of a WebSocket the client uses; Bun's native WebSocket satisfies it. */
-export interface ComfySocket {
-  binaryType: string;
-  addEventListener(type: "open" | "close" | "error", listener: () => void): void;
-  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
-  close(): void;
-  send?(data: string): void;
-}
-
-/** Bun's WebSocket options the client sets: the bearer token and the pinned CA. */
-interface ComfySocketOptions {
-  headers: Record<string, string>;
-  tls?: { ca: string };
-}
-
-export type ComfySocketFactory = (url: string, options: ComfySocketOptions) => ComfySocket;
-
-/**
- * Bun's WebSocket takes headers and TLS options; the DOM typings the web app
- * compiles this module with know only protocols.
- */
-type BunSocketConstructor = new (url: string, options: ComfySocketOptions) => ComfySocket;
-const isSocketConstructor = (value: unknown): value is BunSocketConstructor =>
-  typeof value === "function";
-
-const bunSocket: ComfySocketFactory = (url, options) => {
-  const Socket: unknown = globalThis.WebSocket;
-  if (!isSocketConstructor(Socket)) throw new ComfyuiError("socket");
-  return new Socket(url, options);
-};
+/** Times a private run opens its socket again; the lease's status carries it without one. */
+const RECONNECTS = 3;
 
 interface ComfyuiDeps {
   /** The app's one outbound fetch (app.ts); tests pass a fake. */
   fetch: UpstreamFetch;
   /** Bun's native WebSocket unless a test passes a fake. */
-  socket?: ComfySocketFactory;
+  socket?: ComfySocketFactory | undefined;
   /** `COMFYUI_API_KEY`: sent as a bearer token on every request and the WebSocket. */
   apiKey: string | undefined;
   /** `COMFYUI_CA_FILE`'s PEM text: the CA the instance's certificate must chain to. */
@@ -157,38 +82,38 @@ interface ComfyuiDeps {
   /** Where a cleanup that stays unresolved is reported, by reason code only. */
   log?: Logger;
   /** The process is stopping (index.ts): follow-ups make their last check at once. */
-  stopping?: AbortSignal;
+  stopping?: AbortSignal | undefined;
   timing?: Partial<CleanupTiming>;
   recoveryTiming?: Partial<RecoveryTiming>;
 }
 
-export type ComfyuiStatus =
-  | { reachable: false; reason: ComfyuiFailure }
-  | {
-      reachable: true;
-      /** Node classes of the workflow the instance does not have. */
-      missingNodes: string[];
-      /** Model files the workflow's loaders need that the instance does not list. */
-      missingModels: string[];
-    };
+interface Unreachable {
+  reachable: false;
+  reason: ComfyuiFailure;
+}
+
+/** Node classes a workflow needs and the instance does not have, and model files it does not list. */
+interface Missing {
+  missingNodes: string[];
+  missingModels: string[];
+}
+
+export type ComfyuiStatus = Unreachable | ({ reachable: true } & Missing);
 
 /**
  * What a live ComfyUI offers, read once: each class's meta and, against that
  * same answer, what a graph lacks. The raw `/object_info` never leaves the client.
  */
 export type ComfyuiInspection =
-  | { reachable: false; reason: ComfyuiFailure }
+  | Unreachable
   | {
       reachable: true;
       meta: NodeMetaMap;
-      missing(
-        workflow: Workflow,
-        blocked?: readonly string[],
-      ): { missingNodes: string[]; missingModels: string[] };
+      missing(workflow: Workflow, blocked?: readonly string[]): Missing;
     };
 
 export type ComfyuiEvent =
-  | Extract<ArtStreamEvent, { type: "progress" }>
+  | ComfyuiProgress
   /**
    * The last event: exactly the run's `count` of PNGs of the expected size, in
    * batch order, and whether the reference graph painted them. A one-picture
@@ -225,93 +150,27 @@ export interface GenerateInput {
   signal: AbortSignal;
 }
 
-const privacySchema = z.object({
-  protocol: z.literal(2),
-  ready: z.boolean(),
-  capabilities: z.object({
-    job_status: z.literal(true),
-    image_outputs: z.literal(true),
-    preview_control: z.literal(true),
-    lease_renewal: z.literal(true),
-    job_admission: z.literal(true),
-    execution_budget: z.literal(true),
-    residency_tracking: z.literal(true),
-  }),
-  worker_build: z.string().regex(/^[a-f0-9]{64}$/),
-  allowed_nodes: z.array(z.string().min(1)),
-  limits: z.object({
-    max_jobs: z.int().positive(),
-    max_payload_bytes: z.int().positive(),
-    max_image_bytes: z.int().positive(),
-    max_images: z.int().positive(),
-    pre_submit_seconds: z.int().positive(),
-    terminal_idle_seconds: z.int().positive(),
-    terminal_max_seconds: z.int().positive(),
-    max_execution_seconds: z.int().positive(),
-  }),
-});
-export type WorkerLimits = z.infer<typeof privacySchema>["limits"];
-type Privacy = z.infer<typeof privacySchema>;
-type Handshake =
-  | ({ mode: "plain" } & Partial<Record<keyof Privacy, never>>)
-  | ({ mode: "private" } & Privacy);
-const leaseSchema = z.object({ protocol: z.literal(2), ready: z.literal(true) });
+/** What one `generate` call's jobs share, one after another. */
+interface Turn {
+  signal: AbortSignal;
+  /** The last job's lease release: the worker holds one job at a time, so the next lease waits for it. */
+  released?: Promise<void>;
+  /** The instance's node meta, read at most once. */
+  meta?: Promise<NodeMetaMap>;
+}
+
+/** The graph one job runs, and the image input it is filled with once the worker has it. */
+interface Painting {
+  graph: (image: string) => WorkflowGraph;
+  /** The save node. */
+  output: string;
+  image?: Uint8Array<ArrayBuffer>;
+}
+
 const submitSchema = z.object({
   prompt_id: z.string().min(1).max(128),
   node_errors: z.record(z.string(), z.unknown()).optional(),
 });
-const messageSchema = z.object({
-  type: z.string(),
-  data: z.object({
-    prompt_id: z.string().optional(),
-    node: z.string().nullable().optional(),
-    value: z.int().min(0).optional(),
-    max: z.int().min(0).optional(),
-  }),
-});
-/** Native progress snapshots repeat every active/finished node, not just the current one. */
-const progressStateSchema = z.object({
-  type: z.literal("progress_state"),
-  data: z.object({
-    prompt_id: z.string(),
-    nodes: z.record(
-      z.string(),
-      z.object({
-        prompt_id: z.string(),
-        node_id: z.string(),
-        state: z.enum(["pending", "running", "finished", "error"]),
-        value: z.number().nonnegative(),
-        max: z.number().positive(),
-      }),
-    ),
-  }),
-});
-
-/** A busy worker's waiting-list place, 1 being next; anything but a positive safe integer is unknown. */
-function queuePosition(header: string | null): number | undefined {
-  const value = header?.trim();
-  if (value === undefined || !/^\d+$/.test(value)) return undefined;
-  const place = Number(value);
-  return Number.isSafeInteger(place) && place > 0 ? place : undefined;
-}
-
-/**
- * The size a graph renders at: its family's render size for the surface and
- * the factor back to the portrait size when it scales its result down, else
- * the portrait size.
- */
-function sized(
-  workflow: Pick<Workflow, "family" | "scaled">,
-  surface: ArtSurface,
-): {
-  width: number;
-  height: number;
-  scale?: number;
-} {
-  if (!workflow.scaled) return { width: CREATOR_ART.width, height: CREATOR_ART.height };
-  const render = renderSizeOf(workflow.family, surface);
-  return { ...render, scale: CREATOR_ART.width / render.width };
-}
 
 /** The content-free error for anything that ended a run or a status check. */
 function failure(error: unknown, signal: AbortSignal): ComfyuiError {
@@ -321,357 +180,74 @@ function failure(error: unknown, signal: AbortSignal): ComfyuiError {
   return error instanceof ComfyuiError ? error : new ComfyuiError("unreachable");
 }
 
-/** The workflow as the instance runs it: on the private worker, its private graph. */
-function asRun<T extends Workflow>(workflow: T, privacy: Handshake): T {
-  return privacy.mode === "private"
-    ? { ...workflow, graph: privateGraph(workflow.graph, "readiness") }
-    : workflow;
-}
-
-/** SaveImageWebsocket's frame: event 1 (image) with format 2 (PNG), or event 4 with JSON metadata. */
-function framedPng(frame: Uint8Array, promptId: string, output: string): Uint8Array | undefined {
-  if (frame.byteLength <= 8) return undefined;
-  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-  const event = view.getUint32(0);
-  if (event === 1 && view.getUint32(4) === 2) return frame.subarray(8);
-  if (event !== 4) throw new ComfyuiError("invalid_output");
-  const start = 8 + view.getUint32(4);
-  if (start >= frame.byteLength || start > MAX_SMALL_BYTES + 8)
-    throw new ComfyuiError("invalid_output");
-  let metadata: unknown;
-  try {
-    metadata = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(frame.subarray(8, start)),
-    );
-  } catch {
-    throw new ComfyuiError("invalid_output");
-  }
-  const parsed = z.object({ prompt_id: z.string(), node_id: z.string() }).safeParse(metadata);
-  if (!parsed.success) throw new ComfyuiError("invalid_output");
-  return parsed.data.prompt_id === promptId && parsed.data.node_id === output
-    ? frame.subarray(start)
-    : undefined;
-}
-
-type SocketEvent =
-  | { kind: "open" }
-  | { kind: "tick" }
-  | { kind: "closed" }
-  | { kind: "text"; text: string }
-  | { kind: "binary"; bytes: Uint8Array };
-
-const eventBytes = (event: SocketEvent) =>
-  event.kind === "text" ? event.text.length : event.kind === "binary" ? event.bytes.byteLength : 0;
-
 /**
- * Buffers socket events from the moment the socket exists, so no early frame
- * is lost. A frame over its cap, or a backlog over the batch's, fails the run
- * as oversized and closes the socket before more is held.
+ * The size a graph renders at: its family's render size for the surface and
+ * the factor back to the portrait size when it scales its result down, else
+ * the portrait size.
  */
-function socketEvents(socket: ComfySocket, signal: AbortSignal, discardBinary: boolean) {
-  const events: SocketEvent[] = [];
-  let queued = 0;
-  let oversized = false;
-  let wake: (() => void) | undefined;
-  const push = (event: SocketEvent) => {
-    if (oversized) return;
-    const bytes = eventBytes(event);
-    const cap =
-      event.kind === "text"
-        ? MAX_SMALL_BYTES
-        : event.kind === "binary"
-          ? CREATOR_ART.imageBytes + FRAME_SLACK_BYTES
-          : 0;
-    if (bytes > cap || queued + bytes > MAX_BATCH_BYTES + FRAME_SLACK_BYTES) {
-      oversized = true;
-      events.length = 0;
-      queued = 0;
-      socket.close();
-    } else {
-      queued += bytes;
-      events.push(event);
-    }
-    wake?.();
-  };
-  socket.binaryType = "arraybuffer";
-  socket.addEventListener("open", () => push({ kind: "open" }));
-  socket.addEventListener("close", () => push({ kind: "closed" }));
-  socket.addEventListener("error", () => push({ kind: "closed" }));
-  socket.addEventListener("message", ({ data }) => {
-    if (typeof data === "string") push({ kind: "text", text: data });
-    else if (discardBinary) return;
-    else if (data instanceof ArrayBuffer) push({ kind: "binary", bytes: new Uint8Array(data) });
-    else if (ArrayBuffer.isView(data)) {
-      push({
-        kind: "binary",
-        bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-      });
-    }
-  });
-  return async (waitMs?: number): Promise<SocketEvent> => {
-    for (;;) {
-      signal.throwIfAborted();
-      if (oversized) throw new ComfyuiError("oversized");
-      const event = events.shift();
-      if (event !== undefined) {
-        queued -= eventBytes(event);
-        return event;
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const abort = () => wake?.();
-      let tick = false;
-      await new Promise<void>((resolve) => {
-        wake = resolve;
-        signal.addEventListener("abort", abort, { once: true });
-        if (waitMs !== undefined)
-          timer = setTimeout(() => {
-            tick = true;
-            resolve();
-          }, waitMs);
-      });
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-      wake = undefined;
-      signal.throwIfAborted();
-      if (tick) return { kind: "tick" };
-    }
-  };
+function sized(workflow: Workflow, surface: ArtSurface) {
+  if (!workflow.scaled) return { width: CREATOR_ART.width, height: CREATOR_ART.height };
+  const render = renderSizeOf(workflow.family, surface);
+  return { ...render, scale: CREATOR_ART.width / render.width };
 }
 
-/** Why a cleanup ended unresolved; the log line's only detail. */
-export type Unresolved =
-  | "lease_release"
-  | "queue_delete"
-  | "history_delete"
-  | "cache_release"
-  | "still_queued"
-  | "queue_unreadable";
+/** The workflow as the instance runs it: on the private worker, its private graph. */
+const asRun = <T extends Workflow>(workflow: T, worker: PrivateWorker | undefined): T =>
+  worker ? { ...workflow, graph: privateGraph(workflow.graph, "readiness") } : workflow;
+
+/** A plain ComfyUI's pictures, from the save node's binary frames; without the socket they are lost. */
+async function* nativePictures(
+  link: ComfyLink,
+  progress: ProgressTracker,
+  run: { promptId: string; output: string; count: number },
+): AsyncGenerator<ComfyuiProgress, Uint8Array[], undefined> {
+  const pngs: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const frame = await link.next();
+    if (typeof frame === "string") {
+      const { events, end } = progress.read(frame);
+      yield* events;
+      if (end === "failed") throw new ComfyuiError("execution");
+      if (end === undefined) continue;
+      if (pngs.length !== run.count) throw new ComfyuiError("invalid_output");
+      return pngs;
+    }
+    if (!frame) throw new ComfyuiError("socket");
+    const png = progress.saving() ? framedPng(frame, run.promptId, run.output) : undefined;
+    if (png === undefined) continue;
+    size += png.byteLength;
+    if (png.byteLength > CREATOR_ART.imageBytes || size > CREATOR_ART.batchBytes)
+      throw new ComfyuiError("oversized");
+    if (pngs.length === run.count || !(await portraitShaped(png)))
+      throw new ComfyuiError("invalid_output");
+    pngs.push(png);
+  }
+}
 
 export function createComfyui(deps: ComfyuiDeps) {
-  const executionTimeoutSeconds = Math.ceil(deps.executionTimeoutMs / 1_000);
-  const timing = { ...TIMING, ...deps.timing };
-  const recoveryTiming = { ...RECOVERY_TIMING, ...deps.recoveryTiming };
+  const cleanup = { ...CLEANUP_TIMING, ...deps.timing };
+  const recovery = { ...RECOVERY_TIMING, ...deps.recoveryTiming };
+  const executionSeconds = Math.ceil(deps.executionTimeoutMs / 1_000);
   const stopping = deps.stopping ?? new AbortController().signal;
+  const { allows, host: hostAt } = createTransport({ ...deps, socket: deps.socket ?? bunSocket });
+  const { retire, release } = createRetirement({ timing: cleanup, stopping, log: deps.log });
   /** Runs in progress, and cleanup still running after its run ended. */
   const pending = new Set<Promise<void>>();
-  const openSocket = deps.socket ?? bunSocket;
-  const authorization = deps.apiKey === undefined ? {} : { Authorization: `Bearer ${deps.apiKey}` };
-  const tls = deps.ca === undefined ? {} : { tls: { ca: deps.ca } };
-  const allowedOrigins = new Set(deps.allowedOrigins);
-  // Only simultaneous inventory reads share work, within this credential owner.
-  const inventories = new Map<
-    string,
-    { controller: AbortController; promise: Promise<NodeMetaMap>; subscribers: number }
-  >();
+  /** `/object_info` reads in progress, by address: only simultaneous ones share work. */
+  const inventories = new Map<string, SharedWork<NodeMetaMap>>();
 
-  /** Whether an address may be called at all: its origin is one the server's environment allows. */
-  function allows(baseUrl: string): boolean {
-    return URL.canParse(baseUrl) && allowedOrigins.has(new URL(baseUrl).origin);
-  }
-
-  /**
-   * The checks before anything leaves for an address, the bearer token
-   * included: an allowed origin, http or https, and no token in clear text.
-   */
-  function checked(baseUrl: string): URL {
-    if (!allows(baseUrl)) throw new ComfyuiError("not_allowed", "not_allowed");
-    const base = new URL(baseUrl);
-    if (base.protocol !== "http:" && base.protocol !== "https:") {
-      throw new ComfyuiError("unreachable");
-    }
-    // The bearer token never travels in clear text; the WebSocket follows these requests.
-    if (deps.apiKey !== undefined && base.protocol !== "https:") {
-      throw new ComfyuiError("insecure");
-    }
-    return base;
-  }
-
-  /** The checked base URL without trailing slashes, for building endpoints and cache keys. */
-  const normalizedBase = (baseUrl: string): { origin: string; href: string } => {
-    const base = checked(baseUrl);
-    return { origin: base.origin, href: base.href.replace(/\/+$/, "") };
-  };
-
-  /** One request to the configured instance; redirects are refused, never followed. */
-  async function call(
-    baseUrl: string,
-    path: string,
-    signal: AbortSignal,
-    init:
-      | { method?: "POST" | "DELETE"; body?: unknown }
-      | { method: "PUT"; bytes: Uint8Array<ArrayBuffer> } = {},
-  ): Promise<Response> {
-    const base = normalizedBase(baseUrl);
-    const url = new URL(`${base.href}${path}`);
-    if (url.origin !== base.origin) throw new ComfyuiError("unreachable");
-    // A JSON body, raw bytes, or none.
-    const payload =
-      "bytes" in init
-        ? { type: "application/octet-stream", body: init.bytes }
-        : init.body === undefined
-          ? undefined
-          : { type: "application/json", body: JSON.stringify(init.body) };
-    const request: RequestInit & { tls?: { ca: string } } = {
-      method: init.method ?? "GET",
-      headers: {
-        ...authorization,
-        ...(payload === undefined ? {} : { "Content-Type": payload.type }),
-      },
-      ...(payload === undefined ? {} : { body: payload.body }),
-      redirect: "manual",
-      signal,
-      ...tls,
-    };
-    const response = await deps.fetch(url, request);
-    if (response.status >= 300 && response.status < 400) {
-      await discard(response);
-      throw new ComfyuiError("unreachable");
-    }
-    return response;
-  }
-
-  /** A request whose answer only needs to be a success. */
-  async function send(
-    baseUrl: string,
-    path: string,
-    signal: AbortSignal,
-    init: { method: "POST" | "DELETE"; body?: unknown },
-  ) {
-    await discard(await ok(await call(baseUrl, path, signal, init)));
-  }
-
-  /**
-   * Only a missing private endpoint selects native mode; invalid private
-   * handshakes fail closed. A valid private answer that is not ready yet is
-   * `starting`.
-   */
-  async function privacyAnswer(
-    baseUrl: string,
-    signal: AbortSignal,
-  ): Promise<Handshake | "starting"> {
-    const response = await call(baseUrl, "/atelier/v1/privacy", signal);
-    if (response.status === 404) {
-      await discard(response);
-      return { mode: "plain" as const };
-    }
-    const answer = privacySchema.safeParse(
-      await readJson(await ok(response), MAX_SMALL_BYTES, signal),
-    );
-    if (!answer.success) throw new ComfyuiError("not_ready");
-    if (
-      !Number.isFinite(deps.executionTimeoutMs) ||
-      deps.executionTimeoutMs <= 0 ||
-      !Number.isSafeInteger(executionTimeoutSeconds) ||
-      executionTimeoutSeconds > answer.data.limits.max_execution_seconds
-    )
-      throw new ComfyuiError("not_ready");
-    if (!answer.data.ready) return "starting";
-    return { mode: "private" as const, ...answer.data };
-  }
-
-  async function handshake(baseUrl: string, signal: AbortSignal): Promise<Handshake> {
-    const answer = await privacyAnswer(baseUrl, signal);
-    if (answer === "starting") throw new ComfyuiError("not_ready");
-    return answer;
-  }
-
-  /**
-   * A run's handshake. While the worker starts, answering not ready or not
-   * answering at all, it is asked again each status poll for up to
-   * `startingMs`, said once as `starting`; after that the last failure stands.
-   */
-  async function* startedHandshake(
-    baseUrl: string,
-    signal: AbortSignal,
-  ): AsyncGenerator<ComfyuiEvent, Handshake, undefined> {
-    const starting = AbortSignal.any([signal, AbortSignal.timeout(recoveryTiming.startingMs)]);
-    let announced = false;
-    for (;;) {
-      let last: ComfyuiError;
-      try {
-        // Each attempt ends with the start-up wait or its own deadline, so a stalled one cannot outlast either.
-        const attempt = AbortSignal.any([starting, AbortSignal.timeout(STATUS_TIMEOUT_MS)]);
-        const answer = await privacyAnswer(baseUrl, attempt);
-        if (answer !== "starting") return answer;
-        last = new ComfyuiError("not_ready");
-      } catch (error) {
-        // Only a request that got no answer, in time or at all, is retried; every answered failure stands.
-        if (signal.aborted || error instanceof ComfyuiError) throw error;
-        last = new ComfyuiError("unreachable");
-      }
-      if (starting.aborted) throw last;
-      if (!announced) {
-        announced = true;
-        yield { type: "progress", phase: "starting", value: 0, max: 1 };
-      }
-      try {
-        await sleep(recoveryTiming.statusPollMs, starting);
-      } catch (error) {
-        if (signal.aborted) throw error;
-        throw last;
-      }
-    }
-  }
-
-  async function inventory(baseUrl: string, signal: AbortSignal): Promise<NodeMetaMap> {
+  async function inventory(host: ComfyHost, signal: AbortSignal): Promise<NodeMetaMap> {
     signal.throwIfAborted();
-    const key = normalizedBase(baseUrl).href;
-    let entry = inventories.get(key);
-    if (entry === undefined) {
-      const controller = new AbortController();
-      const readSignal = AbortSignal.any([
-        controller.signal,
-        stopping,
-        AbortSignal.timeout(STATUS_TIMEOUT_MS),
-      ]);
-      const owned = {
-        controller,
-        subscribers: 0,
-        promise: (async () => {
-          const response = await ok(await call(baseUrl, "/object_info", readSignal));
-          const info = objectInfoSchema.safeParse(
-            await readJson(response, MAX_OBJECT_INFO_BYTES, readSignal),
-          );
-          if (!info.success) throw new ComfyuiError("invalid_response");
-          return nodeMetaFrom(info.data);
-        })().finally(() => {
-          if (inventories.get(key) === owned) inventories.delete(key);
-        }),
-      };
-      inventories.set(key, owned);
-      entry = owned;
-    }
-    const shared = entry;
-    shared.subscribers++;
-    let abort = () => {};
-    return new Promise<NodeMetaMap>((resolve, reject) => {
-      abort = () => reject(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) abort();
-      shared.promise.then(resolve, reject);
-    }).finally(() => {
-      // Each subscriber owns only its wait. The last departure cancels the read.
-      signal.removeEventListener("abort", abort);
-      if (--shared.subscribers === 0) {
-        if (inventories.get(key) === shared) inventories.delete(key);
-        shared.controller.abort();
-      }
-    });
-  }
-
-  /** The workflow's readiness; classes the allowlist no longer admits count as missing nodes. */
-  async function status(input: {
-    baseUrl: string;
-    workflow: RunWorkflow;
-    signal: AbortSignal;
-  }): Promise<ComfyuiStatus> {
-    const result = await inspect({ baseUrl: input.baseUrl, signal: input.signal });
-    if (!result.reachable) return result;
-    try {
-      return { reachable: true, ...result.missing(input.workflow, input.workflow.blocked) };
-    } catch (error) {
-      return { reachable: false, reason: failure(error, input.signal).reason };
-    }
+    const read = async (left: AbortSignal) => {
+      const bounded = within(AbortSignal.any([left, stopping]), STATUS_TIMEOUT_MS);
+      const response = await host.call("/object_info", bounded);
+      const max = MAX_OBJECT_INFO_BYTES;
+      return nodeMetaFrom(await answer(response, objectInfoSchema, bounded, { max }));
+    };
+    const meta = await joinWork(inventories, host.href, read, signal);
+    if (meta === undefined) throw signal.reason;
+    return meta;
   }
 
   /**
@@ -683,32 +259,42 @@ export function createComfyui(deps: ComfyuiDeps) {
     baseUrl: string;
     signal: AbortSignal;
   }): Promise<ComfyuiInspection> {
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(STATUS_TIMEOUT_MS)]);
+    const signal = within(input.signal, STATUS_TIMEOUT_MS);
     try {
-      const privacy = await handshake(input.baseUrl, signal);
-      const meta = await inventory(input.baseUrl, signal);
+      const host = hostAt(input.baseUrl);
+      const worker = await privateWorker(host, executionSeconds, signal);
+      if (worker?.ready === false) throw new ComfyuiError("not_ready");
+      const meta = await inventory(host, signal);
       return {
         reachable: true,
         meta,
         missing: (workflow, blocked) =>
-          missing(asRun(workflow, privacy), meta, privacy.allowed_nodes, blocked),
+          missing(asRun(workflow, worker), meta, worker?.allowed_nodes, blocked),
       };
     } catch (error) {
       return { reachable: false, reason: failure(error, signal).reason };
     }
   }
 
-  /**
-   * Runs cleanup apart from the run that needs it; a failure inside it is
-   * already handled. The promise settles when the cleanup has ended and never
-   * rejects, for a caller that must not start before it.
-   */
-  function detach(work: () => Promise<void>): Promise<void> {
-    const running: Promise<void> = work()
-      .catch(() => {})
-      .then(() => {
-        pending.delete(running);
-      });
+  /** The workflow's readiness; classes the allowlist no longer admits count as missing nodes. */
+  async function status(input: {
+    baseUrl: string;
+    workflow: RunWorkflow;
+    signal: AbortSignal;
+  }): Promise<ComfyuiStatus> {
+    const result = await inspect(input);
+    if (!result.reachable) return result;
+    return { reachable: true, ...result.missing(input.workflow, input.workflow.blocked) };
+  }
+
+  /** Runs work apart from the run that needs it, failures included, until `settled`. */
+  function detach(work: Promise<unknown>): Promise<void> {
+    const running: Promise<void> = work
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => pending.delete(running));
     pending.add(running);
     return running;
   }
@@ -718,23 +304,307 @@ export function createComfyui(deps: ComfyuiDeps) {
     while (pending.size > 0) await Promise.all(pending);
   }
 
-  const { clean, retried, unresolved } = createRetirement({
-    timing,
-    stopping,
-    log: deps.log,
-    call,
-    send,
-  });
-  const { usableReference, upload, jobStatus, retrieve, release } = createLease({
-    timing,
-    recoveryTiming,
-    log: deps.log,
-    call,
-    send,
-    inventory,
-    retried,
-    unresolved,
-  });
+  /**
+   * A run's handshake. While the worker starts, answering not ready or not
+   * answering at all, it is asked again each status poll for up to
+   * `startingMs`, said once as `starting`; after that the last failure stands.
+   */
+  async function* startedWorker(
+    host: ComfyHost,
+    signal: AbortSignal,
+  ): AsyncGenerator<ComfyuiProgress, PrivateWorker | undefined, undefined> {
+    const starting = within(signal, recovery.startingMs);
+    for (let announced = false; ; announced = true) {
+      let last = new ComfyuiError("not_ready");
+      try {
+        // Each attempt ends with the start-up wait or its own deadline, so a stalled one cannot outlast either.
+        const attempt = within(starting, STATUS_TIMEOUT_MS);
+        const worker = await privateWorker(host, executionSeconds, attempt);
+        if (worker?.ready !== false) return worker;
+      } catch (error) {
+        // Only a request that got no answer, in time or at all, is retried; every answered failure stands.
+        if (signal.aborted || error instanceof ComfyuiError) throw error;
+        last = new ComfyuiError("unreachable");
+      }
+      if (!announced && !starting.aborted)
+        yield { type: "progress", phase: "starting", value: 0, max: 1 };
+      await sleep(recovery.statusPollMs, starting).catch((error: unknown) => {
+        throw signal.aborted ? error : last;
+      });
+    }
+  }
+
+  /**
+   * What a job runs on this instance. The reference graph needs the private
+   * worker, an image and every node class and model it names, read from one
+   * `/object_info` answer and the submission allowlist; otherwise the text
+   * graph runs, and what the worker lacks is logged by reason only.
+   */
+  async function paintingFor(
+    host: ComfyHost,
+    worker: PrivateWorker | undefined,
+    input: GenerateInput,
+    turn: Turn,
+    detecting: boolean,
+  ): Promise<Painting> {
+    const { workflow, reference: image, surface } = input;
+    const { prompt, seed, count } = input;
+    const text: Painting = {
+      output: workflow.output,
+      graph: () =>
+        fillWorkflow(workflow.graph, { prompt, seed, count, ...sized(workflow, surface) }),
+    };
+    const { reference } = workflow;
+    if (worker === undefined || image === undefined || reference === undefined) return text;
+    turn.meta ??= inventory(host, turn.signal);
+    const lacks = missing(asRun(reference, worker), await turn.meta, worker.allowed_nodes);
+    if (lacks.missingNodes.length > 0 || lacks.missingModels.length > 0) {
+      const errorClass = lacks.missingNodes.length > 0 ? "missing_nodes" : "missing_models";
+      // Only the render pass falls back to text; a detection that stops before it says nothing.
+      if (!detecting)
+        deps.log?.warn({ event: "comfyui.reference", referenceGraph: false, errorClass });
+      return text;
+    }
+    return {
+      output: reference.output,
+      image,
+      graph: (referenceImage) =>
+        fillWorkflow(reference.graph, {
+          prompt: input.referencePrompt ?? prompt,
+          seed,
+          count,
+          ...sized(reference, surface),
+          referenceImage,
+        }),
+    };
+  }
+
+  /**
+   * A leased job's pictures. The lease's own status is the only word on its
+   * completion: it is read each status poll, and at once when the socket is
+   * lost or says the prompt ended. That word comes twice, before the worker
+   * marks the job done and after, so each one asks. The socket only adds
+   * progress; without it the lease's state still moves it on.
+   */
+  async function* leasedPictures(
+    lease: Lease,
+    connect: () => Promise<ComfyLink>,
+    first: ComfyLink | undefined,
+    progress: ProgressTracker,
+    run: { count: number; submittedAt: number; ambiguous: boolean; signal: AbortSignal },
+  ): AsyncGenerator<ComfyuiProgress, Uint8Array[], undefined> {
+    const { count, signal } = run;
+    let link = first;
+    let reconnects = RECONNECTS;
+    /** When the job was last known unfinished: completion may precede a lost acknowledgement. */
+    let unfinishedAt = run.submittedAt;
+    let answeredAt = performance.now();
+    let pollAt = run.ambiguous ? 0 : answeredAt + recovery.statusPollMs;
+    for (;;) {
+      const now = performance.now();
+      if (now >= pollAt) {
+        pollAt = now + recovery.statusPollMs;
+        const read = await lease.status(count, signal).catch((error: unknown) => {
+          // This bounded outage wait stays below the worker's ownership-silence window.
+          const outage = performance.now() - answeredAt >= recovery.statusOutageMs;
+          const answered = error instanceof ComfyuiError && error.reason !== "unreachable";
+          if (signal.aborted || answered || outage) throw error;
+        });
+        if (read) {
+          answeredAt = performance.now();
+          if (read.state === "completed") {
+            yield* progress.sending();
+            return await lease.retrieve(read.outputs, unfinishedAt, signal);
+          }
+          unfinishedAt = now;
+          if (read.state === "running") yield* progress.started();
+          if (link === undefined && reconnects-- > 0) link = await connect().catch(() => undefined);
+        }
+      }
+      if (link === undefined) {
+        await sleep(recovery.statusPollMs, signal);
+        continue;
+      }
+      const frame = await link.next(recovery.statusPollMs);
+      if (frame === null) {
+        link.close();
+        link = undefined;
+        progress.disconnected();
+        pollAt = 0;
+      } else if (typeof frame === "string") {
+        const { events, end } = progress.read(frame);
+        yield* events;
+        if (end !== undefined) pollAt = 0;
+      }
+    }
+  }
+
+  /**
+   * One job: progress while ComfyUI works, then exactly `count` PNGs, or a
+   * ComfyuiError. The WebSocket opens before the prompt is submitted under a
+   * client-chosen id (the lease id on a private worker), so cleanup never
+   * depends on the submit answer; it opens while the lease is taken and the
+   * image uploaded. With `face`, a portrait padded to the batch's size, the
+   * private worker paints that face's mask instead; a worker that cannot ends
+   * the job without pictures.
+   */
+  async function* job(
+    input: GenerateInput,
+    turn: Turn,
+    face?: Uint8Array<ArrayBuffer>,
+  ): AsyncGenerator<ComfyuiEvent, void, undefined> {
+    const { count, workflow } = input;
+    const { signal } = turn;
+    // The routes refuse a blocked workflow already; the run boundary holds the rule too.
+    if (workflow.blocked.length > 0) throw new ComfyuiError("blocked");
+    const promptId = crypto.randomUUID();
+    /** Ends every socket of this job with it. */
+    const over = new AbortController();
+    let lease: Lease | undefined;
+    /** What a plain instance may hold: prompt ids, one of another name included, and whether the submit answered. */
+    let submitted: { host: ComfyHost; ids: string[]; answered: boolean } | undefined;
+    let completed = false;
+    // A run counts as pending until its cleanup is detached, so a stop waits for that cleanup too.
+    const ran = Promise.withResolvers<void>();
+    void detach(ran.promise);
+    try {
+      const host = hostAt(input.baseUrl);
+      const worker = yield* startedWorker(host, signal);
+      if (count > Math.min(CREATOR_ART.count, worker?.limits.max_images ?? CREATOR_ART.count))
+        throw new ComfyuiError("not_ready");
+      let painting = await paintingFor(host, worker, input, turn, face !== undefined);
+      if (worker) {
+        lease = createLease(host, promptId, worker, { executionSeconds, recovery, cleanup });
+        const allowed = new Set(worker.allowed_nodes);
+        const graph = privateGraph(painting.graph("readiness"), promptId);
+        if (Object.values(graph).some((node) => !allowed.has(node.class_type)))
+          throw new ComfyuiError("not_ready");
+      }
+      const referenceGraph = painting.image !== undefined;
+      if (face) {
+        // Detection has no plain or text mode; without its dependencies it is skipped before
+        // admission. The worker charges uploads to the shared max_payload_bytes budget.
+        if (!worker || !turn.meta || !referenceGraph) return;
+        if (!canDetectFace(await turn.meta, worker.allowed_nodes)) return;
+        if (face.byteLength > worker.limits.max_payload_bytes) return;
+        const graph = (image: string) => faceMaskGraph(image, promptId);
+        painting = { graph, output: MASK_OUTPUT, image: face };
+      }
+      if (lease && (painting.image?.byteLength ?? 0) > lease.maxImageBytes) {
+        if (face) return;
+        throw new ComfyuiError("oversized");
+      }
+
+      const clientId = crypto.randomUUID();
+      const connected = AbortSignal.any([signal, over.signal]);
+      const connect = () => openLink(() => host.socket(clientId), connected, lease === undefined);
+      const linked = connect().then(
+        (link) => ({ link }),
+        (error: unknown) => ({ link: undefined, error }),
+      );
+      let image = "";
+      if (lease) {
+        await turn.released;
+        yield* lease.admit(signal);
+        if (painting.image) image = await lease.upload(painting.image, signal);
+      }
+      const graph = lease ? privateGraph(painting.graph(image), promptId) : painting.graph(image);
+      const body = JSON.stringify({ prompt: graph, client_id: clientId, prompt_id: promptId });
+      if (worker && utf8Bytes(body) > worker.limits.max_payload_bytes)
+        throw new ComfyuiError("oversized");
+      const opened = await linked;
+      signal.throwIfAborted();
+      if (!lease && !opened.link) throw opened.error;
+
+      submitted = { host, ids: [promptId], answered: false };
+      const submittedAt = performance.now();
+      const bounded = lease ? within(signal, recovery.acknowledgementMs) : signal;
+      let ambiguous = false;
+      try {
+        const response = await host.call("/prompt", bounded, { method: "POST", body });
+        // The status settles it: a body lost after it does not unsay that the prompt was taken.
+        submitted.answered = !isTransient(response.status);
+        const acknowledged = await answer(response, submitSchema, bounded, {
+          failures: { 400: "rejected" },
+        });
+        if (acknowledged.prompt_id !== promptId) {
+          submitted.ids.push(acknowledged.prompt_id);
+          throw new ComfyuiError("invalid_response");
+        }
+        if (Object.keys(acknowledged.node_errors ?? {}).length > 0)
+          throw new ComfyuiError("rejected");
+      } catch (error) {
+        const definitive = error instanceof ComfyuiError && !error.transient;
+        if (!lease || signal.aborted || definitive) throw error;
+        // The original POST may still be admitted. Its existing lease is read, never POSTed again.
+        ambiguous = true;
+      }
+
+      const progress = trackProgress({ promptId, graph, output: painting.output, count });
+      yield progress.queued;
+      let pngs: Uint8Array[];
+      if (lease) {
+        const run = { count, submittedAt, signal, ambiguous };
+        pngs = yield* leasedPictures(lease, connect, opened.link, progress, run);
+      } else {
+        const run = { promptId, output: painting.output, count };
+        pngs = yield* nativePictures(opened.link as ComfyLink, progress, run);
+      }
+      signal.throwIfAborted();
+      completed = true;
+      yield { type: "images", pngs, referenceGraph };
+    } catch (error) {
+      completed = false;
+      throw failure(error, signal);
+    } finally {
+      over.abort();
+      // Cleanup holds ids and flags only, never the prompt or the batch.
+      if (lease?.mayExist) {
+        turn.released = detach(release(lease.release));
+      } else if (submitted) {
+        const { host, ids, answered } = submitted;
+        const ended = { answered, completed: completed && !signal.aborted };
+        // No later job waits for a plain instance's cleanup, which can take long.
+        void detach(
+          (async () => {
+            for (const id of ids) await retire(host, id, ended);
+          })(),
+        );
+      }
+      ran.resolve();
+    }
+  }
+
+  /**
+   * The Subject's face cropped from the stored portrait, when scene detection
+   * is on and the private worker finds one; undefined keeps the classic crop.
+   * Only waits say so: detection's picture and progress never enter the scene stream.
+   */
+  async function* detectedFace(
+    input: GenerateInput,
+    turn: Turn,
+  ): AsyncGenerator<ComfyuiEvent, Uint8Array<ArrayBuffer> | undefined, undefined> {
+    const { workflow, subjectPortrait: portrait } = input;
+    if (
+      deps.sceneReference !== "sam3" ||
+      input.surface !== "scene" ||
+      input.count !== 1 ||
+      portrait === undefined ||
+      input.reference === undefined ||
+      workflow.reference === undefined ||
+      workflow.family !== "h3"
+    )
+      return undefined;
+    if (turn.signal.aborted) throw failure(turn.signal.reason, turn.signal);
+    const frame = await detectionPortrait(portrait);
+    if (frame === undefined) return undefined;
+    let mask: Uint8Array | undefined;
+    for await (const event of job(input, turn, frame.png)) {
+      if (event.type === "images") mask = event.pngs[0];
+      else if (["starting", "busy", "loading"].includes(event.phase)) yield event;
+    }
+    return mask && faceReference(portrait, frame, mask);
+  }
 
   /**
    * One batch: progress while ComfyUI works, then exactly `count` PNGs, or a
@@ -747,580 +617,21 @@ export function createComfyui(deps: ComfyuiDeps) {
    * next picture busy. A stop between two runs submits no further job.
    */
   async function* generate(input: GenerateInput): AsyncGenerator<ComfyuiEvent, void, undefined> {
-    if (
-      deps.sceneReference === "sam3" &&
-      input.surface === "scene" &&
-      input.count === 1 &&
-      input.subjectPortrait !== undefined &&
-      input.reference !== undefined &&
-      input.workflow.reference !== undefined &&
-      input.workflow.family === "h3"
-    ) {
-      const signal = AbortSignal.any([input.signal, stopping]);
-      if (signal.aborted) throw failure(signal.reason, signal);
-      const frame = await detectionPortrait(input.subjectPortrait);
-      if (frame !== undefined) {
-        let released: Promise<void> | undefined;
-        let mask: Uint8Array | undefined;
-        // Consume detection privately. Its image and output progress never enter the scene stream.
-        for await (const event of job(
-          input,
-          (cleanup) => {
-            released = cleanup;
-          },
-          frame.png,
-        )) {
-          if (event.type === "images") mask = event.pngs[0];
-          else if (
-            event.phase === "starting" ||
-            event.phase === "busy" ||
-            event.phase === "loading"
-          )
-            yield event;
-        }
-        await released;
-        if (signal.aborted) throw failure(signal.reason, signal);
-        if (mask !== undefined) {
-          const crop = await faceReference(input.subjectPortrait, frame, mask);
-          if (crop !== undefined) {
-            yield* job({ ...input, reference: crop });
-            return;
-          }
-        }
-      }
-    }
-    if (!input.workflow.single || input.count === 1) {
-      yield* job(input);
-      return;
-    }
     const signal = AbortSignal.any([input.signal, stopping]);
+    const turn: Turn = { signal };
+    const face = yield* detectedFace(input, turn);
+    const batch = face === undefined ? input : { ...input, reference: face };
+    if (!input.workflow.single || input.count === 1) return yield* job(batch, turn);
     let size = 0;
     for (let index = 0; index < input.count; index++) {
       if (signal.aborted) throw failure(signal.reason, signal);
       const picture = { number: index + 1, of: input.count };
-      let released: Promise<void> | undefined;
-      for await (const event of job(
-        { ...input, count: 1, seed: (input.seed + index) % 2 ** 32 },
-        (cleanup) => {
-          released = cleanup;
-        },
-      )) {
-        if (event.type === "progress") {
-          yield { ...event, picture };
-          continue;
-        }
-        size += event.pngs.reduce((total, png) => total + png.byteLength, 0);
-        if (size > MAX_BATCH_BYTES) throw new ComfyuiError("oversized");
-        yield event;
+      const seed = (input.seed + index) % 2 ** 32;
+      for await (const event of job({ ...batch, count: 1, seed }, turn)) {
+        if (event.type === "images") for (const png of event.pngs) size += png.byteLength;
+        if (size > CREATOR_ART.batchBytes) throw new ComfyuiError("oversized");
+        yield event.type === "progress" ? { ...event, picture } : event;
       }
-      // Only a following picture needs the slot. The final release stays tracked by settled().
-      if (index + 1 < input.count) await released;
-    }
-  }
-
-  /**
-   * One job: progress while ComfyUI works, then exactly `count` PNGs, or a
-   * ComfyuiError. The WebSocket opens before the prompt is submitted under a
-   * client-chosen id (the lease id on a private worker), so cleanup never
-   * depends on the submit answer. With a reference image, the private worker
-   * runs the workflow's reference graph on it, uploaded under the lease.
-   * `released` receives the lease release of a private worker's job when one
-   * is started; a plain instance's cleanup is not handed out, since no later
-   * job waits for it.
-   */
-  async function* job(
-    input: GenerateInput,
-    released?: (cleanup: Promise<void>) => void,
-    detectFaceIn?: Uint8Array<ArrayBuffer>,
-  ): AsyncGenerator<ComfyuiEvent, void, undefined> {
-    const { baseUrl } = input;
-    const signal = AbortSignal.any([input.signal, stopping]);
-    const { workflow } = input;
-    // The routes refuse a blocked workflow already; the run boundary holds the rule too.
-    if (workflow.blocked.length > 0) throw new ComfyuiError("blocked");
-    /** The save node of the graph that runs, and whether it is the reference graph. */
-    let output = workflow.output;
-    let referenceGraph = false;
-    const promptId = crypto.randomUUID();
-    const clientId = crypto.randomUUID();
-    let mode: "private" | "plain" | undefined;
-    let leaseMayExist = false;
-    /** Prompt identities to remove from a plain instance, including a mismatched acknowledgement. */
-    const submitted: string[] = [];
-    /** The submit answered definitively; an ambiguous outcome may still queue the prompt later. */
-    let answered = false;
-    let completed = false;
-    let socket: ComfySocket | undefined;
-    // A run counts as pending until its cleanup is detached, so a stop waits for that cleanup too.
-    const { promise: running, resolve: ran } = Promise.withResolvers<void>();
-    pending.add(running);
-    try {
-      const values = {
-        prompt: input.prompt,
-        seed: input.seed,
-        count: input.count,
-      };
-      let graph = fillWorkflow(workflow.graph, {
-        ...values,
-        ...sized(workflow, input.surface),
-      });
-      const privacy = yield* startedHandshake(baseUrl, signal);
-      mode = privacy.mode;
-      const recoverable = privacy.mode === "private";
-      if (
-        input.count > Math.min(CREATOR_ART.count, privacy.limits?.max_images ?? CREATOR_ART.count)
-      )
-        throw new ComfyuiError("not_ready");
-      // The reference graph runs only on the private worker; a plain ComfyUI never receives the image.
-      const reference =
-        mode === "private" && input.reference !== undefined
-          ? await usableReference(
-              baseUrl,
-              input.workflow,
-              signal,
-              privacy.allowed_nodes,
-              detectFaceIn !== undefined,
-            )
-          : undefined;
-      // Detection has no plain or text mode. Skip before admission on a missing dependency.
-      // The worker charges in-flight upload chunks to the shared max_payload_bytes budget.
-      if (
-        detectFaceIn !== undefined &&
-        (reference === undefined ||
-          detectFaceIn.byteLength >
-            Math.min(
-              CREATOR_ART.imageBytes,
-              privacy.limits?.max_image_bytes ?? 0,
-              privacy.limits?.max_payload_bytes ?? 0,
-            ))
-      )
-        return;
-      const candidate = privateGraph(reference?.graph ?? graph, recoverable ? promptId : undefined);
-      if (
-        privacy.allowed_nodes !== undefined &&
-        Object.values(candidate).some((node) => !privacy.allowed_nodes?.includes(node.class_type))
-      )
-        throw new ComfyuiError("not_ready");
-      if (mode === "private") {
-        const admission = AbortSignal.any([
-          signal,
-          AbortSignal.timeout(recoveryTiming.admissionMs),
-        ]);
-        let waiting = false;
-        let attempt: AbortSignal | undefined;
-        /** The waiting-list place last said; undefined when the worker does not say it. */
-        let position: number | undefined;
-        try {
-          for (;;) {
-            admission.throwIfAborted();
-            attempt = AbortSignal.any([
-              admission,
-              AbortSignal.timeout(recoveryTiming.acknowledgementMs),
-            ]);
-            // An unanswered POST might have created a lease. Only definite busy permits another POST.
-            leaseMayExist = true;
-            const response = await call(baseUrl, `/atelier/v1/jobs/${promptId}`, attempt, {
-              method: "POST",
-              body: { previews: false, imageOutputs: true, executionTimeoutSeconds },
-            });
-            if (response.status === 409) leaseMayExist = false;
-            if (response.status === 429) {
-              const retryAfter = response.headers.get("Retry-After");
-              const busy = z
-                .strictObject({ error: z.literal("worker_busy") })
-                .safeParse(await readJson(response, MAX_SMALL_BYTES, attempt));
-              if (!busy.success) throw new ComfyuiError("not_ready");
-              leaseMayExist = false;
-              attempt = undefined;
-              const place = queuePosition(response.headers.get("Atelier-Queue-Position"));
-              if (!waiting || place !== position)
-                yield {
-                  type: "progress",
-                  phase: "busy",
-                  value: 0,
-                  max: 1,
-                  ...(place === undefined ? {} : { position: place }),
-                };
-              waiting = true;
-              position = place;
-              // Numeric seconds only; malformed/date values use one second, all waits are bounded.
-              const seconds =
-                retryAfter !== null && /^\d+(\.\d+)?$/.test(retryAfter.trim())
-                  ? Number(retryAfter)
-                  : 1;
-              const minWait = recoveryTiming.admissionRetryMinMs ?? 100;
-              await sleep(Math.max(minWait, Math.min(5_000, seconds * 1_000)), admission);
-              continue;
-            }
-            const lease = leaseSchema.safeParse(
-              await readJson(await ok(response), MAX_SMALL_BYTES, attempt),
-            );
-            if (!lease.success) throw new ComfyuiError("not_ready");
-            break;
-          }
-        } catch (error) {
-          // A previous busy reply says nothing about a new POST whose answer never arrived.
-          if (!signal.aborted && (admission.aborted || attempt?.aborted))
-            throw new ComfyuiError("not_ready", waiting && !attempt ? "comfyui_busy" : "timeout");
-          throw error;
-        }
-      }
-      if (detectFaceIn !== undefined) {
-        graph = faceMaskGraph(await upload(baseUrl, promptId, detectFaceIn, signal), promptId);
-        output = MASK_OUTPUT;
-      } else if (reference !== undefined && input.reference !== undefined) {
-        if (
-          input.reference.byteLength >
-          Math.min(
-            CREATOR_ART.imageBytes,
-            privacy.limits?.max_image_bytes ?? CREATOR_ART.imageBytes,
-          )
-        )
-          throw new ComfyuiError("oversized");
-        const referenceImage = await upload(baseUrl, promptId, input.reference, signal);
-        graph = privateGraph(
-          fillWorkflow(reference.graph, {
-            ...values,
-            prompt: input.referencePrompt ?? input.prompt,
-            ...sized(reference, input.surface),
-            referenceImage,
-          }),
-        );
-        output = reference.output;
-        referenceGraph = true;
-      }
-      if (recoverable) graph = privateGraph(graph, promptId);
-      const submission = { prompt: graph, client_id: clientId, prompt_id: promptId };
-      if (
-        privacy.limits?.max_payload_bytes !== undefined &&
-        utf8Bytes(JSON.stringify(submission)) > privacy.limits.max_payload_bytes
-      )
-        throw new ComfyuiError("oversized");
-
-      const ws = new URL(`${normalizedBase(baseUrl).href}/ws`);
-      ws.protocol = ws.protocol === "https:" ? "wss:" : "ws:";
-      ws.searchParams.set("clientId", clientId);
-      let next: ReturnType<typeof socketEvents> | undefined;
-      const connect = async () => {
-        signal.throwIfAborted();
-        socket?.close();
-        next = undefined;
-        try {
-          socket = openSocket(ws.href, { headers: authorization, ...tls });
-          next = socketEvents(socket, signal, recoverable);
-          if ((await next(STATUS_TIMEOUT_MS)).kind !== "open") throw new ComfyuiError("socket");
-          socket.send?.(
-            JSON.stringify({ type: "feature_flags", data: { supports_preview_metadata: true } }),
-          );
-        } catch (error) {
-          socket?.close();
-          next = undefined;
-          throw error;
-        }
-      };
-      try {
-        await connect();
-      } catch (error) {
-        if (!recoverable || signal.aborted) throw error;
-      }
-
-      submitted.push(promptId);
-      // Completion may precede a lost acknowledgement. Never assume a fresh TTL on first observation.
-      let earliestCompletion = performance.now();
-      let ambiguous = false;
-      const acknowledgement = recoverable
-        ? AbortSignal.any([signal, AbortSignal.timeout(recoveryTiming.acknowledgementMs)])
-        : signal;
-      let transientStatus = false;
-      try {
-        const response = await call(baseUrl, "/prompt", acknowledgement, {
-          method: "POST",
-          body: submission,
-        });
-        transientStatus = isTransientStatus(response.status);
-        answered = !transientStatus;
-        // Definitive rejections and malformed acknowledgements never enter recovery.
-        if (response.status === 400) {
-          await discard(response);
-          throw new ComfyuiError("rejected");
-        }
-        await ok(response);
-        const answer = submitSchema.safeParse(
-          await readJson(response, MAX_SMALL_BYTES, acknowledgement),
-        );
-        if (!answer.success) throw new ComfyuiError("invalid_response");
-        if (answer.data.prompt_id !== promptId) {
-          submitted.push(answer.data.prompt_id);
-          throw new ComfyuiError("invalid_response");
-        }
-        if (Object.keys(answer.data.node_errors ?? {}).length > 0) {
-          throw new ComfyuiError("rejected");
-        }
-      } catch (error) {
-        if (!recoverable || signal.aborted || (error instanceof ComfyuiError && !transientStatus))
-          throw error;
-        // The original POST may still be admitted. Poll its existing lease, never POST again.
-        ambiguous = true;
-      }
-      yield { type: "progress", phase: "queued", value: 0, max: 1 };
-
-      const pngs: Uint8Array[] = [];
-      let size = 0;
-      let node: string | undefined;
-      const progressValues = new Map<string, number>();
-      /** Starts as the queued word said above, so a status read does not repeat it. */
-      let lastProgress: Extract<ComfyuiEvent, { type: "progress" }> | undefined = {
-        type: "progress",
-        phase: "queued",
-        value: 0,
-        max: 1,
-      };
-      const report = (
-        phase: Extract<ComfyuiEvent, { type: "progress" }>["phase"],
-        value: number,
-        max: number,
-      ) => {
-        if (
-          lastProgress?.phase === phase &&
-          lastProgress.value === value &&
-          lastProgress.max === max
-        )
-          return undefined;
-        lastProgress = { type: "progress", phase, value, max };
-        return lastProgress;
-      };
-      const phaseFor = (id: string) => {
-        const classType = graph[id]?.class_type;
-        if (classType === undefined) return undefined;
-        return id === output
-          ? ("sending" as const)
-          : classType.includes("VAEDecode")
-            ? ("decoding" as const)
-            : classType.includes("Sampler")
-              ? ("running" as const)
-              : ("loading" as const);
-      };
-      const progress = (id: string, value: number, max: number): ComfyuiEvent | undefined => {
-        const phase = phaseFor(id);
-        const key = `${id}:${max}`;
-        if (
-          phase === undefined ||
-          max <= 0 ||
-          value > max ||
-          value <= (progressValues.get(key) ?? -1)
-        )
-          return undefined;
-        // A node that only hands the picture on once sampling began, such as a resize before the save, is not ComfyUI getting ready again.
-        if (
-          phase === "loading" &&
-          lastProgress !== undefined &&
-          lastProgress.phase !== "queued" &&
-          lastProgress.phase !== "loading"
-        )
-          return undefined;
-        progressValues.set(key, value);
-        return report(phase, value, max);
-      };
-      /** The prompt left the queue: ComfyUI loads what the sampler needs before its first step. */
-      let started = false;
-      let reconnects = 0;
-      let lastStatus = performance.now();
-      let reconcile = ambiguous;
-      /** When a status read last answered; unreachable reads fail the run once they outlast `statusOutageMs`. */
-      let lastAnswered = performance.now();
-      let terminal = false;
-      for (;;) {
-        signal.throwIfAborted();
-        if (
-          recoverable &&
-          (reconcile || performance.now() - lastStatus >= recoveryTiming.statusPollMs)
-        ) {
-          reconcile = false;
-          lastStatus = performance.now();
-          let status: z.infer<typeof jobStatusSchema>;
-          try {
-            status = await jobStatus(baseUrl, promptId, signal);
-            lastAnswered = performance.now();
-          } catch (error) {
-            // This bounded outage wait stays below the worker's ownership-silence window.
-            if (
-              signal.aborted ||
-              (error instanceof ComfyuiError && error.reason !== "unreachable") ||
-              performance.now() - lastAnswered >= recoveryTiming.statusOutageMs
-            )
-              throw error;
-            await sleep(recoveryTiming.statusPollMs, signal);
-            continue;
-          }
-          if (status.state === "completed") {
-            if (
-              status.outputs.length !== input.count ||
-              status.outputs.some(
-                (image) =>
-                  image.bytes > (privacy.limits?.max_image_bytes ?? CREATOR_ART.imageBytes),
-              ) ||
-              new Set(status.outputs.map((image) => image.id)).size !== input.count ||
-              status.outputs.reduce((total, image) => total + image.bytes, 0) > MAX_BATCH_BYTES
-            )
-              throw new ComfyuiError("invalid_output");
-            const sending = progress(output, 0, input.count);
-            if (sending !== undefined) yield sending;
-            pngs.push(
-              ...(await retrieve(
-                baseUrl,
-                promptId,
-                status.outputs,
-                signal,
-                earliestCompletion,
-                privacy.limits,
-              )),
-            );
-            break;
-          }
-          earliestCompletion = lastStatus;
-          // The socket may be gone or unregistered after a reconnect; the lease's state still moves progress.
-          if (status.state === "queued" && !started) {
-            const queued = report("queued", 0, 1);
-            if (queued !== undefined) yield queued;
-          } else if (status.state === "running" && !started) {
-            started = true;
-            // Never behind the socket's own word, should it have sent steps first.
-            if (lastProgress?.phase === "queued") {
-              const loading = report("loading", 0, 1);
-              if (loading !== undefined) yield loading;
-            }
-          }
-          if (next === undefined && reconnects < 3) {
-            reconnects++;
-            try {
-              await connect();
-            } catch (error) {
-              if (signal.aborted) throw error;
-            }
-          }
-        }
-        let event: SocketEvent;
-        if (next === undefined) {
-          await sleep(recoveryTiming.statusPollMs, signal);
-          event = { kind: "tick" };
-        } else event = await next(recoverable ? recoveryTiming.statusPollMs : undefined);
-        if (event.kind === "tick") continue;
-        if (event.kind === "closed") {
-          if (!recoverable) throw new ComfyuiError("socket");
-          socket?.close();
-          next = undefined;
-          node = undefined;
-          reconcile = true;
-          continue;
-        }
-        if (event.kind === "binary") {
-          // The memory sink's lease outputs are authoritative. Previews never become final images.
-          if (recoverable) continue;
-          if (node !== output) continue;
-          const png = framedPng(event.bytes, promptId, output);
-          if (png === undefined) continue;
-          size += png.byteLength;
-          if (png.byteLength > CREATOR_ART.imageBytes || size > MAX_BATCH_BYTES) {
-            throw new ComfyuiError("oversized");
-          }
-          if (pngs.length === input.count || !(await portraitShaped(png))) {
-            throw new ComfyuiError("invalid_output");
-          }
-          pngs.push(png);
-          continue;
-        }
-        if (event.kind !== "text") continue;
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(event.text);
-        } catch {
-          continue;
-        }
-        const snapshot = progressStateSchema.safeParse(parsed);
-        if (snapshot.success) {
-          if (snapshot.data.data.prompt_id !== promptId) continue;
-          for (const [id, state] of Object.entries(snapshot.data.data.nodes)) {
-            if (
-              state.prompt_id !== promptId ||
-              state.node_id !== id ||
-              (state.state !== "running" && state.state !== "finished")
-            )
-              continue;
-            // Public progress uses integers; native progress may use fractional units.
-            const integral = Number.isSafeInteger(state.value) && Number.isSafeInteger(state.max);
-            const event = progress(
-              id,
-              integral ? state.value : Math.floor((state.value / state.max) * 1_000),
-              integral ? state.max : 1_000,
-            );
-            if (event !== undefined) yield event;
-          }
-          continue;
-        }
-        const message = messageSchema.safeParse(parsed);
-        if (!message.success || message.data.data.prompt_id !== promptId) continue;
-        const { type, data } = message.data;
-        const executionFailed = type === "execution_error" || type === "execution_interrupted";
-        if (
-          executionFailed ||
-          type === "execution_success" ||
-          (type === "executing" && data.node === null)
-        ) {
-          if (recoverable) {
-            if (!terminal) {
-              terminal = true;
-              reconcile = true;
-            }
-            continue;
-          }
-          if (executionFailed) throw new ComfyuiError("execution");
-          break;
-        }
-        if (!started && (type === "execution_start" || type === "executing")) {
-          started = true;
-          const loading = report("loading", 0, 1);
-          if (loading !== undefined) yield loading;
-        }
-        if (type === "progress" && data.value !== undefined && data.max !== undefined) {
-          const progressNode = data.node ?? node;
-          if (data.node !== undefined && node !== undefined && data.node !== node) continue;
-          if (progressNode === undefined) continue;
-          const event = progress(progressNode, data.value, data.max);
-          if (event !== undefined) yield event;
-        } else if (type === "executing" && typeof data.node === "string") {
-          if (node === data.node) continue;
-          node = data.node;
-          const phase = phaseFor(node);
-          if (phase === "sending" || phase === "decoding") {
-            const event = progress(node, 0, input.count);
-            if (event !== undefined) yield event;
-          }
-        }
-      }
-      signal.throwIfAborted();
-      if (pngs.length !== input.count) throw new ComfyuiError("invalid_output");
-      completed = true;
-      yield { type: "images", pngs, referenceGraph };
-    } catch (error) {
-      completed = false;
-      throw failure(error, signal);
-    } finally {
-      socket?.close();
-      // Cleanup holds ids and flags only, never the prompt or the batch.
-      if (mode === "private" && leaseMayExist) {
-        // Started apart from the optional call, which would skip its argument without a caller.
-        const releasing = detach(() => release(baseUrl, promptId));
-        released?.(releasing);
-      } else if (submitted.length > 0) {
-        const ids = [...submitted];
-        const normalCompletion = completed && !signal.aborted;
-        // No later job waits for a plain instance's cleanup, which can take long.
-        void detach(async () => {
-          for (const id of ids) await clean(baseUrl, id, answered, normalCompletion);
-        });
-      }
-      pending.delete(running);
-      ran();
     }
   }
 

@@ -1,7 +1,6 @@
 import type { ArtStreamEvent, CallAccounting, SceneRequest } from "@ephemera/core";
 import { api } from "../api.ts";
-import { artEvents } from "../creator/stream.ts";
-import { refusedBeforeCall } from "../model-call.ts";
+import { answered, artEvents } from "../creator/stream.ts";
 
 /**
  * Pictures the chat's current moment (PRINCIPLES.md 1): the scene source goes
@@ -13,16 +12,16 @@ export async function streamScene(
   signal: AbortSignal,
   onAccounting?: (accounting: CallAccounting) => void,
 ): Promise<AsyncGenerator<ArtStreamEvent>> {
-  const response = await api.scene.$post({ json: request }, { init: { signal } });
-  refusedBeforeCall(response.status, onAccounting);
-  const events = await artEvents(response);
+  const call = api.scene.$post({ json: request }, { init: { signal } });
+  const events = artEvents(await answered(call, onAccounting));
   return (async function* () {
     for await (const event of events) {
-      if ("accounting" in event && event.accounting !== undefined) {
-        onAccounting?.(event.accounting);
-        const { accounting: _accounting, ...content } = event;
+      if (!("accounting" in event)) yield event;
+      else {
+        const { accounting, ...content } = event;
+        if (accounting !== undefined) onAccounting?.(accounting);
         yield content;
-      } else yield event;
+      }
     }
   })();
 }

@@ -1,12 +1,8 @@
 import { CREATOR_ART } from "@ephemera/core";
 import { describe, expect, it, vi } from "vitest";
 import type { UpstreamFetch } from "../src/catalog.ts";
-import {
-  type CleanupTiming,
-  createComfyui,
-  type GenerateInput,
-  type RecoveryTiming,
-} from "../src/comfyui/client.ts";
+import { createComfyui, type GenerateInput } from "../src/comfyui/client.ts";
+import type { CleanupTiming, RecoveryTiming } from "../src/comfyui/timing.ts";
 import { createLogger } from "../src/log.ts";
 import { type FakeComfyuiOptions, fakeComfyui, fakePng } from "./fake-comfyui.ts";
 import { serverRun } from "./test-workflows.ts";
@@ -205,6 +201,10 @@ describe("current private admission and independent inventory reads", () => {
     try {
       await vi.waitFor(() => expect(releases).toBe(1));
       expect(received).toHaveBeenCalledOnce();
+      // The next picture is prepared meanwhile, up to its lease.
+      await vi.waitFor(() =>
+        expect(fake.state.requests.filter(({ url }) => url.endsWith("/privacy"))).toHaveLength(2),
+      );
       expect(fake.state.requests.filter(({ url, method }) => jobPost(url, method))).toHaveLength(1);
       first.resolve();
       await complete;
@@ -217,6 +217,25 @@ describe("current private admission and independent inventory reads", () => {
       await client.settled();
     }
     expect(fake.state.released).toHaveLength(2);
+    expect(fake.clean()).toBe(true);
+  });
+
+  it("opens the socket while the lease is asked for, and closes it when none is given", async () => {
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const { client, fake } = setup({ mode: "private" }, (fetch) => async (input, init) => {
+      if (!jobPost(String(input), init?.method ?? "GET")) return fetch(input, init);
+      asked.resolve();
+      await answer.promise;
+      return Response.json({ error: "duplicate" }, { status: 409 });
+    });
+    const run = collect(client);
+    await asked.promise;
+    await vi.waitFor(() => expect(fake.state.sockets).toHaveLength(1));
+    answer.resolve();
+    await expect(run).rejects.toMatchObject({ reason: "unreachable" });
+    expect(fake.state.sockets[0]?.socket.closed).toBe(true);
+    expect(fake.state.prompts.size).toBe(0);
     expect(fake.clean()).toBe(true);
   });
 
