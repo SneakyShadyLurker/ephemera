@@ -381,11 +381,12 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    first greeting too. Nothing is asked with cast updates off or without a
    usable cast model.
    **Openings.** An opening is the keeper's answer to one greeting over the
-   sheet, stored with it by the greeting's place on the card and found by its
-   key: sha256 of the greeting, the lorebook entries it brings in within the
-   books' own budgets, and the keeper's instructions (`openingKeyInput`).
-   Writing a sheet empties them, a reading made over an earlier revision is
-   not kept, and a sheet job that ends after the changed card was read leaves
+   sheet, stored with it, one per greeting on the card wherever it stands
+   there, and found by its key: sha256 of the greeting, the lorebook entries
+   it brings in with the books' token budgets, and the keeper's instructions
+   (`openingKeyInput`). Writing a sheet empties them. A reading made over an
+   earlier revision, greeting or lore answers its caller and is not kept
+   (`keepOpening`), and a sheet job that ends after the changed card was read leaves
    the newer sheet in place. A seed that names a greeting gets it
    while its one turn is that greeting with the two names filled and nothing
    else (`showsGreeting`) and the chat holds the stored, current sheet at its
@@ -394,9 +395,10 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    sheet's does. The job reads the stored card, sheet and lorebooks alone,
    with the player as `{{user}}` and no persona, and never the request's
    register or turns. A greeting with another macro has no opening
-   (`cardGreeting`), since each chat fills it with a text of its own. When a
-   reply ends before a slow sheet arrives, that chat's keeper reads the
-   greeting with the reply, as it does any gap. `openingFor` fills the persona's name in, evidence
+   (`cardGreeting`), since each chat fills it with a text of its own. A card's
+   greeting is seeded even when a message was sent before the sheet arrived,
+   while that reply is still being written. When the reply ends first, that
+   chat's keeper reads the greeting with it, as it does any gap. `openingFor` fills the persona's name in, evidence
    included, so the browser applies it like any keeper answer. Any other
    seed, one after an owner's correction included, is a keeper call of its
    chat and is never stored.

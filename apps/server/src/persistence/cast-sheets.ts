@@ -55,16 +55,20 @@ export function createCastSheetStore(db: Db): CastSheetStore {
         .get();
     },
 
-    // By key alone: a greeting moved to another place on the card is still that greeting.
     opening: (characterId, key) =>
       Object.values(openingsOf(characterId)?.openings ?? {}).find((item) => item.key === key)
         ?.changes ?? null,
 
-    putOpening(characterId, revision, { at, key }, input) {
-      const changes = castChangesSchema.parse(input);
+    putOpening(characterId, revision, { greeting, key, changes }, onCard) {
+      const opening = { key, changes: castChangesSchema.parse(changes) };
       const row = openingsOf(characterId);
-      if (row === undefined || row.revision !== revision) return false;
-      const openings = { ...row.openings, [at]: { key, changes } };
+      if (row === undefined || row.revision !== revision || !onCard.includes(greeting))
+        return false;
+      const openings = Object.fromEntries(
+        Object.entries({ ...row.openings, [greeting]: opening }).filter(([of]) =>
+          onCard.includes(of),
+        ),
+      );
       db.update(castSheets)
         .set({ openings })
         .where(and(eq(castSheets.characterId, characterId), eq(castSheets.revision, revision)))

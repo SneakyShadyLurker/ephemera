@@ -1114,6 +1114,64 @@ describe("how a card's greeting opens", () => {
     expect(made.calls()).toBe(1);
   });
 
+  it("stays with a greeting that changes places on the card", async () => {
+    const { stores, characterId, seed, seeds } = await opened();
+    await seed();
+    stores.characters.update(
+      characterId,
+      { firstMessage: ALTERNATE, alternateGreetings: [GREETING] },
+      0,
+    );
+    await seed({ turns: [{ role: "assistant", content: shown(ALTERNATE) }] });
+    expect(seeds()).toBe(2);
+    await seed({ greeting: { at: 1, sheetRevision: 0 } });
+    await seed({ turns: [{ role: "assistant", content: shown(ALTERNATE) }] });
+    expect(seeds()).toBe(2);
+  });
+
+  const entry = { keys: ["bar"], enabled: true, insertionOrder: 1, useRegex: false };
+  const lorebook = { ...blankLorebook(), entries: [{ ...entry, content: "Tove runs the bar." }] };
+  it.each([
+    ["text", { firstMessage: ALTERNATE }, ALTERNATE],
+    ["lore", { lorebook }, GREETING],
+  ])("is never replaced by a slower reading of the %s it had before", async (_, patch, now) => {
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    // The second call, the first greeting's, is held until the edited one was read.
+    const made = setup([answer(FAKE_SHEET_ANSWER), read(), read()], {
+      before: () => (calls++ === 1 ? gate.promise : Promise.resolve()),
+    });
+    const { app, stores } = made;
+    const characterId = stores.characters.create({ ...card, firstMessage: GREETING });
+    const { sheet } = castSheetResponseSchema.parse(
+      await (await postSheet(app, characterId, { opening: true })).json(),
+    );
+    await until(() => made.calls() === 2);
+    stores.characters.update(characterId, patch, 0);
+    const seed = async () =>
+      castUpdateResponseSchema.parse(
+        await (
+          await postUpdate(
+            app,
+            update(characterId, {
+              mode: "seed",
+              greeting: { at: 0, sheetRevision: 0 },
+              sheetFingerprint: sheet?.fingerprint,
+              turns: [{ role: "assistant", content: shown(now) }],
+            }),
+          )
+        ).json(),
+      );
+    await seed();
+    const ended = () =>
+      made.lines.filter((line) => JSON.parse(line).event === "cast.update").length;
+    expect(ended()).toBe(1);
+    gate.resolve();
+    await until(() => ended() === 2);
+    await seed();
+    expect(made.calls()).toBe(3);
+  });
+
   it("outlasts a slower reading of the card as it was", async () => {
     const gate = Promise.withResolvers<void>();
     let calls = 0;

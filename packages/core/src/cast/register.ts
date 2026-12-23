@@ -472,8 +472,8 @@ export const castSheetEntrySchema = castEntrySchema.omit({
 });
 export type CastSheetEntry = z.infer<typeof castSheetEntrySchema>;
 
-/** A text that only says a field is not known, as models write one they should leave out. */
-const NOT_KNOWN = /\b(?:unknown|unclear|not known)\b/i;
+/** A text that opens by saying the field is not known, as models write one they should leave out. */
+const NOT_KNOWN = /^(?:\w+ )?(?:unknown|unclear|not known)\s*(?:[.,;:(].*)?$/i;
 
 /**
  * What the player knows as a sheet answer writes it: by anchor field, `true`

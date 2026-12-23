@@ -2428,6 +2428,56 @@ describe("cast sheet", () => {
     expect(chat.keeper[1]?.request.sheetFingerprint).toBe(FINGERPRINT);
   });
 
+  it("landing while the first reply streams still seeds the card's greeting, and the reply is read over it", async () => {
+    const streamed = deferred<void>();
+    const chat = castChat(undefined, () =>
+      (async function* () {
+        yield { text: "reply" };
+        await streamed.promise;
+      })(),
+    );
+    chat.state().setGreetings(["Hello"]);
+    const sending = chat.say("Hi");
+    await tick();
+    expect(chat.keeper).toHaveLength(0);
+    await chat.sheet([SHEET_ENTRY]);
+    expect(chat.keeper).toHaveLength(1);
+    expect(chat.keeper[0]?.request).toMatchObject({
+      mode: "seed",
+      greeting: { at: 0, sheetRevision: 0 },
+      turns: [{ role: "assistant", content: "Hello" }],
+    });
+    // The reply may end first: its own call waits for the greeting's and starts from it.
+    streamed.resolve();
+    await sending;
+    await tick();
+    expect(chat.keeper).toHaveLength(1);
+    await chat.answer(upsert("Ilse"));
+    expect(chat.keeper).toHaveLength(2);
+    expect(chat.keeper[1]?.request.mode).toBe("update");
+    expect(chat.keeper[1]?.request.turns.map((turn) => turn.content)).toEqual(["Hi", "reply"]);
+    expect(chat.keeper[1]?.request.register.entries.map((e) => e.anchor.name)).toContain("Ilse");
+  });
+
+  it("landing while a reply streams leaves the memory's opening to be read with that reply", async () => {
+    const streamed = deferred<void>();
+    const chat = castChat(undefined, () =>
+      (async function* () {
+        yield { text: "reply" };
+        await streamed.promise;
+      })(),
+    );
+    chat.state().setGreetingChoices(() => [{ content: "You are back.", key: "memory" }]);
+    const sending = chat.say("Hi");
+    await tick();
+    await chat.sheet([SHEET_ENTRY]);
+    expect(chat.keeper).toHaveLength(0);
+    streamed.resolve();
+    await sending;
+    await tick();
+    expect(chat.keeper.map(({ request }) => request.turns.length)).toEqual([3]);
+  });
+
   it("is dropped after Clear or a character change, and a failed one names no fingerprint", async () => {
     const chat = castChat();
     chat.state().setGreetings(["Hello"]);

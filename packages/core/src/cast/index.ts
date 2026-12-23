@@ -40,6 +40,7 @@ export { CAST_LIMITS, castFieldLimit } from "./limits.ts";
 export {
   ANY_PLAYER,
   cardGreeting,
+  cardGreetings,
   greetingTurns,
   openingFor,
   openingKeyInput,

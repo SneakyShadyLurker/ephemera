@@ -1,5 +1,6 @@
 import type { CharacterCard } from "../card/schema.ts";
 import type { ChatTurn } from "../chat.ts";
+import { lorebookSources } from "../lorebook/combine.ts";
 import { canonLore, fillNames } from "../memory/canon.ts";
 import { fillUserPlaceholder } from "../memory/placeholder.ts";
 import { MacroLimitError } from "../prompt/macros.ts";
@@ -40,6 +41,10 @@ export function cardGreeting(card: OpeningCard, index: number): string | null {
   }
 }
 
+/** Every greeting of the card that opens the same way in every chat. */
+export const cardGreetings = (card: OpeningCard): string[] =>
+  [card.firstMessage, ...card.alternateGreetings].flatMap((_, at) => cardGreeting(card, at) ?? []);
+
 /** Whether `shown` is the greeting with the player's name filled and nothing else. */
 export const showsGreeting = (greeting: string, shown: string, player: string): boolean =>
   fillUserPlaceholder(greeting, player) === shown.trim();
@@ -49,20 +54,20 @@ export const greetingTurns = (greeting: string): Pick<ChatTurn, "role" | "conten
   { role: "assistant", content: greeting },
 ];
 
-/** Far above any model's window: a key leaves out only what a book's own token budget does. */
+/** Far above any model's window: a key covers every entry the greeting could bring in. */
 const WHOLE_WINDOW = 1_000_000_000;
 
 /**
  * What an opening's key hashes (sha256 on the server): the greeting, the
- * lorebook entries it brings in within the books' own budgets (`count` as the
- * server counts tokens) and the keeper's instructions. The sheet it
+ * lorebook entries it brings in and, with any, the books' token budgets, which
+ * decide with the call's model how many of them go in, and the keeper's
+ * instructions. The sheet it
  * was read over is not part of it: writing a sheet drops its openings.
  */
 export function openingKeyInput(
   card: OpeningCard,
   greeting: string,
   linked: Parameters<typeof canonLore>[0]["linked"],
-  count: (text: string) => number,
 ): string {
   let lore: string[];
   try {
@@ -72,14 +77,18 @@ export function openingKeyInput(
       linked,
       turns: greetingTurns(greeting),
       window: WHOLE_WINDOW,
-      count,
+      count: () => 0,
     });
   } catch (error) {
     // The keeper reads such a greeting without lore.
     if (!(error instanceof MacroLimitError)) throw error;
     lore = [];
   }
-  return JSON.stringify([greeting, lore, keeperInstructions()]);
+  const budgets =
+    lore.length === 0
+      ? []
+      : lorebookSources(card.lorebook, linked).map(({ book }) => book.tokenBudget ?? null);
+  return JSON.stringify([greeting, lore, budgets, keeperInstructions()]);
 }
 
 const filled = (value: unknown, player: string): unknown => {

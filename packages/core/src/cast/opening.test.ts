@@ -3,6 +3,7 @@ import { blankCard, type CharacterCard } from "../card/schema.ts";
 import { applyCastChanges } from "./apply.ts";
 import {
   cardGreeting,
+  cardGreetings,
   greetingTurns,
   openingFor,
   openingKeyInput,
@@ -34,6 +35,14 @@ describe("a card's greeting", () => {
     expect(cardGreeting(card(), 3)).toBeNull();
   });
 
+  it("counts among the card's while every chat reads the same text", () => {
+    const rolled = card({ alternateGreetings: ["", "It is {{time}}.", "The harbour is empty."] });
+    expect(cardGreetings(rolled)).toEqual([
+      "Ilse Brandt slides over. “You're up late, {{user}},” she says.",
+      "The harbour is empty.",
+    ]);
+  });
+
   it("is what a chat shows only while names alone were filled", () => {
     const greeting = cardGreeting(card(), 0) ?? "";
     const shown = "Ilse Brandt slides over. “You're up late, Rae,” she says.";
@@ -52,8 +61,7 @@ describe("a card's greeting", () => {
 });
 
 describe("an opening's key", () => {
-  const key = (of: CharacterCard) =>
-    openingKeyInput(of, cardGreeting(of, 2) ?? "", [], (text) => text.split(" ").length);
+  const key = (of: CharacterCard) => openingKeyInput(of, cardGreeting(of, 2) ?? "", []);
   const book = (...entries: ReturnType<typeof lore>[]) =>
     card({ lorebook: { ...lorebook, entries } as CharacterCard["lorebook"] });
   const lorebook = { name: "Town", entries: [] };
@@ -66,12 +74,15 @@ describe("an opening's key", () => {
     expect(key(card({ alternateGreetings: ["", "The harbour is loud."] }))).not.toBe(key(card()));
   });
 
-  it("follows a book's token budget once it keeps an entry out", () => {
-    const harbour = lore("The harbour is run by Tove.", ["harbour"]);
-    const budget = (tokenBudget: number) =>
-      key(card({ lorebook: { name: "Town", entries: [harbour], tokenBudget } }));
-    expect(budget(500)).toBe(budget(400));
-    expect(budget(1)).not.toBe(budget(500));
+  it("follows a matched book's token budget, which decides whether an entry goes in", () => {
+    const town = (tokenBudget: number, keys = ["harbour"]) => {
+      const entries = [lore("The harbour is run by Tove.", keys)];
+      return key(card({ lorebook: { name: "Town", entries, tokenBudget } }));
+    };
+    expect(town(256)).toBe(town(256));
+    expect(town(128)).not.toBe(town(256));
+    // A book the greeting brings nothing in of changes nothing.
+    expect(town(128, ["mill"])).toBe(town(256, ["mill"]));
   });
 });
 

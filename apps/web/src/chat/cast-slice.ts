@@ -259,13 +259,18 @@ export function castBehindAt(state: CastView, index: number): boolean {
     .some((message) => isAssistant(message) && shownReply(message).text !== "");
 }
 
-/** The card's greeting a reply shows, over the sheet the chat holds; nothing for the memory's opening. */
+/**
+ * The card's greeting a reply shows, over the sheet the chat holds: what the
+ * server answers with the card's stored reading. Nothing for the memory's
+ * opening, or once the owner corrected the cast, which only a call of this
+ * chat's own reads.
+ */
 function cardGreetingOf(
   reply: { greetingKey?: string },
-  sheet: ChatCast["sheet"],
+  { sheet, corrections }: Pick<ChatCast, "sheet" | "corrections">,
 ): Pick<CastUpdateRequest, "greeting"> {
   const at = /^card:(\d+)$/.exec(reply.greetingKey ?? "")?.[1];
-  return at === undefined || sheet === null
+  return at === undefined || sheet === null || Object.keys(corrections).length > 0
     ? {}
     : { greeting: { at: Number(at), sheetRevision: sheet.revision } };
 }
@@ -1060,12 +1065,7 @@ export function createCastSlice(
       model,
       ...(reasoning === null ? {} : { reasoning }),
       mode: kind,
-      // The card's own greeting was read with the card: the server answers with that reading
-      // while the text is still the card's. A correction is this chat's, and only a call of its
-      // own reads one.
-      ...(kind === "seed" && turns.length === 1 && Object.keys(corrections).length === 0
-        ? cardGreetingOf(reply, state.cast.sheet)
-        : {}),
+      ...(kind === "seed" && turns.length === 1 ? cardGreetingOf(reply, state.cast) : {}),
       sheetFingerprint: state.cast.sheet?.fingerprint ?? null,
       register: withoutRemoved(progress.chain, removedIds(corrections)),
       turns: [],
@@ -1318,13 +1318,19 @@ export function createCastSlice(
     }
   };
 
-  /** A seed call over the greeting, while it is the newest reply, has no snapshot and a sheet landed. */
+  /**
+   * A seed call over the greeting, while it is the newest complete reply, has
+   * no snapshot and a sheet landed. Once a message was sent, only for a card's
+   * greeting, which has a stored reading; any other is read with the reply.
+   */
   const seedGreeting = () => {
     if (paused()) return;
     const { messages, cast } = get();
-    const newest = messages.findLast(isAssistant);
+    const newest = newestKeeperTarget(messages);
     if (newest === undefined || !newest.greeting || (cast.sheet === null && cast.memory === null))
       return;
+    const sent = messages.at(-1) !== newest;
+    if (sent && cardGreetingOf(shownReply(newest), cast).greeting === undefined) return;
     if (deps?.memory !== undefined && (sheetLoading !== undefined || memoryLoading !== undefined))
       return;
     if (cast.activeCall !== null) {

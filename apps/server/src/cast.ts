@@ -12,6 +12,7 @@ import {
   type CharacterCard,
   type ChatTurn,
   cardGreeting,
+  cardGreetings,
   castAdmitsNew,
   castCanon,
   castCardKind,
@@ -308,14 +309,13 @@ export function createCastApi(deps: ModelRouteDeps) {
     request: CastUpdateRequest,
     card: CharacterCard | undefined,
     player: string,
-  ): { at: number; text: string } | null {
+  ): string | null {
     const [turn, ...more] = request.turns;
     if (request.mode !== "seed" || request.greeting === undefined) return null;
     if (card === undefined || turn === undefined || more.length > 0) return null;
-    const { at } = request.greeting;
-    const text = cardGreeting(card, at);
-    return text !== null && showsGreeting(text, turn.scanText ?? turn.content, player)
-      ? { at, text }
+    const greeting = cardGreeting(card, request.greeting.at);
+    return greeting !== null && showsGreeting(greeting, turn.scanText ?? turn.content, player)
+      ? greeting
       : null;
   }
 
@@ -328,7 +328,7 @@ export function createCastApi(deps: ModelRouteDeps) {
     user: UserInstance,
     card: CharacterCard,
     sheet: CastSheet,
-    greeting: { at: number; text: string },
+    greeting: string,
     request: Pick<CastSheetRequest, "model" | "reasoning">,
     signal: AbortSignal,
   ): Promise<{ ok: true; opening: CastChanges | Promise<OpeningOutcome> } | Refused> {
@@ -336,7 +336,7 @@ export function createCastApi(deps: ModelRouteDeps) {
     const { characterId } = sheet;
     // Read once, for the key and the prompt alike: the books may change while the catalog loads.
     const linked = stores.lorebooks.booksOf(characterId);
-    const key = sha256(openingKeyInput(card, greeting.text, linked, countText));
+    const key = sha256(openingKeyInput(card, greeting, linked));
     const stored = stores.castSheets.opening(characterId, key);
     if (stored !== null) return { ok: true, opening: stored };
     const jobs = openingJobsOf(user);
@@ -359,7 +359,7 @@ export function createCastApi(deps: ModelRouteDeps) {
         names: { char: card.name, user: ANY_PLAYER },
         linked,
         register: withSheet(sheet, { entries: [] }),
-        turns: greetingTurns(greeting.text),
+        turns: greetingTurns(greeting),
         mode: "seed",
       },
       AbortSignal.timeout(deps.requestTimeoutMs),
@@ -372,13 +372,7 @@ export function createCastApi(deps: ModelRouteDeps) {
         async (): Promise<OpeningOutcome> => {
           const read = await prepared.run();
           if (!("changes" in read)) return read;
-          // A sheet written again meanwhile, or a character deleted, keeps nothing of it.
-          stores.castSheets.putOpening(
-            characterId,
-            sheet.revision,
-            { at: greeting.at, key },
-            read.changes,
-          );
+          keepOpening(user, sheet, greeting, key, read.changes);
           return { ok: true, ...read };
         },
         failed("cast.update", target.call.model),
@@ -391,6 +385,29 @@ export function createCastApi(deps: ModelRouteDeps) {
     const outcome = settle();
     jobs.set(id, outcome);
     return { ok: true, opening: outcome };
+  }
+
+  /**
+   * Keeps a reading of `greeting` while it is still what a chat would ask
+   * for: the greeting on the card, the lore it brings in the same (`key`) and
+   * the sheet not written again. A slower reading of an older text or lore
+   * ends here, and never takes the place of a newer one.
+   */
+  function keepOpening(
+    user: UserInstance,
+    sheet: CastSheet,
+    greeting: string,
+    key: string,
+    changes: CastChanges,
+  ) {
+    const { characters, castSheets, lorebooks } = user.stores;
+    const { characterId } = sheet;
+    const card = characters.get(characterId)?.card;
+    if (card === undefined) return;
+    const now = openingKeyInput(card, greeting, lorebooks.booksOf(characterId));
+    if (sha256(now) !== key) return;
+    const opening = { greeting: sha256(greeting), key, changes };
+    castSheets.putOpening(characterId, sheet.revision, opening, cardGreetings(card).map(sha256));
   }
 
   /**
@@ -412,10 +429,11 @@ export function createCastApi(deps: ModelRouteDeps) {
   ): Promise<void> {
     const card = user.stores.characters.get(characterId)?.card;
     const sheet = user.stores.castSheets.get(characterId);
-    const text = card === undefined ? null : cardGreeting(card, 0);
-    if (card === undefined || text === null || sheet === null || !isCurrent(sheet, card)) return;
+    const greeting = card === undefined ? null : cardGreeting(card, 0);
+    if (card === undefined || greeting === null || sheet === null || !isCurrent(sheet, card))
+      return;
     const lifetime = AbortSignal.timeout(deps.requestTimeoutMs);
-    const read = await openingOf(user, card, sheet, { at: 0, text }, request, lifetime);
+    const read = await openingOf(user, card, sheet, greeting, request, lifetime);
     if (read.ok) await read.opening;
   }
 

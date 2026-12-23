@@ -315,6 +315,12 @@ describe("the sheet answer", () => {
       expect(read({})).not.toHaveProperty("known");
       const unsaid = { age: "unknown", ethnicity: "Ethnicity unclear", hair: "hidden by a hood" };
       expect(read(unsaid)?.known).toEqual({ hair: "hidden by a hood" });
+      expect(read({ age: "unknown; masked" })).not.toHaveProperty("known");
+      const told = {
+        relationship: "a night nurse, status unknown",
+        personality: "Not known to lie",
+      };
+      expect(read(told)?.known).toEqual(told);
       expect(read({ hair: true }, "yes")).not.toHaveProperty("met");
     });
 
