@@ -3,8 +3,10 @@ import { castKey } from "../cast/key.ts";
 import { CAST_LIMITS, castFieldLimit } from "../cast/limits.ts";
 import {
   CAST_ANCHOR_FIELDS,
+  type CastAnchorField,
   type CastSheetEntry,
   emptyCastAnchor,
+  PLAIN_LOOKS,
   type RememberedCastAnchor,
   rememberedCastAnchorSchema,
   setAnchorFields,
@@ -56,7 +58,18 @@ export function fitMemoryCast(
   return selected;
 }
 
-/** Chat-local ids, minor roles and empty missing fields; admission belongs to `withSheet`. */
+/**
+ * What the player remembers of someone met in an earlier chat: how they look.
+ * A notebook line holds the person's whole record, so a kind, a trait or a tie
+ * in it may be one the player never learned.
+ */
+const REMEMBERED: readonly CastAnchorField[] = ["age", ...PLAIN_LOOKS];
+
+/**
+ * Chat-local ids, minor roles and empty missing fields; admission belongs to
+ * `withSheet`. The player met them in an earlier chat, so the record shows
+ * what they remember as soon as the story names them.
+ */
 export function memoryCastEntries(
   lines: readonly string[],
   newId: (name: string) => string,
@@ -66,19 +79,27 @@ export function memoryCastEntries(
     const anchor = readMemoryCastLine(line);
     if (anchor === null || seen.has(castKey(anchor.name))) return [];
     seen.add(castKey(anchor.name));
+    const known = Object.fromEntries(
+      REMEMBERED.flatMap((field) => {
+        const value = anchor[field] ?? "";
+        return value === "" ? [] : [[field, value]];
+      }),
+    );
     return [
       {
         id: newId(anchor.name),
         role: "minor" as const,
         aka: [],
         anchor: { ...emptyCastAnchor(anchor.name, anchor.gender), ...setAnchorFields(anchor) },
+        ...(Object.keys(known).length === 0 ? {} : { known }),
+        met: true,
       },
     ];
   });
 }
 
-/** Fill only memory's persona placeholder after parsing, preserving the notebook and chat ids. */
-export function fillMemoryCastEntries(
+/** Fill only the persona placeholder of remembered or sheet entries after parsing, preserving ids. */
+export function fillCastEntries(
   entries: readonly CastSheetEntry[],
   user: string,
 ): CastSheetEntry[] {
@@ -87,8 +108,13 @@ export function fillMemoryCastEntries(
       ...entry.anchor,
       name: cutText(fillUserPlaceholder(entry.anchor.name, user), CAST_LIMITS.name),
     };
-    for (const field of CAST_ANCHOR_FIELDS)
-      anchor[field] = cutText(fillUserPlaceholder(anchor[field], user), castFieldLimit(field));
-    return { ...entry, anchor };
+    const known = { ...entry.known };
+    for (const field of CAST_ANCHOR_FIELDS) {
+      const fill = (text: string) =>
+        cutText(fillUserPlaceholder(text, user), castFieldLimit(field));
+      anchor[field] = fill(anchor[field]);
+      if (known[field] !== undefined) known[field] = fill(known[field]);
+    }
+    return { ...entry, anchor, ...(entry.known === undefined ? {} : { known }) };
   });
 }

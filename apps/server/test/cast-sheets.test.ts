@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { blankCard, type CastSheetEntry, emptyCastAnchor } from "@ephemera/core";
+import { blankCard, type CastChanges, type CastSheetEntry, emptyCastAnchor } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
 import {
   createMemoryPortraitFiles,
@@ -51,6 +51,44 @@ describe("cast sheet store", () => {
       }),
     ).toThrow();
     expect(sheets.get(characterId)).toBeNull();
+  });
+
+  describe("openings", () => {
+    const placed = (name: string): CastChanges => ({
+      cast: { [name]: { state: { present: true, position: "on the stairs" } } },
+      absent: [],
+    });
+
+    it("keeps how a greeting opens beside the sheet, and a new sheet drops it", () => {
+      const { sheets, characterId } = setup();
+      const sheet = sheets.put(characterId, { fingerprint: FIRST, entries: [entry("Ana Pires")] });
+      expect(sheets.opening(characterId, "one")).toBeNull();
+      expect(sheets.putOpening(characterId, sheet.revision, "one", placed("Ana Pires"))).toBe(true);
+      expect(sheets.opening(characterId, "one")).toEqual(placed("Ana Pires"));
+      expect(sheets.opening(characterId, "two")).toBeNull();
+      // The sheet itself reads as before.
+      expect(sheets.get(characterId)).toEqual(sheet);
+
+      const next = sheets.put(characterId, { fingerprint: FIRST, entries: [entry("Ana Pires")] });
+      expect(sheets.opening(characterId, "one")).toBeNull();
+      // One read over the sheet before is too late.
+      expect(sheets.putOpening(characterId, sheet.revision, "one", placed("Ana"))).toBe(false);
+      expect(sheets.opening(characterId, "one")).toBeNull();
+      expect(next.revision).toBe(sheet.revision + 1);
+    });
+
+    it("keeps the newest sixteen, refuses any other shape and a missing sheet", () => {
+      const { sheets, characterId } = setup();
+      expect(sheets.putOpening(characterId, 0, "one", placed("Ana"))).toBe(false);
+      const { revision } = sheets.put(characterId, { fingerprint: FIRST, entries: [] });
+      for (let at = 0; at < 18; at++)
+        sheets.putOpening(characterId, revision, `key-${at}`, placed(`Guest ${at}`));
+      expect(sheets.opening(characterId, "key-1")).toBeNull();
+      expect(sheets.opening(characterId, "key-2")).toEqual(placed("Guest 2"));
+      expect(sheets.opening(characterId, "key-17")).toEqual(placed("Guest 17"));
+      const turns = { ...placed("Ana"), turns: ["never kept"] } as CastChanges;
+      expect(() => sheets.putOpening(characterId, revision, "bad", turns)).toThrow();
+    });
   });
 
   it("goes with its character", () => {

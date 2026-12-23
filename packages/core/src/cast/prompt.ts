@@ -192,11 +192,22 @@ function registerJson(register: CastRegister, whole: (at: number) => boolean): s
       };
       const introduced = entry.introduced === true ? { introduced: true } : {};
       if (!whole(at)) return { ...identity, ...introduced };
-      const discovered = Object.fromEntries(
-        Object.entries(entry.discovered ?? {}).flatMap(([field, item]) =>
-          item === undefined ? [] : [[field, { value: item.value, basis: item.basis }]],
-        ),
+      // What the player knew before the chat counts as discovered, so the keeper spends no answer
+      // on it; `true` for the anchor's own value, which stands beside it.
+      const known = Object.fromEntries(
+        Object.entries(entry.known ?? {}).map(([field, value]) => [
+          field,
+          value === anchor[field as CastAnchorField] ? true : value,
+        ]),
       );
+      const discovered = {
+        ...known,
+        ...Object.fromEntries(
+          Object.entries(entry.discovered ?? {}).flatMap(([field, item]) =>
+            item === undefined ? [] : [[field, { value: item.value, basis: item.basis }]],
+          ),
+        ),
+      };
       return {
         ...identity,
         anchor: setAnchorFields(anchor),
@@ -349,6 +360,11 @@ Return one JSON object with exactly one key, "cast": a list of at most ${L.sheet
 - "gender": "female", "male" or "other".
 - "role": "principal".
 - "anchor": an object with the anchor's keys above.
+- "met": true when the card has {{user}} know them before the story opens; false for a stranger, or when the card does not say.
+- "known": what {{user}} could tell of them as the story opens, for the player to look up: an object keyed only by the anchor's keys, each value true when it is the anchor's own, else a short text. Take it straight from the card:
+  - Always the looks: "age", "ethnicity", "skin", "face", "height", "build", "hair" and "eyes". For a stranger, "age" as they look, such as "late twenties", and "build" as their clothes show it.
+  - Only when "met" is true: "personality" as they come across, and "relationship" as who they are to {{user}}, what they do and their status, such as "{{user}}'s upstairs neighbour, a night nurse; single". For {{user}}'s lover also "experience", "intimate" and "fetishes".
+  - What the card hides from {{user}} stays out. What {{user}} wrongly takes for true is written as plain fact, never with words that betray it, such as "on the surface", "appears" or "passes for".
 
 Answer with the JSON object alone, with nothing before or after it and no code fence.`;
 

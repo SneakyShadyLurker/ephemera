@@ -225,6 +225,13 @@
       "when": 1797762039523,
       "tag": "0031_cast_frequency",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1798023824400,
+      "tag": "0032_cast_openings",
+      "breakpoints": true
     }
   ]
 }

@@ -177,6 +177,28 @@ describe("the keeper prompt", () => {
     );
   });
 
+  it("counts what the player knew before as discovered, once beside the anchor's own value", () => {
+    const [mara] = register.entries;
+    if (mara === undefined) throw new Error("no entry");
+    const known = { age: "18", hair: "tucked under a cap" };
+    const discovered = {
+      eyes: { value: "grey", basis: "seen" as const, evidence: "her grey eyes" },
+    };
+    const text = keeperMessage({
+      canon: null,
+      names,
+      register: { entries: [{ ...mara, known, discovered }] },
+      turns,
+      mode: "update",
+      full: false,
+    });
+    expect(text).toContain(
+      '"discovered":{"age":true,"hair":"tucked under a cap","eyes":{"value":"grey","basis":"seen"}}',
+    );
+    expect(text).not.toContain('"known"');
+    expect(text).not.toContain('"met"');
+  });
+
   it("asks a seed call to set who is present", () => {
     expect(
       keeperMessage({ canon: null, names, register, turns, mode: "seed", full: false }),

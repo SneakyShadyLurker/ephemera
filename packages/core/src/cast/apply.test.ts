@@ -659,6 +659,24 @@ describe("the cast sheet", () => {
     ]);
   });
 
+  it("introduces whom the player has met and brings along what they know, once or twice", () => {
+    const known = { hair: "chestnut bob" };
+    const sheet = {
+      entries: [
+        { ...sheetEntry(1, "Ilse Brandt", { hair: "chestnut bob" }), known, met: true },
+        { ...sheetEntry(2, "Mara Voss", { hair: "black" }), known: { hair: "black" } },
+      ],
+    };
+    for (const base of [register(), register(entry(7, "Ilse"), entry(8, "Mara Voss"))]) {
+      const once = withSheet(sheet, base);
+      expect(once.entries.map((at) => [at.introduced, at.met, at.known])).toEqual([
+        [true, true, known],
+        [undefined, undefined, { hair: "black" }],
+      ]);
+      expect(withSheet(sheet, once)).toEqual(once);
+    }
+  });
+
   it("overlays by id, else by name, adds unmatched entries away, and is idempotent", () => {
     const base = register(
       entry(1, "Mara B.", { anchor: { ...emptyCastAnchor("Mara B.", "other"), age: "19" } }),

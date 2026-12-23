@@ -19,7 +19,7 @@ import { MAX_MACRO_OUTPUT, MacroLimitError } from "../prompt/macros.ts";
 /** `{{char}}` and `{{user}}`, and their legacy forms, as the two names; nothing else is filled. */
 const NAMES = /\{\{\s*(char|user)\s*\}\}|<(bot|char|user)>/gi;
 
-function fillNames(text: string, names: SpeakerNames, limit = MAX_MACRO_OUTPUT): string {
+export function fillNames(text: string, names: SpeakerNames, limit = MAX_MACRO_OUTPUT): string {
   const filled = text.replace(NAMES, (_, braced: string | undefined, legacy: string | undefined) =>
     (braced ?? legacy ?? "").toLowerCase() === "user" ? names.user : names.char,
   );

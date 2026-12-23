@@ -2,12 +2,7 @@ import { describe, expect, it } from "vitest";
 import { withKnownIdentities, withSheet } from "../cast/apply.ts";
 import { emptyCastAnchor, emptyCastState } from "../cast/register.ts";
 import { unnamedAnswer } from "./answer.ts";
-import {
-  fillMemoryCastEntries,
-  fitMemoryCast,
-  memoryCastEntries,
-  readMemoryCastLine,
-} from "./cast.ts";
+import { fillCastEntries, fitMemoryCast, memoryCastEntries, readMemoryCastLine } from "./cast.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import {
   applyMemoryAnswer,
@@ -186,9 +181,7 @@ describe("notebook cast", () => {
       "Met {{user}}",
     );
     const entries = memoryCastEntries(unnamed.notebook.cast.add, () => "chat-id");
-    expect(fillMemoryCastEntries(entries, 'Rae "R" Fox')[0]?.anchor.relationship).toBe(
-      'Met Rae "R" Fox',
-    );
+    expect(fillCastEntries(entries, 'Rae "R" Fox')[0]?.anchor.relationship).toBe('Met Rae "R" Fox');
     expect(entries[0]?.anchor.relationship).toBe("Met {{user}}");
   });
 
@@ -219,6 +212,40 @@ describe("notebook cast", () => {
     expect(withSheet(memory, register, { fillOnly: true })).toEqual(register);
     expect(withSheet(memory, { entries: [] }, { player: "Ilse Brandt" }).entries).toEqual([]);
     expect(withSheet(memory, { entries: [] }).entries[0]?.role).toBe("minor");
+  });
+
+  it("brings back how someone looks, never a kind, tie or trait the player may not have learned", () => {
+    const whole = JSON.stringify({
+      name: "Ilse Brandt",
+      gender: "female",
+      age: "31",
+      ethnicity: "vampire",
+      relationship: "secretly engaged",
+      personality: "ruthless",
+      hair: "black bob",
+      intimate: "a scar",
+    });
+    const memory = { entries: memoryCastEntries([whole], () => "memory") };
+    expect(memory.entries[0]).toMatchObject({ met: true, known: { age: "31", hair: "black bob" } });
+    expect(Object.keys(memory.entries[0]?.known ?? {})).toEqual(["age", "hair"]);
+    const seeded = withSheet(memory, { entries: [] }, { fillOnly: true });
+    expect(seeded.entries[0]).not.toHaveProperty("introduced");
+  });
+
+  it("leaves a field the card settles to what the card lets the player know", () => {
+    const memory = { entries: memoryCastEntries([line], () => "memory") };
+    const card = {
+      id: "card",
+      role: "principal" as const,
+      aka: [],
+      anchor: { ...emptyCastAnchor("Ilse Brandt", "female"), hair: "white, dyed copper" },
+    };
+    const known = (fields: object) =>
+      withSheet(memory, withSheet({ entries: [{ ...card, ...fields }] }, { entries: [] }), {
+        fillOnly: true,
+      }).entries[0]?.known;
+    expect(known({ known: { hair: "copper" } })).toEqual({ hair: "copper", age: "31" });
+    expect(known({})).toEqual({ age: "31" });
   });
 
   it("never evicts known entries at capacity, with deterministic seed admission", () => {

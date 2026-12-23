@@ -16,6 +16,7 @@ import { queryClient } from "@/app/query.ts";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
 import { isNotFound, modelsQuery } from "../api.ts";
 import { ensureCastSheet, updateCast } from "../cast/queries.ts";
+import { castWindowKnown } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { artStatusQuery } from "../creator/queries.ts";
 import {
@@ -462,18 +463,6 @@ followSelection();
 reasoningOverrideStore.subscribe((state, before) => {
   if (state.effort !== before.effort) chatStore.getState().schedulePreview();
 });
-
-/**
- * Whether the cast model (core `castModelOf`) has a known context window,
- * which the server requires before it reads a card: false without a model,
- * a window, or the model list.
- */
-function castWindowKnown(settings: Settings): boolean {
-  const model = castModelOf(settings);
-  if (model === null) return false;
-  const catalog = queryClient.getQueryData(modelsQuery.queryKey);
-  return effectiveWindow(model, catalog, settings) !== null;
-}
 
 /**
  * A cast sheet that waited is asked for once its model becomes usable

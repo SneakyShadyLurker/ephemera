@@ -35,6 +35,7 @@ import { cn } from "@/lib/cn";
 import { depthText, ROLE_NAMES } from "@/lib/roles";
 import { isNotFound } from "../api.ts";
 import { CastSection } from "../cast/CastSection.tsx";
+import { castUnread, readSavedCast } from "../cast/read.ts";
 import { useStartChat } from "../chat/StartChat.tsx";
 import { LinkedBooks } from "../lorebook/LinkedBooks.tsx";
 import { LorebookSection } from "../lorebook/SheetSection.tsx";
@@ -202,6 +203,8 @@ function SheetEditor({
   const [portrait, setPortraitVersion] = useState(initialPortrait);
   const creating = id === null;
   const leaving = useRef(false);
+  /** The character whose cast is read once this sheet is left, and whether it was saved here; null once deleted. */
+  const leftCast = useRef(initialId === null ? null : { id: initialId, saved: false });
   /** A failed sheet action (duplicate, delete), said once in words. */
   const [notice, setNotice] = useState<string | null>(null);
   const locked = useReworkLocked();
@@ -242,6 +245,7 @@ function SheetEditor({
     create: (created, { lorebook: _book, ...sheet }) => createCharacter(created, sheet),
     save: saveCharacter,
     onCreated: (created) => {
+      leftCast.current = { id: created, saved: true };
       onCreated?.(created);
       setId(created);
       setOpened(created);
@@ -251,7 +255,10 @@ function SheetEditor({
         void navigate({ to: "/characters/$id", params: { id: created }, replace: true });
       }
     },
-    onSaved: (saved, character) => updateCachedCharacter(queryClient, saved, character),
+    onSaved: (saved, character) => {
+      leftCast.current = { id: saved, saved: true };
+      updateCachedCharacter(queryClient, saved, character);
+    },
   });
 
   /**
@@ -323,8 +330,10 @@ function SheetEditor({
 
   useEffect(
     () => () => {
-      // A sheet left by any route keeps the gallery's list fresh.
+      // A sheet left by any route keeps the gallery's list fresh, and its edits are done.
       void refreshCharacters(queryClient);
+      const left = leftCast.current;
+      if (left !== null && (left.saved || castUnread(left.id))) readSavedCast(left.id);
     },
     [queryClient],
   );
@@ -389,7 +398,10 @@ function SheetEditor({
             id={id}
             name={fields.name}
             flush={autosave.flush}
-            discard={autosave.discard}
+            discard={() => {
+              leftCast.current = null;
+              autosave.discard();
+            }}
             onError={setNotice}
             locked={locked}
             rework={{

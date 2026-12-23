@@ -596,7 +596,7 @@ and for every row in a full run.
   corrections, checks them in the panel, preview, inspector or next request,
   and exercises echoing-error failure and Clear during a call (aborting it). A
   disconnected cast-sheet job may finish and supply the next request without a
-  new call. Only the durable sheet id and validated memory anchor may appear in
+  new call. Only the durable sheet, its openings and the validated memory anchor may appear in
   S-data. Source turns, raw keeper output and corrected scene state must
   disappear from the inspected hops.
 - **C** `e2e/creator-retention.spec.ts` derives separate marks for the

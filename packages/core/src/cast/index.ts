@@ -38,6 +38,14 @@ export { castFingerprintInput } from "./fingerprint.ts";
 export { castKey } from "./key.ts";
 export { CAST_LIMITS, castFieldLimit } from "./limits.ts";
 export {
+  ANY_PLAYER,
+  cardGreeting,
+  greetingTurns,
+  openingFor,
+  openingKeyInput,
+  showsGreeting,
+} from "./opening.ts";
+export {
   castCanon,
   castCardKind,
   castLore,

@@ -37,7 +37,7 @@ state and reloads for the new user.
 | Events: each instruction, its chance, its cooldown, its scope and whether it is on | The lorebook's timed effects (which entries stay in or rest) |
 | | Which event fired on which reply, and the event text as filled for a request |
 | Memory, on for every character until the owner turns it off: its notebook and its memories (title, summary, cues) | The turns a memory was written from, which of them are folded, and which memories this chat carries |
-| Cast sheets: the people each character's card names and their fixed details, read from the card | The cast register: who is in the story and how they stand, by reply, with the owner's corrections and removals |
+| Cast sheets: the people each character's card names, their fixed details, what the player knows of them and how the card's greetings place them, read from the card | The cast register: who is in the story and how they stand, by reply, with the owner's corrections and removals |
 | | Local and global macro variables, both scoped to this tab's chat |
 | | Session's Reasoning, when it overrides the sampler preset's effort |
 | | An AI-written card before Keep: its description, the card, a direction for new art, the image prompt and the candidate portraits |
@@ -458,24 +458,47 @@ it cannot be enabled until valid instructions are supplied.
   from a snapshot at or before its span ends. That input has no scene ids or
   volatile state and is never copied directly into persistence; only the
   validated memory answer can become character data.
-- Each character has a cast sheet: the people its card describes (a
+- Each character has a cast sheet, read once and kept until the card
+  changes: the people its card describes (a
   Subject card's subject, a Multiple Subjects card's subjects; a Scenario has none,
   since its people are invented in play, unless an older card still
   describes some in full),
-  read from the card alone by the cast model when a chat with it first
-  starts, and read again at the next chat once the card or the
-  instructions for reading it change. A reading
-  with fewer people than the card's kind promises is asked for once more. Every chat with cast updates on
+  read from the card alone by the cast model as soon as the card is saved
+  for good: kept from Create with AI, imported on its own, or edited and its
+  page left. Leaving the page of a card not read yet reads it too. Cards
+  imported together, reworked as a collection or sent from another app wait
+  for their first chat, so a library costs nothing until it is used. A card
+  is read again once it or the instructions for reading it change. A reading
+  with fewer people than the card's kind promises is asked for once more,
+  and a card without a description is not read at all. Every chat with cast updates on
   starts with them in the cast. The sheet is character data, kept per
   user and encrypted, never part of an export, and deleted with its
   character; the character sheet's Cast section lists its people by name
   and age, with Read the cast now, or Regenerate the cast.
+- The same reading says what the player knows as the story opens, so a
+  record is useful from the first message. Someone the card has the player
+  know already is listed at once, with their looks, their personality as they
+  show it, and who they are to the player. A stranger's looks show once a
+  scene has them in it, with an age as they look and a figure as their
+  clothes shape it. What the card keeps from the player, such as a secret, a
+  lie or a disguise, is left out or shown as the player takes it to be. What
+  the story then reveals takes the place of what was known. People the memory
+  notebook brings back show the looks it holds once the story names them.
+- How a card's greeting opens the story is read from the card too, once for
+  every chat that starts on it: who is there, what they wear and do. The
+  first greeting is read with the card, an alternate the first time a chat
+  shows it. A new chat on it starts with the cast in place and no call. In a
+  Scenario the people a greeting brings in are invented once and stay the
+  same in every chat. It is read again when the greeting, the lore it brings
+  in or the sheet changes. A greeting with macros beyond the two names, one
+  the player edited, and the memory's opening are read in their chat.
 - The cast panel lists introduced women. Someone is introduced once a
   shown turn writes their name (the whole name, an earlier one, or a first
-  name no one else in the cast shares), or once the
-  keeper quotes the turn that brings them to the player unnamed. A gender the card leaves open is
-  the keeper's to say. Only their discovered or
-  owner-corrected details are visible; hidden canonical anatomy, personality and
+  name no one else in the cast shares), once the
+  keeper quotes the turn that brings them to the player unnamed, or from the
+  start when the card has the player know them. A gender the card leaves open is
+  the keeper's to say. Only the details the player
+  knew, discovered or corrected are visible; hidden canonical anatomy, personality and
   preferences and hidden state stay out until play reveals them, and later discoveries can refine
   an approximation. While she stays dressed, her figure shows as her clothes
   suggest it, which a binder or padded bra can make misleading, until undressing

@@ -278,6 +278,43 @@ describe("the sheet answer", () => {
     expect(entries[0]?.anchor.gender).toBe("other");
     expect(entries[1]?.anchor).toEqual({ ...emptyCastAnchor("Ana Pires", "female"), age: "20" });
   });
+
+  describe("what the player knows", () => {
+    const anchor = { age: "34", hair: "chestnut bob", ethnicity: "vampire", personality: "warm" };
+    const read = (known: unknown, met: unknown = true) => {
+      const cast = [{ name: "Ilse Brandt", gender: "female", anchor, met, known }];
+      const parsed = castSheetAnswerSchema.parse(clampCastSheetAnswer({ cast }));
+      return sheetEntriesFromAnswer(parsed, () => uuid(1))[0];
+    };
+
+    it("takes true as the anchor's own value and a text as written, and stores both as text", () => {
+      const entry = read({ age: "looks in her thirties", hair: true, ethnicity: "French" });
+      expect(entry?.known).toEqual({
+        age: "looks in her thirties",
+        hair: "chestnut bob",
+        ethnicity: "French",
+      });
+      expect(entry?.met).toBe(true);
+      expect(castSheetEntrySchema.parse(entry)).toEqual(entry);
+    });
+
+    it("reads the loose forms models write: true as a word, a list of fields, an unknown key", () => {
+      expect(read({ hair: "true", age: "false", eyes: true, secret: "a thief" })?.known).toEqual({
+        hair: "chestnut bob",
+      });
+      expect(read(["hair", "personality", 7])?.known).toEqual({
+        hair: "chestnut bob",
+        personality: "warm",
+      });
+      expect(read({ hair: "x".repeat(400) })?.known?.hair?.length).toBe(CAST_LIMITS.field);
+    });
+
+    it("falls back to the plain looks, never a kind or a trait, when the answer names none", () => {
+      for (const missing of [undefined, null, "all", {}, []])
+        expect(read(missing)?.known).toEqual({ hair: "chestnut bob" });
+      expect(read({ hair: true }, "yes")).not.toHaveProperty("met");
+    });
+  });
 });
 
 describe("a gender as a model writes it", () => {

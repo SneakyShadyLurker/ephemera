@@ -517,7 +517,7 @@ Bun.serve({
                 : EMPTY_CAST_ANSWER
               : record.call === "castSheet"
                 ? cast && !emptySheetRetry
-                  ? castSheetAnswer()
+                  ? castSheetAnswer(messages)
                   : EMPTY_SHEET_ANSWER
                 : memoryAnswer({ prose: model === "mock-memory-prose" });
       record.answer = answer;

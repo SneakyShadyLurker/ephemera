@@ -583,9 +583,14 @@ export function bindSheetIds(
  * took, is no one's), takes every anchor field the sheet has set and the
  * sheet's gender where the card said which (the sheet is read from the
  * card; `other` is also what a card that did not say reads as, so it never
- * takes back a gender the chat knows); its name stays the chat's. A sheet
- * entry with no match is added away at the end, in sheet order, while the
- * register has room. Pure and idempotent.
+ * takes back a gender the chat knows); its name stays the chat's. What the
+ * player knows of them comes along, and someone the card has the player know
+ * already (`met`) is introduced from the start. With `fillOnly` (the memory
+ * notebook) only what is empty is filled and no one is introduced: a
+ * remembered person waits for the story to name them, and where the card
+ * settles a field it alone says what the player knows of it. A sheet entry with no
+ * match is added away at the end, in sheet order, while the register has
+ * room. Pure and idempotent.
  */
 export function withSheet(
   sheet: { entries: readonly CastSheetEntry[] },
@@ -602,12 +607,22 @@ export function withSheet(
   for (const [index, item] of sheet.entries.entries()) {
     const at = targets[index] ?? -1;
     const entry = entries[at];
+    const introduced = item.met === true && !options.fillOnly ? { introduced: true } : {};
     if (entry === undefined) {
-      if (hasRoom(entries)) entries.push({ ...item, state: emptyCastState(false) });
+      if (hasRoom(entries)) entries.push({ ...item, ...introduced, state: emptyCastState(false) });
       continue;
+    }
+    const known = { ...entry.known };
+    for (const field of CAST_ANCHOR_FIELDS) {
+      const said = item.known?.[field];
+      if (said !== undefined && (!options.fillOnly || entry.anchor[field] === ""))
+        known[field] = said;
     }
     entries[at] = {
       ...entry,
+      ...introduced,
+      ...(Object.keys(known).length === 0 ? {} : { known }),
+      ...(item.met === true ? { met: true } : {}),
       anchor: {
         ...entry.anchor,
         ...setAnchorFields(

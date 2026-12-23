@@ -69,8 +69,11 @@ memories and next opening.
 
 ### Cast register
 
-After a reply, the keeper tracks who is present, what they’re wearing and
-what they’re doing. Open a record in the cast panel to correct a detail.
+A card is read once when you save it, so a chat opens with its people in
+place and their records showing what your persona would know. After a reply,
+the keeper tracks who is present, what they’re wearing and what they’re
+doing. Open a record in the cast panel to look someone up or correct a
+detail.
 
 ### Events
 

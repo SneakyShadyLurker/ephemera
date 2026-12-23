@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import {
+  ANY_PLAYER,
   type CallAccounting,
   type CallUsage,
   type CastChanges,
   type CastRefusal,
+  type CastRegister,
   type CastSheet,
   type CastSheetRequest,
   type CastUpdateRequest,
   type CharacterCard,
+  type ChatTurn,
+  cardGreeting,
   castAdmitsNew,
   castCanon,
   castCardKind,
@@ -19,16 +23,22 @@ import {
   castUpdateRequestSchema,
   clampCastChanges,
   clampCastSheetAnswer,
+  greetingTurns,
   groundedCastChanges,
   keeperInstructions,
   keeperMessage,
   MAX_CHAT_BODY_BYTES,
   NO_CHARACTER_NAME,
   NO_PERSONA_NAME,
+  openingFor,
+  openingKeyInput,
+  type SpeakerNames,
   sheetEntriesFromAnswer,
   sheetInstructions,
   sheetMessage,
   sheetShortfall,
+  showsGreeting,
+  withSheet,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
@@ -62,26 +72,55 @@ import { logFlushError, perUserMap, type UserEnv } from "./user.ts";
  * The cast register's server side (PRINCIPLES.md 1). A keeper call's
  * register, turns, prompt and answer are chat content: they live in this
  * request's memory only and are never written, kept or logged; the browser
- * applies the changes. A cast sheet is character data read from the card
- * alone: its job reads the card by id, never a request body, and writes
- * only the sheet.
+ * applies the changes. A cast sheet and its openings are character data read
+ * from the card alone: their jobs read the card by id, never a request body,
+ * and write only what they read there. A seed on a card's greeting names the
+ * greeting, and its request decides at most whether the stored reading fits.
  */
 
 /** Why a keeper or sheet call gave no result: a refusal its body names. */
 type Refused = { ok: false; error: CastRefusal; retryAfterS?: number };
 
 /** A cast sheet's fingerprint: sha256 hex of the card's fingerprint input. */
-const fingerprintOf = (card: CharacterCard) =>
-  createHash("sha256").update(castFingerprintInput(card)).digest("hex");
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+const fingerprintOf = (card: CharacterCard) => sha256(castFingerprintInput(card));
 
 /** A sheet job's outcome: the stored sheet, or why there is none. */
 type SheetOutcome = ({ ok: true; sheet: CastSheet } | Refused) & { accounting?: CallAccounting };
 
+/** An opening job's outcome: the greeting's reading, or why there is none. */
+type OpeningOutcome = ({ ok: true; changes: CastChanges; usage: CallUsage } | Refused) & {
+  accounting?: CallAccounting;
+};
+
 /**
- * Each character's running sheet job, per instance: one at a time, joined
- * by every caller. Operational state; it lives and dies with the instance.
+ * Each character's running sheet job, and each greeting's opening job by
+ * character and key, per instance: one at a time, joined by every caller.
+ * Operational state; it lives and dies with the instance.
  */
 const jobsOf = perUserMap<Promise<SheetOutcome>>();
+const openingJobsOf = perUserMap<Promise<OpeningOutcome>>();
+
+/** What a caller that stopped waiting for a job is told. */
+const ABORTED = { ok: false, error: "aborted" } as const;
+
+/** What a keeper call reads: a chat's request, or a card's greeting. */
+interface KeeperInput {
+  characterId: string | undefined;
+  card: CharacterCard | undefined;
+  /**
+   * The card's current sheet stands in for canon. An empty one (a Scenario
+   * card has no fixed people) leaves the keeper the card's people and setting
+   * to invent from.
+   */
+  covered: boolean;
+  names: SpeakerNames;
+  persona?: string | undefined;
+  register: CastRegister;
+  turns: readonly Pick<ChatTurn, "role" | "content" | "scanText" | "name">[];
+  mode: CastUpdateRequest["mode"];
+  cleared?: CastUpdateRequest["cleared"];
+}
 
 /** The status of each refusal before a keeper or sheet call. */
 const REFUSAL_STATUSES = {
@@ -103,67 +142,58 @@ export function createCastApi(deps: ModelRouteDeps) {
       return { ok: false, error: "cast_failed" };
     };
 
-  /**
-   * A keeper call's checks that need no model call, then the call to run:
-   * the character there when named, a model with a known window and a
-   * prompt that fits it. Canon goes in unless the chat acknowledged the
-   * stored sheet and that sheet is the card's current one. The lorebook
-   * entries the batch's turns bring in go either way: a sheet is read from
-   * the card's description, never from a lorebook.
-   */
-  async function prepareUpdate(
-    request: CastUpdateRequest,
-    signal: AbortSignal,
+  /** Whether a stored sheet was read from the card as it is now. */
+  const isCurrent = (sheet: CastSheet, card: CharacterCard) =>
+    sheet.fingerprint === fingerprintOf(card);
+
+  /** The character's current sheet, when the chat acknowledged that one; else null. */
+  const acknowledged = (
     user: UserInstance,
+    characterId: string,
+    card: CharacterCard,
+    fingerprint: string | null,
+  ): CastSheet | null => {
+    const sheet = user.stores.castSheets.get(characterId);
+    return sheet !== null && sheet.fingerprint === fingerprint && isCurrent(sheet, card)
+      ? sheet
+      : null;
+  };
+
+  /**
+   * A keeper call's prompt, fitted to the model's window, then the call to
+   * run. The lorebook entries the turns bring in go whether or not a sheet
+   * stands in for canon: a sheet is read from the card's description, never
+   * from a lorebook.
+   */
+  function keeperCall(
+    user: UserInstance,
+    target: ObjectCallTarget,
+    input: KeeperInput,
+    signal: AbortSignal,
     recorder: CallRecorder,
-  ): Promise<
-    { ok: true; run: () => Promise<{ changes: CastChanges; usage: CallUsage } | Refused> } | Refused
-  > {
-    const { stores } = user;
-    const { characterId } = request;
-    const card = characterId === undefined ? undefined : stores.characters.get(characterId)?.card;
-    if (characterId !== undefined && card === undefined) return { ok: false, error: "not_found" };
-    const target = await objectCallTarget(
-      catalog,
-      user,
-      request,
-      `cast:${characterId ?? ""}`,
-      signal,
-    );
-    if (!target.ok) return target;
+  ):
+    | { ok: true; run: () => Promise<{ changes: CastChanges; usage: CallUsage } | Refused> }
+    | Refused {
+    const { card, characterId, names, turns, mode, register } = input;
     // A seed or a catch-up beyond two exchanges may introduce several people.
     // This is minimum room to admit the batch, not a cap on its actual output.
-    const call = {
-      ...target.call,
-      keeperReserve: request.mode === "seed" || request.turns.length > 4 ? 4096 : 2048,
-    };
-    const persona = chosenPersona(stores.personas, request.personaId);
-    const names = { char: card?.name ?? NO_CHARACTER_NAME, user: persona?.name ?? NO_PERSONA_NAME };
+    const call = { ...target, keeperReserve: mode === "seed" || turns.length > 4 ? 4096 : 2048 };
     let canon: string | null = null;
     let lore: string | null = null;
     if (card !== undefined && characterId !== undefined) {
-      const sheet = stores.castSheets.get(characterId);
-      // The sheet stands in for canon only when the chat acknowledged it, it is the card's current
-      // one and it names someone: an empty sheet (a Scenario card has no fixed people) leaves the
-      // keeper the card's people and setting to invent from.
-      const covered =
-        sheet !== null &&
-        sheet.entries.length > 0 &&
-        request.sheetFingerprint === sheet.fingerprint &&
-        sheet.fingerprint === fingerprintOf(card);
       // Canon and lore: input for this request only, never stored, kept or logged.
       const count = (text: string) => countText(text) * call.ratio;
-      const known = covered
+      const known = input.covered
         ? null
-        : withinMacros(() => castCanon(card, names, persona?.description));
+        : withinMacros(() => castCanon(card, names, input.persona));
       if (known === undefined) return { ok: false, error: "prompt_too_long" };
       canon = known;
       const found = withinMacros(() =>
         castLore({
           card,
           names,
-          linked: stores.lorebooks.booksOf(characterId),
-          turns: request.turns,
+          linked: user.stores.lorebooks.booksOf(characterId),
+          turns,
           window: call.window,
           count,
           taken: canon === null ? 0 : count(canon),
@@ -179,12 +209,12 @@ export function createCastApi(deps: ModelRouteDeps) {
       canon,
       lore,
       names,
-      register: request.register,
-      turns: request.turns,
-      mode: request.mode,
-      full: !castAdmitsNew(request.register),
+      register,
+      turns,
+      mode,
+      full: !castAdmitsNew(register),
       kind: castCardKind(card?.tags ?? []),
-      ...(request.cleared === undefined ? {} : { cleared: request.cleared }),
+      ...(input.cleared === undefined ? {} : { cleared: input.cleared }),
     });
     const room = roomFor(call, [instructions, message], "cast.update");
     if (room === null) return { ok: false, error: "prompt_too_long" };
@@ -204,12 +234,175 @@ export function createCastApi(deps: ModelRouteDeps) {
       return {
         changes: groundedCastChanges(
           answered.value,
-          request.turns.map((turn) => turn.scanText ?? turn.content),
+          turns.map((turn) => turn.scanText ?? turn.content),
         ),
         usage: reportedUsage(answered.usage),
       };
     };
     return { ok: true, run };
+  }
+
+  /**
+   * A keeper call's checks that need no model call, then the call to run:
+   * the character there when named, a model with a known window and a prompt
+   * that fits it. A seed on a card's greeting is answered by its opening.
+   */
+  async function prepareUpdate(
+    request: CastUpdateRequest,
+    signal: AbortSignal,
+    user: UserInstance,
+    recorder: CallRecorder,
+  ): Promise<
+    | { ok: true; run: () => Promise<{ changes: CastChanges; usage: CallUsage } | Refused> }
+    | { ok: true; opening: CastChanges | Promise<OpeningOutcome>; player: string }
+    | Refused
+  > {
+    const { stores } = user;
+    const { characterId } = request;
+    const card = characterId === undefined ? undefined : stores.characters.get(characterId)?.card;
+    if (characterId !== undefined && card === undefined) return { ok: false, error: "not_found" };
+    const persona = chosenPersona(stores.personas, request.personaId);
+    const names = { char: card?.name ?? NO_CHARACTER_NAME, user: persona?.name ?? NO_PERSONA_NAME };
+    const sheet =
+      card === undefined || characterId === undefined
+        ? null
+        : acknowledged(user, characterId, card, request.sheetFingerprint);
+    const greeting = greetingShown(request, card, names.user);
+    if (sheet !== null && greeting !== null && card !== undefined) {
+      const opening = await openingOf(user, card, sheet, greeting, request, signal);
+      return opening.ok ? { ...opening, player: names.user } : opening;
+    }
+    const target = await objectCallTarget(
+      catalog,
+      user,
+      request,
+      `cast:${characterId ?? ""}`,
+      signal,
+    );
+    if (!target.ok) return target;
+    return keeperCall(
+      user,
+      target.call,
+      {
+        ...request,
+        characterId,
+        card,
+        covered: sheet !== null && sheet.entries.length > 0,
+        names,
+        persona: persona?.description,
+      },
+      signal,
+      recorder,
+    );
+  }
+
+  /** The card's greeting a seed names, while its one turn shows it as the card writes it; else null. */
+  function greetingShown(
+    request: CastUpdateRequest,
+    card: CharacterCard | undefined,
+    player: string,
+  ): string | null {
+    const [turn, ...more] = request.turns;
+    if (request.mode !== "seed" || request.greeting === undefined) return null;
+    if (card === undefined || turn === undefined || more.length > 0) return null;
+    const greeting = cardGreeting(card, request.greeting);
+    return greeting !== null && showsGreeting(greeting, turn.scanText ?? turn.content, player)
+      ? greeting
+      : null;
+  }
+
+  /**
+   * How `greeting` opens the story over the current `sheet`: the stored
+   * reading, or the job that makes it, running already or started here. A
+   * refusal when none can start.
+   */
+  async function openingOf(
+    user: UserInstance,
+    card: CharacterCard,
+    sheet: CastSheet,
+    greeting: string,
+    request: Pick<CastSheetRequest, "model" | "reasoning">,
+    signal: AbortSignal,
+  ): Promise<{ ok: true; opening: CastChanges | Promise<OpeningOutcome> } | Refused> {
+    const { stores } = user;
+    const { characterId } = sheet;
+    const key = sha256(openingKeyInput(card, greeting, stores.lorebooks.booksOf(characterId)));
+    const stored = stores.castSheets.opening(characterId, key);
+    if (stored !== null) return { ok: true, opening: stored };
+    const jobs = openingJobsOf(user);
+    const id = `${characterId}:${sheet.revision}:${key}`;
+    const running = jobs.get(id);
+    if (running !== undefined) return { ok: true, opening: running };
+    const target = await objectCallTarget(catalog, user, request, `cast:${characterId}`, signal);
+    // Another caller started one while the catalog loaded: this one joins it.
+    const started = jobs.get(id);
+    if (started !== undefined) return { ok: true, opening: started };
+    if (!target.ok) return target;
+    const recorder = callRecorder();
+    const prepared = keeperCall(
+      user,
+      target.call,
+      {
+        characterId,
+        card,
+        covered: sheet.entries.length > 0,
+        // Read for every persona, so none is named and none is described.
+        names: { char: card.name, user: ANY_PLAYER },
+        register: withSheet(sheet, { entries: [] }),
+        turns: greetingTurns(greeting),
+        mode: "seed",
+      },
+      AbortSignal.timeout(deps.requestTimeoutMs),
+      recorder,
+    );
+    if (!prepared.ok) return prepared;
+    user.enter();
+    const settle = async (): Promise<OpeningOutcome> => {
+      const settled = await recorder.settle(
+        async (): Promise<OpeningOutcome> => {
+          const read = await prepared.run();
+          if (!("changes" in read)) return read;
+          // A sheet written again meanwhile, or a character deleted, keeps nothing of it.
+          stores.castSheets.putOpening(characterId, sheet.revision, key, read.changes);
+          return { ok: true, ...read };
+        },
+        failed("cast.update", target.call.model),
+      );
+      if (jobs.get(id) === outcome) jobs.delete(id);
+      await user.flushIfDirty().catch(logFlushError(log));
+      user.leave();
+      return settled;
+    };
+    const outcome = settle();
+    jobs.set(id, outcome);
+    return { ok: true, opening: outcome };
+  }
+
+  /**
+   * Reads the card's first greeting over its current sheet for the chats to
+   * come, whoever still waits; what goes wrong is left to the first chat.
+   */
+  async function readAhead(user: UserInstance, characterId: string, request: CastSheetRequest) {
+    try {
+      await readFirstGreeting(user, characterId, request);
+    } catch (error) {
+      failed("cast.update", request.model)(error);
+    }
+  }
+
+  async function readFirstGreeting(
+    user: UserInstance,
+    characterId: string,
+    request: CastSheetRequest,
+  ): Promise<void> {
+    const card = user.stores.characters.get(characterId)?.card;
+    const sheet = user.stores.castSheets.get(characterId);
+    const greeting = card === undefined ? null : cardGreeting(card, 0);
+    if (card === undefined || greeting === null || sheet === null || !isCurrent(sheet, card))
+      return;
+    const lifetime = AbortSignal.timeout(deps.requestTimeoutMs);
+    const read = await openingOf(user, card, sheet, greeting, request, lifetime);
+    if (read.ok) await read.opening;
   }
 
   /**
@@ -306,7 +499,7 @@ export function createCastApi(deps: ModelRouteDeps) {
   /** A sheet as a caller reads it: with whether it matches the card now. */
   const sheetView = (sheet: CastSheet | null, card: CharacterCard) => ({
     sheet,
-    current: sheet !== null && sheet.fingerprint === fingerprintOf(card),
+    current: sheet !== null && isCurrent(sheet, card),
   });
 
   return new Hono<UserEnv>()
@@ -330,6 +523,26 @@ export function createCastApi(deps: ModelRouteDeps) {
             REFUSAL_STATUSES,
             "cast.update",
           );
+        if ("opening" in prepared) {
+          const { opening, player } = prepared;
+          if (!(opening instanceof Promise))
+            return c.json(
+              { changes: openingFor(opening, player), usage: {}, accounting: emptyAccounting() },
+              200,
+            );
+          // As a sheet's: a caller that goes only stops waiting, and the reading is kept.
+          return streamedJson(
+            c,
+            { cancelled, failure: { log, event: "cast.update.error", code: "cast_failed" } },
+            async () => {
+              const read = (await untilAborted(opening, signal)) ?? ABORTED;
+              const { accounting = emptyAccounting() } = read as OpeningOutcome;
+              return read.ok
+                ? { changes: openingFor(read.changes, player), usage: read.usage, accounting }
+                : { ...refusalBody(read), accounting };
+            },
+          );
+        }
         // As a memory call: 200 at once, keepalives, then the changes or the refusal as JSON.
         return streamedJson(
           c,
@@ -366,7 +579,8 @@ export function createCastApi(deps: ModelRouteDeps) {
         const card = user.stores.characters.get(characterId)?.card;
         if (card === undefined) return notFound(c);
         const stored = user.stores.castSheets.get(characterId);
-        if (stored !== null && stored.fingerprint === fingerprintOf(card) && !request.force) {
+        if (stored !== null && isCurrent(stored, card) && !request.force) {
+          if (request.opening) void readAhead(user, characterId, request);
           return c.json(
             {
               sheet: stored,
@@ -375,6 +589,15 @@ export function createCastApi(deps: ModelRouteDeps) {
             },
             200,
           );
+        }
+        // The description is all a sheet is read from: without one there is nothing to ask.
+        if (card.description.trim() === "") {
+          const sheet = user.stores.castSheets.put(characterId, {
+            fingerprint: fingerprintOf(card),
+            entries: [],
+          });
+          if (request.opening) void readAhead(user, characterId, request);
+          return c.json({ sheet, current: true, accounting: emptyAccounting() }, 200);
         }
         const { cancelled, signal } = streamSignal(c);
         const job = await sheetJob(user, characterId, card, request, signal);
@@ -388,16 +611,14 @@ export function createCastApi(deps: ModelRouteDeps) {
             REFUSAL_STATUSES,
             "cast.sheet",
           );
+        if (request.opening) void job.outcome.then(() => readAhead(user, characterId, request));
         // 200 at once, keepalives, then the stored sheet or the refusal. A caller that goes
         // only stops waiting: the job runs on and stores its sheet.
         return streamedJson(
           c,
           { cancelled, failure: { log, event: "cast.sheet.error", code: "cast_failed" } },
           async () => {
-            const outcome = (await untilAborted(job.outcome, signal)) ?? {
-              ok: false as const,
-              error: "aborted" as const,
-            };
+            const outcome = (await untilAborted(job.outcome, signal)) ?? ABORTED;
             const accounting = "accounting" in outcome ? { accounting: outcome.accounting } : {};
             if (!outcome.ok) return { ...refusalBody(outcome), ...accounting };
             const now = user.stores.characters.get(characterId)?.card;

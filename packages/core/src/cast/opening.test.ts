@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { blankCard, type CharacterCard } from "../card/schema.ts";
+import { applyCastChanges } from "./apply.ts";
+import {
+  cardGreeting,
+  greetingTurns,
+  openingFor,
+  openingKeyInput,
+  showsGreeting,
+} from "./opening.ts";
+import type { CastChanges } from "./register.ts";
+
+const lore = (content: string, keys: string[]) => ({
+  keys,
+  content,
+  enabled: true,
+  insertionOrder: 100,
+  useRegex: false,
+});
+const card = (change: Partial<CharacterCard> = {}): CharacterCard => ({
+  ...blankCard("Ilse Brandt"),
+  firstMessage: "{{char}} slides over. “You're up late, {{user}},” she says.",
+  alternateGreetings: ["", "The harbour is empty."],
+  ...change,
+});
+
+describe("a card's greeting", () => {
+  it("is found by its place, with the card's name filled and the player's left open", () => {
+    expect(cardGreeting(card(), 0)).toBe(
+      "Ilse Brandt slides over. “You're up late, {{user}},” she says.",
+    );
+    expect(cardGreeting(card(), 2)).toBe("The harbour is empty.");
+    expect(cardGreeting(card(), 1)).toBeNull();
+    expect(cardGreeting(card(), 3)).toBeNull();
+  });
+
+  it("is what a chat shows only while names alone were filled", () => {
+    const greeting = cardGreeting(card(), 0) ?? "";
+    const shown = "Ilse Brandt slides over. “You're up late, Rae,” she says.";
+    expect(showsGreeting(greeting, `${shown}\n`, "Rae")).toBe(true);
+    expect(showsGreeting(greeting, shown, "Felix")).toBe(false);
+    expect(showsGreeting(greeting, `${shown} She yawns.`, "Rae")).toBe(false);
+    const rolled = cardGreeting(card({ firstMessage: "It is {{random::noon::dusk}}." }), 0) ?? "";
+    expect(showsGreeting(rolled, "It is noon.", "Rae")).toBe(false);
+  });
+});
+
+describe("an opening's key", () => {
+  const key = (of: CharacterCard) => openingKeyInput(of, cardGreeting(of, 2) ?? "", []);
+  const book = (...entries: ReturnType<typeof lore>[]) =>
+    card({ lorebook: { ...lorebook, entries } as CharacterCard["lorebook"] });
+  const lorebook = { name: "Town", entries: [] };
+
+  it("follows the greeting and the lore that greeting brings in, and no other lore", () => {
+    const harbour = lore("The harbour is run by Tove.", ["harbour"]);
+    const known = key(book(harbour, lore("The mill is shut.", ["mill"])));
+    expect(key(book(harbour, lore("The mill burned down.", ["mill"])))).toBe(known);
+    expect(key(book(lore("The harbour is run by Jonas.", ["harbour"])))).not.toBe(known);
+    expect(key(card({ alternateGreetings: ["", "The harbour is loud."] }))).not.toBe(key(card()));
+  });
+});
+
+describe("a stored opening for one persona", () => {
+  const stored: CastChanges = {
+    cast: {
+      "Ilse Brandt": {
+        state: { present: true, position: "on the third step beside {{user}}" },
+        introduce: { evidence: "You're up late, {{user}}" },
+        discovered: {
+          relationship: {
+            value: "{{user}}'s neighbour",
+            basis: "told",
+            evidence: "You're up late, {{user}}",
+          },
+        },
+      },
+    },
+    absent: [],
+  };
+
+  it("names the player everywhere, so its quotes stand in the greeting the chat shows", () => {
+    const changes = openingFor(stored, "Rae Fox");
+    expect(JSON.stringify(changes)).not.toContain("{{user}}");
+    const [turn] = greetingTurns("Ilse Brandt slides over. “You're up late, Rae Fox,” she says.");
+    const { entries } = applyCastChanges({ entries: [] }, changes, {
+      player: "Rae Fox",
+      newId: () => "00000000-0000-4000-8000-000000000001",
+      shown: [turn?.content ?? ""],
+    });
+    expect(entries[0]).toMatchObject({
+      introduced: true,
+      state: { present: true, position: "on the third step beside Rae Fox" },
+      discovered: { relationship: { value: "Rae Fox's neighbour" } },
+    });
+  });
+
+  it("keeps every text within its bound once a long name is filled in", () => {
+    const long = { ...stored, cast: { Ilse: { state: { mood: "{{user}} ".repeat(20) } } } };
+    const mood = openingFor(long, "R".repeat(60)).cast.Ilse?.state?.mood ?? "";
+    expect(mood.length).toBeLessThanOrEqual(240);
+    expect(mood).toContain("RRR");
+  });
+});

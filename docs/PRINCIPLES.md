@@ -122,8 +122,10 @@ guarantee.
   fired where never reaches it. A saved memory holds validated memory fields,
   owner edits and bookkeeping such as the number of turns covered; the span it
   was written from never reaches it. A cast sheet is character
-  data read from the card alone: the people it names and their fixed
-  details, never a chat's state. A workflow is the graph Ephemera runs,
+  data read from the card alone: the people it names, their fixed details
+  and what the player knows of them, and how the card's own greetings place
+  them. A greeting is read from the stored card with the player unnamed, so
+  no chat's text, state or persona reaches it. A workflow is the graph Ephemera runs,
   with `{{prompt}}` where the prompt goes; the text the file had there never
   reaches it.
 - Each user's in-memory database reaches disk only as an encrypted snapshot.

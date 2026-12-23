@@ -21,7 +21,7 @@ import {
   castKey,
   clampCastCorrection,
   emptyCastState,
-  fillMemoryCastEntries,
+  fillCastEntries,
   memoryCastContext,
   memoryCastEntries,
   memoryIsOn,
@@ -109,6 +109,8 @@ export interface ChatCast {
   } | null;
   /** The sheet this chat acknowledged, laid over every base; null without one. */
   sheet: { fingerprint: string; entries: CastSheetEntry[] } | null;
+  /** The persona's name, which the sheet's `{{user}}` reads as; null when none is chosen or known. */
+  player: string | null;
   /** `waiting`: no usable cast model yet (none, or no known window), so nothing was asked. */
   sheetStatus: "idle" | "waiting" | "loading" | "failed";
   /** By reply id, greetings included. */
@@ -131,6 +133,7 @@ export const EMPTY_CAST: ChatCast = {
   frequency: "every",
   memory: null,
   sheet: null,
+  player: null,
   sheetStatus: "idle",
   snapshots: {},
   corrections: {},
@@ -256,6 +259,12 @@ export function castBehindAt(state: CastView, index: number): boolean {
     .some((message) => isAssistant(message) && shownReply(message).text !== "");
 }
 
+/** The place among the card's greetings of the one a reply shows; nothing for the memory's opening. */
+function cardGreetingOf(reply: { greetingKey?: string }): { greeting: number } | object {
+  const at = /^card:(\d+)$/.exec(reply.greetingKey ?? "")?.[1];
+  return at === undefined ? {} : { greeting: Number(at) };
+}
+
 const EMPTY_REGISTER: CastRegister = { entries: [] };
 
 /** The register the newest snapshot before `index` holds; empty without one. */
@@ -369,6 +378,12 @@ function clearedFields(
   );
 }
 
+/** The acknowledged sheet with the persona's name where the card writes `{{user}}`. */
+const namedSheet = ({ sheet, player }: ChatCast): ChatCast["sheet"] =>
+  sheet === null
+    ? null
+    : { ...sheet, entries: fillCastEntries(sheet.entries, player ?? NO_PERSONA_NAME) };
+
 /** The sheet over the base at `index`, with no correction. */
 function sheetedAt(
   state: CastView,
@@ -376,7 +391,8 @@ function sheetedAt(
   recovering: CastRegister = EMPTY_REGISTER,
 ): CastRegister {
   const base = baseBefore(state, index);
-  const { sheet, memory } = state.cast;
+  const { memory } = state.cast;
+  const sheet = namedSheet(state.cast);
   const message = state.messages[baseIndex(state, index)];
   const seedOnly = new Set(
     isAssistant(message) ? state.cast.snapshots[shownReply(message).id]?.seedOnly : [],
@@ -403,7 +419,7 @@ function sheetedAt(
     memory === null
       ? card
       : withSheet(
-          { entries: fillMemoryCastEntries(memory.entries, memory.player ?? NO_PERSONA_NAME) },
+          { entries: fillCastEntries(memory.entries, memory.player ?? NO_PERSONA_NAME) },
           card,
           { fillOnly: true, player: memory.player ?? NO_PERSONA_NAME },
         );
@@ -1039,6 +1055,12 @@ export function createCastSlice(
       model,
       ...(reasoning === null ? {} : { reasoning }),
       mode: kind,
+      // The card's own greeting was read with the card: the server answers with that reading
+      // while the text is still the card's. A correction is this chat's, and only a call of its
+      // own reads one.
+      ...(kind === "seed" && turns.length === 1 && Object.keys(corrections).length === 0
+        ? cardGreetingOf(reply)
+        : {}),
       sheetFingerprint: state.cast.sheet?.fingerprint ?? null,
       register: withoutRemoved(progress.chain, removedIds(corrections)),
       turns: [],
@@ -1384,11 +1406,12 @@ export function createCastSlice(
       });
     if (changed && continuation?.multibatch) handoffContext(install);
     else install();
-    if (changed && sheet !== null) {
+    const named = namedSheet(get().cast);
+    if (changed && named !== null) {
       const register = sheetedAt(get(), get().messages.length);
       // withSheet copies exactly the entries it claims, retaining their chat ids.
       affirm(
-        withSheet(sheet, register).entries.filter((entry, at) => entry !== register.entries[at]),
+        withSheet(named, register).entries.filter((entry, at) => entry !== register.entries[at]),
       );
     }
     host.changed();
@@ -1403,6 +1426,10 @@ export function createCastSlice(
   function follow(retryMemory = true): boolean {
     started = true;
     if (paused() || deps === undefined) return false;
+    if (get().cast.player !== playerNow()) {
+      patchCast({ player: playerNow() });
+      host.changed();
+    }
     const overlay = get().cast.memory;
     if (overlay !== null && overlay.player !== playerNow())
       replaceSeedOverlay({ ...overlay, player: playerNow() });

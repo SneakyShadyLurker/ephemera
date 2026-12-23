@@ -19,6 +19,7 @@ import {
   chooseCastModel,
   editRecord,
   openRecord,
+  recordValue,
 } from "./support/cast.ts";
 import {
   DEVELOPED_HAIR,
@@ -30,6 +31,8 @@ import {
   KEEPER_WOMAN_GIVEN,
   KEEPER_WOMAN_OUTFIT,
   keeperWoman,
+  MET_CARD,
+  MET_TIE,
   SHEET_MAN,
   SHEET_RETRY_EMPTY,
   SHEET_WOMAN,
@@ -2345,6 +2348,47 @@ test("Hidden from you stays folded, End takes a field from the narrator and the 
   await expect(record.getByRole("heading", { name: SEEDED })).toBeFocused();
 });
 
+test("leaving an edited card reads it once, and every chat then opens on her record without a cast call", async ({
+  page,
+  request,
+}) => {
+  const name = uniqueName("Read ahead");
+  const characterId = await createCharacterViaApi(request, name, {
+    description: `${name} is a lighthouse.`,
+    firstMessage: `The lamp room of ${name} is warm. ${SHEET_WOMAN} waves {{user}} in.`,
+  });
+  await patchSettings(request, { model: "mock-fast", castModel: "mock-cast", characterId });
+  const calls = async () => [
+    (await upstreamRecords(name, "castSheet")).length,
+    (await upstreamRecords(name, "cast")).length,
+  ];
+  await openSheet(page, name);
+  await page
+    .getByRole("textbox", { name: "Description", exact: true })
+    .fill(`${MET_CARD} ${name} is a lighthouse, and ${SHEET_WOMAN} keeps it.`);
+  await saved(page);
+  expect(await calls()).toEqual([0, 0]);
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Characters", exact: true })
+    .click();
+  // The people first, then how the greeting places them, with no chat open.
+  await expect.poll(calls).toEqual([1, 1]);
+
+  for (const visit of ["first", "second"]) {
+    await test.step(`the ${visit} chat`, async () => {
+      await page.goto("/");
+      await expect(castEntry(page, SEEDED)).toHaveAttribute("data-present", "true");
+      await castPanel(page).locator("summary").click();
+      const record = await openRecord(page, SHEET_WOMAN);
+      const relationship = await recordValue(record, "relationship");
+      await expect(relationship).toContainText(MET_TIE);
+      await expect(relationship).not.toContainText("{{user}}");
+      expect(await calls()).toEqual([1, 1]);
+    });
+  }
+});
+
 test("the character sheet reads the cast now, marks it stale after a description edit and regenerates it", async ({
   page,
   request,
@@ -2355,7 +2399,7 @@ test("the character sheet reads the cast now, marks it stale after a description
   await openSheet(page, name);
   const section = page.locator("#s-cast");
   await expect(section).toContainText(
-    "No cast sheet yet. One is read from the card when a chat starts.",
+    "Not read from the card yet. It is read when you leave this page or start a chat.",
   );
   await section.getByRole("button", { name: "Read the cast now", exact: true }).click();
   await expect(section.getByRole("listitem")).toHaveText([

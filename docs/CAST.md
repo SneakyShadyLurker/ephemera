@@ -5,7 +5,7 @@ so the narrator copies their details instead of describing them
 again. The domain lives in `packages/core/src/cast/`: the schemas and
 `CAST_LIMITS` (`register.ts`, `limits.ts`), the keeper's and the sheet's
 prompts (`prompt.ts`), name matching (`key.ts`), applying changes and the
-sheet overlay (`apply.ts`), the narrator's and the scene picture's texts
+sheet overlay (`apply.ts`), a greeting's stored reading (`opening.ts`), the narrator's and the scene picture's texts
 (`text.ts`) and the request bodies (`api.ts`); the server's routes in
 `apps/server/src/cast.ts`, its store in
 `apps/server/src/persistence/cast-sheets.ts`; the chat's side in
@@ -41,7 +41,13 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    `demonstrated`, with evidence): the complete canonical profile stays
    intact, while the in-chat panel (`discoveredCastEntry`) shows introduced
    people, their names, gender and visible scene state, with anchor text
-   from discoveries and owner corrections. Narration, scenes and memory use
+   from discoveries, owner corrections and, where no discovery stands,
+   `known`: what the player knew before the chat found anything out, by
+   anchor field, from the sheet or the notebook. It shows at once for someone
+   `met`, and for anyone else once `seen` is set, since a stranger the story
+   only speaks of has not been seen. The keeper reads `known` under
+   `discovered`, `true` for the anchor's own value, so it spends no answer on
+   what the player knows already. Narration, scenes and memory use
    their own canonical projections. In model input, `hidden` reaches only
    the narrator's Cast now message and the keeper's register; the panel
    projection (`discoveredCastEntry`), scene notes (`castPeopleNotes`),
@@ -67,7 +73,8 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    then by unambiguous alias or first name;
    the chat keeps its name, filled sheet fields overlay the anchor, only a
    known sheet gender replaces the chat gender since `other` also marks an
-   unstated gender, and unmatched sheet entries start away while room
+   unstated gender, `known` and `met` come along and a `met` entry is
+   introduced, and unmatched sheet entries start away while room
    remains), then the owner's state
    corrections, then the anchor corrections, without the hidden fields the
    owner ended (`withoutEndedHidden`); removed entries are left
@@ -168,7 +175,9 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    reserves 2,048 output tokens, or 4,096 for a greeting or a batch of
    more than four turns, bounded by the model's output limit even on
    repair. This is the minimum room to start the call. The keeper
-   starts with static instructions so providers can reuse the prefix. The
+   starts with static instructions so providers can reuse the prefix. A seed
+   on a card's greeting names it (`greeting`) and is answered by its opening
+   (step 6). The
    next message includes canon, the batch's lore, the player, the
    register as compact JSON (ids and empty fields left out, hidden state
    included), the turns and the task. For a Scenario card, `completionTask`
@@ -341,7 +350,15 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    and `force` answers the stored sheet at once when it is current and
    not forced; otherwise it joins the character's running job or starts
    one, then answers 200 at once, keepalives, and the sheet or the
-   refusal. A prompt that cannot be built, the card's name filled into its
+   refusal. A card without a description gets an empty sheet with no call.
+   Beside the anchor, each person carries `met`, whether the card has
+   `{{user}}` know them before the story opens, and `known`, by anchor field
+   `true` or a short text: the looks for everyone, personality and tie for
+   someone met, and nothing the card keeps from `{{user}}`, neither said nor
+   hinted at. `sheetEntriesFromAnswer` stores it as text; an answer that
+   leaves it out gives the plain looks (`PLAIN_LOOKS`), never a kind or a
+   trait. `{{user}}` stays as written in the stored sheet and is filled with
+   the persona's name where the chat lays it over the register. A prompt that cannot be built, the card's name filled into its
    description past the macro bound, is refused as `prompt_too_long` before
    a job starts, as one that leaves the answer no room is. The job reads the card by id, never a request body, runs
    under its own lifetime rather than any caller's, keeps the instance in
@@ -356,6 +373,25 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    than two people; the first valid sheet stands if the correction does
    not fit or the second call fails to produce a usable answer. The sheet is never part of a card export, and its
    row cascades with the character.
+   The web asks for it with `opening` when a card is kept, imported alone, or
+   its sheet is left after a save or while its cast is not current
+   (`readSavedCast`, `apps/web/src/cast/read.ts`); the job then reads the
+   first greeting too. Nothing is asked with cast updates off or without a
+   usable cast model.
+   **Openings.** An opening is the keeper's answer to one greeting over the
+   sheet, stored with it by key: sha256 of the greeting, the lorebook entries
+   it brings in whatever the budget, and the keeper's instructions
+   (`openingKeyInput`). Writing a sheet empties them, and a reading made over
+   an earlier revision is not kept. A seed that names a greeting gets it
+   while its one turn is that greeting with the two names filled and nothing
+   else (`showsGreeting`) and the chat acknowledged the current sheet: from
+   the row, or from a job that callers join and that outlives them, as the
+   sheet's does. The job reads the stored card, sheet and lorebooks alone,
+   with the player as `{{user}}` and no persona, and never the request's
+   register or turns. `openingFor` fills the persona's name in, evidence
+   included, so the browser applies it like any keeper answer. Any other
+   seed, one after an owner's correction included, is a keeper call of its
+   chat and is never stored.
 7. **The chat's sheet.** While enabled the slice asks for the sheet once per chat and
    character: at a chat's start, and before a request or a keeper call
    when the chat's character changed. After the available sheet and

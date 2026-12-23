@@ -117,7 +117,12 @@ function fixture(note?: string, migrationsFolder?: string) {
     turns: 2,
     notebookRevision: 0,
   });
-  stores.castSheets.put(character, { fingerprint: "a".repeat(64), entries: [] });
+  // Written as SQL: today's sheet store names a column a later migration adds.
+  database.client
+    .query(
+      "INSERT INTO cast_sheets (character_id, fingerprint, entries, created_at, updated_at) VALUES (?, ?, '[]', 1, 1)",
+    )
+    .run(character, "a".repeat(64));
   const prompt = stores.presets.prompt.list()[0];
   if (!prompt) throw new Error("No preset");
   const blocks = defaultPromptPreset()
