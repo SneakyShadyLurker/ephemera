@@ -21,7 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useFormFactor } from "@/app/form-factor.ts";
+import { useCoarsePointer, useFormFactor } from "@/app/form-factor.ts";
 import { fade, MotionScope } from "@/app/motion.tsx";
 import { staggerStep } from "@/app/motion-tokens.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
@@ -155,26 +155,39 @@ const awayText = (away: CastEntry[], follows: boolean, narrow = false): string =
 /** At most this many present entries before "and 3 more". */
 const ROSTER = 5;
 
-/** The roster's heading and its one disclosure line, in rem, and an entry with its two state lines. */
-const ROSTER_FRAME = 5;
+/** What the float's roster takes in rem, gaps included: its heading and status line, and an entry with its two state lines. */
+const ROSTER_FRAME = 4.875;
 const FULL_ENTRY = 4.25;
-/** An entry as one line of name and age. */
-const NAME_ENTRY = 1.75;
+/** An entry as one line of name and age, and a disclosure's line; taller under a finger. */
+const NAME_ENTRY = { fine: 1.75, coarse: 3 };
+const DISCLOSURE = { fine: 1.875, coarse: 3.25 };
 
 /**
  * What the float lists of the `present` in the `room` under its picture: every
  * state line when all of them fit, else names alone, and of those as many as
- * fit, the rest one press away. One name always shows.
+ * fit, the rest one press away. One name always shows. `away` says whether the
+ * away have a line of their own.
  */
-export function rosterFit(room: number, present: number): { lines: boolean; shown: number } {
+export function rosterFit(
+  room: number,
+  present: number,
+  { away = false, coarse = false }: { away?: boolean; coarse?: boolean } = {},
+): { lines: boolean; shown: number } {
+  const pointer = coarse ? "coarse" : "fine";
+  const fits = (shown: number, entry: number) =>
+    room >=
+    ROSTER_FRAME +
+      shown * entry +
+      ((shown < present ? 1 : 0) + (away ? 1 : 0)) * DISCLOSURE[pointer];
   const most = Math.min(present, ROSTER);
-  if (room >= ROSTER_FRAME + most * FULL_ENTRY) return { lines: true, shown: most };
-  const names = Math.floor((room - ROSTER_FRAME) / NAME_ENTRY);
-  return { lines: false, shown: Math.min(most, Math.max(1, names)) };
+  if (fits(most, FULL_ENTRY)) return { lines: true, shown: most };
+  let shown = most;
+  while (shown > 1 && !fits(shown, NAME_ENTRY[pointer])) shown--;
+  return { lines: false, shown: Math.max(shown, Math.min(1, present)) };
 }
 
-/** What the story's edges and the stuck nameplate take of its height, in rem. */
-const STORY_EDGES = 6;
+/** What the story's edges and the gaps round the stuck nameplate take of its height, in rem. */
+const STORY_EDGES = 4.25;
 
 /**
  * The room under the picture in the float's column while the whole of it is in
@@ -189,16 +202,20 @@ function useRosterRoom(roster: HTMLElement | null): number {
     const element = roster?.parentElement;
     const story = element?.closest<HTMLElement>('[role="log"]');
     if (!element || !story) return;
+    const plateOver = element.closest("[data-message]")?.querySelector("[data-speaker]");
     const measure = () => {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const frame = element.querySelector(".portrait-frame")?.getBoundingClientRect().height ?? 0;
+      // One line or two.
+      const plate = plateOver?.getBoundingClientRect().height ?? 0;
       // To the quarter: a pixel's difference between two reads is no news.
-      setRoom(Math.floor(((story.clientHeight - frame) / rem - STORY_EDGES) * 4) / 4);
+      setRoom(Math.floor(((story.clientHeight - frame - plate) / rem - STORY_EDGES) * 4) / 4);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(story);
     observer.observe(element);
+    if (plateOver) observer.observe(plateOver);
     return () => observer.disconnect();
   }, [roster]);
   return room;
@@ -601,7 +618,7 @@ function Entry({
           key={wash?.key ?? "still"}
           data-cast-changed={wash === undefined ? undefined : ""}
           style={wash?.style}
-          className="line-clamp-2 @chat-roomy/chat:line-clamp-3 justify-self-start rounded-sm text-narration text-note transition-colors duration-(--duration-tint-quick) ease-fade group-hover:text-ink"
+          className="line-clamp-2 justify-self-start rounded-sm text-narration text-note transition-colors duration-(--duration-tint-quick) ease-fade group-hover:text-ink"
         >
           {text}
         </span>
@@ -660,6 +677,7 @@ export function CastPanel({
   const change = useChat(latestChange);
   const removal = useCastRemoval();
   const narrow = useFormFactor() === "tablet";
+  const coarse = useCoarsePointer();
   const [roster, setRoster] = useState<HTMLElement | null>(null);
   const room = useRosterRoom(roster);
   const mountedAt = useMountedAt();
@@ -670,7 +688,7 @@ export function CastPanel({
   // On tablets the roster runs beside wrapped text: names alone, as many as ever.
   const fit = narrow
     ? { lines: false, shown: Math.min(present.length, ROSTER) }
-    : rosterFit(room, present.length);
+    : rosterFit(room, present.length, { away: away.length > 0, coarse });
   const line = fit.lines;
   const first = present.slice(0, fit.shown);
   const more = present.slice(fit.shown);
@@ -682,7 +700,7 @@ export function CastPanel({
       line={line}
       row={row}
       stack={stack}
-      oneLine={placement === "float" && !narrow && !line}
+      oneLine={placement === "float" && !narrow}
       open={item.id === openId}
       wash={washOf(change, item.id, ["activity", "mood"], mountedAt)}
     />

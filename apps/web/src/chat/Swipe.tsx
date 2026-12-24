@@ -58,8 +58,22 @@ interface Travel {
   from: number | null;
   hold: number | null;
 }
-/** What a turn takes of the visible story beside its prose: the nameplate, its actions, the edges. */
-const TURN_CHROME_REM = 9;
+/** Between the stuck nameplate and the first line, and the edge it sticks under, in rem. */
+const PLATE_EDGES_REM = 1.5;
+
+/**
+ * The height an alternate being written may hold with its first line still in
+ * view when the story follows its end: the story's, less the stuck nameplate
+ * and whatever stands below the words now (the actions, a picture's row, the
+ * edges).
+ */
+function roomForWriting(frame: HTMLElement, content: HTMLElement, story: HTMLElement): number {
+  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const plate = frame.closest("[data-message]")?.querySelector("[data-speaker]");
+  const above = (plate?.getBoundingClientRect().height ?? 0) + PLATE_EDGES_REM * rem;
+  const below = content.getBoundingClientRect().bottom - frame.getBoundingClientRect().bottom;
+  return Math.max(0, story.clientHeight - above - Math.max(0, below));
+}
 
 /** Alternate replacements travel one short nudge, including after a drag. */
 const distance = ({ direction, still }: Travel) =>
@@ -112,7 +126,7 @@ export function SwipeFrame({
   const { direction, far } = useSwipeMotion();
   const still = useReducedMotion();
   const frame = useRef<HTMLDivElement>(null);
-  const { stopScroll, scrollRef } = useStickToBottomContext();
+  const { stopScroll, scrollRef, contentRef } = useStickToBottomContext();
   const [kept, setKept] = useState<{
     id: string;
     children: ReactNode;
@@ -130,13 +144,18 @@ export function SwipeFrame({
     if (phone && replyId !== kept.id && !streaming) stopScroll();
     const arriving = replyId !== kept.id;
     const from = arriving ? (frame.current?.getBoundingClientRect().height ?? null) : kept.from;
-    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const visible = Math.max(0, (scrollRef.current?.clientHeight ?? 0) - TURN_CHROME_REM * rem);
-    const hold = !arriving
-      ? kept.hold
-      : from !== null && streaming
-        ? Math.min(from, visible)
-        : from;
+    // Read again with each piece written: a Continue holds what a swipe left, and the room
+    // below changes with a picture's row or the keyboard.
+    const held = arriving ? from : kept.hold;
+    const hold =
+      held !== null &&
+      held > 0 &&
+      streaming &&
+      frame.current &&
+      contentRef.current &&
+      scrollRef.current
+        ? Math.min(held, roomForWriting(frame.current, contentRef.current, scrollRef.current))
+        : held;
     setKept((current) =>
       current.id === replyId && current.children === children
         ? current
@@ -152,6 +171,7 @@ export function SwipeFrame({
     streaming,
     stopScroll,
     scrollRef,
+    contentRef,
     phone,
   ]);
   const visibleId = kept.id;

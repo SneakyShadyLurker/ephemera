@@ -130,15 +130,24 @@ describe("the roster", () => {
   it("lists what fits under the picture: every state line, else names, always at least one", () => {
     expect(rosterFit(Number.POSITIVE_INFINITY, 7)).toEqual({ lines: true, shown: 5 });
     expect(rosterFit(-3, 4)).toEqual({ lines: false, shown: 1 });
-    for (let present = 1; present <= 8; present++) {
-      for (let room = 0; room <= 40; room += 0.25) {
-        const { lines, shown } = rosterFit(room, present);
-        const height = 5 + shown * (lines ? 4.25 : 1.75);
-        // Never taller than the room, unless one name alone already is.
-        expect(shown === 1 || height <= room).toBe(true);
-        expect(shown).toBeLessThanOrEqual(Math.min(present, 5));
-        // More room never shows fewer people.
-        expect(rosterFit(room + 0.25, present).shown).toBeGreaterThanOrEqual(shown);
+    for (const away of [false, true]) {
+      for (const coarse of [false, true]) {
+        for (let present = 1; present <= 8; present++) {
+          for (let room = 0; room <= 45; room += 0.25) {
+            const { lines, shown } = rosterFit(room, present, { away, coarse });
+            // As the rows measure, gaps included: under a finger the bare names and the disclosures are taller.
+            const entry = lines ? 4.25 : coarse ? 3 : 1.75;
+            const disclosures = (shown < present ? 1 : 0) + (away ? 1 : 0);
+            const height = 4.875 + shown * entry + disclosures * (coarse ? 3.25 : 1.875);
+            // Never taller than the room, unless one name alone already is.
+            expect((shown === 1 && !lines) || height <= room).toBe(true);
+            expect(shown).toBeLessThanOrEqual(Math.min(present, 5));
+            // More room never shows fewer people.
+            expect(rosterFit(room + 0.25, present, { away, coarse }).shown).toBeGreaterThanOrEqual(
+              shown,
+            );
+          }
+        }
       }
     }
   });
@@ -227,9 +236,7 @@ describe("the roster", () => {
     expect(out).toContain('<span class="font-normal text-reed"> (18)</span>');
     expect(out).toContain(">nervous, scrolling her phone</span>");
     // Cut at whole lines with an ellipsis, a line more in a roomy column.
-    expect(out).toMatch(
-      /class="[^"]*line-clamp-2 @chat-roomy\/chat:line-clamp-3[^"]*"[^>]*>nervous/,
-    );
+    expect(out).toMatch(/class="[^"]*line-clamp-2 [^"]*"[^>]*>nervous/);
     expect(out).not.toContain("max-h-[2lh]");
     expect(out).not.toContain("a hoodie");
     expect(out).toMatch(/<ul aria-label="Cast"/);

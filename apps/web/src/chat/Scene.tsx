@@ -1,5 +1,13 @@
 import { imagePromptModelOf } from "@ephemera/core";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { useShallow } from "zustand/shallow";
 import { useFormFactor } from "@/app/form-factor.ts";
@@ -55,9 +63,22 @@ let revealing: { id: string; focus: boolean } | null = null;
 
 /**
  * The picture stopped by its own Stop, whose focus goes on to Paint it again:
- * a place that leaves with the run hands it to the one that takes over.
+ * a place that leaves with the run hands it to the one that takes over. It
+ * holds for that one change; a picture of another alternate leaves with Stop,
+ * and focus goes to the turn it stood under.
  */
 let stoppedHere: string | null = null;
+
+function stopHere(id: string, stop: HTMLElement, onStop: () => void) {
+  let turn = stop.closest("[data-scene]")?.previousElementSibling ?? null;
+  while (turn !== null && !turn.matches("[data-message]")) turn = turn.previousElementSibling;
+  stoppedHere = id;
+  flushSync(onStop);
+  if (stoppedHere !== id) return;
+  stoppedHere = null;
+  if (document.activeElement !== document.body) return;
+  turn?.querySelector<HTMLElement>("[data-reply-actions] button")?.focus();
+}
 
 /** Pictures that developed once; they come back with a quick fade. Held by their bytes, so they go with them. */
 const developed = new WeakSet<ArtImage>();
@@ -217,6 +238,13 @@ export function useSceneColumn(
   return arts.length === 0 && trying === null ? null : { arts, trying };
 }
 
+/** Of the pictures after a turn, those a Continue of it sets aside until it ends. */
+const aside = (below: readonly SceneItem[]) => below.filter((item) => !onItsWay(item.run));
+
+/** Whether pictures after the newest turn step aside while it is continued, so they come back under it. */
+export const stepsAside = (state: ChatState, place: { column: boolean; portrait: boolean }) =>
+  aside(placesOf(state, state.messages.at(-1)?.id, place).below).length > 0;
+
 /**
  * The pictures that follow the message `anchorId` in the thread, in the order
  * they were asked for. While its reply is continued they step aside, so the
@@ -239,7 +267,8 @@ export function SceneItems({
       const { below } = placesOf(state, anchorId, { column, portrait });
       const continued =
         state.generationMode === "continue" && state.messages.at(-1)?.id === anchorId;
-      return idsOf(continued ? below.filter((item) => onItsWay(item.run)) : below);
+      const gone = continued ? aside(below) : NO_ITEMS;
+      return idsOf(below.filter((item) => !gone.includes(item)));
     }),
   );
   return ids.map((id) => <SceneBelow key={id} id={id} enter={enter} />);
@@ -338,7 +367,7 @@ function SceneStatus({ scene, className }: { scene: SceneProps; className?: stri
   const progress = artProgress(run, "picture");
   const retry = useRef<HTMLButtonElement>(null);
   // Stop leaves with focus: it moves to Paint it again, which takes its place, here or below.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (stoppedHere !== id || run.status === "running" || run.status === "waiting") return;
     stoppedHere = null;
     retry.current?.focus();
@@ -416,10 +445,7 @@ function SceneStatus({ scene, className }: { scene: SceneProps; className?: stri
             variant="quiet"
             aria-label="Stop the picture"
             className={CONTROL}
-            onClick={() => {
-              stoppedHere = id;
-              onStop();
-            }}
+            onClick={(event) => stopHere(id, event.currentTarget, onStop)}
           >
             <StopIcon size={16} />
             Stop

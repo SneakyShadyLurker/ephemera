@@ -9,8 +9,8 @@ import {
   send,
 } from "./support/chat.ts";
 import { ART_TIMEOUT } from "./support/creator.ts";
-import { keptBase, mark } from "./support/creator-fixtures.ts";
-import { patchSettings } from "./support/entities.ts";
+import { keptBase, mark, portraitPng } from "./support/creator-fixtures.ts";
+import { createCharacterViaApi, patchSettings, setPortraitViaApi } from "./support/entities.ts";
 import {
   chatPortrait,
   recordScene,
@@ -201,6 +201,19 @@ const lastWordsInView = (page: Page) =>
     );
   });
 
+/** Whether the first line being written shows whole under its stuck nameplate. */
+const firstLineInView = (page: Page) =>
+  lastReply(page).evaluate((turn) => {
+    const story = document.querySelector('[role="log"] > div')?.getBoundingClientRect();
+    const plate = turn.querySelector("[data-speaker]")?.getBoundingClientRect();
+    const words = turn.querySelector("[data-swipe]:not([data-leaving]) [data-prose] p");
+    if (!story || !plate || !words) return false;
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    const line = range.getClientRects()[0];
+    return line !== undefined && line.top >= plate.bottom - 1 && line.bottom <= story.bottom + 1;
+  });
+
 test("a continued reply is written in view, with its pictures aside until it ends", async ({
   comfy,
   page,
@@ -246,6 +259,109 @@ for (const width of [390, 1440]) {
     await expect.poll(() => lastWordsInView(page)).toBe(true);
   });
 }
+
+test("beside a picture still being painted, a new reply after a long one is written in view", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await comfy({ mode: "plain", stall: true });
+  const base = keptBase();
+  await createArtCharacter(request, base, { portrait: "plain" });
+  await openChat(page, "mock-long");
+  await chooseCharacter(page, artName(base));
+  await send(page, `Tell me everything ${mark(base, "steer")}`);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await sceneButton(page).click();
+  await expect(page.getByRole("button", { name: "Stop the picture", exact: true })).toBeVisible();
+  await chooseModel(page, "mock-slow");
+  await page.getByRole("button", { name: "New reply", exact: true }).click();
+  const writing = lastReply(page).locator("[data-swipe]:not([data-leaving])");
+  await expect(writing).toContainText("Reply:");
+  // The first line, with the row of the other alternate's picture under it.
+  await expect.poll(() => firstLineInView(page)).toBe(true);
+  await expect(sceneItems(page)).toHaveAttribute("data-status", "running");
+});
+
+test("a continued reply goes on being followed when the only picture is another alternate's", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await comfy({ mode: "plain" });
+  const name = await sceneChat(page, request, `By the well ${mark(keptBase(), "steer")}`);
+  await sceneButton(page).click();
+  await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+  await chooseModel(page, "mock-long");
+  await page.getByRole("button", { name: "New reply", exact: true }).click();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(sceneItems(page)).toHaveCount(0);
+  await chooseModel(page, "mock-slow");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(lastReply(page)).toContainText("more");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect.poll(() => lastWordsInView(page)).toBe(true);
+  // The on-screen keyboard takes 300px: the last words stay over the composer.
+  await page.setViewportSize({ width: 390, height: 544 });
+  await expect.poll(() => lastWordsInView(page)).toBe(true);
+});
+
+test("stopping another alternate's picture hands the keyboard to the reply, and nothing takes it back later", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain", stall: true });
+  await sceneChat(page, request, `By the gate ${mark(keptBase(), "steer")}`);
+  await sceneButton(page).click();
+  const stop = page.getByRole("button", { name: "Stop the picture", exact: true });
+  await expect(stop).toBeVisible();
+  await page.getByRole("button", { name: "New reply", exact: true }).click();
+  await expect(page.getByText("2 / 2")).toBeVisible();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await stop.press("Enter");
+  await expect(sceneItems(page)).toHaveCount(0);
+  await expect(lastReply(page).locator("[data-reply-actions] button:focus")).toHaveCount(1);
+  const previous = page.getByRole("button", { name: "Previous reply", exact: true });
+  await previous.press("Enter");
+  await expect(sceneItems(page)).toHaveAttribute("data-status", "stopped");
+  await expect(previous).toBeFocused();
+});
+
+test("a name of two lines leaves the portrait under it clear while a long reply scrolls past", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const name = `The Marchioness Evangeline Theodora of the Ashen Northern Court and Keeper of the Drowned Lighthouse ${crypto.randomUUID().slice(0, 6)}`;
+  const id = await createCharacterViaApi(request, name);
+  await setPortraitViaApi(request, id, portraitPng("two-lines"));
+  await openChat(page, "mock-long");
+  await chooseCharacter(page, name);
+  await expect(page.locator("[data-session-dock]")).toBeVisible();
+  await send(page, "Tell me everything.");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await lastReply(page).evaluate((node) => {
+    const scroller = node.closest('[role="log"]')?.firstElementChild;
+    if (scroller) scroller.scrollTop -= 400;
+  });
+  await expect
+    .poll(() =>
+      lastReply(page).evaluate((node) => {
+        const plate = node.querySelector("[data-speaker]")?.getBoundingClientRect();
+        const frame = node.querySelector(".portrait-frame")?.getBoundingClientRect();
+        return plate && frame
+          ? { lines: Math.round(plate.height / 28), clear: frame.top >= plate.bottom }
+          : null;
+      }),
+    )
+    .toEqual({ lines: 2, clear: true });
+});
 
 test("beside a docked Session a long reply keeps its portrait, and a picture and its Stop, in view", async ({
   comfy,

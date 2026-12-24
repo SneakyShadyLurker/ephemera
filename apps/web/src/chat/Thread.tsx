@@ -24,7 +24,7 @@ import { SeamSlot, seamIndex } from "./MemorySeam.tsx";
 import { ModelStep } from "./ModelNotice.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
 import { Presence } from "./Presence.tsx";
-import { SceneItems } from "./Scene.tsx";
+import { SceneItems, stepsAside } from "./Scene.tsx";
 import { useChat } from "./session.ts";
 import {
   type ChatState,
@@ -206,12 +206,12 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
 function FollowWriting() {
   const { scrollToBottom, stopScroll } = useStickToBottomContext();
   const continuing = useChat((state) => state.generationMode === "continue");
-  const pictured = useChat((state) => {
-    const last = state.messages.at(-1)?.id;
-    return state.scenes.some((item) => item.anchorId === last);
-  });
+  const column = useFormFactor() === "desktop";
+  const portrait = useChatCharacter()?.portrait != null;
+  const pictured = useChat((state) => stepsAside(state, { column, portrait }));
   const wasContinuing = useRef(continuing);
-  // The pictures a Continue sent aside come back under its last words, not in their place.
+  // The pictures a Continue sent aside come back under its last words, not in their place; with
+  // none to come back the view goes on following.
   useLayoutEffect(() => {
     const ended = !continuing && wasContinuing.current;
     wasContinuing.current = continuing;

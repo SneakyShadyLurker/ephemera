@@ -51,6 +51,7 @@ export function Presence({
   const cast = useCastVisible();
   const portraitColumn = useRef<HTMLDivElement>(null);
   const scenes = useSceneColumn(anchorId, character?.portrait != null);
+  const below = useBelowPlate();
   const inReply = anchorId !== undefined;
   if (character === undefined) return null;
   const name = character.name;
@@ -101,7 +102,7 @@ export function Presence({
   if (placement === "float") {
     return (
       column && (
-        <div key={character.id} data-presence="" className={BESIDE}>
+        <div key={character.id} ref={below} data-presence="" className={BESIDE}>
           {column}
         </div>
       )
@@ -152,10 +153,27 @@ export function Presence({
 /**
  * The column beside a reply: on tablets the text wraps round it; on desktop,
  * a docked Session included, the prose keeps a column of its own and this one
- * stays under the stuck nameplate while a long reply scrolls past.
+ * stays under the stuck nameplate, one line or two (`useBelowPlate`), while a
+ * long reply scrolls past.
  */
 const BESIDE =
-  "float-left mt-1 mr-8 mb-4 desktop:sticky desktop:top-12 desktop:mr-(--gap-presence)";
+  "float-left mt-1 mr-8 mb-4 desktop:sticky desktop:top-[calc(1.25rem+var(--plate,1.75rem))] desktop:mr-(--gap-presence)";
+
+/** Tells the column how tall the nameplate over it is, as `--plate`; a long name wraps to two lines. */
+function useBelowPlate() {
+  const [column, setColumn] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const plate = column?.closest("[data-message]")?.querySelector("[data-speaker]");
+    if (!column || !plate) return;
+    const place = () =>
+      column.style.setProperty("--plate", `${plate.getBoundingClientRect().height}px`);
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(plate);
+    return () => observer.disconnect();
+  }, [column]);
+  return setColumn;
+}
 
 /** A frame that holds pictures alone, at the portrait's size. */
 function OwnFrame({ scenes }: { scenes: SceneColumn }) {
@@ -169,9 +187,10 @@ function OwnFrame({ scenes }: { scenes: SceneColumn }) {
 /** Beside an earlier reply: the pictures of it, like a plate in a book. */
 export function PictureColumn({ anchorId }: { anchorId: string }) {
   const scenes = useSceneColumn(anchorId, false);
+  const below = useBelowPlate();
   if (scenes === null) return null;
   return (
-    <div data-pictures="" className={cn(BESIDE, COLUMN.float)}>
+    <div ref={below} data-pictures="" className={cn(BESIDE, COLUMN.float)}>
       <OwnFrame scenes={scenes} />
     </div>
   );
