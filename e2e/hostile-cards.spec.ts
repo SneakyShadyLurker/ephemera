@@ -23,6 +23,14 @@ import { canary, UPSTREAM_PORT } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
 import { letPass } from "./support/waits.ts";
 
+/*
+ * Bombs and runaway patterns take minutes where nothing bounds them. How cheap
+ * the bounds keep them is core's to assert, in CPU time (activate.test.ts); here
+ * the wall clock only has to tell a bounded one from a runaway, on a busy machine.
+ */
+const NOT_RUNAWAY_MS = 25_000;
+test.describe.configure({ timeout: 60_000 });
+
 const BEACON = `http://127.0.0.1:${UPSTREAM_PORT}/__beacon`;
 
 /** Markup, script and remote URLs a hostile card can carry in any text field. */
@@ -165,7 +173,7 @@ test("a card whose image inflates to 300 MB imports without inflating it", async
     },
   ]);
   await expect(page.getByRole("status").filter({ hasText: `Imported ${name}.` })).toBeVisible();
-  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(Date.now() - started).toBeLessThan(NOT_RUNAWAY_MS);
 });
 
 test("portraits are re-encoded without metadata and refuse SVG", async ({ page }) => {
@@ -247,8 +255,10 @@ test("a hostile lorebook stays inert in the sheet, the lorebook screen and the i
   await chooseCharacter(page, marker);
   const started = Date.now();
   await send(page, `${BACKTRACKED} lantern ${canary("in")}`);
-  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  expect(Date.now() - started).toBeLessThan(10_000);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
+    timeout: NOT_RUNAWAY_MS,
+  });
+  expect(Date.now() - started).toBeLessThan(NOT_RUNAWAY_MS);
   await headerAction(page, "Prompt");
   const lore = page
     .getByRole("dialog", { name: "Prompt" })
@@ -289,8 +299,10 @@ async function chainedBook(page: Page, label: string, entries: object[], message
   const started = Date.now();
   // The canary first: a pattern anchored at the end must meet the message's own last word.
   await send(page, `${canary("in")} ${message}`);
-  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  expect(Date.now() - started).toBeLessThan(10_000);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
+    timeout: NOT_RUNAWAY_MS,
+  });
+  expect(Date.now() - started).toBeLessThan(NOT_RUNAWAY_MS);
   await headerAction(page, "Prompt");
   return page.getByRole("dialog", { name: "Prompt" }).getByRole("region", { name: "Lorebook" });
 }

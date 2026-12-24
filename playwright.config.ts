@@ -59,6 +59,12 @@ export default defineConfig({
   retries: 1,
   retryStrategy: "isolated",
   failOnFlakyTests: true,
+  /*
+   * A wait guards against a hang, not speed: other work on the machine slows a
+   * scan of a hostile book past the default five seconds. What must be quick
+   * asserts its own time.
+   */
+  expect: { timeout: 15_000 },
   reporter: agent ? "failures" : "list",
   // Fails once, by name, when this Playwright's Chromium is not installed.
   globalSetup: "./e2e/support/preflight.ts",

@@ -181,31 +181,21 @@ export async function moreAction(page: Page, scope: Locator, item: string) {
   await page.getByRole("menuitem", { name: item, exact: true }).click();
 }
 
-/** The phone's More menu, which holds Events, Prompt and Clear chat. */
+/** The chat's More menu, which holds Prompt and Clear chat, and Events too on phones. */
 export const chatMenuButton = (page: Page) =>
   page.getByRole("button", { name: "More", exact: true });
 
-/**
- * Runs one of the chat header's actions: its own control from tablet up, the
- * chat menu's item of the same name on phones.
- */
+/** Runs one of the chat header's actions: Memory's own link, else the More menu's item. */
 export async function headerAction(page: Page, name: "Clear chat" | "Prompt" | "Memory") {
   if (name === "Memory") {
     await page.locator("[data-memory-mark]").click();
     return;
   }
-  if (await chatMenuButton(page).isVisible()) {
-    await chatMenuButton(page).click();
-    await page
-      .getByRole("menu", { name: "Chat actions" })
-      .getByRole("menuitem", {
-        name,
-        exact: true,
-      })
-      .click();
-    return;
-  }
-  await page.getByRole("button", { name, exact: true }).click();
+  await chatMenuButton(page).click();
+  await page
+    .getByRole("menu", { name: "Chat actions" })
+    .getByRole("menuitem", { name, exact: true })
+    .click();
 }
 
 /** Whether the chat menu's Clear can be used now; the menu is closed again. */
