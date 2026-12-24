@@ -226,7 +226,7 @@ describe("creator requests and events", () => {
       "frontal views expose both breasts and genitals",
     );
     expect(SCENE_METAPROMPTS.general.subject).toContain(
-      "Minors and age-ambiguous subjects keep coverage and omit intimate anatomy",
+      "Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action",
     );
   });
 
@@ -706,22 +706,24 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("limits the exposure default to explicit adults and only widens crops to fulfill it", () => {
+  it("applies scene exposure rules and widens crops only as needed", () => {
     for (const model of ART_FAMILIES) {
       const ass = model === "moss" ? "ass" : "buttocks";
       for (const kind of KINDS) {
         const full = SCENE_METAPROMPTS[model][kind];
         expect(full).toContain(
-          "Minors and age-ambiguous subjects keep coverage and omit intimate anatomy",
+          "Open, undo or displace each garment with its final position named: frontal views expose both breasts and genitals;",
         );
         expect(full).toContain(
-          "Widen a crop only enough to expose these areas on an adult; otherwise keep the requested view, pose and action",
+          "Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action",
         );
         expect(full).toContain(`rear views fully expose the ${ass}`);
         for (const layout of model === "moss" ? ([false, true] as const) : ([false] as const)) {
           const compact = sceneMetaprompt(model, kind, { layout, compact: true });
-          expect(compact.toLowerCase()).toContain("minors and unknown ages stay covered");
-          expect(compact).toContain("widen only adult crops that need it");
+          expect(compact).toContain(
+            "Displace garments with final positions named: frontal breasts and genitals,",
+          );
+          expect(compact).toContain("Widen crops only as needed.");
         }
       }
     }

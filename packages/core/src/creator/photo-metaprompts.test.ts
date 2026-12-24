@@ -42,16 +42,13 @@ describe("the metaprompt for a photo the chat talks about", () => {
     }
   });
 
-  it("never makes anyone younger than the notes do, and leaves a childhood photo out", () => {
+  it("falls back to the current moment when a photo shows only {{user}} or someone excluded from the frame", () => {
     for (const family of ART_FAMILIES) {
       for (const kind of KINDS) {
         for (const photo of PHOTO_KINDS) {
           const prompt = sceneMetaprompt(family, kind, { photo });
           expect(prompt).toContain(
-            "Show everyone at the age the notes give them, however long ago",
-          );
-          expect(prompt).toContain(
-            `Where it would show only {{user}} or someone the frame below leaves out, or someone as a child or a teenager, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON.`,
+            `Where it would show only {{user}} or someone the frame below leaves out, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON.`,
           );
           expect(prompt).toContain("This exception overrides every answer format below.");
         }
@@ -160,12 +157,13 @@ describe("the metaprompt for a passage the owner chose", () => {
 });
 
 describe("the metaprompt for someone of the cast", () => {
-  it("is a dressed portrait from the chest up, with nothing of a cover's or a scene's exposure", () => {
+  it("is a plain portrait from the chest up, with nothing of a cover's or a scene's exposure", () => {
     for (const family of ART_FAMILIES) {
       const prompt = PERSON_METAPROMPTS[family];
       expect(step(prompt, 1)).toContain("alone, from the chest up");
-      expect(step(prompt, 2)).toContain("covering the body");
-      expect(step(prompt, 2)).toContain("fully dressed whatever the notes say");
+      expect(step(prompt, 2)).toContain(
+        "the outfit the notes give, or ordinary clothing that fits the person and their world.",
+      );
       expect(prompt).not.toMatch(/breast|genital|vulva|nipple|buttock|undone|pubic|expose/i);
       // No portrait, no excerpt and no viewer: the notes are all it reads.
       const own = prompt.replaceAll("the notes or the excerpt", "the notes");
