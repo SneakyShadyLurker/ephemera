@@ -1,10 +1,12 @@
 import {
+  CAST_ANCHOR_FIELDS,
   type CastAnchor,
   type CastEntry,
   type CastState,
   type CastStateField,
   castFieldLimit,
   castModelOf,
+  effectiveCastAnchor,
 } from "@ephemera/core";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -35,6 +37,7 @@ import { isComposing } from "@/lib/keys.ts";
 import { charLimit, formatCount, modelBusyText, modelSignedOutText } from "@/lib/text";
 import { useContextWindow } from "../api.ts";
 import { ageOf } from "../cast/age.ts";
+import { CAST_FIELD_LABELS } from "../cast/labels.ts";
 import { useSettings } from "../settings/settings.ts";
 import { COMPACT_LABEL, GROUP_HEADING, PROSE_FACE, PROSE_FIELD } from "../sheet/fields.ts";
 import { InlineSave } from "../sheet/InlineSave.tsx";
@@ -47,7 +50,6 @@ import {
 } from "./cast-slice.ts";
 import {
   busyOf,
-  CAST_FIELD_LABELS,
   type CastChange,
   type CastRemoval,
   type CastTextField,
@@ -1387,7 +1389,7 @@ function RecordView({
         }
       />
       <EditorBody>
-        <RecordText entry={entry} />
+        <RecordText key={entry.id} entry={entry} />
       </EditorBody>
       <EditorFooter>
         <Button
@@ -1499,7 +1501,12 @@ function Revert({ entry, field }: { entry: CastEntry; field: TextField }) {
  */
 export function RecordText({ entry }: { entry: CastEntry }) {
   const record = useRef<HTMLFieldSetElement>(null);
-  const [editing, setEditing] = useState<{ field: TextField; recorded: boolean } | null>(null);
+  const canonical = useChat((state) =>
+    currentRegister(state).entries.find((item) => item.id === entry.id),
+  );
+  const truth = canonical && effectiveCastAnchor(canonical);
+  type Place = "shown" | "hidden" | "missing";
+  const [editing, setEditing] = useState<{ field: TextField; place: Place } | null>(null);
   const [saved, setSaved] = useState<TextField | null>(null);
   const refocus = useRef<TextField | null>(null);
   useLayoutEffect(() => {
@@ -1507,12 +1514,30 @@ export function RecordText({ entry }: { entry: CastEntry }) {
     if (field === null) return;
     refocus.current = null;
     const button = record.current?.querySelector<HTMLButtonElement>(`[data-cast-edit="${field}"]`);
-    // A previously empty detail may now belong to a folded section.
-    for (let parent = button?.parentElement; parent; parent = parent.parentElement) {
-      if (parent instanceof HTMLDetailsElement) parent.open = true;
-      if (parent === record.current) break;
+    // A late sheet can move an empty field behind the spoiler warning.
+    if (!button) {
+      record.current
+        ?.querySelector<HTMLElement>("[data-cast-hidden] > summary")
+        ?.focus({ preventScroll: true });
+      return;
     }
-    button?.focus({ preventScroll: true });
+    // A correction may move into a folded section. Keep focus on the
+    // summary until its contents are visible, unless the user moves on.
+    const folded = button.closest<HTMLDetailsElement>("details:not([open])");
+    if (folded) {
+      const summary = folded.querySelector("summary");
+      summary?.focus({ preventScroll: true });
+      if (folded.hasAttribute("data-cast-hidden")) return;
+      folded.open = true;
+      // Include ::details-content, whose transition belongs to the subtree.
+      const transitions = folded
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation instanceof CSSTransition)
+        .map((animation) => animation.finished);
+      void Promise.allSettled(transitions).then(() => {
+        if (folded.open && document.activeElement === summary) button.focus();
+      });
+    } else button.focus({ preventScroll: true });
   });
   const correction = useChat((state) => state.cast.corrections[entry.id]);
   const change = useChat(latestChange);
@@ -1521,24 +1546,23 @@ export function RecordText({ entry }: { entry: CastEntry }) {
     ...(Object.keys(correction?.anchor ?? {}) as TextField[]),
     ...(Object.keys(correction?.state ?? {}) as TextField[]),
   ]);
-  // A corrected field shows even when cleared, for its Revert. The title carries a bare age; a
-  // fuller one reads here too.
-  const recorded = (field: TextField) => {
-    const text = castFieldText(entry, field);
-    if (corrections.has(field)) return true;
-    return text !== "" && (field !== "age" || text.trim() !== ageOf(entry));
+  // Freeze the location of an open draft across keeper and sheet updates.
+  // Never move a public editor into the spoiler disclosure while it has focus.
+  const place = (field: TextField): Place => {
+    if (editing?.field === field) return editing.place;
+    const shown = isAnchorField(field) ? entry.anchor[field] : entry.state[field];
+    if (corrections.has(field) || shown !== "") return "shown";
+    return isAnchorField(field) && truth?.[field] ? "hidden" : "missing";
   };
-  // Keep a field in its current section while its draft is open, even if a keeper update lands.
-  const shows = (field: TextField) =>
-    editing?.field === field ? editing.recorded : recorded(field);
-  const editor = (field: TextField, children: ReactNode) => (
+  const editor = (field: TextField, children: ReactNode, source = entry) => (
     <EditableValue
-      entry={entry}
+      entry={source}
+      concealedUpdate={editing?.place === "missing" && isAnchorField(field) && !!truth?.[field]}
       field={field}
       saved={saved === field}
       onStart={() => {
         setSaved(null);
-        setEditing({ field, recorded: recorded(field) });
+        setEditing({ field, place: place(field) });
       }}
       onFinish={(changed, keepFocus) => {
         setSaved(changed ? field : null);
@@ -1564,7 +1588,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
     </>
   );
   const sections = SECTIONS.flatMap(([title, fields], index) => {
-    const shown = fields.filter(shows);
+    const shown = fields.filter((field) => place(field) === "shown");
     if (shown.length === 0) return [];
     const now = index === 0;
     const lead = now && shown[0] === "activity";
@@ -1609,7 +1633,16 @@ export function RecordText({ entry }: { entry: CastEntry }) {
       content
     );
   });
-  const unrecorded = SECTIONS.flatMap(([, fields]) => fields.filter((field) => !shows(field)));
+  const unrecorded = SECTIONS.flatMap(([, fields]) =>
+    fields.filter((field) => place(field) === "missing"),
+  );
+  // A disguise or approximation can have both a public value and a different
+  // underlying one. Keep its single correction control on the public row.
+  const concealed = CAST_ANCHOR_FIELDS.filter(
+    (field) =>
+      place(field) === "hidden" ||
+      (place(field) === "shown" && truth?.[field] && truth[field] !== entry.anchor[field]),
+  );
   return (
     <fieldset
       ref={record}
@@ -1619,7 +1652,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
       {sections.length > 0 ? (
         sections
       ) : (
-        <p className="font-sans text-note text-reed">No other details recorded yet.</p>
+        <p className="font-sans text-note text-reed">No details known yet.</p>
       )}
       {unrecorded.length > 0 && (
         <details className="disclosure font-sans">
@@ -1645,7 +1678,40 @@ export function RecordText({ entry }: { entry: CastEntry }) {
           </dl>
         </details>
       )}
-      <HiddenFromYou entry={entry} record={record} />
+      <HiddenFromYou
+        entry={entry}
+        record={record}
+        hiddenEditors={concealed.filter((field) => place(field) === "hidden")}
+        fixed={
+          concealed.length === 0
+            ? null
+            : () => (
+                <>
+                  <p className="text-note text-reed">
+                    These details may differ from what you know. Correcting one makes your edit
+                    visible in this chat.
+                  </p>
+                  <dl className="grid gap-y-2 px-2 font-story @[20rem]:grid-cols-[5.5rem_minmax(0,1fr)] @[20rem]:gap-x-2">
+                    {concealed.map((field) => (
+                      <div
+                        key={field}
+                        className="col-span-full grid grid-cols-subgrid items-baseline"
+                      >
+                        <dt className="font-sans text-meta text-reed">
+                          {CAST_FIELD_LABELS[field]}
+                        </dt>
+                        <dd className="min-w-0 break-words text-narration text-ui">
+                          {place(field) === "hidden"
+                            ? editor(field, truth?.[field], canonical)
+                            : truth?.[field]}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </>
+              )
+        }
+      />
       <p className="font-sans text-note text-reed">
         Corrections to looks and character hold for this chat; the current state yields to the next
         update.
@@ -1658,7 +1724,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
  * "Hidden from you": what the story keeps from the player about this entry,
  * for the owner to look at and to end. Reading it spoils the story, so it is
  * the record's last disclosure, closed whenever the record opens, and its
- * closed summary says what opening shows. Each value is read only, with End
+ * closed summary says what opening shows. Each scene value is read only, with End
  * under it: the owner's correction for this chat, which takes the field out
  * of what the narrator and the keeper read. An ended field says so where it
  * stood, with Undo, until the cast next updates. Nothing here is washed as
@@ -1669,15 +1735,20 @@ export function RecordText({ entry }: { entry: CastEntry }) {
  * section's next action, else its summary, else the surface's heading.
  */
 function HiddenFromYou({
+  hiddenEditors,
+  fixed,
   entry,
   record,
 }: {
   entry: CastEntry;
+  hiddenEditors: readonly TextField[];
+  fixed: (() => ReactNode) | null;
   record: RefObject<HTMLFieldSetElement | null>;
 }) {
   const recorded = useChat((state) => recordedHidden(state, entry.id));
   const ended = useChat((state) => state.cast.corrections[entry.id]?.hidden);
   const section = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
   const next = useRef<{ field: CastStateField; to: "end" | "undo" } | null>(null);
   const held = useRef(false);
   const shown = useRef<readonly string[]>([]);
@@ -1691,7 +1762,9 @@ function HiddenFromYou({
       chatStore.subscribe((state, before) => {
         if (
           state.cast.snapshots !== before.cast.snapshots ||
-          state.cast.corrections[entryId]?.hidden !== before.cast.corrections[entryId]?.hidden
+          state.cast.sheet !== before.cast.sheet ||
+          state.cast.memory !== before.cast.memory ||
+          state.cast.corrections[entryId] !== before.cast.corrections[entryId]
         )
           held.current = section.current?.contains(document.activeElement) === true;
       }),
@@ -1702,6 +1775,7 @@ function HiddenFromYou({
   const standing = fields.map(
     (field) => `${field}:${ended?.[field] === undefined ? "end" : "undo"}`,
   );
+  if (fixed) standing.push("fixed", ...hiddenEditors.map((field) => `fixed:${field}`));
   useLayoutEffect(() => {
     const wanted = next.current;
     const left = held.current && shown.current.some((item) => !standing.includes(item));
@@ -1726,9 +1800,17 @@ function HiddenFromYou({
       ?.querySelector<HTMLElement>('h2[tabindex="-1"]');
     (action ?? within?.querySelector("summary") ?? heading)?.focus({ preventScroll: true });
   });
-  if (fields.length === 0) return null;
+  if (fields.length === 0 && !fixed) {
+    if (open) setOpen(false);
+    return null;
+  }
   return (
-    <details ref={section} data-cast-hidden="" className="disclosure group font-sans">
+    <details
+      ref={section}
+      data-cast-hidden=""
+      className="disclosure group font-sans"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-opens`}
@@ -1741,75 +1823,80 @@ function HiddenFromYou({
         </span>
       </summary>
       <div className="grid gap-2 pt-2">
-        <p className="text-note text-reed">
-          Only the narrator reads these. End one that no longer holds; Undo stays until the cast
-          next updates.
-        </p>
-        <dl className="grid grid-cols-1 gap-y-2 font-story @[20rem]:grid-cols-[5.5rem_minmax(0,1fr)] @[20rem]:gap-x-2">
-          {fields.map((field) => {
-            const label = CAST_FIELD_LABELS[field];
-            const lower = label.toLowerCase();
-            const over = ended?.[field] !== undefined;
-            return (
-              <div
-                key={field}
-                data-cast-hidden-field={field}
-                data-ended={over ? "" : undefined}
-                className="col-span-full grid grid-cols-subgrid items-baseline"
-              >
-                <dt className="font-sans text-meta text-reed">{label}</dt>
-                <dd className="min-w-0 break-words text-narration text-ui">
-                  <Unfold show={!over}>
-                    {recorded?.[field]}
-                    <div className="mt-1 grid justify-items-start touch:min-h-11 touch:content-center">
-                      <Button
-                        variant="link"
-                        size="inline"
-                        data-cast-hidden-action=""
-                        data-cast-hidden-end={field}
-                        aria-label={`End hidden ${lower}`}
-                        onClick={() => {
-                          next.current = { field, to: "undo" };
-                          chatStore.getState().endCastHidden(entry.id, field);
-                        }}
-                        // A word this short needs a wider plate to reach 44px on touch.
-                        className="font-sans text-meta touch:after:-inset-x-3"
-                      >
-                        End
-                      </Button>
-                    </div>
-                  </Unfold>
-                  <Unfold show={over}>
-                    <InlineStatus
-                      as="span"
-                      role="presentation"
-                      className="flex flex-wrap items-baseline gap-x-2 py-0.5 font-sans text-meta touch:min-h-11 touch:items-center"
-                    >
-                      <span aria-live="polite" className="text-reed">
-                        <span className="sr-only">Hidden {lower} ended.</span>
-                        <span aria-hidden="true">Ended.</span>
-                      </span>
-                      <Button
-                        variant="link"
-                        size="inline"
-                        data-cast-hidden-action=""
-                        data-cast-hidden-undo={field}
-                        aria-label={`Undo ending hidden ${lower}`}
-                        onClick={() => {
-                          next.current = { field, to: "end" };
-                          chatStore.getState().restoreCastHidden(entry.id, field);
-                        }}
-                        className="text-meta"
-                      >
-                        Undo
-                      </Button>
-                    </InlineStatus>
-                  </Unfold>
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
+        {open && fixed?.()}
+        {fields.length > 0 && (
+          <>
+            <p className="text-note text-reed">
+              End a hidden scene detail that no longer holds. Undo stays until the cast next
+              updates.
+            </p>
+            <dl className="grid grid-cols-1 gap-y-2 font-story @[20rem]:grid-cols-[5.5rem_minmax(0,1fr)] @[20rem]:gap-x-2">
+              {fields.map((field) => {
+                const label = CAST_FIELD_LABELS[field];
+                const lower = label.toLowerCase();
+                const over = ended?.[field] !== undefined;
+                return (
+                  <div
+                    key={field}
+                    data-cast-hidden-field={field}
+                    data-ended={over ? "" : undefined}
+                    className="col-span-full grid grid-cols-subgrid items-baseline"
+                  >
+                    <dt className="font-sans text-meta text-reed">{label}</dt>
+                    <dd className="min-w-0 break-words text-narration text-ui">
+                      <Unfold show={!over}>
+                        {recorded?.[field]}
+                        <div className="mt-1 grid justify-items-start touch:min-h-11 touch:content-center">
+                          <Button
+                            variant="link"
+                            size="inline"
+                            data-cast-hidden-action=""
+                            data-cast-hidden-end={field}
+                            aria-label={`End hidden ${lower}`}
+                            onClick={() => {
+                              next.current = { field, to: "undo" };
+                              chatStore.getState().endCastHidden(entry.id, field);
+                            }}
+                            // A word this short needs a wider plate to reach 44px on touch.
+                            className="font-sans text-meta touch:after:-inset-x-3"
+                          >
+                            End
+                          </Button>
+                        </div>
+                      </Unfold>
+                      <Unfold show={over}>
+                        <InlineStatus
+                          as="span"
+                          role="presentation"
+                          className="flex flex-wrap items-baseline gap-x-2 py-0.5 font-sans text-meta touch:min-h-11 touch:items-center"
+                        >
+                          <span aria-live="polite" className="text-reed">
+                            <span className="sr-only">Hidden {lower} ended.</span>
+                            <span aria-hidden="true">Ended.</span>
+                          </span>
+                          <Button
+                            variant="link"
+                            size="inline"
+                            data-cast-hidden-action=""
+                            data-cast-hidden-undo={field}
+                            aria-label={`Undo ending hidden ${lower}`}
+                            onClick={() => {
+                              next.current = { field, to: "end" };
+                              chatStore.getState().restoreCastHidden(entry.id, field);
+                            }}
+                            className="text-meta"
+                          >
+                            Undo
+                          </Button>
+                        </InlineStatus>
+                      </Unfold>
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </>
+        )}
       </div>
     </details>
   );
@@ -1824,6 +1911,7 @@ function HiddenFromYou({
  * surface. A snapshot landing meanwhile leaves the edit alone and says so.
  */
 function EditableValue({
+  concealedUpdate,
   entry,
   field,
   saved,
@@ -1834,6 +1922,7 @@ function EditableValue({
   entry: CastEntry;
   field: TextField;
   saved: boolean;
+  concealedUpdate: boolean;
   onStart: () => void;
   onFinish: (changed: boolean, keepFocus: boolean) => void;
   children: ReactNode;
@@ -1918,7 +2007,7 @@ function EditableValue({
       >
         Done
       </Button>
-      {current !== draft.initial && (
+      {(concealedUpdate || current !== draft.initial) && (
         <InlineStatus as="span" role="status" className="font-sans text-meta">
           Updated behind this edit
         </InlineStatus>

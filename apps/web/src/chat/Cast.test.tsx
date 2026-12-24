@@ -167,6 +167,14 @@ describe("the roster", () => {
       intimate: "",
     });
     expect(panel()).not.toContain("canonical secret");
+    if (!publicEntry) throw new Error("Missing public entry");
+    const out = renderToStaticMarkup(<RecordText entry={publicEntry} />);
+    expect(out).toContain("Hidden from you");
+    expect(out).toContain("early twenties");
+    expect(out).not.toContain("canonical secret");
+    expect(out).not.toContain("secretly guarded");
+    expect(out).not.toContain('data-cast-edit="intimate"');
+    expect(out).toContain('data-cast-edit="weight"');
   });
 
   it("lets owner corrections reveal or clear public fields without exposing canon", () => {
@@ -613,6 +621,7 @@ describe("a record", () => {
     );
     expect(labels(out)).toEqual([
       "Outfit",
+      "Age",
       "Ethnicity",
       "Hair",
       "Personality",
@@ -624,7 +633,8 @@ describe("a record", () => {
     );
     expect(out).toMatch(/data-cast-field="intimate"[^>]*data-tone="iris"/);
     expect(out).toMatch(/data-cast-field="fetishes"[^>]*data-tone="rose"/);
-    expect(out).not.toContain('data-cast-field="age"');
+    expect(out).toContain('data-cast-field="age"');
+    expect(out.split("More details")[1]).not.toContain('data-cast-edit="age"');
     expect(out).not.toContain("Revert");
     expect(out).not.toContain("Last seen");
   });
@@ -704,20 +714,18 @@ describe("a record", () => {
     chat([minor]);
     const out = renderToStaticMarkup(<RecordText entry={minor} />);
     expect(headings(out)).toEqual(["Last seen", "Looks"]);
-    expect(labels(out)).toEqual(["Position", "Ethnicity"]);
+    expect(labels(out)).toEqual(["Position", "Age", "Ethnicity"]);
   });
 
-  it("says so when nothing past the name and age is recorded, and shows an age in words", () => {
+  it("says so when nothing past the name is recorded, and shows an age in words", () => {
     const bare = person(3, "Bea", { age: "late twenties" });
     chat([bare]);
     const out = renderToStaticMarkup(<RecordText entry={bare} />);
     expect(headings(out)).toEqual(["Looks"]);
     expect(labels(out)).toEqual(["Age"]);
-    const nothing = person(4, "Cleo");
+    const nothing = person(4, "Cleo", { age: "" });
     chat([nothing]);
-    expect(renderToStaticMarkup(<RecordText entry={nothing} />)).toContain(
-      "No other details recorded yet.",
-    );
+    expect(renderToStaticMarkup(<RecordText entry={nothing} />)).toContain("No details known yet.");
   });
 
   it("washes the fields the newest snapshot changed as it lands, and joins it where it is once remounted", () => {
@@ -813,7 +821,7 @@ describe("a record", () => {
         /<summary aria-labelledby="([^"]+)" aria-describedby="([^"]+)"[^>]*><span id="\1">Hidden from you<\/span><svg[\s\S]*?<\/svg><span id="\2"[^>]*>Opening shows what the story keeps from you\.<\/span><\/summary>/,
       );
       expect(folded).toContain(
-        "Only the narrator reads these. End one that no longer holds; Undo stays until the cast next updates.",
+        "End a hidden scene detail that no longer holds. Undo stays until the cast next updates.",
       );
       // Nothing of it stands anywhere else in the record.
       const rest = out.replace(folded, "");

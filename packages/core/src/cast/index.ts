@@ -87,6 +87,7 @@ export {
   clampCastSheetAnswer,
   emptyCastAnchor,
   emptyCastState,
+  STRANGER_KNOWS,
   sheetEntriesFromAnswer,
 } from "./register.ts";
 export { castAnchorsText, castPeopleNotes, castStateText } from "./text.ts";

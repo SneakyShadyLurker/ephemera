@@ -2157,6 +2157,95 @@ test.describe("narrow cast correction", () => {
   }
 });
 
+for (const factor of [FACTORS[0], FACTORS[2]]) {
+  test(`inspect and correct a concealed fact without a cast call (${factor.name})`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize(factor);
+    await castChat(request);
+    await page.route("**/api/cast/update", async (route) => {
+      const response = await route.fetch();
+      const body = castUpdateResponseSchema.parse(await response.json());
+      const shown = body.changes.cast[SEEDED]?.discovered;
+      if (!shown?.hair) throw new Error("Missing discovery");
+      delete shown.weight;
+      shown.hair.value = "dark wig";
+      await route.fulfill({ response, json: body });
+    });
+    await seeded(page);
+    const calls: string[] = [];
+    page.on("request", (sent) => {
+      if (sent.url().includes("/api/cast/")) calls.push(sent.url());
+    });
+    const record = await openRecord(page, SEEDED);
+    const more = record
+      .locator("details")
+      .filter({ has: page.getByText("More details", { exact: true }) });
+    await expect(more.locator('[data-cast-edit="weight"], [data-cast-edit="age"]')).toHaveCount(0);
+    await expect(record).not.toContainText("54kg");
+    const hidden = record.locator("[data-cast-hidden]");
+    await hidden.locator("summary").click();
+    await expect(hidden).toContainText("long copper-red hair");
+    await expect(record.locator('[data-cast-edit="hair"]')).toHaveText(/dark wig/);
+    const weight = hidden.locator('[data-cast-edit="weight"]');
+    await expect(weight).toContainText("54kg");
+    await weight.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() => hidden.evaluate((node) => node.scrollWidth <= node.clientWidth))
+      .toBe(true);
+    await record.screenshot({
+      path: test.info().outputPath("concealed-facts.png"),
+      animations: "disabled",
+    });
+    await weight.click();
+    const box = record.getByRole("textbox", { name: "Weight" });
+    await expect(box).toHaveValue("54kg");
+    await box.fill("55kg");
+    await box.press("Enter");
+    await expect(record.locator('[data-cast-edit="weight"]')).toBeFocused();
+    await expect(record.locator('[data-cast-field="weight"]')).toHaveText("55kg");
+    await record.getByRole("button", { name: "Revert weight" }).click();
+    await expect(weight).toContainText("54kg");
+    await hidden.locator("summary").click();
+    await expect(record).not.toContainText("54kg");
+    expect(calls).toEqual([]);
+  });
+}
+
+test("discovering one focused fact keeps keyboard focus in the remaining spoiler disclosure", async ({
+  page,
+  request,
+}) => {
+  await castChat(request);
+  const held = Promise.withResolvers<void>();
+  await page.route("**/api/cast/update", async (route) => {
+    const response = await route.fetch();
+    const body = castUpdateResponseSchema.parse(await response.json());
+    const shown = body.changes.cast[SEEDED]?.discovered;
+    if (!shown) throw new Error("Missing discovery");
+    delete shown.height;
+    if (route.request().postDataJSON().mode === "seed") delete shown.weight;
+    else await held.promise;
+    await route.fulfill({ response, json: body });
+  });
+  await seeded(page);
+  const record = castRecord(page, SEEDED);
+  const hidden = record.locator("[data-cast-hidden]");
+  const summary = hidden.locator("summary");
+  try {
+    await exchange(page, "She mentions her weight.");
+    await openRecord(page, SEEDED);
+    await summary.click();
+    await hidden.locator('[data-cast-edit="weight"]').focus();
+  } finally {
+    held.resolve();
+  }
+  await expect(hidden.locator('[data-cast-edit="weight"]')).toHaveCount(0);
+  await expect(hidden.locator('[data-cast-edit="height"]')).toBeVisible();
+  await expect(summary).toBeFocused();
+});
+
 test("an empty More details correction moves with focus and Saved feedback", async ({
   page,
   request,
@@ -2394,7 +2483,24 @@ test("the character sheet reads the cast now, marks it stale after a description
   request,
 }) => {
   const name = uniqueName("Sheet cast");
-  await createCharacterViaApi(request, name, { description: `${name} tends the lamp.` });
+  await createCharacterViaApi(request, name, {
+    description: `${name} tends the lamp. Elin has a weight of 60 kg and keeps watch over the harbour every morning before handing over to her brother. Teodor is 5'7" tall. Weight 88kg.`,
+  });
+  await page.route("**/api/cast/sheets/**", async (route) => {
+    const response = await route.fetch();
+    const body = castSheetResponseSchema.parse(await response.json());
+    const man = body.sheet?.entries[1];
+    if (man) {
+      man.anchor.weight = "";
+      man.anchor.height = "";
+    }
+    const woman = body.sheet?.entries[0];
+    if (woman) {
+      woman.met = true;
+      woman.known = { age: "late twenties", hair: woman.anchor.hair };
+    }
+    await route.fulfill({ response, json: body });
+  });
   await patchSettings(request, { model: "mock-fast", castModel: "mock-cast" });
   await openSheet(page, name);
   const section = page.locator("#s-cast");
@@ -2407,6 +2513,26 @@ test("the character sheet reads the cast now, marks it stale after a description
     `${SHEET_MAN} (34)`,
   ]);
   await expect(section.getByRole("button", { name: "Regenerate the cast" })).toBeVisible();
+  const inspect = section.getByText("Inspect saved details");
+  await inspect.click();
+  await expect(section).toContainText("60kg");
+  await expect(section).toContainText("Known as “late twenties”");
+  await expect(section.getByText("Known", { exact: true })).toHaveCount(1);
+  await expect(section).toContainText("No fixed value for height, weight");
+  // Adjacent excerpts may overlap. Check each label's own excerpts.
+  const excerpts = (field: string) =>
+    section
+      .locator("p")
+      .filter({ hasText: new RegExp(`^${field}$`) })
+      .locator("..");
+  await expect(excerpts("Height")).toContainText(`5'7" tall`);
+  await expect(excerpts("Weight")).toContainText("weight of 60 kg");
+  await expect(excerpts("Weight")).toContainText("Weight 88kg");
+  await expect(section).toContainText("Check what the player knows");
+  await section.screenshot({
+    path: test.info().outputPath("saved-facts.png"),
+    animations: "disabled",
+  });
   expect(await upstreamRecords(name, "castSheet")).toHaveLength(1);
 
   await page
@@ -2414,6 +2540,7 @@ test("the character sheet reads the cast now, marks it stale after a description
     .fill(`${name} tends the lamp and mends the nets.`);
   await saved(page);
   await expect(section).toContainText("The card changed since this was read.");
+  await expect(section).not.toContainText("Check against the description");
   await section.getByRole("button", { name: "Regenerate the cast", exact: true }).click();
   await expect(section).not.toContainText("The card changed since this was read.");
   await expect(section.getByRole("listitem")).toHaveText([

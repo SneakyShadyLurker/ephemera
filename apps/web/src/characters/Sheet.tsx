@@ -540,7 +540,11 @@ function SheetEditor({
 
         <MemorySection id={id} name={fields.name.trim() || "this character"} />
 
-        <CastSection id={id} name={fields.name.trim() || "this character"} />
+        <CastSection
+          id={id}
+          name={fields.name.trim() || "this character"}
+          description={autosave.isUnsaved("description") ? "" : fields.description}
+        />
 
         <Greetings
           first={fields.firstMessage}

@@ -16,9 +16,13 @@ snapshots, the owner's corrections, the acknowledged sheet and every
 keeper request and answer are chat content.
 
 The panel preserves an open draft across keeper updates and reports the
-update. `HiddenFromYou` reads `recordedHidden` separately from the panel's
-projection, excludes hidden rows from change highlighting, and ends or
-restores fields through `endCastHidden` and `restoreCastHidden`. End and
+update. `RecordText` compares the public entry with the effective anchor
+from `currentRegister`. Missing fixed fields go under More details only
+when neither has a value. The owner can inspect differences and correct
+undiscovered values behind the spoiler warning. Opening it does not mark
+a discovery. `HiddenFromYou` reads hidden scene state from `recordedHidden`,
+excludes hidden rows from change highlighting, and ends or restores scene
+fields through `endCastHidden` and `restoreCastHidden`. End and
 Undo exchange focus; if an update removes the row or section holding
 focus, focus moves to a remaining action, the disclosure summary or the
 surface heading. See [Cast](PRODUCT.md#cast) for the controls.
@@ -359,7 +363,16 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    someone met, and nothing the card keeps from `{{user}}`, neither said nor
    hinted at. `sheetEntriesFromAnswer` stores it as text, a stranger's by
    looks alone whatever the answer lists (`STRANGER_KNOWS`); a field left out
-   is not known, and nothing fills it in. `{{user}}` stays as written in the stored sheet and is filled with
+   is not known, and nothing fills it in. The character sheet's
+   `SheetDetails` checks for possible omissions on expansion. It compares
+   ordinary starting knowledge with populated fields and looks for English
+   terms and measurements in the current description for fields missing
+   from at least one entry. It shows up to eight distinct excerpts per
+   field, including separate mentions across subjects, and flags overflow.
+   A saved measurement can apply to another person too. These are review
+   hints only. It never assigns
+   a mention to a person, writes a value or calls a model.
+   `{{user}}` stays as written in the stored sheet and is filled with
    the persona's name where the chat lays it over the register. A prompt that cannot be built, the card's name filled into its
    description past the macro bound, is refused as `prompt_too_long` before
    a job starts, as one that leaves the answer no room is. The job reads the card by id, never a request body, runs
