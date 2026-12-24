@@ -95,10 +95,10 @@ const skipped = (run: Extract<SceneRun, { status: "skipped" }>): string =>
 /**
  * What a press needs, read by both buttons that ask for a picture: a saved
  * ComfyUI address, the model its image prompt goes to as pictureScene
- * resolves it, the picture on its way, and a chat that shows a turn and
- * writes none.
+ * resolves it, the picture on its way, and a chat that writes no reply and,
+ * for a picture of its `story`, shows a turn. A portrait needs none.
  */
-export function useScenePress() {
+export function useScenePress({ story = true }: { story?: boolean } = {}) {
   const address = useSetting((settings) => settings.comfyuiBaseUrl);
   const model = useSetting((settings) =>
     imagePromptModelOf(null, settings.imagePromptModel, settings.model),
@@ -107,7 +107,7 @@ export function useScenePress() {
   const chosen = useSetting((settings) => settings.characterId !== null);
   const running = useChat((state) => state.scenes.find((item) => onItsWay(item.run))?.id);
   const ready = useChat(
-    (state) => !state.generating && state.messages.length > state.memory.horizon,
+    (state) => !state.generating && (!story || state.messages.length > state.memory.horizon),
   );
   return {
     offered: address !== "" && chosen,

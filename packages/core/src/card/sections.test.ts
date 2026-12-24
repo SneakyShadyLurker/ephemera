@@ -235,6 +235,13 @@ describe("withStoredLines", () => {
     expect(withStoredLines(stored, typed)).toBe(expected);
   });
 
+  it("types a plain break where the stored kind would pass the limit", () => {
+    expect(withStoredLines("a\r\nb", "a\nb\n", 6)).toBe("a\r\nb\r\n");
+    expect(withStoredLines("a\r\nb", "a\nb\n", 5)).toBe("a\r\nb\n");
+    // What is stored stays as it is, whatever is typed beside it.
+    expect(withStoredLines("a\r\nb", "a\nb\nc\nd", 8)).toBe("a\r\nb\nc\nd");
+  });
+
   it("reads back as typed, and unedited text is the stored text", () => {
     for (let seed = 0; seed < 1_000; seed += 1) {
       const { join } = random(seed);

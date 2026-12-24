@@ -1402,6 +1402,23 @@ test("a section takes what the rest of the description leaves of its limit", asy
     .toBe(wrap(filler, `Dry.${"b".repeat(left)}`));
 });
 
+test("a new line in a section with old line breaks fits where one character is left", async ({
+  page,
+  request,
+}) => {
+  const wrap = (voice: string) =>
+    `<ada><backgroundstory>${"a".repeat(CARD_LIMITS.textLength - 88)}</backgroundstory><vocabulary>${voice}</vocabulary></ada>`;
+  const voice = "Dry.\r\nShort.";
+  const spare = CARD_LIMITS.textLength - wrap(voice).length;
+  const full = `${voice}${"b".repeat(spare - 1)}`;
+  const id = await createCharacterViaApi(request, uniqueName("Ada"), { description: wrap(full) });
+  await page.goto(`/characters/${id}`);
+  await focusEnd(page.getByRole("textbox", { name: "Voice", exact: true }));
+  await page.keyboard.press("Enter");
+  await saved(page);
+  await expect.poll(() => storedDescription(request, id)).toBe(wrap(`${full}\n`));
+});
+
 test("the sheet index goes to the description's first section", async ({ page, request }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const id = await createCharacterViaApi(request, uniqueName("Index"), { description: TWO_PEOPLE });

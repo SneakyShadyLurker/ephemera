@@ -323,7 +323,7 @@ export function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
   const windowRefusal = !reply.failed && reply.refusal === "context_window_unknown";
   // In a slot, so it folds away when a Continue or Replace clears it.
   return (
-    <NoticeSlot value={note ? { note, ember, windowRefusal } : null}>
+    <NoticeSlot data-reply-note="" value={note ? { note, ember, windowRefusal } : null}>
       {(shown) => (
         <InlineStatus
           tone={shown.ember ? "error" : "status"}

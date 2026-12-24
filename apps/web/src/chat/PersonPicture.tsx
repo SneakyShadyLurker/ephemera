@@ -1,10 +1,12 @@
 import { type CastEntry, type CharacterSummary, castKey, castPersonNotes } from "@ephemera/core";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { SceneIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { ArtCanvas } from "../creator/ArtCanvas.tsx";
 import { useChatCharacter } from "./character.ts";
 import { Picture, SceneStatus, useScene, useScenePress } from "./Scene.tsx";
+import { Unshown } from "./SceneAlbum.tsx";
 import { useSceneBitmap } from "./scene-bitmap.ts";
 import { chatStore, useChat } from "./session.ts";
 import type { ChatState } from "./store.ts";
@@ -34,7 +36,8 @@ export const hasCardPortrait = (
 
 /** In someone's record: their portrait, the way to one, or how it is coming along. */
 export function PersonPicture({ entry }: { entry: CastEntry }) {
-  const { offered, disabled, describedBy } = useScenePress();
+  // Someone known from the start can be pictured before the first line.
+  const { offered, disabled, describedBy } = useScenePress({ story: false });
   const art = useChat((state) => portraitOf(state, entry.id).art);
   const trying = useChat((state) => portraitOf(state, entry.id).trying);
   const character = useChatCharacter();
@@ -74,12 +77,33 @@ export function PersonPicture({ entry }: { entry: CastEntry }) {
 }
 
 function PersonArt({ id }: { id: string }) {
-  const scene = useScene(id, true);
+  const place = useRef<HTMLDivElement>(null);
+  const scene = useScene(id, useOnScreen(place));
   return scene === null ? null : (
-    <div className="relative isolate aspect-[2/3] w-28 rounded-lg bg-surface-hover">
-      <Picture scene={scene} className="rounded-lg" />
+    <div ref={place} className="relative isolate aspect-[2/3] w-28 rounded-lg bg-surface-hover">
+      {scene.decoded.status === "failed" ? (
+        <Unshown />
+      ) : (
+        <Picture scene={scene} className="rounded-lg" />
+      )}
     </div>
   );
+}
+
+/** Whether a place shows at all: a record folded away or scrolled past keeps no art in memory. */
+function useOnScreen(place: RefObject<HTMLElement | null>): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const element = place.current;
+    if (element === null) return;
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
+      if (entry !== undefined) setShown(entry.isIntersecting);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [place]);
+  return shown;
 }
 
 function PersonTry({ id }: { id: string }) {
@@ -89,13 +113,16 @@ function PersonTry({ id }: { id: string }) {
   );
 }
 
+/** A face is at most 24 CSS pixels wide: enough for the densest screens. */
+const FACE_WIDTH = 96;
+
 /** Beside a name in the roster: their face, once they have a portrait. */
 export function PersonFace({ entryId, className }: { entryId: string; className?: string }) {
   const png = useChat((state) => {
     const { art } = portraitOf(state, entryId);
     return art === null ? undefined : state.scenes.find((item) => item.id === art)?.png;
   });
-  const decoded = useSceneBitmap(png, true);
+  const decoded = useSceneBitmap(png, true, FACE_WIDTH);
   if (decoded.status !== "ready") return null;
   return (
     <span

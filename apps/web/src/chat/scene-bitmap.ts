@@ -16,8 +16,13 @@ export type SceneBitmap =
  * The picture's bitmap while its place is `near` view: decoded from its bytes
  * and closed when it leaves, on unmount and when the chat's epoch changes; a
  * decode that resolves after any of those is closed at once and never shown.
+ * With `width` it is kept that small, for a face beside a name.
  */
-export function useSceneBitmap(png: ArtImage | undefined, near: boolean): SceneBitmap {
+export function useSceneBitmap(
+  png: ArtImage | undefined,
+  near: boolean,
+  width?: number,
+): SceneBitmap {
   const epoch = useChat((state) => state.epoch);
   const [decoded, setDecoded] = useState<{ png: ArtImage; result: SceneBitmap } | null>(null);
   useEffect(() => {
@@ -25,14 +30,15 @@ export function useSceneBitmap(png: ArtImage | undefined, near: boolean): SceneB
     let live = true;
     let bitmap: ImageBitmap | undefined;
     const fresh = !developed.has(png);
-    decodePng(png).then(
+    decodePng(png, width).then(
       (decodedBitmap) => {
         if (!live || chatStore.getState().epoch !== epoch) {
           decodedBitmap.close();
           return;
         }
         bitmap = decodedBitmap;
-        developed.add(png);
+        // A small one is not the picture developing.
+        if (width === undefined) developed.add(png);
         setDecoded({ png, result: { status: "ready", bitmap: decodedBitmap, fresh } });
       },
       () => {
@@ -46,7 +52,7 @@ export function useSceneBitmap(png: ArtImage | undefined, near: boolean): SceneB
       bitmap.close();
       setDecoded(null);
     };
-  }, [png, near, epoch]);
+  }, [png, near, epoch, width]);
   if (png === undefined || decoded?.png !== png) return { status: "none" };
   if (decoded.result.status === "ready" && !near) return { status: "none" };
   return decoded.result;

@@ -46,6 +46,8 @@ export interface SceneDeps {
   streamScene: StreamScene;
   /** The portrait status when a picture starts; it is asked for only when ready. */
   artStatus: (workflow: string) => Promise<CreatorArtStatus>;
+  /** Whether the browser can draw a picture; asked before a portrait takes the one before it away. */
+  readable: (png: ArtImage) => Promise<boolean>;
   /** The workflow Settings chose, read when the button is pressed. */
   workflow: () => string;
   /** Settings' image prompt model, read when the button is pressed; null uses the chat's. */
@@ -78,9 +80,10 @@ interface SceneSnapshot {
   written?: { kind: CreatorKind; source: string; withoutCast?: string; name: string };
 }
 
-/** A passage chosen in a reply: which message shows it, and its words. */
+/** A passage chosen in a reply: the message and the alternate it shows, and the words. */
 export interface ScenePassage {
   messageId: string;
+  replyId: string;
   text: string;
 }
 
@@ -267,6 +270,11 @@ export function createSceneSlice(
         update(id, { run: { status: "skipped", reason: status?.state ?? "unknown" } });
         return;
       }
+      // The cast was switched off meanwhile: what it knows of someone goes nowhere.
+      if (request.person !== undefined && !host.castEnabled()) {
+        update(id, { run: { status: "stopped" } });
+        return;
+      }
       // ComfyUI answered; the server writes the image prompt first.
       progress("prompt", 0, 1);
       accounting = host.trackUsage?.(request.model, request.generation ?? null);
@@ -305,7 +313,16 @@ export function createSceneSlice(
           update(id, { run: failed(event.code) });
           return;
         } else {
-          if (png !== undefined && request.person !== undefined) replaceFace(id, request.person);
+          if (png !== undefined && request.person !== undefined) {
+            // The portrait before it stays until this one can be drawn.
+            const readable = await deps.readable(png);
+            if (!current()) return;
+            if (!readable) {
+              update(id, { run: failed("comfyui") });
+              return;
+            }
+            replaceFace(id, request.person);
+          }
           update(
             id,
             png === undefined ? { run: failed("stream") } : { run: { status: "complete" }, png },
@@ -375,21 +392,25 @@ export function createSceneSlice(
     void runScene(item.id);
   };
 
-  /** Asks for a picture of the story, at its newest turn or at the message `upTo`. */
-  const askMoment = (of: Pick<SceneSnapshot, "photo" | "passage">, upTo?: string) => {
-    const { anchorId, replyId, ...moment } = host.moment(upTo);
+  /** Asks for a picture of the story as it stands. */
+  const askMoment = (photo: ScenePhoto | undefined) => {
+    const { anchorId, replyId, ...moment } = host.moment();
     if (anchorId === undefined || moment.turns.length === 0) return;
-    ask({ anchorId, replyId }, { ...moment, ...of });
+    ask({ anchorId, replyId }, { ...moment, ...(photo === undefined ? {} : { photo }) });
   };
 
   const actions: SceneSliceState = {
     scenes: [],
 
-    pictureScene: (photo) => askMoment(photo === undefined ? {} : { photo }),
+    pictureScene: askMoment,
 
-    picturePassage: ({ messageId, text }) => {
+    picturePassage: ({ messageId, replyId: from, text }) => {
       const passage = text.trim();
-      if (passage !== "") askMoment({ passage }, messageId);
+      const { anchorId, replyId, ...moment } = host.moment(messageId);
+      // Only words of a turn the story is told from, on the alternate they were chosen in: a
+      // failed or filtered reply is none, and nothing else takes its place.
+      if (passage === "" || anchorId !== messageId || replyId !== from) return;
+      ask({ anchorId, replyId }, { ...moment, passage });
     },
 
     picturePerson: ({ entryId, name, notes }) => {
@@ -427,9 +448,8 @@ export function createSceneSlice(
 
   return {
     actions,
-    /** Drops the items following any message `gone` names; one on its way is aborted after. */
-    drop: (gone: (anchorId: string | null) => boolean) =>
-      settle((item) => !gone(item.anchorId), null),
+    /** Drops the items `gone` names; one on its way is aborted after. */
+    drop: (gone: (item: SceneItem) => boolean) => settle((item) => !gone(item), null),
     /**
      * Takes the items of one alternate, deleted or replaced on its own: one on
      * its way is aborted, and the finished ones are returned for Undo.

@@ -2641,3 +2641,26 @@ test("the phone's whole cast offers a portrait in each record, the away one's to
     roster.getByRole("button", { name: `Picture ${SEEDED}`, exact: true }),
   ).toBeEnabled();
 });
+
+test("someone the player knows can be pictured before the first line, with no greeting at all", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain" });
+  const name = uniqueName("Keeper");
+  const characterId = await createCharacterViaApi(request, name, {
+    description: `${MET_CARD} ${name} is a lighthouse, and ${SHEET_WOMAN} keeps it.`,
+  });
+  await patchSettings(request, { model: "mock-fast", castModel: "mock-cast", characterId });
+  await page.goto("/");
+  await expect(castPanel(page)).toContainText(SHEET_WOMAN);
+  const entry = castEntry(page, SHEET_WOMAN);
+  if (!(await entry.isVisible())) await castPanel(page).locator("summary").first().click();
+  const record = await openRecord(page, SHEET_WOMAN);
+  await record.getByRole("button", { name: `Picture ${SHEET_WOMAN}`, exact: true }).click();
+  await expect(
+    record.getByRole("img", { name: `Portrait of ${SHEET_WOMAN}`, exact: true }),
+  ).toBeVisible({ timeout: ART_TIMEOUT });
+});

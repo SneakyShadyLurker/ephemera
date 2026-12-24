@@ -5110,8 +5110,10 @@ describe("scenes", () => {
     const reply = controlledReply();
     const preview = controlledPreview();
     const selection = selectionOf({ characterId: CHARACTER_ID, personaId: "ash" });
-    const session = { signedIn: true };
-    const status: { now: CreatorArtStatus | Error } = { now: { state: "ready" } };
+    const session = { signedIn: true, readable: true };
+    const status: { now: CreatorArtStatus | Promise<CreatorArtStatus> | Error } = {
+      now: { state: "ready" },
+    };
     const settings: { imagePromptModel: string | null } = { imagePromptModel: null };
     const subjects: string[] = [];
     const card = { ...blankCard("Ava"), description: "Tall, with copper hair." };
@@ -5170,6 +5172,7 @@ describe("scenes", () => {
           if (status.now instanceof Error) throw status.now;
           return status.now;
         },
+        readable: async () => session.readable,
         workflow: () => "moss-second",
         imagePromptModel: () => settings.imagePromptModel,
         subject: async (characterId): Promise<SceneSubject | null> => {
@@ -5287,9 +5290,11 @@ describe("scenes", () => {
     await chat.exchange("And then?", "She runs back to the road.");
     const earlier = chat.store.getState().messages[1];
     if (earlier?.role !== "assistant") throw new Error("no reply");
-    chat.store
-      .getState()
-      .picturePassage({ messageId: earlier.id, text: "  Ava kneels by the water. " });
+    chat.store.getState().picturePassage({
+      messageId: earlier.id,
+      replyId: earlier.replies[0]?.id ?? "",
+      text: "  Ava kneels by the water. ",
+    });
     await tick();
     const { request } = chat.calls[0] ?? {};
     expect(request).toMatchObject({ kind: "subject", focus: "passage" });
@@ -5365,6 +5370,98 @@ describe("scenes", () => {
     expect(people()).toHaveLength(2);
     chat.store.getState().clear();
     expect(people()).toEqual([]);
+  });
+
+  it("take no passage of a failed or filtered reply, nor of an alternate no longer shown", async () => {
+    const chat = sceneChat();
+    await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
+    chat.store.getState().setDraft("And then?");
+    const sending = chat.store.getState().send();
+    chat.reply.push({ text: "She stands and", finishReason: "content-filter" });
+    chat.reply.finish();
+    await sending;
+    const cut = chat.store.getState().messages.at(-1);
+    if (cut?.role !== "assistant") throw new Error("no reply");
+    const before = chat.store.getState().scenes;
+    chat.store.getState().picturePassage({
+      messageId: cut.id,
+      replyId: cut.replies[0]?.id ?? "",
+      text: "She stands and",
+    });
+    const earlier = chat.store.getState().messages[1];
+    chat.store.getState().picturePassage({
+      messageId: earlier?.id ?? "",
+      replyId: "another alternate",
+      text: "Ava kneels by the water.",
+    });
+    chat.store
+      .getState()
+      .picturePassage({ messageId: "gone", replyId: "gone", text: "Ava kneels." });
+    await tick();
+    expect(chat.store.getState().scenes).toBe(before);
+    expect(chat.calls).toEqual([]);
+  });
+
+  const NELL = {
+    entryId: "11111111-1111-4111-8111-111111111111",
+    name: "Nell",
+    notes: "hair: copper",
+  };
+
+  it("keep a portrait when the greeting under it goes, whose own pictures leave with it", async () => {
+    const chat = sceneChat();
+    chat.store.getState().setGreetings(["The pier, at dusk."]);
+    await chat.paint();
+    chat.store.getState().picturePerson(NELL);
+    await tick();
+    chat.calls[1]?.send(image());
+    chat.calls[1]?.send(done);
+    await tick();
+    expect(chat.store.getState().scenes).toHaveLength(2);
+    chat.store.getState().setGreetings([]);
+    expect(chat.store.getState().scenes.map((item) => item.request.person?.name)).toEqual(["Nell"]);
+    // The next character's chat has none of it.
+    chat.store.getState().setGreetings(["The pier, at dusk."]);
+    chat.selection.characterId = "22222222-2222-4222-8222-222222222222";
+    chat.store.getState().setGreetings([]);
+    expect(chat.store.getState().scenes).toEqual([]);
+  });
+
+  it("keep the portrait before one the browser cannot draw", async () => {
+    const chat = sceneChat();
+    await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
+    const portray = async (at: number) => {
+      chat.store.getState().picturePerson(NELL);
+      await tick();
+      chat.calls[at]?.send(image());
+      chat.calls[at]?.send(done);
+      await tick();
+    };
+    await portray(0);
+    const kept = chat.item()?.id;
+    chat.session.readable = false;
+    await portray(1);
+    expect(chat.store.getState().scenes.map((item) => [item.id === kept, item.run.status])).toEqual(
+      [
+        [true, "complete"],
+        [false, "failed"],
+      ],
+    );
+    expect(chat.item()?.png).toBeUndefined();
+  });
+
+  it("send nothing of someone once the cast is off, though the picture was asked for before", async () => {
+    const chat = sceneChat();
+    await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
+    const ready = Promise.withResolvers<CreatorArtStatus>();
+    chat.status.now = ready.promise;
+    chat.store.getState().picturePerson(NELL);
+    await tick();
+    chat.store.setState((state) => ({ cast: { ...state.cast, frequency: "off" } }));
+    ready.resolve({ state: "ready" });
+    await tick();
+    expect(chat.calls).toEqual([]);
+    expect(chat.item()?.run.status).toBe("stopped");
   });
 
   it("ask for no portrait of someone nothing is known of", async () => {

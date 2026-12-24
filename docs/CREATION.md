@@ -789,11 +789,15 @@ and in server memory for one request.
   words. A keyboard press moves focus to the picture's place. The
   request carries the photo's kind as `photo`; the source stays the same.
   `PassagePicture.tsx` offers a resting selection inside one reply's prose
-  (`data-message-id`), and `picturePassage` takes the turns up to that reply,
-  the register before the next one and the reply's own place. `picturePerson`
+  (`data-message-id`), outside its status note, and reads it again at the
+  press. `picturePassage` takes the turns up to that reply, the register
+  before the next one and the reply's own place, and nothing for a failed or
+  filtered reply or another alternate. `picturePerson` needs no turn and
   makes an item without an anchor (`anchorId: null`), which no turn draws and
-  no deletion drops: `PersonPicture.tsx` shows it in the record and as a face
-  in the roster, and a finished one takes the place of the one before it.
+  no deletion or greeting change drops; with the cast switched off before it
+  is sent, it stops. `PersonPicture.tsx` shows it in the record and, decoded
+  small, as a face in the roster. A finished one takes the place of the one
+  before it once the browser can draw it.
   `SceneAlbum.tsx` orders the finished items by their turns, portraits last,
   for the viewer (`ViewerDialog`) that every picture and More's Pictures open;
   it decodes the one it shows.

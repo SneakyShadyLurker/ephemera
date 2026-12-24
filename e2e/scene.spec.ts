@@ -807,6 +807,63 @@ test("a selection offers nothing while a reply is written, nor over a line of th
   await expect(passageButton(page)).toHaveCount(0);
 });
 
+test("only a reply's own words can be pictured: not why it ended, and not a selection that moved on", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain" });
+  await sceneChat(page, request, `By the forge ${mark(keptBase(), "steer")}`);
+  await send(page, "And then, for a while? [e2e-finish:length]");
+  const note = lastReply(page).locator("[data-reply-note]");
+  await expect(note).toContainText("Cut off at the output limit.");
+  const select = (from: string, to: string) =>
+    lastReply(page).evaluate(
+      (reply, [from, to]) => {
+        const at = (path: string, end: boolean) => {
+          const element = reply.querySelector(path);
+          if (element === null) throw new Error(`nothing at ${path}`);
+          return [element, end ? element.childNodes.length : 0] as const;
+        };
+        document.getSelection()?.setBaseAndExtent(...at(from, false), ...at(to, true));
+      },
+      [from, to] as const,
+    );
+  for (const from of ["[data-reply-note]", "[data-prose] p"]) {
+    await select(from, "[data-reply-note]");
+    await letPass(500);
+    await expect(passageButton(page)).toHaveCount(0);
+  }
+
+  // Nor any word of a reply the provider filtered, which no picture can be told from.
+  await send(page, "Go on, all of it, now [e2e-finish:filter]");
+  await expect(lastReply(page).locator("[data-reply-note]")).toContainText("content filter");
+  await selectWords(page, "Go on, all of it");
+  await letPass(500);
+  await expect(passageButton(page)).toHaveCount(0);
+
+  // The offer came for some words; the selection then moved on to others before the press.
+  await selectWords(page, "By the forge", 2);
+  await expect(passageButton(page)).toBeVisible();
+  const asked = page.waitForRequest("**/api/scene");
+  await page.evaluate(() => {
+    const offer = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Picture this passage",
+    );
+    const reply = [...document.querySelectorAll('[data-role="assistant"] [data-prose] p')].find(
+      (words) => words.textContent?.includes("By the forge"),
+    );
+    if (reply === undefined || offer === undefined) throw new Error("no reply or no offer");
+    document.getSelection()?.selectAllChildren(reply);
+    offer.click();
+  });
+  const { source } = (await asked).postDataJSON() as { source: string };
+  expect(/<passage>\n([\s\S]*)\n<\/passage>$/.exec(source)?.[1]).toMatch(
+    /^Reply: By the forge kept-/,
+  );
+});
+
 test("the pictures of a chat are one album, stepped through by buttons and arrow keys, and opened from More", async ({
   comfy,
   page,

@@ -126,7 +126,11 @@ function SectionsView({
         onChange={(typed, caret) => {
           setMargins((current) => ({ ...current, [key]: prose.margins }));
           onChange(
-            replaceRange(value, prose, withStoredLines(stored, typed)),
+            replaceRange(
+              value,
+              prose,
+              withStoredLines(stored, typed, CARD_LIMITS.textLength - whole + textLength(stored)),
+            ),
             fieldLines(value.slice(0, prose.start)).length + caret,
           );
         }}

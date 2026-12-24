@@ -7,6 +7,7 @@ import {
   type Tagged,
 } from "../creator/parse.ts";
 import { LEGACY_BLOCKS } from "./fold.ts";
+import { textLength } from "./limits.ts";
 
 /*
  * A saved description's sections with their exact places in its text, so an
@@ -162,25 +163,31 @@ export const fieldLines = (text: string): string => text.replace(/\r\n?/g, "\n")
 /**
  * What a form control's text says about the stored text it showed: only what
  * was edited changes, so the line breaks around an edit stay as stored, and
- * those typed take the stored text's kind.
+ * those typed take the stored text's kind, or a plain `\n` where that would
+ * make the text longer than `most` characters.
  */
-export function withStoredLines(stored: string, typed: string): string {
+export function withStoredLines(
+  stored: string,
+  typed: string,
+  most = Number.POSITIVE_INFINITY,
+): string {
   if (!stored.includes("\r")) return typed;
   // Each unit the control shows, with the stored units behind it.
   const units = stored.match(/\r\n|[\s\S]/g) ?? [];
   const same = (unit: string | undefined, char: string | undefined) =>
     unit !== undefined && char !== undefined && fieldLines(unit) === char;
-  const most = Math.min(units.length, typed.length);
+  const shared = Math.min(units.length, typed.length);
   let head = 0;
-  while (head < most && same(units[head], typed[head])) head += 1;
+  while (head < shared && same(units[head], typed[head])) head += 1;
   let tail = 0;
-  while (tail < most - head && same(units.at(-1 - tail), typed[typed.length - 1 - tail])) tail += 1;
+  while (tail < shared - head && same(units.at(-1 - tail), typed[typed.length - 1 - tail]))
+    tail += 1;
   const lineBreak = /\r\n?|\n/.exec(stored)?.[0] ?? "\n";
-  const kept = [
-    units.slice(0, head).join(""),
-    typed.slice(head, typed.length - tail).replaceAll("\n", lineBreak),
-    units.slice(units.length - tail).join(""),
-  ].join("");
+  const edited = typed.slice(head, typed.length - tail);
+  const around = (text: string) =>
+    units.slice(0, head).join("") + text + units.slice(units.length - tail).join("");
+  const own = around(edited.replaceAll("\n", lineBreak));
+  const kept = textLength(own) <= most ? own : around(edited);
   // A lone old break that comes to stand before another would join it: then the text goes as typed.
   return fieldLines(kept) === typed ? kept : typed;
 }

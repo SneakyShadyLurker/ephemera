@@ -2,8 +2,11 @@ import { useEffect, useState } from "react";
 import { SceneIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent } from "@/components/ui/popover";
+import { shownTurns } from "./messages.ts";
 import { pressScene, useScenePress } from "./Scene.tsx";
 import type { ScenePassage } from "./scene-slice.ts";
+import { chatStore } from "./session.ts";
+import { shownReply } from "./shown-reply.ts";
 
 /** A selection rests this long before the offer comes, so it never chases a drag. */
 const REST_MS = 250;
@@ -15,24 +18,28 @@ interface Chosen extends ScenePassage {
   anchor: { getBoundingClientRect: () => DOMRect; contextElement: Element };
 }
 
-const proseOf = (node: Node): HTMLElement | null =>
-  (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(
-    "[data-prose][data-message-id]",
-  ) ?? null;
+const elementOf = (node: Node) => (node instanceof Element ? node : node.parentElement);
 
-/** The passage the page's selection holds: words of one reply's own text; null for any other. */
+/** The passage the page's selection holds: words of one reply the story is told from; null for any other. */
 function chosenPassage(): Chosen | null {
   const selection = document.getSelection();
   if (selection === null || selection.isCollapsed || selection.rangeCount === 0) return null;
-  const range = selection.getRangeAt(0);
-  const prose = proseOf(range.startContainer);
+  const words = selection.getRangeAt(0).cloneRange();
+  const prose = elementOf(words.commonAncestorContainer)?.closest<HTMLElement>(
+    "[data-prose][data-message-id]",
+  );
   const messageId = prose?.dataset.messageId;
-  if (messageId === undefined || proseOf(range.endContainer) !== prose) return null;
+  if (!prose || messageId === undefined) return null;
+  // What the page says about a reply, such as why it ended, is no part of it.
+  const notes = prose.querySelectorAll("[data-reply-note]");
+  if ([...notes].some((note) => words.intersectsNode(note))) return null;
   const text = selection.toString().trim();
-  if (prose === null || text.length < LEAST) return null;
-  const words = range.cloneRange();
+  if (text.length < LEAST) return null;
+  const message = chatStore.getState().messages.find(({ id }) => id === messageId);
+  if (message?.role !== "assistant" || shownTurns([message]).length === 0) return null;
   return {
     messageId,
+    replyId: shownReply(message).id,
     text,
     anchor: { getBoundingClientRect: () => words.getBoundingClientRect(), contextElement: prose },
   };
@@ -84,11 +91,15 @@ export function PassagePicture() {
             onPointerDown={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
-              const { messageId, text } = chosen;
+              // The selection may have moved on since the offer came. A tap can end it: then the
+              // words the offer stood by are meant.
+              const passage = document.getSelection()?.isCollapsed ? chosen : chosenPassage();
               setChosen(null);
+              if (passage === null) return;
+              const { messageId, replyId, text } = passage;
               document.getSelection()?.removeAllRanges();
               // A keyboard press has no pointer detail; the picture's place then takes the focus.
-              pressScene({ passage: { messageId, text } }, event.detail === 0);
+              pressScene({ passage: { messageId, replyId, text } }, event.detail === 0);
             }}
             className="px-3"
           >

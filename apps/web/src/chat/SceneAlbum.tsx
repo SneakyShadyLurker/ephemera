@@ -50,9 +50,22 @@ function useAlbumPlace(start: string | undefined) {
 function AlbumArt({ id, label }: { id: string; label: string }) {
   const png = useChat((state) => state.scenes.find((item) => item.id === id)?.png);
   const decoded = useSceneBitmap(png, true);
+  if (decoded.status === "failed") return <Unshown />;
   return decoded.status === "ready" ? (
     <ArtCanvas bitmap={decoded.bitmap} label={label} className="absolute inset-0 fade-quick" />
   ) : null;
+}
+
+/** In a picture's place when the browser cannot draw it. */
+export function Unshown() {
+  return (
+    <p
+      role="status"
+      className="absolute inset-0 grid place-content-center px-4 text-center text-note text-reed"
+    >
+      The picture could not be shown
+    </p>
+  );
 }
 
 /** What a picture's own viewer takes to step through the album from it; `own` is the picture itself. */

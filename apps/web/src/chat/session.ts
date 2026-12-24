@@ -19,6 +19,7 @@ import { isNotFound, modelsQuery } from "../api.ts";
 import { ensureCastSheet, updateCast } from "../cast/queries.ts";
 import { castWindowKnown } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
+import { decodePng } from "../creator/art.ts";
 import { artStatusQuery } from "../creator/queries.ts";
 import {
   deleteEpisode,
@@ -319,6 +320,14 @@ export const chatStore = createChatStore(
         streamScene({ ...request, cacheKey: chatStore.getState().cacheKey }, signal, onAccounting),
       // Asked when the button is pressed, so a status changed in Settings meanwhile counts.
       artStatus: (workflow) => queryClient.query(artStatusQuery(workflow)),
+      readable: async (png) => {
+        try {
+          (await decodePng(png)).close();
+          return true;
+        } catch {
+          return false;
+        }
+      },
       workflow: () => currentSettings().comfyuiWorkflow,
       imagePromptModel: () => currentSettings().imagePromptModel,
       subject: sceneSubject,

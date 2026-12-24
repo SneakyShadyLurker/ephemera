@@ -1086,7 +1086,11 @@ export function createChatStore(
         if (choices.length === 0) {
           // Another character, or one without greetings: the old greeting goes, with its effects.
           if (untouched) {
-            scene.drop(() => true);
+            // The greeting's own pictures go with it, and everything of another character's chat.
+            const { characterId } = selection();
+            scene.drop(
+              (item) => item.anchorId === only.id || item.request.characterId !== characterId,
+            );
             cast.take(only.replies.map((reply) => reply.id));
             set({ messages: [] });
             if (committing) keepMacros(base);
@@ -1234,7 +1238,7 @@ export function createChatStore(
         const { eventsState } = get();
         const turn = sentMessages(live(messages)).indexOf(message);
         // The pictures that followed it go for good: Undo brings back the message alone.
-        scene.drop((anchorId) => anchorId === id);
+        scene.drop((item) => item.anchorId === id);
         const taken = cast.invalidateFrom(index, true);
         set((state) => ({
           messages: messages.toSpliced(index, 1),
@@ -1259,7 +1263,7 @@ export function createChatStore(
         const { eventsState } = get();
         const cut = sentMessages(messages.slice(get().memory.horizon, index)).length;
         const gone = new Set(removed.map((message) => message.id));
-        scene.drop((anchorId) => anchorId !== null && gone.has(anchorId));
+        scene.drop(({ anchorId }) => anchorId !== null && gone.has(anchorId));
         const taken = cast.take(replyIdsOf(removed));
         set((state) => ({
           messages: messages.slice(0, index),
