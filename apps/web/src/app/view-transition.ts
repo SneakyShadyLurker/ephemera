@@ -2,8 +2,8 @@
  * Every native view transition in the tab starts through `document`: the
  * router's (main.tsx), the creator's and the portrait viewer's. The browser
  * drops a transition's animation when a newer transition starts, the window
- * changes size or the tab is hidden, and then rejects its `ready` although
- * its update ran. No caller reads `ready`, the router's included, so each
+ * changes size, the tab is hidden or the new page takes seconds to draw, and
+ * then rejects its `ready` although its update ran or still runs. No caller reads `ready`, the router's included, so each
  * drop would be reported as an uncaught error. This settles those rejections
  * where every transition starts; any other (a duplicate transition name, a
  * failed update) is still reported.
@@ -17,8 +17,8 @@ export function settleSkippedViewTransitions(): void {
     const transition = start(...args);
     transition.ready.catch((error: unknown) => {
       if (!(error instanceof DOMException)) throw error;
-      // A newer transition took over.
-      if (error.name === "AbortError") return;
+      // A newer transition took over, or the update outlasted the browser's wait for it.
+      if (error.name === "AbortError" || error.name === "TimeoutError") return;
       // The same error names a duplicate transition name, so the cause is checked, not the text.
       const dropped = size() !== before || document.visibilityState === "hidden";
       if (error.name !== "InvalidStateError" || !dropped) throw error;
