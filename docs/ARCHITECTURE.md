@@ -904,17 +904,15 @@ then update `BUN_VERSION` and `BUN_DIGEST` together with `@types/bun`.
 `scripts/ephemera/launch.ps1` on Windows, then `scripts/ephemera`) sets up
 and runs the server without the container: for one person on this computer
 behind the local gateway, or behind the operator's own proxy. The launcher
-installs Bun when it is missing and the dependencies from `bun.lock` once;
+installs Bun when it is missing, asks for an upgrade below Bun 1.5, and
+installs the dependencies `bun.lock` names on first use and again before it
+builds a checkout that moved on;
 every command reads `.env` itself (Bun's automatic `.env` loading is off),
 with its values over the shell's, an empty one included. `.env`, the data
 directory (unless `EPHEMERA_DATA_DIR` names another; a relative one is read
 from the home, never from a version folder an update removes) and the run
 state in `.ephemera/` live in the install's home: the checkout, or the
 folder `EPHEMERA_HOME` names.
-
-The local launcher requires Bun 1.5 or newer and asks for an upgrade if an
-older Bun is installed. When the checkout moved on, it installs the
-dependencies `bun.lock` names before it builds and starts.
 
 - `setup` writes `.env` from `.env.example`, atomically (a crash leaves the
   old file or the new one) and owner-only. Setup keeps valid keys in `.env`,
