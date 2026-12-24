@@ -913,7 +913,8 @@ state in `.ephemera/` live in the install's home: the checkout, or the
 folder `EPHEMERA_HOME` names.
 
 The local launcher requires Bun 1.5 or newer and asks for an upgrade if an
-older Bun is installed.
+older Bun is installed. When the checkout moved on, it installs the
+dependencies `bun.lock` names before it builds and starts.
 
 - `setup` writes `.env` from `.env.example`, atomically (a crash leaves the
   old file or the new one) and owner-only. Setup keeps valid keys in `.env`,

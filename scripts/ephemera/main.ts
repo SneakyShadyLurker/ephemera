@@ -133,10 +133,13 @@ async function buildAndStage(
 
 /**
  * Builds the app beside the served one when the checkout moved on (or
- * always, outside Git). True when a new build waits to be installed.
+ * always, outside Git), with the dependencies its lockfile names installed
+ * first: a `git pull` moves the code alone, and the server runs from it.
+ * True when a new build waits to be installed.
  */
 async function buildIfOutdated(force = false): Promise<boolean> {
   if (!force && !buildOutdated()) return false;
+  await installDeps("Installing dependencies failed; the output above says why.");
   await buildAndStage(
     nextRevision(),
     "The build failed; the output above says why. Nothing was changed.",
@@ -325,7 +328,6 @@ async function update(): Promise<string> {
   if (!pulled) fail("Updating stopped; your copy is as it was.");
   const after = checkoutRevision() ?? "";
   if (after === before && !buildOutdated()) return "Already up to date.";
-  await installDeps("Installing dependencies failed.");
   // Built beside the served app, which is replaced only once the server is stopped.
   await buildIfOutdated(true);
   await swapBuildWhileStopped();
