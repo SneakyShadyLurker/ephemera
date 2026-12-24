@@ -758,7 +758,7 @@ test.describe("portrait-side phone cast", () => {
           const roster = page.getByRole("dialog", { name: "Cast", exact: true });
           for (const name of names)
             await expect(roster.getByRole("heading", { name: new RegExp(name) })).toBeVisible();
-          await expect(roster.getByText(SHEET_WOMAN, { exact: false })).toBeVisible();
+          await expect(roster.locator("summary").filter({ hasText: SHEET_WOMAN })).toBeVisible();
           await page.keyboard.press("Escape");
         } else {
           await expect(panel).not.toHaveAttribute("data-cast-stack");
@@ -2585,7 +2585,8 @@ for (const factor of [
       focus: string;
     };
     expect(focus).toBe("person");
-    const call = (await upstreamRecords("gender: female")).at(-1);
+    // Another test may picture someone else meanwhile: hers is the call with her notes.
+    const call = (await upstreamRecords(notes)).at(-1);
     expect(call?.messages[0]?.content).toBe(PERSON_METAPROMPTS.h3);
     expect(call?.messages.at(-1)?.content).toBe(notes);
     expect(notes).toContain(`outfit: ${KEEPER_WOMAN_OUTFIT}`);
