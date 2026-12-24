@@ -11,6 +11,7 @@ import {
 import { ART_TIMEOUT } from "./support/creator.ts";
 import { keptBase, mark, portraitPng } from "./support/creator-fixtures.ts";
 import { createCharacterViaApi, patchSettings, setPortraitViaApi } from "./support/entities.ts";
+import { canary } from "./support/env.ts";
 import {
   chatPortrait,
   recordScene,
@@ -324,6 +325,7 @@ test("stopping another alternate's picture hands the keyboard to the reply, and 
   await page.getByRole("button", { name: "New reply", exact: true }).click();
   await expect(page.getByText("2 / 2")).toBeVisible();
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await expect(stop).toBeVisible();
   await stop.press("Enter");
   await expect(sceneItems(page)).toHaveCount(0);
   await expect(lastReply(page).locator("[data-reply-actions] button:focus")).toHaveCount(1);
@@ -331,6 +333,25 @@ test("stopping another alternate's picture hands the keyboard to the reply, and 
   await previous.press("Enter");
   await expect(sceneItems(page)).toHaveAttribute("data-status", "stopped");
   await expect(previous).toBeFocused();
+});
+
+test("stopping another alternate's picture while the new reply is written keeps the keyboard on that reply", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain", stall: true });
+  await sceneChat(page, request, `By the kiln ${mark(keptBase(), "steer")}`);
+  await sceneButton(page).click();
+  const stop = page.getByRole("button", { name: "Stop the picture", exact: true });
+  await expect(stop).toBeVisible();
+  await chooseModel(page, "mock-slow");
+  await page.getByRole("button", { name: "New reply", exact: true }).click();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  await stop.press("Enter");
+  await expect(sceneItems(page)).toHaveCount(0);
+  await expect(lastReply(page)).toBeFocused();
 });
 
 test("a name of two lines leaves the portrait under it clear while a long reply scrolls past", async ({
@@ -508,6 +529,39 @@ for (const { width, height } of [
     expect((portrait?.y ?? 0) + (portrait?.height ?? 0)).toBeLessThanOrEqual(height);
   });
 }
+
+test.describe("on a low touch screen", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 1280, height: 720 } });
+  test("a crowded cast folds to one control, so the whole portrait still shows", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    const base = keptBase();
+    await createArtCharacter(request, base, { portrait: "plain" });
+    const name = artName(base);
+    await patchSettings(page.request, { castModel: "mock-cast" });
+    await openChat(page, "mock-fast");
+    await chooseCharacter(page, name);
+    // Each line brings another woman in, beside those who are there.
+    for (let count = 1; count <= 3; count++) {
+      await send(page, `Someone comes in ${canary("in")}`);
+      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+      await expect(page.locator("[data-cast-updating]")).toHaveCount(0);
+    }
+    const all = page.locator("[data-cast]").getByRole("button", { name: /^Show all \d+$/ });
+    await expect(all).toBeInViewport({ ratio: 1 });
+    expect((await all.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    const [plate, portrait] = await Promise.all([
+      lastReply(page).locator("[data-speaker]").boundingBox(),
+      chatPortrait(page, name).boundingBox(),
+    ]);
+    expect(portrait?.y ?? 0).toBeGreaterThanOrEqual((plate?.y ?? 0) + (plate?.height ?? 0));
+    await expect(chatPortrait(page, name)).toBeInViewport({ ratio: 1 });
+    await all.tap();
+    await expect(page.getByRole("dialog").getByRole("list", { name: "Present" })).toBeVisible();
+  });
+});
 
 test("a long reply keeps the portrait beside it while it scrolls past", async ({
   page,

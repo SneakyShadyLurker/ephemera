@@ -165,14 +165,15 @@ const DISCLOSURE = { fine: 1.875, coarse: 3.25 };
 /**
  * What the float lists of the `present` in the `room` under its picture: every
  * state line when all of them fit, else names alone, and of those as many as
- * fit, the rest one press away. One name always shows. `away` says whether the
- * away have a line of their own.
+ * fit, the rest one press away. `away` says whether the away have a line of
+ * their own. `folded`: not even one name fits beside the lines that would
+ * lead to the others, so a single control opens the whole roster.
  */
 export function rosterFit(
   room: number,
   present: number,
   { away = false, coarse = false }: { away?: boolean; coarse?: boolean } = {},
-): { lines: boolean; shown: number } {
+): { lines: boolean; shown: number; folded: boolean } {
   const pointer = coarse ? "coarse" : "fine";
   const fits = (shown: number, entry: number) =>
     room >=
@@ -180,10 +181,12 @@ export function rosterFit(
       shown * entry +
       ((shown < present ? 1 : 0) + (away ? 1 : 0)) * DISCLOSURE[pointer];
   const most = Math.min(present, ROSTER);
-  if (fits(most, FULL_ENTRY)) return { lines: true, shown: most };
+  if (fits(most, FULL_ENTRY)) return { lines: true, shown: most, folded: false };
   let shown = most;
   while (shown > 1 && !fits(shown, NAME_ENTRY[pointer])) shown--;
-  return { lines: false, shown: Math.max(shown, Math.min(1, present)) };
+  // Someone alone is as short as the control would be.
+  const alone = present <= 1 && !(present === 1 && away);
+  return { lines: false, shown, folded: !alone && !fits(shown, NAME_ENTRY[pointer]) };
 }
 
 /** What the story's edges and the gaps round the stuck nameplate take of its height, in rem. */
@@ -628,14 +631,18 @@ function Entry({
 }
 
 /** A wrapped summary keeps its chevron level with the first line. */
-const SUMMARY = cn(SUMMARY_LINE, "cursor-default items-start py-0.5 touch:py-[0.8125rem]");
+const SUMMARY = cn(
+  SUMMARY_LINE,
+  "max-w-full cursor-default items-start py-0.5 touch:py-[0.8125rem]",
+);
 
 /** A native disclosure under the roster: the rest of the present, or the away. */
 function Disclosure({ summary, children }: { summary: string; children: ReactNode }) {
   return (
     <details className="disclosure">
       <summary className={SUMMARY}>
-        {summary}
+        {/* One line, as the roster's room counts it; the open list has the whole name. */}
+        <span className="desktop:truncate">{summary}</span>
         <DisclosureChevron className="mt-px" />
       </summary>
       {children}
@@ -687,7 +694,7 @@ export function CastPanel({
   const { present, away } = split(listed, placed);
   // On tablets the roster runs beside wrapped text: names alone, as many as ever.
   const fit = narrow
-    ? { lines: false, shown: Math.min(present.length, ROSTER) }
+    ? { lines: false, shown: Math.min(present.length, ROSTER), folded: false }
     : rosterFit(room, present.length, { away: away.length > 0, coarse });
   const line = fit.lines;
   const first = present.slice(0, fit.shown);
@@ -749,6 +756,25 @@ export function CastPanel({
       )}
     </ul>
   );
+  if (fit.folded) {
+    return (
+      <div ref={setRoster} data-cast="" className="mt-4 grid gap-1.5 font-story">
+        <Heading passing={passing} band={false} />
+        <Button
+          variant="link"
+          size="inline"
+          data-cast-tail=""
+          aria-haspopup="dialog"
+          aria-expanded={surfaceOpen && openId === null}
+          onClick={(event) => openCast(null, event.currentTarget)}
+          className="min-h-6 justify-self-start font-story text-note touch:min-h-11"
+        >
+          {`Show all ${formatCount(present.length + away.length)}`}
+        </Button>
+        <Status />
+      </div>
+    );
+  }
   const shownFirst = withRemoval(first, removal, true);
   return (
     <div ref={setRoster} data-cast="" className="mt-4 grid gap-1.5 font-story">

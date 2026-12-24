@@ -76,8 +76,11 @@ function stopHere(id: string, stop: HTMLElement, onStop: () => void) {
   flushSync(onStop);
   if (stoppedHere !== id) return;
   stoppedHere = null;
-  if (document.activeElement !== document.body) return;
-  turn?.querySelector<HTMLElement>("[data-reply-actions] button")?.focus();
+  if (document.activeElement !== document.body || !(turn instanceof HTMLElement)) return;
+  const action = turn.querySelector<HTMLElement>("[data-reply-actions] button");
+  // A turn being written has no actions yet: the turn itself holds the place.
+  if (action === null) turn.tabIndex = -1;
+  (action ?? turn).focus({ preventScroll: true });
 }
 
 /** Pictures that developed once; they come back with a quick fade. Held by their bytes, so they go with them. */
