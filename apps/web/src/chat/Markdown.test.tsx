@@ -328,7 +328,7 @@ describe("Markdown highlights", () => {
     }
     expect(textOf(streamed('She turns, slowly. "*'))).toMatch(/^She turns, slowly\. [“”]$/);
     expect(textOf(streamed("She turns, slowly—*"))).toBe("She turns, slowly—");
-    expect(textOf(streamed('```\nshe turns, slowly "*'))).toContain('"*');
+    expect(textOf(streamed('```\nshe turns, slowly "*'))).toContain("&quot;*");
     expect(textOf(streamed('*She said "stop"*'))).toBe("She said “stop”");
     expect(streamed('"Come in." *She')).toMatch(/<em[^>]*>She<\/em>/);
     expect(textOf(render('"Come in," she says. *'))).toBe("“Come in,” she says. *");
