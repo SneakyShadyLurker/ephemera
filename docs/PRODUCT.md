@@ -514,7 +514,7 @@ it cannot be enabled until valid instructions are supplied.
   her from what the player knows of her: her looks, her temper, and what she
   last wore and how she last seemed. The chat, the card and the card’s
   portrait stay out of it, so it shows no more than the record does. It is a
-  plain portrait, dressed and from the chest up. Her face then stands beside her name in the
+  plain portrait from the chest up. Her face then stands beside her name in the
   roster, larger in the record and at the end of the chat’s pictures.
   Picture again replaces it once the new one is there. It lives in the open
   tab only, like every picture of the chat. The card’s own character has the
@@ -797,8 +797,8 @@ it cannot be enabled until valid instructions are supplied.
   The latest photo described sets the pose, clothes, place and framing.
   A photo only asked for is taken as the chat asks. A group photo can show
   the card’s subjects who appear in it. The persona stays out of frame.
-  If the photo would show only the persona, someone excluded from the
-  frame, or a child or teenager, the app requests the current POV scene instead.
+  If the photo would show only the persona or someone excluded from the
+  frame, the app requests the current POV scene instead.
   The button arrives once the reply is written, gives way to
   the picture and returns if you hide that picture. The next message about
   something else takes it away. Finding the words happens in the tab, in
