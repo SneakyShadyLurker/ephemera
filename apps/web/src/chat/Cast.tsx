@@ -647,7 +647,8 @@ function Disclosure({ summary, children }: { summary: string; children: ReactNod
         <span className="desktop:truncate">{summary}</span>
         <DisclosureChevron className="mt-px" />
       </summary>
-      {children}
+      {/* The fold clips what it holds: room for the focus ring of the entries at its ends. */}
+      <div className="py-1">{children}</div>
     </details>
   );
 }
@@ -1399,6 +1400,7 @@ function RosterView({
                       <span className="font-normal text-reed"> ({ageOf(entry)})</span>
                     )}
                   </h3>
+                  <PersonPicture entry={entry} />
                   <RecordText entry={entry} />
                   <Button
                     variant="remove"
@@ -1427,6 +1429,7 @@ function RosterView({
                         <DisclosureChevron />
                       </summary>
                       <div className="grid gap-3 pt-3">
+                        <PersonPicture entry={entry} />
                         <RecordText entry={entry} />
                         <Button
                           variant="remove"

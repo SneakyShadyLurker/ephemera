@@ -2614,3 +2614,29 @@ for (const factor of [
     await expect(picture).toBeVisible();
   });
 }
+
+test("the phone's whole cast offers a portrait in each record, the away one's too", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await comfy({ mode: "plain" });
+  await castChat(request);
+  await seeded(page);
+  await page.getByRole("button", { name: "Show the cast", exact: true }).click();
+  const roster = castRecord(page, "Cast");
+  await expect(
+    roster.getByRole("button", { name: `Picture ${SEEDED}`, exact: true }),
+  ).toBeVisible();
+  await roster.locator("summary").filter({ hasText: SHEET_WOMAN }).click();
+  await roster.getByRole("button", { name: `Picture ${SHEET_WOMAN}`, exact: true }).click();
+  await expect(
+    roster.getByRole("img", { name: `Portrait of ${SHEET_WOMAN}`, exact: true }),
+  ).toBeVisible({ timeout: ART_TIMEOUT });
+  // One picture at a time, and each of them their own.
+  await expect(
+    roster.getByRole("button", { name: `Picture ${SEEDED}`, exact: true }),
+  ).toBeEnabled();
+});
