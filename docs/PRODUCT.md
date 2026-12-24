@@ -126,7 +126,7 @@ it cannot be enabled until valid instructions are supplied.
 
 ### Create with AI
 
-[Choose a card kind, brainstorm ideas, generate a card and keep it](AUTHORING.md#create-with-ai)
+[Choose a card kind, brainstorm ideas, generate a card and keep it, with the first finished portrait or without one](AUTHORING.md#create-with-ai)
 
 ### AI Rework
 
@@ -138,7 +138,7 @@ it cannot be enabled until valid instructions are supplied.
 
 ### New art for a saved character
 
-[Generate candidates and replace a portrait](AUTHORING.md#new-art-for-a-saved-character)
+[Steer new art, generate candidates and replace a portrait as soon as one fits](AUTHORING.md#new-art-for-a-saved-character)
 
 ### Personas
 
@@ -634,9 +634,10 @@ it cannot be enabled until valid instructions are supplied.
   for replies, Continue and Write for me in this tab. Reloading or choosing
   a sampler in either place clears the override. Image model selects the
   same saved workflow as Describe’s Workflow for portraits and scene pictures.
-- On narrow phones, look for the folded page for Memory, the three dots
-  for More and the sliders for Session in a character chat. Cast keeps
-  its label. More holds Events, New event, Prompt and Clear chat.
+- The header’s **More** holds Prompt, with the next prompt’s size against
+  the window, and Clear chat, and on phones Events and New event too. On
+  narrow phones, look for the folded page for Memory, the three dots for
+  More and the sliders for Session in a character chat. Cast keeps its label.
   The navigation button carries the mark and a menu cue. Its sheet also
   offers the theme switch and Appearance.
 - Start from a character's greeting; swipe between alternate greetings.
@@ -647,11 +648,12 @@ it cannot be enabled until valid instructions are supplied.
   model blockers and ongoing generation take precedence; an ineligible
   attempt is discarded. Resuming a chat and touch navigation do not request
   this focus. Existing focus restoration remains independent.
+- New reply, Continue, Picture and More sit under the latest reply, with
+  their words where the row has room and a mark of their own where it does not.
 - Stop interrupts streaming. New reply adds an alternate. More > Replace
   this reply replaces the displayed one. Previous and Next appear at two
-  alternates. Stepping past the last can generate another. Actions sit
-  between prose and scene pictures. Swiping holds the turn’s height until
-  the new text is laid out.
+  alternates. Stepping past the last can generate another. Swiping holds
+  the turn’s height until the new text is laid out.
 - Continue extends a reply without repeating it. It keeps existing edits
   literal and expands macros in new text only. Send needs a nonblank draft.
   Write for me needs an empty draft and an available model. Edit or send
@@ -696,8 +698,10 @@ it cannot be enabled until valid instructions are supplied.
 - The latest reply carries the character's portrait. When a reply starts,
   stars glint around the portrait. On phones, a crescent moon and stars
   sit beside the portrait until Cast needs the space. Reduced motion keeps
-  the stars still. Atmosphere, off by default, tints the room toward the
-  portrait. While the model writes, a light travels around the floating
+  the stars still. On desktop the portrait stays beside a long reply
+  while it scrolls past. The Cast under it shows names alone, and as many
+  as fit, when the page is too low for more, so the portrait stays whole. Until the first cast update nobody is called away.
+  Atmosphere, off by default, colours the room after the portrait. While the model writes, a light travels around the floating
   portrait on larger screens or along the nameplate on phones and when
   there is no portrait. The portrait and Cast move to a new reply as
   soon as it starts, in a band above it on phones, without replaying
@@ -706,7 +710,8 @@ it cannot be enabled until valid instructions are supplied.
   keeps the old image until the new one decodes; an image that cannot load
   shows a quiet unavailable face.
 - **Picture this scene**: with a character and a saved ComfyUI address,
-  Picture this scene appears below the portrait or in its place. It paints one
+  Picture sits beside Continue under the latest reply, under a greeting and
+  under your own newest line while no reply follows it. It paints one
   2:3 picture when a prompt model and a live turn are available. It waits
   while a reply or another picture is being generated.
   The prompt model (the image prompt model from Settings, else the chat's,
@@ -733,12 +738,21 @@ it cannot be enabled until valid instructions are supplied.
   enable [SAM3 face detection](CREATION.md#image-workflows) for H3
   Subject scenes. The private worker then sees the whole portrait to help
   frame the face, hair and shoulders. Scenario cards use
-  text alone. One picture per press, laid into the
-  story after the newest message, large and view only, with the stage
-  while it paints, Stop, and Paint it again or Hide after a failure or a
-  stop. It is never sent to the text model and lives in the open tab only:
+  text alone. One picture per press. On desktop it develops inside the
+  portrait’s frame, with its stage and Stop at the frame’s foot, and stays
+  beside the reply it shows when the next reply takes the portrait back. On
+  tablets and phones, and after a line of your own, it follows the turn: one
+  row while it is painted, then the picture, never taller than the visible
+  story. Select a picture to see it large. Several pictures of one reply step
+  with Previous picture and Next picture on desktop and follow one another
+  elsewhere. A try that failed or was stopped says why in place, with Paint
+  it again and Hide; asking again takes its place.
+  A picture belongs to the alternate it was painted from. It shows with that
+  text alone, leaves when the alternate is deleted and returns with Undo. A
+  Replace that succeeds takes the old text’s pictures with it. A picture is
+  never sent to the text model and lives in the open tab only:
   Clear, a reload, leaving the page or deleting the message it follows
-  takes it.
+  takes it for good.
 - **Develop this photo**: when the newest reply, or your line it answers,
   mentions a selfie, a photo or a picture someone takes, sends or shows, a
   button under that reply offers to develop it, named for a selfie or a

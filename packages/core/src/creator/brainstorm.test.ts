@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cpuMs } from "../../test-fixtures/cpu.ts";
 import {
   BRAINSTORM_CLASSIFY_PROMPT,
   BRAINSTORM_MORE,
@@ -138,10 +139,12 @@ describe("parseBrainstormOption", () => {
   it("reads a line with a long whitespace run inside it in linear time", () => {
     // A backtracking trailing pattern took seconds on a few thousand spaces and stalled the server.
     const spaced = { pitch: `a${" ".repeat(10_000)}b`, brief: "c" };
-    const started = performance.now();
-    expect(parseBrainstormOption(line(spaced))).toEqual(spaced);
-    expect(parseBrainstormOption(`${line(spaced)}${" ".repeat(10_000)}x`)).toBeNull();
-    expect(performance.now() - started).toBeLessThan(1_000);
+    const { result, ms } = cpuMs(() => [
+      parseBrainstormOption(line(spaced)),
+      parseBrainstormOption(`${line(spaced)}${" ".repeat(10_000)}x`),
+    ]);
+    expect(result).toEqual([spaced, null]);
+    expect(ms).toBeLessThan(1_000);
   });
 });
 

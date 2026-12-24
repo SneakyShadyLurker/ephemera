@@ -324,14 +324,12 @@
 }
 
 /*
- * Atmosphere: in the chat the room leans a few percent toward the hue of the
- * character's portrait (portraits/atmosphere.ts sets both properties). The
- * mix happens in OKLCH toward a colour of each surface's own lightness, so
- * lightness and every text contrast hold; the hue stays near the palette's.
- * Each surface is restated in OKLCH first: Chromium reads a near-grey hex as
- * hueless, which would hand the mix the portrait's hue whole. A truly neutral
- * surface has no hue to keep (its restated hue is rounding noise, a fixed
- * rust), so below a just-visible chroma it takes the portrait's hue instead.
+ * Atmosphere: in the chat the room takes on the colour of the character's
+ * portrait (portraits/atmosphere.ts sets both properties). Each surface mixes
+ * in OKLab toward a colour of its own lightness and the portrait's hue, so
+ * lightness and every text contrast hold and a strong lean arrives at the
+ * portrait's colour instead of one between it and the palette's. Selected
+ * ground, where text sits closest to its floor, takes half.
  * Atmosphere is a setting, off unless the owner turns it on.
  */
 @property --tint-mix {
@@ -352,36 +350,34 @@
 }
 
 :root[data-atmosphere] {
-  /* A surface's own hue, or the portrait's where the surface is neutral (`c` under 0.002). */
-  --hue-or-tint: calc(h + (var(--tint-h) - h) * clamp(0, (0.002 - c) * 1000000, 1));
   --canvas: color-mix(
-    in oklch shorter hue,
-    oklch(from var(--canvas-base) l c var(--hue-or-tint)) calc(100% - var(--tint-mix)),
+    in oklab,
+    var(--canvas-base) calc(100% - var(--tint-mix)),
     oklch(from var(--canvas-base) l 0.06 var(--tint-h))
   );
   --surface: color-mix(
-    in oklch shorter hue,
-    oklch(from var(--surface-base) l c var(--hue-or-tint)) calc(100% - var(--tint-mix)),
+    in oklab,
+    var(--surface-base) calc(100% - var(--tint-mix)),
     oklch(from var(--surface-base) l 0.06 var(--tint-h))
   );
   --surface-hover: color-mix(
-    in oklch shorter hue,
-    oklch(from var(--surface-hover-base) l c var(--hue-or-tint)) calc(100% - var(--tint-mix)),
+    in oklab,
+    var(--surface-hover-base) calc(100% - var(--tint-mix)),
     oklch(from var(--surface-hover-base) l 0.06 var(--tint-h))
   );
   --surface-pressed: color-mix(
-    in oklch shorter hue,
-    oklch(from var(--surface-pressed-base) l c var(--hue-or-tint)) calc(100% - var(--tint-mix)),
+    in oklab,
+    var(--surface-pressed-base) calc(100% - var(--tint-mix)),
     oklch(from var(--surface-pressed-base) l 0.06 var(--tint-h))
   );
   --surface-selected: color-mix(
-    in oklch shorter hue,
-    oklch(from var(--surface-selected-base) l c var(--hue-or-tint)) calc(100% - var(--tint-mix)),
+    in oklab,
+    var(--surface-selected-base) calc(100% - var(--tint-mix) / 2),
     oklch(from var(--surface-selected-base) l 0.06 var(--tint-h))
   );
   --rush: color-mix(
-    in oklch shorter hue,
-    oklch(from var(--rush-base) l c var(--hue-or-tint)) calc(100% - var(--tint-mix)),
+    in oklab,
+    var(--rush-base) calc(100% - var(--tint-mix)),
     oklch(from var(--rush-base) l 0.06 var(--tint-h))
   );
 }
@@ -461,8 +457,10 @@
    */
   --container-story: 38rem;
   --container-portrait: 20rem;
-  /* The floating portrait's tallest, so a short reply stays in view beside it. */
-  --portrait-tallest: 46dvh;
+  /* The floating portrait's tallest, so a short reply stays in view beside it, and on a low page its roster under it. */
+  --portrait-tallest: max(12rem, min(46dvh, 100dvh - 27rem));
+  /* A picture after its turn: whole with its caption inside the visible story, whatever the page's height. */
+  --picture-tallest: calc(100dvh - 17rem);
   /* Between the floating portrait and the prose beside it, from desktop or a story wide enough for a column. */
   --gap-presence: 2.5rem;
   /* The shared outer chat frame, including its desktop insets. */
@@ -474,8 +472,8 @@
     var(--inset-story-end)
   );
   /*
-   * From this story width the prose beside the portrait keeps a column of its
-   * own: the measure, the gap and the portrait's narrowest (10rem) column.
+   * From this story width the portrait's column grows past its narrowest
+   * (10rem): the prose has its whole measure, and the gap, beside it.
    */
   --container-story-column: 50.5rem;
   --container-notice: 38.5rem;
@@ -2049,7 +2047,7 @@ details[open] > summary .disclosure-chevron {
       opacity var(--duration-tint-panel) var(--ease-fade),
       translate var(--duration-surface) var(--ease-spring);
   }
-  &:has(> button:focus-visible) {
+  &:has([data-portrait-travel]:focus-visible) {
     &::before {
       border-color: var(--dusk-line);
       box-shadow: 0 0 2.75rem color-mix(in oklab, var(--dusk) 28%, transparent);
@@ -2060,7 +2058,7 @@ details[open] > summary .disclosure-chevron {
     }
   }
   @media (hover: hover) {
-    &:has(> button:hover) {
+    &:has([data-portrait-travel]:hover) {
       &::before {
         border-color: var(--dusk-line);
         box-shadow: 0 0 2.75rem color-mix(in oklab, var(--dusk) 28%, transparent);

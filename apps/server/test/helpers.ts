@@ -39,6 +39,12 @@ export const config: AppConfig = {
   buildRevision: undefined,
 };
 
+/**
+ * A request lifetime that ends a test soon, yet lets the first events out on a
+ * machine busy with other work.
+ */
+export const ANSWERED_LIFETIME_MS = 750;
+
 /** The username SWAG passes for the requester of every test request. */
 export const TEST_USER = usernameSchema.parse("owner");
 

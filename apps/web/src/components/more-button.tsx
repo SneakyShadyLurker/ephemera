@@ -10,7 +10,8 @@ import { cn } from "@/lib/cn";
  * button's, 44px on touch; the plate takes the hover and open grounds. Props
  * reach the button, so it serves as a menu trigger's `render`. A `cue`
  * (the navigation's lines) follows the mark on the same plate, in reed, so
- * the plate says it opens a menu.
+ * the plate says it opens a menu; the narrowest chat header drops the cue for
+ * the character's name.
  */
 export function MoreButton({
   mark,
@@ -43,7 +44,7 @@ export function MoreButton({
       </span>
       {/* Beside the plate, never on it: the mark stays alone in its frame. */}
       {cue !== undefined && (
-        <span className="-ml-1 text-reed transition-colors duration-(--duration-tint-quick) ease-fade group-hover/more:text-ink">
+        <span className="-ml-1 text-reed transition-colors duration-(--duration-tint-quick) ease-fade group-hover/more:text-ink @max-[24rem]/chat:hidden">
           {cue}
         </span>
       )}

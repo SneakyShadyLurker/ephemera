@@ -1,7 +1,14 @@
 import type { Locator, Page } from "@playwright/test";
 import { CARD_LIMITS } from "../packages/core/src/card/limits.ts";
 import { type CardFile, imageFile, uniqueName } from "./support/cards.ts";
-import { chooseCharacter, lastReply, openChat, send, upstreamRecords } from "./support/chat.ts";
+import {
+  chooseCharacter,
+  headerAction,
+  lastReply,
+  openChat,
+  send,
+  upstreamRecords,
+} from "./support/chat.ts";
 import {
   createCharacterViaApi,
   createLorebookViaApi,
@@ -574,7 +581,7 @@ test("a linked book's entry reaches the request for its character only, and the 
   expect(sent).toContain(libraryLore);
   expect(sent).toContain("The card's bell lore.");
 
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const section = page.getByRole("dialog", { name: "Prompt" }).getByRole("region", {
     name: "Lorebook",
   });
@@ -612,7 +619,7 @@ test("an inspector link follows its entry when the book changed since the reply"
     loreEntry({ comment: "Harbour chain", keys: ["chain"], content: "A chain bars the harbour." }),
     horn,
   ]);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const section = page.getByRole("dialog", { name: "Prompt" }).getByRole("region", {
     name: "Lorebook",
   });
@@ -683,7 +690,7 @@ test("by chance at 100% is sent and at 0% is not, and an entry that loses its ev
   expect(sent).not.toContain("Never omen lore.");
   expect(sent).not.toContain("Thunder lore.");
 
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const section = page.getByRole("dialog", { name: "Prompt" }).getByRole("region", {
     name: "Lorebook",
   });

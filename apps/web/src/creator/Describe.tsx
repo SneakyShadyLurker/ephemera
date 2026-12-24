@@ -31,32 +31,11 @@ import { StatusDot } from "../workflows/WorkflowRow.tsx";
 import { COLUMN, KINDS } from "./Choose.tsx";
 import { COMPOSITION_LABELS, CompositionChoice } from "./CompositionChoice.tsx";
 import { LookChoice, lookLabel } from "./LookChoice.tsx";
-import { artStatusQuery, artWorkflowsQuery } from "./queries.ts";
+import { SummaryValue, WorkflowSummary } from "./OptionsSummary.tsx";
+import { artStatusQuery } from "./queries.ts";
 import { useCreator } from "./session.ts";
 import { inTransition, kindTransition } from "./transition.ts";
-import { WorkflowSelect, workflowDisplayName } from "./WorkflowSelect.tsx";
-
-function SummaryValue({ label, value }: { label: string; value: string }) {
-  return (
-    <span className="inline-flex max-w-full min-w-0 items-baseline gap-1">
-      <span aria-hidden="true">· </span>
-      <span>{label} </span>
-      <span className="max-w-48 min-w-0 truncate text-ink">{value}</span>
-    </span>
-  );
-}
-
-function WorkflowSummary() {
-  const workflow = useSetting((settings) => settings.comfyuiWorkflow);
-  const workflows = useQuery(artWorkflowsQuery);
-  const name = workflows.data?.find((option) => option.id === workflow)?.name;
-  return (
-    <SummaryValue
-      label="Workflow"
-      value={workflowDisplayName(name, workflows.isError, workflows.isPending)}
-    />
-  );
-}
+import { WorkflowSelect } from "./WorkflowSelect.tsx";
 
 const COPY: Record<
   CreatorKind,

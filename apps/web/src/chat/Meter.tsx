@@ -1,15 +1,10 @@
 import { Meter } from "@base-ui/react/meter";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { HeaderAction } from "@/app/Browse.tsx";
-import { useUi } from "@/app/ui.ts";
-import { InspectIcon } from "@/components/icons";
-import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { countOf, formatCount } from "@/lib/text";
 import { useSetting } from "../settings/settings.ts";
 import { type Level, type MeterStage, meterStage } from "./meter-stage.ts";
-import { openInspector } from "./open-inspector.ts";
 import { useChat } from "./session.ts";
 import { type ChatState, nextPrompt } from "./store.ts";
 
@@ -109,46 +104,24 @@ export function Waterline() {
 }
 
 /**
- * The figures as the header shows them from tablet up, for the phone's chat
- * menu: the estimate against the window once it is nearly full, "Full" once
- * history is left out, and nothing before.
+ * The figures for Prompt in the chat's More menu: the estimate against the
+ * window at any time, "Full" once history is left out, and nothing without a
+ * model.
  */
 export function useMeterFigures(): string | null {
   const { value, stage } = useMeter();
-  if (value === null || stage === "quiet") return null;
+  if (value === null) return null;
   return stage === "full"
     ? "Full"
     : `${compact.format(value.estimate)} of ${compact.format(value.window)}`;
 }
 
-/** Opens the inspector, labelled from tablet up; its tooltip always carries the meter's figures. */
-export function PromptButton() {
-  const { value } = useMeter();
-  const unavailable = useUi((state) => state.inspectorUnavailable);
-  const label = unavailable
-    ? "The prompt inspector didn't load; a reload brings it back and ends the chat"
-    : value === null
-      ? "Prompt"
-      : `Prompt: ${spoken(value)}`;
-  return (
-    <Tooltip label={label} side="bottom">
-      <HeaderAction
-        label="Prompt"
-        icon={InspectIcon}
-        aria-haspopup="dialog"
-        aria-describedby={value === null ? undefined : METER_ID}
-        onClick={() => void openInspector()}
-      />
-    </Tooltip>
-  );
-}
-
 /**
  * From tablet up, the meter's figures once the window is nearly full and
  * "Full" once history is left out, before the header's actions and set
- * against them, so Clear, Prompt and Session stay one group. Their room is
- * kept while they are hidden, so the header never shifts. Phones leave the
- * figures to the waterline and the inspector. Said by the Prompt button.
+ * against them. Their room is kept while they are hidden, so the header
+ * never shifts. Phones leave the figures to the waterline and the inspector.
+ * Said by Prompt in the More menu.
  */
 export function MeterFigures() {
   const { value, stage } = useMeter();

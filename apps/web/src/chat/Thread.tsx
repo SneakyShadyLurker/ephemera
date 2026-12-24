@@ -24,7 +24,7 @@ import { SeamSlot, seamIndex } from "./MemorySeam.tsx";
 import { ModelStep } from "./ModelNotice.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
 import { Presence } from "./Presence.tsx";
-import { SceneItems } from "./Scene.tsx";
+import { SceneItems, stepsAside } from "./Scene.tsx";
 import { useChat } from "./session.ts";
 import {
   type ChatState,
@@ -76,6 +76,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
         : state.messages.length,
   );
   const phone = useFormFactor() === "phone";
+  const portrait = useChatCharacter()?.portrait != null;
   const noCharacter = useSetting((settings) => settings.characterId === null);
   const welcome = noCharacter && ids.length === 0 && deletedAt === null;
   const trim = useChat(useShallow(trimPoint));
@@ -148,14 +149,24 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
                             presence={index === presenceAt}
                           />
                           {/* The newest message's pictures follow its actions, below. */}
-                          {index < ids.length - 1 && <SceneItems anchorId={id} enter={settled} />}
+                          {index < ids.length - 1 && (
+                            <SceneItems
+                              anchorId={id}
+                              enter={settled}
+                              portrait={portrait && index === presenceAt}
+                            />
+                          )}
                         </>
                       )}
                     </Fragment>
                   ))}
                   <SeamSlot here={seam !== null && seam >= ids.length} />
                   {(ids.length - 1 >= horizon || shown) && (
-                    <SceneItems anchorId={ids.at(-1) ?? ""} enter={settled} />
+                    <SceneItems
+                      anchorId={ids.at(-1) ?? ""}
+                      enter={settled}
+                      portrait={portrait && ids.length - 1 === presenceAt}
+                    />
                   )}
                 </ol>
               </MotionScope>
@@ -193,7 +204,19 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
  * mid-reply is already placed at the bottom by the scroll owner.
  */
 function FollowWriting() {
-  const { scrollToBottom } = useStickToBottomContext();
+  const { scrollToBottom, stopScroll } = useStickToBottomContext();
+  const continuing = useChat((state) => state.generationMode === "continue");
+  const column = useFormFactor() === "desktop";
+  const portrait = useChatCharacter()?.portrait != null;
+  const pictured = useChat((state) => stepsAside(state, { column, portrait }));
+  const wasContinuing = useRef(continuing);
+  // The pictures a Continue sent aside come back under its last words, not in their place; with
+  // none to come back the view goes on following.
+  useLayoutEffect(() => {
+    const ended = !continuing && wasContinuing.current;
+    wasContinuing.current = continuing;
+    if (ended && pictured) stopScroll();
+  }, [continuing, pictured, stopScroll]);
   const writing = useChat(
     (state) => state.generationMode === "reply" || state.generationMode === "continue",
   );

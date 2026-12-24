@@ -100,27 +100,26 @@
   first, under Yours, then every workflow the server has (the built-in
   ones and any its workflows directory adds), each with its family, and the
   choice is kept for the next card. The showcase offers it again under New
-  art, with the model that writes the image prompt and
-  its reasoning effort (the card's until others are chosen, kept for the
-  session; the Settings image prompt model, when set, in place of the
-  card's model), so the art changes without writing the card again. A short
-  direction typed under the four portraits, up to 2,000 characters, such
-  as a place, time of day, outfit, framing, style or era, steers the next
-  image prompt: the model follows it before the card's notes, the portrait,
-  the chosen look and the prompt's own rules, all but its exposure, breast
-  sizes, length and wording, and off a Scenario poster its available
-  light; Enter paints with it, and it stays until the card is dropped. A Subject's
-  portrait defaults to one person in a single frame. Its Composition choice,
-  before creation and under New art, also offers a Diptych of two tall panels:
-  the same subject a few seconds apart, standing, facing the camera on the
-  left and turned around, looking back over her shoulder, on the right. The
-  Diptych keeps to her looks: an ordinary subject in a private place (the
-  card's Location when someone would undress there, otherwise her own
-  bedroom or bathroom), at most two garments, and nothing from her job or
-  story.
-  Composition survives Rewrite, Discard or back to Describe, and visits to
-  Settings in the same tab; clearing the session or choosing another kind
-  resets it to regular.
+  art, folded into Options with the model that writes the image prompt and
+  its reasoning effort, the folded line naming all three (the card's until
+  others are chosen, kept for the session; the Settings image prompt model,
+  when set, in place of the card's model), so the art changes without writing
+  the card again. A direction of a sentence or two typed under the four
+  portraits, up to 2,000 characters, such as a place, time of day, outfit,
+  framing, style or era, steers the next image prompt: the model follows it
+  before the card's notes, the portrait, the chosen look and the prompt's own
+  rules, all but its exposure, breast sizes, length and wording, and off a
+  Scenario poster its available light; Enter paints with it, and it stays
+  until the card is dropped. A Subject's portrait defaults to one person in a
+  single frame. Its Composition choice, before creation and under New art,
+  also offers a Diptych of two tall panels: the same subject a few seconds
+  apart, standing, facing the camera on the left and turned around, looking
+  back over her shoulder, on the right. The Diptych keeps to her looks: an
+  ordinary subject in a private place (the card's Location when someone would
+  undress there, otherwise her own bedroom or bathroom), at most two garments,
+  and nothing from her job or story. Composition survives Rewrite, Discard or
+  back to Describe, and visits to Settings in the same tab; clearing the
+  session or choosing another kind resets it to regular.
   Image descriptions end with a line asking for realistic anatomy and
   natural skin. A scene with nobody in sight omits that line.
   The image prompt asks for an amateur capture in available light, without
@@ -162,11 +161,15 @@
   its story begins, under the card's title in poster lettering, a
   film still of the story's era, in black and white before the 1950s. The showcase presents the card with its
   art: pick one of the four, ask for new art, rewrite the card or discard
-  it. While art develops, the screen names the stage (checking ComfyUI,
-  writing the image prompt, the queue, sampling with its step count,
-  receiving the four), says who it waits for after a silence, and Stop
-  ends it; new art that fails or is stopped keeps the portraits on show,
-  and a failure says why. Without an address, or when the art fails, the
+  it. Each portrait shows as soon as it is finished and can be chosen while
+  the rest are made: the first is chosen, later ones move no choice, and
+  quiet places hold their room. The first portrait of new art replaces the
+  batch before it. While art develops, the screen names the stage (checking
+  ComfyUI, writing the image prompt, the queue, sampling with its step count,
+  receiving them), says who it waits for after a silence, and Stop
+  ends it. A run that fails or is stopped keeps what arrived and says how
+  many of the four that is; with none, the portraits before it stay. A
+  failure says why. Without an address, or when the art fails, the
   card can be kept without a portrait. Settings shows whether ComfyUI answers and, for
   each workflow, whether it can paint now, with missing requirements under
   What is missing.
@@ -210,11 +213,15 @@
   stops allowing stays listed, reads Missing requirements once ComfyUI
   answers, and cannot paint.
 - Keep saves an ordinary character with the chosen portrait, ready to chat
-  with or edit in its sheet. If only the portrait fails to save, the card is
-  kept and the portrait can be tried again. Without a portrait, the card's
-  text leads, with a quiet No portrait line and Set up pictures when pictures
-  are off; Keep still names the kind of card being kept. Keep returns to the
-  gallery. More > Keep and edit saves the card and opens its sheet.
+  with or edit in its sheet. It does not wait for the four: with a portrait
+  in hand it saves the chosen one and ends the rest of the run. While
+  portraits are being made and none has arrived, the action reads Keep
+  without portrait, in a quieter outline, and saves the card alone. If only
+  the portrait fails to save, the card is kept and the portrait can be tried
+  again. Without a portrait, the card's text leads, with a quiet No portrait
+  line and Set up pictures when pictures are off; Keep still names the kind of
+  card being kept. Keep returns to the gallery. More > Keep and edit saves the
+  card and opens its sheet.
 - The description survives Discard and a visit to Settings; a reload,
   closing the tab or Keep clears it. A brainstorm's request, the feedback
   on its ideas and the ideas themselves, unsent text included, live the
@@ -386,7 +393,11 @@
 - A saved character's sheet offers **New art** under its portrait. It opens
   a studio, a dialog on tablet and desktop and a drawer on phones, that
   paints four portraits as Create with AI does, from the card as the sheet
-  shows it. Nothing paints until New art is pressed. Without a ComfyUI
+  shows it. Nothing paints until New art is pressed, and until a candidate
+  arrives the frame shows the current portrait, when there is one. The form
+  starts with the direction, room for a sentence or two; Kind, Match current
+  portrait, Composition and Look follow, and Options folds Workflow, Prompt
+  model and Reasoning under a line naming the current ones. Without a ComfyUI
   address the studio says portraits are off and links to Settings.
 - Kind sets the framing: a Subject portrait, a Group photo or a Scenario
   still, preset from the card's Subject, Multiple Subjects or Scenario tag
@@ -404,7 +415,9 @@
   portrait" does in AI Rework. The prompt model starts as the image prompt
   model from Settings, else the saved one; it, its effort, the workflow
   and a direction work as under New art in Create with AI.
-- Once four are on show, **Use as portrait** replaces the stored portrait
-  with the chosen one through the portrait upload; the studio closes and
-  the sheet shows it. A failed upload stays in the studio with Retry save.
-  Close stops a paint in flight and keeps the four until the sheet is left.
+- Candidates show as they finish, as in Create with AI. From the first one,
+  **Use as portrait** replaces the stored portrait with the chosen one
+  through the portrait upload and ends the rest of the run; the studio
+  closes and the sheet shows it. A failed upload stays in the studio with
+  Retry save. New art stays beside it for another batch. Close stops a paint
+  in flight and keeps the candidates until the sheet is left.

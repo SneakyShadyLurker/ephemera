@@ -139,7 +139,7 @@ export function ScreenHeader({
           "min-w-0 flex-1 truncate text-ink tablet:px-0",
           lead || back ? "pr-2 pl-1" : "px-2",
           story
-            ? "font-[450] font-story text-heading"
+            ? "font-[450] font-story text-heading @max-[30rem]/chat:text-lead"
             : "font-display font-normal text-band desktop:text-title-phone",
           yieldsTitle &&
             "transition-opacity duration-(--duration-quick) ease-fade [[data-name-shown]_&]:opacity-0",

@@ -22,9 +22,11 @@ for reading width, scaling and accessibility.
 - **Atmosphere.** Optional portrait tint also follows the creator’s selection.
   Sample a 24 × 36 canvas, cache by portrait version in the tab and derive
   a chroma-weighted OKLab hue from colourful midtones. Below 8% colourful
-  pixels, skip tint. Mix surfaces in OKLCH at fixed lightness, up to 10%
-  light or 14% dark scaled by squared hue agreement. Neutral surfaces below
-  0.002 chroma take the portrait hue. Animate `--tint-mix` on the root.
+  pixels, skip tint. Mix surfaces in OKLab toward the portrait’s hue at
+  their own lightness, up to `TINT_CAP` (`portraits/tint-cap.ts`) scaled by
+  squared hue agreement; selected ground takes half. A test holds every
+  palette’s contrast floors at the cap for hues all round the wheel. Animate
+  `--tint-mix` on the root.
 - **Layout.** The form-factor hook reads tablet, desktop and dock breakpoints
   from the theme. Session also needs room for the story, rail, dock and insets.
   Use container, radius, layer, type and icon tokens. Keep the shared
@@ -126,6 +128,21 @@ save keeps the mounted editor under its logical saved pathname, so replacing
 `/new` with the created id preserves typing and focus. Search-only book entry
 navigation stays local and does not fetch the book again.
 
+## Art session
+
+`creator/ArtStack.tsx` holds the regions the showcase and the sheet's studio
+(`sheet-art/ArtStudio.tsx`) lay out. One layout runs from a first run's start
+to its whole batch: the alternates row holds a quiet leaf for each portrait on
+its way, the progress note keeps its height and Stop stays the same button, so
+arrivals move neither content nor focus. The stage sits in the frame's caption
+until a portrait takes the frame, then only in the note. The showcase brings
+in the direction and the choices once the first run is over, with the run's
+status between them. The studio keeps the current portrait in the frame until
+a candidate arrives, sets the status under the art on phones and under the
+form elsewhere, and keeps New art as one button in its footer, primary until
+Use as portrait joins it. `creator/OptionsSummary.tsx` names the folded
+choices here and in Describe.
+
 ## Chat layout
 
 `chat/frame.ts` aligns header, notices, thread and composer. The maximum
@@ -139,8 +156,9 @@ In character chat, a line grows above that row while the message field
 has focus and contains a draft. It takes no space in the layout.
 
 The phone header uses the chat container's width. With a character
-selected, Memory, More and Session switch to icons below 30rem. The
-header portrait disappears below 24rem to leave room for the title.
+selected, Memory, More and Session switch to icons below 30rem, and the
+header portrait gives its slot to the title while no nameplate in view
+says the name. Below 24rem the portrait and the navigation cue leave.
 `Presence` draws stars around the floating portrait or a moon chart
 beside the phone portrait when Cast is absent. The stars glint once
 per reply, even if the reply finishes first. A retry restarts only the
@@ -158,10 +176,25 @@ status line. Once all present names fit, a single away woman's name is used
 only when its full phrase fits two note lines beside retry and Undo;
 otherwise the tail keeps its count. Removal, retry and keeper feedback use
 those slots without growing the group; the full roster remains reachable.
-Reply actions sit below the prose inside the turn,
-ahead of scene pictures, with a reserved row while streaming. New reply,
-Continue and More lead the alternate pager, keeping their positions when
-the first alternate arrives. Pager endpoints retain keyboard focus; after
+`Presence` floats the picture column. On desktop, a docked Session
+included, it is sticky under the nameplate and the prose keeps a column of
+its own. `Scene.tsx` places pictures: `placeScenes`
+gives a reply's own to the column's frame on desktop, over the portrait,
+which turns inert, or in a frame of their own (`PictureColumn`) beside an
+earlier reply, and everything else to a row or plate after the turn,
+capped by `--picture-tallest`. An item keeps its `replyId`; one still being
+painted keeps its row whichever alternate shows. A picture anchors to the
+newest turn it is written from, so never to a failed reply. During Continue
+the pictures after the turn step aside, and as they return the view stops
+following, which keeps the last words in place. An alternate being written
+holds no more of the old one's height than the visible story (`Swipe.tsx`).
+`rosterFit` in `Cast.tsx` reads the room under the frame from the story's
+height, never from the roster's own: state lines, else as many one-line
+names as fit, else one control that opens the whole roster.
+Reply actions sit below the prose inside the turn, with a reserved row
+while streaming. New reply, Continue, Picture and More lead the alternate
+pager, keeping their positions when the first alternate arrives. Under
+24rem Picture stands last and moves into More to make way for the pager. Pager endpoints retain keyboard focus; after
 a keyboard New reply, focus returns there only if no newer input or focus
 owner has taken over. On phones, Latest has a reserved row during a chat.
 It floats over the phone welcome screen and all tablet and desktop views.

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cpuMs } from "../../test-fixtures/cpu.ts";
 import greetingOnly from "../../test-fixtures/saved-cards/greeting-only.json" with { type: "json" };
 import incompleteAppearance from "../../test-fixtures/saved-cards/incomplete-appearance.json" with {
   type: "json",
@@ -1589,9 +1590,9 @@ describe("streaming parse", () => {
 
   it("reads a hostile first line of quote mark and spaces in linear time", () => {
     const hostile = `>${" ".repeat(200_000)}x`;
-    const started = performance.now();
-    expect(formatLocationLine(hostile)).toBe(hostile);
-    expect(performance.now() - started).toBeLessThan(500);
+    const { result, ms } = cpuMs(() => formatLocationLine(hostile));
+    expect(result).toBe(hostile);
+    expect(ms).toBeLessThan(500);
   });
 
   it("drops a tag cut off at the end of the stream", () => {

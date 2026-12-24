@@ -61,7 +61,8 @@ guarantee.
   a bitmap decoded in memory, never a URL or a Blob, and outside the
   messages, so no generation, preview, inspector or memory call carries it.
   Clear, refresh and `pagehide` drop it, and so does deleting the message
-  it follows.
+  it follows. Pictures of a deleted alternate wait in its Undo record, in
+  the same memory and under the same rules.
 - Per-chat metadata, the `{{pick}}` seed and the cache affinity id, lives
   in the same memory and is renewed on Clear. The affinity id leaves the
   tab only with a generation request; previews, logs and storage never
@@ -344,8 +345,8 @@ field, lorebook entry and model reply is untrusted text.
   Honour system theme and reduced motion. All six palettes meet the same
   contrast floors in light and dark. Warn on lower contrast in custom
   palettes without blocking save.
-- Optional Atmosphere tint follows the portrait’s hue and chroma while
-  preserving lightness. Mixed hues weaken it. Grey or missing portraits
+- Optional Atmosphere tint takes the portrait’s hue and chroma, plainly to
+  see in light and dark, while preserving lightness and every contrast floor. Mixed hues weaken it. Grey or missing portraits
   leave the palette unchanged. Keep samples in the tab, never sent or logged.
 - Use short, interruptible motion to show arrivals, swipes and panels.
   At rest only the crescent’s trail moves. During a reply it quickens and

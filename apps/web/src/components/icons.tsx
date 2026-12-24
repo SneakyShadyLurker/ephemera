@@ -498,6 +498,15 @@ export const WriteForMeIcon = icon(
   </>,
 );
 
+/** The line runs on: written text that goes further, where the quill writes for the owner. */
+export const ContinueIcon = icon(
+  "Continue",
+  <>
+    <path d="M4 6.5h16M4 11.5h6.5" />
+    <path d="M4 16.5h15.5M16 13l3.5 3.5L16 20" />
+  </>,
+);
+
 export const UndoIcon = icon(
   "Undo",
   <>

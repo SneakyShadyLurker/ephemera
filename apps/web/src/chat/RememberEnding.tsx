@@ -1,13 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { MemoryIcon } from "@/components/icons";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
+import { AlertDialog, AlertDialogClose, AlertDialogContent } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { failureNote } from "../memory/failure.ts";
 import { memoryOnIn, memoryQuery, type RememberFailure } from "../memory/queries.ts";
@@ -184,7 +179,6 @@ export function DiscardChatDialog({
   title,
   description,
   labels,
-  trigger,
   finalFocus,
 }: {
   open: boolean;
@@ -194,7 +188,6 @@ export function DiscardChatDialog({
   description: { plain: string; remembering: string };
   /** The actions' names: "Remember and clear", "Clear without remembering", "Clear". */
   labels: { remember: string; without: string; confirm: string };
-  trigger?: ReactElement;
   finalFocus?: Parameters<typeof AlertDialogContent>[0]["finalFocus"];
 }) {
   const character = useChatCharacter();
@@ -211,7 +204,6 @@ export function DiscardChatDialog({
         if (!next) reset();
       }}
     >
-      {trigger && <AlertDialogTrigger render={trigger} />}
       <AlertDialogContent
         title={title}
         description={

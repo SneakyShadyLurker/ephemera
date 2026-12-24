@@ -1,14 +1,15 @@
 import { useRef, useState } from "react";
-import { useFormFactor } from "@/app/form-factor.ts";
+import { useFormFactor, useSlimPhone } from "@/app/form-factor.ts";
 import {
   CastIcon,
   ChevronDownIcon,
+  ContinueIcon,
   DeleteIcon,
   EditIcon,
   NextIcon,
   PreviousIcon,
   RegenerateIcon,
-  WriteForMeIcon,
+  SceneIcon,
 } from "@/components/icons";
 import { MoreButton } from "@/components/more-button.tsx";
 import { Button } from "@/components/ui/button";
@@ -35,14 +36,23 @@ import { cn } from "@/lib/cn";
 import { useSignedIn } from "../signin/hooks.ts";
 import { openCast, useCastVisible } from "./cast-ui.ts";
 import { useDeletionView } from "./deletion-view.tsx";
+import { pressScene, SceneButton, useScenePress } from "./Scene.tsx";
 import { appendAlternate, swipe } from "./Swipe.tsx";
 import { chatStore, useChat } from "./session.ts";
 import { type AssistantMessage, canGenerateAlternate, shownReply } from "./store.ts";
 
 /** Compact icon buttons for message actions; 44px on touch. */
 const ICON = "size-11";
-const LABELLED =
-  "size-11 gap-1.5 p-0 text-note touch:p-0 @min-[24rem]/reply-actions:w-auto @min-[24rem]/reply-actions:px-1.5 touch:@min-[24rem]/reply-actions:px-1.5";
+/**
+ * An action with its word where the row has room for all of them and the
+ * alternates' pager, else its icon alone; so the first alternate moves none.
+ */
+const LABELLED = {
+  button:
+    "size-11 gap-1.5 p-0 text-note touch:p-0 @min-[27rem]/reply-actions:w-auto @min-[27rem]/reply-actions:px-1.5 touch:@min-[27rem]/reply-actions:px-1.5",
+  icon: "@min-[27rem]/reply-actions:hidden",
+  label: "sr-only @min-[27rem]/reply-actions:not-sr-only",
+} as const;
 /** The reply footer's occupied slot, also reserved while its controls wait for a reply. */
 export const REPLY_ACTION_ROW = "@container/reply-actions flex h-11 items-center gap-1";
 
@@ -94,6 +104,7 @@ function MoreMenu({
   busy = false,
   replace,
   alternates = false,
+  picture = false,
   className = ICON,
 }: {
   id: string;
@@ -102,6 +113,8 @@ function MoreMenu({
   /** The last reply's Replace, and whether it can run now. */
   replace?: { disabled: boolean };
   alternates?: boolean;
+  /** Picture this scene, where the row has no room for it. */
+  picture?: boolean;
   className?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
@@ -111,6 +124,7 @@ function MoreMenu({
   const toCast = useRef(false);
   const newest = useChat((state) => state.messages.at(-1)?.id === id);
   const cast = useCastVisible() && newest;
+  const scene = useScenePress();
   return (
     <Menu
       onOpenChange={(open) => {
@@ -145,6 +159,12 @@ function MoreMenu({
             <KeyHint className="text-meta text-reed">
               <span aria-hidden="true">Ctrl Enter</span>
             </KeyHint>
+          </MenuItem>
+        )}
+        {picture && scene.offered && (
+          <MenuItem disabled={scene.disabled} onClick={() => pressScene()}>
+            <SceneIcon size={16} />
+            Picture this scene
           </MenuItem>
         )}
         {cast && (
@@ -223,8 +243,8 @@ const Divider = ({ className }: { className?: string }) => (
 );
 
 /**
- * Under the last reply: New reply, Continue (when there is text to continue)
- * and More, which holds Replace, Edit and the deletes. The alternates' pager
+ * Under the last reply: New reply, Continue (when there is text to continue),
+ * Picture this scene and More, which holds Replace, Edit and the deletes. The alternates' pager
  * follows those actions (previous, `2 / 4`, next) only once there are two.
  * One busy policy: nothing here starts while a generation runs.
  */
@@ -236,6 +256,7 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
   const canGenerate = useChat(canGenerateAlternate);
   const reply = shownReply(message);
   const count = message.replies.length;
+  const slim = useSlimPhone();
   const atLast = message.shown === count - 1;
   const canContinue =
     reply.text !== "" && reply.status !== "failed" && reply.finishReason !== "content-filter";
@@ -288,20 +309,28 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
               });
             });
           }}
-          className={LABELLED}
+          className={LABELLED.button}
         >
-          <RegenerateIcon size={16} className="@min-[24rem]/reply-actions:hidden" />
-          <span className="sr-only @min-[24rem]/reply-actions:not-sr-only">New reply</span>
+          <RegenerateIcon size={16} className={LABELLED.icon} />
+          <span className={LABELLED.label}>New reply</span>
         </Button>
       </Tooltip>
     );
+  const picture = (
+    <SceneButton className={LABELLED.button} icon={LABELLED.icon} label={LABELLED.label} />
+  );
   return (
     <div className={REPLY_ACTION_ROW}>
       {newReply}
       {continuing ? (
-        <p className="flex size-11 shrink-0 items-center justify-center text-note text-reed @min-[24rem]/reply-actions:w-auto @min-[24rem]/reply-actions:px-1.5">
-          <WriteForMeIcon size={16} className="@min-[24rem]/reply-actions:hidden" />
-          <span className="sr-only @min-[24rem]/reply-actions:not-sr-only">Continuing…</span>
+        <p
+          className={cn(
+            LABELLED.button,
+            "flex shrink-0 items-center justify-center whitespace-nowrap text-reed",
+          )}
+        >
+          <ContinueIcon size={16} className={LABELLED.icon} />
+          <span className={LABELLED.label}>Continuing…</span>
         </p>
       ) : (
         canContinue && (
@@ -310,21 +339,25 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
               variant="quiet"
               disabled={busy || !writable}
               onClick={() => void chatStore.getState().continueReply()}
-              className={LABELLED}
+              className={LABELLED.button}
             >
-              <WriteForMeIcon size={16} className="@min-[24rem]/reply-actions:hidden" />
-              <span className="sr-only @min-[24rem]/reply-actions:not-sr-only">Continue</span>
+              <ContinueIcon size={16} className={LABELLED.icon} />
+              <span className={LABELLED.label}>Continue</span>
             </Button>
           </Tooltip>
         )
       )}
+      {!slim && picture}
       <MoreMenu
         id={message.id}
         label="More actions"
         busy={busy}
         replace={{ disabled: !canGenerate || !writable }}
         alternates={count > 1}
+        picture={slim && count > 1}
       />
+      {/* Last on the narrowest phones, where the pager then takes its place and nothing else moves. */}
+      {slim && count === 1 && picture}
       {count > 1 && (
         <Divider className={cn("shrink-0", count >= 100 && "@max-[24rem]/reply-actions:hidden")} />
       )}
@@ -373,8 +406,8 @@ const opening = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
  * Under the greeting while it is the whole chat: its alternates, stepped by
- * the arrows or picked by their opening lines (a menu; a sheet on phones).
- * Swiping stops at the last greeting.
+ * the arrows or picked by their opening lines (a menu; a sheet on phones),
+ * and Picture this scene. Swiping stops at the last greeting.
  */
 export function GreetingActions({ message }: { message: AssistantMessage }) {
   const phone = useFormFactor() === "phone";
@@ -382,9 +415,9 @@ export function GreetingActions({ message }: { message: AssistantMessage }) {
   const count = message.replies.length;
   const label = `Greeting ${message.shown + 1} of ${count}`;
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <div className="flex flex-wrap items-center gap-y-1 tablet:gap-x-2">
       {count > 1 && (
-        <fieldset className="flex items-center gap-3">
+        <fieldset className="flex items-center tablet:gap-3">
           <legend className="sr-only">Greetings</legend>
           <IconAction
             label="Previous greeting"
@@ -411,6 +444,11 @@ export function GreetingActions({ message }: { message: AssistantMessage }) {
       )}
       <div className="flex items-center gap-0.5">
         {count > 1 && <Divider />}
+        <SceneButton
+          className="h-11 px-2 text-note max-tablet:size-11 max-tablet:p-0 touch:px-2 max-tablet:touch:p-0"
+          icon="tablet:hidden"
+          label="max-tablet:sr-only"
+        />
         <MoreMenu id={message.id} label="More actions" busy={busy} />
       </div>
     </div>

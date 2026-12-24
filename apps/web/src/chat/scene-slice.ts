@@ -84,6 +84,8 @@ export interface SceneItem {
   id: string;
   /** The message it follows: the newest one when the button was pressed. */
   anchorId: string;
+  /** The alternate it shows, whose text it was painted from; null after a line of the owner's. */
+  replyId: string | null;
   run: SceneRun;
   request: SceneSnapshot;
   /** The one picture, once whole; never a partial one. */
@@ -116,6 +118,8 @@ interface SceneHost {
   moment: () => {
     turns: ChatTurn[];
     anchorId: string | undefined;
+    /** The shown alternate of that message, when it is a reply. */
+    replyId: string | null;
     people: string;
     generation?: string | null;
   };
@@ -311,7 +315,7 @@ export function createSceneSlice(
       const chosen = host.chosen();
       const { characterId, personaId } = chosen;
       const model = imagePromptModelOf(null, deps.imagePromptModel(), chosen.model);
-      const { turns, anchorId, people, generation } = host.moment();
+      const { turns, anchorId, replyId, people, generation } = host.moment();
       if (characterId === null || model === null || anchorId === undefined || turns.length === 0) {
         return;
       }
@@ -319,6 +323,7 @@ export function createSceneSlice(
       const item: SceneItem = {
         id: crypto.randomUUID(),
         anchorId,
+        replyId,
         run: { status: "running", phase: "status", value: 0, max: 1, started: now, heard: now },
         request: {
           characterId,
@@ -331,7 +336,10 @@ export function createSceneSlice(
           ...(generation === undefined ? {} : { generation }),
         },
       };
-      set((state) => ({ scenes: [...state.scenes, item] }));
+      // Asking again takes the place of a try that brought no picture of the same reply.
+      const spent = (scene: SceneItem) =>
+        scene.anchorId === anchorId && scene.replyId === replyId && scene.png === undefined;
+      set((state) => ({ scenes: [...state.scenes.filter((scene) => !spent(scene)), item] }));
       void runScene(item.id);
     },
 
@@ -360,5 +368,20 @@ export function createSceneSlice(
     actions,
     /** Drops the items following any message `gone` names; one on its way is aborted after. */
     drop: (gone: (anchorId: string) => boolean) => settle((item) => !gone(item.anchorId), null),
+    /**
+     * Takes the items of one alternate, deleted or replaced on its own: one on
+     * its way is aborted, and the finished ones are returned for Undo.
+     */
+    takeReply: (replyId: string): SceneItem[] => {
+      const taken = get().scenes.filter(
+        (item) => item.replyId === replyId && item.png !== undefined,
+      );
+      settle((item) => item.replyId !== replyId, null);
+      return taken;
+    },
+    /** Puts back what `takeReply` took, after the pictures asked for since. */
+    restore: (items: readonly SceneItem[]) => {
+      if (items.length > 0) set((state) => ({ scenes: [...state.scenes, ...items] }));
+    },
   };
 }

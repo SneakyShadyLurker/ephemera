@@ -26,79 +26,118 @@ export async function decodePng(png: ArtImage): Promise<ImageBitmap> {
   }
 }
 
-/** A batch as the showcase can show it: decoded together, so all four arrive at once. */
-export type DecodedBatch =
-  | { status: "none" }
-  | { status: "decoding" }
-  | { status: "failed" }
-  | {
-      status: "ready";
-      bitmaps: ImageBitmap[];
-      /** Each portrait drawn small, for the room's hue lean. */
-      pixels: Uint8ClampedArray[];
-    };
-
-type Decoded = {
-  source: ArtImage[];
-  epoch: number;
-  result: Extract<DecodedBatch, { status: "ready" | "failed" }>;
-};
-
-/**
- * Decodes the batch on show in the art session `store`. The bitmaps are
- * closed when the batch is replaced, on unmount and when the session epoch
- * changes, and a decode that resolves after any of those is closed at once
- * and never shown.
- */
-export function useDecodedBatch(store: StoreApi<ArtSliceState>, images: ArtImage[]): DecodedBatch {
-  const epoch = useStore(store, (state) => state.epoch);
-  const [decoded, setDecoded] = useState<Decoded | null>(null);
-
-  useEffect(() => {
-    if (images.length === 0) return;
-    let live = true;
-    let bitmaps: ImageBitmap[] = [];
-    const current = () => live && store.getState().epoch === epoch;
-    void Promise.allSettled(images.map(decodePng)).then((settled) => {
-      const done = settled.flatMap((result) =>
-        result.status === "fulfilled" ? [result.value] : [],
-      );
-      if (!current() || done.length !== images.length) {
-        for (const bitmap of done) bitmap.close();
-        if (current()) setDecoded({ source: images, epoch, result: { status: "failed" } });
-        return;
-      }
-      bitmaps = done;
-      setDecoded({
-        source: images,
-        epoch,
-        result: { status: "ready", bitmaps: done, pixels: done.map(sampledPixels) },
-      });
-    });
-    return () => {
-      live = false;
-      for (const bitmap of bitmaps) bitmap.close();
-    };
-  }, [store, images, epoch]);
-
-  if (images.length === 0) return { status: "none" };
-  if (decoded === null || decoded.source !== images || decoded.epoch !== epoch) {
-    return { status: "decoding" };
-  }
-  return decoded.result;
+/** One portrait of the batch as the screen can show it: its bitmap, and it drawn small for the room's hue lean. */
+interface DecodedPortrait {
+  status: "ready";
+  bitmap: ImageBitmap;
+  pixels: Uint8ClampedArray;
 }
 
-const batchKeys = new WeakMap<ArtImage[], string>();
-let batches = 0;
+/** A place of the batch: null while its image has not arrived. */
+type DecodedPlace = DecodedPortrait | { status: "decoding" } | { status: "failed" } | null;
 
-/** A key per batch, so a new batch remounts its canvases and its reveal plays again. */
-export function batchKey(images: ArtImage[]): string {
-  let key = batchKeys.get(images);
-  if (key === undefined) {
-    key = String(++batches);
-    batchKeys.set(images, key);
-  }
-  return key;
+/**
+ * The batch as the screen can show it, each image decoded as it arrives:
+ * `ready` once one can be shown, `failed` when none that arrived can be read.
+ */
+export interface DecodedBatch {
+  status: "none" | "decoding" | "ready" | "failed";
+  places: readonly DecodedPlace[];
+}
+
+type Settled = DecodedPortrait | { status: "failed" };
+
+/**
+ * Decodes the batch `batch` of `store`'s session `epoch`, each image once, as
+ * it arrives, and owns its bitmaps: `settle` hears each result, and the
+ * returned release closes them all. A decode that resolves after the release,
+ * or once the store holds another batch or session, is closed at once and
+ * never told.
+ */
+export function decodeBatch(
+  store: StoreApi<ArtSliceState>,
+  { batch, epoch }: Pick<ArtSliceState, "batch" | "epoch">,
+  settle: (image: ArtImage, result: Settled) => void,
+  decodeImage: (image: ArtImage) => Promise<ImageBitmap> = decodePng,
+): () => void {
+  let live = true;
+  const taken = new Set<ArtImage>();
+  const bitmaps: ImageBitmap[] = [];
+  const current = () => {
+    const state = store.getState();
+    return live && state.epoch === epoch && state.batch === batch;
+  };
+  const decode = async (image: ArtImage) => {
+    const bitmap = await decodeImage(image).catch(() => null);
+    if (!current()) {
+      bitmap?.close();
+    } else if (bitmap === null) {
+      settle(image, { status: "failed" });
+    } else {
+      bitmaps.push(bitmap);
+      settle(image, { status: "ready", bitmap, pixels: sampledPixels(bitmap) });
+    }
+  };
+  const take = () => {
+    if (!current()) return;
+    for (const image of store.getState().images) {
+      if (image === null || taken.has(image)) continue;
+      taken.add(image);
+      void decode(image);
+    }
+  };
+  take();
+  const unsubscribe = store.subscribe(take);
+  return () => {
+    live = false;
+    unsubscribe();
+    for (const bitmap of bitmaps) bitmap.close();
+  };
+}
+
+/**
+ * The batch on show in the art session `store`, decoded as it arrives. The
+ * release runs when the batch is replaced, on unmount and when the session
+ * epoch changes, after the canvases that drew its bitmaps are gone.
+ */
+export function useDecodedBatch(store: StoreApi<ArtSliceState>): DecodedBatch {
+  const epoch = useStore(store, (state) => state.epoch);
+  const batch = useStore(store, (state) => state.batch);
+  const images = useStore(store, (state) => state.images);
+  /** What the decodes of one batch gave so far, by image. */
+  const [decoded, setDecoded] = useState<{
+    batch: number;
+    epoch: number;
+    done: ReadonlyMap<ArtImage, Settled>;
+  } | null>(null);
+
+  useEffect(
+    () =>
+      decodeBatch(store, { batch, epoch }, (image, result) =>
+        setDecoded((held) => {
+          const ours = held?.batch === batch && held.epoch === epoch ? held.done : [];
+          return { batch, epoch, done: new Map([...ours, [image, result]]) };
+        }),
+      ),
+    [store, batch, epoch],
+  );
+
+  const done = decoded?.batch === batch && decoded.epoch === epoch ? decoded.done : null;
+  const places = images.map(
+    (image): DecodedPlace => (image === null ? null : (done?.get(image) ?? { status: "decoding" })),
+  );
+  const any = (status: "decoding" | "ready") => places.some((place) => place?.status === status);
+  return {
+    status:
+      places.length === 0
+        ? "none"
+        : any("ready")
+          ? "ready"
+          : any("decoding")
+            ? "decoding"
+            : "failed",
+    places,
+  };
 }
 
 /** The shared-element name of the art that morphs from an alternate into the main frame. */

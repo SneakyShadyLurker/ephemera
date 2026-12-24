@@ -16,7 +16,7 @@ import { useScheme } from "@/app/theme.tsx";
 import { applyAtmosphere, tintFromPixels } from "../portraits/atmosphere.ts";
 import { useSetting } from "../settings/settings.ts";
 import { type DecodedBatch, useDecodedBatch } from "./art.ts";
-import type { ArtImage, ArtSliceState } from "./art-slice.ts";
+import { type ArtSliceState, arrivedOf, artInFlight } from "./art-slice.ts";
 
 /*
  * One art session as its regions read it (ArtStack.tsx): the host's store
@@ -45,14 +45,16 @@ export interface ArtSessionHost {
 }
 
 /** The batch on show and what can be done with it now. */
-type ArtBatch = DecodedBatch & {
+interface ArtBatch extends DecodedBatch {
+  /** More of its images are on their way: their places are held. */
+  arriving: boolean;
   /** Shown before, under another mount: it arrives with a quick fade, not the reveal. */
   revealed: boolean;
   /** New art could be pressed: nothing held, painting or decoding. */
   idle: boolean;
-  /** A decoded batch is on show and idle: Use or New art could be pressed. */
+  /** The chosen portrait is on show and nothing holds it: Use could be pressed, which ends a run. */
   usable: boolean;
-};
+}
 
 interface ArtSession {
   host: ArtSessionHost;
@@ -63,28 +65,29 @@ interface ArtSession {
 
 const ArtSessionContext = createContext<ArtSession | null>(null);
 
-/** Batches revealed in this tab, so a remounted session shows them without the reveal. */
-const revealedBatches = new WeakSet<ArtImage[]>();
+/** The numbers of the batches revealed in this tab, so a remounted session shows them without the reveal. */
+const revealedBatches = new Set<number>();
 
 /** Whether a batch has been on show before, under any mount, in this tab. */
-export const shownBefore = (images: ArtImage[]): boolean => revealedBatches.has(images);
+export const shownBefore = (batch: number): boolean => revealedBatches.has(batch);
 
 /**
  * With Atmosphere on, the room leans toward the chosen portrait's hue, within
  * the atmosphere's caps and with its grey fallback: `--delay-follow` into a
  * reveal, at once when the choice changes, and not at all once the session is left.
  */
-function useHueLean(batch: DecodedBatch, selected: number) {
+function useHueLean(batch: number, { status, places }: DecodedBatch, selected: number) {
   const on = useSetting((settings) => settings.atmosphere);
   const scheme = useScheme();
   const reduced = useReducedMotion();
-  const revealed = useRef<DecodedBatch | null>(null);
-  const pixels = batch.status === "ready" && on ? batch.pixels[selected] : undefined;
+  const revealed = useRef<number | null>(null);
+  const chosen = places[selected];
+  const pixels = chosen?.status === "ready" ? chosen.pixels : undefined;
+  const none = !on || status === "none" || status === "failed";
   useEffect(() => {
-    if (batch.status !== "ready" || pixels === undefined) {
-      if (batch.status !== "decoding") applyAtmosphere(null);
-      return;
-    }
+    if (none) applyAtmosphere(null);
+    // Until the chosen one is decoded the room keeps its hue.
+    if (none || pixels === undefined) return;
     const tint = tintFromPixels(pixels, scheme);
     if (revealed.current === batch || reduced) {
       revealed.current = batch;
@@ -94,14 +97,14 @@ function useHueLean(batch: DecodedBatch, selected: number) {
     revealed.current = batch;
     const timer = setTimeout(() => applyAtmosphere(tint), motionMs("--delay-follow"));
     return () => clearTimeout(timer);
-  }, [batch, pixels, scheme, reduced]);
+  }, [batch, none, pixels, scheme, reduced]);
   useEffect(() => () => applyAtmosphere(null), []);
 }
 
 /**
  * Provides the session to its regions: decodes the batch on show, leans the
- * room toward the chosen one, and says "Portraits ready." once per batch
- * whose decode succeeded, never moving focus. Each session epoch mounts the
+ * room toward the chosen one, and says once per batch that the first of
+ * several can be seen and that the portraits are ready, never moving focus. Each session epoch mounts the
  * provider and its regions afresh, so a dropped session (a Clear, `pagehide`)
  * leaves no candidate in any component's state or refs.
  */
@@ -122,39 +125,55 @@ export function ArtSessionProvider({
 
 /** One epoch's session: everything that holds its candidates lives here, and goes with it. */
 function EpochSession({ host, children }: { host: ArtSessionHost; children: ReactNode }) {
-  const images = useStore(host.store, (state) => state.images);
+  const number = useStore(host.store, (state) => state.batch);
   const selected = useStore(host.store, (state) => state.selected);
-  const busy = useStore(
-    host.store,
-    (state) => state.art?.status === "running" || state.art?.status === "waiting",
-  );
-  const decoded = useDecodedBatch(host.store, images);
+  const art = useStore(host.store, (state) => state.art);
+  const decoded = useDecodedBatch(host.store);
+  const { status, places } = decoded;
   const frame = useRef<HTMLDivElement>(null);
-  useHueLean(decoded, selected);
+  useHueLean(number, decoded, selected);
 
   // Whether this batch was revealed before is settled once per mount, so its
   // reveal is not cut short when it is recorded below.
-  const [seen, setSeen] = useState<{ images: ArtImage[]; revealed: boolean } | null>(null);
-  if (decoded.status === "ready" && seen?.images !== images) {
-    setSeen({ images, revealed: revealedBatches.has(images) });
+  const [seen, setSeen] = useState<{ batch: number; revealed: boolean } | null>(null);
+  if (status === "ready" && seen?.batch !== number) {
+    setSeen({ batch: number, revealed: revealedBatches.has(number) });
   }
-  const revealed = seen?.images === images && seen.revealed;
+  const revealed = seen?.batch === number && seen.revealed;
   useEffect(() => {
-    if (decoded.status === "ready") revealedBatches.add(images);
-  }, [decoded.status, images]);
+    if (status === "ready") revealedBatches.add(number);
+  }, [status, number]);
 
-  const idle = !host.locked && !busy && decoded.status !== "decoding";
+  // A chosen image that cannot be read gives way to one that can.
+  const readable = places.findIndex((place) => place?.status === "ready");
+  const unreadable = places[selected]?.status === "failed" && readable >= 0;
+  useEffect(() => {
+    if (unreadable) host.store.getState().select(readable);
+  }, [host.store, unreadable, readable]);
+
+  const arriving = art?.status === "running" && arrivedOf(art) > 0;
+  const decoding = places.some((place) => place?.status === "decoding");
+  const whole = places.every((place) => place !== null) && !decoding;
   const batch: ArtBatch = {
     ...decoded,
+    arriving,
     revealed,
-    idle,
-    usable: idle && decoded.status === "ready",
+    idle: !host.locked && !artInFlight(art) && !decoding,
+    usable: !host.locked && places[selected]?.status === "ready",
   };
+  const news =
+    status !== "ready" || revealed
+      ? ""
+      : whole
+        ? "Portraits ready."
+        : arriving
+          ? "First portrait ready."
+          : "";
   return (
     <ArtSessionContext value={{ host, batch, frame }}>
       {children}
       <p role="status" className="sr-only">
-        {decoded.status === "ready" && !revealed ? "Portraits ready." : ""}
+        {news}
       </p>
     </ArtSessionContext>
   );

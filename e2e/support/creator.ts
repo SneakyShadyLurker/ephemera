@@ -1,4 +1,4 @@
-import { type APIRequestContext, expect, type Page } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import type { CreatorKind } from "../../packages/core/src/creator/schema.ts";
 import { recordArtStream } from "./art-stream.ts";
 import { type Mark, mark } from "./creator-fixtures.ts";
@@ -110,8 +110,11 @@ export function kindControl(page: Page) {
   };
 }
 
-/** The primary Keep action names the card's kind, with or without art. */
+/** The primary Keep action names the card's kind, with art or once none is on its way. */
 export const KEEP_WITHOUT_PORTRAIT = /^Keep (character|scenario)$/;
+
+/** Keep while portraits are being made and none has arrived. */
+export const KEEP_BEFORE_PORTRAITS = "Keep without portrait";
 
 export const IMAGES = ["img0", "img1", "img2", "img3"] as const satisfies Mark[];
 
@@ -124,6 +127,8 @@ export interface ComfyScope {
   address: string;
   /** Replaces the scope's fake, as when ComfyUI is restarted with other behaviour. */
   configure: (options: ScopeOptions) => Promise<void>;
+  /** Lets the prompts a `hold` keeps waiting go in. */
+  release: () => Promise<void>;
   /** What the fake recorded; `contains` counts submitted graphs holding the text. */
   state: (contains?: string) => Promise<ScopeState>;
   /** No queued or running prompt, no history entry and no lease is left (cleanup has its own deadline). */
@@ -151,6 +156,9 @@ export async function comfyScope(
   return {
     address: `${origin}/c/${id}`,
     configure,
+    release: async () => {
+      expect((await fetch(control, { method: "POST" })).status).toBe(204);
+    },
     state,
     expectClean: () =>
       expect
@@ -199,6 +207,13 @@ export const portraits = (page: Page) => page.getByRole("radiogroup", { name: "P
 
 export const expectBatch = (page: Page) =>
   expect(portraits(page).getByRole("radio")).toHaveCount(4, { timeout: ART_TIMEOUT });
+
+/** Opens New art's Options (Workflow, Prompt model and Reasoning) within `scope`. */
+export async function openArtOptions(scope: Page | Locator) {
+  const options = scope.getByRole("group", { name: "Next art" }).locator("details");
+  await options.locator("summary").click();
+  await expect(options).toHaveAttribute("open", "");
+}
 
 /**
  * Records every art stream the page receives, each passed through whole once

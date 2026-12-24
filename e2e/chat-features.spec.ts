@@ -4,9 +4,12 @@ import { uniqueName } from "./support/cards.ts";
 import {
   beacons,
   characterRow,
+  chatMenuButton,
   chooseCharacter,
   chooseModel,
   clearChat,
+  expectClearable,
+  headerAction,
   lastReply,
   messages,
   moreAction,
@@ -122,7 +125,7 @@ test("a character's greetings open the chat, switch by arrows and picker, and th
   await expect(messages(page)).toHaveCount(1);
   await expect(lastReply(page)).toContainText("Hello, User. First greeting.");
   // A greeting nobody touched is the card's, but Clear also closes the character.
-  await expect(page.getByRole("button", { name: /^Clear/ })).toBeEnabled();
+  await expectClearable(page, true);
 
   await page.getByRole("button", { name: "Next greeting" }).click();
   await expect(lastReply(page)).toContainText("Second greeting for User.");
@@ -144,7 +147,7 @@ test("a character's greetings open the chat, switch by arrows and picker, and th
   await clearChat(page);
   await expect(messages(page)).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Choose a character" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Clear/ })).toBeDisabled();
+  await expectClearable(page, false);
   await chooseCharacter(page, name);
   await expect(lastReply(page)).toContainText("Hello, User. First greeting.");
 });
@@ -168,7 +171,7 @@ test("Clear on a chat with only its untouched greeting closes it without asking"
   await lastReply(page).getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(field).toHaveCount(0);
 
-  await page.getByRole("button", { name: /^Clear/ }).click();
+  await headerAction(page, "Clear chat");
   await expect(messages(page)).toHaveCount(0);
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Choose a character" })).toBeVisible();
@@ -279,7 +282,7 @@ test("a character chosen while the persona list loads gives way to a later choic
   await page.goBack();
   await closeSession(page);
   // Only the greeting is there, so Clear does not ask.
-  await page.getByRole("button", { name: /^Clear/ }).click();
+  await headerAction(page, "Clear chat");
   const answered = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/personas",
   );
@@ -466,7 +469,7 @@ test("the preset's Author's Note reaches the model at depth 1 as the user, is la
     { role: "user", content: line },
   ]);
 
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const inspector = page.getByRole("dialog", { name: "Prompt" });
   await inspector.getByRole("button", { name: /Chat history/ }).click();
   const row = inspector
@@ -527,9 +530,9 @@ test("the context meter follows the next prompt and reads Full once history is l
 }) => {
   await openChat(page, "mock-fast");
   const meter = page.getByRole("meter", { name: "Context" });
-  const prompt = page.getByRole("button", { name: "Prompt", exact: true });
+  const more = chatMenuButton(page);
   await page.evaluate(() => document.fonts.ready);
-  const before = await prompt.boundingBox();
+  const before = await more.boundingBox();
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   await expect(meter).toHaveAttribute("aria-valuetext", /^About [\d,]+ of 131,072 tokens/);
@@ -545,7 +548,7 @@ test("the context meter follows the next prompt and reads Full once history is l
   });
   // "Full" shows before the header's actions, in the figures' reserved room, so nothing shifts.
   await expect(page.locator("header")).toContainText("Full", { useInnerText: true });
-  expect(await prompt.boundingBox()).toEqual(before);
+  expect(await more.boundingBox()).toEqual(before);
   await expect(page.locator("[data-trim-marker]")).toContainText("left out");
 });
 

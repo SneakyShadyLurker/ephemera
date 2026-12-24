@@ -13,6 +13,7 @@ import {
   characterRow,
   chooseCharacter,
   chooseModel,
+  headerAction,
   lastReply,
   openChat,
   send,
@@ -1237,7 +1238,7 @@ test("a model without a known context window blocks sending until a window is se
   const text = canary("in");
   await send(page, text);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(page.getByRole("dialog", { name: "Prompt" })).toContainText(
     "Context window, set by you",
   );
@@ -1463,7 +1464,7 @@ test("the context limit caps a model's window, clamps to its maximum and is kept
   await closeSession(page);
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(page.getByRole("dialog", { name: "Prompt" })).toContainText(
     "Context window, limited by you to 16,384 of 131,072",
   );
@@ -1491,7 +1492,7 @@ test("a window above the default limit is fitted to the default, and says so", a
   await closeSession(page);
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(page.getByRole("dialog", { name: "Prompt" })).toContainText(
     "Context window, limited by default to 131,072 of 262,144; Settings can change it",
   );
@@ -1565,7 +1566,7 @@ test("history overflowing a limited context is left out in a block that stays pu
   const prompt = page.getByRole("dialog", { name: "Prompt" });
   /** How many of the oldest messages the last prompt sent left out, as the inspector says. */
   const leftOut = async () => {
-    await page.getByRole("button", { name: "Prompt", exact: true }).click();
+    await headerAction(page, "Prompt");
     const text = await prompt
       .getByText(/oldest messages were left out in a block, so the rest stays put/)
       .textContent();
@@ -1608,7 +1609,7 @@ test("prompt post-processing is off unless set for a model, then sent as set", a
   const roles = (record.messages as { role: string }[]).map((message) => message.role);
   expect(roles.filter((role) => role === "system")).toHaveLength(1);
   expect(roles[0]).toBe("system");
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(page.getByRole("dialog", { name: "Prompt" })).toContainText("One system message");
   await page.keyboard.press("Escape");
 

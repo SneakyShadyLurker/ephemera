@@ -189,8 +189,11 @@ and in server memory for one request.
   and 24 MiB batch bounds. The browser holds PNG byte arrays directly.
   Decoding and output-node progress have their own phases; sampler steps
   come only from sampler nodes.
-  Single-picture jobs may deliver image frames before a later error; the
-  browser discards a partial batch and accepts exactly four 1024 x 1536
+  Single-picture jobs deliver each image frame as its picture is done, also
+  before a later error; the browser shows each one at once and keeps a
+  partial batch. A run is complete with four images and `done`; a repeated
+  index, or a stream that ends without `done` or short of four, is a failed
+  run. The server passes on exactly the count asked for, as 1024 x 1536
   PNGs,
   8-bit RGB or RGBA without interlacing, palette, transparency key, ICC
   profile or compressed text, with distinct indices, within per-image and
@@ -705,7 +708,9 @@ and in server memory for one request.
   native optional-controls disclosure once per mount, so query updates and
   viewport changes preserve the owner's toggle, and its summary uses
   resolved control labels. Without a portrait the showcase leads with the
-  card text and compact art status, while Keep names the card's kind. Card text renders
+  card text and compact art status, while Keep names the card's kind;
+  `withoutPortraitYet` turns it into Keep without portrait while a run is on
+  its way with nothing in hand. Card text renders
   as plain text or through the tightened renderer.
   A request an expired sign-in refused is sent once more after renewal.
   The brainstorm slice (`brainstorm-slice.ts`) holds the request, the list
@@ -723,38 +728,50 @@ and in server memory for one request.
   chosen PNG through the portrait pipeline. The card's fields and id come
   from one snapshot taken on the first Keep, so a retry never duplicates
   the card; the portrait is the one chosen when Keep or its retry is
-  pressed. Keep and saved-sheet art share the 60-second portrait upload
-  deadline (`portraits/limits.ts`). A session drop aborts Keep's upload and
-  rejects its late result; thrown saves become failures. When only the
-  portrait fails or times out, the card stays kept and the upload can be
-  retried alone. While Keep saves, leaving the screen waits for it: the
-  leave dialog says the card is being kept, and the way out opens once it
-  is.
+  pressed. Keep aborts a run still on its way, so nothing arrives under the
+  save; the run reads as stopped only if the save fails. Keep and saved-sheet
+  art share the 60-second portrait upload deadline (`portraits/limits.ts`). A
+  session drop aborts Keep's upload and rejects its late result; thrown saves
+  become failures. When only the portrait fails or times out, the card stays
+  kept and the upload can be retried alone. While Keep saves, leaving the
+  screen waits for it: the leave dialog says the card is being kept, and the
+  way out opens once it is.
 - **Shared art session** (`apps/web/src/creator/art-slice.ts`,
   `art-session.tsx`): the art run (status check, effort, request, the
-  all-or-nothing batch, the choice, Stop, sign-in renewal) is one Zustand
+  batch, the choice, Stop, sign-in renewal) is one Zustand
   slice that each host composes with what it paints from: the creator from
   its complete card, the sheet from the saved card. Its regions (frame,
   alternates, controls, status) read the host's store through a context, so
-  the showcase and the sheet's studio share one implementation. The
+  the showcase and the sheet's studio share one implementation. `images`
+  has a place per index, null until its image arrives, so arrival order
+  moves nothing; a run's first image replaces the array under a new `batch`
+  number and is `selected`, and `arrived` on the run counts its images.
+  `decodeBatch` (`art.ts`) decodes each image once as it arrives and owns
+  the batch's bitmaps: they close together when the batch is replaced, on
+  unmount or on an epoch change, once no canvas draws them, and a late
+  decode closes at once. The
   provider and its regions are keyed by the store's epoch, so a drop
   (Clear, `pagehide`) remounts them and no component state or ref keeps a
   decoded batch, a candidate or the hue lean of the session left.
 - **Scene pictures** (`apps/web/src/chat/scene-slice.ts`, `Scene.tsx`):
   a slice of the chat store holds `scenes` beside `messages`, each item
-  anchored to the newest message when it was asked for, with its run, its
-  request snapshot for Paint it again and, once painted, its PNG bytes.
+  anchored to the newest message when it was asked for and to the alternate
+  it showed (`replyId`), with its run, its request snapshot for Paint it again and, once painted, its PNG bytes.
   The history, previews, the inspector and memory calls read `messages`
   only, so a picture reaches no model by construction. One runs at a time,
   never while a reply streams; its controller joins the store's in-flight
   set, so Stop, Clear and `pagehide` abort it as they abort a generation,
   and every write checks the epoch. Deleting a message drops the pictures
   anchored to it or, deleting from it onward, to any later one, and Undo
-  does not bring them back. The thread renders each item after its anchor,
-  under the anchor's own fold: a 2:3 plate whose canvas `role="img"` is
-  named "Scene with {name}", or "Photo of {name}" for an offered photo, decoded with `decodePng` only while it is
-  within a viewport of view and closed when it leaves. The button under the
-  portrait (`Presence.tsx`) is absent without a saved ComfyUI address. A
+  does not bring them back. Deleting one alternate moves its finished
+  pictures into the Undo record (`takeReply`, `restore`); a Replace drops
+  the replaced text's once the new text stands. `placeScenes` decides where
+  the thread draws an item: in the frame of the reply's picture column on
+  desktop, else after its anchor, under the anchor's own fold. The canvas
+  `role="img"` is named "Scene with {name}", or "Photo of {name}" for an
+  offered photo, decoded with `decodePng` only while it is within a viewport
+  of view and closed when it leaves. The button in the newest turn's actions
+  (`SceneButton`) is absent without a saved ComfyUI address. A
   request a sign-in refused waits and runs once after renewal.
   `photo-offer.ts` reads the newest exchange with core's `photoMention`
   (`packages/core/src/scene/photo.ts`), which skips the Location line, and
@@ -762,7 +779,7 @@ and in server memory for one request.
   same action with the photo's kind and the exchange it was offered at; the
   item keeps both, so a retry asks for the same photo and the offer stays away
   while its picture is in the thread, until an edit or Continue changes the
-  words. A keyboard press moves focus to the plate. The
+  words. A keyboard press moves focus to the picture's place. The
   request carries the photo's kind as `photo`; the source stays the same.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
@@ -773,9 +790,10 @@ and in server memory for one request.
   description and the opening's Location, or up to three opening sentences
   within 1,500 characters when Location is absent. Use as portrait wraps
   the chosen bytes in a `File`, uploads it under the shared 60-second portrait
-  deadline and refreshes the sheet's portrait caches. Leaving
-  the sheet, `pagehide` and a successful Use clear it, and a clear closes
-  the studio; Close stops a run and keeps the batch.
+  deadline and refreshes the sheet's portrait caches. It stops a run still
+  on its way first; the upload's failure leaves the candidates that arrived.
+  Leaving the sheet, `pagehide` and a successful Use clear it, and a clear
+  closes the studio; Close stops a run and keeps what arrived.
 - **`POST /api/creator/card/from-image`**: an integration client submits
   one image for a card of the requested kind; the web app does not call
   this route. Multipart: the

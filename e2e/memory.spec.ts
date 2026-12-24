@@ -7,6 +7,7 @@ import {
   chooseCharacter,
   chooseModel,
   clearChat,
+  headerAction,
   lastReply,
   moreAction,
   send,
@@ -587,7 +588,7 @@ test("a fresh character shows the mark and remembers by itself past the span: th
   expect(contents[story]).toContain(MEMORY_SITUATION);
   expect(contents.join("\n")).not.toContain(MEMORY_TITLE);
   expect(contents.some((content) => content.includes(long.slice(0, 20)))).toBe(true);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(prompt(page)).toContainText("Sent to mock-fold");
   await expect(prompt(page).getByRole("button", { name: /Chat history/ })).toContainText(
     "5 messages sent",
@@ -609,7 +610,7 @@ test("a fresh character shows the mark and remembers by itself past the span: th
   expect(sent.some((content) => content.includes(long.slice(0, 20)))).toBe(false);
   const told = sent.find((content) => content.startsWith(STORY_HEADING));
   expect(told).toContain(MEMORY_TITLE);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(prompt(page)).toContainText(/memor(y|ies) folded for this prompt/);
   await prompt(page).getByRole("button", { name: "Close prompt" }).click();
 
@@ -1101,7 +1102,7 @@ test("an ending written but whose answer was lost keeps its turns read-only, and
     await route.fetch();
     await route.abort();
   });
-  await page.getByRole("button", { name: /^Clear/ }).click();
+  await headerAction(page, "Clear chat");
   const dialog = page.getByRole("alertdialog", { name: "Clear this chat?" });
   await dialog.getByRole("button", { name: "Remember and clear" }).click();
   const failure = dialog.getByRole("alert");
@@ -1784,7 +1785,7 @@ test("an open prompt preview follows a notebook saved in another tab", async ({
   expect((await notebook(before, 0)).status()).toBe(200);
   await page.goto("/");
   await expect(memoryMark(page)).toBeVisible();
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(prompt(page)).toContainText(before);
 
   // Another tab saves a newer notebook; this tab hears of it when it is looked at again.

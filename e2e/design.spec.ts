@@ -2,6 +2,7 @@ import { deflateSync } from "node:zlib";
 import AxeBuilder from "@axe-core/playwright";
 import type { Locator, Page } from "@playwright/test";
 import { pngChunk } from "../apps/server/test/image-fixtures.ts";
+import { TINT_CAP } from "../apps/web/src/portraits/tint-cap.ts";
 import {
   CONTRAST_FLOORS,
   PALETTE_ROLES,
@@ -1225,10 +1226,15 @@ test("every action works by keyboard alone, with visible focus", async ({ page }
   await expect(lastReply(page)).toHaveAttribute("data-status", "stopped");
   await expect(message).toBeFocused();
 
-  // Clear, confirmed from the keyboard, leaves focus in the message field.
-  const clear = page.getByRole("button", { name: "Clear" });
-  await tabTo(page, clear, { backward: true });
-  expect(await focusRing(clear)).toBe("solid 2px");
+  // Clear, from the chat menu and confirmed by keyboard, leaves focus in the message field.
+  const more = chatMenuButton(page);
+  await tabTo(page, more, { backward: true });
+  expect(await focusRing(more)).toBe("solid 2px");
+  await page.keyboard.press("Enter");
+  const clear = page.getByRole("menuitem", { name: "Clear chat", exact: true });
+  await expect(clear).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(clear).toBeFocused();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("alertdialog", { name: "Clear this chat?" });
   await expect(dialog.getByRole("button", { name: "Keep chatting" })).toBeFocused();
@@ -1982,7 +1988,7 @@ for (const { name, width, height, portrait } of [
   { ...FORM_FACTORS[0], portrait: 96 },
   { ...FORM_FACTORS[2], portrait: 160 },
 ]) {
-  test(`the character is present once, at the head of the latest reply or above the story, and scrolls with it (${name})`, async ({
+  test(`the character is present once, at the latest reply, above it on a phone and beside it as it scrolls past on desktop (${name})`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height });
@@ -2045,13 +2051,18 @@ for (const { name, width, height, portrait } of [
       expect(small).toMatchObject({ width: 32, height: 48 });
       expect((small?.y ?? Infinity) + (small?.height ?? 0)).toBeLessThanOrEqual(56);
     } else {
-      // It scrolls with the story instead of holding a place in the view.
-      await scrollTo(1_200);
+      // It stays under the stuck name while the long reply scrolls past, whole.
+      await scrollTo(view.reply + 1_200);
+      await expect
+        .poll(async () => {
+          const plate = await nameplate.boundingBox();
+          return (await top()) - ((plate?.y ?? 0) + (plate?.height ?? 0));
+        })
+        .toBeGreaterThanOrEqual(0);
       const held = await top();
-      await scrollTo(600);
-      await expect.poll(top).toBeCloseTo(held + 600, 0);
-      // The reply wraps around it: lines beside it start past its trailing edge, lines below
-      // it at the turn's leading edge.
+      await scrollTo(view.reply + 600);
+      await expect.poll(top).toBeCloseTo(held, 0);
+      // The prose keeps a column of its own: no line runs under the portrait, beside it or below.
       await scrollTo(1_000_000);
       const wrap = await lastReply(page).evaluate((turn) => {
         const art = turn.querySelector("[data-presence] img")?.getBoundingClientRect();
@@ -2063,16 +2074,12 @@ for (const { name, width, height, portrait } of [
             return { x: first?.left ?? Number.NaN, y: first?.top ?? Number.NaN };
           },
         );
-        return { art, turn: turn.getBoundingClientRect().left, lines };
+        return { art, lines };
       });
       if (wrap.art === undefined) throw new Error("the portrait is not in the latest reply");
       const art = wrap.art;
-      const beside = wrap.lines.filter((line) => line.y < art.bottom);
-      const below = wrap.lines.filter((line) => line.y > art.bottom);
-      expect(beside.length).toBeGreaterThan(0);
-      expect(below.length).toBeGreaterThan(0);
-      for (const line of beside) expect(line.x).toBeGreaterThan(art.right);
-      for (const line of below) expect(line.x).toBeCloseTo(wrap.turn, 0);
+      expect(wrap.lines.length).toBeGreaterThan(20);
+      for (const line of wrap.lines) expect(line.x).toBeGreaterThan(art.right);
       // Nothing in the header repeats the portrait; the title names the character.
       await expect(page.locator("header [data-presence-header]")).toHaveCount(0);
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(character);
@@ -3454,23 +3461,23 @@ test("the header shows no meter figures while the window has room, and keeps its
   page,
 }) => {
   await openChat(page, "mock-fast");
-  const prompt = page.getByRole("button", { name: "Prompt", exact: true });
+  const more = chatMenuButton(page);
   const figures = page.locator("header [data-meter-figures]");
   // At rest only the actions show, each with its word; the figures keep their room, hidden, before them.
   await expect(figures).toBeHidden();
   await expect(page.locator("header")).not.toContainText(" of ", { useInnerText: true });
   const session = page.getByRole("button", { name: "Session", exact: true });
   for (const [action, word] of [
-    [page.getByRole("button", { name: "Clear chat", exact: true }), "Clear chat"],
-    [prompt, "Prompt"],
+    [page.getByRole("button", { name: "Events", exact: true }), "Events"],
+    [more, "More"],
     [session, "Session"],
   ] as const)
     await expect(action).toHaveText(word);
   await page.evaluate(() => document.fonts.ready);
-  const before = await prompt.boundingBox();
-  const clear = await page.getByRole("button", { name: "Clear chat" }).boundingBox();
-  // Clear, Prompt and Session are one group, 4px apart.
-  expect((before?.x ?? 0) - ((clear?.x ?? 0) + (clear?.width ?? 0))).toBe(4);
+  const before = await more.boundingBox();
+  const events = await page.getByRole("button", { name: "Events", exact: true }).boundingBox();
+  // Events, More and Session are one group, 4px apart.
+  expect((before?.x ?? 0) - ((events?.x ?? 0) + (events?.width ?? 0))).toBe(4);
   const sessionBox = await session.boundingBox();
   expect((sessionBox?.x ?? 0) - ((before?.x ?? 0) + (before?.width ?? 0))).toBe(4);
   // Open, Session shows its pressed ground; found by CSS, since an open sheet hides the header
@@ -3488,10 +3495,34 @@ test("the header shows no meter figures while the window has room, and keeps its
   await send(page, `${"word ".repeat(1_100)}${canary("in")}`);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   await expect(figures).toBeHidden();
-  expect(await prompt.boundingBox()).toEqual(before);
-  // The tooltip always carries the figures.
-  await prompt.hover();
-  await expect(page.getByText(/^Prompt: About [\d,]+ of 131,072 tokens/)).toBeVisible();
+  expect(await more.boundingBox()).toEqual(before);
+  // Prompt in the menu always carries the figures.
+  await more.click();
+  await expect(page.getByRole("menuitem", { name: "Prompt" })).toContainText(/\d+K? of 131K/);
+});
+
+test("the header names the character beside a docked Session once their nameplate is out of view", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const name = uniqueName("Mara Voss");
+  await createCharacterViaApi(request, name, { firstMessage: "At the wheel." });
+  await openChat(page, "mock-long");
+  await chooseCharacter(page, name);
+  await send(page, "Tell me everything.");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await page.getByRole("button", { name: "Session", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Session" })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const title = page.locator("header").getByRole("heading", { level: 1 });
+  const roomFor = await title.evaluate((node) => {
+    const probe = document.createElement("canvas").getContext("2d");
+    if (probe === null) return 0;
+    probe.font = getComputedStyle(node).font;
+    return node.clientWidth / probe.measureText("Mara Voss").width;
+  });
+  expect(roomFor).toBeGreaterThanOrEqual(1);
 });
 
 test("reduced motion switched on under an open sheet stops reordered rows from gliding", async ({
@@ -3843,8 +3874,8 @@ async function room(page: Page) {
     };
     const root = document.documentElement;
     const canvas = getComputedStyle(root).backgroundColor;
-    const [l = 0, c = 0, h = 0] = resolve(`oklch(from ${canvas} l c h)`);
-    const [l0 = 0, c0 = 0, h0 = 0] = resolve("oklch(from var(--canvas-base) l c h)");
+    const [l = 0, , h = 0] = resolve(`oklch(from ${canvas} l c h)`);
+    const [l0 = 0] = resolve("oklch(from var(--canvas-base) l c h)");
     const luminance = (color: string) => {
       const [r = 0, g = 0, b = 0] = resolve(`color(from ${color} srgb r g b)`).map((v) =>
         v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4,
@@ -3852,11 +3883,18 @@ async function room(page: Page) {
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
     const [ink, ground] = [luminance("var(--ink)"), luminance(canvas)];
+    const bytes = (color: string) =>
+      resolve(`color(from ${color} srgb r g b)`).map((v) => Math.round(v * 255));
+    const own = bytes("var(--canvas-base)");
+    const hue = Number.parseFloat(root.style.getPropertyValue("--tint-h"));
     return {
       atmosphere: root.dataset.atmosphere !== undefined,
-      tinted: c > c0 + 0.001,
+      tinted: bytes(canvas).join() !== own.join(),
       lightness: l - l0,
-      hueShift: Math.abs(((h - h0 + 540) % 360) - 180),
+      // How far the canvas moved, summed over its three channels of 255.
+      shift: bytes(canvas).reduce((sum, v, i) => sum + Math.abs(v - (own[i] ?? 0)), 0),
+      // Degrees between the canvas's hue and the portrait's.
+      towardPortrait: Math.abs(((((h - hue) % 360) + 540) % 360) - 180),
       contrast: (Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05),
       hue: root.style.getPropertyValue("--tint-h"),
     };
@@ -3893,12 +3931,17 @@ test("the room takes the portrait's hue, keeps its lightness and keeps the hue i
       .not.toBe(before);
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
-      const tinted = await room(page);
-      expect(tinted).toMatchObject({ atmosphere: true, tinted: true });
-      expect(Math.abs(tinted.lightness)).toBeLessThan(0.005);
-      expect(tinted.hueShift).toBeLessThanOrEqual(30);
-      expect(tinted.contrast).toBeGreaterThanOrEqual(7);
-      seen.push(tinted.hue);
+      // The strength follows the scheme a render later, then fades to it: read until it has settled.
+      await expect(async () => {
+        const tinted = await room(page);
+        expect(tinted).toMatchObject({ atmosphere: true, tinted: true });
+        expect(Math.abs(tinted.lightness)).toBeLessThan(0.005);
+        // Plain to see, even where the portrait's blue meets the palette's.
+        expect(tinted.shift).toBeGreaterThanOrEqual(6);
+        expect(tinted.towardPortrait).toBeLessThan(45);
+        expect(tinted.contrast).toBeGreaterThanOrEqual(7);
+        seen.push(tinted.hue);
+      }).toPass({ timeout: 10_000 });
     }
     await page.emulateMedia({ colorScheme: "light" });
   }
@@ -4017,15 +4060,20 @@ test("Atmosphere starts off, Settings turns it on and off, and a neutral palette
   expect(await room(page)).toMatchObject({ atmosphere: false, tinted: false });
 });
 
-/** Core's floors with each role as the custom property the page resolves. */
+/**
+ * Core's floors with each role as the custom property the page resolves: an
+ * ink as the palette sets it, a ground as the page draws it, under any tint.
+ */
 const PAGE_FLOORS = CONTRAST_FLOORS.map(({ role, grounds, floor }) => ({
   token: paletteProperty(role),
-  grounds: grounds.map((ground) => ({ token: paletteProperty(ground.role), wash: ground.wash })),
+  grounds: grounds.map((ground) => ({ token: `--${ground.role}`, wash: ground.wash })),
   floor,
   role,
 }));
 
-test("every palette keeps its text readable in light and dark schemes", async ({ page }) => {
+test("every palette keeps its text readable in light and dark, under the strongest tint of any hue", async ({
+  page,
+}) => {
   await page.goto("/settings");
   const swatches = page
     .getByRole("radiogroup", { name: "Palette", exact: true })
@@ -4041,9 +4089,11 @@ test("every palette keeps its text readable in light and dark schemes", async ({
     const canvases = new Set<string>();
     for (const id of ids) {
       // Only the root's attribute, never the saved setting, which other tests share.
-      const { canvas, lowest } = await page.evaluate(
-        ({ id, floors, wash }) => {
+      const { canvas, lowest, tinted } = await page.evaluate(
+        ({ id, floors, wash, cap }) => {
           const root = document.documentElement;
+          root.style.transition = "none";
+          delete root.dataset.atmosphere;
           if (id === "tokyo-night") delete root.dataset.palette;
           else if (id !== null) root.dataset.palette = id;
           // Every colour as `color(srgb r g b)`, channels 0 to 1, whatever its own form.
@@ -4061,23 +4111,34 @@ test("every palette keeps its text readable in light and dark schemes", async ({
             );
             return 0.2126 * r + 0.7152 * g + 0.0722 * b;
           };
-          const lowest = floors.map(({ token, grounds, floor, role }) => {
-            const ink = luminance(`var(${token})`);
-            const least = Math.min(
-              ...grounds.map((ground) => {
-                const under = ground.wash
-                  ? `color-mix(in srgb, var(${token}) ${wash}%, var(${ground.token}))`
-                  : `var(${ground.token})`;
-                const back = luminance(under);
-                return (Math.max(ink, back) + 0.05) / (Math.min(ink, back) + 0.05);
-              }),
-            );
-            return { token: role, least: Math.floor(least * 100) / 100, floor };
-          });
-          return { canvas: srgb("var(--canvas-base)").join(), lowest };
+          const measure = (name: string) =>
+            floors.map(({ token, grounds, floor, role }) => {
+              const ink = luminance(`var(${token})`);
+              const least = Math.min(
+                ...grounds.map((ground) => {
+                  const under = ground.wash
+                    ? `color-mix(in srgb, var(${token}) ${wash}%, var(${ground.token}))`
+                    : `var(${ground.token})`;
+                  const back = luminance(under);
+                  return (Math.max(ink, back) + 0.05) / (Math.min(ink, back) + 0.05);
+                }),
+              );
+              return { token: `${role}${name}`, least, floor };
+            });
+          const lowest = measure("");
+          root.dataset.atmosphere = "";
+          root.style.setProperty("--tint-mix", `${cap}%`);
+          for (let hue = 0; hue < 360; hue += 30) {
+            root.style.setProperty("--tint-h", String(hue));
+            lowest.push(...measure(` at hue ${hue}`));
+          }
+          const tinted = srgb("var(--canvas)").join() !== srgb("var(--canvas-base)").join();
+          return { canvas: srgb("var(--canvas-base)").join(), lowest, tinted };
         },
-        { id, floors: PAGE_FLOORS, wash: WASH_OPACITY * 100 },
+        { id, floors: PAGE_FLOORS, wash: WASH_OPACITY * 100, cap: TINT_CAP[scheme] },
       );
+      // The sweep read what the page draws, not the palette under it.
+      expect(tinted, `${id} ${scheme}`).toBe(true);
       for (const { token, least, floor } of lowest) {
         expect(least, `${id} ${scheme}: ${token}`).toBeGreaterThanOrEqual(floor);
       }

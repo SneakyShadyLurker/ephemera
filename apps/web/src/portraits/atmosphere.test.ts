@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { TINT_CAP, tintFromPixels } from "./atmosphere.ts";
+import { tintFromPixels } from "./atmosphere.ts";
+import { TINT_CAP } from "./tint-cap.ts";
 
 type Rgb = readonly [number, number, number];
 
@@ -46,14 +47,14 @@ describe("tintFromPixels", () => {
     expect(tint?.hue).toBeLessThan(260);
   });
 
-  it("caps the mix per scheme, a little higher in dark", () => {
+  it("caps the mix per scheme, higher in dark", () => {
     expect(tintFromPixels(pixels(WARM), "light")?.mix).toBeCloseTo(TINT_CAP.light, 6);
     expect(tintFromPixels(pixels(WARM), "dark")?.mix).toBeCloseTo(TINT_CAP.dark, 6);
-    expect(TINT_CAP).toEqual({ light: 10, dark: 14 });
+    expect(TINT_CAP.dark).toBeGreaterThan(TINT_CAP.light);
   });
 
   it("leans less for a muted portrait than for a saturated one", () => {
-    const muted = tintFromPixels(pixels([150, 110, 95]), "light");
+    const muted = tintFromPixels(pixels([150, 120, 105]), "light");
     expect(muted).not.toBeNull();
     expect(muted?.mix).toBeLessThan(TINT_CAP.light);
     expect(muted?.mix).toBeGreaterThan(0);

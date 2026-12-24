@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import {
   browserStorage,
+  headerAction,
   lastReply,
   openChat,
   send,
@@ -203,7 +204,7 @@ test.describe("sign-in expiry", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
     await main.getByRole("link", { name: "Chat" }).click();
     await expect(turns(page)).toHaveCount(2);
-    await page.getByRole("button", { name: "Prompt", exact: true }).click();
+    await headerAction(page, "Prompt");
     await expect(page.getByRole("dialog", { name: "Prompt" })).toBeVisible();
     await page.keyboard.press("Escape");
     expect(await page.evaluate(() => (window as { kept?: boolean }).kept)).toBe(true);
@@ -226,7 +227,7 @@ test.describe("sign-in expiry", () => {
     await send(page, canary("in"));
     await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
     await page.evaluate(() => Object.assign(window, { kept: true }));
-    await page.getByRole("button", { name: "Prompt", exact: true }).click();
+    await headerAction(page, "Prompt");
     await expect.poll(() => aborted).toBeGreaterThan(0);
     // The failure is said where the owner looks, and announced.
     await expect(page.getByRole("status")).toContainText(
@@ -236,7 +237,7 @@ test.describe("sign-in expiry", () => {
     await expect(turns(page)).toHaveCount(2);
     await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
     // Trying again leaves nothing open behind the scenes: the Session shortcut still works.
-    await page.getByRole("button", { name: "Prompt", exact: true }).click();
+    await headerAction(page, "Prompt");
     await expect(page.getByRole("dialog", { name: "Prompt" })).toHaveCount(0);
     await page.getByLabel("Message", { exact: true }).focus();
     await page.keyboard.press("Control+.");

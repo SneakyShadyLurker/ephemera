@@ -17,6 +17,7 @@ function atLeast(style: CSSStyleDeclaration, name: "tablet" | "desktop" | "dock"
 
 let lists: Record<Query, MediaQueryList> | undefined;
 let touch: MediaQueryList | undefined;
+let slim: MediaQueryList | undefined;
 
 /** Touch: no hover, so controls that hover reveals are shown, and replies swipe by drag. */
 const coarse = () => (touch ??= window.matchMedia("(pointer: coarse)"));
@@ -70,6 +71,19 @@ function formFactor(): FormFactor {
 
 export function useFormFactor(): FormFactor {
   return useSyncExternalStore(subscribeFormFactor, formFactor);
+}
+
+/** The narrowest phones, where a row of 44px targets has no room for one more. */
+const slimPhone = () => (slim ??= window.matchMedia("(width < 24rem)"));
+
+function subscribeSlim(onChange: () => void): () => void {
+  const query = slimPhone();
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+export function useSlimPhone(): boolean {
+  return useSyncExternalStore(subscribeSlim, () => slimPhone().matches);
 }
 
 /** Static `@theme static` rem sums cached on first read so resize never re-parses six CSS variables. */

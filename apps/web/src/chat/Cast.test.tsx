@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { charactersQuery } from "../characters/queries.ts";
 import { settingsQuery } from "../settings/settings.ts";
-import { CastHeaderControl, CastPanel, RecordText } from "./Cast.tsx";
+import { CastHeaderControl, CastPanel, RecordText, rosterFit } from "./Cast.tsx";
 import { type ChatCast, EMPTY_CAST } from "./cast-slice.ts";
 import {
   discoveredRegister,
@@ -56,6 +56,7 @@ const motion = vi.hoisted(() => ({ reduced: false, factor: "desktop" }));
 vi.mock("@/app/form-factor.ts", async (original) => ({
   ...(await original<typeof import("@/app/form-factor.ts")>()),
   useFormFactor: () => motion.factor,
+  useSlimPhone: () => false,
   useCoarsePointer: () => false,
 }));
 vi.mock("@/app/reduced-motion.ts", () => ({
@@ -126,6 +127,45 @@ beforeEach(() => {
 });
 
 describe("the roster", () => {
+  it("lists what fits under the picture: every state line, else names, else one control for all", () => {
+    expect(rosterFit(Number.POSITIVE_INFINITY, 7)).toEqual({
+      lines: true,
+      shown: 5,
+      folded: false,
+    });
+    expect(rosterFit(-3, 4)).toEqual({ lines: false, shown: 1, folded: true });
+    // One person and nobody else to lead to: her name is as short as any control.
+    expect(rosterFit(-3, 1)).toEqual({ lines: false, shown: 1, folded: false });
+    expect(rosterFit(-3, 1, { away: true }).folded).toBe(true);
+    for (const away of [false, true]) {
+      for (const coarse of [false, true]) {
+        for (let present = 1; present <= 8; present++) {
+          for (let room = 0; room <= 45; room += 0.25) {
+            const { lines, shown, folded } = rosterFit(room, present, { away, coarse });
+            // As the rows measure, gaps included: under a finger the bare names and the disclosures are taller.
+            const entry = lines ? 4.25 : coarse ? 3 : 1.75;
+            const disclosures = (shown < present ? 1 : 0) + (away ? 1 : 0);
+            const height = 4.875 + shown * entry + disclosures * (coarse ? 3.25 : 1.875);
+            // Taller than the room only folded to one control, or for someone alone.
+            expect(folded || (present === 1 && !away) || height <= room).toBe(true);
+            expect(folded && height <= room).toBe(false);
+            expect(shown).toBeLessThanOrEqual(Math.min(present, 5));
+            // More room never shows fewer people.
+            expect(rosterFit(room + 0.25, present, { away, coarse }).shown).toBeGreaterThanOrEqual(
+              shown,
+            );
+          }
+        }
+      }
+    }
+  });
+
+  it("calls nobody away before the keeper has answered", () => {
+    chat([person(1, "Ana", { present: false }), person(2, "Bea")], { snapshots: {} });
+    // Without a snapshot the register is the sheet's and the memory's, which place nobody.
+    expect(panel()).not.toContain("away");
+  });
+
   it("shows effective ages and fields in roster, record and edit controls", () => {
     const mara = {
       ...person(1, "Mara"),
@@ -204,9 +244,7 @@ describe("the roster", () => {
     expect(out).toContain('<span class="font-normal text-reed"> (18)</span>');
     expect(out).toContain(">nervous, scrolling her phone</span>");
     // Cut at whole lines with an ellipsis, a line more in a roomy column.
-    expect(out).toMatch(
-      /class="[^"]*line-clamp-2 @chat-roomy\/chat:line-clamp-3[^"]*"[^>]*>nervous/,
-    );
+    expect(out).toMatch(/class="[^"]*line-clamp-2 [^"]*"[^>]*>nervous/);
     expect(out).not.toContain("max-h-[2lh]");
     expect(out).not.toContain("a hoodie");
     expect(out).toMatch(/<ul aria-label="Cast"/);
@@ -224,14 +262,16 @@ describe("the roster", () => {
     ]);
     let out = panel();
     expect(out.split("<details").length - 1).toBe(2);
-    expect(out).toMatch(/<summary[^>]*>and 2 more/);
+    expect(out).toMatch(/<summary[^>]*><span[^>]*>and 2 more/);
     expect(out).toContain(">and Ana Pires away");
     expect(out).toContain(">last seen: behind the bar</span>");
     expect(out).toMatch(/data-present="false"/);
 
     chat([person(1, "Ana", { present: false }), person(2, "Bea", { present: false })]);
     out = panel();
-    expect(out).toContain(">and 2 away");
+    // Nobody is listed above it, so nothing for "and" to follow.
+    expect(out).toContain(">2 away");
+    expect(out).not.toContain("and 2 away");
     expect(out).not.toContain('aria-label="Cast"');
   });
 
@@ -257,7 +297,7 @@ describe("the roster", () => {
     const out = panel();
     expect(entries(out)).toEqual(["Mara Battin", "Ana Pires"]);
     expect(out).not.toContain("reading, calm");
-    expect(out).toMatch(/<summary[^>]*>1 away/);
+    expect(out).toMatch(/<summary[^>]*><span[^>]*>1 away/);
   });
 
   it("leaves a quiet line with Undo where a removed entry was, until the next snapshot lands", () => {

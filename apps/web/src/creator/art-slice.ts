@@ -31,8 +31,8 @@ export type StreamArt = (
 
 /**
  * Where a run stands: checking that ComfyUI is ready, the server's phases
- * (the image prompt, the queue, loading the models, sampling), then the
- * batch arriving (`value` of `max` images).
+ * (the image prompt, the queue, loading the models, sampling), and an image
+ * just arrived (`value` of `max` images so far).
  */
 export type ArtPhase =
   "status" | "preparing" | Extract<ArtStreamEvent, { type: "progress" }>["phase"] | "receiving";
@@ -40,9 +40,10 @@ export type ArtPhase =
 /**
  * The latest request for portraits: not asked for (with the status that said
  * so), being made, waiting for a sign-in, stopped by the owner, failed, or
- * complete. A batch is all or nothing: its images reach `images` only once
- * all four arrived, and a new request leaves the batch on show until it is
- * replaced. `empty` and `no_model` fail a run before any request: nothing to
+ * complete. Each image reaches `images` as it arrives: the first of a run
+ * replaces the batch on show, which stays until then, and `arrived` counts
+ * them, absent while there is none. A run stopped or failed keeps what
+ * arrived. `empty` and `no_model` fail a run before any request: nothing to
  * paint from, or no model to write the image prompt.
  */
 export type ArtRun =
@@ -59,10 +60,17 @@ export type ArtRun =
       /** When the run started and when the last word from it arrived, on the page's clock. */
       started: number;
       heard: number;
+      arrived?: number;
+      /** No batch was on show when the run started: its first image opens one. */
+      first?: true;
     }
   | { status: "waiting" }
-  | { status: "stopped" }
-  | { status: "failed"; code: CreatorErrorCode | "stream" | "empty" | "no_model" }
+  | { status: "stopped"; arrived?: number }
+  | {
+      status: "failed";
+      code: CreatorErrorCode | "stream" | "empty" | "no_model";
+      arrived?: number;
+    }
   | { status: "complete" };
 
 /** Which of the batch's pictures a run of a one-picture workflow paints. */
@@ -70,6 +78,14 @@ type ArtPicture = NonNullable<Extract<ArtStreamEvent, { type: "progress" }>["pic
 
 /** A candidate portrait: PNG bytes in memory, never a URL. */
 export type ArtImage = Uint8Array<ArrayBuffer>;
+
+/** How many images of the latest run are in the batch on show; 0 while it is an earlier run's. */
+export const arrivedOf = (art: ArtRun | null): number =>
+  art !== null && "arrived" in art ? (art.arrived ?? 0) : 0;
+
+/** Portraits are on their way: being made, or waiting for the sign-in. */
+export const artInFlight = (art: ArtRun | null): boolean =>
+  art?.status === "running" || art?.status === "waiting";
 
 /** What a host paints from, read when New art is pressed. */
 interface ArtSubject {
@@ -99,9 +115,14 @@ export interface ArtSliceState {
   /** Look for the next batch, kept only in this session; auto lets the model choose. */
   artLook: ArtLookChoice;
   art: ArtRun | null;
-  /** The batch on show: the latest whole one, empty until one arrives. */
-  images: ArtImage[];
-  /** The chosen portrait's index in the batch. */
+  /**
+   * The batch on show, a place for each of its images, null while one has
+   * not arrived; empty until the first image of any run arrives.
+   */
+  images: readonly (ArtImage | null)[];
+  /** Counts the batches shown in this tab, so one keeps its identity as its images arrive. */
+  batch: number;
+  /** The chosen portrait's place in the batch. */
   selected: number;
   /** A run the sign-in refused before it answered; one renewal resends it. */
   artPending: boolean;
@@ -110,10 +131,11 @@ export interface ArtSliceState {
   setArtDirection: (direction: string) => void;
   setArtComposition: (composition: CreatorArtComposition) => void;
   setArtLook: (look: ArtLookChoice) => void;
-  /** Asks for a batch of portraits; the batch on show stays until a new one is whole. */
+  /** Asks for a batch of portraits; the batch on show stays until the first new image. */
   requestArt: () => void;
-  /** Ends a run that is `running` or `waiting`; the batch on show and its choice stay. */
+  /** Ends a run that is `running` or `waiting`; the images on show and the choice stay. */
   stopArt: () => void;
+  /** Chooses the portrait at a place whose image has arrived. */
   select: (index: number) => void;
   /** Sends the run a sign-in interrupted once more, if it still waits. */
   resumeArt: () => void;
@@ -153,6 +175,7 @@ export const ART_EMPTY: Pick<
   | "artLook"
   | "art"
   | "images"
+  | "batch"
   | "selected"
   | "artPending"
 > = {
@@ -163,6 +186,7 @@ export const ART_EMPTY: Pick<
   artLook: "auto",
   art: null,
   images: [],
+  batch: 0,
   selected: 0,
   artPending: false,
 };
@@ -170,13 +194,21 @@ export const ART_EMPTY: Pick<
 /** What dropping the subject empties: its art and direction; the model choices stay. */
 export const ART_DROPPED: Pick<
   ArtSliceState,
-  "art" | "artDirection" | "artComposition" | "artLook" | "images" | "selected" | "artPending"
+  | "art"
+  | "artDirection"
+  | "artComposition"
+  | "artLook"
+  | "images"
+  | "batch"
+  | "selected"
+  | "artPending"
 > = {
   art: null,
   artDirection: "",
   artComposition: "regular",
   artLook: "auto",
   images: [],
+  batch: 0,
   selected: 0,
   artPending: false,
 };
@@ -184,6 +216,9 @@ export const ART_DROPPED: Pick<
 /** An effort as requests carry it: none for the model default. */
 export const effortOf = ({ reasoning }: { reasoning: ReasoningEffort }) =>
   reasoning === "provider-default" ? {} : { reasoning };
+
+/** The last batch's number, across the tab's art sessions. */
+let batches = 0;
 
 /**
  * The art actions over a host's store. `set` and `get` are the host's own:
@@ -206,7 +241,7 @@ export function createArtSlice(
   | "resumeArt"
 > {
   const signedIn = deps.signedIn ?? (() => true);
-  let running: AbortController | undefined;
+  let request: AbortController | undefined;
   let affinity: { epoch: number; key: string } | undefined;
 
   const setPending = (pending: boolean) => {
@@ -218,7 +253,7 @@ export function createArtSlice(
     const subject = deps.subject();
     if (subject === null || deps.locked()) return;
     const { epoch } = get();
-    // The batch on show and its choice stay until a new batch is whole.
+    // The batch on show and its choice stay until the first new image.
     setPending(false);
     const model = imagePromptModelOf(
       get().artModel,
@@ -235,27 +270,48 @@ export function createArtSlice(
     }
     const controller = new AbortController();
     const release = deps.register(controller);
-    running = controller;
+    request = controller;
     const current = () => get().epoch === epoch && !controller.signal.aborted;
     const started = performance.now();
-    const progress = (
+    const first = get().images.length === 0 ? ({ first: true } as const) : {};
+    const indices = new Set<number>();
+    const arrived = () => (indices.size === 0 ? {} : { arrived: indices.size });
+    const running = (
       phase: ArtPhase,
       value: number,
       max: number,
       { position, picture }: { position?: number; picture?: ArtPicture } = {},
-    ) =>
+    ): ArtRun => ({
+      status: "running",
+      phase,
+      value,
+      max,
+      ...(position === undefined ? {} : { position }),
+      ...(picture === undefined ? {} : { picture }),
+      started,
+      heard: performance.now(),
+      ...arrived(),
+      ...first,
+    });
+    const progress = (...step: Parameters<typeof running>) => set({ art: running(...step) });
+    const failed = (code: Extract<ArtRun, { status: "failed" }>["code"]) =>
+      set({ art: { status: "failed", code, ...arrived() } });
+    /**
+     * An image goes to its own place whatever order they come in. The first
+     * replaces the batch on show and is chosen; a later one moves no choice.
+     */
+    const receive = (index: number, png: ArtImage) => {
+      const opens = indices.size === 0;
+      indices.add(index);
+      const images = Array.from({ length: CREATOR_ART.count }, (_, place) =>
+        place === index ? png : opens ? null : (get().images[place] ?? null),
+      );
       set({
-        art: {
-          status: "running",
-          phase,
-          value,
-          max,
-          ...(position === undefined ? {} : { position }),
-          ...(picture === undefined ? {} : { picture }),
-          started,
-          heard: performance.now(),
-        },
+        art: running("receiving", indices.size, CREATOR_ART.count),
+        images,
+        ...(opens ? { batch: ++batches, selected: index } : {}),
       });
+    };
     progress("status", 0, 1);
     try {
       // An unknown status skips the art; a sign-in refusal waits for the renewal below.
@@ -295,29 +351,27 @@ export function createArtSlice(
         },
         controller.signal,
       );
-      // Held apart until the batch is whole: no partial batch is shown.
-      const images: ArtImage[] = [];
       for await (const event of events) {
         if (!current()) return;
         if (event.type === "progress") {
           progress(event.phase, event.value, event.max, event);
         } else if (event.type === "image") {
-          images[event.index] = event.png;
-          progress("receiving", images.filter(Boolean).length, CREATOR_ART.count);
+          // A place painted twice breaks the stream's format.
+          if (indices.has(event.index)) {
+            failed("stream");
+            return;
+          }
+          receive(event.index, event.png);
         } else if (event.type === "error") {
-          set({ art: { status: "failed", code: event.code } });
+          failed(event.code);
           return;
         } else {
-          const whole = images.filter(Boolean).length === CREATOR_ART.count;
-          set(
-            whole
-              ? { art: { status: "complete" }, images, selected: 0 }
-              : { art: { status: "failed", code: "stream" } },
-          );
+          if (indices.size === CREATOR_ART.count) set({ art: { status: "complete" } });
+          else failed("stream");
           return;
         }
       }
-      if (current()) set({ art: { status: "failed", code: "stream" } });
+      if (current()) failed("stream");
     } catch (error) {
       if (!current()) return;
       if (error instanceof SignedOut) {
@@ -326,11 +380,11 @@ export function createArtSlice(
         setPending(true);
         if (error.stale && signedIn() && !retried) get().resumeArt();
       } else {
-        set({ art: { status: "failed", code: "stream" } });
+        failed("stream");
       }
     } finally {
       release();
-      if (running === controller) running = undefined;
+      if (request === controller) request = undefined;
     }
   };
 
@@ -346,22 +400,22 @@ export function createArtSlice(
     },
 
     requestArt: () => {
-      const { art } = get();
-      if (deps.locked() || art?.status === "running" || art?.status === "waiting") return;
+      if (deps.locked() || artInFlight(get().art)) return;
       void runArt();
     },
 
     stopArt: () => {
-      const status = get().art?.status;
-      if (status !== "running" && status !== "waiting") return;
-      running?.abort();
+      const { art } = get();
+      if (!artInFlight(art)) return;
+      const arrived = arrivedOf(art);
+      request?.abort();
       setPending(false);
-      set({ art: { status: "stopped" } });
+      set({ art: { status: "stopped", ...(arrived === 0 ? {} : { arrived }) } });
     },
 
     select: (index) => {
       const { images } = get();
-      if (!deps.locked() && index >= 0 && index < images.length) set({ selected: index });
+      if (!deps.locked() && images[index]) set({ selected: index });
     },
 
     resumeArt: () => {
