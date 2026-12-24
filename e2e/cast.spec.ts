@@ -2551,4 +2551,6 @@ test("the character sheet reads the cast now, marks it stale after a description
   await expect.poll(async () => (await upstreamRecords(name, "castSheet")).length).toBe(2);
   const [, regenerated] = await upstreamRecords(name, "castSheet");
   expect(regenerated?.messages.at(-1)?.content).toContain("mends the nets");
+  // The model was asked; its answer still passes through the route above.
+  await page.unrouteAll({ behavior: "wait" });
 });
