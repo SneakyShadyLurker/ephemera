@@ -161,12 +161,17 @@ pickers at its start, each as wide as its words, captioned from 768px and
 marked with an icon below. Touch gives them 44px.
 `EmptyStory` chooses between the invitation, with the stories to pick up
 (`StoryShelf`), and the story just put to rest (`StoryRest`), which reads
-the chat store’s `rest`: set by Clear’s dialog once the ending is
-remembered, dropped by the next `clear`, which every start of a chat calls.
-Focus then goes to its Continue. `Previously` stands before the greeting’s
-text in its turn, outside the swiped and edited prose, and reads the memory
-query; `story-text.ts` fills the persona’s placeholder
-in both, with “you” where no persona is chosen.
+the chat store’s `rest`: the character and the episode id, set by Clear’s
+dialog once the ending is remembered and dropped by the next `clear`, which
+every start of a chat calls. The text itself comes from the memory query,
+which takes the episode as it is written (`publishMemoryState`), so an edit
+shows and a forgotten episode ends the page. Focus then goes to its Continue.
+`Previously` stands before the greeting’s text in its turn, outside the
+swiped and edited prose. The greeting keeps the id of the memory it goes on
+from (`Reply.after`), so it tells that one whatever the chat remembers since,
+with the open threads only while nothing newer is remembered.
+`story-text.ts` fills the persona’s placeholder in both, with “you” where no
+persona is chosen.
 In character chat, a line grows above that row while the message field
 has focus and contains a draft. It takes no space in the layout.
 
