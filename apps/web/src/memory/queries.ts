@@ -207,24 +207,58 @@ export async function writeOpening(
  * reload. A row it already holds at that revision or a newer one stays, since
  * a late or replayed answer never undoes a newer edit. Then it reloads.
  */
-export async function publishMemoryState(
+export function publishMemoryState(
   queryClient: QueryClient,
   characterId: string,
   state: MemoryState,
   episode?: StoredEpisode,
 ): Promise<void> {
+  return changeMemory(queryClient, characterId, (current) => {
+    const newer = (current.state?.revision ?? -1) < state.revision;
+    const added = episode !== undefined && !current.episodes.some(({ id }) => id === episode.id);
+    if (!newer && !added) return undefined;
+    return {
+      state: newer ? state : current.state,
+      episodes: added ? [...current.episodes, episode] : current.episodes,
+    };
+  });
+}
+
+/**
+ * The server forgot one memory: the cache lets it go at once, so no page tells
+ * it while the reload is on its way or fails. The memories a chapter held
+ * stand on their own again.
+ */
+export function dropEpisode(
+  queryClient: QueryClient,
+  characterId: string,
+  gone: string,
+): Promise<void> {
+  return changeMemory(queryClient, characterId, (current) =>
+    current.episodes.some(({ id }) => id === gone)
+      ? {
+          ...current,
+          episodes: current.episodes
+            .filter(({ id }) => id !== gone)
+            .map((episode) =>
+              episode.chapterId === gone ? { ...episode, chapterId: null } : episode,
+            ),
+        }
+      : undefined,
+  );
+}
+
+/** Takes a change the server made into the cached memory (undefined: nothing to take), then reloads it. */
+async function changeMemory(
+  queryClient: QueryClient,
+  characterId: string,
+  change: (current: CharacterMemory) => CharacterMemory | undefined,
+): Promise<void> {
   const queryKey = MEMORY_KEY(characterId);
   const take = () =>
-    queryClient.setQueryData<CharacterMemory>(queryKey, (current) => {
-      if (current === undefined) return undefined;
-      const newer = (current.state?.revision ?? -1) < state.revision;
-      const added = episode !== undefined && !current.episodes.some(({ id }) => id === episode.id);
-      if (!newer && !added) return undefined;
-      return {
-        state: newer ? state : current.state,
-        episodes: added ? [...current.episodes, episode] : current.episodes,
-      };
-    });
+    queryClient.setQueryData<CharacterMemory>(queryKey, (current) =>
+      current === undefined ? undefined : change(current),
+    );
   take();
   // Cancelling a reload under way puts back what it started from, so it is taken once more.
   await queryClient.cancelQueries({ queryKey, exact: true });

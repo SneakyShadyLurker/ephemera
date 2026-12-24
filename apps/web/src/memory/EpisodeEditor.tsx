@@ -33,7 +33,14 @@ import { FIELD, FIELD_LABEL } from "../sheet/fields.ts";
 import { useLeaveGuard } from "../sheet/SheetFrame.tsx";
 import { notReached } from "../signin/signin.ts";
 import { cueProblem, episodeOverLimit } from "./memory.ts";
-import { deleteEpisode, MEMORY_KEY, memoryQuery, refreshMemory, saveEpisode } from "./queries.ts";
+import {
+  deleteEpisode,
+  dropEpisode,
+  MEMORY_KEY,
+  memoryQuery,
+  refreshMemory,
+  saveEpisode,
+} from "./queries.ts";
 
 /*
  * One memory, open to edit: its title, summary, cues and whether it is
@@ -306,7 +313,8 @@ function EpisodeDialog({
     // Before the list moves: the row's neighbours are read while it is still there.
     afterDelete.current = onDeleted?.(episode.id) ?? null;
     chatStore.getState().episodeGone(episode.id);
-    changed();
+    void dropEpisode(queryClient, episode.characterId, episode.id);
+    chatStore.getState().schedulePreview();
     setOpen(false);
   };
 

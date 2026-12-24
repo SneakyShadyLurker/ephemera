@@ -36,8 +36,9 @@ describe("a new chat's greetings", () => {
   });
 
   it("know which memory the opening goes on from, and the card's own go on from none", () => {
-    const choices = greetingChoices(subject, emptyMacroState(), 1, OPENING, "memory-1");
-    expect(choices.map(({ after }) => after)).toEqual(["memory-1", undefined, undefined]);
+    const after = { episodeId: "memory-1", revision: 3 };
+    const choices = greetingChoices(subject, emptyMacroState(), 1, OPENING, after);
+    expect(choices.map((choice) => choice.after)).toEqual([after, undefined, undefined]);
   });
 
   it("are the card's alone without an opening", () => {

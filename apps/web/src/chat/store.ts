@@ -93,6 +93,12 @@ export type MessageStatus = "complete" | "streaming" | "stopped" | "failed" | "w
 
 export type ReplyFailure = "unreachable" | "server" | "provider" | "stream" | "unreadable";
 
+/** Where a story stood as a chat went on from it: its latest memory, and the notebook's revision then. */
+export interface StoryBefore {
+  episodeId: string;
+  revision: number;
+}
+
 /** One alternate reply (a swipe). Chat content: lives only in this in-memory store (PRINCIPLES.md 1). */
 export interface Reply {
   id: string;
@@ -123,8 +129,8 @@ export interface Reply {
    * one of the card's. A refill keeps the shown one by it; an edit keeps it.
    */
   greetingKey?: string;
-  /** The memory the story had reached as this opening was filled: what came before the chat. */
-  after?: string;
+  /** What came before the chat, as this opening was filled from it. */
+  after?: StoryBefore;
   /** The model's reasoning; sent back only when the prompt preset says so. */
   reasoning: string;
   /** How long the model reasoned before it wrote, on the browser's clock; null without reasoning. */
@@ -339,7 +345,7 @@ export interface GreetingChoice {
   /** Which greeting it is; a refill keeps the one shown by it. */
   key: GreetingKey;
   /** For the memory's opening, the latest memory it goes on from (`Reply.after`). */
-  after?: string | undefined;
+  after?: StoryBefore | undefined;
 }
 
 const NO_PREVIEW: Preview = { status: "idle", prompt: null, draftIndex: null };

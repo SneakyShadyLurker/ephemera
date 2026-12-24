@@ -386,7 +386,7 @@ function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | nu
       <div className="change-arrive">
         <StoryRest story={resting} />
         {/* Memory may have a model of its own: the chat's is still to be chosen here. */}
-        {!hasModel && <ModelStep composer={composer} />}
+        <ModelStep composer={composer} named={false} />
       </div>
     );
   }

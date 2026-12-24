@@ -22,6 +22,7 @@ import {
   browserClock,
   type GreetingChoice,
   type MacroSubject,
+  type StoryBefore,
   type SubjectResult,
 } from "./store.ts";
 import { latestEpisode } from "./story-text.ts";
@@ -45,7 +46,7 @@ export function greetingChoices(
   base: MacroState,
   pickSeed: number,
   opening: string | null,
-  after?: string,
+  after?: StoryBefore,
 ): GreetingChoice[] {
   const { character: card, preset, runtime } = subject;
   return cardGreetingChoices({
@@ -292,12 +293,14 @@ export function useGreetings() {
           }
           last.current = filled;
           const subject: GreetingSubject = { ...result.subject, character: card };
-          const after =
+          const before =
             characterId === null
               ? undefined
-              : latestEpisode(queryClient.getQueryData(memoryQuery(characterId).queryKey));
+              : queryClient.getQueryData(memoryQuery(characterId).queryKey);
+          const latest = latestEpisode(before);
+          const after = latest && { episodeId: latest.id, revision: before?.state?.revision ?? 0 };
           state.setGreetingChoices((base) =>
-            greetingChoices(subject, base, pickSeed, opening, after?.id),
+            greetingChoices(subject, base, pickSeed, opening, after),
           );
         });
     };

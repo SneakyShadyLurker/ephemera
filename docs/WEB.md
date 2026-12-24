@@ -167,9 +167,11 @@ every start of a chat calls. The text itself comes from the memory query,
 which takes the episode as it is written (`publishMemoryState`), so an edit
 shows and a forgotten episode ends the page. Focus then goes to its Continue.
 `Previously` stands before the greeting’s text in its turn, outside the
-swiped and edited prose. The greeting keeps the id of the memory it goes on
-from (`Reply.after`), so it tells that one whatever the chat remembers since,
-with the open threads only while nothing newer is remembered.
+swiped and edited prose. The greeting keeps the memory it goes on from and
+the notebook’s revision then (`Reply.after`), so it tells that memory
+whatever the chat remembers since, with the open threads only while the
+notebook is still the one it opened on. A forgotten memory leaves the cache
+with the server’s answer (`dropEpisode`), before any reload.
 `story-text.ts` fills the persona’s placeholder in both, with “you” where no
 persona is chosen.
 In character chat, a line grows above that row while the message field

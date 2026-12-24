@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { charactersQuery } from "../characters/queries.ts";
 import { SAVE_TIMEOUT_MS } from "../sheet/saving.ts";
 import {
+  dropEpisode,
   forgetMemory,
   memoryOnIn,
   memoryQuery,
@@ -384,6 +385,25 @@ describe("a character's memory", () => {
     client.setQueryData(query.queryKey, { state: row(4), episodes: [episode] });
     void publishMemoryState(client, REQUEST.characterId, row(2), episode);
     expect(client.getQueryData(query.queryKey)).toEqual({ state: row(4), episodes: [episode] });
+    client.clear();
+  });
+
+  it("lets a forgotten memory go at once and through a reload that fails, freeing what a chapter held", async () => {
+    const client = new QueryClient();
+    const query = memoryQuery(REQUEST.characterId);
+    const memory = (id: string, chapterId: string | null) =>
+      ({ id, chapterId, title: id }) as StoredEpisode;
+    client.setQueryData(query.queryKey, {
+      state: null,
+      episodes: [memory("a", "c"), memory("b", null), memory("c", null)],
+    });
+    answering(() => new Promise<Response>(() => {}));
+    void client.fetchQuery({ ...query, staleTime: 0 }).catch(() => undefined);
+    void dropEpisode(client, REQUEST.characterId, "c");
+    const left = { state: null, episodes: [memory("a", null), memory("b", null)] };
+    expect(client.getQueryData(query.queryKey)).toEqual(left);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(client.getQueryData(query.queryKey)).toEqual(left);
     client.clear();
   });
 });
