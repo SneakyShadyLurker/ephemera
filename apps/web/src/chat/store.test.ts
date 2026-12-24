@@ -5372,35 +5372,47 @@ describe("scenes", () => {
     expect(people()).toEqual([]);
   });
 
-  it("take no passage of a failed or filtered reply, nor of an alternate no longer shown", async () => {
-    const chat = sceneChat();
-    await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
-    chat.store.getState().setDraft("And then?");
-    const sending = chat.store.getState().send();
-    chat.reply.push({ text: "She stands and", finishReason: "content-filter" });
-    chat.reply.finish();
-    await sending;
-    const cut = chat.store.getState().messages.at(-1);
-    if (cut?.role !== "assistant") throw new Error("no reply");
-    const before = chat.store.getState().scenes;
-    chat.store.getState().picturePassage({
-      messageId: cut.id,
-      replyId: cut.replies[0]?.id ?? "",
-      text: "She stands and",
-    });
-    const earlier = chat.store.getState().messages[1];
-    chat.store.getState().picturePassage({
-      messageId: earlier?.id ?? "",
-      replyId: "another alternate",
-      text: "Ava kneels by the water.",
-    });
-    chat.store
-      .getState()
-      .picturePassage({ messageId: "gone", replyId: "gone", text: "Ava kneels." });
-    await tick();
-    expect(chat.store.getState().scenes).toBe(before);
-    expect(chat.calls).toEqual([]);
-  });
+  it.each([
+    ["filtered", "complete"],
+    ["failed", "failed"],
+  ])(
+    "take no passage of a %s reply, nor of an alternate no longer shown",
+    async (cause, status) => {
+      const chat = sceneChat();
+      await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
+      chat.store.getState().setDraft("And then?");
+      const sending = chat.store.getState().send();
+      if (cause === "filtered") {
+        chat.reply.push({ text: "She stands and", finishReason: "content-filter" });
+        chat.reply.finish();
+      } else {
+        chat.reply.push("She stands and");
+        chat.reply.finish(new GenerationError("stream"));
+      }
+      await sending;
+      const cut = chat.store.getState().messages.at(-1);
+      if (cut?.role !== "assistant") throw new Error("no reply");
+      expect(cut.replies[0]).toMatchObject({ text: "She stands and", status });
+      const before = chat.store.getState().scenes;
+      chat.store.getState().picturePassage({
+        messageId: cut.id,
+        replyId: cut.replies[0]?.id ?? "",
+        text: "She stands and",
+      });
+      const earlier = chat.store.getState().messages[1];
+      chat.store.getState().picturePassage({
+        messageId: earlier?.id ?? "",
+        replyId: "another alternate",
+        text: "Ava kneels by the water.",
+      });
+      chat.store
+        .getState()
+        .picturePassage({ messageId: "gone", replyId: "gone", text: "Ava kneels." });
+      await tick();
+      expect(chat.store.getState().scenes).toBe(before);
+      expect(chat.calls).toEqual([]);
+    },
+  );
 
   const NELL = {
     entryId: "11111111-1111-4111-8111-111111111111",
