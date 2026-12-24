@@ -1,4 +1,4 @@
-import { type CastEntry, castPersonNotes, savedCardKind } from "@ephemera/core";
+import { type CastEntry, type CharacterSummary, castKey, castPersonNotes } from "@ephemera/core";
 import { SceneIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -25,6 +25,13 @@ const portraitOf = (state: ChatState, entryId: string) => {
   };
 };
 
+/** Whether the card's own portrait is of them: the character it is named after, by any name they had. */
+export const hasCardPortrait = (
+  { anchor, aka }: Pick<CastEntry, "anchor" | "aka">,
+  { name, portrait }: Pick<CharacterSummary, "name" | "portrait">,
+): boolean =>
+  portrait !== null && [anchor.name, ...aka].some((known) => castKey(known) === castKey(name));
+
 /** In someone's record: their portrait, the way to one, or how it is coming along. */
 export function PersonPicture({ entry }: { entry: CastEntry }) {
   const { offered, disabled, describedBy } = useScenePress();
@@ -32,11 +39,7 @@ export function PersonPicture({ entry }: { entry: CastEntry }) {
   const trying = useChat((state) => portraitOf(state, entry.id).trying);
   const character = useChatCharacter();
   const { name } = entry.anchor;
-  // The card's own character has the card's portrait.
-  const pictured =
-    entry.role === "principal" &&
-    character?.portrait != null &&
-    savedCardKind(character.tags) === "subject";
+  const pictured = character !== undefined && hasCardPortrait(entry, character);
   const notes = castPersonNotes(entry);
   if (pictured || (art === null && trying === null && (!offered || notes === ""))) return null;
   const press = (
