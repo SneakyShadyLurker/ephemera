@@ -18,6 +18,7 @@ import {
   chooseCharacter,
   chooseModel,
   clearChat,
+  focusInChatMenu,
   headerAction,
   lastReply,
   messages,
@@ -1235,6 +1236,7 @@ test("every action works by keyboard alone, with visible focus", async ({ page }
   await page.keyboard.press("Enter");
   const clear = page.getByRole("menuitem", { name: "Clear chat", exact: true });
   await expect(clear).toBeVisible();
+  await focusInChatMenu(page);
   await page.keyboard.press("End");
   await expect(clear).toBeFocused();
   await page.keyboard.press("Enter");
