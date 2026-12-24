@@ -63,7 +63,8 @@ at a time.
 ### Memory
 
 Each character has an editable notebook and scene summaries. A new chat can
-open where the last one ended. Turn memory off to pause it for that character.
+open where the last one ended, and the start page and the gallery show which
+stories wait. Turn memory off to pause it for that character.
 **Forget everything** permanently deletes that character’s notebook,
 memories and next opening.
 
@@ -101,7 +102,8 @@ The illustrations follow your palette and animations respect reduced motion.
 - **Lorebooks and presets**: a lorebook library linked to any character,
   ordered prompt blocks, an Author's Note, independent sampler presets and a
   macro engine for `{{char}}`, `{{user}}` and more
-- **Pictures**: portraits and scene pictures through ComfyUI or [Atelier](https://github.com/SneakyShadyLurker/atelier-studio), with
+- **Pictures**: portraits, and pictures of a scene, a selected passage or
+  someone of the cast, through ComfyUI or [Atelier](https://github.com/SneakyShadyLurker/atelier-studio), with
   your own ComfyUI workflows imported in Settings or mounted on the server
 
 ## Zero chat retention
