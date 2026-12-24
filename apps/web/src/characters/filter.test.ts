@@ -1,7 +1,7 @@
 import type { CharacterSummary } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
 import { fold } from "@/lib/find";
-import { filterCharacters, isFiltering, repeatedNames, tagCounts } from "./filter.ts";
+import { filterCharacters, isFiltering, repeatedNames, tagCounts, tileCaption } from "./filter.ts";
 
 const summary = (name: string, extra: Partial<CharacterSummary> = {}): CharacterSummary => ({
   id: name,
@@ -9,6 +9,8 @@ const summary = (name: string, extra: Partial<CharacterSummary> = {}): Character
   nickname: "",
   creator: "",
   tags: [],
+  pitch: "",
+  story: null,
   portrait: null,
   updatedAt: 0,
   ...extra,
@@ -36,6 +38,24 @@ describe("gallery filter", () => {
       "Inès Laurent",
       "kestrel-7",
       "Seraphina",
+    ]);
+  });
+
+  it("orders by recent stories: the newest played first, then the rest by most recent edit", () => {
+    const told = [
+      ...cast,
+      summary("Mara", { story: { title: "The quay", at: 10 }, updatedAt: 9 }),
+      summary("Ilse", { story: { title: "The bell", at: 20 }, updatedAt: 0 }),
+      summary("Tove", { story: { title: "The ferry", at: 10 }, updatedAt: 2 }),
+    ];
+    expect(names(filterCharacters(told, { query: "", tags: [], order: "stories" }))).toEqual([
+      "Ilse",
+      "Mara",
+      "Tove",
+      "Inès Laurent",
+      "kestrel-7",
+      "Seraphina",
+      "Dungeon Master",
     ]);
   });
 
@@ -81,6 +101,39 @@ describe("gallery filter", () => {
     const repeated = repeatedNames([...cast, summary("seraphina", { creator: "Other" })]);
     expect(repeated.has(fold("Seraphina"))).toBe(true);
     expect(repeated.has(fold("Inès Laurent"))).toBe(false);
+  });
+});
+
+describe("a tile's caption", () => {
+  const full = summary("Mara", {
+    creator: "Linden",
+    tags: ["sea", "drama"],
+    pitch: "Keeps the light.",
+    story: { title: "{{user}}'s first storm", at: 1 },
+  });
+
+  it("is the story's title, else the pitch, else the tags", () => {
+    expect(tileCaption(full, false)).toEqual({ kind: "story", text: "Your first storm" });
+    expect(tileCaption({ ...full, story: null }, false)).toEqual({
+      kind: "pitch",
+      text: "Keeps the light.",
+    });
+    expect(tileCaption({ ...full, story: null, pitch: "" }, false)).toEqual({
+      kind: "tags",
+      text: "sea, drama",
+    });
+  });
+
+  it("names the creator first where names repeat", () => {
+    expect(tileCaption(full, true).text).toBe("Linden; Your first storm");
+    expect(tileCaption(summary("Mara", { creator: "Linden" }), true).text).toBe("Linden");
+  });
+
+  it("leaves tags searchable and filterable under a story", () => {
+    const find = (query: string, tags: string[]) =>
+      names(filterCharacters([full], { query, tags, order: "recent" }));
+    expect(find("drama", [])).toEqual(["Mara"]);
+    expect(find("", ["sea"])).toEqual(["Mara"]);
   });
 });
 

@@ -1,20 +1,24 @@
 import {
   blankCard,
   CARD_LIMITS,
+  charactersResponseSchema,
+  emptyNotebook,
+  type StoredEpisode,
   serializeCharacter,
   storedCharacterSchema,
   utf8Bytes,
 } from "@ephemera/core";
 import { eq } from "drizzle-orm";
 import sharp from "sharp";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { PORTRAIT_CACHE_CONTROL } from "../src/http.ts";
 import {
   createMemoryPortraitFiles,
   createStores,
   openUserDatabase,
 } from "../src/persistence/index.ts";
-import { characters } from "../src/persistence/schema.ts";
+import { characters, memories } from "../src/persistence/schema.ts";
+import type { MemoryStore } from "../src/persistence/store.ts";
 import { attachment } from "../src/routes.ts";
 import {
   config,
@@ -40,7 +44,7 @@ function setup() {
   const stores = createStores(db, createMemoryPortraitFiles());
   const store = stores.characters;
   const { app, lines } = testApp({ instances: sharedStores(stores) });
-  return { app, lines, store, db };
+  return { app, lines, store, memory: stores.memory, db };
 }
 
 const upload = (bytes: Uint8Array, name = "card.png", method = "POST") =>
@@ -204,6 +208,116 @@ describe("characters API", () => {
     expect(
       (await app.request("/api/characters/..%2F..%2Fetc", { headers: ownerHeaders() })).status,
     ).toBe(400);
+  });
+});
+
+describe("the list's story and pitch", () => {
+  const written = (title: string) => ({
+    output: {
+      title,
+      summary: "canary-summary-never-listed",
+      cues: ["harbour"],
+      notebook: emptyNotebook(),
+      opening: "",
+    },
+    turns: 2,
+  });
+  const remember = (memory: MemoryStore, id: string, title: string): StoredEpisode => {
+    const result = memory.remember(id, {
+      ...written(title),
+      notebookRevision: memory.state(id)?.revision ?? 0,
+    });
+    if (typeof result === "string") throw new Error(result);
+    return result.episode;
+  };
+
+  it("names the latest memory in story order, dated by the newest one written", async () => {
+    const { app, store, memory, db } = setup();
+    const id = store.create(blankCard("Mara"));
+    const silent = store.create(blankCard("Ilse"));
+    const story = (of: string) => store.list().find((row) => row.id === of)?.story;
+    expect(story(id)).toBeNull();
+
+    const first = remember(memory, id, "The quay");
+    const second = remember(memory, id, "The storm");
+    const last = remember(memory, id, "The harbour bell");
+    // Written after the last episode, about the two before it.
+    const chapter = memory.chapter(id, {
+      output: { title: "Earlier days", summary: "Merged.", cues: ["quay"] },
+      members: [first, second].map(({ id, revision, chapterId }) => ({ id, revision, chapterId })),
+    });
+    if (typeof chapter === "string") throw new Error(chapter);
+    const date = (episode: StoredEpisode, at: number) =>
+      db.update(memories).set({ createdAt: at }).where(eq(memories.id, episode.id)).run();
+    date(first, 100);
+    date(second, 200);
+    date(last, 300);
+    date(chapter, 900);
+    expect(story(id)).toEqual({ title: "The harbour bell", at: 300 });
+    expect(story(silent)).toBeNull();
+
+    const response = await app.request("/api/characters", { headers: ownerHeaders() });
+    const body = await response.text();
+    expect(charactersResponseSchema.parse(JSON.parse(body)).characters).toHaveLength(2);
+    expect(body).not.toContain("canary-summary-never-listed");
+
+    // With the last one deleted the chapter stands last, dated by its newest member.
+    memory.remove(last.id);
+    expect(story(id)).toEqual({ title: "Earlier days", at: 200 });
+  });
+
+  it("has none while memory is off or after everything is forgotten", () => {
+    const { store, memory } = setup();
+    const id = store.create(blankCard("Mara"));
+    remember(memory, id, "The quay");
+    const story = () => store.list()[0]?.story;
+    expect(story()).toMatchObject({ title: "The quay" });
+    memory.setState(id, { enabled: false }, memory.state(id)?.revision ?? 0);
+    expect(story()).toBeNull();
+    memory.setState(id, { enabled: true }, memory.state(id)?.revision ?? 0);
+    expect(story()).toMatchObject({ title: "The quay" });
+    memory.forget(id);
+    expect(story()).toBeNull();
+  });
+
+  it("reads a character without a notebook row as on, and lists many with one read of the memories", () => {
+    const { store, db } = setup();
+    const ids = Array.from({ length: 5 }, (_, at) => store.create(blankCard(`Mara ${at}`)));
+    for (const characterId of ids)
+      db.insert(memories)
+        .values({
+          id: crypto.randomUUID(),
+          characterId,
+          seq: 0,
+          kind: "episode",
+          title: `Of ${characterId}`,
+          summary: "Kept.",
+          cues: [],
+          turns: 1,
+          pinned: false,
+          createdAt: 7,
+          updatedAt: 7,
+        })
+        .run();
+    const select = vi.spyOn(db, "select");
+    const listed = store.list();
+    expect(select).toHaveBeenCalledTimes(2);
+    for (const row of listed) expect(row.story).toEqual({ title: `Of ${row.id}`, at: 7 });
+  });
+
+  it("keeps the pitch with the card as it is created, edited and duplicated", () => {
+    const { store } = setup();
+    const id = store.create({
+      ...blankCard("Mara"),
+      creatorNotes: "{{char}} keeps the light. More.",
+    });
+    const pitch = (of: string) => store.list().find((row) => row.id === of)?.pitch;
+    expect(pitch(id)).toBe("Mara keeps the light.");
+    store.update(id, { name: "Ilse" }, 0);
+    expect(pitch(id)).toBe("Ilse keeps the light.");
+    expect(pitch(store.duplicate(id) ?? "")).toMatch(/^Ilse.* keeps the light\.$/);
+    store.update(id, { creatorNotes: "" }, 1);
+    expect(pitch(id)).toBe("");
   });
 });
 

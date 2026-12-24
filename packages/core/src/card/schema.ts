@@ -154,13 +154,20 @@ export function blankCard(name: string): CharacterCard {
   };
 }
 
-/** What the gallery lists: enough to search, filter, order and show a portrait. */
+/** What the gallery lists: enough to search, filter, order and fill a tile. */
 export const characterSummarySchema = z.strictObject({
   id: z.string(),
   name: z.string(),
   nickname: z.string(),
   creator: z.string(),
   tags: z.array(z.string()),
+  /** The first sentence of the creator notes as plain text (`cardPitch`); "" without one. */
+  pitch: z.string(),
+  /**
+   * The story to continue (core `latestStory`): the title of its latest memory
+   * and when its newest one was written; null while memory is off or empty.
+   */
+  story: z.strictObject({ title: z.string(), at: z.number().int() }).nullable(),
   /** Portrait version for its URL; null without a portrait. */
   portrait: z.number().int().nullable(),
   updatedAt: z.number().int(),

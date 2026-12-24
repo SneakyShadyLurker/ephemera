@@ -21,6 +21,7 @@ import {
 } from "@ephemera/core";
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { api, entityError, entityRetry, isNotFound } from "../api.ts";
+import { charactersQuery } from "../characters/queries.ts";
 import { type CallFailure, settled } from "../model-call.ts";
 import { removing, type SaveResult, saving, unsafeOptions } from "../sheet/saving.ts";
 
@@ -200,28 +201,86 @@ export async function writeOpening(
 }
 
 /**
- * A write left the character's notebook row as `state`: the cache takes it at
- * once (so the next chat opens on its opening without waiting for the
- * reload), unless it already holds that revision or a newer one, since a late
- * or replayed answer never undoes a newer edit. Then it reloads.
+ * A write left the character's notebook row as `state`, and a memory call the
+ * `episode` it wrote: the cache takes both at once, so the next chat opens on
+ * its opening and the start page tells the memory without waiting for the
+ * reload. A row it already holds at that revision or a newer one stays, since
+ * a late or replayed answer never undoes a newer edit. Then it reloads.
  */
 export function publishMemoryState(
   queryClient: QueryClient,
   characterId: string,
   state: MemoryState,
+  episode?: StoredEpisode,
 ): Promise<void> {
-  queryClient.setQueryData<CharacterMemory>(MEMORY_KEY(characterId), (current) =>
-    current === undefined || (current.state?.revision ?? -1) >= state.revision
-      ? undefined
-      : { ...current, state },
-  );
-  return refreshMemory(queryClient, characterId);
+  return changeMemory(queryClient, characterId, (current) => {
+    const newer = (current.state?.revision ?? -1) < state.revision;
+    const added = episode !== undefined && !current.episodes.some(({ id }) => id === episode.id);
+    if (!newer && !added) return undefined;
+    return {
+      state: newer ? state : current.state,
+      episodes: added ? [...current.episodes, episode] : current.episodes,
+    };
+  });
 }
 
-/** After any change to a character's memory: it reloads in the background. */
+/**
+ * The server forgot one memory: the cache lets it go at once, so no page tells
+ * it while the reload is on its way or fails. The memories a chapter held
+ * stand on their own again.
+ */
+export function dropEpisode(
+  queryClient: QueryClient,
+  characterId: string,
+  gone: string,
+): Promise<void> {
+  return changeMemory(queryClient, characterId, (current) =>
+    current.episodes.some(({ id }) => id === gone)
+      ? {
+          ...current,
+          episodes: current.episodes
+            .filter(({ id }) => id !== gone)
+            .map((episode) =>
+              episode.chapterId === gone ? { ...episode, chapterId: null } : episode,
+            ),
+        }
+      : undefined,
+  );
+}
+
+/** Takes a change the server made into the cached memory (undefined: nothing to take), then reloads it. */
+async function changeMemory(
+  queryClient: QueryClient,
+  characterId: string,
+  change: (current: CharacterMemory) => CharacterMemory | undefined,
+): Promise<void> {
+  const queryKey = MEMORY_KEY(characterId);
+  const take = () =>
+    queryClient.setQueryData<CharacterMemory>(queryKey, (current) =>
+      current === undefined ? undefined : change(current),
+    );
+  take();
+  // Cancelling a reload under way puts back what it started from, so it is taken once more.
+  await queryClient.cancelQueries({ queryKey, exact: true });
+  take();
+  await refreshMemory(queryClient, characterId);
+}
+
+/**
+ * After any change to a character's memory: it reloads in the background, and
+ * so does the character list, whose tiles name the story to continue.
+ */
 export async function refreshMemory(queryClient: QueryClient, characterId: string): Promise<void> {
   const key = { queryKey: MEMORY_KEY(characterId), exact: true };
   // A fetch started before the change could answer with the book as it was and unfold what just landed.
   await queryClient.cancelQueries(key);
-  await queryClient.invalidateQueries(key);
+  await Promise.all([
+    queryClient.invalidateQueries(key),
+    queryClient.invalidateQueries({ queryKey: charactersQuery.queryKey, exact: true }),
+  ]);
+  // A screen that closes aborts its reload, and the memory screen opened in its place does not
+  // load on its own (`refetchOnMount` off): the book it shows is still the old one, so again.
+  const state = queryClient.getQueryState(key.queryKey);
+  if (state?.isInvalidated && state.status === "success")
+    await queryClient.refetchQueries({ ...key, type: "active" });
 }

@@ -27,6 +27,7 @@ import {
   type RefusalCode,
   type RememberRequest,
   randomSeed,
+  type StoredEpisode,
   type UpstreamFailure,
 } from "@ephemera/core";
 import { createStore } from "zustand/vanilla";
@@ -92,6 +93,12 @@ export type MessageStatus = "complete" | "streaming" | "stopped" | "failed" | "w
 
 export type ReplyFailure = "unreachable" | "server" | "provider" | "stream" | "unreadable";
 
+/** Where a story stood as a chat went on from it: its latest memory, and the notebook's revision then. */
+export interface StoryBefore {
+  episodeId: string;
+  revision: number;
+}
+
 /** One alternate reply (a swipe). Chat content: lives only in this in-memory store (PRINCIPLES.md 1). */
 export interface Reply {
   id: string;
@@ -122,6 +129,8 @@ export interface Reply {
    * one of the card's. A refill keeps the shown one by it; an edit keeps it.
    */
   greetingKey?: string;
+  /** What came before the chat, as this opening was filled from it. */
+  after?: StoryBefore;
   /** The model's reasoning; sent back only when the prompt preset says so. */
   reasoning: string;
   /** How long the model reasoned before it wrote, on the browser's clock; null without reasoning. */
@@ -335,6 +344,8 @@ export interface GreetingChoice {
   macroState?: MacroState;
   /** Which greeting it is; a refill keeps the one shown by it. */
   key: GreetingKey;
+  /** For the memory's opening, the latest memory it goes on from (`Reply.after`). */
+  after?: StoryBefore | undefined;
 }
 
 const NO_PREVIEW: Preview = { status: "idle", prompt: null, draftIndex: null };
@@ -397,17 +408,27 @@ export interface ChatMemory {
  * memory reset meanwhile; or `failed`, and why.
  */
 export type RememberRun =
-  | { status: "written" | "none" | "busy" | "editing" | "moved" | "cancelled" }
+  | { status: "written"; episodeId: string }
+  | { status: "none" | "busy" | "editing" | "moved" | "cancelled" }
   | { status: "failed"; reason: RememberFailure };
 
+/** Where a remembered chat left its story, for the start page after Clear: the memory its ending became. */
+export interface StoryAtRest {
+  characterId: string;
+  episodeId: string;
+}
+
 /**
- * How remembering a chat's ending went: `done`, no unremembered turn left;
+ * How remembering a chat's ending went: `done`, no unremembered turn left,
+ * with the id of the last memory it took, null when none was needed;
  * `cancelled`, the chat moved on (cleared, reset) before it was written;
  * `editing`, an open edit among its turns holds it, nothing written; or
  * `failed`, and why, the chat as it was.
  */
 type EndingOutcome =
-  { status: "done" | "cancelled" | "editing" } | { status: "failed"; reason: RememberFailure };
+  | { status: "done"; episodeId: string | null }
+  | { status: "cancelled" | "editing" }
+  | { status: "failed"; reason: RememberFailure };
 
 /** What the chat's memory reads besides the chat: whether it is on, its sizes, and the calls. */
 export interface MemoryDeps {
@@ -431,7 +452,7 @@ export interface MemoryDeps {
    * The character's memory changed: a memory landed, was forgotten, or memory
    * is off. A memory that landed brings the notebook row the server left.
    */
-  changed?: (characterId: string, notebook?: MemoryState) => void;
+  changed?: (characterId: string, notebook?: MemoryState, episode?: StoredEpisode) => void;
 }
 
 export interface ChatState extends SceneSliceState, CastSliceState {
@@ -500,6 +521,10 @@ export interface ChatState extends SceneSliceState, CastSliceState {
   generationEnd: GenerationEnd | null;
   /** What was deleted last and where, until the next change to the messages. */
   deleted: Deleted | null;
+  /** The story the last Clear remembered, while no other chat has started; tab memory only. */
+  rest: StoryAtRest | null;
+  /** Says where the story rests, once Clear has emptied its chat. */
+  restStory: (rest: StoryAtRest) => void;
   /** The message in its edit field, what is edited, and the text written there. Chat content. */
   /** The message being edited; `fromComposer` when a key in the composer opened it. */
   editing: { id: string; text: string; target: EditTarget; fromComposer?: true } | null;
@@ -1009,6 +1034,8 @@ export function createChatStore(
       generationMode: null,
       generationEnd: null,
       deleted: null,
+      rest: null,
+      restStory: (rest) => set({ rest }),
       editing: null,
       impersonation: null,
       lastSent: null,
@@ -1081,6 +1108,7 @@ export function createChatStore(
                 : { rawText: choice.rawText }),
               ...(choice.macroState === undefined ? {} : { macroState: choice.macroState }),
               greetingKey: choice.key,
+              ...(choice.after === undefined ? {} : { after: choice.after }),
               reasoning: "",
               thoughtMs: null,
               status: "complete",
@@ -1388,6 +1416,7 @@ export function createChatStore(
           preview: NO_PREVIEW,
           pending: null,
           memory: NO_MEMORY,
+          rest: null,
           scenes: [],
           cast: { ...EMPTY_CAST, frequency: get().cast.frequency },
         }));

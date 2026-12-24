@@ -1,5 +1,6 @@
 import type { PersonaSummary } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
+import { PersonaIcon } from "@/components/icons";
 import {
   LEAF_TRIGGER,
   Select,
@@ -57,6 +58,11 @@ export function PersonaSelect({
         aria-labelledby={labelId}
         placeholder="You"
         look={size === "inline" ? "inline" : "field"}
+        leading={
+          size === "inline" && (
+            <PersonaIcon size={16} className="shrink-0 text-reed tablet:hidden" />
+          )
+        }
         caption={size === "inline" ? "Persona" : undefined}
         captionId={size === "inline" ? labelId : undefined}
         className={sizing.trigger}

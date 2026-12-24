@@ -25,6 +25,8 @@ import { ModelStep } from "./ModelNotice.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
 import { Presence } from "./Presence.tsx";
 import { SceneItems, stepsAside } from "./Scene.tsx";
+import { StoryRest, useRestingStory } from "./StoryRest.tsx";
+import { StoryShelf, storiesToContinue } from "./StoryShelf.tsx";
 import { useChat } from "./session.ts";
 import {
   type ChatState,
@@ -365,7 +367,9 @@ export function RetentionNote() {
  * wide page and above them on a narrow one. The model step sits at
  * the room's foot, so once a model is chosen nothing else moves. Then the
  * invitation in the story's own voice, and choosing a character in the
- * gallery, optional; with none saved yet, creating one there instead.
+ * gallery, optional; with none saved yet, creating one there instead, and
+ * under it the stories a memory waits in. After a chat was remembered and
+ * cleared, the page says where that story rests instead.
  * With a character the presence beside it is the welcome, and a missing
  * model is the notice's above the composer (ModelNotice).
  */
@@ -375,6 +379,17 @@ function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | nu
   const hasModel = useSetting((settings) => settings.model !== null);
   useEmptyStoryEdge(chosen);
   const characters = useQuery(charactersQuery);
+  const resting = useRestingStory();
+  const stories = storiesToContinue(characters.data ?? []);
+  if (!chosen && resting !== null) {
+    return (
+      <div className="change-arrive">
+        <StoryRest story={resting} />
+        {/* Memory may have a model of its own: the chat's is still to be chosen here. */}
+        <ModelStep composer={composer} named={false} />
+      </div>
+    );
+  }
   return (
     <div className="change-arrive">
       {character === undefined ? (
@@ -383,7 +398,13 @@ function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | nu
             <Illustration name="empty-chat" />
           </Frontispiece>
           <div className="grid w-full min-w-0 max-w-empty justify-self-center">
-            <div className="grid min-h-40 content-end tablet:min-h-44">
+            {/* The step's room is held while it may open; with stories to pick up, they take it. */}
+            <div
+              className={cn(
+                "grid content-end",
+                (!hasModel || stories.length === 0) && "min-h-40 tablet:min-h-44",
+              )}
+            >
               {!chosen && <ModelStep composer={composer} />}
             </div>
             <p className="voice-story border-rush border-t pt-3 text-balance text-heading tablet:pt-5 tablet:text-band">
@@ -394,13 +415,14 @@ function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | nu
               <Link
                 to="/characters"
                 className={buttonVariants({
-                  variant: hasModel ? "primary" : "outline",
+                  variant: hasModel && stories.length === 0 ? "primary" : "outline",
                   className: "font-semibold",
                 })}
               >
                 <CharactersIcon size={16} />
                 {characters.data?.length === 0 ? "Create a character" : "Choose a character"}
               </Link>
+              {!chosen && stories.length > 0 && <StoryShelf stories={stories} />}
             </div>
           </div>
         </div>

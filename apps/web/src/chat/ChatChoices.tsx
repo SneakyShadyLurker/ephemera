@@ -4,21 +4,23 @@ import { SamplerPresetSelect } from "./SessionPanel.tsx";
 
 /**
  * Under the composer, the chat's persona and sampler preset as two quiet
- * labelled choices: each opens the list Session offers and saves through
- * the same setting, so a switch is the choice and the option. Session keeps
- * both, with their notes. The label is in reed, the value in ink; a long
- * value truncates before the line wraps.
+ * choices at the start of one low line, each as wide as its words: each opens
+ * the list Session offers and saves through the same setting, so a switch is
+ * the choice and the option. Session keeps both, with their notes. The label
+ * is in reed (a mark on phones), the value in ink; long values truncate
+ * before the line wraps.
  */
 export function ChatChoices() {
   const personaLabel = useId();
   const samplerLabel = useId();
   return (
     // One fixed row reserves both hit plates before their values arrive.
-    <div className="chat-choices mx-2 grid min-w-0 shrink-0 grid-cols-2 items-center divide-x divide-rush border-rush border-t py-1 text-note">
-      <div className="min-w-0">
+    // Short of room, neither takes more than half of the line from the other.
+    <div className="chat-choices mx-2 grid min-w-0 shrink-0 grid-cols-[fit-content(50%)_minmax(0,1fr)] items-center gap-1 border-rush border-t py-0.5">
+      <div className="flex min-w-0">
         <PersonaSelect labelId={personaLabel} size="inline" />
       </div>
-      <div className="min-w-0">
+      <div className="flex min-w-0">
         <SamplerPresetSelect labelId={samplerLabel} />
       </div>
     </div>

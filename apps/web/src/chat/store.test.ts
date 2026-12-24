@@ -3323,6 +3323,9 @@ describe("memory", () => {
     return { ok: true, response };
   };
 
+  /** A remembered ending: the last memory it took. */
+  const ended = (episodeId: string) => ({ status: "done", episodeId });
+
   /** Loads the macros' subject at once, or, between `hold` and `release`, waits. */
   function subjectLoader() {
     let gate: Promise<void> | null = null;
@@ -3629,10 +3632,13 @@ describe("memory", () => {
       ["a", "b", "c", "d"].map(turn),
     );
     chat.calls[0]?.answer(answered(E1, []));
-    expect(await ending).toEqual({ status: "done" });
+    expect(await ending).toEqual(ended(E1));
     expect(chat.store.getState().memory.held).toMatchObject([{ id: E1, from: 0, to: 4 }]);
     // Nothing is left to remember: a second ending sends nothing.
-    expect(await chat.store.getState().rememberEnding()).toEqual({ status: "done" });
+    expect(await chat.store.getState().rememberEnding()).toEqual({
+      status: "done",
+      episodeId: null,
+    });
     expect(chat.calls).toHaveLength(1);
   });
 
@@ -3652,11 +3658,27 @@ describe("memory", () => {
       turn("f"),
     ]);
     chat.calls[1]?.answer(answered(E2, [], 2));
-    expect(await ending).toEqual({ status: "done" });
+    expect(await ending).toEqual(ended(E2));
     expect(chat.store.getState().memory.held).toMatchObject([
       { id: E1, from: 0, to: 4 },
       { id: E2, from: 4, to: 6 },
     ]);
+  });
+
+  it("names the memory a call already running wrote, when that was the whole ending", async () => {
+    const chat = memoryChat();
+    await chat.exchange(turn("a"), turn("b"));
+    // An ending whose answer was lost, tried again from the thread: it covers every turn.
+    const lost = chat.store.getState().rememberEnding();
+    chat.calls[0]?.answer({ ok: false, reason: "unreachable", lost: true });
+    expect(await lost).toEqual({ status: "failed", reason: "unreachable" });
+    void chat.store.getState().rememberNow();
+    await tick();
+    expect(chat.calls).toHaveLength(2);
+    const ending = chat.store.getState().rememberEnding();
+    chat.calls[1]?.answer(answered(E1, [], 2));
+    expect(await ending).toEqual(ended(E1));
+    expect(chat.calls).toHaveLength(2);
   });
 
   it("keeps the chat as it was when the ending is not written, and tries again", async () => {
@@ -3674,7 +3696,7 @@ describe("memory", () => {
     expect(chat.calls).toHaveLength(2);
     expect(chat.calls[1]?.request.turns).toHaveLength(4);
     chat.calls[1]?.answer(answered(E1, []));
-    expect(await again).toEqual({ status: "done" });
+    expect(await again).toEqual(ended(E1));
     expect(chat.store.getState().memory).toMatchObject({ status: "idle", held: [{ id: E1 }] });
   });
 
@@ -3696,7 +3718,7 @@ describe("memory", () => {
     expect(chat.calls).toHaveLength(1);
     expect(chat.calls[0]?.request.turns.at(-1)?.content).toBe("The tide turned.");
     chat.calls[0]?.answer(answered(E1, [], 4));
-    expect(await ending).toEqual({ status: "done" });
+    expect(await ending).toEqual(ended(E1));
   });
 
   it("waits for a Forget under way, then remembers the turns it freed", async () => {
@@ -3709,7 +3731,7 @@ describe("memory", () => {
     await tick();
     expect(chat.calls[1]?.request.turns).toHaveLength(6);
     chat.calls[1]?.answer(answered(E2, [], 6));
-    expect(await ending).toEqual({ status: "done" });
+    expect(await ending).toEqual(ended(E2));
   });
 
   it("fails the ending without a model to write it", async () => {
@@ -3720,6 +3742,18 @@ describe("memory", () => {
       reason: "no_model",
     });
     expect(chat.calls).toHaveLength(0);
+  });
+
+  it("says where the story rests after Clear, until the chat after it is cleared", async () => {
+    const chat = memoryChat();
+    const { restStory } = chat.store.getState();
+    chat.store.getState().clear();
+    expect(chat.store.getState().rest).toBeNull();
+    const rest = { characterId: CHARACTER, episodeId: E1 };
+    restStory(rest);
+    expect(chat.store.getState().rest).toEqual(rest);
+    chat.store.getState().clear();
+    expect(chat.store.getState().rest).toBeNull();
   });
 
   it("cancels the ending when the chat is cleared under it", async () => {
@@ -3742,7 +3776,7 @@ describe("memory", () => {
     await tick();
     expect(chat.calls[1]?.request.turns.map((sent) => sent.content)).toEqual([turn("f")]);
     chat.calls[1]?.answer(answered(E2, [], 1));
-    expect(await ending).toEqual({ status: "done" });
+    expect(await ending).toEqual(ended(E2));
     expect(chat.store.getState().memory.held).toMatchObject([{ to: 5 }, { to: 6 }]);
   });
 
@@ -3880,7 +3914,7 @@ describe("memory", () => {
 
       if (call === "running") {
         chat.calls[0]?.answer(answered(E1, [], 2));
-        expect(await ending).toEqual({ status: "done" });
+        expect(await ending).toEqual(ended(E1));
         expect(chat.store.getState().memory.held).toMatchObject([{ id: E1, from: 0, to: 2 }]);
       } else {
         // The retry sends the same attempt over the turns as they were sent.
@@ -3952,7 +3986,7 @@ describe("memory", () => {
     // The reply that went is the rest of the ending, remembered next.
     expect(chat.calls[1]?.request.turns.map((sent) => sent.content)).toEqual([turn("d")]);
     chat.calls[1]?.answer(answered(E2, [], 1));
-    expect(await ending).toEqual({ status: "done" });
+    expect(await ending).toEqual(ended(E2));
   });
 
   /**
@@ -4000,7 +4034,7 @@ describe("memory", () => {
       expect(lockedBefore(chat.store.getState())).toBe(2);
       if (end === "forgotten") {
         chat.calls[0]?.answer(answered(E1, [], 2));
-        expect(await ending).toEqual({ status: "done" });
+        expect(await ending).toEqual(ended(E1));
       }
 
       // The renewal's resume is refused at once and leaves it waiting, the reply as it was.
@@ -4340,7 +4374,7 @@ describe("memory", () => {
       "Corrected.",
     ]);
     chat.calls[0]?.answer(answered(E1, [], 2));
-    expect(await ending).toEqual({ status: "done" });
+    expect(await ending).toEqual(ended(E1));
   });
 
   it("brings the notebook row a landed memory left to the memory's change", async () => {

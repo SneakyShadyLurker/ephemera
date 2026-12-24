@@ -73,6 +73,7 @@ export function PortraitTile({
   version,
   caption,
   onChat,
+  continues = false,
   arriving = false,
   transition,
   onOpen,
@@ -86,6 +87,8 @@ export function PortraitTile({
   caption: ReactNode;
   /** Starts a chat with the character; the sheet then opens from Edit. */
   onChat?: () => void;
+  /** The character has a story its memory carries on: the chat's button says Continue. */
+  continues?: boolean;
   arriving?: boolean;
   /** Carries the portrait morph to and from the sheet. */
   transition: boolean;
@@ -142,7 +145,7 @@ export function PortraitTile({
     <div className="group/tile grid min-w-0">
       <button
         type="button"
-        aria-label={`Chat with ${name}`}
+        aria-label={continues ? `Continue with ${name}` : `Chat with ${name}`}
         aria-describedby={captionId}
         onClick={onChat}
         className="group peer col-start-1 row-start-1 row-end-3 grid min-w-0 cursor-pointer grid-rows-subgrid rounded-lg text-start"
@@ -156,7 +159,7 @@ export function PortraitTile({
         className="pointer-events-none relative col-start-1 row-start-1 m-2 inline-flex place-self-end items-center gap-1 rounded-full bg-canvas py-1 pr-3 pl-2 font-medium text-ink text-meta shadow-leaf transition-colors duration-(--duration-tint) ease-fade peer-hover:bg-dusk peer-hover:text-on-dusk peer-focus-visible:bg-dusk peer-focus-visible:text-on-dusk"
       >
         <ChatIcon size={16} />
-        Chat
+        {continues ? "Continue" : "Chat"}
       </span>
       {/* Always there, quiet in reed, so the way to the sheet is found without hovering. */}
       <div className={TILE_CAPTION_ROW}>

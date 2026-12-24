@@ -7,7 +7,6 @@ import {
   lorebookStateAfterFold,
   MAX_CHAT_BODY_BYTES,
   MAX_CHAT_TURNS,
-  MEMORY_GREETING,
   MEMORY_LIMITS,
   memoryModelOf,
   type RememberRequest,
@@ -26,7 +25,7 @@ import {
   TRANSIENT_FAILURES,
 } from "./memory-span.ts";
 import { isUser, sentMessages, shownTurns } from "./messages.ts";
-import { shownReply } from "./shown-reply.ts";
+import { continuesStory } from "./shown-reply.ts";
 import type {
   ChatMemory,
   ChatState,
@@ -116,18 +115,13 @@ export function createMemorySlice(
     const { messages, memory } = get();
     const { recap, held } = memory;
     const folded = sentMessages(messages.slice(0, memory.horizon));
-    const [first] = messages;
     return {
       recap,
       folded: folded.length,
       // Sent even at zero: it tells the server this tab carries timing inside folded turns.
       foldedUsers: folded.filter(isUser).length,
       held: held.map((span) => ({ id: span.id, turns: spanTurns(span) })),
-      // The chat opens on the memory's opening, edited or not: the day after the last ended.
-      continued:
-        first?.role === "assistant" &&
-        first.greeting &&
-        shownReply(first).greetingKey === MEMORY_GREETING,
+      continued: continuesStory(messages),
     };
   };
 
@@ -395,8 +389,8 @@ export function createMemorySlice(
       },
     }));
     get().schedulePreview();
-    memoryDeps.changed?.(characterId, notebook);
-    return { status: "written" };
+    memoryDeps.changed?.(characterId, notebook, episode);
+    return { status: "written", episodeId: episode.id };
   };
 
   /**
@@ -416,6 +410,7 @@ export function createMemorySlice(
     rememberEnding: async () => {
       const { epoch } = get();
       const moved = () => get().epoch !== epoch;
+      let episodeId: string | null = null;
       for (;;) {
         // An open edit among the ending's turns holds it whole, before anything is written or
         // waited for: the chat stays as it is until the edit is saved or cancelled.
@@ -429,7 +424,9 @@ export function createMemorySlice(
         if (get().generating) {
           await until(() => !get().generating || moved());
         } else if (rememberRun !== undefined) {
-          await rememberRun;
+          // It may be all the ending needed: a retry of a lost answer covers every turn.
+          const under = await rememberRun;
+          if (under.status === "written") episodeId = under.episodeId;
         } else if (forgetRun !== undefined) {
           await forgetRun;
         }
@@ -439,12 +436,14 @@ export function createMemorySlice(
         const run = await rememberSpan(true, 0, ENDING_LEAST);
         switch (run.status) {
           case "written":
+            // A lost answer's span may have been all it took, so the rest goes next.
+            episodeId = run.episodeId;
+            continue;
           case "busy":
           case "moved":
-            // Written: a lost answer's span may have been all it took, so the rest goes next.
             continue;
           case "none":
-            return { status: "done" };
+            return { status: "done", episodeId };
           case "editing":
             return { status: "editing" };
           case "cancelled":

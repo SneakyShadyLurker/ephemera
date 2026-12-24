@@ -20,11 +20,12 @@ const TRIGGER =
 
 /**
  * A choice set in a line of words (the composer's persona and sampler): its
- * value in the field select's type inside the writing dock, with a real 44px touch
- * region so its layout reserves the whole target.
+ * value as wide as its words inside the writing dock, with a real 44px touch
+ * region so its layout reserves the whole target. Phones leave the caption to
+ * a mark before the value.
  */
 const INLINE_TRIGGER =
-  "press relative inline-flex h-11 min-w-0 w-full items-center gap-2 rounded-md px-2 text-left text-ink text-ui hover:bg-surface-hover data-popup-open:bg-surface-hover";
+  "press relative inline-flex h-9 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-left text-ink text-note hover:bg-surface-hover data-popup-open:bg-surface-hover touch:h-11";
 
 /** The trigger's chevron, turning while the list is open. */
 const TRIGGER_ICON =
@@ -60,11 +61,14 @@ function SelectTrigger({
       <span
         className={cn(
           "grid min-w-0 flex-1 content-center",
-          look === "inline" && "tablet:flex tablet:items-baseline tablet:gap-2",
+          look === "inline" && "flex items-baseline gap-1.5",
         )}
       >
         {caption && (
-          <span id={captionId} className={COMPACT_LABEL}>
+          <span
+            id={captionId}
+            className={cn(COMPACT_LABEL, look === "inline" && "shrink-0 max-tablet:sr-only")}
+          >
             {caption}
           </span>
         )}

@@ -187,8 +187,16 @@ export function ModelNotice({ composer }: { composer: RefObject<HTMLTextAreaElem
  * sentence and picker as the notice, set as the empty story's first step
  * rather than a card over the composer. It folds away once a model is
  * chosen, inside room the empty story keeps, so nothing after it moves.
+ * `named` leaves the chosen model's name in its place; the step stays mounted
+ * either way, since it hands the focus on once the choice is made.
  */
-export function ModelStep({ composer }: { composer: RefObject<HTMLTextAreaElement | null> }) {
+export function ModelStep({
+  composer,
+  named = true,
+}: {
+  composer: RefObject<HTMLTextAreaElement | null>;
+  named?: boolean;
+}) {
   const { blocker, settling } = useModelBlocker();
   const { model, shown, picker } = useModelChoice(
     composer,
@@ -222,7 +230,7 @@ export function ModelStep({ composer }: { composer: RefObject<HTMLTextAreaElemen
         )}
       </NoticeSlot>
       {/* Keep the model name out of the fading notice until the panel actually leaves. */}
-      {shown === null && model !== null && (
+      {named && shown === null && model !== null && (
         <div className="grid min-w-0 gap-1 pb-4 text-reed text-ui [grid-area:1/1] tablet:pb-6 fade-quick group-has-[[data-model-notice]]/step:hidden">
           <span>Chat model</span>
           <span className="truncate font-medium text-heading text-ink" title={model}>

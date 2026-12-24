@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
+  cardPitch,
   normalizeMacroAliases,
   summarizeLorebook,
   upgradeLegacyCharacterCard,
@@ -8,13 +9,13 @@ import {
   upgradeLegacyPromptPreset,
 } from "@ephemera/core";
 
-const NATIVE_DATA_VERSION = 2;
+const NATIVE_DATA_VERSION = 3;
 
 export class NativeDataError extends Error {
   override name = "NativeDataError";
 }
 
-// Each pass writes only rows whose data changes and bumps their revision.
+// Each pass writes only rows whose data changes, and bumps the revision when an editor would see it.
 
 function upgradeCharacters(client: Database): void {
   for (const row of client
@@ -149,8 +150,20 @@ function upgradeToTwo(client: Database): void {
   upgradePromptPresets(client);
 }
 
+/** Version 2: the list's pitch, which the card's own columns had no place for. No card changes. */
+function upgradeToThree(client: Database): void {
+  for (const { id, name, notes } of client
+    .query<{ id: string; name: string; notes: string | null }, []>(
+      "SELECT id, card ->> '$.name' AS name, card ->> '$.creatorNotes' AS notes FROM characters",
+    )
+    .all()) {
+    const pitch = cardPitch({ name, creatorNotes: notes ?? "" });
+    if (pitch !== "") client.query("UPDATE characters SET pitch = ? WHERE id = ?").run(pitch, id);
+  }
+}
+
 /** At index `n`, the step from version `n` to `n + 1`. */
-const STEPS: readonly ((client: Database) => void)[] = [upgradeToOne, upgradeToTwo];
+const STEPS: readonly ((client: Database) => void)[] = [upgradeToOne, upgradeToTwo, upgradeToThree];
 
 /** One synchronous transaction, before any native store sees the rows. */
 export function upgradeNativeData(client: Database): boolean {

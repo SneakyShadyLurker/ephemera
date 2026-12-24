@@ -12,6 +12,7 @@ import {
   v3,
 } from "./support/cards.ts";
 import {
+  captionRow,
   chooseCharacter,
   chooseModel,
   lastReply,
@@ -21,6 +22,7 @@ import {
 } from "./support/chat.ts";
 import {
   createCharacterViaApi,
+  expectNoOverflow,
   patchSettings,
   seriousAxeViolations,
   tabTo,
@@ -988,6 +990,60 @@ test("the phone Filter and order label keeps its checked count and drawer choice
   await expect(drawer.getByRole("checkbox", { name: /harbour/ })).toBeChecked();
   await expect(drawer.getByRole("radio", { name: "Name", exact: true })).toBeChecked();
 });
+
+for (const width of [320, 360, 390, 1440]) {
+  test(`a card's caption is its pitch as plain text, in two lines at ${width}px, and the orders fit`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const told = uniqueName("Told");
+    const tagged = uniqueName("Tagged");
+    await createCharacterViaApi(page.request, told, {
+      creatorNotes: `<img src="/x.png"> [{{char}}](https://example.org) looks for {{user}} ${"by the long harbour wall ".repeat(12)}.`,
+      tags: ["harbour"],
+    });
+    await createCharacterViaApi(page.request, tagged, { tags: ["harbour"] });
+    await page.goto("/characters");
+    const chat = tile(page, told).getByRole("button");
+    await expect(chat).toHaveAccessibleDescription(
+      new RegExp(`^${told} looks for you by the long harbour wall .*…$`),
+    );
+    await expect(tile(page, tagged).getByRole("button")).toHaveAccessibleDescription("harbour");
+    // Markup in the notes draws nothing: the card's one link is its Edit.
+    await expect(tile(page, told).getByRole("link")).toHaveCount(1);
+    await expect(tile(page, told).locator("img")).toHaveCount(0);
+    const heights = await Promise.all(
+      [told, tagged].map(async (name) => (await captionRow(page, name).boundingBox())?.height),
+    );
+    expect(heights[0]).toBe(heights[1]);
+    // The tag still finds the character whose caption no longer shows it.
+    await page.getByRole("searchbox", { name: "Search characters" }).fill("harbour");
+    await expect(tile(page, told)).toBeVisible();
+    await expectNoOverflow(page);
+    if (width >= 720) return;
+
+    await page.getByRole("button", { name: /^Filter and order/ }).click();
+    const drawer = page.getByRole("dialog", { name: "Filter and order", exact: true });
+    for (const order of ["Recently edited", "Name", "Recent stories"]) {
+      const segment = drawer.getByRole("radio", { name: order, exact: true });
+      const fits = await segment.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const box = node.getBoundingClientRect();
+        const words = range.getBoundingClientRect();
+        return (
+          range.getClientRects().length === 1 &&
+          words.left >= box.left &&
+          words.right <= box.right &&
+          box.right <= window.innerWidth
+        );
+      });
+      expect(fits, order).toBe(true);
+    }
+    await drawer.getByRole("radio", { name: "Recent stories", exact: true }).check();
+    await expect(drawer.getByRole("radio", { name: "Recent stories" })).toBeChecked();
+  });
+}
 
 test("collection actions share the phone toolbar below the full gallery title", async ({
   page,

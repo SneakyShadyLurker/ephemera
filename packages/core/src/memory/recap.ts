@@ -70,6 +70,25 @@ export function bookStory<T extends Pick<StoredEpisode, "id" | "seq" | "chapterI
 }
 
 /**
+ * The story as a list of characters names it: the title of the latest of
+ * `bookStory`, and when the newest memory of the book was written. A chapter
+ * is written after the episodes it merges, so its own time counts only when
+ * none of the book's episodes is left. Null for an empty book.
+ */
+export function latestStory(
+  book: readonly Pick<StoredEpisode, "id" | "seq" | "chapterId" | "kind" | "title" | "createdAt">[],
+): { title: string; at: number } | null {
+  const latest = bookStory(book).at(-1);
+  if (latest === undefined) return null;
+  const episodes = book.filter((episode) => episode.kind === "episode");
+  const at = (episodes.length > 0 ? episodes : book).reduce(
+    (newest, { createdAt }) => Math.max(newest, createdAt),
+    0,
+  );
+  return { title: latest.title, at };
+}
+
+/**
  * The newest of `story` (in story order) whose texts together take at most
  * `tokens` by the cheap estimate, in story order: what the story block may
  * tell before the chat, fitted exactly at assembly.

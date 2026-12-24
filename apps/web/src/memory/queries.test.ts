@@ -3,15 +3,19 @@ import {
   type MemoryState,
   memoryStateOf,
   type RememberRequest,
+  type StoredEpisode,
 } from "@ephemera/core";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { charactersQuery } from "../characters/queries.ts";
 import { SAVE_TIMEOUT_MS } from "../sheet/saving.ts";
 import {
+  dropEpisode,
   forgetMemory,
   memoryOnIn,
   memoryQuery,
   publishMemoryState,
+  refreshMemory,
   remember,
   saveMemoryState,
   writeOpening,
@@ -283,6 +287,53 @@ describe("a character's memory", () => {
     expect(memoryOnIn(client.getQueryState(query.queryKey))).toBe(true);
   });
 
+  it("reloads the character list with the memory, whose tiles name the story, and no single card", async () => {
+    answering(() => new Promise<Response>(() => {}));
+    const client = new QueryClient();
+    const card = ["characters", REQUEST.characterId];
+    client.setQueryData(charactersQuery.queryKey, []);
+    client.setQueryData(card, {});
+    client.setQueryData(memoryQuery(REQUEST.characterId).queryKey, { state: null, episodes: [] });
+    await refreshMemory(client, REQUEST.characterId);
+    expect(client.getQueryState(charactersQuery.queryKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(memoryQuery(REQUEST.characterId).queryKey)?.isInvalidated).toBe(
+      true,
+    );
+    expect(client.getQueryState(card)?.isInvalidated).toBe(false);
+  });
+
+  it("reloads for the screen that opens while the one before it takes its reload away", async () => {
+    const client = new QueryClient();
+    const query = memoryQuery(REQUEST.characterId);
+    const old = { state: null, episodes: [] };
+    const fresh = { state: memoryStateOf(null), episodes: [] };
+    client.setQueryData(query.queryKey, old);
+    let reads = 0;
+    vi.stubGlobal("fetch", (_input: unknown, init?: RequestInit) => {
+      reads += 1;
+      if (reads > 1) return Promise.resolve(Response.json(fresh));
+      // The first reload is still on its way when its screen closes.
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    });
+    const screen = () =>
+      new QueryObserver(client, {
+        ...query,
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnMount: false,
+      }).subscribe(() => {});
+    const closeChat = screen();
+    const refreshed = refreshMemory(client, REQUEST.characterId);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    closeChat();
+    const closeMemory = screen();
+    await refreshed;
+    expect(client.getQueryData(query.queryKey)).toEqual(fresh);
+    closeMemory();
+    client.clear();
+  });
+
   it("takes a notebook save's answer only over an older row, so a late one keeps a newer opening", async () => {
     // The reload after it never answers: the cache shows what the write left alone.
     answering(() => new Promise<Response>(() => {}));
@@ -300,5 +351,59 @@ describe("a character's memory", () => {
     client.setQueryData(key, { state: at(4, "Newer."), episodes: [] });
     void publishMemoryState(client, REQUEST.characterId, at(3, "Late."));
     expect(client.getQueryData(key)?.state).toEqual(at(4, "Newer."));
+  });
+
+  it("keeps a memory just written through the reload it cancels, once, and never over a newer row", async () => {
+    answering(() => new Promise<Response>(() => {}));
+    const client = new QueryClient();
+    const query = memoryQuery(REQUEST.characterId);
+    const row = (revision: number): MemoryState => ({ ...memoryStateOf(null), revision });
+    const episode: StoredEpisode = {
+      id: "6b2f3c4d-5e6f-4a71-8b2c-3d4e5f6a7b8c",
+      characterId: REQUEST.characterId,
+      seq: 0,
+      kind: "episode",
+      title: "The quay",
+      summary: "Mira waited.",
+      cues: [],
+      pinned: false,
+      turns: 2,
+      chapterId: null,
+      revision: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    client.setQueryData(query.queryKey, { state: row(1), episodes: [] });
+    // A reload that started before the write is still on its way.
+    void client.fetchQuery({ ...query, staleTime: 0 }).catch(() => undefined);
+    void publishMemoryState(client, REQUEST.characterId, row(2), episode);
+    const written = { state: row(2), episodes: [episode] };
+    expect(client.getQueryData(query.queryKey)).toEqual(written);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(client.getQueryData(query.queryKey)).toEqual(written);
+    // Answered again (a retry of a lost answer) after a newer edit: neither twice nor over it.
+    client.setQueryData(query.queryKey, { state: row(4), episodes: [episode] });
+    void publishMemoryState(client, REQUEST.characterId, row(2), episode);
+    expect(client.getQueryData(query.queryKey)).toEqual({ state: row(4), episodes: [episode] });
+    client.clear();
+  });
+
+  it("lets a forgotten memory go at once and through a reload that fails, freeing what a chapter held", async () => {
+    const client = new QueryClient();
+    const query = memoryQuery(REQUEST.characterId);
+    const memory = (id: string, chapterId: string | null) =>
+      ({ id, chapterId, title: id }) as StoredEpisode;
+    client.setQueryData(query.queryKey, {
+      state: null,
+      episodes: [memory("a", "c"), memory("b", null), memory("c", null)],
+    });
+    answering(() => new Promise<Response>(() => {}));
+    void client.fetchQuery({ ...query, staleTime: 0 }).catch(() => undefined);
+    void dropEpisode(client, REQUEST.characterId, "c");
+    const left = { state: null, episodes: [memory("a", null), memory("b", null)] };
+    expect(client.getQueryData(query.queryKey)).toEqual(left);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(client.getQueryData(query.queryKey)).toEqual(left);
+    client.clear();
   });
 });

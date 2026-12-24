@@ -95,8 +95,13 @@ native modal `<dialog>` with the same controls if the drawer chunk fails to
 load.
 Collection headers keep a labelled toolbar below the title on phones and
 hide redundant button icons on narrow tablets. `app/Browse.tsx` spans the
-portrait and name with one Chat button. Its decorative cue shares the
-portrait grid row and passes clicks through. Edit has a separate target.
+portrait and name with one Chat button, named Continue with a story. Its
+decorative cue shares the portrait grid row and passes clicks through. Edit
+has a separate target. `tileCaption` (`characters/filter.ts`) picks the
+caption: story title with the memory icon, pitch, then tags. Its row always
+reserves two lines, so a caption that changes moves nothing. `refreshMemory`
+(`memory/queries.ts`) also invalidates the character list, so every memory
+change updates the tiles.
 Persona tiles link to their sheets. Find matches every query word across
 the searched fields, ignoring case and accents. Name sorting uses locale
 and numeric order with exact spelling as the tiebreaker (`lib/find.ts`).
@@ -151,7 +156,24 @@ width sums the portrait column, gap, prose measure and insets in `styles.css`.
 width. `ModelStep` and `ModelNotice` share a picker and focus handoff. The
 first-run step reserves height and hides the chosen model until the outgoing
 notice unmounts. `Composer` owns the message field, Write for me, the
-Send/Stop slot and the fixed Persona/Sampler row (`ChatChoices`).
+Send/Stop slot and the fixed Persona/Sampler row (`ChatChoices`): two inline
+pickers at its start, each as wide as its words, captioned from 768px and
+marked with an icon below. Touch gives them 44px.
+`EmptyStory` chooses between the invitation, with the stories to pick up
+(`StoryShelf`), and the story just put to rest (`StoryRest`), which reads
+the chat store’s `rest`: the character and the episode id, set by Clear’s
+dialog once the ending is remembered and dropped by the next `clear`, which
+every start of a chat calls. The text itself comes from the memory query,
+which takes the episode as it is written (`publishMemoryState`), so an edit
+shows and a forgotten episode ends the page. Focus then goes to its Continue.
+`Previously` stands before the greeting’s text in its turn, outside the
+swiped and edited prose. The greeting keeps the memory it goes on from and
+the notebook’s revision then (`Reply.after`), so it tells that memory
+whatever the chat remembers since, with the open threads only while the
+notebook is still the one it opened on. A forgotten memory leaves the cache
+with the server’s answer (`dropEpisode`), before any reload.
+`story-text.ts` fills the persona’s placeholder in both, with “you” where no
+persona is chosen.
 In character chat, a line grows above that row while the message field
 has focus and contains a draft. It takes no space in the layout.
 

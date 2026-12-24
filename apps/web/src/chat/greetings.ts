@@ -3,6 +3,7 @@ import {
   type CharacterMemory,
   cardGreetingChoices,
   type MacroState,
+  MEMORY_GREETING,
   randomUniform,
 } from "@ephemera/core";
 import { type FetchStatus, useQuery } from "@tanstack/react-query";
@@ -21,8 +22,10 @@ import {
   browserClock,
   type GreetingChoice,
   type MacroSubject,
+  type StoryBefore,
   type SubjectResult,
 } from "./store.ts";
+import { latestEpisode } from "./story-text.ts";
 
 /**
  * What a greeting's macros read: the card and persona, and, once loaded, the
@@ -35,13 +38,15 @@ type GreetingSubject = Pick<MacroSubject, "persona"> &
  * The chat's greetings, the memory's `opening` first when there is one, then
  * the card's, each filled from the same base state (core skips blank ones,
  * and ones that fill to nothing or past the macro limits), each kept with
- * its key and the text written for it.
+ * its key and the text written for it, and the opening with the memory
+ * `after` which it goes on.
  */
 export function greetingChoices(
   subject: GreetingSubject,
   base: MacroState,
   pickSeed: number,
   opening: string | null,
+  after?: StoryBefore,
 ): GreetingChoice[] {
   const { character: card, preset, runtime } = subject;
   return cardGreetingChoices({
@@ -54,7 +59,13 @@ export function greetingChoices(
     pickSeed,
     random: randomUniform,
     macroState: base,
-  }).map(({ content, macroState, rawText, key }) => ({ content, macroState, key, rawText }));
+  }).map(({ content, macroState, rawText, key }) => ({
+    content,
+    macroState,
+    key,
+    rawText,
+    ...(key === MEMORY_GREETING && after !== undefined ? { after } : {}),
+  }));
 }
 
 const samePersona = (
@@ -282,7 +293,15 @@ export function useGreetings() {
           }
           last.current = filled;
           const subject: GreetingSubject = { ...result.subject, character: card };
-          state.setGreetingChoices((base) => greetingChoices(subject, base, pickSeed, opening));
+          const before =
+            characterId === null
+              ? undefined
+              : queryClient.getQueryData(memoryQuery(characterId).queryKey);
+          const latest = latestEpisode(before);
+          const after = latest && { episodeId: latest.id, revision: before?.state?.revision ?? 0 };
+          state.setGreetingChoices((base) =>
+            greetingChoices(subject, base, pickSeed, opening, after),
+          );
         });
     };
     load();

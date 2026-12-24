@@ -41,6 +41,7 @@ import { NativeDataError, upgradeNativeData } from "../src/persistence/native-up
 import {
   fileForm,
   formRequest,
+  insertHistoricalCharacter,
   ownerHeaders,
   requestJson,
   samplePortrait,
@@ -84,7 +85,10 @@ const oldCard = (note = "Long note {{group}}.") => ({
 function fixture(note?: string, migrationsFolder?: string) {
   const database = openUserDatabase(undefined, migrationsFolder);
   const stores = createStores(database.db, createMemoryPortraitFiles());
-  const character = stores.characters.create(blankCard("Maren"));
+  const character =
+    migrationsFolder === undefined
+      ? stores.characters.create(blankCard("Maren"))
+      : insertHistoricalCharacter(database.client, blankCard("Maren"));
   const persona = crypto.randomUUID(),
     event = crypto.randomUUID(),
     unchanged = crypto.randomUUID();
@@ -277,6 +281,8 @@ describe("transactional native data upgrade", () => {
           "INSERT INTO settings (id, theme, prompt_preset_id, comfyui_workflow, updated_at) VALUES (1, 'system', ?, 'moss-saved', 1)",
         )
         .run(ids.prompt);
+      // The app migrates before it upgrades; upgraded here first, no pitch may need its later column.
+      database.client.run("UPDATE characters SET card = json_set(card, '$.creator_notes', '')");
       upgradeNativeData(database.client);
       const prompt = database.client
         .query("SELECT * FROM prompt_presets WHERE id = ?")
@@ -348,7 +354,7 @@ describe("transactional native data upgrade", () => {
     const opened = openUserDatabase(first.client.serialize());
     expect(opened.client.query("SELECT total_changes() AS changes").get()).toEqual({ changes: 0 });
     expect(opened.changes()).toBe(1);
-    opened.client.run("PRAGMA user_version = 3");
+    opened.client.run("PRAGMA user_version = 4");
     expect(() => openUserDatabase(opened.client.serialize())).toThrow(NativeDataError);
     first.close();
     opened.close();
@@ -848,11 +854,42 @@ const REMOVED_KEYS = [
   "postHistoryInstructions",
 ];
 
+describe("native data version 2 to 3", () => {
+  it("gives every saved character the pitch of its notes and changes nothing else", () => {
+    const database = openUserDatabase(undefined);
+    const stores = createStores(database.db, createMemoryPortraitFiles());
+    const told = stores.characters.create({
+      ...blankCard("Maren"),
+      creatorNotes: "**{{char}}** keeps the light. She waits.",
+    });
+    const silent = stores.characters.create(blankCard("Ilse"));
+    // As the column's migration leaves an older library.
+    database.client.run("UPDATE characters SET pitch = ''");
+    database.client.run("PRAGMA user_version = 2");
+    const cards = () =>
+      database.client.query("SELECT id, card, revision, updated_at FROM characters").all();
+    const before = cards();
+    const image = database.client.serialize();
+    const opened = openUserDatabase(image);
+    expect(opened.changes()).toBeGreaterThan(0);
+    const listed = createStores(opened.db, createMemoryPortraitFiles()).characters.list();
+    expect(Object.fromEntries(listed.map(({ id, pitch }) => [id, pitch]))).toEqual({
+      [told]: "Maren keeps the light.",
+      [silent]: "",
+    });
+    opened.close();
+    expect(upgradeNativeData(database.client)).toBe(true);
+    expect(cards()).toEqual(before);
+    expect(upgradeNativeData(database.client)).toBe(false);
+    database.close();
+  });
+});
+
 describe("native data version 1 to 2", () => {
   it("folds cards and retires preset blocks, keeping macro text as written and bumping only changed rows, then writes nothing", () => {
     const { database, ids } = versionOne();
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     const rows = database.client
       .query<{ id: string; card: string; name: string; tags: string; revision: number }, []>(
         "SELECT id, card, name, tags, revision FROM characters",
@@ -933,17 +970,17 @@ describe("native data version 1 to 2", () => {
       .query("UPDATE prompt_presets SET blocks = ? WHERE id = ?")
       .run(JSON.stringify(defaultPromptPreset().blocks), ids.prompt);
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     database.close();
   });
 
-  it("upgrades a version-0 database through both steps", () => {
+  it("upgrades a version-0 database through every step", () => {
     const { database, ids } = fixture();
     database.client
       .query("UPDATE events SET text = ? WHERE id = ?")
       .run("<BOT> {{personality}}waves.", ids.event);
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     const stores = createStores(database.db, createMemoryPortraitFiles());
     const card = stores.characters.get(ids.character);
     expect(card?.revision).toBe(1);
@@ -997,7 +1034,7 @@ describe("native data version 1 to 2", () => {
 
   it("stores a lorebook file exported before the change with the removed macros as written", async () => {
     const database = openUserDatabase(undefined);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     const stores = createStores(database.db, createMemoryPortraitFiles());
     const { app } = testApp({ instances: sharedStores(stores) });
     const file = {

@@ -8,6 +8,7 @@ import {
   type MemoryState,
   replyReserve,
   type Settings,
+  type StoredEpisode,
 } from "@ephemera/core";
 import { hashKey, noop, type QueryExecuteOptions, type QueryKey } from "@tanstack/react-query";
 import { useStore } from "zustand";
@@ -21,6 +22,7 @@ import { characterQuery } from "../characters/queries.ts";
 import { artStatusQuery } from "../creator/queries.ts";
 import {
   deleteEpisode,
+  dropEpisode,
   memoryOnIn,
   memoryQuery,
   publishMemoryState,
@@ -255,12 +257,17 @@ const memoryOnNow = (characterId: string): boolean =>
 
 /**
  * A character's memory changed; it reloads in the background. A memory that
- * landed brings the notebook row the server left (`publishMemoryState`).
+ * landed brings the notebook row and the episode the server wrote
+ * (`publishMemoryState`).
  */
-export function memoryChanged(characterId: string, notebook?: MemoryState): void {
+export function memoryChanged(
+  characterId: string,
+  notebook?: MemoryState,
+  episode?: StoredEpisode,
+): void {
   void (notebook === undefined
     ? refreshMemory(queryClient, characterId)
-    : publishMemoryState(queryClient, characterId, notebook));
+    : publishMemoryState(queryClient, characterId, notebook, episode));
 }
 
 /** The single chat session of this tab; the model, presets, character and persona come from the saved settings. */
@@ -299,7 +306,12 @@ export const chatStore = createChatStore(
         };
       },
       remember,
-      forget: deleteEpisode,
+      forget: async (id) => {
+        const forgot = await deleteEpisode(id);
+        const { characterId } = currentSettings();
+        if (forgot && characterId !== null) void dropEpisode(queryClient, characterId, id);
+        return forgot;
+      },
       changed: memoryChanged,
     },
     scene: {

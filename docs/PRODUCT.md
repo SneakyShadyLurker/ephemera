@@ -107,12 +107,18 @@ it cannot be enabled until valid instructions are supplied.
   Linked books, memories and cast sheets stay in the instance.
 - Duplicating a character keeps its links to library lorebooks.
 - Search across name, nickname, creator and tags. A card must have every
-  selected tag. Sort by Recently edited (default) or Name. Tags ignore case
-  on cards, in the gallery and in event scopes.
+  selected tag. Sort by Recently edited (default), Name or Recent stories,
+  which puts characters with a story first, the one played last on top. Tags
+  ignore case on cards, in the gallery and in event scopes.
 - Open Characters directly, from the empty chat or from Session. The
   portrait and full-width name form one **Chat** button with a visible cue.
+  It reads **Continue** while memory is on and holds a story, and the caption
+  is then the title of the story's latest memory. Otherwise the caption is
+  the pitch, the first sentence of the creator notes as plain text in up to
+  140 characters, or the tags without one. A first sentence that is only the
+  character's name is passed over.
   Choosing the current character resumes its chat. Switching asks first if
-  you have work to lose. **Edit** beside the tags opens the sheet. Cards
+  you have work to lose. **Edit** beside the caption opens the sheet. Cards
   with the same name also show the creator when known. Cards without art
   show the crescent on a book cover.
 - Import, New and Create with AI stay in the header, below the full title
@@ -272,14 +278,23 @@ it cannot be enabled until valid instructions are supplied.
   before it and keep their room first.
 - With both memory and the opening setting enabled, a new chat starts
   with that opening, filling `{{user}}` for the active persona. The model
-  continues the story on the following day. Swipe for the card’s own
-  greetings. An empty opening leaves those greetings unchanged.
+  continues the story on the following day. The greeting picker calls it
+  **Your story so far**; swipe for the card’s own greetings. An empty
+  opening leaves those greetings unchanged.
+- Before that opening, **Previously** tells the latest memory’s title and
+  summary and up to three open threads, beside the portrait where there is
+  one. It folds to its title, starts folded on phones and in low windows,
+  and belongs to the page: no message holds it and no request carries it.
 - When ending a chat with memory on and unremembered turns, choose
   **Remember and clear** or **Remember and start new** to include all
   remaining turns, even the newest. Finish edits to those turns first.
   The dialog waits for pending replies and memory writes, shows progress
   and offers Try again on failure. You can also clear or start new without
   remembering, or choose Keep chatting.
+- After Remember and clear, the start page says **The story rests here**:
+  the character’s portrait, the title and summary of the memory the ending
+  became, where the next chat opens, and **Continue with** the character. It
+  stays until the next chat starts.
 - In the chat, a seam marks where the remembered turns end: the latest
   memory's title on a hairline, how many turns are folded and how many
   are still sent. Remembered turns still sent stay in the thread,
@@ -861,6 +876,9 @@ it cannot be enabled until valid instructions are supplied.
   first steps or above them on narrow screens. **Choose a model to begin**
   offers Browse models. Once chosen, the model name replaces the picker
   without shifting the invitation. Write directly or choose a character.
+  Under **Pick up a story**, up to three characters whose memory holds a
+  story wait with the title of their latest memory, the one played last
+  first; one press continues with that character.
   With an empty library, Create a character opens the gallery.
 - Elsewhere a missing model puts the picker above the composer. If the
   chosen model has no known window, use Set a context window or switch
