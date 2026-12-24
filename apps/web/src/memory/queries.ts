@@ -21,6 +21,7 @@ import {
 } from "@ephemera/core";
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { api, entityError, entityRetry, isNotFound } from "../api.ts";
+import { charactersQuery } from "../characters/queries.ts";
 import { type CallFailure, settled } from "../model-call.ts";
 import { removing, type SaveResult, saving, unsafeOptions } from "../sheet/saving.ts";
 
@@ -218,10 +219,21 @@ export function publishMemoryState(
   return refreshMemory(queryClient, characterId);
 }
 
-/** After any change to a character's memory: it reloads in the background. */
+/**
+ * After any change to a character's memory: it reloads in the background, and
+ * so does the character list, whose tiles name the story to continue.
+ */
 export async function refreshMemory(queryClient: QueryClient, characterId: string): Promise<void> {
   const key = { queryKey: MEMORY_KEY(characterId), exact: true };
   // A fetch started before the change could answer with the book as it was and unfold what just landed.
   await queryClient.cancelQueries(key);
-  await queryClient.invalidateQueries(key);
+  await Promise.all([
+    queryClient.invalidateQueries(key),
+    queryClient.invalidateQueries({ queryKey: charactersQuery.queryKey, exact: true }),
+  ]);
+  // A screen that closes aborts its reload, and the memory screen opened in its place does not
+  // load on its own (`refetchOnMount` off): the book it shows is still the old one, so again.
+  const state = queryClient.getQueryState(key.queryKey);
+  if (state?.isInvalidated && state.status === "success")
+    await queryClient.refetchQueries({ ...key, type: "active" });
 }

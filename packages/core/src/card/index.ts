@@ -29,6 +29,7 @@ export {
   textLength,
 } from "./limits.ts";
 export { applySheetPatch } from "./patch.ts";
+export { cardPitch, PITCH_LENGTH } from "./pitch.ts";
 export {
   blankCard,
   CARD_FIELD_LABELS,

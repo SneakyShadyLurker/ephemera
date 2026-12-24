@@ -4,14 +4,16 @@ import {
   memoryStateOf,
   type RememberRequest,
 } from "@ephemera/core";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { charactersQuery } from "../characters/queries.ts";
 import { SAVE_TIMEOUT_MS } from "../sheet/saving.ts";
 import {
   forgetMemory,
   memoryOnIn,
   memoryQuery,
   publishMemoryState,
+  refreshMemory,
   remember,
   saveMemoryState,
   writeOpening,
@@ -281,6 +283,53 @@ describe("a character's memory", () => {
     const query = memoryQuery(REQUEST.characterId);
     await client.query(query);
     expect(memoryOnIn(client.getQueryState(query.queryKey))).toBe(true);
+  });
+
+  it("reloads the character list with the memory, whose tiles name the story, and no single card", async () => {
+    answering(() => new Promise<Response>(() => {}));
+    const client = new QueryClient();
+    const card = ["characters", REQUEST.characterId];
+    client.setQueryData(charactersQuery.queryKey, []);
+    client.setQueryData(card, {});
+    client.setQueryData(memoryQuery(REQUEST.characterId).queryKey, { state: null, episodes: [] });
+    await refreshMemory(client, REQUEST.characterId);
+    expect(client.getQueryState(charactersQuery.queryKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(memoryQuery(REQUEST.characterId).queryKey)?.isInvalidated).toBe(
+      true,
+    );
+    expect(client.getQueryState(card)?.isInvalidated).toBe(false);
+  });
+
+  it("reloads for the screen that opens while the one before it takes its reload away", async () => {
+    const client = new QueryClient();
+    const query = memoryQuery(REQUEST.characterId);
+    const old = { state: null, episodes: [] };
+    const fresh = { state: memoryStateOf(null), episodes: [] };
+    client.setQueryData(query.queryKey, old);
+    let reads = 0;
+    vi.stubGlobal("fetch", (_input: unknown, init?: RequestInit) => {
+      reads += 1;
+      if (reads > 1) return Promise.resolve(Response.json(fresh));
+      // The first reload is still on its way when its screen closes.
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    });
+    const screen = () =>
+      new QueryObserver(client, {
+        ...query,
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnMount: false,
+      }).subscribe(() => {});
+    const closeChat = screen();
+    const refreshed = refreshMemory(client, REQUEST.characterId);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    closeChat();
+    const closeMemory = screen();
+    await refreshed;
+    expect(client.getQueryData(query.queryKey)).toEqual(fresh);
+    closeMemory();
+    client.clear();
   });
 
   it("takes a notebook save's answer only over an older row, so a late one keeps a newer opening", async () => {

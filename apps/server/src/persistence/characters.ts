@@ -3,6 +3,7 @@ import {
   type CharacterCard,
   type CharacterPatch,
   type CharacterSummary,
+  cardPitch,
   characterCardSchema,
   characterPatchSchema,
   copyName,
@@ -10,6 +11,7 @@ import {
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, deleteBy } from "./db.ts";
+import { latestStories } from "./memories.ts";
 import type { PortraitFiles } from "./portrait-files.ts";
 import { createPortraitRows } from "./portraits.ts";
 import { revised } from "./revised.ts";
@@ -27,6 +29,7 @@ const summaryColumns = (card: CharacterCard) => ({
   nickname: card.nickname,
   creator: card.creator,
   tags: card.tags,
+  pitch: cardPitch(card),
 });
 
 /**
@@ -44,6 +47,7 @@ export function createCharacterStore(db: Db, files: PortraitFiles): CharacterSto
     exists: rows.exists,
 
     list(): CharacterSummary[] {
+      const stories = latestStories(db);
       return db
         .select({
           id: characters.id,
@@ -51,13 +55,15 @@ export function createCharacterStore(db: Db, files: PortraitFiles): CharacterSto
           nickname: characters.nickname,
           creator: characters.creator,
           tags: characters.tags,
+          pitch: characters.pitch,
           portrait: portraits.version,
           updatedAt: characters.updatedAt,
         })
         .from(characters)
         .leftJoin(portraits, eq(portraits.characterId, characters.id))
         .orderBy(desc(characters.updatedAt))
-        .all();
+        .all()
+        .map((row) => ({ ...row, story: stories.get(row.id) ?? null }));
     },
 
     get(id: string): StoredCharacter | undefined {

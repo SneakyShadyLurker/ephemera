@@ -10,6 +10,7 @@ import {
   createStores,
   openUserDatabase,
 } from "../src/persistence/index.ts";
+import { insertHistoricalCharacter } from "./helpers.ts";
 
 function setup() {
   const stores = createStores(openUserDatabase(undefined).db, createMemoryPortraitFiles());
@@ -50,12 +51,8 @@ describe("memory store", () => {
       await writeFile(join(migrations, "meta/_journal.json"), JSON.stringify(journal));
       for (const entry of journal.entries)
         await copyFile(join(source, `${entry.tag}.sql`), join(migrations, `${entry.tag}.sql`));
-      const db = migrateDatabase(first, migrations);
-      createStores(db, createMemoryPortraitFiles()).characters.create(
-        blankCard("Maren"),
-        undefined,
-        id,
-      );
+      migrateDatabase(first, migrations);
+      insertHistoricalCharacter(first, blankCard("Maren"), id);
       const notebook = output("A").notebook;
       first
         .query(

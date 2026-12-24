@@ -3,7 +3,9 @@ import type { APIRequestContext, Page, Route } from "@playwright/test";
 import { CONTINUED_SCENE, NEW_SCENE, STORY_HEADING } from "../packages/core/src/memory/prompt.ts";
 import { openSheet, uniqueName } from "./support/cards.ts";
 import {
+  captionRow,
   characterRow,
+  chatButton,
   chooseCharacter,
   chooseModel,
   clearChat,
@@ -14,7 +16,7 @@ import {
   turns,
   upstreamRecords,
 } from "./support/chat.ts";
-import { createCharacterViaApi, patchSettings } from "./support/entities.ts";
+import { createCharacterViaApi, openSession, patchSettings } from "./support/entities.ts";
 import { APP_SERVERS } from "./support/env.ts";
 import {
   backToChat,
@@ -709,6 +711,12 @@ test("Remember and start new writes the ending, newest turns included, and the n
     { title: MEMORY_TITLE, turns: 6 },
   ]);
 
+  // The ending remembered, the first character's card offers its story.
+  await openSession(page);
+  await characterRow(page).click();
+  await expect(chatButton(page, name)).toHaveAccessibleName(`Continue with ${name}`);
+  await page.goBack();
+
   // Back with the first character, a new chat opens where the last one ended, its persona filled in.
   await chooseCharacter(page, name);
   await expectOpening(page, "User");
@@ -1399,6 +1407,94 @@ test("Forget everything empties the memory screen, keeps memory on and unfolds t
   const contents = record?.messages.map((message) => message.content) ?? [];
   expect(contents.some((content) => content.includes(first))).toBe(true);
   await sentWithoutMemory(next);
+});
+
+test("the gallery offers the story to continue, and follows every change to the memory", async ({
+  page,
+  request,
+}) => {
+  const { name, characterId } = await memoryChat(request, {
+    card: { creatorNotes: "**{{char}}** keeps the ferry. More.", tags: ["harbour"] },
+  });
+  const other = uniqueName("Newer edit");
+  await createCharacterViaApi(request, other, { tags: ["harbour"] });
+  const tile = page.locator(`[data-character="${characterId}"]`);
+  const start = chatButton(page, name);
+  const toGallery = () => main(page).getByRole("link", { name: "Characters", exact: true }).click();
+  const toMemory = async () => {
+    await main(page).getByRole("link", { name: "Chat", exact: true }).click();
+    await openMemory(page);
+  };
+  const fromMemory = async () => {
+    await backToChat(page).click();
+    await toGallery();
+  };
+  const expectStory = async (title: string) => {
+    await expect(start).toHaveAccessibleName(`Continue with ${name}`);
+    await expect(start).toHaveAccessibleDescription(title);
+    await expect(tile.getByText("Continue", { exact: true })).toBeVisible();
+    await expect(tile.locator("svg[data-icon='Memory']")).toBeVisible();
+  };
+  const expectNone = async () => {
+    await expect(start).toHaveAccessibleName(`Chat with ${name}`);
+    await expect(start).toHaveAccessibleDescription(`${name} keeps the ferry.`);
+    await expect(tile.getByText("Chat", { exact: true })).toBeVisible();
+    await expect(tile.locator("svg[data-icon='Memory']")).toHaveCount(0);
+  };
+
+  await page.goto("/characters");
+  await expectNone();
+  const captionHeight = async () => (await captionRow(page, name).boundingBox())?.height;
+  const before = await captionHeight();
+
+  // A memory written from the chat.
+  await main(page).getByRole("link", { name: "Chat", exact: true }).click();
+  await twoExchanges(page);
+  await rememberNow(page);
+  await expect(seam(page).getByRole("status")).toHaveText(heldLine(3));
+  await toGallery();
+  await expectStory(MEMORY_TITLE);
+  expect(await captionHeight()).toBe(before);
+
+  // The third order puts it before a character edited later.
+  const listed = page.getByRole("list", { name: "Characters" }).getByRole("listitem");
+  await expect(listed.first()).toContainText(other);
+  await page.getByRole("button", { name: "Order: Recently edited" }).click();
+  await page.getByRole("menuitemradio", { name: "Recent stories" }).click();
+  await expect(listed.first()).toContainText(name);
+
+  // Its title edited, memory off and on again, and everything forgotten.
+  await toMemory();
+  await episodeRows(page).click();
+  const editor = page.getByRole("dialog");
+  await editor.getByRole("textbox", { name: "Title" }).fill("The lamp by the ferry");
+  await editor.getByRole("button", { name: "Done" }).click();
+  await expect(editor).toHaveCount(0);
+  await fromMemory();
+  await expectStory("The lamp by the ferry");
+
+  const remember = page.getByRole("switch", { name: "Remember the story" });
+  await toMemory();
+  await remember.click();
+  await expect(remember).not.toBeChecked();
+  await fromMemory();
+  await expectNone();
+  await openSheet(page, name, { navigate: true });
+  await remember.click();
+  await expect(remember).toBeChecked();
+  await toGallery();
+  await expectStory("The lamp by the ferry");
+
+  await toMemory();
+  await page.getByRole("button", { name: "Memory actions" }).click();
+  await page.getByRole("menuitem", { name: "Forget everything" }).click();
+  await page
+    .getByRole("alertdialog", { name: /^Forget everything/ })
+    .getByRole("button", { name: "Forget everything" })
+    .click();
+  await expect(episodeRows(page)).toHaveCount(0);
+  await fromMemory();
+  await expectNone();
 });
 
 for (const { width, height, form } of [

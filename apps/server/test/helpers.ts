@@ -1,4 +1,10 @@
-import { CHAT_DATA_PARTS, type InspectedPrompt, inspectedPromptSchema } from "@ephemera/core";
+import type { Database } from "bun:sqlite";
+import {
+  CHAT_DATA_PARTS,
+  type CharacterCard,
+  type InspectedPrompt,
+  inspectedPromptSchema,
+} from "@ephemera/core";
 import sharp from "sharp";
 import { type AppDeps, createApp } from "../src/app.ts";
 import { PROXY_KEY_HEADER } from "../src/boundary.ts";
@@ -198,4 +204,28 @@ export function samplePortrait(): Promise<Portrait> {
     };
   })();
   return cachedPortrait;
+}
+
+/**
+ * A character in a database of an earlier schema, by the columns every one of
+ * them has: today's store names columns that later migrations add.
+ */
+export function insertHistoricalCharacter(
+  client: Database,
+  card: CharacterCard,
+  id: string = crypto.randomUUID(),
+): string {
+  client
+    .query(
+      "INSERT INTO characters (id, name, nickname, creator, tags, card, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)",
+    )
+    .run(
+      id,
+      card.name,
+      card.nickname,
+      card.creator,
+      JSON.stringify(card.tags),
+      JSON.stringify(card),
+    );
+  return id;
 }

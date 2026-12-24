@@ -4,6 +4,7 @@ import {
   type EpisodeFields,
   emptyNotebook,
   episodePatchSchema,
+  latestStory,
   MEMORY_LIMITS,
   MEMORY_ON_BY_DEFAULT,
   type MemoryNotebook,
@@ -49,6 +50,35 @@ const toState = ({
   revision,
   updatedAt,
 });
+
+/**
+ * The story each character has to continue (core `latestStory`), by
+ * character id: only those whose memory is on and holds something. One read
+ * for the whole list, of what places and names a memory, never its summary.
+ */
+export function latestStories(db: Db): Map<string, { title: string; at: number }> {
+  const rows = db
+    .select({
+      characterId: memories.characterId,
+      id: memories.id,
+      seq: memories.seq,
+      kind: memories.kind,
+      title: memories.title,
+      chapterId: memories.chapterId,
+      createdAt: memories.createdAt,
+      enabled: memoryNotebooks.enabled,
+    })
+    .from(memories)
+    .leftJoin(memoryNotebooks, eq(memoryNotebooks.characterId, memories.characterId))
+    .all();
+  const stories = new Map<string, { title: string; at: number }>();
+  for (const [characterId, book] of Map.groupBy(rows, (row) => row.characterId)) {
+    const enabled = book[0]?.enabled ?? null;
+    const story = memoryIsOn(enabled === null ? null : { enabled }) ? latestStory(book) : null;
+    if (story !== null) stories.set(characterId, story);
+  }
+  return stories;
+}
 
 /**
  * Characters' memories: one notebook row per character, the next chat's

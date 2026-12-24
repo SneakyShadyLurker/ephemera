@@ -62,6 +62,8 @@ export const characters = sqliteTable("characters", {
   nickname: text().notNull(),
   creator: text().notNull(),
   tags: text({ mode: "json" }).$type<string[]>().notNull(),
+  /** The creator notes' first sentence (core `cardPitch`), written with every card. */
+  pitch: text().notNull().default(""),
   card: text({ mode: "json" }).$type<CharacterCard>().notNull(),
   /** One more with every edit; a stale edit is refused (optimistic concurrency). */
   revision: integer().notNull().default(0),

@@ -9,6 +9,7 @@ for the boundary between library and chat.
 | Records | Invariants |
 |---|---|
 | Characters, personas and presets | Character bindings select personas. A null Author’s Note reads as the default. Prompt and sampler presets are independent |
+| Character list | Reads columns written with the card, never the card: name, nickname, creator, tags and `pitch` (core `cardPitch`). The story to continue is derived on read, for all characters in one query without summaries: core `latestStory` over the memories of those whose memory is on |
 | `lorebooks`, `character_lorebooks` | Embedded schema and limits. Mirror names and refresh stored counts on write and open. Append links transactionally, at most eight per character. Relinking is idempotent. Unlink preserves other positions, deletion cascades and duplication copies links |
 | `events` | Up to 200 definitions. Unresolved character IDs match nothing. Firing history stays in the tab |
 | `memory_notebooks`, `memories` | One notebook and up to 2,000 episodes or chapters per character. PATCH replaces a supplied notebook or opening (600 characters) and preserves omitted fields. Sequence, title, summary, cues, covered count, chapter membership and pins persist. No source turns, chat or span IDs |
@@ -136,8 +137,8 @@ flushes and closes every instance.
 file in memory, applies generated SQL migrations and the synchronous native-data
 upgrade, checks foreign keys and SQLite integrity, and atomically replaces every changed encrypted
 snapshot through the existing writer. The application data version is SQLite
-`user_version` (native version 2); even a version-only change is dirty. An older
-database runs each step in turn (0 to 1, then 1 to 2) inside one transaction, and
+`user_version` (native version 3); even a version-only change is dirty. An older
+database runs each step in turn (0 to 1, 1 to 2, 2 to 3) inside one transaction, and
 a conversion failure rolls back every row and version change. A failed encrypted write refuses
 startup. Earlier users already written may remain upgraded if a later user fails;
 the deployment snapshot is the downgrade recovery, and retry recognizes upgraded
@@ -159,6 +160,8 @@ instructions into its description (`foldLegacyCard`) and drops the prompt
 presets' personality and scenario source blocks and their card-override flags
 (`retireLegacyPresetBlocks`);
 migration 0027 drops the two settings that preferred a card's prompts.
+The 2 to 3 step fills the `pitch` column that migration 0033 adds, from each
+card's creator notes; no card, revision or timestamp changes.
 Wider saved text uses distinct stored-read schemas and stays visible for reduction;
 public writes, file imports and native exports keep their bounds. Oversized exports
 answer 413. A no-op event that becomes blank retains its identity and settings but

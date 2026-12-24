@@ -107,12 +107,17 @@ it cannot be enabled until valid instructions are supplied.
   Linked books, memories and cast sheets stay in the instance.
 - Duplicating a character keeps its links to library lorebooks.
 - Search across name, nickname, creator and tags. A card must have every
-  selected tag. Sort by Recently edited (default) or Name. Tags ignore case
-  on cards, in the gallery and in event scopes.
+  selected tag. Sort by Recently edited (default), Name or Recent stories,
+  which puts characters with a story first, the one played last on top. Tags
+  ignore case on cards, in the gallery and in event scopes.
 - Open Characters directly, from the empty chat or from Session. The
   portrait and full-width name form one **Chat** button with a visible cue.
+  It reads **Continue** while memory is on and holds a story, and the caption
+  is then the title of the story's latest memory. Otherwise the caption is
+  the pitch, the first sentence of the creator notes as plain text in up to
+  140 characters, or the tags without one.
   Choosing the current character resumes its chat. Switching asks first if
-  you have work to lose. **Edit** beside the tags opens the sheet. Cards
+  you have work to lose. **Edit** beside the caption opens the sheet. Cards
   with the same name also show the creator when known. Cards without art
   show the crescent on a book cover.
 - Import, New and Create with AI stay in the header, below the full title

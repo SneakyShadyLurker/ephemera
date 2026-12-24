@@ -26,6 +26,7 @@ import {
   EditIcon,
   ImportIcon,
   LampFlameIcon,
+  MemoryIcon,
   PlusIcon,
   SortIcon,
   TagIcon,
@@ -62,6 +63,7 @@ import {
   type Order,
   repeatedNames,
   tagCounts,
+  tileCaption,
 } from "./filter.ts";
 import {
   clearFilters,
@@ -79,6 +81,7 @@ import { charactersQuery } from "./queries.ts";
 const ORDERS: { value: Order; label: string }[] = [
   { value: "recent", label: "Recently edited" },
   { value: "name", label: "Name" },
+  { value: "stories", label: "Recent stories" },
 ];
 
 export function GalleryScreen() {
@@ -370,7 +373,8 @@ function FilterSheet({ list }: { list: CharacterSummary[] }) {
                 aria-labelledby={orderId}
                 value={order}
                 onValueChange={(value) => setOrder(value)}
-                className="grid-cols-2"
+                // Three words share a row where they fit; a narrower phone stacks them.
+                className="grid-cols-1 min-[24rem]:grid-cols-[auto_auto_auto]"
               >
                 {ORDERS.map(({ value, label }) => (
                   <RadioSegment key={value} value={value}>
@@ -554,9 +558,7 @@ const CharacterTile = memo(function CharacterTile({
   showCreator: boolean;
   onChat: (id: string, name: string) => void;
 }) {
-  const caption = [showCreator ? character.creator : "", character.tags.join(", ")]
-    .filter(Boolean)
-    .join("; ");
+  const caption = tileCaption(character, showCreator);
   return (
     <li data-character={character.id}>
       <PortraitTile
@@ -568,7 +570,16 @@ const CharacterTile = memo(function CharacterTile({
         transition={transition}
         onOpen={() => setOpened(character.id)}
         onChat={() => onChat(character.id, character.name)}
-        caption={caption}
+        continues={character.story !== null}
+        caption={
+          <>
+            {caption.kind === "story" && (
+              // As tall as the line it stands in, so the line never grows.
+              <MemoryIcon size={14} className="mr-1 inline-block h-[1lh] align-bottom" />
+            )}
+            {caption.text}
+          </>
+        }
       />
     </li>
   );

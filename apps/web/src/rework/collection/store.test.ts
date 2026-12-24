@@ -56,6 +56,8 @@ const summary = (id: string, name: string, extra: Partial<CharacterSummary> = {}
   nickname: "",
   creator: "",
   tags: [],
+  pitch: "",
+  story: null,
   portrait: null,
   updatedAt: 0,
   ...extra,

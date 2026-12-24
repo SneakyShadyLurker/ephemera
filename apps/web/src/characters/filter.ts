@@ -1,7 +1,7 @@
-import { type CharacterSummary, hasTag, tagKey, uniqueTags } from "@ephemera/core";
+import { addressUser, type CharacterSummary, hasTag, tagKey, uniqueTags } from "@ephemera/core";
 import { byName, fold, matchesFolded, searchWords } from "@/lib/find";
 
-export type Order = "recent" | "name";
+export type Order = "recent" | "name" | "stories";
 
 interface GalleryFilter {
   query: string;
@@ -33,6 +33,15 @@ function matchesCharacter(
   return matchesFolded(words, characterHaystack(character));
 }
 
+/** How each order sorts two characters; those equal in it go by the most recent edit. */
+const COMPARE: Record<Order, (a: CharacterSummary, b: CharacterSummary) => number> = {
+  recent: () => 0,
+  name: (a, b) => byName(a.name, b.name),
+  // A character without a story comes after every one with a story.
+  stories: (a, b) =>
+    Number(b.story !== null) - Number(a.story !== null) || (b.story?.at ?? 0) - (a.story?.at ?? 0),
+};
+
 /**
  * Search by name, nickname, creator or tag (every word must match somewhere),
  * keep characters carrying every checked tag, then order them.
@@ -49,9 +58,8 @@ export function filterCharacters(
       found.push(character);
     }
   }
-  return found.sort((a, b) =>
-    order === "name" ? byName(a.name, b.name) : b.updatedAt - a.updatedAt,
-  );
+  const compare = COMPARE[order];
+  return found.sort((a, b) => compare(a, b) || b.updatedAt - a.updatedAt);
 }
 
 /** Count of characters matching the active search and tag filters, without sorting. */
@@ -67,6 +75,29 @@ export function countFilteredCharacters(
     if (character !== undefined && matchesCharacter(character, words, tags)) count += 1;
   }
   return count;
+}
+
+/** A tile's caption: what kind of line it is, so the story's can carry its mark. */
+interface TileCaption {
+  kind: "story" | "pitch" | "tags";
+  text: string;
+}
+
+/**
+ * What a character's tile says under its name: the story to continue, else
+ * the pitch, else the tags; the creator comes first where names repeat.
+ */
+export function tileCaption(
+  { story, pitch, tags, creator }: CharacterSummary,
+  showCreator: boolean,
+): TileCaption {
+  const [kind, line]: [TileCaption["kind"], string] =
+    story !== null
+      ? ["story", addressUser(story.title)]
+      : pitch !== ""
+        ? ["pitch", pitch]
+        : ["tags", tags.join(", ")];
+  return { kind, text: [showCreator ? creator : "", line].filter(Boolean).join("; ") };
 }
 
 /** Whether a search or a tag filter narrows the list. */

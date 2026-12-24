@@ -22,9 +22,19 @@ const CLEAR_WITHOUT_REMEMBERING = /^Clear( without remembering)?$/;
 export const characterRow = (page: Page) =>
   page.getByRole("link", { name: /^Character .+ (Change|Choose)$/ });
 
+/** A gallery card's button that starts the chat: Continue once the character has a story, else Chat. */
+export const chatButton = (page: Page, name: string) =>
+  page
+    .getByRole("button", { name: `Chat with ${name}`, exact: true })
+    .or(page.getByRole("button", { name: `Continue with ${name}`, exact: true }));
+
+/** The row under a gallery card's name: its caption and its Edit. */
+export const captionRow = (page: Page, name: string) =>
+  page.getByRole("link", { name: `Edit ${name}`, exact: true }).locator("..");
+
 /**
  * Chooses the chat's character as the owner does: Session's Character row
- * opens the gallery, where the card's Chat starts the chat; "Remove character" is
+ * opens the gallery, where the card's Chat or Continue starts the chat; "Remove character" is
  * Session's own action. `confirm` answers the "Start a new chat" question that
  * a non-empty chat asks; leave it out when none is expected. Declined, the
  * owner goes back to the chat from the gallery.
@@ -40,7 +50,7 @@ export async function chooseCharacter(
     await page.getByRole("button", { name: "Remove character", exact: true }).click();
   } else {
     await characterRow(page).click();
-    await page.getByRole("button", { name: `Chat with ${name}`, exact: true }).click();
+    await chatButton(page, name).click();
   }
   if (confirm !== undefined) {
     const dialog = page.getByRole("alertdialog", { name: /^Start a new chat/ });

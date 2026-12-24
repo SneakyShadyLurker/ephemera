@@ -95,8 +95,13 @@ native modal `<dialog>` with the same controls if the drawer chunk fails to
 load.
 Collection headers keep a labelled toolbar below the title on phones and
 hide redundant button icons on narrow tablets. `app/Browse.tsx` spans the
-portrait and name with one Chat button. Its decorative cue shares the
-portrait grid row and passes clicks through. Edit has a separate target.
+portrait and name with one Chat button, named Continue with a story. Its
+decorative cue shares the portrait grid row and passes clicks through. Edit
+has a separate target. `tileCaption` (`characters/filter.ts`) picks the
+caption: story title with the memory icon, pitch, then tags. Its row always
+reserves two lines, so a caption that changes moves nothing. `refreshMemory`
+(`memory/queries.ts`) also invalidates the character list, so every memory
+change updates the tiles.
 Persona tiles link to their sheets. Find matches every query word across
 the searched fields, ignoring case and accents. Name sorting uses locale
 and numeric order with exact spelling as the tiebreaker (`lib/find.ts`).

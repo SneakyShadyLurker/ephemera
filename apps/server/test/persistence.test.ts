@@ -41,7 +41,7 @@ import {
 } from "../src/persistence/index.ts";
 import { referencedFiles } from "../src/persistence/portraits.ts";
 import { settings as settingsTable } from "../src/persistence/schema.ts";
-import { samplePortrait } from "./helpers.ts";
+import { insertHistoricalCharacter, samplePortrait } from "./helpers.ts";
 
 // Historical database input, never a runtime preset contract.
 const LEGACY_FORMATS = {
@@ -719,11 +719,8 @@ describe("database", () => {
 
     const first = historicalDatabase(migrations);
     // Not createStores: today's preset and settings stores read columns added after lorebooks.
-    const before = {
-      characters: createCharacterStore(first.db, createMemoryPortraitFiles()),
-      personas: createPersonaStore(first.db, createMemoryPortraitFiles()),
-    };
-    const character = before.characters.create(card());
+    const before = { personas: createPersonaStore(first.db, createMemoryPortraitFiles()) };
+    const character = insertHistoricalCharacter(first.client, card());
     const persona = before.personas.create({ name: "Aria", description: "" }, crypto.randomUUID());
     before.personas.bind(character, persona);
     first.client
@@ -788,8 +785,7 @@ describe("database", () => {
     }
     await writeFile(join(migrations, "meta/_journal.json"), JSON.stringify(journal));
     const older = historicalDatabase(migrations);
-    // Not createStores: today's preset store reads a column added after events.
-    const character = createCharacterStore(older.db, createMemoryPortraitFiles()).create(card());
+    const character = insertHistoricalCharacter(older.client, card());
     const upgraded = openUserDatabase(older.client.serialize());
     older.close();
     const stores = createStores(upgraded.db, createMemoryPortraitFiles());
