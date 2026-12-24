@@ -126,7 +126,7 @@ it cannot be enabled until valid instructions are supplied.
 
 ### Create with AI
 
-[Choose a card kind, brainstorm ideas, generate a card and keep it](AUTHORING.md#create-with-ai)
+[Choose a card kind, brainstorm ideas, generate a card and keep it, with the first finished portrait or without one](AUTHORING.md#create-with-ai)
 
 ### AI Rework
 
@@ -138,7 +138,7 @@ it cannot be enabled until valid instructions are supplied.
 
 ### New art for a saved character
 
-[Generate candidates and replace a portrait](AUTHORING.md#new-art-for-a-saved-character)
+[Steer new art, generate candidates and replace a portrait as soon as one fits](AUTHORING.md#new-art-for-a-saved-character)
 
 ### Personas
 

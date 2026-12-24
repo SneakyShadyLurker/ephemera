@@ -66,7 +66,10 @@ export interface SheetArtState extends ArtSliceState {
   open: (binding: SheetArtBinding) => void;
   setKind: (kind: CreatorKind) => void;
   setReference: (on: boolean) => void;
-  /** Uploads the chosen candidate as the portrait; true once saved, which drops the session. */
+  /**
+   * Uploads the chosen candidate as the portrait, ending a run still on its
+   * way; true once saved, which drops the session.
+   */
   use: () => Promise<boolean>;
   /** Retries the Use a sign-in refused, if it still waits. */
   resumeUse: () => void;
@@ -191,11 +194,13 @@ export function createSheetArtStore(deps: SheetArtDeps) {
       use: async () => {
         const bound = binding;
         const { images, selected } = get();
-        const image = images[selected];
+        const image = images[selected] ?? null;
         // A save waiting for the sign-in is this one's to send again; one uploading is not.
         const held = deps.reworkLocked() || get().useRun?.status === "saving";
-        if (bound === undefined || held || image === undefined) return false;
+        if (bound === undefined || held || image === null) return false;
         const attempt = ++uses;
+        // What is left of a run ends here, so nothing arrives under the upload.
+        get().stopArt();
         set({ useRun: { status: "saving" }, usePending: false });
         const signal = AbortSignal.timeout(PORTRAIT_UPLOAD_TIMEOUT_MS);
         const result = await deps.savePortrait(bound.characterId, image, signal);

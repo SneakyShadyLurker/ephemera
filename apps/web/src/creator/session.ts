@@ -7,7 +7,7 @@ import { artSessionDeps } from "./art-session-deps.ts";
 import { type CreatorState, createCreatorStore } from "./store.ts";
 import { streamBrainstorm, streamCard } from "./stream.ts";
 
-export { hasUnsavedCard, keeping } from "./store.ts";
+export { hasUnsavedCard, keeping, withoutPortraitYet } from "./store.ts";
 
 /** The tab's one creator session; it loads with the create screen. */
 export const creatorStore = createCreatorStore({

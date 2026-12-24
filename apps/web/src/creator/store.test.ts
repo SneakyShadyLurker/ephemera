@@ -10,7 +10,13 @@ import { controlled, tick, waitFor } from "../testing.ts";
 import type { StreamArt } from "./art-slice.ts";
 import type { StreamBrainstorm } from "./brainstorm-slice.ts";
 import { keepAndLeave } from "./keep.ts";
-import { type CreatorDeps, createCreatorStore, hasUnsavedCard, type StreamCard } from "./store.ts";
+import {
+  type CreatorDeps,
+  createCreatorStore,
+  hasUnsavedCard,
+  type StreamCard,
+  withoutPortraitYet,
+} from "./store.ts";
 
 /** The brainstorm these tests never start. */
 const noIdeas: StreamBrainstorm = async () => (async function* () {})();
@@ -272,25 +278,76 @@ describe("creator store", () => {
     expect(context.art.calls[1]?.request).toMatchObject({ model: "model-c" });
   });
 
-  it("keeps the batch apart until all four arrived, as bytes", async () => {
+  it("holds the whole batch as bytes, each in its place", async () => {
     const context = setup();
     await complete(context);
     expect(context.store.getState().art).toEqual({ status: "complete" });
-    expect(context.store.getState().images.map((image) => image.length)).toEqual([8, 9, 10, 11]);
+    expect(context.store.getState().images.map((image) => image?.length)).toEqual([8, 9, 10, 11]);
   });
 
-  it("shows no partial batch: three images and done is a failure", async () => {
-    const context = setup();
+  /** A complete card whose art run has sent `count` images and goes on. */
+  async function partial(context: ReturnType<typeof setup>, count: number) {
     context.start();
     await tick();
     context.card.push({ type: "delta", text: ANSWER });
     context.card.push(VALID);
+    context.card.finish();
     await waitFor(() => expect(context.art.calls).toHaveLength(1));
-    for (let index = 0; index < 3; index++) context.art.push({ type: "image", index, png: PNG });
+    for (let index = 0; index < count; index++)
+      context.art.push({ type: "image", index, png: PORTRAIT(index) });
+    await tick();
+  }
+
+  it("keeps three images whose stream says done too early, as a failure", async () => {
+    const context = setup();
+    await partial(context, 3);
     context.art.push({ type: "done" });
     await waitFor(() =>
-      expect(context.store.getState().art).toEqual({ status: "failed", code: "stream" }),
+      expect(context.store.getState().art).toEqual({
+        status: "failed",
+        code: "stream",
+        arrived: 3,
+      }),
     );
+    expect(context.store.getState().images.map((image) => image?.length)).toEqual([
+      8,
+      9,
+      10,
+      undefined,
+    ]);
+  });
+
+  it("Keep takes the chosen portrait of a partial batch and ends the rest of the run", async () => {
+    const context = setup();
+    await partial(context, 0);
+    expect(withoutPortraitYet(context.store.getState())).toBe(true);
+    context.art.push({ type: "image", index: 0, png: PORTRAIT(0) });
+    context.art.push({ type: "image", index: 1, png: PORTRAIT(1) });
+    await waitFor(() => expect(context.store.getState().images[1]).toBeTruthy());
+    expect(withoutPortraitYet(context.store.getState())).toBe(false);
+    context.store.getState().select(1);
+    const run = context.art.calls[0];
+    const keeping = context.store.getState().keep();
+    expect(run?.signal.aborted).toBe(true);
+    run?.push({ type: "image", index: 2, png: PORTRAIT(2) });
+    expect(await keeping).toBe(true);
+    expect(context.saved.portraits.map(({ bytes }) => bytes)).toEqual([9]);
+    expect(context.store.getState().images[2]).toBeNull();
+  });
+
+  it("Keep before the first portrait ends the run, which reads stopped if the save fails", async () => {
+    const context = setup();
+    await partial(context, 0);
+    context.saved.answers.card.push(false);
+    const keeping = context.store.getState().keep();
+    expect(context.art.calls[0]?.signal.aborted).toBe(true);
+    // The screen holds still while it saves.
+    expect(context.store.getState().art?.status).toBe("running");
+    expect(await keeping).toBe(false);
+    expect(context.store.getState().art).toEqual({ status: "stopped" });
+    expect(withoutPortraitYet(context.store.getState())).toBe(false);
+    expect(await context.store.getState().keep()).toBe(true);
+    expect(context.saved.portraits).toHaveLength(0);
   });
 
   it("skips the art when portraits are not ready, saying why", async () => {
@@ -594,7 +651,7 @@ describe("creator store", () => {
     expect(store.getState().artComposition).toBe("regular");
   });
 
-  it("New art keeps the batch on show and its choice until the new batch is whole", async () => {
+  it("New art keeps the batch on show and its choice until its first portrait, which replaces it", async () => {
     const context = setup();
     await complete(context);
     context.store.getState().select(2);
@@ -603,33 +660,37 @@ describe("creator store", () => {
     context.store.getState().requestArt();
     await waitFor(() => expect(context.art.calls).toHaveLength(2));
     context.art.push({ type: "progress", phase: "running", value: 3, max: 10 });
-    context.art.push({ type: "image", index: 0, png: OTHER_PNG });
-    // An arriving image is counted, never shown on its own.
-    await waitFor(() =>
-      expect(context.store.getState().art).toMatchObject({
-        status: "running",
-        phase: "receiving",
-        value: 1,
-        max: 4,
-      }),
-    );
+    await waitFor(() => expect(context.store.getState().art).toMatchObject({ phase: "running" }));
     expect(context.store.getState()).toMatchObject({ images: shown, selected: 2 });
 
+    // None arrived: the batch and its choice are kept, and the failure counts nothing.
     context.art.push({ type: "error", code: "comfyui" });
     await waitFor(() =>
       expect(context.store.getState().art).toEqual({ status: "failed", code: "comfyui" }),
     );
     expect(context.store.getState()).toMatchObject({ images: shown, selected: 2 });
 
-    // A whole batch replaces it, from its first portrait.
     context.store.getState().requestArt();
     await waitFor(() => expect(context.art.calls).toHaveLength(3));
-    for (let index = 0; index < 4; index++)
+    context.art.push({ type: "image", index: 0, png: OTHER_PNG });
+    await waitFor(() =>
+      expect(context.store.getState().art).toMatchObject({
+        status: "running",
+        phase: "receiving",
+        value: 1,
+        max: 4,
+        arrived: 1,
+      }),
+    );
+    expect(context.store.getState()).toMatchObject({
+      images: [OTHER_PNG, null, null, null],
+      selected: 0,
+    });
+    for (let index = 1; index < 4; index++)
       context.art.push({ type: "image", index, png: OTHER_PNG });
     context.art.push({ type: "done" });
     await waitFor(() => expect(context.store.getState().art?.status).toBe("complete"));
-    expect(context.store.getState().selected).toBe(0);
-    expect(context.store.getState().images.map((image) => image.length)).toEqual([9, 9, 9, 9]);
+    expect(context.store.getState().images.map((image) => image?.length)).toEqual([9, 9, 9, 9]);
   });
 
   it("Stop ends New art at once, keeps the batch on show and lets New art be asked again", async () => {

@@ -483,6 +483,31 @@ describe("the sheet-art store", () => {
     });
   });
 
+  it("Use takes a portrait before the rest arrive, ends the run and keeps the batch if the upload fails", async () => {
+    const context = setup();
+    const { binding, portraits } = bind();
+    context.store.getState().open(binding);
+    context.store.getState().requestArt();
+    await waitFor(() => expect(context.art.calls).toHaveLength(1));
+    expect(await context.store.getState().use()).toBe(false);
+    for (const index of [0, 1]) context.art.push({ type: "image", index, png: PORTRAIT(index) });
+    await waitFor(() => expect(context.store.getState().images[1]).toBeTruthy());
+    context.store.getState().select(1);
+    context.answers.push({ ok: false, reason: "That image is too large.", signedOut: false });
+    const using = context.store.getState().use();
+    expect(context.art.calls[0]?.signal.aborted).toBe(true);
+    context.art.push({ type: "image", index: 2, png: PORTRAIT(2) });
+    expect(await using).toBe(false);
+    expect(context.store.getState()).toMatchObject({
+      art: { status: "stopped", arrived: 2 },
+      selected: 1,
+    });
+    expect(context.store.getState().images[2]).toBeNull();
+    expect(await context.store.getState().use()).toBe(true);
+    expect(context.uploads.map(({ bytes }) => bytes)).toEqual([9, 9]);
+    expect(portraits).toEqual([7]);
+  });
+
   it("changes nothing when the upload answers after the session was dropped", async () => {
     const context = setup();
     const { binding, portraits } = bind();

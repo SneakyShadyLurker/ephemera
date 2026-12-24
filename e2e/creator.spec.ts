@@ -12,9 +12,11 @@ import {
   expectBatch,
   IMAGES,
   ideaRows,
+  KEEP_BEFORE_PORTRAITS,
   KEEP_WITHOUT_PORTRAIT,
   kindControl,
   listCharacters,
+  openArtOptions,
   portraits,
   recordArt,
   showcaseAction,
@@ -1049,6 +1051,129 @@ test("a failed New art keeps the current portraits and the choice", async ({ com
   expect((await scope.state()).prompts).toBe(1);
 });
 
+test("portraits show as they finish: places held, the choice kept, and Keep leads from the first", async ({
+  comfy,
+  page,
+}) => {
+  const scope = await comfy({ hold: true, after: 2 });
+  await createCard(page, {
+    kind: "subject",
+    description: ownerDescription(keptBase()),
+    model: "mock-fast",
+  });
+  const radios = portraits(page).getByRole("radio");
+  await expect(radios).toHaveCount(2, { timeout: ART_TIMEOUT });
+  await expect(radios.nth(0)).toHaveAttribute("aria-checked", "true");
+  await expect(portraits(page).locator('[data-place="held"]')).toHaveCount(2);
+  // The run goes on under them: its stage and Stop stay, and the next batch's choices wait.
+  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New art" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: COPY.subject.keep })).toBeVisible();
+  await expect(page.getByRole("button", { name: KEEP_BEFORE_PORTRAITS })).toHaveCount(0);
+
+  await radios.nth(1).click();
+  await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
+  const box = () =>
+    portraits(page).evaluate((group) => {
+      const { x, y, width, height } = group.getBoundingClientRect();
+      return [x, y, width, height].map(Math.round);
+    });
+  const before = await box();
+  await scope.release();
+  await expectBatch(page);
+  await expect(page.getByRole("button", { name: "New art" })).toBeEnabled({ timeout: ART_TIMEOUT });
+  await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("[data-place]")).toHaveCount(0);
+  expect(await box()).toEqual(before);
+  await scope.expectClean();
+});
+
+test("Keep with a portrait in hand saves it and ends the rest of the run", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  const scope = await comfy({ stall: true, after: 1 });
+  const base = keptBase();
+  const name = cardName("subject", base);
+  await createCard(page, {
+    kind: "subject",
+    description: ownerDescription(base),
+    model: "mock-fast",
+  });
+  await expect(portraits(page).getByRole("radio")).toHaveCount(1, { timeout: ART_TIMEOUT });
+  await expect.poll(async () => (await scope.state()).running).toBe(true);
+  let sent: Buffer = Buffer.alloc(0);
+  await page.route("**/api/characters/*/portrait", async (route) => {
+    sent = route.request().postDataBuffer() ?? sent;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: COPY.subject.keep }).click();
+  await expect(keptNote(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+  expect(holds(sent, mark(base, "img0"))).toBe(true);
+  const kept = (await listCharacters(request)).filter((character) => character.name === name);
+  expect(kept).toEqual([expect.objectContaining({ portrait: expect.any(Number) })]);
+  await scope.expectClean();
+  expect(await scope.state()).toMatchObject({ prompts: 2, interrupted: 1 });
+});
+
+test("Keep without portrait saves the card alone while the first portrait is being made", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  const scope = await comfy({ stall: true });
+  const base = keptBase();
+  const name = cardName("subject", base);
+  await createCard(page, {
+    kind: "subject",
+    description: ownerDescription(base),
+    model: "mock-fast",
+  });
+  const keep = page.getByRole("button", { name: KEEP_BEFORE_PORTRAITS });
+  await expect(keep).toBeVisible();
+  await expect.poll(async () => (await scope.state()).running, { timeout: ART_TIMEOUT }).toBe(true);
+  await keep.click();
+  await expect(keptNote(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+  const kept = (await listCharacters(request)).filter((character) => character.name === name);
+  expect(kept).toEqual([expect.objectContaining({ portrait: null })]);
+  await scope.expectClean();
+});
+
+test("a run that fails or is stopped part way keeps what arrived and says how many", async ({
+  comfy,
+  page,
+}) => {
+  const scope = await comfy({ fail: true, after: 2 });
+  await createCard(page, {
+    kind: "subject",
+    description: ownerDescription(keptBase()),
+    model: "mock-fast",
+  });
+  const radios = portraits(page).getByRole("radio");
+  await expect(page.getByText("2 of 4 portraits arrived before the art failed.")).toBeVisible({
+    timeout: ART_TIMEOUT,
+  });
+  await expect(radios).toHaveCount(2);
+  await expect(page.locator('[data-place="held"]')).toHaveCount(0);
+  await radios.nth(1).click();
+  await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
+
+  // The next run's first portrait replaces them and is chosen; Stop then keeps it.
+  await scope.expectClean();
+  await scope.configure({ stall: true, after: 1 });
+  const newArt = page.getByRole("button", { name: "New art" });
+  await newArt.click();
+  await expect(radios).toHaveCount(1, { timeout: ART_TIMEOUT });
+  await expect(radios.nth(0)).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(page.getByText("Art stopped. 1 of 4 portraits arrived.")).toBeVisible();
+  await expect(newArt).toBeFocused();
+  await expect(radios).toHaveCount(1);
+  await expect(page.getByRole("button", { name: COPY.subject.keep })).toBeVisible();
+  await scope.expectClean();
+});
+
 test("the workflow under New art paints the next batch without writing the card again", async ({
   comfy,
   page,
@@ -1069,6 +1194,14 @@ test("the workflow under New art paints the next batch without writing the card 
   await expectBatch(page);
   const newArt = page.getByRole("button", { name: "New art" });
   const workflow = page.getByRole("combobox", { name: "Workflow", exact: true });
+  // Folded, Options names the choices it holds.
+  const summary = page.getByRole("group", { name: "Next art" }).locator("summary");
+  await expect(workflow).toBeHidden();
+  await expect(summary).toHaveText(
+    "Options· Workflow MiniMax H3 Image· Prompt model mock-fast· Reasoning Model default",
+  );
+  await openArtOptions(page);
+  await expect(summary).toHaveText("Options", { useInnerText: true });
   await expect(workflow).toHaveText("MiniMax H3 Image");
 
   // The mock ComfyUI holds only the default workflow's model files.
@@ -1134,6 +1267,7 @@ test("Subject composition is chosen before its first batch and changed with the 
   await art.expectPortraits(base);
   await expectBatch(page);
 
+  await openArtOptions(page);
   const promptModel = page.getByRole("combobox", { name: "Prompt model", exact: true });
   await expect(promptModel).toHaveText("mock-fast");
   // mock-lowonly offers only low reasoning, the nearest level under the card's, so its image prompt goes at low.
@@ -1190,6 +1324,7 @@ test("Settings' image prompt model writes the first batch's prompt and leads the
   });
   expect((await first).postDataJSON()).toMatchObject({ model: "mock-lowonly" });
   await art.expectPortraits(base);
+  await openArtOptions(page);
   await expect(page.getByRole("combobox", { name: "Prompt model", exact: true })).toHaveText(
     "mock-lowonly",
   );
@@ -1754,7 +1889,7 @@ test("new art arriving while the portrait is open replaces it in the viewer", as
   await trigger.click();
   await expect(viewer).toBeVisible();
   release();
-  // The open viewer hides the page from role queries; Stop leaves once the new batch is whole.
+  // The open viewer hides the page from role queries; Stop leaves once the run is over.
   await expect(page.locator("button").filter({ hasText: /^Stop$/ })).toHaveCount(0, {
     timeout: ART_TIMEOUT,
   });
@@ -1788,7 +1923,10 @@ test("under reduced motion the reveal completes and the art arriving moves no fo
   });
   await expect(heading(page, cardName("subject", base))).toBeVisible();
   // Keeping before the portraits arrive is allowed, and says what it keeps.
-  await expect(page.getByRole("button", { name: KEEP_WITHOUT_PORTRAIT })).toBeVisible();
+  const without = page.getByRole("button", { name: KEEP_BEFORE_PORTRAITS });
+  await expect(without).toBeVisible();
+  await expect(without).toHaveCSS("border-style", "solid");
+  await expect(page.getByRole("button", { name: COPY.subject.keep })).toHaveCount(0);
   const more = page.getByRole("button", { name: "More" });
   await more.focus();
   await expect(more).toBeFocused();

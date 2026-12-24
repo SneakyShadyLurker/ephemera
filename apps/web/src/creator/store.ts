@@ -22,6 +22,7 @@ import {
   type ArtImage,
   type ArtSliceDeps,
   type ArtSliceState,
+  artInFlight,
   createArtSlice,
   effortOf,
 } from "./art-slice.ts";
@@ -158,8 +159,9 @@ export interface CreatorState extends ArtSliceState, BrainstormSliceState {
   /**
    * Saves the complete card and the chosen portrait, from one snapshot taken
    * on the first call; a call after a failure retries what is left (the
-   * portrait alone once the card is saved), with the portrait chosen now.
-   * True once both are saved.
+   * portrait alone once the card is saved), with the portrait chosen now. A
+   * run on its way ends with it, so nothing arrives under the save. True
+   * once both are saved.
    */
   keep: () => Promise<boolean>;
   /** Empties everything: reload, tab close, `pagehide`, Keep. */
@@ -190,6 +192,10 @@ export const hasUnsavedCard = (state: Pick<CreatorState, "card" | "keepRun">): b
 export const keeping = (state: Pick<CreatorState, "keepRun">): boolean =>
   state.keepRun?.status === "saving";
 
+/** Portraits are being made and none is in hand yet: Keep saves the card without one. */
+export const withoutPortraitYet = (state: Pick<CreatorState, "art" | "images">): boolean =>
+  artInFlight(state.art) && state.images.length === 0;
+
 type Session = Pick<
   CreatorState,
   | "stage"
@@ -205,6 +211,7 @@ type Session = Pick<
   | "card"
   | "art"
   | "images"
+  | "batch"
   | "selected"
   | "artPending"
   | "pending"
@@ -233,6 +240,7 @@ const DROPPED: Pick<
   | "artComposition"
   | "artLook"
   | "images"
+  | "batch"
   | "selected"
   | "artPending"
   | "pending"
@@ -263,6 +271,8 @@ export function createCreatorStore(deps: CreatorDeps) {
     const inFlight = new Set<AbortController>();
     let card: AbortController | undefined;
     let cardKey: string;
+    /** The art run's request, which Keep ends. */
+    let painting: AbortController | undefined;
     /** Bumped by every Keep and every drop, so a save answered late changes nothing. */
     let keeps = 0;
 
@@ -277,6 +287,11 @@ export function createCreatorStore(deps: CreatorDeps) {
 
     const patchKeep = (patch: Partial<KeepRun>) =>
       set((state) => (state.keepRun === null ? {} : { keepRun: { ...state.keepRun, ...patch } }));
+
+    const failKeep = (failure: KeepFailure) => {
+      get().stopArt();
+      patchKeep({ status: "failed", failure });
+    };
 
     const patchCard = (patch: Partial<CardRun>) =>
       set((state) => (state.card === null ? {} : { card: { ...state.card, ...patch } }));
@@ -439,6 +454,7 @@ export function createCreatorStore(deps: CreatorDeps) {
         locked: () => keeping(get()),
         register: (controller) => {
           inFlight.add(controller);
+          painting = controller;
           return () => inFlight.delete(controller);
         },
         // A run waiting for the sign-in is the creator's pending request; one starting clears it.
@@ -526,6 +542,8 @@ export function createCreatorStore(deps: CreatorDeps) {
             image,
           };
         }
+        // The screen keeps its layout while it saves: a run ended here reads stopped only if Keep fails.
+        painting?.abort();
         const attempt = ++keeps;
         const current = () => keeps === attempt;
         set({
@@ -543,7 +561,7 @@ export function createCreatorStore(deps: CreatorDeps) {
             .catch((): CreateResult => ({ ok: false, reason: "unreachable" }));
           if (!current()) return false;
           if (!created.ok) {
-            patchKeep({ status: "failed", failure: { step: "card", reason: created.reason } });
+            failKeep({ step: "card", reason: created.reason });
             return false;
           }
           patchKeep({ saved: true });
@@ -552,10 +570,7 @@ export function createCreatorStore(deps: CreatorDeps) {
           const portrait = await uploadPortrait(snapshot.id, snapshot.image);
           if (!current()) return false;
           if (!portrait.ok) {
-            patchKeep({
-              status: "failed",
-              failure: { step: "portrait", reason: portrait.reason },
-            });
+            failKeep({ step: "portrait", reason: portrait.reason });
             return false;
           }
           patchKeep({ portrait: portrait.version });

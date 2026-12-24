@@ -128,6 +128,21 @@ save keeps the mounted editor under its logical saved pathname, so replacing
 `/new` with the created id preserves typing and focus. Search-only book entry
 navigation stays local and does not fetch the book again.
 
+## Art session
+
+`creator/ArtStack.tsx` holds the regions the showcase and the sheet's studio
+(`sheet-art/ArtStudio.tsx`) lay out. One layout runs from a first run's start
+to its whole batch: the alternates row holds a quiet leaf for each portrait on
+its way, the progress note keeps its height and Stop stays the same button, so
+arrivals move neither content nor focus. The stage sits in the frame's caption
+until a portrait takes the frame, then only in the note. The showcase brings
+in the direction and the choices once the first run is over, with the run's
+status between them. The studio keeps the current portrait in the frame until
+a candidate arrives, sets the status under the art on phones and under the
+form elsewhere, and keeps New art as one button in its footer, primary until
+Use as portrait joins it. `creator/OptionsSummary.tsx` names the folded
+choices here and in Describe.
+
 ## Chat layout
 
 `chat/frame.ts` aligns header, notices, thread and composer. The maximum

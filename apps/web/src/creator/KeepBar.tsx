@@ -18,7 +18,7 @@ import { notReached } from "../signin/signin.ts";
 import { CREATOR_FRAME } from "./CardLayout.tsx";
 import { keepAndLeave } from "./keep.ts";
 import { keptStore } from "./kept.ts";
-import { creatorStore, useCreator } from "./session.ts";
+import { creatorStore, useCreator, withoutPortraitYet } from "./session.ts";
 import type { KeepFailure } from "./store.ts";
 import { inTransition } from "./transition.ts";
 
@@ -52,9 +52,10 @@ async function preloadPortrait(id: string, version: number | null): Promise<void
 /**
  * The showcase's action bar, pinned under the scroller: one primary, Keep,
  * and More with Keep and edit and, apart, Rewrite and Discard, each behind a
- * confirmation. Until a batch of portraits is on show, Keep says it keeps
- * the card without one. While Keep saves it reads "Keeping…" and nothing
- * else runs.
+ * confirmation. While portraits are being made and none is in hand, Keep
+ * says it keeps the card without one, in the quieter outline; from the first
+ * portrait on it is the primary again and ends the rest of the run. While
+ * Keep saves it reads "Keeping…" and nothing else runs.
  * Kept, the creator's session is emptied and the art travels into the
  * gallery (or the sheet) by the route's view transition.
  */
@@ -64,6 +65,9 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
   const keepRun = useCreator((s) => s.keepRun);
   const rewrite = useCreator((s) => s.rewrite);
   const discard = useCreator((s) => s.discard);
+  const without = useCreator(withoutPortraitYet);
+  // Whether the Keep under way was the quieter one, so its button holds its look while it saves.
+  const [quiet, setQuiet] = useState(false);
   // Which confirmation, kept apart from whether it is open so its words hold while it closes.
   const [confirm, setConfirm] = useState<"rewrite" | "discard">("discard");
   const [asking, setAsking] = useState(false);
@@ -76,8 +80,9 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
   const failure = keepRun?.status === "failed" ? keepRun.failure : null;
   const noun = kind === "scenario" ? "scenario" : "character";
 
-  const keep = (then: "gallery" | "sheet") =>
-    keepAndLeave(
+  const keep = (then: "gallery" | "sheet") => {
+    setQuiet(without);
+    return keepAndLeave(
       creatorStore,
       {
         settle: async (run) => {
@@ -104,15 +109,18 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
       // After a portrait failure the card is kept: editing it needs no second try.
       then === "sheet" && creatorStore.getState().keepRun?.saved === true,
     );
+  };
 
   const primary =
     keepRun?.status === "saving" || keepRun?.status === "kept"
       ? "Keeping…"
-      : failure?.step === "portrait"
-        ? "Try the portrait again"
-        : failure !== null
-          ? "Try again"
-          : `Keep ${noun}`;
+      : without
+        ? "Keep without portrait"
+        : failure?.step === "portrait"
+          ? "Try the portrait again"
+          : failure !== null
+            ? "Try again"
+            : `Keep ${noun}`;
 
   return (
     // The scroller's gutters above it, so the bar's frame keeps the content's edges. Its own
@@ -173,7 +181,7 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
           </MenuContent>
         </Menu>
         <Button
-          variant="primary"
+          variant={(saving ? quiet : without) ? "outline" : "primary"}
           aria-disabled={saving || undefined}
           className={cn("max-tablet:h-11 max-tablet:px-4", saving && "pointer-events-none")}
           onClick={() => {

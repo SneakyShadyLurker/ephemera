@@ -43,7 +43,7 @@ export const studio = (page: Page) => page.getByRole("dialog", { name: /^New art
 export const sheetNewArt = (page: Page) =>
   page.getByRole("form", { name: "Character sheet" }).getByRole("button", { name: "New art" });
 
-/** The studio's New art: the footer's primary before a batch, the quiet one beside the direction after. */
+/** The studio's New art, in its footer: the primary before a batch, beside Use as portrait after. */
 export const newArt = (page: Page) =>
   studio(page).getByRole("button", { name: "New art", exact: true });
 

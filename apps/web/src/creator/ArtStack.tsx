@@ -1,4 +1,4 @@
-import { CREATOR_LIMITS, imagePromptModelOf } from "@ephemera/core";
+import { CREATOR_ART, CREATOR_LIMITS, imagePromptModelOf } from "@ephemera/core";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -19,16 +19,18 @@ import { RegenerateIcon, StopIcon } from "@/components/icons";
 import { ModelSelect } from "@/components/model-select";
 import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button } from "@/components/ui/button";
+import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
 import { cn } from "@/lib/cn";
 import { isComposing } from "@/lib/keys.ts";
 import { charLimit } from "@/lib/text";
 import { useModelOptions } from "../api.ts";
 import { LEAF_EDGE, PORTRAIT_TRANSITION } from "../portraits/Portrait.tsx";
 import { PortraitViewer } from "../portraits/PortraitViewer.tsx";
+import { REASONING_LABELS } from "../presets/labels.ts";
 import { useSetting } from "../settings/settings.ts";
 import { COMPACT_LABEL, REQUEST_FIELD } from "../sheet/fields.ts";
 import { ArtCanvas } from "./ArtCanvas.tsx";
-import { ART_TRANSITION, batchKey } from "./art.ts";
+import { ART_TRANSITION, type DecodedBatch } from "./art.ts";
 import {
   shownBefore,
   useArtBatch,
@@ -36,30 +38,31 @@ import {
   useArtSession,
   useArtSessionHost,
 } from "./art-session.tsx";
-import type { ArtRun } from "./art-slice.ts";
+import { type ArtRun, arrivedOf, artInFlight } from "./art-slice.ts";
 import { CardFrame, FRAME_GLIDE, NameLeaf } from "./CardLayout.tsx";
 import { CompositionChoice } from "./CompositionChoice.tsx";
 import { stepOption } from "./choice.ts";
 import { LookChoice } from "./LookChoice.tsx";
+import { SummaryValue, WorkflowSummary } from "./OptionsSummary.tsx";
 import { artFailureReason, artProgress, artSkippedReason } from "./progress.ts";
 import { WorkflowSelect } from "./WorkflowSelect.tsx";
 
 /*
  * The art of one session, in regions its host lays out (art-session.tsx):
- * the chosen portrait in the 2:3 frame, the four as a selectable group, the
- * owner's direction for the next batch with New art and the workflow, the
- * image prompt's model and its effort, and the run's status. `ArtStack` is
+ * the chosen portrait in the 2:3 frame, the four as a selectable group whose
+ * places are held while they arrive, the owner's direction for the next batch
+ * with New art, its choices, and the run's status. `ArtStack` is
  * the showcase's layout of them; without art, a compact typographic
  * presence. The reveal is the one orchestrated moment: the frame develops
  * from the glow (styles.css `develop-in`), the room leans toward the chosen
  * portrait's hue from 120 ms, and the alternates fade in together from
- * 300 ms (`alternates-in`). A batch revealed before arrives with a quick
+ * 300 ms (`alternates-in`), a later one as it arrives. A batch revealed before arrives with a quick
  * fade instead. Focus never moves when the art arrives.
  */
 
-/** Alternative text from the card. */
-const portraitLabel = (name: string, index: number, count: number) =>
-  `Portrait of ${name}, option ${index + 1} of ${count}`;
+/** Alternative text from the card; a portrait keeps its number while the others arrive. */
+const portraitLabel = (name: string, index: number) =>
+  `Portrait of ${name}, option ${index + 1} of ${CREATOR_ART.count}`;
 
 /** The technical reason behind "Portraits unavailable", on request. */
 function artReason(art: ArtRun | null, unreadable: boolean): string {
@@ -72,9 +75,19 @@ function artReason(art: ArtRun | null, unreadable: boolean): string {
 /** A batch shown before arrives at once, with a quick fade. */
 const QUICK_FADE = "fade-quick";
 
-/** The four as one group: arrow keys move the choice, and the choice morphs into the frame. */
+/** The places of the four, whichever hold a portrait. */
+const PLACES = Array.from({ length: CREATOR_ART.count }, (_, index) => index);
+
+/**
+ * The four as one group: arrow keys move the choice, and the choice morphs
+ * into the frame. A portrait still on its way holds its place with a quiet
+ * empty leaf, so none moves as another arrives; one that never came leaves
+ * its place blank. The group stays the same element across batches.
+ */
 function Alternates({
-  bitmaps,
+  places,
+  held,
+  batch,
   name,
   selected,
   locked,
@@ -82,7 +95,10 @@ function Alternates({
   onChoose,
   className,
 }: {
-  bitmaps: ImageBitmap[];
+  places: DecodedBatch["places"];
+  /** Portraits are on their way to the places without one. */
+  held: boolean;
+  batch: number;
   name: string;
   selected: number;
   locked: boolean;
@@ -91,62 +107,87 @@ function Alternates({
   className?: string | undefined;
 }) {
   const group = useRef<HTMLDivElement>(null);
-  const option = (index: number) =>
-    group.current?.querySelector<HTMLElement>(`[data-option="${index}"]`) ?? null;
+  const ready = PLACES.filter((index) => places[index]?.status === "ready");
+  // The choice's own decode can still be under way: the group's stop is then its first portrait.
+  const stop = ready.includes(selected) ? selected : (ready[0] ?? 0);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const next = stepOption(event.key, selected, bitmaps.length);
+    const step = stepOption(event.key, ready.indexOf(stop), ready.length);
+    const next = step === undefined ? undefined : ready[step];
     if (next === undefined || locked) return;
     event.preventDefault();
-    const target = option(next);
-    if (target === null) return;
+    const target = group.current?.querySelector<HTMLElement>(`[data-option="${next}"]`);
+    if (!target) return;
     onChoose(next, target);
     target.focus();
   };
   return (
     <div
       ref={group}
-      role="radiogroup"
-      aria-label="Portraits"
-      aria-disabled={locked || undefined}
-      onKeyDown={onKeyDown}
-      className={cn(
-        revealed ? QUICK_FADE : "alternates-in",
-        "grid w-full grid-cols-4 gap-2",
-        className,
-      )}
+      {...(ready.length > 0 && {
+        role: "radiogroup",
+        "aria-label": "Portraits",
+        "aria-disabled": locked || undefined,
+        onKeyDown,
+      })}
+      className={cn("grid w-full grid-cols-4 gap-2", className)}
     >
-      {bitmaps.map((bitmap, index) => (
-        // biome-ignore lint/a11y/useSemanticElements: the choice changes inside a view transition set up first, which a native radio's own checking would run ahead of.
-        <button
-          // biome-ignore lint/suspicious/noArrayIndexKey: a batch's four are fixed; a new batch remounts the group.
-          key={index}
-          type="button"
-          role="radio"
-          data-option={index}
-          aria-checked={index === selected}
-          aria-label={portraitLabel(name, index, bitmaps.length)}
-          tabIndex={index === selected ? 0 : -1}
-          disabled={locked}
-          onClick={(event) => onChoose(index, event.currentTarget)}
-          className={cn(
-            "press relative aspect-[2/3] overflow-hidden rounded-xs hover:brightness-[1.04] disabled:cursor-default",
-            LEAF_EDGE,
-            GLIDE,
-            index === selected && "shadow-[0_0_0_2px_var(--canvas),0_0_0_4px_var(--dusk)]",
-          )}
-        >
-          <ArtCanvas bitmap={bitmap} />
-        </button>
-      ))}
+      {PLACES.map((index) => {
+        const place = places[index] ?? null;
+        const waiting = place === null ? held : place.status === "decoding";
+        return (
+          <div
+            key={index}
+            data-place={place?.status === "ready" ? undefined : waiting ? "held" : "blank"}
+            className={cn(
+              "relative aspect-[2/3] rounded-xs",
+              // Kept under a portrait while it fades in.
+              (waiting || place?.status === "ready") && "bg-surface",
+              waiting && cn(LEAF_EDGE, QUICK_FADE),
+            )}
+          >
+            {place?.status === "ready" && (
+              // biome-ignore lint/a11y/useSemanticElements: the choice changes inside a view transition set up first, which a native radio's own checking would run ahead of.
+              <button
+                // A new batch's portrait arrives; it never swaps under the old one's button.
+                key={batch}
+                type="button"
+                role="radio"
+                data-option={index}
+                aria-checked={index === selected}
+                aria-label={portraitLabel(name, index)}
+                tabIndex={index === stop ? 0 : -1}
+                disabled={locked}
+                onClick={(event) => onChoose(index, event.currentTarget)}
+                className={cn(
+                  "absolute inset-0 rounded-[inherit] disabled:cursor-default",
+                  revealed ? QUICK_FADE : "alternates-in",
+                )}
+              >
+                <span
+                  className={cn(
+                    "press relative block size-full overflow-hidden rounded-[inherit] hover:brightness-[1.04]",
+                    LEAF_EDGE,
+                    GLIDE,
+                    index === selected && "shadow-[0_0_0_2px_var(--canvas),0_0_0_4px_var(--dusk)]",
+                  )}
+                >
+                  <ArtCanvas bitmap={place.bitmap} />
+                </span>
+              </button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
 /**
  * New art: another batch from ComfyUI, the current one and its choice kept
- * until it is whole. Quiet beside the direction; primary as the studio's
- * footer action. `disabled`: the host withholds it beyond the session's own
- * idle (no model, say).
+ * until its first portrait. Quiet under the showcase's direction; in the
+ * studio's footer the primary until a batch is on show, then outlined.
+ * `disabled`: the host withholds it beyond the session's own idle (no model,
+ * say).
  */
 export function NewArt({
   variant = "quiet",
@@ -154,7 +195,7 @@ export function NewArt({
   className,
   ref,
 }: {
-  variant?: "quiet" | "primary";
+  variant?: "quiet" | "outline" | "primary";
   disabled?: boolean;
   className?: string | undefined;
   ref?: Ref<HTMLButtonElement> | undefined;
@@ -181,22 +222,22 @@ export function NewArt({
 }
 
 /**
- * The direction's face: one control-high line at rest, about four as it
- * grows, then it scrolls. A long unbroken run wraps rather than widening the
- * column, which `field-sizing` would otherwise follow.
+ * The direction's face: three lines at rest, room for a sentence or two,
+ * about eight as it grows, then it scrolls. A long unbroken run wraps rather
+ * than widening the column, which `field-sizing` would otherwise follow.
  */
 const DIRECTION_FIELD =
-  "min-h-8 max-h-[5.375rem] min-w-0 flex-1 rounded-md px-3 wrap-anywhere py-1.5 text-note leading-[1.125rem] touch:min-h-11 touch:py-2.5 touch:text-lead disabled:opacity-60";
+  "min-h-[4.375rem] max-h-[10rem] min-w-0 rounded-md px-3 wrap-anywhere py-1.5 text-note leading-[1.125rem] touch:min-h-[5.875rem] touch:py-2.5 touch:text-lead touch:leading-6 disabled:opacity-60";
 
 /**
  * The owner's direction for the next batch, a short steer the image prompt
  * follows before the card's notes and inside its fixed form, with the action
- * that paints it (`children`) on the same line, so it costs the column no
- * height. A creation draft, held in the session's memory and dropped with it.
- * Enter paints with it when `paint` is given (the action could be pressed);
- * Shift+Enter breaks the line. What is left shows near the limit. `labelled`:
- * a visible "Direction" label, as a row of the choices' label column
- * (`CHOICE_ROW`), so it goes inside their group.
+ * that paints it (`children`) under its end. A creation draft, held in the
+ * session's memory and dropped with it. Enter paints with it when `paint` is
+ * given (the action could be pressed); Shift+Enter breaks the line. What is
+ * left shows near the limit. `labelled`: a visible "Direction" label, as a
+ * row of the choices' label column (`CHOICE_ROW`), so it goes inside their
+ * group.
  */
 function ArtDirection({
   paint,
@@ -218,6 +259,7 @@ function ArtDirection({
   const fieldId = useId();
   if (!portraits) return null;
   const left = CREATOR_LIMITS.artDirectionLength - direction.length;
+  const near = left <= CREATOR_LIMITS.artDirectionLength / 5;
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const composing = isComposing(event);
     if (event.key !== "Enter" || event.shiftKey || composing) return;
@@ -226,31 +268,33 @@ function ArtDirection({
   };
   const field = (
     <>
-      <div className="flex items-end gap-2">
-        <textarea
-          id={fieldId}
-          data-lamp-field=""
-          value={direction}
-          onChange={(event) => setArtDirection(event.target.value)}
-          onKeyDown={onKeyDown}
-          rows={1}
-          disabled={disabled}
-          placeholder="Steer the next art"
-          {...charLimit(CREATOR_LIMITS.artDirectionLength, direction)}
-          autoComplete="off"
-          translate="no"
-          aria-label="Direction for the next art"
-          aria-describedby={hintId}
-          className={cn(REQUEST_FIELD, DIRECTION_FIELD)}
-        />
-        {children}
-      </div>
+      <textarea
+        id={fieldId}
+        data-lamp-field=""
+        value={direction}
+        onChange={(event) => setArtDirection(event.target.value)}
+        onKeyDown={onKeyDown}
+        rows={3}
+        disabled={disabled}
+        placeholder="Steer the next art"
+        {...charLimit(CREATOR_LIMITS.artDirectionLength, direction)}
+        autoComplete="off"
+        translate="no"
+        aria-label="Direction for the next art"
+        aria-describedby={hintId}
+        className={cn(REQUEST_FIELD, DIRECTION_FIELD)}
+      />
       <p id={hintId} className="sr-only">
         A place, light, outfit, framing, style or mood, followed before the card and the art rules.
         Enter paints new art; Shift and Enter start a new line.
       </p>
-      {left <= CREATOR_LIMITS.artDirectionLength / 5 && (
-        <p className="text-meta text-reed tabular-nums change-arrive">{left} characters left</p>
+      {(near || children) && (
+        <div className="flex items-center justify-between gap-2">
+          {near && (
+            <p className="text-meta text-reed tabular-nums change-arrive">{left} characters left</p>
+          )}
+          {children && <div className="ml-auto">{children}</div>}
+        </div>
       )}
     </>
   );
@@ -265,13 +309,17 @@ function ArtDirection({
   );
 }
 
+/** The choices' rows: the labels beside their controls where the column has room for both. */
+const CHOICE_GRID =
+  "grid min-w-0 gap-y-2.5 @3xs:grid-cols-[5.25rem_minmax(0,1fr)] @3xs:gap-x-4 @3xs:gap-y-2";
+
 /** A compact trigger in the art column, filling its cell. */
 const CHOICE = "h-8 text-note tablet:w-full touch:h-11";
 
 /**
  * One labelled row of the choices. Narrow columns (the tablet's) stack the
  * label over its control; wider ones set the labels beside them, the rows
- * sharing one label column. A host's own rows (`before`) take the same.
+ * sharing one label column. A host's own rows take the same.
  */
 export const CHOICE_ROW = "grid gap-y-1 @3xs:col-span-2 @3xs:grid-cols-subgrid @3xs:items-center";
 export const CHOICE_LABEL = COMPACT_LABEL;
@@ -294,24 +342,23 @@ function usePromptChoice() {
 }
 
 /**
- * Under New art, as one group: the workflow the next batch is painted with,
- * the model that writes its image prompt and that model's effort, so the art
- * changes without writing the card again. A batch already painting keeps
+ * The next batch's choices, as one group: Composition and Look, then the
+ * workflow it is painted with, the model that writes its image prompt and
+ * that model's effort, folded into Options, whose summary names them, so the
+ * art changes without writing the card again. A batch already painting keeps
  * what it started with; one waiting for sign-in takes the choices shown when
- * it resumes. `before` and `after`: the host's own rows, first and last in
- * the group; `narrow`: capped to the showcase's column; `disabled`: the host
- * holds the pickers (the studio while a run paints); `className`: how the
- * group arrives. Without any model to choose, it says so under the picker.
+ * it resumes. `before`: the host's own rows, first in the group; `narrow`:
+ * capped to the showcase's column; `disabled`: the host holds the pickers
+ * (the studio while a run paints); `className`: how the group arrives.
+ * Without any model to choose, it says so under Options, open or folded.
  */
 function ArtChoices({
   before,
-  after,
   narrow,
   disabled = false,
   className,
 }: {
   before?: ReactNode;
-  after?: ReactNode;
   narrow: boolean;
   disabled?: boolean;
   className?: string | undefined;
@@ -335,10 +382,7 @@ function ArtChoices({
   const choice = cn(CHOICE, !narrow && "max-w-none");
   return (
     <div className={cn("@container w-full", narrow && "max-w-72", className)}>
-      <fieldset
-        aria-label="Next art"
-        className="grid min-w-0 gap-y-2.5 @3xs:grid-cols-[auto_minmax(0,1fr)] @3xs:gap-x-4 @3xs:gap-y-2"
-      >
+      <fieldset aria-label="Next art" className={CHOICE_GRID}>
         {before}
         {kind === "subject" && (
           <div className={row}>
@@ -361,44 +405,58 @@ function ArtChoices({
             />
           </div>
         )}
-        <div className={row}>
-          <span id={workflowLabel} className={label}>
-            Workflow
-          </span>
-          <WorkflowSelect labelId={workflowLabel} disabled={disabled} className={choice} />
-        </div>
-        <div className={row}>
-          <span id={modelLabel} className={label}>
-            Prompt model
-          </span>
-          <ModelSelect
-            labelId={modelLabel}
-            options={options}
-            value={model}
-            onChange={setArtModel}
-            disabled={disabled}
-            className={choice}
-          />
-          {model === null && (
-            <p className="text-pretty text-note text-reed @3xs:col-start-2">
-              Choose a model to write the image prompt.
-            </p>
-          )}
-        </div>
-        <div className={row}>
-          <span id={reasoningLabel} className={label}>
-            Reasoning
-          </span>
-          <ReasoningSelect
-            labelId={reasoningLabel}
-            efforts={efforts}
-            effort={effort}
-            onChange={setArtReasoning}
-            disabled={disabled}
-            className={choice}
-          />
-        </div>
-        {after}
+        <details className="disclosure group/options min-w-0 @3xs:col-span-2">
+          <summary className={cn(SUMMARY_LINE, "w-full")}>
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1">
+              <span className="font-medium text-ink">Options</span>
+              <span className="contents group-open/options:hidden">
+                <WorkflowSummary />
+                <SummaryValue label="Prompt model" value={model ?? "None chosen"} />
+                <SummaryValue label="Reasoning" value={REASONING_LABELS[effort]} />
+              </span>
+            </span>
+            <DisclosureChevron className="ml-auto" />
+          </summary>
+          <div className={cn(CHOICE_GRID, "pt-2.5 pb-1")}>
+            <div className={row}>
+              <span id={workflowLabel} className={label}>
+                Workflow
+              </span>
+              <WorkflowSelect labelId={workflowLabel} disabled={disabled} className={choice} />
+            </div>
+            <div className={row}>
+              <span id={modelLabel} className={label}>
+                Prompt model
+              </span>
+              <ModelSelect
+                labelId={modelLabel}
+                options={options}
+                value={model}
+                onChange={setArtModel}
+                disabled={disabled}
+                className={choice}
+              />
+            </div>
+            <div className={row}>
+              <span id={reasoningLabel} className={label}>
+                Reasoning
+              </span>
+              <ReasoningSelect
+                labelId={reasoningLabel}
+                efforts={efforts}
+                effort={effort}
+                onChange={setArtReasoning}
+                disabled={disabled}
+                className={choice}
+              />
+            </div>
+          </div>
+        </details>
+        {model === null && (
+          <p className="text-pretty text-note text-reed @3xs:col-span-2">
+            Choose a model to write the image prompt.
+          </p>
+        )}
       </fieldset>
     </div>
   );
@@ -423,7 +481,7 @@ function useQuiet(heard: number | undefined, after: number | undefined): boolean
  */
 function StopArt() {
   const stopArt = useArtSession((state) => state.stopArt);
-  const { focusAfter } = useArtSessionHost();
+  const { focusAfter, locked } = useArtSessionHost();
   const button = useRef<HTMLButtonElement>(null);
   const handOff = useEffectEvent(() => focusAfter()?.focus());
   // On unmount only: a re-render while the run goes on leaves focus on Stop.
@@ -434,7 +492,15 @@ function StopArt() {
     };
   }, []);
   return (
-    <Button ref={button} variant="outline" className="w-full" onClick={stopArt}>
+    <Button
+      ref={button}
+      variant="outline"
+      // A save ends the run itself.
+      disabled={locked}
+      focusableWhenDisabled
+      className="w-full"
+      onClick={stopArt}
+    >
       <StopIcon size={16} />
       Stop
     </Button>
@@ -446,7 +512,8 @@ function StopArt() {
  * silence, and Stop. The stage and the word are each said politely once,
  * from live regions in place before their words arrive; the count is there
  * to read, never announced. `captioned`: the frame's caption shows the
- * stage, so here it is only said.
+ * stage, so here it is only said; its room stays, so Stop does not move when
+ * the first portrait takes the caption's place.
  */
 function ArtProgressNote({ art, captioned }: { art: ArtRun | null; captioned: boolean }) {
   const progress = artProgress(art);
@@ -459,7 +526,7 @@ function ArtProgressNote({ art, captioned }: { art: ArtRun | null; captioned: bo
       </p>
       {progress !== null && (
         <div className="grid w-full justify-items-start gap-3 text-note">
-          <div className={cn("grid content-start gap-0.5", !captioned && "min-h-[2lh]")}>
+          <div className="grid min-h-[2lh] content-start gap-0.5">
             {!captioned && (
               <p aria-hidden="true" className="text-pretty text-ink">
                 <span key={progress.label} className="change-arrive">
@@ -481,7 +548,7 @@ function ArtProgressNote({ art, captioned }: { art: ArtRun | null; captioned: bo
               )}
             </InlineStatus>
           </div>
-          {(art?.status === "running" || art?.status === "waiting") && <StopArt />}
+          <StopArt />
         </div>
       )}
     </>
@@ -489,15 +556,29 @@ function ArtProgressNote({ art, captioned }: { art: ArtRun | null; captioned: bo
 }
 
 /**
- * Under New art after it failed: the batch on show stays, and why it failed
- * is said at once. `retry`: "Try again" here, where no other New art waits.
+ * How a run ended that did not finish, beside the batch on show: how many
+ * of the four arrived, or that the portraits before it are kept, and why it
+ * failed. `retry`: "Try again" here, where no other New art waits.
  */
-function NewArtFailure({ art, retry }: { art: ArtRun | null; retry: boolean }) {
+function ArtEnding({ art, retry }: { art: ArtRun | null; retry: boolean }) {
   const requestArt = useArtSession((state) => state.requestArt);
+  const arrived = arrivedOf(art);
+  const count = `${arrived} of ${CREATOR_ART.count} portraits arrived`;
+  if (art?.status === "stopped" && arrived > 0) {
+    return (
+      <InlineStatus as="p" role="status">
+        Art stopped. {count}.
+      </InlineStatus>
+    );
+  }
   if (art?.status !== "failed" && art?.status !== "skipped") return null;
   return (
     <InlineStatus as="div" role="status" className="grid justify-items-start gap-1">
-      <p className="text-ember">New art failed. The current portraits are kept.</p>
+      <p className="text-ember">
+        {arrived > 0
+          ? `${count} before the art failed.`
+          : "New art failed. The current portraits are kept."}
+      </p>
       <Reason text={artReason(art, false)} />
       {retry && (
         <Button size="text" className="-ml-2" onClick={requestArt}>
@@ -532,31 +613,33 @@ export function useArtShowing(): ArtShowing {
   if (art?.status === "skipped" && art.reason === "off") return "off";
   if (art?.status === "stopped") return "stopped";
   // A new run after an unreadable batch develops like any other.
-  const inFlight = art?.status === "running" || art?.status === "waiting";
   const unavailable =
-    !inFlight && (unreadable || art?.status === "failed" || art?.status === "skipped");
+    !artInFlight(art) && (unreadable || art?.status === "failed" || art?.status === "skipped");
   return unavailable ? "unavailable" : "developing";
 }
 
 /**
  * The 2:3 frame for the art named `name`: the chosen portrait, opening
  * larger on a click or tap; without a batch, the name on its leaf with the
- * stage while portraits are on their way, `caption` otherwise. `phone`: about
- * 38dvh tall; elsewhere the column's width.
+ * stage while portraits are on their way, `caption` otherwise, or in its
+ * place `resting`, the art the character has now. `phone`: about 38dvh tall;
+ * elsewhere the column's width.
  */
 export function ArtFrame({
   name,
   phone,
   caption,
+  resting,
   className,
 }: {
   name: string;
   phone: boolean;
   caption?: string | undefined;
+  resting?: ReactNode;
   className?: string | undefined;
 }) {
   const art = useArtSession((state) => state.art);
-  const images = useArtSession((state) => state.images);
+  const number = useArtSession((state) => state.batch);
   const selected = useArtSession((state) => state.selected);
   const { leaving } = useArtSessionHost();
   const batch = useArtBatch();
@@ -566,7 +649,7 @@ export function ArtFrame({
   // A first batch can complete while the card's light is still closing, before this frame
   // mounts: the frame then starts busy and settles at once, so its light still closes on it.
   const [owed, setOwed] = useState(
-    () => art?.status === "complete" && images.length > 0 && !shownBefore(images),
+    () => art?.status === "complete" && showing === "batch" && !shownBefore(number),
   );
   useEffect(() => {
     if (owed) setOwed(false);
@@ -578,14 +661,15 @@ export function ArtFrame({
     return (
       <div className={cn("@container", phone ? FRAME.phone : FRAME.column, className)}>
         <CardFrame progress={progress?.line} busy={busy} settled={settled}>
-          <NameLeaf name={name} caption={progress?.label ?? caption} />
+          {resting ?? <NameLeaf name={name} caption={progress?.label ?? caption} />}
         </CardFrame>
       </div>
     );
   }
 
-  const bitmap = batch.status === "ready" ? batch.bitmaps[selected] : undefined;
-  const label = portraitLabel(name, selected, images.length);
+  const place = batch.places[selected];
+  const bitmap = place?.status === "ready" ? place.bitmap : undefined;
+  const label = portraitLabel(name, selected);
   return (
     <div className={cn(phone ? FRAME.phone : FRAME.column, className)}>
       <CardFrame progress={progress?.line} busy={busy} settled={settled}>
@@ -604,7 +688,7 @@ export function ArtFrame({
           >
             {bitmap !== undefined && (
               <ArtCanvas
-                key={batchKey(images)}
+                key={number}
                 bitmap={bitmap}
                 label={label}
                 className={batch.revealed ? QUICK_FADE : "develop-in"}
@@ -617,7 +701,10 @@ export function ArtFrame({
   );
 }
 
-/** The four of the batch on show for the art named `name`, as one Portraits radiogroup. */
+/**
+ * The four of the batch on show for the art named `name`, as one Portraits
+ * radiogroup, with places held for those on their way, from a first run's start.
+ */
 export function ArtAlternates({
   name,
   className,
@@ -625,13 +712,15 @@ export function ArtAlternates({
   name: string;
   className?: string | undefined;
 }) {
-  const images = useArtSession((state) => state.images);
+  const art = useArtSession((state) => state.art);
+  const number = useArtSession((state) => state.batch);
   const selected = useArtSession((state) => state.selected);
   const select = useArtSession((state) => state.select);
   const { locked } = useArtSessionHost();
   const batch = useArtBatch();
   const frameRef = useArtFrame();
-  if (batch.status !== "ready") return null;
+  const held = batch.arriving || (batch.status === "none" && artInFlight(art));
+  if (!held && (batch.status === "none" || batch.status === "failed")) return null;
 
   // The chosen alternate morphs into the frame: it carries the name into the
   // transition, the frame takes it in the new state. A new choice skips a
@@ -664,8 +753,9 @@ export function ArtAlternates({
 
   return (
     <Alternates
-      key={batchKey(images)}
-      bitmaps={batch.bitmaps}
+      places={batch.places}
+      held={held}
+      batch={number}
       name={name}
       selected={selected}
       locked={locked}
@@ -677,35 +767,26 @@ export function ArtAlternates({
 }
 
 /**
- * The owner's choices for the next batch: the direction, with New art at its
- * end when `newArt` is "inline", then the `Next art` group with the host's
- * rows (`before`) first. `width`: "narrow" caps the group, and a direction
- * without New art beside it, to the showcase's column. `directionLabel`
- * "visible" (the studio) labels the direction and sets it as the group's last
- * row. `disabled`: the pickers held by the host. `className`: how the
- * direction and the group arrive.
+ * The owner's choices for the next batch, where New art waits elsewhere: the
+ * direction first, then the `Next art` group with the host's rows (`before`)
+ * leading it. `width`: "narrow" caps both to the showcase's column.
+ * `directionLabel` "visible" (the studio) labels the direction and sets it
+ * as the group's first row. `disabled`: the pickers held by the host.
  */
 export function ArtControls({
   before,
-  newArt,
-  newArtRef,
   directionLabel,
   width,
   disabled = false,
-  className,
 }: {
   before?: ReactNode;
-  newArt: "inline" | "none";
-  newArtRef?: Ref<HTMLButtonElement> | undefined;
   directionLabel: "visible" | "hidden";
   width: "narrow" | "full";
   disabled?: boolean;
-  className?: string | undefined;
 }) {
   const requestArt = useArtSession((state) => state.requestArt);
   const { locked } = useArtSessionHost();
   const { idle } = useArtBatch();
-  const portraits = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
   const narrow = width === "narrow";
   const labelled = directionLabel === "visible";
   const direction = (
@@ -713,21 +794,21 @@ export function ArtControls({
       paint={idle ? requestArt : null}
       disabled={locked}
       labelled={labelled}
-      className={cn(narrow && newArt === "none" && "max-w-72", !labelled && className)}
-    >
-      {newArt === "inline" && <NewArt ref={newArtRef} />}
-    </ArtDirection>
+      className={narrow ? "max-w-72" : undefined}
+    />
   );
   return (
     <>
       {!labelled && direction}
-      {newArt === "inline" && !portraits && <NewArt ref={newArtRef} />}
       <ArtChoices
-        before={before}
-        after={labelled && direction}
+        before={
+          <>
+            {labelled && direction}
+            {before}
+          </>
+        }
         narrow={narrow}
         disabled={disabled}
-        className={className}
       />
     </>
   );
@@ -735,19 +816,22 @@ export function ArtControls({
 
 /**
  * The run's status: while portraits are on their way, the stage and Stop;
- * beside a batch, why New art failed; without one, portraits off, the
+ * beside a batch, how a run that did not finish ended; without one, portraits off, the
  * stopped and the unavailable lines with "Try the art again" (`again`).
  * `retry: false` leaves out "Try the art again" and "Try again" where the
  * host's own New art is the one retry (the studio's footer).
+ * `captioned`: the frame says the stage while no portrait is on show.
  * `children`: the host's own notice at its end (the studio's sign-in).
  */
 export function ArtStatus({
   again,
   retry = true,
+  captioned = true,
   children,
 }: {
   again?: Ref<HTMLButtonElement> | undefined;
   retry?: boolean;
+  captioned?: boolean;
   children?: ReactNode;
 }) {
   const art = useArtSession((state) => state.art);
@@ -759,8 +843,8 @@ export function ArtStatus({
   if (showing === "batch" || showing === "developing") {
     return (
       <>
-        <ArtProgressNote art={art} captioned={showing === "developing"} />
-        <NewArtFailure art={art} retry={retry} />
+        <ArtProgressNote art={art} captioned={captioned && showing === "developing"} />
+        <ArtEnding art={art} retry={retry} />
         {children}
       </>
     );
@@ -820,19 +904,16 @@ export function ArtStack({
   compactEmpty?: boolean;
 }) {
   const showing = useArtShowing();
-
-  // Still developing: the frame, its glow, its line and under it the progress note.
-  if (showing === "developing") {
-    return (
-      <div className="grid gap-4">
-        <ArtFrame name={name} phone={phone} caption="Developing the art" />
-        <ArtStatus />
-      </div>
-    );
-  }
+  const requestArt = useArtSession((state) => state.requestArt);
+  const opening = useArtSession(
+    (state) => state.art?.status === "running" && state.art.first === true,
+  );
+  const portraits = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
+  const { locked } = useArtSessionHost();
+  const { idle } = useArtBatch();
 
   // No batch on show: portraits off, stopped, or unavailable with "Try the art again".
-  if (showing !== "batch") {
+  if (showing !== "batch" && showing !== "developing") {
     return (
       <div
         className={cn(
@@ -857,49 +938,48 @@ export function ArtStack({
           <div className="grid justify-items-start gap-3">
             <ArtStatus again={again} />
             {/* Outside the status region, so a choice does not say the failure again. */}
-            <ArtControls newArt="none" directionLabel="hidden" width="narrow" />
+            <ArtControls directionLabel="hidden" width="narrow" />
           </div>
         )}
       </div>
     );
   }
 
-  const main = <ArtFrame name={name} phone={phone} />;
+  // One layout from a first run's start to its whole batch, so nothing moves and Stop keeps its
+  // focus as portraits arrive. The next batch's choices follow once the first run is over.
+  const choosing = showing === "batch" && !opening;
+  const main = <ArtFrame name={name} phone={phone} caption="Developing the art" />;
   const group = <ArtAlternates name={name} className={phone ? "grid-cols-2" : undefined} />;
-  const controls = (
+  const under = (
     <div className="grid w-full justify-items-start gap-2">
-      {/* Under the four, New art at the direction's end; it arrives with them. */}
-      <ArtControls
-        newArt="inline"
-        newArtRef={newArt}
-        directionLabel="hidden"
-        width="narrow"
-        className="alternates-in"
-      />
+      {/* Under the four, New art at the direction's end; the choices arrive with them. */}
+      {choosing && (
+        <ArtDirection paint={idle ? requestArt : null} disabled={locked} className="alternates-in">
+          <NewArt ref={newArt} />
+        </ArtDirection>
+      )}
+      {choosing && !portraits && <NewArt ref={newArt} />}
       <ArtStatus />
+      {choosing && <ArtChoices narrow className="alternates-in" />}
     </div>
   );
 
-  // Phones: the alternates beside the art, New art and its progress across
-  // the width under both, where the narrow column would crowd them. The art
-  // stays the first child, as while it developed, so its frame (and the
-  // rim closing on the first batch) is the same one.
+  // Phones: the alternates beside the art, the rest across the width under
+  // both, where the narrow column would crowd it.
   if (phone) {
     return (
       <div className="grid grid-cols-[auto_minmax(0,1fr)] items-end gap-4">
         {main}
         {group}
-        <div className="col-span-full">{controls}</div>
+        <div className="col-span-full">{under}</div>
       </div>
     );
   }
   return (
     <div className="grid w-full content-start gap-3 @card:max-w-[max(12rem,calc((100dvh-15rem-env(safe-area-inset-top))/1.875))]">
       {main}
-      <div className="grid content-end justify-items-start gap-2">
-        {group}
-        {controls}
-      </div>
+      {group}
+      {under}
     </div>
   );
 }

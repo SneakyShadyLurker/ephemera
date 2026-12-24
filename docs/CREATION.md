@@ -189,8 +189,11 @@ and in server memory for one request.
   and 24 MiB batch bounds. The browser holds PNG byte arrays directly.
   Decoding and output-node progress have their own phases; sampler steps
   come only from sampler nodes.
-  Single-picture jobs may deliver image frames before a later error; the
-  browser discards a partial batch and accepts exactly four 1024 x 1536
+  Single-picture jobs deliver each image frame as its picture is done, also
+  before a later error; the browser shows each one at once and keeps a
+  partial batch. A run is complete with four images and `done`; a repeated
+  index, or a stream that ends without `done` or short of four, is a failed
+  run. The server passes on exactly the count asked for, as 1024 x 1536
   PNGs,
   8-bit RGB or RGBA without interlacing, palette, transparency key, ICC
   profile or compressed text, with distinct indices, within per-image and
@@ -705,7 +708,9 @@ and in server memory for one request.
   native optional-controls disclosure once per mount, so query updates and
   viewport changes preserve the owner's toggle, and its summary uses
   resolved control labels. Without a portrait the showcase leads with the
-  card text and compact art status, while Keep names the card's kind. Card text renders
+  card text and compact art status, while Keep names the card's kind;
+  `withoutPortraitYet` turns it into Keep without portrait while a run is on
+  its way with nothing in hand. Card text renders
   as plain text or through the tightened renderer.
   A request an expired sign-in refused is sent once more after renewal.
   The brainstorm slice (`brainstorm-slice.ts`) holds the request, the list
@@ -723,20 +728,28 @@ and in server memory for one request.
   chosen PNG through the portrait pipeline. The card's fields and id come
   from one snapshot taken on the first Keep, so a retry never duplicates
   the card; the portrait is the one chosen when Keep or its retry is
-  pressed. Keep and saved-sheet art share the 60-second portrait upload
-  deadline (`portraits/limits.ts`). A session drop aborts Keep's upload and
-  rejects its late result; thrown saves become failures. When only the
-  portrait fails or times out, the card stays kept and the upload can be
-  retried alone. While Keep saves, leaving the screen waits for it: the
-  leave dialog says the card is being kept, and the way out opens once it
-  is.
+  pressed. Keep aborts a run still on its way, so nothing arrives under the
+  save; the run reads as stopped only if the save fails. Keep and saved-sheet
+  art share the 60-second portrait upload deadline (`portraits/limits.ts`). A
+  session drop aborts Keep's upload and rejects its late result; thrown saves
+  become failures. When only the portrait fails or times out, the card stays
+  kept and the upload can be retried alone. While Keep saves, leaving the
+  screen waits for it: the leave dialog says the card is being kept, and the
+  way out opens once it is.
 - **Shared art session** (`apps/web/src/creator/art-slice.ts`,
   `art-session.tsx`): the art run (status check, effort, request, the
-  all-or-nothing batch, the choice, Stop, sign-in renewal) is one Zustand
+  batch, the choice, Stop, sign-in renewal) is one Zustand
   slice that each host composes with what it paints from: the creator from
   its complete card, the sheet from the saved card. Its regions (frame,
   alternates, controls, status) read the host's store through a context, so
-  the showcase and the sheet's studio share one implementation. The
+  the showcase and the sheet's studio share one implementation. `images`
+  has a place per index, null until its image arrives, so arrival order
+  moves nothing; a run's first image replaces the array under a new `batch`
+  number and is `selected`, and `arrived` on the run counts its images.
+  `decodeBatch` (`art.ts`) decodes each image once as it arrives and owns
+  the batch's bitmaps: they close together when the batch is replaced, on
+  unmount or on an epoch change, once no canvas draws them, and a late
+  decode closes at once. The
   provider and its regions are keyed by the store's epoch, so a drop
   (Clear, `pagehide`) remounts them and no component state or ref keeps a
   decoded batch, a candidate or the hue lean of the session left.
@@ -777,9 +790,10 @@ and in server memory for one request.
   description and the opening's Location, or up to three opening sentences
   within 1,500 characters when Location is absent. Use as portrait wraps
   the chosen bytes in a `File`, uploads it under the shared 60-second portrait
-  deadline and refreshes the sheet's portrait caches. Leaving
-  the sheet, `pagehide` and a successful Use clear it, and a clear closes
-  the studio; Close stops a run and keeps the batch.
+  deadline and refreshes the sheet's portrait caches. It stops a run still
+  on its way first; the upload's failure leaves the candidates that arrived.
+  Leaving the sheet, `pagehide` and a successful Use clear it, and a clear
+  closes the studio; Close stops a run and keeps what arrived.
 - **`POST /api/creator/card/from-image`**: an integration client submits
   one image for a card of the requested kind; the web app does not call
   this route. Multipart: the

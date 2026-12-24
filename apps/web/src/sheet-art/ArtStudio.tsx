@@ -26,7 +26,7 @@ import {
   useArtBatch,
   useArtSession,
 } from "../creator/art-session.tsx";
-import { FullPortrait, Leaf } from "../portraits/Portrait.tsx";
+import { FullPortrait, Leaf, Portrait } from "../portraits/Portrait.tsx";
 import { PortraitViewer } from "../portraits/PortraitViewer.tsx";
 import { portraitDefault } from "../rework/portrait-switch.ts";
 import { useSetting } from "../settings/settings.ts";
@@ -41,10 +41,10 @@ import type { UseRun } from "./store.ts";
  * New art for a saved character: the showcase's art regions (ArtStack.tsx)
  * in a studio over the sheet, a dialog on tablet and desktop and the bottom
  * drawer on phones. A fixed header and footer around one scrolling body:
- * the art (the 2:3 frame and the four), the choices for the next batch with
- * Kind and Match first and the direction last, and the run's status. The
- * footer's primary action is what happens next: New art until a batch is on
- * show, then Use as portrait. Close stops a run in flight and keeps the
+ * the art (the 2:3 frame, holding the current portrait until a candidate
+ * arrives, and the four), the direction and the choices for the next batch,
+ * and the run's status. The footer's primary action is what happens next:
+ * New art until a batch is on show, then Use as portrait beside it. Close stops a run in flight and keeps the
  * candidates until the sheet is left.
  */
 
@@ -144,42 +144,57 @@ function MatchSwitch({
 }
 
 /**
- * The footer's primary action, what happens next: New art until a batch is
- * on show, then Use as portrait ("Retry save" after a failed save, "Saving
- * portrait…" while it saves). Disabled while a run paints or the sheet holds
- * the portrait, it keeps focus, so a keyboard never drops to the page.
+ * The footer's actions, what happens next as the primary: New art until a
+ * batch is on show, then Use as portrait beside it ("Retry save" after a
+ * failed save, "Saving portrait…" while it saves), from the first portrait
+ * of a run on, whose rest it ends. New art stays the same button throughout.
+ * Disabled while a run paints or the sheet holds the portrait, either keeps
+ * focus, so a keyboard never drops to the page.
  */
-export function StudioPrimary({
+export function StudioActions({
   useRun,
   noModel,
   onUse,
   className,
-  ref,
+  newArtRef,
+  usePortraitRef,
 }: {
   useRun: UseRun | null;
   /** No model to write the image prompt: New art cannot run. */
   noModel: boolean;
   onUse: () => void;
   className?: string | undefined;
-  ref?: Ref<HTMLButtonElement> | undefined;
+  newArtRef?: Ref<HTMLButtonElement> | undefined;
+  usePortraitRef?: Ref<HTMLButtonElement> | undefined;
 }) {
-  const showing = useArtShowing();
+  const batch = useArtShowing() === "batch";
   const { usable } = useArtBatch();
-  if (showing !== "batch") {
-    return <NewArt ref={ref} variant="primary" disabled={noModel} className={className} />;
-  }
   const saving = useRun?.status === "saving";
   return (
-    <Button
-      ref={ref}
-      variant="primary"
-      disabled={saving || useRun?.status === "waiting" || !usable}
-      focusableWhenDisabled
-      className={className}
-      onClick={onUse}
-    >
-      {saving ? "Saving portrait…" : useRun?.status === "failed" ? "Retry save" : "Use as portrait"}
-    </Button>
+    <>
+      <NewArt
+        ref={newArtRef}
+        variant={batch ? "outline" : "primary"}
+        disabled={noModel}
+        className={className}
+      />
+      {batch && (
+        <Button
+          ref={usePortraitRef}
+          variant="primary"
+          disabled={saving || useRun?.status === "waiting" || !usable}
+          focusableWhenDisabled
+          className={className}
+          onClick={onUse}
+        >
+          {saving
+            ? "Saving portrait…"
+            : useRun?.status === "failed"
+              ? "Retry save"
+              : "Use as portrait"}
+        </Button>
+      )}
+    </>
   );
 }
 
@@ -240,10 +255,12 @@ function PortraitsOff() {
 }
 
 /**
- * The studio's body: the art, then Kind, Match, the choices and the
- * direction, then the status. Tablet and desktop set the art in its own
- * column, sized by the window's height so the frame and the four always fit;
- * phones set the frame beside the four in a 2x2 grid over the rest.
+ * The studio's body: the art, then the direction, Kind, Match and the other
+ * choices, and the status. Tablet and desktop set the art in its own column,
+ * sized by the window's height so the frame and the four always fit; phones
+ * set the frame beside the four in a 2x2 grid over the rest, with the status
+ * under them, so the stage stays with the art. Until a candidate is on show
+ * the frame keeps the current portrait, when there is one.
  */
 function StudioBody({
   characterId,
@@ -260,17 +277,26 @@ function StudioBody({
   disabled: boolean;
 }) {
   const portraits = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
-  const showing = useArtShowing();
   const useRun = useSheetArt((state) => state.useRun);
+  // Nothing to say on phones between the art and the form: the status takes no room there.
+  const still = useSheetArt(
+    (state) => state.useRun === null && (state.art === null || state.art.status === "complete"),
+  );
+  const resting = portrait !== null && (
+    <div role="img" aria-label={`Current portrait of ${name}`} className="absolute inset-0">
+      <Portrait id={characterId} name={name} version={portrait} lazy={false} />
+    </div>
+  );
+  const frame = { name, resting: resting || undefined };
 
   const art = phone ? (
     <div className="grid grid-cols-[auto_minmax(0,1fr)] items-end gap-4">
-      <ArtFrame name={name} phone className="h-[min(34dvh,16rem)]" />
+      <ArtFrame {...frame} phone className="h-[min(34dvh,16rem)]" />
       <ArtAlternates name={name} className="grid-cols-2" />
     </div>
   ) : (
     <div className="grid w-[min(12rem,max(9rem,calc((100dvh-13rem)/1.875)))] content-start gap-3 desktop:w-[min(18rem,max(10rem,calc((100dvh-13rem)/1.875)))]">
-      <ArtFrame name={name} phone={false} />
+      <ArtFrame {...frame} phone={false} />
       <ArtAlternates name={name} />
     </div>
   );
@@ -278,13 +304,12 @@ function StudioBody({
     <div className="grid content-start justify-items-start gap-3">
       {portraits ? (
         // The footer's New art is the one retry.
-        <ArtStatus retry={false}>
+        <ArtStatus retry={false} captioned={portrait === null}>
           <UseStatus useRun={useRun} />
         </ArtStatus>
       ) : (
         <PortraitsOff />
       )}
-      <StudioSignIn />
     </div>
   );
   const rest = (
@@ -302,13 +327,13 @@ function StudioBody({
               />
             </>
           }
-          newArt={showing === "batch" ? "inline" : "none"}
           directionLabel="visible"
           width="full"
           disabled={disabled}
         />
       )}
-      {status}
+      {!phone && status}
+      <StudioSignIn />
     </div>
   );
   return (
@@ -318,7 +343,14 @@ function StudioBody({
         phone ? "content-start gap-6" : "grid-cols-[auto_minmax(0,1fr)] gap-10 desktop:gap-14",
       )}
     >
-      {art}
+      {phone ? (
+        <div>
+          {art}
+          <div className={cn(!(portraits && still) && "pt-6")}>{status}</div>
+        </div>
+      ) : (
+        art
+      )}
       {rest}
     </div>
   );
@@ -359,7 +391,8 @@ export function ArtStudio({
   );
   const portraits = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
   const popupRef = useRef<HTMLDivElement>(null);
-  const primaryRef = useRef<HTMLButtonElement>(null);
+  const newArtRef = useRef<HTMLButtonElement>(null);
+  const usePortraitRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const saving = useRun?.status === "saving";
   const title = `New art for ${name}`;
@@ -371,7 +404,7 @@ export function ArtStudio({
     locked: held,
     leaving: false,
     copy: SHEET_ART_COPY,
-    focusAfter: () => primaryRef.current,
+    focusAfter: () => usePortraitRef.current ?? newArtRef.current,
   };
 
   // Escape, the scrim, a swipe and Close ask here; a save answers first.
@@ -386,15 +419,17 @@ export function ArtStudio({
   // A saved Use closes the studio through the binding's portrait callback (NewArtButton).
   const use = () => void sheetArtStore.getState().use();
   // The chosen candidate when the four are in place; a reopened batch may still decode, so
-  // then the footer's action, which keeps the body scrolled to Kind and Match.
+  // then the footer's action, which keeps the body scrolled to its start.
   const initialFocus = () =>
     popupRef.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
-    primaryRef.current ??
+    usePortraitRef.current ??
+    newArtRef.current ??
     closeRef.current;
 
-  const primary = portraits && (
-    <StudioPrimary
-      ref={primaryRef}
+  const actions = portraits && (
+    <StudioActions
+      newArtRef={newArtRef}
+      usePortraitRef={usePortraitRef}
       useRun={useRun}
       noModel={imagePromptModelOf(artModel, setting, saved) === null}
       onUse={use}
@@ -430,7 +465,7 @@ export function ArtStudio({
       finalFocus={trigger}
       data-writing={writing}
       className="tablet:[--dialog-width:44rem] desktop:[--dialog-width:58rem]"
-      footer={primary && <div className="flex justify-end">{primary}</div>}
+      footer={actions && <div className="flex justify-end gap-2">{actions}</div>}
     >
       {body}
     </ResponsiveEditor>

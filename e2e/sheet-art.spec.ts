@@ -5,6 +5,7 @@ import {
   ART_TIMEOUT,
   expectBatch,
   listCharacters,
+  openArtOptions,
   portraits,
   recordArt,
 } from "./support/creator.ts";
@@ -151,6 +152,7 @@ test("Match current portrait sends the stored portrait to a model that reads ima
   await expect(newArt(page)).toBeEnabled({ timeout: ART_TIMEOUT });
 
   // A model that reads text only cannot match.
+  await openArtOptions(studio(page));
   await choose(page, "Prompt model", "mock-textonly");
   await expect(match).toBeDisabled();
   await expect(match).not.toBeChecked();
@@ -424,7 +426,7 @@ test("the studio is worked with the keyboard: Tab order, arrows, Enter in Direct
 
   // One stop per control, in the order the body reads, then the footer.
   const stops: string[] = [];
-  for (let step = 0; step < 12; step++) {
+  for (let step = 0; step < 10; step++) {
     stops.push(
       await page.evaluate(() => {
         const active = document.activeElement;
@@ -441,15 +443,13 @@ test("the studio is worked with the keyboard: Tab order, arrows, Enter in Direct
   }
   expect(stops).toEqual([
     `Portrait of ${name}, option 1 of 4`,
+    "Direction for the next art",
     "Subject",
     "Match current portrait",
     `Current portrait of ${name}: show larger`,
     "Regular",
     "Look",
-    "Workflow",
-    "Prompt model",
-    "Reasoning",
-    "Direction for the next art",
+    "Options· Workflow MiniMax H3 Image· Prompt model mock-fast· Reasoning Model default",
     "New art",
     "Use as portrait",
   ]);
@@ -486,6 +486,36 @@ test("the studio is worked with the keyboard: Tab order, arrows, Enter in Direct
   await page.keyboard.press("Escape");
   await expect(studio(page)).toHaveCount(0);
   await scope.expectClean();
+});
+
+test("the frame holds the current portrait until a candidate arrives, and Use takes one before the rest", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  const scope = await comfy({ stall: true, after: 1, distinct: true });
+  const base = keptBase();
+  const id = await createArtCharacter(request, base, { portrait: "plain" });
+  const before = await storedPortrait(request, id);
+  await openStudio(page, id);
+  const current = studio(page).getByRole("img", { name: `Current portrait of ${artName(base)}` });
+  await expect(current).toBeVisible();
+  await newArt(page).click();
+  const radios = portraits(page).getByRole("radio");
+  await expect(radios).toHaveCount(1, { timeout: ART_TIMEOUT });
+  await expect(current).toHaveCount(0);
+  await expect(studio(page).locator('[data-place="held"]')).toHaveCount(3);
+  await expect(studio(page).getByRole("button", { name: "Stop" })).toBeVisible();
+  // New art waits for the run in the same place, holding the focus that pressed it.
+  await expect(newArt(page)).toBeDisabled();
+  await expect(newArt(page)).toBeFocused();
+  await expect.poll(async () => (await scope.state()).running).toBe(true);
+
+  await useAsPortrait(page);
+  expect((await storedPortrait(request, id)).version).not.toBe(before.version);
+  // The rest of the run ended with it.
+  await scope.expectClean();
+  expect(await scope.state()).toMatchObject({ prompts: 2, interrupted: 1 });
 });
 
 test.describe("on a short touch phone", () => {

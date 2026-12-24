@@ -2,7 +2,7 @@ import { CREATOR_ART, DEFAULT_SETTINGS } from "@ephemera/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { createStore } from "zustand/vanilla";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import { modelsQuery } from "../api.ts";
 import type { DecodedBatch } from "../creator/art.ts";
 import { ArtSessionProvider } from "../creator/art-session.tsx";
@@ -13,23 +13,26 @@ import {
   createArtSlice,
 } from "../creator/art-slice.ts";
 import { settingsQuery } from "../settings/settings.ts";
-import { StudioPrimary } from "./ArtStudio.tsx";
+import { StudioActions } from "./ArtStudio.tsx";
 import type { UseRun } from "./store.ts";
 
 // A batch is decoded at once here: the bitmaps arrive in effects, which a static render runs none of.
 vi.mock("../creator/art.ts", async (original) => {
   const actual = await original<typeof import("../creator/art.ts")>();
-  const bitmap: ImageBitmap = { width: 2, height: 3, close: () => {} };
+  const READY = {
+    status: "ready" as const,
+    bitmap: { width: 2, height: 3, close: () => {} } satisfies ImageBitmap,
+    pixels: new Uint8ClampedArray(4),
+  };
   return {
     ...actual,
-    useDecodedBatch: (_store: unknown, images: unknown[]): DecodedBatch =>
-      images.length === 0
-        ? { status: "none" }
-        : {
-            status: "ready",
-            bitmaps: images.map(() => bitmap),
-            pixels: images.map(() => new Uint8ClampedArray(4)),
-          },
+    useDecodedBatch: (store: StoreApi<ArtSliceState>): DecodedBatch => {
+      const { images } = store.getState();
+      return {
+        status: images.length === 0 ? "none" : "ready",
+        places: images.map((image) => (image === null ? null : READY)),
+      };
+    },
   };
 });
 // The tab's own session (its page listeners) stays out; the footer reads the store it is given.
@@ -38,13 +41,15 @@ vi.mock("../creator/session.ts", () => ({}));
 vi.mock("@/app/theme.tsx", () => ({ useScheme: () => "light" }));
 vi.mock("@/app/reduced-motion.ts", () => ({ useReducedMotion: () => false }));
 
-/** An art session holding `art` and `count` candidates. */
+/** An art session holding `art` and the first `count` of four candidates. */
 function session(art: ArtRun | null, count = 0) {
   return createStore<ArtSliceState>()((set, get) => ({
     epoch: 0,
     ...ART_EMPTY,
     art,
-    images: Array.from({ length: count }, () => new Uint8Array(new ArrayBuffer(8))),
+    images: Array.from({ length: count === 0 ? 0 : CREATOR_ART.count }, (_, index) =>
+      index < count ? new Uint8Array(new ArrayBuffer(8)) : null,
+    ),
     ...createArtSlice(set, get, {
       streamArt: async () => {
         throw new Error("Nothing is painted here");
@@ -57,8 +62,8 @@ function session(art: ArtRun | null, count = 0) {
   }));
 }
 
-/** The studio's footer action over `store`; `held`: a rework or a save holds the portrait. */
-function primary(
+/** The studio's footer actions over `store`; `held`: a rework or a save holds the portrait. */
+function footer(
   store: ReturnType<typeof session>,
   {
     useRun = null,
@@ -85,13 +90,17 @@ function primary(
           focusAfter: () => null,
         }}
       >
-        <StudioPrimary useRun={useRun} noModel={noModel} onUse={() => {}} />
+        <StudioActions useRun={useRun} noModel={noModel} onUse={() => {}} />
       </ArtSessionProvider>
     </QueryClientProvider>,
   );
-  // The one button, without the provider's status line.
-  const button = out.match(/<button[^>]*>.*?<\/button>/)?.[0] ?? "";
-  return { button, disabled: button.includes('aria-disabled="true"') };
+  // The buttons, without the provider's status line: New art, then Use once a batch is on show.
+  const buttons = (out.match(/<button[^>]*>.*?<\/button>/g) ?? []).map((html) => ({
+    text: html.replace(/<[^>]*>/g, ""),
+    primary: html.includes("bg-dusk"),
+    disabled: html.includes('aria-disabled="true"'),
+  }));
+  return { newArt: buttons[0], use: buttons[1] };
 }
 
 const RUNNING: ArtRun = {
@@ -103,49 +112,47 @@ const RUNNING: ArtRun = {
   heard: 0,
 };
 
-describe("the studio's primary action", () => {
-  it("is New art until a batch is on show", () => {
-    const { button, disabled } = primary(session(null));
-    expect(button).toContain("New art");
-    expect(button).toContain("bg-dusk");
-    expect(disabled).toBe(false);
+describe("the studio's actions", () => {
+  it("lead with New art until a portrait is on show", () => {
+    const { newArt, use } = footer(session(null));
+    expect(newArt).toEqual({ text: "New art", primary: true, disabled: false });
+    expect(use).toBeUndefined();
   });
 
-  it("waits without a model to write the image prompt", () => {
-    const { button, disabled } = primary(session(null), { noModel: true });
-    expect(button).toContain("New art");
-    expect(disabled).toBe(true);
+  it("wait without a model to write the image prompt", () => {
+    expect(footer(session(null), { noModel: true }).newArt?.disabled).toBe(true);
+    const batch = footer(session({ status: "complete" }, 4), { noModel: true });
+    expect(batch.newArt?.disabled).toBe(true);
+    expect(batch.use?.disabled).toBe(false);
   });
 
-  it("hands over to Use as portrait once a batch is on show", () => {
-    const { button, disabled } = primary(session({ status: "complete" }, CREATOR_ART.count));
-    expect(button).toContain("Use as portrait");
-    expect(button).not.toContain("New art");
-    expect(disabled).toBe(false);
+  it("lead with Use as portrait once a batch is on show, New art beside it", () => {
+    const { newArt, use } = footer(session({ status: "complete" }, CREATOR_ART.count));
+    expect(newArt).toEqual({ text: "New art", primary: false, disabled: false });
+    expect(use).toEqual({ text: "Use as portrait", primary: true, disabled: false });
   });
 
-  it("keeps Use as portrait, disabled, while the next batch paints", () => {
-    const { button, disabled } = primary(session(RUNNING, CREATOR_ART.count));
-    expect(button).toContain("Use as portrait");
-    expect(disabled).toBe(true);
+  it("offer the portrait in hand while the rest are painted, New art waiting", () => {
+    for (const store of [session({ ...RUNNING, arrived: 1 }, 1), session(RUNNING, 4)]) {
+      const { newArt, use } = footer(store);
+      expect(newArt).toMatchObject({ text: "New art", disabled: true });
+      expect(use).toEqual({ text: "Use as portrait", primary: true, disabled: false });
+    }
   });
 
-  it("says Saving portrait while the upload runs, and Retry save after it failed", () => {
+  it("say Saving portrait while the upload runs, and Retry save after it failed", () => {
     const store = session({ status: "complete" }, CREATOR_ART.count);
-    const saving = primary(store, { useRun: { status: "saving" }, held: true });
-    expect(saving.button).toContain("Saving portrait…");
-    expect(saving.disabled).toBe(true);
-    const failed = primary(store, {
+    const saving = footer(store, { useRun: { status: "saving" }, held: true });
+    expect(saving.use).toMatchObject({ text: "Saving portrait…", disabled: true });
+    const failed = footer(store, {
       useRun: { status: "failed", reason: "That image could not be read." },
     });
-    expect(failed.button).toContain("Retry save");
-    expect(failed.disabled).toBe(false);
+    expect(failed.use).toMatchObject({ text: "Retry save", disabled: false });
   });
 
-  it("waits while the sheet holds the portrait (a rework)", () => {
-    expect(
-      primary(session({ status: "complete" }, CREATOR_ART.count), { held: true }).disabled,
-    ).toBe(true);
-    expect(primary(session(null), { held: true }).disabled).toBe(true);
+  it("wait while the sheet holds the portrait (a rework)", () => {
+    const batch = footer(session({ status: "complete" }, CREATOR_ART.count), { held: true });
+    expect([batch.newArt?.disabled, batch.use?.disabled]).toEqual([true, true]);
+    expect(footer(session(null), { held: true }).newArt?.disabled).toBe(true);
   });
 });
