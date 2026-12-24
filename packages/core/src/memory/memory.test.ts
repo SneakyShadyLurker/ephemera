@@ -535,18 +535,20 @@ describe("memory prompts", () => {
 
   it("keeps unrelated memory instructions word for word while adding grounded cast context guidance", async () => {
     const withoutCastContext = (text: string) =>
-      text.replace(/\n\nWhen supplied, cast context is[^\n]+/, "");
+      text
+        .replace(/\n\nWhen supplied, cast context is[^\n]+/, "")
+        .replace(/\n {2}- Cast holds[^\n]+/, "");
     const sha256 = async (text: string) =>
       Array.from(
         new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))),
         (byte) => byte.toString(16).padStart(2, "0"),
       ).join("");
     expect(await sha256(withoutCastContext(rememberInstructions(names, { words: 120 })))).toBe(
-      "08b030f95b7beaaf3e329b214d46a46a6c113ba31f047c113b70c0e4eeae2bfb",
+      "ef621ed199f362f54e6e834c15c7f7392fde998cd76f2b195e18f44a33311cae",
     );
     expect(
       await sha256(withoutCastContext(rememberInstructions(names, { words: 120, room: 3200 }))),
-    ).toBe("2c7ba6273b123aed3fbd62b909e5785aa77776600503fa5926956ab0f90288e3");
+    ).toBe("3a21b97e451cbad4ce3d9f259897426f11965c8e905c2c330426d7228b1b8a2c");
     const instructions = rememberInstructions(names, { words: 120 });
     expect(instructions).toContain(
       "distinctive voices, forms of address, motivations and who-knows-what",

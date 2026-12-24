@@ -1,9 +1,18 @@
 import { withoutUndefined } from "../json.ts";
-import { castIdentity, groundedCastChanges, namedInTurns } from "./effective.ts";
-import { castKey, firstWordKey, isOneWord } from "./key.ts";
+import { cutText } from "../memory/clamp.ts";
+import {
+  castIdentity,
+  discoveredCastAnchor,
+  effectiveCastAnchor,
+  groundedCastChanges,
+  namedInTurns,
+} from "./effective.ts";
+import { castKey, castWords, firstWordKey, isOneWord, saysMore } from "./key.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
+import { withoutUnseenMeasures } from "./measures.ts";
 import {
   CAST_ANCHOR_FIELDS,
+  CAST_BODY_FIELDS,
   CAST_HIDDEN_BESIDE_SHOWN,
   CAST_HIDDEN_OF_SCENE,
   CAST_STATE_FIELDS,
@@ -11,9 +20,11 @@ import {
   type CastChanges,
   type CastEntry,
   type CastRegister,
+  type CastSeedEntry,
   type CastSheetEntry,
   emptyCastAnchor,
   emptyCastState,
+  STRANGER_KNOWS,
   setAnchorFields,
 } from "./register.ts";
 
@@ -278,11 +289,13 @@ function withAka(entry: CastEntry, earlier: string): string[] {
  * `entry` with the change's anchor filled where empty, its role and state
  * written, its knowledge items added and its hidden fields set or ended: by
  * `""`, or by a write of the same state field unless that field's hidden
- * value stands beside the shown one or the change sends it again.
+ * value stands beside the shown one or the change sends it again. What the
+ * player saw in `shown` carries no exact measurement only canon knew.
  */
 function changed(
   entry: CastEntry,
   change: CastChange,
+  shown: readonly string[],
   correction: Partial<CastEntry["anchor"]> = {},
 ): CastEntry {
   const anchor = { ...entry.anchor };
@@ -322,9 +335,42 @@ function changed(
     else hidden[field] = update.value;
   }
   const discovered = { ...entry.discovered };
+  const truth = effectiveCastAnchor(entry);
+  const known = discoveredCastAnchor(entry, correction);
+  const learned = withoutUnseenMeasures(change.discovered ?? {}, truth, known, shown);
   for (const field of CAST_ANCHOR_FIELDS) {
-    const update = change.discovered?.[field];
+    const update = learned[field];
     if (update !== undefined) discovered[field] = update;
+  }
+  // A look recorded just now in words the player has just read is one they have seen: a keeper
+  // that fills the record from a turn often leaves out that the turn showed it. Every word has
+  // to stand in one turn, and more than one, so nothing invented or taken from lore gets by.
+  for (const field of STRANGER_KNOWS) {
+    const value = given[field];
+    if (
+      value !== undefined &&
+      entry.anchor[field] === "" &&
+      known[field] === "" &&
+      learned[field] === undefined &&
+      castWords(value).length > 1 &&
+      shown.some((turn) => !saysMore(value, turn))
+    )
+      discovered[field] = { value, basis: "seen", evidence: cutText(value, L.field) };
+  }
+  // The player knew the truth of a part of the body and now sees something else there: it changed.
+  // A keeper that records what they saw does not always record the change beside it, and the
+  // narrator, who never reads discoveries, would go on telling the old state.
+  for (const field of CAST_BODY_FIELDS) {
+    const sight = learned[field];
+    if (
+      sight?.basis === "seen" &&
+      truth[field] !== "" &&
+      castKey(known[field]) === castKey(truth[field]) &&
+      change.developments?.[field] === undefined &&
+      !(field in correction) &&
+      saysMore(sight.value, truth[field])
+    )
+      developments[field] = sight.value;
   }
   // An entry whose last hidden field ended carries none.
   const { hidden: _hidden, ...rest } = entry;
@@ -445,6 +491,7 @@ export function applyCastChanges(
       entries[at] = changed(
         renamed ? renamedTo(entry, name) : entry,
         change,
+        shown,
         corrected[entry.id]?.anchor,
       );
       continue;
@@ -463,7 +510,7 @@ export function applyCastChanges(
       }
       const identity =
         here !== -1 && named(target, castKey(name)) ? target : reconciled(target, known, name);
-      const next = changed(identity, change, corrected[target.id]?.anchor);
+      const next = changed(identity, change, shown, corrected[target.id]?.anchor);
       if (here !== -1) {
         spared.add(next.id);
         entries[here] = next;
@@ -485,6 +532,7 @@ export function applyCastChanges(
           state: emptyCastState(false),
         },
         change,
+        shown,
       ),
     );
   }
@@ -588,12 +636,13 @@ export function bindSheetIds(
  * already (`met`) is introduced from the start. With `fillOnly` (the memory
  * notebook) only what is empty is filled and no one is introduced: a
  * remembered person waits for the story to name them, and where the card
- * settles a field it alone says what the player knows of it. A sheet entry with no
+ * settles a field it alone says what the player knows of it at the start,
+ * while what they learned in earlier chats (`recalled`) stands beside it. A sheet entry with no
  * match is added away at the end, in sheet order, while the register has
  * room. Pure and idempotent.
  */
 export function withSheet(
-  sheet: { entries: readonly CastSheetEntry[] },
+  sheet: { entries: readonly CastSeedEntry[] },
   register: CastRegister,
   options: { player?: string | null; fillOnly?: boolean } = {},
 ): CastRegister {
@@ -616,7 +665,7 @@ export function withSheet(
     entries[at] = {
       // The sheet alone says what the player knew, so one read again takes back what it withdraws.
       ...(options.fillOnly
-        ? entry
+        ? { ...entry, ...(item.recalled === undefined ? {} : { recalled: item.recalled }) }
         : {
             ...rest,
             ...introduced,

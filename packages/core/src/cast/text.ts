@@ -262,7 +262,9 @@ const PEOPLE_ANCHOR: readonly CastAnchorField[] = [
   "build",
   "hair",
   "eyes",
-  "intimate",
+  "breasts",
+  "genitals",
+  "ass",
 ];
 /** The state fields a scene picture shows: the outfit as it is worn and how the entry stands. */
 const PEOPLE_STATE: readonly CastStateField[] = [

@@ -35,7 +35,7 @@ export {
   memoryCastContextSchema,
 } from "./effective.ts";
 export { castFingerprintInput } from "./fingerprint.ts";
-export { castKey } from "./key.ts";
+export { castKey, saysMore } from "./key.ts";
 export { CAST_LIMITS, castFieldLimit } from "./limits.ts";
 export {
   ANY_PLAYER,
@@ -60,6 +60,7 @@ export {
 } from "./prompt.ts";
 export {
   CAST_ANCHOR_FIELDS,
+  CAST_BODY_FIELDS,
   CAST_STATE_FIELDS,
   type CastAnchor,
   type CastAnchorField,
@@ -69,7 +70,9 @@ export {
   type CastDiscoveries,
   type CastEntry,
   type CastGender,
+  type CastKnown,
   type CastRegister,
+  type CastSeedEntry,
   type CastSheetAnswer,
   type CastSheetEntry,
   type CastState,
@@ -78,6 +81,7 @@ export {
   castChangesSchema,
   castContinuitySchema,
   castEntrySchema,
+  castFieldsOf,
   castRegisterSchema,
   castSheetAnswerSchema,
   castSheetEntrySchema,
@@ -91,3 +95,4 @@ export {
   sheetEntriesFromAnswer,
 } from "./register.ts";
 export { castAnchorsText, castPeopleNotes, castPersonNotes, castStateText } from "./text.ts";
+export { upgradeCastEntries, upgradeCastLine } from "./upgrade.ts";

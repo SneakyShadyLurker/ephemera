@@ -4,12 +4,14 @@ import {
   cardPitch,
   normalizeMacroAliases,
   summarizeLorebook,
+  upgradeCastEntries,
+  upgradeCastLine,
   upgradeLegacyCharacterCard,
   upgradeLegacyLorebook,
   upgradeLegacyPromptPreset,
 } from "@ephemera/core";
 
-const NATIVE_DATA_VERSION = 3;
+const NATIVE_DATA_VERSION = 4;
 
 export class NativeDataError extends Error {
   override name = "NativeDataError";
@@ -162,8 +164,51 @@ function upgradeToThree(client: Database): void {
   }
 }
 
+/**
+ * Version 3: the cast's one field for the body and its one for fetishes and
+ * taboos become a field each, in the notebooks' cast lines and the cast
+ * sheets. The openings read over a sheet's old fields go with them; one over
+ * a sheet of nobody stays, under a key no chat asks for any more.
+ */
+function upgradeToFour(client: Database): void {
+  for (const row of client
+    .query<{ id: string; lines: string }, []>(
+      'SELECT character_id AS id, "cast" AS lines FROM memory_notebooks',
+    )
+    .all()) {
+    const old: unknown = JSON.parse(row.lines);
+    if (!Array.isArray(old)) continue;
+    const lines = old.map((line) => (typeof line === "string" ? upgradeCastLine(line) : line));
+    if (!isDeepStrictEqual(old, lines))
+      client
+        .query(
+          'UPDATE memory_notebooks SET "cast" = ?, revision = revision + 1 WHERE character_id = ?',
+        )
+        .run(JSON.stringify(lines), row.id);
+  }
+  for (const row of client
+    .query<{ id: string; entries: string }, []>(
+      "SELECT character_id AS id, entries FROM cast_sheets",
+    )
+    .all()) {
+    const old: unknown = JSON.parse(row.entries);
+    const entries = upgradeCastEntries(old);
+    if (isDeepStrictEqual(old, entries)) continue;
+    client
+      .query(
+        "UPDATE cast_sheets SET entries = ?, openings = '{}', revision = revision + 1 WHERE character_id = ?",
+      )
+      .run(JSON.stringify(entries), row.id);
+  }
+}
+
 /** At index `n`, the step from version `n` to `n + 1`. */
-const STEPS: readonly ((client: Database) => void)[] = [upgradeToOne, upgradeToTwo, upgradeToThree];
+const STEPS: readonly ((client: Database) => void)[] = [
+  upgradeToOne,
+  upgradeToTwo,
+  upgradeToThree,
+  upgradeToFour,
+];
 
 /** One synchronous transaction, before any native store sees the rows. */
 export function upgradeNativeData(client: Database): boolean {

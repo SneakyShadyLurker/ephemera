@@ -226,7 +226,7 @@ it cannot be enabled until valid instructions are supplied.
   without the original’s memories.
 
 - The notebook tracks the situation, in-story time, relationships (one
-  line per pair), facts, open threads and up to 32 recurring NPCs (1,200
+  line per pair), facts, open threads and up to 32 recurring NPCs (1,600
   characters each). Edit a cast line as name, gender and optional fixed
   details. Unrecognized lines remain editable as text but cannot seed a
   chat. Seeding excludes the player and defers to the card. Invalid model
@@ -358,12 +358,15 @@ it cannot be enabled until valid instructions are supplied.
 - The chat keeps a cast register: one entry per person in the story but
   the persona, men and women alike, each with a fixed record (age,
   ethnicity, skin, face, sexual experience, relationship, height, weight,
-  build, hair, eyes, intimate body, personality, fetishes and taboos) and
+  build, hair, eyes, breasts, genitals, ass, personality, fetishes and
+  taboos) and
   a state that follows the scene (present or away, outfit garment by
   garment, the clothes' state such as undone, pushed aside, wet or torn
   and where taken-off pieces lie, position, activity, mood, arousal,
   injuries, intoxication). A field holds up to 240 characters; the
-  intimate body, outfit and clothes' state hold up to 480. The fixed anchor is the
+  body's three, the outfit and the clothes' state hold up to 480. A part of
+  the body is learned and changed on its own, so a first look at one says
+  nothing of the others. The fixed anchor is the
   card or initial baseline. Evidence-backed developments can change current
   durable facts, and short voice and goals cues and a list of knowledge items
   carry continuity. Knowledge says who knows what: up to eight items of up to
@@ -426,7 +429,9 @@ it cannot be enabled until valid instructions are supplied.
   and the empty fields and asks for them in that answer. A field the owner
   set to empty stays empty and is not asked for. Only facts
   grounded in what the player sees, is told or observes in conduct become public
-  discoveries. Someone the keeper gives a state counts as present, so a
+  discoveries. A look recorded in the very words of the reply counts as seen. An
+  exact cup size, height or weight is never learned by looking unless the
+  story writes it. That a detail is not stated is never kept as one. Someone the keeper gives a state counts as present, so a
   person the story only speaks of stays away. A person who left the scene stays in the register as away. Each reply variant keeps its own
   snapshot: a swipe shows the cast as it stood after that variant, and
   editing or deleting history invalidates dependent snapshots, so catch-up
@@ -507,9 +512,13 @@ it cannot be enabled until valid instructions are supplied.
   clothes shape it. What the card keeps from the player, such as a secret, a
   lie or a disguise, is left out or shown as the player takes it to be. What
   the story then reveals takes the place of what was known. Someone the player knows under
-  another name or as someone else counts as a stranger. The memory notebook
-  adds nothing to what the player knows: its lines hold the whole record,
-  so a remembered person's details appear as the story shows them.
+  another name or as someone else counts as a stranger. With memory on, what
+  the player learned of someone in one chat is known in the next: the notebook
+  keeps which details they know, or how they know them, of the people it
+  remembers and of the card's own. It shows in the record once the story
+  brings the person in. The rest of a remembered person's details appear as
+  the story shows them. The last reply of a chat counts once the cast has read
+  it: ending with a memory waits for a reading under way.
 - **Picture** followed by her name, in someone’s record, paints a portrait of
   her from what the player knows of her: her looks, her temper, and what she
   last wore and how she last seemed. The chat, the card and the card’s
@@ -538,7 +547,9 @@ it cannot be enabled until valid instructions are supplied.
   suggest it, which a binder or padded bra can make misleading, until undressing
   reveals it. Under the portrait, up
   to five present, each with what she is doing and how she seems to feel where
-  the column has room, then the rest and those away behind disclosures;
+  the column has room, else a line each with how she seems beside her name,
+  then the rest and those away behind disclosures. A column too short for a
+  single line runs the names on over two, then how many more;
   on phones beside a reply portrait, names and ages fit its column's height,
   each name over at most two lines, with the rest behind a roster action.
   Without that portrait, the band keeps names over at most two lines,
@@ -552,20 +563,28 @@ it cannot be enabled until valid instructions are supplied.
   the whole roster. The record reads in sections under quiet headings,
   each shown only when it holds something: Now (Last seen once she is
   away) leads with what she is doing, then her mood, outfit, clothing
-  state, position and the rest of her state; then Looks, Character and
-  Intimate, with Looks and Intimate folded. Pressing a value edits it in
-  place; Enter or leaving the field saves, Done does the same on touch,
-  and Escape cancels without closing the record. Looks includes editable
+  state, position and the rest of her state; then Looks, Intimate and
+  Character. Intimate has a row for breasts, sex, ass, sexual experience,
+  fetishes and taboos, and says so while nothing is known yet. Looks and
+  Intimate fold. Intimate opens by itself in an intimate scene or when the
+  newest reply showed something of her body; once the owner folds or unfolds
+  either, it stays so in every record of the chat. Pressing a value edits it in
+  place, its pencil showing under the pointer or the keyboard's focus; Enter or
+  leaving the field saves, Done does the same on touch,
+  and Escape cancels without closing the record. On touch the record is text
+  to read and scroll until Correct details is pressed. Looks includes editable
   ages even when the heading shows one. More details offers missing fixed
   details and empty visible scene fields. Each saved edit shows feedback
   there and keeps the
   owner's correction for this chat, a fixed field for the whole chat and
   a state field until the keeper next answers. On phones the whole roster
-  opens with present people's records ready to edit, and away people's
-  records folded under their names. Revert
+  opens with present people's records, and away people's
+  records folded under their names; from two people up, a row of their names
+  above goes to each. Revert
   takes a corrected field back to what was recorded. **Hidden from you**
   opens only by choice after a spoiler warning. It shows undiscovered fixed
-  facts and facts that differ from the player's impression. An undiscovered
+  facts and facts that say more than the player's impression, not the same
+  fact in other words. An undiscovered
   value opens for correction with the current fact filled in. Saving a change
   makes that correction visible in this chat. Where a player impression
   exists, edit it in the ordinary record. Hidden scene details stay read only
@@ -709,8 +728,9 @@ it cannot be enabled until valid instructions are supplied.
   `:rose[words]`, `:sage[words]`, `:iris[words]` and the subdued
   `:mist[words]`, give a preset a shorthand to ask the model to mark parts
   of a reply; the default preset marks sexual actions. The cast panel
-  uses the same tones in each woman's record: sexual experience, fetishes
-  and taboos in rose, personality in sage, the intimate body in iris.
+  uses the same tones for the keywords in each woman's record: fetishes in
+  rose, taboos in iris, personality in sage. What is written as prose there
+  stays plain.
 - A character's reply reads as four distinct voices, loudest first: spoken
   lines in quotation marks, actions in `*asterisks*`, thoughts in
   `:thought[words]` and unmarked narration. A line's cue, such as

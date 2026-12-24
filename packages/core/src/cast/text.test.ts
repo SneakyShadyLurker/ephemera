@@ -27,9 +27,12 @@ const register: CastRegister = {
         build: "broad",
         hair: "short black curls",
         eyes: "dark brown hooded eyes",
-        intimate: "",
+        breasts: "",
+        genitals: "",
+        ass: "",
         personality: "dry, protective",
-        fetishes: "fetishes: none; taboos: none",
+        fetishes: "being praised",
+        taboos: "none",
       },
       aka: [],
       state: {
@@ -61,9 +64,12 @@ const register: CastRegister = {
         build: "willowy",
         hair: "",
         eyes: "",
-        intimate: "",
+        breasts: "",
+        genitals: "",
+        ass: "",
         personality: "",
         fetishes: "",
+        taboos: "",
       },
       aka: [],
       state: {
@@ -132,7 +138,7 @@ describe("the register as the narrator reads it", () => {
       [
         "<cast>",
         HEADER,
-        "Jonas Reyes; gender: male; age: 34 years old; ethnicity: Mexican-American; skin: warm tan skin; face: square face, broken nose, thin lips; experience: experienced; relationship: divorced; height: 183cm; weight: 88kg; build: broad; hair: short black curls; eyes: dark brown hooded eyes; personality: dry, protective; fetishes: none; taboos: none",
+        "Jonas Reyes; gender: male; age: 34 years old; ethnicity: Mexican-American; skin: warm tan skin; face: square face, broken nose, thin lips; experience: experienced; relationship: divorced; height: 183cm; weight: 88kg; build: broad; hair: short black curls; eyes: dark brown hooded eyes; personality: dry, protective; fetishes: being praised; taboos: none",
         "Ana Pires; gender: female; age: looks 20, is 300 years; build: willowy",
         "</cast>",
       ].join("\n"),
@@ -228,7 +234,7 @@ describe("the register as the narrator reads it", () => {
     if (jonas === undefined) throw new Error("no entry");
     const notes = castPersonNotes({
       ...jonas,
-      anchor: { ...jonas.anchor, intimate: "private-1", fetishes: "private-2", experience: "p-3" },
+      anchor: { ...jonas.anchor, breasts: "private-1", fetishes: "private-2", experience: "p-3" },
       state: { ...jonas.state, present: false, arousal: "private-4" },
       hidden: { mood: "secretly afraid" },
     });

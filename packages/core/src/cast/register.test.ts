@@ -325,7 +325,7 @@ describe("the sheet answer", () => {
     });
 
     it("knows a stranger by looks alone, whatever else the answer lists", () => {
-      const listed = ["hair", "personality", "relationship", "intimate"];
+      const listed = ["hair", "personality", "relationship", "genitals"];
       expect(read(listed, false)?.known).toEqual({ hair: "chestnut bob" });
       const told = { age: "late thirties", personality: true, fetishes: "none" };
       expect(read(told, false)?.known).toEqual({ age: "late thirties" });
@@ -375,12 +375,12 @@ describe("field bounds", () => {
   const overLong = "x".repeat(CAST_LIMITS.longField + 1);
   const overShort = "x".repeat(CAST_LIMITS.field + 1);
 
-  it("gives intimate, outfit and disarray the long bound and every other field the short one", () => {
+  it("gives the body, outfit and disarray the long bound and every other field the short one", () => {
     expect(CAST_LIMITS.longField).toBe(480);
     expect(CAST_LIMITS.field).toBe(240);
     const anchor = emptyCastAnchor("Mara", "female");
-    expect(castAnchorSchema.safeParse({ ...anchor, intimate: atLong }).success).toBe(true);
-    expect(castAnchorSchema.safeParse({ ...anchor, intimate: overLong }).success).toBe(false);
+    expect(castAnchorSchema.safeParse({ ...anchor, genitals: atLong }).success).toBe(true);
+    expect(castAnchorSchema.safeParse({ ...anchor, genitals: overLong }).success).toBe(false);
     expect(castAnchorSchema.safeParse({ ...anchor, hair: overShort }).success).toBe(false);
     const state = castStateSchema.partial();
     expect(state.safeParse({ outfit: atLong, disarray: atLong }).success).toBe(true);
@@ -395,60 +395,60 @@ describe("field bounds", () => {
         clampCastChanges({
           cast: {
             Mara: {
-              anchor: { intimate: long, hair: overShort },
+              anchor: { genitals: long, hair: overShort },
               state: { outfit: long, disarray: long },
-              developments: { intimate: { value: long, evidence: long } },
-              discovered: { intimate: { value: long, basis: "seen", evidence: long } },
+              developments: { genitals: { value: long, evidence: long } },
+              discovered: { genitals: { value: long, basis: "seen", evidence: long } },
             },
           },
         }),
       ).cast.Mara;
     const kept = answer(atLong);
-    expect(kept?.anchor?.intimate).toBe(atLong);
+    expect(kept?.anchor?.genitals).toBe(atLong);
     expect(kept?.state?.outfit).toBe(atLong);
     expect(kept?.state?.disarray).toBe(atLong);
-    expect(kept?.developments?.intimate?.value).toBe(atLong);
-    expect(kept?.discovered?.intimate?.value).toBe(atLong);
-    expect(kept?.developments?.intimate?.evidence.length).toBeLessThanOrEqual(CAST_LIMITS.field);
-    expect(kept?.discovered?.intimate?.evidence.length).toBeLessThanOrEqual(CAST_LIMITS.field);
+    expect(kept?.developments?.genitals?.value).toBe(atLong);
+    expect(kept?.discovered?.genitals?.value).toBe(atLong);
+    expect(kept?.developments?.genitals?.evidence.length).toBeLessThanOrEqual(CAST_LIMITS.field);
+    expect(kept?.discovered?.genitals?.evidence.length).toBeLessThanOrEqual(CAST_LIMITS.field);
     expect(kept?.anchor?.hair?.length).toBeLessThanOrEqual(CAST_LIMITS.field);
     const cut = answer(overLong);
     for (const value of [
-      cut?.anchor?.intimate,
+      cut?.anchor?.genitals,
       cut?.state?.outfit,
       cut?.state?.disarray,
-      cut?.developments?.intimate?.value,
-      cut?.discovered?.intimate?.value,
+      cut?.developments?.genitals?.value,
+      cut?.discovered?.genitals?.value,
     ]) {
       expect(value?.length).toBeGreaterThan(CAST_LIMITS.field);
       expect(value?.length).toBeLessThanOrEqual(CAST_LIMITS.longField);
     }
   });
 
-  it("keeps a sheet answer's intimate whole up to its bound and cuts past it", () => {
-    const sheet = (intimate: string) =>
+  it("keeps a sheet answer's body field whole up to its bound and cuts past it", () => {
+    const sheet = (genitals: string) =>
       castSheetAnswerSchema.parse(
         clampCastSheetAnswer({
-          cast: [{ name: "Mara", gender: "female", anchor: { intimate, hair: overShort } }],
+          cast: [{ name: "Mara", gender: "female", anchor: { genitals, hair: overShort } }],
         }),
       ).cast[0]?.anchor;
-    expect(sheet(atLong)?.intimate).toBe(atLong);
-    expect(sheet(overLong)?.intimate?.length).toBeLessThanOrEqual(CAST_LIMITS.longField);
+    expect(sheet(atLong)?.genitals).toBe(atLong);
+    expect(sheet(overLong)?.genitals?.length).toBeLessThanOrEqual(CAST_LIMITS.longField);
     expect(sheet(atLong)?.hair?.length).toBeLessThanOrEqual(CAST_LIMITS.field);
   });
 
   it("keeps an owner's long corrections whole up to their bound and cuts past it", () => {
     const corrected = (long: string) =>
       clampCastCorrection({
-        anchor: { intimate: long, hair: overShort },
+        anchor: { genitals: long, hair: overShort },
         state: { outfit: long, disarray: long },
       });
     const kept = corrected(atLong);
-    expect(kept?.anchor?.intimate).toBe(atLong);
+    expect(kept?.anchor?.genitals).toBe(atLong);
     expect(kept?.state).toEqual({ outfit: atLong, disarray: atLong });
     expect(kept?.anchor?.hair?.length).toBeLessThanOrEqual(CAST_LIMITS.field);
     const cut = corrected(overLong);
-    expect(cut?.anchor?.intimate?.length).toBeLessThanOrEqual(CAST_LIMITS.longField);
+    expect(cut?.anchor?.genitals?.length).toBeLessThanOrEqual(CAST_LIMITS.longField);
     expect(cut?.state?.outfit?.length).toBeLessThanOrEqual(CAST_LIMITS.longField);
     expect(cut?.state?.disarray?.length).toBeLessThanOrEqual(CAST_LIMITS.longField);
   });

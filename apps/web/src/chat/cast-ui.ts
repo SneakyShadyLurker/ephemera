@@ -134,17 +134,32 @@ const CLOSED: CastSurface = {
   side: "top",
 };
 
-const store = createStore<{ surface: CastSurface; removal: CastRemoval | null }>(() => ({
+/** The record's sections that fold. */
+type CastFold = "Looks" | "Intimate";
+
+const store = createStore<{
+  surface: CastSurface;
+  removal: CastRemoval | null;
+  /** How the owner last left each folding section in this chat; unset until they choose. */
+  folds: Partial<Record<CastFold, boolean>>;
+}>(() => ({
   surface: CLOSED,
   removal: null,
+  folds: {},
 }));
+
+/** Whether the owner left the section open in this chat; undefined before they chose. */
+export const castFold = (section: CastFold): boolean | undefined => store.getState().folds[section];
+
+/** Remembers how the owner left a section, for every record they open in this chat. */
+export const setCastFold = (section: CastFold, open: boolean): void =>
+  store.setState((state) => ({ folds: { ...state.folds, [section]: open } }));
 
 // Clear, pagehide and switching casting off also remove the surface's anchor.
 chatStore.subscribe((state, previous) => {
-  if (
-    state.epoch !== previous.epoch ||
-    (state.cast.frequency === "off" && previous.cast.frequency !== "off")
-  ) {
+  if (state.epoch !== previous.epoch) {
+    store.setState({ surface: CLOSED, removal: null, folds: {} });
+  } else if (state.cast.frequency === "off" && previous.cast.frequency !== "off") {
     store.setState({ surface: CLOSED, removal: null });
   }
 });

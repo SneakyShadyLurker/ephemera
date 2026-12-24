@@ -12,7 +12,7 @@ import { isRecord } from "../json.ts";
 import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { revisionSchema, storedFields, withRevision } from "../revision.ts";
 import { callAccountingSchema } from "../usage.ts";
-import { readMemoryCastLine } from "./cast.ts";
+import { clampMemoryCastLine, readMemoryCastLine } from "./cast.ts";
 import { clampKeys, clampLines, clampText } from "./clamp.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import { chatMemoryStateSchema, RECAP_IDS } from "./state.ts";
@@ -220,6 +220,9 @@ const clampCastEdits = (value: unknown): unknown => {
   return {
     change: Array.isArray(edits.change)
       ? edits.change
+          .map((change) =>
+            isRecord(change) ? { ...change, text: clampMemoryCastLine(change.text) } : change,
+          )
           .filter(
             (change) =>
               isRecord(change) &&
@@ -233,7 +236,10 @@ const clampCastEdits = (value: unknown): unknown => {
       ? edits.drop.filter((line) => lineNumber.validate(line)).slice(0, L.cast)
       : [],
     add: Array.isArray(edits.add)
-      ? edits.add.filter((line) => modelCastLine.validate(line)).slice(0, L.cast)
+      ? edits.add
+          .map(clampMemoryCastLine)
+          .filter((line) => modelCastLine.validate(line))
+          .slice(0, L.cast)
       : [],
   };
 };

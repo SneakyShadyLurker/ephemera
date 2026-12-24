@@ -15,6 +15,7 @@ import {
   type GenerateRequest,
   type PreviewRequest,
   type ReasoningEffort,
+  type RememberRequest,
   type SceneRequest,
 } from "@ephemera/core";
 import { describe, expect, it, vi } from "vitest";
@@ -34,6 +35,7 @@ import {
   type AssistantMessage,
   type ChatState,
   createChatStore,
+  type MemoryDeps,
   type Selection,
   type StreamReply,
   shownReply,
@@ -74,6 +76,7 @@ function castChat(
   loadMemory?: (characterId: string) => Promise<CharacterMemory | undefined>,
   replyStream?: StreamReply,
   sceneStream?: StreamScene,
+  remember?: MemoryDeps["remember"],
 ) {
   const selection: Selection = {
     model: "model-a",
@@ -128,6 +131,22 @@ function castChat(
       previews.push(request);
       return { ok: false, error: "unavailable" };
     },
+    ...(remember === undefined
+      ? {}
+      : {
+          memory: {
+            enabled: () => true,
+            // Nothing is remembered before the chat's end asks for it.
+            settings: () => ({
+              spanTokens: 1_000_000,
+              keepTurns: 1,
+              memoryModel: null,
+              reasoning: null,
+            }),
+            remember,
+            forget: async () => true,
+          },
+        }),
     cast: {
       ...(loadMemory === undefined ? {} : { memory: loadMemory }),
       update: (request, signal, receive) => {
@@ -225,9 +244,12 @@ const SHEET_ENTRY = {
     build: "",
     hair: "copper",
     eyes: "",
-    intimate: "",
+    breasts: "",
+    genitals: "",
+    ass: "",
     personality: "",
     fetishes: "",
+    taboos: "",
   },
 };
 
@@ -4645,5 +4667,98 @@ describe("remembered cast seeds", () => {
     chat.state().receiveCastMemory(CHARACTER, remembered([], 2));
     chat.state().undoDelete();
     expect(names(chat.state())).toEqual([]);
+  });
+});
+
+describe("what the player learned, between chats", () => {
+  const RUTH = "Ruth Amsel";
+  const knownLine = (known: Record<string, string | true>) =>
+    JSON.stringify({ name: RUTH, gender: "female", age: "51", hair: "grey crop", known });
+  const discovers = (hair: string): CastChanges => ({
+    cast: {
+      [RUTH]: {
+        state: { present: true },
+        discovered: { hair: { value: hair, basis: "seen", evidence: "Ruth Amsel" } },
+      },
+    },
+    absent: [],
+  });
+  const shown = (state: ChatState) =>
+    discoveredRegister(state).entries.find((entry) => entry.anchor.name === RUTH)?.anchor;
+
+  it("shows it once the story brings them in, and lets it go with the notebook's line", async () => {
+    const lines = [knownLine({ hair: true, relationship: "{{user}}'s lover" })];
+    const chat = castChat(() => Promise.resolve(remembered(lines)));
+    chat.state().setGreetings(["The bar is empty."]);
+    await tick();
+    expect(shown(chat.state())).toBeUndefined();
+    await chat.say("Ruth Amsel, are you there?");
+    await chat.answer(discovers("grey crop, wet from the rain"));
+    expect(shown(chat.state())).toMatchObject({
+      hair: "grey crop, wet from the rain",
+      relationship: "User's lover",
+      // The line holds it, and nothing says the player knows.
+      age: "",
+    });
+    // The keeper reads what is known already, so it does not spend an answer on it.
+    await chat.say("Two");
+    const sent = chat.keeper.at(-1)?.request.register.entries.find((e) => e.anchor.name === RUTH);
+    expect(sent?.recalled?.relationship).toBe("User's lover");
+    // Forgotten in the notebook: she stays in the chat, with what this chat itself found out.
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 2));
+    expect(shown(chat.state())).toMatchObject({
+      hair: "grey crop, wet from the rain",
+      relationship: "",
+    });
+  });
+
+  it("hands the archivist what was learned, and marks the card's own people", async () => {
+    const chat = castChat();
+    chat.state().setGreetings(["Ava Lind waves."]);
+    await chat.sheet([{ ...SHEET_ENTRY, known: { hair: "copper" } }]);
+    await chat.answer({
+      cast: {
+        "Ava Lind": {
+          state: { present: true },
+          discovered: {
+            breasts: { value: "small and freckled", basis: "seen", evidence: "Ava Lind waves" },
+          },
+        },
+      },
+      absent: [],
+    });
+    const [ava] = memoryContextAt(chat.state(), 1) ?? [];
+    // Her hair the card tells the next chat by itself.
+    expect(ava).toMatchObject({ card: true, known: { breasts: "small and freckled" } });
+    expect(ava?.known).not.toHaveProperty("hair");
+  });
+
+  it("waits at the chat's end for the keeper that is reading the last reply, and for no other", async () => {
+    const asked: RememberRequest[] = [];
+    const chat = castChat(undefined, undefined, undefined, async (request) => {
+      asked.push(request);
+      return { ok: false, reason: "memory_failed", lost: false };
+    });
+    await chat.say("Ruth Amsel, are you there?");
+    expect(chat.keeper).toHaveLength(1);
+    const ending = chat.state().rememberEnding();
+    await tick();
+    expect(asked).toHaveLength(0);
+    await chat.answer({
+      cast: {
+        [RUTH]: {
+          gender: "female",
+          anchor: { hair: "grey crop" },
+          state: { present: true },
+          discovered: { hair: { value: "grey crop", basis: "seen", evidence: "Ruth Amsel" } },
+        },
+      },
+      absent: [],
+    });
+    expect(await ending).toEqual({ status: "failed", reason: "memory_failed" });
+    expect(asked[0]?.castContext?.[0]?.known).toEqual({ hair: true });
+    // Nothing is being read now: the call goes at once.
+    void chat.state().rememberEnding();
+    expect(asked).toHaveLength(2);
   });
 });

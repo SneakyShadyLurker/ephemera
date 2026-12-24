@@ -1,5 +1,6 @@
 import {
   CAST_ANCHOR_FIELDS,
+  CAST_BODY_FIELDS,
   type CastAnchor,
   type CastEntry,
   type CastState,
@@ -7,6 +8,7 @@ import {
   castFieldLimit,
   castModelOf,
   effectiveCastAnchor,
+  saysMore,
 } from "@ephemera/core";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -25,7 +27,7 @@ import { useCoarsePointer, useFormFactor } from "@/app/form-factor.ts";
 import { fade, MotionScope } from "@/app/motion.tsx";
 import { staggerStep } from "@/app/motion-tokens.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
-import { useReducedMotion } from "@/app/reduced-motion.ts";
+import { scrollBehavior, useReducedMotion } from "@/app/reduced-motion.ts";
 import { BackIcon, CloseIcon, EditIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE, Unfold } from "@/components/ui/disclosure";
@@ -54,6 +56,7 @@ import {
   type CastRemoval,
   type CastTextField,
   castFieldText,
+  castFold,
   castPlaced,
   closeCast,
   discoveredRegister,
@@ -62,6 +65,7 @@ import {
   listedEntries,
   openCast,
   removeFromCast,
+  setCastFold,
   sheetUnread,
   sheetWaiting,
   showCastEntry,
@@ -89,18 +93,23 @@ import { type ChatState, shownReply } from "./store.ts";
 
 type TextField = CastTextField;
 
-/** Fields set in a tone, as the story's highlights are. */
+/**
+ * Fields written as keywords, each word set in the field's tone as the
+ * story's highlights are. Whatever is written as prose stays plain: a tone
+ * over whole lines is a block to get past, not a mark to find.
+ */
 const TONES: Partial<Record<TextField, "rose" | "sage" | "iris">> = {
-  experience: "rose",
   fetishes: "rose",
+  taboos: "iris",
   personality: "sage",
-  intimate: "iris",
+};
+/** The most words a keyword of a field has: a trait is a word or two, a fetish often a short phrase. */
+const KEYWORD_WORDS: Partial<Record<TextField, number>> = {
+  personality: 3,
+  fetishes: 5,
+  taboos: 5,
 };
 
-/**
- * The record's sections, in reading and edit mode alike: the state first, as
- * it changes with each reply (its activity the lead), then the anchor.
- */
 /** The state's fields as the record reads them: what she is doing first. */
 const NOW: readonly CastStateField[] = [
   "activity",
@@ -113,11 +122,16 @@ const NOW: readonly CastStateField[] = [
   "intoxication",
 ];
 
+/**
+ * The record's sections, in reading and edit mode alike: the state first, as
+ * it changes with each reply (its activity the lead), then the body, dressed
+ * and undressed, then who she is.
+ */
 const SECTIONS: readonly (readonly [string, readonly TextField[]])[] = [
   ["Now", NOW],
   ["Looks", ["age", "ethnicity", "height", "weight", "build", "face", "skin", "hair", "eyes"]],
+  ["Intimate", [...CAST_BODY_FIELDS, "experience", "fetishes", "taboos"]],
   ["Character", ["personality", "relationship"]],
-  ["Intimate", ["experience", "intimate", "fetishes"]],
 ];
 
 /** A section's quiet label: a heading in reading mode, a legend in edit mode. */
@@ -134,6 +148,9 @@ const stateLine = ({ state }: CastEntry): string => {
   }
   return [state.mood, state.activity].filter((part) => part !== "").join(", ");
 };
+
+/** How she seems, or else what she is doing: what fits beside her name. */
+const cueOf = ({ state }: CastEntry): string => (state.present ? state.mood || state.activity : "");
 
 /** Present and away, in the register's order; everyone together until the keeper has placed them. */
 function split(entries: CastEntry[], placed: boolean) {
@@ -165,10 +182,11 @@ const DISCLOSURE = { fine: 1.875, coarse: 3.25 };
 
 /**
  * What the float lists of the `present` in the `room` under its picture: every
- * state line when all of them fit, else names alone, and of those as many as
- * fit, the rest one press away. `away` says whether the away have a line of
- * their own. `folded`: not even one name fits beside the lines that would
- * lead to the others, so a single control opens the whole roster.
+ * state line when all of them fit, else a line each with the mood beside the
+ * name, and of those as many as fit, the rest one press away. `away` says
+ * whether the away have a line of their own. `folded`: not even one line fits
+ * beside the ones that would lead to the others, so the names run on, as the
+ * phone's band sets them.
  */
 export function rosterFit(
   room: number,
@@ -544,11 +562,13 @@ function Heading({
 
 /**
  * A roster entry: the name with the age aside and, in a roomy float, the
- * state line. In the band it sits in a row, its open hairline under the name.
+ * state line, or with `cue` how she seems beside the name, as far as the line
+ * goes. In the band it sits in a row, its open hairline under the name.
  */
 function Entry({
   entry,
   line,
+  cue = false,
   row,
   open,
   wash,
@@ -557,6 +577,7 @@ function Entry({
 }: {
   entry: CastEntry;
   line: boolean;
+  cue?: boolean;
   row: boolean;
   open: boolean;
   wash: { key: string; style: CSSProperties } | undefined;
@@ -566,6 +587,7 @@ function Entry({
 }) {
   const age = ageOf(entry);
   const text = line ? stateLine(entry) : "";
+  const beside = cue && !line ? cueOf(entry) : "";
   return (
     <button
       type="button"
@@ -582,6 +604,7 @@ function Entry({
           : row
             ? "-mx-1 px-1 whitespace-nowrap"
             : "-mx-1.5 w-[calc(100%+0.75rem)] px-1.5",
+        beside !== "" && "grid-cols-[fit-content(70%)_minmax(0,1fr)] items-baseline gap-x-2",
       )}
     >
       {/* The open entry's hairline: in the float's margin, under the name in the band's row. */}
@@ -618,6 +641,17 @@ function Entry({
         </span>
         {age !== "" && <span className="font-normal text-reed"> ({age})</span>}
       </span>
+      {beside !== "" && (
+        <span
+          key={wash?.key ?? "still"}
+          data-cast-cue=""
+          data-cast-changed={wash === undefined ? undefined : ""}
+          style={wash?.style}
+          className="max-w-full justify-self-start truncate rounded-sm text-narration text-note transition-colors duration-(--duration-tint-quick) ease-fade group-hover:text-ink"
+        >
+          {beside}
+        </span>
+      )}
       {text !== "" && (
         <span
           key={wash?.key ?? "still"}
@@ -708,6 +742,7 @@ export function CastPanel({
     <Entry
       entry={item}
       line={line}
+      cue={placement === "float" && !narrow && !row}
       row={row}
       stack={stack}
       oneLine={placement === "float" && !narrow}
@@ -762,19 +797,14 @@ export function CastPanel({
   if (fit.folded) {
     return (
       <div ref={setRoster} data-cast="" className="mt-4 grid gap-1.5 font-story">
-        <Heading passing={passing} band={false} />
-        <Button
-          variant="link"
-          size="inline"
-          data-cast-tail=""
-          aria-haspopup="dialog"
-          aria-expanded={surfaceOpen && openId === null}
-          onClick={(event) => openCast(null, event.currentTarget)}
-          className="min-h-6 justify-self-start font-story text-note touch:min-h-11"
-        >
-          {`Show all ${formatCount(present.length + away.length)}`}
-        </Button>
-        <Status />
+        <BandRoster
+          present={present}
+          away={away}
+          removal={removal}
+          passing={passing}
+          entry={(item) => entry(item, false, true)}
+          float
+        />
       </div>
     );
   }
@@ -1050,12 +1080,15 @@ function BandRoster({
   removal,
   passing,
   entry,
+  float = false,
 }: {
   present: CastEntry[];
   away: CastEntry[];
   removal: CastRemoval | null;
   passing: boolean;
   entry: (item: CastEntry) => ReactNode;
+  /** Under the float's picture, which spaces it, where a pointer is at hand. */
+  float?: boolean;
 }) {
   const rosterOpen = useCastSurface((state) => state.open && state.entryId === null);
   const surfaceOpen = useCastSurface((state) => state.open);
@@ -1108,16 +1141,17 @@ function BandRoster({
     hidden > 0
       ? `and ${formatCount(hidden + away.length)} more`
       : away.length > 0
-        ? awayText(away, present.length > 0)
+        ? // The float's column is a phone's width at most: a count leaves room for a name.
+          awayText(away, present.length > 0, float)
         : "";
   const items = withRemoval(present.slice(0, count), removal, true);
   return (
-    <div data-cast="" className="mt-3 grid">
+    <div data-cast={float ? undefined : ""} className={cn("grid", !float && "mt-3")}>
       <div
         ref={row}
         className="flex flex-wrap items-baseline gap-x-4 gap-y-1 font-story touch:gap-y-3"
       >
-        <Heading passing={passing} band />
+        <Heading passing={passing} band={!float} />
         {items.length > 0 && (
           <ul aria-label="Cast" className="contents">
             {items.map((item, index) =>
@@ -1345,6 +1379,18 @@ function RosterView({
   const register = useChat(discoveredRegister);
   const placed = useChat(castPlaced);
   const { present, away } = split(listedEntries(register), placed);
+  const list = useRef<HTMLDivElement>(null);
+  /** To someone's record in the drawer's long page, an away one unfolded, with the focus on its name. */
+  const jump = (entryId: string) => {
+    const item = list.current?.querySelector<HTMLElement>(`[data-cast-record="${entryId}"]`);
+    const folded = item?.querySelector<HTMLDetailsElement>(":scope > details");
+    if (folded) folded.open = true;
+    item?.scrollIntoView({ block: "start", behavior: scrollBehavior() });
+    item
+      ?.querySelector<HTMLElement>(":scope > h3, :scope > details > summary")
+      ?.focus({ preventScroll: true });
+  };
+  const people = [...present, ...away];
   const row = (entry: CastEntry) => {
     const age = ageOf(entry);
     const line = stateLine(entry);
@@ -1388,66 +1434,92 @@ function RosterView({
           )
         }
       />
+      {drawer && people.length > 1 && (
+        <nav
+          aria-label="Go to someone"
+          data-cast-jump=""
+          className="flex shrink-0 gap-x-1 overflow-x-auto overscroll-contain border-rush border-b px-3"
+        >
+          {people.map((entry) => (
+            <Button
+              key={entry.id}
+              onClick={() => jump(entry.id)}
+              className={cn(
+                "px-2 font-story touch:px-2",
+                (entry.state.present || !placed) && "text-ink",
+              )}
+            >
+              <span className="max-w-48 truncate">{entry.anchor.name}</span>
+            </Button>
+          ))}
+        </nav>
+      )}
       <EditorBody className="grid content-start gap-3 font-story pb-[calc(1rem+env(safe-area-inset-bottom))]">
-        {present.length > 0 && (
-          <ul aria-label="Present" className="grid gap-1">
-            {present.map((entry) =>
-              drawer ? (
-                <li key={entry.id} className="grid gap-3 border-rush border-b pb-4">
-                  <h3 className={GROUP_HEADING}>
-                    {entry.anchor.name}
-                    {ageOf(entry) !== "" && (
-                      <span className="font-normal text-reed"> ({ageOf(entry)})</span>
-                    )}
-                  </h3>
-                  <PersonPicture entry={entry} />
-                  <RecordText entry={entry} />
-                  <Button
-                    variant="remove"
-                    className="-ml-2 justify-self-start px-2"
-                    onClick={() => removeFromCast(entry)}
-                  >
-                    Remove from cast
-                  </Button>
-                </li>
-              ) : (
-                row(entry)
-              ),
-            )}
-          </ul>
-        )}
-        {away.length > 0 && (
-          <section aria-label="Away" className="grid gap-1">
-            <p className="font-sans text-meta text-reed">Away</p>
-            <ul className="grid gap-1">
-              {away.map((entry) =>
+        <div ref={list} className="contents">
+          {present.length > 0 && (
+            <ul aria-label="Present" className="grid gap-1">
+              {present.map((entry) =>
                 drawer ? (
-                  <li key={entry.id}>
-                    <details className="disclosure">
-                      <summary className={SUMMARY_LINE}>
-                        {entry.anchor.name}
-                        <DisclosureChevron />
-                      </summary>
-                      <div className="grid gap-3 pt-3">
-                        <PersonPicture entry={entry} />
-                        <RecordText entry={entry} />
-                        <Button
-                          variant="remove"
-                          className="-ml-2 justify-self-start px-2"
-                          onClick={() => removeFromCast(entry)}
-                        >
-                          Remove from cast
-                        </Button>
-                      </div>
-                    </details>
+                  <li
+                    key={entry.id}
+                    data-cast-record={entry.id}
+                    className="grid scroll-mt-4 gap-3 border-rush border-b pb-4"
+                  >
+                    <h3 tabIndex={-1} className={cn(GROUP_HEADING, "outline-none")}>
+                      {entry.anchor.name}
+                      {ageOf(entry) !== "" && (
+                        <span className="font-normal text-reed"> ({ageOf(entry)})</span>
+                      )}
+                    </h3>
+                    <PersonPicture entry={entry} />
+                    <RecordText entry={entry} />
+                    <Button
+                      variant="remove"
+                      className="-ml-2 justify-self-start px-2 touch:px-2"
+                      onClick={() => removeFromCast(entry)}
+                    >
+                      Remove from cast
+                    </Button>
                   </li>
                 ) : (
                   row(entry)
                 ),
               )}
             </ul>
-          </section>
-        )}
+          )}
+          {away.length > 0 && (
+            <section aria-label="Away" className="grid gap-1">
+              <p className="font-sans text-meta text-reed">Away</p>
+              <ul className="grid gap-1">
+                {away.map((entry) =>
+                  drawer ? (
+                    <li key={entry.id} data-cast-record={entry.id} className="scroll-mt-4">
+                      <details className="disclosure">
+                        <summary className={SUMMARY_LINE}>
+                          {entry.anchor.name}
+                          <DisclosureChevron />
+                        </summary>
+                        <div className="grid gap-3 pt-3">
+                          <PersonPicture entry={entry} />
+                          <RecordText entry={entry} />
+                          <Button
+                            variant="remove"
+                            className="-ml-2 justify-self-start px-2 touch:px-2"
+                            onClick={() => removeFromCast(entry)}
+                          >
+                            Remove from cast
+                          </Button>
+                        </div>
+                      </details>
+                    </li>
+                  ) : (
+                    row(entry)
+                  ),
+                )}
+              </ul>
+            </section>
+          )}
+        </div>
         <Status />
       </EditorBody>
     </>
@@ -1520,7 +1592,7 @@ function RecordView({
         <Button
           variant="remove"
           onClick={() => removeFromCast(entry)}
-          className="-ml-2 justify-self-start px-2"
+          className="-ml-2 justify-self-start px-2 touch:px-2"
         >
           Remove from cast
         </Button>
@@ -1530,22 +1602,22 @@ function RecordView({
 }
 
 /**
- * Personality keywords, each its own highlight, when the field reads as a
- * short list (two to eight pieces of at most three words, none led by a
- * conjunction: "shy, but warms up" or "loyal, if guarded" is a phrase); else
- * null, and it reads as written.
+ * A field's keywords, each its own highlight, when it reads as a short list
+ * (at most eight pieces of at most `words` words, none led by a conjunction:
+ * "shy, but warms up" or "loyal, if guarded" is a phrase); else null, and it
+ * reads as written.
  */
-function keywordsOf(text: string): string[] | null {
+function keywordsOf(text: string, words: number): string[] | null {
   const parts = text
     .split(/[,;]/)
     .map((part) => part.trim())
     .filter((part) => part !== "");
   const listed = parts.every(
     (part) =>
-      part.split(/\s+/).length <= 3 &&
+      part.split(/\s+/).length <= words &&
       !/^(and|or|but|yet|so|if|when|unless|though|although|except)\b/i.test(part),
   );
-  return parts.length >= 2 && parts.length <= 8 && listed ? parts : null;
+  return parts.length >= 1 && parts.length <= 8 && listed ? parts : null;
 }
 
 /** One field in reading mode: its tone, its correction's hairline, its wash. */
@@ -1562,20 +1634,15 @@ function Field({
 }) {
   const tone = TONES[field];
   const text = castFieldText(entry, field);
-  const keywords = field === "personality" ? keywordsOf(text) : null;
+  const words = KEYWORD_WORDS[field];
+  const keywords = words === undefined ? null : keywordsOf(text, words);
   const marks = {
     "data-cast-field": field,
     "data-cast-corrected": corrected ? "" : undefined,
     "data-cast-changed": wash === undefined ? undefined : "",
   };
   return keywords === null ? (
-    <span
-      key={wash?.key ?? "still"}
-      {...marks}
-      data-tone={tone}
-      style={wash?.style}
-      className={cn(tone !== undefined && "tone-wash")}
-    >
+    <span key={wash?.key ?? "still"} {...marks} style={wash?.style}>
       {text}
     </span>
   ) : (
@@ -1617,12 +1684,14 @@ function Revert({ entry, field }: { entry: CastEntry; field: TextField }) {
 }
 
 /**
- * The record: its sections, each under a quiet heading and only when it
- * holds something. Now (Last seen, once away) leads with the activity, set
- * apart on a hairline frame; every other field is a labelled row, and a
- * phone too narrow for two columns sets each label over its value. Every
- * value is corrected where it stands (EditableValue); the details not
- * recorded wait under "More details", to be written there.
+ * The record: its sections, each under one quiet heading and only when it
+ * holds something, but for Intimate, which says when nothing is known yet.
+ * Now (Last seen, once away) leads with the activity, set apart on a hairline
+ * frame; every other field is a labelled row, and a phone too narrow for two
+ * columns sets each label over its value. Every value is corrected where it
+ * stands (EditableValue), on touch once "Correct details" says so, since a
+ * tap there is how the record is scrolled and read; the details not recorded
+ * wait under "More details", to be written there.
  */
 export function RecordText({ entry }: { entry: CastEntry }) {
   const record = useRef<HTMLFieldSetElement>(null);
@@ -1634,6 +1703,9 @@ export function RecordText({ entry }: { entry: CastEntry }) {
   const [editing, setEditing] = useState<{ field: TextField; place: Place } | null>(null);
   const [saved, setSaved] = useState<TextField | null>(null);
   const refocus = useRef<TextField | null>(null);
+  const coarse = useCoarsePointer();
+  const [correcting, setCorrecting] = useState(false);
+  const editable = !coarse || correcting;
   useLayoutEffect(() => {
     const field = refocus.current;
     if (field === null) return;
@@ -1681,6 +1753,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
   };
   const editor = (field: TextField, children: ReactNode, source = entry) => (
     <EditableValue
+      editable={editable}
       entry={source}
       concealedUpdate={editing?.place === "missing" && isAnchorField(field) && !!truth?.[field]}
       field={field}
@@ -1709,24 +1782,46 @@ export function RecordText({ entry }: { entry: CastEntry }) {
           wash={washOf(change, entry.id, [field], mountedAt)}
         />,
       )}
-      {corrections.has(field) && <Revert entry={entry} field={field} />}
+      {editable && corrections.has(field) && <Revert entry={entry} field={field} />}
     </>
+  );
+  // The scene is an intimate one, or has just shown something of her: what a reader opens her for.
+  const bare =
+    entry.state.present &&
+    (entry.state.arousal !== "" ||
+      CAST_BODY_FIELDS.some((field) => change?.fields.get(entry.id)?.has(field)));
+  // Of someone nothing is known at all, one line says so for the whole record.
+  const sectionsHold = SECTIONS.some(([, fields]) =>
+    fields.some((field) => place(field) === "shown"),
   );
   const sections = SECTIONS.flatMap(([title, fields], index) => {
     const shown = fields.filter((field) => place(field) === "shown");
-    if (shown.length === 0) return [];
+    if (shown.length === 0) {
+      return title === "Intimate" && sectionsHold
+        ? [
+            <p key={title} data-cast-unknown="" className="font-sans text-note text-reed">
+              Intimate: nothing known yet
+            </p>,
+          ]
+        : [];
+    }
     const now = index === 0;
     const lead = now && shown[0] === "activity";
     const rows = lead ? shown.slice(1) : shown;
+    const folds = title === "Looks" || title === "Intimate";
     const content = (
       <section
         key={title}
+        aria-label={folds ? title : undefined}
         className={cn(
           "grid gap-2",
           now && "-mx-[calc(--spacing(3)+1px)] rounded-md border border-rush p-3",
         )}
       >
-        <h3 className={SECTION_LABEL}>{now && !entry.state.present ? "Last seen" : title}</h3>
+        {/* A folded section's summary is its heading. */}
+        {!folds && (
+          <h3 className={SECTION_LABEL}>{now && !entry.state.present ? "Last seen" : title}</h3>
+        )}
         {lead && <div className="text-ink text-lead">{value("activity")}</div>}
         {rows.length > 0 && (
           <dl className="grid grid-cols-1 gap-y-1 @[20rem]:grid-cols-[5.5rem_minmax(0,1fr)] @[20rem]:gap-x-2">
@@ -1747,13 +1842,9 @@ export function RecordText({ entry }: { entry: CastEntry }) {
       </section>
     );
     return title === "Looks" || title === "Intimate" ? (
-      <details key={title} className="disclosure">
-        <summary className={cn(SUMMARY_LINE, "font-sans")}>
-          {title}
-          <DisclosureChevron />
-        </summary>
-        <div className="pt-2">{content}</div>
-      </details>
+      <SectionFold key={title} title={title} opens={title === "Intimate" && bare}>
+        {content}
+      </SectionFold>
     ) : (
       content
     );
@@ -1762,11 +1853,12 @@ export function RecordText({ entry }: { entry: CastEntry }) {
     fields.filter((field) => place(field) === "missing"),
   );
   // A disguise or approximation can have both a public value and a different
-  // underlying one. Keep its single correction control on the public row.
+  // underlying one. Keep its single correction control on the public row. One
+  // that only words what she is known by differently keeps nothing from anyone.
   const concealed = CAST_ANCHOR_FIELDS.filter(
     (field) =>
       place(field) === "hidden" ||
-      (place(field) === "shown" && truth?.[field] && truth[field] !== entry.anchor[field]),
+      (place(field) === "shown" && truth && saysMore(truth[field], entry.anchor[field])),
   );
   return (
     <fieldset
@@ -1779,7 +1871,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
       ) : (
         <p className="font-sans text-note text-reed">No details known yet.</p>
       )}
-      {unrecorded.length > 0 && (
+      {editable && unrecorded.length > 0 && (
         <details className="disclosure font-sans">
           <summary className={SUMMARY_LINE}>
             More details
@@ -1837,11 +1929,61 @@ export function RecordText({ entry }: { entry: CastEntry }) {
               )
         }
       />
-      <p className="font-sans text-note text-reed">
-        Corrections to looks and character hold for this chat; the current state yields to the next
-        update.
-      </p>
+      {(editing !== null || corrections.size > 0 || (coarse && correcting)) && (
+        <p className="font-sans text-note text-reed">
+          Corrections to looks and character hold for this chat; the current state yields to the
+          next update.
+        </p>
+      )}
+      {coarse && (
+        <Button
+          aria-pressed={correcting}
+          onClick={() => {
+            setEditing(null);
+            setSaved(null);
+            setCorrecting(!correcting);
+          }}
+          className="-ml-2 justify-self-start px-2 font-sans touch:px-2"
+        >
+          {correcting ? "Done correcting" : "Correct details"}
+        </Button>
+      )}
     </fieldset>
+  );
+}
+
+/**
+ * A section folded to its heading. It opens as the owner last left that
+ * section in this chat, in whoever's record; before they chose, as `opens`
+ * says when the record opens, and then holds still while it is read.
+ */
+function SectionFold({
+  title,
+  opens,
+  children,
+}: {
+  title: "Looks" | "Intimate";
+  opens: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(() => castFold(title) ?? opens);
+  return (
+    <details
+      className="disclosure"
+      open={open}
+      onToggle={(event) => {
+        const now = event.currentTarget.open;
+        if (now === open) return;
+        setOpen(now);
+        setCastFold(title, now);
+      }}
+    >
+      <summary className={cn(SUMMARY_LINE, "font-sans")}>
+        <h3>{title}</h3>
+        <DisclosureChevron />
+      </summary>
+      <div className="pt-2">{children}</div>
+    </details>
   );
 }
 
@@ -2029,13 +2171,15 @@ function HiddenFromYou({
 
 /**
  * A recorded value, corrected where it stands: at rest the value as the
- * record shows it, on the open prose face (a wash and edge under a pointer,
- * a hairline on touch); pressed, the same words in a field. Enter or
+ * record shows it, on the open prose face (a wash, an edge and a pencil under
+ * a pointer or the keyboard's focus, a hairline and the pencil on touch);
+ * pressed, the same words in a field. Not `editable`, it is the value alone. Enter or
  * leaving the field saves a change as the owner's correction (its Revert
  * takes it back); Escape keeps the record as it was, without closing the
  * surface. A snapshot landing meanwhile leaves the edit alone and says so.
  */
 function EditableValue({
+  editable,
   concealedUpdate,
   entry,
   field,
@@ -2044,6 +2188,7 @@ function EditableValue({
   onFinish,
   children,
 }: {
+  editable: boolean;
   entry: CastEntry;
   field: TextField;
   saved: boolean;
@@ -2057,6 +2202,7 @@ function EditableValue({
   const [draft, setDraft] = useState<{ initial: string; text: string } | null>(null);
   const settled = useRef(false);
 
+  if (!editable) return children;
   if (draft === null) {
     return (
       <>
@@ -2070,7 +2216,10 @@ function EditableValue({
           }}
           className={EDITABLE_AT_REST}
         >
-          <EditIcon size={16} className="pointer-events-none absolute top-2 right-2 text-reed" />
+          <EditIcon
+            size={16}
+            className="pointer-events-none absolute top-2 right-2 text-reed opacity-0 transition-opacity duration-(--duration-quick) ease-fade group-hover/value:opacity-100 group-focus-visible/value:opacity-100 touch:opacity-100"
+          />
           <span className="sr-only">Correct {label.toLowerCase()}: </span>
           {children}
         </button>
@@ -2144,5 +2293,5 @@ function EditableValue({
 /** A value at rest: the prose field's open face, so it reads as something to correct. */
 const EDITABLE_AT_REST = cn(
   PROSE_FACE,
-  "relative -mx-2 block w-[calc(100%+1rem)] pr-8 text-left touch:min-h-11",
+  "group/value relative -mx-2 block w-[calc(100%+1rem)] pr-8 text-left touch:min-h-11",
 );

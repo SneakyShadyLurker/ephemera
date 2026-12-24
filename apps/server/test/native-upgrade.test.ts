@@ -6,6 +6,7 @@ import {
   blankCard,
   blankLorebook,
   CARD_LIMITS,
+  castSheetSchema,
   defaultPromptPreset,
   EVENT_LIMITS,
   emptyNotebook,
@@ -15,6 +16,7 @@ import {
   newEntry,
   PRESET_LIMITS,
   personaFieldsSchema,
+  readMemoryCastLine,
   storedCharacterSchema,
   storedEventSchema,
   storedLorebookSchema,
@@ -354,7 +356,7 @@ describe("transactional native data upgrade", () => {
     const opened = openUserDatabase(first.client.serialize());
     expect(opened.client.query("SELECT total_changes() AS changes").get()).toEqual({ changes: 0 });
     expect(opened.changes()).toBe(1);
-    opened.client.run("PRAGMA user_version = 4");
+    opened.client.run("PRAGMA user_version = 5");
     expect(() => openUserDatabase(opened.client.serialize())).toThrow(NativeDataError);
     first.close();
     opened.close();
@@ -854,6 +856,90 @@ const REMOVED_KEYS = [
   "postHistoryInstructions",
 ];
 
+describe("native data version 3 to 4", () => {
+  const ILSE = {
+    name: "Ilse Brandt",
+    gender: "female",
+    hair: "black bob",
+    intimate: "70B breasts, small; shaved pussy; firm ass",
+    fetishes: "fetishes: praise; taboos: none",
+  };
+  const versionThree = () => {
+    const database = openUserDatabase(undefined);
+    const stores = createStores(database.db, createMemoryPortraitFiles());
+    const [told, plain] = [
+      stores.characters.create(blankCard("Mara")),
+      stores.characters.create(blankCard("Wren")),
+    ];
+    for (const id of [told, plain]) stores.memory.setState(id, { opening: "Morning." }, 0);
+    database.client
+      .query('UPDATE memory_notebooks SET "cast" = ? WHERE character_id = ?')
+      .run(JSON.stringify([JSON.stringify(ILSE), "Ilse, as the owner wrote her"]), told);
+    const { name, gender, ...anchor } = ILSE;
+    const empty = ["age", "ethnicity", "skin", "face", "experience", "relationship", "height"];
+    const entry = {
+      id: crypto.randomUUID(),
+      role: "principal",
+      aka: [],
+      anchor: {
+        name,
+        gender,
+        ...Object.fromEntries(
+          [...empty, "weight", "build", "eyes", "personality"].map((k) => [k, ""]),
+        ),
+        ...anchor,
+      },
+      known: { hair: "black bob", intimate: "70B breasts, small" },
+    };
+    const sheet = database.client.query(
+      "INSERT INTO cast_sheets (character_id, fingerprint, entries, openings, revision, created_at, updated_at) VALUES (?, ?, ?, ?, 2, 1, 1)",
+    );
+    sheet.run(
+      told,
+      "a".repeat(64),
+      JSON.stringify([entry]),
+      '{"greeting":{"key":"k","changes":{}}}',
+    );
+    sheet.run(plain, "b".repeat(64), "[]", "{}");
+    database.client.run("PRAGMA user_version = 3");
+    return { database, told, plain };
+  };
+
+  it("gives the body and the taboos fields of their own in notebooks and sheets, once", () => {
+    const { database, told, plain } = versionThree();
+    expect(upgradeNativeData(database.client)).toBe(true);
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    const stores = createStores(database.db, createMemoryPortraitFiles());
+    const parts = { breasts: "70B breasts, small", genitals: "shaved pussy", ass: "firm ass" };
+    const notebook = stores.memory.state(told);
+    expect(notebook?.revision).toBe(2);
+    expect(notebook?.notebook.cast.map((line) => readMemoryCastLine(line))).toEqual([
+      {
+        name: "Ilse Brandt",
+        gender: "female",
+        hair: "black bob",
+        ...parts,
+        fetishes: "praise",
+        taboos: "none",
+      },
+      null,
+    ]);
+    expect(notebook?.notebook.cast[1]).toBe("Ilse, as the owner wrote her");
+    const sheet = castSheetSchema.parse(stores.castSheets.get(told));
+    expect(sheet.revision).toBe(3);
+    expect(sheet.entries[0]).toMatchObject({
+      anchor: { ...parts, fetishes: "praise", taboos: "none", age: "" },
+      known: { hair: "black bob", breasts: "70B breasts, small" },
+    });
+    expect(stores.castSheets.opening(told, "k")).toBeNull();
+    // What held nothing of the old shape is not written.
+    expect(stores.memory.state(plain)?.revision).toBe(1);
+    expect(stores.castSheets.get(plain)?.revision).toBe(2);
+    expect(upgradeNativeData(database.client)).toBe(false);
+    database.close();
+  });
+});
+
 describe("native data version 2 to 3", () => {
   it("gives every saved character the pitch of its notes and changes nothing else", () => {
     const database = openUserDatabase(undefined);
@@ -889,7 +975,7 @@ describe("native data version 1 to 2", () => {
   it("folds cards and retires preset blocks, keeping macro text as written and bumping only changed rows, then writes nothing", () => {
     const { database, ids } = versionOne();
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     const rows = database.client
       .query<{ id: string; card: string; name: string; tags: string; revision: number }, []>(
         "SELECT id, card, name, tags, revision FROM characters",
@@ -970,7 +1056,7 @@ describe("native data version 1 to 2", () => {
       .query("UPDATE prompt_presets SET blocks = ? WHERE id = ?")
       .run(JSON.stringify(defaultPromptPreset().blocks), ids.prompt);
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     database.close();
   });
 
@@ -980,7 +1066,7 @@ describe("native data version 1 to 2", () => {
       .query("UPDATE events SET text = ? WHERE id = ?")
       .run("<BOT> {{personality}}waves.", ids.event);
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     const stores = createStores(database.db, createMemoryPortraitFiles());
     const card = stores.characters.get(ids.character);
     expect(card?.revision).toBe(1);
@@ -1034,7 +1120,7 @@ describe("native data version 1 to 2", () => {
 
   it("stores a lorebook file exported before the change with the removed macros as written", async () => {
     const database = openUserDatabase(undefined);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     const stores = createStores(database.db, createMemoryPortraitFiles());
     const { app } = testApp({ instances: sharedStores(stores) });
     const file = {

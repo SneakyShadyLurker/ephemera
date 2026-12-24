@@ -25,11 +25,20 @@ and the queries in `apps/web/src/memory/`, the chat's side in
 `apps/web/src/chat/memory-slice.ts`, the seam and the mark beside the
 thread.
 
-The notebook's Cast list stores at most 32 JSON strings of 1,200 characters
+The notebook's Cast list stores at most 32 JSON strings of 1,600 characters
 each. Core derives their schema from `castAnchorSchema`: name and gender are
 required, the existing fixed anchor fields optional, and ids and scene state
-forbidden. Owner lines that do not parse remain editable and do not seed.
+forbidden. An optional `known` says, by anchor field, what the player has
+learned of the person, `true` for the line's own value or a short text; a
+card's person has a line only to carry it, with name and gender beside it.
+Owner lines that do not parse remain editable and do not seed.
 New or changed model lines must validate; clamping never cuts their JSON.
+`settledCastEdits` sets each beside the person's earlier line: a detail the
+answer leaves out stays and `""` removes one, a second line for someone the
+list has becomes a change of theirs, and a change past the bound leaves the
+old line. It takes `known` only so far as it says no word more than the cast
+context or the earlier line has the player know, since the archivist reads the
+whole anchor as well.
 Untouched lines stay word for word. The `memory_notebooks.cast` JSON column
 defaults to `[]`, including migrated rows. A notebook PATCH carries cast with
 the rest of the notebook, and every notebook answer and remembered-answer
@@ -71,7 +80,9 @@ replay carries it.
    unremembered) is the same call with no turn kept out, no size and a
    single turn enough (the remember route takes one turn or more). It
    first lets a reply still streaming settle whole, then waits for a
-   memory call or a Forget under way, and calls again while turns remain
+   memory call or a Forget under way and for the cast keeper while it
+   reads (`settled` in the cast slice), so what the player learned in the
+   last reply goes with it, and calls again while turns remain
    after a written one. It resolves done, with the id of the last
    memory written, a call already running included, once no unremembered turn is
    left, failed with the reason (no model chosen among them), editing
@@ -187,9 +198,12 @@ replay carries it.
    recording it; it is chat content, built for the call and never stored,
    kept or logged. The optional `castContext` comes only from the newest
    valid snapshot at or before the remembered span's boundary, or is omitted.
-   It carries effective anchors and voice/goals/knowledge continuity, without
+   It carries effective anchors, voice/goals/knowledge continuity, `known`
+   (what the player learned in this chat and the ones before, beyond the
+   card's own word) and a mark on the card's people, without
    scene ids, aliases, roles, volatile or hidden state. The server selects
-   people named in the span, or the sole candidate if nobody is named.
+   people named in the span, or the sole candidate if nobody is named, and
+   after them anyone whose `known` holds something their line does not.
    It removes matching notebook facts and budgets up to 2,048 tokens
    within an eighth of the window after the answer reserve. If the prompt
    cannot fit, the server checks again without this context before making

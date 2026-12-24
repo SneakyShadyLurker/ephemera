@@ -57,6 +57,8 @@ interface MemoryHost {
     generation: string | null,
     id?: string,
   ) => UsageHandle;
+  /** Resolves once the cast keeper has read what it was asked to; nothing while it is idle. */
+  castSettled: () => Promise<void> | undefined;
 }
 
 type MemoryActions = Pick<
@@ -432,6 +434,15 @@ export function createMemorySlice(
         }
         if (moved()) return { status: "cancelled" };
         if (get().generating || rememberRun !== undefined || forgetRun !== undefined) continue;
+        // The keeper may still be reading the last reply: what the player learned in it is
+        // remembered only from the cast.
+        const reading = host.castSettled();
+        if (reading !== undefined) {
+          await reading;
+          // The chat may have moved on, or taken an edit, meanwhile.
+          if (moved()) return { status: "cancelled" };
+          continue;
+        }
         // Newest turns included, and a single one is enough: nothing of the ending is left out.
         const run = await rememberSpan(true, 0, ENDING_LEAST);
         switch (run.status) {

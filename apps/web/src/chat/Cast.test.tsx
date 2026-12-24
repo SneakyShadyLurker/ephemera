@@ -17,6 +17,7 @@ import {
   discoveredRegister,
   openCast,
   removeFromCast,
+  setCastFold,
   undoCastRemoval,
   useCastSurface,
 } from "./cast-ui.ts";
@@ -186,7 +187,7 @@ describe("the roster", () => {
     const hidden = person(1, "Hidden", { age: "24" });
     delete hidden.introduced;
     delete hidden.discovered;
-    hidden.anchor.intimate = "canonical secret";
+    hidden.anchor.breasts = "canonical secret";
     chat([hidden]);
     expect(panel()).toBe("");
     expect(discoveredRegister(chatStore.getState()).entries).toEqual([]);
@@ -194,7 +195,7 @@ describe("the roster", () => {
     const gradual = person(2, "Mara", { age: "24" });
     gradual.anchor.age = "24";
     gradual.anchor.personality = "secretly guarded";
-    gradual.anchor.intimate = "canonical secret";
+    gradual.anchor.breasts = "canonical secret";
     gradual.discovered = {
       age: { value: "early twenties", basis: "seen", evidence: "test discovery" },
     };
@@ -204,7 +205,7 @@ describe("the roster", () => {
       name: "Mara",
       age: "early twenties",
       personality: "",
-      intimate: "",
+      breasts: "",
     });
     expect(panel()).not.toContain("canonical secret");
     if (!publicEntry) throw new Error("Missing public entry");
@@ -213,7 +214,7 @@ describe("the roster", () => {
     expect(out).toContain("early twenties");
     expect(out).not.toContain("canonical secret");
     expect(out).not.toContain("secretly guarded");
-    expect(out).not.toContain('data-cast-edit="intimate"');
+    expect(out).not.toContain('data-cast-edit="breasts"');
     expect(out).toContain('data-cast-edit="weight"');
   });
 
@@ -226,7 +227,7 @@ describe("the roster", () => {
     });
     expect(discoveredRegister(chatStore.getState()).entries[0]?.anchor).toMatchObject({
       personality: "owner established",
-      intimate: "",
+      breasts: "",
     });
   });
 
@@ -642,9 +643,10 @@ describe("a record", () => {
     ...mara.anchor,
     ethnicity: "Portuguese",
     hair: "dark, shoulder-length",
-    intimate: "C cup",
+    breasts: "C cup, small and round",
     personality: "shy, curious",
-    fetishes: "fetishes: none",
+    fetishes: "slow undressing, being watched",
+    taboos: "none",
   };
 
   const headings = (out: string) => [...out.matchAll(/<h3[^>]*>([^<]+)</g)].map((m) => m[1]);
@@ -652,10 +654,10 @@ describe("a record", () => {
   const labels = (out: string) =>
     [...(out.split("More details")[0] ?? "").matchAll(/<dt[^>]*>([^<]+)</g)].map((m) => m[1]);
 
-  it("reads in labelled sections, the state first with the activity as its lead, toned as before", () => {
+  it("reads in labelled sections, the state first with the activity as its lead, the body next to the looks", () => {
     chat([mara]);
     const out = renderToStaticMarkup(<RecordText entry={mara} />);
-    expect(headings(out)).toEqual(["Now", "Looks", "Character", "Intimate"]);
+    expect(headings(out)).toEqual(["Now", "Looks", "Intimate", "Character"]);
     expect(out).toMatch(
       /<span class="sr-only">Correct activity: <\/span><span data-cast-field="activity"/,
     );
@@ -664,15 +666,18 @@ describe("a record", () => {
       "Age",
       "Ethnicity",
       "Hair",
+      "Breasts",
+      "Fetishes",
+      "Taboos",
       "Personality",
-      "Intimate body",
-      "Fetishes and taboos",
     ]);
     expect(out).toMatch(
       /<dt[^>]*>Ethnicity<\/dt><dd[^>]*><button[^>]*data-cast-edit="ethnicity"[^>]*><svg[^>]*data-icon="Edit"[^>]*>[\s\S]*?<\/svg><span class="sr-only">Correct ethnicity: <\/span><span data-cast-field="ethnicity"/,
     );
-    expect(out).toMatch(/data-cast-field="intimate"[^>]*data-tone="iris"/);
-    expect(out).toMatch(/data-cast-field="fetishes"[^>]*data-tone="rose"/);
+    // Prose stays plain; keywords take their field's tone, each on its own.
+    expect(out).toMatch(/data-cast-field="breasts">C cup, small and round</);
+    expect(out).toMatch(/data-tone="rose" class="tone-wash">slow undressing</);
+    expect(out).toMatch(/data-tone="iris" class="tone-wash">none</);
     expect(out).toContain('data-cast-field="age"');
     expect(out.split("More details")[1]).not.toContain('data-cast-edit="age"');
     expect(out).not.toContain("Revert");
@@ -695,7 +700,7 @@ describe("a record", () => {
       const prose = { ...mara, anchor: { ...mara.anchor, personality } };
       chat([prose]);
       expect(renderToStaticMarkup(<RecordText entry={prose} />)).toContain(
-        `data-cast-field="personality" data-tone="sage" class="tone-wash">${personality}<`,
+        `data-cast-field="personality">${personality}<`,
       );
     }
   });
@@ -755,6 +760,8 @@ describe("a record", () => {
     const out = renderToStaticMarkup(<RecordText entry={minor} />);
     expect(headings(out)).toEqual(["Last seen", "Looks"]);
     expect(labels(out)).toEqual(["Position", "Age", "Ethnicity"]);
+    // What a reader looks for is answered even where there is nothing yet.
+    expect(out).toContain("Intimate: nothing known yet");
   });
 
   it("says so when nothing past the name is recorded, and shows an age in words", () => {
@@ -765,7 +772,9 @@ describe("a record", () => {
     expect(labels(out)).toEqual(["Age"]);
     const nothing = person(4, "Cleo", { age: "" });
     chat([nothing]);
-    expect(renderToStaticMarkup(<RecordText entry={nothing} />)).toContain("No details known yet.");
+    const empty = renderToStaticMarkup(<RecordText entry={nothing} />);
+    expect(empty).toContain("No details known yet.");
+    expect(empty).not.toContain("Intimate: nothing known yet");
   });
 
   it("washes the fields the newest snapshot changed as it lands, and joins it where it is once remounted", () => {
@@ -822,10 +831,42 @@ describe("a record", () => {
       /<dt[^>]*>Clothing state<\/dt><dd[^>]*><button[^>]*data-cast-edit="disarray"/,
     );
     expect(more).not.toContain('data-cast-edit="outfit"');
-    expect(out).toContain(
-      "Corrections to looks and character hold for this chat; the current state yields to the next update.",
-    );
+    // How long a correction holds is said once there is one.
+    const help = "Corrections to looks and character hold for this chat";
+    expect(out).not.toContain(help);
+    chat([mara], { corrections: { [mara.id]: { anchor: { hair: "red" }, state: {} } } });
+    expect(renderToStaticMarkup(<RecordText entry={mara} />)).toContain(help);
     expect(out).not.toContain("Updated behind this edit");
+  });
+
+  describe("the sections that fold", () => {
+    const opened = (entry: CastEntry) =>
+      [
+        ...renderToStaticMarkup(<RecordText entry={entry} />).matchAll(
+          /<details class="disclosure"( open="")?><summary[^>]*><h3>(\w+)</g,
+        ),
+      ].flatMap(([, open, title]) => (open ? [title] : []));
+    const aroused = { ...mara, state: { ...mara.state, arousal: "flushed, breathing fast" } };
+
+    it("opens Intimate by itself in an intimate scene, and neither otherwise", () => {
+      chat([mara]);
+      expect(opened(mara)).toEqual([]);
+      chat([aroused]);
+      expect(opened(aroused)).toEqual(["Intimate"]);
+      const gone = { ...aroused, state: { ...aroused.state, present: false } };
+      chat([gone]);
+      expect(opened(gone)).toEqual([]);
+    });
+
+    it("keeps to how the owner left a section, for everyone in the chat, until it is cleared", () => {
+      chat([mara, aroused]);
+      setCastFold("Looks", true);
+      setCastFold("Intimate", false);
+      expect(opened(mara)).toEqual(["Looks"]);
+      expect(opened(aroused)).toEqual(["Looks"]);
+      chatStore.setState((state) => ({ epoch: state.epoch + 1 }));
+      expect(opened(aroused)).toEqual(["Intimate"]);
+    });
   });
 
   describe("Hidden from you", () => {
@@ -854,9 +895,7 @@ describe("a record", () => {
       const folded = section(out) ?? "";
       expect(folded).not.toMatch(/<details[^>]* open/);
       expect(out.indexOf("More details")).toBeLessThan(out.indexOf("Hidden from you"));
-      expect(out.indexOf("Hidden from you")).toBeLessThan(
-        out.indexOf("Corrections to looks and character"),
-      );
+      expect(out.indexOf("<details", out.indexOf("Hidden from you"))).toBe(-1);
       expect(folded).toMatch(
         /<summary aria-labelledby="([^"]+)" aria-describedby="([^"]+)"[^>]*><span id="\1">Hidden from you<\/span><svg[\s\S]*?<\/svg><span id="\2"[^>]*>Opening shows what the story keeps from you\.<\/span><\/summary>/,
       );

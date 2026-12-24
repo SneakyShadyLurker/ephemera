@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isRecord } from "../card/json.ts";
 import { clampKeys, clampText, cutText } from "../memory/clamp.ts";
+import { castText } from "./filler.ts";
 import { castKey } from "./key.ts";
 import { castFieldLimit, CAST_LIMITS as L } from "./limits.ts";
 
@@ -35,12 +36,17 @@ export const castAnchorSchema = z.strictObject({
   build: text("build"),
   hair: text("hair"),
   eyes: text("eyes"),
+  /** The body beneath the clothes, a field per part, so each is learned and changed on its own. */
+  breasts: text("breasts"),
   /** "" for a male until a turn or the card establishes it. */
-  intimate: text("intimate"),
+  genitals: text("genitals"),
+  ass: text("ass"),
   /** Keywords. */
   personality: text("personality"),
-  /** Fetishes and taboos, one field. */
+  /** Keywords. */
   fetishes: text("fetishes"),
+  /** Keywords; "none" for someone who has none, "" while nobody has said. */
+  taboos: text("taboos"),
 });
 export type CastAnchor = z.infer<typeof castAnchorSchema>;
 export type CastGender = CastAnchor["gender"];
@@ -53,12 +59,30 @@ export type CastGender = CastAnchor["gender"];
 const castDevelopmentsSchema = castAnchorSchema.omit({ name: true, gender: true }).partial();
 type CastDevelopments = z.infer<typeof castDevelopmentsSchema>;
 
+/** By anchor field, what the player knows or sees: `true` for the anchor's own value, else its text. */
+export const castKnownSchema = z.strictObject(
+  Object.fromEntries(
+    Object.keys(castDevelopmentsSchema.shape).map((key) => [
+      key,
+      z.union([z.literal(true), text(key).min(1)]).exactOptional(),
+    ]),
+  ) as Record<
+    keyof CastDevelopments,
+    z.ZodExactOptional<z.ZodUnion<readonly [z.ZodLiteral<true>, z.ZodString]>>
+  >,
+);
+export type CastKnown = z.infer<typeof castKnownSchema>;
+
 /** A remembered person: fixed details only, name and gender required, with no chat identity or scene state. */
 export const rememberedCastAnchorSchema = castAnchorSchema.partial().extend({
   name: castAnchorSchema.shape.name,
   gender: castAnchorSchema.shape.gender,
 });
-export type RememberedCastAnchor = z.infer<typeof rememberedCastAnchorSchema>;
+/** The same person as a notebook line holds them, with what the player has learned of them. */
+export const rememberedCastSchema = rememberedCastAnchorSchema.extend({
+  known: castKnownSchema.exactOptional(),
+});
+export type RememberedCast = z.infer<typeof rememberedCastSchema>;
 
 /**
  * Compact continuity cues, never part of a stored sheet or memory Cast line.
@@ -189,6 +213,12 @@ export const castEntrySchema = z.strictObject({
    * from the player is not in it.
    */
   known: castDevelopmentsSchema.exactOptional(),
+  /**
+   * What the player learned of them in earlier chats, as the memory notebook
+   * keeps it. Apart from `known`, which is the card's word alone and changes
+   * with it. It shows above `known` and below what this chat discovers.
+   */
+  recalled: castDevelopmentsSchema.exactOptional(),
   /** The player knows them from before this chat, so `known` shows before a scene has them in it. */
   met: z.boolean().exactOptional(),
   /** Earlier names the chat used for this entry, for resolution. */
@@ -216,6 +246,19 @@ export type CastAnchorField = Exclude<keyof CastAnchor, "name" | "gender">;
 export const CAST_ANCHOR_FIELDS = Object.keys(castAnchorSchema.shape).filter(
   (key): key is CastAnchorField => key !== "name" && key !== "gender",
 );
+
+/** The body beneath the clothes: what only undressing shows, and what no discovery guesses at. */
+export const CAST_BODY_FIELDS = [
+  "breasts",
+  "genitals",
+  "ass",
+] as const satisfies readonly CastAnchorField[];
+
+/** The anchor's fields someone of this gender can have, so nobody asks a man for breasts. */
+export const castFieldsOf = (gender: CastGender): readonly CastAnchorField[] =>
+  gender === "male"
+    ? CAST_ANCHOR_FIELDS.filter((field) => field !== "breasts")
+    : CAST_ANCHOR_FIELDS;
 
 /** An anchor with every text field empty. */
 export const emptyCastAnchor = (anchorName: string, gender: CastGender): CastAnchor => ({
@@ -277,6 +320,12 @@ const GENDER_WORDS = new Map<string, CastGender>([
 const readGender = (value: unknown): CastGender | undefined =>
   typeof value === "string" ? GENDER_WORDS.get(value.trim().toLowerCase()) : undefined;
 
+/** A model's text for `key` within its bound, "" where it only says that nothing is known (`castText`). */
+const clampField = (key: string, value: unknown): unknown => {
+  const clamped = clampText(value, castFieldLimit(key));
+  return typeof clamped === "string" ? castText(key, clamped) : clamped;
+};
+
 /** A field a model wrote as a list of strings, such as personality keywords, as one comma-joined text. */
 export const castFieldText = (value: unknown): unknown =>
   Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -285,10 +334,7 @@ export const castFieldText = (value: unknown): unknown =>
 
 const fieldClamps = (keys: readonly string[]) =>
   Object.fromEntries(
-    keys.map((key) => [
-      key,
-      (value: unknown) => clampText(castFieldText(value), castFieldLimit(key)),
-    ]),
+    keys.map((key) => [key, (value: unknown) => clampField(key, castFieldText(value))]),
   );
 const anchorClamps = fieldClamps(CAST_ANCHOR_FIELDS);
 const keep = (value: unknown): unknown => value;
@@ -300,7 +346,7 @@ const clampName = (value: unknown): unknown => clampText(value, L.name);
 function clampChange(value: unknown): unknown {
   const groundedClamp = (key: string) => (item: unknown) =>
     clampKeys(item, {
-      value: (value) => clampText(value, castFieldLimit(key)),
+      value: (value) => clampField(key, value),
       evidence: (value) => clampText(value, L.field),
     });
   const groundedClamps = (keys: readonly string[]) =>
@@ -359,7 +405,7 @@ function clampChange(value: unknown): unknown {
             key,
             (item: unknown) =>
               clampKeys(item, {
-                value: (value) => clampText(value, castFieldLimit(key)),
+                value: (value) => clampField(key, value),
                 basis: keep,
                 evidence: (value) => clampText(value, L.field),
               }),
@@ -384,16 +430,6 @@ function clampChange(value: unknown): unknown {
 }
 
 /**
- * The keeper's answer, parsed from JSON, brought within `CAST_LIMITS` before
- * `castChangesSchema` reads it: strings cut, keys the schema does not name
- * dropped, blank names, unreadable genders and unusable introductions,
- * discovery items, developments, continuity cues and hidden fields dropped, a
- * knowledge item written alone read as a list of one and the list cut to
- * `knowledgeAdded`, a field written as a list of strings joined, a change
- * that is no object dropped, an `absent` list inside `cast` moved out, `cast`
- * capped at `entries`. Other values it cannot mend still fail the schema.
- */
-/**
  * An answer whose `cast` object holds the `absent` list: what a model one
  * closing brace short writes. The list moves to where the answer's shape
  * has it; no NPC's change is a list.
@@ -404,6 +440,16 @@ function withHoistedAbsent(value: unknown): unknown {
   return Array.isArray(absent) ? { ...value, cast, absent } : value;
 }
 
+/**
+ * The keeper's answer, parsed from JSON, brought within `CAST_LIMITS` before
+ * `castChangesSchema` reads it: strings cut, keys the schema does not name
+ * dropped, blank names, unreadable genders and unusable introductions,
+ * discovery items, developments, continuity cues and hidden fields dropped, a
+ * knowledge item written alone read as a list of one and the list cut to
+ * `knowledgeAdded`, a field written as a list of strings joined, a change
+ * that is no object dropped, an `absent` list inside `cast` moved out, `cast`
+ * capped at `entries`. Other values it cannot mend still fail the schema.
+ */
 export const clampCastChanges = (value: unknown): unknown =>
   clampKeys(withHoistedAbsent(value), {
     cast: (cast) =>
@@ -425,19 +471,6 @@ export const clampCastChanges = (value: unknown): unknown =>
         : absent,
   });
 
-/** By anchor field, what the player knows or sees: `true` for the anchor's own value, else its text. */
-const sheetKnownSchema = z.strictObject(
-  Object.fromEntries(
-    Object.keys(castDevelopmentsSchema.shape).map((key) => [
-      key,
-      z.union([z.literal(true), text(key).min(1)]).exactOptional(),
-    ]),
-  ) as Record<
-    keyof CastDevelopments,
-    z.ZodExactOptional<z.ZodUnion<readonly [z.ZodLiteral<true>, z.ZodString]>>
-  >,
-);
-
 const sheetItemSchema = z.strictObject({
   name,
   gender: castAnchorSchema.shape.gender,
@@ -445,7 +478,7 @@ const sheetItemSchema = z.strictObject({
   anchor: castDevelopmentsSchema,
   /** Whether the card has the player know them already when the story opens. */
   met: z.boolean().default(false),
-  known: sheetKnownSchema.default({}),
+  known: castKnownSchema.default({}),
 });
 
 /** What the sheet call returns: the card's subjects, their anchors and what the player knows of them. */
@@ -461,10 +494,13 @@ export const castSheetEntrySchema = castEntrySchema.omit({
   continuity: true,
   introduced: true,
   discovered: true,
+  recalled: true,
   seen: true,
   hidden: true,
 });
 export type CastSheetEntry = z.infer<typeof castSheetEntrySchema>;
+/** Someone laid over a chat's register: of the card's sheet, or remembered, with what the player learned of them before. */
+export type CastSeedEntry = CastSheetEntry & Pick<CastEntry, "recalled">;
 
 /** A text that opens by saying the field is not known, as models write one they should leave out. */
 const NOT_KNOWN = /^(?:\w+ )?(?:unknown|unclear|not known)\s*(?:[.,;:(].*)?$/i;
@@ -475,7 +511,7 @@ const NOT_KNOWN = /^(?:\w+ )?(?:unknown|unclear|not known)\s*(?:[.,;:(].*)?$/i;
  * for each, and the word written as a text as itself. Anything else says
  * nothing, and must not discard the person.
  */
-function clampKnown(value: unknown): unknown {
+export function clampCastKnown(value: unknown): Record<string, string | true> {
   const fields = Array.isArray(value)
     ? Object.fromEntries(
         value.flatMap((key): [string, true][] => (typeof key === "string" ? [[key, true]] : [])),
@@ -484,11 +520,12 @@ function clampKnown(value: unknown): unknown {
   if (!isRecord(fields)) return {};
   return Object.fromEntries(
     CAST_ANCHOR_FIELDS.flatMap((key): [CastAnchorField, string | true][] => {
-      const said = clampText(castFieldText(fields[key]), castFieldLimit(key));
+      const raw = castFieldText(fields[key]);
+      // What opens by saying it is not known says nothing the player could look up.
+      if (typeof raw === "string" && NOT_KNOWN.test(raw.trim())) return [];
+      const said = clampField(key, raw);
       if (said === true || said === "true") return [[key, true]];
-      return typeof said === "string" && said !== "" && said !== "false" && !NOT_KNOWN.test(said)
-        ? [[key, said]]
-        : [];
+      return typeof said === "string" && said !== "" && said !== "false" ? [[key, said]] : [];
     }),
   );
 }
@@ -498,7 +535,7 @@ function clampKnown(value: unknown): unknown {
  * before `castSheetAnswerSchema` reads it: strings cut, unknown keys
  * dropped, a missing or unreadable gender `other`, nameless and duplicate people (by
  * `castKey`, first wins) dropped, at most `sheetEntries` kept, and what the
- * player knows cut to the anchor's fields (`clampKnown`).
+ * player knows cut to the anchor's fields (`clampCastKnown`).
  */
 export const clampCastSheetAnswer = (value: unknown): unknown =>
   clampKeys(value, {
@@ -513,7 +550,7 @@ export const clampCastSheetAnswer = (value: unknown): unknown =>
             role: keep,
             anchor: (anchor) => clampKeys(anchor, anchorClamps),
             met: (met) => met === true,
-            known: clampKnown,
+            known: clampCastKnown,
           });
           if (isRecord(clamped)) clamped.gender ??= "other";
           return clamped;

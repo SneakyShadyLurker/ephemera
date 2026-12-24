@@ -18,18 +18,27 @@ keeper request and answer are chat content.
 The panel preserves an open draft across keeper updates and reports the
 update. `RecordText` compares the public entry with the effective anchor
 from `currentRegister`. Missing fixed fields go under More details only
-when neither has a value. The owner can inspect differences and correct
+when neither has a value. A fixed fact counts as kept from the player only
+when it has a word their version lacks (`saysMore`), so the same detail in
+other words is no secret. The owner can inspect differences and correct
 undiscovered values behind the spoiler warning. Opening it does not mark
 a discovery. `HiddenFromYou` reads hidden scene state from `recordedHidden`,
 excludes hidden rows from change highlighting, and ends or restores scene
 fields through `endCastHidden` and `restoreCastHidden`. End and
 Undo exchange focus; if an update removes the row or section holding
 focus, focus moves to a remaining action, the disclosure summary or the
-surface heading. See [Cast](PRODUCT.md#cast) for the controls.
+surface heading. Looks and Intimate fold: `castFold` keeps how the owner
+last left each in the chat, and until they chose, Intimate opens when the
+entry is aroused in the scene or the newest snapshot changed one of
+`CAST_BODY_FIELDS`. On touch a record is text until Correct details is
+pressed, so scrolling opens no field. See [Cast](PRODUCT.md#cast) for the
+controls.
 
 1. **Entries.** An entry has an id assigned once by an injected id
    function, a role (`principal` or `minor`), a fixed anchor (the name,
-   gender and the record's fields), earlier names (`aka`, at most four),
+   gender and the record's fields, the body in three of its own: `breasts`,
+   `genitals` and `ass`, so an update to one leaves the others as they are),
+   earlier names (`aka`, at most four),
    optional durable `developments`, short `continuity` cues (`voice` and
    `goals` as one text each, `knowledge` as a list of at most
    `CAST_LIMITS.knowledgeItems`, 8, items of at most `CAST_LIMITS.knowledge`,
@@ -46,13 +55,14 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    intact, while the in-chat panel (`discoveredCastEntry`) shows introduced
    people, their names, gender and visible scene state, with anchor text
    from discoveries, owner corrections and, where no discovery stands,
-   `known`: what the player knew before the chat found anything out, by
-   anchor field, as the sheet alone says it, never a notebook line, which
-   holds the whole record. It shows at once for someone
+   `recalled`, what the player learned in earlier chats as the memory
+   notebook says it (step 7), and under it
+   `known`: what the card has the player know, by
+   anchor field, as the sheet alone says it. `known` shows at once for someone
    `met`, and for anyone else once `seen` is set, since a stranger the story
-   only speaks of has not been seen. The keeper reads `known` under
-   `discovered`, `true` for the anchor's own value, so it spends no answer on
-   what the player knows already. Narration, scenes and memory use
+   only speaks of has not been seen. The keeper reads `known` and `recalled`
+   under `discovered`, `true` for the anchor's own value, so it spends no
+   answer on what the player knows already. Narration, scenes and memory use
    their own canonical projections. In model input, `hidden` reaches only
    the narrator's Cast now message and the keeper's register; the panel
    projection (`discoveredCastEntry`), scene notes (`castPeopleNotes`),
@@ -64,8 +74,8 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    holds at most `CAST_LIMITS.entries`, 40, in introduction order. Names
    and aliases allow at most `CAST_LIMITS.name`, 80 characters; ordinary
    text fields and evidence quotes allow `CAST_LIMITS.field`, 240,
-   knowledge items `CAST_LIMITS.knowledge`, 160, and `intimate`, `outfit`
-   and `disarray` `CAST_LIMITS.longField`, 480 (`castFieldLimit`, shared by
+   knowledge items `CAST_LIMITS.knowledge`, 160, and the body's three
+   fields, `outfit` and `disarray` `CAST_LIMITS.longField`, 480 (`castFieldLimit`, shared by
    schemas, clamps and inputs). Names
    match by `castKey` (compatibility-decomposed, marks stripped, lower
    case, whitespace collapsed), never as ids.
@@ -187,7 +197,8 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    register as compact JSON (ids and empty fields left out, hidden state
    included), the turns and the task. For a Scenario card, `completionTask`
    appends a sentence for each principal written whole with empty anchor
-   fields, omitting fields the owner explicitly cleared (which stay locked
+   fields, omitting a man's `breasts` (`castFieldsOf`) and fields the owner
+   explicitly cleared (which stay locked
    like other corrections and are named in the request's optional `cleared`
    by entry id) and putting turn changes ahead of profile completion. A
    principal left partial at introduction, or read partial from the card,
@@ -214,7 +225,10 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    individual profiles). The answer is changes only (`castChangesSchema`:
    by full name, fields to set, a `was` for a fuller name; `absent`
    names), clamped to the limits (`clampCastChanges`) before validation,
-   dropping unusable evidenced items and unrecognized genders while
+   dropping unusable evidenced items and unrecognized genders, reading a
+   text that says only that nothing is known ("none stated", `castText` in
+   `filler.ts`) as empty, since kept it would stand as a fact and hold the
+   field against the detail the story brings later, and
    preserving the rest (gender matching ignores case and accepts words
    such as "woman" and "man"). A
    change's `continuity.knowledge` lists items to add, at most
@@ -239,6 +253,12 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    and no quote is ever assembled from two turns. This grounds the
    update, not its semantic correctness. Discovery values may be less exact than
    canon and refine as the player learns more; canon alone never reveals them.
+   Each part of the body needs a quote of its own. A development or a
+   discovery replaces its whole field, and the instructions ask for a value
+   that keeps what still holds of it. What a value may
+   say is checked where code can: a discovery by sight loses a cup size,
+   height or weight that the entry's canon held before the batch, no turn
+   writes and the player did not know (`withoutUnseenMeasures`).
    Keeper and sheet instructions forbid inventing gaps except for a
    Scenario's new NPC, invented by role: a principal's complete hidden
    canonical profile is created once at introduction, a minor's looks alone
@@ -327,7 +347,13 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    did unseen belong to the scene they left, while a concealed injury or
    feeling stays with the entry, unread while it is away, and returns with
    it. It merges grounded discoveries
-   monotonically within the branch, writes the state as given (`""` clears
+   monotonically within the branch, takes a sight of the body that says
+   something new where the player knew the truth as a development too, since
+   the narrator never reads discoveries and a keeper that records what the
+   player saw leaves the lasting change out in some answers. It takes a look
+   recorded in this batch as seen when one turn writes every one of its two
+   words or more, since a keeper that fills the record from a turn may not
+   say that the turn showed it. It writes the state as given (`""` clears
    a field), takes `present` from the change when it says so, else marks
    an entry present when its state sets a field and otherwise keeps its
    presence, a new entry starting away, and marks the `absent` names away. A change that resolves to a removed entry leaves
@@ -444,7 +470,12 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    order, using the same resolver; sheet and seed overlays join only while
    the register has room and retire no one. Remembered
    entries have fresh chat ids, minor roles and empty absent state, and never
-   name the player. Persona placeholders fill only after JSON parsing and
+   name the player. A line's `known` becomes the entry's `recalled`, on a card's
+   person too, whose anchor it leaves alone; it introduces no one, so it
+   shows once the story brings them in. `recalled` is laid over from the
+   notebook as it stands each time the register is read and is never taken
+   from a snapshot or an identity, so a detail forgotten there leaves the
+   record. Persona placeholders fill only after JSON parsing and
    follow the selected persona without another memory load. Sheet anchors
    win and overlays preserve scene state.
    Snapshots identify unused seed-only entries, which are recomposed around

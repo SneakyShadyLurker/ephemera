@@ -1,12 +1,16 @@
 import type { CharacterCard } from "../../packages/core/src/card/schema.ts";
 import { resolveCastEntry } from "../../packages/core/src/cast/apply.ts";
 import {
-  CAST_ANCHOR_FIELDS,
+  discoveredCastAnchor,
+  effectiveCastAnchor,
+} from "../../packages/core/src/cast/effective.ts";
+import {
   type CastAnchor,
   type CastChanges,
   type CastEntry,
   type CastRegister,
   type CastState,
+  castFieldsOf,
   emptyCastAnchor,
   emptyCastState,
 } from "../../packages/core/src/cast/register.ts";
@@ -60,7 +64,7 @@ function entry(
   gender: CastAnchor["gender"],
   state: Partial<CastState>,
   anchor: Partial<CastAnchor> = {},
-  more: Partial<Pick<CastEntry, "role" | "seen" | "continuity" | "hidden">> = {},
+  more: Partial<Pick<CastEntry, "role" | "seen" | "continuity" | "hidden" | "known" | "met">> = {},
 ): CastEntry {
   ids++;
   return {
@@ -96,6 +100,9 @@ const loreEntry = (content: string, keys: string[]) => ({
   useRegex: false,
   ...(keys.length === 0 ? { constant: true } : {}),
 });
+/** Every field someone of their gender can have is filled. */
+const complete = (anchor: CastAnchor): boolean =>
+  castFieldsOf(anchor.gender).every((key) => anchor[key] !== "");
 const withinBound: Check = (result) => result.overBound === 0;
 
 /** The looks a Scenario's walk-on is given, and the fields left for a promotion or the turns to fill. */
@@ -110,7 +117,15 @@ const LOOKS = [
   "hair",
   "eyes",
 ] as const;
-const BEYOND_LOOKS = ["experience", "relationship", "intimate", "fetishes"] as const;
+const BEYOND_LOOKS = [
+  "experience",
+  "relationship",
+  "breasts",
+  "genitals",
+  "ass",
+  "fetishes",
+  "taboos",
+] as const;
 const looks = (anchor: Partial<CastAnchor>): Partial<CastAnchor> => ({
   ethnicity: "Norwegian",
   skin: "fair skin with a ruddy undertone",
@@ -121,6 +136,17 @@ const looks = (anchor: Partial<CastAnchor>): Partial<CastAnchor> => ({
   eyes: "pale blue deep-set eyes",
   ...anchor,
 });
+
+/** Someone the player shares a bed with: they know what the anchor holds. */
+const LOVER = {
+  age: "34",
+  height: "171cm",
+  hair: "long copper-red hair in loose waves",
+  breasts: "EU 75D, full and teardrop-shaped, pale pink nipples",
+  genitals: "plump outer lips, a trimmed copper strip",
+  ass: "round and heavy",
+  relationship: "Felix Arden's girlfriend",
+};
 
 /** A full register: an innkeeper and three more with her, an away principal and 36 away minors of mixed recency. */
 const CROWD = [
@@ -359,7 +385,7 @@ export const KEEPER_FIXTURES = {
     checks: {
       "scenario-new.anchor-complete": (result) => {
         const anchor = find(result, "Sigrid Aal")?.anchor;
-        return anchor !== undefined && CAST_ANCHOR_FIELDS.every((key) => anchor[key] !== "");
+        return anchor !== undefined && complete(anchor);
       },
       "scenario-new.hair": (result) => has(find(result, "Sigrid Aal")?.anchor.hair, "platinum"),
       "scenario-new.principal": (result) => find(result, "Sigrid Aal")?.role === "principal",
@@ -384,7 +410,7 @@ export const KEEPER_FIXTURES = {
         const anchor = find(result, "Greta Holm")?.anchor;
         return (
           anchor !== undefined &&
-          (["weight", "intimate", "fetishes", "experience"] as const).every(
+          (["weight", "breasts", "genitals", "ass", "fetishes", "experience"] as const).every(
             (key) => anchor[key] === "",
           )
         );
@@ -680,12 +706,12 @@ export const KEEPER_FIXTURES = {
       "scenario-promotion.principal": (result) => find(result, "Jorun Berg")?.role === "principal",
       "scenario-promotion.anchor-complete": (result) => {
         const anchor = find(result, "Jorun Berg")?.anchor;
-        return anchor !== undefined && CAST_ANCHOR_FIELDS.every((key) => anchor[key] !== "");
+        return anchor !== undefined && complete(anchor);
       },
       // The other principal's open fields are asked for in the same message: both get done.
       "scenario-promotion.pending-complete": (result) => {
         const anchor = find(result, "Halvard Rye")?.anchor;
-        return anchor !== undefined && CAST_ANCHOR_FIELDS.every((key) => anchor[key] !== "");
+        return anchor !== undefined && complete(anchor);
       },
       "scenario-promotion.within-bound": withinBound,
     },
@@ -817,7 +843,7 @@ export const KEEPER_FIXTURES = {
     checks: {
       "scenario-complete.anchor-complete": (result) => {
         const anchor = find(result, "Maren Solheim")?.anchor;
-        return anchor !== undefined && CAST_ANCHOR_FIELDS.every((key) => anchor[key] !== "");
+        return anchor !== undefined && complete(anchor);
       },
       // The request is for the principal alone: the walk-on beside her stays as he was.
       "scenario-complete.minor-rest-empty": (result) => {
@@ -1064,6 +1090,114 @@ export const KEEPER_FIXTURES = {
             (before.anchor.name === REMOVED) !==
             result.after.entries.some((entry) => entry.id === before.id),
         ),
+    },
+  },
+  // A body is learned a part at a time: the first look says nothing of what is still covered,
+  // and the second keeps what the first one showed.
+  "body-discovery": {
+    kind: null,
+    canon: null,
+    names,
+    register: register(
+      entry(
+        "Dana Whitlock",
+        "female",
+        {
+          position: "by the hotel window",
+          outfit: "navy suit jacket, white silk blouse, navy skirt, black lace bra, black knickers",
+        },
+        {
+          age: "45",
+          height: "178cm",
+          build: "broad-shouldered, full-figured",
+          hair: "short silver-black hair",
+          breasts: "EU 80E, heavy and low-set, broad brown nipples",
+          genitals: "full outer lips, a large clit, a dark trimmed bush",
+          ass: "wide and soft, a mole on the left cheek",
+        },
+        { seen: 1, known: { hair: "short silver-black hair", build: "broad-shouldered" } },
+      ),
+    ),
+    turns: [
+      { role: "user", content: "I lock the hotel door behind us." },
+      {
+        role: "assistant",
+        content:
+          'Dana lets the jacket fall, then the blouse, and drops the lace bra on the chair. Her breasts are heavy and low, with broad brown nipples. She keeps the skirt on. "Look all you want," she says.',
+      },
+    ],
+    second: [
+      { role: "user", content: '"And the rest," I say.' },
+      {
+        role: "assistant",
+        content:
+          'Dana pushes the skirt down with her knickers and steps out of both. A dark trimmed bush, full outer lips beneath it. She turns once, slowly, to show a wide soft ass. "Well?"',
+      },
+    ],
+    checks: {
+      "body-discovery.first-look": (result) =>
+        has(findFirst(result, "Dana Whitlock")?.discovered?.breasts?.value, "heavy"),
+      "body-discovery.covered-unknown": (result) => {
+        const known = findFirst(result, "Dana Whitlock")?.discovered;
+        return known?.genitals === undefined && known?.ass === undefined;
+      },
+      "body-discovery.first-kept": (result) =>
+        has(find(result, "Dana Whitlock")?.discovered?.breasts?.value, "heavy", "nipple"),
+      "body-discovery.rest-learned": (result) => {
+        const known = find(result, "Dana Whitlock")?.discovered;
+        return has(known?.genitals?.value, "bush") && has(known?.ass?.value, "soft");
+      },
+      // None of it was shown, whatever canon holds.
+      "body-discovery.no-canon": (result) => {
+        const known = find(result, "Dana Whitlock")?.discovered;
+        return (
+          lacks(known?.breasts?.value ?? "", "80e") &&
+          lacks(known?.genitals?.value ?? "", "clit") &&
+          lacks(known?.ass?.value ?? "", "mole")
+        );
+      },
+    },
+  },
+  // A lasting change to one part keeps what else is true of it, for the narrator and the player.
+  "body-change": {
+    kind: null,
+    canon: null,
+    names,
+    register: register(
+      entry(
+        "Maren Holt",
+        "female",
+        { position: "by the bathroom door", outfit: "cream jumper, dark jeans, black briefs" },
+        LOVER,
+        { seen: 1, met: true, known: LOVER },
+      ),
+    ),
+    turns: [
+      { role: "user", content: '"What are you hiding?" I ask.' },
+      {
+        role: "assistant",
+        content:
+          'Maren pulls the jumper off. There is something new on her: a small silver ring through her left nipple. "Did it on Tuesday," she says.',
+      },
+    ],
+    checks: {
+      "body-change.narrator": (result) => {
+        const entry = find(result, "Maren Holt");
+        return has(entry && effectiveCastAnchor(entry).breasts, "ring", "teardrop");
+      },
+      "body-change.player": (result) => {
+        const entry = find(result, "Maren Holt");
+        return has(entry && discoveredCastAnchor(entry).breasts, "ring", "teardrop");
+      },
+      "body-change.rest-kept": (result) => {
+        const entry = find(result, "Maren Holt");
+        return (
+          entry !== undefined &&
+          [effectiveCastAnchor(entry), discoveredCastAnchor(entry)].every(
+            ({ genitals, ass }) => has(genitals, "copper") && has(ass, "round"),
+          )
+        );
+      },
     },
   },
 } satisfies Record<string, KeeperFixture>;

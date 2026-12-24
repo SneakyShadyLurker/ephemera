@@ -20,7 +20,7 @@ describe("the keeper request", () => {
 
   it("takes the anchor fields the owner cleared by entry id, and refuses another key or field", () => {
     const id = "00000000-0000-4000-8000-000000000001";
-    const cleared = { [id]: ["hair", "intimate"] };
+    const cleared = { [id]: ["hair", "genitals"] };
     expect(castUpdateRequestSchema.parse({ ...request, cleared })).toEqual({ ...request, cleared });
     for (const bad of [
       { "not-an-id": ["hair"] },

@@ -10,6 +10,7 @@ import {
   type CastCorrectionPatch,
   type CastEntry,
   type CastRegister,
+  type CastSeedEntry,
   type CastSheetEntry,
   type CastSheetRequest,
   type CastState,
@@ -105,7 +106,7 @@ export interface ChatCast {
     characterId: string;
     revision: number;
     player: string | null;
-    entries: CastSheetEntry[];
+    entries: CastSeedEntry[];
   } | null;
   /** The sheet this chat acknowledged, laid over every base; null without one. */
   sheet: { fingerprint: string; revision: number; entries: CastSheetEntry[] } | null;
@@ -394,13 +395,22 @@ const namedSheet = ({ sheet, player }: ChatCast): ChatCast["sheet"] =>
     ? null
     : { ...sheet, entries: fillCastEntries(sheet.entries, player ?? NO_PERSONA_NAME) };
 
+/**
+ * Without what a notebook said of them: that is laid over again from the
+ * notebook as it is now, so a detail forgotten there leaves the record too.
+ */
+const withoutRecalled = (register: CastRegister): CastRegister =>
+  register.entries.some((entry) => entry.recalled !== undefined)
+    ? { entries: register.entries.map(({ recalled: _recalled, ...entry }) => entry) }
+    : register;
+
 /** The sheet over the base at `index`, with no correction. */
 function sheetedAt(
   state: CastView,
   index: number,
   recovering: CastRegister = EMPTY_REGISTER,
 ): CastRegister {
-  const base = baseBefore(state, index);
+  const base = withoutRecalled(baseBefore(state, index));
   const { memory } = state.cast;
   const sheet = namedSheet(state.cast);
   const message = state.messages[baseIndex(state, index)];
@@ -534,7 +544,13 @@ export function memoryContextAt(state: CastView, boundary: number) {
     ),
     removedIds(state.cast.corrections),
   );
-  return register.entries.length === 0 ? undefined : memoryCastContext(register);
+  const { sheet, corrections } = state.cast;
+  return register.entries.length === 0
+    ? undefined
+    : memoryCastContext(register, {
+        ofCard: new Set(sheet?.entries.map((entry) => entry.id)),
+        correction: (id) => corrections[id]?.anchor ?? {},
+      });
 }
 
 /** By the shown-reply topology and the cast it was read from: held no longer than they are. */
@@ -634,6 +650,8 @@ export function createCastSlice(
     /** Only an explicit failed-sheet retry waits for canon before spending on the keeper. */
     waitForSheet: Promise<void> | undefined;
   };
+  /** The run that holds `pending` or `running`, for whoever waits until the cast is up to date. */
+  let work: Promise<void> | undefined;
   /** Reserve before awaiting readiness, including starts from same-tick source completions. */
   let pending: Start | undefined;
   let replacement: Start | undefined;
@@ -650,7 +668,7 @@ export function createCastSlice(
     reasoning: ReasoningEffort | null;
     player: string | null;
     sheet: ChatCast["sheet"];
-    memoryEntries: readonly CastSheetEntry[] | undefined;
+    memoryEntries: readonly CastSeedEntry[] | undefined;
     memoryPlayer: string | null | undefined;
     corrections: ChatCast["corrections"];
     correctionVersion: number;
@@ -946,7 +964,7 @@ export function createCastSlice(
     replacement = undefined;
     calling?.abort();
     if (reloadSheet) reloadFor(start);
-    void runKeep(start).finally(() => {
+    work = runKeep(start).finally(() => {
       if (pending === start) pending = undefined;
       if (calling !== undefined || pending !== undefined) return;
       const next = queued;
@@ -1695,6 +1713,21 @@ export function createCastSlice(
       keep(messageId);
     },
     seedGreeting,
+    /**
+     * Once no keeper call is under way or about to start, or nothing when none
+     * is: what a memory that ends the chat waits for, so the last reply's
+     * discoveries go with it. It starts none, so a reply left for the next
+     * pair stays unread.
+     */
+    settled: (): Promise<void> | undefined => {
+      const busy = () =>
+        pending !== undefined || running !== undefined || replacement !== undefined;
+      return busy()
+        ? (async () => {
+            while (busy()) await work;
+          })()
+        : undefined;
+    },
     /**
      * A chat's greeting was set: the character's sheet is asked for once per
      * chat and character; a refill of the same chat's greeting seeds again.
