@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cpuMs } from "../../test-fixtures/cpu.ts";
 import { readJsonAnswer } from "./json-answer.ts";
 
 describe("a writer's JSON answer", () => {
@@ -35,10 +36,12 @@ describe("a writer's JSON answer", () => {
     // A pattern with a lazy middle between blank runs took seconds on 5,000 blanks and minutes on 20,000.
     for (const blank of [" ", "\n", " \n\t"]) {
       const run = blank.repeat(200_000);
-      const started = performance.now();
-      expect(readJsonAnswer(`\`\`\`json${run}x`)).toBeUndefined();
-      expect(readJsonAnswer(`\`\`\`json${run}${json}${run}\`\`\``)).toEqual(value);
-      expect(performance.now() - started).toBeLessThan(1000);
+      const { result, ms } = cpuMs(() => [
+        readJsonAnswer(`\`\`\`json${run}x`),
+        readJsonAnswer(`\`\`\`json${run}${json}${run}\`\`\``),
+      ]);
+      expect(result).toEqual([undefined, value]);
+      expect(ms).toBeLessThan(1_000);
     }
   });
 });

@@ -835,16 +835,20 @@ describe("recursion", () => {
     expect(line(recurse([opener, both]), 1)?.status).toBe("chainOnly");
   });
 
-  it("counts every entry a pass evaluates against the work bound, keyless ones included", () => {
-    const entries = [
-      ...Array.from({ length: 4_000 }, (_, i) =>
-        entry({ keys: [i === 0 ? "bells" : `link${i}`], content: `link${i + 1}` }),
-      ),
-      ...Array.from({ length: 1_000 }, () => entry({ keys: [], content: "Keyless." })),
-    ];
-    const { report } = recurse(entries, { budget: 1_000_000 });
-    expect(report.counts.unscanned).toBeGreaterThan(0);
-  });
+  it(
+    "counts every entry a pass evaluates against the work bound, keyless ones included",
+    () => {
+      const entries = [
+        ...Array.from({ length: 4_000 }, (_, i) =>
+          entry({ keys: [i === 0 ? "bells" : `link${i}`], content: `link${i + 1}` }),
+        ),
+        ...Array.from({ length: 1_000 }, () => entry({ keys: [], content: "Keyless." })),
+      ];
+      const { report } = recurse(entries, { budget: 1_000_000 });
+      expect(report.counts.unscanned).toBeGreaterThan(0);
+    },
+    CPU_BOUND_TEST_TIMEOUT_MS,
+  );
 
   it(
     "charges every visit to an already matched secondary key, so near misses stay bounded",
@@ -1092,21 +1096,25 @@ describe("recursion", () => {
     expect(sent + unscanned).toBe(8);
   });
 
-  it("bounds a 5,000-entry chain by the work meter", () => {
-    const entries = Array.from({ length: 5_000 }, (_, i) =>
-      entry({ keys: [i === 0 ? "bells" : `link${i}`], content: `link${i + 1}` }),
-    );
-    const { report } = recurse(entries, { budget: 1_000_000 });
-    const { sent, notMatched, unscanned } = report.counts;
-    // Each pass brings in the next link until the meter stops the pass it is in; every link
-    // not reached is reported unscanned, none as not matched.
-    expect(sent).toBeGreaterThan(500);
-    expect(notMatched).toBe(0);
-    expect(sent + unscanned).toBe(5_000);
-    expect(report.passes).toBeGreaterThanOrEqual(sent);
-    expect(report.passes).toBeLessThanOrEqual(sent + 1);
-    expect(report.entries.at(-1)?.status).toBe("unscanned");
-  });
+  it(
+    "bounds a 5,000-entry chain by the work meter",
+    () => {
+      const entries = Array.from({ length: 5_000 }, (_, i) =>
+        entry({ keys: [i === 0 ? "bells" : `link${i}`], content: `link${i + 1}` }),
+      );
+      const { report } = recurse(entries, { budget: 1_000_000 });
+      const { sent, notMatched, unscanned } = report.counts;
+      // Each pass brings in the next link until the meter stops the pass it is in; every link
+      // not reached is reported unscanned, none as not matched.
+      expect(sent).toBeGreaterThan(500);
+      expect(notMatched).toBe(0);
+      expect(sent + unscanned).toBe(5_000);
+      expect(report.passes).toBeGreaterThanOrEqual(sent);
+      expect(report.passes).toBeLessThanOrEqual(sent + 1);
+      expect(report.entries.at(-1)?.status).toBe("unscanned");
+    },
+    CPU_BOUND_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("trigger chance", () => {

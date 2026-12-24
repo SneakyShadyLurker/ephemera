@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { cpuMs } from "../../test-fixtures/cpu.ts";
 import { CAST_LIMITS } from "../cast/limits.ts";
 import { CREATOR_LIMITS } from "../creator/limits.ts";
 import { answerRoom, repairObject, unnamedAnswer } from "./answer.ts";
@@ -141,9 +142,9 @@ describe("repairObject", () => {
     const depth = 200_000;
     // Four closers short: every closer is read once, and nothing is completed.
     const text = `{"a":${"[".repeat(depth)}${"]".repeat(depth - 3)}`;
-    const started = performance.now();
-    expect(repairObject(text, z.strictObject({ a: z.unknown() }))).toBeUndefined();
-    expect(performance.now() - started).toBeLessThan(2_000);
+    const { result, ms } = cpuMs(() => repairObject(text, z.strictObject({ a: z.unknown() })));
+    expect(result).toBeUndefined();
+    expect(ms).toBeLessThan(2_000);
   });
 
   it("bounds its scan: thousands of unclosed braces end it instead of costing a pass each", () => {

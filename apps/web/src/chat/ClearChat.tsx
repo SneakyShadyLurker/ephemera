@@ -13,17 +13,14 @@ import { hasChatContent } from "./store.ts";
  * as starting a chat with someone else does. While memory
  * is on and the ending is unremembered, it offers to remember the ending
  * first; the dialog stays open while it is written and clears once it is.
- * With a `trigger`, Base UI wires it to the dialog; without one (a menu's
- * item), `request` opens it, and closing returns focus to `returnTo`.
+ * `request` opens it from the header's menu, and closing returns focus to `returnTo`.
  */
 export function useClearChatDialog({
   composer,
-  trigger,
   returnTo,
 }: {
   composer: RefObject<HTMLTextAreaElement | null>;
-  trigger?: ReactElement;
-  returnTo?: RefObject<HTMLElement | null>;
+  returnTo: RefObject<HTMLElement | null>;
 }): { dialog: ReactElement; request: () => void } {
   const clear = useClearChat();
   const character = useChatCharacter();
@@ -56,11 +53,10 @@ export function useClearChatDialog({
         without: "Clear without remembering",
         confirm: "Clear",
       }}
-      {...(trigger === undefined ? {} : { trigger })}
       // After clearing, the disabled Clear cannot hold focus: write the next line instead.
       finalFocus={() =>
         hasChatContent(chatStore.getState()) || currentSettings().characterId !== null
-          ? (returnTo?.current ?? true)
+          ? (returnTo.current ?? true)
           : composer.current
       }
     />

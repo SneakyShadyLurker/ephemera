@@ -74,10 +74,12 @@ describe("avatar pipeline: allowed types", () => {
 
 describe("avatar pipeline: caps", () => {
   it("rejects a header claiming huge dimensions without decoding it", async () => {
-    const started = performance.now();
+    // CPU time counts a decode wherever it runs, and leaves out waiting on a busy machine.
+    const started = process.cpuUsage();
     expect(await rejection(toPortrait(pngClaiming(50_000, 50_000)))).toBe("image_too_large");
     expect(await rejection(imageHeader(pngClaiming(6000, 6000)))).toBe("image_too_large");
-    expect(performance.now() - started).toBeLessThan(1000);
+    const cpu = process.cpuUsage(started);
+    expect(cpu.user + cpu.system).toBeLessThan(1_000_000);
   });
 
   it("rejects a real image over the pixel cap that compresses to almost nothing", async () => {

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { plainPromptPreset } from "../../../packages/core/test-fixtures/preset.ts";
 import { catalogEntry, type FakeUpstreamOptions, fakeUpstream } from "./fake-upstream.ts";
 import {
+  ANSWERED_LIFETIME_MS,
   CLOCK,
   config,
   ownerHeaders,
@@ -74,7 +75,7 @@ describe("POST /api/chat", () => {
 
   it("aborts the upstream call at the request lifetime bound", async () => {
     const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
-    const { app } = testApp({ fetch: upstream.fetch }, { requestTimeoutMs: 150 });
+    const { app } = testApp({ fetch: upstream.fetch }, { requestTimeoutMs: ANSWERED_LIFETIME_MS });
     const response = await app.request("/api/chat", postJson(request));
     const body = await readAll(response);
     expect(upstream.records[0]?.aborted).toBe(true);
@@ -277,7 +278,7 @@ describe("POST /api/chat", () => {
     const upstream = fakeUpstream({
       failWith: { status: 429, body: "{}", headers: { "Retry-After": "30" } },
     });
-    const { app } = testApp({ fetch: upstream.fetch }, { requestTimeoutMs: 150 });
+    const { app } = testApp({ fetch: upstream.fetch }, { requestTimeoutMs: ANSWERED_LIFETIME_MS });
     const started = Date.now();
     const body = await readAll(await app.request("/api/chat", postJson(request)));
     expect(Date.now() - started).toBeLessThan(5_000);
@@ -472,7 +473,7 @@ describe("a reply held for its tab", () => {
 
   it("still ends an unread reply's model call at the request lifetime bound", async () => {
     const upstream = fakeUpstream({ chunks: ["partial"], hang: true });
-    const { app } = testApp({ fetch: upstream.fetch }, { requestTimeoutMs: 150 });
+    const { app } = testApp({ fetch: upstream.fetch }, { requestTimeoutMs: ANSWERED_LIFETIME_MS });
     const { streamId, received } = await leftAfter(app, '"delta":"partial"');
     await until(() => upstream.records[0]?.aborted === true);
     const resumed = await app.request("/api/chat/resume", resume(streamId, received.length));
