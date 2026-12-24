@@ -703,7 +703,8 @@ for (const width of [390, 1440]) {
     request,
   }) => {
     test.setTimeout(60_000);
-    await page.setViewportSize({ width, height: 900 });
+    // Low enough that the story scrolls.
+    await page.setViewportSize({ width, height: 640 });
     await comfy({ mode: "plain" });
     const base = keptBase();
     const early = `Over the bridge ${mark(base, "steer")}`;
@@ -720,6 +721,26 @@ for (const width of [390, 1440]) {
     await selectWords(page, "Over the bridge", 1);
     await expect(passageButton(page)).toBeInViewport({ ratio: 1 });
     expect(await seriousAxeViolations(page)).toEqual([]);
+    // It hangs from the words, wherever the story is scrolled to.
+    const gap = () =>
+      page.evaluate(() => {
+        const words = document.getSelection()?.getRangeAt(0).getBoundingClientRect();
+        const offer = [...document.querySelectorAll("button")]
+          .find((button) => button.textContent === "Picture this passage")
+          ?.getBoundingClientRect();
+        return words && offer ? Math.round(offer.top - words.bottom) : null;
+      });
+    const at = await gap();
+    const moved = await page
+      .locator('[role="log"] > div')
+      .first()
+      .evaluate((story) => {
+        const from = story.scrollTop;
+        story.scrollTop = from - 30;
+        return from - story.scrollTop;
+      });
+    expect(moved).toBe(30);
+    await expect.poll(gap).toBe(at);
     await passageButton(page).click();
     await expect(passageButton(page)).toHaveCount(0);
     expect(await page.evaluate(() => document.getSelection()?.toString())).toBe("");

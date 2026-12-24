@@ -11,8 +11,8 @@ const REST_MS = 250;
 const LEAST = 8;
 
 interface Chosen extends ScenePassage {
-  /** Where the passage stands on the page, read again as it scrolls. */
-  range: Range;
+  /** Where the passage stands: the offer hangs from its words and scrolls with their reply. */
+  anchor: { getBoundingClientRect: () => DOMRect; contextElement: Element };
 }
 
 const proseOf = (node: Node): HTMLElement | null =>
@@ -29,7 +29,13 @@ function chosenPassage(): Chosen | null {
   const messageId = prose?.dataset.messageId;
   if (messageId === undefined || proseOf(range.endContainer) !== prose) return null;
   const text = selection.toString().trim();
-  return text.length < LEAST ? null : { messageId, text, range: range.cloneRange() };
+  if (prose === null || text.length < LEAST) return null;
+  const words = range.cloneRange();
+  return {
+    messageId,
+    text,
+    anchor: { getBoundingClientRect: () => words.getBoundingClientRect(), contextElement: prose },
+  };
 }
 
 /**
@@ -66,7 +72,7 @@ export function PassagePicture() {
       {chosen !== null && (
         <PopoverContent
           title="Selected passage"
-          anchor={chosen.range}
+          anchor={chosen.anchor}
           side="bottom"
           align="center"
           initialFocus={false}
