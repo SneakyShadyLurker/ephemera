@@ -2244,11 +2244,7 @@ test("discovering one focused fact keeps keyboard focus in the remaining spoiler
     if (!shown) throw new Error("Missing discovery");
     delete shown.height;
     if (route.request().postDataJSON().mode === "seed") delete shown.weight;
-    else {
-      // Said, as the turn has it: nobody sees a weight to the kilogram.
-      if (shown.weight) shown.weight.basis = "told";
-      await held.promise;
-    }
+    else await held.promise;
     await route.fulfill({ response, json: body });
   });
   await seeded(page);

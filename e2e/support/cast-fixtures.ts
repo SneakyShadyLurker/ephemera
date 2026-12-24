@@ -173,6 +173,16 @@ function discoveryEvidence(user: string): string {
   return (colon === -1 ? line : line.slice(colon + 2)).slice(0, 120);
 }
 
+/** What nobody learns by looking, or not to the unit: the fixture's people say it. */
+const SAID: readonly CastAnchorField[] = [
+  "height",
+  "weight",
+  "experience",
+  "relationship",
+  "fetishes",
+  "taboos",
+];
+
 const discoveries = (
   anchor: Partial<Record<CastAnchorField, string | undefined>>,
   evidence: string,
@@ -182,7 +192,7 @@ const discoveries = (
       const value = anchor[field];
       return value === undefined || value === ""
         ? []
-        : [[field, { value, basis: "seen", evidence }]];
+        : [[field, { value, basis: SAID.includes(field) ? "told" : "seen", evidence }]];
     }),
   );
 

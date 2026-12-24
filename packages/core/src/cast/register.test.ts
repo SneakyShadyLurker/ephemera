@@ -324,6 +324,20 @@ describe("the sheet answer", () => {
       expect(read({ hair: true }, "yes")).not.toHaveProperty("met");
     });
 
+    it("knows a stranger's height as the eye judges it, and a friend's as it is", () => {
+      const tall = { height: "178cm", build: "broad-shouldered, an E cup" };
+      const cast = (met: boolean) => [
+        { name: "Dana", gender: "female", anchor: tall, met, known: { height: true, build: true } },
+      ];
+      const known = (met: boolean) =>
+        sheetEntriesFromAnswer(
+          castSheetAnswerSchema.parse(clampCastSheetAnswer({ cast: cast(met) })),
+          () => uuid(1),
+        )[0]?.known;
+      expect(known(false)).toEqual({ height: "~180cm", build: "broad-shouldered" });
+      expect(known(true)).toEqual(tall);
+    });
+
     it("knows a stranger by looks alone, whatever else the answer lists", () => {
       const listed = ["hair", "personality", "relationship", "genitals"];
       expect(read(listed, false)?.known).toEqual({ hair: "chestnut bob" });

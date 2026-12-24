@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { castText, withoutFiller } from "./filler.ts";
+import { saysGone, withoutFiller } from "./filler.ts";
 import {
   castChangesSchema,
   castSheetAnswerSchema,
@@ -18,6 +18,9 @@ describe("a text that says only that nothing is known", () => {
     "Age unknown",
     "not yet known",
     "none mentioned in the card",
+    "not stated in the description",
+    "Not specified anywhere in this text.",
+    "unknown (not stated)",
     "N/A",
     "-",
     "?",
@@ -35,6 +38,8 @@ describe("a text that says only that nothing is known", () => {
     "described as plain by her sister",
     "unknown to her family, she is married",
     "nothing shocks her",
+    "unknown (early thirties)",
+    "not described as pretty",
     "黒髪",
   ])("leaves %j as written", (text) => {
     expect(withoutFiller(text)).toBe(text);
@@ -46,11 +51,12 @@ describe("a text that says only that nothing is known", () => {
     );
   });
 
-  it("takes a bare none as nothing where a state field holds something only while it is there", () => {
+  it("takes a bare none as gone where a state field holds something only while it is there", () => {
     for (const field of ["injuries", "arousal", "intoxication", "disarray"])
-      expect(castText(field, "None visible.")).toBe("");
-    // Wearing nothing is an outfit, and having no taboos is an answer.
-    for (const field of ["outfit", "taboos", "mood"]) expect(castText(field, "none")).toBe("none");
+      expect(saysGone(field, "None visible.")).toBe(true);
+    // Wearing nothing is an outfit.
+    for (const field of ["outfit", "mood"]) expect(saysGone(field, "none")).toBe(false);
+    expect(saysGone("injuries", "not stated")).toBe(false);
   });
 });
 
@@ -88,6 +94,27 @@ describe("filler in a model's answer", () => {
       discovered: {},
       state: { injuries: "", outfit: "none" },
       hidden: { injuries: "" },
+    });
+  });
+
+  it("ends nothing by not knowing: an injury nobody mentions is still there", () => {
+    const answer = castChangesSchema.parse(
+      clampCastChanges({
+        cast: {
+          "Dana Whitlock": {
+            state: { injuries: "not stated", mood: "unknown", position: "at the bar" },
+            hidden: {
+              injuries: { value: "not mentioned", evidence: "nothing" },
+              mood: "",
+            },
+          },
+        },
+        absent: [],
+      }),
+    );
+    expect(answer.cast["Dana Whitlock"]).toEqual({
+      state: { position: "at the bar" },
+      hidden: { mood: "" },
     });
   });
 });

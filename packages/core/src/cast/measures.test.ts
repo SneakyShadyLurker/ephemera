@@ -6,6 +6,7 @@ import {
   type CastDiscoveries,
   type CastEntry,
   castChangesSchema,
+  castEntrySchema,
   emptyCastAnchor,
   emptyCastState,
 } from "./register.ts";
@@ -72,7 +73,51 @@ describe("how exactly a look tells something", () => {
     expect(seenBy({ height: seen("~175cm") })).toEqual({ height: "~175cm" });
   });
 
+  it("knows a number by its unit, never by a room's, and an estimate for one", () => {
+    const room = "She unlocks room 72, and her breasts swing free.";
+    expect(seenBy({ weight: seen("72kg") }, room)).toEqual({ weight: "~70kg" });
+    // Canon as round as the estimate: a second look makes it no surer.
+    const round = dana({
+      anchor: { ...emptyCastAnchor("Dana Whitlock", "female"), height: "180cm" },
+      discovered: { height: seen("~180cm") },
+    });
+    expect(seenBy({ height: seen("180cm") }, bare, round)).toEqual({ height: "~180cm" });
+  });
+
+  it("holds for someone whose canon arrives with the first sight of them", () => {
+    const changes = castChangesSchema.parse({
+      cast: {
+        "Sigrid Aal": {
+          gender: "female",
+          role: "principal",
+          anchor: { height: "178cm", breasts: "EU 75B, small", experience: "virgin" },
+          discovered: { height: seen("178cm"), experience: seen("virgin") },
+        },
+      },
+      absent: [],
+    });
+    const [sigrid] = applyCastChanges({ entries: [] }, changes, {
+      player: "Theo Marsh",
+      newId: () => crypto.randomUUID(),
+      shown: [bare],
+    }).entries;
+    expect(sigrid?.discovered?.height?.value).toBe("~180cm");
+    expect(sigrid?.discovered).not.toHaveProperty("experience");
+  });
+
+  it("keeps every value within its field, whatever sight adds", () => {
+    const long = `heavy and low, ${"very ".repeat(93)}`.trim();
+    const next = after({ breasts: seen(long) }, bare);
+    expect(next.discovered?.breasts?.value.startsWith("EU 80E, heavy and low")).toBe(true);
+    expect(castEntrySchema.parse(next)).toEqual(next);
+  });
+
   it("shows the cup size once the breasts are bare, and no sooner", () => {
+    // Filed as breasts, yet seen through a blouse.
+    const covered = { ...seen("full under the silk, 80E"), evidence: "Her silk blouse" };
+    expect(seenBy({ breasts: covered }, "Her silk blouse strains over a full bust.")).toEqual({
+      breasts: "full under the silk",
+    });
     expect(seenBy({ breasts: seen("heavy and low") })).toEqual({
       breasts: "EU 80E, heavy and low",
     });
@@ -103,6 +148,8 @@ describe("how exactly a look tells something", () => {
     });
     const looks = { experience: seen("virgin, visibly nervous"), taboos: seen("pain") };
     expect(seenBy(looks, bare, secret)).toEqual({ experience: "visibly nervous" });
+    // Another word beside it makes a secret no sight.
+    expect(seenBy({ experience: seen("apparently a virgin") }, bare, secret)).toEqual({});
     const says = '"I am a virgin," she whispers, and her breasts swing free.';
     expect(seenBy({ experience: seen("a virgin") }, says, secret)).toEqual({
       experience: "a virgin",
@@ -122,33 +169,33 @@ describe("how exactly a look tells something", () => {
 });
 
 describe("the body, part by part", () => {
-  const LINE =
-    "Her breasts swing free. She has shaved, bare and smooth, the plump lips plain to see.";
-  const shaved = seen("plump outer lips, shaved bare", "She has shaved, bare and smooth");
-  const lover = (more: Partial<CastEntry> = {}) =>
-    dana({ met: true, known: { genitals: "a dark trimmed bush" }, ...more });
+  const LINE = "She has shaved, bare and smooth, the plump lips plain to see. Rain runs down her.";
+  const old = "plump outer lips, a trimmed copper strip";
+  const now = seen("plump outer lips, shaved bare and smooth", "She has shaved, bare and smooth");
+  const lover = (more: Partial<CastEntry> = {}) => {
+    const entry = dana();
+    const anchor = { ...entry.anchor, genitals: old };
+    return { ...entry, anchor, met: true, known: { genitals: old }, ...more };
+  };
+  const narrated = (entry: CastEntry) => effectiveCastAnchor(entry).genitals;
 
-  it("tells the narrator of a change the player sees where they knew the truth", () => {
-    expect(effectiveCastAnchor(after({ genitals: shaved }, LINE, lover())).genitals).toBe(
-      "plump outer lips, shaved bare",
-    );
-  });
-
-  it("takes no first look, no lesser wording and nothing told for a change", () => {
-    const unchanged = (entry: CastEntry) =>
-      expect(effectiveCastAnchor(entry).genitals).toBe("a dark trimmed bush");
-    // A stranger's first look, or one who knew it differently, says nothing of a change.
-    unchanged(after({ genitals: shaved }, LINE));
-    unchanged(after({ genitals: shaved }, LINE, lover({ known: { genitals: "unshaved" } })));
-    unchanged(after({ genitals: seen("dark, trimmed") }, LINE, lover()));
-    unchanged(after({ genitals: { ...shaved, basis: "told" } }, LINE, lover()));
-  });
-
-  it("leaves the keeper's own word on the change standing", () => {
-    const next = after({ genitals: shaved }, LINE, lover(), {
-      genitals: { value: "shaved bare for the new year", evidence: "She has shaved" },
+  it("tells the narrator of a change the player sees where they knew how it was", () => {
+    expect(narrated(after({ genitals: now }, LINE, lover()))).toBe(now.value);
+    // The keeper's own word on the change stands before it.
+    const next = after({ genitals: now }, LINE, lover(), {
+      genitals: { value: "plump outer lips, shaved", evidence: "She has shaved" },
     });
-    expect(effectiveCastAnchor(next).genitals).toBe("shaved bare for the new year");
+    expect(narrated(next)).toBe("plump outer lips, shaved");
+  });
+
+  it("takes no remark, first look, lesser wording or hearsay for a change", () => {
+    for (const [sight, entry] of [
+      [seen("wet from the rain", "Rain runs down her"), lover()],
+      [seen("plump lips, a copper strip", "the plump lips"), lover()],
+      [now, lover({ met: false, known: { genitals: "unshaved" } })],
+      [{ ...now, basis: "told" } as const, lover()],
+    ] as const)
+      expect(narrated(after({ genitals: sight }, LINE, entry))).toBe(old);
   });
 
   it("keeps the parts an update does not name, for the player and for the narrator", () => {
@@ -203,6 +250,19 @@ describe("a look the player has just read", () => {
       // One word may stand there for something else.
       build: "",
     });
+  });
+
+  it("is none where its words stand apart, about someone or something else", () => {
+    const changes = castChangesSchema.parse({
+      cast: { Ruth: { gender: "female", anchor: { eyes: "blue eyes" } } },
+      absent: [],
+    });
+    const [ruth] = applyCastChanges({ entries: [] }, changes, {
+      player: "Theo Marsh",
+      newId: () => crypto.randomUUID(),
+      shown: ["Ruth's eyes follow the blue car."],
+    }).entries;
+    expect(ruth).not.toHaveProperty("discovered");
   });
 
   it("is none where the record says more than the turn, or speaks of what no look shows", () => {

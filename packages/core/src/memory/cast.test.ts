@@ -363,6 +363,118 @@ describe("what the player learned, from one chat to the next", () => {
     expect(known(quiet.change[0]?.text)?.hair).toBe("grey crop");
   });
 
+  it("takes a claim only in the very words, a not and an about included", () => {
+    const only = (known: Record<string, string>) => [
+      { anchor: { name: "Ruth Amsel", gender: "female" as const, relationship: "married" }, known },
+    ];
+    const claim = (said: string, heardAs: string) =>
+      known(
+        settledCastEdits(
+          { ...edits, add: [person({ relationship: "married", known: { relationship: said } })] },
+          [],
+          only({ relationship: heardAs }),
+        ).add[0],
+      );
+    expect(claim("married", "not married")).toBeUndefined();
+    expect(claim("180cm", "~180cm")).toBeUndefined();
+    expect(claim("not married", "not married")).toEqual({ relationship: "not married" });
+    // `true` for a detail the answer did not write again is the old line's, not today's.
+    const dyed = [
+      {
+        anchor: {
+          ...heard[0]?.anchor,
+          name: "Ruth Amsel",
+          gender: "female" as const,
+          hair: "dyed black",
+        },
+        known: { hair: true as const },
+      },
+    ];
+    const old = person({ hair: "a wig nobody knows of" });
+    const [change] = settledCastEdits(
+      { ...edits, change: [{ line: 1, text: person({ known: { hair: true } }) }] },
+      [old],
+      dyed,
+    ).change;
+    expect(known(change?.text)).toBeUndefined();
+  });
+
+  it("removes a detail only where the answer empties it, never for calling it unknown", () => {
+    const old = person({ hair: "grey crop", ass: "a scar", known: { ass: true } });
+    const [change] = settledCastEdits(
+      { ...edits, change: [{ line: 1, text: person({ hair: "", ass: "not stated" }) }] },
+      [old],
+      [],
+    ).change;
+    expect(readMemoryCastLine(change?.text ?? "")).toEqual({
+      name: "Ruth Amsel",
+      gender: "female",
+      ass: "a scar",
+      known: { ass: true },
+    });
+  });
+
+  it("keeps a person's details when they get their full name, and never writes over someone else", () => {
+    const ruthOnly = JSON.stringify({
+      name: "Ruth",
+      gender: "female",
+      breasts: "soft",
+      known: { breasts: true },
+    });
+    const renamed = settledCastEdits(
+      { ...edits, change: [{ line: 1, text: person({ age: "51" }) }] },
+      [ruthOnly],
+      [],
+    );
+    expect(renamed.change).toEqual([
+      { line: 1, text: person({ age: "51", breasts: "soft", known: { breasts: true } }) },
+    ]);
+    // The number is off: the edit goes to the person it names, and the owner's text stays.
+    const astray = settledCastEdits(
+      { ...edits, change: [{ line: 1, text: person({ age: "51" }) }] },
+      ["a note of the owner's", ruthOnly],
+      [],
+    );
+    expect(astray.change.map(({ line }) => line)).toEqual([2]);
+    expect(astray.add).toEqual([]);
+    const stranger = settledCastEdits(
+      { ...edits, change: [{ line: 1, text: line }] },
+      [ruthOnly],
+      [],
+    );
+    expect(stranger).toEqual({ change: [], drop: [], add: [line] });
+  });
+
+  it("adds up several edits for one person, a dropped and rewritten one included", () => {
+    const twice = settledCastEdits(
+      { ...edits, add: [person({ hair: "grey crop" }), person({ known: { height: "tall" } })] },
+      [],
+      heard,
+    );
+    expect(twice.add).toEqual([person({ hair: "grey crop", known: { height: "tall" } })]);
+    const anew = settledCastEdits(
+      { change: [], drop: [1], add: [person({ age: "51" })] },
+      [person({ hair: "grey crop", known: { hair: true } })],
+      [],
+    );
+    expect(anew).toEqual({
+      change: [{ line: 1, text: person({ age: "51", hair: "grey crop", known: { hair: true } }) }],
+      drop: [],
+      add: [],
+    });
+  });
+
+  it("tells the archivist where this chat found the card right and the notebook does not", () => {
+    const card = ruth({ known: { hair: "grey crop" }, met: true });
+    const context = (recalled?: Record<string, string>) =>
+      memoryCastContext(
+        { entries: [card] },
+        { ofCard: new Set([card.id]), recalled: () => recalled },
+      )[0]?.known;
+    expect(context()).not.toHaveProperty("hair");
+    expect(context({ hair: "dyed black" })).toMatchObject({ hair: "grey crop" });
+  });
+
   it("leaves the old line where a change cannot stand, and folds a second line into the first", () => {
     const long = "x".repeat(CAST_LIMITS.longField);
     const old = person({ breasts: long, genitals: long, ass: long });

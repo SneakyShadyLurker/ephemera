@@ -33,11 +33,13 @@ learned of the person, `true` for the line's own value or a short text; a
 card's person has a line only to carry it, with name and gender beside it.
 Owner lines that do not parse remain editable and do not seed.
 New or changed model lines must validate; clamping never cuts their JSON.
-`settledCastEdits` sets each beside the person's earlier line: a detail the
-answer leaves out stays and `""` removes one, a second line for someone the
-list has becomes a change of theirs, and a change past the bound leaves the
-old line. It takes `known` only so far as it says no word more than the cast
-context or the earlier line has the player know, since the archivist reads the
+`settledCastEdits` keeps one line per person. An edit goes to the line of the
+person it names, a first name finding the full one and the other way round,
+whichever line it numbers, and several for one person add up; an owner's own
+text is never written over. A detail the answer leaves out or calls unknown
+stays and `""` removes one, and a change past the bound leaves the
+old line. `known` counts only in the words the cast context or the earlier
+line has the player know it by, since the archivist reads the
 whole anchor as well.
 Untouched lines stay word for word. The `memory_notebooks.cast` JSON column
 defaults to `[]`, including migrated rows. A notebook PATCH carries cast with
@@ -199,8 +201,9 @@ replay carries it.
    kept or logged. The optional `castContext` comes only from the newest
    valid snapshot at or before the remembered span's boundary, or is omitted.
    It carries effective anchors, voice/goals/knowledge continuity, `known`
-   (what the player learned in this chat and the ones before, beyond the
-   card's own word) and a mark on the card's people, without
+   (what the player learned in this chat beyond the card's own word; what
+   earlier chats taught them the notebook holds, as it is today) and a mark on
+   the card's people, without
    scene ids, aliases, roles, volatile or hidden state. The server selects
    people named in the span, or the sole candidate if nobody is named, and
    after them anyone whose `known` holds something their line does not.

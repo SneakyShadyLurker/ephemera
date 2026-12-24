@@ -35,7 +35,7 @@ export {
   memoryCastContextSchema,
 } from "./effective.ts";
 export { castFingerprintInput } from "./fingerprint.ts";
-export { castKey, saysMore } from "./key.ts";
+export { castKey, sameDetail } from "./key.ts";
 export { CAST_LIMITS, castFieldLimit } from "./limits.ts";
 export {
   ANY_PLAYER,

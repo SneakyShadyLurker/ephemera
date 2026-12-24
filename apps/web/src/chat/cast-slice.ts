@@ -537,19 +537,21 @@ export const registerAt = (state: CastView, index: number): CastRegister =>
 /** Only a shown snapshot at/before the archival boundary lends context, never current seeds. */
 export function memoryContextAt(state: CastView, boundary: number) {
   if (state.cast.frequency === "off") return undefined;
+  const at = baseIndex(state, boundary, true) + 1;
+  // What earlier chats taught comes from the notebook alone, as it is now: a snapshot may still
+  // hold a detail the owner has forgotten there since.
   const register = withoutRemoved(
-    withAnchorCorrections(
-      baseBefore(state, baseIndex(state, boundary, true) + 1),
-      state.cast.corrections,
-    ),
+    withAnchorCorrections(withoutRecalled(baseBefore(state, at)), state.cast.corrections),
     removedIds(state.cast.corrections),
   );
   const { sheet, corrections } = state.cast;
+  const recalled = new Map(sheetedAt(state, at).entries.map((entry) => [entry.id, entry.recalled]));
   return register.entries.length === 0
     ? undefined
     : memoryCastContext(register, {
         ofCard: new Set(sheet?.entries.map((entry) => entry.id)),
         correction: (id) => corrections[id]?.anchor ?? {},
+        recalled: (id) => recalled.get(id),
       });
 }
 

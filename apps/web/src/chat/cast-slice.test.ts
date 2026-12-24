@@ -4710,6 +4710,11 @@ describe("what the player learned, between chats", () => {
       hair: "grey crop, wet from the rain",
       relationship: "",
     });
+    // Nor may the snapshot that still holds it carry it back into the notebook.
+    const context = memoryContextAt(chat.state(), chat.state().messages.length);
+    expect(context?.find(({ anchor }) => anchor.name === RUTH)?.known).toEqual({
+      hair: "grey crop, wet from the rain",
+    });
   });
 
   it("hands the archivist what was learned, and marks the card's own people", async () => {

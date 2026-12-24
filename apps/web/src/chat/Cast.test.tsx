@@ -937,6 +937,20 @@ describe("a record", () => {
       expect(folded).toContain('data-cast-hidden-end="position"');
     });
 
+    it("holds a fact that differs by a not or by being exact, and not the same one in other words", () => {
+      const told = (truth: string, shownAs: string, field: "relationship" | "height" | "build") => {
+        const entry = { ...mara, anchor: { ...mara.anchor, [field]: truth } };
+        chat([entry]);
+        const known = { ...mara, anchor: { ...mara.anchor, [field]: shownAs } };
+        return section(renderToStaticMarkup(<RecordText entry={known} />)) !== undefined;
+      };
+      expect(told("married", "not married", "relationship")).toBe(true);
+      expect(told("180cm", "~180cm", "height")).toBe(true);
+      expect(
+        told("broad-shouldered, full-figured", "full-figured, broad-shouldered build", "build"),
+      ).toBe(false);
+    });
+
     it("stays for its Undo while every field is ended, and goes once the record holds none", () => {
       const ended = { mood: { version: 1 }, position: { version: 2 }, injuries: { version: 3 } };
       chat([holding], {

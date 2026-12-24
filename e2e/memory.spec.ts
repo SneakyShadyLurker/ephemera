@@ -1872,7 +1872,35 @@ test("what you know of a remembered person shows in the next chat, and what the 
       return JSON.parse(line).known;
     })
     .toEqual({ hair: true, breasts: true });
-  await backToChat(page).click();
+  // The last one gone, the focus goes to what follows, by keyboard too.
+  await page.getByRole("button", { name: "Forget breasts", exact: true }).click();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: /^Forget / })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeFocused();
+  await expect
+    .poll(async () => {
+      const [line = "{}"] = (await storedMemory(request, characterId)).state?.notebook.cast ?? [];
+      return JSON.parse(line);
+    })
+    .not.toHaveProperty("known");
+  const current = (await storedMemory(request, characterId)).state;
+  const restored = await request.patch(`/api/memory/characters/${characterId}`, {
+    headers: unsafe(),
+    data: {
+      notebook: {
+        ...current?.notebook,
+        cast: [
+          JSON.stringify({
+            ...JSON.parse(current?.notebook.cast[0] ?? "{}"),
+            known: { hair: true, breasts: true },
+          }),
+        ],
+      },
+      revision: current?.revision ?? 0,
+    },
+  });
+  expect(restored.status()).toBe(200);
+  await page.goto("/");
   // Not listed before the story brings her in.
   await exchange(page, unique("The bar is quiet"));
   await expect(castPanel(page)).not.toContainText("Rosa Quill");

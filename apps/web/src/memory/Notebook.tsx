@@ -12,7 +12,15 @@ import {
   oneLine,
 } from "@ephemera/core";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useReducer, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
 import { useCoarsePointer } from "@/app/form-factor.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
@@ -920,6 +928,7 @@ function CastPersonForm({
   remove: ReactNode;
 }) {
   const genderId = useId();
+  const done = useRef<HTMLButtonElement>(null);
   const [full, setFull] = useState(false);
   const change = (next: CastLinePerson) => {
     const fits = castLineLength(next) <= MEMORY_LIMITS.castLine;
@@ -974,13 +983,13 @@ function CastPersonForm({
       <div className="grid gap-3 tablet:grid-cols-2">
         {CAST_ANCHOR_FIELDS.map((key) => field(key, CAST_FIELD_LABELS[key], castFieldLimit(key)))}
       </div>
-      <KnownDetails person={person} readOnly={readOnly} onChange={onChange} />
+      <KnownDetails person={person} readOnly={readOnly} onChange={onChange} after={done} />
       <InlineStatus tone="error" as="p" role="status" className="empty:sr-only">
         {full &&
           `This person's details are at the ${MEMORY_LIMITS.castLine.toLocaleString("en")} characters a cast line holds. Shorten one to add more.`}
       </InlineStatus>
       <div className="flex items-center justify-between gap-2">
-        <Button variant="outline" onClick={onDone}>
+        <Button ref={done} variant="outline" onClick={onDone}>
           Done
         </Button>
         {remove}
@@ -998,10 +1007,13 @@ function KnownDetails({
   person,
   readOnly,
   onChange,
+  after,
 }: {
   person: CastLinePerson;
   readOnly: boolean;
   onChange: (person: CastLinePerson) => void;
+  /** What follows the list: where the focus goes once nothing of it is left. */
+  after: RefObject<HTMLButtonElement | null>;
 }) {
   const headingId = useId();
   const list = useRef<HTMLUListElement>(null);
@@ -1011,9 +1023,9 @@ function KnownDetails({
   useEffect(() => {
     if (left === null) return;
     const controls = list.current?.querySelectorAll<HTMLButtonElement>("button");
-    controls?.[Math.min(left, controls.length - 1)]?.focus();
+    (controls?.[Math.min(left, controls.length - 1)] ?? after.current)?.focus();
     setLeft(null);
-  }, [left]);
+  }, [left, after]);
   if (known.length === 0) return null;
   return (
     <section aria-labelledby={headingId} className="grid gap-1.5">

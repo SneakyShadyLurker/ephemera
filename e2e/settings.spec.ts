@@ -712,7 +712,9 @@ test("a custom palette starts from a built-in, warns, saves, paints before scrip
   // The whole app shows the draft at once.
   await expect.poll(() => canvas(page)).toBe("rgb(229, 233, 240)");
   // On a busy machine the sample scene may still arrive after its code did, with a reveal.
-  await expect(editor.getByLabel("Sample scene").locator(".voice-scene p:visible").first()).toBeVisible();
+  await expect(
+    editor.getByLabel("Sample scene").locator(".voice-scene p:visible").first(),
+  ).toBeVisible();
   await viewSettled(page);
 
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Harbour");

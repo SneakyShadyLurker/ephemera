@@ -152,6 +152,12 @@ const quotedIn = (keys: readonly string[], evidence: string): boolean => {
   });
 };
 
+/** Whether a turn has the text's words one after the other, as a quote is compared. */
+export const standsIn = (shown: readonly string[], text: string): boolean => {
+  const quote = quoteKey(text).replace(QUOTE_EDGE, "");
+  return quote !== "" && shown.some((turn) => wholeName(quote).test(quoteKey(turn)));
+};
+
 /**
  * The keeper's changes with every introduction and evidenced item a shown
  * turn does not quote left out: developments, continuity cues, knowledge
@@ -282,21 +288,29 @@ export const memoryCastContextSchema = z
 export type MemoryCastContext = z.infer<typeof memoryCastContextSchema>;
 
 /**
- * What the player learned of an entry beyond the card's word: discoveries,
- * what earlier chats taught them and the owner's corrections, which they
- * wrote themselves. `true` is the anchor's own value, and only for someone
+ * What the player learned of an entry in this chat beyond the card's word:
+ * discoveries and the owner's corrections, which they wrote themselves. What
+ * earlier chats taught them the notebook holds already, and only as it is
+ * now: `recalled`, by field, matters where this chat found the card right
+ * again and the notebook still says otherwise. `true` is the anchor's own value, and only for someone
  * the notebook holds the anchor of: a card's person has theirs in the card.
  */
-function learnedOf(entry: CastEntry, correction: Partial<CastAnchor>, ofCard: boolean): CastKnown {
+function learnedOf(
+  entry: CastEntry,
+  correction: Partial<CastAnchor>,
+  ofCard: boolean,
+  recalled: CastEntry["recalled"] = {},
+): CastKnown {
   const truth = effectiveCastAnchor(entry);
-  const { known: _known, ...learned } = entry;
+  const { known: _known, recalled: _recalled, ...learned } = entry;
   const player = discoveredCastAnchor(learned, correction);
   return Object.fromEntries(
     CAST_ANCHOR_FIELDS.flatMap((field) => {
       const text = player[field];
-      // The card tells the next chat this much by itself.
-      if (text === "" || (ofCard && castKey(text) === castKey(entry.known?.[field] ?? "")))
-        return [];
+      if (text === "") return [];
+      // The card tells the next chat this much by itself, unless the notebook would speak over it.
+      const byCard = ofCard && castKey(text) === castKey(entry.known?.[field] ?? "");
+      if (byCard && castKey(recalled[field] ?? text) === castKey(text)) return [];
       return [[field, !ofCard && castKey(text) === castKey(truth[field]) ? true : text]];
     }),
   );
@@ -305,23 +319,29 @@ function learnedOf(entry: CastEntry, correction: Partial<CastAnchor>, ofCard: bo
 /**
  * The register as the archivist reads it, corrections included in its
  * anchors already. `ofCard` holds the ids of the card's people, `correction`
- * gives the owner's words on an entry.
+ * gives the owner's words on an entry and `recalled` what the notebook has
+ * the player know of it today.
  */
 export const memoryCastContext = (
   register: CastRegister,
   {
     ofCard = new Set(),
     correction = () => ({}),
+    recalled = () => undefined,
   }: {
     ofCard?: ReadonlySet<string>;
     correction?: (entryId: string) => Partial<CastAnchor>;
+    recalled?: (entryId: string) => CastEntry["recalled"];
   } = {},
 ): MemoryCastContext =>
   register.entries.map((entry) => {
     const anchor = effectiveCastAnchor(entry);
     const card = ofCard.has(entry.id);
     // Someone the story has not brought before the player has taught them nothing.
-    const known = entry.introduced === true ? learnedOf(entry, correction(entry.id), card) : {};
+    const known =
+      entry.introduced === true
+        ? learnedOf(entry, correction(entry.id), card, recalled(entry.id))
+        : {};
     return {
       anchor: { name: anchor.name, gender: anchor.gender, ...setAnchorFields(anchor) },
       ...(entry.continuity === undefined ? {} : { continuity: entry.continuity }),

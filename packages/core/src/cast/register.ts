@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { isRecord } from "../card/json.ts";
+import { withoutUndefined } from "../json.ts";
 import { clampKeys, clampText, cutText } from "../memory/clamp.ts";
-import { castText } from "./filler.ts";
+import { saysGone, withoutFiller } from "./filler.ts";
 import { castKey } from "./key.ts";
 import { castFieldLimit, CAST_LIMITS as L } from "./limits.ts";
+import { asSeenStranger } from "./measures.ts";
 
 /*
  * The cast register's shapes: one entry per NPC, a fixed anchor and a
@@ -320,10 +322,21 @@ const GENDER_WORDS = new Map<string, CastGender>([
 const readGender = (value: unknown): CastGender | undefined =>
   typeof value === "string" ? GENDER_WORDS.get(value.trim().toLowerCase()) : undefined;
 
-/** A model's text for `key` within its bound, "" where it only says that nothing is known (`castText`). */
+/** A model's text for `key` within its bound, "" where it only says that nothing is known. */
 const clampField = (key: string, value: unknown): unknown => {
   const clamped = clampText(value, castFieldLimit(key));
-  return typeof clamped === "string" ? castText(key, clamped) : clamped;
+  return typeof clamped === "string" ? withoutFiller(clamped) : clamped;
+};
+
+/**
+ * A state field's text: "" where it says the thing is gone, which ends it,
+ * and undefined where it only says that nothing is known, which says nothing
+ * of what was there.
+ */
+const clampState = (key: string, value: unknown): unknown => {
+  const clamped = clampText(castFieldText(value), castFieldLimit(key));
+  if (typeof clamped !== "string") return clamped;
+  return saysGone(key, clamped) ? "" : withoutFiller(clamped) || undefined;
 };
 
 /** A field a model wrote as a list of strings, such as personality keywords, as one comma-joined text. */
@@ -369,15 +382,24 @@ function clampChange(value: unknown): unknown {
   // other string has no evidence and says nothing.
   const hidden = (key: string) => (item: unknown) => {
     if (typeof item === "string") return item.trim() === "" ? "" : undefined;
-    const clamped = groundedClamp(key)(item);
-    return isRecord(clamped) && clamped.value === "" ? "" : clamped;
+    if (!isRecord(item)) return item;
+    const value = clampState(key, item.value);
+    return value === "" ? "" : { value, evidence: clampText(item.evidence, L.field) };
   };
   const clamped = clampKeys(value, {
     was: clampName,
     role: keep,
     gender: readGender,
     anchor: (anchor) => clampKeys(anchor, anchorClamps),
-    state: (state) => clampKeys(state, { present: keep, ...fieldClamps(CAST_STATE_FIELDS) }),
+    state: (state) => {
+      const clamped = clampKeys(state, {
+        present: keep,
+        ...Object.fromEntries(
+          CAST_STATE_FIELDS.map((key) => [key, (value: unknown) => clampState(key, value)]),
+        ),
+      });
+      return isRecord(clamped) ? withoutUndefined(clamped) : clamped;
+    },
     developments: (fields) => grounded(clampKeys(fields, groundedClamps(CAST_ANCHOR_FIELDS))),
     continuity: (fields) => {
       const cues = grounded(clampKeys(fields, groundedClamps(["voice", "goals"])));
@@ -596,7 +618,7 @@ export const STRANGER_KNOWS: readonly CastAnchorField[] = [
  * `newId`, missing anchor fields empty, what the player knows as texts: a
  * `true` is the anchor's own value, and nothing where the anchor has none.
  * A field the answer leaves out is not known, whoever they are, and a
- * stranger is known by looks alone (`STRANGER_KNOWS`).
+ * stranger is known by looks alone (`STRANGER_KNOWS`), as sight tells them.
  * `clampCastSheetAnswer` already dropped duplicates and
  * `castSheetAnswerSchema` bounds the count.
  */
@@ -610,7 +632,9 @@ export const sheetEntriesFromAnswer = (
     for (const key of CAST_ANCHOR_FIELDS) {
       const said = item.met || STRANGER_KNOWS.includes(key) ? item.known[key] : undefined;
       const value = said === true ? anchor[key] : said || "";
-      if (value !== "") known[key] = value;
+      // A stranger is known by sight, which estimates what the card has to the unit.
+      const told = item.met ? value : asSeenStranger(key, value);
+      if (told !== "") known[key] = told;
     }
     return {
       id: newId(),

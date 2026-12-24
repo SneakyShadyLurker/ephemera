@@ -258,8 +258,9 @@ controls.
    that keeps what still holds of it. How exactly
    sight tells something is settled in code (`asSeen` in `measures.ts`),
    since a model that reads the whole anchor copies it: canon's height or
-   weight to the unit becomes an estimate ("~180cm"), its cup size joins what
-   was seen of bare breasts and leaves an impression of a dressed `build`, and
+   weight to the unit becomes an estimate ("~180cm"), as in what a card has a
+   stranger look like, its cup size joins what was seen of breasts the value
+   or its quote calls bare and leaves an impression of dressed ones, and
    experience, fetishes and taboos in canon's words are not seen at all. What
    a turn writes, someone said, conduct showed or the player knew stays exact.
    Keeper and sheet instructions forbid inventing gaps except for a
@@ -350,13 +351,15 @@ controls.
    did unseen belong to the scene they left, while a concealed injury or
    feeling stays with the entry, unread while it is away, and returns with
    it. It merges grounded discoveries
-   monotonically within the branch, takes a sight of the body that says
-   something new where the player knew the truth as a development too, since
+   monotonically within the branch. Where the player knew a part of the body
+   as it was, a sight that keeps at least half of its words and adds one
+   (`retells`) becomes a development too, since
    the narrator never reads discoveries and a keeper that records what the
-   player saw leaves the lasting change out in some answers. It takes a look
-   recorded in this batch as seen when one turn writes every one of its two
-   words or more, since a keeper that fills the record from a turn may not
-   say that the turn showed it. It writes the state as given (`""` clears
+   player saw leaves the lasting change out in up to half of its answers; a
+   passing remark keeps too few words to count. It takes a look
+   recorded in this batch as seen when the words of it, two or more, stand
+   in a turn as they are, since a keeper that fills the record from a turn may
+   not say that the turn showed it. It writes the state as given (`""` clears
    a field), takes `present` from the change when it says so, else marks
    an entry present when its state sets a field and otherwise keeps its
    presence, a new entry starting away, and marks the `absent` names away. A change that resolves to a removed entry leaves

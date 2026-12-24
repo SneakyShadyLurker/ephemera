@@ -1,13 +1,13 @@
 import { withoutUndefined } from "../json.ts";
-import { cutText } from "../memory/clamp.ts";
 import {
   castIdentity,
   discoveredCastAnchor,
   effectiveCastAnchor,
   groundedCastChanges,
   namedInTurns,
+  standsIn,
 } from "./effective.ts";
-import { castKey, castWords, firstWordKey, isOneWord, saysMore } from "./key.ts";
+import { castKey, castWords, firstNameOf, firstWordKey, isOneWord, retells } from "./key.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
 import { asSeen } from "./measures.ts";
 import {
@@ -71,10 +71,6 @@ interface ApplyOptions {
 /** Whether the entry's name or an earlier one has `key`. */
 const named = (entry: CastEntry, key: string): boolean =>
   castKey(entry.anchor.name) === key || entry.aka.some((aka) => castKey(aka) === key);
-
-/** Whether one of two names is a single word that is the other's first: "Maren" and "Maren Holt". */
-const firstNameOf = (short: string, full: string): boolean =>
-  isOneWord(short) && !isOneWord(full) && castKey(short) === firstWordKey(full);
 
 /**
  * The entry a name means (one rule for the keeper's changes and the sheet's
@@ -335,16 +331,33 @@ function changed(
     else hidden[field] = update.value;
   }
   const discovered = { ...entry.discovered };
-  const truth = effectiveCastAnchor(entry);
   const known = discoveredCastAnchor(entry, correction);
+  // Over what the change itself fills in, too: a newcomer's canon arrives with the first sight of them.
+  const truth = effectiveCastAnchor({ anchor, developments });
   const learned = asSeen(change.discovered ?? {}, truth, known, shown);
   for (const field of CAST_ANCHOR_FIELDS) {
     const update = learned[field];
     if (update !== undefined) discovered[field] = update;
   }
+  // The player knew a part of the body as it was, and what they see now tells it whole with
+  // something new: it changed. A keeper that records the sight leaves the change out in up to
+  // half of its answers, and the narrator, who never reads discoveries, would tell the old state.
+  const was = effectiveCastAnchor(entry);
+  for (const field of CAST_BODY_FIELDS) {
+    const sight = learned[field];
+    if (
+      sight?.basis === "seen" &&
+      was[field] !== "" &&
+      castKey(known[field]) === castKey(was[field]) &&
+      change.developments?.[field] === undefined &&
+      !(field in correction) &&
+      retells(sight.value, was[field])
+    )
+      developments[field] = sight.value;
+  }
   // A look recorded just now in words the player has just read is one they have seen: a keeper
-  // that fills the record from a turn often leaves out that the turn showed it. Every word has
-  // to stand in one turn, and more than one, so nothing invented or taken from lore gets by.
+  // that fills the record from a turn often leaves out that the turn showed it. The words have to
+  // stand there as they are, and more than one, so nothing invented or taken from lore gets by.
   for (const field of STRANGER_KNOWS) {
     const value = given[field];
     if (
@@ -353,24 +366,10 @@ function changed(
       known[field] === "" &&
       learned[field] === undefined &&
       castWords(value).length > 1 &&
-      shown.some((turn) => !saysMore(value, turn))
+      value.length <= L.field &&
+      standsIn(shown, value)
     )
-      discovered[field] = { value, basis: "seen", evidence: cutText(value, L.field) };
-  }
-  // The player knew the truth of a part of the body and now sees something else there: it changed.
-  // A keeper that records what they saw does not always record the change beside it, and the
-  // narrator, who never reads discoveries, would go on telling the old state.
-  for (const field of CAST_BODY_FIELDS) {
-    const sight = learned[field];
-    if (
-      sight?.basis === "seen" &&
-      truth[field] !== "" &&
-      castKey(known[field]) === castKey(truth[field]) &&
-      change.developments?.[field] === undefined &&
-      !(field in correction) &&
-      saysMore(sight.value, truth[field])
-    )
-      developments[field] = sight.value;
+      discovered[field] = { value, basis: "seen", evidence: value };
   }
   // An entry whose last hidden field ended carries none.
   const { hidden: _hidden, ...rest } = entry;

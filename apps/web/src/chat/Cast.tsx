@@ -8,7 +8,7 @@ import {
   castFieldLimit,
   castModelOf,
   effectiveCastAnchor,
-  saysMore,
+  sameDetail,
 } from "@ephemera/core";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -56,7 +56,6 @@ import {
   type CastRemoval,
   type CastTextField,
   castFieldText,
-  castFold,
   castPlaced,
   closeCast,
   discoveredRegister,
@@ -71,6 +70,7 @@ import {
   showCastEntry,
   toggleCast,
   undoCastRemoval,
+  useCastFold,
   useCastRemoval,
   useCastSurface,
   useCastVisible,
@@ -1878,7 +1878,9 @@ export function RecordText({ entry }: { entry: CastEntry }) {
   const concealed = CAST_ANCHOR_FIELDS.filter(
     (field) =>
       place(field) === "hidden" ||
-      (place(field) === "shown" && truth && saysMore(truth[field], entry.anchor[field])),
+      (place(field) === "shown" &&
+        truth?.[field] &&
+        !sameDetail(truth[field], entry.anchor[field])),
   );
   return (
     <fieldset
@@ -1986,16 +1988,15 @@ function SectionFold({
   opens: boolean;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(() => castFold(title) ?? opens);
+  const [first] = useState(opens);
+  const open = useCastFold(title) ?? first;
   return (
     <details
       className="disclosure"
       open={open}
       onToggle={(event) => {
         const now = event.currentTarget.open;
-        if (now === open) return;
-        setOpen(now);
-        setCastFold(title, now);
+        if (now !== open) setCastFold(title, now);
       }}
     >
       <summary className={cn(SUMMARY_LINE, "font-sans")}>

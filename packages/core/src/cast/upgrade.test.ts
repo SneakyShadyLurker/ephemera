@@ -3,7 +3,9 @@ import { readMemoryCastLine } from "../memory/cast.ts";
 import { castSheetEntrySchema } from "./register.ts";
 import { upgradeCastDetails, upgradeCastEntries, upgradeCastLine } from "./upgrade.ts";
 
-const words = (text: string): string[] => (text.match(/[\p{L}\p{N}]+/gu) ?? []).toSorted();
+/** Every word but the "and" that joins two parts, which a cut between them leaves out. */
+const words = (text: string): string[] =>
+  (text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word !== "and").toSorted();
 
 describe("the body's one text as a field per part", () => {
   it("cuts the instructed form at its parts, a detail staying with the part before it", () => {
@@ -17,6 +19,16 @@ describe("the body's one text as a field per part", () => {
       genitals: "plump outer lips, small and tucked in, a trimmed copper strip",
       ass: "round heavy ass, faint stretch marks at the hips",
     });
+  });
+
+  it("cuts prose where an and leads on to another part, so one can change without the other", () => {
+    expect(upgradeCastDetails({ intimate: "75C breasts and a round ass" })).toEqual({
+      breasts: "75C breasts",
+      ass: "a round ass",
+    });
+    expect(
+      upgradeCastDetails({ intimate: "soft breasts with pale nipples and a trimmed bush" }),
+    ).toEqual({ breasts: "soft breasts with pale nipples", genitals: "a trimmed bush" });
   });
 
   it("keeps a man's, a text in another language and one that names no part", () => {
@@ -37,6 +49,8 @@ describe("the body's one text as a field per part", () => {
     expect(
       upgradeCastDetails({ fetishes: "Taboos: pain. Fetishes: praise, being watched" }),
     ).toEqual({ ...halves, taboos: "pain." });
+    // A value may be a label's own word.
+    expect(upgradeCastDetails({ fetishes: "fetishes:taboo" })).toEqual({ fetishes: "taboo" });
     const plain = { fetishes: "praise" };
     expect(upgradeCastDetails(plain)).toBe(plain);
   });
@@ -84,7 +98,21 @@ describe("saved lines and sheets", () => {
       fetishes: "unknown",
       taboos: "none",
     });
-    for (const other of ["Ilse, black bob", '{"name":', "[1]", '{"name":"Ilse","gender":"female"}'])
+    const own = {
+      name: "Ilse",
+      gender: "female",
+      breasts: "scar on the left",
+      intimate: "75C breasts",
+    };
+    for (const other of [
+      "Ilse, black bob",
+      '{"name":',
+      "[1]",
+      '{"name":"Ilse","gender":"female"}',
+      // Written by hand, with keys no person had: theirs to keep, byte for byte.
+      JSON.stringify(own),
+      '{ "intimate": "75C breasts; round ass" }',
+    ])
       expect(upgradeCastLine(other)).toBe(other);
   });
 

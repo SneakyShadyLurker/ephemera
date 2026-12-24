@@ -10,22 +10,31 @@ import type { CastStateField } from "./register.ts";
 const SAID = "known|stated|specified|mentioned|given|described|disclosed|listed|noted|recorded";
 const SHOWN = "established|provided|determined|applicable|seen|shown|revealed|discovered";
 
+/** Where a detail is missing from, or how long: what may stand after the words without saying more. */
+const SOURCE =
+  "yet|so far|(?:anywhere )?(?:in|on|by|from) (?:the |this |these |her |his |their )?(?:card|description|text|source|story|turns?|scene|profile|record|sheet|lore|canon)";
 /** A piece that says only that nothing is known, with at most a word before it: "age unknown", "none stated yet". */
 const NOT_KNOWN = new RegExp(
-  `^(?:\\p{L}+ )?(?:unknown|unclear|unstated|unspecified|undisclosed|undetermined|n/a|(?:none|not|nothing|never)(?: (?:yet|explicitly|otherwise|further|currently))? (?:${SAID}|${SHOWN}))(?: (?:yet|so far|(?:in|on|by) the card))?$`,
+  `^(?:\\p{L}+ )?(?:unknown|unclear|unstated|unspecified|undisclosed|undetermined|n/a|(?:none|not|nothing|never)(?: (?:yet|explicitly|otherwise|further|currently))? (?:${SAID}|${SHOWN}))(?: (?:${SOURCE}))?$`,
   "iu",
 );
+const ONLY_SOURCE = new RegExp(`^(?:not )?(?:${SOURCE})$`, "iu");
 /** A piece with neither a letter nor a digit: a dash, a question mark, dots. */
 const BLANK = /^[^\p{L}\p{N}]*$/u;
 /** A label a piece may open with: "nipples: not described". */
 const LABEL = /^\s*[\p{L} ]+:\s*/u;
-/** What may follow the words without saying more: an aside in brackets, closing marks. */
-const TAIL = /\s*(?:\([^)]*\))?[\s.,!?]*$/u;
+/** An aside in brackets at the end: "unknown (early thirties)" says something there, "(not in the card)" does not. */
+const ASIDE = /^(.*?)\s*\(([^()]*)\)$/u;
 
-const saysNothing = (piece: string): boolean => {
-  const said = piece.replace(LABEL, "").replace(TAIL, "").trim();
-  return BLANK.test(said) || NOT_KNOWN.test(said);
-};
+function saysNothing(piece: string): boolean {
+  const said = piece
+    .replace(LABEL, "")
+    .replace(/[\s.,!?]+$/u, "")
+    .trim();
+  if (BLANK.test(said) || NOT_KNOWN.test(said)) return true;
+  const [, before = "", aside = ""] = ASIDE.exec(said) ?? [];
+  return before !== "" && saysNothing(before) && (ONLY_SOURCE.test(aside) || saysNothing(aside));
+}
 
 /**
  * An anchor text without its pieces that say only that nothing is known, ""
@@ -43,6 +52,6 @@ export function withoutFiller(text: string): string {
 const ONLY_WHILE: readonly CastStateField[] = ["disarray", "arousal", "injuries", "intoxication"];
 const NONE = /^(?:none|nothing)(?: (?:visible|apparent|shown))?[\s.]*$/i;
 
-/** A field's text as it counts: an anchor field without filler, a state field that says there is none as "". */
-export const castText = (field: string, text: string): string =>
-  (ONLY_WHILE as readonly string[]).includes(field) && NONE.test(text) ? "" : withoutFiller(text);
+/** Whether a state field says that what it holds is not there, which ends it. */
+export const saysGone = (field: string, text: string): boolean =>
+  text.trim() === "" || ((ONLY_WHILE as readonly string[]).includes(field) && NONE.test(text));

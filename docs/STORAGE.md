@@ -166,7 +166,7 @@ gives the cast's one text for the body and its one for fetishes and taboos a
 field each (`upgradeCastLine`, `upgradeCastEntries` in core's
 `cast/upgrade.ts`), in the notebooks' cast lines and the cast sheets, whose
 greetings' readings go with the old fields. It cuts a text where it names
-another part of the body and loses no word of it.
+another part of the body and loses no word of it but an "and" between two parts.
 Wider saved text uses distinct stored-read schemas and stays visible for reduction;
 public writes, file imports and native exports keep their bounds. Oversized exports
 answer 413. A no-op event that becomes blank retains its identity and settings but

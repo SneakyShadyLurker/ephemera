@@ -149,7 +149,8 @@ const store = createStore<{
 }));
 
 /** Whether the owner left the section open in this chat; undefined before they chose. */
-export const castFold = (section: CastFold): boolean | undefined => store.getState().folds[section];
+export const useCastFold = (section: CastFold): boolean | undefined =>
+  useStore(store, (state) => state.folds[section]);
 
 /** Remembers how the owner left a section, for every record they open in this chat. */
 export const setCastFold = (section: CastFold, open: boolean): void =>

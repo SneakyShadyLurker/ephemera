@@ -1,6 +1,6 @@
 import { type MemoryCastContext, namedInTurns } from "../cast/effective.ts";
 import { withoutFiller } from "../cast/filler.ts";
-import { castKey, saysMore } from "../cast/key.ts";
+import { castKey, firstNameOf } from "../cast/key.ts";
 import { CAST_LIMITS, castFieldLimit } from "../cast/limits.ts";
 import {
   CAST_ANCHOR_FIELDS,
@@ -140,82 +140,111 @@ interface CastEdits {
   add: string[];
 }
 
+/** Whether two texts are one detail told in the same words. */
+const told = (text: string, other: string): boolean =>
+  text !== "" && castKey(text) === castKey(other);
+
 /**
- * A line as the notebook takes it from the archivist, over the person's
- * earlier one, or null when it does not read or outgrows a line's bound.
- *
- * A detail the answer leaves out stays as the earlier line has it, and ""
- * removes one. What the player knows is taken from the answer only so far as
- * the chat's own cast (`heard`) or the earlier line says they know it: the
- * archivist reads the whole anchor too, and what it adds from there would
- * show in the next chat's record as something the player found out.
+ * A person as the notebook takes them from the archivist, over their earlier
+ * line. A detail the answer leaves out, or only calls unknown, stays as the
+ * earlier line has it, and "" removes one. What the player knows is taken
+ * only in the words the chat's own cast (`heard`) or the earlier line has
+ * them know it: the archivist reads the whole anchor too, and a word more,
+ * or a "not" or an "about" less, would show in the next chat's record as
+ * something the player found out.
  */
-function settledLine(
-  text: string,
+function settledPerson(
+  said: RememberedCast,
   earlier: RememberedCast | null,
   heard: MemoryCastContext[number] | undefined,
-): string | null {
-  const said = readMemoryCastLine(text);
-  if (said === null) return null;
+): RememberedCast {
   const details: Partial<Record<CastAnchorField, string>> = {};
   const known: CastKnown = {};
   for (const field of CAST_ANCHOR_FIELDS) {
-    const value = said[field] === undefined ? earlier?.[field] : withoutFiller(said[field]);
-    if (value !== undefined && value !== "") details[field] = value;
+    const raw = said[field];
+    // Only "" removes a detail: that it is unknown says nothing of the one the line has.
+    const given = raw === "" ? "" : withoutFiller(raw ?? "") || undefined;
+    const value = given ?? earlier?.[field] ?? "";
+    if (value !== "") details[field] = value;
     const before = earlier === null ? "" : knownText(earlier, field);
-    const told =
+    const now =
       heard === undefined ? "" : knownText({ ...heard.anchor, known: heard.known }, field);
     const claim = said.known?.[field];
-    const now = claim === true ? (details[field] ?? "") : (claim ?? "");
-    // `true` for `true` is the same detail, however the line words it.
-    const agreed = claim === true && heard?.known?.[field] === true;
-    const learned = now !== "" && (agreed || !saysMore(now, `${told} ${before}`)) ? now : before;
-    if (learned !== "") known[field] = learned === details[field] ? true : learned;
+    const text = claim === true ? value : (claim ?? "");
+    // The player knows the detail whole, so the words this very answer gives it are theirs too.
+    const whole = claim === true && heard?.known?.[field] === true && (given ?? "") !== "";
+    const learned = whole || told(text, now) || told(text, before) ? text : before;
+    if (learned !== "") known[field] = learned === value ? true : learned;
   }
-  const line = JSON.stringify({
-    name: said.name,
+  return {
+    // The fuller name stays when the answer calls them by the first.
+    name: earlier !== null && firstNameOf(said.name, earlier.name) ? earlier.name : said.name,
     gender: said.gender,
     ...details,
     ...(Object.keys(known).length === 0 ? {} : { known }),
-  });
-  return line.length <= MEMORY_LIMITS.castLine ? line : null;
+  };
+}
+
+/** The one of `names` that is `name`: the same, else the only one a first name joins it to; -1 without one. */
+function whoIs(names: readonly (string | null)[], name: string): number {
+  const same = names.findIndex((other) => other !== null && castKey(other) === castKey(name));
+  if (same !== -1) return same;
+  const near = names.flatMap((other, at) =>
+    other !== null && (firstNameOf(other, name) || firstNameOf(name, other)) ? [at] : [],
+  );
+  return near.length === 1 ? (near[0] ?? -1) : -1;
 }
 
 /**
- * The archivist's cast edits as the notebook takes them (`settledLine`). A
- * new line for someone the notebook has is a change of theirs, since a chat
- * reads one line per person; a change that cannot stand leaves the old line.
+ * The archivist's cast edits as the notebook takes them: one line per person
+ * (`settledPerson`), whoever an edit numbers, since a chat reads one line per
+ * name. An edit goes to the line of the person it names, a new line for
+ * someone the list has included, and several for one person add up. A line
+ * that numbers someone else, or an owner's own text, is left as it stands,
+ * and so is one its change would grow past a line's bound.
  */
 export function settledCastEdits(
   { change, drop, add }: CastEdits,
   lines: readonly string[],
   context: MemoryCastContext,
 ): CastEdits {
-  const people = lines.map(readMemoryCastLine);
-  const keyOf = (text: string) => castKey(readMemoryCastLine(text)?.name ?? "");
-  const heard = (key: string) => context.find((item) => castKey(item.anchor.name) === key);
-  const changes = new Map(change.map(({ line, text }) => [line, text]));
-  const added: string[] = [];
-  for (const text of add) {
-    const key = keyOf(text);
-    const line = people.findIndex((person) => person !== null && castKey(person.name) === key) + 1;
-    if (line > 0 && !drop.includes(line)) {
-      if (!changes.has(line)) changes.set(line, text);
-      continue;
+  const people: (RememberedCast | null)[] = lines.map(readMemoryCastLine);
+  const dropped = new Set(drop);
+  const changed = new Set<number>();
+  /** The list's people, then the new ones: a place past the list is a new line. */
+  const take = (text: string, numbered = false) => {
+    const said = readMemoryCastLine(text);
+    if (said === null) return;
+    const at = whoIs(
+      people.map((person) => person?.name ?? null),
+      said.name,
+    );
+    // Dropped and changed at once, a line goes; dropped and written anew, it is a change of theirs.
+    if (numbered && dropped.has(at + 1)) return;
+    const heard =
+      context[
+        whoIs(
+          context.map((item) => item.anchor.name),
+          said.name,
+        )
+      ];
+    const settled = settledPerson(said, people[at] ?? null, heard);
+    if (JSON.stringify(settled).length > MEMORY_LIMITS.castLine) return;
+    if (at === -1) people.push(settled);
+    else {
+      people[at] = settled;
+      if (at < lines.length) changed.add(at);
+      dropped.delete(at + 1);
     }
-    const settled = settledLine(text, null, heard(key));
-    if (settled !== null) added.push(settled);
-  }
+  };
+  for (const { text } of change) take(text, true);
+  for (const text of add) take(text);
   return {
-    change: [...changes].flatMap(([line, text]) => {
-      const key = keyOf(text);
-      const earlier = people[line - 1] ?? null;
-      const same = earlier !== null && castKey(earlier.name) === key;
-      const settled = settledLine(text, same ? earlier : null, heard(key));
-      return settled === null ? [] : [{ line, text: settled }];
-    }),
-    drop,
-    add: added,
+    change: [...changed]
+      .toSorted((a, b) => a - b)
+      .map((at) => ({ line: at + 1, text: JSON.stringify(people[at]) })),
+    drop: [...dropped],
+    add: people.slice(lines.length).map((person) => JSON.stringify(person)),
   };
 }
 
