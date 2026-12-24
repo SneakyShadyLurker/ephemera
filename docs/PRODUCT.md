@@ -43,7 +43,7 @@ state and reloads for the new user.
 | | An AI-written card before Keep: its description, the card, a direction for new art, the image prompt and the candidate portraits |
 | | An AI rework before Apply: the request, the proposed changes and the review |
 | | New art for a saved character before Use as portrait: the direction, the image prompt and the candidate portraits |
-| | Scene pictures and the source and image prompts written for them |
+| | Pictures of scenes, passages and the cast, and the source and image prompts written for them |
 
 Navigation preserves the chat. Reload restores saved choices and starts a
 fresh chat. Clear drops the conversation, draft, inspector, pictures and cast.
