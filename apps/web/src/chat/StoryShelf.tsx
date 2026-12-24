@@ -33,8 +33,6 @@ export function StoryShelf({ stories }: { stories: readonly Story[] }) {
           <li key={id} className="min-w-0">
             <button
               type="button"
-              aria-label={`Continue with ${name}`}
-              aria-describedby={`${heading}-${id}`}
               onClick={() => start(id, name)}
               className="press grid min-h-14 w-full grid-cols-[2rem_minmax(0,1fr)] items-center gap-3 rounded-md px-2 py-1.5 text-start hover:bg-surface-hover"
             >
@@ -46,8 +44,11 @@ export function StoryShelf({ stories }: { stories: readonly Story[] }) {
                 <Leaf id={id} name={name} version={portrait} className="w-8" />
               )}
               <span className="grid min-w-0">
-                <span className="truncate font-medium text-ink text-ui">{name}</span>
-                <span id={`${heading}-${id}`} className="truncate font-story text-note text-reed">
+                <span className="truncate font-medium text-ink text-ui">
+                  <span className="sr-only">Continue with </span>
+                  {name}
+                </span>
+                <span className="truncate font-story text-note text-reed">
                   {addressUser(story.title)}
                 </span>
               </span>

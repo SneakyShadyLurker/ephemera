@@ -2262,7 +2262,7 @@ for (const { name: formFactor, width, height, scheme } of FORM_FACTORS) {
     await expectNoOverflow(page);
 
     // It is the page's, not the chat's: no message holds it and no request carries it.
-    await expect(turns(page)).toHaveCount(1);
+    await expect(turns(page)).toHaveCount(0);
     const line = unique("Back at the strongbox.");
     await exchange(page, line);
     const [record] = await upstreamRecords(line);
@@ -2289,9 +2289,12 @@ test("the start page offers the stories a memory waits in, the latest first, and
   const story = page.getByRole("log", { name: "Story" });
   await expect(story.getByRole("link", { name: "Choose a character" })).toBeVisible();
   const shelf = story.getByRole("region", { name: "Pick up a story" });
-  const pick = shelf.getByRole("button", { name: `Continue with ${name}`, exact: true });
+  const pick = shelf.getByRole("button", {
+    name: `Continue with ${name} ${MEMORY_TITLE}`,
+    exact: true,
+  });
   await expect(shelf.getByRole("button")).toHaveCount(1);
-  await expect(pick).toHaveAccessibleDescription(MEMORY_TITLE);
+  await expect(pick).toBeVisible();
   expect(await seriousAxeViolations(page)).toEqual([]);
   await pick.click();
   await expectOpening(page, "User");
