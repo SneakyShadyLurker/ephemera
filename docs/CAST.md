@@ -255,10 +255,13 @@ controls.
    canon and refine as the player learns more; canon alone never reveals them.
    Each part of the body needs a quote of its own. A development or a
    discovery replaces its whole field, and the instructions ask for a value
-   that keeps what still holds of it. What a value may
-   say is checked where code can: a discovery by sight loses a cup size,
-   height or weight that the entry's canon held before the batch, no turn
-   writes and the player did not know (`withoutUnseenMeasures`).
+   that keeps what still holds of it. How exactly
+   sight tells something is settled in code (`asSeen` in `measures.ts`),
+   since a model that reads the whole anchor copies it: canon's height or
+   weight to the unit becomes an estimate ("~180cm"), its cup size joins what
+   was seen of bare breasts and leaves an impression of a dressed `build`, and
+   experience, fetishes and taboos in canon's words are not seen at all. What
+   a turn writes, someone said, conduct showed or the player knew stays exact.
    Keeper and sheet instructions forbid inventing gaps except for a
    Scenario's new NPC, invented by role: a principal's complete hidden
    canonical profile is created once at introduction, a minor's looks alone

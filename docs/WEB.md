@@ -225,7 +225,8 @@ holds no more of the old one's height than the visible story (`Swipe.tsx`).
 `rosterFit` in `Cast.tsx` reads the room under the frame from the story's
 height, never from the roster's own: state lines, else as many one-line
 names as fit, each with how she seems beside it, else the names run on over
-two lines as the phone's band sets them (`BandRoster`).
+two lines as the phone's band sets them (`BandRoster`), and on touch one
+control opens the whole roster.
 Reply actions sit below the prose inside the turn, with a reserved row
 while streaming. New reply, Continue, Picture and More lead the alternate
 pager, keeping their positions when the first alternate arrives. Under

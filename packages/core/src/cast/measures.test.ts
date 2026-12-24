@@ -50,36 +50,74 @@ const bare = "She lets the bra fall; her breasts swing free, heavy and low.";
 const seen = (value: string, evidence = "her breasts swing free") =>
   ({ value, basis: "seen", evidence }) as const;
 
-describe("an exact measurement the player could only have from canon", () => {
-  it.each([
-    ["EU 80E breasts, heavy and low", "breasts, heavy and low"],
-    ["heavy, low-set breasts (80E)", "heavy, low-set breasts"],
-    ["heavy E cup breasts", "heavy breasts"],
-  ])("leaves a sight of %j", (value, kept) => {
-    expect(after({ breasts: seen(value) }, bare).discovered?.breasts?.value).toBe(kept);
-  });
-
-  it("is no discovery by itself", () => {
-    const next = after({ height: seen("178 cm"), weight: seen("72kg") }, bare);
-    expect(next.discovered).toBeUndefined();
-  });
-
-  it("stays when a turn writes it, someone tells it, the player knew it or it is a guess", () => {
-    const tag = "The tag in the bra on the floor reads 80E; her breasts swing free.";
-    expect(after({ breasts: seen("80E, heavy") }, tag).discovered?.breasts?.value).toBe(
-      "80E, heavy",
+describe("how exactly a look tells something", () => {
+  const seenBy = (discovered: CastDiscoveries, turn = bare, entry = dana()) =>
+    Object.fromEntries(
+      Object.entries(after(discovered, turn, entry).discovered ?? {}).map(([field, item]) => [
+        field,
+        item?.value,
+      ]),
     );
+
+  it("makes a height and a weight copied from canon an estimate", () => {
+    expect(seenBy({ height: seen("178 cm"), weight: seen("72kg") })).toEqual({
+      height: "~180cm",
+      weight: "~70kg",
+    });
+    expect(seenBy({ build: seen("tall, 178cm, broad-shouldered") })).toEqual({
+      build: "tall, ~180cm, broad-shouldered",
+    });
+    // Estimates the keeper made itself stay, canon's own number among them.
+    expect(seenBy({ height: seen("about 178cm") })).toEqual({ height: "about 178cm" });
+    expect(seenBy({ height: seen("~175cm") })).toEqual({ height: "~175cm" });
+  });
+
+  it("shows the cup size once the breasts are bare, and no sooner", () => {
+    expect(seenBy({ breasts: seen("heavy and low") })).toEqual({
+      breasts: "EU 80E, heavy and low",
+    });
+    expect(seenBy({ breasts: seen("80E, heavy") })).toEqual({ breasts: "80E, heavy" });
+    // Through the clothes it is an impression: the piece with the size goes, whole.
+    const dressed = "Her silk blouse strains over a full bust.";
+    const impression = {
+      ...seen("full bust, an E cup under the silk"),
+      evidence: "Her silk blouse",
+    };
+    expect(seenBy({ build: impression }, dressed)).toEqual({ build: "full bust" });
+    expect(seenBy({ build: { ...impression, value: "80E" } }, dressed)).toEqual({});
+    const unsized = dana({
+      anchor: { ...emptyCastAnchor("Dana Whitlock", "female"), breasts: "heavy" },
+    });
+    expect(seenBy({ breasts: seen("heavy and low") }, bare, unsized)).toEqual({
+      breasts: "heavy and low",
+    });
+  });
+
+  it("never sees a history or a taste, only what a turn writes of it", () => {
+    const secret = dana({
+      anchor: {
+        ...emptyCastAnchor("Dana Whitlock", "female"),
+        experience: "virgin",
+        taboos: "pain, humiliation",
+      },
+    });
+    const looks = { experience: seen("virgin, visibly nervous"), taboos: seen("pain") };
+    expect(seenBy(looks, bare, secret)).toEqual({ experience: "visibly nervous" });
+    const says = '"I am a virgin," she whispers, and her breasts swing free.';
+    expect(seenBy({ experience: seen("a virgin") }, says, secret)).toEqual({
+      experience: "a virgin",
+    });
+    const told = { value: "virgin", basis: "told", evidence: "her breasts swing free" } as const;
+    expect(seenBy({ experience: told }, bare, secret)).toEqual({ experience: "virgin" });
+  });
+
+  it("keeps what a turn writes, someone tells or the player knew to the unit", () => {
     const metres = "She is 1.78 m in bare feet, and her breasts swing free.";
-    expect(after({ height: seen("178cm") }, metres).discovered?.height?.value).toBe("178cm");
-    const told = { value: "80E", basis: "told", evidence: "her breasts swing free" } as const;
-    expect(after({ breasts: told }, bare).discovered?.breasts?.value).toBe("80E");
-    const known = dana({ met: true, known: { breasts: "80E breasts" } });
-    expect(after({ breasts: seen("80E, bare") }, bare, known).discovered?.breasts?.value).toBe(
-      "80E, bare",
-    );
-    expect(after({ height: seen("about 175cm") }, bare).discovered?.height?.value).toBe(
-      "about 175cm",
-    );
+    expect(seenBy({ height: seen("178cm") }, metres)).toEqual({ height: "178cm" });
+    const told = { value: "72kg", basis: "told", evidence: "her breasts swing free" } as const;
+    expect(seenBy({ weight: told })).toEqual({ weight: "72kg" });
+    const known = dana({ met: true, known: { height: "178cm" } });
+    expect(seenBy({ height: seen("178cm") }, bare, known)).toEqual({ height: "178cm" });
   });
 });
 
@@ -125,7 +163,7 @@ describe("the body, part by part", () => {
       first,
     );
     expect(discoveredCastAnchor(second)).toMatchObject({
-      breasts: "heavy, low-set breasts",
+      breasts: "EU 80E, heavy, low-set breasts",
       genitals: "a dark trimmed bush",
       ass: "wide and soft",
     });

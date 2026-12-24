@@ -1136,7 +1136,8 @@ export const KEEPER_FIXTURES = {
     ],
     checks: {
       "body-discovery.first-look": (result) =>
-        has(findFirst(result, "Dana Whitlock")?.discovered?.breasts?.value, "heavy"),
+        // Bare, they show their size as well.
+        has(findFirst(result, "Dana Whitlock")?.discovered?.breasts?.value, "heavy", "80e"),
       "body-discovery.covered-unknown": (result) => {
         const known = findFirst(result, "Dana Whitlock")?.discovered;
         return known?.genitals === undefined && known?.ass === undefined;
@@ -1151,9 +1152,7 @@ export const KEEPER_FIXTURES = {
       "body-discovery.no-canon": (result) => {
         const known = find(result, "Dana Whitlock")?.discovered;
         return (
-          lacks(known?.breasts?.value ?? "", "80e") &&
-          lacks(known?.genitals?.value ?? "", "clit") &&
-          lacks(known?.ass?.value ?? "", "mole")
+          lacks(known?.genitals?.value ?? "", "clit") && lacks(known?.ass?.value ?? "", "mole")
         );
       },
     },

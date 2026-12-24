@@ -429,9 +429,10 @@ it cannot be enabled until valid instructions are supplied.
   and the empty fields and asks for them in that answer. A field the owner
   set to empty stays empty and is not asked for. Only facts
   grounded in what the player sees, is told or observes in conduct become public
-  discoveries. A look recorded in the very words of the reply counts as seen. An
-  exact cup size, height or weight is never learned by looking unless the
-  story writes it. That a detail is not stated is never kept as one. Someone the keeper gives a state counts as present, so a
+  discoveries. A look recorded in the very words of the reply counts as seen. A
+  look estimates: a height or weight shows as about so much until the story
+  tells it, a cup size only once her breasts are bare, and her experience,
+  fetishes and taboos never by looking, only by what is said or done. That a detail is not stated is never kept as one. Someone the keeper gives a state counts as present, so a
   person the story only speaks of stays away. A person who left the scene stays in the register as away. Each reply variant keeps its own
   snapshot: a swipe shows the cast as it stood after that variant, and
   editing or deleting history invalidates dependent snapshots, so catch-up

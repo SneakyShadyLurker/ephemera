@@ -364,9 +364,8 @@ const GOOD: Record<KeeperFixtureId, Answers> = {
       "Dana Whitlock": {
         state: { outfit: "navy skirt, black knickers" },
         discovered: {
-          // The size is canon alone: the merge takes it out.
           breasts: {
-            value: "80E, heavy and low, broad brown nipples",
+            value: "heavy and low, broad brown nipples",
             basis: "seen",
             evidence: "Her breasts are heavy and low",
           },

@@ -9,7 +9,7 @@ import {
 } from "./effective.ts";
 import { castKey, castWords, firstWordKey, isOneWord, saysMore } from "./key.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
-import { withoutUnseenMeasures } from "./measures.ts";
+import { asSeen } from "./measures.ts";
 import {
   CAST_ANCHOR_FIELDS,
   CAST_BODY_FIELDS,
@@ -337,7 +337,7 @@ function changed(
   const discovered = { ...entry.discovered };
   const truth = effectiveCastAnchor(entry);
   const known = discoveredCastAnchor(entry, correction);
-  const learned = withoutUnseenMeasures(change.discovered ?? {}, truth, known, shown);
+  const learned = asSeen(change.discovered ?? {}, truth, known, shown);
   for (const field of CAST_ANCHOR_FIELDS) {
     const update = learned[field];
     if (update !== undefined) discovered[field] = update;

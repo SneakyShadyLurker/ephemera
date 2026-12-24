@@ -186,7 +186,8 @@ const DISCLOSURE = { fine: 1.875, coarse: 3.25 };
  * name, and of those as many as fit, the rest one press away. `away` says
  * whether the away have a line of their own. `folded`: not even one line fits
  * beside the ones that would lead to the others, so the names run on, as the
- * phone's band sets them.
+ * phone's band sets them, or under a finger, where two lines of names are as
+ * tall as three, a single control opens the whole roster.
  */
 export function rosterFit(
   room: number,
@@ -794,6 +795,25 @@ export function CastPanel({
       )}
     </ul>
   );
+  if (fit.folded && coarse) {
+    return (
+      <div ref={setRoster} data-cast="" className="mt-4 grid gap-1.5 font-story">
+        <Heading passing={passing} band={false} />
+        <Button
+          variant="link"
+          size="inline"
+          data-cast-tail=""
+          aria-haspopup="dialog"
+          aria-expanded={surfaceOpen && openId === null}
+          onClick={(event) => openCast(null, event.currentTarget)}
+          className="min-h-11 justify-self-start font-story text-note"
+        >
+          {`Show all ${formatCount(present.length + away.length)}`}
+        </Button>
+        <Status />
+      </div>
+    );
+  }
   if (fit.folded) {
     return (
       <div ref={setRoster} data-cast="" className="mt-4 grid gap-1.5 font-story">
