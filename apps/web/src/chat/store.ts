@@ -837,7 +837,8 @@ export function createChatStore(
       chosen: () => selection(),
       moment: () => {
         const { messages } = get();
-        const last = messages.at(-1);
+        // The newest turn a picture is written from: a failed or blank reply after it is no part of it.
+        const last = live(messages).findLast((message) => shownTurns([message]).length > 0);
         return {
           generation:
             last?.role === "assistant" ? (generations.get(shownReply(last).id) ?? null) : null,

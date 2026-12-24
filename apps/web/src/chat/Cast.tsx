@@ -155,9 +155,23 @@ const awayText = (away: CastEntry[], follows: boolean, narrow = false): string =
 /** At most this many present entries before "and 3 more". */
 const ROSTER = 5;
 
-/** The roster's height in rem with every state line at its two lines, as its classes set it. */
-const rosterHeight = (present: number, away: number): number =>
-  3.25 + present * 4.25 + (away > 0 ? 1.75 : 0);
+/** The roster's heading and its one disclosure line, in rem, and an entry with its two state lines. */
+const ROSTER_FRAME = 5;
+const FULL_ENTRY = 4.25;
+/** An entry as one line of name and age. */
+const NAME_ENTRY = 1.75;
+
+/**
+ * What the float lists of the `present` in the `room` under its picture: every
+ * state line when all of them fit, else names alone, and of those as many as
+ * fit, the rest one press away. One name always shows.
+ */
+export function rosterFit(room: number, present: number): { lines: boolean; shown: number } {
+  const most = Math.min(present, ROSTER);
+  if (room >= ROSTER_FRAME + most * FULL_ENTRY) return { lines: true, shown: most };
+  const names = Math.floor((room - ROSTER_FRAME) / NAME_ENTRY);
+  return { lines: false, shown: Math.min(most, Math.max(1, names)) };
+}
 
 /** What the story's edges and the stuck nameplate take of its height, in rem. */
 const STORY_EDGES = 6;
@@ -518,6 +532,7 @@ function Entry({
   open,
   wash,
   stack = false,
+  oneLine = false,
 }: {
   entry: CastEntry;
   line: boolean;
@@ -525,6 +540,8 @@ function Entry({
   open: boolean;
   wash: { key: string; style: CSSProperties } | undefined;
   stack?: boolean;
+  /** The name kept to one line, where the roster counts on its height. */
+  oneLine?: boolean;
 }) {
   const age = ageOf(entry);
   const text = line ? stateLine(entry) : "";
@@ -559,7 +576,14 @@ function Entry({
           open ? "opacity-100" : "opacity-0",
         )}
       />
-      <span className={cn(GROUP_HEADING, "wrap-break-word", stack && "line-clamp-2")}>
+      <span
+        className={cn(
+          GROUP_HEADING,
+          "wrap-break-word",
+          stack && "line-clamp-2",
+          oneLine && "line-clamp-1",
+        )}
+      >
         <span
           className={cn(
             "underline underline-offset-4",
@@ -643,6 +667,13 @@ export function CastPanel({
   if (!visible) return null;
   const listed = listedEntries(register);
   const { present, away } = split(listed, placed);
+  // On tablets the roster runs beside wrapped text: names alone, as many as ever.
+  const fit = narrow
+    ? { lines: false, shown: Math.min(present.length, ROSTER) }
+    : rosterFit(room, present.length);
+  const line = fit.lines;
+  const first = present.slice(0, fit.shown);
+  const more = present.slice(fit.shown);
   // The open surface carries this operation's one light, including at the full roster.
   const passing = busy && !surfaceOpen;
   const entry = (item: CastEntry, line: boolean, row = false, stack = false) => (
@@ -651,6 +682,7 @@ export function CastPanel({
       line={line}
       row={row}
       stack={stack}
+      oneLine={placement === "float" && !narrow && !line}
       open={item.id === openId}
       wash={washOf(change, item.id, ["activity", "mood"], mountedAt)}
     />
@@ -680,10 +712,6 @@ export function CastPanel({
     );
   }
 
-  // Names alone where their lines would push the portrait out of the visible story.
-  const line = !narrow && room >= rosterHeight(Math.min(present.length, ROSTER), away.length);
-  const first = present.slice(0, ROSTER);
-  const more = present.slice(ROSTER);
   const list = (items: (CastEntry | CastRemoval)[], label: string, enter: boolean) => (
     <ul aria-label={label} className="grid gap-1">
       {items.map((item, index) =>

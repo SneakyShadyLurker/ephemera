@@ -1988,7 +1988,7 @@ for (const { name, width, height, portrait } of [
   { ...FORM_FACTORS[0], portrait: 96 },
   { ...FORM_FACTORS[2], portrait: 160 },
 ]) {
-  test(`the character is present once, at the head of the latest reply or above the story, and scrolls with it (${name})`, async ({
+  test(`the character is present once, at the latest reply, above it on a phone and beside it as it scrolls past on desktop (${name})`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height });
@@ -2051,13 +2051,18 @@ for (const { name, width, height, portrait } of [
       expect(small).toMatchObject({ width: 32, height: 48 });
       expect((small?.y ?? Infinity) + (small?.height ?? 0)).toBeLessThanOrEqual(56);
     } else {
-      // It scrolls with the story instead of holding a place in the view.
-      await scrollTo(1_200);
+      // It stays under the stuck name while the long reply scrolls past, whole.
+      await scrollTo(view.reply + 1_200);
+      await expect
+        .poll(async () => {
+          const plate = await nameplate.boundingBox();
+          return (await top()) - ((plate?.y ?? 0) + (plate?.height ?? 0));
+        })
+        .toBeGreaterThanOrEqual(0);
       const held = await top();
-      await scrollTo(600);
-      await expect.poll(top).toBeCloseTo(held + 600, 0);
-      // The reply wraps around it: lines beside it start past its trailing edge, lines below
-      // it at the turn's leading edge.
+      await scrollTo(view.reply + 600);
+      await expect.poll(top).toBeCloseTo(held, 0);
+      // The prose keeps a column of its own: no line runs under the portrait, beside it or below.
       await scrollTo(1_000_000);
       const wrap = await lastReply(page).evaluate((turn) => {
         const art = turn.querySelector("[data-presence] img")?.getBoundingClientRect();
@@ -2069,16 +2074,12 @@ for (const { name, width, height, portrait } of [
             return { x: first?.left ?? Number.NaN, y: first?.top ?? Number.NaN };
           },
         );
-        return { art, turn: turn.getBoundingClientRect().left, lines };
+        return { art, lines };
       });
       if (wrap.art === undefined) throw new Error("the portrait is not in the latest reply");
       const art = wrap.art;
-      const beside = wrap.lines.filter((line) => line.y < art.bottom);
-      const below = wrap.lines.filter((line) => line.y > art.bottom);
-      expect(beside.length).toBeGreaterThan(0);
-      expect(below.length).toBeGreaterThan(0);
-      for (const line of beside) expect(line.x).toBeGreaterThan(art.right);
-      for (const line of below) expect(line.x).toBeCloseTo(wrap.turn, 0);
+      expect(wrap.lines.length).toBeGreaterThan(20);
+      for (const line of wrap.lines) expect(line.x).toBeGreaterThan(art.right);
       // Nothing in the header repeats the portrait; the title names the character.
       await expect(page.locator("header [data-presence-header]")).toHaveCount(0);
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(character);
@@ -4056,10 +4057,13 @@ test("Atmosphere starts off, Settings turns it on and off, and a neutral palette
   expect(await room(page)).toMatchObject({ atmosphere: false, tinted: false });
 });
 
-/** Core's floors with each role as the custom property the page resolves. */
+/**
+ * Core's floors with each role as the custom property the page resolves: an
+ * ink as the palette sets it, a ground as the page draws it, under any tint.
+ */
 const PAGE_FLOORS = CONTRAST_FLOORS.map(({ role, grounds, floor }) => ({
   token: paletteProperty(role),
-  grounds: grounds.map((ground) => ({ token: paletteProperty(ground.role), wash: ground.wash })),
+  grounds: grounds.map((ground) => ({ token: `--${ground.role}`, wash: ground.wash })),
   floor,
   role,
 }));
@@ -4082,7 +4086,7 @@ test("every palette keeps its text readable in light and dark, under the stronge
     const canvases = new Set<string>();
     for (const id of ids) {
       // Only the root's attribute, never the saved setting, which other tests share.
-      const { canvas, lowest } = await page.evaluate(
+      const { canvas, lowest, tinted } = await page.evaluate(
         ({ id, floors, wash, cap }) => {
           const root = document.documentElement;
           root.style.transition = "none";
@@ -4116,7 +4120,7 @@ test("every palette keeps its text readable in light and dark, under the stronge
                   return (Math.max(ink, back) + 0.05) / (Math.min(ink, back) + 0.05);
                 }),
               );
-              return { token: `${role}${name}`, least: Math.round(least * 100) / 100, floor };
+              return { token: `${role}${name}`, least, floor };
             });
           const lowest = measure("");
           root.dataset.atmosphere = "";
@@ -4125,10 +4129,13 @@ test("every palette keeps its text readable in light and dark, under the stronge
             root.style.setProperty("--tint-h", String(hue));
             lowest.push(...measure(` at hue ${hue}`));
           }
-          return { canvas: srgb("var(--canvas-base)").join(), lowest };
+          const tinted = srgb("var(--canvas)").join() !== srgb("var(--canvas-base)").join();
+          return { canvas: srgb("var(--canvas-base)").join(), lowest, tinted };
         },
         { id, floors: PAGE_FLOORS, wash: WASH_OPACITY * 100, cap: TINT_CAP[scheme] },
       );
+      // The sweep read what the page draws, not the palette under it.
+      expect(tinted, `${id} ${scheme}`).toBe(true);
       for (const { token, least, floor } of lowest) {
         expect(least, `${id} ${scheme}: ${token}`).toBeGreaterThanOrEqual(floor);
       }

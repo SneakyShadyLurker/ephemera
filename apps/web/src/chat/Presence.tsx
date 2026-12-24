@@ -150,12 +150,12 @@ export function Presence({
 }
 
 /**
- * The column beside a reply: on the left, the text wrapping round it, and from
- * the width at which the prose keeps a column of its own it stays under the
- * stuck nameplate while a long reply scrolls past.
+ * The column beside a reply: on tablets the text wraps round it; on desktop,
+ * a docked Session included, the prose keeps a column of its own and this one
+ * stays under the stuck nameplate while a long reply scrolls past.
  */
 const BESIDE =
-  "float-left mt-1 mr-8 mb-4 desktop:mr-(--gap-presence) @story-column/story:sticky @story-column/story:top-12 @story-column/story:mr-(--gap-presence)";
+  "float-left mt-1 mr-8 mb-4 desktop:sticky desktop:top-12 desktop:mr-(--gap-presence)";
 
 /** A frame that holds pictures alone, at the portrait's size. */
 function OwnFrame({ scenes }: { scenes: SceneColumn }) {

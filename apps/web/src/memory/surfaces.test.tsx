@@ -58,6 +58,7 @@ vi.mock("../rework/session.ts", () => ({ useReworkLocked: () => false }));
 const pointer = vi.hoisted(() => ({ coarse: false }));
 vi.mock("@/app/form-factor.ts", () => ({
   useFormFactor: () => "desktop",
+  useSlimPhone: () => false,
   useCoarsePointer: () => pointer.coarse,
   useCanDock: () => false,
 }));

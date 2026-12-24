@@ -47,6 +47,8 @@ const DRAG_ELASTIC = 0.25;
 /**
  * How far an alternate travels as it leaves or arrives, none under reduced motion, and the
  * height of the alternate it replaces, measured as that one leaves and read as this one enters.
+ * `hold` is how much of it the arriving one keeps: all of it for a swipe, for one being written
+ * no more than the visible story, so its first words never stand above the view.
  */
 interface Travel {
   direction: number;
@@ -54,7 +56,11 @@ interface Travel {
   still: boolean;
   streaming: boolean;
   from: number | null;
+  hold: number | null;
 }
+/** What a turn takes of the visible story beside its prose: the nameplate, its actions, the edges. */
+const TURN_CHROME_REM = 9;
+
 /** Alternate replacements travel one short nudge, including after a drag. */
 const distance = ({ direction, still }: Travel) =>
   still ? 0 : direction * motionPx("--swipe-shift");
@@ -64,7 +70,7 @@ const variants = {
     x: distance(travel),
     opacity: 0,
     height: travel.still || travel.streaming ? "auto" : (travel.from ?? "auto"),
-    minHeight: !travel.still && travel.streaming ? (travel.from ?? 0) : 0,
+    minHeight: !travel.still && travel.streaming ? (travel.hold ?? 0) : 0,
   }),
   exit: (travel: Travel) => ({
     x: -distance(travel),
@@ -106,27 +112,51 @@ export function SwipeFrame({
   const { direction, far } = useSwipeMotion();
   const still = useReducedMotion();
   const frame = useRef<HTMLDivElement>(null);
-  const { stopScroll } = useStickToBottomContext();
-  const [kept, setKept] = useState<{ id: string; children: ReactNode; from: number | null }>({
+  const { stopScroll, scrollRef } = useStickToBottomContext();
+  const [kept, setKept] = useState<{
+    id: string;
+    children: ReactNode;
+    from: number | null;
+    hold: number | null;
+  }>({
     id: replyId,
     children,
     from: null,
+    hold: null,
   });
   // Empty streaming alternates wait behind the readable one. Only rendered prose is retained.
   useLayoutEffect(() => {
     if (replyId !== kept.id && !ready) return;
     if (phone && replyId !== kept.id && !streaming) stopScroll();
-    const from =
-      replyId !== kept.id ? (frame.current?.getBoundingClientRect().height ?? null) : kept.from;
+    const arriving = replyId !== kept.id;
+    const from = arriving ? (frame.current?.getBoundingClientRect().height ?? null) : kept.from;
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const visible = Math.max(0, (scrollRef.current?.clientHeight ?? 0) - TURN_CHROME_REM * rem);
+    const hold = !arriving
+      ? kept.hold
+      : from !== null && streaming
+        ? Math.min(from, visible)
+        : from;
     setKept((current) =>
       current.id === replyId && current.children === children
         ? current
-        : { id: replyId, children, from },
+        : { id: replyId, children, from, hold },
     );
-  }, [replyId, ready, children, kept.id, kept.from, streaming, stopScroll, phone]);
+  }, [
+    replyId,
+    ready,
+    children,
+    kept.id,
+    kept.from,
+    kept.hold,
+    streaming,
+    stopScroll,
+    scrollRef,
+    phone,
+  ]);
   const visibleId = kept.id;
   const visible = replyId === kept.id ? children : kept.children;
-  const custom: Travel = { direction, far, still, streaming, from: kept.from };
+  const custom: Travel = { direction, far, still, streaming, from: kept.from, hold: kept.hold };
   const drag = swipeable && coarse;
   const onDragEnd = (_event: PointerEvent, { offset, velocity }: PanInfo) => {
     if (offset.x < -DRAG_DISTANCE || velocity.x < -DRAG_VELOCITY) void swipe(1, true);
@@ -147,7 +177,7 @@ export function SwipeFrame({
             x: 0,
             opacity: 1,
             height: "auto",
-            minHeight: phone || (!still && streaming) ? (kept.from ?? 0) : 0,
+            minHeight: phone || (!still && streaming) ? (kept.hold ?? 0) : 0,
           }}
           exit="exit"
           transition={transition()}

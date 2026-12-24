@@ -588,9 +588,8 @@ test.describe("portrait-side phone cast", () => {
       // ordinary roster owner, rather than removing the last present woman.
       addPresent = true;
       await exchange(page, "A friend joins the lamp room.");
-      await expect(castPanel(page).locator("[data-cast-tail]")).toHaveText(
-        `and ${SHEET_WOMAN} away`,
-      );
+      // Beside the portrait there is room for one name at a touch target's height.
+      await expect(castPanel(page).locator("[data-cast-tail]")).toHaveText("and 2 more");
       failKeeper = true;
       await exchange(page, "The lamp dims.");
       await expect(

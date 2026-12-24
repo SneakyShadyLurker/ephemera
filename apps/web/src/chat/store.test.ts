@@ -5355,6 +5355,23 @@ describe("scenes", () => {
     ]);
   });
 
+  it("asked for under a failed reply belong to the line they are painted from, and outlive its retry", async () => {
+    const chat = sceneChat();
+    chat.store.getState().setDraft("Hi");
+    const sending = chat.store.getState().send();
+    chat.reply.finish();
+    await sending;
+    const [line, failed] = chat.store.getState().messages;
+    expect(failed?.role).toBe("assistant");
+    await chat.paint();
+    expect(chat.item()).toMatchObject({ anchorId: line?.id, replyId: null });
+    const retry = chat.store.getState().regenerate();
+    chat.reply.push("Hello");
+    chat.reply.finish();
+    await retry;
+    expect(chat.store.getState().scenes).toHaveLength(1);
+  });
+
   it("go with the text a Replace replaced once the new one stands, and stay when it fails", async () => {
     const chat = sceneChat();
     await chat.exchange("Hi", "Hello");

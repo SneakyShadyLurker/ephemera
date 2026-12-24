@@ -41,6 +41,7 @@ vi.mock("./session.ts", async () => {
 vi.mock("@/app/form-factor.ts", async (original) => ({
   ...(await original<typeof import("@/app/form-factor.ts")>()),
   useFormFactor: () => "desktop",
+  useSlimPhone: () => false,
   useCoarsePointer: () => false,
 }));
 vi.mock("@/app/reduced-motion.ts", () => ({
@@ -208,6 +209,15 @@ describe("Picture this scene", () => {
       expect(at(messages, "")).not.toContain(named);
     }
     expect(at([reply])).toMatch(/data-reply-actions=""[\s\S]*aria-label="Picture this scene"/);
+  });
+
+  it("is not offered in a chat without a character, on the model's reply or the owner's line", () => {
+    const line: ChatMessage = { id: "u1", role: "user", text: "Hi", personaId: null, sentAt: 0 };
+    for (const messages of [[line], [line, { ...reply, greeting: false }]]) {
+      chatStore.setState({ messages, scenes: [], memory: NO_MEMORY });
+      const out = withQueries(<Thread composer={{ current: null }} />, undefined, undefined, null);
+      expect(out).not.toContain("Picture this scene");
+    }
   });
 
   it("waits for a model, which Settings' image prompt model supplies without a chat model", () => {

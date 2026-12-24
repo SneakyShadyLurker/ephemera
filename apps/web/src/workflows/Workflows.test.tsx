@@ -20,6 +20,7 @@ import { Workflows } from "./Workflows.tsx";
 vi.mock("@/app/form-factor.ts", async (original) => ({
   ...(await original<typeof import("@/app/form-factor.ts")>()),
   useFormFactor: () => "desktop",
+  useSlimPhone: () => false,
 }));
 
 const FLUX = "0b6f7c3e-2d4a-4f8e-9a1b-5c6d7e8f9a0b";

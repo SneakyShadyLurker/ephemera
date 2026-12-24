@@ -53,6 +53,12 @@ const STEP = "size-8 rounded-full touch:size-11";
  */
 let revealing: { id: string; focus: boolean } | null = null;
 
+/**
+ * The picture stopped by its own Stop, whose focus goes on to Paint it again:
+ * a place that leaves with the run hands it to the one that takes over.
+ */
+let stoppedHere: string | null = null;
+
 /** Pictures that developed once; they come back with a quick fade. Held by their bytes, so they go with them. */
 const developed = new WeakSet<ArtImage>();
 
@@ -75,12 +81,14 @@ export function useScenePress() {
   const model = useSetting((settings) =>
     imagePromptModelOf(null, settings.imagePromptModel, settings.model),
   );
+  // A picture is always of the chat's character: a chat without one has none to offer.
+  const chosen = useSetting((settings) => settings.characterId !== null);
   const running = useChat((state) => state.scenes.find((item) => onItsWay(item.run))?.id);
   const ready = useChat(
     (state) => !state.generating && state.messages.length > state.memory.horizon,
   );
   return {
-    offered: address !== "",
+    offered: address !== "" && chosen,
     disabled: !ready || model === null || running !== undefined,
     describedBy: running === undefined ? undefined : stageId(running),
   };
@@ -209,7 +217,12 @@ export function useSceneColumn(
   return arts.length === 0 && trying === null ? null : { arts, trying };
 }
 
-/** The pictures that follow the message `anchorId` in the thread, in the order they were asked for. */
+/**
+ * The pictures that follow the message `anchorId` in the thread, in the order
+ * they were asked for. While its reply is continued they step aside, so the
+ * words being written end the story; Thread keeps the reader's place as they
+ * come back.
+ */
 export function SceneItems({
   anchorId,
   enter,
@@ -222,7 +235,12 @@ export function SceneItems({
 }) {
   const column = useFormFactor() === "desktop";
   const ids = useChat(
-    useShallow((state) => idsOf(placesOf(state, anchorId, { column, portrait }).below)),
+    useShallow((state) => {
+      const { below } = placesOf(state, anchorId, { column, portrait });
+      const continued =
+        state.generationMode === "continue" && state.messages.at(-1)?.id === anchorId;
+      return idsOf(continued ? below.filter((item) => onItsWay(item.run)) : below);
+    }),
   );
   return ids.map((id) => <SceneBelow key={id} id={id} enter={enter} />);
 }
@@ -319,13 +337,12 @@ function SceneStatus({ scene, className }: { scene: SceneProps; className?: stri
   const { id, run, decoded, onStop, onRetry, onHide } = scene;
   const progress = artProgress(run, "picture");
   const retry = useRef<HTMLButtonElement>(null);
-  const stopping = useRef(false);
-  // Stop leaves with focus: it moves to Paint it again, which takes its place.
+  // Stop leaves with focus: it moves to Paint it again, which takes its place, here or below.
   useEffect(() => {
-    if (!stopping.current || run.status === "running" || run.status === "waiting") return;
-    stopping.current = false;
+    if (stoppedHere !== id || run.status === "running" || run.status === "waiting") return;
+    stoppedHere = null;
     retry.current?.focus();
-  }, [run.status]);
+  }, [id, run.status]);
 
   let line: ReactNode = null;
   let live = "";
@@ -400,7 +417,7 @@ function SceneStatus({ scene, className }: { scene: SceneProps; className?: stri
             aria-label="Stop the picture"
             className={CONTROL}
             onClick={() => {
-              stopping.current = true;
+              stoppedHere = id;
               onStop();
             }}
           >
@@ -665,13 +682,14 @@ function useRevealOnce(id: string, ref: RefObject<HTMLElement | null>) {
     if (revealing?.id !== id) return;
     const { focus } = revealing;
     revealing = null;
-    const element = ref.current?.closest("li") ?? ref.current;
+    // The whole item after a turn; in the column, the frame alone, not the reply it stands beside.
+    const element = ref.current?.closest("li[data-scene]") ?? ref.current;
     const scroller = scrollRef.current;
     if (focus) ref.current?.focus({ preventScroll: true });
     if (element == null || scroller === null) return;
     const rect = element.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();
     if (rect.top >= view.top && rect.bottom <= view.bottom) return;
-    element.scrollIntoView({ block: "end", behavior: scrollBehavior() });
+    element.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
   }, [id, ref, scrollRef]);
 }

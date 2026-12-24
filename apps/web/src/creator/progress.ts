@@ -25,7 +25,7 @@ const NOUNS = {
     onTheirWay: "The portraits are still on their way.",
     timeout: "The art ran past its deadline.",
     comfyui: "ComfyUI failed or returned an unusable batch.",
-    stream: "The connection broke off before all four images arrived.",
+    stream: "The connection broke off before the art was finished.",
     empty: "Add a description or opening before creating art.",
     skipSubject: "ComfyUI",
     skipFallback: "The portrait status could not be checked.",

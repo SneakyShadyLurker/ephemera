@@ -472,8 +472,8 @@
     var(--inset-story-end)
   );
   /*
-   * From this story width the prose beside the portrait keeps a column of its
-   * own: the measure, the gap and the portrait's narrowest (10rem) column.
+   * From this story width the portrait's column grows past its narrowest
+   * (10rem): the prose has its whole measure, and the gap, beside it.
    */
   --container-story-column: 50.5rem;
   --container-notice: 38.5rem;

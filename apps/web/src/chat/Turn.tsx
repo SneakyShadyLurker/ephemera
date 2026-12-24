@@ -434,11 +434,10 @@ function ReplyTurn({
         <PictureColumn anchorId={message.id} />
       )}
       {/*
-       * The prose never runs past the story measure. Beside the portrait, once the story is
-       * wider than that measure, it keeps a column of its own instead of running on under the
-       * portrait at the story's full width.
+       * The prose never runs past the story measure. Beside the portrait on desktop it keeps a
+       * column of its own instead of running on under the portrait, which stays in view.
        */}
-      <div className="prose-turn min-w-0 max-w-story text-story-phone tablet:text-story @story-column/story:[:is([data-presence],[data-pictures])~&]:flow-root">
+      <div className="prose-turn min-w-0 max-w-story text-story-phone tablet:text-story desktop:[:is([data-presence],[data-pictures])~&]:flow-root">
         {editing ? (
           <EditField id={message.id} label={`Edit ${character}'s ${kind}`} story />
         ) : (

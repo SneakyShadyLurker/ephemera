@@ -204,7 +204,19 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
  * mid-reply is already placed at the bottom by the scroll owner.
  */
 function FollowWriting() {
-  const { scrollToBottom } = useStickToBottomContext();
+  const { scrollToBottom, stopScroll } = useStickToBottomContext();
+  const continuing = useChat((state) => state.generationMode === "continue");
+  const pictured = useChat((state) => {
+    const last = state.messages.at(-1)?.id;
+    return state.scenes.some((item) => item.anchorId === last);
+  });
+  const wasContinuing = useRef(continuing);
+  // The pictures a Continue sent aside come back under its last words, not in their place.
+  useLayoutEffect(() => {
+    const ended = !continuing && wasContinuing.current;
+    wasContinuing.current = continuing;
+    if (ended && pictured) stopScroll();
+  }, [continuing, pictured, stopScroll]);
   const writing = useChat(
     (state) => state.generationMode === "reply" || state.generationMode === "continue",
   );

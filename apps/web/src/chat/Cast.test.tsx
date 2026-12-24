@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { charactersQuery } from "../characters/queries.ts";
 import { settingsQuery } from "../settings/settings.ts";
-import { CastHeaderControl, CastPanel, RecordText } from "./Cast.tsx";
+import { CastHeaderControl, CastPanel, RecordText, rosterFit } from "./Cast.tsx";
 import { type ChatCast, EMPTY_CAST } from "./cast-slice.ts";
 import {
   discoveredRegister,
@@ -56,6 +56,7 @@ const motion = vi.hoisted(() => ({ reduced: false, factor: "desktop" }));
 vi.mock("@/app/form-factor.ts", async (original) => ({
   ...(await original<typeof import("@/app/form-factor.ts")>()),
   useFormFactor: () => motion.factor,
+  useSlimPhone: () => false,
   useCoarsePointer: () => false,
 }));
 vi.mock("@/app/reduced-motion.ts", () => ({
@@ -126,6 +127,28 @@ beforeEach(() => {
 });
 
 describe("the roster", () => {
+  it("lists what fits under the picture: every state line, else names, always at least one", () => {
+    expect(rosterFit(Number.POSITIVE_INFINITY, 7)).toEqual({ lines: true, shown: 5 });
+    expect(rosterFit(-3, 4)).toEqual({ lines: false, shown: 1 });
+    for (let present = 1; present <= 8; present++) {
+      for (let room = 0; room <= 40; room += 0.25) {
+        const { lines, shown } = rosterFit(room, present);
+        const height = 5 + shown * (lines ? 4.25 : 1.75);
+        // Never taller than the room, unless one name alone already is.
+        expect(shown === 1 || height <= room).toBe(true);
+        expect(shown).toBeLessThanOrEqual(Math.min(present, 5));
+        // More room never shows fewer people.
+        expect(rosterFit(room + 0.25, present).shown).toBeGreaterThanOrEqual(shown);
+      }
+    }
+  });
+
+  it("calls nobody away before the keeper has answered", () => {
+    chat([person(1, "Ana", { present: false }), person(2, "Bea")], { snapshots: {} });
+    // Without a snapshot the register is the sheet's and the memory's, which place nobody.
+    expect(panel()).not.toContain("away");
+  });
+
   it("shows effective ages and fields in roster, record and edit controls", () => {
     const mara = {
       ...person(1, "Mara"),

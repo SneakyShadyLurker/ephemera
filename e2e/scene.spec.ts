@@ -1,6 +1,13 @@
 import type { Locator, Page } from "@playwright/test";
 import { SCENE_METAPROMPTS, sceneMetaprompt } from "../packages/core/src/creator/prompts.ts";
-import { chooseCharacter, clearChat, lastReply, openChat, send } from "./support/chat.ts";
+import {
+  chooseCharacter,
+  chooseModel,
+  clearChat,
+  lastReply,
+  openChat,
+  send,
+} from "./support/chat.ts";
 import { ART_TIMEOUT } from "./support/creator.ts";
 import { keptBase, mark } from "./support/creator-fixtures.ts";
 import { patchSettings } from "./support/entities.ts";
@@ -176,6 +183,160 @@ test("a picture shows with its own alternate, and a new reply is written in view
   await page.getByRole("button", { name: "Previous reply", exact: true }).click();
   await expect(sceneItems(page)).toHaveCount(1);
 });
+
+/** The bottom of the newest reply's words, read against the visible story. */
+const lastWordsInView = (page: Page) =>
+  page.evaluate(() => {
+    const story = document.querySelector('[role="log"] > div')?.getBoundingClientRect();
+    const prose = [...document.querySelectorAll('[data-role="assistant"] [data-swipe]')]
+      .filter((panel) => !panel.hasAttribute("data-leaving"))
+      .at(-1);
+    const words = [...(prose?.querySelectorAll("[data-prose] p") ?? [])].at(-1);
+    const box = words?.getBoundingClientRect();
+    return (
+      story !== undefined &&
+      box !== undefined &&
+      box.bottom > story.top &&
+      box.bottom <= story.bottom + 1
+    );
+  });
+
+test("a continued reply is written in view, with its pictures aside until it ends", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await comfy({ mode: "plain" });
+  const name = await sceneChat(page, request, `By the stove ${mark(keptBase(), "steer")}`);
+  for (const count of [1, 2]) {
+    await sceneButton(page).click();
+    await expect(scenePicture(page, name)).toHaveCount(count, { timeout: ART_TIMEOUT });
+  }
+  await chooseModel(page, "mock-slow");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  await expect(lastReply(page)).toContainText("more");
+  await expect(sceneItems(page)).toHaveCount(0);
+  expect(await lastWordsInView(page)).toBe(true);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  // The pictures come back below; the last words keep their place.
+  await expect(sceneItems(page)).toHaveCount(2);
+  await expect.poll(() => lastWordsInView(page)).toBe(true);
+});
+
+for (const width of [390, 1440]) {
+  test(`a new reply after a long one is written in view at ${width}`, async ({ page, request }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 844 });
+    const base = keptBase();
+    await createArtCharacter(request, base, { portrait: "plain" });
+    await openChat(page, "mock-long");
+    await chooseCharacter(page, artName(base));
+    await send(page, "Tell me everything.");
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+    await chooseModel(page, "mock-slow");
+    await page.getByRole("button", { name: "New reply", exact: true }).click();
+    await expect(lastReply(page).locator("[data-swipe]:not([data-leaving])")).toContainText(
+      "Reply:",
+    );
+    await expect.poll(() => lastWordsInView(page)).toBe(true);
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+    await expect.poll(() => lastWordsInView(page)).toBe(true);
+  });
+}
+
+test("beside a docked Session a long reply keeps its portrait, and a picture and its Stop, in view", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const scope = await comfy({ mode: "plain", stall: true });
+  const base = keptBase();
+  await createArtCharacter(request, base, { portrait: "plain" });
+  const name = artName(base);
+  await openChat(page, "mock-long");
+  await chooseCharacter(page, name);
+  await expect(page.locator("[data-session-dock]")).toBeVisible();
+  await send(page, "Tell me everything.");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 20_000 });
+  await expect(chatPortrait(page, name)).toBeInViewport({ ratio: 1 });
+  await sceneButton(page).click();
+  const stop = page.getByRole("button", { name: "Stop the picture", exact: true });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  await stop.click();
+  await scope.configure({ mode: "plain" });
+  await page.getByRole("button", { name: "Paint it again", exact: true }).click();
+  await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+  await expect(scenePicture(page, name)).toBeInViewport({ ratio: 1 });
+  expect(await lastWordsInView(page)).toBe(true);
+});
+
+test("without a portrait, stopping the first picture hands the keyboard to Paint it again", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain", stall: true });
+  const base = keptBase();
+  await createArtCharacter(request, base);
+  await openChat(page, "mock-fast");
+  await chooseCharacter(page, artName(base));
+  await send(page, `In the dark ${mark(base, "steer")}`);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await sceneButton(page).click();
+  const stop = page.getByRole("button", { name: "Stop the picture", exact: true });
+  await stop.press("Enter");
+  await expect(sceneItems(page)).toHaveAttribute("data-status", "stopped");
+  await expect(page.getByRole("button", { name: "Paint it again", exact: true })).toBeFocused();
+});
+
+for (const width of [320, 360, 390]) {
+  test(`the actions with Picture and two alternates fit one row at ${width}px`, async ({
+    comfy,
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await comfy({ mode: "plain" });
+    await sceneChat(page, request, `On the bridge ${mark(keptBase(), "steer")}`);
+    const row = lastReply(page).locator("[data-reply-actions]");
+    const places = () =>
+      row.locator("button:visible").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { x, right, width, height } = button.getBoundingClientRect();
+          return {
+            name: button.getAttribute("aria-label") ?? button.textContent,
+            x,
+            right,
+            width,
+            height,
+          };
+        }),
+      );
+    const alone = await places();
+    await row.getByRole("button", { name: "New reply", exact: true }).click();
+    await expect(row.getByText("Reply 2 of 2")).toBeAttached();
+    const paged = await places();
+    for (const button of [...alone, ...paged]) {
+      expect(button.right, `${button.name}`).toBeLessThanOrEqual(width);
+      expect(button.width).toBeGreaterThanOrEqual(44);
+      expect(button.height).toBeGreaterThanOrEqual(44);
+    }
+    // What was there keeps its place; where the row is too narrow, Picture waits in More.
+    for (const button of paged) {
+      const before = alone.find((other) => other.name === button.name);
+      if (before !== undefined) expect(button.x, `${button.name}`).toBe(before.x);
+    }
+    if (paged.some((button) => button.name === "Picture this scene")) return;
+    await row.getByRole("button", { name: "More actions", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "Picture this scene" })).toBeEnabled();
+  });
+}
 
 test("a second picture of a reply leaves the first a step away", async ({
   comfy,

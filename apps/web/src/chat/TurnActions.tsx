@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useFormFactor } from "@/app/form-factor.ts";
+import { useFormFactor, useSlimPhone } from "@/app/form-factor.ts";
 import {
   CastIcon,
   ChevronDownIcon,
@@ -9,6 +9,7 @@ import {
   NextIcon,
   PreviousIcon,
   RegenerateIcon,
+  SceneIcon,
 } from "@/components/icons";
 import { MoreButton } from "@/components/more-button.tsx";
 import { Button } from "@/components/ui/button";
@@ -35,7 +36,7 @@ import { cn } from "@/lib/cn";
 import { useSignedIn } from "../signin/hooks.ts";
 import { openCast, useCastVisible } from "./cast-ui.ts";
 import { useDeletionView } from "./deletion-view.tsx";
-import { SceneButton } from "./Scene.tsx";
+import { pressScene, SceneButton, useScenePress } from "./Scene.tsx";
 import { appendAlternate, swipe } from "./Swipe.tsx";
 import { chatStore, useChat } from "./session.ts";
 import { type AssistantMessage, canGenerateAlternate, shownReply } from "./store.ts";
@@ -103,6 +104,7 @@ function MoreMenu({
   busy = false,
   replace,
   alternates = false,
+  picture = false,
   className = ICON,
 }: {
   id: string;
@@ -111,6 +113,8 @@ function MoreMenu({
   /** The last reply's Replace, and whether it can run now. */
   replace?: { disabled: boolean };
   alternates?: boolean;
+  /** Picture this scene, where the row has no room for it. */
+  picture?: boolean;
   className?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
@@ -120,6 +124,7 @@ function MoreMenu({
   const toCast = useRef(false);
   const newest = useChat((state) => state.messages.at(-1)?.id === id);
   const cast = useCastVisible() && newest;
+  const scene = useScenePress();
   return (
     <Menu
       onOpenChange={(open) => {
@@ -154,6 +159,12 @@ function MoreMenu({
             <KeyHint className="text-meta text-reed">
               <span aria-hidden="true">Ctrl Enter</span>
             </KeyHint>
+          </MenuItem>
+        )}
+        {picture && scene.offered && (
+          <MenuItem disabled={scene.disabled} onClick={() => pressScene()}>
+            <SceneIcon size={16} />
+            Picture this scene
           </MenuItem>
         )}
         {cast && (
@@ -245,6 +256,7 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
   const canGenerate = useChat(canGenerateAlternate);
   const reply = shownReply(message);
   const count = message.replies.length;
+  const slim = useSlimPhone();
   const atLast = message.shown === count - 1;
   const canContinue =
     reply.text !== "" && reply.status !== "failed" && reply.finishReason !== "content-filter";
@@ -304,6 +316,9 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
         </Button>
       </Tooltip>
     );
+  const picture = (
+    <SceneButton className={LABELLED.button} icon={LABELLED.icon} label={LABELLED.label} />
+  );
   return (
     <div className={REPLY_ACTION_ROW}>
       {newReply}
@@ -332,14 +347,17 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
           </Tooltip>
         )
       )}
-      <SceneButton className={LABELLED.button} icon={LABELLED.icon} label={LABELLED.label} />
+      {!slim && picture}
       <MoreMenu
         id={message.id}
         label="More actions"
         busy={busy}
         replace={{ disabled: !canGenerate || !writable }}
         alternates={count > 1}
+        picture={slim && count > 1}
       />
+      {/* Last on the narrowest phones, where the pager then takes its place and nothing else moves. */}
+      {slim && count === 1 && picture}
       {count > 1 && (
         <Divider className={cn("shrink-0", count >= 100 && "@max-[24rem]/reply-actions:hidden")} />
       )}

@@ -698,10 +698,9 @@ it cannot be enabled until valid instructions are supplied.
 - The latest reply carries the character's portrait. When a reply starts,
   stars glint around the portrait. On phones, a crescent moon and stars
   sit beside the portrait until Cast needs the space. Reduced motion keeps
-  the stars still. On a desktop page wide enough for a column of its own,
-  the portrait stays beside a long reply while it scrolls past. The Cast
-  under it shows names alone when the page is too low for more, so the
-  portrait stays whole. Until the first cast update nobody is called away.
+  the stars still. On desktop the portrait stays beside a long reply
+  while it scrolls past. The Cast under it shows names alone, and as many
+  as fit, when the page is too low for more, so the portrait stays whole. Until the first cast update nobody is called away.
   Atmosphere, off by default, colours the room after the portrait. While the model writes, a light travels around the floating
   portrait on larger screens or along the nameplate on phones and when
   there is no portrait. The portrait and Cast move to a new reply as

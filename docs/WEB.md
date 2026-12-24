@@ -176,18 +176,25 @@ status line. Once all present names fit, a single away woman's name is used
 only when its full phrase fits two note lines beside retry and Undo;
 otherwise the tail keeps its count. Removal, retry and keeper feedback use
 those slots without growing the group; the full roster remains reachable.
-`Presence` floats the picture column. From the story-column width it is
-sticky under the nameplate. `Scene.tsx` places pictures: `placeScenes`
+`Presence` floats the picture column. On desktop, a docked Session
+included, it is sticky under the nameplate and the prose keeps a column of
+its own. `Scene.tsx` places pictures: `placeScenes`
 gives a reply's own to the column's frame on desktop, over the portrait,
 which turns inert, or in a frame of their own (`PictureColumn`) beside an
 earlier reply, and everything else to a row or plate after the turn,
 capped by `--picture-tallest`. An item keeps its `replyId`; one still being
-painted keeps its row whichever alternate shows. `Cast.tsx` reads the room
-under the frame from the story's height, never from the roster's own, and
-leaves out the state lines when they would push the portrait out of view.
+painted keeps its row whichever alternate shows. A picture anchors to the
+newest turn it is written from, so never to a failed reply. During Continue
+the pictures after the turn step aside, and as they return the view stops
+following, which keeps the last words in place. An alternate being written
+holds no more of the old one's height than the visible story (`Swipe.tsx`).
+`rosterFit` in `Cast.tsx` reads the room under the frame from the story's
+height, never from the roster's own: state lines, else as many one-line
+names as fit.
 Reply actions sit below the prose inside the turn, with a reserved row
 while streaming. New reply, Continue, Picture and More lead the alternate
-pager, keeping their positions when the first alternate arrives. Pager endpoints retain keyboard focus; after
+pager, keeping their positions when the first alternate arrives. Under
+24rem Picture stands last and moves into More to make way for the pager. Pager endpoints retain keyboard focus; after
 a keyboard New reply, focus returns there only if no newer input or focus
 owner has taken over. On phones, Latest has a reserved row during a chat.
 It floats over the phone welcome screen and all tablet and desktop views.
