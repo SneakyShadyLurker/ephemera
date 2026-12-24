@@ -516,6 +516,10 @@ surface heading. See [Cast](PRODUCT.md#cast) for the controls.
    its final position and the visible anatomy it establishes. When the source is too
    long, static card notes are cut first, then present people's notes;
    the excerpt keeps priority.
+   A portrait of one entry reads `castPersonNotes` instead: the entry as the
+   record shows it (`discoveredCastEntry`), its looks, temperament, last
+   outfit, mood and injuries, a line each, without the name, the intimate
+   fields, the clothing's state or anything hidden.
 9. **The inspector.** The Cast block and the "Cast state, depth 1" line
    show by their source. Stable baseline anchors stay in the Cast block;
    developments and continuity stay in the dynamic tail. Usage associates

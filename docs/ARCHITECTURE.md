@@ -518,6 +518,7 @@ user folder. The two restart rows inspect their own servers separately.
 | Sheet art: Use as portrait | `sause` | SA | SA | SA | SA | SA | S | S | S | S | S |
 | Scene picture: painted | `scene` | P | P | P | P | P | S | S | S | S | S |
 | Scene picture: ComfyUI error | `sceneerr` | P | P | P | P | P | S | S | S | S | S |
+| Scene picture: a selected passage | `scenepassage` | P | P | P | P | P | S | S | S | S | S |
 | Scene picture: Stop mid-paint | `scenestop` | P | P | P | P | P | S | S | S | S | S |
 | Scene picture: Clear mid-paint | `sceneclear` | P | P | P | P | P | S | S | S | S | S |
 | Imported workflow: the prompt place's text | `wf` | WF | WF | WF | WF | WF | S | S | S | S | S |
@@ -644,7 +645,7 @@ and for every row in a full run.
   worker, finds one job input uploaded, the picture in the scene stream the
   tab read and on its canvas, and scans fragments of the picture's noisy
   bytes across the server hops and the profile. `sceneerr` fails the run
-  inside ComfyUI and finds the lease released; `scenestop` presses Stop the
+  inside ComfyUI and finds the lease released; `scenepassage` pictures words selected in the reply; `scenestop` presses Stop the
   picture and `sceneclear` clears the chat while ComfyUI samples, each
   finding the run interrupted.
 - After Keep, `e2e/creator.spec.ts` › "Subject: written, four portraits,
