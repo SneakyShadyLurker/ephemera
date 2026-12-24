@@ -739,6 +739,29 @@ for (const width of [390, 1440]) {
   });
 }
 
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test("the newest reply's words can be selected and pictured, though it swipes", async ({
+    comfy,
+    page,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    await comfy({ mode: "plain" });
+    const name = await sceneChat(page, request, `At the lock ${mark(keptBase(), "steer")}`);
+    // More than one reply, so the newest one drags.
+    await page.getByRole("button", { name: "New reply", exact: true }).click();
+    await expect(page.getByText("2 / 2")).toBeVisible();
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+    await expect(lastReply(page).locator("[data-prose]")).toHaveCount(1);
+    await selectWords(page, "At the lock");
+    await expect(passageButton(page)).toBeInViewport({ ratio: 1 });
+    expect((await passageButton(page).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await passageButton(page).tap();
+    await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+  });
+});
+
 test("a selection offers nothing while a reply is written, nor over a line of the owner's", async ({
   comfy,
   page,

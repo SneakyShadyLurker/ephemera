@@ -270,7 +270,10 @@ function SwipePanel({
       inert={!present}
       aria-hidden={!present || undefined}
     >
-      <div ref={content}>{children}</div>
+      {/* Motion makes a draggable panel's text unselectable; its words stay readable to copy and picture. */}
+      <div ref={content} className="select-text">
+        {children}
+      </div>
     </m.div>
   );
 }
