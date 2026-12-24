@@ -182,7 +182,7 @@ export function localAccess(env: Env): LocalAccess | undefined {
   const read = envRules.port.safeParse(portText === "" ? DEFAULT_LOCAL_PORT : portText);
   const port = read.success ? read.data : Number.NaN;
   const invalid = [
-    ...(named !== "" && !usernameSchema.safeParse(named).success ? ["EPHEMERA_LOCAL_USER"] : []),
+    ...(named !== "" && !usernameSchema.validate(named) ? ["EPHEMERA_LOCAL_USER"] : []),
     ...(read.success ? [] : ["EPHEMERA_LOCAL_PORT"]),
   ];
   if (invalid.length > 0) {

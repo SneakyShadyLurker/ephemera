@@ -419,7 +419,7 @@ function followMemory(): () => void {
     ]);
     // None of them left (Forget everything, in another tab): the whole chat unfolds, not only
     // the latest memory's turns.
-    if (carried.size > 0 && [...carried].every((id) => !stored.has(id))) {
+    if (carried.size > 0 && carried.isDisjointFrom(stored)) {
       chatStore.getState().memoryReset();
       return;
     }

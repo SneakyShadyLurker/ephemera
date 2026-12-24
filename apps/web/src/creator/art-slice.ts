@@ -35,10 +35,7 @@ export type StreamArt = (
  * batch arriving (`value` of `max` images).
  */
 export type ArtPhase =
-  | "status"
-  | "preparing"
-  | Extract<ArtStreamEvent, { type: "progress" }>["phase"]
-  | "receiving";
+  "status" | "preparing" | Extract<ArtStreamEvent, { type: "progress" }>["phase"] | "receiving";
 
 /**
  * The latest request for portraits: not asked for (with the status that said

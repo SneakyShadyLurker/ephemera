@@ -284,7 +284,7 @@ export function fakeUpstream(options: FakeUpstreamOptions = {}) {
       });
     }
     // A stream reports usage only when the request asks, as OpenAI's does.
-    const asked = streamUsageSchema.safeParse(record.body).success;
+    const asked = streamUsageSchema.validate(record.body);
     return completionResponse(
       asked ? reply : { ...reply, withoutUsage: true },
       request.signal,

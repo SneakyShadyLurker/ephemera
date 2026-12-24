@@ -122,8 +122,7 @@ export interface Normalized {
 }
 
 export type DetectResult =
-  | { ok: true; detection: Detection }
-  | { ok: false; refusal: WorkflowRefusal };
+  { ok: true; detection: Detection } | { ok: false; refusal: WorkflowRefusal };
 
 export type FinalizeResult =
   | {

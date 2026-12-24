@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "bun --bun vite --configLoader native",
     "build": "bun --bun vite build --configLoader native"
   },
   "dependencies": {
@@ -14,13 +14,13 @@
     "@fontsource-variable/geist-mono": "^5.3.1",
     "@fontsource/marcellus": "^5.3.1",
     "@tanstack/react-query": "^5.108.9",
-    "@tanstack/react-router": "^1.171.0",
-    "ai": "^7.1.15",
+    "@tanstack/react-router": "^1.172.1",
+    "ai": "^7.1.20",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "decode-named-character-reference": "^1.3.0",
-    "diff": "^9.0.0",
-    "hono": "^4.13.27",
+    "diff": "^10.0.1",
+    "hono": "^5.0.5",
     "mdast-util-directive": "^3.2.1",
     "micromark-extension-directive": "^4.0.0",
     "motion": "^15.0.3",
@@ -28,23 +28,23 @@
     "react-dom": "^19.3.1",
     "remark-breaks": "^4.0.0",
     "remark-smartypants": "^3.1.0",
-    "remend": "1.5.2",
-    "streamdown": "^2.8.3",
+    "remend": "1.5.3",
+    "streamdown": "^2.8.4",
     "use-stick-to-bottom": "^1.1.6",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@ephemera/server": "workspace:*",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/router-plugin": "^1.170.1",
+    "@tanstack/router-plugin": "^1.170.3",
     "@types/hast": "^3",
     "@types/mdast": "^4",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "oxc-transform-react": "^0.163.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "oxc-transform-react": "^0.164.0",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.4.4"
+    "vite": "^8.4.6"
   }
 }

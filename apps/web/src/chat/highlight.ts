@@ -3,7 +3,7 @@ import type { Nodes, Parent, PhrasingContent, Root, RootContent, Text } from "md
 import { directiveFromMarkdown } from "mdast-util-directive";
 import { directive } from "micromark-extension-directive";
 import remend, { type RemendOptions } from "remend";
-import type { StreamdownProps } from "streamdown";
+import type { StreamdownProps } from "streamdown/core";
 
 /*
  * Highlights: `:rose[words]` and the other HIGHLIGHT_TONES (core) are text
@@ -195,8 +195,11 @@ function referenced(text: string, escapes: number[], from: number, to: number): 
   return out + text.slice(last, to);
 }
 
+/** An emphasis marker with no word yet is held back, so no lone `*` shows before an action. */
+const HELD_MARKERS: RemendOptions = { pendingInlineMarkers: true };
+
 /** Inside an open label only its own Markdown is completed; a bracket stays a bracket. */
-const LABEL: RemendOptions = { links: false, images: false };
+const LABEL: RemendOptions = { ...HELD_MARKERS, links: false, images: false };
 
 /** Mark names held back while they stream in: the tones and the thought. */
 const MARKS: readonly string[] = [...HIGHLIGHT_TONES, THOUGHT_MARK];
@@ -293,6 +296,7 @@ const remendOptionsCache = new Map<number, RemendOptions>();
 const MAX_REMEND_CACHE = 32;
 
 const buildStreamingFrom = (settled: number): RemendOptions => ({
+  ...HELD_MARKERS,
   handlers: [
     {
       name: "highlight",

@@ -34,8 +34,7 @@ interface InputMeta {
  * several inputs or of widgets).
  */
 export type GrowingInput =
-  | { kind: "sockets"; min: number; names?: string[]; prefix?: string }
-  | { kind: "unreadable" };
+  { kind: "sockets"; min: number; names?: string[]; prefix?: string } | { kind: "unreadable" };
 
 export interface NodeMeta {
   outputNode: boolean;
@@ -59,7 +58,7 @@ export type NodeMetaMap = ReadonlyMap<string, NodeMeta>;
  */
 const keysOf = (key: z.ZodString) => (value: unknown) =>
   isRecord(value)
-    ? Object.fromEntries(Object.entries(value).filter(([name]) => key.safeParse(name).success))
+    ? Object.fromEntries(Object.entries(value).filter(([name]) => key.validate(name)))
     : value;
 
 /** One input group: name -> `[type, options?]`, read leniently by `inputMeta`. */

@@ -34,12 +34,7 @@ export { emptyImportReport, type ImportReport };
 /** Imports V2/V3 cards into native data. Recognized foreign settings are converted once; unknown extensions and transport metadata are discarded. Flat V1 files are retired. */
 
 export type CardImportError =
-  | "not_json"
-  | "not_a_card"
-  | "too_large"
-  | "no_name"
-  | "field_too_long"
-  | "invalid";
+  "not_json" | "not_a_card" | "too_large" | "no_name" | "field_too_long" | "invalid";
 
 /**
  * What an import left out or shortened to fit Ephemera's limits rather than

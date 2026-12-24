@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -34,12 +34,38 @@
         }
       },
       "nursery": {
+        "noArrayDelete": "error",
+        "noAsyncPromiseFinally": "error",
+        "noAwaitInPromiseMethods": "error",
+        "noBooleanSortComparator": "error",
+        "noConstantComparisons": "error",
+        "noDuplicateIfBranches": "error",
+        "noDuplicateLogicalOperands": "error",
         "noFloatingPromises": "error",
-        "noMisusedPromises": "error"
+        "noInvalidRemoveEventListener": "error",
+        "noLateCurrentTargetAccess": "error",
+        "noMisleadingLineBreaks": "error",
+        "noMismatchedAccessorTypes": "error",
+        "noMismatchedArraySpreadFallback": "error",
+        "noMismatchedMapKey": "error",
+        "noMissingThrow": "error",
+        "noMisusedPromises": "error",
+        "noNumberArgumentOutOfRange": "error",
+        "noObjectLiteralComparison": "error",
+        "noTailwindConflictingClasses": "error",
+        "noTailwindLegacyImportant": "error",
+        "noTailwindLegacyUtilities": "error",
+        "noUninvokedArrayCallback": "error",
+        "noUnsafeSqliteInterpolation": "error",
+        "noUselessAssignment": "error",
+        "noUselessTypeAssertion": "error",
+        "useSetMethods": "error"
       }
     },
     "domains": {
+      "drizzle": "all",
       "project": "recommended",
+      "tanstackQuery": "all",
       "types": "recommended"
     }
   },
@@ -62,6 +88,10 @@
           },
           "complexity": {
             "noPlaywrightUselessAwait": "error"
+          },
+          "nursery": {
+            "noPlaywrightUnsafeReferences": "error",
+            "usePlaywrightWebFirstAssertions": "error"
           }
         }
       }

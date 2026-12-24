@@ -55,7 +55,7 @@ function librariesExist(env: Env): boolean {
 /** The computer's account name as a username, when it can be one. */
 function suggestedUser(): string {
   const name = userInfo().username.toLowerCase();
-  return usernameSchema.safeParse(name).success ? name : "me";
+  return usernameSchema.validate(name) ? name : "me";
 }
 
 function checkOutcome(check: ModelsCheck): string {
@@ -168,13 +168,13 @@ export async function access(
           message: "Your name for your library",
           initialValue: savedUser ?? suggestedUser(),
           validate: (value) =>
-            usernameSchema.safeParse(value ?? "").success
+            usernameSchema.validate(value ?? "")
               ? undefined
               : "Lowercase letters and digits, then ., _ or -",
         }),
       )
     : (flags.user ?? savedUser ?? suggestedUser());
-  if (!usernameSchema.safeParse(user).success)
+  if (!usernameSchema.validate(user))
     fail("--user takes lowercase letters and digits, then ., _ or -");
   const port = flags.interactive
     ? answered(
@@ -245,7 +245,7 @@ export function flagModel(
   current: string,
 ): { model: string } | { error: string } {
   if (id === undefined) return { model: current };
-  if (!modelIdSchema.safeParse(id).success) return { error: "--model takes a model ID." };
+  if (!modelIdSchema.validate(id)) return { error: "--model takes a model ID." };
   if (listed === undefined || listed.includes(id)) return { model: id };
   const closest = closestModels(id, listed);
   return {

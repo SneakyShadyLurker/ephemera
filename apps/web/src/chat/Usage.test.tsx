@@ -112,7 +112,7 @@ describe("usage coverage and disclosures", () => {
     expect(section(html, "tfoot")).toContain("Counted 1 of 4 calls");
     expect([...html.matchAll(/<th scope="row"/g)]).toHaveLength(3);
     expect(html).toContain("tabular-nums");
-    expect(html).toContain("break-words");
+    expect(html).toContain("wrap-break-word");
   });
 
   it("distinguishes no-usage receipts from failure, Stop and a lost receipt", () => {

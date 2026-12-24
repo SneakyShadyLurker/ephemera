@@ -147,6 +147,14 @@ describe("segmentField", () => {
     expect(inserted).toMatchObject({ kind: "change", mode: "inline" });
   });
 
+  it("tracks a long rewrite word by word while it keeps most of the original", () => {
+    const words = Array.from({ length: 1_800 }, (_, index) => `word${index}`);
+    const original = words.join(" ");
+    const rewrite = words.map((word, index) => (index % 3 === 0 ? `new${index}` : word)).join(" ");
+    const [tracked] = segmentField(original, [change(0, 0, original.length, rewrite)], OPTIONS);
+    expect(tracked).toMatchObject({ kind: "change", mode: "inline" });
+  });
+
   it("gives up on the word diff of a large dissimilar rewrite quickly, as a passage", () => {
     const original = Array.from({ length: 4_000 }, (_, i) => `old${i % 997}`).join(" ");
     const rewrite = Array.from({ length: 4_000 }, (_, i) => `new${i % 991}`).join(" ");

@@ -124,7 +124,7 @@ export function Presence({
       <p
         aria-hidden="true"
         className={cn(
-          "min-w-0 break-words font-story text-band text-narration",
+          "min-w-0 wrap-break-word font-story text-band text-narration",
           BAND_NAME,
           pictures && "mb-11 touch:mb-13",
         )}
@@ -137,7 +137,7 @@ export function Presence({
       {column}
       <p
         aria-hidden="true"
-        className={cn("min-w-0 break-words font-story text-heading text-narration", BAND_NAME)}
+        className={cn("min-w-0 wrap-break-word font-story text-heading text-narration", BAND_NAME)}
       >
         {name}
       </p>
@@ -145,7 +145,7 @@ export function Presence({
   ) : (
     <p
       aria-hidden="true"
-      className={cn("break-words font-story text-heading text-narration", BAND_NAME)}
+      className={cn("wrap-break-word font-story text-heading text-narration", BAND_NAME)}
     >
       {name}
     </p>

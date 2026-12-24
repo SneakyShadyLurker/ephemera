@@ -193,13 +193,6 @@ export default defineConfig(({ command, mode }) => ({
         find: /^decode-named-character-reference$/,
         replacement: fileURLToPath(import.meta.resolve("decode-named-character-reference")),
       },
-      // Markdown renders with raw HTML off (PRINCIPLES.md 3) and excludes
-      // `defaultRehypePlugins.raw`; stubbing `rehype-raw` drops `parse5` and its
-      // HTML entity table from the Markdown chunk.
-      {
-        find: /^rehype-raw$/,
-        replacement: fileURLToPath(new URL("./src/chat/rehype-raw-disabled.ts", import.meta.url)),
-      },
       // Markdown passes explicit `rehypePlugins` (`rehypeInert` + `rehypeVoices`)
       // and never uses `defaultRehypePlugins.harden`.
       {

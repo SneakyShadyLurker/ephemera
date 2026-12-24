@@ -8,6 +8,7 @@
 import { spawn } from "node:child_process";
 import { rmSync } from "node:fs";
 import { DEFAULT_HOST, loadConfig } from "../../apps/server/src/config.ts";
+import { SERVER_FLAGS } from "../../apps/server/src/runtime.ts";
 import { localAccess, serverEnv } from "./env.ts";
 import { gatewayHandler } from "./gateway.ts";
 import {
@@ -82,7 +83,7 @@ try {
 // Its own process group, so a terminal's hangup or Ctrl-C reaches this
 // process alone, which turns it into the server's orderly stop. The stop is
 // asked over IPC, which works where signals do not (Windows).
-const server = spawn(process.execPath, ["--no-env-file", SERVER_ENTRY], {
+const server = spawn(process.execPath, ["--no-env-file", ...SERVER_FLAGS, SERVER_ENTRY], {
   env,
   detached: true,
   windowsHide: true,

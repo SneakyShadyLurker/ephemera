@@ -199,7 +199,7 @@ export function LinkedBooks({
         <InlineStatus
           as="span"
           role="status"
-          className="min-w-0 break-words text-meta empty:hidden"
+          className="min-w-0 wrap-break-word text-meta empty:hidden"
         >
           {done}
         </InlineStatus>

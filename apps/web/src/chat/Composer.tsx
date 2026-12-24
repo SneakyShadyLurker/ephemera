@@ -281,7 +281,7 @@ function ComposerField({
       // Read-only while the model writes it, with the caret every stream carries.
       <div
         aria-live="off"
-        className="caret-after max-h-[min(12rem,28dvh)] min-h-9 flex-1 self-center overflow-y-auto py-1.5 pl-2.5 text-ink text-turn whitespace-pre-wrap break-words touch:py-2.5"
+        className="caret-after max-h-[min(12rem,28dvh)] min-h-9 flex-1 self-center overflow-y-auto py-1.5 pl-2.5 text-ink text-turn whitespace-pre-wrap wrap-break-word touch:py-2.5"
       >
         <p>{draft}</p>
       </div>

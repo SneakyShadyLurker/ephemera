@@ -122,7 +122,7 @@ Run the server on Windows 10 or 11, macOS or Linux. Use a current Chromium
 browser on desktop or Android and an OpenAI-compatible model provider. The clone
 instructions require Git. On macOS or Linux, the launcher uses `ps`, and
 installing Bun requires curl and Bash. On Linux, automatic browser launch uses
-`xdg-open`. If Bun is already installed, use version 1.4 or newer.
+`xdg-open`. If Bun is already installed, use version 1.5 or newer.
 
 ### With your AI assistant
 

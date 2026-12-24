@@ -14,7 +14,7 @@ export const workflowUuidSchema = z.uuid().lowercase();
 
 /** The id a user workflow goes by; anything but a lowercase uuid throws. */
 export function userWorkflowId(uuid: string): string {
-  if (!workflowUuidSchema.safeParse(uuid).success) {
+  if (!workflowUuidSchema.validate(uuid)) {
     throw new RangeError("a user workflow id needs a lowercase uuid");
   }
   return `${USER_WORKFLOW_PREFIX}${uuid}`;
@@ -24,5 +24,5 @@ export function userWorkflowId(uuid: string): string {
 export function userWorkflowUuid(id: string): string | undefined {
   if (!id.startsWith(USER_WORKFLOW_PREFIX)) return undefined;
   const uuid = id.slice(USER_WORKFLOW_PREFIX.length);
-  return workflowUuidSchema.safeParse(uuid).success ? uuid : undefined;
+  return workflowUuidSchema.validate(uuid) ? uuid : undefined;
 }

@@ -58,7 +58,7 @@ export const envRules = {
 
 /** Whether `value` passes a variable's rule. */
 export const passesEnvRule = (rule: keyof typeof envRules, value: string | undefined): boolean =>
-  envRules[rule].safeParse(value).success;
+  envRules[rule].validate(value);
 
 const envSchema = z.object({
   EPHEMERA_UPSTREAM_BASE_URL: envRules.upstreamUrl.transform((url) => url.replace(/\/+$/, "")),

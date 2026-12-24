@@ -62,7 +62,7 @@ export function emptyMacroState(): MacroState {
 
 /** Make a validated working copy before evaluating a preview or generation. */
 export function cloneMacroState(state: MacroState): MacroState {
-  if (!macroStateSchema.safeParse(state).success) throw new Error("Invalid macro state");
+  if (!macroStateSchema.validate(state)) throw new Error("Invalid macro state");
   const copy = emptyMacroState();
   for (const namespace of ["local", "global"] as const) {
     for (const [name, value] of Object.entries(state[namespace])) {

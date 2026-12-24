@@ -57,7 +57,7 @@ import {
 import { zValidator } from "@hono/zod-validator";
 import { type FinishReason, type ModelMessage, streamText } from "ai";
 import { Hono } from "hono";
-import { createMiddleware } from "hono/factory";
+import { defineMiddleware } from "hono/handler";
 import { z } from "zod";
 import {
   ART_TIMEOUT_MS,
@@ -203,7 +203,7 @@ function blockTokens(kind: CreatorKind, card: GeneratedCard, blocks: AnswerBlock
  */
 function imageCardAdmission() {
   let inFlight = 0;
-  return createMiddleware<ImageCardEnv>(async (c, next) => {
+  return defineMiddleware<ImageCardEnv>(async (c, next) => {
     if (inFlight >= IMAGE_CARD_MAX_IN_FLIGHT) {
       return c.json({ error: "busy" as const }, 429, {
         "Retry-After": String(IMAGE_CARD_RETRY_AFTER_S),
@@ -321,8 +321,7 @@ async function writeCheckedCard<Checked extends { ok: boolean }>(options: {
 
 /** An image card's check: the validator's, then the stricter bar for a keep without review. */
 type ImageCardCheck =
-  | { ok: true; card: GeneratedCard }
-  | { ok: false; problems: CardProblem[]; empty: string[] };
+  { ok: true; card: GeneratedCard } | { ok: false; problems: CardProblem[]; empty: string[] };
 
 type ImageListener = (event: CreatorImageCardEvent) => void;
 interface ImageJob {

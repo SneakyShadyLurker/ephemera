@@ -24,7 +24,7 @@ export function OtherNodes({ nodes }: { nodes: Draft["inspection"]["nodes"] }) {
       </summary>
       <ul className="grid gap-1 pt-2 pl-6 text-note text-reed">
         {nodes.map((node) => (
-          <li key={node.id} className="text-pretty break-words">
+          <li key={node.id} className="text-pretty wrap-break-word">
             <span className="text-ink">
               <NodeLabel title={node.title} node={node.id} />
             </span>
@@ -52,7 +52,7 @@ export function NodesInvolved({ nodes }: { nodes: readonly string[] }) {
       </summary>
       <ul className="grid gap-1 pt-1 pl-6 text-note text-ink">
         {nodes.map((node) => (
-          <li key={node} className="text-pretty break-words">
+          <li key={node} className="text-pretty wrap-break-word">
             {node}
           </li>
         ))}

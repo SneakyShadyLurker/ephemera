@@ -139,7 +139,7 @@ export function MappingList({
                   row.targets.map((target) => (
                     <p
                       key={target.node}
-                      className="text-pretty break-words text-ink text-ui fade-quick"
+                      className="text-pretty wrap-break-word text-ink text-ui fade-quick"
                     >
                       <NodeLabel title={target.title} node={target.node} />
                       {target.inputs.length > 0 && `, ${target.inputs.join(", ")}`}
@@ -159,7 +159,7 @@ export function MappingList({
                     {row.inFile !== null && (
                       <p
                         key={`file:${row.inFile}`}
-                        className={cn(CHANGING, "break-words text-reed")}
+                        className={cn(CHANGING, "wrap-break-word text-reed")}
                       >
                         In this file: {row.inFile}
                       </p>

@@ -31,7 +31,7 @@ export const offerText = (labels: readonly string[]): string =>
 
 /** Whether Rework's request takes `description`: its schema bounds the text (CARD_LIMITS.textLength). */
 export const fitsRework = (description: string): boolean =>
-  reworkCardSchema.shape.description.safeParse(description).success;
+  reworkCardSchema.shape.description.validate(description);
 
 /** Writes the offer's request into an empty one; a request the owner typed is kept. */
 export function prefillOffer(state: Pick<ReworkState, "request" | "setRequest">): void {

@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 # The oldest Bun this code runs on; the container pins the exact version.
-$MinBun = [version]'1.4.0'
+$MinBun = [version]'1.5.0'
 
 function Find-Bun {
   $command = Get-Command bun -ErrorAction SilentlyContinue

@@ -31,8 +31,7 @@ export const CAST_SHEET_KEY = (characterId: string) => ["cast-sheet", characterI
 export type CastFailure = CallFailure<CastRefusal>;
 
 export type CastUpdateOutcome =
-  | { ok: true; response: CastUpdateResponse }
-  | { ok: false; reason: CastFailure };
+  { ok: true; response: CastUpdateResponse } | { ok: false; reason: CastFailure };
 
 export type CastSheetOutcome =
   /** `current`: the sheet matches the card now, as the server answered. */

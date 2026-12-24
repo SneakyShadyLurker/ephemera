@@ -25,12 +25,7 @@ type UnsafeOptions = ReturnType<typeof unsafeOptions>;
  * saved first) waits for the owner to reload or keep their edits.
  */
 export type SaveFailure =
-  | "invalid"
-  | "too_large"
-  | "unreachable"
-  | "gone"
-  | "signed_out"
-  | "conflict";
+  "invalid" | "too_large" | "unreachable" | "gone" | "signed_out" | "conflict";
 
 /** Every failure but a conflict, which only an edit made against a revision can meet. */
 type PlainFailure = Exclude<SaveFailure, "conflict">;
@@ -68,8 +63,7 @@ export type CreateResult = { ok: true } | { ok: false; reason: PlainFailure };
  * the server answered that it stored nothing for this request.
  */
 export type CreateOutcome =
-  | { ok: true; id: string }
-  | { ok: false; reason: string; refused?: true };
+  { ok: true; id: string } | { ok: false; reason: string; refused?: true };
 
 /** A create's result under `id` in words; invalid or too large is final for what was sent. */
 export const createOutcome = (id: string, result: CreateResult): CreateOutcome =>

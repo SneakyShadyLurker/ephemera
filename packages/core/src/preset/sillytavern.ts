@@ -482,7 +482,7 @@ export function fromSillyTavern(
     return { ok: false, reason: "too_large" };
   }
 
-  if (!promptPresetSchema.safeParse(converted).success) return { ok: false, reason: "too_large" };
+  if (!promptPresetSchema.validate(converted)) return { ok: false, reason: "too_large" };
   report.kept.push(
     `${blocks.length} prompt blocks in the preset's order, ${custom} of them custom${inChat.length > 0 ? `, ${inChat.length} placed inside the chat` : ""}.`,
     "Useful source wrappers became native source templates or custom instructions.",

@@ -55,9 +55,10 @@ for reading width, scaling and accessibility.
 - **Story markup.** Parse only text directives. Allow core’s `HIGHLIGHT_TONES`
   as `data-tone` and `:thought[words]` as `data-voice="thought"`. Restore
   unknown directives literally. During streaming, remend closes open marks
-  and `opensCue` withholds partial cues. After sanitization, rehype uses
-  `splitCue` and marks quoted speech and character lines. Streamdown tags
-  new words for CSS fades.
+  and holds back an emphasis marker until its first word, and `opensCue`
+  withholds partial cues. After sanitization, rehype uses `splitCue` and
+  marks quoted speech and character lines. Streamdown tags new words for CSS
+  fades.
 - **Activity.** Lamplight in `styles.css` drives the SVG rim (path length
   100), hairline and crescent. The Web Animations API changes the drip’s
   speed in place and closes or fades the rim (`components/lamplight.tsx`).

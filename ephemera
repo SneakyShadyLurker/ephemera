@@ -9,7 +9,7 @@ cd "$ROOT"
 
 # The oldest Bun this checkout runs on; the container pins the exact version.
 MIN_BUN_MAJOR=1
-MIN_BUN_MINOR=4
+MIN_BUN_MINOR=5
 
 say() { printf '  %s\n' "$*"; }
 

@@ -59,7 +59,7 @@ export async function postEvent(
     if (response.status === 409) {
       // Final: the user has as many events as Ephemera keeps; a retry would be refused again.
       const body: unknown = await response.json().catch(() => undefined);
-      if (eventLimitSchema.safeParse(body).success) return { ok: false, reason: "limit" };
+      if (eventLimitSchema.validate(body)) return { ok: false, reason: "limit" };
     }
     return { ok: false, reason: failureOf(response.status) };
   } catch (error) {

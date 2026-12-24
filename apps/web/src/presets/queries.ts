@@ -87,8 +87,7 @@ export function presetExportUrl(kind: PresetKind, id: string): string {
 
 /** A new preset of either kind, as one creation holds it (sheet/creation.ts). */
 export type NewPreset =
-  | { kind: "prompt"; preset: PromptPreset }
-  | { kind: "sampler"; preset: SamplerPreset };
+  { kind: "prompt"; preset: PromptPreset } | { kind: "sampler"; preset: SamplerPreset };
 
 /**
  * Creates a preset under a client-chosen id, so a retry after a lost response

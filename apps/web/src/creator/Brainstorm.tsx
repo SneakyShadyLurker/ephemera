@@ -605,7 +605,9 @@ export function Brainstorm({ scroller }: { scroller: RefObject<HTMLDivElement | 
             className="block w-full whitespace-normal text-left text-lead text-narration no-underline focus-visible:text-ink"
           >
             <span className="sr-only">Your request: </span>
-            <span className={cn("whitespace-pre-line break-words", !expanded && "line-clamp-2")}>
+            <span
+              className={cn("whitespace-pre-line wrap-break-word", !expanded && "line-clamp-2")}
+            >
               {request}
             </span>
           </Button>

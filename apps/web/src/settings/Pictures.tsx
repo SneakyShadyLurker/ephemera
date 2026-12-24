@@ -275,7 +275,7 @@ function AddressField({
       setProblem(null);
       return;
     }
-    if (!addressSchema.safeParse(next).success) {
+    if (!addressSchema.validate(next)) {
       setProblem("format");
       return;
     }

@@ -60,7 +60,7 @@ it("marks only the advertised reply model and sends only its ID in a bound hint"
     init?.method === "POST" ? json(204, null) : json(200, { models, warmModel: model }),
   );
   vi.stubGlobal("fetch", fetch);
-  expect(await queryClient.fetchQuery(modelsQuery)).toEqual([
+  expect(await queryClient.query(modelsQuery)).toEqual([
     { ...models[0], warmOnChat: true },
     models[1],
   ]);

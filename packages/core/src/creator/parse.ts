@@ -174,8 +174,7 @@ export function parseCardAnswer(answer: string): CardAnswer {
 }
 
 type CardAnswerResult =
-  | { ok: true; card: GeneratedCard; blocks: AnswerBlock[] }
-  | { ok: false; problems: CardProblem[] };
+  { ok: true; card: GeneratedCard; blocks: AnswerBlock[] } | { ok: false; problems: CardProblem[] };
 
 const hasInnerTags = (block: AnswerBlock): boolean =>
   block.state === "complete" &&

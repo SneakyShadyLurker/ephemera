@@ -60,8 +60,7 @@ type Reason = WorkflowFailure["reason"];
 
 /** A request's answer: the parsed response, or only the failures its route can give. */
 type WorkflowResult<Value, Reasons extends Reason> =
-  | { ok: true; value: Value }
-  | FailureAmong<Reasons>;
+  { ok: true; value: Value } | FailureAmong<Reasons>;
 
 /** The failures among `Reasons`; any request can be unreachable. */
 type FailureAmong<Reasons extends Reason> = Extract<

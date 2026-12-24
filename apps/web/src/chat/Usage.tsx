@@ -238,11 +238,11 @@ export function UsageDisclosure({
                   const statuses = [...new Set(group.map(callStatus).filter(Boolean))];
                   return (
                     <tr key={purpose}>
-                      <th scope="row" className="break-words py-2 pr-3 font-normal">
+                      <th scope="row" className="wrap-break-word py-2 pr-3 font-normal">
                         <span>
                           {PURPOSE[purpose]} <span className="text-reed">({groupTotal})</span>
                         </span>
-                        <span className="block break-words text-reed">
+                        <span className="block wrap-break-word text-reed">
                           {models.length === 1 ? models[0] : "Multiple models"}
                         </span>
                         {summary.counted < groupTotal && (
@@ -284,11 +284,11 @@ export function UsageDisclosure({
                   const status = callStatus(call);
                   return (
                     <tr key={record.id}>
-                      <th scope="row" className="break-words py-2 pr-3 font-normal">
+                      <th scope="row" className="wrap-break-word py-2 pr-3 font-normal">
                         <span>
                           {index + 1}. {PURPOSE[record.purpose]}
                         </span>
-                        <span className="block break-words text-reed">{record.model}</span>
+                        <span className="block wrap-break-word text-reed">{record.model}</span>
                         {status && <span className="block text-reed">{status}</span>}
                       </th>
                       <td className="py-2 text-right">{count(record.usage.inputTokens)}</td>
@@ -309,9 +309,9 @@ export function UsageDisclosure({
             {!session &&
               running.map((request) => (
                 <tr key={request.id}>
-                  <th scope="row" className="break-words py-2 pr-3 font-normal">
+                  <th scope="row" className="wrap-break-word py-2 pr-3 font-normal">
                     {PURPOSE[request.purpose]}
-                    <span className="block break-words text-reed">{request.model}</span>
+                    <span className="block wrap-break-word text-reed">{request.model}</span>
                     <span className="block text-reed">Running</span>
                   </th>
                   <td className="py-2 text-right">{missing}</td>
@@ -322,7 +322,7 @@ export function UsageDisclosure({
           </tbody>
           <tfoot className="border-rush border-t text-ink">
             <tr>
-              <th scope="row" className="break-words py-2 pr-2 font-medium">
+              <th scope="row" className="wrap-break-word py-2 pr-2 font-medium">
                 {total > 0 && sums.counted === total
                   ? "Counted"
                   : `Counted ${sums.counted} of ${total} calls`}

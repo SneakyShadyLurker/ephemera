@@ -41,7 +41,7 @@ export function FormattingKey({ placement }: { placement: "aside" | "section" })
           <div className="voice-scene [&_blockquote]:my-0">
             <CardProse text={written} streaming={false} />
           </div>
-          <code className={cn(MARK, "whitespace-normal break-words text-reed")}>{written}</code>
+          <code className={cn(MARK, "whitespace-normal wrap-break-word text-reed")}>{written}</code>
         </li>
       ))}
     </ul>

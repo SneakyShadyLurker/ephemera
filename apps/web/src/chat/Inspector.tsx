@@ -761,7 +761,7 @@ function Entry({
           ref={text}
           translate="no"
           className={cn(
-            "whitespace-pre-wrap break-words font-mono text-ink text-note",
+            "whitespace-pre-wrap wrap-break-word font-mono text-ink text-note",
             !open && "line-clamp-3",
           )}
         >

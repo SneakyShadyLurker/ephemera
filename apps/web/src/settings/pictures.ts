@@ -148,11 +148,10 @@ export const nodeCount = (nodes: number): string => countOf(nodes, "node");
 export function renameProblem(name: string, others: readonly string[]): string | null {
   const next = name.trim();
   if (next === "") return "Give the workflow a name.";
-  if (!workflowNameSchema.safeParse(next).success) {
-    return next.length > WORKFLOW_LIMITS.nameLength
-      ? `Keep the name to ${WORKFLOW_LIMITS.nameLength} characters.`
-      : "Leave control characters out of the name.";
+  if (next.length > WORKFLOW_LIMITS.nameLength) {
+    return `Keep the name to ${WORKFLOW_LIMITS.nameLength} characters.`;
   }
+  if (!workflowNameSchema.validate(next)) return "Leave control characters out of the name.";
   return others.some((other) => sameWorkflowName(other, next)) ? nameTakenLine(next) : null;
 }
 

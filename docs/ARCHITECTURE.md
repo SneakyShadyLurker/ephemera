@@ -64,7 +64,7 @@ dependency ranges, `bun.lock` records their resolutions and
 
 | Layer | Choice | Purpose |
 |---|---|---|
-| Runtime | Bun 1.4 | Server runtime, package manager, scripts |
+| Runtime | Bun 1.5 | Server runtime, package manager, scripts |
 | Build | Vite 8, `@vitejs/plugin-react` 6 | Dev server with Fast Refresh, production build (target Chrome 130 / Safari 18.4), native React Compiler (`oxc-transform-react`, marked experimental upstream), build-time compiled `cn` tables and `.br`/`.gz` asset precompression |
 | UI | React 19 with React Compiler | Components, native View Transitions, automatic memoization |
 | Routing | TanStack Router | Typed screens. One lorebook editor serves `/characters/$id/lorebook` and `/lorebooks/$id`. The `entry` parameter selects an entry by index. Settings accepts a model ID in `window`, opens Model setup, scrolls to Context, focuses an available window or limit field and clears the parameter |
@@ -75,9 +75,9 @@ dependency ranges, `bun.lock` records their resolutions and
 | Chat UI | AI Elements, Streamdown, remark-breaks, remark-smartypants, micromark-extension-directive | Conversation scrolling, inert streaming Markdown, line breaks, typographic punctuation, highlight and thought directives |
 | Motion | Native CSS, View Transitions, Motion 15 | Presence, gestures and layout |
 | Type and art | Geist, Marcellus, Atkinson Hyperlegible Next, local SVG and WebP | Interface, display headings, story text, icons and engravings |
-| Tracked changes | jsdiff (`diff`) 9 | AI Rework's word diffs in the browser: bounded, whitespace-preserving word diffs (`diffWordsWithSpace`), with direct insert/delete or passage rendering when diffing is unnecessary or exceeds its bound; results are memoized and cleared with the review |
+| Tracked changes | jsdiff (`diff`) 10 | AI Rework's word diffs in the browser: bounded, whitespace-preserving word diffs (`diffWordsWithSpace`), with direct insert/delete or passage rendering when diffing is unnecessary or exceeds its bound; results are memoized and cleared with the review |
 | Dates | dayjs with `utc`, `timezone`, `duration` and `relativeTime` | Date macros, UTC offsets and relative differences in `packages/core`; naive dates use the browser's zone, including DST. It reaches the browser in the shared API chunk |
-| API | Hono 4 with `@hono/bun`, Zod 4 | Validated routes, streaming, typed RPC client, precompressed static SPA |
+| API | Hono 5 with `@hono/bun`, Zod 4 | Validated routes, streaming, typed RPC client, precompressed static SPA |
 | LLM | AI SDK 7, `@ai-sdk/openai-compatible` | Streaming, abort, reasoning parts, provider quirks |
 | Storage | `bun:sqlite`, Drizzle ORM, `node:crypto` | [Per-user in-memory database](STORAGE.md#library-schema), encrypted snapshots and portrait files |
 | Cards | Own PNG chunk walker, own Zod schemas | Native character JSON uses a strict versioned envelope. Native PNG reads and writes one base64 `ephemera` text chunk. Import-only readers accept foreign V2/V3 `ccv3` then `chara` chunks. Native data takes precedence; duplicates, unsupported versions, mixed shapes and malformed native markers fail closed. Recognized foreign fields become typed camelCase data and unknown metadata is dropped with an import report. Import fits lorebook keywords, names and tags to their limits. Compact serialization and UTF-8 limits live in `packages/core`. The bounded PNG walker strips compressed text before portrait decoding and validates at most one ICC profile within a 1 MiB inflation limit; portrait output strips metadata |
@@ -198,8 +198,9 @@ to, so it holds before any schema is created) and bundles micromark's
 table-based entity decoder instead of its `innerHTML` browser build. Vite
 also compiles `cn` class-merge tables at build time (`cn/engine`), gives
 Streamdown's `tailwind-merge` import its own compiled table, stubs the
-unused `rehype-raw` and `rehype-harden` modules (Markdown renders with raw
-HTML off and explicit inert/voice rehype plugins), and emits `.br` and `.gz`
+unused `rehype-harden` module (Markdown imports `streamdown/core`, which
+leaves raw HTML out, and passes explicit inert/voice rehype plugins), and
+emits `.br` and `.gz`
 sidecars for built `.js`, `.css` and `.svg` assets. In production Hono
 serves those sidecars with `serveStatic({ precompressed: true })` while
 keeping HTML entries uncompressed for per-request `HTMLRewriter` theme and
@@ -763,7 +764,10 @@ caller's setting.
 - `infra/docker/Dockerfile` builds from the pinned `oven/bun` Alpine image
   (distroless lacks the `libstdc++` sharp loads); the SPA comes from the
   same `bun run build` e2e tests. The container runs
-  `apps/server/src/index.ts` as UID 1000. The deployed commit (`VCS_REF`)
+  `apps/server/src/index.ts` as UID 1000, with the Bun flags every start of
+  the built server shares (`apps/server/src/runtime.ts`): the process refuses
+  `eval`, `new Function` and any code but Bun's own and the server's files.
+  The deployed commit (`VCS_REF`)
   is the image's revision label and the `EPHEMERA_BUILD_REVISION` of both
   the SPA build and the server ([Development](#development)).
 - `infra/docker/docker-compose.yml`, project `ephemera`: read-only root,
@@ -908,7 +912,7 @@ from the home, never from a version folder an update removes) and the run
 state in `.ephemera/` live in the install's home: the checkout, or the
 folder `EPHEMERA_HOME` names.
 
-The local launcher requires Bun 1.4 or newer and asks for an upgrade if an
+The local launcher requires Bun 1.5 or newer and asks for an upgrade if an
 older Bun is installed.
 
 - `setup` writes `.env` from `.env.example`, atomically (a crash leaves the

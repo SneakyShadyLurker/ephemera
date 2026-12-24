@@ -32,8 +32,7 @@ const routes = (owner: PortraitOwner) => (owner === "characters" ? api.character
 
 /** An upload's answer; `signedOut`: the sign-in refused it, so its caller may wait for the renewal. */
 export type PortraitResult =
-  | { ok: true; version: number }
-  | { ok: false; reason: string; signedOut: boolean };
+  { ok: true; version: number } | { ok: false; reason: string; signedOut: boolean };
 
 /** Uploads a portrait through the server's one image pipeline; `signal` ends it early. */
 export async function setPortrait(
