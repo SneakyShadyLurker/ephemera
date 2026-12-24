@@ -5,6 +5,7 @@ import {
   CREATOR_TAGS,
   type CreatorKind,
   decodeArtFrames,
+  PERSON_METAPROMPTS,
   PHOTO_FALLBACK,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
@@ -588,6 +589,40 @@ describe("POST /api/scene", () => {
     expect(system).toEqual({ role: "system", content: SCENE_METAPROMPTS.h3.scenario });
     expect(user).toBe(SOURCE);
     expect(comfy.state.uploads).toEqual([]);
+    await until(() => comfy.clean());
+  });
+
+  it("paints someone of the cast from their notes alone, with the card's portrait sent nowhere", async () => {
+    for (const kind of ["subject", "group", "scenario"] as const) {
+      const { app, lines, upstream, comfy, characterId } = await setup({
+        kind,
+        comfy: { mode: "private" },
+      });
+      const all = await sceneEvents(
+        await app.request("/api/scene", postJson(request(characterId, { focus: "person" }))),
+      );
+      expect(all.at(-1)).toEqual({ type: "done" });
+      expect(all.filter((event) => event.type === "image")).toHaveLength(1);
+      const { system, user } = sent(upstream);
+      expect(system).toEqual({ role: "system", content: PERSON_METAPROMPTS.h3 });
+      expect(user).toBe(SOURCE);
+      expect(comfy.state.uploads).toEqual([]);
+      expect(logged(lines, "scene.end")).toMatchObject({ reference: false, referenceGraph: false });
+      expectContentFree(lines);
+      await until(() => comfy.clean());
+    }
+  });
+
+  it("asks for a chosen passage's instant, with the portrait as for any moment", async () => {
+    const { app, upstream, comfy, characterId } = await setup({ comfy: { mode: "private" } });
+    const all = await sceneEvents(
+      await app.request("/api/scene", postJson(request(characterId, { focus: "passage" }))),
+    );
+    expect(all.at(-1)).toEqual({ type: "done" });
+    expect(sent(upstream).system?.content).toBe(
+      sceneMetaprompt("h3", "subject", { passage: true }),
+    );
+    expect(comfy.state.uploads).toHaveLength(1);
     await until(() => comfy.clean());
   });
 

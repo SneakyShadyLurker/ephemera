@@ -1,5 +1,6 @@
 import {
   artLayout,
+  PERSON_METAPROMPTS,
   savedCardKind,
   sceneMetaprompt,
   scenePrompt,
@@ -27,7 +28,8 @@ import type { UserEnv } from "./user.ts";
  * never written, cached or logged. A Subject or Group card's stored portrait
  * goes to a model that reads images. Only the private worker can receive a
  * reference crop or, with SAM3 enabled, a Subject portrait for detection.
- * A Scenario card sends no portrait anywhere.
+ * A Scenario card sends no portrait anywhere, and neither does a picture of
+ * someone else of the cast.
  */
 
 const SCENE_ERROR = "scene.error";
@@ -40,7 +42,7 @@ export function createSceneApi(deps: CreatorDeps) {
     boundedBody(MAX_CREATOR_BODY_BYTES),
     zValidator("json", sceneRequestSchema, invalid),
     (c) => {
-      const { model, reasoning, source, characterId, photo, ...body } = c.req.valid("json");
+      const { model, reasoning, source, characterId, photo, focus, ...body } = c.req.valid("json");
       // The run reads the requester's own stores after the handler returned.
       const { characters } = c.var.user.stores;
       const saved = c.var.user.stores.settings.get();
@@ -62,6 +64,15 @@ export function createSceneApi(deps: CreatorDeps) {
           source: () => {
             const character = characters.get(characterId);
             if (character === undefined) return "not_found";
+            // Someone of the cast, from their own notes alone: never with the card's portrait.
+            if (focus === "person") {
+              return {
+                kind: "subject",
+                instructions: PERSON_METAPROMPTS[workflow.family],
+                requirements: { people: 1 },
+                text: () => source,
+              };
+            }
             const kind = savedCardKind(character.card.tags);
             // The moment is seen through the owner's eyes; a photo keeps its own capture.
             const writing = (capture?: typeof photo) => {
@@ -73,6 +84,7 @@ export function createSceneApi(deps: CreatorDeps) {
                   photo: capture,
                   compact,
                   fallback: pov && photo !== undefined,
+                  passage: focus === "passage",
                 });
               return {
                 instructions: instructions(),

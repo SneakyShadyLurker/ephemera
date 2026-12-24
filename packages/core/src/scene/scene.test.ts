@@ -190,6 +190,48 @@ describe("sceneSource", () => {
   });
 });
 
+describe("a chosen passage", () => {
+  const excerpt = "Ava: She lights the lamp. The door slams.";
+
+  it("follows the excerpt, bounded, and is left out without one", () => {
+    const source = sceneSource({
+      kind: "subject",
+      card,
+      excerpt,
+      names: NAMES,
+      passage: " She lights the lamp. ",
+    });
+    expect(source.endsWith("</excerpt>\n\n<passage>\nShe lights the lamp.\n</passage>")).toBe(true);
+    expect(sceneSource({ kind: "subject", card, excerpt, names: NAMES })).not.toContain(
+      "<passage>",
+    );
+    const long = sceneSource({
+      kind: "subject",
+      card,
+      excerpt,
+      names: NAMES,
+      passage: `She lights it. ${"x".repeat(9_000)}`,
+    });
+    const quoted = /<passage>\n([\s\S]*)\n<\/passage>$/.exec(long)?.[1] ?? "";
+    expect(quoted.startsWith("She lights it.")).toBe(true);
+    expect(textLength(quoted)).toBe(SCENE_LIMITS.passageLength);
+  });
+
+  it("keeps its room before the notes', however long they are", () => {
+    const source = sceneSource({
+      kind: "subject",
+      card: { ...card, description: "Copper hair. ".repeat(20_000) },
+      excerpt: `Ava: ${"x".repeat(20_000)}`,
+      names: NAMES,
+      people: "Ilse: red dress. ".repeat(200),
+      passage: "y".repeat(SCENE_LIMITS.passageLength),
+    });
+    expect(textLength(source)).toBeLessThanOrEqual(SCENE_LIMITS.sourceLength);
+    expect(source.endsWith(`${"y".repeat(SCENE_LIMITS.passageLength)}\n</passage>`)).toBe(true);
+    expect(source).toContain("</notes>");
+  });
+});
+
 describe("scenePrompt", () => {
   it("adds the reference note only with a portrait", () => {
     expect(scenePrompt("SOURCE", false)).toBe("SOURCE");
@@ -220,6 +262,13 @@ describe("sceneRequestSchema", () => {
       photo: "selfie",
     });
     expect(sceneRequestSchema.safeParse({ ...valid, photo: "video" }).success).toBe(false);
+    for (const focus of ["passage", "person"]) {
+      expect(sceneRequestSchema.safeParse({ ...valid, focus }).success).toBe(true);
+      expect(sceneRequestSchema.safeParse({ ...valid, focus, photo: "selfie" }).success).toBe(
+        false,
+      );
+    }
+    expect(sceneRequestSchema.safeParse({ ...valid, focus: "place" }).success).toBe(false);
     expect(
       sceneRequestSchema.safeParse({ ...valid, source: "x".repeat(SCENE_LIMITS.sourceLength + 1) })
         .success,

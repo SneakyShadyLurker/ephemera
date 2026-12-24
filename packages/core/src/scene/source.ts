@@ -64,7 +64,7 @@ export function sceneExcerpt(
  * reads them, the people present as the chat's cast register has them
  * (`castPeopleNotes`), who speaks in the excerpt, and the excerpt. Over
  * `SCENE_LIMITS.sourceLength`, the notes are cut first, then the people;
- * the excerpt holds the moment.
+ * the excerpt holds the moment, and a chosen `passage` which one.
  */
 export function sceneSource(input: {
   kind: CreatorKind;
@@ -73,6 +73,8 @@ export function sceneSource(input: {
   names: SpeakerNames;
   /** The present people's notes; "" or absent leaves the block out. */
   people?: string;
+  /** The passage of the excerpt to picture instead of its end; its room comes before the notes'. */
+  passage?: string;
 }): string {
   const { user, char } = input.names;
   // A Scenario's name is its title: the narrator speaks under it, and no one is called that.
@@ -84,6 +86,9 @@ export function sceneSource(input: {
     `${speaker} "${user}" is {{user}}, the other voice in the excerpt, never shown as a person in the picture.`,
     "",
     tagged("excerpt", input.excerpt),
+    ...(input.passage === undefined
+      ? []
+      : ["", tagged("passage", clipText(input.passage.trim(), SCENE_LIMITS.passageLength))]),
   ].join("\n");
   const block = (tag: string, text: string) => (text === "" ? "" : `${tagged(tag, text)}\n\n`);
   const assemble = (notes: string, people: string) =>
