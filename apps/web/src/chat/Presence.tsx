@@ -5,11 +5,10 @@ import { LamplightRim } from "@/components/lamplight.tsx";
 import { cn } from "@/lib/cn";
 import { FullPortrait, Leaf, Portrait } from "../portraits/Portrait.tsx";
 import { PortraitViewer } from "../portraits/PortraitViewer.tsx";
-import { useSetting } from "../settings/settings.ts";
 import { CastPanel } from "./Cast.tsx";
 import { useCastVisible } from "./cast-ui.ts";
 import { useChatCharacter } from "./character.ts";
-import { SceneButton } from "./Scene.tsx";
+import { type SceneColumn, SceneFrame, useSceneColumn } from "./Scene.tsx";
 import { useChat } from "./session.ts";
 
 /**
@@ -32,24 +31,27 @@ const COLUMN = {
  * that scrolls away, after which the header carries a small portrait; without
  * art, the name alone in the story face. The pending turn takes its place
  * immediately, without replaying an imported portrait's entrance.
- * With a ComfyUI address saved, Picture this scene sits under the portrait,
- * or in its place without one. The cast's roster follows, in the float's
- * column or across the band, whenever it has someone to list, portrait or not.
+ * On desktop the reply's pictures (Scene.tsx) develop inside the portrait's
+ * frame, or in one of their own without a portrait. The cast's roster follows,
+ * in the float's column or across the band, whenever it has someone to list,
+ * portrait or not.
  */
 export function Presence({
   placement,
-  inReply = false,
+  anchorId,
   streaming = false,
 }: {
   placement: "float" | "band";
-  inReply?: boolean;
+  /** The reply it opens; absent at the head of a story without one. */
+  anchorId?: string;
   streaming?: boolean;
 }) {
   const character = useChatCharacter();
   const desktop = useFormFactor() === "desktop";
-  const pictures = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
   const cast = useCastVisible();
   const portraitColumn = useRef<HTMLDivElement>(null);
+  const scenes = useSceneColumn(anchorId, character?.portrait != null);
+  const inReply = anchorId !== undefined;
   if (character === undefined) return null;
   const name = character.name;
 
@@ -63,21 +65,25 @@ export function Presence({
       )}
     >
       {placement === "float" && <PortraitOrbit streaming={streaming} />}
-      <PortraitViewer
-        label={`Portrait of ${name}`}
-        art={<FullPortrait id={character.id} version={character.portrait} shown={size} />}
-        className={COLUMN[placement]}
-      >
-        <Portrait
-          id={character.id}
-          name={character.name}
-          version={character.portrait}
-          size={size}
-          className="shadow-leaf"
-          // The chat's one portrait: there whenever the story is scrolled back to it.
-          lazy={false}
-        />
-      </PortraitViewer>
+      {/* A picture over it takes its place; the next reply brings it back. */}
+      <div inert={scenes !== null && scenes.arts.length > 0}>
+        <PortraitViewer
+          label={`Portrait of ${name}`}
+          art={<FullPortrait id={character.id} version={character.portrait} shown={size} />}
+          className={COLUMN[placement]}
+        >
+          <Portrait
+            id={character.id}
+            name={character.name}
+            version={character.portrait}
+            size={size}
+            className="shadow-leaf"
+            // The chat's one portrait: there whenever the story is scrolled back to it.
+            lazy={false}
+          />
+        </PortraitViewer>
+      </div>
+      {scenes !== null && <SceneFrame scenes={scenes} />}
       {/* The reply's one light on tablet and desktop; phones carry it on the nameplate's hairline. */}
       {placement === "float" && <ReplyRim />}
     </div>
@@ -85,10 +91,9 @@ export function Presence({
 
   // After the portrait's viewer in the tab order.
   const roster = placement === "float" && cast;
-  const column = (portrait || pictures || roster) && (
+  const column = (portrait || scenes !== null || roster) && (
     <div ref={portraitColumn} className={cn("grid shrink-0 gap-2", COLUMN[placement])}>
-      {portrait}
-      {pictures && <SceneButton wide={placement === "float"} />}
+      {portrait || (scenes !== null && <OwnFrame scenes={scenes} />)}
       {roster && <CastPanel placement="float" />}
     </div>
   );
@@ -96,11 +101,7 @@ export function Presence({
   if (placement === "float") {
     return (
       column && (
-        <div
-          key={character.id}
-          data-presence=""
-          className="float-left mt-1 mr-8 mb-4 desktop:mr-(--gap-presence) @story-column/story:mr-(--gap-presence)"
-        >
+        <div key={character.id} data-presence="" className={BESIDE}>
           {column}
         </div>
       )
@@ -120,24 +121,9 @@ export function Presence({
   const head = portrait ? (
     <div className="flex items-end gap-4">
       {column}
-      {/* Level with the portrait's foot, above the button under it. */}
       <p
         aria-hidden="true"
-        className={cn(
-          "min-w-0 wrap-break-word font-story text-band text-narration",
-          BAND_NAME,
-          pictures && "mb-11 touch:mb-13",
-        )}
-      >
-        {name}
-      </p>
-    </div>
-  ) : pictures ? (
-    <div className="flex items-center gap-4">
-      {column}
-      <p
-        aria-hidden="true"
-        className={cn("min-w-0 wrap-break-word font-story text-heading text-narration", BAND_NAME)}
+        className={cn("min-w-0 wrap-break-word font-story text-band text-narration", BAND_NAME)}
       >
         {name}
       </p>
@@ -159,6 +145,34 @@ export function Presence({
     >
       {inReply ? column : head}
       {cast && <CastPanel placement="band" />}
+    </div>
+  );
+}
+
+/**
+ * The column beside a reply: on the left, the text wrapping round it, and from
+ * the width at which the prose keeps a column of its own it stays under the
+ * stuck nameplate while a long reply scrolls past.
+ */
+const BESIDE =
+  "float-left mt-1 mr-8 mb-4 desktop:mr-(--gap-presence) @story-column/story:sticky @story-column/story:top-12 @story-column/story:mr-(--gap-presence)";
+
+/** A frame that holds pictures alone, at the portrait's size. */
+function OwnFrame({ scenes }: { scenes: SceneColumn }) {
+  return (
+    <div className="portrait-frame relative isolate aspect-[2/3] rounded-lg bg-surface">
+      <SceneFrame scenes={scenes} />
+    </div>
+  );
+}
+
+/** Beside an earlier reply: the pictures of it, like a plate in a book. */
+export function PictureColumn({ anchorId }: { anchorId: string }) {
+  const scenes = useSceneColumn(anchorId, false);
+  if (scenes === null) return null;
+  return (
+    <div data-pictures="" className={cn(BESIDE, COLUMN.float)}>
+      <OwnFrame scenes={scenes} />
     </div>
   );
 }
@@ -288,8 +302,8 @@ function ReplyRim() {
 
 /**
  * The phone header's small portrait: it fades in as the band's portrait
- * leaves view, driven by scrolling alone, in a reserved slot. The smallest
- * phones give that space to the title and header actions.
+ * leaves view, driven by scrolling alone, in a reserved slot. On a narrow
+ * header it gives that slot to the name while no nameplate in view says it.
  */
 export function HeaderPortrait() {
   const character = useChatCharacter();
@@ -298,7 +312,7 @@ export function HeaderPortrait() {
     <span
       aria-hidden="true"
       data-presence-header=""
-      className="presence-in relative isolate shrink-0 @max-[24rem]/chat:hidden"
+      className="presence-in relative isolate shrink-0 @max-[24rem]/chat:hidden @max-[30rem]/chat:[main:not([data-name-shown])_&]:hidden"
     >
       <Leaf id={character.id} name={character.name} version={character.portrait} className="w-8" />
     </span>

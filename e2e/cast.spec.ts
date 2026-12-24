@@ -40,6 +40,7 @@ import {
 import {
   chooseModel,
   clearChat,
+  headerAction,
   lastReply,
   moreAction,
   replyActions,
@@ -747,11 +748,9 @@ test.describe("portrait-side phone cast", () => {
           expect(clamp.scroll).toBeGreaterThan(clamp.height);
           const normal = await expectStackFit(page, `${width}/${reducedMotion}/normal`);
           expect(normal.width).toBe(width === 360 ? 208 : 238);
-          expect(normal.budget).toBe(width === 360 ? 196 : 144);
-          expect(normal.height).toBe(width === 360 ? 189 : 141);
-          await expect(panel.locator("[data-cast-tail]")).toHaveText(
-            width === 360 ? "and 4 more" : "and 5 more",
-          );
+          expect(normal.budget).toBe(144);
+          expect(normal.height).toBe(141);
+          await expect(panel.locator("[data-cast-tail]")).toHaveText("and 5 more");
           expect(await panel.locator("[data-cast-name]").count()).toBeGreaterThanOrEqual(1);
           await panel.locator("[data-cast-tail]").click();
           const roster = page.getByRole("dialog", { name: "Cast", exact: true });
@@ -1472,7 +1471,7 @@ test("the narrator is sent the whole cast, and the inspector shows its block, it
     .poll(async () => (await upstreamRecords(next, "cast")).map((call) => call.completed))
     .toEqual([true]);
 
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(inspector(page)).toBeVisible();
   await expect(inspector(page).getByText("Cast", { exact: true })).toBeVisible();
   await expect(inspector(page)).toContainText(KEEPER_MAN);
@@ -1531,14 +1530,14 @@ test("the narrator is sent the whole cast, and the inspector shows its block, it
   await expect(inspector(page)).toHaveCount(0);
 
   await clearChat(page);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(
     inspector(page).getByRole("button", { name: "Last sent", exact: true }),
   ).toBeDisabled();
   await expect(inspector(page).getByRole("region", { name: "Usage", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await exchange(page, `Fresh ${crypto.randomUUID()}`);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await usage.getByRole("button", { name: /^This session/ }).click();
   await expect(sessionTable.getByRole("row", { name: /Narration/ })).toContainText("(1)");
   await expect(sessionTable.getByRole("row", { name: /Cast keeper/ })).toContainText("(1)");

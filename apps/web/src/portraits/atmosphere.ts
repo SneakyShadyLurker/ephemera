@@ -2,9 +2,10 @@ import type { CharacterSummary } from "@ephemera/core";
 import { keepPreviousData, skipToken, useQuery } from "@tanstack/react-query";
 import type { Scheme } from "@/app/theme.tsx";
 import { portraitUrl } from "./queries.ts";
+import { TINT_CAP } from "./tint-cap.ts";
 
 /**
- * The room's faint lean toward the character's portrait: a hue and how far
+ * The room's lean toward the character's portrait: a hue and how far
  * the surfaces mix toward it. Derived in the browser from the same-origin
  * thumb and held in memory only; never saved, sent or logged.
  */
@@ -17,11 +18,8 @@ interface Tint {
 
 export type { Scheme };
 
-/** The strongest lean per scheme; dark surfaces show chroma less, so they take a little more. */
-export const TINT_CAP: Record<Scheme, number> = { light: 10, dark: 14 };
-
 /** Mean chroma at which a portrait reaches the cap. */
-const FULL_CHROMA = 0.15;
+const FULL_CHROMA = 0.09;
 const MIN_CHROMA = 0.04;
 const MIN_LIGHTNESS = 0.2;
 const MAX_LIGHTNESS = 0.85;
@@ -80,7 +78,7 @@ export function tintFromPixels(data: Uint8ClampedArray, scheme: Scheme): Tint | 
     const hue = ((Math.atan2(sumB, sumA) * 180) / Math.PI + 360) % 360;
     // How much the colours agree, 0 to 1, squared: a portrait split between
     // distant hues averages to a hue it does not contain, so it leans the room
-    // far less, while a portrait of one hue keeps its full lean.
+    // far less, while a portrait of mostly one hue keeps nearly its full lean.
     const agreement = (Math.hypot(sumA, sumB) / chroma) ** 2;
     const cap = TINT_CAP[scheme];
     const mix = Math.min(cap, (cap * chroma) / survivors / FULL_CHROMA) * agreement;

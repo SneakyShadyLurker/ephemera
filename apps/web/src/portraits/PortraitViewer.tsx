@@ -22,6 +22,7 @@ const VIEWER_TRANSITION = "portrait-viewer";
  */
 export function PortraitViewer({
   label,
+  closeLabel = "Close the portrait",
   art,
   children,
   disabled = false,
@@ -29,6 +30,8 @@ export function PortraitViewer({
 }: {
   /** Names the art: the trigger reads "show larger" after it, the viewer takes it as its title. */
   label: string;
+  /** Names the way back for art that is no portrait. */
+  closeLabel?: string;
   /** The art at full size, drawn while the viewer is open. */
   art: ReactNode;
   /** The art in its place. */
@@ -128,7 +131,7 @@ export function PortraitViewer({
                   {art}
                 </div>
                 <DialogPrimitive.Close
-                  aria-label="Close the portrait"
+                  aria-label={closeLabel}
                   className={cn(
                     buttonVariants({ variant: "outline", size: "icon" }),
                     "pointer-events-auto fixed top-[calc(1rem+env(safe-area-inset-top))] right-[calc(1rem+env(safe-area-inset-right))] rounded-full bg-surface shadow-overlay transition-[opacity,scale,background-color] delay-(--duration-quick) duration-[var(--duration-arrive),var(--duration-arrive),var(--duration-tint-arrive)] ease-spring starting:scale-90 starting:opacity-0 motion-reduce:delay-0 motion-reduce:starting:scale-100",

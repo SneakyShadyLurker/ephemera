@@ -5319,12 +5319,55 @@ describe("scenes", () => {
       expect(chat.item()).toMatchObject({ run: { status: "stopped" } });
       expect(chat.item()?.png).toBeUndefined();
     }
+    // Asking again takes the place of a try that brought no picture.
     await chat.paint();
+    expect(chat.store.getState().scenes.map((item) => item.run.status)).toEqual(["complete"]);
+    await chat.paint();
+    expect(chat.store.getState().scenes).toHaveLength(2);
+  });
+
+  it("belong to the alternate they were painted from: deleted with it, back with Undo, one being painted ended", async () => {
+    const chat = sceneChat();
+    await chat.exchange("Hi", "Hello");
+    await chat.paint();
+    const first = chat.item();
+    const message = () => chat.store.getState().messages.at(-1);
+    expect(first?.replyId).toBe(
+      message()?.role === "assistant"
+        ? (message() as { replies: { id: string }[] }).replies[0]?.id
+        : "",
+    );
+    const alternate = chat.store.getState().appendAlternate();
+    chat.reply.push("Hello again");
+    chat.reply.finish();
+    await alternate;
+    await chat.paint();
+    await chat.press();
+    expect(chat.store.getState().scenes).toHaveLength(3);
+
+    chat.store.getState().removeAlternate();
+    expect(chat.calls.at(-1)?.signal.aborted).toBe(true);
+    expect(chat.store.getState().scenes).toEqual([first]);
+    chat.store.getState().undoDelete();
     expect(chat.store.getState().scenes.map((item) => item.run.status)).toEqual([
-      "stopped",
-      "stopped",
+      "complete",
       "complete",
     ]);
+  });
+
+  it("go with the text a Replace replaced once the new one stands, and stay when it fails", async () => {
+    const chat = sceneChat();
+    await chat.exchange("Hi", "Hello");
+    await chat.paint();
+    const failing = chat.store.getState().regenerate();
+    chat.reply.finish();
+    await failing;
+    expect(chat.store.getState().scenes).toHaveLength(1);
+    const standing = chat.store.getState().regenerate();
+    chat.reply.push("Another hello");
+    chat.reply.finish();
+    await standing;
+    expect(chat.store.getState().scenes).toEqual([]);
   });
 
   it("go with Clear, before their request is aborted, and a late picture lands nowhere", async () => {

@@ -13,6 +13,7 @@ import { keeperWoman, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import {
   chatMenuButton,
   chooseCharacter,
+  headerAction,
   lastReply,
   send,
   upstreamRecords,
@@ -823,7 +824,7 @@ test("an event made on the Lorebooks screen survives a reload and shows in the i
   expect(await exchange(page, line)).toEqual([direction]);
   // The chat itself shows nothing of it; the inspector does.
   await expect(page.locator("[data-message]").getByText(text)).toHaveCount(0);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(prompt(page)).toContainText("Sent to mock-fast");
   const history = await openHistory(page);
   const item = history.getByRole("listitem").filter({ hasText: LEAD });
@@ -937,7 +938,7 @@ test("a switched-off event never fires, and the draft's preview rolls no event",
   expect(response.status()).toBe(200);
   const draft = canary("draft");
   await page.getByLabel("Message", { exact: true }).fill(draft);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await prompt(page)
     .getByRole("radio", { name: "Preview" })
     .or(prompt(page).getByRole("button", { name: "Preview" }))

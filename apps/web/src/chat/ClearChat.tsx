@@ -67,14 +67,3 @@ export function useClearChatDialog({
   );
   return { dialog, request: () => onOpenChange(true) };
 }
-
-/** Clear with its own trigger: the header's Clear control. */
-export function ClearChat({
-  trigger,
-  composer,
-}: {
-  trigger: ReactElement;
-  composer: RefObject<HTMLTextAreaElement | null>;
-}) {
-  return useClearChatDialog({ composer, trigger }).dialog;
-}

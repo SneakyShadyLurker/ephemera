@@ -231,7 +231,9 @@ describe("the roster", () => {
 
     chat([person(1, "Ana", { present: false }), person(2, "Bea", { present: false })]);
     out = panel();
-    expect(out).toContain(">and 2 away");
+    // Nobody is listed above it, so nothing for "and" to follow.
+    expect(out).toContain(">2 away");
+    expect(out).not.toContain("and 2 away");
     expect(out).not.toContain('aria-label="Cast"');
   });
 

@@ -742,19 +742,23 @@ and in server memory for one request.
   decoded batch, a candidate or the hue lean of the session left.
 - **Scene pictures** (`apps/web/src/chat/scene-slice.ts`, `Scene.tsx`):
   a slice of the chat store holds `scenes` beside `messages`, each item
-  anchored to the newest message when it was asked for, with its run, its
-  request snapshot for Paint it again and, once painted, its PNG bytes.
+  anchored to the newest message when it was asked for and to the alternate
+  it showed (`replyId`), with its run, its request snapshot for Paint it again and, once painted, its PNG bytes.
   The history, previews, the inspector and memory calls read `messages`
   only, so a picture reaches no model by construction. One runs at a time,
   never while a reply streams; its controller joins the store's in-flight
   set, so Stop, Clear and `pagehide` abort it as they abort a generation,
   and every write checks the epoch. Deleting a message drops the pictures
   anchored to it or, deleting from it onward, to any later one, and Undo
-  does not bring them back. The thread renders each item after its anchor,
-  under the anchor's own fold: a 2:3 plate whose canvas `role="img"` is
-  named "Scene with {name}", or "Photo of {name}" for an offered photo, decoded with `decodePng` only while it is
-  within a viewport of view and closed when it leaves. The button under the
-  portrait (`Presence.tsx`) is absent without a saved ComfyUI address. A
+  does not bring them back. Deleting one alternate moves its finished
+  pictures into the Undo record (`takeReply`, `restore`); a Replace drops
+  the replaced text's once the new text stands. `placeScenes` decides where
+  the thread draws an item: in the frame of the reply's picture column on
+  desktop, else after its anchor, under the anchor's own fold. The canvas
+  `role="img"` is named "Scene with {name}", or "Photo of {name}" for an
+  offered photo, decoded with `decodePng` only while it is within a viewport
+  of view and closed when it leaves. The button in the newest turn's actions
+  (`SceneButton`) is absent without a saved ComfyUI address. A
   request a sign-in refused waits and runs once after renewal.
   `photo-offer.ts` reads the newest exchange with core's `photoMention`
   (`packages/core/src/scene/photo.ts`), which skips the Location line, and
@@ -762,7 +766,7 @@ and in server memory for one request.
   same action with the photo's kind and the exchange it was offered at; the
   item keeps both, so a retry asks for the same photo and the offer stays away
   while its picture is in the thread, until an edit or Continue changes the
-  words. A keyboard press moves focus to the plate. The
+  words. A keyboard press moves focus to the picture's place. The
   request carries the photo's kind as `photo`; the source stays the same.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the

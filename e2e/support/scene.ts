@@ -19,11 +19,11 @@ import type { UpstreamRecordView } from "./upstream.ts";
  * picture `<base>-img0` of the line's base (e2e/support/creator-fixtures.ts).
  */
 
-/** Picture this scene, under the portrait in the float and in the phone band. */
+/** Picture this scene, in the actions of the newest turn. */
 export const sceneButton = (scope: Page | Locator) =>
   scope.getByRole("button", { name: "Picture this scene", exact: true });
 
-/** The scene items in the thread, each one `<li data-scene data-status>`. */
+/** The pictures in the thread, beside their reply or after it, each `[data-scene][data-status]`. */
 export const sceneItems = (page: Page) => page.locator("[data-scene]");
 
 /** A painted scene's canvas, named for the character. */

@@ -1,4 +1,4 @@
-import { clearChat, lastReply, messages, openChat, send } from "./support/chat.ts";
+import { clearChat, expectClearable, lastReply, messages, openChat, send } from "./support/chat.ts";
 import { APP_ORIGIN, canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
 
@@ -56,7 +56,7 @@ test("Clear asks first, keeps the chat when declined, then empties it", async ({
 
   await clearChat(page);
   await expect(messages(page)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Clear" })).toBeDisabled();
+  await expectClearable(page, false);
 });
 
 test("leaving a non-empty chat asks for confirmation", async ({ page }) => {

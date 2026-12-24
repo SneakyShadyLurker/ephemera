@@ -76,6 +76,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
         : state.messages.length,
   );
   const phone = useFormFactor() === "phone";
+  const portrait = useChatCharacter()?.portrait != null;
   const noCharacter = useSetting((settings) => settings.characterId === null);
   const welcome = noCharacter && ids.length === 0 && deletedAt === null;
   const trim = useChat(useShallow(trimPoint));
@@ -148,14 +149,24 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
                             presence={index === presenceAt}
                           />
                           {/* The newest message's pictures follow its actions, below. */}
-                          {index < ids.length - 1 && <SceneItems anchorId={id} enter={settled} />}
+                          {index < ids.length - 1 && (
+                            <SceneItems
+                              anchorId={id}
+                              enter={settled}
+                              portrait={portrait && index === presenceAt}
+                            />
+                          )}
                         </>
                       )}
                     </Fragment>
                   ))}
                   <SeamSlot here={seam !== null && seam >= ids.length} />
                   {(ids.length - 1 >= horizon || shown) && (
-                    <SceneItems anchorId={ids.at(-1) ?? ""} enter={settled} />
+                    <SceneItems
+                      anchorId={ids.at(-1) ?? ""}
+                      enter={settled}
+                      portrait={portrait && ids.length - 1 === presenceAt}
+                    />
                   )}
                 </ol>
               </MotionScope>

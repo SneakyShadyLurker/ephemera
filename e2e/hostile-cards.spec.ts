@@ -10,7 +10,14 @@ import {
 } from "../apps/server/test/image-fixtures.ts";
 import { blankCard, CARD_LIMITS } from "../packages/core/src/index.ts";
 import { editTile, importCards, jsonCard, pngCard, tile, uniqueName, v3 } from "./support/cards.ts";
-import { beacons, chooseCharacter, chooseModel, lastReply, send } from "./support/chat.ts";
+import {
+  beacons,
+  chooseCharacter,
+  chooseModel,
+  headerAction,
+  lastReply,
+  send,
+} from "./support/chat.ts";
 import { loreEntry } from "./support/entities.ts";
 import { canary, UPSTREAM_PORT } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
@@ -242,7 +249,7 @@ test("a hostile lorebook stays inert in the sheet, the lorebook screen and the i
   await send(page, `${BACKTRACKED} lantern ${canary("in")}`);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   expect(Date.now() - started).toBeLessThan(10_000);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const lore = page
     .getByRole("dialog", { name: "Prompt" })
     .getByRole("region", { name: "Lorebook" });
@@ -284,7 +291,7 @@ async function chainedBook(page: Page, label: string, entries: object[], message
   await send(page, `${canary("in")} ${message}`);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   expect(Date.now() - started).toBeLessThan(10_000);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   return page.getByRole("dialog", { name: "Prompt" }).getByRole("region", { name: "Lorebook" });
 }
 

@@ -127,6 +127,8 @@ interface GenerationHost {
     releaseHeld: () => void;
     heldForEdit: () => boolean;
   };
+  /** A Replace whose new text stands: the pictures of the text it replaced go with it. */
+  replaced: (replyId: string) => void;
   /** The messages after the folded ones, which requests send. */
   live: (messages: ChatMessage[]) => ChatMessage[];
   /** The message at `index` is read-only (folded, or being remembered). */
@@ -781,6 +783,7 @@ export function createGenerationSlice(
         );
         return false;
       }
+      if (replaced !== undefined) host.replaced(replaced.id);
       const patch: Partial<Reply> = {
         status,
         ...(retryAfterS === undefined ? {} : { retryAfterS }),

@@ -1,5 +1,12 @@
 import { editTile, importCards, jsonCard, uniqueName, v3 } from "./support/cards.ts";
-import { chooseCharacter, clearChat, lastReply, openChat, send } from "./support/chat.ts";
+import {
+  chooseCharacter,
+  clearChat,
+  headerAction,
+  lastReply,
+  openChat,
+  send,
+} from "./support/chat.ts";
 import { canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
 
@@ -68,7 +75,7 @@ test("a book of 5,000 entries opens, finds, and is scanned within its bound", as
   await send(page, `${"word ".repeat(26_000)}${canary("in")}`);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   expect(Date.now() - started).toBeLessThan(15_000);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const lore = page
     .getByRole("dialog", { name: "Prompt" })
     .getByRole("region", { name: "Lorebook" });
@@ -82,7 +89,7 @@ test("a book of 5,000 entries opens, finds, and is scanned within its bound", as
   await send(page, `Start with ${key(0, 0)} ${canary("in")}`);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   expect(Date.now() - chained).toBeLessThan(15_000);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(lore).toContainText(/Entries' text was read [\d,]+ more times/);
   await expect(lore).toContainText(/[\d,]+ not scanned/);
 });

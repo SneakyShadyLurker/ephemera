@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { charactersQuery } from "../characters/queries.ts";
 import { settingsQuery } from "../settings/settings.ts";
 import { photoOffer } from "./photo-offer.ts";
-import { type SceneBitmap, SceneButton, SceneView } from "./Scene.tsx";
+import { placeScenes, type SceneBitmap, SceneButton, SceneView } from "./Scene.tsx";
 import type { SceneItem, SceneRun } from "./scene-slice.ts";
 import { chatStore } from "./session.ts";
 import { type ChatMessage, NO_MEMORY } from "./store.ts";
@@ -60,11 +60,12 @@ const RUNNING: SceneRun = {
 
 const noop = () => {};
 
-function view(run: SceneRun, decoded: SceneBitmap = { status: "none" }) {
+function view(run: SceneRun, decoded: SceneBitmap = { status: "none" }, photo = false) {
   return renderToStaticMarkup(
     <SceneView
       id="s1"
       run={run}
+      photo={photo}
       name="Ava"
       decoded={decoded}
       onStop={noop}
@@ -188,24 +189,38 @@ describe("Picture this scene", () => {
 
   it("is hidden without a ComfyUI address, and always named as the whole action", () => {
     chatStore.setState({ messages: [reply], scenes: [], memory: NO_MEMORY });
-    expect(withQueries(<SceneButton wide />, "")).toBe("");
-    const wide = withQueries(<SceneButton wide />);
-    expect(wide).toContain('aria-label="Picture this scene"');
-    expect(wide).toContain('<span class="max-desktop:hidden"> this scene</span>');
-    expect(wide).toContain(`aria-disabled="false"`);
-    const narrow = withQueries(<SceneButton wide={false} />);
-    expect(narrow).toContain('aria-label="Picture this scene"');
-    expect(narrow).not.toContain("this scene</span>");
+    expect(withQueries(<SceneButton className="" />, "")).toBe("");
+    const out = withQueries(<SceneButton className="" />);
+    expect(out).toContain('aria-label="Picture this scene"');
+    expect(out).toContain(`aria-disabled="false"`);
+  });
+
+  it("sits in the action row of a lone greeting, a reply and the owner's newest line, never under the portrait", () => {
+    const at = (messages: ChatMessage[], address?: string) => {
+      chatStore.setState({ messages, scenes: [], memory: NO_MEMORY });
+      return withQueries(<Thread composer={{ current: null }} />, address);
+    };
+    const named = 'aria-label="Picture this scene"';
+    const line: ChatMessage = { id: "u1", role: "user", text: "Hi", personaId: null, sentAt: 0 };
+    const answer: ChatMessage = { ...reply, id: "m2", greeting: false };
+    for (const messages of [[reply], [reply, line], [reply, line, answer]]) {
+      expect(at(messages).split(named)).toHaveLength(2);
+      expect(at(messages, "")).not.toContain(named);
+    }
+    expect(at([reply])).toMatch(/data-reply-actions=""[\s\S]*aria-label="Picture this scene"/);
   });
 
   it("waits for a model, which Settings' image prompt model supplies without a chat model", () => {
     chatStore.setState({ messages: [reply], scenes: [], memory: NO_MEMORY });
     const address = "http://127.0.0.1:8188";
     expect(
-      withQueries(<SceneButton wide />, address, { model: null, imagePromptModel: null }),
+      withQueries(<SceneButton className="" />, address, { model: null, imagePromptModel: null }),
     ).toContain(`aria-disabled="true"`);
     expect(
-      withQueries(<SceneButton wide />, address, { model: null, imagePromptModel: "model-b" }),
+      withQueries(<SceneButton className="" />, address, {
+        model: null,
+        imagePromptModel: "model-b",
+      }),
     ).toContain(`aria-disabled="false"`);
   });
 
@@ -213,11 +228,12 @@ describe("Picture this scene", () => {
     const running: SceneItem = {
       id: "s1",
       anchorId: "m1",
+      replyId: "r1",
       run: RUNNING,
       request: { characterId: "ava", personaId: null, model: "model-a", workflow: "w", turns: [] },
     };
     chatStore.setState({ messages: [reply], scenes: [running], memory: NO_MEMORY });
-    const out = withQueries(<SceneButton wide />);
+    const out = withQueries(<SceneButton className="" />);
     expect(out).toContain(`aria-disabled="true"`);
     expect(out).toContain('aria-describedby="scene-stage-s1"');
   });
@@ -256,6 +272,7 @@ describe("the offer to develop a photo", () => {
     const picture: SceneItem = {
       id: "s1",
       anchorId: "a1",
+      replyId: "r1",
       run: { status: "complete" },
       request: {
         characterId: "ava",
@@ -271,6 +288,12 @@ describe("the offer to develop a photo", () => {
     chatStore.setState({ scenes: [picture] });
     const out = thread();
     expect(out).not.toContain("Develop this");
+    expect(out).toMatch(/data-pictures|data-scene/);
+    expect(out).toContain('data-status="complete"');
+  });
+
+  it("is captioned as a photo", () => {
+    const out = view({ status: "complete" }, { status: "none" }, true);
     expect(out).toContain("Photo of Ava");
     expect(out).not.toContain("Scene with Ava");
   });
@@ -297,27 +320,114 @@ describe("the thread's pictures", () => {
       replies: [{ id: "r2", text: "There.", reasoning: "", thoughtMs: null, status: "complete" }],
     },
   ];
-  const item = (id: string, anchorId: string): SceneItem => ({
+  const item = (
+    id: string,
+    anchorId: string,
+    replyId: string | null,
+    run: SceneRun = { status: "stopped" },
+  ): SceneItem => ({
     id,
     anchorId,
-    run: { status: "stopped" },
+    replyId,
+    run,
     request: { characterId: "ava", personaId: null, model: "model-a", workflow: "w", turns: [] },
+    ...(run.status === "complete" ? { png: new Uint8Array([1]) } : {}),
   });
+  const thread = () => withQueries(<Thread composer={{ current: null }} />);
+  /** How many pictures follow a turn, and how many stand in a column. */
   const pictures = () => {
-    const out = withQueries(<Thread composer={{ current: null }} />);
-    return [...out.matchAll(/<li data-scene=""/g)].length;
+    const out = thread();
+    return {
+      below: [...out.matchAll(/<li data-scene=""/g)].length,
+      column: [...out.matchAll(/<div data-scene=""/g)].length,
+    };
   };
 
   it("show with the message they follow: folded away with it, back when the folded turns are shown or unfold", () => {
     chatStore.setState({
       messages,
-      scenes: [item("early", "a1"), item("late", "a2")],
+      scenes: [item("early", "a1", "r1"), item("late", "a2", "r2")],
       memory: { ...NO_MEMORY, horizon: 2 },
     });
-    expect(pictures()).toBe(1);
+    expect(pictures()).toEqual({ below: 1, column: 0 });
     chatStore.setState({ memory: { ...NO_MEMORY, horizon: 2, shown: true } });
-    expect(pictures()).toBe(2);
+    expect(pictures()).toEqual({ below: 2, column: 0 });
     chatStore.setState({ memory: NO_MEMORY });
-    expect(pictures()).toBe(2);
+    expect(pictures()).toEqual({ below: 2, column: 0 });
+  });
+
+  it("stand beside their own reply on desktop, while painted and once finished", () => {
+    chatStore.setState({
+      messages,
+      scenes: [
+        item("early", "a1", "r1", { status: "complete" }),
+        item("late", "a2", "r2", RUNNING),
+      ],
+      memory: NO_MEMORY,
+    });
+    expect(pictures()).toEqual({ below: 0, column: 2 });
+    // The earlier reply keeps its picture in a column of its own.
+    expect(thread()).toContain('data-pictures=""');
+  });
+
+  describe("where they go", () => {
+    const complete: SceneRun = { status: "complete" };
+    const stopped: SceneRun = { status: "stopped" };
+    const place = (
+      items: SceneItem[],
+      options: Partial<Parameters<typeof placeScenes>[1]> = {},
+    ) => {
+      const { column, below } = placeScenes(items, {
+        shown: "r1",
+        column: true,
+        portrait: true,
+        ...options,
+      });
+      return {
+        arts: column?.arts.map((one) => one.id),
+        trying: column?.trying?.id,
+        below: below.map((one) => one.id),
+      };
+    };
+    const one = item("one", "a1", "r1", complete);
+    const two = item("two", "a1", "r1", complete);
+
+    it("the column holds every finished picture of the shown reply, and a newer try", () => {
+      expect(place([one, two])).toEqual({ arts: ["one", "two"], trying: undefined, below: [] });
+      expect(place([one, item("new", "a1", "r1", RUNNING)])).toEqual({
+        arts: ["one"],
+        trying: "new",
+        below: [],
+      });
+    });
+
+    it("another alternate's wait for it, but one still painted keeps its row and Stop", () => {
+      const other = item("other", "a1", "r0", complete);
+      expect(place([other, one])).toEqual({ arts: ["one"], trying: undefined, below: [] });
+      expect(place([item("busy", "a1", "r0", RUNNING), one])).toEqual({
+        arts: ["one"],
+        trying: undefined,
+        below: ["busy"],
+      });
+    });
+
+    it("no empty frame is left: without a portrait or a picture, a failed try speaks after the turn", () => {
+      const failed = item("failed", "a1", "r1", { status: "failed", code: "comfyui" });
+      expect(place([failed], { portrait: false })).toEqual({
+        arts: undefined,
+        trying: undefined,
+        below: ["failed"],
+      });
+      expect(place([failed])).toMatchObject({ arts: [], trying: "failed", below: [] });
+      expect(place([item("on", "a1", "r1", RUNNING)], { portrait: false })).toMatchObject({
+        arts: [],
+        trying: "on",
+      });
+    });
+
+    it("they follow the turn off the desktop, and always after a line of the owner's", () => {
+      expect(place([one], { column: false }).below).toEqual(["one"]);
+      expect(place([item("line", "u1", null, stopped)], { shown: null }).below).toEqual(["line"]);
+    });
   });
 });

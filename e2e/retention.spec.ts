@@ -7,6 +7,7 @@ import {
   chooseModel,
   clearChat,
   expectUpstreamAborted,
+  headerAction,
   lastReply,
   moreAction,
   openChat,
@@ -173,7 +174,7 @@ matrixRow("cnote", async ({ context, page }) => {
   ]);
   const draft = canary("cnote");
   await composer(page).fill(draft);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const inspector = page.getByRole("dialog", { name: "Prompt" });
   await expect(inspector).toContainText("Character's Note");
   await page.keyboard.press("Escape");
@@ -186,7 +187,7 @@ matrixRow("prompt", async ({ page }) => {
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   const draft = canary("prompt");
   await composer(page).fill(draft);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const inspector = page.getByRole("dialog", { name: "Prompt" });
   await expect(inspector).toContainText("Sent to mock-fast");
   await inspector.getByRole("button", { name: /Chat history/ }).click();
@@ -232,7 +233,7 @@ matrixRow("lore", async ({ context, page }) => {
   const prompt = JSON.stringify(record?.messages);
   expect(prompt).toContain("Lore that a canary brings in.");
   expect(prompt).toContain("Library lore that a canary brings in.");
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const lore = page.getByRole("dialog", { name: "Prompt" }).getByRole("region", {
     name: "Lorebook",
   });
@@ -283,7 +284,7 @@ matrixRow("timed", async ({ context, page }) => {
   };
   /** Checks the inspector's lorebook section for the last request. */
   const inspect = async (check: (section: Locator) => Promise<void>) => {
-    await page.getByRole("button", { name: "Prompt", exact: true }).click();
+    await headerAction(page, "Prompt");
     await check(
       page.getByRole("dialog", { name: "Prompt" }).getByRole("region", { name: "Lorebook" }),
     );
@@ -454,7 +455,7 @@ matrixRow("event", async ({ context, page }) => {
     const [record] = await upstreamRecords(draft);
     expect(record?.messages.map((message) => message.content)).toContain(expanded(draft));
     // The inspector shows the event the last request carried, expanded.
-    await page.getByRole("button", { name: "Prompt", exact: true }).click();
+    await headerAction(page, "Prompt");
     const inspector = page.getByRole("dialog", { name: "Prompt" });
     await expect(inspector).toContainText("Sent to mock-fast");
     await inspector.getByRole("button", { name: /Chat history/ }).click();

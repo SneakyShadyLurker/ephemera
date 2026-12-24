@@ -39,14 +39,14 @@ import { applyAtmosphere, useAtmosphere } from "../portraits/atmosphere.ts";
 import { useSetting } from "../settings/settings.ts";
 import { SignInDock } from "../signin/SignInSlots.tsx";
 import { CastHeaderControl, CastSurface } from "./Cast.tsx";
-import { ClearChat, useClearChatDialog } from "./ClearChat.tsx";
+import { useClearChatDialog } from "./ClearChat.tsx";
 import { Composer } from "./Composer.tsx";
 import { useChatCharacter } from "./character.ts";
 import { EventsSheet } from "./EventsSheet.tsx";
 import { SCRIPT_FRAME } from "./frame.ts";
 import { useGreetings } from "./greetings.ts";
 import { MemoryMark } from "./MemoryMark.tsx";
-import { METER_ID, MeterFigures, PromptButton, useMeterFigures, Waterline } from "./Meter.tsx";
+import { METER_ID, MeterFigures, useMeterFigures, Waterline } from "./Meter.tsx";
 import { ModelNotice } from "./ModelNotice.tsx";
 import { loadInspector, openInspector } from "./open-inspector.ts";
 import { HeaderPortrait } from "./Presence.tsx";
@@ -183,8 +183,7 @@ function ChatHeader({
               empty={empty}
               chosen={chosen}
               trigger={menuButton}
-              onEvents={() => openEvents()}
-              onNewEvent={() => openEvents(true)}
+              events={openEvents}
             />
             <Tooltip label="Session" shortcut="Ctrl ." side="bottom">
               <Button
@@ -213,11 +212,7 @@ function ChatHeader({
               aria-haspopup="dialog"
               onClick={() => openEvents()}
             />
-            <ClearChat
-              composer={composer}
-              trigger={<HeaderAction label="Clear chat" icon={ClearIcon} disabled={empty} />}
-            />
-            <PromptButton />
+            <ChatMenu composer={composer} empty={empty} chosen={chosen} trigger={menuButton} />
             {/* Labelled from tablet up; the tooltip still teaches its shortcut. */}
             <Tooltip label="Session" shortcut="Ctrl ." side="bottom">
               <HeaderAction
@@ -243,24 +238,25 @@ function ChatHeader({
 }
 
 /**
- * The phone header keeps Cast, Memory and Session in reach. In narrow
- * character chats only Cast keeps its word so every action fits.
+ * What a chat needs now and then waits here, so the header keeps the story's
+ * name and the actions of play: the prompt and Clear, and on phones Events.
+ * In narrow character chats only Cast keeps its word so every action fits.
  */
 function ChatMenu({
   composer,
   empty,
   chosen,
   trigger,
-  onEvents,
-  onNewEvent,
+  events,
 }: {
   composer: RefObject<HTMLTextAreaElement | null>;
   empty: boolean;
   chosen: boolean;
   trigger: RefObject<HTMLButtonElement | null>;
-  onEvents: () => void;
-  onNewEvent: () => void;
+  /** Opens Events, at a new one with `create`; absent where Events has a button of its own. */
+  events?: (create: boolean) => void;
 }) {
+  const phone = useFormFactor() === "phone";
   const figures = useMeterFigures();
   const clear = useClearChatDialog({ composer, returnTo: trigger });
   return (
@@ -271,22 +267,33 @@ function ChatMenu({
           render={
             <Button
               ref={trigger}
-              className={cn("gap-1 px-2 touch:px-2", chosen && "@max-[30rem]/chat:w-11")}
+              className={cn(
+                phone && "gap-1 px-2 touch:px-2",
+                phone && chosen && "@max-[30rem]/chat:w-11",
+              )}
             />
           }
         >
-          {chosen && <MoreIcon className="@min-[30rem]/chat:hidden" />}
-          <span className={chosen ? "@max-[30rem]/chat:hidden" : undefined}>More</span>
+          {phone ? (
+            chosen && <MoreIcon className="@min-[30rem]/chat:hidden" />
+          ) : (
+            <MoreIcon size={16} />
+          )}
+          <span className={phone && chosen ? "@max-[30rem]/chat:hidden" : undefined}>More</span>
         </MenuTrigger>
         <MenuContent label="Chat actions">
-          <MenuItem aria-haspopup="dialog" onClick={onEvents}>
-            <EventsIcon size={16} />
-            Events
-          </MenuItem>
-          <MenuItem aria-haspopup="dialog" onClick={onNewEvent}>
-            <PlusIcon size={16} />
-            New event
-          </MenuItem>
+          {events && (
+            <>
+              <MenuItem aria-haspopup="dialog" onClick={() => events(false)}>
+                <EventsIcon size={16} />
+                Events
+              </MenuItem>
+              <MenuItem aria-haspopup="dialog" onClick={() => events(true)}>
+                <PlusIcon size={16} />
+                New event
+              </MenuItem>
+            </>
+          )}
           <MenuItem
             aria-describedby={figures === null ? undefined : METER_ID}
             onClick={() => void openInspector()}

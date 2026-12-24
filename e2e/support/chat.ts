@@ -208,6 +208,27 @@ export async function headerAction(page: Page, name: "Clear chat" | "Prompt" | "
   await page.getByRole("button", { name, exact: true }).click();
 }
 
+/** Whether the chat menu's Clear can be used now; the menu is closed again. */
+export async function expectClearable(page: Page, clearable: boolean) {
+  await chatMenuButton(page).click();
+  const item = page.getByRole("menu", { name: "Chat actions" }).getByRole("menuitem", {
+    name: "Clear chat",
+    exact: true,
+  });
+  if (clearable) await expect(item).toBeEnabled();
+  else await expect(item).toBeDisabled();
+  // Escape goes where focus is, so it waits for focus to land in the menu.
+  await expect
+    .poll(() =>
+      page
+        .getByRole("menu", { name: "Chat actions" })
+        .evaluate((menu) => menu.contains(document.activeElement)),
+    )
+    .toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(item).toHaveCount(0);
+}
+
 /** Clear through its confirmation dialog, never remembering the ending. */
 export async function clearChat(page: Page, confirm = true) {
   await headerAction(page, "Clear chat");

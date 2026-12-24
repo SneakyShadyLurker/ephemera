@@ -5,6 +5,7 @@ import { KEEPER_WOMAN_GIVEN, keeperWoman, SHEET_WOMAN } from "./support/cast-fix
 import {
   chooseCharacter,
   clearChat,
+  headerAction,
   lastReply,
   openChat,
   send,
@@ -86,7 +87,7 @@ matrixRow("cast", async (row) => {
   const next = `Onward ${crypto.randomUUID()}`;
   await exchange(page, next);
   expect(castBlock(await chatRecord(next))).toContain(woman);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const inspector = page.getByRole("dialog", { name: "Prompt" });
   await expect(inspector.getByText("Cast", { exact: true })).toBeVisible();
   await expect(inspector).toContainText(woman);

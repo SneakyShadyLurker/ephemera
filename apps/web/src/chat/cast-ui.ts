@@ -246,6 +246,13 @@ const firstAnswerAwaited = (state: ChatState): boolean =>
   discoveredRegister(state).entries.length === 0;
 
 /**
+ * Whether the keeper has answered in this chat. Until it has, where someone
+ * stands is the card's or the memory's word, so nobody is called away.
+ */
+export const castPlaced = (state: ChatState): boolean =>
+  Object.keys(state.cast.snapshots).length > 0;
+
+/**
  * The panel shows with at least one introduced woman, present or away,
  * and, with nobody in it yet, while the first sheet waits for a model, is
  * read, or could not be, while the keeper's first answer about the sheet's

@@ -54,6 +54,7 @@ import {
   type CastRemoval,
   type CastTextField,
   castFieldText,
+  castPlaced,
   closeCast,
   discoveredRegister,
   isAnchorField,
@@ -133,24 +134,61 @@ const stateLine = ({ state }: CastEntry): string => {
   return [state.mood, state.activity].filter((part) => part !== "").join(", ");
 };
 
-/** Present and away, in the register's order. */
-function split(entries: CastEntry[]) {
+/** Present and away, in the register's order; everyone together until the keeper has placed them. */
+function split(entries: CastEntry[], placed: boolean) {
+  if (!placed) return { present: entries, away: [] };
   return {
     present: entries.filter((entry) => entry.state.present),
     away: entries.filter((entry) => !entry.state.present),
   };
 }
 
-/** "and Ana Pires away" or "and 3 away"; in a narrow column, "1 away". */
-const awayText = (away: CastEntry[], narrow = false): string =>
-  narrow
-    ? `${formatCount(away.length)} away`
-    : away.length === 1
-      ? `and ${away[0]?.anchor.name} away`
-      : `and ${formatCount(away.length)} away`;
+/**
+ * "and Ana Pires away" or "and 3 away" after the people present; with nobody
+ * before it, "Ana Pires away". In a narrow column, "1 away".
+ */
+const awayText = (away: CastEntry[], follows: boolean, narrow = false): string => {
+  const who = !narrow && away.length === 1 ? away[0]?.anchor.name : formatCount(away.length);
+  return `${follows && !narrow ? "and " : ""}${who} away`;
+};
 
 /** At most this many present entries before "and 3 more". */
 const ROSTER = 5;
+
+/** The roster's height in rem with every state line at its two lines, as its classes set it. */
+const rosterHeight = (present: number, away: number): number =>
+  3.25 + present * 4.25 + (away > 0 ? 1.75 : 0);
+
+/** What the story's edges and the stuck nameplate take of its height, in rem. */
+const STORY_EDGES = 6;
+
+/**
+ * The room under the picture in the float's column while the whole of it is in
+ * view, in rem; all of it until it is measured. Read from the story's height
+ * and the frame's, never from the roster's own, so showing or leaving out the
+ * lines cannot change the answer.
+ */
+function useRosterRoom(roster: HTMLElement | null): number {
+  const [room, setRoom] = useState(Number.POSITIVE_INFINITY);
+  useLayoutEffect(() => {
+    // The column holds the frame and the roster.
+    const element = roster?.parentElement;
+    const story = element?.closest<HTMLElement>('[role="log"]');
+    if (!element || !story) return;
+    const measure = () => {
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const frame = element.querySelector(".portrait-frame")?.getBoundingClientRect().height ?? 0;
+      // To the quarter: a pixel's difference between two reads is no news.
+      setRoom(Math.floor(((story.clientHeight - frame) / rem - STORY_EDGES) * 4) / 4);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(story);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [roster]);
+  return room;
+}
 
 // ---------------------------------------------------------------------------
 // The changed signal.
@@ -579,7 +617,7 @@ const isRemoval = (item: CastEntry | CastRemoval): item is CastRemoval => "name"
 
 /**
  * The roster on the page. In the float: "Cast", at most five present
- * entries (with their state lines where the column has room), the rest and
+ * entries (with their state lines where the column and the page have room), the rest and
  * the away in disclosures, and the status line. On the phone's band: the
  * names wrapped over at most two lines, then "and 2 more" or "and 3 away".
  */
@@ -598,10 +636,13 @@ export function CastPanel({
   const change = useChat(latestChange);
   const removal = useCastRemoval();
   const narrow = useFormFactor() === "tablet";
+  const [roster, setRoster] = useState<HTMLElement | null>(null);
+  const room = useRosterRoom(roster);
   const mountedAt = useMountedAt();
+  const placed = useChat(castPlaced);
   if (!visible) return null;
   const listed = listedEntries(register);
-  const { present, away } = split(listed);
+  const { present, away } = split(listed, placed);
   // The open surface carries this operation's one light, including at the full roster.
   const passing = busy && !surfaceOpen;
   const entry = (item: CastEntry, line: boolean, row = false, stack = false) => (
@@ -639,7 +680,8 @@ export function CastPanel({
     );
   }
 
-  const line = !narrow;
+  // Names alone where their lines would push the portrait out of the visible story.
+  const line = !narrow && room >= rosterHeight(Math.min(present.length, ROSTER), away.length);
   const first = present.slice(0, ROSTER);
   const more = present.slice(ROSTER);
   const list = (items: (CastEntry | CastRemoval)[], label: string, enter: boolean) => (
@@ -663,7 +705,7 @@ export function CastPanel({
   );
   const shownFirst = withRemoval(first, removal, true);
   return (
-    <div data-cast="" className="mt-4 grid gap-1.5 font-story">
+    <div ref={setRoster} data-cast="" className="mt-4 grid gap-1.5 font-story">
       <Heading passing={passing} band={false} />
       {shownFirst.length > 0 && list(shownFirst, "Cast", true)}
       {more.length > 0 && (
@@ -672,7 +714,9 @@ export function CastPanel({
         </Disclosure>
       )}
       {away.length > 0 && (
-        <Disclosure summary={awayText(away, narrow)}>{list(away, "Away", false)}</Disclosure>
+        <Disclosure summary={awayText(away, present.length > 0, narrow)}>
+          {list(away, "Away", false)}
+        </Disclosure>
       )}
       {removal !== null && !removal.present && <RemovalLine removal={removal} />}
       <Status />
@@ -761,7 +805,7 @@ function StackRoster({
         ? `Show all ${formatCount(present.length + away.length)}`
         : `and ${formatCount(present.length - count + away.length)} more`
       : away.length > 0
-        ? awayText(away, true)
+        ? awayText(away, count > 0, true)
         : "";
   // Include every input to the fixed rows, as well as the clamped name rows.
   const probe = `${dimensions}|clamp:2|${present.map((item) => `${item.id}:${item.anchor.name}:${ageOf(item)}`).join()}|${away.map((item) => `${item.id}:${item.anchor.name}`).join()}|${tailOf(0)}|${tailOf(present.length)}|retry:${failed}:${unread}|undo:${removal?.entryId ?? ""}:${removal?.name ?? ""}|${text}`;
@@ -770,7 +814,8 @@ function StackRoster({
   const count = measuring ? present.length : fit.count;
   // During the pre-paint measurement, also lay out the possible tail action.
   const tail =
-    (!measuring && fit.namedAway ? awayText(away) : tailOf(count)) || (measuring ? tailOf(0) : "");
+    (!measuring && fit.namedAway ? awayText(away, count > 0) : tailOf(count)) ||
+    (measuring ? tailOf(0) : "");
   useLayoutEffect(() => {
     if (!measuring) return;
     const element = row.current;
@@ -835,7 +880,7 @@ function StackRoster({
         aria-hidden="true"
         className="pointer-events-none invisible absolute top-0 left-0 overflow-hidden whitespace-normal text-note"
       >
-        {awayText(away)}
+        {awayText(away, present.length > 0)}
       </span>
       {count > 0 && (
         <ul aria-label="Cast" className="grid gap-1">
@@ -988,7 +1033,7 @@ function BandRoster({
     hidden > 0
       ? `and ${formatCount(hidden + away.length)} more`
       : away.length > 0
-        ? awayText(away)
+        ? awayText(away, present.length > 0)
         : "";
   const items = withRemoval(present.slice(0, count), removal, true);
   return (
@@ -1223,7 +1268,8 @@ function RosterView({
   drawer: boolean;
 }) {
   const register = useChat(discoveredRegister);
-  const { present, away } = split(listedEntries(register));
+  const placed = useChat(castPlaced);
+  const { present, away } = split(listedEntries(register), placed);
   const row = (entry: CastEntry) => {
     const age = ageOf(entry);
     const line = stateLine(entry);

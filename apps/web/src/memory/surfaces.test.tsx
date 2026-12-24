@@ -52,7 +52,7 @@ vi.mock("../chat/character.ts", async (importActual) => ({
   usePersona: () => undefined,
   useChatPersona: () => undefined,
 }));
-vi.mock("../chat/Presence.tsx", () => ({ Presence: () => null }));
+vi.mock("../chat/Presence.tsx", () => ({ PictureColumn: () => null, Presence: () => null }));
 vi.mock("../rework/session.ts", () => ({ useReworkLocked: () => false }));
 /** A touch screen says why Remember now waits in a line of its own, where a pointer reads a tooltip. */
 const pointer = vi.hoisted(() => ({ coarse: false }));

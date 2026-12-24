@@ -59,7 +59,12 @@ import {
 } from "./messages.ts";
 import { preserveReplyTopology } from "./reply-topology.ts";
 import { PREVIEW_DEBOUNCE_MS } from "./request.ts";
-import { createSceneSlice, type SceneDeps, type SceneSliceState } from "./scene-slice.ts";
+import {
+  createSceneSlice,
+  type SceneDeps,
+  type SceneItem,
+  type SceneSliceState,
+} from "./scene-slice.ts";
 import { shownReply } from "./shown-reply.ts";
 import type { PartialReplyFinishReason, PreviewResult, ReplyUpdate } from "./transport.ts";
 import {
@@ -196,6 +201,8 @@ export type Deleted =
       reply: Reply;
       index: number;
       cast?: CastTaken;
+      /** Its finished pictures; Undo puts them back beside it. */
+      pictures: SceneItem[];
     };
 
 export type EditTarget = "text" | "reasoning";
@@ -835,7 +842,8 @@ export function createChatStore(
           generation:
             last?.role === "assistant" ? (generations.get(shownReply(last).id) ?? null) : null,
           turns: shownTurns(live(messages)),
-          anchorId: messages.at(-1)?.id,
+          anchorId: last?.id,
+          replyId: last?.role === "assistant" ? shownReply(last).id : null,
           people: castPeopleNotes(currentRegister(get())),
         };
       },
@@ -947,6 +955,7 @@ export function createChatStore(
       inFlight,
       cast,
       memory,
+      replaced: (replyId) => scene.takeReply(replyId),
       live,
       locked,
       patchMessage,
@@ -1240,9 +1249,17 @@ export function createChatStore(
           // The one before it shows, or the new first when the first went.
           shown: Math.max(0, index - 1),
         }));
+        const pictures = scene.takeReply(reply.id);
         const taken = cast.take([reply.id]);
         set((current) => ({
-          deleted: { kind: "alternate", messageId: message.id, reply, index, cast: taken },
+          deleted: {
+            kind: "alternate",
+            messageId: message.id,
+            reply,
+            index,
+            cast: taken,
+            pictures,
+          },
           editing: current.editing?.id === message.id ? null : current.editing,
         }));
         syncGreeting();
@@ -1329,6 +1346,7 @@ export function createChatStore(
             };
           });
           set({ deleted: null });
+          scene.restore(deleted.pictures);
           syncGreeting();
         }
         get().schedulePreview();

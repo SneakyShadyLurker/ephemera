@@ -1,6 +1,13 @@
 import type { Page } from "@playwright/test";
 import { importCards, jsonCard, uniqueName, v3 } from "./support/cards.ts";
-import { chooseCharacter, lastReply, openChat, send, upstreamRecords } from "./support/chat.ts";
+import {
+  chooseCharacter,
+  headerAction,
+  lastReply,
+  openChat,
+  send,
+  upstreamRecords,
+} from "./support/chat.ts";
 import {
   choose,
   createCharacterViaApi,
@@ -251,7 +258,7 @@ test("the inspector says which entries went in, on which words, and why others d
   expect(contents.join("\n")).not.toContain("Solm harbour");
   expect(contents.join("\n")).not.toContain("Bell lore.");
 
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   const section = page.getByRole("dialog", { name: "Prompt" }).getByRole("region", {
     name: "Lorebook",
   });
@@ -341,7 +348,7 @@ test("the inspector explains secondary, chained, in-chat and timed entries as th
   expect(sentOne[gull]?.role).toBe("system");
   expect(sentOne[gull + 1]?.content).toBe(first);
 
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await expect(section).toContainText(
     /Entries' text was read \d+ more times? for entries it brings in\./,
   );
@@ -368,7 +375,7 @@ test("the inspector explains secondary, chained, in-chat and timed entries as th
   // The next message keys nothing: the lantern stays in, the bell rests. The preview says so first.
   const second = `Quiet night ${canary("in")}`;
   await page.getByLabel("Message", { exact: true }).fill(second);
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await show("Preview");
   await expect(dialog).toContainText("Preview for mock-fast.");
   await expect(sent).toContainText("Before the character, stays in, 2 more messages");
@@ -384,7 +391,7 @@ test("the inspector explains secondary, chained, in-chat and timed entries as th
   expect(loreTwo).not.toContain("Bell lore.");
   expect(loreTwo).not.toContain("Gull omen lore.");
 
-  await page.getByRole("button", { name: "Prompt", exact: true }).click();
+  await headerAction(page, "Prompt");
   await show("Last sent");
   await expect(dialog).toContainText("Sent to mock-fast at");
   // Each row ends in its token count, which parallel tests' replies can recalibrate between the two.

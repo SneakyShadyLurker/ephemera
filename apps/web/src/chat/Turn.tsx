@@ -12,9 +12,10 @@ import { speakerName, useChatCharacter, usePersona } from "./character.ts";
 import { EditField } from "./EditField.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
 import { PhotoOffer } from "./PhotoOffer.tsx";
-import { Presence } from "./Presence.tsx";
+import { PictureColumn, Presence } from "./Presence.tsx";
 import { HiddenReasoning, Reasoning } from "./Reasoning.tsx";
 import { REFUSAL_NOTE, WINDOW_UNKNOWN } from "./refusal.ts";
+import { SceneButton, useScenePress } from "./Scene.tsx";
 import { SwipeFrame } from "./Swipe.tsx";
 import { chatStore, useChat } from "./session.ts";
 import { type AssistantMessage, type MessageStatus, type Reply, shownReply } from "./store.ts";
@@ -242,6 +243,7 @@ export function Turn({
         )}
       </div>
       {last && !editing && <PhotoOffer enter={enter} className="flex justify-end pt-3" />}
+      {last && !editing && !locked && <LineActions />}
       {!phone && actions}
     </li>
   ) : (
@@ -256,6 +258,17 @@ export function Turn({
       presence={presence}
       phone={phone}
     />
+  );
+}
+
+/** Under the owner's newest line while no reply follows it: a picture can still be asked for. */
+function LineActions() {
+  const generating = useChat((state) => state.generating);
+  if (generating) return null;
+  return (
+    <div className="flex justify-end pt-1 font-sans empty:hidden">
+      <SceneButton className="px-2 text-note" />
+    </div>
   );
 }
 
@@ -380,6 +393,7 @@ function ReplyTurn({
   const character = chosen?.name ?? "Model";
   // One light for the reply: the portrait's rim where the float shows one (Presence), else the hairline.
   const rim = !phone && chosen?.portrait != null;
+  const pictures = useScenePress().offered;
   const showHidden = useSetting((settings) => settings.showHiddenReasoning);
   const reply = shownReply(message);
   const streaming = reply.status === "streaming";
@@ -410,13 +424,21 @@ function ReplyTurn({
         actions={phone ? actions : undefined}
       />
       {/* Under the nameplate, so it sticks clear of the portrait; the reply's text wraps around it. */}
-      {presence && <Presence placement={phone ? "band" : "float"} inReply streaming={streaming} />}
+      {presence ? (
+        <Presence
+          placement={phone ? "band" : "float"}
+          anchorId={message.id}
+          streaming={streaming}
+        />
+      ) : (
+        <PictureColumn anchorId={message.id} />
+      )}
       {/*
        * The prose never runs past the story measure. Beside the portrait, once the story is
        * wider than that measure, it keeps a column of its own instead of running on under the
        * portrait at the story's full width.
        */}
-      <div className="prose-turn min-w-0 max-w-story text-story-phone tablet:text-story @story-column/story:[[data-presence]~&]:flow-root">
+      <div className="prose-turn min-w-0 max-w-story text-story-phone tablet:text-story @story-column/story:[:is([data-presence],[data-pictures])~&]:flow-root">
         {editing ? (
           <EditField id={message.id} label={`Edit ${character}'s ${kind}`} story />
         ) : (
@@ -446,7 +468,7 @@ function ReplyTurn({
             {last &&
               !locked &&
               reply.status !== "waiting" &&
-              (!message.greeting || message.replies.length > 1) && (
+              (!message.greeting || message.replies.length > 1 || pictures) && (
                 // Below the prose end: the portrait and cast never push this row away.
                 <div
                   data-reply-actions={streaming ? undefined : ""}

@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { DEFAULT_AUTHORS_NOTE, defaultPromptPreset } from "../packages/core/src/preset/prompt.ts";
 import { uniqueName } from "./support/cards.ts";
 import {
+  chatMenuButton,
   chooseCharacter,
   chooseModel,
   clearChat,
@@ -76,7 +77,7 @@ test("the inspector shows exactly the prompt the model received, labelled by sou
 
   await page.keyboard.press("Escape");
   await expect(inspector(page)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Prompt", exact: true })).toBeFocused();
+  await expect(chatMenuButton(page)).toBeFocused();
 });
 
 test("the preview is labelled, includes the draft and follows its edits", async ({ page }) => {
