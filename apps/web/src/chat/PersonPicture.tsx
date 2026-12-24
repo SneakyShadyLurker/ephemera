@@ -1,0 +1,105 @@
+import { type CastEntry, castPersonNotes, savedCardKind } from "@ephemera/core";
+import { SceneIcon } from "@/components/icons";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
+import { ArtCanvas } from "../creator/ArtCanvas.tsx";
+import { useChatCharacter } from "./character.ts";
+import { Picture, SceneStatus, useScene, useScenePress } from "./Scene.tsx";
+import { useSceneBitmap } from "./scene-bitmap.ts";
+import { chatStore, useChat } from "./session.ts";
+import type { ChatState } from "./store.ts";
+
+/*
+ * Faces for the people of the cast: a portrait of someone, painted from what
+ * the player knows of them and nothing else (`castPersonNotes`). It lives in
+ * tab memory with the chat's other pictures and shows in their record, small
+ * beside their name in the roster, and at the end of the album.
+ */
+
+/** Their portrait, and the newest try at one still without it. */
+const portraitOf = (state: ChatState, entryId: string) => {
+  const own = state.scenes.filter((item) => item.request.person?.entryId === entryId);
+  return {
+    art: own.findLast((item) => item.png !== undefined)?.id ?? null,
+    trying: own.findLast((item) => item.png === undefined)?.id ?? null,
+  };
+};
+
+/** In someone's record: their portrait, the way to one, or how it is coming along. */
+export function PersonPicture({ entry }: { entry: CastEntry }) {
+  const { offered, disabled, describedBy } = useScenePress();
+  const art = useChat((state) => portraitOf(state, entry.id).art);
+  const trying = useChat((state) => portraitOf(state, entry.id).trying);
+  const character = useChatCharacter();
+  const { name } = entry.anchor;
+  // The card's own character has the card's portrait.
+  const pictured =
+    entry.role === "principal" &&
+    character?.portrait != null &&
+    savedCardKind(character.tags) === "subject";
+  const notes = castPersonNotes(entry);
+  if (pictured || (art === null && trying === null && (!offered || notes === ""))) return null;
+  const press = (
+    <Button
+      variant={art === null ? "outline" : "quiet"}
+      aria-describedby={describedBy}
+      disabled={disabled || !offered || notes === ""}
+      focusableWhenDisabled
+      onClick={() => chatStore.getState().picturePerson({ entryId: entry.id, name, notes })}
+      className="max-w-full"
+    >
+      <SceneIcon size={16} />
+      <span className="truncate">{art === null ? `Picture ${name}` : "Picture again"}</span>
+    </Button>
+  );
+  return (
+    <div data-person-picture="" className="grid gap-2 pb-4">
+      {art !== null && (
+        <div className="flex items-end gap-3">
+          <PersonArt id={art} />
+          <div className="-ml-2 grid justify-items-start">
+            {trying === null && press}
+            <Button variant="quiet" onClick={() => chatStore.getState().hideScene(art)}>
+              Remove picture
+            </Button>
+          </div>
+        </div>
+      )}
+      {trying === null ? art === null && <div>{press}</div> : <PersonTry id={trying} />}
+    </div>
+  );
+}
+
+function PersonArt({ id }: { id: string }) {
+  const scene = useScene(id, true);
+  return scene === null ? null : (
+    <div className="relative isolate aspect-[2/3] w-28 rounded-lg bg-surface-hover">
+      <Picture scene={scene} className="rounded-lg" />
+    </div>
+  );
+}
+
+function PersonTry({ id }: { id: string }) {
+  const scene = useScene(id, false);
+  return scene === null ? null : (
+    <SceneStatus scene={scene} className="rounded-md bg-surface-hover px-3 py-1" />
+  );
+}
+
+/** Beside a name in the roster: their face, once they have a portrait. */
+export function PersonFace({ entryId, className }: { entryId: string; className?: string }) {
+  const png = useChat((state) => {
+    const { art } = portraitOf(state, entryId);
+    return art === null ? undefined : state.scenes.find((item) => item.id === art)?.png;
+  });
+  const decoded = useSceneBitmap(png, true);
+  if (decoded.status !== "ready") return null;
+  return (
+    <span
+      data-person-face=""
+      className={cn("inline-block overflow-hidden rounded-full align-bottom", className)}
+    >
+      <ArtCanvas bitmap={decoded.bitmap} className="fade-quick" />
+    </span>
+  );
+}

@@ -2,8 +2,8 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { type ReactNode, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { startViewTransitionSafe } from "@/app/view-transition.ts";
-import { CloseIcon } from "@/components/icons";
-import { buttonVariants } from "@/components/ui/button";
+import { CloseIcon, NextIcon, PreviousIcon } from "@/components/icons";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { LEAF_EDGE } from "./Portrait.tsx";
 
@@ -13,6 +13,128 @@ import { LEAF_EDGE } from "./Portrait.tsx";
  * which the portrait is the only named element.
  */
 const VIEWER_TRANSITION = "portrait-viewer";
+
+/** Where the viewer stands among several pictures, and the way to the one beside it. */
+export interface ViewerSteps {
+  /** From 0. */
+  at: number;
+  count: number;
+  onStep: (by: -1 | 1) => void;
+}
+
+/**
+ * The viewer itself: one picture in the middle of the screen over a veiled
+ * canvas, with Close, and with `steps` the way through several by its
+ * buttons or the arrow keys. `finalFocus` is where focus goes for a viewer
+ * no picture in its place opened.
+ */
+export function ViewerDialog({
+  open,
+  onClose,
+  label,
+  closeLabel,
+  steps,
+  finalFocus,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  label: string;
+  closeLabel: string;
+  steps?: ViewerSteps | undefined;
+  finalFocus?: DialogPrimitive.Popup.Props["finalFocus"];
+  children: ReactNode;
+}) {
+  const several = steps !== undefined && steps.count > 1 ? steps : undefined;
+  const step = (by: -1 | 1) => {
+    if (several === undefined) return;
+    const next = several.at + by;
+    if (next >= 0 && next < several.count) several.onStep(by);
+  };
+  return (
+    <DialogPrimitive.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Backdrop className="fixed inset-0 z-(--z-overlay) bg-[color-mix(in_oklab,var(--canvas)_76%,transparent)] backdrop-blur-md transition-opacity duration-(--duration-arrive) ease-fade data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        {/* Clicks pass through the popup's empty space to the backdrop, which closes the viewer. */}
+        <DialogPrimitive.Popup
+          render={(props, state) => <div {...props} inert={!state.open} />}
+          data-portrait-viewer=""
+          finalFocus={finalFocus}
+          onKeyDown={(event) => {
+            const by = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+            if (by === 0 || several === undefined) return;
+            event.preventDefault();
+            step(by);
+          }}
+          className="pointer-events-none fixed inset-0 z-(--z-overlay) grid place-items-center pt-[calc(1rem+env(safe-area-inset-top))] pr-[calc(1rem+env(safe-area-inset-right))] pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] outline-none tablet:pt-[calc(2.5rem+env(safe-area-inset-top))] tablet:pr-[calc(2.5rem+env(safe-area-inset-right))] tablet:pb-[calc(2.5rem+env(safe-area-inset-bottom))] tablet:pl-[calc(2.5rem+env(safe-area-inset-left))]"
+        >
+          <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
+          {open && (
+            <>
+              <div
+                data-portrait-travel=""
+                style={{ viewTransitionName: VIEWER_TRANSITION }}
+                className={cn(
+                  "pointer-events-auto relative isolate aspect-[2/3] w-[min(100%,calc((100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))] overflow-hidden rounded-xl bg-surface-hover shadow-overlay tablet:w-[min(100%,calc((100dvh-5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))]",
+                  LEAF_EDGE,
+                )}
+              >
+                {children}
+              </div>
+              {several !== undefined && (
+                <div className="pointer-events-auto fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 rounded-full border border-rush bg-surface p-1 shadow-overlay">
+                  <Button
+                    size="icon"
+                    aria-label="Previous picture"
+                    disabled={several.at === 0}
+                    focusableWhenDisabled
+                    onClick={() => step(-1)}
+                    className="rounded-full"
+                  >
+                    <PreviousIcon size={20} />
+                  </Button>
+                  <p className="flex min-w-0 gap-2 text-ink text-note">
+                    <span className="truncate">{label}</span>
+                    <span className="shrink-0 text-reed tabular-nums">
+                      {several.at + 1} / {several.count}
+                    </span>
+                  </p>
+                  <Button
+                    size="icon"
+                    aria-label="Next picture"
+                    disabled={several.at === several.count - 1}
+                    focusableWhenDisabled
+                    onClick={() => step(1)}
+                    className="rounded-full"
+                  >
+                    <NextIcon size={20} />
+                  </Button>
+                  <span role="status" className="sr-only">
+                    {`${label}, ${several.at + 1} of ${several.count}`}
+                  </span>
+                </div>
+              )}
+              <DialogPrimitive.Close
+                aria-label={closeLabel}
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "icon" }),
+                  "pointer-events-auto fixed top-[calc(1rem+env(safe-area-inset-top))] right-[calc(1rem+env(safe-area-inset-right))] rounded-full bg-surface shadow-overlay transition-[opacity,scale,background-color] delay-(--duration-quick) duration-[var(--duration-arrive),var(--duration-arrive),var(--duration-tint-arrive)] ease-spring starting:scale-90 starting:opacity-0 motion-reduce:delay-0 motion-reduce:starting:scale-100",
+                )}
+              >
+                <CloseIcon size={20} />
+              </DialogPrimitive.Close>
+            </>
+          )}
+        </DialogPrimitive.Popup>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
 
 /**
  * A portrait that opens larger on request: the art grows out of its place
@@ -24,6 +146,9 @@ export function PortraitViewer({
   label,
   closeLabel = "Close the portrait",
   art,
+  viewed = label,
+  steps,
+  onOpen,
   children,
   disabled = false,
   className,
@@ -34,6 +159,11 @@ export function PortraitViewer({
   closeLabel?: string;
   /** The art at full size, drawn while the viewer is open. */
   art: ReactNode;
+  /** Names the art the viewer shows, where it can step to another. */
+  viewed?: string;
+  steps?: ViewerSteps | undefined;
+  /** Hears the press before the viewer opens. */
+  onOpen?: () => void;
   /** The art in its place. */
   children: ReactNode;
   /** No art to open yet; an open viewer stays open, so new art can replace the old in it. */
@@ -94,7 +224,10 @@ export function PortraitViewer({
         aria-haspopup="dialog"
         data-portrait-travel=""
         disabled={disabled}
-        onClick={() => morph(true)}
+        onClick={() => {
+          onOpen?.();
+          morph(true);
+        }}
         className={cn(
           "block cursor-zoom-in rounded-lg outline-offset-4 transition-[filter] duration-(--duration-tint-quick) ease-fade enabled:hover:brightness-[1.04] disabled:cursor-default",
           open && "invisible",
@@ -103,47 +236,15 @@ export function PortraitViewer({
       >
         {children}
       </button>
-      <DialogPrimitive.Root
+      <ViewerDialog
         open={open}
-        onOpenChange={(next) => {
-          if (!next) morph(false);
-        }}
+        onClose={() => morph(false)}
+        label={viewed}
+        closeLabel={closeLabel}
+        steps={steps}
       >
-        <DialogPrimitive.Portal>
-          <DialogPrimitive.Backdrop className="fixed inset-0 z-(--z-overlay) bg-[color-mix(in_oklab,var(--canvas)_76%,transparent)] backdrop-blur-md transition-opacity duration-(--duration-arrive) ease-fade data-ending-style:opacity-0 data-starting-style:opacity-0" />
-          {/* Clicks pass through the popup's empty space to the backdrop, which closes the viewer. */}
-          <DialogPrimitive.Popup
-            render={(props, state) => <div {...props} inert={!state.open} />}
-            data-portrait-viewer=""
-            className="pointer-events-none fixed inset-0 z-(--z-overlay) grid place-items-center pt-[calc(1rem+env(safe-area-inset-top))] pr-[calc(1rem+env(safe-area-inset-right))] pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] outline-none tablet:pt-[calc(2.5rem+env(safe-area-inset-top))] tablet:pr-[calc(2.5rem+env(safe-area-inset-right))] tablet:pb-[calc(2.5rem+env(safe-area-inset-bottom))] tablet:pl-[calc(2.5rem+env(safe-area-inset-left))]"
-          >
-            <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
-            {open && (
-              <>
-                <div
-                  data-portrait-travel=""
-                  style={{ viewTransitionName: VIEWER_TRANSITION }}
-                  className={cn(
-                    "pointer-events-auto relative isolate aspect-[2/3] w-[min(100%,calc((100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))] overflow-hidden rounded-xl bg-surface-hover shadow-overlay tablet:w-[min(100%,calc((100dvh-5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))]",
-                    LEAF_EDGE,
-                  )}
-                >
-                  {art}
-                </div>
-                <DialogPrimitive.Close
-                  aria-label={closeLabel}
-                  className={cn(
-                    buttonVariants({ variant: "outline", size: "icon" }),
-                    "pointer-events-auto fixed top-[calc(1rem+env(safe-area-inset-top))] right-[calc(1rem+env(safe-area-inset-right))] rounded-full bg-surface shadow-overlay transition-[opacity,scale,background-color] delay-(--duration-quick) duration-[var(--duration-arrive),var(--duration-arrive),var(--duration-tint-arrive)] ease-spring starting:scale-90 starting:opacity-0 motion-reduce:delay-0 motion-reduce:starting:scale-100",
-                  )}
-                >
-                  <CloseIcon size={20} />
-                </DialogPrimitive.Close>
-              </>
-            )}
-          </DialogPrimitive.Popup>
-        </DialogPrimitive.Portal>
-      </DialogPrimitive.Root>
+        {art}
+      </ViewerDialog>
     </>
   );
 }

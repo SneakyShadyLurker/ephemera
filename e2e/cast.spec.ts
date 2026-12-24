@@ -6,6 +6,7 @@ import {
   castUpdateResponseSchema,
 } from "../packages/core/src/cast/api.ts";
 import { castFieldLimit } from "../packages/core/src/cast/limits.ts";
+import { PERSON_METAPROMPTS } from "../packages/core/src/creator/prompts.ts";
 import { PALETTES } from "../packages/core/src/palettes.ts";
 import { callAccountingSchema } from "../packages/core/src/usage.ts";
 import { openSheet, uniqueName } from "./support/cards.ts";
@@ -48,12 +49,14 @@ import {
   send,
   upstreamRecords,
 } from "./support/chat.ts";
+import { ART_TIMEOUT } from "./support/creator.ts";
 import { portraitPng } from "./support/creator-fixtures.ts";
 import {
   createCharacterViaApi,
   patchSettings,
   readSettings,
   saved,
+  seriousAxeViolations,
   setPortraitViaApi,
 } from "./support/entities.ts";
 import { expect, test } from "./support/test.ts";
@@ -2552,3 +2555,62 @@ test("the character sheet reads the cast now, marks it stale after a description
   // The model was asked; its answer still passes through the route above.
   await page.unrouteAll({ behavior: "wait" });
 });
+
+for (const factor of [
+  { name: "phone", width: 390, height: 844 },
+  { name: "desktop", width: 1440, height: 900 },
+]) {
+  test(`someone of the cast is pictured from her record, and her face joins the cast and the album (${factor.name})`, async ({
+    comfy,
+    page,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(factor);
+    const scope = await comfy({ mode: "private" });
+    await castChat(request);
+    await seeded(page);
+    const record = await openRecord(page, SEEDED);
+    const picture = record.getByRole("button", { name: `Picture ${SEEDED}`, exact: true });
+    const asked = page.waitForRequest("**/api/scene");
+    await picture.click();
+    const portrait = record.getByRole("img", { name: `Portrait of ${SEEDED}`, exact: true });
+    await expect(portrait).toBeVisible({ timeout: ART_TIMEOUT });
+    await expect(record.getByRole("button", { name: "Picture again", exact: true })).toBeEnabled();
+    expect(await seriousAxeViolations(page)).toEqual([]);
+
+    // Written from what the player knows of her: no line of the chat, no card, no portrait of anyone.
+    const { source: notes, focus } = (await asked).postDataJSON() as {
+      source: string;
+      focus: string;
+    };
+    expect(focus).toBe("person");
+    const call = (await upstreamRecords("gender: female")).at(-1);
+    expect(call?.messages[0]?.content).toBe(PERSON_METAPROMPTS.h3);
+    expect(call?.messages.at(-1)?.content).toBe(notes);
+    expect(notes).toContain(`outfit: ${KEEPER_WOMAN_OUTFIT}`);
+    expect(notes).not.toContain(SEEDED);
+    expect(notes).not.toContain("lamp room");
+    expect(call?.image).toBe(false);
+    expect((await scope.state()).uploads).toBe(0);
+
+    // It is hers, not the story's; her name carries it in the roster beside the story.
+    await expect(page.locator("[role=log] [data-scene]")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(record).toHaveCount(0);
+    if (factor.name === "desktop") {
+      await expect(castEntry(page, SEEDED).locator("[data-person-face] canvas")).toHaveCount(1);
+    }
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: /^Pictures/ }).click();
+    const viewer = page.getByRole("dialog", { name: `Portrait of ${SEEDED}` });
+    await expect(viewer.getByRole("img")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+
+    await openRecord(page, SEEDED);
+    await record.getByRole("button", { name: "Remove picture", exact: true }).click();
+    await expect(portrait).toHaveCount(0);
+    await expect(picture).toBeVisible();
+  });
+}

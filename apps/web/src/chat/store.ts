@@ -39,6 +39,7 @@ import {
   createCastSlice,
   currentRegister,
   EMPTY_CAST,
+  registerAt,
 } from "./cast-slice.ts";
 import { createGenerationSlice } from "./generation-slice.ts";
 import { createMemorySlice } from "./memory-slice.ts";
@@ -860,17 +861,23 @@ export function createChatStore(
     const scene = createSceneSlice(set, get, deps.scene, {
       castEnabled: () => get().cast.frequency !== "off",
       chosen: () => selection(),
-      moment: () => {
-        const { messages } = get();
+      moment: (upTo) => {
+        const all = get().messages;
+        const end = upTo === undefined ? -1 : all.findIndex((message) => message.id === upTo);
+        const messages = end === -1 ? all : all.slice(0, end + 1);
+        // A turn folded into a memory still has its story around it on the page.
+        const told = end !== -1 && end < get().memory.horizon ? messages : live(messages);
         // The newest turn a picture is written from: a failed or blank reply after it is no part of it.
-        const last = live(messages).findLast((message) => shownTurns([message]).length > 0);
+        const last = told.findLast((message) => shownTurns([message]).length > 0);
         return {
           generation:
             last?.role === "assistant" ? (generations.get(shownReply(last).id) ?? null) : null,
-          turns: shownTurns(live(messages)),
+          turns: shownTurns(told),
           anchorId: last?.id,
           replyId: last?.role === "assistant" ? shownReply(last).id : null,
-          people: castPeopleNotes(currentRegister(get())),
+          people: castPeopleNotes(
+            messages === all ? currentRegister(get()) : registerAt(get(), messages.length),
+          ),
         };
       },
       generating: () => get().generating,
@@ -1252,7 +1259,7 @@ export function createChatStore(
         const { eventsState } = get();
         const cut = sentMessages(messages.slice(get().memory.horizon, index)).length;
         const gone = new Set(removed.map((message) => message.id));
-        scene.drop((anchorId) => gone.has(anchorId));
+        scene.drop((anchorId) => anchorId !== null && gone.has(anchorId));
         const taken = cast.take(replyIdsOf(removed));
         set((state) => ({
           messages: messages.slice(0, index),

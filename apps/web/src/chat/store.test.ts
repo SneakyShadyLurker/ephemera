@@ -5281,6 +5281,100 @@ describe("scenes", () => {
     expect(chat.store.getState().messages).toHaveLength(2);
   });
 
+  it("picture a passage of an earlier reply from the story up to it, and stand with that reply", async () => {
+    const chat = sceneChat();
+    await chat.exchange("We walk to the lake.", "Ava kneels by the water. A heron lifts off.");
+    await chat.exchange("And then?", "She runs back to the road.");
+    const earlier = chat.store.getState().messages[1];
+    if (earlier?.role !== "assistant") throw new Error("no reply");
+    chat.store
+      .getState()
+      .picturePassage({ messageId: earlier.id, text: "  Ava kneels by the water. " });
+    await tick();
+    const { request } = chat.calls[0] ?? {};
+    expect(request).toMatchObject({ kind: "subject", focus: "passage" });
+    expect(request).not.toHaveProperty("photo");
+    expect(request?.source).toContain("Ash: We walk to the lake.");
+    expect(request?.source).not.toContain("She runs back to the road.");
+    expect(request?.source.endsWith("<passage>\nAva kneels by the water.\n</passage>")).toBe(true);
+    expect(chat.item()).toMatchObject({ anchorId: earlier.id, replyId: earlier.replies[0]?.id });
+    // The next moment is asked for beside it, from the whole story, and says nothing of a passage.
+    chat.calls[0]?.send(image());
+    chat.calls[0]?.send(done);
+    await tick();
+    await chat.press();
+    expect(chat.calls[1]?.request).not.toHaveProperty("focus");
+    expect(chat.calls[1]?.request.source).toContain("She runs back to the road.");
+    expect(chat.store.getState().scenes).toHaveLength(2);
+  });
+
+  it("portray someone of the cast from their notes alone, one at a time, outside the story", async () => {
+    const chat = sceneChat();
+    await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
+    const nell = {
+      entryId: "11111111-1111-4111-8111-111111111111",
+      name: "Nell",
+      notes: "hair: copper",
+    };
+    const cole = {
+      entryId: "22222222-2222-4222-8222-222222222222",
+      name: "Cole",
+      notes: "hair: grey",
+    };
+    const portray = async (person: typeof nell) => {
+      chat.store.getState().picturePerson(person);
+      await tick();
+    };
+    const finish = async (at: number) => {
+      chat.calls[at]?.send(image());
+      chat.calls[at]?.send(done);
+      await tick();
+    };
+    await portray(nell);
+    expect(chat.calls[0]?.request).toMatchObject({
+      focus: "person",
+      kind: "subject",
+      source: "hair: copper",
+    });
+    // Neither the card nor a line of the chat goes with it.
+    expect(chat.subjects).toEqual([]);
+    expect(JSON.stringify(chat.calls[0]?.request)).not.toMatch(/lake|water|copper hair/);
+    await finish(0);
+    await portray(cole);
+    await finish(1);
+    const people = () =>
+      chat.store.getState().scenes.map((item) => [item.request.person?.name, item.anchorId]);
+    expect(people()).toEqual([
+      ["Nell", null],
+      ["Cole", null],
+    ]);
+
+    // A new portrait takes the old one's place only once it is there.
+    const first = chat.store.getState().scenes[0]?.id;
+    await portray(nell);
+    expect(chat.store.getState().scenes.map((item) => item.id)).toContain(first);
+    await finish(2);
+    expect(people()).toEqual([
+      ["Cole", null],
+      ["Nell", null],
+    ]);
+
+    // Deleting from the story leaves them; Clear takes them with the chat.
+    const last = chat.store.getState().messages.at(-1);
+    chat.store.getState().remove(last?.id ?? "");
+    expect(people()).toHaveLength(2);
+    chat.store.getState().clear();
+    expect(people()).toEqual([]);
+  });
+
+  it("ask for no portrait of someone nothing is known of", async () => {
+    const chat = sceneChat();
+    await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
+    chat.store.getState().picturePerson({ entryId: "x", name: "Nell", notes: "" });
+    await tick();
+    expect(chat.store.getState().scenes).toEqual([]);
+  });
+
   it("take Settings' image prompt model over the chat's when one is set", async () => {
     const chat = sceneChat();
     await chat.exchange("We walk to the lake.", "Ava kneels by the water.");

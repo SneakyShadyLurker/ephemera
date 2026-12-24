@@ -27,6 +27,7 @@ import {
   InspectIcon,
   MoreIcon,
   PlusIcon,
+  SceneIcon,
   SessionIcon,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,7 @@ import { METER_ID, MeterFigures, useMeterFigures, Waterline } from "./Meter.tsx"
 import { ModelNotice } from "./ModelNotice.tsx";
 import { loadInspector, openInspector } from "./open-inspector.ts";
 import { HeaderPortrait } from "./Presence.tsx";
+import { Album, useAlbumCount } from "./SceneAlbum.tsx";
 import { SESSION_SHEET, SessionPanel } from "./SessionPanel.tsx";
 import { chatStore, useChat } from "./session.ts";
 import { useChatShortcuts } from "./shortcuts.ts";
@@ -239,7 +241,8 @@ function ChatHeader({
 
 /**
  * What a chat needs now and then waits here, so the header keeps the story's
- * name and the actions of play: the prompt and Clear, and on phones Events.
+ * name and the actions of play: the prompt, the pictures once there are any,
+ * and Clear, and on phones Events.
  * In narrow character chats only Cast keeps its word so every action fits.
  */
 function ChatMenu({
@@ -259,6 +262,8 @@ function ChatMenu({
   const phone = useFormFactor() === "phone";
   const figures = useMeterFigures();
   const clear = useClearChatDialog({ composer, returnTo: trigger });
+  const pictures = useAlbumCount();
+  const [album, setAlbum] = useState(false);
   return (
     <>
       <Menu>
@@ -306,6 +311,13 @@ function ChatMenu({
               </span>
             )}
           </MenuItem>
+          {pictures > 0 && (
+            <MenuItem aria-haspopup="dialog" onClick={() => setAlbum(true)}>
+              <SceneIcon size={16} />
+              <span className="flex-1">Pictures</span>
+              <span className="text-meta text-reed tabular-nums">{pictures}</span>
+            </MenuItem>
+          )}
           <MenuSeparator />
           <MenuItem danger disabled={empty} onClick={clear.request}>
             <ClearIcon size={16} />
@@ -314,6 +326,7 @@ function ChatMenu({
         </MenuContent>
       </Menu>
       {clear.dialog}
+      <Album open={album} onClose={() => setAlbum(false)} returnTo={trigger} />
     </>
   );
 }

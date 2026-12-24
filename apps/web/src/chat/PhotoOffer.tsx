@@ -27,7 +27,7 @@ export function PhotoOffer({ enter, className }: { enter: boolean; className?: s
       disabled={disabled}
       describedBy={describedBy}
       // A keyboard press has no pointer detail; the new plate then takes the focus over.
-      onPress={(keyboard) => pressScene(photo, keyboard)}
+      onPress={(keyboard) => pressScene({ photo }, keyboard)}
     />
   );
 }

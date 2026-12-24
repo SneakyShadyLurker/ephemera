@@ -461,7 +461,12 @@ function ReplyTurn({
                 showHidden &&
                 reply.hiddenMs !== undefined && <HiddenReasoning ms={reply.hiddenMs} />
               )}
-              <div data-prose="" data-voice="story" className="voice-story voice-scene">
+              <div
+                data-prose=""
+                data-message-id={message.id}
+                data-voice="story"
+                className="voice-story voice-scene"
+              >
                 <Prose text={formatLocationLine(reply.text)} streaming={streaming} />
                 <ReplyNote reply={reply} last={last} />
               </div>
