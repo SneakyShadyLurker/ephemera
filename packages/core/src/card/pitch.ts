@@ -95,11 +95,13 @@ function fitted(text: string): string {
 }
 
 function pitchOnce(name: string, notes: string): string {
-  // Macros first: `<user>` is one too, not a tag.
-  const text = withoutMarkup(addressUser(notes.replace(/\{\{\s*char\s*\}\}/gi, () => name)));
+  // `<user>` is a macro too, not a tag. The player is addressed once the marks round a macro are gone.
+  const text = withoutMarkup(
+    notes.replace(/\{\{\s*char\s*\}\}/gi, () => name).replace(/<user>/gi, "{{user}}"),
+  );
   const own = said(withoutMarkup(name));
   for (const block of text.split(/\n(?: ?\n)+/)) {
-    const sentence = firstSentence(block.replace(/\s+/g, " ").trim(), own);
+    const sentence = firstSentence(addressUser(block.replace(/\s+/g, " ").trim()), own);
     if (sentence !== "") return fitted(sentence);
   }
   return "";

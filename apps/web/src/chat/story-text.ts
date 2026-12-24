@@ -25,9 +25,6 @@ export function openingPlace(opening: string): string {
   return first.startsWith(LOCATION) ? first.slice(LOCATION.length).trim() : "";
 }
 
-/** The latest episode of the story outside this chat, whose own episodes `own` names. */
-export const latestEpisode = (
-  memory: CharacterMemory | undefined,
-  own: ReadonlySet<string> = new Set(),
-): StoredEpisode | undefined =>
-  memory === undefined ? undefined : bookStory(memory.episodes, own).at(-1);
+/** Where the story stands: its latest memory. */
+export const latestEpisode = (memory: CharacterMemory | undefined): StoredEpisode | undefined =>
+  memory === undefined ? undefined : bookStory(memory.episodes).at(-1);

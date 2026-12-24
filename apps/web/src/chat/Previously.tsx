@@ -1,13 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
-import { useShallow } from "zustand/shallow";
+import { useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { DisclosureChevron } from "@/components/ui/disclosure";
-import { memoryQuery } from "../memory/queries.ts";
+import { memoryOnIn, memoryQuery } from "../memory/queries.ts";
 import { useSetting } from "../settings/settings.ts";
 import { useChatPersona } from "./character.ts";
 import { useChat } from "./session.ts";
-import { continuesStory } from "./shown-reply.ts";
+import { continuesStory, shownReply } from "./shown-reply.ts";
 import type { ChatState } from "./store.ts";
 import { latestEpisode, toldTo } from "./story-text.ts";
 
@@ -17,11 +16,13 @@ const THREADS = 3;
 /** From this window height the recap, the opening and the portrait beside them show together. */
 const ROOM_PX = 760;
 
-/** This chat's own memories: they are the story now, not what came before it. */
-const ownEpisodes = (state: ChatState): string[] => [
-  ...state.memory.recap,
-  ...state.memory.held.map((span) => span.id),
-];
+/** The memory this chat goes on from, while it stands on the memory's opening; else null. */
+const goesOnFrom = ({ messages }: ChatState): string | null => {
+  const [first] = messages;
+  return first?.role === "assistant" && continuesStory(messages)
+    ? (shownReply(first).after ?? null)
+    : null;
+};
 
 /**
  * Before the opening of a chat that goes on with the story: what came before
@@ -31,21 +32,23 @@ const ownEpisodes = (state: ChatState): string[] => [
  * request, copy or edit carries it.
  */
 export function Previously() {
-  const shows = useChat((state) => continuesStory(state.messages));
+  const after = useChat(goesOnFrom);
   const characterId = useSetting((settings) => settings.characterId);
-  if (!shows || characterId === null) return null;
-  return <Recap key={characterId} characterId={characterId} />;
+  if (after === null || characterId === null) return null;
+  return <Recap key={after} characterId={characterId} after={after} />;
 }
 
-function Recap({ characterId }: { characterId: string }) {
+function Recap({ characterId, after }: { characterId: string; after: string }) {
   const persona = useChatPersona()?.name;
   const phone = useFormFactor() === "phone";
   const [open] = useState(() => !phone && window.innerHeight >= ROOM_PX);
-  const own = useChat(useShallow(ownEpisodes));
-  const { data: memory } = useQuery(memoryQuery(characterId));
-  const latest = useMemo(() => latestEpisode(memory, new Set(own)), [memory, own]);
-  if (latest === undefined) return null;
-  const threads = memory?.state?.notebook.threads.slice(0, THREADS) ?? [];
+  const memory = useQuery(memoryQuery(characterId));
+  const before = memory.data?.episodes.find(({ id }) => id === after);
+  // Memory turned off, or this memory forgotten since: the page tells nothing of it either.
+  if (before === undefined || !memoryOnIn(memory)) return null;
+  // Once anything newer is remembered, this chat's own turns included, the open threads are of now.
+  const current = latestEpisode(memory.data)?.id === after;
+  const threads = current ? (memory.data?.state?.notebook.threads.slice(0, THREADS) ?? []) : [];
   return (
     <details
       data-previously=""
@@ -55,12 +58,12 @@ function Recap({ characterId }: { characterId: string }) {
       <summary className="flex min-h-8 cursor-pointer list-none items-baseline gap-x-2.5 rounded-md touch:min-h-11 touch:items-center [&::-webkit-details-marker]:hidden">
         <span className="shrink-0 font-display text-ink text-lead">Previously</span>
         <span className="wrap-break-word min-w-0 font-semibold text-ink">
-          {toldTo(latest.title, persona)}
+          {toldTo(before.title, persona)}
         </span>
         <DisclosureChevron className="shrink-0 translate-y-0.5 text-reed touch:translate-y-0" />
       </summary>
       <div className="grid gap-2 pt-0.5 pb-1.5">
-        <p className="wrap-break-word text-narration">{toldTo(latest.summary, persona)}</p>
+        <p className="wrap-break-word text-narration">{toldTo(before.summary, persona)}</p>
         {threads.length > 0 && (
           <div className="grid gap-0.5">
             <p className="font-sans text-reed">Still open</p>

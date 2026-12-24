@@ -43,12 +43,12 @@ export function useClearChatDialog({
         clear();
         setOpen(false);
       }}
-      onRemembered={(ending) => {
+      onRemembered={(episodeId) => {
         const { characterId } = currentSettings();
         clear();
         // The start page then says where the story rests, with the way back into it.
-        if (ending !== null && characterId !== null) {
-          chatStore.getState().restStory({ characterId, ...ending });
+        if (episodeId !== null && characterId !== null) {
+          chatStore.getState().restStory({ characterId, episodeId });
         }
         setOpen(false);
       }}

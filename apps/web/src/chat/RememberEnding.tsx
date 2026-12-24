@@ -9,7 +9,7 @@ import { memoryOnIn, memoryQuery, type RememberFailure } from "../memory/queries
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
 import { chatStore, useChat } from "./session.ts";
-import { type Ending, endingToRemember } from "./store.ts";
+import { endingToRemember } from "./store.ts";
 
 /*
  * Remembering a chat's ending as it closes, for the dialogs that close it
@@ -48,7 +48,7 @@ function useEndingToRemember(): boolean {
  * An open message edit among the ending's turns holds it: nothing is
  * written, the chat stays, and the dialog says to save or cancel it first.
  */
-function useRememberEnding(remembered: (ending: Ending | null) => void) {
+function useRememberEnding(remembered: (episodeId: string | null) => void) {
   const [ending, setEnding] = useState<EndingState>({ status: "idle" });
   /** The run under way, by a token only it holds. */
   const run = useRef<object | null>(null);
@@ -76,7 +76,7 @@ function useRememberEnding(remembered: (ending: Ending | null) => void) {
     }
     setEnding({ status: "idle" });
     if (outcome.status === "done" && chatStore.getState().epoch === epoch) {
-      remembered(outcome.ending);
+      remembered(outcome.episodeId);
     }
   };
   const reset = () => {
@@ -188,7 +188,7 @@ export function DiscardChatDialog({
   onOpenChange: (open: boolean) => void;
   proceed: () => void;
   /** Discards the chat after its ending was remembered; `proceed` without it. */
-  onRemembered?: (ending: Ending | null) => void;
+  onRemembered?: (episodeId: string | null) => void;
   title: string;
   description: { plain: string; remembering: string };
   /** The actions' names: "Remember and clear", "Clear without remembering", "Clear". */

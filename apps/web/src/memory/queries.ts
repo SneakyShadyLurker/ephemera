@@ -201,22 +201,35 @@ export async function writeOpening(
 }
 
 /**
- * A write left the character's notebook row as `state`: the cache takes it at
- * once (so the next chat opens on its opening without waiting for the
- * reload), unless it already holds that revision or a newer one, since a late
- * or replayed answer never undoes a newer edit. Then it reloads.
+ * A write left the character's notebook row as `state`, and a memory call the
+ * `episode` it wrote: the cache takes both at once, so the next chat opens on
+ * its opening and the start page tells the memory without waiting for the
+ * reload. A row it already holds at that revision or a newer one stays, since
+ * a late or replayed answer never undoes a newer edit. Then it reloads.
  */
-export function publishMemoryState(
+export async function publishMemoryState(
   queryClient: QueryClient,
   characterId: string,
   state: MemoryState,
+  episode?: StoredEpisode,
 ): Promise<void> {
-  queryClient.setQueryData<CharacterMemory>(MEMORY_KEY(characterId), (current) =>
-    current === undefined || (current.state?.revision ?? -1) >= state.revision
-      ? undefined
-      : { ...current, state },
-  );
-  return refreshMemory(queryClient, characterId);
+  const queryKey = MEMORY_KEY(characterId);
+  const take = () =>
+    queryClient.setQueryData<CharacterMemory>(queryKey, (current) => {
+      if (current === undefined) return undefined;
+      const newer = (current.state?.revision ?? -1) < state.revision;
+      const added = episode !== undefined && !current.episodes.some(({ id }) => id === episode.id);
+      if (!newer && !added) return undefined;
+      return {
+        state: newer ? state : current.state,
+        episodes: added ? [...current.episodes, episode] : current.episodes,
+      };
+    });
+  take();
+  // Cancelling a reload under way puts back what it started from, so it is taken once more.
+  await queryClient.cancelQueries({ queryKey, exact: true });
+  take();
+  await refreshMemory(queryClient, characterId);
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   paletteProperty,
   WASH_OPACITY,
 } from "../packages/core/src/palettes.ts";
+import { defaultSamplerPreset } from "../packages/core/src/preset/sampler.ts";
 import { importCards, pngCard, uniqueName, v3 } from "./support/cards.ts";
 import {
   browserStorage,
@@ -35,6 +36,7 @@ import {
   createCharacterViaApi,
   createLorebookViaApi,
   createPersonaViaApi,
+  createPresetViaApi,
   expectNoOverflow,
   FORM_FACTORS,
   linkLorebookViaApi,
@@ -4513,5 +4515,47 @@ for (const { name: formFactor, width, height, touch } of [
         expect(second.height).toBeGreaterThanOrEqual(44);
       }
     });
+  });
+}
+
+for (const width of [320, 390]) {
+  test(`a long choice in the composer leaves the one beside it its room at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const long = `The Lamplighter of the Northern Quay and all the Drowned Bells ${"of the Coast ".repeat(6)}`;
+    const longPersona = await createPersonaViaApi(request, long.trim());
+    const persona = page.getByRole("combobox", { name: "Persona", exact: true });
+    const sampler = page.getByRole("combobox", { name: "Sampler", exact: true });
+    const whole = (picker: Locator) =>
+      picker.evaluate((node) =>
+        // The caption is for screen readers alone here, one pixel wide.
+        [...node.querySelectorAll("*")].every(
+          (part) => part.clientWidth <= 1 || part.scrollWidth <= part.clientWidth + 1,
+        ),
+      );
+    const apart = async (short: Locator) => {
+      const [first, second] = await Promise.all([persona.boundingBox(), sampler.boundingBox()]);
+      if (!first || !second) throw new Error("the composer is not laid out");
+      expect(first.x + first.width).toBeLessThanOrEqual(second.x);
+      expect(second.x + second.width).toBeLessThanOrEqual(width);
+      // Whole, or with its half of the line where even that is too short for it.
+      const row = await page.locator(".chat-choices").boundingBox();
+      const own = await short.boundingBox();
+      expect((await whole(short)) || (own?.width ?? 0) >= (row?.width ?? width) / 2 - 8).toBe(true);
+    };
+    await patchSettings(request, { personaId: longPersona });
+    await openChat(page, "mock-fast");
+    await expect(persona).toContainText("Lamplighter");
+    // The long one gives way; half the line is the most it takes.
+    expect((await persona.boundingBox())?.width ?? width).toBeLessThanOrEqual(width / 2);
+    expect(await whole(persona)).toBe(false);
+    await apart(sampler);
+    const preset = await createPresetViaApi(request, "sampler", defaultSamplerPreset(long.trim()));
+    await patchSettings(request, { personaId: null, samplerPresetId: preset });
+    await openChat(page, "mock-fast");
+    await expect(sampler).toContainText("Lamplighter");
+    await apart(persona);
   });
 }

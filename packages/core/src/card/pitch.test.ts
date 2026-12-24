@@ -53,6 +53,12 @@ const TABLE: [label: string, notes: string, expected: string][] = [
   ["the character's macro", "{{char}} and {{ Char }} wait.", "Mara and Mara wait."],
   ["the user's macro", "{{char}} waits for {{user}}.", "Mara waits for you."],
   ["the user's older macro", "She waits for <USER>.", "She waits for you."],
+  ["the user's macro in bold", "**{{user}}** is the last keeper.", "You are the last keeper."],
+  [
+    "the older macro in italics",
+    "_<user>_ was late, and *{{user}}*'s ship left.",
+    "You were late, and your ship left.",
+  ],
   ["what is the user's", "{{user}}'s sister, {{User}}’s rival.", "Your sister, your rival."],
 ];
 

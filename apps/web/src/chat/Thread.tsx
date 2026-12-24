@@ -381,10 +381,12 @@ function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | nu
   const characters = useQuery(charactersQuery);
   const resting = useRestingStory();
   const stories = storiesToContinue(characters.data ?? []);
-  if (!chosen && hasModel && resting !== null) {
+  if (!chosen && resting !== null) {
     return (
       <div className="change-arrive">
         <StoryRest story={resting} />
+        {/* Memory may have a model of its own: the chat's is still to be chosen here. */}
+        {!hasModel && <ModelStep composer={composer} />}
       </div>
     );
   }
@@ -420,7 +422,7 @@ function EmptyStory({ composer }: { composer: RefObject<HTMLTextAreaElement | nu
                 <CharactersIcon size={16} />
                 {characters.data?.length === 0 ? "Create a character" : "Choose a character"}
               </Link>
-              {hasModel && !chosen && stories.length > 0 && <StoryShelf stories={stories} />}
+              {!chosen && stories.length > 0 && <StoryShelf stories={stories} />}
             </div>
           </div>
         </div>

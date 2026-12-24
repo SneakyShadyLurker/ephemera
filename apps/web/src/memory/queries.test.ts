@@ -3,6 +3,7 @@ import {
   type MemoryState,
   memoryStateOf,
   type RememberRequest,
+  type StoredEpisode,
 } from "@ephemera/core";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -349,5 +350,40 @@ describe("a character's memory", () => {
     client.setQueryData(key, { state: at(4, "Newer."), episodes: [] });
     void publishMemoryState(client, REQUEST.characterId, at(3, "Late."));
     expect(client.getQueryData(key)?.state).toEqual(at(4, "Newer."));
+  });
+
+  it("keeps a memory just written through the reload it cancels, once, and never over a newer row", async () => {
+    answering(() => new Promise<Response>(() => {}));
+    const client = new QueryClient();
+    const query = memoryQuery(REQUEST.characterId);
+    const row = (revision: number): MemoryState => ({ ...memoryStateOf(null), revision });
+    const episode: StoredEpisode = {
+      id: "6b2f3c4d-5e6f-4a71-8b2c-3d4e5f6a7b8c",
+      characterId: REQUEST.characterId,
+      seq: 0,
+      kind: "episode",
+      title: "The quay",
+      summary: "Mira waited.",
+      cues: [],
+      pinned: false,
+      turns: 2,
+      chapterId: null,
+      revision: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    client.setQueryData(query.queryKey, { state: row(1), episodes: [] });
+    // A reload that started before the write is still on its way.
+    void client.fetchQuery({ ...query, staleTime: 0 }).catch(() => undefined);
+    void publishMemoryState(client, REQUEST.characterId, row(2), episode);
+    const written = { state: row(2), episodes: [episode] };
+    expect(client.getQueryData(query.queryKey)).toEqual(written);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(client.getQueryData(query.queryKey)).toEqual(written);
+    // Answered again (a retry of a lost answer) after a newer edit: neither twice nor over it.
+    client.setQueryData(query.queryKey, { state: row(4), episodes: [episode] });
+    void publishMemoryState(client, REQUEST.characterId, row(2), episode);
+    expect(client.getQueryData(query.queryKey)).toEqual({ state: row(4), episodes: [episode] });
+    client.clear();
   });
 });

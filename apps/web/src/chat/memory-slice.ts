@@ -29,7 +29,6 @@ import { continuesStory } from "./shown-reply.ts";
 import type {
   ChatMemory,
   ChatState,
-  Ending,
   HeldSpan,
   MemoryDeps,
   RememberRun,
@@ -390,8 +389,8 @@ export function createMemorySlice(
       },
     }));
     get().schedulePreview();
-    memoryDeps.changed?.(characterId, notebook);
-    return { status: "written", episode: { title: episode.title, summary: episode.summary } };
+    memoryDeps.changed?.(characterId, notebook, episode);
+    return { status: "written", episodeId: episode.id };
   };
 
   /**
@@ -411,7 +410,7 @@ export function createMemorySlice(
     rememberEnding: async () => {
       const { epoch } = get();
       const moved = () => get().epoch !== epoch;
-      let ending: Ending | null = null;
+      let episodeId: string | null = null;
       for (;;) {
         // An open edit among the ending's turns holds it whole, before anything is written or
         // waited for: the chat stays as it is until the edit is saved or cancelled.
@@ -425,7 +424,9 @@ export function createMemorySlice(
         if (get().generating) {
           await until(() => !get().generating || moved());
         } else if (rememberRun !== undefined) {
-          await rememberRun;
+          // It may be all the ending needed: a retry of a lost answer covers every turn.
+          const under = await rememberRun;
+          if (under.status === "written") episodeId = under.episodeId;
         } else if (forgetRun !== undefined) {
           await forgetRun;
         }
@@ -436,13 +437,13 @@ export function createMemorySlice(
         switch (run.status) {
           case "written":
             // A lost answer's span may have been all it took, so the rest goes next.
-            ending = run.episode;
+            episodeId = run.episodeId;
             continue;
           case "busy":
           case "moved":
             continue;
           case "none":
-            return { status: "done", ending };
+            return { status: "done", episodeId };
           case "editing":
             return { status: "editing" };
           case "cancelled":

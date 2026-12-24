@@ -15,7 +15,8 @@ export function ChatChoices() {
   const samplerLabel = useId();
   return (
     // One fixed row reserves both hit plates before their values arrive.
-    <div className="chat-choices mx-2 flex min-w-0 shrink-0 items-center gap-1 border-rush border-t py-0.5">
+    // Short of room, neither takes more than half of the line from the other.
+    <div className="chat-choices mx-2 grid min-w-0 shrink-0 grid-cols-[fit-content(50%)_minmax(0,1fr)] items-center gap-1 border-rush border-t py-0.5">
       <div className="flex min-w-0">
         <PersonaSelect labelId={personaLabel} size="inline" />
       </div>

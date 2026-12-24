@@ -123,6 +123,8 @@ export interface Reply {
    * one of the card's. A refill keeps the shown one by it; an edit keeps it.
    */
   greetingKey?: string;
+  /** The memory the story had reached as this opening was filled: what came before the chat. */
+  after?: string;
   /** The model's reasoning; sent back only when the prompt preset says so. */
   reasoning: string;
   /** How long the model reasoned before it wrote, on the browser's clock; null without reasoning. */
@@ -336,6 +338,8 @@ export interface GreetingChoice {
   macroState?: MacroState;
   /** Which greeting it is; a refill keeps the one shown by it. */
   key: GreetingKey;
+  /** For the memory's opening, the latest memory it goes on from (`Reply.after`). */
+  after?: string | undefined;
 }
 
 const NO_PREVIEW: Preview = { status: "idle", prompt: null, draftIndex: null };
@@ -398,27 +402,25 @@ export interface ChatMemory {
  * memory reset meanwhile; or `failed`, and why.
  */
 export type RememberRun =
-  | { status: "written"; episode: Ending }
+  | { status: "written"; episodeId: string }
   | { status: "none" | "busy" | "editing" | "moved" | "cancelled" }
   | { status: "failed"; reason: RememberFailure };
 
-/** The memory an ending became, as the closing shows it. */
-export type Ending = Pick<StoredEpisode, "title" | "summary">;
-
-/** Where a remembered chat left its story, for the start page after Clear. */
-export interface StoryAtRest extends Ending {
+/** Where a remembered chat left its story, for the start page after Clear: the memory its ending became. */
+export interface StoryAtRest {
   characterId: string;
+  episodeId: string;
 }
 
 /**
  * How remembering a chat's ending went: `done`, no unremembered turn left,
- * with the last memory it took, null when none was needed;
+ * with the id of the last memory it took, null when none was needed;
  * `cancelled`, the chat moved on (cleared, reset) before it was written;
  * `editing`, an open edit among its turns holds it, nothing written; or
  * `failed`, and why, the chat as it was.
  */
 type EndingOutcome =
-  | { status: "done"; ending: Ending | null }
+  | { status: "done"; episodeId: string | null }
   | { status: "cancelled" | "editing" }
   | { status: "failed"; reason: RememberFailure };
 
@@ -444,7 +446,7 @@ export interface MemoryDeps {
    * The character's memory changed: a memory landed, was forgotten, or memory
    * is off. A memory that landed brings the notebook row the server left.
    */
-  changed?: (characterId: string, notebook?: MemoryState) => void;
+  changed?: (characterId: string, notebook?: MemoryState, episode?: StoredEpisode) => void;
 }
 
 export interface ChatState extends SceneSliceState, CastSliceState {
@@ -1100,6 +1102,7 @@ export function createChatStore(
                 : { rawText: choice.rawText }),
               ...(choice.macroState === undefined ? {} : { macroState: choice.macroState }),
               greetingKey: choice.key,
+              ...(choice.after === undefined ? {} : { after: choice.after }),
               reasoning: "",
               thoughtMs: null,
               status: "complete",

@@ -3323,11 +3323,8 @@ describe("memory", () => {
     return { ok: true, response };
   };
 
-  /** A remembered ending: the last memory it took, as `answered` wrote it. */
-  const ended = (id: string) => ({
-    status: "done",
-    ending: { title: `Memory ${id.slice(0, 2)}`, summary: "What happened." },
-  });
+  /** A remembered ending: the last memory it took. */
+  const ended = (episodeId: string) => ({ status: "done", episodeId });
 
   /** Loads the macros' subject at once, or, between `hold` and `release`, waits. */
   function subjectLoader() {
@@ -3638,7 +3635,10 @@ describe("memory", () => {
     expect(await ending).toEqual(ended(E1));
     expect(chat.store.getState().memory.held).toMatchObject([{ id: E1, from: 0, to: 4 }]);
     // Nothing is left to remember: a second ending sends nothing.
-    expect(await chat.store.getState().rememberEnding()).toEqual({ status: "done", ending: null });
+    expect(await chat.store.getState().rememberEnding()).toEqual({
+      status: "done",
+      episodeId: null,
+    });
     expect(chat.calls).toHaveLength(1);
   });
 
@@ -3663,6 +3663,22 @@ describe("memory", () => {
       { id: E1, from: 0, to: 4 },
       { id: E2, from: 4, to: 6 },
     ]);
+  });
+
+  it("names the memory a call already running wrote, when that was the whole ending", async () => {
+    const chat = memoryChat();
+    await chat.exchange(turn("a"), turn("b"));
+    // An ending whose answer was lost, tried again from the thread: it covers every turn.
+    const lost = chat.store.getState().rememberEnding();
+    chat.calls[0]?.answer({ ok: false, reason: "unreachable", lost: true });
+    expect(await lost).toEqual({ status: "failed", reason: "unreachable" });
+    void chat.store.getState().rememberNow();
+    await tick();
+    expect(chat.calls).toHaveLength(2);
+    const ending = chat.store.getState().rememberEnding();
+    chat.calls[1]?.answer(answered(E1, [], 2));
+    expect(await ending).toEqual(ended(E1));
+    expect(chat.calls).toHaveLength(2);
   });
 
   it("keeps the chat as it was when the ending is not written, and tries again", async () => {
@@ -3733,7 +3749,7 @@ describe("memory", () => {
     const { restStory } = chat.store.getState();
     chat.store.getState().clear();
     expect(chat.store.getState().rest).toBeNull();
-    const rest = { characterId: CHARACTER, title: "The quay", summary: "Mira waited." };
+    const rest = { characterId: CHARACTER, episodeId: E1 };
     restStory(rest);
     expect(chat.store.getState().rest).toEqual(rest);
     chat.store.getState().clear();
