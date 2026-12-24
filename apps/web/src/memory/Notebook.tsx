@@ -23,7 +23,7 @@ import { cn } from "@/lib/cn";
 import { isComposing } from "@/lib/keys.ts";
 import { charLimit } from "@/lib/text";
 import { COMPACT_LABEL } from "@/sheet/fields.ts";
-import { CAST_FIELD_LABELS } from "../chat/cast-ui.ts";
+import { CAST_FIELD_LABELS } from "../cast/labels.ts";
 import { chatStore } from "../chat/session.ts";
 import { unknownEnd } from "../chat/usage.ts";
 import { currentSettings, useSettings } from "../settings/settings.ts";

@@ -549,7 +549,7 @@ export const setAnchorFields = (
   );
 
 /** What a stranger can be known by: the looks a person shows. Traits, ties and history are for someone met. */
-const STRANGER_KNOWS: readonly CastAnchorField[] = [
+export const STRANGER_KNOWS: readonly CastAnchorField[] = [
   "age",
   "ethnicity",
   "skin",

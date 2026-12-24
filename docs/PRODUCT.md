@@ -473,8 +473,13 @@ it cannot be enabled until valid instructions are supplied.
   and a card without a description is not read at all. Every chat with cast updates on
   starts with them in the cast. The sheet is character data, kept per
   user and encrypted, never part of an export, and deleted with its
-  character; the character sheet's Cast section lists its people by name
-  and age, with Read the cast now, or Regenerate the cast.
+  character. The character sheet's Cast section lists its people by name
+  and age, with Read the cast now or Regenerate the cast. **Inspect saved
+  details** shows each person's fixed facts and which ones the player knows,
+  including any different impression. It flags gaps in ordinary starting
+  knowledge and highlights possible omissions using words and measurements
+  in the description while the sheet is current. The hints may refer to
+  someone else. Inspection runs locally and never changes or regenerates the cast.
 - The same reading says what the player knows as the story opens, so a
   record is useful from the first message. Someone the card has the player
   know already is listed at once, with their looks, their personality as they
@@ -499,10 +504,9 @@ it cannot be enabled until valid instructions are supplied.
   name no one else in the cast shares), once the
   keeper quotes the turn that brings them to the player unnamed, or from the
   start when the card has the player know them. A gender the card leaves open is
-  the keeper's to say. Only the details the player
-  knew, discovered or corrected are visible; hidden canonical anatomy, personality and
-  preferences and hidden state stay out until play reveals them, and later discoveries can refine
-  an approximation. While she stays dressed, her figure shows as her clothes
+  the keeper's to say. The ordinary record shows only what the player
+  knew, discovered or corrected. Later discoveries can refine an approximation.
+  While she stays dressed, her figure shows as her clothes
   suggest it, which a binder or padded bra can make misleading, until undressing
   reveals it. Under the portrait, up
   to five present, each with what she is doing and how she seems to feel where
@@ -523,18 +527,22 @@ it cannot be enabled until valid instructions are supplied.
   state, position and the rest of her state; then Looks, Character and
   Intimate, with Looks and Intimate folded. Pressing a value edits it in
   place; Enter or leaving the field saves, Done does the same on touch,
-  and Escape cancels without closing the record. More details offers fields
-  not yet recorded. Each saved edit shows feedback there and keeps the
+  and Escape cancels without closing the record. Looks includes editable
+  ages even when the heading shows one. More details offers missing fixed
+  details and empty visible scene fields. Each saved edit shows feedback
+  there and keeps the
   owner's correction for this chat, a fixed field for the whole chat and
   a state field until the keeper next answers. On phones the whole roster
   opens with present people's records ready to edit, and away people's
   records folded under their names. Revert
-  takes a corrected field back to what was recorded. The record of someone
-  who holds hidden state ends with Hidden from you: folded whenever the
-  record opens, and saying while folded that opening shows what the story
-  keeps from the player, since reading it spoils the story. Opened, it
-  lists each hidden field under its label, read only, with End under it.
-  End is the owner's correction for this chat: the narrator and the keeper
+  takes a corrected field back to what was recorded. **Hidden from you**
+  opens only by choice after a spoiler warning. It shows undiscovered fixed
+  facts and facts that differ from the player's impression. An undiscovered
+  value opens for correction with the current fact filled in. Saving a change
+  makes that correction visible in this chat. Where a player impression
+  exists, edit it in the ordinary record. Hidden scene details stay read only
+  with End under each. When the owner ends one for this chat, the narrator
+  and the keeper
   read the field no longer, and the record says Ended where it stood, with
   Undo, until the cast next updates. What a later turn establishes again
   is recorded again. Remove from cast

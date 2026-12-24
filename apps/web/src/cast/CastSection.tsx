@@ -11,6 +11,7 @@ import { HELP, SHEET_GRID, sheetLabel } from "../sheet/fields.ts";
 import { ageOf } from "./age.ts";
 import { castSheetQuery } from "./queries.ts";
 import { type CastReadFailure, readCastSheet } from "./read.ts";
+import { SheetDetails } from "./SheetDetails.tsx";
 
 const NOT_READ = "The cast was not read";
 
@@ -63,7 +64,15 @@ const CAST_ACTION_LABEL = { window: "Set a context window", settings: "Cast sett
  * a quiet Regenerate while it is current. A character not yet saved has no
  * cast sheet.
  */
-export function CastSection({ id, name }: { id: string | null; name: string }) {
+export function CastSection({
+  id,
+  name,
+  description = "",
+}: {
+  id: string | null;
+  name: string;
+  description?: string;
+}) {
   return (
     <section id="s-cast" aria-labelledby="cast-heading" className={SHEET_GRID}>
       <h2 id="cast-heading" className={sheetLabel("text")}>
@@ -72,14 +81,14 @@ export function CastSection({ id, name }: { id: string | null; name: string }) {
       {id === null ? (
         <p className={HELP}>The cast is read from the card once {name} is saved.</p>
       ) : (
-        <CastSheetControls id={id} />
+        <CastSheetControls id={id} description={description} />
       )}
     </section>
   );
 }
 
 /** The sheet once loaded: while it loads, or after it failed to (with a way to load it again), nothing. */
-function CastSheetControls({ id }: { id: string }) {
+function CastSheetControls({ id, description }: { id: string; description: string }) {
   const queryClient = useQueryClient();
   const sheet = useQuery(castSheetQuery(id));
   const read = useMutation({
@@ -102,6 +111,7 @@ function CastSheetControls({ id }: { id: string }) {
   return (
     <CastSheetView
       response={data}
+      description={description}
       working={read.isPending}
       automatic={automatic}
       failure={read.data ?? null}
@@ -117,12 +127,14 @@ export const CAST_KEPT =
 /** The section's states: none yet, current, stale, reading, and a failed read. */
 export function CastSheetView({
   response: { sheet, current },
+  description = "",
   working,
   automatic = true,
   failure,
   onRead,
 }: {
   response: CastSheetResponse;
+  description?: string;
   working: boolean;
   /** Cast updates are on, so leaving the page or starting a chat reads the card. */
   automatic?: boolean;
@@ -140,7 +152,7 @@ export function CastSheetView({
     <div className="grid gap-3">
       {sheet !== null &&
         (sheet.entries.length === 0 ? (
-          <p className="text-note text-reed">The card names no one.</p>
+          <p className="text-note text-reed">No people recorded.</p>
         ) : (
           <ul className="flex flex-wrap gap-x-5 gap-y-1">
             {sheet.entries.map((entry) => {
@@ -154,6 +166,13 @@ export function CastSheetView({
             })}
           </ul>
         ))}
+      {sheet !== null && (sheet.entries.length > 0 || (current && description !== "")) && (
+        <SheetDetails
+          key={sheet.revision}
+          entries={sheet.entries}
+          description={current ? description : ""}
+        />
+      )}
       {stale && <p className={HELP}>{CAST_KEPT}</p>}
       {sheet !== null && !stale && (
         // Current: what the sheet is for, and Regenerate within reach, quiet.
