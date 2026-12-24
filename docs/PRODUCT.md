@@ -129,6 +129,10 @@ it cannot be enabled until valid instructions are supplied.
   below the identity. Wide sheets have a sticky section index. Save a new
   character before adding a portrait. Use the menu beside New art to replace
   or remove one.
+- A description made of the [creator's blocks](AUTHORING.md#a-saved-cards-description)
+  opens on the sheet as titled prose, each section edited in place. Text
+  shows the same description whole, with its tags. Any other description is
+  one plain field.
 
 ### Create with AI
 

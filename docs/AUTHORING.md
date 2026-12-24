@@ -238,6 +238,29 @@
   with the image as its portrait. The clothing in the image is one outfit,
   so the description takes only the style of dress it suggests.
 
+## A saved card's description
+
+- On the character sheet a description in the creator's layout reads as
+  titled prose without its tags: Background, Appearance, Personality and
+  Voice for a person, under each person's name when there are several, or
+  a Scenario's Roleplay, Setting, People and Tone. A part the card lacks
+  is not shown. Every section is edited in place and grows with its text.
+- **Sections** and **Text** switch between that view and the whole
+  description with its tags. Sections comes first; the choice lasts while
+  the sheet is open. Both edit the one description, which saves, reports
+  conflicts and counts toward its character limit as a whole. An edit in a
+  section leaves every character outside that section as it was.
+- Sections need a description that is nothing but those blocks: no text
+  around them, no block twice, unclosed, with attributes or inside another
+  part, and at most 20 people. Anything else, blocks folded in from an
+  older card format included, shows as Text alone.
+- Other markup in a section is plain text. Typing one of the layout's own
+  tags into a section shows the whole description as Text with the caret in
+  place and says so; nothing typed is lost. Once the blocks stand again the
+  choice returns, and Text stays until Sections is chosen.
+- While an AI Rework works or is under review the description shows as
+  Text with its changes marked. Sections return afterwards.
+
 ## AI Rework
 
 - From a saved character's sheet, AI Rework in the header opens a popover on

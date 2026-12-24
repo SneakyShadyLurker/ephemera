@@ -133,6 +133,32 @@ test("a hostile card stays inert text everywhere and fetches nothing", async ({ 
   expect(await beacons()).toEqual(before);
 });
 
+test("a hostile card shown as sections stays inert text and fetches nothing", async ({ page }) => {
+  const name = uniqueName("Hostile");
+  const before = await beacons();
+  await importCards(page, [
+    jsonCard(
+      "hostile.json",
+      v3({
+        name,
+        description: `<mara>\n<appearance>\n${payload("appearance")}\n</appearance>\n<vocabulary>${payload("voice")}</vocabulary>\n</mara>`,
+      }),
+    ),
+  ]);
+  await editTile(page, name).click();
+  await expect(page.getByRole("textbox", { name: "Appearance", exact: true })).toHaveValue(
+    payload("appearance"),
+  );
+  await expect(page.getByRole("textbox", { name: "Voice", exact: true })).toHaveValue(
+    payload("voice"),
+  );
+  const section = page.locator("#s-description");
+  await expect(section.locator("img, script, style, a")).toHaveCount(0);
+  await letPass(300);
+  expect(await page.title()).toBe("Ephemera");
+  expect(await beacons()).toEqual(before);
+});
+
 test("malformed, oversized and disguised card files are refused with a reason", async ({
   page,
 }) => {
