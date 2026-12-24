@@ -167,7 +167,7 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
           <MenuContent label={`More for this ${noun}`}>
             <MenuItem onClick={() => void keep("sheet")}>
               <EditIcon size={16} />
-              Keep and edit
+              {without ? "Keep without portrait and edit" : "Keep and edit"}
             </MenuItem>
             <MenuSeparator />
             <MenuItem onClick={() => ask("rewrite")}>
