@@ -3931,14 +3931,17 @@ test("the room takes the portrait's hue, keeps its lightness and keeps the hue i
       .not.toBe(before);
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
-      const tinted = await room(page);
-      expect(tinted).toMatchObject({ atmosphere: true, tinted: true });
-      expect(Math.abs(tinted.lightness)).toBeLessThan(0.005);
-      // Plain to see, even where the portrait's blue meets the palette's.
-      expect(tinted.shift).toBeGreaterThanOrEqual(6);
-      expect(tinted.towardPortrait).toBeLessThan(45);
-      expect(tinted.contrast).toBeGreaterThanOrEqual(7);
-      seen.push(tinted.hue);
+      // The strength follows the scheme a render later, then fades to it: read until it has settled.
+      await expect(async () => {
+        const tinted = await room(page);
+        expect(tinted).toMatchObject({ atmosphere: true, tinted: true });
+        expect(Math.abs(tinted.lightness)).toBeLessThan(0.005);
+        // Plain to see, even where the portrait's blue meets the palette's.
+        expect(tinted.shift).toBeGreaterThanOrEqual(6);
+        expect(tinted.towardPortrait).toBeLessThan(45);
+        expect(tinted.contrast).toBeGreaterThanOrEqual(7);
+        seen.push(tinted.hue);
+      }).toPass({ timeout: 10_000 });
     }
     await page.emulateMedia({ colorScheme: "light" });
   }
