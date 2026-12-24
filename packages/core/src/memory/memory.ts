@@ -223,17 +223,17 @@ const clampCastEdits = (value: unknown): unknown => {
           .filter(
             (change) =>
               isRecord(change) &&
-              lineNumber.safeParse(change.line).success &&
-              modelCastLine.safeParse(change.text).success,
+              lineNumber.validate(change.line) &&
+              modelCastLine.validate(change.text),
           )
           .map((change) => ({ line: change.line, text: change.text }))
           .slice(0, L.cast)
       : [],
     drop: Array.isArray(edits.drop)
-      ? edits.drop.filter((line) => lineNumber.safeParse(line).success).slice(0, L.cast)
+      ? edits.drop.filter((line) => lineNumber.validate(line)).slice(0, L.cast)
       : [],
     add: Array.isArray(edits.add)
-      ? edits.add.filter((line) => modelCastLine.safeParse(line).success).slice(0, L.cast)
+      ? edits.add.filter((line) => modelCastLine.validate(line)).slice(0, L.cast)
       : [],
   };
 };

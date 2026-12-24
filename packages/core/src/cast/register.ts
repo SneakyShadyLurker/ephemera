@@ -305,7 +305,7 @@ function clampChange(value: unknown): unknown {
     });
   const groundedClamps = (keys: readonly string[]) =>
     Object.fromEntries(keys.map((key) => [key, groundedClamp(key)]));
-  const usable = (key: string) => (item: unknown) => groundedValue(key).safeParse(item).success;
+  const usable = (key: string) => (item: unknown) => groundedValue(key).validate(item);
   // An ungrounded development or continuity cue says nothing, but must not discard
   // the NPC's valid anchor, state or other cues.
   const grounded = (fields: unknown): unknown =>
@@ -370,9 +370,7 @@ function clampChange(value: unknown): unknown {
       // An unusable discovery cannot establish player knowledge, but must not discard
       // the NPC's valid anchor, introduction, state or other discoveries.
       return Object.fromEntries(
-        Object.entries(clamped).filter(
-          ([key, item]) => discoveryValue(key).safeParse(item).success,
-        ),
+        Object.entries(clamped).filter(([key, item]) => discoveryValue(key).validate(item)),
       );
     },
   });
@@ -380,11 +378,7 @@ function clampChange(value: unknown): unknown {
   // A gender it cannot read says nothing: the entry keeps the one it has.
   if (isRecord(clamped) && clamped.gender === undefined) delete clamped.gender;
   // An introduction without evidence cannot introduce anyone, but must not discard the NPC.
-  if (
-    isRecord(clamped) &&
-    "introduce" in clamped &&
-    !introduction.safeParse(clamped.introduce).success
-  )
+  if (isRecord(clamped) && "introduce" in clamped && !introduction.validate(clamped.introduce))
     delete clamped.introduce;
   return clamped;
 }

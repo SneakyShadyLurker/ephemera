@@ -431,7 +431,7 @@ export function discoverWorkflows(
   for (const { file, source } of files) {
     const reference = file.endsWith(REFERENCE_SUFFIX);
     const id = file.slice(0, -(reference ? REFERENCE_SUFFIX : ".json").length);
-    if (!comfyuiWorkflowIdSchema.safeParse(id).success) {
+    if (!comfyuiWorkflowIdSchema.validate(id)) {
       throw new WorkflowFileError(`workflow file name is not a workflow id: ${file}`, file);
     }
     if (id.startsWith(USER_WORKFLOW_PREFIX)) {

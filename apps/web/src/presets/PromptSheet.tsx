@@ -624,7 +624,7 @@ function ReasoningSection({
   onChange: (change: Partial<PromptReasoning>) => void;
 }) {
   const tagId = useId();
-  const tagValid = reasoningTagSchema.safeParse(reasoning.tag).success;
+  const tagValid = reasoningTagSchema.validate(reasoning.tag);
   return (
     <section className={SHEET_GRID} aria-labelledby="prompt-reasoning">
       <h2 id="prompt-reasoning" className={LABEL}>
@@ -889,7 +889,7 @@ function OpenBlock({
   const placeable = isPlaceable(block) ? block : null;
   const depth = placeable?.depth ?? null;
   const templateValid =
-    block.kind !== "source" || sourceTemplateSchema.safeParse(block.template ?? "").success;
+    block.kind !== "source" || sourceTemplateSchema.validate(block.template ?? "");
   return (
     <div className="grid gap-3">
       <div className="flex items-center gap-2 tablet:gap-3">

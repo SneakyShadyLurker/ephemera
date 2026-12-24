@@ -211,7 +211,7 @@ export function readAnswer(
     const clamped = clampCastChanges(value);
     candidates.push({
       overBound: valuesOverBound(value),
-      valid: castChangesSchema.safeParse(clamped).success,
+      valid: castChangesSchema.validate(clamped),
     });
     return clamped;
   };

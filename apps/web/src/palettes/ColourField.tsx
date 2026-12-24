@@ -63,7 +63,7 @@ export function ColourField({
           onChange={(event) => setColour(role, event.target.value.toLowerCase())}
           className="colour-swatch"
         />
-        <label htmlFor={hexId} className={cn(FIELD_LABEL, "min-w-0 flex-1 break-words")}>
+        <label htmlFor={hexId} className={cn(FIELD_LABEL, "min-w-0 flex-1 wrap-break-word")}>
           {label}
         </label>
         <input

@@ -78,7 +78,7 @@ export function ModelSelect({
   // Case alone does not make another model: "LOW" with "low" listed offers no typed row.
   const listed =
     typed === "" || [...options, ...windows.keys()].some((id) => id.toLowerCase() === needle);
-  const valid = modelIdSchema.safeParse(typed).success;
+  const valid = modelIdSchema.validate(typed);
   const offerTyped = !listed && valid;
   const leadShown = lead !== undefined && needle === "";
   const items = [...(leadShown ? [lead.value] : []), ...shown, ...(offerTyped ? [typed] : [])];

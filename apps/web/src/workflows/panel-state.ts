@@ -32,8 +32,7 @@ export interface ReadFile {
 
 /** Where a save goes: a new workflow under the id the tab chose, or over one of the user's. */
 export type SaveTarget =
-  | { mode: "create"; id: string }
-  | { mode: "replace"; workflow: WorkflowSummary };
+  { mode: "create"; id: string } | { mode: "replace"; workflow: WorkflowSummary };
 
 /** A place the user may have to choose a node for, as `WorkflowChoices` names it. */
 export type ChoicePlace = "prompt" | "latent" | "output";
@@ -67,8 +66,7 @@ export interface Draft {
 
 /** Why a file cannot be imported at all. */
 type FileRefusal =
-  | TabRefusal
-  | { kind: "invalid_workflow"; code: WorkflowRefusalCode; nodes: string[] };
+  TabRefusal | { kind: "invalid_workflow"; code: WorkflowRefusalCode; nodes: string[] };
 
 /** An inspection that did not answer, the file kept for Try again. */
 type InspectStall = "busy" | "comfyui_required" | "unreachable";

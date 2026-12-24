@@ -1,4 +1,4 @@
-import { createMiddleware } from "hono/factory";
+import { defineMiddleware } from "hono/handler";
 import { USER_HEADER, usernameSchema } from "./identity.ts";
 import { errorClass, type Logger } from "./log.ts";
 import { type InstanceRegistry, RegistryClosed, type UserInstance } from "./persistence/store.ts";
@@ -47,7 +47,7 @@ export const logFlushError = (log: Logger) => (error: unknown) => {
  * and the instance is no longer in use for it.
  */
 export function withUser(registry: InstanceRegistry, log: Logger) {
-  return createMiddleware<UserEnv>(async (c, next) => {
+  return defineMiddleware<UserEnv>(async (c, next) => {
     // The boundary admitted the header; parsing again only brands it.
     const username = usernameSchema.parse(c.req.header(USER_HEADER));
     let user: UserInstance;

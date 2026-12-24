@@ -50,13 +50,7 @@ const refusalSchema = z.object({ error: refusalCodeSchema });
  * part failed validation, or the chunks did not make a message.
  */
 type FailureReason =
-  | "http"
-  | "provider"
-  | "stream"
-  | "unreadable"
-  | "aborted"
-  | "refused"
-  | "signed_out";
+  "http" | "provider" | "stream" | "unreadable" | "aborted" | "refused" | "signed_out";
 
 export class GenerationError extends Error {
   override name = "GenerationError";
@@ -477,8 +471,7 @@ async function* readReply(
 }
 
 export type PreviewResult =
-  | { ok: true; prompt: InspectedPrompt }
-  | { ok: false; error: RefusalCode | "unavailable" };
+  { ok: true; prompt: InspectedPrompt } | { ok: false; error: RefusalCode | "unavailable" };
 
 /** What sending now would send: assembled by the server, nothing sent upstream. */
 export async function fetchPreview(

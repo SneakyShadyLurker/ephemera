@@ -41,7 +41,7 @@ import {
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { type Context, Hono } from "hono";
-import { createMiddleware } from "hono/factory";
+import { defineMiddleware } from "hono/handler";
 import type { z } from "zod";
 import { artStatus, comfyuiBaseStatus } from "./art.ts";
 import { type NodeAllowlist, OUTPUT_CLASS } from "./comfyui/allowlist.ts";
@@ -210,7 +210,7 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
    * going away, whichever comes first.
    */
   const inspecting = new WeakMap<UserInstance, symbol>();
-  const oneInspect = createMiddleware<WorkflowsEnv>(async (c, next) => {
+  const oneInspect = defineMiddleware<WorkflowsEnv>(async (c, next) => {
     const user = c.var.user;
     if (inspecting.has(user)) {
       c.set("logged", { ...c.get("logged"), errorClass: "busy" });
@@ -282,7 +282,7 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
 
   /** Logs the request's one line when it is answered, whatever answered it. */
   const logged = (event: string) =>
-    createMiddleware<WorkflowsEnv>(async (c, next) => {
+    defineMiddleware<WorkflowsEnv>(async (c, next) => {
       const started = performance.now();
       c.set("logged", {});
       await next();

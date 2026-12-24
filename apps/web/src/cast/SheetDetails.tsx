@@ -73,7 +73,7 @@ function Inspection({ entries, description }: { entries: CastSheetEntry[]; descr
             already saved.
           </p>
           {[...hints].map(([field, quotes]) => (
-            <div key={field} className="grid min-w-0 gap-1 break-words text-note">
+            <div key={field} className="grid min-w-0 gap-1 wrap-break-word text-note">
               <p>{CAST_FIELD_LABELS[field]}</p>
               {quotes.slice(0, MAX_EXCERPTS).map((quote) => (
                 <p key={quote} className="text-reed">
@@ -96,7 +96,7 @@ function Inspection({ entries, description }: { entries: CastSheetEntry[]; descr
         const missing = CAST_ANCHOR_FIELDS.filter((field) => !anchor[field]);
         return (
           <section key={id} className="grid min-w-0 gap-2 border-rush border-t pt-3">
-            <h3 className="break-words font-semibold text-ink text-ui">{anchor.name}</h3>
+            <h3 className="wrap-break-word font-semibold text-ink text-ui">{anchor.name}</h3>
             <p className={HELP}>
               {anchor.gender} · {role} · {met ? "Known at the start" : "Stranger"}.{" "}
               {met
@@ -113,7 +113,7 @@ function Inspection({ entries, description }: { entries: CastSheetEntry[]; descr
                       key={field}
                     >
                       <dt className="text-meta text-reed">{CAST_FIELD_LABELS[field]}</dt>
-                      <dd className="min-w-0 break-words font-story text-ui">
+                      <dd className="min-w-0 wrap-break-word font-story text-ui">
                         {anchor[field] || "Not recorded"}
                         {visible && (
                           <span className="block font-sans text-meta text-reed">

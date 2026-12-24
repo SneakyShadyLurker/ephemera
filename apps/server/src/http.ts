@@ -1,5 +1,5 @@
-import { Hono, type MiddlewareHandler } from "hono";
-import { routePath } from "hono/route";
+import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { matchedRoutes } from "hono/route";
 import { secureHeaders } from "hono/secure-headers";
 import { BUILD_HEADER } from "./build.ts";
 import type { Logger } from "./log.ts";
@@ -37,6 +37,17 @@ export const noStore: MiddlewareHandler = async (c, next) => {
   if (!cacheablePortrait) c.res.headers.set("Cache-Control", NO_STORE);
 };
 
+/**
+ * The pattern of the route a request matched, for a middleware that wraps the
+ * whole app, where `routePath(c)` names the middleware itself: the first match
+ * that is not app-wide middleware, which Hono registers for every method.
+ */
+function answeringRoute(c: Context): string {
+  const routes = matchedRoutes(c);
+  const route = routes.find(({ method, path }) => method !== "ALL" || path !== "/*");
+  return (route ?? routes.at(-1))?.path ?? "";
+}
+
 /** Logs the matched route pattern, never the raw URL. */
 export function requestLog(log: Logger): MiddlewareHandler {
   return async (c, next) => {
@@ -45,7 +56,7 @@ export function requestLog(log: Logger): MiddlewareHandler {
     log.info({
       event: "request",
       method: c.req.method,
-      route: routePath(c, c.req.routeIndex),
+      route: answeringRoute(c),
       status: c.res.status,
       durationMs: Math.round(performance.now() - started),
     });

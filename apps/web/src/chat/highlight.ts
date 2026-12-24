@@ -2,8 +2,8 @@ import { HIGHLIGHT_TONES, isHighlightTone, opensCue, THOUGHT_MARK } from "@ephem
 import type { Nodes, Parent, PhrasingContent, Root, RootContent, Text } from "mdast";
 import { directiveFromMarkdown } from "mdast-util-directive";
 import { directive } from "micromark-extension-directive";
-import remend, { type RemendOptions } from "remend";
-import type { StreamdownProps } from "streamdown";
+import remend, { isWithinCodeBlock, type RemendOptions } from "remend";
+import type { StreamdownProps } from "streamdown/core";
 
 /*
  * Highlights: `:rose[words]` and the other HIGHLIGHT_TONES (core) are text
@@ -195,8 +195,23 @@ function referenced(text: string, escapes: number[], from: number, to: number): 
   return out + text.slice(last, to);
 }
 
+/** An emphasis marker with no word yet is held back, so no lone `*` shows before an action. */
+const HELD_MARKERS: RemendOptions = { pendingInlineMarkers: true };
+
+/**
+ * An emphasis marker at the very end, right after an opening quote, bracket or
+ * dash, where remend's own hold, which looks for a space before it, lets it show.
+ */
+const QUOTED_MARKER = /((?:^|\s)["'“‘„«([]+|[—–])(?:\*{1,3}|_{1,3}|~~)$/u;
+
+/** Holds back such a marker until its first word, as remend does one after a space. */
+const holdQuotedMarker = (text: string): string =>
+  QUOTED_MARKER.test(text) && !isWithinCodeBlock(text, text.length - 1)
+    ? text.replace(QUOTED_MARKER, "$1")
+    : text;
+
 /** Inside an open label only its own Markdown is completed; a bracket stays a bracket. */
-const LABEL: RemendOptions = { links: false, images: false };
+const LABEL: RemendOptions = { ...HELD_MARKERS, links: false, images: false };
 
 /** Mark names held back while they stream in: the tones and the thought. */
 const MARKS: readonly string[] = [...HIGHLIGHT_TONES, THOUGHT_MARK];
@@ -293,10 +308,11 @@ const remendOptionsCache = new Map<number, RemendOptions>();
 const MAX_REMEND_CACHE = 32;
 
 const buildStreamingFrom = (settled: number): RemendOptions => ({
+  ...HELD_MARKERS,
   handlers: [
     {
       name: "highlight",
-      handle: (text) => holdCue(completeHighlight(text), settled),
+      handle: (text) => holdCue(completeHighlight(holdQuotedMarker(text)), settled),
       priority: 18,
     },
   ],

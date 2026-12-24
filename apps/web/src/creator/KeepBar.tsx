@@ -130,7 +130,12 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
         )}
       >
         {failure !== null && keepRun !== null && (
-          <InlineStatus tone="error" as="p" role="alert" className="mr-auto min-w-0 break-words">
+          <InlineStatus
+            tone="error"
+            as="p"
+            role="alert"
+            className="mr-auto min-w-0 wrap-break-word"
+          >
             {failureText(failure, keepRun.snapshot.name)}
           </InlineStatus>
         )}

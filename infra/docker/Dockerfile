@@ -6,9 +6,9 @@
 # unit test keeps `@types/bun` in package.json equal to BUN_VERSION. To bump:
 # `docker buildx imagetools inspect oven/bun:<version>-<variant>`, then update
 # the ARGs together.
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 ARG BUN_VARIANT=alpine
-ARG BUN_DIGEST=sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b
+ARG BUN_DIGEST=sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
 
 # The runtime account: the image's `bun` user. Every copied file belongs to it,
 # so a build context written under a restrictive umask stays readable.
@@ -77,5 +77,6 @@ RUN install -d -m 0700 -o "$RUNTIME_UID" -g "$RUNTIME_GID" /data \
   && install -d -m 0755 /run /run/workflows && touch /run/comfyui-ca.pem
 USER ${RUNTIME_UID}:${RUNTIME_GID}
 EXPOSE 8790
-# The same entry e2e runs against the same built SPA.
-ENTRYPOINT ["bun", "apps/server/src/index.ts"]
+# The same entry e2e runs against the same built SPA, with the flags of
+# apps/server/src/runtime.ts; a unit test keeps the two equal.
+ENTRYPOINT ["bun", "--disallow-code-generation-from-strings=strict", "apps/server/src/index.ts"]

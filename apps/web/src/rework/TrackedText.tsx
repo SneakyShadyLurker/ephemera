@@ -84,7 +84,7 @@ export function TrackedText({
       data-tracked=""
       tabIndex={-1}
       className={cn(
-        "min-w-0 whitespace-pre-wrap break-words text-ink outline-none",
+        "min-w-0 whitespace-pre-wrap wrap-break-word text-ink outline-none",
         framed && "rounded-lg border border-control-edge bg-surface px-3.5 py-2.5",
         FACES[face],
       )}

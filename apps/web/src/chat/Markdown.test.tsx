@@ -319,6 +319,21 @@ describe("Markdown highlights", () => {
     expect(textOf(streamed("She grins :D"))).toBe("She grins :D");
   });
 
+  it("holds back an emphasis marker until its first word, then shows a literal one", () => {
+    for (const marker of ["*", "**", "_", "~~"]) {
+      expect(textOf(streamed(`"Come in," she says. ${marker}`))).toBe("“Come in,” she says.");
+      expect(textOf(streamed(`"Come in." :rose[She smiles ${marker}`))).toBe(
+        "“Come in.” She smiles",
+      );
+    }
+    expect(textOf(streamed('She turns, slowly. "*'))).toMatch(/^She turns, slowly\. [“”]$/);
+    expect(textOf(streamed("She turns, slowly—*"))).toBe("She turns, slowly—");
+    expect(textOf(streamed('```\nshe turns, slowly "*'))).toContain("&quot;*");
+    expect(textOf(streamed('*She said "stop"*'))).toBe("She said “stop”");
+    expect(streamed('"Come in." *She')).toMatch(/<em[^>]*>She<\/em>/);
+    expect(textOf(render('"Come in," she says. *'))).toBe("“Come in,” she says. *");
+  });
+
   it("pins remend to the exact version streamdown depends on", () => {
     const manifest = z.object({ dependencies: z.object({ remend: z.string() }) });
     const web = manifest.parse(

@@ -134,8 +134,7 @@ export type RememberFailure = CallFailure<MemoryRefusal> | "no_model";
 
 /** A memory call's outcome; `lost` says a retry reuses the attempt (see `RememberFailure`). */
 export type RememberOutcome =
-  | { ok: true; response: RememberResponse }
-  | { ok: false; reason: RememberFailure; lost: boolean };
+  { ok: true; response: RememberResponse } | { ok: false; reason: RememberFailure; lost: boolean };
 
 const failed = (reason: RememberFailure): RememberOutcome => ({
   ok: false,

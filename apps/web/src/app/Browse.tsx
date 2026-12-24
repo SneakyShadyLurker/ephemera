@@ -43,7 +43,7 @@ export function HeaderAction({
 /** The name always takes the tile's full width, above metadata and its separate action. */
 function TileName({ name }: { name: string }) {
   return (
-    <span className="line-clamp-2 text-pretty break-words px-0.5 pt-2.5 font-medium text-ink text-lead decoration-control-edge underline-offset-4 group-hover:underline tablet:text-name">
+    <span className="line-clamp-2 text-pretty wrap-break-word px-0.5 pt-2.5 font-medium text-ink text-lead decoration-control-edge underline-offset-4 group-hover:underline tablet:text-name">
       {name}
     </span>
   );

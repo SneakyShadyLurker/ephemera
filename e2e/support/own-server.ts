@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { WriteStream } from "node:fs";
+import { SERVER_FLAGS } from "../../apps/server/src/runtime.ts";
 import { type AppServer, serverEnv } from "./env.ts";
 
 /*
@@ -18,7 +19,7 @@ const STOP_TIMEOUT_MS = 15_000;
 
 /** Spawns the built app as `server`, its stdout and stderr piped. */
 export const spawnServer = (server: AppServer): ChildProcess =>
-  spawn("bun", ["apps/server/src/index.ts"], {
+  spawn("bun", [...SERVER_FLAGS, "apps/server/src/index.ts"], {
     cwd: root,
     env: serverEnv(server),
     stdio: ["ignore", "pipe", "pipe"],

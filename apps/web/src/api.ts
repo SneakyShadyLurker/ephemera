@@ -29,7 +29,7 @@ async function isIdentityMismatch(response: Response): Promise<boolean> {
     .clone()
     .json()
     .catch(() => undefined);
-  return identityMismatchSchema.safeParse(body).success;
+  return identityMismatchSchema.validate(body);
 }
 
 /** The request's headers with the tab's user bound to them, when the page named one. */

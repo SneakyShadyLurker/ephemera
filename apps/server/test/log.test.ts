@@ -68,7 +68,7 @@ describe("loadConfig", () => {
         .localHosts,
     ).toEqual(["node-a", "node-b", "lan.test"]);
     for (const host of ["*.test", "node:8000", "http://node", "node/weights", "bad name"]) {
-      expect(() => loadConfig({ ...valid, EPHEMERA_LOCAL_HOSTS: `node-a,${host}` })).toThrowError(
+      expect(() => loadConfig({ ...valid, EPHEMERA_LOCAL_HOSTS: `node-a,${host}` })).toThrow(
         /EPHEMERA_LOCAL_HOSTS$/,
       );
     }
@@ -84,7 +84,7 @@ describe("loadConfig", () => {
       }).comfyuiAllowedOrigins,
     ).toEqual(["https://comfy.test:8188", "http://192.0.2.7:8188"]);
     for (const origins of ["https://comfy.test/path", "ftp://comfy.test", "comfy.test"]) {
-      expect(() => loadConfig({ ...valid, COMFYUI_ALLOWED_ORIGINS: origins })).toThrowError(
+      expect(() => loadConfig({ ...valid, COMFYUI_ALLOWED_ORIGINS: origins })).toThrow(
         /COMFYUI_ALLOWED_ORIGINS$/,
       );
     }
@@ -96,7 +96,7 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...valid, EPHEMERA_WARM_MODEL: "vendor/chat" }).warmModel).toBe(
       "vendor/chat",
     );
-    expect(() => loadConfig({ ...valid, EPHEMERA_WARM_MODEL: "x".repeat(201) })).toThrowError(
+    expect(() => loadConfig({ ...valid, EPHEMERA_WARM_MODEL: "x".repeat(201) })).toThrow(
       /EPHEMERA_WARM_MODEL$/,
     );
   });
@@ -108,9 +108,9 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...env, [key]: "" }).warmModelChatBudget).toBeUndefined();
     expect(loadConfig({ ...env, [key]: "256" }).warmModelChatBudget).toBe(256);
     for (const value of ["0", "-1", "3.5", "invalid"]) {
-      expect(() => loadConfig({ ...env, [key]: value })).toThrowError(key);
+      expect(() => loadConfig({ ...env, [key]: value })).toThrow(key);
     }
-    expect(() => loadConfig({ ...valid, [key]: "256" })).toThrowError("EPHEMERA_WARM_MODEL");
+    expect(() => loadConfig({ ...valid, [key]: "256" })).toThrow("EPHEMERA_WARM_MODEL");
   });
 
   it("reads how long a reply is held; blank counts as unset, and only a written 0 turns it off", () => {
@@ -121,7 +121,7 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...valid, [key]: "0" }).replyHoldMs).toBe(0);
     expect(loadConfig({ ...valid, [key]: "45" }).replyHoldMs).toBe(45_000);
     for (const value of ["-1", "3601", "1.5", "long"]) {
-      expect(() => loadConfig({ ...valid, [key]: value })).toThrowError(key);
+      expect(() => loadConfig({ ...valid, [key]: value })).toThrow(key);
     }
   });
 
@@ -131,7 +131,7 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...valid, EPHEMERA_DEFAULT_MODEL: "vendor/chat-large" }).defaultModel).toBe(
       "vendor/chat-large",
     );
-    expect(() => loadConfig({ ...valid, EPHEMERA_DEFAULT_MODEL: "x".repeat(201) })).toThrowError(
+    expect(() => loadConfig({ ...valid, EPHEMERA_DEFAULT_MODEL: "x".repeat(201) })).toThrow(
       /EPHEMERA_DEFAULT_MODEL$/,
     );
   });
@@ -143,7 +143,7 @@ describe("loadConfig", () => {
       "952d2f7",
     );
     for (const revision of ["a b", "a\nb", "x".repeat(65)]) {
-      expect(() => loadConfig({ ...valid, EPHEMERA_BUILD_REVISION: revision })).toThrowError(
+      expect(() => loadConfig({ ...valid, EPHEMERA_BUILD_REVISION: revision })).toThrow(
         /EPHEMERA_BUILD_REVISION$/,
       );
     }
@@ -156,7 +156,7 @@ describe("loadConfig", () => {
         value || "classic",
       );
     }
-    expect(() => loadConfig({ ...valid, EPHEMERA_SCENE_REFERENCE: "on" })).toThrowError(
+    expect(() => loadConfig({ ...valid, EPHEMERA_SCENE_REFERENCE: "on" })).toThrow(
       /EPHEMERA_SCENE_REFERENCE$/,
     );
   });
@@ -175,11 +175,11 @@ describe("loadConfig", () => {
         loadConfig({ ...valid, COMFYUI_API_KEY: "token", COMFYUI_CA_FILE: join(dir, "ca.pem") }),
       ).toMatchObject({ comfyuiApiKey: "token", comfyuiCa: pem });
       for (const file of ["not.pem", "missing.pem"]) {
-        expect(() => loadConfig({ ...valid, COMFYUI_CA_FILE: join(dir, file) })).toThrowError(
+        expect(() => loadConfig({ ...valid, COMFYUI_CA_FILE: join(dir, file) })).toThrow(
           /COMFYUI_CA_FILE$/,
         );
       }
-      expect(() => loadConfig({ ...valid, COMFYUI_API_KEY: "two words" })).toThrowError(
+      expect(() => loadConfig({ ...valid, COMFYUI_API_KEY: "two words" })).toThrow(
         /COMFYUI_API_KEY$/,
       );
     } finally {
@@ -194,8 +194,8 @@ describe("loadConfig", () => {
     );
     expect(() =>
       loadConfig({ ...valid, EPHEMERA_INTEGRATION_KEY: valid.EPHEMERA_PROXY_KEY }),
-    ).toThrowError(/EPHEMERA_INTEGRATION_KEY$/);
-    expect(() => loadConfig({ ...valid, EPHEMERA_INTEGRATION_KEY: "short" })).toThrowError(
+    ).toThrow(/EPHEMERA_INTEGRATION_KEY$/);
+    expect(() => loadConfig({ ...valid, EPHEMERA_INTEGRATION_KEY: "short" })).toThrow(
       /EPHEMERA_INTEGRATION_KEY$/,
     );
   });
@@ -212,7 +212,7 @@ describe("loadConfig", () => {
       loadConfig({ ...valid, EPHEMERA_UPSTREAM_SESSION_CACHE: "off" }).upstreamSessionCache,
     ).toBe(false);
     for (const value of ["true", "OFF", "0", "secret-switch"]) {
-      expect(() => loadConfig({ ...valid, EPHEMERA_UPSTREAM_SESSION_CACHE: value })).toThrowError(
+      expect(() => loadConfig({ ...valid, EPHEMERA_UPSTREAM_SESSION_CACHE: value })).toThrow(
         /^Invalid or missing environment variables: EPHEMERA_UPSTREAM_SESSION_CACHE$/,
       );
     }
@@ -226,7 +226,7 @@ describe("loadConfig", () => {
       false,
     );
     for (const value of ["true", "OFF", "0"]) {
-      expect(() => loadConfig({ ...valid, EPHEMERA_STARTER_CHARACTER: value })).toThrowError(
+      expect(() => loadConfig({ ...valid, EPHEMERA_STARTER_CHARACTER: value })).toThrow(
         /^Invalid or missing environment variables: EPHEMERA_STARTER_CHARACTER$/,
       );
     }
@@ -250,7 +250,7 @@ describe("loadConfig", () => {
     ["not hex", "zz".repeat(32)],
   ])("refuses a %s EPHEMERA_DATA_KEY, naming only the variable", (_label, key) => {
     // The whole message is pinned, so it carries no part of the value.
-    expect(() => loadConfig({ ...valid, EPHEMERA_DATA_KEY: key })).toThrowError(
+    expect(() => loadConfig({ ...valid, EPHEMERA_DATA_KEY: key })).toThrow(
       /^Invalid or missing environment variables: EPHEMERA_DATA_KEY$/,
     );
   });
@@ -259,7 +259,7 @@ describe("loadConfig", () => {
     const secret = "short-secret";
     expect(() =>
       loadConfig({ ...valid, EPHEMERA_PROXY_KEY: secret, EPHEMERA_ORIGIN: "https://x.test/path" }),
-    ).toThrowError(/EPHEMERA_PROXY_KEY, EPHEMERA_ORIGIN$/);
+    ).toThrow(/EPHEMERA_PROXY_KEY, EPHEMERA_ORIGIN$/);
     try {
       loadConfig({ ...valid, EPHEMERA_PROXY_KEY: secret });
     } catch (error) {

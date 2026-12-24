@@ -321,10 +321,10 @@ function PortraitAvailability() {
             <dt className="text-reed">Engine</dt>
             <dd className="text-ink">ComfyUI</dd>
             <dt className="text-reed">Host</dt>
-            <dd className="break-words text-ink">{host ?? "None set"}</dd>
+            <dd className="wrap-break-word text-ink">{host ?? "None set"}</dd>
           </dl>
           {line?.missing && (
-            <p className="break-words text-reed">
+            <p className="wrap-break-word text-reed">
               Missing: {[...line.missing.nodes, ...line.missing.models].join(", ")}
             </p>
           )}

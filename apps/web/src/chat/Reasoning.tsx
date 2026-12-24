@@ -80,7 +80,7 @@ export function Reasoning({
           </div>
         ) : (
           <>
-            <p translate="no" className="whitespace-pre-wrap break-words">
+            <p translate="no" className="whitespace-pre-wrap wrap-break-word">
               {reply.reasoning}
             </p>
             {!thinking && editable && (

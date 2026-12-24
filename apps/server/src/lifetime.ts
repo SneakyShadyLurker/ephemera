@@ -1,5 +1,5 @@
 import { parseJson } from "@ephemera/core";
-import { createMiddleware } from "hono/factory";
+import { defineMiddleware } from "hono/handler";
 import { payloadTooLarge, requestTimeout } from "./routes.ts";
 
 export type LifetimeEnv = {
@@ -21,7 +21,7 @@ export function requestLifetime(
   timeoutMs: number,
   onStreamingRequest?: (request: Request) => void,
 ) {
-  return createMiddleware<LifetimeEnv>(async (c, next) => {
+  return defineMiddleware<LifetimeEnv>(async (c, next) => {
     onStreamingRequest?.(c.req.raw);
     const timeout = AbortSignal.timeout(timeoutMs);
     c.set("requestTimeout", timeout);
@@ -152,7 +152,7 @@ export async function joinWork<T>(
  * the upload when either is exceeded, then hands the bytes on.
  */
 export function boundedBody(maxBytes: number) {
-  return createMiddleware<LifetimeEnv>(async (c, next) => {
+  return defineMiddleware<LifetimeEnv>(async (c, next) => {
     if (Number(c.req.header("Content-Length")) > maxBytes) {
       return payloadTooLarge(c);
     }

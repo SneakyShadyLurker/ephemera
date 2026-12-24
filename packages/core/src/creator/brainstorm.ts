@@ -13,7 +13,7 @@ import {
  * nothing here keeps it. An idea past its bound is invalid, never cut.
  */
 
-const isKind = (word: string): word is CreatorKind => creatorKindSchema.safeParse(word).success;
+const isKind = (word: string): word is CreatorKind => creatorKindSchema.validate(word);
 
 /** The kind a classifier answer names: the whole trimmed answer in lowercase, else the last kind word in it; null for none. */
 export function parseBrainstormKind(answer: string): CreatorKind | null {

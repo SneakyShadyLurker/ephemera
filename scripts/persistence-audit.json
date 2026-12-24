@@ -151,7 +151,7 @@
     },
     "re2js": {
       "persistsByDefault": false,
-      "note": "Pure JS RE2 port used to run card regex keys in linear time; no storage, no eval, no DOM access. Dist scanned 2026-12-06 (2.10.0); its only `eval` is an internal prefilter method of that name."
+      "note": "Pure JS RE2 port used to run card regex keys in linear time; no storage, no eval, no DOM access. Dist scanned 2026-12-24 (2.13.0); its only `eval` is an internal prefilter method of that name."
     },
     "react": {
       "persistsByDefault": false,
@@ -179,7 +179,7 @@
     },
     "streamdown": {
       "persistsByDefault": false,
-      "note": "Renders Markdown in memory. Its code and table controls download files and copy to the clipboard; controls stay off. Raw HTML and its permissive link and image defaults are replaced by the sanitizer plus rehypeInert."
+      "note": "Renders Markdown in memory. Its code and table controls download files and copy to the clipboard; controls stay off. The app imports `streamdown/core`, which has no raw HTML; its permissive link and image defaults are replaced by the sanitizer plus rehypeInert."
     },
     "tailwindcss": {
       "persistsByDefault": false,

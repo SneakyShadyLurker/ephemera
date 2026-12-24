@@ -117,7 +117,7 @@ export function KeywordsField({
       </TokenField>
       <div id={helpId} className="grid gap-1.5">
         {shown !== undefined && (
-          <p className="text-pretty break-words text-ember text-note arrive">
+          <p className="text-pretty wrap-break-word text-ember text-note arrive">
             {notice === undefined ? (
               <>
                 {problems.length > 1 ? `${shown.key}: ` : ""}

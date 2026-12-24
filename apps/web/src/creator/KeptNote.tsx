@@ -21,7 +21,7 @@ export function KeptNote() {
       {/* Text first; the actions wrap as one to the next line when the row is narrow. */}
       <div className="flex min-w-0 items-center gap-x-3">
         <CheckIcon size={16} className="shrink-0 text-reed" />
-        <p className="min-w-0 break-words text-ink">Kept {kept.name}</p>
+        <p className="min-w-0 wrap-break-word text-ink">Kept {kept.name}</p>
       </div>
       <div className="flex shrink-0 items-center gap-x-3">
         <Button size="text" variant="outline" onClick={() => start(kept.id, kept.name)}>

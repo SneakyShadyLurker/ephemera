@@ -253,7 +253,9 @@ function Row({
               </EntryLink>
             ))}
         </span>
-        <span className="text-pretty break-words text-meta text-reed">{why(entry, titleOf)}</span>
+        <span className="text-pretty wrap-break-word text-meta text-reed">
+          {why(entry, titleOf)}
+        </span>
       </span>
       {entry.tokens !== undefined && (
         <span className="text-meta text-reed tabular-nums">{formatCount(entry.tokens)}</span>

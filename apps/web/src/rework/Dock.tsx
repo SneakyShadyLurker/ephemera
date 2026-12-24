@@ -72,7 +72,7 @@ export function Unplaceable({
             </span>
             <span className="text-reed">{UNPLACED[change.reason]}</span>
             {change.replace !== "" && (
-              <span className="line-clamp-3 whitespace-pre-wrap break-words text-ink">
+              <span className="line-clamp-3 whitespace-pre-wrap wrap-break-word text-ink">
                 {change.replace}
               </span>
             )}

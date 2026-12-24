@@ -20,7 +20,7 @@ const reply = async (pieces: string[]) => {
     model: wrapLanguageModel({ model, middleware: startReasoningMiddleware("think") }),
     prompt: "Write",
   });
-  return { text: result.text, reasoning: result.reasoningText };
+  return { text: result.text, reasoning: result.finalStep.reasoningText };
 };
 
 describe("Auto-Parse on a non-streamed reply", () => {

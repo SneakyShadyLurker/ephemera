@@ -53,13 +53,13 @@ export function MissingList({ nodes, models }: { nodes: string[]; models: string
         {nodes.length > 0 && (
           <div className="grid gap-0.5">
             <dt className="text-reed">Nodes</dt>
-            <dd className="break-words text-ink">{nodes.join(", ")}</dd>
+            <dd className="wrap-break-word text-ink">{nodes.join(", ")}</dd>
           </div>
         )}
         {models.length > 0 && (
           <div className="grid gap-0.5">
             <dt className="text-reed">Model files</dt>
-            <dd className="break-words text-ink">{models.join(", ")}</dd>
+            <dd className="wrap-break-word text-ink">{models.join(", ")}</dd>
           </div>
         )}
       </dl>
@@ -280,7 +280,7 @@ export function WorkflowRow({
               <span
                 data-workflow-name=""
                 tabIndex={-1}
-                className="min-w-0 break-words font-medium text-ink text-ui outline-none"
+                className="min-w-0 wrap-break-word font-medium text-ink text-ui outline-none"
               >
                 {name}
               </span>

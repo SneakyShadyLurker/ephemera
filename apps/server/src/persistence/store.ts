@@ -184,10 +184,7 @@ export interface EventStore {
  * character, or the character's book at `MEMORY_LIMITS.episodes`.
  */
 export type Remembered =
-  | { status: "written"; episode: StoredEpisode; notebook: MemoryState }
-  | "off"
-  | "missing"
-  | "full";
+  { status: "written"; episode: StoredEpisode; notebook: MemoryState } | "off" | "missing" | "full";
 
 /** A chapter's member as it was read: what the chapter's write checks has not moved. */
 export type ChapterMember = Pick<StoredEpisode, "id" | "revision" | "chapterId">;

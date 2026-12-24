@@ -521,7 +521,7 @@ function Entry({
           open ? "opacity-100" : "opacity-0",
         )}
       />
-      <span className={cn(GROUP_HEADING, "break-words", stack && "line-clamp-2")}>
+      <span className={cn(GROUP_HEADING, "wrap-break-word", stack && "line-clamp-2")}>
         <span
           className={cn(
             "underline underline-offset-4",
@@ -1152,7 +1152,7 @@ function Title({
   children: ReactNode;
 }) {
   const className = cn(
-    "min-w-0 flex-1 break-words outline-none",
+    "min-w-0 flex-1 wrap-break-word outline-none",
     quiet
       ? "font-semibold font-sans text-ink text-lead"
       : "font-semibold font-story text-ink text-lead",
@@ -1614,7 +1614,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
                 )}
               >
                 <dt className="font-sans text-meta text-reed">{CAST_FIELD_LABELS[field]}</dt>
-                <dd className="min-w-0 break-words text-narration text-ui">{value(field)}</dd>
+                <dd className="min-w-0 wrap-break-word text-narration text-ui">{value(field)}</dd>
               </div>
             ))}
           </dl>
@@ -1670,7 +1670,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
                 )}
               >
                 <dt className="font-sans text-meta text-reed">{CAST_FIELD_LABELS[field]}</dt>
-                <dd className="min-w-0 break-words text-narration text-ui">
+                <dd className="min-w-0 wrap-break-word text-narration text-ui">
                   {editor(field, <span className="font-sans text-note text-reed">Add</span>)}
                 </dd>
               </div>
@@ -1700,7 +1700,7 @@ export function RecordText({ entry }: { entry: CastEntry }) {
                         <dt className="font-sans text-meta text-reed">
                           {CAST_FIELD_LABELS[field]}
                         </dt>
-                        <dd className="min-w-0 break-words text-narration text-ui">
+                        <dd className="min-w-0 wrap-break-word text-narration text-ui">
                           {place(field) === "hidden"
                             ? editor(field, truth?.[field], canonical)
                             : truth?.[field]}
@@ -1843,7 +1843,7 @@ function HiddenFromYou({
                     className="col-span-full grid grid-cols-subgrid items-baseline"
                   >
                     <dt className="font-sans text-meta text-reed">{label}</dt>
-                    <dd className="min-w-0 break-words text-narration text-ui">
+                    <dd className="min-w-0 wrap-break-word text-narration text-ui">
                       <Unfold show={!over}>
                         {recorded?.[field]}
                         <div className="mt-1 grid justify-items-start touch:min-h-11 touch:content-center">

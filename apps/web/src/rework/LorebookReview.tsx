@@ -189,12 +189,12 @@ function RemovedRow({
       {long ? (
         <details className="disclosure group/removed">
           <summary className={cn(SUMMARY_LINE, "touch:-my-1")}>Show removed entry</summary>
-          <p className="mt-2 whitespace-pre-wrap break-words text-turn">
+          <p className="mt-2 whitespace-pre-wrap wrap-break-word text-turn">
             <Deleted text={entry.content} />
           </p>
         </details>
       ) : (
-        <p className="whitespace-pre-wrap break-words text-turn">
+        <p className="whitespace-pre-wrap wrap-break-word text-turn">
           <Deleted text={entry.content} />
         </p>
       )}
@@ -286,7 +286,7 @@ function NewRow({
         {entry.content !== "" && (
           <p
             {...target("content")}
-            className={cn("whitespace-pre-wrap break-words text-turn", mark("content"))}
+            className={cn("whitespace-pre-wrap wrap-break-word text-turn", mark("content"))}
           >
             <Inserted text={entry.content} />
           </p>

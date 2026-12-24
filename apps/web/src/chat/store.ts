@@ -400,8 +400,7 @@ export type RememberRun =
  * `failed`, and why, the chat as it was.
  */
 type EndingOutcome =
-  | { status: "done" | "cancelled" | "editing" }
-  | { status: "failed"; reason: RememberFailure };
+  { status: "done" | "cancelled" | "editing" } | { status: "failed"; reason: RememberFailure };
 
 /** What the chat's memory reads besides the chat: whether it is on, its sizes, and the calls. */
 export interface MemoryDeps {

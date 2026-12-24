@@ -7,7 +7,7 @@ import {
   defaultRehypePlugins,
   defaultRemarkPlugins,
   Streamdown,
-} from "streamdown";
+} from "streamdown/core";
 import { motionMs } from "@/app/motion-tokens.ts";
 import { highlightRemarkPlugins, streamingFrom, withHighlights } from "./highlight.ts";
 import { rehypeInert } from "./inert.ts";
@@ -105,7 +105,7 @@ const remarkPlugins = [
   remarkBoundedSmartypants,
   remarkBreaks,
 ];
-// Streamdown's defaults add raw HTML and allow every link and image; neither is used.
+// `streamdown/core` has no raw HTML; its default that allows every link and image is not used.
 // The scene's voices come after sanitizing; Streamdown's word animation runs last.
 const rehypePlugins = [withHighlights(defaultRehypePlugins.sanitize), rehypeInert, rehypeVoices];
 /**

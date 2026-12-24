@@ -307,7 +307,7 @@ function EventRowBody({
               title={blank ? undefined : fields.name}
               className={cn(
                 "font-medium text-ui",
-                open ? "truncate" : "line-clamp-2 break-words",
+                open ? "truncate" : "line-clamp-2 wrap-break-word",
                 fields.enabled && !blank ? "text-ink" : "text-reed",
               )}
             >

@@ -1034,8 +1034,9 @@ test("under reduced motion the review arrives without movement", async ({ page }
   await openSheet(page, id);
   await openRework(page);
   await submitRework(page, { request: ownerRequest(base, "kept-motion"), model: "mock-slow" });
-  // Sampled as the first change appears: nothing slides, the dock included.
-  await expect(changes(page)).toHaveCount(1, { timeout: 15_000 });
+  // Sampled once a change has appeared (a loaded machine may show the next with it):
+  // nothing slides, the dock included.
+  await expect(changes(page).first()).toBeVisible({ timeout: 15_000 });
   const moved = await page.evaluate(
     () =>
       [...document.querySelectorAll("[data-change-at], [data-reason-for], [data-tracked]")]

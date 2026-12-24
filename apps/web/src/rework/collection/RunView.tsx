@@ -75,7 +75,7 @@ function RequestText() {
         id={id}
         data-whole={whole ? "" : undefined}
         className={cn(
-          "whitespace-pre-wrap break-words font-story text-ink text-story leading-7",
+          "whitespace-pre-wrap wrap-break-word font-story text-ink text-story leading-7",
           !whole && "line-clamp-3",
         )}
       >
@@ -207,7 +207,7 @@ function Row({ card, open }: { card: CollectionCard; open: boolean }) {
       <PortraitLeaf id={card.id} name={card.name} version={card.portrait} className="w-8" />
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-0.5 max-tablet:flex-col max-tablet:items-start">
         <span className="flex min-w-0 grow flex-wrap items-baseline gap-x-2">
-          <span className="min-w-0 break-words font-medium text-ink text-ui">{card.name}</span>
+          <span className="min-w-0 wrap-break-word font-medium text-ink text-ui">{card.name}</span>
           {card.caption !== "" && <span className="text-meta text-reed">{card.caption}</span>}
         </span>
         <span

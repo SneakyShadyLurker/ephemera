@@ -33,13 +33,7 @@ export type StreamBrainstorm = (
  * complete with the validated list.
  */
 type BrainstormStatus =
-  | "idle"
-  | "classifying"
-  | "writing"
-  | "waiting"
-  | "stopped"
-  | "failed"
-  | "complete";
+  "idle" | "classifying" | "writing" | "waiting" | "stopped" | "failed" | "complete";
 
 export interface BrainstormSession {
   /** The player's words, as typed. */

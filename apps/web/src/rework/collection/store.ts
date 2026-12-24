@@ -67,13 +67,7 @@ export type CardStep = "waiting" | "fetching" | "streaming" | "held" | "ended";
  * `unavailable` (its GET failed). Content-free.
  */
 export type CardFailure =
-  | ReworkErrorCode
-  | Refused
-  | "stream"
-  | "stopped"
-  | "unplaced"
-  | "invalid_card"
-  | "unavailable";
+  ReworkErrorCode | Refused | "stream" | "stopped" | "unplaced" | "invalid_card" | "unavailable";
 
 const TERMINAL: ReadonlySet<CardFailure> = new Set<CardFailure>([
   "not_found",

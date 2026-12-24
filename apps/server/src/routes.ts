@@ -12,7 +12,7 @@ import {
 import { zValidator } from "@hono/zod-validator";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { createMiddleware } from "hono/factory";
+import { defineMiddleware } from "hono/handler";
 import { routePath } from "hono/route";
 import { z } from "zod";
 import { createGate } from "./gate.ts";
@@ -56,7 +56,7 @@ export const requestTimeout = (c: Context) => c.json({ error: REQUEST_TIMEOUT },
  * `MAX_REQUEST_BYTES` and may decode a 25-megapixel image, so a burst of
  * them waits in line instead of filling the process's memory side by side.
  */
-export const uploadTurn = createMiddleware(async (c, next) => {
+export const uploadTurn = defineMiddleware(async (c, next) => {
   const release = await uploads.enter(c.req.raw.signal);
   // The client left while waiting: nothing is read, and no one reads this answer.
   if (release === undefined) return requestTimeout(c);

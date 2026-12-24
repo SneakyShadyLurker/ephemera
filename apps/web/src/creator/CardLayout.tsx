@@ -132,7 +132,7 @@ export function NameLeaf({ name, caption }: { name: string; caption?: string | u
       <span aria-hidden="true" className={cn("absolute inset-0 rounded-[inherit]", LEAF_EDGE)} />
       <div aria-hidden="true" className="relative grid gap-2 self-end p-[9%]">
         {name !== "" && (
-          <span className="line-clamp-4 text-balance break-words font-[460] font-story text-[clamp(0.75rem,11cqi,1.3125rem)] text-narration italic leading-[1.25]">
+          <span className="line-clamp-4 text-balance wrap-break-word font-[460] font-story text-[clamp(0.75rem,11cqi,1.3125rem)] text-narration italic leading-[1.25]">
             <Words text={name} />
           </span>
         )}
@@ -252,7 +252,7 @@ export function CardHeading({
         aria-label={name === "" ? label : undefined}
         className={cn(
           STORY_DISPLAY_HEADING,
-          "min-h-[2.25rem] text-pretty break-words outline-none tablet:min-h-10",
+          "min-h-[2.25rem] text-pretty wrap-break-word outline-none tablet:min-h-10",
         )}
       >
         <Words text={name} />
@@ -320,7 +320,7 @@ export function CardSection({
   return (
     <section className="relative grid gap-2 border-rush border-t pt-4">
       {row.heading !== undefined && (
-        <p className={cn(STORY_SECTION_HEADING, "break-words font-normal")}>{row.heading}</p>
+        <p className={cn(STORY_SECTION_HEADING, "wrap-break-word font-normal")}>{row.heading}</p>
       )}
       <h3
         className={cn(

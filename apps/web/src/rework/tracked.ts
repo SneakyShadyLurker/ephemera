@@ -62,7 +62,7 @@ const MEMO_SIZE = 20_000;
  * past this many inserted and deleted tokens (words and whitespace runs), or
  * this many milliseconds, jsdiff gives up and the change reads as a passage.
  */
-const DIFF_BOUNDS = { maxEditLength: 1_000, timeout: 100 } as const;
+const DIFF_BOUNDS = { maxEditLength: 2_000, timeout: 100 } as const;
 
 const WORD = /\S+/gu;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ASCII fast-path check

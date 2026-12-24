@@ -328,6 +328,14 @@ describe("POST /api/chat", () => {
     expect(lines.some((line) => line.includes('"route":"/api/chat"'))).toBe(true);
   });
 
+  it("logs the pattern of the route that answered, never an unmatched path", async () => {
+    const { app, lines } = testApp();
+    await app.request("/api/characters/nobody", { headers: ownerHeaders() });
+    await app.request(`/api/${CANARY}`, { headers: ownerHeaders() });
+    const routes = lines.map((line) => JSON.parse(line)).filter(({ event }) => event === "request");
+    expect(routes.map(({ route }) => route)).toEqual(["/api/characters/:id", "/api/*"]);
+  });
+
   it("does not accept a request for an invalid username even with a valid body", async () => {
     const { app } = testApp({ fetch: fakeUpstream().fetch });
     const response = await app.request(

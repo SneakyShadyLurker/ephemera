@@ -3070,10 +3070,8 @@ describe("POST /api/creator/card/from-image", () => {
       expect(stores.characters.list()).toEqual([]);
       expectContentFree(lines, [UPSTREAM_TEXT]);
       // Both slots are free again: two more requests are admitted at once.
-      const again = await Promise.all([
-        app.request(ROUTE, send(await form())),
-        app.request(ROUTE, send(await form())),
-      ]);
+      const bodies = await Promise.all([form(), form()]);
+      const again = await Promise.all(bodies.map((body) => app.request(ROUTE, send(body))));
       expect(again.map((response) => response.status)).toEqual([200, 200]);
       await Promise.all(again.map((response) => response.text()));
     },
@@ -3181,9 +3179,10 @@ describe("POST /api/creator/card/from-image", () => {
 
     // Both slots are free again: two requests at once are admitted and run.
     create.mockRestore();
+    const [one, two] = await Promise.all([form(), form()]);
     const [first, second] = await Promise.all([
-      app.request(ROUTE, send(await form())),
-      app.request(ROUTE, send(await form())),
+      app.request(ROUTE, send(one)),
+      app.request(ROUTE, send(two)),
     ]);
     expect([first.status, second.status]).toEqual([200, 200]);
     expect((await imageEvents(first)).at(-1)).toMatchObject({ type: "result" });
@@ -3427,9 +3426,10 @@ describe("POST /api/creator/card/from-image", () => {
       },
     });
     const id = crypto.randomUUID();
+    const [one, two] = await Promise.all([form({ id }), form({ id })]);
     const [first, second] = await Promise.all([
-      app.request(ROUTE, send(await form({ id }))),
-      app.request(ROUTE, send(await form({ id }))),
+      app.request(ROUTE, send(one)),
+      app.request(ROUTE, send(two)),
     ]);
     const results = [(await imageEvents(first)).at(-1), (await imageEvents(second)).at(-1)];
     expect(upstream.records).toHaveLength(1);
@@ -3458,9 +3458,10 @@ describe("POST /api/creator/card/from-image", () => {
     expectContentFree(lines, ["disk fault"]);
 
     get.mockRestore();
+    const [one, two] = await Promise.all([form(), form()]);
     const [first, second] = await Promise.all([
-      app.request(ROUTE, send(await form())),
-      app.request(ROUTE, send(await form())),
+      app.request(ROUTE, send(one)),
+      app.request(ROUTE, send(two)),
     ]);
     expect([first.status, second.status]).toEqual([200, 200]);
     expect((await imageEvents(first)).at(-1)).toMatchObject({ type: "result" });

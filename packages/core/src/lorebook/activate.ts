@@ -163,8 +163,7 @@ interface Candidate {
 
 /** Keys of one entry made ready to match: macros filled, parsed, patterns compiled. */
 type ReadyKey =
-  | { key: string; kind: "plain"; text: string }
-  | { key: string; kind: "pattern"; pattern: RE2JS };
+  { key: string; kind: "plain"; text: string } | { key: string; kind: "pattern"; pattern: RE2JS };
 
 const costs = LOREBOOK_RULES.scanCosts;
 

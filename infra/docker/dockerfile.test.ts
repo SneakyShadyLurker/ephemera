@@ -4,6 +4,7 @@ import { parseEnv } from "node:util";
 import { expect, test } from "vitest";
 import { z } from "zod";
 import { DEFAULT_HOST, DEFAULT_PORT, SERVER_ENV_KEYS } from "../../apps/server/src/config.ts";
+import { SERVER_FLAGS } from "../../apps/server/src/runtime.ts";
 
 const root = join(import.meta.dirname, "../..");
 const dockerfile = readFileSync(join(import.meta.dirname, "Dockerfile"), "utf8");
@@ -26,6 +27,11 @@ test("every stage starts from the one pinned base image or an earlier stage", ()
     stages.push(name);
   }
   expect(stages).toContain("runtime");
+});
+
+test("the image starts the server with the flags every other start uses", () => {
+  const entry = /^ENTRYPOINT (.+)$/m.exec(dockerfile)?.[1] ?? "";
+  expect(JSON.parse(entry)).toEqual(["bun", ...SERVER_FLAGS, "apps/server/src/index.ts"]);
 });
 
 test("Dockerfile EXPOSE and compose override target the server's DEFAULT_PORT on DEFAULT_HOST", () => {

@@ -94,8 +94,7 @@ const HELP = cn(SHEET_HELP, "text-ui");
 
 /** A workflow file on its way in: a new import, or a replacement for one of the user's workflows. */
 export type WorkflowDraft =
-  | { mode: "import"; file: File }
-  | { mode: "replace"; workflow: WorkflowSummary; file: File };
+  { mode: "import"; file: File } | { mode: "replace"; workflow: WorkflowSummary; file: File };
 
 /** What the import panel gets from the Pictures category that holds the file picker. */
 interface ImportPanelProps {
@@ -667,16 +666,16 @@ export function PanelView({
           ref={headingRef}
           id={headingId}
           tabIndex={-1}
-          className={cn(SECTION_HEADING, "text-pretty break-words  outline-none")}
+          className={cn(SECTION_HEADING, "text-pretty wrap-break-word  outline-none")}
         >
           {replace === null ? "Import a workflow" : `Replace the file of ${replace}`}
         </h3>
-        {fileLine !== null && <p className={cn(HELP, "break-words")}>{fileLine}</p>}
+        {fileLine !== null && <p className={cn(HELP, "wrap-break-word")}>{fileLine}</p>}
       </div>
 
       {state.phase === "reading" && (
         <>
-          <p className="flex items-center gap-2 break-words text-note text-reed">
+          <p className="flex items-center gap-2 wrap-break-word text-note text-reed">
             <SavingIcon size={16} className="shrink-0" />
             Reading {state.fileName}
           </p>
@@ -686,7 +685,7 @@ export function PanelView({
 
       {refused && (
         <InlineStatus as="div" role="alert" data-workflow-answer="" className="grid gap-1 arrive">
-          <h4 className={cn(GROUP_HEADING, "text-pretty break-words text-ember")}>
+          <h4 className={cn(GROUP_HEADING, "text-pretty wrap-break-word text-ember")}>
             Cannot import {state.fileName}
           </h4>
           <p className="text-pretty text-reed text-ui">
@@ -858,7 +857,7 @@ function DraftBody({
                 <p className="text-pretty text-ink">{BLOCKED_COPY[group.reason]}</p>
                 <ul className="grid gap-0.5 text-ember">
                   {group.nodes.map((node) => (
-                    <li key={node.id ?? node.title} className="break-words">
+                    <li key={node.id ?? node.title} className="wrap-break-word">
                       {node.id === null ? (
                         node.title
                       ) : (
