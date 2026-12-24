@@ -767,11 +767,11 @@ describe("POST /api/scene", () => {
     expect(comfy.state.prompts.size).toBe(0);
   });
 
-  it("excludes a childhood photo even when it is visible to the viewer", async () => {
+  it("excludes a declined photo even when it is visible to the viewer", async () => {
     const { app, upstream, characterId } = await setup({
       upstream: { turns: [{ chunks: [PHOTO_FALLBACK] }, { chunks: [IMAGE_PROMPT] }] },
     });
-    const source = "She holds up her childhood photo for me to see.";
+    const source = "She holds up a photo of me for me to see.";
     const events = await sceneEvents(
       await app.request("/api/scene", postJson(request(characterId, { photo: "photo", source }))),
     );

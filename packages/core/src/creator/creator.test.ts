@@ -226,8 +226,9 @@ describe("creator requests and events", () => {
       "frontal views expose both breasts and genitals",
     );
     expect(SCENE_METAPROMPTS.general.subject).toContain(
-      "Minors and age-ambiguous subjects keep coverage and omit intimate anatomy",
+      "Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action",
     );
+    expect(SCENE_METAPROMPTS.general.subject).not.toMatch(/explicit adult|minors|age-ambiguous/i);
   });
 
   it("ends a MiniMax H3 prompt on its one exclusion sentence, which names a scenario's title only when there is one", () => {
@@ -706,22 +707,22 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("limits the exposure default to explicit adults and only widens crops to fulfill it", () => {
+  it("applies scene exposure without age gating and only widens crops to fulfill it", () => {
     for (const model of ART_FAMILIES) {
       const ass = model === "moss" ? "ass" : "buttocks";
       for (const kind of KINDS) {
         const full = SCENE_METAPROMPTS[model][kind];
+        expect(full).toContain("Open, undo or displace each garment with its final position named");
         expect(full).toContain(
-          "Minors and age-ambiguous subjects keep coverage and omit intimate anatomy",
-        );
-        expect(full).toContain(
-          "Widen a crop only enough to expose these areas on an adult; otherwise keep the requested view, pose and action",
+          "Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action",
         );
         expect(full).toContain(`rear views fully expose the ${ass}`);
+        expect(full).not.toMatch(/explicit adult|minors|age-ambiguous/i);
         for (const layout of model === "moss" ? ([false, true] as const) : ([false] as const)) {
           const compact = sceneMetaprompt(model, kind, { layout, compact: true });
-          expect(compact.toLowerCase()).toContain("minors and unknown ages stay covered");
-          expect(compact).toContain("widen only adult crops that need it");
+          expect(compact).toContain("Displace garments with final positions named");
+          expect(compact).toContain("Widen crops only as needed");
+          expect(compact).not.toMatch(/explicit adult|minors|unknown ages|adult crops/i);
         }
       }
     }

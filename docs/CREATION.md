@@ -145,12 +145,11 @@ and in server memory for one request.
   look field. Each subject's own personality guides visible posing;
   a scene's explicit current pose and action always take priority except where
   the exposure rule may adjust clothing, pose and crop to keep the required anatomy visible.
-  on covers and for explicit adult subjects in scenes, including explicit photos
-  and compact scenes, each garment is opened or displaced with its final position
-  named: frontal views expose both breasts and genitals; rear views expose both
-  buttocks. Minors and age-ambiguous subjects retain coverage instead. Family-
-  specific intimate detail stays explicit, with only minimal crop changes needed
-  to show it.
+  On covers and in scenes, including photos and compact scenes, each garment is
+  opened or displaced with its final position named: frontal views expose both
+  breasts and genitals; rear views expose both buttocks. Family-specific
+  intimate detail stays explicit, with only minimal crop changes needed to show
+  it.
   `generateText` uses the metaprompt for the kind, composition and
   workflow's image model to write the image prompt. The
   user message is the art source, followed, with a direction, by core's
@@ -316,9 +315,9 @@ and in server memory for one request.
   variant in `sceneMetaprompt`. It keeps the light rules, word limits
   and answer format. The writer describes the latest photo at capture
   time. A self-portrait shows the extended arm or the phone in a mirror,
-  even when the chat calls it a picture. Everyone keeps the age in the
-  notes. If the photo would show only `{{user}}`, someone excluded from
-  the frame, or a child or teenager, the writer returns `CURRENT_MOMENT`.
+  even when the chat calls it a picture. If the photo would show only
+  `{{user}}` or someone excluded from the frame, the writer returns
+  `CURRENT_MOMENT`.
   The server then asks the writer for the current POV scene using the
   same source, excluding the photo and its contents even if visible.
   This switch can happen only once. The new request has its own repair

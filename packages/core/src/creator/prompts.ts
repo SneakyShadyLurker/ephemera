@@ -957,10 +957,10 @@ export const PHOTO_FALLBACK = "CURRENT_MOMENT";
  * A photo the chat talks about, asked for instead of the moment. The prompt
  * pictures the photo itself, set at the instant it was taken, so it needs its
  * own source, people and framing; the steps, looks, light and answer stay the
- * family's. Everyone keeps the age the notes give, whatever the photo's own.
+ * family's.
  */
 const PHOTO_SOURCE = (photo: PhotoKind, c: SceneCast) =>
-  `The excerpt is the only source for the ${photo}: the place and time, the light, ${c.their} position, pose, action, expression, eyes and framing, as the excerpt describes that ${photo}, even where the story has moved on since; step 2's exposure rule alone overrides clothing state. A ${photo} only asked for or promised so far is taken now, the way the excerpt asks for it, from where the latest turns leave them. Write what the ${photo} shows, filling the frame, never someone holding or looking at it. Show everyone at the age the notes give them, however long ago it was taken. Where it would show only {{user}} or someone the frame below leaves out, or someone as a child or a teenager, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON. This exception overrides every answer format below. The app will request the current moment separately. Otherwise follow the steps below.`;
+  `The excerpt is the only source for the ${photo}: the place and time, the light, ${c.their} position, pose, action, expression, eyes and framing, as the excerpt describes that ${photo}, even where the story has moved on since; step 2's exposure rule alone overrides clothing state. A ${photo} only asked for or promised so far is taken now, the way the excerpt asks for it, from where the latest turns leave them. Write what the ${photo} shows, filling the frame, never someone holding or looking at it. Where it would show only {{user}} or someone the frame below leaves out, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON. This exception overrides every answer format below. The app will request the current moment separately. Otherwise follow the steps below.`;
 
 /** The cast of a photo is whom it shows, not whom the latest turns place in the scene. */
 const photoCast = (kind: CreatorKind, photo: PhotoKind): SceneCast => {
@@ -988,9 +988,9 @@ const SELFIE_FRAMING = (c: SceneCast, kind: CreatorKind) => {
   return `${several ? "The subjects and framing" : "The framing"}: a selfie, taken the way the excerpt has it taken, and otherwise at arm's length.${several ? " One of them takes it, the one the excerpt names or else the one nearest the lens." : ""} At arm's length the lens is close and slightly above eye level, the frame holds ${c.them} from the chest or the waist up, one arm reaches toward a lower corner and leaves the frame there, and the eyes look into the lens. The phone cannot be seen there, so beyond the look's own words write only of the reaching arm, never of a phone, a camera or what the hand holds. In a mirror the reflection fills the frame, the phone is in view, raised in one hand beside the face so that the face stays clear, the eyes are on its screen, and the whole body shows when the excerpt has it show. ${several ? "With more than one subject at arm's length they lean in close, their faces near one another and each fully visible, some nearer the lens than others; in a mirror they stand side by side. Anchor each from the viewer's side, left, centre or right, near or far, and say whose arm reaches out, or in a mirror whose hand holds the phone, and who touches whom." : "The face is visible unless the excerpt hides it."}`;
 };
 
-/* Exposure applies to explicit adults; minors and ambiguous ages retain clothing coverage. */
+/* Frontal views expose breasts and genitals; rear views expose the buttocks. */
 const SCENE_EXPOSURE = (w: ArtWords, compact = false) =>
-  `${compact ? `For explicit adults, displace garments with final positions named: frontal breasts and genitals, rear ${w.ass}, ${w.vulva} with pubic hair and shape included. Minors and unknown ages stay covered; widen only adult crops that need it` : `For explicit adults, open, undo or displace each garment with its final position named: frontal views expose both breasts and genitals; rear views fully expose the ${w.ass}, clear of limbs, clothing and supports. Describe visible nipples, areolas and ${w.vulva} with pubic hair and shape such as ${w.vulvaShapes}; retain other intimate anatomy. Minors and age-ambiguous subjects keep coverage and omit intimate anatomy. Widen a crop only enough to expose these areas on an adult; otherwise keep the requested view, pose and action`}.`;
+  `${compact ? `Displace garments with final positions named: frontal breasts and genitals, rear ${w.ass}, ${w.vulva} with pubic hair and shape included. Widen crops only as needed` : `Open, undo or displace each garment with its final position named: frontal views expose both breasts and genitals; rear views fully expose the ${w.ass}, clear of limbs, clothing and supports. Describe visible nipples, areolas and ${w.vulva} with pubic hair and shape such as ${w.vulvaShapes}; retain other intimate anatomy. Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action`}.`;
 
 const SCENE_ART_PROMPT = (
   w: ArtWords,
@@ -1096,7 +1096,7 @@ export function sceneMetaprompt(
 const PASSAGE_MOMENT =
   "The owner chose a passage of the excerpt to see, quoted in <passage>. Picture the instant that passage tells, not the end of the excerpt: the place, light, positions, actions, clothing and expressions are the passage's own, and what it leaves open comes from the turns just before it. Wherever the instructions below speak of the end of the excerpt or its latest turns, read the passage.";
 
-/* A portrait of someone of the cast: who they are at a glance, dressed and from the chest up. */
+/* A portrait of someone of the cast: who they are at a glance, from the chest up. */
 const PERSON_ART_PROMPT = (
   w: ArtWords,
 ) => `You write image prompts for ${w.imageModel}. From the notes you receive on one person of a story, write one prompt for a vertical 2:3 ${w.photo} of that person, a plain portrait that shows who they are.
@@ -1105,7 +1105,7 @@ Use only what the notes say about the person's looks and temperament, and only w
 
 ${describePicture(w, w.photo, `at most ${w.words.scene} words`)}
 1. The framing. The person alone, from the chest up, at eye level, the face clearly visible, looking at or just past the camera.
-2. The person in three or four sentences, as the notes give them: ethnicity and phenotype, build, skin, face, eyes, hair and hairstyle, any visible marks or injuries, and an expression that fits the mood or, without one, the temperament. Then the clothing: the outfit the notes give, or ordinary clothing that fits the person and their world, worn as intended and covering the body. The person is fully dressed whatever the notes say, and nothing about the picture is suggestive.
+2. The person in three or four sentences, as the notes give them: ethnicity and phenotype, build, skin, face, eyes, hair and hairstyle, any visible marks or injuries, and an expression that fits the mood or, without one, the temperament. Then the clothing: the outfit the notes give, or ordinary clothing that fits the person and their world.
 3. The place, in one short sentence: somewhere ordinary for this person, quiet behind them.
 4. ${AVAILABLE_LIGHT("")}
 5. The look: one of the looks below, in its own words, everything in focus, in the available light of step 4. Choose by the era the notes give, and take the snapshot unless another plainly fits. The framing of step 1 stays whatever the look.
