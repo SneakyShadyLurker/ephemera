@@ -6,6 +6,7 @@ import {
   castUpdateResponseSchema,
 } from "../packages/core/src/cast/api.ts";
 import { castFieldLimit } from "../packages/core/src/cast/limits.ts";
+import { PERSON_METAPROMPTS } from "../packages/core/src/creator/prompts.ts";
 import { PALETTES } from "../packages/core/src/palettes.ts";
 import { callAccountingSchema } from "../packages/core/src/usage.ts";
 import { openSheet, uniqueName } from "./support/cards.ts";
@@ -48,12 +49,14 @@ import {
   send,
   upstreamRecords,
 } from "./support/chat.ts";
+import { ART_TIMEOUT } from "./support/creator.ts";
 import { portraitPng } from "./support/creator-fixtures.ts";
 import {
   createCharacterViaApi,
   patchSettings,
   readSettings,
   saved,
+  seriousAxeViolations,
   setPortraitViaApi,
 } from "./support/entities.ts";
 import { expect, test } from "./support/test.ts";
@@ -755,7 +758,7 @@ test.describe("portrait-side phone cast", () => {
           const roster = page.getByRole("dialog", { name: "Cast", exact: true });
           for (const name of names)
             await expect(roster.getByRole("heading", { name: new RegExp(name) })).toBeVisible();
-          await expect(roster.getByText(SHEET_WOMAN, { exact: false })).toBeVisible();
+          await expect(roster.locator("summary").filter({ hasText: SHEET_WOMAN })).toBeVisible();
           await page.keyboard.press("Escape");
         } else {
           await expect(panel).not.toHaveAttribute("data-cast-stack");
@@ -2551,4 +2554,113 @@ test("the character sheet reads the cast now, marks it stale after a description
   expect(regenerated?.messages.at(-1)?.content).toContain("mends the nets");
   // The model was asked; its answer still passes through the route above.
   await page.unrouteAll({ behavior: "wait" });
+});
+
+for (const factor of [
+  { name: "phone", width: 390, height: 844 },
+  { name: "desktop", width: 1440, height: 900 },
+]) {
+  test(`someone of the cast is pictured from her record, and her face joins the cast and the album (${factor.name})`, async ({
+    comfy,
+    page,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(factor);
+    const scope = await comfy({ mode: "private" });
+    await castChat(request);
+    await seeded(page);
+    const record = await openRecord(page, SEEDED);
+    const picture = record.getByRole("button", { name: `Picture ${SEEDED}`, exact: true });
+    const asked = page.waitForRequest("**/api/scene");
+    await picture.click();
+    const portrait = record.getByRole("img", { name: `Portrait of ${SEEDED}`, exact: true });
+    await expect(portrait).toBeVisible({ timeout: ART_TIMEOUT });
+    await expect(record.getByRole("button", { name: "Picture again", exact: true })).toBeEnabled();
+    expect(await seriousAxeViolations(page)).toEqual([]);
+
+    // Written from what the player knows of her: no line of the chat, no card, no portrait of anyone.
+    const { source: notes, focus } = (await asked).postDataJSON() as {
+      source: string;
+      focus: string;
+    };
+    expect(focus).toBe("person");
+    // Another test may picture someone else meanwhile: hers is the call with her notes.
+    const call = (await upstreamRecords(notes)).at(-1);
+    expect(call?.messages[0]?.content).toBe(PERSON_METAPROMPTS.h3);
+    expect(call?.messages.at(-1)?.content).toBe(notes);
+    expect(notes).toContain(`outfit: ${KEEPER_WOMAN_OUTFIT}`);
+    expect(notes).not.toContain(SEEDED);
+    expect(notes).not.toContain("lamp room");
+    expect(call?.image).toBe(false);
+    expect((await scope.state()).uploads).toBe(0);
+
+    // It is hers, not the story's; her name carries it in the roster beside the story.
+    await expect(page.locator("[role=log] [data-scene]")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(record).toHaveCount(0);
+    if (factor.name === "desktop") {
+      await expect(castEntry(page, SEEDED).locator("[data-person-face] canvas")).toHaveCount(1);
+    }
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: /^Pictures/ }).click();
+    const viewer = page.getByRole("dialog", { name: `Portrait of ${SEEDED}` });
+    await expect(viewer.getByRole("img")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+
+    await openRecord(page, SEEDED);
+    await record.getByRole("button", { name: "Remove picture", exact: true }).click();
+    await expect(portrait).toHaveCount(0);
+    await expect(picture).toBeVisible();
+  });
+}
+
+test("the phone's whole cast offers a portrait in each record, the away one's too", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await comfy({ mode: "plain" });
+  await castChat(request);
+  await seeded(page);
+  await page.getByRole("button", { name: "Show the cast", exact: true }).click();
+  const roster = castRecord(page, "Cast");
+  await expect(
+    roster.getByRole("button", { name: `Picture ${SEEDED}`, exact: true }),
+  ).toBeVisible();
+  await roster.locator("summary").filter({ hasText: SHEET_WOMAN }).click();
+  await roster.getByRole("button", { name: `Picture ${SHEET_WOMAN}`, exact: true }).click();
+  await expect(
+    roster.getByRole("img", { name: `Portrait of ${SHEET_WOMAN}`, exact: true }),
+  ).toBeVisible({ timeout: ART_TIMEOUT });
+  // One picture at a time, and each of them their own.
+  await expect(
+    roster.getByRole("button", { name: `Picture ${SEEDED}`, exact: true }),
+  ).toBeEnabled();
+});
+
+test("someone the player knows can be pictured before the first line, with no greeting at all", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain" });
+  const name = uniqueName("Keeper");
+  const characterId = await createCharacterViaApi(request, name, {
+    description: `${MET_CARD} ${name} is a lighthouse, and ${SHEET_WOMAN} keeps it.`,
+  });
+  await patchSettings(request, { model: "mock-fast", castModel: "mock-cast", characterId });
+  await page.goto("/");
+  await expect(castPanel(page)).toContainText(SHEET_WOMAN);
+  const entry = castEntry(page, SHEET_WOMAN);
+  if (!(await entry.isVisible())) await castPanel(page).locator("summary").first().click();
+  const record = await openRecord(page, SHEET_WOMAN);
+  await record.getByRole("button", { name: `Picture ${SHEET_WOMAN}`, exact: true }).click();
+  await expect(
+    record.getByRole("img", { name: `Portrait of ${SHEET_WOMAN}`, exact: true }),
+  ).toBeVisible({ timeout: ART_TIMEOUT });
 });

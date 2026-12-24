@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { type CastRegister, emptyCastAnchor, emptyCastState } from "./register.ts";
-import { castAnchorsText, castPeopleNotes, castStateText, narratorCast } from "./text.ts";
+import {
+  castAnchorsText,
+  castPeopleNotes,
+  castPersonNotes,
+  castStateText,
+  narratorCast,
+} from "./text.ts";
 
 const register: CastRegister = {
   entries: [
@@ -215,5 +221,36 @@ describe("the register as the narrator reads it", () => {
     });
     expect(notes.split("\n")).toHaveLength(1);
     expect(notes).not.toMatch(/cracked rib|personality|fetishes|experience|arousal/);
+  });
+
+  it("gives a portrait of one person their looks and last clothes, a line each, and neither name nor anything intimate", () => {
+    const [jonas] = register.entries;
+    if (jonas === undefined) throw new Error("no entry");
+    const notes = castPersonNotes({
+      ...jonas,
+      anchor: { ...jonas.anchor, intimate: "private-1", fetishes: "private-2", experience: "p-3" },
+      state: { ...jonas.state, present: false, arousal: "private-4" },
+      hidden: { mood: "secretly afraid" },
+    });
+    expect(notes.split("\n").slice(0, 3)).toEqual([
+      "gender: male",
+      "age: 34 years old",
+      "ethnicity: Mexican-American",
+    ]);
+    expect(notes).toContain("outfit: blue denim work shirt, black jeans, brown boots");
+    expect(notes).toContain("mood: amused");
+    expect(notes).not.toMatch(/Jonas|private|p-3|afraid|disarray|unbuttoned|position|activity/);
+  });
+
+  it("has nothing to paint someone from who is only a name", () => {
+    const [jonas] = register.entries;
+    if (jonas === undefined) throw new Error("no entry");
+    expect(
+      castPersonNotes({
+        ...jonas,
+        anchor: emptyCastAnchor("Jonas", "male"),
+        state: emptyCastState(true),
+      }),
+    ).toBe("");
   });
 });

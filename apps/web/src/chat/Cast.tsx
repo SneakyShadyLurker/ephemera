@@ -71,6 +71,7 @@ import {
   useCastSurface,
   useCastVisible,
 } from "./cast-ui.ts";
+import { PersonFace, PersonPicture } from "./PersonPicture.tsx";
 import { chatStore, useChat } from "./session.ts";
 import { type ChatState, shownReply } from "./store.ts";
 
@@ -604,6 +605,7 @@ function Entry({
           oneLine && "line-clamp-1",
         )}
       >
+        {!stack && !row && <PersonFace entryId={entry.id} className="mr-1.5 size-5" />}
         <span
           className={cn(
             "underline underline-offset-4",
@@ -645,7 +647,8 @@ function Disclosure({ summary, children }: { summary: string; children: ReactNod
         <span className="desktop:truncate">{summary}</span>
         <DisclosureChevron className="mt-px" />
       </summary>
-      {children}
+      {/* The fold clips what it holds: room for the focus ring of the entries at its ends. */}
+      <div className="py-1">{children}</div>
     </details>
   );
 }
@@ -1353,6 +1356,7 @@ function RosterView({
           className="group press -mx-1.5 grid w-[calc(100%+0.75rem)] rounded-sm px-1.5 py-1 text-left touch:min-h-11"
         >
           <span className={GROUP_HEADING}>
+            <PersonFace entryId={entry.id} className="mr-1.5 size-6" />
             {entry.anchor.name}
             {age !== "" && <span className="font-normal text-reed"> ({age})</span>}
           </span>
@@ -1396,6 +1400,7 @@ function RosterView({
                       <span className="font-normal text-reed"> ({ageOf(entry)})</span>
                     )}
                   </h3>
+                  <PersonPicture entry={entry} />
                   <RecordText entry={entry} />
                   <Button
                     variant="remove"
@@ -1424,6 +1429,7 @@ function RosterView({
                         <DisclosureChevron />
                       </summary>
                       <div className="grid gap-3 pt-3">
+                        <PersonPicture entry={entry} />
                         <RecordText entry={entry} />
                         <Button
                           variant="remove"
@@ -1507,6 +1513,7 @@ function RecordView({
         }
       />
       <EditorBody>
+        <PersonPicture entry={entry} />
         <RecordText key={entry.id} entry={entry} />
       </EditorBody>
       <EditorFooter>

@@ -18,14 +18,15 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { ArtCanvas } from "../creator/ArtCanvas.tsx";
-import { decodePng } from "../creator/art.ts";
-import type { ArtImage } from "../creator/art-slice.ts";
 import { artFailureReason, artProgress, artSkippedReason } from "../creator/progress.ts";
 import { PortraitViewer } from "../portraits/PortraitViewer.tsx";
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
 import type { ScenePhoto } from "./photo-offer.ts";
-import { onItsWay, type SceneItem, type SceneRun } from "./scene-slice.ts";
+import { useAlbum } from "./SceneAlbum.tsx";
+import { type SceneBitmap, useSceneBitmap } from "./scene-bitmap.ts";
+import { captionOf } from "./scene-caption.ts";
+import { onItsWay, type SceneItem, type ScenePassage, type SceneRun } from "./scene-slice.ts";
 import { chatStore, useChat } from "./session.ts";
 import { type ChatState, shownReply } from "./store.ts";
 
@@ -83,9 +84,6 @@ function stopHere(id: string, stop: HTMLElement, onStop: () => void) {
   (action ?? turn).focus({ preventScroll: true });
 }
 
-/** Pictures that developed once; they come back with a quick fade. Held by their bytes, so they go with them. */
-const developed = new WeakSet<ArtImage>();
-
 /** Why a picture failed, in a sentence. */
 const failure = (run: Extract<SceneRun, { status: "failed" }>): string =>
   artFailureReason(run.code, "picture");
@@ -97,10 +95,10 @@ const skipped = (run: Extract<SceneRun, { status: "skipped" }>): string =>
 /**
  * What a press needs, read by both buttons that ask for a picture: a saved
  * ComfyUI address, the model its image prompt goes to as pictureScene
- * resolves it, the picture on its way, and a chat that shows a turn and
- * writes none.
+ * resolves it, the picture on its way, and a chat that writes no reply and,
+ * for a picture of its `story`, shows a turn. A portrait needs none.
  */
-export function useScenePress() {
+export function useScenePress({ story = true }: { story?: boolean } = {}) {
   const address = useSetting((settings) => settings.comfyuiBaseUrl);
   const model = useSetting((settings) =>
     imagePromptModelOf(null, settings.imagePromptModel, settings.model),
@@ -109,7 +107,7 @@ export function useScenePress() {
   const chosen = useSetting((settings) => settings.characterId !== null);
   const running = useChat((state) => state.scenes.find((item) => onItsWay(item.run))?.id);
   const ready = useChat(
-    (state) => !state.generating && state.messages.length > state.memory.horizon,
+    (state) => !state.generating && (!story || state.messages.length > state.memory.horizon),
   );
   return {
     offered: address !== "" && chosen,
@@ -118,10 +116,11 @@ export function useScenePress() {
   };
 }
 
-/** Asks for a picture, of the moment or of `photo`, and has its plate bring itself into view. */
-export function pressScene(photo?: ScenePhoto, focus = false) {
+/** Asks for a picture, of the moment or of what `of` names, and has its place bring itself into view. */
+export function pressScene(of: { photo?: ScenePhoto; passage?: ScenePassage } = {}, focus = false) {
   const before = chatStore.getState().scenes.at(-1);
-  chatStore.getState().pictureScene(photo);
+  if (of.passage !== undefined) chatStore.getState().picturePassage(of.passage);
+  else chatStore.getState().pictureScene(of.photo);
   const added = chatStore.getState().scenes.at(-1);
   if (added !== undefined && added !== before) revealing = { id: added.id, focus };
 }
@@ -280,26 +279,23 @@ export function SceneItems({
 // ---------------------------------------------------------------------------
 // One picture.
 
-/** A picture as its place can draw it: not yet in hand, drawn, or unreadable. */
-export type SceneBitmap =
-  | { status: "none" }
-  | { status: "ready"; bitmap: ImageBitmap; fresh: boolean }
-  | { status: "failed" };
+/** An item in the story, decoded while its place is near the view. */
+function useSceneItem(id: string, place: RefObject<HTMLElement | null>) {
+  useRevealOnce(id, place);
+  return useScene(id, useNearView(place));
+}
 
 /** An item with what drawing and steering it take; null once it is gone. */
-function useSceneItem(id: string, place: RefObject<HTMLElement | null>) {
+export function useScene(id: string, near: boolean): SceneProps | null {
   const item = useChat((state) => state.scenes.find((scene) => scene.id === id));
   const character = useChatCharacter();
-  const near = useNearView(place);
   const decoded = useSceneBitmap(item?.png, near);
-  useRevealOnce(id, place);
   if (item === undefined) return null;
   const { getState } = chatStore;
   return {
     id,
     run: item.run,
-    name: item.request.written?.name ?? character?.name ?? "",
-    photo: item.request.photo !== undefined,
+    caption: captionOf(item, character?.name),
     decoded,
     onStop: () => getState().stopScene(),
     onRetry: () => getState().retryScene(id),
@@ -307,34 +303,32 @@ function useSceneItem(id: string, place: RefObject<HTMLElement | null>) {
   };
 }
 
-interface SceneProps {
+export interface SceneProps {
   id: string;
   run: SceneRun;
-  name: string;
-  /** A photo the chat talks about, not the moment: it is captioned as one. */
-  photo?: boolean;
+  caption: string;
   decoded: SceneBitmap;
   onStop: () => void;
   onRetry: () => void;
   onHide: () => void;
 }
 
-const captionOf = ({ name, photo = false }: Pick<SceneProps, "name" | "photo">) =>
-  photo ? `Photo of ${name}` : `Scene with ${name}`;
-
 const isShown = ({ run, decoded }: Pick<SceneProps, "run" | "decoded">) =>
   run.status === "complete" && decoded.status !== "failed";
 
-/** The finished picture in its place, which opens it large; it develops once. */
-function Picture({ scene, className }: { scene: SceneProps; className?: string }) {
-  const label = captionOf(scene);
-  const { decoded } = scene;
+/** The finished picture in its place, which opens the chat's album at it; it develops once. */
+export function Picture({ scene, className }: { scene: SceneProps; className?: string }) {
+  const { caption: label, decoded } = scene;
+  const own = decoded.status === "ready" && (
+    <ArtCanvas bitmap={decoded.bitmap} label={label} className="absolute inset-0" />
+  );
+  const album = useAlbum(scene.id, own);
   if (decoded.status !== "ready") return null;
   return (
     <PortraitViewer
       label={label}
       closeLabel="Close the picture"
-      art={<ArtCanvas bitmap={decoded.bitmap} label={label} className="absolute inset-0" />}
+      {...album}
       className={cn("absolute inset-0 w-full overflow-hidden", className)}
     >
       <ArtCanvas
@@ -365,7 +359,7 @@ function StepLine({ run }: { run: SceneRun }) {
  * politely from a live region in place before the words arrive; the step
  * count is there to read, never announced.
  */
-function SceneStatus({ scene, className }: { scene: SceneProps; className?: string }) {
+export function SceneStatus({ scene, className }: { scene: SceneProps; className?: string }) {
   const { id, run, decoded, onStop, onRetry, onHide } = scene;
   const progress = artProgress(run, "picture");
   const retry = useRef<HTMLButtonElement>(null);
@@ -634,7 +628,7 @@ export function SceneView({
           aria-hidden={scene.decoded.status === "ready" ? true : undefined}
           className="text-meta text-reed"
         >
-          {captionOf(scene)}
+          {scene.caption}
         </p>
       )}
     </li>
@@ -659,46 +653,6 @@ function useNearView(ref: RefObject<HTMLElement | null>): boolean {
     return () => observer.disconnect();
   }, [ref, scrollRef]);
   return near;
-}
-
-/**
- * The picture's bitmap while the plate is `near` view: decoded from its bytes
- * and closed when it leaves, on unmount and when the chat's epoch changes; a
- * decode that resolves after any of those is closed at once and never shown.
- */
-function useSceneBitmap(png: ArtImage | undefined, near: boolean): SceneBitmap {
-  const epoch = useChat((state) => state.epoch);
-  const [decoded, setDecoded] = useState<{ png: ArtImage; result: SceneBitmap } | null>(null);
-  useEffect(() => {
-    if (png === undefined || !near) return;
-    let live = true;
-    let bitmap: ImageBitmap | undefined;
-    const fresh = !developed.has(png);
-    decodePng(png).then(
-      (decodedBitmap) => {
-        if (!live || chatStore.getState().epoch !== epoch) {
-          decodedBitmap.close();
-          return;
-        }
-        bitmap = decodedBitmap;
-        developed.add(png);
-        setDecoded({ png, result: { status: "ready", bitmap: decodedBitmap, fresh } });
-      },
-      () => {
-        if (live) setDecoded({ png, result: { status: "failed" } });
-      },
-    );
-    return () => {
-      live = false;
-      if (bitmap === undefined) return;
-      // The canvas left with the render that ended this decode; its bitmap goes after it.
-      bitmap.close();
-      setDecoded(null);
-    };
-  }, [png, near, epoch]);
-  if (png === undefined || decoded?.png !== png) return { status: "none" };
-  if (decoded.result.status === "ready" && !near) return { status: "none" };
-  return decoded.result;
 }
 
 /**

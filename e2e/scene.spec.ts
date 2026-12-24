@@ -10,7 +10,12 @@ import {
 } from "./support/chat.ts";
 import { ART_TIMEOUT } from "./support/creator.ts";
 import { keptBase, mark, portraitPng } from "./support/creator-fixtures.ts";
-import { createCharacterViaApi, patchSettings, setPortraitViaApi } from "./support/entities.ts";
+import {
+  createCharacterViaApi,
+  patchSettings,
+  seriousAxeViolations,
+  setPortraitViaApi,
+} from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import {
   chatPortrait,
@@ -24,6 +29,7 @@ import {
 } from "./support/scene.ts";
 import { artName, createArtCharacter } from "./support/sheet-art.ts";
 import { expect, test } from "./support/test.ts";
+import { letPass } from "./support/waits.ts";
 
 /*
  * Picture this scene (docs/PRODUCT.md, Chat) against the mock upstream and
@@ -664,4 +670,257 @@ test("without a ComfyUI address the button is not there, nor the offer of a phot
   await expect(chatPortrait(page, name)).toBeVisible();
   await expect(sceneButton(page)).toHaveCount(0);
   await expect(page.locator("[data-photo-offer]")).toHaveCount(0);
+});
+
+/** Selects `words` in the newest reply but `back`, as a drag over them does. */
+async function selectWords(page: Page, words: string, back = 0) {
+  await page
+    .locator('[data-message][data-role="assistant"] [data-prose]')
+    .nth(-1 - back)
+    .evaluate((prose, words) => {
+      const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(words) ?? -1;
+        if (at === -1) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + words.length);
+        document.getSelection()?.removeAllRanges();
+        document.getSelection()?.addRange(range);
+        return;
+      }
+      throw new Error("the words are not in the reply");
+    }, words);
+}
+
+const passageButton = (page: Page) =>
+  page.getByRole("button", { name: "Picture this passage", exact: true });
+
+for (const width of [390, 1440]) {
+  test(`a passage selected in an earlier reply is pictured beside it, from the story up to it, at ${width}`, async ({
+    comfy,
+    page,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    // Low enough that the story scrolls.
+    await page.setViewportSize({ width, height: 640 });
+    await comfy({ mode: "plain" });
+    const base = keptBase();
+    const early = `Over the bridge ${mark(base, "steer")}`;
+    const name = await sceneChat(page, request, early);
+    const late = `Down to the ferry ${crypto.randomUUID().slice(0, 8)}`;
+    await send(page, late);
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+    await expect(passageButton(page)).toHaveCount(0);
+
+    // Fewer words than a passage, and the owner's own line, offer nothing.
+    await selectWords(page, "Reply", 1);
+    await letPass(500);
+    await expect(passageButton(page)).toHaveCount(0);
+    await selectWords(page, "Over the bridge", 1);
+    await expect(passageButton(page)).toBeInViewport({ ratio: 1 });
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    // It hangs from the words, wherever the story is scrolled to.
+    const gap = () =>
+      page.evaluate(() => {
+        const words = document.getSelection()?.getRangeAt(0).getBoundingClientRect();
+        const offer = [...document.querySelectorAll("button")]
+          .find((button) => button.textContent === "Picture this passage")
+          ?.getBoundingClientRect();
+        return words && offer ? Math.round(offer.top - words.bottom) : null;
+      });
+    const at = await gap();
+    const moved = await page
+      .locator('[role="log"] > div')
+      .first()
+      .evaluate((story) => {
+        const from = story.scrollTop;
+        story.scrollTop = from - 30;
+        return from - story.scrollTop;
+      });
+    expect(moved).toBe(30);
+    await expect.poll(gap).toBe(at);
+    await passageButton(page).click();
+    await expect(passageButton(page)).toHaveCount(0);
+    expect(await page.evaluate(() => document.getSelection()?.toString())).toBe("");
+
+    await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+    const [call, ...more] = await sceneCalls(early);
+    expect(more).toEqual([]);
+    expect(call?.messages[0]?.content).toBe(sceneMetaprompt("h3", "subject", { passage: true }));
+    const source = call?.messages.at(-1)?.content ?? "";
+    expect(source).toContain("<passage>\nOver the bridge\n</passage>");
+    expect(source).not.toContain(late);
+    // It stands with the reply it is a passage of, not with the newest.
+    await expect(lastReply(page).locator("[data-scene]")).toHaveCount(0);
+    const replies = page.locator('[data-message][data-role="assistant"]');
+    if (width === 1440) await expect(replies.nth(-2).locator("[data-scene]")).toHaveCount(1);
+    else await expect(page.locator("li[data-scene] + li[data-message]")).toContainText(late);
+  });
+}
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test("the newest reply's words can be selected and pictured, though it swipes", async ({
+    comfy,
+    page,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    await comfy({ mode: "plain" });
+    const name = await sceneChat(page, request, `At the lock ${mark(keptBase(), "steer")}`);
+    // More than one reply, so the newest one drags.
+    await page.getByRole("button", { name: "New reply", exact: true }).click();
+    await expect(page.getByText("2 / 2")).toBeVisible();
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+    await expect(lastReply(page).locator("[data-prose]")).toHaveCount(1);
+    await selectWords(page, "At the lock");
+    await expect(passageButton(page)).toBeInViewport({ ratio: 1 });
+    expect((await passageButton(page).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await passageButton(page).tap();
+    await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+  });
+});
+
+test("a selection offers nothing while a reply is written, nor over a line of the owner's", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  await comfy({ mode: "plain" });
+  await sceneChat(page, request, `By the quay ${mark(keptBase(), "steer")}`);
+  await page.locator('[data-role="user"] [data-prose]').evaluate((line) => {
+    document.getSelection()?.selectAllChildren(line);
+  });
+  await letPass(500);
+  await expect(passageButton(page)).toHaveCount(0);
+  await selectWords(page, "By the quay");
+  await expect(passageButton(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(passageButton(page)).toHaveCount(0);
+  await chooseModel(page, "mock-slow");
+  await send(page, "And then?");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
+  await selectWords(page, "By the quay", 1);
+  await letPass(500);
+  await expect(passageButton(page)).toHaveCount(0);
+});
+
+test("only a reply's own words can be pictured: not why it ended, and not a selection that moved on", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await comfy({ mode: "plain" });
+  await sceneChat(page, request, `By the forge ${mark(keptBase(), "steer")}`);
+  await send(page, "And then, for a while? [e2e-finish:length]");
+  const note = lastReply(page).locator("[data-reply-note]");
+  await expect(note).toContainText("Cut off at the output limit.");
+  const select = (from: string, to: string) =>
+    lastReply(page).evaluate(
+      (reply, [from, to]) => {
+        const at = (path: string, end: boolean) => {
+          const element = reply.querySelector(path);
+          if (element === null) throw new Error(`nothing at ${path}`);
+          return [element, end ? element.childNodes.length : 0] as const;
+        };
+        document.getSelection()?.setBaseAndExtent(...at(from, false), ...at(to, true));
+      },
+      [from, to] as const,
+    );
+  for (const from of ["[data-reply-note]", "[data-prose] p"]) {
+    await select(from, "[data-reply-note]");
+    await letPass(500);
+    await expect(passageButton(page)).toHaveCount(0);
+  }
+
+  // Nor any word of a reply the provider filtered, which no picture can be told from.
+  await send(page, "Go on, all of it, now [e2e-finish:filter]");
+  await expect(lastReply(page).locator("[data-reply-note]")).toContainText("content filter");
+  await selectWords(page, "Go on, all of it");
+  await letPass(500);
+  await expect(passageButton(page)).toHaveCount(0);
+
+  // The offer came for some words; the selection then moved on to others before the press.
+  await selectWords(page, "By the forge", 2);
+  await expect(passageButton(page)).toBeVisible();
+  const asked = page.waitForRequest("**/api/scene");
+  await page.evaluate(() => {
+    const offer = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Picture this passage",
+    );
+    const reply = [...document.querySelectorAll('[data-role="assistant"] [data-prose] p')].find(
+      (words) => words.textContent?.includes("By the forge"),
+    );
+    if (reply === undefined || offer === undefined) throw new Error("no reply or no offer");
+    document.getSelection()?.selectAllChildren(reply);
+    offer.click();
+  });
+  const { source } = (await asked).postDataJSON() as { source: string };
+  expect(/<passage>\n([\s\S]*)\n<\/passage>$/.exec(source)?.[1]).toMatch(
+    /^Reply: By the forge kept-/,
+  );
+});
+
+test("the pictures of a chat are one album, stepped through by buttons and arrow keys, and opened from More", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await comfy({ mode: "plain" });
+  const name = await sceneChat(page, request, `At the mill ${mark(keptBase(), "steer")}`);
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const pictures = page.getByRole("menuitem", { name: /^Pictures/ });
+  await more.click();
+  await expect(pictures).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await sceneButton(page).click();
+  await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+  const larger = page.getByRole("button", { name: `Scene with ${name}: show larger`, exact: true });
+
+  // One picture has nothing to step to.
+  await larger.click();
+  const viewer = page.getByRole("dialog", { name: `Scene with ${name}` });
+  await expect(viewer.getByRole("img")).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "Next picture" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+
+  await send(page, "And the millpond?");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await sceneButton(page).click();
+  await expect(scenePicture(page, name)).toHaveCount(2, { timeout: ART_TIMEOUT });
+
+  // From the earlier picture, forward to the later one and back, where the way ends.
+  await larger.first().click();
+  await expect(viewer).toContainText("1 / 2");
+  await expect(viewer.getByRole("button", { name: "Previous picture" })).toBeDisabled();
+  await viewer.getByRole("button", { name: "Next picture" }).click();
+  await expect(viewer).toContainText("2 / 2");
+  await expect(viewer.getByRole("img")).toBeVisible();
+  await expect(viewer.getByRole("status")).toHaveText(`Scene with ${name}, 2 of 2`);
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer).toContainText("2 / 2");
+  await page.keyboard.press("ArrowLeft");
+  await expect(viewer).toContainText("1 / 2");
+  expect(await seriousAxeViolations(page)).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await expect(larger.first()).toBeFocused();
+
+  await more.click();
+  await expect(pictures).toHaveText("Pictures2");
+  await pictures.click();
+  await expect(viewer).toContainText("2 / 2");
+  await viewer.getByRole("button", { name: "Close the pictures" }).click();
+  await expect(viewer).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  await clearChat(page);
+  await more.click();
+  await expect(pictures).toHaveCount(0);
 });

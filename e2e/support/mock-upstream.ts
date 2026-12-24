@@ -35,6 +35,7 @@ import {
   BRAINSTORM_CLASSIFY_PROMPT,
   BRAINSTORM_PROMPTS,
   CARD_SYSTEM_PROMPTS,
+  PERSON_METAPROMPTS,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
 } from "../../packages/core/src/creator/prompts.ts";
@@ -233,6 +234,8 @@ function creatorCall(messages: { role: string; content: string }[]) {
       ART_FAMILIES.some(
         (model) =>
           system === SCENE_METAPROMPTS[model][kind] ||
+          system === sceneMetaprompt(model, kind, { passage: true }) ||
+          system === PERSON_METAPROMPTS[model] ||
           PHOTO_KINDS.some((photo) => system === sceneMetaprompt(model, kind, { photo })),
       )
     ) {

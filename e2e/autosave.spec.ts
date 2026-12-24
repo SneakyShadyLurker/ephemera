@@ -434,6 +434,43 @@ test("a save refused because another tab saved first is resolved by Keep mine or
   expect(await stored()).toBe("Saved after the reload.");
 });
 
+test("a section edited behind another tab's save conflicts as the whole description: Keep mine or Reload", async ({
+  page,
+  context,
+}) => {
+  const card = (background: string, voice: string) =>
+    `<ada>\n<backgroundstory>\n${background}\n</backgroundstory>\n<vocabulary>${voice}</vocabulary>\n</ada>`;
+  const id = await createCharacterViaApi(page.request, uniqueName("Two tabs"), {
+    description: card("Keeps the lamp.", "Dry."),
+  });
+  const other = await context.newPage();
+  await page.goto(`/characters/${id}`);
+  await other.goto(`/characters/${id}`);
+  const part = (tab: Page, name: string) => tab.getByRole("textbox", { name, exact: true });
+  const notice = (tab: Page) => tab.locator("[data-conflict]");
+  const stored = async () =>
+    (
+      (await (await page.request.get(`/api/characters/${id}`)).json()) as {
+        card: { description: string };
+      }
+    ).card.description;
+  await expect(part(page, "Background")).toBeVisible();
+  await part(other, "Background").fill("The other tab's text.");
+  await expect.poll(stored, { timeout: 15_000 }).toBe(card("The other tab's text.", "Dry."));
+
+  await part(page, "Voice").fill("This tab's voice.");
+  await expect(notice(page)).toBeVisible({ timeout: 15_000 });
+  await notice(page).getByRole("button", { name: "Keep mine" }).click();
+  await expect(notice(page)).toHaveCount(0);
+  await expect.poll(stored, { timeout: 15_000 }).toBe(card("Keeps the lamp.", "This tab's voice."));
+
+  await part(other, "Voice").fill("Dropped by Reload.");
+  await expect(notice(other)).toBeVisible({ timeout: 15_000 });
+  await notice(other).getByRole("button", { name: "Reload" }).click();
+  await expect(part(other, "Voice")).toHaveValue("This tab's voice.");
+  await expect(part(other, "Background")).toHaveValue("Keeps the lamp.");
+});
+
 /** Saves the character from outside this tab, so this tab's next save is refused as stale. */
 async function saveElsewhere(page: Page, id: string) {
   const { revision } = (await (await page.request.get(`/api/characters/${id}`)).json()) as {

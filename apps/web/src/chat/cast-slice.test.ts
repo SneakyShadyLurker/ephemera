@@ -156,6 +156,7 @@ function castChat(
         throw new Error("comfyui");
       },
       artStatus: async () => ({ state: "ready" }),
+      readable: async () => true,
       workflow: () => "w",
       imagePromptModel: () => null,
       subject: async () => ({ card: blankCard("Ava"), persona: "Rowan" }),

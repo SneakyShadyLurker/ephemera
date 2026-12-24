@@ -129,6 +129,10 @@ it cannot be enabled until valid instructions are supplied.
   below the identity. Wide sheets have a sticky section index. Save a new
   character before adding a portrait. Use the menu beside New art to replace
   or remove one.
+- A description made of the [creator's blocks](AUTHORING.md#a-saved-cards-description)
+  opens on the sheet as titled prose, each section edited in place. Text
+  shows the same description whole, with its tags. Any other description is
+  one plain field.
 
 ### Create with AI
 
@@ -506,6 +510,15 @@ it cannot be enabled until valid instructions are supplied.
   another name or as someone else counts as a stranger. The memory notebook
   adds nothing to what the player knows: its lines hold the whole record,
   so a remembered person's details appear as the story shows them.
+- **Picture** followed by her name, in someone’s record, paints a portrait of
+  her from what the player knows of her: her looks, her temper, and what she
+  last wore and how she last seemed. The chat, the card and the card’s
+  portrait stay out of it, so it shows no more than the record does. It is a
+  plain portrait, dressed and from the chest up. Her face then stands beside her name in the
+  roster, larger in the record and at the end of the chat’s pictures.
+  Picture again replaces it once the new one is there. It lives in the open
+  tab only, like every picture of the chat. The card’s own character has the
+  card’s portrait instead.
 - How a card's greeting opens the story is read from the card too, once for
   every chat that starts on it: who is there, what they wear and do. The
   first greeting is read with the card, an alternate the first time a chat
@@ -768,6 +781,15 @@ it cannot be enabled until valid instructions are supplied.
   never sent to the text model and lives in the open tab only:
   Clear, a reload, leaving the page or deleting the message it follows
   takes it for good.
+- **Picture this passage**: select words in a reply, and a button beside the
+  selection pictures what they tell instead of the end of the story. The
+  prompt model reads the story up to that reply, with the passage quoted
+  apart, and the picture stands beside the reply it is from. It follows the
+  rules of Picture this scene and is offered while that is.
+- **Pictures**: any picture opens large and steps through all of the chat’s
+  with Previous picture, Next picture or the arrow keys, in the order of the
+  story, the portraits of the cast last. More lists them as **Pictures** with
+  their number once there is one.
 - **Develop this photo**: when the newest reply, or your line it answers,
   mentions a selfie, a photo or a picture someone takes, sends or shows, a
   button under that reply offers to develop it, named for a selfie or a

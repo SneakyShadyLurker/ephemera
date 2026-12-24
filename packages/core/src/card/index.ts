@@ -54,4 +54,14 @@ export {
   storedCharacterCardSchema,
   storedCharacterSchema,
 } from "./schema.ts";
+export {
+  type DescriptionSection,
+  descriptionSections,
+  fieldLines,
+  replaceRange,
+  type SectionMargins,
+  sectionProse,
+  type TextRange,
+  withStoredLines,
+} from "./sections.ts";
 export { addTags, hasTag, sameTag, splitList, tagKey, uniqueTags } from "./tags.ts";

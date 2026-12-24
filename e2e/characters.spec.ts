@@ -1,6 +1,7 @@
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { pngText, svg } from "../apps/server/test/image-fixtures.ts";
 import { FOLDED_SENTENCE } from "../packages/core/src/card/import.ts";
+import { CARD_LIMITS } from "../packages/core/src/card/limits.ts";
 import {
   editTile,
   importCards,
@@ -23,7 +24,9 @@ import {
 import {
   createCharacterViaApi,
   expectNoOverflow,
+  FORM_FACTORS,
   patchSettings,
+  saved,
   seriousAxeViolations,
   tabTo,
 } from "./support/entities.ts";
@@ -1236,4 +1239,225 @@ test("the sheet index marks the section you went to and the one you are editing"
   // Editing a field marks its section, even one the band has not reached.
   await page.getByRole("textbox", { name: "Creator notes" }).focus();
   await expect(current).toHaveText("Creator notes");
+});
+
+/** Two people as the creator writes them, with uneven white space and line ends an edit must leave alone. */
+const TWO_PEOPLE = [
+  "<mara_voss>",
+  "<backgroundstory>\nMara keeps the lamp.\r\nShe has no deputy.\n</backgroundstory>",
+  "<appearance>Tall, grey eyes.</appearance>\r",
+  "  <personality>\n\nCalm.\n</personality>",
+  "<vocabulary>Short sentences.</vocabulary>",
+  "</mara_voss>\r\n",
+  "<bo_lind><appearance>Broad.</appearance></bo_lind>",
+  "",
+].join("\n");
+
+const storedDescription = async (request: APIRequestContext, id: string) =>
+  (
+    (await (await request.get(`/api/characters/${id}`)).json()) as {
+      card: { description: string };
+    }
+  ).card.description;
+
+const descriptionView = (page: Page, view: "Sections" | "Text") =>
+  page.getByRole("radiogroup", { name: "Show as" }).getByRole("radio", { name: view });
+
+/** Puts focus and the caret at the end of a field's text (Chromium on macOS has no key that does). */
+const focusEnd = (field: Locator) =>
+  field.evaluate((node: HTMLTextAreaElement) => {
+    node.focus();
+    node.setSelectionRange(node.value.length, node.value.length);
+  });
+
+test("a tagged description opens as titled sections: an edit saves its own characters alone and keeps focus and caret", async ({
+  page,
+  request,
+}) => {
+  const name = uniqueName("Mara Voss");
+  const id = await createCharacterViaApi(request, name, { description: TWO_PEOPLE });
+  expect(await storedDescription(request, id)).toBe(TWO_PEOPLE);
+  await page.goto(`/characters/${id}`);
+  const section = page.locator("#s-description");
+  await expect(section.getByRole("heading", { level: 3 })).toHaveText(["Mara Voss", "Bo Lind"]);
+  await expect(section.getByRole("textbox")).toHaveCount(5);
+  await expect(section).toContainText(`Who ${name} is.`);
+  const background = page.getByRole("textbox", { name: "Mara Voss Background", exact: true });
+  await expect(background).toHaveValue("Mara keeps the lamp.\nShe has no deputy.");
+
+  // Typed in the middle, an end-of-line space included, across a save and a refetch of the card.
+  await background.evaluate((field: HTMLTextAreaElement) => {
+    field.focus();
+    field.setSelectionRange(19, 19);
+  });
+  await page.keyboard.type(" lit ");
+  await saved(page);
+  await expect(background.locator("..").locator("[data-inline-save]")).toHaveText("Saved");
+  const refetched = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" && response.url().endsWith(`/api/characters/${id}`),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await refetched;
+  await expect(background).toBeFocused();
+  await page.keyboard.type("now");
+  await expect(background).toHaveValue("Mara keeps the lamp lit now.\nShe has no deputy.");
+  const edited = TWO_PEOPLE.replace("lamp.", "lamp lit now.");
+  await expect.poll(() => storedDescription(request, id)).toBe(edited);
+
+  // White space typed at a section's end stays in its field.
+  const bo = page.getByRole("textbox", { name: "Bo Lind Appearance", exact: true });
+  await focusEnd(bo);
+  await page.keyboard.type(" ");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Loud.");
+  await expect(bo).toHaveValue("Broad. \nLoud.");
+  const both = edited.replace("Broad.", "Broad. \nLoud.");
+  await expect.poll(() => storedDescription(request, id)).toBe(both);
+
+  // Text is the same field, raw; the choice holds while the sheet is open and Sections returns.
+  await descriptionView(page, "Text").click();
+  const raw = page.getByRole("textbox", { name: "Description", exact: true });
+  await expect(raw).toHaveValue(both.replaceAll(/\r\n?/g, "\n"));
+  await expect(section.getByRole("textbox")).toHaveCount(1);
+  await page.getByRole("textbox", { name: "Creator notes" }).fill("Kept.");
+  await saved(page);
+  await expect(raw).toBeVisible();
+  expect(await storedDescription(request, id)).toBe(both);
+  await descriptionView(page, "Sections").click();
+  await expect(bo).toHaveValue("Broad. \nLoud.");
+});
+
+test("a tag typed into a section hands the whole text to the raw field, caret and all", async ({
+  page,
+  request,
+}) => {
+  const description =
+    "<ada>\n<appearance>\nTall.\n</appearance>\n<vocabulary>Dry.</vocabulary>\n</ada>";
+  const id = await createCharacterViaApi(request, uniqueName("Ada"), { description });
+  await page.goto(`/characters/${id}`);
+  const section = page.locator("#s-description");
+  const choice = page.getByRole("radiogroup", { name: "Show as" });
+  // One subject needs no name beside its parts.
+  const appearance = page.getByRole("textbox", { name: "Appearance", exact: true });
+  await focusEnd(appearance);
+  // Markup that is no part of the structure is prose.
+  await page.keyboard.type(" <i>Very</i> </appearance>");
+  const raw = page.getByRole("textbox", { name: "Description", exact: true });
+  await expect(raw).toBeFocused();
+  await expect(choice).toHaveCount(0);
+  await expect(section.getByRole("status").filter({ hasText: "Nothing was lost." })).toBeVisible();
+  await page.keyboard.type("!");
+  const broken = description.replace("Tall.", "Tall. <i>Very</i> </appearance>!");
+  await expect(raw).toHaveValue(broken);
+  await expect.poll(() => storedDescription(request, id)).toBe(broken);
+
+  // Repaired, the choice is back and the raw field keeps the caret.
+  for (let at = 0; at < " </appearance>!".length; at++) await page.keyboard.press("Backspace");
+  await expect(choice).toBeVisible();
+  await expect(descriptionView(page, "Text")).toBeChecked();
+  await expect(section.getByText("Nothing was lost.")).toHaveCount(0);
+  await expect(raw).toBeFocused();
+  await descriptionView(page, "Sections").click();
+  await expect(appearance).toHaveValue("Tall. <i>Very</i>");
+  const repaired = description.replace("Tall.", "Tall. <i>Very</i>");
+  await expect.poll(() => storedDescription(request, id)).toBe(repaired);
+});
+
+test("sections typed into the raw field do not take it away; the next visit opens on them", async ({
+  page,
+  request,
+}) => {
+  const id = await createCharacterViaApi(request, uniqueName("Ada"), { description: "Ada." });
+  await page.goto(`/characters/${id}`);
+  const raw = page.getByRole("textbox", { name: "Description", exact: true });
+  await expect(page.getByRole("radiogroup", { name: "Show as" })).toHaveCount(0);
+  await raw.fill("<ada><appearance>Tall.</appearance></ada>");
+  await expect(descriptionView(page, "Text")).toBeChecked();
+  await expect(raw).toBeFocused();
+  await saved(page);
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "Appearance", exact: true })).toHaveValue("Tall.");
+});
+
+test("a section takes what the rest of the description leaves of its limit", async ({
+  page,
+  request,
+}) => {
+  const wrap = (background: string, voice: string) =>
+    `<ada><backgroundstory>${background}</backgroundstory><vocabulary>${voice}</vocabulary></ada>`;
+  const left = 10;
+  const filler = "a".repeat(CARD_LIMITS.textLength - wrap("", "Dry.").length - left);
+  const id = await createCharacterViaApi(request, uniqueName("Ada"), {
+    description: wrap(filler, "Dry."),
+  });
+  await page.goto(`/characters/${id}`);
+  const voice = page.getByRole("textbox", { name: "Voice", exact: true });
+  await focusEnd(voice);
+  await page.keyboard.insertText("b".repeat(left + 5));
+  await expect(voice).toHaveValue(`Dry.${"b".repeat(left)}`);
+  await saved(page);
+  await expect
+    .poll(() => storedDescription(request, id))
+    .toBe(wrap(filler, `Dry.${"b".repeat(left)}`));
+});
+
+test("a new line in a section with old line breaks fits where one character is left", async ({
+  page,
+  request,
+}) => {
+  const wrap = (voice: string) =>
+    `<ada><backgroundstory>${"a".repeat(CARD_LIMITS.textLength - 88)}</backgroundstory><vocabulary>${voice}</vocabulary></ada>`;
+  const voice = "Dry.\r\nShort.";
+  const spare = CARD_LIMITS.textLength - wrap(voice).length;
+  const full = `${voice}${"b".repeat(spare - 1)}`;
+  const id = await createCharacterViaApi(request, uniqueName("Ada"), { description: wrap(full) });
+  await page.goto(`/characters/${id}`);
+  await focusEnd(page.getByRole("textbox", { name: "Voice", exact: true }));
+  await page.keyboard.press("Enter");
+  await saved(page);
+  await expect.poll(() => storedDescription(request, id)).toBe(wrap(`${full}\n`));
+});
+
+test("the sheet index goes to the description's first section", async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const id = await createCharacterViaApi(request, uniqueName("Index"), { description: TWO_PEOPLE });
+  await page.goto(`/characters/${id}`);
+  const index = page.getByRole("navigation", { name: "On this sheet" });
+  await index.getByRole("link", { name: "Description" }).click();
+  await expect(index.locator('[aria-current="location"]')).toHaveText("Description");
+  await expect(
+    page.getByRole("textbox", { name: "Mara Voss Background", exact: true }),
+  ).toBeFocused();
+});
+
+test.describe("description sections on touch", () => {
+  test.use({ hasTouch: true });
+  test("sections fit phone, tablet and desktop, with full touch targets and no axe violations", async ({
+    page,
+    request,
+  }, testInfo) => {
+    const id = await createCharacterViaApi(request, uniqueName("Mara Voss"), {
+      description: TWO_PEOPLE.replace("Calm.", "Calm, slow to trust and exact. ".repeat(40)),
+    });
+    for (const { name, width, height, scheme } of FORM_FACTORS) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.goto(`/characters/${id}`);
+      const section = page.locator("#s-description");
+      const boxes = section.getByRole("textbox");
+      await expect(boxes).toHaveCount(5);
+      for (const target of [...(await boxes.all()), ...(await section.getByRole("radio").all())])
+        expect((await target.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      // Long prose grows with its text instead of scrolling inside.
+      expect(
+        await page
+          .getByRole("textbox", { name: "Mara Voss Personality", exact: true })
+          .evaluate((field) => field.scrollHeight - field.clientHeight),
+      ).toBeLessThanOrEqual(1);
+      await expectNoOverflow(page);
+      expect(await seriousAxeViolations(page)).toEqual([]);
+      await section.screenshot({ path: testInfo.outputPath(`sections-${name}.png`) });
+    }
+  });
 });

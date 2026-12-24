@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page } from "@playwright/test";
-import { clearChat, turns } from "./support/chat.ts";
+import { clearChat, lastReply, turns } from "./support/chat.ts";
 import { ART_TIMEOUT, type ComfyScope } from "./support/creator.ts";
 import { mark } from "./support/creator-fixtures.ts";
 import { canary } from "./support/env.ts";
@@ -55,6 +55,15 @@ async function pictureFromChat(
   return { base, name };
 }
 
+/** Selects the newest reply's words, as a drag over them does. */
+const selectReply = (page: Page) =>
+  lastReply(page)
+    .locator("[data-prose]")
+    .evaluate((prose) => {
+      const words = prose.querySelector("p") ?? prose;
+      document.getSelection()?.selectAllChildren(words);
+    });
+
 /** The run is being painted: its prompt is in the mock ComfyUI, sampling. */
 async function expectPainting(scope: ComfyScope, base: string) {
   await expect
@@ -98,6 +107,24 @@ matrixRow(
     await expect(sceneItems(page).locator("canvas")).toHaveCount(0);
     await scope.expectClean();
     expect((await scope.state()).released).toBe(1);
+  },
+  SCENE,
+);
+
+matrixRow(
+  "scenepassage",
+  async ({ comfy, page, request }) => {
+    const scope = await comfy({ mode: "private" });
+    const base = canary("scenepassage");
+    const name = await sceneChat(page, request, `By the lamp ${mark(base, "steer")}`);
+    await selectReply(page);
+    await page.getByRole("button", { name: "Picture this passage", exact: true }).click();
+    await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
+    const [call] = await sceneCalls(mark(base, "steer"));
+    // The canary went out in the passage itself, not only in the turns around it.
+    expect(call?.messages.at(-1)?.content.split("<passage>")[1]).toContain(mark(base, "steer"));
+    expect((await scope.state(mark(base, "prompt"))).containing).toBe(1);
+    await scope.expectClean();
   },
   SCENE,
 );

@@ -81,6 +81,18 @@ delaying the pending word for fast saves. `sheet/ProseField.tsx` owns the
 open prose edit cue and Enter or blur to finish, with Done on touch; memory
 uses it and flushes the notebook on blur.
 
+`characters/Description.tsx` owns the sheet's description, one autosaved
+string with two faces. Core's `descriptionSections` (`card/sections.ts`)
+gives each section's exact range or null for raw text, and `sectionProse`
+the prose inside its white space margins. An edited section keeps the
+margins it was shown with, so white space typed at its edges stays in the
+field. `replaceRange` splices one section, and `withStoredLines` keeps
+stored CRLF line ends, which a textarea reads as LF. A section's limit is
+what the rest of the description leaves. An edit that no longer parses
+moves focus and caret to the raw field. Rework's lock always shows the raw
+field, whose tracked view reads the whole text. `goToSection` skips the
+view's radio inputs to reach the first text field.
+
 Shared sheet headers show save status below the title on phones and beside
 the actions on wider screens. A phone save failure replaces the title
 (Memory retains an `sr-only` heading for focus restoration);

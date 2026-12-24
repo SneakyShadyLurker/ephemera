@@ -90,4 +90,4 @@ export {
   STRANGER_KNOWS,
   sheetEntriesFromAnswer,
 } from "./register.ts";
-export { castAnchorsText, castPeopleNotes, castStateText } from "./text.ts";
+export { castAnchorsText, castPeopleNotes, castPersonNotes, castStateText } from "./text.ts";

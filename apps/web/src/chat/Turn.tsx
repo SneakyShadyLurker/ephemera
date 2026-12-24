@@ -323,7 +323,7 @@ export function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
   const windowRefusal = !reply.failed && reply.refusal === "context_window_unknown";
   // In a slot, so it folds away when a Continue or Replace clears it.
   return (
-    <NoticeSlot value={note ? { note, ember, windowRefusal } : null}>
+    <NoticeSlot data-reply-note="" value={note ? { note, ember, windowRefusal } : null}>
       {(shown) => (
         <InlineStatus
           tone={shown.ember ? "error" : "status"}
@@ -461,7 +461,12 @@ function ReplyTurn({
                 showHidden &&
                 reply.hiddenMs !== undefined && <HiddenReasoning ms={reply.hiddenMs} />
               )}
-              <div data-prose="" data-voice="story" className="voice-story voice-scene">
+              <div
+                data-prose=""
+                data-message-id={message.id}
+                data-voice="story"
+                className="voice-story voice-scene"
+              >
                 <Prose text={formatLocationLine(reply.text)} streaming={streaming} />
                 <ReplyNote reply={reply} last={last} />
               </div>

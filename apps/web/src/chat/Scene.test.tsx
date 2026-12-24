@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import { charactersQuery } from "../characters/queries.ts";
 import { settingsQuery } from "../settings/settings.ts";
 import { photoOffer } from "./photo-offer.ts";
-import { placeScenes, type SceneBitmap, SceneButton, SceneView } from "./Scene.tsx";
+import { placeScenes, SceneButton, SceneView } from "./Scene.tsx";
+import type { SceneBitmap } from "./scene-bitmap.ts";
 import type { SceneItem, SceneRun } from "./scene-slice.ts";
 import { chatStore } from "./session.ts";
 import { type ChatMessage, NO_MEMORY } from "./store.ts";
@@ -62,12 +63,11 @@ const RUNNING: SceneRun = {
 const noop = () => {};
 
 function view(run: SceneRun, decoded: SceneBitmap = { status: "none" }, photo = false) {
-  return renderToStaticMarkup(
+  return withQueries(
     <SceneView
       id="s1"
       run={run}
-      photo={photo}
-      name="Ava"
+      caption={photo ? "Photo of Ava" : "Scene with Ava"}
       decoded={decoded}
       onStop={noop}
       onRetry={noop}

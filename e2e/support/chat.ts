@@ -208,6 +208,16 @@ export async function headerAction(page: Page, name: "Clear chat" | "Prompt" | "
     .click();
 }
 
+/** The open chat menu holds the focus: it shows a moment before, and a key pressed then goes elsewhere. */
+export const focusInChatMenu = (page: Page) =>
+  expect
+    .poll(() =>
+      page
+        .getByRole("menu", { name: "Chat actions" })
+        .evaluate((menu) => menu.contains(document.activeElement)),
+    )
+    .toBe(true);
+
 /** Whether the chat menu's Clear can be used now; the menu is closed again. */
 export async function expectClearable(page: Page, clearable: boolean) {
   await chatMenuButton(page).click();
@@ -217,14 +227,7 @@ export async function expectClearable(page: Page, clearable: boolean) {
   });
   if (clearable) await expect(item).toBeEnabled();
   else await expect(item).toBeDisabled();
-  // Escape goes where focus is, so it waits for focus to land in the menu.
-  await expect
-    .poll(() =>
-      page
-        .getByRole("menu", { name: "Chat actions" })
-        .evaluate((menu) => menu.contains(document.activeElement)),
-    )
-    .toBe(true);
+  await focusInChatMenu(page);
   await page.keyboard.press("Escape");
   await expect(item).toHaveCount(0);
 }

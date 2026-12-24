@@ -294,6 +294,13 @@ and in server memory for one request.
   the 1,024-token reply reserve, a moment uses a shorter version with
   the same family, viewpoint and answer format. The full source stays
   intact. The same budget check applies before a repair.
+  `focus` asks for something else than the moment, never with `photo`.
+  `passage`: the source ends with the chosen words as `<passage>` (up to
+  `SCENE_LIMITS.passageLength`, its room kept before the notes'), and
+  `sceneMetaprompt` puts one paragraph before the moment's unchanged
+  instructions that moves their instant to that passage. `person`: the
+  source is core's `castPersonNotes` alone, the instructions are
+  `PERSON_METAPROMPTS[model]`, and no portrait is read, sent or uploaded.
   Every moment is a POV shot through `{{user}}`'s own eyes. Their place in
   the latest turns sets the height, angle and crop. Only a visible part
   of their body, such as a hand, can enter the frame.
@@ -781,6 +788,19 @@ and in server memory for one request.
   while its picture is in the thread, until an edit or Continue changes the
   words. A keyboard press moves focus to the picture's place. The
   request carries the photo's kind as `photo`; the source stays the same.
+  `PassagePicture.tsx` offers a resting selection inside one reply's prose
+  (`data-message-id`), outside its status note, and reads it again at the
+  press. `picturePassage` takes the turns up to that reply, the register
+  before the next one and the reply's own place, and nothing for a failed or
+  filtered reply or another alternate. `picturePerson` needs no turn and
+  makes an item without an anchor (`anchorId: null`), which no turn draws and
+  no deletion or greeting change drops; with the cast switched off before it
+  is sent, it stops. `PersonPicture.tsx` shows it in the record and, decoded
+  small, as a face in the roster. A finished one takes the place of the one
+  before it once the browser can draw it.
+  `SceneAlbum.tsx` orders the finished items by their turns, portraits last,
+  for the viewer (`ViewerDialog`) that every picture and More's Pictures open;
+  it decodes the one it shows.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
   Match choice and the Use run. Core's `savedCardArtSource`

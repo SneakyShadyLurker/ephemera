@@ -90,6 +90,10 @@ export const MATRIX_ROWS = {
   sause: { row: "sheet art: Use as portrait", owner: "sheet-art-retention.spec.ts" },
   scene: { row: "scene picture: painted", owner: "scene-retention.spec.ts" },
   sceneerr: { row: "scene picture: ComfyUI error", owner: "scene-retention.spec.ts" },
+  scenepassage: {
+    row: "scene picture: a selected passage",
+    owner: "scene-retention.spec.ts",
+  },
   scenestop: { row: "scene picture: Stop mid-paint", owner: "scene-retention.spec.ts" },
   sceneclear: { row: "scene picture: Clear mid-paint", owner: "scene-retention.spec.ts" },
   wf: { row: "imported workflow: the prompt place's text", owner: "workflows-retention.spec.ts" },

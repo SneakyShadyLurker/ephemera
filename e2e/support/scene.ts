@@ -1,5 +1,9 @@
 import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
-import { ART_FAMILIES, sceneMetaprompt } from "../../packages/core/src/creator/prompts.ts";
+import {
+  ART_FAMILIES,
+  PERSON_METAPROMPTS,
+  sceneMetaprompt,
+} from "../../packages/core/src/creator/prompts.ts";
 import { creatorKindSchema } from "../../packages/core/src/creator/schema.ts";
 import { PHOTO_KINDS } from "../../packages/core/src/scene/photo.ts";
 import { recordArtStream } from "./art-stream.ts";
@@ -34,13 +38,15 @@ export const scenePicture = (page: Page, name: string) =>
 export const chatPortrait = (page: Page, name: string) =>
   page.getByRole("button", { name: `Portrait of ${name}: show larger`, exact: true });
 
-/** Every metaprompt a scene call is written with: of the moment, or of a photo the chat talks about. */
+/** Every metaprompt a scene call is written with: the moment, a passage, a photo or someone of the cast. */
 const SCENE_PROMPTS = new Set(
-  ART_FAMILIES.flatMap((family) =>
-    creatorKindSchema.options.flatMap((kind) =>
-      [undefined, ...PHOTO_KINDS].map((photo) => sceneMetaprompt(family, kind, { photo })),
-    ),
-  ),
+  ART_FAMILIES.flatMap((family) => [
+    PERSON_METAPROMPTS[family],
+    ...creatorKindSchema.options.flatMap((kind) => [
+      sceneMetaprompt(family, kind, { passage: true }),
+      ...[undefined, ...PHOTO_KINDS].map((photo) => sceneMetaprompt(family, kind, { photo })),
+    ]),
+  ]),
 );
 
 const isScene = (record: UpstreamRecordView) =>

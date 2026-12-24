@@ -2203,6 +2203,14 @@ test("the sheet offers to convert folded blocks: the composer opens with the req
   await expect(offer.button).toBeDisabled();
 
   await dock(page).getByRole("button", { name: "Apply 1 change" }).click();
+  // The converted card reads as sections; Text holds the answer whole.
+  await expect(page.getByRole("textbox", { name: "Background", exact: true })).toHaveValue(
+    "Ada keeps the placeholder archive in Testtown and meets {{user}} there after closing.",
+  );
+  await expect(page.getByRole("textbox", { name: "Personality", exact: true })).toHaveValue(
+    "Curious and exact.",
+  );
+  await page.getByRole("radio", { name: "Text", exact: true }).click();
   const description = page.getByRole("textbox", { name: "Description", exact: true });
   await expect(description).toHaveValue(CONVERTED_DESCRIPTION);
   await expect(offer.text).toHaveCount(0);
@@ -2212,6 +2220,43 @@ test("the sheet offers to convert folded blocks: the composer opens with the req
   await expect(description).toHaveValue(FOLDED_DESCRIPTION);
   await expect(offer.text).toBeVisible();
   await expect(offer.button).toBeEnabled();
+});
+
+test("a card shown as sections turns to its raw text for a rework and its review, then back", async ({
+  page,
+}) => {
+  const base = canary("rwsections");
+  const { name, description, ...fields } = reworkCharacter(base);
+  const tagged = (text: string) =>
+    `<ada_reed>\n<backgroundstory>\n${text}\n</backgroundstory>\n<vocabulary>Dry.</vocabulary>\n</ada_reed>`;
+  const id = await createCharacterViaApi(page.request, name, {
+    ...fields,
+    description: tagged(description),
+  });
+  await page.goto(`/characters/${id}`);
+  const background = page.getByRole("textbox", { name: "Background", exact: true });
+  const choice = page.getByRole("radiogroup", { name: "Show as" });
+  await expect(background).toHaveValue(description);
+
+  await openRework(page);
+  await submitRework(page, { request: ownerRequest(base, "kept-sections"), model: "mock-slow" });
+  // Working: the raw text, held, until a change to it arrives.
+  await expect(choice).toHaveCount(0);
+  await expect(background).toHaveCount(0);
+  await expect(dock(page)).toContainText("2 changes to apply", { timeout: 20_000 });
+  const review = page.getByRole("group", { name: "Description, under review" });
+  await expect(review).toContainText("<backgroundstory>");
+  await expect(review.locator("del").first()).toContainText(ANCHOR_ONE);
+  await page.getByRole("button", { name: "Reject change 2 of 2" }).click();
+
+  await dock(page).getByRole("button", { name: "Apply 1 change" }).click();
+  await expect(background).toHaveValue(
+    description.replace(ANCHOR_ONE, "Replaced one kept-sections-acc."),
+  );
+  await expect(choice).toBeVisible();
+  await dock(page).getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(background).toHaveValue(description);
+  await expect(page.getByRole("textbox", { name: "Voice", exact: true })).toHaveValue("Dry.");
 });
 
 test("a folded description over the limit keeps the offer, which says to shorten it", async ({

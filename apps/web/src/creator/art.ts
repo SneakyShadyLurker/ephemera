@@ -11,13 +11,19 @@ import type { ArtImage, ArtSliceState } from "./art-slice.ts";
  * the browser may move to disk. WebCodecs' `ImageDecoder` decodes them.
  */
 
-/** One PNG decoded from its bytes; the bytes are copied, never transferred, as Keep still needs them. */
-export async function decodePng(png: ArtImage): Promise<ImageBitmap> {
+/**
+ * One PNG decoded from its bytes; the bytes are copied, never transferred, as Keep still needs
+ * them. `width` keeps only a picture that wide in memory, for a place far smaller than the art.
+ */
+export async function decodePng(png: ArtImage, width?: number): Promise<ImageBitmap> {
   const decoder = new ImageDecoder({ data: png, type: "image/png" });
   try {
     const { image } = await decoder.decode();
     try {
-      return await createImageBitmap(image);
+      return await createImageBitmap(
+        image,
+        width === undefined ? {} : { resizeWidth: width, resizeQuality: "high" },
+      );
     } finally {
       image.close();
     }

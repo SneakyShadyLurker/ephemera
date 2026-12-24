@@ -4,6 +4,7 @@ import {
   ART_FAMILIES,
   ART_LOOKS,
   MOSS_SCENE_LAYOUTS,
+  PERSON_METAPROMPTS,
   PHOTO_FALLBACK,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
@@ -137,5 +138,38 @@ describe("the metaprompt for a photo the chat talks about", () => {
     expect(layout.endsWith(mossSceneFormat(false))).toBe(true);
     expect(layout).not.toContain('"viewer":true');
     expect(MOSS_SCENE_LAYOUTS.group.endsWith(mossSceneFormat(true))).toBe(true);
+  });
+});
+
+describe("the metaprompt for a passage the owner chose", () => {
+  it("moves the instant to the passage and keeps the moment's own instructions whole", () => {
+    for (const family of ART_FAMILIES) {
+      for (const kind of KINDS) {
+        for (const compact of [false, true]) {
+          const moment = sceneMetaprompt(family, kind, { compact });
+          const passage = sceneMetaprompt(family, kind, { compact, passage: true });
+          expect(passage.endsWith(`\n\n${moment}`)).toBe(true);
+          expect(passage).toMatch(
+            /^The owner chose a passage of the excerpt to see, quoted in <passage>\./,
+          );
+          expect(passage).toContain("not the end of the excerpt");
+        }
+      }
+    }
+  });
+});
+
+describe("the metaprompt for someone of the cast", () => {
+  it("is a dressed portrait from the chest up, with nothing of a cover's or a scene's exposure", () => {
+    for (const family of ART_FAMILIES) {
+      const prompt = PERSON_METAPROMPTS[family];
+      expect(step(prompt, 1)).toContain("alone, from the chest up");
+      expect(step(prompt, 2)).toContain("covering the body");
+      expect(step(prompt, 2)).toContain("fully dressed whatever the notes say");
+      expect(prompt).not.toMatch(/breast|genital|vulva|nipple|buttock|undone|pubic|expose/i);
+      // No portrait, no excerpt and no viewer: the notes are all it reads.
+      const own = prompt.replaceAll("the notes or the excerpt", "the notes");
+      expect(own).not.toMatch(/attached|excerpt|\{\{user\}\}|POV/);
+    }
   });
 });

@@ -74,6 +74,7 @@ import {
 import { NewArtButton } from "../sheet-art/NewArtButton.tsx";
 import { sheetArtStore, useSheetArt } from "../sheet-art/session.ts";
 import type { SheetArtCard } from "../sheet-art/store.ts";
+import { DescriptionField } from "./Description.tsx";
 import { Greetings } from "./Greetings.tsx";
 import { setOpened } from "./gallery-state.ts";
 import {
@@ -338,13 +339,7 @@ function SheetEditor({
     [queryClient],
   );
 
-  const text = (
-    section: string,
-    key: keyof EditableFields & TextKey,
-    help?: ReactNode,
-    /** What follows the help line in the field's column. */
-    after?: ReactNode,
-  ) => (
+  const text = (section: string, key: keyof EditableFields & TextKey, help?: ReactNode) => (
     <section id={`s-${section}`} className={SHEET_GRID}>
       <label htmlFor={`field-${key}`} className={sheetLabel()}>
         {CARD_FIELD_LABELS[key]}
@@ -362,7 +357,6 @@ function SheetEditor({
           />
         </ReviewField>
         {help && <p className={HELP}>{help}</p>}
-        {after}
       </div>
     </section>
   );
@@ -518,18 +512,20 @@ function SheetEditor({
           </div>
         </section>
 
-        {text(
-          "description",
-          "description",
-          <>Who {"{{char}}"} is.</>,
+        <DescriptionField
+          value={fields.description}
+          name={fields.name.trim() || "this character"}
+          locked={locked}
+          onChange={(description) => edit({ description })}
+        >
           <LegacyBlocksNotice
             description={fields.description}
             id={id}
             locked={locked}
             portraitChanging={portraitChanging}
             onCompose={() => setComposing(true)}
-          />,
-        )}
+          />
+        </DescriptionField>
 
         <LorebookSection
           id={id}
@@ -807,7 +803,9 @@ function goToSection(key: string): HTMLElement | null {
   const section = document.getElementById(`s-${key}`);
   if (section === null) return null;
   section.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
-  const field = section.querySelector<HTMLElement>("[data-tracked], textarea, input");
+  const field = section.querySelector<HTMLElement>(
+    "[data-tracked], textarea, input:not([type=radio])",
+  );
   field?.focus({ preventScroll: true });
   return field;
 }

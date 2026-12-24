@@ -20,7 +20,7 @@ import type { UsageHandle } from "./usage.ts";
 
 /*
  * Picture this scene (PRINCIPLES.md 1): one picture of the chat's current
- * moment per press, shown in the thread after the message it follows. The
+ * moment, of a passage the owner chose or of someone of the cast, per press, shown in the thread after the message it follows. The
  * turns it was asked from, the source written from them and the picture's
  * PNG bytes are chat content, held in tab memory on the item and nowhere
  * else: no URL, no Blob, no storage. The items live beside `messages`, never
@@ -46,6 +46,8 @@ export interface SceneDeps {
   streamScene: StreamScene;
   /** The portrait status when a picture starts; it is asked for only when ready. */
   artStatus: (workflow: string) => Promise<CreatorArtStatus>;
+  /** Whether the browser can draw a picture; asked before a portrait takes the one before it away. */
+  readable: (png: ArtImage) => Promise<boolean>;
   /** The workflow Settings chose, read when the button is pressed. */
   workflow: () => string;
   /** Settings' image prompt model, read when the button is pressed; null uses the chat's. */
@@ -70,8 +72,26 @@ interface SceneSnapshot {
   people?: string;
   /** The photo the chat talks about, asked for instead of the moment. */
   photo?: ScenePhoto;
+  /** The passage of `turns`' last one to picture, instead of its end. */
+  passage?: string;
+  /** Who of the cast this is a portrait of, by the register's id. */
+  person?: { entryId: string; name: string };
   /** Built on the first run from the card and `turns`; every later run sends it as it is. */
   written?: { kind: CreatorKind; source: string; withoutCast?: string; name: string };
+}
+
+/** A passage chosen in a reply: the message and the alternate it shows, and the words. */
+export interface ScenePassage {
+  messageId: string;
+  replyId: string;
+  text: string;
+}
+
+/** Someone of the cast to portray: `notes` is what the player knows of them (`castPersonNotes`). */
+export interface ScenePerson {
+  entryId: string;
+  name: string;
+  notes: string;
 }
 
 /**
@@ -82,8 +102,8 @@ export type SceneRun = ArtRun;
 
 export interface SceneItem {
   id: string;
-  /** The message it follows: the newest one when the button was pressed. */
-  anchorId: string;
+  /** The message it follows; null for a portrait of someone, which stands in the cast. */
+  anchorId: string | null;
   /** The alternate it shows, whose text it was painted from; null after a line of the owner's. */
   replyId: string | null;
   run: SceneRun;
@@ -100,6 +120,10 @@ export interface SceneSliceState {
    * refused while a reply or a picture is on its way.
    */
   pictureScene: (photo?: ScenePhoto) => void;
+  /** Pictures a passage of a reply as it is shown, from the story up to that reply. */
+  picturePassage: (passage: ScenePassage) => void;
+  /** Paints someone of the cast; the portrait of them before it goes once this one is there. */
+  picturePerson: (person: ScenePerson) => void;
   /** Paints a failed, stopped or skipped item again in place, from its snapshot. */
   retryScene: (id: string) => void;
   /** Ends the picture on its way, if any; the item stays, stopped. */
@@ -114,8 +138,11 @@ export interface SceneSliceState {
 interface SceneHost {
   /** The chat's character, persona and model now. */
   chosen: () => { characterId: string | null; personaId: string | null; model: string | null };
-  /** The turns the chat shows after its folded ones, the newest message's id, the people present. */
-  moment: () => {
+  /**
+   * The turns the chat shows after its folded ones, the newest message's id, the people present;
+   * with `upTo`, as the chat stood at that message.
+   */
+  moment: (upTo?: string) => {
     turns: ChatTurn[];
     anchorId: string | undefined;
     /** The shown alternate of that message, when it is a reply. */
@@ -216,7 +243,13 @@ export function createSceneSlice(
         const { card } = subject;
         const names = { user: subject.persona ?? "You", char: card.name };
         const kind = savedCardKind(card.tags);
-        const scene = { kind, card, excerpt: sceneExcerpt(request.turns, names), names };
+        const scene = {
+          kind,
+          card,
+          excerpt: sceneExcerpt(request.turns, names),
+          names,
+          ...(request.passage === undefined ? {} : { passage: request.passage }),
+        };
         written = {
           kind,
           name: card.name,
@@ -237,6 +270,11 @@ export function createSceneSlice(
         update(id, { run: { status: "skipped", reason: status?.state ?? "unknown" } });
         return;
       }
+      // The cast was switched off meanwhile: what it knows of someone goes nowhere.
+      if (request.person !== undefined && !host.castEnabled()) {
+        update(id, { run: { status: "stopped" } });
+        return;
+      }
       // ComfyUI answered; the server writes the image prompt first.
       progress("prompt", 0, 1);
       accounting = host.trackUsage?.(request.model, request.generation ?? null);
@@ -247,6 +285,8 @@ export function createSceneSlice(
           characterId: request.characterId,
           kind: written.kind,
           ...(request.photo === undefined ? {} : { photo: request.photo.kind }),
+          ...(request.passage === undefined ? {} : { focus: "passage" }),
+          ...(request.person === undefined ? {} : { focus: "person" }),
           source: host.castEnabled() ? written.source : (written.withoutCast ?? written.source),
         },
         controller.signal,
@@ -273,6 +313,16 @@ export function createSceneSlice(
           update(id, { run: failed(event.code) });
           return;
         } else {
+          if (png !== undefined && request.person !== undefined) {
+            // The portrait before it stays until this one can be drawn.
+            const readable = await deps.readable(png);
+            if (!current()) return;
+            if (!readable) {
+              update(id, { run: failed("comfyui") });
+              return;
+            }
+            replaceFace(id, request.person);
+          }
           update(
             id,
             png === undefined ? { run: failed("stream") } : { run: { status: "complete" }, png },
@@ -307,40 +357,72 @@ export function createSceneSlice(
     }
   };
 
+  /** Someone has one portrait at a time: the one before leaves as the new one arrives. */
+  const replaceFace = (id: string, person: NonNullable<SceneSnapshot["person"]>) =>
+    set((state) => ({
+      scenes: state.scenes.filter(
+        (item) => item.id === id || item.request.person?.entryId !== person.entryId,
+      ),
+    }));
+
+  /** Asks for one picture where nothing else is on its way, in the place `anchorId` and `replyId` name. */
+  const ask = (
+    place: Pick<SceneItem, "anchorId" | "replyId">,
+    of: Omit<SceneSnapshot, "characterId" | "personaId" | "model" | "workflow">,
+  ) => {
+    if (deps === undefined || busy()) return;
+    const chosen = host.chosen();
+    const { characterId, personaId } = chosen;
+    const model = imagePromptModelOf(null, deps.imagePromptModel(), chosen.model);
+    if (characterId === null || model === null) return;
+    const now = performance.now();
+    const item: SceneItem = {
+      id: crypto.randomUUID(),
+      ...place,
+      run: { status: "running", phase: "status", value: 0, max: 1, started: now, heard: now },
+      request: { characterId, personaId, model, workflow: deps.workflow(), ...of },
+    };
+    // Asking again takes the place of a try that brought no picture there.
+    const spent = (scene: SceneItem) =>
+      scene.png === undefined &&
+      scene.anchorId === place.anchorId &&
+      scene.replyId === place.replyId &&
+      scene.request.person?.entryId === of.person?.entryId;
+    set((state) => ({ scenes: [...state.scenes.filter((scene) => !spent(scene)), item] }));
+    void runScene(item.id);
+  };
+
+  /** Asks for a picture of the story as it stands. */
+  const askMoment = (photo: ScenePhoto | undefined) => {
+    const { anchorId, replyId, ...moment } = host.moment();
+    if (anchorId === undefined || moment.turns.length === 0) return;
+    ask({ anchorId, replyId }, { ...moment, ...(photo === undefined ? {} : { photo }) });
+  };
+
   const actions: SceneSliceState = {
     scenes: [],
 
-    pictureScene: (photo) => {
-      if (deps === undefined || busy()) return;
-      const chosen = host.chosen();
-      const { characterId, personaId } = chosen;
-      const model = imagePromptModelOf(null, deps.imagePromptModel(), chosen.model);
-      const { turns, anchorId, replyId, people, generation } = host.moment();
-      if (characterId === null || model === null || anchorId === undefined || turns.length === 0) {
-        return;
-      }
-      const now = performance.now();
-      const item: SceneItem = {
-        id: crypto.randomUUID(),
-        anchorId,
-        replyId,
-        run: { status: "running", phase: "status", value: 0, max: 1, started: now, heard: now },
-        request: {
-          characterId,
-          personaId,
-          model,
-          workflow: deps.workflow(),
-          turns,
-          people,
-          ...(photo === undefined ? {} : { photo }),
-          ...(generation === undefined ? {} : { generation }),
+    pictureScene: askMoment,
+
+    picturePassage: ({ messageId, replyId: from, text }) => {
+      const passage = text.trim();
+      const { anchorId, replyId, ...moment } = host.moment(messageId);
+      // Only words of a turn the story is told from, on the alternate they were chosen in: a
+      // failed or filtered reply is none, and nothing else takes its place.
+      if (passage === "" || anchorId !== messageId || replyId !== from) return;
+      ask({ anchorId, replyId }, { ...moment, passage });
+    },
+
+    picturePerson: ({ entryId, name, notes }) => {
+      if (notes === "") return;
+      ask(
+        { anchorId: null, replyId: null },
+        {
+          turns: [],
+          person: { entryId, name },
+          written: { kind: "subject", source: notes, name },
         },
-      };
-      // Asking again takes the place of a try that brought no picture of the same reply.
-      const spent = (scene: SceneItem) =>
-        scene.anchorId === anchorId && scene.replyId === replyId && scene.png === undefined;
-      set((state) => ({ scenes: [...state.scenes.filter((scene) => !spent(scene)), item] }));
-      void runScene(item.id);
+      );
     },
 
     retryScene: (id) => {
@@ -366,8 +448,8 @@ export function createSceneSlice(
 
   return {
     actions,
-    /** Drops the items following any message `gone` names; one on its way is aborted after. */
-    drop: (gone: (anchorId: string) => boolean) => settle((item) => !gone(item.anchorId), null),
+    /** Drops the items `gone` names; one on its way is aborted after. */
+    drop: (gone: (item: SceneItem) => boolean) => settle((item) => !gone(item), null),
     /**
      * Takes the items of one alternate, deleted or replaced on its own: one on
      * its way is aborted, and the finished ones are returned for Undo.

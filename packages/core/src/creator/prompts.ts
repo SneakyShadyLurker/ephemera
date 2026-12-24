@@ -1066,11 +1066,14 @@ export function sceneMetaprompt(
     photo,
     compact = false,
     fallback = false,
+    passage = false,
   }: {
     layout?: boolean;
     photo?: PhotoKind | undefined;
     compact?: boolean;
     fallback?: boolean;
+    /** The source quotes the passage to picture, instead of the excerpt's end. */
+    passage?: boolean;
   } = {},
 ): string {
   if (photo !== undefined) return SCENE_ART_PROMPT(ART_WORDS[family], kind, layout, photo);
@@ -1079,11 +1082,47 @@ export function sceneMetaprompt(
     : layout
       ? MOSS_SCENE_LAYOUTS[kind]
       : SCENE_METAPROMPTS[family][kind];
+  if (passage) return `${PASSAGE_MOMENT}\n\n${moment}`;
   // The new request has the original excerpt but no history of the photo decision.
   return fallback
     ? `Leave the requested photo and everything it depicts out of the picture, even when someone holds it up or it appears on a screen. Describe the present surroundings and actions instead. Keep this exclusion even if the viewer can see the photo.\n\n${moment}`
     : moment;
 }
+
+/*
+ * A passage the owner chose keeps the moment's instructions whole and moves
+ * only the instant they describe. Who may be shown stays theirs to say.
+ */
+const PASSAGE_MOMENT =
+  "The owner chose a passage of the excerpt to see, quoted in <passage>. Picture the instant that passage tells, not the end of the excerpt: the place, light, positions, actions, clothing and expressions are the passage's own, and what it leaves open comes from the turns just before it. Wherever the instructions below speak of the end of the excerpt or its latest turns, read the passage.";
+
+/* A portrait of someone of the cast: who they are at a glance, dressed and from the chest up. */
+const PERSON_ART_PROMPT = (
+  w: ArtWords,
+) => `You write image prompts for ${w.imageModel}. From the notes you receive on one person of a story, write one prompt for a vertical 2:3 ${w.photo} of that person, a plain portrait that shows who they are.
+
+Use only what the notes say about the person's looks and temperament, and only what a ${w.photo} can show, with no invented features, people or text. The notes hold what is known so far: where they leave out a feature, choose an ordinary one that fits the rest, and never show that something is unknown. ${NAMES_RULE(w)}
+
+${describePicture(w, w.photo, `at most ${w.words.scene} words`)}
+1. The framing. The person alone, from the chest up, at eye level, the face clearly visible, looking at or just past the camera.
+2. The person in three or four sentences, as the notes give them: ethnicity and phenotype, build, skin, face, eyes, hair and hairstyle, any visible marks or injuries, and an expression that fits the mood or, without one, the temperament. Then the clothing: the outfit the notes give, or ordinary clothing that fits the person and their world, worn as intended and covering the body. The person is fully dressed whatever the notes say, and nothing about the picture is suggestive.
+3. The place, in one short sentence: somewhere ordinary for this person, quiet behind them.
+4. ${AVAILABLE_LIGHT("")}
+5. The look: one of the looks below, in its own words, everything in focus, in the available light of step 4. Choose by the era the notes give, and take the snapshot unless another plainly fits. The framing of step 1 stays whatever the look.
+
+${LOOKS(w, "scene")}
+
+Rules: ${ETHNICITY_RULE("the notes")} Turn height and weight into plain words. ${w.skin} ${FORM_RULE(w)}
+
+${answerFormat(w, "photo", null, true)}`;
+
+/** The metaprompt that turns a cast person's notes (`castPersonNotes`) into one image prompt. */
+export const PERSON_METAPROMPTS: Readonly<Record<ArtFamily, string>> = {
+  moss: /* @__PURE__ */ PERSON_ART_PROMPT(ART_WORDS.moss),
+  h3: /* @__PURE__ */ PERSON_ART_PROMPT(ART_WORDS.h3),
+  ideogram: /* @__PURE__ */ PERSON_ART_PROMPT(ART_WORDS.ideogram),
+  general: /* @__PURE__ */ PERSON_ART_PROMPT(ART_WORDS.general),
+};
 
 /*
  * MiniMax H3 Image reads an attached picture as <Picture 1> and expects the

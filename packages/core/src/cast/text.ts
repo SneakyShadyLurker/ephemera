@@ -292,3 +292,35 @@ export const castPeopleNotes = (register: CastRegister): string =>
     .filter((entry) => entry.state.present)
     .map((entry) => peopleLine(effectiveCastAnchor(entry), entry.state))
     .join("\n");
+
+/** What a portrait of one person shows of the fixed fields: how they look, and who that makes them. */
+const PERSON_ANCHOR = [
+  "age",
+  "ethnicity",
+  "skin",
+  "face",
+  "height",
+  "weight",
+  "build",
+  "hair",
+  "eyes",
+  "personality",
+] as const satisfies readonly CastAnchorField[];
+/** And of the state: what they last wore, and how they last seemed. */
+const PERSON_STATE = ["outfit", "mood", "injuries"] as const satisfies readonly CastStateField[];
+
+/**
+ * The notes a portrait of one person of the cast is painted from: a line per
+ * field. Pass the entry as the player knows it (`discoveredCastEntry`), so
+ * the picture tells nothing the record does not; the name stays out, since
+ * image models know none. "" for someone nothing is known of yet.
+ */
+export function castPersonNotes({ anchor, state }: CastEntry): string {
+  const looks = PERSON_ANCHOR.map((field) => labelled(field, anchorText(anchor, field)));
+  const now = PERSON_STATE.map((field) => labelled(field, state[field]));
+  const known = [...looks, ...now].filter((part) => part !== "");
+  if (known.length === 0) return "";
+  return [anchor.gender === "other" ? "" : `gender: ${anchor.gender}`, ...known]
+    .filter((part) => part !== "")
+    .join("\n");
+}

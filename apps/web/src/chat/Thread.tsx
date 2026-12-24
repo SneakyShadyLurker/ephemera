@@ -23,6 +23,7 @@ import { SCRIPT_FRAME } from "./frame.ts";
 import { SeamSlot, seamIndex } from "./MemorySeam.tsx";
 import { ModelStep } from "./ModelNotice.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
+import { PassagePicture } from "./PassagePicture.tsx";
 import { Presence } from "./Presence.tsx";
 import { SceneItems, stepsAside } from "./Scene.tsx";
 import { StoryRest, useRestingStory } from "./StoryRest.tsx";
@@ -194,6 +195,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
           onKeyboardUse={() => composer.current?.focus()}
         />
         <NameShown ids={ids} horizon={horizon} shown={shown} />
+        <PassagePicture />
       </DeletionView>
     </Conversation>
   );
