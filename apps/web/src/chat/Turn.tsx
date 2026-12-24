@@ -13,6 +13,7 @@ import { EditField } from "./EditField.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
 import { PhotoOffer } from "./PhotoOffer.tsx";
 import { PictureColumn, Presence } from "./Presence.tsx";
+import { Previously } from "./Previously.tsx";
 import { HiddenReasoning, Reasoning } from "./Reasoning.tsx";
 import { REFUSAL_NOTE, WINDOW_UNKNOWN } from "./refusal.ts";
 import { SceneButton, useScenePress } from "./Scene.tsx";
@@ -438,6 +439,7 @@ function ReplyTurn({
        * column of its own instead of running on under the portrait, which stays in view.
        */}
       <div className="prose-turn min-w-0 max-w-story text-story-phone tablet:text-story desktop:[:is([data-presence],[data-pictures])~&]:flow-root">
+        {message.greeting && <Previously />}
         {editing ? (
           <EditField id={message.id} label={`Edit ${character}'s ${kind}`} story />
         ) : (

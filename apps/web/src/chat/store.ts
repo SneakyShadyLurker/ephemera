@@ -27,6 +27,7 @@ import {
   type RefusalCode,
   type RememberRequest,
   randomSeed,
+  type StoredEpisode,
   type UpstreamFailure,
 } from "@ephemera/core";
 import { createStore } from "zustand/vanilla";
@@ -397,17 +398,29 @@ export interface ChatMemory {
  * memory reset meanwhile; or `failed`, and why.
  */
 export type RememberRun =
-  | { status: "written" | "none" | "busy" | "editing" | "moved" | "cancelled" }
+  | { status: "written"; episode: Ending }
+  | { status: "none" | "busy" | "editing" | "moved" | "cancelled" }
   | { status: "failed"; reason: RememberFailure };
 
+/** The memory an ending became, as the closing shows it. */
+export type Ending = Pick<StoredEpisode, "title" | "summary">;
+
+/** Where a remembered chat left its story, for the start page after Clear. */
+export interface StoryAtRest extends Ending {
+  characterId: string;
+}
+
 /**
- * How remembering a chat's ending went: `done`, no unremembered turn left;
+ * How remembering a chat's ending went: `done`, no unremembered turn left,
+ * with the last memory it took, null when none was needed;
  * `cancelled`, the chat moved on (cleared, reset) before it was written;
  * `editing`, an open edit among its turns holds it, nothing written; or
  * `failed`, and why, the chat as it was.
  */
 type EndingOutcome =
-  { status: "done" | "cancelled" | "editing" } | { status: "failed"; reason: RememberFailure };
+  | { status: "done"; ending: Ending | null }
+  | { status: "cancelled" | "editing" }
+  | { status: "failed"; reason: RememberFailure };
 
 /** What the chat's memory reads besides the chat: whether it is on, its sizes, and the calls. */
 export interface MemoryDeps {
@@ -500,6 +513,10 @@ export interface ChatState extends SceneSliceState, CastSliceState {
   generationEnd: GenerationEnd | null;
   /** What was deleted last and where, until the next change to the messages. */
   deleted: Deleted | null;
+  /** The story the last Clear remembered, while no other chat has started; tab memory only. */
+  rest: StoryAtRest | null;
+  /** Says where the story rests, once Clear has emptied its chat. */
+  restStory: (rest: StoryAtRest) => void;
   /** The message in its edit field, what is edited, and the text written there. Chat content. */
   /** The message being edited; `fromComposer` when a key in the composer opened it. */
   editing: { id: string; text: string; target: EditTarget; fromComposer?: true } | null;
@@ -1009,6 +1026,8 @@ export function createChatStore(
       generationMode: null,
       generationEnd: null,
       deleted: null,
+      rest: null,
+      restStory: (rest) => set({ rest }),
       editing: null,
       impersonation: null,
       lastSent: null,
@@ -1388,6 +1407,7 @@ export function createChatStore(
           preview: NO_PREVIEW,
           pending: null,
           memory: NO_MEMORY,
+          rest: null,
           scenes: [],
           cast: { ...EMPTY_CAST, frequency: get().cast.frequency },
         }));

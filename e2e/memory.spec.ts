@@ -16,7 +16,14 @@ import {
   turns,
   upstreamRecords,
 } from "./support/chat.ts";
-import { createCharacterViaApi, openSession, patchSettings } from "./support/entities.ts";
+import {
+  createCharacterViaApi,
+  expectNoOverflow,
+  FORM_FACTORS,
+  openSession,
+  patchSettings,
+  seriousAxeViolations,
+} from "./support/entities.ts";
 import { APP_SERVERS } from "./support/env.ts";
 import {
   backToChat,
@@ -793,9 +800,10 @@ test("a remembered character's next chat opens on the memory's opening, the card
   await clearChat(page);
   await chooseCharacter(page, name);
   await expectOpening(page, "User");
-  await expect(page.getByRole("button", { name: "Greeting 1 of 3" })).toBeVisible();
-  // The card's first message and its alternate follow as swipes.
+  await expect(page.getByRole("button", { name: "Your story so far", exact: true })).toBeVisible();
+  // The card's first message and its alternate follow as swipes, counted among themselves.
   await page.getByRole("button", { name: "Next greeting" }).click();
+  await expect(page.getByRole("button", { name: "Greeting 1 of 2" })).toBeVisible();
   await expect(lastReply(page)).toContainText(
     "The shop bell rings as User comes in from the rain.",
   );
@@ -2200,4 +2208,122 @@ test("an upstream error writes no memory, offers Try again and logs the class on
   await expect(seam(page)).toHaveCount(1);
   await expect(seam(page)).toHaveAttribute("data-status", "failed");
   expect((await storedMemory(request, characterId)).episodes).toEqual([]);
+});
+
+/** What stands above a chat that goes on with the story. */
+const previously = (page: Page) => page.locator("[data-previously]");
+
+for (const { name: formFactor, width, height, scheme } of FORM_FACTORS) {
+  test(`a remembered and cleared chat rests under its new memory, and its Continue goes on with the story, on a ${formFactor}`, async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme });
+    const { name } = await memoryChat(request);
+    await page.goto("/");
+    const first = await twoExchanges(page);
+    await expect(previously(page)).toHaveCount(0);
+
+    await headerAction(page, "Clear chat");
+    const dialog = page.getByRole("alertdialog", { name: "Clear this chat?" });
+    await dialog.getByRole("button", { name: "Remember and clear" }).click();
+    await expect(dialog).toHaveCount(0);
+    const rest = page.getByRole("region", { name: "The story rests here" });
+    await expect(rest).toContainText(MEMORY_TITLE);
+    await expect(rest).toContainText("A sealed letter arrived at the harbour");
+    await expect(rest).toContainText("Next time: The back room of the chandlery, after dark");
+    await expect(page.getByText(first)).toHaveCount(0);
+    // The way on is where the owner already is, whole and in view.
+    const onward = rest.getByRole("button", { name: `Continue with ${name}`, exact: true });
+    await expect(onward).toBeFocused();
+    await expect(onward).toBeInViewport({ ratio: 1 });
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectNoOverflow(page);
+
+    await onward.click();
+    await expectOpening(page, "User");
+    await expect(rest).toHaveCount(0);
+    const recap = previously(page);
+    const fold = recap.getByText("Previously", { exact: true });
+    // Where the reader is: the chat opens with it, its opening and the portrait in view.
+    await expect(fold).toBeInViewport({ ratio: 1 });
+    await expect(recap).toContainText(MEMORY_TITLE);
+    // Open where the page has room for it and the opening together; a phone folds it.
+    if (formFactor === "phone") {
+      await expect(recap).not.toHaveAttribute("open");
+      await fold.click();
+    }
+    await expect(recap).toHaveAttribute("open");
+    await expect(recap).toContainText("A sealed letter arrived at the harbour");
+    await expect(recap).toContainText(MEMORY_THREAD);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectNoOverflow(page);
+
+    // It is the page's, not the chat's: no message holds it and no request carries it.
+    await expect(turns(page)).toHaveCount(1);
+    const line = unique("Back at the strongbox.");
+    await exchange(page, line);
+    const [record] = await upstreamRecords(line);
+    expect(record?.messages.some(({ content }) => content.includes("Previously"))).toBe(false);
+    await expect(recap).toContainText(MEMORY_TITLE);
+
+    // Cleared without remembering, no new memory closes the chat: the plain start page.
+    await clearChat(page);
+    await expect(rest).toHaveCount(0);
+  });
+}
+
+test("the start page offers the stories a memory waits in, the latest first, and one press goes on with one", async ({
+  page,
+  request,
+}) => {
+  const { name, characterId } = await memoryChat(request, { card: GREETED });
+  await page.goto("/");
+  await twoExchanges(page);
+  await rememberNow(page);
+  await expect.poll(async () => (await storedMemory(request, characterId)).episodes.length).toBe(1);
+  // Cleared without another memory: the plain start page, with the story to pick up under it.
+  await clearChat(page);
+  const story = page.getByRole("log", { name: "Story" });
+  await expect(story.getByRole("link", { name: "Choose a character" })).toBeVisible();
+  const shelf = story.getByRole("region", { name: "Pick up a story" });
+  const pick = shelf.getByRole("button", { name: `Continue with ${name}`, exact: true });
+  await expect(shelf.getByRole("button")).toHaveCount(1);
+  await expect(pick).toHaveAccessibleDescription(MEMORY_TITLE);
+  expect(await seriousAxeViolations(page)).toEqual([]);
+  await pick.click();
+  await expectOpening(page, "User");
+  await expect(previously(page)).toBeVisible();
+
+  // On the card's own greeting the chat starts anew, so nothing came before it.
+  await page.getByRole("button", { name: "Next greeting" }).click();
+  await expect(lastReply(page)).toContainText("The shop bell rings");
+  await expect(previously(page)).toHaveCount(0);
+});
+
+test("from a chat's memory to the characters the navigation marks one row at a time", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await memoryChat(request);
+  await page.goto("/");
+  await openMemory(page);
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav.locator('[aria-current="page"]')).toHaveText("Chat");
+  // Two marks under one transition name would cancel the whole transition.
+  await nav.evaluate((node) => {
+    const marks = () => node.querySelectorAll('[class*="view-transition-name:nav-marker"]').length;
+    const seen = window as unknown as { mostMarks: number };
+    seen.mostMarks = marks();
+    new MutationObserver(() => {
+      seen.mostMarks = Math.max(seen.mostMarks, marks());
+    }).observe(node, { childList: true, subtree: true, attributes: true });
+  });
+  await nav.getByRole("link", { name: "Characters", exact: true }).click();
+  await expect(page.getByRole("heading", { name: /^Characters/, level: 1 })).toBeVisible();
+  await expect(nav.locator('[aria-current="page"]')).toHaveText("Characters");
+  expect(await page.evaluate(() => (window as unknown as { mostMarks: number }).mostMarks)).toBe(1);
 });

@@ -113,7 +113,7 @@ describe("a tile's caption", () => {
   });
 
   it("is the story's title, else the pitch, else the tags", () => {
-    expect(tileCaption(full, false)).toEqual({ kind: "story", text: "your first storm" });
+    expect(tileCaption(full, false)).toEqual({ kind: "story", text: "Your first storm" });
     expect(tileCaption({ ...full, story: null }, false)).toEqual({
       kind: "pitch",
       text: "Keeps the light.",
@@ -125,7 +125,7 @@ describe("a tile's caption", () => {
   });
 
   it("names the creator first where names repeat", () => {
-    expect(tileCaption(full, true).text).toBe("Linden; your first storm");
+    expect(tileCaption(full, true).text).toBe("Linden; Your first storm");
     expect(tileCaption(summary("Mara", { creator: "Linden" }), true).text).toBe("Linden");
   });
 

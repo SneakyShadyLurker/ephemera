@@ -64,8 +64,12 @@ const SENTENCE_END = /[.!?…。！？]+["'”’)\]»」』）]*/gu;
 const SHORT_FORM = /(?:^|[\s("“])(?:Mr|Mrs|Ms|Dr|St|Prof|Capt|Sgt|Lt|Col|Gen|Jr|Sr|vs|\p{Lu})\.$/u;
 const SAYS_SOMETHING = /[\p{L}\p{N}]/u;
 
-/** The first sentence of one line of text that has a letter or a number in it; "" for none. */
-function firstSentence(line: string): string {
+/** What a line says for comparing: its letters and numbers, without case. */
+const said = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+/** The first sentence of one line of text that says more than the name `own` (as `said`); "" for none. */
+function firstSentence(line: string, own: string): string {
+  const says = (sentence: string) => SAYS_SOMETHING.test(sentence) && said(sentence) !== own;
   let start = 0;
   for (const match of line.matchAll(SENTENCE_END)) {
     const end = match.index + match[0].length;
@@ -75,11 +79,11 @@ function firstSentence(line: string): string {
       if (end < line.length && SHORT_FORM.test(line.slice(Math.max(start, end - 8), end))) continue;
     }
     const sentence = line.slice(start, end).trim();
-    if (SAYS_SOMETHING.test(sentence)) return sentence;
+    if (says(sentence)) return sentence;
     start = end;
   }
   const rest = line.slice(start).trim();
-  return SAYS_SOMETHING.test(rest) ? rest : "";
+  return says(rest) ? rest : "";
 }
 
 /** `text` within the bound, cut at a word where it has one, with an ellipsis. */
@@ -93,8 +97,9 @@ function fitted(text: string): string {
 function pitchOnce(name: string, notes: string): string {
   // Macros first: `<user>` is one too, not a tag.
   const text = withoutMarkup(addressUser(notes.replace(/\{\{\s*char\s*\}\}/gi, () => name)));
+  const own = said(withoutMarkup(name));
   for (const block of text.split(/\n(?: ?\n)+/)) {
-    const sentence = firstSentence(block.replace(/\s+/g, " ").trim());
+    const sentence = firstSentence(block.replace(/\s+/g, " ").trim(), own);
     if (sentence !== "") return fitted(sentence);
   }
   return "";
@@ -102,8 +107,8 @@ function pitchOnce(name: string, notes: string): string {
 
 /**
  * What a character's creator notes say first, as one line of plain text of at
- * most `PITCH_LENGTH` characters; "" when they say nothing. `{{char}}` reads
- * as the card's name and `{{user}}` as "you".
+ * most `PITCH_LENGTH` characters; "" when they say nothing but the name the
+ * tile shows already. `{{char}}` reads as the card's name and `{{user}}` as "you".
  */
 export function cardPitch(card: { name: string; creatorNotes: string }): string {
   // A name holds no macro, so each pass leaves fewer of them and less markup, and the loop ends.

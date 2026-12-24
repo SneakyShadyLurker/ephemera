@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CPU_BOUND_TEST_TIMEOUT_MS, cpuMs } from "../../test-fixtures/cpu.ts";
 import { CARD_LIMITS, textLength } from "./limits.ts";
 import { cardPitch, PITCH_LENGTH } from "./pitch.ts";
 
@@ -23,6 +24,9 @@ const TABLE: [label: string, notes: string, expected: string][] = [
   ["bold and italics", "**Keeps** _the_ ~~old~~ `light`.", "Keeps the old light."],
   ["an underscore in a word", "Uses snake_case names.", "Uses snake_case names."],
   ["a heading", "# The keeper\nShe waits.", "The keeper"],
+  ["a heading that is the name", "# MARA\n\nShe waits.", "She waits."],
+  ["the name as a sentence", "**Mara.** She waits.", "She waits."],
+  ["nothing but the name", "{{char}}", ""],
   ["a list", "- Keeps the light\n- Hates fog", "Keeps the light"],
   ["a quotation", "> Keeps the light.", "Keeps the light."],
   ["a rule and a fence", "---\n```\nKeeps the light.\n```", "Keeps the light."],
@@ -49,7 +53,7 @@ const TABLE: [label: string, notes: string, expected: string][] = [
   ["the character's macro", "{{char}} and {{ Char }} wait.", "Mara and Mara wait."],
   ["the user's macro", "{{char}} waits for {{user}}.", "Mara waits for you."],
   ["the user's older macro", "She waits for <USER>.", "She waits for you."],
-  ["what is the user's", "{{user}}'s sister, {{User}}’s rival.", "your sister, your rival."],
+  ["what is the user's", "{{user}}'s sister, {{User}}’s rival.", "Your sister, your rival."],
 ];
 
 describe("cardPitch", () => {
@@ -109,7 +113,9 @@ describe("cardPitch", () => {
   ];
   const HOSTILE = PIECES.flatMap((a) => PIECES.flatMap((b) => PIECES.map((c) => `${a}${b}${c}x`)));
 
-  it("is one bounded line that reads the same again, on any input", () => {
+  it("is one bounded line that reads the same again, on any input", {
+    timeout: CPU_BOUND_TEST_TIMEOUT_MS,
+  }, () => {
     for (const notes of [...TABLE.map(([, notes]) => notes), ...HOSTILE]) {
       for (const name of ["Mara", "<i>{{user}}\n_M_</i>. B"]) {
         const line = pitch(notes, name);
@@ -122,15 +128,18 @@ describe("cardPitch", () => {
     }
   });
 
-  it("reads long notes without stalling, whatever they repeat", () => {
-    const started = performance.now();
-    for (const piece of [...PIECES, ".", "[", "<a", "<style>", "www.", "&amp;amp;", " ."]) {
-      pitch(
-        `${piece.repeat(Math.floor(CARD_LIMITS.textLength / 4 / piece.length))}x`,
-        "<b>".repeat(60),
-      );
-    }
+  it("reads long notes without stalling, whatever they repeat", {
+    timeout: CPU_BOUND_TEST_TIMEOUT_MS,
+  }, () => {
+    const { ms } = cpuMs(() => {
+      for (const piece of [...PIECES, ".", "[", "<a", "<style>", "www.", "&amp;amp;", " ."]) {
+        pitch(
+          `${piece.repeat(Math.floor(CARD_LIMITS.textLength / 4 / piece.length))}x`,
+          "<b>".repeat(60),
+        );
+      }
+    });
     // A pattern that backtracks takes minutes here; the bound only has to tell them apart.
-    expect(performance.now() - started).toBeLessThan(10_000);
-  }, 30_000);
+    expect(ms).toBeLessThan(10_000);
+  });
 });

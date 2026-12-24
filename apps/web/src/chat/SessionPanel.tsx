@@ -6,7 +6,7 @@ import { type ReactNode, type RefObject, useId, useState } from "react";
 import { canDock, useCanDock, useFocusAcrossLayout, useFormFactor } from "@/app/form-factor.ts";
 import { InlineStatus, NoticeSlot } from "@/app/NoticeCard.tsx";
 import { setSessionOpen, useUi } from "@/app/ui.ts";
-import { CloseIcon } from "@/components/icons";
+import { CloseIcon, SamplerIcon } from "@/components/icons";
 import { ModelSelect } from "@/components/model-select";
 import { ReasoningSelect, useEffortChoice } from "@/components/reasoning-select";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -433,6 +433,11 @@ function PresetSelect<T extends { id: string; name: string }>({
       <SelectTrigger
         aria-labelledby={labelId}
         look={look}
+        leading={
+          look === "inline" && (
+            <SamplerIcon size={16} className="shrink-0 text-reed tablet:hidden" />
+          )
+        }
         caption={look === "inline" ? "Sampler" : undefined}
         captionId={look === "inline" ? labelId : undefined}
         placeholder={look === "inline" ? "None" : presetPlaceholder(presets)}

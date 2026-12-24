@@ -9,7 +9,7 @@ import { memoryOnIn, memoryQuery, type RememberFailure } from "../memory/queries
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
 import { chatStore, useChat } from "./session.ts";
-import { endingToRemember } from "./store.ts";
+import { type Ending, endingToRemember } from "./store.ts";
 
 /*
  * Remembering a chat's ending as it closes, for the dialogs that close it
@@ -19,7 +19,7 @@ import { endingToRemember } from "./store.ts";
  * The chat itself is still never kept; its ending becomes a memory.
  */
 
-type Ending =
+type EndingState =
   | { status: "idle" }
   | { status: "remembering" }
   | { status: "editing" }
@@ -37,8 +37,8 @@ function useEndingToRemember(): boolean {
 }
 
 /**
- * One dialog's run of remembering the ending: `proceed` closes the chat once
- * it is written, and only while that run is still the dialog's (not reset,
+ * One dialog's run of remembering the ending: `remembered` closes the chat once
+ * it is written, with the memory it became, and only while that run is still the dialog's (not reset,
  * not unmounted) and the chat is still the one it started on. A run the
  * chat moved on from (cleared, reset) ends quietly. An ending the server
  * refused leaves its turns open; one whose answer was lost keeps them
@@ -48,8 +48,8 @@ function useEndingToRemember(): boolean {
  * An open message edit among the ending's turns holds it: nothing is
  * written, the chat stays, and the dialog says to save or cancel it first.
  */
-function useRememberEnding(proceed: () => void) {
-  const [ending, setEnding] = useState<Ending>({ status: "idle" });
+function useRememberEnding(remembered: (ending: Ending | null) => void) {
+  const [ending, setEnding] = useState<EndingState>({ status: "idle" });
   /** The run under way, by a token only it holds. */
   const run = useRef<object | null>(null);
   useEffect(
@@ -75,7 +75,9 @@ function useRememberEnding(proceed: () => void) {
       return;
     }
     setEnding({ status: "idle" });
-    if (outcome.status === "done" && chatStore.getState().epoch === epoch) proceed();
+    if (outcome.status === "done" && chatStore.getState().epoch === epoch) {
+      remembered(outcome.ending);
+    }
   };
   const reset = () => {
     run.current = null;
@@ -88,7 +90,7 @@ function useRememberEnding(proceed: () => void) {
  * What remembering the ending is doing, under the dialog's description: the
  * memory mark while it is written, what holds it, or why it was not.
  */
-function EndingStatus({ ending }: { ending: Ending }) {
+function EndingStatus({ ending }: { ending: EndingState }) {
   if (ending.status === "idle") return null;
   if (ending.status === "remembering") return <Remembering />;
   if (ending.status === "editing") {
@@ -140,7 +142,7 @@ function EndingActions({
   onRemember,
   onWithout,
 }: {
-  ending: Ending;
+  ending: EndingState;
   /** The primary action's name: "Remember and clear". */
   remember: string;
   /** The way out without remembering: "Clear without remembering". */
@@ -176,6 +178,7 @@ export function DiscardChatDialog({
   open,
   onOpenChange,
   proceed,
+  onRemembered,
   title,
   description,
   labels,
@@ -184,6 +187,8 @@ export function DiscardChatDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   proceed: () => void;
+  /** Discards the chat after its ending was remembered; `proceed` without it. */
+  onRemembered?: (ending: Ending | null) => void;
   title: string;
   description: { plain: string; remembering: string };
   /** The actions' names: "Remember and clear", "Clear without remembering", "Clear". */
@@ -192,7 +197,7 @@ export function DiscardChatDialog({
 }) {
   const character = useChatCharacter();
   const offered = useEndingToRemember();
-  const { ending, remember, reset } = useRememberEnding(proceed);
+  const { ending, remember, reset } = useRememberEnding(onRemembered ?? proceed);
   const remembers = offered || ending.status !== "idle";
   return (
     <AlertDialog

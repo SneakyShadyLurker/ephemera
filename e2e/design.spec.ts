@@ -4483,3 +4483,35 @@ test("at 360px and 1280px a sheet's header title rises in once the name scrolls 
     await expect.poll(opacity).toBe(0);
   }
 });
+
+for (const { name: formFactor, width, height, touch } of [
+  { name: "phone", width: 390, height: 844, touch: true },
+  { name: "desktop", width: 1440, height: 900, touch: false },
+]) {
+  test.describe(`the composer's choices on a ${formFactor}`, () => {
+    test.use({ hasTouch: touch, isMobile: touch, viewport: { width, height } });
+    test("persona and sampler stand together at the row's start, as wide as their words", async ({
+      page,
+    }) => {
+      await openChat(page, "mock-fast");
+      const persona = page.getByRole("combobox", { name: "Persona", exact: true });
+      const sampler = page.getByRole("combobox", { name: "Sampler", exact: true });
+      await expect(persona).toContainText("You");
+      const [first, second, field] = await Promise.all(
+        [persona, sampler, page.getByLabel("Message", { exact: true })].map((control) =>
+          control.boundingBox(),
+        ),
+      );
+      if (!first || !second || !field) throw new Error("the composer is not laid out");
+      expect(second.y).toBe(first.y);
+      expect(first.x - field.x).toBeLessThan(12);
+      expect(second.x - (first.x + first.width)).toBeLessThan(12);
+      // The persona's short name leaves the rest of the row to nothing, not to the picker.
+      expect(first.width).toBeLessThan(width / 3);
+      if (touch) {
+        expect(first.height).toBeGreaterThanOrEqual(44);
+        expect(second.height).toBeGreaterThanOrEqual(44);
+      }
+    });
+  });
+}

@@ -50,7 +50,9 @@ guarantee.
   `pagehide` empty it, so the back/forward cache cannot restore it.
 - Clearing is one operation: advance a session epoch, abort every in-flight
   generation and inspector request, and drop any late result tagged with an
-  older epoch. Nothing may repopulate a cleared chat.
+  older epoch. Nothing may repopulate a cleared chat. What the start page
+  shows after Remember and clear is the memory just written, character data
+  the server already stores, held in the tab until the next chat or Clear.
 - Both macro namespaces belong to the current chat in this tab. Neither
   reaches saved settings or a process-global server store. A request and a
   preview evaluate on validated copies; only an explicit chat action may

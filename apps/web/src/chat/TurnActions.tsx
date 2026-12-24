@@ -1,3 +1,4 @@
+import { MEMORY_GREETING } from "@ephemera/core";
 import { useRef, useState } from "react";
 import { useFormFactor, useSlimPhone } from "@/app/form-factor.ts";
 import {
@@ -6,6 +7,7 @@ import {
   ContinueIcon,
   DeleteIcon,
   EditIcon,
+  MemoryIcon,
   NextIcon,
   PreviousIcon,
   RegenerateIcon,
@@ -401,6 +403,18 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
   );
 }
 
+/**
+ * What the picker calls a greeting: the story as the memory goes on with it
+ * by that, the card's own by their place among themselves.
+ */
+export function greetingLabel(replies: AssistantMessage["replies"], shown: number): string {
+  const continued = replies[0]?.greetingKey === MEMORY_GREETING;
+  if (continued && shown === 0) return "Your story so far";
+  const first = continued ? 1 : 0;
+  const own = replies.length - first;
+  return own === 1 ? "The card's greeting" : `Greeting ${shown + 1 - first} of ${own}`;
+}
+
 /** The first line or so of a greeting, for the picker. */
 const opening = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -413,7 +427,7 @@ export function GreetingActions({ message }: { message: AssistantMessage }) {
   const phone = useFormFactor() === "phone";
   const busy = useChat((state) => state.generating);
   const count = message.replies.length;
-  const label = `Greeting ${message.shown + 1} of ${count}`;
+  const label = greetingLabel(message.replies, message.shown);
   return (
     <div className="flex flex-wrap items-center gap-y-1 tablet:gap-x-2">
       {count > 1 && (
@@ -455,6 +469,23 @@ export function GreetingActions({ message }: { message: AssistantMessage }) {
   );
 }
 
+/** A greeting's number among the card's own; the memory mark for the story it goes on with. */
+function GreetingMark({ replies, index }: { replies: AssistantMessage["replies"]; index: number }) {
+  const continued = replies[0]?.greetingKey === MEMORY_GREETING;
+  return (
+    <span className="pt-px text-note text-reed tabular-nums">
+      {continued && index === 0 ? (
+        <>
+          <MemoryIcon size={16} className="mt-0.5" />
+          <span className="sr-only">Your story so far: </span>
+        </>
+      ) : (
+        index + (continued ? 0 : 1)
+      )}
+    </span>
+  );
+}
+
 const PICKER_ROW =
   "grid min-h-11 grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-x-2 py-2 text-ui [&>span:last-child]:line-clamp-2";
 
@@ -481,7 +512,7 @@ function GreetingMenu({ message, label }: { message: AssistantMessage; label: st
               className="h-auto min-h-11 items-start py-2"
             >
               <span className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2">
-                <span className="pt-px text-note text-reed tabular-nums">{index + 1}</span>
+                <GreetingMark replies={message.replies} index={index} />
                 <span className="line-clamp-2">{opening(reply.text)}</span>
               </span>
             </MenuRadioItem>
@@ -531,7 +562,7 @@ function GreetingSheet({ message, label }: { message: AssistantMessage; label: s
                   index === message.shown && "bg-surface-selected hover:bg-surface-selected",
                 )}
               >
-                <span className="pt-px text-note text-reed tabular-nums">{index + 1}</span>
+                <GreetingMark replies={message.replies} index={index} />
                 <span className="text-ink">{opening(reply.text)}</span>
               </button>
             </li>

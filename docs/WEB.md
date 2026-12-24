@@ -156,7 +156,17 @@ width sums the portrait column, gap, prose measure and insets in `styles.css`.
 width. `ModelStep` and `ModelNotice` share a picker and focus handoff. The
 first-run step reserves height and hides the chosen model until the outgoing
 notice unmounts. `Composer` owns the message field, Write for me, the
-Send/Stop slot and the fixed Persona/Sampler row (`ChatChoices`).
+Send/Stop slot and the fixed Persona/Sampler row (`ChatChoices`): two inline
+pickers at its start, each as wide as its words, captioned from 768px and
+marked with an icon below. Touch gives them 44px.
+`EmptyStory` chooses between the invitation, with the stories to pick up
+(`StoryShelf`), and the story just put to rest (`StoryRest`), which reads
+the chat store’s `rest`: set by Clear’s dialog once the ending is
+remembered, dropped by the next `clear`, which every start of a chat calls.
+Focus then goes to its Continue. `Previously` stands before the greeting’s
+text in its turn, outside the swiped and edited prose, and reads the memory
+query; `story-text.ts` fills the persona’s placeholder
+in both, with “you” where no persona is chosen.
 In character chat, a line grows above that row while the message field
 has focus and contains a draft. It takes no space in the layout.
 

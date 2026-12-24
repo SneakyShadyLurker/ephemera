@@ -72,7 +72,8 @@ replay carries it.
    single turn enough (the remember route takes one turn or more). It
    first lets a reply still streaming settle whole, then waits for a
    memory call or a Forget under way, and calls again while turns remain
-   after a written one. It resolves done once no unremembered turn is
+   after a written one. It resolves done, with the title and summary of the
+   last memory written, once no unremembered turn is
    left, failed with the reason (no model chosen among them), editing
    while an open message edit is among its turns (nothing written, and
    the dialog asks to save or cancel it first), or cancelled when the

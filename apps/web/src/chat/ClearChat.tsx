@@ -43,6 +43,15 @@ export function useClearChatDialog({
         clear();
         setOpen(false);
       }}
+      onRemembered={(ending) => {
+        const { characterId } = currentSettings();
+        clear();
+        // The start page then says where the story rests, with the way back into it.
+        if (ending !== null && characterId !== null) {
+          chatStore.getState().restStory({ characterId, ...ending });
+        }
+        setOpen(false);
+      }}
       title="Clear this chat?"
       description={{
         remembering: `${closes}The chat itself is never saved, so its messages cannot be restored.`,
@@ -53,11 +62,11 @@ export function useClearChatDialog({
         without: "Clear without remembering",
         confirm: "Clear",
       }}
-      // After clearing, the disabled Clear cannot hold focus: write the next line instead.
+      // After clearing, the disabled Clear cannot hold focus: go on with the story, else write.
       finalFocus={() =>
         hasChatContent(chatStore.getState()) || currentSettings().characterId !== null
           ? (returnTo.current ?? true)
-          : composer.current
+          : (document.querySelector<HTMLElement>("[data-continue-story]") ?? composer.current)
       }
     />
   );

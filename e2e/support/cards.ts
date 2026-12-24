@@ -55,7 +55,11 @@ export const tile = (page: Page, name: string) =>
   page
     .getByRole("list", { name: "Characters" })
     .getByRole("listitem")
-    .filter({ has: page.getByRole("button", { name: `Chat with ${name}`, exact: false }) });
+    .filter({
+      has: page
+        .getByRole("button", { name: `Chat with ${name}`, exact: false })
+        .or(page.getByRole("button", { name: `Continue with ${name}`, exact: false })),
+    });
 
 /** A card's Edit, which opens the character's sheet; the rest of the card starts a chat. */
 export const editTile = (page: Page, name: string) =>

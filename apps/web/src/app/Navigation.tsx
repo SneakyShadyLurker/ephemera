@@ -1,4 +1,4 @@
-import { Link, useMatchRoute } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { GLIDE } from "@/app/glide.ts";
 import {
   CharactersIcon,
@@ -47,8 +47,11 @@ export function Destinations({
   onNavigate?: () => void;
 }) {
   // The memory screen the chat's Memory mark opened is the chat's: Chat is marked, not Characters.
-  const fromChat =
-    useMatchRoute()({ to: "/characters/$id/memory", search: { from: "chat" } }) !== false;
+  // Read from the location the links read, so a navigation under way never marks two rows.
+  const fromChat = useLocation({
+    select: ({ pathname, search }) =>
+      /^\/characters\/[^/]+\/memory$/.test(pathname) && "from" in search && search.from === "chat",
+  });
   return (
     <ul className="grid gap-1">
       {DESTINATIONS.map(({ to, label, Icon }) => (

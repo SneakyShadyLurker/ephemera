@@ -49,7 +49,7 @@ export {
   type StoredEpisode,
   storedEpisodeSchema,
 } from "./memory.ts";
-export { addressUser } from "./placeholder.ts";
+export { addressUser, fillUserPlaceholder } from "./placeholder.ts";
 export {
   CONTINUED_SCENE,
   chapterCorrection,
