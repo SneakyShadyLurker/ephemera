@@ -1,11 +1,10 @@
 import type { Album, Picture } from "@ephemera/core";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { tick } from "../testing.ts";
 import {
   albumQuery,
   captionSaved,
-  deletePicture,
   deletePictures,
   filePicture,
   outcomeText,
@@ -62,7 +61,7 @@ const CHANGES = [
   },
   {
     name: "a deletion",
-    change: (client: QueryClient) => deletePicture(client, CHARACTER, ONE.id),
+    change: (client: QueryClient) => deletePictures(client, CHARACTER, [ONE.id]),
     after: { ...ALBUM, pictures: [TWO] },
   },
   {
@@ -78,7 +77,7 @@ describe.each(CHANGES)("$name", ({ change, after }) => {
       const { client, methods, album } = await shown(answer, Response.json(after));
       expect(await change(client)).toBe("done");
       expect(album()).toEqual(after);
-      expect(methods).toHaveLength(3);
+      expect(methods.slice(1, 3)).toEqual([expect.stringMatching(/PATCH|POST/), "GET"]);
     }
   });
 
@@ -88,6 +87,30 @@ describe.each(CHANGES)("$name", ({ change, after }) => {
     const silent = await shown("lost", "lost");
     expect(await change(silent.client)).toBe("unknown");
     expect(silent.album()).toEqual(ALBUM);
+  });
+
+  it("is checked by a read no other change of the album ends", async () => {
+    const check = Promise.withResolvers<Response>();
+    const { client, album } = await shown("lost", check.promise);
+    const outcome = change(client);
+    await tick();
+    await captionSaved(client, CHARACTER, { ...TWO, caption: "Our pier", revision: 1 });
+    check.resolve(Response.json(after));
+    expect(await outcome).toBe("done");
+    // The caption saved meanwhile stays: only the change itself is taken in.
+    expect(album()).toEqual({
+      ...after,
+      pictures: after.pictures.map((own) =>
+        own.id === TWO.id ? { ...TWO, caption: "Our pier", revision: 1 } : own,
+      ),
+    });
+  });
+
+  it("says that it is not confirmed while the browser is offline, without waiting for it", async () => {
+    const { client } = await shown("lost", "lost");
+    onlineManager.setOnline(false);
+    onTestFinished(() => onlineManager.setOnline(true));
+    expect(await change(client)).toBe("unknown");
   });
 });
 

@@ -813,8 +813,8 @@ and in server memory for one request.
   `ScenePictures.tsx` orders the finished items by their turns, portraits last,
   for the viewer (`ViewerDialog`) that every picture and More's Pictures in
   this chat open; it decodes the one it shows. `keeping.ts` compares the items
-  with the album as last read, for the viewer and the dialogs that close the
-  chat.
+  with the album, for the viewer and the dialogs that close the chat; a dialog
+  promises nothing until the album has answered since it opened.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
   Match choice and the Use run. Core's `savedCardArtSource`

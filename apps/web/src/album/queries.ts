@@ -2,8 +2,7 @@ import { type Album, albumSchema, type Picture, pictureSchema } from "@ephemera/
 import type { PictureSize } from "@ephemera/server/api";
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { api, apiHref, entityError, entityRetry } from "../api.ts";
-import { loadFresh } from "../app/query.ts";
-import { type SaveResult, saving, unsafeOptions } from "../sheet/saving.ts";
+import { SAVE_TIMEOUT_MS, type SaveResult, saving, unsafeOptions } from "../sheet/saving.ts";
 import { notReached } from "../signin/signin.ts";
 
 /*
@@ -14,18 +13,20 @@ import { notReached } from "../signin/signin.ts";
 
 export const ALBUM_KEY = (characterId: string) => ["album", characterId] as const;
 
+async function readAlbum(characterId: string, signal: AbortSignal): Promise<Album> {
+  const response = await api.album.characters[":id"].$get(
+    { param: { id: characterId } },
+    { init: { signal } },
+  );
+  if (!response.ok) throw entityError(response.status);
+  return albumSchema.parse(await response.json());
+}
+
 export const albumQuery = (characterId: string) =>
   queryOptions({
     queryKey: ALBUM_KEY(characterId),
     retry: entityRetry,
-    queryFn: async ({ signal }): Promise<Album> => {
-      const response = await api.album.characters[":id"].$get(
-        { param: { id: characterId } },
-        { init: { signal } },
-      );
-      if (!response.ok) throw entityError(response.status);
-      return albumSchema.parse(await response.json());
-    },
+    queryFn: ({ signal }) => readAlbum(characterId, signal),
   });
 
 /**
@@ -73,38 +74,35 @@ export const outcomeText = (outcome: Exclude<Outcome, "done">, refused: string):
   outcome === "refused" ? refused : `Not confirmed: ${notReached()}.`;
 
 /**
- * Sends a change. One refused, or whose answer was lost, may stand on the
- * server all the same, so the album itself then says whether it `stands`.
+ * Sends a change and takes it into the cache once the server made it. One
+ * refused, or whose answer was lost, may stand there all the same, so the
+ * album itself then says whether it `stands`: by a read of its own, which
+ * neither another change nor the query's wait for a connection holds up.
  */
 async function changing(
   queryClient: QueryClient,
   characterId: string,
   send: () => Promise<Response>,
-  made: (response: Response) => Promise<(album: Album) => Album>,
+  change: (album: Album) => Album,
   stands: (album: Album) => boolean,
 ): Promise<Outcome> {
+  let made: boolean | undefined;
   try {
-    const response = await send();
-    if (response.ok) {
-      await changed(queryClient, characterId, await made(response));
-      return "done";
-    }
+    made = (await send()).ok;
   } catch {}
-  const query = albumQuery(characterId);
-  // A load from before the change says nothing of it.
-  await queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
-  const album = await loadFresh(queryClient, { ...query, retry: false });
-  if (album === undefined) return "unknown";
-  return stands(album) ? "done" : "refused";
+  if (!made) {
+    try {
+      made = stands(await readAlbum(characterId, AbortSignal.timeout(SAVE_TIMEOUT_MS)));
+    } catch {
+      made = undefined;
+    }
+  }
+  if (made) await changed(queryClient, characterId, change);
+  // The page may lack what was painted elsewhere, which a deletion of all it showed left.
+  void refreshAlbum(queryClient, characterId);
+  if (made === undefined) return "unknown";
+  return made ? "done" : "refused";
 }
-
-/** A change that answers with the whole album. */
-const whole = async (response: Response) => {
-  const answer = albumSchema.parse(await response.json());
-  return () => answer;
-};
-
-const has = (album: Album, id: string) => album.pictures.some((picture) => picture.id === id);
 
 export const setAlbumOn = (queryClient: QueryClient, characterId: string, enabled: boolean) =>
   changing(
@@ -115,27 +113,33 @@ export const setAlbumOn = (queryClient: QueryClient, characterId: string, enable
         { param: { id: characterId }, json: { enabled } },
         unsafeOptions(),
       ),
-    whole,
+    (album) => ({ ...album, enabled }),
     (album) => album.enabled === enabled,
   );
 
-/** Deletes the pictures the owner was shown; one kept since stays, and so does the switch. */
+/**
+ * Deletes the pictures the owner was shown; one kept since stays, and so does
+ * the switch. One already gone counts as deleted.
+ */
 export const deletePictures = (
   queryClient: QueryClient,
   characterId: string,
   pictures: readonly string[],
-) =>
-  changing(
+) => {
+  const named = new Set(pictures);
+  const others = (album: Album) => album.pictures.filter(({ id }) => !named.has(id));
+  return changing(
     queryClient,
     characterId,
     () =>
       api.album.characters[":id"].remove.$post(
-        { param: { id: characterId }, json: { pictures: [...pictures] } },
+        { param: { id: characterId }, json: { pictures: [...named] } },
         unsafeOptions(),
       ),
-    whole,
-    (album) => !pictures.some((id) => has(album, id)),
+    (album) => ({ ...album, pictures: others(album) }),
+    (album) => others(album).length === album.pictures.length,
   );
+};
 
 /** Saves the owner's caption against `revision`; the saved picture is in the cache at once. */
 export function saveCaption(
@@ -164,19 +168,6 @@ export const captionSaved = (
         : picture,
     ),
   }));
-
-/** Deletes one picture; one already gone, which the album read after it shows, counts as deleted. */
-export const deletePicture = (queryClient: QueryClient, characterId: string, id: string) =>
-  changing(
-    queryClient,
-    characterId,
-    () => api.album.pictures[":id"].$delete({ param: { id } }, unsafeOptions()),
-    async () => (album) => ({
-      ...album,
-      pictures: album.pictures.filter((picture) => picture.id !== id),
-    }),
-    (album) => !has(album, id),
-  );
 
 /**
  * Files a picture finished while or after its turns were remembered under

@@ -189,23 +189,22 @@ describe("album store", () => {
     await alice.flushIfDirty();
     expect(await files(dataDir)).toHaveLength(8);
 
-    expect(album.remove(ids[0] ?? "")).toBe(true);
-    expect(album.remove(ids[0] ?? "")).toBe(false);
+    expect(album.remove(maren, ids.slice(0, 1))?.pictures).toHaveLength(2);
     await alice.flushIfDirty();
     expect(await files(dataDir)).toHaveLength(6);
 
     album.setEnabled(maren, { enabled: false });
     // One kept since the owner was asked stays, and another character's is none of theirs.
     const since = addTo(album, maren);
-    expect(album.removeAll(maren, ids)).toMatchObject({
+    expect(album.remove(maren, ids)).toMatchObject({
       enabled: false,
       pictures: [{ id: since }],
     });
     expect(album.get(ilse)?.pictures).toHaveLength(1);
     // More than the database takes as parameters of one statement, repeats included.
     const many = [since, ...Array.from({ length: 40_000 }, () => randomUUID())];
-    expect(album.removeAll(maren, many)).toEqual({ enabled: false, pictures: [] });
-    expect(album.removeAll(randomUUID(), many)).toBeUndefined();
+    expect(album.remove(maren, many)).toEqual({ enabled: false, pictures: [] });
+    expect(album.remove(randomUUID(), many)).toBeUndefined();
     await alice.flushIfDirty();
     expect(await files(dataDir)).toHaveLength(2);
 
@@ -563,7 +562,9 @@ describe("album API", () => {
     for (const path of [`/pictures/${id}/image`, `/characters/${characterId}`]) {
       expect((await call(path, "GET", undefined, "someone")).status).toBe(404);
     }
-    expect((await call(`/pictures/${id}`, "DELETE", undefined, "someone")).status).toBe(404);
+    const remove = `/characters/${characterId}/remove`;
+    const foreign = await call(remove, "POST", { pictures: [id] }, "someone");
+    expect(foreign.status).toBe(404);
     expect((await call(`/pictures/${id}/image`)).status).toBe(200);
   });
 

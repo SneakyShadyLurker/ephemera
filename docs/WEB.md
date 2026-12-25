@@ -163,14 +163,18 @@ buttons all scroll it, and its words, light and position follow at `scrollend`.
 The light is the picture's preview, blurred, around the print alone. Words
 stand on solid canvas. Closing brings the print's place into view behind the
 viewer, then travels there and gives it focus. A caption (`CaptionField`)
-settles before the page turns, Details closes or the viewer closes. Words that
-could not be saved hold the first attempt, and leaving the album asks. A
-caption another tab changed waits for Reload or Keep mine.
+settles before the page turns, Details closes or the viewer closes
+(`leaving.ts`). Words that could not be saved hold the first attempt, and a row
+moved by hand goes back to them; leaving the album asks. Nothing is awaited
+between the row's rest and the change of its words, so what stands beside a
+picture is about that picture. When the album's order changes, the row
+follows the picture it showed. A caption another tab changed waits for Reload
+or Keep mine.
 
 A question to delete names its pictures when it opens, and only those go. A
-change whose answer failed or was lost is checked against a fresh read of the
-album (`changing` in `album/queries.ts`), so the page says it was made, was
-not, or is not confirmed.
+change whose answer failed or was lost is checked against the album by a read
+of its own (`changing` in `album/queries.ts`), so the page says it was made, was
+not, or is not confirmed, offline too.
 
 ## Art session
 

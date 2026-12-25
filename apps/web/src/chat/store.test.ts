@@ -3471,11 +3471,18 @@ describe("memory", () => {
     /** The album ids of the pictures asked for, in order. */
     const ids: string[] = [];
     const filed: [picture: string, memory: string][] = [];
-    const album = { answers: true };
+    /** `breaks`: the picture is lost on its way here; `fails`: the server says it painted none. */
+    const album = { answers: true, breaks: false, fails: false };
     const deps: SceneDeps = {
       streamScene: async ({ picture }) => {
         ids.push(picture);
+        const { breaks, fails } = album;
         return (async function* (): AsyncGenerator<ArtStreamEvent> {
+          if (breaks) throw new TypeError("lost");
+          if (fails) {
+            yield { type: "error", code: "comfyui" };
+            return;
+          }
           yield { type: "image", index: 0, png: new Uint8Array([1]) };
           await new Promise<void>((resolve) => ends.push(resolve));
           yield { type: "done" };
@@ -3575,16 +3582,58 @@ describe("memory", () => {
     expect(filed).toEqual([[ids[0], E1]]);
     await end();
     expect(filed).toHaveLength(2);
-    expect(store.getState().scenes[0]).not.toHaveProperty("filed");
     // Signed in again, or online.
     album.answers = true;
     store.getState().resumeScene();
     await tick();
     expect(filed).toHaveLength(3);
-    expect(store.getState().scenes[0]).toMatchObject({ filed: E1 });
     store.getState().resumeScene();
     await tick();
     expect(filed).toHaveLength(3);
+  });
+
+  it("files a picture that was lost on its way here, though the thread never shows it", async () => {
+    const { deps, ids, filed, album } = pictures();
+    const { store, calls, exchange } = memoryChat({ scene: deps });
+    await exchange(turn("a"), turn("b"));
+    const ask = async () => {
+      store.getState().pictureScene();
+      await tick();
+    };
+    album.breaks = true;
+    await ask();
+    expect(store.getState().scenes.at(-1)?.run).toEqual({ status: "failed", code: "stream" });
+    // Asked anew: this run has an id of its own, and the lost one is not forgotten with its try.
+    album.breaks = false;
+    album.fails = true;
+    store.getState().retryScene(store.getState().scenes.at(-1)?.id ?? "");
+    await tick();
+    album.fails = false;
+    await ask();
+    const [lost, , whole] = ids;
+    await exchange(turn("c"), turn("d"));
+    await exchange(turn("e"), turn("f"));
+    expect(calls[0]?.request.pictures).toEqual([lost, whole]);
+    calls[0]?.answer(answered(E1, []));
+    await tick();
+    expect(filed).toEqual([]);
+
+    // Under a memory already there it is filed as its run breaks off.
+    const told = store.getState().messages[1];
+    if (told?.role !== "assistant") throw new Error("no reply");
+    album.breaks = true;
+    store.getState().picturePassage({
+      messageId: told.id,
+      replyId: told.replies[0]?.id ?? "",
+      text: "bbbb",
+    });
+    await tick();
+    expect(filed).toEqual([[ids[3], E1]]);
+    // Nothing of a cleared chat is.
+    store.getState().clear();
+    store.getState().resumeScene();
+    await tick();
+    expect(filed).toHaveLength(1);
   });
 
   it("takes as many pictures as one memory call files, and files the rest after it", async () => {

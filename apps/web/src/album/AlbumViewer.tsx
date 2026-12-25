@@ -29,9 +29,10 @@ import { StepButton } from "../portraits/PortraitViewer.tsx";
 import { VIEWER_TRANSITION } from "../portraits/travel.ts";
 import { ExportLink } from "../signin/ExportLink.tsx";
 import { AlbumImage } from "./AlbumImage.tsx";
-import { CaptionField, type CaptionHandle } from "./CaptionField.tsx";
+import { CaptionField } from "./CaptionField.tsx";
+import { type CaptionHandle, createLeaving } from "./leaving.ts";
 import type { AlbumPage } from "./pages.ts";
-import { deletePicture, outcomeText } from "./queries.ts";
+import { deletePictures, outcomeText } from "./queries.ts";
 
 /*
  * One picture of the album lifted off its page: the print, lit by its own
@@ -77,21 +78,9 @@ export function AlbumViewer({
 }) {
   const last = useRef<string | null>(null);
   const track = useRef<HTMLElement>(null);
-  const caption = useRef<CaptionHandle>(null);
-  /** The words that held the viewer last. */
-  const held = useRef<string | null>(null);
-  // Words that could not be saved hold the first attempt to leave them, and say why where they are.
-  const settled = async () => {
-    const editor = caption.current;
-    if (editor === null || (await editor.settle()) || held.current === editor.words) {
-      held.current = null;
-      return true;
-    }
-    held.current = editor.words;
-    return false;
-  };
+  const [leaving] = useState(() => createLeaving({ current: null }));
   const close = async () => {
-    if (await settled()) onClose(last.current);
+    if (await leaving.settled()) onClose(last.current);
   };
   const open = start !== null && leaves.length > 0;
   return (
@@ -114,8 +103,7 @@ export function AlbumViewer({
               leaves={leaves}
               start={start}
               track={track}
-              caption={caption}
-              settled={settled}
+              leaving={leaving}
               onShown={(id) => {
                 last.current = id;
               }}
@@ -133,6 +121,9 @@ function usePlace(leaves: readonly Leaf[], start: string) {
   const [place, setPlace] = useState(() => ({ id: start, at: Math.max(0, indexOf(start)) }));
   const found = indexOf(place.id);
   const at = found === -1 ? Math.min(place.at, leaves.length - 1) : found;
+  // The neighbour that took its place is the one shown from here on, wherever it moves.
+  const id = leaves[at]?.picture.id ?? place.id;
+  if (id !== place.id || at !== place.at) setPlace({ id, at });
   const turnTo = (index: number) => {
     const leaf = leaves[index];
     if (leaf !== undefined) setPlace({ id: leaf.picture.id, at: index });
@@ -147,8 +138,7 @@ function Spread({
   leaves,
   start,
   track,
-  caption,
-  settled,
+  leaving,
   onShown,
 }: {
   characterId: string;
@@ -158,8 +148,7 @@ function Spread({
   start: string;
   /** The row of pictures, which holds focus at first: the arrow keys turn its pages. */
   track: RefObject<HTMLElement | null>;
-  caption: RefObject<CaptionHandle | null>;
-  settled: () => Promise<boolean>;
+  leaving: ReturnType<typeof createLeaving>;
   onShown: (id: string) => void;
 }) {
   const facing = useFormFactor() === "desktop";
@@ -167,7 +156,7 @@ function Spread({
   /** The place a step is on its way to, so quick presses add up and its picture is there on arrival. */
   const [aim, setAim] = useState(at);
   const [details, setDetails] = useState(false);
-  /** The picture the open question is about, whatever the row shows by the time it is answered. */
+  /** The picture the open question is about: the one shown, or there is no question. */
   const [asked, setAsked] = useState<string | null>(null);
   /** Why the last download or deletion of a picture did not happen, said beside that one alone. */
   const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
@@ -179,21 +168,28 @@ function Spread({
   const lay = (index: number, behavior: ScrollBehavior) => {
     void track.current?.scrollTo({ left: slide(index)?.offsetLeft ?? 0, behavior });
   };
-  // Before the first paint, after a picture left the row and as the layout changes: no travel.
+  // Before the first paint, once a picture left, joined or moved in the row, and as the layout
+  // changes: the row stands at the picture its words are about, without travel.
+  const order = leaves.map(({ picture: own }) => own.id).join();
+  const [laid, setLaid] = useState(order);
+  if (order !== laid) {
+    setLaid(order);
+    setAim(at);
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: a turned page has scrolled there itself.
-  useLayoutEffect(() => lay(at, "instant"), [count, facing]);
+  useLayoutEffect(() => lay(at, "instant"), [order, facing]);
 
   const leaf = leaves[at] as Leaf;
   const { picture, page } = leaf;
   useLayoutEffect(() => onShown(picture.id), [picture.id, onShown]);
 
-  // Deleted elsewhere meanwhile: there is nothing left to ask.
-  if (asked !== null && !leaves.some((own) => own.picture.id === asked)) setAsked(null);
+  // Deleted elsewhere, or the row was still on its way to another: that one was not asked about.
+  if (asked !== null && asked !== picture.id) setAsked(null);
 
   // Its page goes with it, so the question stands outside: focus then has the row to return to.
   const remove = async (id: string) => {
     setNotice(null);
-    const outcome = await deletePicture(queryClient, characterId, id);
+    const outcome = await deletePictures(queryClient, characterId, [id]);
     if (outcome !== "done") {
       return setNotice({ id, text: outcomeText(outcome, "Not deleted. Try again.") });
     }
@@ -201,24 +197,36 @@ function Spread({
     track.current?.focus({ preventScroll: true });
   };
 
+  /** Whether the row is on its way: a caption's save sets off once with it, to be there first. */
+  const moving = useRef(false);
+  const depart = () => {
+    if (moving.current) return;
+    moving.current = true;
+    if (!leaving.free()) void leaving.caption.current?.settle();
+  };
   /**
-   * The page the row came to rest on: only then do its words, its light and its place follow.
-   * A caption that could not be saved takes the row back to its picture.
+   * The page the row came to rest on: only then do its words, its light and its place follow, all
+   * at once, so what stands beside a picture is never another's. A caption not saved by then takes
+   * the row back to its picture.
    */
-  const rest = async () => {
+  const rest = () => {
     const row = track.current;
+    moving.current = false;
     if (row === null) return;
     const step = (slide(1)?.offsetLeft ?? 0) - (slide(0)?.offsetLeft ?? 0);
     const index = step === 0 ? 0 : Math.round(row.scrollLeft / step);
-    setAim(index);
-    if (index === at) return;
-    if (await settled()) return turnTo(index);
+    if (index === at || leaving.free()) {
+      setAim(index);
+      if (index !== at) turnTo(index);
+      return;
+    }
     setAim(at);
     lay(at, scrollBehavior());
+    void leaving.settled();
   };
   const step = async (by: -1 | 1) => {
     const next = aim + by;
-    if (next < 0 || next >= count || !(await settled())) return;
+    if (next < 0 || next >= count || !(await leaving.settled())) return;
     setAim(next);
     lay(next, scrollBehavior());
   };
@@ -234,7 +242,7 @@ function Spread({
       name={name}
       persona={persona}
       leaf={leaf}
-      caption={caption}
+      caption={leaving.caption}
       notice={notice?.id === picture.id ? notice.text : null}
       onNotice={(text) => setNotice({ id: picture.id, text })}
       onDelete={() => setAsked(picture.id)}
@@ -287,7 +295,8 @@ function Spread({
           aria-label="Pictures of the album"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: what scrolls takes the keyboard.
           tabIndex={0}
-          onScrollEnd={() => void rest()}
+          onScroll={depart}
+          onScrollEnd={rest}
           className={cn(
             "relative z-(--z-raised) flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain outline-offset-4 [scrollbar-width:none] focus-visible:outline-1",
             facing && "gap-4 rounded-xl shadow-overlay",
@@ -331,7 +340,7 @@ function Spread({
             open={details}
             onOpenChange={(next) => {
               if (next) setDetails(true);
-              else void settled().then((left) => left && setDetails(false));
+              else void leaving.settled().then((left) => left && setDetails(false));
             }}
             showSwipeHandle
             keyboardAware

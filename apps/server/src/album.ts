@@ -125,7 +125,7 @@ export function createAlbumApi() {
       (c) =>
         answerAlbum(
           c,
-          c.var.user.stores.album.removeAll(c.req.valid("param").id, c.req.valid("json").pictures),
+          c.var.user.stores.album.remove(c.req.valid("param").id, c.req.valid("json").pictures),
         ),
     )
     .patch(
@@ -152,9 +152,6 @@ export function createAlbumApi() {
         // 204 once it is filed, 404 when the picture or that memory is gone.
         return removed(c, filePictures(c.var.user, memoryId, [id]));
       },
-    )
-    .delete("/pictures/:id", idParam, (c) =>
-      removed(c, c.var.user.stores.album.remove(c.req.valid("param").id)),
     )
     .get("/pictures/:id/image", idParam, zValidator("query", imageQuery, invalid), async (c) => {
       const image = await c.var.user.stores.album.image(

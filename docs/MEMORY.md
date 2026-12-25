@@ -127,7 +127,8 @@ replay carries it.
    by a request of its own
    (`PUT /api/album/pictures/:id/memory`) while its turn is held or in the
    newest fold; otherwise it stays under its day. The tab asks again until the
-   server answered. The episode and chapter
+   server answered. It names a picture lost on its way to the tab as well, which
+   the album may have. The episode and chapter
    calls share the model target and effort selected by `effortFor` (see
    [Generation flow](GENERATION.md)). Every reader of a chat's episode ids (this route, its
    replay and prompt assembly) reconciles them with the book by one core

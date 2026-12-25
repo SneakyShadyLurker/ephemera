@@ -6,7 +6,7 @@ import {
   pictureSubjectSchema,
 } from "@ephemera/core";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { type Db, deleteBy, rowExists } from "./db.ts";
+import { type Db, rowExists } from "./db.ts";
 import type { PortraitFiles } from "./portrait-files.ts";
 import { revised } from "./revised.ts";
 import { albums, characters, memories, pictures } from "./schema.ts";
@@ -130,9 +130,7 @@ export function createAlbumStore(db: Db, files: PortraitFiles): AlbumStore {
       );
     },
 
-    remove: (id) => deleteBy(db, pictures, pictures.id, id),
-
-    removeAll(characterId, ids) {
+    remove(characterId, ids) {
       return db.transaction(() => {
         // One parameter, however many pictures an album holds.
         const named = sql`${pictures.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;

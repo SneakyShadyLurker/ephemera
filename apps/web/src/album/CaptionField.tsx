@@ -9,15 +9,8 @@ import { FIELD_LABEL, PROSE_FIELD } from "../sheet/fields.ts";
 import { InlineSave } from "../sheet/InlineSave.tsx";
 import { ProseField } from "../sheet/ProseField.tsx";
 import { useLeaveGuard } from "../sheet/SheetFrame.tsx";
+import type { CaptionHandle } from "./leaving.ts";
 import { albumQuery, captionSaved, refreshAlbum, saveCaption } from "./queries.ts";
-
-/** What the viewer asks of the caption before it turns the page or closes. */
-export interface CaptionHandle {
-  /** The words as they stand in the field. */
-  words: string;
-  /** Saves what is not saved yet; false when that failed. */
-  settle: () => Promise<boolean>;
-}
 
 /** The autosave's fields; `name`, which it never saves empty, is constant here. */
 const NAME = "Caption";
@@ -72,8 +65,9 @@ function CaptionEditor({
     onSaved: () => {},
   });
   useImperativeHandle(handle, () => ({
-    words: caption,
-    settle: async () => !autosave.hasUnsaved() || (await autosave.flush()),
+    draft: `${picture.id} ${caption}`,
+    unsaved: autosave.hasUnsaved,
+    settle: autosave.flush,
   }));
   const leaveGuard = useLeaveGuard(autosave, () => {}, false, "picture");
   return (

@@ -286,9 +286,8 @@ export interface AlbumStore {
    * (others are passed over). No edit of theirs: the revision stays.
    */
   fileUnder(memoryId: string, ids: readonly string[]): boolean;
-  remove(id: string): boolean;
   /** Deletes those of the character's pictures; undefined for an unknown character. */
-  removeAll(characterId: string, ids: readonly string[]): Album | undefined;
+  remove(characterId: string, ids: readonly string[]): Album | undefined;
   /** Undefined for an unknown picture or a missing file. */
   image(id: string, size: PictureSize): Promise<Uint8Array | undefined>;
 }

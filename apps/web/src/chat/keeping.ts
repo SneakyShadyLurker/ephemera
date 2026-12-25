@@ -13,20 +13,29 @@ import { useChat } from "./session.ts";
 /** In the album, in the chat alone, or not known yet: its run or the album's answer is still to come. */
 export type Keeping = "kept" | "apart" | "unknown";
 
-/** Reads the album of the chat's character while `asked`, and says how it has a picture of the chat. */
-export function useKeeping(asked: boolean): (item: SceneItem) => Keeping {
+/**
+ * Reads the album of the chat's character while `asked`, and says how it has a
+ * picture of the chat. `asking` while a newer answer is on its way: until it
+ * is there, the last one may name a picture deleted elsewhere since.
+ */
+export function useKeeping(asked: boolean): {
+  keeping: (item: SceneItem) => Keeping;
+  asking: boolean;
+} {
   const characterId = useSetting((settings) => settings.characterId);
   const album = useQuery({
     ...albumQuery(characterId ?? ""),
     enabled: asked && characterId !== null,
   });
   const ids = new Set(album.data?.pictures.map((picture) => picture.id));
-  // Only an answer with no newer one to come can say that a picture is not there.
-  const settled = album.isSuccess && album.fetchStatus === "idle";
-  return ({ picture, ended }) => {
+  const asking = album.fetchStatus === "fetching";
+  const keeping = ({ picture, ended }: SceneItem): Keeping => {
+    // Failed, or waiting for a connection: what was read before says nothing of now.
+    if (!album.isSuccess || album.fetchStatus === "paused") return "unknown";
     if (picture !== undefined && ids.has(picture)) return "kept";
-    return ended === true && settled ? "apart" : "unknown";
+    return ended === true && !asking ? "apart" : "unknown";
   };
+  return { keeping, asking };
 }
 
 /** The sentence for a dialog that closes the chat, "" when it has no finished picture. */
@@ -52,10 +61,10 @@ export function keepingText(pictures: readonly Keeping[]): string {
     : "Its pictures are not in the album and go with it.";
 }
 
-/** What the open dialog says of the chat's pictures. */
+/** What the open dialog says of the chat's pictures; never by an album read before it opened. */
 export function useKeepingText(open: boolean): string {
   const scenes = useChat((state) => state.scenes);
   const pictures = scenes.filter((item) => item.png !== undefined);
-  const keeping = useKeeping(open && pictures.length > 0);
-  return keepingText(pictures.map(keeping));
+  const { keeping, asking } = useKeeping(open && pictures.length > 0);
+  return keepingText(pictures.map((item) => (asking ? "unknown" : keeping(item))));
 }

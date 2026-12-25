@@ -33,6 +33,24 @@ const shownIds = (page: Page) =>
 const captionsOf = async (request: APIRequestContext, characterId: string) =>
   (await storedAlbum(request, characterId)).pictures.map((own) => own.caption);
 
+/** Deletes a picture as another tab does. */
+async function removeFrom(request: APIRequestContext, characterId: string, picture: string) {
+  const response = await request.post(`/api/album/characters/${characterId}/remove`, {
+    headers: unsafe(),
+    data: { pictures: [picture] },
+  });
+  expect(response.status()).toBe(200);
+}
+
+/** The row of pictures behind the viewer's window, also under a question. */
+const rowOf = (page: Page) => viewer(page).locator("[aria-label='Pictures of the album']");
+
+/** Turns the row by hand, as a trackpad or a finger does; it snaps to the picture it reaches. */
+const swipe = (page: Page, pages: number) =>
+  rowOf(page).evaluate((node, by) => {
+    node.scrollBy({ left: by * node.clientWidth, behavior: "smooth" });
+  }, pages);
+
 /** A chat with a new character, one line said, and its picture painted. */
 async function pictured(page: Page, request: Parameters<typeof memoryChat>[0]) {
   const chat = await memoryChat(request);
@@ -225,11 +243,7 @@ test("the question to delete stays with its picture, and goes when that is gone"
   await ask();
   await question.press("ArrowRight");
   await question.press("ArrowRight");
-  // Behind the question the row is hidden from roles.
-  await expect(viewer(page).locator("[aria-label='Pictures of the album']")).toHaveJSProperty(
-    "scrollLeft",
-    0,
-  );
+  await expect(rowOf(page)).toHaveJSProperty("scrollLeft", 0);
   await question.getByRole("button", { name: "Delete picture" }).click();
   await expect(position).toContainText("picture 1 of 3");
   const left = async () =>
@@ -239,7 +253,7 @@ test("the question to delete stays with its picture, and goes when that is gone"
 
   await ask();
   await expect(question).toBeVisible();
-  await request.delete(`/api/album/pictures/${second}`, { headers: unsafe() });
+  await removeFrom(request, characterId, second);
   await lookAgain(page);
   await expect(question).toHaveCount(0);
   await expect(position).toContainText("picture 1 of 2");
@@ -286,10 +300,9 @@ test("a caption that cannot be saved holds the page it is on, and leaving asks",
   await caption.click();
   await caption.fill("Our first evening");
   // As a trackpad turns the page: the row goes back to the words it would have lost.
-  const row = viewer(page).getByRole("region", { name: "Pictures of the album" });
-  await row.evaluate((node) => node.scrollBy({ left: node.clientWidth, behavior: "smooth" }));
+  await swipe(page, 1);
   await expect(viewer(page).getByText("Not saved", { exact: false }).first()).toBeVisible();
-  await expect(row).toHaveJSProperty("scrollLeft", 0);
+  await expect(rowOf(page)).toHaveJSProperty("scrollLeft", 0);
   await expect(position).toContainText("picture 1 of 3");
   await expect(caption).toHaveValue("Our first evening");
 
@@ -302,6 +315,90 @@ test("a caption that cannot be saved holds the page it is on, and leaving asks",
   await viewer(page).getByRole("button", { name: "Next picture" }).click();
   await expect(position).toContainText("picture 2 of 3");
   expect(await captionsOf(request, characterId)).toContain("Our first evening");
+});
+
+test("words given up after a warning no longer hold the pages", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await comfy({ mode: "plain" });
+  const characterId = await albumWith(request, uniqueName("Maren"), 3);
+  await openAlbum(page, characterId);
+  await prints(page).first().click();
+  const position = viewer(page).getByRole("status").first();
+  await page.route("**/api/album/pictures/*", (route) =>
+    route.request().method() === "PATCH" ? route.abort() : route.fallback(),
+  );
+  const caption = viewer(page).getByLabel("Caption");
+  await caption.click();
+  await caption.fill("Our first evening");
+  const next = viewer(page).getByRole("button", { name: "Next picture" });
+  await next.click();
+  await expect(viewer(page).getByText("Not saved", { exact: false }).first()).toBeVisible();
+  await expect(position).toContainText("picture 1 of 3");
+  await next.click();
+  await expect(position).toContainText("picture 2 of 3");
+  await next.click();
+  await expect(position).toContainText("picture 3 of 3");
+  expect(await captionsOf(request, characterId)).toEqual(["", "", ""]);
+});
+
+test("what stands beside a picture is about that picture, however the row was moved", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await comfy({ mode: "plain" });
+  const characterId = await albumWith(request, uniqueName("Maren"), 3);
+  await openAlbum(page, characterId);
+  const [first = "", second = "", third = ""] = await shownIds(page);
+  await prints(page).first().click();
+  const position = viewer(page).getByRole("status").first();
+  /** The picture in the row's window, by its place in the album. */
+  const inView = () =>
+    rowOf(page).evaluate((node) =>
+      [...node.children].findIndex(
+        (child) =>
+          Math.abs(child.getBoundingClientRect().left - node.getBoundingClientRect().left) < 2,
+      ),
+    );
+
+  // Moved on and back while its caption is being saved: the answer turns no page.
+  const saved = Promise.withResolvers<void>();
+  await page.route("**/api/album/pictures/*", async (route) => {
+    if (route.request().method() === "PATCH") await saved.promise;
+    await route.fallback();
+  });
+  const caption = viewer(page).getByLabel("Caption");
+  await caption.click();
+  await caption.fill("Our first evening");
+  await swipe(page, 1);
+  await expect.poll(inView).not.toBe(0);
+  await expect.poll(inView).toBe(0);
+  saved.resolve();
+  await expect.poll(() => captionsOf(request, characterId)).toContain("Our first evening");
+  await expect(position).toContainText("picture 1 of 3");
+  expect(await inView()).toBe(0);
+  await swipe(page, 1);
+  await expect(position).toContainText("picture 2 of 3");
+  expect(await inView()).toBe(1);
+
+  // As many pictures as before, in other places: the row follows the one it showed.
+  await removeFrom(request, characterId, first);
+  const arrived = await paintInto(request, characterId);
+  await lookAgain(page);
+  await expect(position).toContainText("picture 1 of 3");
+  await expect.poll(inView).toBe(0);
+  await viewer(page).getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete picture" }).click();
+  await expect(position).toContainText("picture 1 of 2");
+  expect((await storedAlbum(request, characterId)).pictures.map(({ id }) => id).toSorted()).toEqual(
+    [third, arrived].toSorted(),
+  );
+  expect(second).not.toBe("");
 });
 
 test("a caption changed in another tab waits for a choice", async ({ comfy, page, request }) => {
@@ -367,8 +464,16 @@ test("closing a chat says which of its pictures the album has", async ({
 
   // Deleted from the album since: neither the dialog nor the viewer calls it kept.
   const [kept] = (await storedAlbum(request, characterId)).pictures;
-  await request.delete(`/api/album/pictures/${kept?.id}`, { headers: unsafe() });
+  await removeFrom(request, characterId, kept?.id ?? "");
+  // Until the album has answered again, its last answer promises nothing.
+  const asked = Promise.withResolvers<void>();
+  await page.route("**/api/album/characters/*", async (route) => {
+    await asked.promise;
+    await route.fallback();
+  });
   await headerAction(page, "Clear chat");
+  await expect(question).toContainText("The album has not confirmed 2 of its 2 pictures yet.");
+  asked.resolve();
   await expect(question).toContainText("Its pictures are not in the album and go with it.");
   await question.getByRole("button", { name: "Keep chatting" }).click();
   await page
