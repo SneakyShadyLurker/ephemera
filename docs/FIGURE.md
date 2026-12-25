@@ -1,12 +1,14 @@
 # Figure
 
-A card's people as lifelike bodies in 3D, built from the record its
-[cast sheet](CAST.md) holds. [Product](PRODUCT.md#figure) says what the owner
-sees. This page covers how a figure is made, what it may rest on, and how its
-data is rebuilt.
+Ephemera renders a card's characters as 3D bodies built from the card's
+[cast sheet](CAST.md). See [Product](PRODUCT.md#figure) for how to open and
+use the viewer. This page covers how figures are built, where they run, and
+how to rebuild the body model data.
+
+Paths below are relative to `apps/web/src/figure/` unless noted.
 
 <p align="center">
-  <img src="images/figure.png" alt="Two people of one card standing side by side at their true heights, beside what the card says of each">
+  <img src="images/figure.png" alt="Two characters from one card standing side by side at their true relative heights, with their card traits listed beside them">
 </p>
 
 - [Who has one](#who-has-one) · [From words to numbers](#from-words-to-numbers) · [The body](#the-body) · [Hair](#hair) · [The picture](#the-picture)
@@ -14,120 +16,128 @@ data is rebuilt.
 
 ## Who has one
 
-`cardHasFigures` (`packages/core/src/figure/read.ts`) gives a figure to Subject
-and Multiple Subjects cards and to cards that name no kind. A Scenario leaves
-its people to play, so its sheet has no Figure section, the chat's menu has no
-entry, and the page at its address says so.
+`cardHasFigures` (`packages/core/src/figure/read.ts`) enables figures for
+Subject cards, Multiple Subjects cards, and cards with no kind tag. Scenario
+cards invent characters during play, so they have no Figure section on the
+sheet, no chat menu entry, and a notice if you open their figure URL directly.
 
-A record the card has moved past asks to be read again first, so the figure
-reflects the card as it stands.
+If the card changed since its cast sheet was last read, the page prompts you
+to reread the card first so the figure matches the current text.
 
-Everyone wears the same training shorts and socks, with a sports top for whoever
-has or may have a bust; the clothes are part of the surface shader (`garment.ts`).
+Everyone wears training shorts and socks, plus a sports top for female or
+unspecified body types. Clothing is drawn in the surface shader
+(`render/garment.ts`).
 
 ## From words to numbers
 
-`readFigure` turns one sheet entry's fixed record into a `FigureSpec`. It makes
-no model call. Chat state, discoveries and corrections never reach it: a figure
-shows whom the card describes.
+`readFigure` (`packages/core/src/figure/read.ts`) parses each cast sheet
+entry's fixed anchor into a `FigureSpec` locally with no AI call. Live chat
+state, discoveries, and chat corrections never enter it: a figure always shows
+who the card describes.
 
-| Field | Read as |
-|---|---|
-| `age`, `height`, `weight` | Stated values to the unit, in metric or imperial. A decade or a time of life becomes a typical year, marked as an estimate |
-| `build`, `ass` | Body mass index and height where none is stated, how much of the weight is muscle, and girths. What is said of one part counts for that part alone, and stated girths hold as they are |
-| `breasts` | A cup size by its band, or a size word, as millilitres |
-| `ethnicity` | Shares of the four groups the face model names |
-| `face`, `eyes` | Twelve measures of a face in standard deviations, each adjective for the noun beside it; the iris's colours |
-| `skin` | Tone, freckles and, for someone not human, a colour |
-| `hair` | Length at the crown and the sides, curl, volume, parting, fringe, how it is tied, colour of roots and tips |
+- `age`, `height`, and `weight` take exact metric or imperial values. Decades
+  or life-stage words map to a typical age and are marked as estimates.
+- `build` and `ass` set fallback height, BMI, muscle share, and waist/hip
+  offsets. Part-specific phrases apply only to that part, and stated girths
+  override defaults.
+- `breasts` reads cup sizes (adjusted for band size) or descriptive words into
+  millilitres.
+- `ethnicity` divides proportions across the four ancestry groups in the face
+  model.
+- `face` and `eyes` extract twelve facial traits in standard deviations
+  (matching each adjective to the nearby noun) plus iris colours.
+- `skin` parses tone, freckles, and non-human colours when stated.
+- `hair` parses crown and side length, curl, volume, parting, fringe, tie
+  style, and root/tip colours.
 
-`words.ts` holds the vocabulary. The spec's `facts` list what the figure uses
-and whether the card or an estimate gave it, and the page shows that beside
-the picture. What no word settles in a face comes from a seed made of the name,
-so a person looks the same on every visit.
+The parser vocabulary lives in `packages/core/src/figure/words.ts`. The
+resulting `facts` list shows every value used and whether it came from the
+card or an estimate. Any unstated facial trait is seeded from the character's
+name so they look the same on every visit.
 
 ## The body
 
-`Engine` (`apps/web/src/figure/sim/engine.ts`) builds one body at a time:
+`Engine` (`sim/engine.ts`) builds one body at a time in five steps:
 
-1. **Composition.** `compose` splits the weight into fat and lean mass from
-   BMI, age and sex (Deurenberg 1991) and shifts it by how trained the build
-   sounds. Body volume follows from both (Siri).
-2. **Shape.** `Fitter` looks for the most typical body with that height, volume
-   and those girths in the 88 shape directions of
+1. Composition (`compose`) splits weight into fat and lean mass from BMI, age,
+   and sex (Deurenberg 1991), shifted by athletic cues, then computes body
+   volume (Siri).
+2. Shape (`Fitter`) finds the most typical body matching that height, volume,
+   and girth across the 88 shape directions of
    [GNM Body](https://github.com/google/GNM), a statistical model learned from
-   3D scans. The same skeleton is fitted again with its lean mass alone, and the
-   gap between both surfaces is the fat.
-3. **Face.** `Faces` starts from the average of the person's groups, varies it
-   by the seed and reaches the named features the most typical way.
-4. **Tissue.** The scans were of people standing, so their weight is in the
-   shape already. The engine finds the weightless body that sags into this one,
-   lays breasts on it, and lets a finite-element solver bring 31,200 cells to
-   rest. How a body hangs follows from that, not from a stored shape.
-5. **Cloth** spans the hollows under it.
+   3D scans. Fitting the same skeleton again with lean mass alone separates
+   the fat layer.
+3. Face (`Faces`) blends the ancestry group averages, adds the name-seeded
+   variation, and moves toward any stated facial features.
+4. Tissue solves for the weightless rest body that sags under gravity into the
+   standing scan shape, adds breasts if present, and settles 31,200
+   finite-element cells so gravity sag is simulated rather than baked in.
+5. Cloth pulls the clothing mesh across hollows underneath it.
 
-A finished body meets the stated height within 7 mm and measured girths within
-about a centimetre. `engine.test.ts` holds height, volume and balance.
+Finished bodies match stated heights within 7 mm and stated girths within
+about 1 cm. `sim/engine.test.ts` tests height, volume, and force balance.
 
 ## Hair
 
-`groom.ts` plants up to 90,000 strands along a hairline. Some 900 guides are combed
-from the part and brought to rest on the head and shoulders. The strands
-between them are drawn into locks and curled. Tied hair runs along the scalp
-to its tie and goes on as a tail, a braid or a bun. Beards, brows and lashes are
-strands too.
+`body/groom.ts` plants up to 90,000 strands along the hairline. Roughly 900
+guide strands are combed from the part and settled onto the head and
+shoulders; the rest cluster into curled locks around them. Tied styles follow
+the scalp to the tie point and continue as a ponytail, braid, or bun. Beards,
+brows, and lashes use strands too.
 
 ## The picture
 
-`Studio` (`render/studio.ts`) draws with three.js on WebGPU. A compute pass
-refines each skin to 507,970 points, a little over a million triangles, and
-embosses muscle, cloth and nails. Skin colour comes from two pigments, and its
-light scatters below the surface in screen space. While nothing moves, 160
-frames lit from different points of the lamps and the sky are averaged into one
-picture. Then drawing stops until something changes.
+`Studio` (`render/studio.ts`) renders with three.js on WebGPU. A compute pass
+subdivides each skin mesh to 507,970 vertices (just over a million triangles)
+and adds muscle, cloth, and nail relief. Skin combines two pigments with
+screen-space subsurface scattering. While nothing moves, the renderer averages
+160 frames with jittered lights and sky, then stops until you move the view.
 
-The backdrop takes the page's own colours (`tone.ts`), so it follows every
-palette. Several people stand side by side at their true sizes and face the
-camera, since a turned row would make the nearest look the tallest.
+The backdrop reads the page's current theme colours (`render/tone.ts`) so it
+follows every palette. Multiple characters stand side by side at true relative
+heights facing the camera so perspective never skews who is taller.
 
 ## Where it runs
 
-Everything is calculated in the tab. Nothing is sent to a model or service,
-and nothing is saved.
+All simulation and rendering run in the browser tab. Nothing is sent to a
+server or saved.
 
-- The page is a small route. three.js, the engine and the 5.9 MB body model load
-  when a figure is opened, through `loader.ts`. `app/preload.ts` never asks for
-  them. The model stays in the tab's memory. The graphics device is released
-  when the page is left.
-- The [policy](PRINCIPLES.md#2-private-per-user) allows no workers and no
-  WebAssembly. Long calculations are generators (`Work`) that `paced` runs in
-  slices of about 9 ms, so the page stays responsive. The soft tissue's cage,
-  which needs a mesh simplifier, is laid when the data is packed.
-- A browser without WebGPU gets the facts and a sentence that says what is
-  missing. If the device is taken back, **Try again** opens a new one.
+The figure route itself is small. three.js, the simulation engine, the 5.9 MB
+`assets/body.bin` model, and about 1 MB of AVIF surface textures
+(`assets/detail.avif`, `assets/cloth.avif`, `assets/tint.avif`) load lazily
+through `loader.ts` only when you open a figure. `app/preload.ts` never
+prefetches them. The decoded model stays in tab memory, and the GPU device is
+released when you leave the page.
 
-`e2e/figure-studio.spec.ts` draws a group in full Chromium under the
-production policy and needs a machine with a graphics device.
+Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
+WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
+(`body/work.ts`) in 9 ms slices so the UI stays responsive. The soft-tissue
+cage (which needs mesh simplification) is precomputed while packing the data.
+
+On browsers without WebGPU, the page still lists the parsed facts and explains
+what is missing. If the browser reclaims the GPU device, Try again opens a new
+one. `e2e/figure-studio.spec.ts` draws a group in full Chromium under the
+production CSP and needs a machine with a GPU.
 
 ## Limits
 
-- Ages from 18 to 90, heights from 145 to 205 cm and BMI from 15 to 55.
-  Out-of-range heights, BMIs, and recognized ages below 18 or from 91 to 120
-  are drawn at the edge and marked as estimates; an unparsed age or a lifespan
-  over 120 with no apparent age uses a typical estimate of 30.
-- The scans are mostly of adults in North America and Europe, and the face model
-  names four groups only. Other origins are blends of them.
-- Tattoos, scars, piercings, glasses, horns, tails and the like are not drawn. Feet
-  wear socks because the scans have no separate toes.
-- The vocabulary is English. A record in another language keeps its numbers
-  and gets estimates for the rest.
+- Supported ranges are ages 18 to 90, heights 145 to 205 cm, and BMI 15 to 55.
+  Out-of-range heights, BMIs, and recognized ages under 18 or between 91 and
+  120 clamp to the nearest edge and show as estimates. Unparsed ages, or
+  lifespans over 120 without an apparent age, default to an estimate of 30.
+- The source scans come mostly from North American and European adults, and
+  the face model defines four base groups; other ancestries blend those four.
+- Tattoos, scars, piercings, glasses, horns, tails, and custom outfits are not
+  drawn. Feet wear socks because the scan mesh has no separate toes.
+- Parsing vocabulary is English-only. Other languages still parse numeric
+  measurements and fall back to estimates for descriptive words.
 
 ## Rebuilding the data
 
-`assets/body.bin` is built from GNM Body and GNM Head (Apache-2.0, see
-`assets/NOTICE`). You need a checkout of <https://github.com/google/GNM>,
-[uv](https://docs.astral.sh/uv/) and Blender. The first step downloads the
-model weights.
+`apps/web/src/figure/assets/body.bin` is derived from GNM Body and GNM Head
+(Apache-2.0; see `apps/web/src/figure/assets/NOTICE`). Rebuilding requires a
+checkout of <https://github.com/google/GNM>, [uv](https://docs.astral.sh/uv/),
+and Blender. The first command downloads the model weights.
 
 ```sh
 uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz
@@ -136,6 +146,6 @@ uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz openness.npy
 bun scripts/figure/pack.ts raw.npz apps/web/src/figure/assets/body.bin
 ```
 
-`packing.ts` owns the format. Shape directions are kept as whole steps of 2 or
-4 micrometres, each vertex as the difference from its neighbours, and the file is
-gzipped for the browser to unpack itself.
+`body/packing.ts` owns the binary format: shape directions quantize to 2 or 4
+micrometre steps, vertices store neighbour deltas, and the file is gzipped for
+native browser decompression.
