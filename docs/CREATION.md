@@ -787,7 +787,8 @@ and in server memory for one request.
   pictures into the Undo record (`takeReply`, `restore`); a Replace drops
   the replaced text's once the new text stands. `placeScenes` decides where
   the thread draws an item: in the frame of the reply's picture column on
-  desktop, else after its anchor, under the anchor's own fold. The canvas
+  desktop, else after its anchor, under the anchor's own fold; an offered
+  photo always goes after its anchor. The canvas
   `role="img"` is named "Scene with {name}", or "Photo of {name}" for an
   offered photo, decoded with `decodePng` only while it is within a viewport
   of view and closed when it leaves. The button in the newest turn's actions
