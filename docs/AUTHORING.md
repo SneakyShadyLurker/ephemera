@@ -1,446 +1,368 @@
 # Authoring characters
 
+This guide covers creating cards with AI, editing structured descriptions,
+reworking single cards or your whole collection, and generating new portraits.
+
+- [Create with AI](#create-with-ai)
+- [A saved card's description](#a-saved-cards-description)
+- [AI Rework](#ai-rework)
+- [AI Rework for the whole collection](#ai-rework-for-the-whole-collection)
+- [New art for a saved character](#new-art-for-a-saved-character)
+
 ## Create with AI
 
-- In Characters, choose **Create with AI**. Describe the card in up to
-  20,000 characters and pick the persona `{{user}}` should represent.
-  The saved reply model is selected by default, otherwise the first listed
-  model if available. Choose another model or an offered reasoning effort
-  to override its default. Pick one of three kinds.
+Open Characters and choose Create with AI. Enter a description (up to 20,000
+characters), pick which persona `{{user}}` represents, and choose a model
+(defaults to your saved reply model, or the first listed model) and an
+optional reasoning effort.
 
-  - Subject: one person. The card's description holds one block named
-    after them (`<mara_voss>`), with their background, appearance,
-    personality and way of speaking
-    (`<backgroundstory>`, `<appearance>`, `<personality>`, `<vocabulary>`),
-    within about 5,500 tokens. Each block holds only what shapes how
-    they act, talk and react, in as few words as that takes: people in
-    their life outside the card are short unnamed lines unless the owner
-    names them, and no secrets, goals or conflicts are invented that the
-    owner did not ask for. The way of speaking says how the voice is
-    spelled, since play is text alone: an accent or dialect as it sounds,
-    a speech impediment the owner gives them, a non-native speaker's
-    mispronunciations and grammar mistakes. Speech holds no words from
-    another language beyond those the owner asks for; an origin shows
-    only in how the character pronounces and builds the story's language.
-  - Multiple Subjects: two or three people, one such block each.
-  - A Subject or Multiple Subjects description holds the people alone,
-    never a current place, time or scene: only the opening sets where
-    and when play begins, so the place can change while the people stay
-    the same. How each person dresses is a general style or habit, such
-    as practical workwear or always a leather jacket, never one outfit
-    or a list of garments.
-  - Scenario: a bare, open-ended frame to step into, in four blocks:
-    `<Roleplay>` (the premise, `{{user}}`'s role and at most three broad
-    pressures), `<Setting>` (the world's outline, or only what departs
-    from a franchise's canon), `<People>` (who lives there in general
-    terms, their looks first) and `<Tone>`, within about 10,000 tokens.
-    It holds no fixed characters: no named or individual people,
-    profiles, cast or role list, since the narrator invents every
-    person, place and event as play needs them, and its pressures belong
-    to factions and institutions. A franchise the owner names is used by
-    name, the canon figures the premise needs, any real person named and
-    any person the owner explicitly asks for only as one line each in
-    `<Setting>`. Explicit requests override the writing defaults. The parser requires a
-    name, description, opening and the blocks for the chosen kind. The
-    Location line is a writing instruction.
-  - A Subject card calls its person `{{char}}`. A Multiple Subjects card
-    names each person. A Scenario describes groups, with the Setting
-    exceptions above.
-  - The text the model reads is terse notation, the most detail in the
-    fewest tokens: fragments and `label: value` lines, no filler, word
-    limits as ceilings. Only the opening, the pitch, quoted speech and the
-    `<Tone>` sample are full sentences.
-- Create with AI opens in Describe for a Subject. Change offers the three
-  kinds as equals side by side, each with its title and one sentence.
-  Model and its recovery message stay visible. Reasoning, persona and
-  configured portrait choices sit in a disclosure, initially folded on
-  phones and open on larger layouts. Its folded summary names the active
-  choices; the owner's toggle lasts for that Describe visit, including
-  resizing, and resets on a new arrival. Portrait availability sits beside
-  Create. When the saved workflow has no resolved name, its control and folded
-  summary distinguish a list still loading (Listing workflows…), a failed list
-  (Workflows not listed), and a successful list without that choice
-  (Workflow not found).
-  Brainstorm is reachable from Describe and from a quieter row below the
-  kinds, and turns a mood or a few words
-  into ideas: the model reads the request as one of the three kinds and
-  writes ten ideas of it, each a one-line pitch with a brief behind it,
-  filling in row by row as they arrive. Stop keeps what arrived. Another
-  kind brings ten of that kind; feedback such as "keep 3 and 7, make the
-  rest darker" brings a fresh ten that repeats the ideas it keeps, with
-  the last three lists and what was said about each as context. Picking
-  an idea opens Describe of its kind with the brief as the description,
-  editable; Back to ideas returns to the list and remembers the edit. A
-  short list, a failure or a request of no clear kind says so, and a
-  failed round leaves the list before it. Going back to the tiles keeps
-  the session, unsent text included. The action above the settled list and
-  the one below its feedback both say New ideas when feedback is empty,
-  or Send adjustment when it is filled. Options holds Edit request,
-  Start over and Adjust ideas.
-- The card fills in as the model writes, and Stop ends it. The model is asked for a Location line, a blank line and a short opening:
-  where the subjects are and how they appear, or one sensory detail for a
-  Scenario. Ephemera normalizes a recognized Location line. A browser-created
-  card can have a longer opening or an empty pitch. The model's pitch, when
-  present, becomes its tagline. The card has no alternate greetings and gets
-  one tag from its kind. A block over its token cap is reported and kept
-  intact.
-- While the model thinks before writing, the screen says so, and nothing
-  of its reasoning is shown. After a completed but structurally incomplete draft, Ephemera retries once
-  if the correction fits the model's window and announces the retry. When a card still ends incomplete, the screen names what is
-  wrong: sections missing or unfinished, or blocks out of shape. A
-  card cut off at the model's output ceiling, one the provider's filter
-  stopped and a description too long for the model's context window each
-  say so, with what to try instead.
-- With a ComfyUI address in Settings, the model writes an image prompt from
-  the card (the image prompt model from Settings, when one is set), worded for the image model family of the workflow
-  chosen beside the model (MOSS Image, MiniMax H3 Image,
-  Ideogram 4.6 or General for any other), and ComfyUI paints a batch of four portraits
-  (2:3, 1024 x 1536) with it, one at a time for a model that paints one
-  picture per run, such as MiniMax H3 Image; the owner's own imported workflows are offered
-  first, under Yours, then every workflow the server has (the built-in
-  ones and any its workflows directory adds), each with its family, and the
-  choice is kept for the next card. The showcase offers it again under New
-  art, folded into Options with the model that writes the image prompt and
-  its reasoning effort, the folded line naming all three (the card's until
-  others are chosen, kept for the session; the Settings image prompt model,
-  when set, in place of the card's model), so the art changes without writing
-  the card again. A direction of a sentence or two typed under the four
-  portraits, up to 2,000 characters, such as a place, time of day, outfit,
-  framing, style or era, steers the next image prompt: the model follows it
-  before the card's notes, the portrait, the chosen look and the prompt's own
-  rules, all but its exposure, breast sizes, length and wording, and off a
-  Scenario poster its available light; Enter paints with it, and it stays
-  until the card is dropped. A Subject's portrait defaults to one person in a
-  single frame. Its Composition choice, before creation and under New art,
-  also offers a Diptych of two tall panels: the same subject a few seconds
-  apart, standing, facing the camera on the left and turned around, looking
-  back over her shoulder, on the right. The Diptych keeps to her looks: an
-  ordinary subject in a private place (the card's Location when someone would
-  undress there, otherwise her own bedroom or bathroom), at most two garments,
-  and nothing from her job or story. Composition survives Rewrite, Discard or
-  back to Describe, and visits to Settings in the same tab; clearing the
-  session or choosing another kind resets it to regular.
-  Image descriptions end with a line asking for realistic anatomy and
-  natural skin. A scene with nobody in sight omits that line.
-  The image prompt asks for an amateur capture in available light, without
-  flash or staged lighting. An art direction can change the place and the
-  time of day, and with them the light found there, but adds no lighting
-  of its own; scene pictures keep to the place's own light in the same
-  way. Only a Scenario's movie poster has dramatic film light, which its
-  art direction may change. Its Look, for Subject and Multiple
-  Subjects before creation and under New art, is Auto by default: the
-  model fits the capture to the card, an amateur snapshot unless the card
-  calls for another, a mirror selfie for someone whose life is posting
-  themself, black and white film for the 1900s to the 1940s, 35mm colour
-  film for the 1950s to the 1990s, or an early digital snapshot for
-  the 2000s. A cover shows someone who could be met in everyday life: an
-  earlier era becomes the 1900s, an invented world the present day, and a
-  person who is not human a human, each unless the owner's art direction
-  asks to keep the era, the world or the kind; scene pictures and AI Rework
-  still take that person's kind from the card, not the cover. Choosing one
-  outright names the capture only; the card keeps its own era within those
-  limits. Look survives Rewrite, Discard, back to Describe and a
-  change between Subject and Multiple Subjects; clearing the session or
-  choosing Scenario resets it to Auto.
-  Every subject on a regular or group cover, a Scenario's unnamed subjects
-  included, poses by her dominant personality trait that a picture can
-  show: the image prompt names her pose and where she is in the place in
-  words. With MOSS Image and Ideogram 4.6 the image prompt also describes
-  the place in a few sentences: its surfaces, and the furniture and
-  ordinary things such a place holds, with nothing added to what a person
-  wears, holds or uses. The other families name the place in one short
-  phrase. With MOSS Image, a group cover, a Diptych and a Scenario poster
-  also give each person, and the poster's title, a fixed part of the
-  frame. A Diptych subject stands relaxed in both panels, her temperament in
-  her face and one small gesture. A state the card's notes or the art
-  direction give, such as drunk or exhausted, leads over the temperament on every
-  cover, shown in visible cues and at most one prop that carries it. A scene picture
-  does the same wherever the chat leaves the pose open. Multiple Subjects get one group
-  portrait, and a Scenario a movie poster: unnamed subjects of its world,
-  three unless the owner's art direction asks for another number, where
-  its story begins, under the card's title in poster lettering, a
-  film still of the story's era, in black and white before the 1950s. The showcase presents the card with its
-  art: pick one of the four, ask for new art, rewrite the card or discard
-  it. Each portrait shows as soon as it is finished and can be chosen while
-  the rest are made: the first is chosen, later ones move no choice, and
-  quiet places hold their room. The first portrait of new art replaces the
-  batch before it. While art develops, the screen names the stage (checking
-  ComfyUI, writing the image prompt, the queue, sampling with its step count,
-  receiving them), says who it waits for after a silence, and Stop
-  ends it. A run that fails or is stopped keeps what arrived and says how
-  many of the four that is; with none, the portraits before it stay. A
-  failure says why. Without an address, or when the art fails, the
-  card can be kept without a portrait. Settings shows whether ComfyUI answers and, for
-  each workflow, whether it can paint now, with missing requirements under
-  What is missing.
-- Settings > Pictures lists the workflows: the owner's own under Yours,
-  then the server's, each with its family, its status in words (Ready,
-  Checking, Missing requirements, Unavailable, No address or Couldn't check).
-  The chosen one says Selected followed by the same readiness status. When it cannot
-  paint, its reason appears below.
-  No address means no picture server address is saved. A failed check replaces
-  earlier reasons, remedies and missing requirements. The selected row explains
-  the failure using the current sign-in state, unless the list notice already
-  gives that cause. Background rechecks retain the previous presentation while
-  cached data exists, including a previous failure, until the check settles.
-  Add the address or Edit the address goes to the address field when that
-  is the remedy; missing requirements offer Choose another. Import takes a ComfyUI workflow file, saved
-  from ComfyUI or exported as API, chosen or dropped on the section on
-  tablet and desktop; a saved one needs ComfyUI to answer, since its nodes
-  are read from it. An owner keeps up to 24. The import panel shows where
-  Ephemera fills the prompt, the size and count, the seed and the image
-  output, asks which node to use where the file leaves one open, and says
-  what the owner's ComfyUI lacks before the mapping. Each file's first answer
-  brings the heading and answer into view once, unless
-  the owner has already scrolled or moved focus elsewhere. A panel already
-  in view stays in place. A fully resolved mapping
-  without selectable alternatives folds under "Ephemera fills these four places".
-  On phones, "All found in this file" sits below that label; on larger layouts
-  it sits beside it. Choices and mapping problems stay open. Changes and omissions wait under Import
-  details and the nodes a refusal concerns under a disclosure; it
-  saves the workflow under a name and a family (MOSS, MiniMax H3,
-  Ideogram 4.6 or General for any other model). Choose Ideogram 4.6 for
-  workflows that take a structured JSON caption with a separate description
-  for each person. Closing an unsaved import asks whether to
-  discard it. If you choose another file during mapping, you can replace the
-  current import or keep working on it. Ephemera replaces the source prompt,
-  fits the output to the requested size and converts supported image savers
-  into outputs that return the picture. It drops unused outputs and refuses a
-  graph that still needs a prohibited node.
-  Each of the owner's workflows can be renamed, given another family,
-  replaced with a new file or deleted; deleting the one in use returns
-  portraits to the server's default. A workflow whose node the server later
-  stops allowing stays listed, reads Missing requirements once ComfyUI
-  answers, and cannot paint.
-- Keep saves an ordinary character with the chosen portrait, ready to chat
-  with or edit in its sheet. It does not wait for the four: with a portrait
-  in hand it saves the chosen one and ends the rest of the run. While
-  portraits are being made and none has arrived, the action reads Keep
-  without portrait, in a quieter outline, and saves the card alone. If only
-  the portrait fails to save, the card is kept and the portrait can be tried
-  again. Without a portrait, the card's text leads, with a quiet No portrait
-  line and Set up pictures when pictures are off; Keep still names the kind of
-  card being kept. Keep returns to the gallery. More > Keep and edit saves the
-  card and opens its sheet.
-- The description survives Discard and a visit to Settings; a reload,
-  closing the tab or Keep clears it. A brainstorm's request, the feedback
-  on its ideas and the ideas themselves, unsent text included, live the
-  same way: Discard keeps them, while leaving the screen, a reload or
-  closing the tab drops them for good. A picked idea's brief becomes the
-  description and follows its rule.
-- From [Atelier](https://github.com/SneakyShadyLurker/atelier-studio), an optional image generation service Ephemera supports, a
-  generated image can be turned into a Subject, Multiple
-  Subjects or Scenario card in one click (Subject unless Atelier asks for
-  another), tagged with its kind: the image is the description, its prompt
-  the notes, an optional direction from the owner steers who the characters
-  are, the saved
-  model writes it at its default effort, and the card is kept on arrival
-  with the image as its portrait. The clothing in the image is one outfit,
-  so the description takes only the style of dress it suggests.
+### Card kinds
+
+Create with AI opens on Describe for a Subject card. Choose Change to switch
+between the three kinds:
+
+- Subject creates one person. The description contains one block named after
+  them (such as `<mara_voss>`) with `<backgroundstory>`, `<appearance>`,
+  `<personality>`, and `<vocabulary>` subsections, targeting up to about 5,500
+  tokens. It keeps details concise and focused on what shapes how they act and
+  speak: unnamed side people stay brief unless you name them, and the model
+  does not invent unrequested secrets, goals, or conflicts. Speech notes
+  describe how accents, impediments, or non-native patterns sound in text,
+  sticking to the story's language unless you ask for foreign words. Refers to
+  the character as `{{char}}`.
+- Multiple Subjects creates two or three people, with one structured block
+  each, referred to by name.
+- Scenario creates an open-ended world frame with four blocks: `<Roleplay>`
+  (premise, `{{user}}`'s role, and up to three broad pressures), `<Setting>`
+  (world outline, or departures from franchise canon), `<People>` (general
+  populations, looks first), and `<Tone>`, targeting up to about 10,000 tokens.
+  Scenarios have no fixed character profiles (the narrator invents people and
+  places as play needs them); any franchise canon figures, real people, or
+  specific characters you request appear as one line each in `<Setting>`.
+
+For Subject and Multiple Subjects cards, the description holds only the people,
+not the starting location or time. Only the opening sets where and when the
+story begins, so the same card works in any setting. Clothing notes describe a
+general style or habit rather than one specific outfit.
+
+Inside the card blocks, the model writes in terse notation (fragments and
+`label: value` lines) to pack more detail into fewer tokens. Only the opening,
+pitch, quoted speech samples, and the `<Tone>` sample use full sentences.
+Explicit instructions in your prompt always override these defaults.
+
+### Describe and Brainstorm
+
+On Describe, the model picker and any recovery notice stay visible. Reasoning
+effort, persona, and portrait options sit in a collapsible panel (collapsed by
+default on phones, open on larger screens) whose summary shows your active
+choices. Your open/closed toggle lasts for that Describe visit, including
+across resizes, and resets on a new visit. When the saved workflow name is
+unavailable, the selector distinguishes between still loading ("Listing
+workflows…"), a failed lookup ("Workflows not listed"), and a missing workflow
+("Workflow not found").
+
+If you only have a mood or rough idea, open Brainstorm (from Describe or from
+the row under the card-kind tiles):
+
+- Enter a few words or a mood. The model classifies your prompt into one of the
+  three kinds and streams ten ideas (each with a one-line pitch and an editable
+  brief).
+- Press Stop at any time to keep the ideas already received.
+- Switch kinds for ten ideas of another type, or send feedback (for example,
+  "keep 3 and 7, make the rest darker") to generate a fresh ten that repeats
+  kept items, using up to the last three lists and notes as context.
+- Pick any idea to load its brief into Describe for editing. Back to ideas
+  returns to your list and remembers your edits.
+- A short list, failure, or unclear request reports what happened without
+  erasing the previous list. Returning to the card-kind tiles keeps your
+  brainstorm session and unsent text.
+- The primary action reads New ideas when the feedback field is empty and Send
+  adjustment when it has text. Options holds Edit request, Start over, and
+  Adjust ideas.
+
+### Card generation and validation
+
+The card streams live as the model writes, and Stop ends generation. The model
+outputs a `Location:` line, a blank line, and a short opening (where the
+subjects are and how they look, or a sensory opener for a Scenario). Ephemera
+normalizes the `Location:` line, uses the model's pitch as the tagline when
+present, adds no alternate greetings, and tags the card with its kind. Blocks
+over their token cap are flagged rather than truncated.
+
+While the model reasons, the screen shows a thinking indicator without exposing
+raw reasoning text. If a completed draft is structurally incomplete, Ephemera
+automatically retries once (if the correction fits the context window) and
+announces the retry. If the result is still incomplete, cut off at the output
+limit, filtered by the provider, or too large for the context window, the
+screen explains what failed and what to try next.
+
+### Portraits and art direction
+
+Note on generated image prompts: Ephemera's built-in cover, scene, and photo
+metaprompts always request explicit nudity with garments opened or displaced
+so frontal views expose breasts and genitals and rear views expose buttocks,
+even when the character or scene is clothed. Your art direction cannot
+override this exposure rule.
+
+When you have a ComfyUI server configured in Settings > Pictures, Ephemera
+writes an image prompt from the card (using your Settings image prompt model,
+or the card model if unset), worded for the selected workflow's image model
+family (MOSS Image, MiniMax H3 Image, Ideogram 4.6, or General), and renders
+four 2:3 portraits (1024 x 1536). Single-image workflows such as MiniMax H3
+Image render the four portraits one at a time.
+
+The workflow picker lists your imported workflows first under Yours, then all
+server workflows (bundled plus any in `EPHEMERA_WORKFLOWS_DIR`), and remembers
+your choice for future cards. On the result screen, New art folds Workflow,
+Prompt model, and Reasoning into Options (showing all three in the collapsed
+summary) so you can change art settings without rewriting the card.
+
+Type a sentence or two (up to 2,000 characters) under the four portraits as an
+art direction to steer place, time of day, clothing, framing, style, or era,
+then press Enter. Your direction overrides the card's notes, portrait
+reference, chosen look, and most prompt defaults (except exposure, breast-size
+wording, length/format rules, and available-light rules on non-poster covers).
+It stays until you drop the card.
+
+Subject cards also offer a Composition toggle: Regular (one frame, default) or
+Diptych (two tall side-by-side panels of the same person, facing forward on
+the left and turned back over their shoulder on the right, in a private
+setting with minimal clothing). Composition survives Rewrite, Discard,
+returning to Describe, and Settings visits, and resets to Regular on session
+clear or kind switch.
+
+Subject and Multiple Subjects cards offer a Look picker that defaults to Auto,
+matching the capture style to the card (amateur snapshot by default, mirror
+selfie for someone who constantly posts selfies, black-and-white film for
+1900s to 1940s, 35mm colour film for 1950s to 1990s, or early digital for
+2000s). Covers aim for everyday realism: pre-1900s eras shift to the 1900s,
+fantasy worlds to the present day, and non-human subjects to human appearance
+unless your art direction asks otherwise (scene pictures and AI Rework still
+follow the card's actual species and world). Choosing a specific look sets
+only the camera style. Look survives Rewrite, Discard, returning to Describe,
+and switching between Subject and Multiple Subjects, and resets to Auto on
+session clear or Scenario.
+
+Character covers use natural available light with no studio flash; Scenario
+covers render as era-appropriate movie posters with dramatic film lighting
+(black-and-white before the 1950s), three unnamed world subjects by default,
+and the card title in poster lettering. Every subject's pose reflects their
+dominant personality trait (or an explicit temporary state like exhausted or
+drunk). MOSS Image and Ideogram 4.6 describe the environment in detail; MOSS
+Image also assigns layout regions on group covers, diptychs, and posters. All
+image prompts with visible people append a line asking for realistic anatomy
+and natural skin.
+
+Each portrait appears as soon as it finishes and can be selected while the
+rest generate. The first finished portrait is selected automatically without
+moving later choices. Progress displays the current stage (checking ComfyUI,
+writing the prompt, queue position, sampling steps, downloading) and names who
+it is waiting on during long pauses. Stopping or failing keeps any portraits
+already received; if none arrived, the previous batch stays intact. Without
+ComfyUI, or if art fails, you can still keep the card without a portrait.
+
+### Managing ComfyUI workflows
+
+In Settings > Pictures, workflows appear under Yours followed by server
+workflows, each with its model family and live status (Ready, Checking,
+Missing requirements, Unavailable, No address, or Couldn't check). When a
+workflow cannot paint, the reason and missing nodes or models appear under
+What is missing, with quick actions to edit the server address or choose
+another workflow. Background rechecks keep previous cached status visible
+until the check finishes.
+
+To import a workflow (up to 24 per user):
+
+1. Select or drag-and-drop a ComfyUI workflow JSON file (standard UI export or
+   API export). Standard UI exports require a reachable ComfyUI server so
+   Ephemera can read node definitions from `/object_info`.
+2. Review where Ephemera maps the prompt, dimensions/count, seed, and image
+   output. If all four places resolve unambiguously, they fold under "Ephemera
+   fills these four places"; ambiguous choices or missing requirements stay
+   open. Changes and skipped nodes appear under Import details.
+3. Pick a name and image model family (MOSS, MiniMax H3, Ideogram 4.6, or
+   General; pick Ideogram 4.6 for workflows expecting structured JSON
+   captions) and save.
+
+Ephemera strips the original prompt text, scales output to the requested size,
+converts supported image savers or previews into in-memory WebSocket output,
+drops unused outputs, and refuses graphs containing prohibited disk-writing
+nodes. You can rename, change family, replace the file, or delete any personal
+workflow. Deleting the active workflow falls back to the server default. If
+the server later removes a node class from its allowlist, an existing personal
+workflow stays listed as Missing requirements and cannot run.
+
+### Keeping a card and session lifetime
+
+Keep saves the card with the selected portrait, cancels any remaining
+portraits in the batch, and returns to the gallery. While art is generating
+and no portrait has arrived yet, the button reads Keep without portrait. If
+only the portrait upload fails, the card stays saved and you can retry the
+upload. More > Keep and edit saves the card and opens its sheet.
+
+Your description survives Discard and visits to Settings; reload, tab close,
+or Keep clears it. Brainstorm inputs, ideas, and feedback survive Discard but
+clear when you leave Create with AI, reload, or close the tab.
+
+Sending an image from [Atelier](https://github.com/SneakyShadyLurker/atelier-studio)
+creates and saves a Subject (default), Multiple Subjects, or Scenario card
+automatically, using the image as visual reference and portrait, its prompt as
+notes, and any optional direction you supplied. The clothing in the image
+informs only a general style of dress.
 
 ## A saved card's description
 
-- On the character sheet a description in the creator's layout reads as
-  titled prose without its tags: Background, Appearance, Personality and
-  Voice for a person, under each person's name when there are several, or
-  a Scenario's Roleplay, Setting, People and Tone. A part the card lacks
-  is not shown. Every section is edited in place and grows with its text.
-- **Sections** and **Text** switch between that view and the whole
-  description with its tags. Sections comes first; the choice lasts while
-  the sheet is open. Both edit the one description, which saves, reports
-  conflicts and counts toward its character limit as a whole. An edit in a
-  section leaves every character outside that section as it was.
-- Sections need a description that is nothing but those blocks: no text
-  around them, no block twice, unclosed, with attributes or inside another
-  part, and at most 20 people. Anything else, blocks folded in from an
-  older card format included, shows as Text alone.
-- Other markup in a section is plain text. Typing one of the layout's own
-  tags into a section shows the whole description as Text with the caret in
-  place and says so; nothing typed is lost. Once the blocks stand again the
-  choice returns, and Text stays until Sections is chosen.
-- While an AI Rework works or is under review the description shows as
-  Text with its changes marked. Sections return afterwards.
+When a saved card uses the structured creator blocks, its character sheet
+displays them as titled prose sections without XML tags: Background,
+Appearance, Personality, and Voice (grouped under each person's name for
+multi-subject cards), or Roleplay, Setting, People, and Tone for Scenarios.
+Missing sections are hidden, and each section grows as you edit it in place.
+
+Switch between Sections (default) and Text (the full raw description with
+tags) while the sheet is open. Both edit the same underlying description,
+share its character limit, and preserve surrounding text when editing one
+section. Sections view requires clean blocks with no stray text around them,
+no duplicate or nested tags, no tag attributes, and at most 20 people. Any
+other format (including cards with legacy folded blocks) opens in Text view
+only.
+
+If you type one of the layout's own tags inside a section, the editor switches
+to Text view at your cursor without losing what you typed. Once the tags are
+valid again, the Sections toggle returns. While AI Rework is running or under
+review, the description shows in Text view with inline diffs and returns to
+Sections afterwards.
 
 ## AI Rework
 
-- From a saved character's sheet, AI Rework in the header opens a popover on
-  tablet and desktop or a bottom drawer on phones. Phones also offer AI Rework
-  under More actions. The owner writes what should change, picks a model
-  (the saved one by default), its reasoning effort and the persona `{{user}}`
-  is. Reasoning offers the model's supported levels and starts at Model
-  default; an unsupported choice falls back to the nearest lower level the
-  model offers, or to that default when it offers nothing lower. The choice
-  stays in tab memory until leaving the sheet, a reload or `pagehide`.
-  On phones, Chat and AI Rework share a labelled toolbar below the title,
-  leaving room for the character's name and More actions above.
-- The model receives the card's fields as the sheet shows them (name,
-  description, first message, alternate greetings, creator notes, tags
-  and the Character's Note), the embedded lorebook, the
-  persona and, under "Include portrait", the stored portrait. The switch is
-  on for a model whose catalog entry says it reads images, off and disabled
-  for one that reads text only, and off but available when the catalog does
-  not say. A model with no known context window, or a card too large for
-  it, is refused before the model is called, and the composer reopens
-  saying why.
-- Unless the request limits it, such as "change only the age" or "keep
-  her vague", the model also goes through the whole card: it
-  fixes inconsistencies, deepens flat or generic characters into
-  believable people without adding secrets, goals or named people the
-  card lacks, adds what the card's layout lacks and moves misplaced
-  material. Foreign words and phrases in what a character says, or is
-  told to say, become the card's language, the origin carried by the
-  accent, mispronunciations and grammar mistakes its way of speaking
-  spells out. The rule is about how speech is written, never about the
-  story: which languages a character speaks there, and who understands
-  them, stay facts, and a direction to write lines in another language
-  keeps that and asks for the lines in the card's language. Proper names, written text nobody says and a phrase a
-  lorebook keyword matches stay word for word. Spelled
-  accents, impediments and non-native grammar are never corrected as
-  errors. On a subject card, a side character named only in the
-  description, and not by the request, becomes a
-  short unnamed line; what the card already establishes stays. A scenario card ends up with no fixed characters: each named
-  one becomes the faction or kind of people they stand for, in general
-  terms, their name, profile and personal hooks dropped, a lorebook entry
-  about them rewritten about that group, and a franchise's canon figures
-  and the people its <Setting> already holds stay as one line each. A
-  converted scenario card is also trimmed to its frame: location tours,
-  daily life, role lists, plot hooks, narrator instructions and style
-  samples leave its description. A card already in its layout keeps what
-  it holds beyond the layout's defaults, such as secrets, deadlines, an
-  outfit or a longer opening, unless the request asks to trim it. Rework uses the creator's terse notation and preserves established facts,
-  subject to the Scenario cuts above. For a card outside the creator's
-  layouts, it replaces the description in full. Blocks folded in from an
-  older card format (`<scenario>`, `<personality>`, `<example_dialogue>`,
-  `<instructions>`) convert into the layout and leave the description:
-  the starting situation becomes each subject's current circumstances in
-  `<backgroundstory>`, the relationship with `{{user}}` included, or a
-  scenario card's `<Roleplay>`; example dialogue shapes the manner of
-  speech and its sample phrases, the exchanges themselves dropped; model
-  directives such as format, length or staying in character are dropped,
-  since the prompt preset carries them, and the summary says so. The
-  first message takes the creator's opening shape for its layout, and
-  alternate greetings keep their form. What a longer first message set up
-  moves into each subject's current circumstances in `<backgroundstory>`,
-  the relationship with `{{user}}` included, but for the place and time
-  and where the subjects are and how, or on a scenario card into where
-  `{{user}}` starts in `<Roleplay>`. On a subject
-  card the place and time play begins in stay in the opening alone: the
-  description loses any it holds. A set outfit or list of garments in a
-  character's lasting text (description, the
-  Character's Note and lorebook entries) becomes the general style or
-  habit of dress it shows, a phrase a lorebook keyword matches kept word
-  for word as a habit within it, while what someone
-  wears in an opening's scene stays; an attached portrait's clothing never
-  enters the card. A single subject
-  is called `{{char}}` in the card's text, everyone else by name. Speech
-  it writes sounds like the character talking, not prose.
-- Proposals appear inline beside the passages they change as the model writes,
-  with a reason and Reject or Restore. Long removals and unchanged passages
-  fold. Reject keeps the original text. A rejected insertion folds away.
-  Reduced motion makes tint changes instant while keeping the fold fade.
-  Changed lorebook entries appear above their summary, and new entries are
-  accepted or rejected whole. The review bar counts accepted and rejected
-  changes. Next starts at the first change, Previous at the last. Unmatched
-  changes are listed separately, open by default if none could be placed. Stop
-  keeps partial results for review. Discard drops them and Apply saves the
-  accepted changes.
-- While the model works and under review the fields are read-only, and
-  Chat, Duplicate, Delete, the portrait picker, New art, Open lorebook, the linked
-  lorebooks' links and Add alternate wait; Export stays available. Every change starts accepted.
-  The header says Card unchanged in place of Saved until the review ends;
-  an unfinished save or save failure still shows its own status.
-- Apply writes only the accepted changes through the sheet's normal save.
-  Undo stays on offer until Done, another rework or leaving the sheet; it
-  restores the fields Apply wrote, except any the owner typed in since,
-  which it names.
-- The request survives Discard and closing the composer while the sheet is
-  shown; Apply, leaving the sheet, a reload or closing the tab clears it.
+Open AI Rework from a saved character's sheet header (a popover on tablet and
+desktop, a bottom drawer or More actions item on phones). Describe what you
+want changed, pick a model (defaults to your saved reply model), select a
+reasoning effort, and pick the `{{user}}` persona. Unsupported reasoning
+levels step down to the nearest lower supported level (or the model default).
+Choices last until you leave the sheet, reload, or close the tab.
+
+### What the model sees and rewrites
+
+The model receives the card's current sheet fields (name, description, first
+message, alternate greetings, creator notes, tags, and Character's Note), the
+embedded lorebook, the chosen persona, and optionally the stored portrait
+(Include portrait defaults on for vision-capable models, disabled for
+text-only models, and off but toggleable when vision support is unknown). If
+the model's context window is unknown or the card does not fit, Rework refuses
+before calling the model and explains why.
+
+Unless your request narrows the scope (such as "change only the age" or "keep
+her vague"), Rework improves the whole card:
+
+- Fixes inconsistencies and deepens generic descriptions without inventing
+  unrequested secrets, goals, or named side characters.
+- Converts foreign spoken phrases into the card's language (preserving
+  accents, impediments, non-native grammar, proper names, unread written text,
+  and lorebook keyword phrases, as well as which languages a character speaks
+  in story terms).
+- On Subject cards, shortens non-subject side characters who are named only in
+  the description (unless your request names or protects them) into brief
+  unnamed mentions, and converts Scenario cards so they have no fixed named
+  characters (rewriting fixed NPCs into general factions or roles while
+  keeping canon figures and existing `<Setting>` one-liners).
+- Converts cards outside the creator format (including legacy SillyTavern
+  folded blocks `<scenario>`, `<personality>`, `<example_dialogue>`,
+  `<instructions>`) into the structured layout: starting setup moves to
+  `<backgroundstory>` or `<Roleplay>`, example dialogue shapes `<vocabulary>`
+  and is removed, and redundant model directives are dropped because prompt
+  presets handle them.
+- Moves long opening exposition into `<backgroundstory>` or `<Roleplay>` while
+  keeping the starting time and place in the opening alone, converts fixed
+  outfits in lasting fields into general dress habits (keeping opening-scene
+  outfits and lorebook keyword phrases), and never copies clothing from the
+  portrait.
+- Uses `{{char}}` for a single subject and names for everyone else. Cards
+  already in the structured layout keep extra elements (like secrets,
+  deadlines, or longer openings) unless you ask to trim them.
+
+### Reviewing and applying changes
+
+Edits stream inline beside each field with a reason and Reject or Restore
+buttons. Every suggestion starts accepted, and long removals or unchanged
+passages collapse automatically. Changed lorebook entries appear above their
+summary, new entries are accepted or rejected whole, and unmatched edits
+appear in a separate list (open by default if none could be placed).
+
+The review bar counts accepted and rejected edits and provides Previous and
+Next navigation, Discard, and Apply. Stop keeps partial suggestions for
+review. While running or under review, sheet fields are read-only and editing
+actions wait (Export remains available), and the header shows Card unchanged
+instead of Saved until the review finishes.
+
+Apply writes only accepted edits through normal autosave. Undo stays available
+until you click Done, start another rework, or leave the sheet, restoring
+applied fields except any you manually edited since. Your rework prompt
+survives Discard and closing the composer, and clears on Apply, leaving the
+sheet, reload, or tab close.
 
 ## AI Rework for the whole collection
 
-- The Characters gallery offers **AI Rework** once the collection holds at least one
-  character: in the header after Create with AI on tablet and desktop,
-  beside Filter and order on phones. It opens its own screen, which says
-  there is nothing to rework when the collection is empty. The owner
-  writes one request ("Write every height in centimetres"), picks a model
-  and its reasoning as the sheet's composer offers them, and starts the
-  run with "Rework N characters".
-- Without a search or tag filter in the gallery the run reads every
-  character. With one, the screen offers All and Shown, Shown chosen, each
-  with its count. The run lists its characters in name order; where names
-  repeat, each row adds its creator.
-- Each character gets a model call of its own, three at a time, on the
-  card as it is stored at that moment, without a persona or the portrait.
-  This call asks for only the edits the request names: each one as small
-  as it can be, carried through every place in the card and its lorebook
-  it makes wrong, and nothing else, the card keeping its layout. Where the
-  request does not apply to a card, it asks for no change and a summary
-  that says so.
-- Each row shows its status as answers arrive, out of order or not, without
-  moving: Waiting, Reading, the number of changes, No changes suggested,
-  or why it failed (too long for the model, deleted, provider busy, cut
-  off and the like). A failure on one card leaves the others running. If the app's sign-in
-  expires, the queue pauses and resumes after sign-in. A filter shows
-  All, Changed, Unchanged and Failed with their counts, and moves to
-  Changed once the run ends with a changed card, unless the owner already chose a filter or
-  opened a row. Results arriving never move focus or the scroll position.
-- A row with something to show opens to the model's summary, Reject all
-  changes (Restore all changes once rejected) and each changed field as
-  the sheet's review shows it, Reject and Restore included; changes that
-  could not be matched wait behind "N changes won't apply". Every change
-  starts accepted, and opening rows is optional. The bar under the list
-  counts the changes to apply and the rejected ones, and offers Discard
-  and Apply.
-- Stop ends the calls under way and keeps what each card received;
-  "Rework remaining N" reads the unread cards and sends the stopped, cut
-  and failed ones again with the same request, replacing what they held.
-  A card that cannot succeed as it is (deleted, too long for the model,
-  no change matched) is left out. If neither the catalog nor Settings supplies a context window, every model
-  call is refused. The screen links to that model's window field.
-- Apply first checks every card as selected. When a selection would leave a
-  field empty or too long, nothing is saved: the first such card opens,
-  naming the field. Otherwise Apply saves each card's accepted changes in
-  turn, "Saving K of M", and the bar then says how many changes it saved
-  in how many characters. A card edited elsewhere after the run read it
-  is skipped and left as it is ("Edited since, skipped"); a card that
-  could not be reached offers Try again. Undo restores each saved card,
-  except one edited since Apply, which it leaves and names. Done returns
-  to the gallery.
-- The request and review live in this tab. Discard and Edit request keep the
-  request. Apply clears it. Leaving during a run or review asks first, leaving
-  during a save waits for it, and leaving drops the run. A reload or closing
-  the tab drops the run.
+Once you have at least one character, open AI Rework from the Characters
+gallery header (or beside Filter and order on phones).
+
+1. Write one instruction (for example, "Write every height in centimetres"),
+   pick a model and reasoning effort, and choose whether to target All
+   characters or only the Shown filtered subset. Characters are listed
+   alphabetically, with creator names shown for duplicates.
+2. Ephemera runs one focused model call per character, up to three at a time,
+   using each card's stored state (no persona or portrait). Unlike single-card
+   rework, collection rework makes only the minimal edits your instruction
+   asks for (plus any consistency updates those edits require) while keeping
+   each card's existing format. Cards where the request does not apply return
+   no changes.
+3. Rows update in place as results arrive (Waiting, Reading, change count, No
+   changes suggested, or failure reason) without moving focus or scroll
+   position. A single card failure does not stop other cards, except provider
+   busy, sign-out, or quota errors, which pause dispatching new calls while
+   active calls finish (separate from an expired app sign-in, which pauses the
+   queue and resumes automatically after renewal). Filter tabs (All, Changed,
+   Unchanged, Failed) switch to Changed when finished only if at least one
+   card changed and you have not already picked a filter or opened a row. Open
+   any row to inspect diffs, reject individual edits, or use Reject all
+   changes / Restore all changes.
+4. Stop cancels in-flight calls and keeps finished results. Rework remaining
+   retries unread, stopped, cut-off, or failed cards, skipping deleted,
+   oversized, unmatchable, content-refused, invalid-card, invalid-request, and
+   unknown-context-window cards. Those terminal exclusions stay out of Rework
+   remaining for the rest of the run and need a new run after fixing the card
+   or model setting. Before saving, Apply validates all selected edits;
+   if any would leave a field empty or over limit, nothing is saved and that
+   card opens. Valid edits save one by one, skipping any card modified
+   elsewhere since it was read and offering Try again for network errors. Undo
+   reverts all saved cards from that Apply run (skipping any edited after
+   Apply), and Done returns to the gallery.
+
+All collection rework state lives in tab memory. Discard and Edit request keep
+your prompt; Apply clears it. Leaving during a run or review asks for
+confirmation, leaving during save waits for saves to finish, and reload or tab
+close drops the run.
 
 ## New art for a saved character
 
-- A saved character's sheet offers **New art** under its portrait. It opens
-  a studio, a dialog on tablet and desktop and a drawer on phones, that
-  paints four portraits as Create with AI does, from the card as the sheet
-  shows it. Nothing paints until New art is pressed, and until a candidate
-  arrives the frame shows the current portrait, when there is one. The form
-  starts with the direction, room for a sentence or two; Kind, Match current
-  portrait, Composition and Look follow, and Options folds Workflow, Prompt
-  model and Reasoning under a line naming the current ones. Without a ComfyUI
-  address the studio says portraits are off and links to Settings.
-- Kind sets the framing: a Subject portrait, a Group photo or a Scenario
-  still, preset from the card's Subject, Multiple Subjects or Scenario tag
-  and Subject without one. Subject offers Regular (one frame, the default)
-  or Diptych (front and rear) in a session-only Composition choice. Subject
-  and Group photo offer the same Look as Create with AI, session-only and
-  reset by Scenario still.
-  A card in the format Create with AI writes gives
-  the same art source as there. Any other card gives its bounded
-  description and its opening's Location line, or the opening's first
-  sentences when it has none.
-- With a stored portrait, **Match current portrait** shows it to the model
-  that writes the image prompt, which takes the people's looks from it and
-  the rest from the card. The switch follows the model as "Include
-  portrait" does in AI Rework. The prompt model starts as the image prompt
-  model from Settings, else the saved one; it, its effort, the workflow
-  and a direction work as under New art in Create with AI.
-- Candidates show as they finish, as in Create with AI. From the first one,
-  **Use as portrait** replaces the stored portrait with the chosen one
-  through the portrait upload and ends the rest of the run; the studio
-  closes and the sheet shows it. A failed upload stays in the studio with
-  Retry save. New art stays beside it for another batch. Close stops a paint
-  in flight and keeps the candidates until the sheet is left.
+Click New art under the portrait on any saved character's sheet to open the
+art studio (a dialog on tablet and desktop, a drawer on phones). Nothing
+generates until you press New art, and the frame shows the current portrait
+until new candidates arrive.
+
+Enter an optional direction, then choose Kind (Subject portrait, Group photo,
+or Scenario still, preselected from the card's kind tag), Match current
+portrait (sends the stored portrait to the prompt writer for visual
+consistency, following the same vision-model rules as AI Rework), Composition
+(Regular or Diptych for Subject), and Look (same options as Create with AI,
+reset by Scenario still). Options folds Workflow, Prompt model (defaults to
+Settings' image prompt model, then saved reply model), and Reasoning.
+
+Cards using the structured creator blocks produce the same art source as
+Create with AI; other cards send up to 12,000 characters of description plus
+the opening `Location:` line (or first sentences of the opening).
+
+As soon as the first candidate finishes, Use as portrait uploads it to replace
+the character's portrait, cancels the rest of the batch, and closes the
+studio. A failed upload keeps candidates in place with Retry save. Closing the
+studio stops active generation while keeping finished candidates until you
+leave the sheet.
