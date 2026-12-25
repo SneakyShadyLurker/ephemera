@@ -1,10 +1,11 @@
 import * as THREE from "three/webgpu";
+import areolaUrl from "../assets/areola.avif";
 import bodyUrl from "../assets/body.avif";
 import clothUrl from "../assets/cloth.avif";
 import detailUrl from "../assets/detail.avif";
 import faceUrl from "../assets/face.avif";
 import faceAgeUrl from "../assets/face-age.avif";
-import faceDetailUrl from "../assets/face-detail.avif";
+import intimateUrl from "../assets/intimate.avif";
 import irisUrl from "../assets/iris.avif";
 import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
@@ -19,6 +20,8 @@ const {
   abs,
   atan,
   attribute,
+  cos,
+  cross,
   dot,
   exp,
   float,
@@ -35,6 +38,7 @@ const {
   storage,
   texture,
   transformNormalToView,
+  uv: uvNode,
   varying,
   vec2,
   vec3,
@@ -58,6 +62,16 @@ export interface Look extends Relief {
   stubble: Uniform<number>;
   /** 0 shaved, 0.55 trimmed, 1 natural pubic hair density. */
   pubicDensity: Uniform<number>;
+  /** Melanin shift for nipples/areolae relative to phenotype baseline (-1 pale pink to +1 deep brown). */
+  nipplePigment: Uniform<number>;
+  /** Vascular rose warmth shift for nipples/areolae (-0.5 brown/earthy to +1 rosy/pink). */
+  nippleRose: Uniform<number>;
+  /** Prominence of Montgomery's tubercles (0.15 to 1.0). */
+  montgomery: Uniform<number>;
+  /** Intimate pelvic skin hyperpigmentation shift relative to phenotype baseline (-0.6 to +0.9). */
+  pelvisPigment: Uniform<number>;
+  /** Per-person rotation angle (radians) for areola macro textures. */
+  nippleAngle: Uniform<number>;
   /** Stable per-person offset so freckles, moles, veins and mottling are unique to each person. */
   seed: Uniform<THREE.Vector3>;
 }
@@ -68,24 +82,36 @@ export interface Scans {
   tint: THREE.Texture;
   cloth: THREE.Texture;
   socks: THREE.Texture;
+  /** 2-panel side-by-side atlas: left [0..0.5] facial physiology, right [0.5..1] facial detail normal+cavity. */
   face: THREE.Texture;
-  faceDetail: THREE.Texture;
   faceAge: THREE.Texture;
   body: THREE.Texture;
+  /** 2-panel side-by-side atlas: left [0..0.5] areola normal+cavity, right [0.5..1] melanin/vascular/Montgomery. */
+  areola: THREE.Texture;
+  intimate: THREE.Texture;
   iris: THREE.Texture;
 }
 
 export async function loadScans(signal: AbortSignal): Promise<Scans> {
   const loader = new THREE.TextureLoader();
-  const load = async (url: string, wrapS: THREE.Wrapping, wrapT: THREE.Wrapping = wrapS) => {
+  const load = async (
+    url: string,
+    wrapS: THREE.Wrapping,
+    wrapT: THREE.Wrapping = wrapS,
+    mipmaps = true,
+  ) => {
     const map = await loader.loadAsync(url);
     map.wrapS = wrapS;
     map.wrapT = wrapT;
-    map.anisotropy = 8;
+    map.anisotropy = mipmaps ? 8 : 1;
+    if (!mipmaps) {
+      map.generateMipmaps = false;
+      map.minFilter = THREE.LinearFilter;
+    }
     map.colorSpace = THREE.NoColorSpace;
     return map;
   };
-  const [detail, pores, tint, cloth, socks, face, faceDetail, faceAge, body, iris] =
+  const [detail, pores, tint, cloth, socks, face, faceAge, body, areola, intimate, iris] =
     await Promise.all([
       load(detailUrl, THREE.RepeatWrapping),
       load(poresUrl, THREE.RepeatWrapping),
@@ -93,9 +119,12 @@ export async function loadScans(signal: AbortSignal): Promise<Scans> {
       load(clothUrl, THREE.RepeatWrapping),
       load(socksUrl, THREE.RepeatWrapping),
       load(faceUrl, THREE.ClampToEdgeWrapping),
-      load(faceDetailUrl, THREE.ClampToEdgeWrapping),
       load(faceAgeUrl, THREE.ClampToEdgeWrapping),
-      load(bodyUrl, THREE.RepeatWrapping, THREE.ClampToEdgeWrapping),
+      // Disable mipmaps on cylindrical body.avif so the +/-PI atan2 wrap on the back midline has zero mip seam.
+      load(bodyUrl, THREE.RepeatWrapping, THREE.ClampToEdgeWrapping, false),
+      // Disable mipmaps on the 2-panel areola atlas so neutral (0.5) and zero (0) panel borders never cross-bleed.
+      load(areolaUrl, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, false),
+      load(intimateUrl, THREE.RepeatWrapping),
       load(irisUrl, THREE.ClampToEdgeWrapping),
     ]);
   signal.throwIfAborted();
@@ -106,14 +135,27 @@ export async function loadScans(signal: AbortSignal): Promise<Scans> {
     !cloth ||
     !socks ||
     !face ||
-    !faceDetail ||
     !faceAge ||
     !body ||
+    !areola ||
+    !intimate ||
     !iris
   ) {
     throw new Error("A skin scan is missing");
   }
-  return { detail, pores, tint, cloth, socks, face, faceDetail, faceAge, body, iris };
+  return {
+    detail,
+    pores,
+    tint,
+    cloth,
+    socks,
+    face,
+    faceAge,
+    body,
+    areola,
+    intimate,
+    iris,
+  };
 }
 
 /** WGSL-safe square (avoids pow on negative bases per WGSL §17.5.46). */
@@ -208,18 +250,18 @@ export function skinMaterial(
   const { planes, blend, slope } = triplanarHelpers(flat, r);
   const bareMask = look.clothed.oneMinus().toVar();
 
-  // Canonical cylindrical head projection matching face.avif / face-detail.avif / face-age.avif.
+  // Canonical cylindrical head projection matching 2-panel face.avif (left: physiology, right: detail) + face-age.avif.
   const headTheta = atan(r.x, r.z.sub(0.03));
   const faceUv = vec2(headTheta.div(4.0).add(0.5), r.y.sub(1.37).div(0.34)).clamp(0, 1);
   const faceMask = smoothstep(1.375, 1.41, r.y)
     .mul(smoothstep(1.98, 1.72, abs(headTheta)))
     .mul(smoothstep(0.5, 0.2, rest.w))
     .toVar();
-  const facePhys = texture(scans.face, faceUv);
+  const facePhys = texture(scans.face, vec2(faceUv.x.mul(0.496).add(0.002), faceUv.y));
   const faceMel = facePhys.x.sub(0.5).mul(faceMask).toVar();
   const faceBlood = facePhys.y.sub(0.5).mul(faceMask).toVar();
   const faceSebum = facePhys.z.sub(0.5).mul(faceMask).toVar();
-  const faceFeat = texture(scans.faceDetail, faceUv);
+  const faceFeat = texture(scans.face, vec2(faceUv.x.mul(0.496).add(0.502), faceUv.y));
   const faceAge = texture(scans.faceAge, faceUv);
 
   // Canonical cylindrical torso & pelvis physiology map (body.avif, seamless wrap across back midline).
@@ -303,7 +345,7 @@ export function skinMaterial(
     .clamp(0.08, 0.94)
     .toVar();
 
-  // Bare anatomical occlusion deepening in intergluteal fold, inframammary crease and female pudendal cleft.
+  // Bare anatomical occlusion deepening in intergluteal fold, perianal cleft and inframammary crease.
   const trunk = smoothstep(0.55, 0.45, rest.w);
   const cleftOcc = exp(sq(r.x.div(0.015)).negate())
     .mul(smoothstep(0.735, 0.77, r.y))
@@ -311,20 +353,51 @@ export function skinMaterial(
     .mul(smoothstep(-0.015, -0.055, r.z))
     .mul(trunk)
     .mul(bareMask);
-  const vulvaMask = smoothstep(0.008, 0.026, r.z)
-    .mul(smoothstep(0.112, 0.09, r.z))
-    .mul(smoothstep(0.81, 0.79, r.y))
+  // Subtle anatomical perianal rosette tucked inside the recessed lower intergluteal cleft (both sexes).
+  // Reuses the already-bound radial areola normal/cavity panel so skinMaterial stays within the 16-texture WebGPU limit.
+  const paDx = r.x;
+  const paDy = r.y.sub(0.784);
+  const paDz = r.z.add(0.044);
+  const paRad = sqrt(
+    sq(paDx)
+      .add(sq(paDy))
+      .add(sq(paDz.mul(0.55))),
+  );
+  const paZone = smoothstep(0.013, 0.003, paRad)
+    .mul(smoothstep(-0.015, -0.032, r.z))
     .mul(trunk)
-    .mul(look.female)
     .mul(bareMask)
     .toVar();
-  const pudendalCleft = exp(sq(r.x.div(0.0068)).negate())
+  const paUv = vec2(paDx.div(0.028).add(0.5), paDy.div(0.028).add(0.5)).clamp(0.01, 0.99);
+  const paTex = texture(scans.areola, vec2(paUv.x.mul(0.492).add(0.004), paUv.y));
+  const paCore = exp(sq(paRad.div(0.0045)).negate()).mul(paZone);
+
+  const spread01 = look.vulvaOuter.y.sub(0.55).div(0.9).clamp(0, 1);
+  const cleftLen = look.vulvaOuter.w;
+  const vZLo = float(0.01).sub(cleftLen.sub(1).mul(0.008));
+  const vZHi = float(0.118).add(cleftLen.sub(1).mul(0.012));
+  const upperPart = smoothstep(0.062, 0.108, r.z).mul(max(float(0), look.vulvaOuter.y.sub(0.98)));
+  const vulvaMask = smoothstep(vZLo, vZLo.add(0.018), r.z)
+    .mul(smoothstep(vZHi, vZHi.sub(0.019), r.z))
+    .mul(smoothstep(0.814, 0.79, r.y))
+    .mul(trunk)
+    .mul(look.femalePelvis)
+    .mul(bareMask)
+    .toVar();
+  const cleftShadeW = float(0.0046).add(spread01.mul(0.0062)).add(upperPart.mul(0.0028));
+  const pudendalCleft = exp(sq(r.x.div(cleftShadeW)).negate())
     .mul(vulvaMask)
     .toVar();
-  const labiaShade = exp(sq(r.x.div(0.022)).negate()).mul(vulvaMask);
+  const cleftMucosa = pudendalCleft.mul(float(0.35).add(spread01.mul(0.65)));
+  const labiaShade = exp(sq(r.x.div(float(0.021).add(spread01.mul(0.006)))).negate()).mul(
+    vulvaMask,
+  );
+  const isLeftBreast = r.x.greaterThanEqual(0);
+  const nipX = isLeftBreast.select(look.nipples.x, look.nipples.z);
+  const nipY = isLeftBreast.select(look.nipples.y, look.nipples.w);
   const inframammary = smoothstep(0.001, 0.012, traits.z)
     .mul(smoothstep(0.026, 0.006, traits.z))
-    .mul(smoothstep(look.nipple.y.sub(0.025), look.nipple.y.sub(0.068), r.y))
+    .mul(smoothstep(nipY.sub(0.024), nipY.sub(0.068), r.y))
     .mul(smoothstep(0.05, 0.1, r.z))
     .mul(trunk)
     .mul(look.bust)
@@ -332,8 +405,9 @@ export function skinMaterial(
 
   const openness = traits.w
     .mul(cleftOcc.mul(0.52).oneMinus())
-    .mul(pudendalCleft.mul(0.58).oneMinus())
-    .mul(inframammary.mul(0.32).oneMinus())
+    .mul(paCore.mul(0.62).oneMinus())
+    .mul(pudendalCleft.mul(0.62).oneMinus())
+    .mul(inframammary.mul(look.breastFold.mul(0.28).clamp(0.18, 0.44)).oneMinus())
     .clamp(0.02, 1)
     .toVar();
 
@@ -380,28 +454,46 @@ export function skinMaterial(
     .mul(paint.w)
     .mul(0.16);
 
-  // Bare-chest areola & nipple pigmentation for BOTH female breasts and male pectorals.
+  // Photorealistic macro areola & peri-areolar maps (areola.avif + areola-tint.avif)
+  // sampled in per-person rotated bilateral breast-apex coordinates with exact tangent-space lighting.
   const bareChest = look.clothed.mul(look.topped).oneMinus();
-  const nipDx = abs(r.x).sub(look.nipple.x);
-  const nipDy = r.y.sub(look.nipple.y);
-  const nipJit = mx_noise_float(r.mul(120)).mul(0.0016);
-  const arRx = look.areolaRadius.max(0.009);
-  const arRy = arRx.mul(0.92);
-  const nipDist = sqrt(sq(nipDx.div(arRx)).add(sq(nipDy.div(arRy))))
-    .add(nipJit.mul(52))
-    .toVar();
-  const nipFront = smoothstep(0.08, 0.12, r.z).mul(trunk);
-  const areola = smoothstep(1.18, 0.52, nipDist).mul(nipFront).mul(bareChest).toVar();
-  const papilla = smoothstep(mix(float(0.34), float(0.28), look.bust), float(0.11), nipDist)
+  const nipDx = abs(r.x).sub(nipX);
+  const nipDy = r.y.sub(nipY);
+  const arRx = look.areolaRadius.mul(look.areolaContract).max(0.0085);
+  const arRy = arRx.mul(0.94);
+  const arSpan = arRx.mul(3.1); // full UV [0..1] spans 3.1 * areolaRadius (radius 1.55 * R)
+  const arSpanY = arRy.mul(3.1);
+  const nxNorm = nipDx.div(arSpan);
+  const nyNorm = nipDy.div(arSpanY);
+  const arCos = cos(look.nippleAngle);
+  const arSin = sin(look.nippleAngle);
+  const rotU = nxNorm.mul(arCos).sub(nyNorm.mul(arSin));
+  const rotV = nxNorm.mul(arSin).add(nyNorm.mul(arCos));
+  const areolaUv = vec2(rotU.add(0.5), rotV.add(0.5)).clamp(0.01, 0.99);
+  const nipFront = smoothstep(0.075, 0.12, r.z).mul(trunk);
+  const insideArBox = smoothstep(0.49, 0.44, max(abs(rotU), abs(rotV)))
     .mul(nipFront)
     .mul(bareChest)
     .toVar();
-  const areolaPebble = mx_noise_float(r.mul(440)).mul(areola);
-  const radialAngle = atan(nipDy, nipDx);
-  const areolaRadial = sin(radialAngle.mul(18).add(mx_noise_float(r.mul(180)).mul(2.5)))
-    .mul(0.5)
-    .mul(areola)
-    .mul(papilla.oneMinus());
+  const arNormTex = texture(scans.areola, vec2(areolaUv.x.mul(0.492).add(0.004), areolaUv.y));
+  const arTintTex = texture(scans.areola, vec2(areolaUv.x.mul(0.492).add(0.504), areolaUv.y));
+
+  const areola = arTintTex.x.mul(insideArBox).toVar();
+  const areolaVasc = arTintTex.y.mul(insideArBox).toVar();
+  const montMask = arTintTex.z.mul(insideArBox).mul(look.montgomery).toVar();
+  const arCav = arNormTex.z.sub(0.5).mul(insideArBox);
+  // Subtle physiological chest/neck vasocongestion flush during semi/aroused states.
+  const arousalFlush = look.arousal
+    .mul(
+      max(
+        smoothstep(1.16, 1.38, r.y)
+          .mul(smoothstep(1.5, 1.38, r.y))
+          .mul(smoothstep(0.04, 0.11, r.z))
+          .mul(trunk),
+        faceMask.mul(0.55),
+      ),
+    )
+    .mul(0.14);
 
   // Anatomical joint & crease pigmentation (knees, elbows).
   const kneeJoint = exp(sq(r.y.sub(0.475).div(0.036)).negate())
@@ -415,14 +507,16 @@ export function skinMaterial(
   ).mul(smoothstep(0.02, -0.02, r.z));
   const jointPigment = max(kneeJoint, elbowJoint);
 
-  // Two-pigment physical melanin & haemoglobin model enhanced by canonical face + body physiology maps.
+  // Two-pigment physical melanin & haemoglobin model calibrated per skin tone & phenotype.
   const lipMelShift = lips.mul(mix(float(-0.22), float(0.18), smoothstep(0.15, 0.85, look.tone)));
-  const areolaMel = areola
-    .mul(mix(float(0.34), float(0.84), look.tone))
-    .add(papilla.mul(mix(float(0.14), float(0.24), look.tone)));
-  const pelvicMel = labiaShade
-    .mul(mix(float(0.14), float(0.44), look.tone))
-    .add(pudendalCleft.mul(mix(float(0.18), float(0.36), look.tone)));
+  const areolaMelBase = mix(float(0.28), float(0.95), look.tone)
+    .add(look.nipplePigment.mul(mix(float(0.32), float(0.5), look.tone)))
+    .max(0.14);
+  const areolaMel = areola.mul(areolaMelBase);
+  const pelvicMelBase = mix(float(0.16), float(0.56), look.tone)
+    .add(look.pelvisPigment.mul(0.26))
+    .max(0.05);
+  const pelvicMel = max(labiaShade, paZone.mul(0.92)).mul(pelvicMelBase);
 
   const melanin = look.tone
     .pow(1.35)
@@ -445,6 +539,11 @@ export function skinMaterial(
     .max(0.03)
     .toVar();
 
+  const areolaBloodGain = mix(float(0.44), float(0.14), look.tone)
+    .add(look.nippleRose.mul(mix(float(0.28), float(0.1), look.tone)))
+    .add(look.arousal.mul(mix(float(0.26), float(0.12), look.tone)))
+    .max(0.04);
+
   const blood = float(0.39)
     .add(slow.mul(0.09))
     .add(patch.mul(0.07))
@@ -453,9 +552,11 @@ export function skinMaterial(
     .add(faceBlood.mul(mix(1.35, 0.85, look.tone)))
     .add(bodyBlood.mul(mix(1.1, 0.65, look.tone)))
     .add(lips.mul(mix(0.3, 0.08, look.tone)))
-    .add(areola.mul(mix(0.42, 0.14, look.tone)))
-    .add(pudendalCleft.mul(mix(0.55, 0.2, look.tone)))
-    .add(labiaShade.mul(mix(0.18, 0.08, look.tone)))
+    .add(areolaVasc.mul(areolaBloodGain))
+    .add(arousalFlush)
+    .add(cleftMucosa.mul(mix(0.48, 0.18, look.tone)))
+    .add(labiaShade.mul(mix(0.16, 0.07, look.tone)))
+    .add(paZone.mul(mix(0.16, 0.07, look.tone)))
     .add(paint.z.mul(0.14))
     .max(0.04)
     .toVar();
@@ -491,13 +592,15 @@ export function skinMaterial(
     .mul(smoothstep(1.5, 1.52, r.y));
 
   // Subtle feathered pubic skin root grounding directly beneath Marschner pubic strands (only when bare & unshaven).
-  const pubTop = mix(float(0.862), float(0.848), look.female).sub(sq(side.div(0.065)).mul(0.01));
-  const pubBot = mix(float(0.786), float(0.77), look.female);
+  const pubTop = mix(float(0.862), float(0.848), look.femalePelvis).sub(
+    sq(side.div(0.065)).mul(0.01),
+  );
+  const pubBot = mix(float(0.786), float(0.77), look.femalePelvis);
   const pubHalf = mix(float(0.022), float(0.056), smoothstep(pubBot, pubTop.sub(0.01), r.y));
   const pubClear = mix(
     smoothstep(0.017, 0.026, sqrt(sq(side).add(sq(r.y.sub(0.802))))),
     pudendalCleft.mul(0.95).oneMinus(),
-    look.female,
+    look.femalePelvis,
   );
   const pubArea = smoothstep(pubHalf.add(0.02), pubHalf.sub(0.022), side)
     .mul(smoothstep(pubBot.sub(0.008), pubBot.add(0.016), r.y))
@@ -521,7 +624,14 @@ export function skinMaterial(
     .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, openness)))
     .mul(mix(vec3(1), photo, mix(0.76, 0.52, frontFace)))
     .mul(mix(vec3(1), vec3(0.84, 0.93, 1.0), veins.mul(thin).mul(mix(0.28, 0.42, look.age))))
-    .mul(cavity.sub(0.5).mul(0.46).add(1))
+    .mul(
+      cavity
+        .sub(0.5)
+        .mul(0.46)
+        .add(arCav.mul(0.62))
+        .add(paTex.z.sub(0.5).mul(paZone).mul(0.55))
+        .add(1),
+    )
     .mul(mix(vec3(1), vec3(0.78, 0.8, 0.84), subDermalShadow))
     .mul(clothShadow.mul(-0.18).add(1));
   const haired = mix(bare, look.hair.mul(0.82).add(bare.mul(0.08)), covered.clamp()).toVar();
@@ -580,21 +690,64 @@ export function skinMaterial(
     .mul(worn.seam.mul(-0.2).add(1));
   const colour = mix(skin, cloth, cover).toVar();
 
-  // Normal perturbation: real photographic pores + facial anatomy + age wrinkles + areola detail + knit/rib fabric.
+  // Normal perturbation: real photographic pores + facial anatomy + age wrinkles + high-res
+  // tangent-space areola/Montgomery relief + cold goosebumps + radial perianal pleats + knit fabric.
   const stubbleBump = vec3(
     stubbleDots.mul(mx_noise_float(r.mul(1600))),
     stubbleDots.mul(mx_noise_float(r.mul(1600).add(9.1))),
     float(0),
   ).mul(0.45);
-  const areolaBump = vec3(
-    areolaPebble.add(areolaRadial.mul(0.45)),
-    areolaPebble.negate().add(areolaRadial.mul(0.35)),
+
+  // Exact tangent-space reconstruction for areola.avif (R=+dH/du, G=-dH/dv after flipY=true upload).
+  const sideSign = r.x.greaterThanEqual(0).select(float(1), float(-1));
+  const rawTanU = vec3(sideSign, float(0), float(0));
+  const arTanU = normalize(rawTanU.sub(n0.mul(dot(rawTanU, n0))).add(vec3(1e-6, 0, 0)));
+  const rawTanV = vec3(0, 1, 0);
+  const arTanV = normalize(rawTanV.sub(n0.mul(dot(rawTanV, n0))).add(vec3(0, 1e-6, 0)));
+  const arGu = arNormTex.x.sub(0.5).mul(2);
+  const arGv = float(0.5).sub(arNormTex.y).mul(2);
+  // Inverse-rotate map gradient from rotated UV space back to chest (nipDx, nipDy) axes.
+  const arDx = arGu.mul(arCos).add(arGv.mul(arSin));
+  const arDy = arGv.mul(arCos).sub(arGu.mul(arSin));
+  const areolaIntensity = insideArBox.mul(
+    float(0.62).add(look.montgomery.mul(0.55)).add(look.cold.mul(0.58)).add(look.arousal.mul(0.25)),
+  );
+  const areolaBump = arTanU.mul(arDx).add(arTanV.mul(arDy)).mul(areolaIntensity).mul(1.18);
+
+  // Radial perianal micro-pleating normal perturbation inside posterior cleft.
+  // paUv maps (+x -> +u, +y -> +v = -iy after flipY upload), so negate G along +y.
+  const paTanX = normalize(
+    vec3(1, 0, 0)
+      .sub(n0.mul(n0.x))
+      .add(vec3(1e-6, 0, 0)),
+  );
+  const paTanY = normalize(
+    vec3(0, 1, 0)
+      .sub(n0.mul(n0.y))
+      .add(vec3(0, 1e-6, 0)),
+  );
+  const paBump = paTanX
+    .mul(paTex.x.sub(0.5).mul(2))
+    .add(paTanY.mul(float(0.5).sub(paTex.y).mul(2)))
+    .mul(paZone)
+    .mul(0.78);
+
+  // Subtle cold thermoregulatory goosebumps (cutis anserina) on exposed arms, chest & thighs.
+  const gooseZone = bareMask.mul(faceMask.oneMinus()).mul(lips.oneMinus()).mul(look.cold);
+  const gooseW = mx_worley_noise_vec2(r.mul(360)).x;
+  const gooseBump = vec3(
+    mx_noise_float(r.mul(420)).mul(smoothstep(0.32, 0.08, gooseW)),
+    mx_noise_float(r.mul(420).add(7.3)).mul(smoothstep(0.32, 0.08, gooseW)),
     float(0),
-  ).mul(0.35);
+  ).mul(gooseZone.mul(0.28));
+
   const skinBump = micro
     .mul(mix(1, 0.76, lips))
+    .mul(insideArBox.mul(0.45).oneMinus())
     .mul(look.age.mul(0.22).add(0.95))
     .add(areolaBump)
+    .add(paBump)
+    .add(gooseBump)
     .add(stubbleBump)
     .mul(0.55);
   const jerseySlope = mix(
@@ -618,8 +771,9 @@ export function skinMaterial(
     .add(look.tone.mul(0.065))
     .sub(oily)
     .sub(lips.mul(mix(0.055, 0.095, look.female)))
-    .add(areola.mul(0.065))
-    .sub(pudendalCleft.mul(0.09))
+    .add(areola.mul(0.048))
+    .sub(montMask.mul(0.095))
+    .sub(cleftMucosa.mul(0.09))
     .add(jointPigment.mul(0.06));
   const clothRough = mix(float(0.86), float(0.92), worn.socks).sub(worn.seam.mul(0.08));
   const roughness = mix(skinRough, clothRough, cover)
@@ -640,8 +794,9 @@ export function skinMaterial(
   const skinCoat = float(0.065)
     .add(faceSebum.max(0).mul(0.16))
     .add(bodySebum.max(0).mul(0.06))
+    .add(montMask.mul(0.08))
     .add(lipCoat)
-    .add(pudendalCleft.mul(0.1))
+    .add(cleftMucosa.mul(0.1))
     .mul(look.tone.mul(0.35).oneMinus());
   set.clearcoatNode = smoothstep(0.1, 0.5, openness)
     .mul(mix(mix(skinCoat, float(0.55), nail), 0, cover))
@@ -665,14 +820,14 @@ export function skinMaterial(
 }
 
 /**
- * Shared physical skin & SSSSS material for sculpted attached meshes (bare 5-toe feet and
- * male external pelvic anatomy), using identical optical melanin/blood/micro-detail response
- * so junctions blend invisibly with the main subdivided body.
+ * Shared physical skin & SSSSS material for sculpted attached meshes (bare 5-toe feet,
+ * bilateral high-poly 3D nipples, and male/female external pelvic anatomy), using identical
+ * optical melanin/blood/micro-detail response so junctions blend invisibly with the body.
  */
 export function attachedSkinMaterial(
   look: Look,
   scans: Scans,
-  kind: "foot" | "pelvis",
+  kind: "foot" | "pelvis" | "nipple",
 ): THREE.Material {
   const material = new THREE.MeshPhysicalNodeMaterial();
   const rest = varying(attribute("rest", "vec4"), "vAttachRest");
@@ -703,48 +858,176 @@ export function attachedSkinMaterial(
     .mul(mix(vec3(1), blend(wide, (v) => v.xyz).mul(2), 0.55));
 
   const isPelvis = kind === "pelvis";
-  const glans = isPelvis ? anat.x : float(0);
-  const pig = isPelvis ? anat.y : float(0);
-  const rugae = isPelvis ? anat.z : float(0);
-  const sole = isPelvis ? float(0) : smoothstep(-0.2, -0.75, n0.y);
+  const isNipple = kind === "nipple";
+  const anat2 =
+    isPelvis || isNipple ? varying(attribute("anat2", "vec4"), "vAttachAnat2") : vec4(0, 0, 0, 0);
 
-  const melanin = look.tone
-    .pow(1.35)
-    .mul(2.75)
-    .add(0.11)
-    .mul(slow.mul(0.06).add(patch.mul(0.035)).add(1))
-    .add(pig.mul(mix(float(0.24), float(0.62), look.tone)))
-    .add(glans.mul(mix(float(-0.08), float(0.14), look.tone)))
-    .mul(sole.mul(mix(0.42, 0.62, look.tone)).oneMinus())
-    .max(0.03)
-    .toVar();
+  // Branch-specific anatomical signals (compiled statically per material kind).
+  let melanin: N;
+  let blood: N;
+  let extraCavity: N = float(0);
+  let extraBump: N = vec3(0);
+  let veinTint: N = float(0);
+  let mucosa: N = float(0);
+  let arousalFlush: N = float(0);
+  let glansLike: N = float(0);
+  let rugaeAmt: N = float(0);
+  let darkMul: N = float(0);
+  let nail: N = float(0);
+  let colour: N;
 
-  const blood = float(0.39)
-    .add(slow.mul(0.09))
-    .add(patch.mul(0.07))
-    .add(flake.mul(0.05))
-    .add(isPelvis ? float(0.08) : float(0.15))
-    .add(glans.mul(mix(float(0.56), float(0.22), look.tone)))
-    .add(pig.mul(mix(float(0.16), float(0.06), look.tone)))
-    .add(sole.mul(0.14))
-    .max(0.04)
-    .toVar();
+  if (isNipple) {
+    // High-poly 3D nipple papilla sampling 2-panel areola.avif directly in local apex UV.
+    const arUv = anat.xy.clamp(0.01, 0.99);
+    const papF = anat.z;
+    const arNorm = texture(scans.areola, vec2(arUv.x.mul(0.492).add(0.004), arUv.y));
+    const arTint = texture(scans.areola, vec2(arUv.x.mul(0.492).add(0.504), arUv.y));
+    const crinkle = anat2.y;
+    const erect = anat2.w;
+
+    const areolaMelBase = mix(float(0.28), float(0.95), look.tone)
+      .add(look.nipplePigment.mul(mix(float(0.32), float(0.5), look.tone)))
+      .max(0.14);
+    const papExtra = papF.mul(mix(float(0.14), float(0.32), look.tone));
+    const melMask = max(arTint.x, papF.mul(0.96)).mul(1.06);
+    melanin = look.tone
+      .pow(1.35)
+      .mul(2.75)
+      .add(0.11)
+      .mul(slow.mul(0.05).add(patch.mul(0.03)).add(1))
+      .add(melMask.mul(areolaMelBase))
+      .add(papExtra)
+      .max(0.03)
+      .toVar();
+
+    const areolaBloodGain = mix(float(0.48), float(0.16), look.tone)
+      .add(look.nippleRose.mul(mix(float(0.32), float(0.12), look.tone)))
+      .add(look.arousal.mul(mix(float(0.32), float(0.14), look.tone)))
+      .max(0.06);
+    const vascMask = max(arTint.y, papF.mul(0.92));
+    blood = float(0.39)
+      .add(slow.mul(0.08))
+      .add(patch.mul(0.06))
+      .add(flake.mul(0.04))
+      .add(vascMask.mul(areolaBloodGain))
+      .max(0.04)
+      .toVar();
+
+    darkMul = melMask.mul(0.32);
+    extraCavity = arNorm.z.sub(0.5).mul(0.82);
+
+    // Exact UV-derived tangent frame preserving per-side mirror handedness, rotation, and flipY green sign.
+    const tang = varying(attribute("tangent", "vec4"), "vAttachTangent");
+    const tanU = normalize(tang.xyz.sub(n0.mul(dot(tang.xyz, n0))).add(vec3(1e-6, 0, 0)));
+    const hand = tang.w.greaterThanEqual(0).select(float(1), float(-1));
+    const tanV = normalize(
+      cross(n0, tanU)
+        .mul(hand)
+        .add(vec3(0, 1e-6, 0)),
+    );
+    const papRipple = mx_noise_float(r.mul(620)).mul(crinkle).mul(0.32);
+    extraBump = tanU
+      .mul(arNorm.x.sub(0.5).mul(2).add(papRipple))
+      .add(tanV.mul(float(0.5).sub(arNorm.y).mul(2).sub(papRipple)))
+      .mul(float(0.95).add(crinkle.mul(0.55)))
+      .mul(1.25);
+    mucosa = papF.mul(float(0.14).add(look.arousal.mul(0.18)));
+    glansLike = papF.mul(float(0.18).add(erect.mul(0.12)));
+  } else if (isPelvis) {
+    // High-poly sculpted male & female external pelvic anatomy sampling seamless intimate.avif.
+    glansLike = anat.x;
+    const pig = anat.y;
+    rugaeAmt = anat.z;
+    veinTint = anat2.x;
+    mucosa = anat2.y;
+    arousalFlush = anat2.z;
+    const scarLine = anat2.w;
+
+    const intTex = texture(scans.intimate, uvNode());
+    extraCavity = intTex.z
+      .sub(0.5)
+      .mul(mix(float(0.55), float(0.14), mucosa).add(rugaeAmt.mul(0.45)));
+
+    // Exact UV-derived tangent frame preserving tube orientation, handedness, and flipY green sign (+dH/dv = 1 - 2G).
+    const tang = varying(attribute("tangent", "vec4"), "vAttachTangent");
+    const tanU = normalize(tang.xyz.sub(n0.mul(dot(tang.xyz, n0))).add(vec3(1e-6, 0, 0)));
+    const hand = tang.w.greaterThanEqual(0).select(float(1), float(-1));
+    const tanV = normalize(
+      cross(n0, tanU)
+        .mul(hand)
+        .add(vec3(0, 1e-6, 0)),
+    );
+    extraBump = tanU
+      .mul(intTex.x.sub(0.5).mul(2))
+      .add(tanV.mul(float(0.5).sub(intTex.y).mul(2)))
+      .mul(float(0.52).add(rugaeAmt.mul(0.92)).mul(mucosa.mul(0.68).oneMinus()));
+
+    // Phenotype-calibrated melanin & vascular mucosa model across all skin tones.
+    const pigGain = mix(float(0.22), float(0.72), look.tone)
+      .add(look.pelvisPigment.mul(mix(float(0.25), float(0.42), look.tone)))
+      .max(0.06);
+    melanin = look.tone
+      .pow(1.35)
+      .mul(2.75)
+      .add(0.11)
+      .mul(slow.mul(0.06).add(patch.mul(0.035)).add(1))
+      .add(pig.mul(pigGain))
+      .add(glansLike.mul(mix(float(-0.14), float(0.12), look.tone)))
+      .add(scarLine.mul(mix(float(-0.08), float(0.14), look.tone)))
+      .max(0.03)
+      .toVar();
+
+    blood = float(0.39)
+      .add(slow.mul(0.09))
+      .add(patch.mul(0.07))
+      .add(flake.mul(0.05))
+      .add(0.08)
+      .add(glansLike.mul(mix(float(0.58), float(0.24), look.tone)))
+      .add(
+        arousalFlush
+          .mul(glansLike.mul(0.65).add(0.35))
+          .mul(mix(float(0.42), float(0.18), look.tone)),
+      )
+      .add(pig.mul(mix(float(0.16), float(0.06), look.tone)))
+      .max(0.04)
+      .toVar();
+
+    darkMul = pig.mul(0.28).add(glansLike.mul(0.18));
+  } else {
+    // High-poly bare 5-toe feet & toenails.
+    const sole = smoothstep(-0.2, -0.75, n0.y);
+    melanin = look.tone
+      .pow(1.35)
+      .mul(2.75)
+      .add(0.11)
+      .mul(slow.mul(0.06).add(patch.mul(0.035)).add(1))
+      .mul(sole.mul(mix(0.42, 0.62, look.tone)).oneMinus())
+      .max(0.03)
+      .toVar();
+    blood = float(0.39)
+      .add(slow.mul(0.09))
+      .add(patch.mul(0.07))
+      .add(flake.mul(0.05))
+      .add(0.15)
+      .add(sole.mul(0.14))
+      .max(0.04)
+      .toVar();
+  }
 
   const human = skinColour(melanin, blood);
   const grey = human.dot(vec3(0.3, 0.55, 0.15));
-  const nonHuman = look.tint
-    .mul(grey.mul(1.9))
-    .mul(pig.mul(0.22).oneMinus())
-    .mul(glans.mul(0.14).oneMinus());
+  const nonHuman = look.tint.mul(grey.mul(1.9)).mul(darkMul.oneMinus().clamp(0.45, 1));
   const bare = mix(human, nonHuman, look.tinted)
     .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, openness)))
-    .mul(mix(vec3(1), photo, 0.72))
-    .mul(cavity.sub(0.5).mul(0.44).add(1));
+    .mul(mix(vec3(1), photo, isNipple ? 0.45 : 0.7))
+    .mul(
+      mix(vec3(1), vec3(0.68, 0.78, 0.95), veinTint.mul(mix(float(0.48), float(0.2), look.tone))),
+    )
+    .mul(cavity.sub(0.5).mul(0.44).add(extraCavity).add(1));
 
   // Toenails & cuticle folds (kind === "foot").
-  let nail: N = float(0);
-  let colour: N = bare;
-  if (!isPelvis) {
+  colour = bare;
+  if (!isPelvis && !isNipple) {
     const curve = sq(anat.x);
     const nailEdge = max(abs(anat.x), abs(anat.y.add(curve.mul(anat.y.sign()).mul(0.24)))).toVar();
     const nailMask = smoothstep(0.5, 0.85, anat.z);
@@ -761,18 +1044,11 @@ export function attachedSkinMaterial(
     colour = mix(bare.mul(folded), nailTone, nail).toVar();
   }
 
-  // Fine rugae micro-fold perturbation on scrotal skin; smooth satin relief on glans & nails.
-  const rugaeSlope = isPelvis
-    ? vec3(
-        mx_noise_float(r.mul(vec3(110, 320, 110))),
-        sin(r.y.mul(520).add(mx_noise_float(r.mul(140)).mul(3.0))).mul(0.65),
-        mx_noise_float(r.mul(vec3(110, 320, 110)).add(5.3)),
-      ).mul(rugae.mul(0.42))
-    : vec3(0);
   const bump = micro
-    .mul(mix(float(1), float(0.45), glans))
+    .mul(mix(float(1), float(0.35), max(glansLike, mucosa)))
+    .mul(isNipple ? float(0.45) : float(1))
     .mul(look.age.mul(0.22).add(0.95))
-    .add(rugaeSlope)
+    .add(extraBump)
     .mul(0.55)
     .mul(nail.mul(0.92).oneMinus());
   const normal = transformNormalToView(normalize(n0.sub(bump.sub(n0.mul(dot(n0, bump))))));
@@ -782,26 +1058,37 @@ export function attachedSkinMaterial(
     .add(look.tone.mul(0.065))
     .sub(slow.mul(0.032))
     .add(poreRough)
-    .sub(glans.mul(0.13))
-    .add(rugae.mul(0.06));
-  const roughness = skinRough.mul(mix(1, 0.36, nail)).clamp(0.18, 0.96);
+    .sub(mucosa.mul(float(0.16).add(arousalFlush.mul(0.09))))
+    .sub(glansLike.mul(0.06))
+    .add(rugaeAmt.mul(0.055));
+  const roughness = skinRough.mul(mix(1, 0.36, nail)).clamp(0.16, 0.96);
 
   const set = material as unknown as Record<string, N | number>;
   set.colorNode = vec4(colour, 1);
   set.normalNode = normal;
   set.roughnessNode = roughness;
   set.specularIntensityNode = smoothstep(0.05, 0.5, openness).mul(
-    float(0.5).sub(look.tone.mul(0.15)),
+    float(0.48).sub(look.tone.mul(0.14)).add(mucosa.mul(arousalFlush).mul(0.14)),
   );
   set.metalnessNode = float(0);
-  const skinCoat = float(0.065).add(glans.mul(0.14)).mul(look.tone.mul(0.35).oneMinus());
-  set.clearcoatNode = smoothstep(0.1, 0.5, openness).mul(mix(skinCoat, float(0.55), nail));
-  set.clearcoatRoughnessNode = mix(mix(float(0.3), float(0.2), glans), float(0.14), nail);
+  // Natural satin gloss on glans (mucosa ~0.25-0.6) vs glistening moisture inside aroused vulvar vestibule (mucosa > 0.75).
+  const wetness = mucosa.mul(
+    float(0.1).add(arousalFlush.mul(smoothstep(0.35, 0.95, mucosa)).mul(0.34)),
+  );
+  const skinCoat = float(0.06)
+    .add(wetness)
+    .mul(mix(look.tone.mul(0.35).oneMinus(), float(0.85), mucosa.mul(0.7)));
+  set.clearcoatNode = smoothstep(0.08, 0.48, openness).mul(mix(skinCoat, float(0.55), nail));
+  set.clearcoatRoughnessNode = mix(
+    mix(float(0.32), float(0.18), mucosa.mul(float(0.4).add(arousalFlush.mul(0.5)))),
+    float(0.14),
+    nail,
+  );
   set.clearcoatNormalNode = normal;
   set.sheenNode = vec3(0.045)
     .mul(look.tone.mul(0.35).oneMinus())
     .mul(nail.oneMinus())
-    .mul(glans.mul(0.6).oneMinus())
+    .mul(mucosa.mul(0.75).oneMinus())
     .mul(smoothstep(0.08, 0.45, openness));
   set.sheenRoughnessNode = float(0.64);
 

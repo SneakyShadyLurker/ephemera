@@ -434,6 +434,649 @@ describe("the looks", () => {
     expect(from(drawn({ genitals: "placeholder genitals" }), "grooming")).toBe("estimate");
   });
 
+  it("reads intimate nipple, areola, male and female anatomy variations across phenotypes", () => {
+    const puffyFair = drawn({
+      ethnicity: "Swedish",
+      skin: "very fair skin",
+      breasts: "EU 75C, puffy pale pink nipples, wide areolas",
+      genitals: "shaved, neatly tucked innie",
+    });
+    expect(puffyFair.intimate.nipples.shape).toBe("puffy");
+    expect(puffyFair.intimate.nipples.areolaScale).toBeGreaterThan(1.2);
+    expect(puffyFair.intimate.nipples.pigmentShift).toBeLessThan(-0.5);
+    expect(puffyFair.intimate.nipples.roseShift).toBeGreaterThan(0.5);
+    expect(puffyFair.intimate.vulva.minora).toBe("tucked");
+
+    const deepOutie = drawn({
+      ethnicity: "Nigerian",
+      skin: "deep brown skin",
+      breasts: "EU 75D, large dark brown areolas, prominent nipples",
+      genitals: "prominent outie labia, plump mound, prominent clit",
+    });
+    expect(deepOutie.intimate.nipples.shape).toBe("prominent");
+    expect(deepOutie.intimate.nipples.pigmentShift).toBeGreaterThan(0.5);
+    expect(deepOutie.intimate.vulva.minora).toBe("prominent");
+    expect(deepOutie.intimate.vulva.majoraFullness).toBeGreaterThan(1.2);
+    expect(deepOutie.intimate.vulva.clitorisScale).toBeGreaterThan(1.2);
+
+    const inverted = drawn({ breasts: "EU 75C, inverted dusty rose nipples" });
+    expect(inverted.intimate.nipples.shape).toBe("inverted");
+    expect(inverted.intimate.nipples.pigmentShift).toBeCloseTo(0.08, 2);
+    expect(inverted.intimate.nipples.roseShift).toBeCloseTo(0.45, 2);
+    const plainRose = drawn({ breasts: "EU 75C, rose nipples" });
+    expect(plainRose.intimate.nipples.pigmentShift).toBeCloseTo(-0.35, 2);
+    expect(plainRose.intimate.nipples.roseShift).toBeCloseTo(0.65, 2);
+
+    const flatSmall = drawn({ breasts: "EU 75B, small areolas, flat nipples" });
+    expect(flatSmall.intimate.nipples.shape).toBe("flat");
+    expect(flatSmall.intimate.nipples.areolaScale).toBeLessThan(0.85);
+    expect(drawn({ breasts: "EU 75C, classic pink nipples" }).intimate.nipples.shape).toBe(
+      "classic",
+    );
+
+    const uncut = drawn({ genitals: "uncut, 7.5 inches, curved up, grower" }, "male");
+    expect(uncut.intimate.penis.foreskin).toBe("intact");
+    expect(uncut.intimate.penis.erectLength).toBeCloseTo(19.05, 1);
+    expect(uncut.intimate.penis.flaccidLength).toBeLessThan(uncut.intimate.penis.erectLength * 0.6);
+    expect(uncut.intimate.penis.curveUp).toBeGreaterThan(0.5);
+
+    const cut = drawn(
+      {
+        genitals:
+          "circumcised, 8.5 inches, thick girthy, flared mushroom head, heavy low-hanging balls, shower",
+      },
+      "male",
+    );
+    expect(cut.intimate.penis.foreskin).toBe("circumcised");
+    expect(cut.intimate.penis.erectLength).toBeCloseTo(21.59, 1);
+    expect(cut.intimate.penis.erectGirth).toBeGreaterThan(13.8);
+    expect(cut.intimate.penis.glansFlare).toBeGreaterThan(1.2);
+    expect(cut.intimate.penis.scrotumHang).toBeGreaterThan(1.2);
+    expect(cut.intimate.penis.flaccidLength).toBeGreaterThan(cut.intimate.penis.erectLength * 0.6);
+
+    // Negation & explicit removal handling for circumcision, nipple shapes and labia minora.
+    expect(drawn({ genitals: "not circumcised" }, "male").intimate.penis.foreskin).toBe("intact");
+    expect(drawn({ genitals: "not uncut" }, "male").intimate.penis.foreskin).toBe("circumcised");
+    expect(
+      drawn({ genitals: "circumcised, foreskin removed" }, "male").intimate.penis.foreskin,
+    ).toBe("circumcised");
+    expect(drawn({ genitals: "short foreskin" }, "male").intimate.penis.foreskin).toBe("partial");
+    expect(drawn({ breasts: "not inverted nipples" }).intimate.nipples.shape).not.toBe("inverted");
+    const baseNip = drawn({});
+    const notPromNip = drawn({ breasts: "not prominent nipples" });
+    expect(notPromNip.intimate.nipples.shape).not.toBe("prominent");
+    expect(notPromNip.intimate.nipples.papillaScale).toBeCloseTo(
+      baseNip.intimate.nipples.papillaScale,
+      4,
+    );
+    expect(drawn({ genitals: "no visible inner lips" }).intimate.vulva.minora).not.toBe(
+      "prominent",
+    );
+    expect(drawn({ genitals: "not small labia" }).intimate.vulva.minora).not.toBe("tucked");
+    const baseVulva = drawn({ genitals: "vulva" }).intimate.vulva;
+    expect(
+      drawn({ genitals: "vulva, not a large clitoris" }).intimate.vulva.clitorisScale,
+    ).toBeCloseTo(baseVulva.clitorisScale, 4);
+    expect(drawn({ breasts: "nipples (inverted)" }).intimate.nipples.shape).toBe("inverted");
+
+    // Clause-local length/girth & independent flaccid/erect retention (including parenthesized/mixed forms).
+    for (const phrase of [
+      "8 inches long, 5 inches girth",
+      "5 inches thick 8 inches long",
+      "8 inches long (girth: 5 inches)",
+      "8 inches long girth: 5 inches",
+      "5 inches of girth, 8 inches long",
+      "8 inches erect girth: 5 inches",
+      "5 inches (girth), 8 inches (long)",
+    ]) {
+      const m = drawn({ genitals: phrase }, "male");
+      expect(m.intimate.penis.erectLength).toBeCloseTo(20.32, 1);
+      expect(m.intimate.penis.erectGirth).toBeCloseTo(12.7, 1);
+    }
+    const baseMale = drawn({}, "male");
+    const girthOnly = drawn({ genitals: "5 inches thick" }, "male");
+    expect(girthOnly.intimate.penis.erectGirth).toBeCloseTo(12.7, 1);
+    expect(girthOnly.intimate.penis.erectLength).toBeCloseTo(
+      baseMale.intimate.penis.erectLength,
+      2,
+    );
+    expect(drawn({ genitals: "girth 5 inches" }, "male").intimate.penis.erectGirth).toBeCloseTo(
+      12.7,
+      1,
+    );
+
+    for (const phrase of [
+      "9 cm soft, 19 cm erect",
+      "19 cm erect, 9 cm soft",
+      "flaccid 9 cm erect 19 cm",
+      "19 cm erect (soft: 9 cm)",
+      "9 cm soft (erect: 19 cm)",
+      "9 cm (soft), 19 cm (erect)",
+      "19 cm (erect), 9 cm (soft)",
+    ]) {
+      const s = drawn({ genitals: phrase }, "male");
+      expect(s.intimate.penis.flaccidLength).toBeCloseTo(9, 1);
+      expect(s.intimate.penis.erectLength).toBeCloseTo(19, 1);
+    }
+    const softOnly = drawn({ genitals: "10 cm flaccid" }, "male");
+    expect(softOnly.intimate.penis.flaccidLength).toBeCloseTo(10, 1);
+    expect(softOnly.intimate.penis.erectLength).toBeGreaterThan(12);
+
+    // Explicit anatomy resolution independent of body-proportion gender, respecting negated organs.
+    const otherMale = drawn({ genitals: "uncut penis, 7 inches" }, "other");
+    expect(otherMale.male).toBe(0.5);
+    expect(otherMale.intimate.anatomy).toBe("male");
+    expect(otherMale.intimate.penis.foreskin).toBe("intact");
+    expect(otherMale.intimate.penis.erectLength).toBeCloseTo(17.78, 1);
+    expect(drawn({ genitals: "erect clit, prominent outie" }, "male").intimate.anatomy).toBe(
+      "female",
+    );
+    expect(drawn({ genitals: "no penis" }, "female").intimate.anatomy).toBe("female");
+    expect(drawn({ genitals: "penis, no vagina" }, "female").intimate.anatomy).toBe("male");
+    expect(drawn({ genitals: "vulva, no penis" }, "male").intimate.anatomy).toBe("female");
+    expect(drawn({ genitals: "no vagina, penis present" }, "female").intimate.anatomy).toBe("male");
+    expect(drawn({ genitals: "no penis, vulva present" }, "male").intimate.anatomy).toBe("female");
+
+    // Part-specific descriptors do not skew unrelated dimensions, body skin tone, or bust volume.
+    for (const phrase of [
+      "short foreskin",
+      "large balls",
+      "heavy balls",
+      "huge balls",
+      "thick pubic hair",
+      "penis, 6 cm long pubic hair",
+    ]) {
+      const p = drawn({ genitals: phrase }, "male").intimate.penis;
+      expect(p.erectLength).toBeCloseTo(baseMale.intimate.penis.erectLength, 2);
+      expect(p.erectGirth).toBeCloseTo(baseMale.intimate.penis.erectGirth, 2);
+    }
+    const longPenisOnly = drawn({ genitals: "long penis" }, "male").intimate.penis;
+    expect(
+      drawn({ genitals: "long penis but small balls" }, "male").intimate.penis.erectLength,
+    ).toBeCloseTo(longPenisOnly.erectLength, 2);
+    const paleDarkNips = drawn({ skin: "pale skin, dark brown nipples" });
+    expect(paleDarkNips.skin.tone).toBeLessThan(0.2);
+    expect(paleDarkNips.intimate.nipples.pigmentShift).toBeGreaterThan(0.7);
+    const paleParenNips = drawn({ skin: "pale skin, nipples (dark brown)" });
+    expect(paleParenNips.skin.tone).toBeLessThan(0.2);
+    expect(paleParenNips.intimate.nipples.pigmentShift).toBeGreaterThan(0.7);
+    const deepPinkNips = drawn({ skin: "deep brown skin (pink nipples)" });
+    expect(deepPinkNips.skin.tone).toBeGreaterThan(0.85);
+    expect(from(deepPinkNips, "skin")).toBe("card");
+    expect(deepPinkNips.intimate.nipples.roseShift).toBeGreaterThan(0.5);
+    const baseFemale = drawn({ height: "168cm", weight: "60kg" });
+    const smallBust = drawn({ height: "168cm", weight: "60kg", breasts: "small breasts" });
+    const largeBust = drawn({ height: "168cm", weight: "60kg", breasts: "large breasts" });
+    expect(
+      drawn({ height: "168cm", weight: "60kg", breasts: "small breasts, nipples (large)" }).breast,
+    ).toBe(smallBust.breast);
+    expect(
+      drawn({ height: "168cm", weight: "60kg", breasts: "small breasts bearing pink nipples" })
+        .breast,
+    ).toBe(smallBust.breast);
+    expect(
+      drawn({ height: "168cm", weight: "60kg", breasts: "large breasts (pink nipples)" }).breast,
+    ).toBe(largeBust.breast);
+    expect(
+      drawn({ height: "168cm", weight: "60kg", breasts: "large breasts / pink nipples" }).breast,
+    ).toBe(largeBust.breast);
+    expect(drawn({ height: "168cm", weight: "60kg", breasts: "large areolas" }).breast).toBe(
+      baseFemale.breast,
+    );
+    expect(drawn({ height: "168cm", weight: "60kg", breasts: "flat nipples" }).breast).toBe(
+      baseFemale.breast,
+    );
+
+    // Independent PRNG streams keep unrelated seeded traits stable across local edits.
+    const base75C = drawn({ breasts: "EU 75C" });
+    const edited75C = drawn({ breasts: "EU 75C, prominent nipples" });
+    expect(edited75C.intimate.vulva).toEqual(base75C.intimate.vulva);
+    expect(edited75C.intimate.penis).toEqual(base75C.intimate.penis);
+
+    // Lateral curve sign convention: +x is anatomical left, -x is anatomical right.
+    expect(drawn({ genitals: "curved left" }, "male").intimate.penis.curveSide).toBeGreaterThan(0);
+    expect(drawn({ genitals: "curved right" }, "male").intimate.penis.curveSide).toBeLessThan(0);
+  });
+
+  it("parses distinct breast shapes and vulva/labia shapes with variations, modifiers, and negation isolation", () => {
+    // All 11 distinct breast shape archetypes.
+    const breastCases: readonly (readonly [string, string])[] = [
+      ["EU 75C, round breasts", "round"],
+      ["EU 75C, teardrop breasts", "teardrop"],
+      ["EU 75D, bell-shaped breasts", "bell"],
+      ["EU 75B, athletic breasts", "athletic"],
+      ["EU 75C, east-west breasts", "eastWest"],
+      ["EU 75C, side-set breasts", "sideSet"],
+      ["EU 75C, close-set breasts", "closeSet"],
+      ["EU 75B, slender breasts", "slender"],
+      ["EU 75C, conical breasts", "conical"],
+      ["EU 75D, relaxed pendulous breasts", "relaxed"],
+      ["EU 75C, asymmetric breasts", "asymmetric"],
+    ];
+    for (const [text, expected] of breastCases) {
+      expect(drawn({ breasts: text }).intimate.breasts.shape).toBe(expected);
+    }
+
+    const roundB = drawn({ breasts: "EU 75C, round perky breasts" }).intimate.breasts;
+    const bellB = drawn({ breasts: "EU 75C, bell-shaped breasts" }).intimate.breasts;
+    const relaxedB = drawn({ breasts: "EU 75C, relaxed pendulous breasts" }).intimate.breasts;
+    const athleticB = drawn({ breasts: "EU 75C, athletic breasts" }).intimate.breasts;
+    const conicalB = drawn({ breasts: "EU 75C, conical breasts" }).intimate.breasts;
+    const eastWestB = drawn({ breasts: "EU 75C, east-west breasts" }).intimate.breasts;
+    const closeSetB = drawn({ breasts: "EU 75C, close-set breasts" }).intimate.breasts;
+    const sideSetB = drawn({ breasts: "EU 75C, side-set breasts" }).intimate.breasts;
+    const asymLeftB = drawn({ breasts: "EU 75C, asymmetric, left larger" }).intimate.breasts;
+    const asymRightB = drawn({ breasts: "EU 75C, asymmetric, right larger" }).intimate.breasts;
+
+    expect(roundB.upperFullness).toBeGreaterThan(bellB.upperFullness + 0.35);
+    expect(bellB.lowerFullness).toBeGreaterThan(athleticB.lowerFullness + 0.3);
+    expect(relaxedB.ptosis).toBeGreaterThan(roundB.ptosis + 0.5);
+    expect(conicalB.conicality).toBeGreaterThan(roundB.conicality + 0.45);
+    expect(conicalB.projection).toBeGreaterThan(athleticB.projection + 0.3);
+    expect(eastWestB.splay).toBeGreaterThan(closeSetB.splay + 0.6);
+    expect(sideSetB.spacing).toBeGreaterThan(closeSetB.spacing + 0.55);
+    expect(asymLeftB.asymmetry).toBeGreaterThan(0.14);
+    expect(asymRightB.asymmetry).toBeLessThan(-0.14);
+
+    // Negation exclusion & cross-trait isolation for breasts.
+    expect(drawn({ breasts: "not conical breasts" }).intimate.breasts.shape).not.toBe("conical");
+    expect(drawn({ breasts: "not saggy or pendulous" }).intimate.breasts.shape).not.toBe("relaxed");
+    const smallRef = drawn({ height: "168cm", weight: "60kg", breasts: "small breasts" });
+    expect(
+      drawn({ height: "168cm", weight: "60kg", breasts: "small breasts, full lower pole" }).breast,
+    ).toBe(smallRef.breast);
+    expect(
+      drawn({ height: "168cm", weight: "60kg", breasts: "small breasts, heavy hanging" }).breast,
+    ).toBe(smallRef.breast);
+    const flatChestPinkNip = drawn({ breasts: "flat chest bearing pink nipples" });
+    expect(flatChestPinkNip.intimate.nipples.shape).not.toBe("flat");
+    const baseBreast = drawn({ breasts: "EU 75C" }).intimate.breasts;
+    expect(drawn({ breasts: "EU 75C, inverted dark brown nipples" }).intimate.breasts).toEqual(
+      baseBreast,
+    );
+
+    // All 8 distinct vulva/labia shape archetypes.
+    const vulvaCases: readonly (readonly [string, string])[] = [
+      ["shaved, barbie closed slit innie", "closed"],
+      ["shaved, tulip vulva", "tulip"],
+      ["shaved, horseshoe labia", "horseshoe"],
+      ["shaved, curtain labia", "curtain"],
+      ["shaved, butterfly labia", "butterfly"],
+      ["shaved, asymmetric labia", "asymmetric"],
+      ["shaved, puffy vulva", "puffy"],
+      ["shaved, open vulva, parted outer lips", "open"],
+    ];
+    for (const [text, expected] of vulvaCases) {
+      expect(drawn({ genitals: text }).intimate.vulva.shape).toBe(expected);
+    }
+
+    const closedV = drawn({ genitals: "shaved, closed innie" }).intimate.vulva;
+    const tulipV = drawn({ genitals: "shaved, tulip vulva" }).intimate.vulva;
+    const horseshoeV = drawn({ genitals: "shaved, horseshoe labia" }).intimate.vulva;
+    const curtainV = drawn({ genitals: "shaved, curtain labia" }).intimate.vulva;
+    const butterflyV = drawn({ genitals: "shaved, butterfly labia" }).intimate.vulva;
+    const asymV = drawn({ genitals: "shaved, asymmetric labia, left lip longer" }).intimate.vulva;
+    const puffyV = drawn({ genitals: "shaved, puffy vulva" }).intimate.vulva;
+    const openV = drawn({ genitals: "shaved, open vulva" }).intimate.vulva;
+
+    expect(closedV.minora).toBe("tucked");
+    expect(closedV.majoraSpread).toBeLessThan(0.75);
+    expect(tulipV.minora).toBe("flush");
+    expect(tulipV.majoraFullness).toBeGreaterThan(1.05);
+    expect(horseshoeV.minoraPeak).toBeLessThan(curtainV.minoraPeak - 0.2);
+    expect(butterflyV.minoraFlare).toBeGreaterThan(curtainV.minoraFlare + 0.5);
+    expect(butterflyV.minoraRuffle).toBeGreaterThan(curtainV.minoraRuffle + 0.45);
+    expect(asymV.asymmetry).toBeGreaterThan(0.35);
+    expect(puffyV.monsFullness).toBeGreaterThan(openV.monsFullness + 0.4);
+    expect(puffyV.majoraFullness).toBeGreaterThan(openV.majoraFullness + 0.4);
+    expect(openV.majoraSpread).toBeGreaterThan(closedV.majoraSpread + 0.5);
+    expect(openV.hoodCoverage).toBeLessThan(closedV.hoodCoverage - 0.35);
+
+    // Secondary modifiers & negations on vulva shapes.
+    expect(drawn({ genitals: "not butterfly" }).intimate.vulva.shape).not.toBe("butterfly");
+    expect(drawn({ genitals: "not puffy" }).intimate.vulva.shape).not.toBe("puffy");
+    expect(drawn({ genitals: "outie, not curtain" }).intimate.vulva.shape).toBe("butterfly");
+    expect(
+      drawn({ genitals: "curtain labia, darker edges, exposed clit" }).intimate.vulva
+        .marginDarkening,
+    ).toBeGreaterThan(0.8);
+    expect(
+      drawn({ genitals: "curtain labia, darker edges, exposed clit" }).intimate.vulva.hoodCoverage,
+    ).toBeLessThan(0.42);
+    expect(
+      drawn({ genitals: "closed vulva, exposed clitoris" }).intimate.vulva.hoodCoverage,
+    ).toBeLessThan(0.42);
+    expect(
+      drawn({ genitals: "closed vulva, parted hood" }).intimate.vulva.majoraSpread,
+    ).toBeCloseTo(drawn({ genitals: "closed vulva" }).intimate.vulva.majoraSpread, 4);
+
+    // Directional left/right asymmetry holds even on other named shapes.
+    expect(
+      drawn({ genitals: "butterfly labia, left lip longer" }).intimate.vulva.asymmetry,
+    ).toBeGreaterThan(0.35);
+    expect(
+      drawn({ genitals: "butterfly labia, right lip longer" }).intimate.vulva.asymmetry,
+    ).toBeLessThan(-0.35);
+    expect(
+      drawn({ breasts: "round breasts, left larger" }).intimate.breasts.asymmetry,
+    ).toBeGreaterThan(0.14);
+    expect(
+      drawn({ breasts: "round breasts, right larger" }).intimate.breasts.asymmetry,
+    ).toBeLessThan(-0.14);
+
+    // Primary anatomy beats weak secondary hints & negated hints.
+    expect(drawn({ genitals: "penis, pubic mound" }, "other").intimate.anatomy).toBe("male");
+    expect(drawn({ genitals: "vulva, no foreskin" }, "male").intimate.anatomy).toBe("female");
+
+    // Approximate, hyphenated, and unpunctuated adjacent measurements.
+    const approx = drawn({ genitals: "penis, around 7 inches long" }, "male").intimate.penis;
+    expect(approx.erectLength).toBeCloseTo(17.78, 1);
+    expect(approx.erectGirth).toBeCloseTo(drawn({}, "male").intimate.penis.erectGirth, 2);
+    const noPunct = drawn({ genitals: "19 cm erect girth 12 cm" }, "male").intimate.penis;
+    expect(noPunct.erectLength).toBeCloseTo(19, 1);
+    expect(noPunct.erectGirth).toBeCloseTo(12, 1);
+    expect(drawn({ genitals: "7-inch penis" }, "male").intimate.penis.erectLength).toBeCloseTo(
+      17.78,
+      1,
+    );
+
+    // Coordinated adjectives, mixed nipple/areola phrases, parenthesized nipple sizes, and full round bust.
+    expect(
+      drawn({
+        height: "168cm",
+        weight: "60kg",
+        breasts: "small breasts with large and dark nipples",
+      }).breast,
+    ).toBe(smallRef.breast);
+    const coordNip = drawn({ breasts: "small breasts with large and dark nipples" }).intimate
+      .nipples;
+    expect(coordNip.papillaScale).toBeGreaterThan(1.2);
+    expect(coordNip.pigmentShift).toBeGreaterThan(0.45);
+    expect(
+      drawn({ breasts: "EU 75C, small nipples surrounded by large areolas" }).intimate.nipples
+        .areolaScale,
+    ).toBeGreaterThan(1.2);
+    expect(drawn({ breasts: "EU 75C, nipples (tiny)" }).intimate.nipples.papillaScale).toBeCloseTo(
+      drawn({ breasts: "EU 75C, tiny nipples" }).intimate.nipples.papillaScale,
+      4,
+    );
+    expect(drawn({ breasts: "EU 75C, nipples (large)" }).intimate.nipples.papillaScale).toBeCloseTo(
+      drawn({ breasts: "EU 75C, large nipples" }).intimate.nipples.papillaScale,
+      4,
+    );
+    expect(drawn({ breasts: "full round breasts" }).breast).toBe(
+      drawn({ breasts: "full breasts" }).breast,
+    );
+
+    // Negated penis & nipple descriptors and pubic-hair color isolation.
+    const baseMaleP = drawn({}, "male").intimate.penis;
+    const negMaleP = drawn({ genitals: "not large, not thick, not curved left" }, "male").intimate
+      .penis;
+    expect(negMaleP.erectLength).toBeCloseTo(baseMaleP.erectLength, 2);
+    expect(negMaleP.erectGirth).toBeCloseTo(baseMaleP.erectGirth, 2);
+    expect(negMaleP.curveSide).toBeCloseTo(baseMaleP.curveSide, 4);
+    expect(drawn({ breasts: "not dark brown nipples" }).intimate.nipples.pigmentShift).toBeCloseTo(
+      drawn({}).intimate.nipples.pigmentShift,
+      4,
+    );
+    const notInvOrPuffy = drawn({ breasts: "not inverted or puffy nipples" }).intimate.nipples
+      .shape;
+    expect(notInvOrPuffy).not.toBe("inverted");
+    expect(notInvOrPuffy).not.toBe("puffy");
+    expect(drawn({ genitals: "vulva, dark pubic hair" }).intimate.vulva.pigmentShift).toBeCloseTo(
+      drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift,
+      4,
+    );
+    expect(
+      drawn({ genitals: "penis, dark pubic hair" }, "male").intimate.penis.pigmentShift,
+    ).toBeCloseTo(drawn({ genitals: "penis" }, "male").intimate.penis.pigmentShift, 4);
+
+    // Round 2 parser regressions: compound negated organs, independent clauses around "and",
+    // parenthetical conjunctions, adjacent measurement orders, mixed nipple/areola parentheticals,
+    // mixed-category negations & compound colors, exhausted vulva shape fallback, and post-nominal hair color.
+    expect(drawn({ genitals: "penis, no labia minora" }, "other").intimate.anatomy).toBe("male");
+    expect(drawn({ genitals: "penis, no labia majora or minora" }, "other").intimate.anatomy).toBe(
+      "male",
+    );
+    expect(
+      drawn({ breasts: "round breasts, right larger and small nipples" }).intimate.breasts
+        .asymmetry,
+    ).toBeLessThan(-0.14);
+    expect(
+      drawn({ breasts: "round breasts, right larger and small nipples" }).intimate.nipples
+        .papillaScale,
+    ).toBeLessThan(0.85);
+    expect(
+      drawn({ genitals: "well endowed and neatly trimmed pubic hair" }, "male").intimate.penis
+        .erectLength,
+    ).toBeCloseTo(drawn({ genitals: "well endowed" }, "male").intimate.penis.erectLength, 2);
+    const parenConj = drawn({
+      height: "168cm",
+      weight: "60kg",
+      breasts: "small breasts with nipples (dark and large)",
+    });
+    expect(parenConj.breast).toBe(smallRef.breast);
+    expect(parenConj.intimate.nipples.pigmentShift).toBeGreaterThan(0.45);
+    expect(parenConj.intimate.nipples.papillaScale).toBeGreaterThan(1.2);
+    for (const measureText of [
+      "erect 19 cm girth 12 cm",
+      "19 cm erect length 12 cm girth",
+      "19 cm erect girth 12 cm",
+      "12 cm girth 19 cm erect",
+    ]) {
+      const m = drawn({ genitals: measureText }, "male").intimate.penis;
+      expect(m.erectLength).toBeCloseTo(19, 1);
+      expect(m.erectGirth).toBeCloseTo(12, 1);
+    }
+    const postSmallLargeAr = drawn({
+      breasts: "EU 75C, nipples (small) surrounded by large areolas",
+    }).intimate.nipples;
+    expect(postSmallLargeAr.areolaScale).toBeGreaterThan(1.2);
+    expect(postSmallLargeAr.papillaScale).toBeLessThan(0.85);
+    const postTinyOnLargeAr = drawn({
+      breasts: "EU 75C, nipples (tiny) on large areolas",
+    }).intimate.nipples;
+    expect(postTinyOnLargeAr.papillaScale).toBeLessThan(0.85);
+    expect(postTinyOnLargeAr.areolaScale).toBeGreaterThan(1.2);
+    const baseNip = drawn({}).intimate.nipples;
+    const notDarkOrPuffy = drawn({ breasts: "not dark or puffy nipples" }).intimate.nipples;
+    expect(notDarkOrPuffy.shape).not.toBe("puffy");
+    expect(notDarkOrPuffy.pigmentShift).toBeCloseTo(baseNip.pigmentShift, 4);
+    const neitherLargeNorDark = drawn({ breasts: "neither large nor dark nipples" }).intimate
+      .nipples;
+    expect(neitherLargeNorDark.papillaScale).toBeCloseTo(baseNip.papillaScale, 4);
+    expect(neitherLargeNorDark.pigmentShift).toBeCloseTo(baseNip.pigmentShift, 4);
+    expect(
+      drawn({ genitals: "penis, not dark brown" }, "male").intimate.penis.pigmentShift,
+    ).toBeCloseTo(baseMaleP.pigmentShift, 4);
+    expect(drawn({ genitals: "vulva, not dark brown" }).intimate.vulva.pigmentShift).toBeCloseTo(
+      drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift,
+      4,
+    );
+    const outieExcl = drawn({ genitals: "outie, not butterfly or curtain" }).intimate.vulva;
+    expect(outieExcl.shape).not.toBe("butterfly");
+    expect(outieExcl.shape).not.toBe("curtain");
+    expect(outieExcl.minora).toBe("prominent");
+    const longNotCurtain = drawn({ genitals: "long labia, not curtain" }).intimate.vulva;
+    expect(longNotCurtain.shape).not.toBe("curtain");
+    expect(longNotCurtain.minora).toBe("prominent");
+    expect(
+      drawn({ genitals: "vulva, pubic hair is dark over the mons" }).intimate.vulva.pigmentShift,
+    ).toBeCloseTo(drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift, 4);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is thick and dark over the mons" }).intimate.vulva
+        .pigmentShift,
+    ).toBeCloseTo(drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift, 4);
+
+    // Round 3 parser regressions: qualified second negated organs, stacked adjectives before "and",
+    // 3-value unpunctuated measurements, round/connector nipple-areola scoping, lopsided alias negation,
+    // short hair predicate isolation, and coordinated skin color preservation after hair predicates.
+    expect(
+      drawn({ genitals: "penis, no labia minora or visible labia majora" }, "other").intimate
+        .anatomy,
+    ).toBe("male");
+    expect(drawn({ genitals: "vulva, no penis or visible scrotum" }, "male").intimate.anatomy).toBe(
+      "female",
+    );
+    const stackedBust = drawn({
+      height: "168cm",
+      weight: "60kg",
+      breasts: "small breasts with large pink and puffy nipples",
+    });
+    expect(stackedBust.breast).toBe(smallRef.breast);
+    expect(stackedBust.intimate.nipples.shape).toBe("puffy");
+    expect(stackedBust.intimate.nipples.roseShift).toBeGreaterThan(0.5);
+    expect(stackedBust.intimate.nipples.papillaScale).toBeGreaterThan(1.2);
+    expect(
+      drawn({ genitals: "penis, short dark and curly pubic hair" }, "male").intimate.penis
+        .erectLength,
+    ).toBeCloseTo(baseMaleP.erectLength, 2);
+    const threeVal = drawn({ genitals: "19 cm erect girth 12 cm flaccid girth 10 cm" }, "male")
+      .intimate.penis;
+    expect(threeVal.erectLength).toBeCloseTo(19, 1);
+    expect(threeVal.erectGirth).toBeCloseTo(12, 1);
+    expect(threeVal.flaccidGirth).toBeCloseTo(10, 1);
+    expect(
+      drawn({ breasts: "EU 75C, large areolas surrounding small round nipples" }).intimate.nipples
+        .areolaScale,
+    ).toBeGreaterThan(1.2);
+    const largeOnSmallRound = drawn({
+      breasts: "EU 75C, nipples (large) on small round areolas",
+    }).intimate.nipples;
+    expect(largeOnSmallRound.papillaScale).toBeGreaterThan(1.2);
+    expect(largeOnSmallRound.areolaScale).toBeLessThan(0.85);
+    const neitherDarkNorLopsided = drawn({ genitals: "vulva, neither dark nor lopsided" }).intimate
+      .vulva;
+    expect(neitherDarkNorLopsided.shape).not.toBe("asymmetric");
+    expect(Math.abs(neitherDarkNorLopsided.asymmetry)).toBeLessThan(0.1);
+    expect(neitherDarkNorLopsided.pigmentShift).toBeCloseTo(
+      drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift,
+      4,
+    );
+    expect(
+      drawn({ genitals: "vulva, pubic hair is short and dark" }).intimate.vulva.pigmentShift,
+    ).toBeCloseTo(drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift, 4);
+    expect(
+      drawn({ genitals: "penis, pubic hair is short and dark" }, "male").intimate.penis
+        .pigmentShift,
+    ).toBeCloseTo(baseMaleP.pigmentShift, 4);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is shaved and pink skin surrounds the labia" }).intimate
+        .vulva.pigmentShift,
+    ).toBeCloseTo(-0.48, 2);
+
+    // Round 4 parser regressions: qualified inner/outer labia negation, forced middle prefix in 3-value
+    // measurements, shared chest modifier list across splitters, connector-tail adjective coordination,
+    // location preposition hair predicates, parenthesized sizes across verbs, and inner/outer lips color.
+    expect(
+      drawn({ genitals: "penis, no vagina or visible inner labia" }, "other").intimate.anatomy,
+    ).toBe("male");
+    expect(
+      drawn({ genitals: "penis, no vagina or visible outer labia" }, "other").intimate.anatomy,
+    ).toBe("male");
+    const forcedMid = drawn({ genitals: "flaccid 9 cm erect 19 cm girth 12 cm" }, "male").intimate
+      .penis;
+    expect(forcedMid.flaccidLength).toBeCloseTo(9, 1);
+    expect(forcedMid.erectLength).toBeCloseTo(19, 1);
+    expect(forcedMid.erectGirth).toBeCloseTo(12, 1);
+    expect(
+      drawn({
+        height: "168cm",
+        weight: "60kg",
+        breasts: "small breasts with large smooth and pink nipples",
+      }).breast,
+    ).toBe(smallRef.breast);
+    expect(
+      drawn({
+        height: "168cm",
+        weight: "60kg",
+        breasts: "small breasts with large pink and smooth nipples",
+      }).breast,
+    ).toBe(smallRef.breast);
+    const coordSurround = drawn({
+      breasts: "EU 75C, large areolas surrounding small round and pink nipples",
+    }).intimate.nipples;
+    expect(coordSurround.areolaScale).toBeGreaterThan(1.2);
+    expect(coordSurround.papillaScale).toBeLessThan(0.85);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is short and dark between labia" }).intimate.vulva
+        .pigmentShift,
+    ).toBeCloseTo(drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift, 4);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is short and dark between the labia" }).intimate.vulva
+        .pigmentShift,
+    ).toBeCloseTo(drawn({ genitals: "vulva" }).intimate.vulva.pigmentShift, 4);
+    const verbNip = drawn({
+      breasts: "EU 75C, nipples (large) protrude through small areolas",
+    }).intimate.nipples;
+    expect(verbNip.papillaScale).toBeGreaterThan(1.2);
+    expect(verbNip.areolaScale).toBeLessThan(0.85);
+    const verbAr = drawn({
+      breasts: "EU 75C, areolas (large) surround small nipples",
+    }).intimate.nipples;
+    expect(verbAr.areolaScale).toBeGreaterThan(1.2);
+    expect(verbAr.papillaScale).toBeLessThan(0.85);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is shaved and pink inner lips" }).intimate.vulva
+        .pigmentShift,
+    ).toBeCloseTo(-0.48, 2);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is shaved and pink outer lips" }).intimate.vulva
+        .pigmentShift,
+    ).toBeCloseTo(-0.48, 2);
+
+    // Round 5 parser regressions: hair negation before organ, coordinated inner/outer labia negation,
+    // 5-word mixed breast clause, numeric local parentheticals, forced-girth + flaccid-girth 3-value
+    // measurements, finite surround verb, linking-verb nipple sizes & tactile adjectives, and ruffled inner lips.
+    expect(drawn({ genitals: "no hair on the penis" }, "other").intimate.anatomy).toBe("male");
+    expect(drawn({ genitals: "no pubic hair on vulva" }, "male").intimate.anatomy).toBe("female");
+    expect(
+      drawn({ genitals: "penis, no vagina or visible inner and outer labia" }, "other").intimate
+        .anatomy,
+    ).toBe("male");
+    expect(
+      drawn({
+        height: "168cm",
+        weight: "60kg",
+        breasts: "small breasts featuring large pale pink and smooth nipples",
+      }).breast,
+    ).toBe(smallRef.breast);
+    const numParenNip = drawn({
+      height: "168cm",
+      weight: "60kg",
+      breasts: "small breasts with nipples (large, 8 mm)",
+    });
+    expect(numParenNip.breast).toBe(smallRef.breast);
+    expect(numParenNip.intimate.nipples.papillaScale).toBeGreaterThan(1.2);
+    const lenErectFlaccidG = drawn(
+      { genitals: "length 19 cm erect girth 12 cm flaccid girth 10 cm" },
+      "male",
+    ).intimate.penis;
+    expect(lenErectFlaccidG.erectLength).toBeCloseTo(19, 1);
+    expect(lenErectFlaccidG.erectGirth).toBeCloseTo(12, 1);
+    expect(lenErectFlaccidG.flaccidGirth).toBeCloseTo(10, 1);
+    const finiteSurround = drawn({
+      breasts: "EU 75C, large areolas surround small round and pink nipples",
+    }).intimate.nipples;
+    expect(finiteSurround.areolaScale).toBeGreaterThan(1.2);
+    expect(finiteSurround.papillaScale).toBeLessThan(0.85);
+    expect(drawn({ breasts: "nipples are tiny" }).intimate.nipples.papillaScale).toBeLessThan(0.85);
+    expect(drawn({ breasts: "nipples are large" }).intimate.nipples.papillaScale).toBeGreaterThan(
+      1.2,
+    );
+    expect(
+      drawn({ breasts: "small sensitive nipples on large areolas" }).intimate.nipples.areolaScale,
+    ).toBeGreaterThan(1.2);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is shaved and pink ruffled inner lips" }).intimate.vulva
+        .pigmentShift,
+    ).toBeCloseTo(-0.48, 2);
+    expect(
+      drawn({ genitals: "vulva, pubic hair is shaved and pink ruffled labia" }).intimate.vulva
+        .pigmentShift,
+    ).toBeCloseTo(-0.48, 2);
+  });
+
   it("settles what no word says the same way every time, and apart for each person", () => {
     expect(drawn({}).seed).toBe(drawn({}).seed);
     const other = readFigure({ anchor: { ...person({}).anchor, name: "Ilse Brandt" } });

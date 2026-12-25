@@ -24,10 +24,12 @@ sheet, no chat menu entry, and a notice if you open their figure URL directly.
 If the card changed since its cast sheet was last read, the page prompts you
 to reread the card first so the figure matches the current text.
 
-Figures stand bare by default with sculpted chest, pelvic, gluteal, and
-five-toe foot anatomy plus strand-based pubic hair. The studio bar's **Bare /
-Clothed** switch toggles immediately to plain training shorts, socks, and
-(for female or unspecified body types with a bust) a sports top
+Figures stand bare by default with sculpted chest, nipple, pelvic, gluteal,
+and five-toe foot anatomy plus strand-based pubic hair. In bare mode, the
+studio bar's **State** switch (**Relaxed / Cold / Semi / Aroused**) morphs
+physiological state live across nipples, areolae, and external pelvic anatomy.
+The **Bare / Clothed** switch toggles immediately to plain training shorts,
+socks, and (for female or unspecified body types with a bust) a sports top
 (`render/garment.ts`).
 
 ## From words to numbers
@@ -43,7 +45,11 @@ who the card describes.
   offsets. Part-specific phrases apply only to that part, and stated girths
   override defaults.
 - `breasts` reads cup sizes (adjusted for band size) or descriptive words into
-  millilitres.
+  millilitres, distinct breast silhouettes (`round`, `teardrop`, `bell`,
+  `athletic`, `eastWest`, `sideSet`, `closeSet`, `slender`, `conical`,
+  `relaxed`, `asymmetric`) with upper/lower fullness, spacing, splay,
+  projection, ptosis, and asymmetry variations, plus nipple and areola shape,
+  size, and tone (`intimate.ts`).
 - `ethnicity` divides proportions across the four ancestry groups in the face
   model.
 - `face` and `eyes` extract twelve facial traits in standard deviations
@@ -53,7 +59,12 @@ who the card describes.
   style, and root/tip colours.
 - `genitals` parses pubic grooming (`natural`, `trimmed`, `none`), shown in
   Figure facts as Natural, Trimmed, or No pubic hair (marked as an estimate
-  when unstated).
+  when unstated), plus male size, curvature, foreskin, and scrotal hang and
+  distinct female vulva/labia silhouettes (`closed`, `tulip`, `horseshoe`,
+  `curtain`, `butterfly`, `asymmetric`, `puffy`, `open`) with majora fullness,
+  cleft spread, mons contour, minora length/peak/flare/ruffling/thickness,
+  asymmetry, hood coverage, and margin pigmentation (`intimate.ts`) calibrated
+  by skin tone, ancestry, and seed.
 
 The parser vocabulary lives in `packages/core/src/figure/words.ts`. The
 resulting `facts` list shows every value used and whether it came from the
@@ -95,19 +106,23 @@ pubic hair, brows, and lashes use strands too.
 
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. A compute pass
 subdivides each skin mesh to 507,970 vertices (just over a million triangles)
-and adds muscle, nipple, pelvic, gluteal, cloth, seam, and nail relief. Closed
-high-poly individual bare toes with overlapping interdigital web patches
-(`render/feet.ts`) and closed high-poly adult male external pelvic anatomy
-(`render/anatomy.ts`) anchor directly to each posed body and share the same
-two-pigment skin shader and screen-space subsurface scattering so junctions
-disappear. Skin colour combines two pigments with photographic micro-detail,
-pore, chromophore, canonical head and trunk (`face*.avif`, `body.avif`), and
-macro iris maps, plus screen-space subsurface scattering and subtle vellus or
-textile sheen. Switching to **Clothed** re-runs the surface compute pass in a
-few milliseconds and swaps to knit training clothes and 2×2 ribbed cotton crew
-socks with elastic bands, flatlock seams, and contact shadows. While nothing
-moves, the renderer averages 160 frames with jittered lights and sky, then
-stops until you move the view.
+and adds muscle, areola, mons, labia majora, gluteal, perianal, cloth, seam,
+and nail relief. Closed high-poly individual bare toes with overlapping
+interdigital web patches (`render/feet.ts`), bilateral high-poly 3D nipple
+papillae (`render/nipples.ts`), and closed high-poly variable male and female
+external pelvic anatomy (`render/anatomy.ts`) anchor directly to each posed
+body's Catmull-Clark limit surface and share the same two-pigment skin shader
+and screen-space subsurface scattering so junctions disappear. Skin colour
+combines two pigments with photographic micro-detail, pore, chromophore,
+canonical head, trunk, areola, and intimate skin (`face.avif`, `face-age.avif`,
+`body.avif`, `areola.avif`, `intimate.avif`), and macro iris maps, plus
+screen-space subsurface scattering and subtle vellus or textile sheen.
+Switching **State** updates nipple, pelvic, and surface relief buffers in place
+in a few milliseconds; switching to **Clothed** re-runs the surface compute
+pass and swaps to knit training clothes and 2×2 ribbed cotton crew socks with
+elastic bands, flatlock seams, and contact shadows. While nothing moves, the
+renderer averages 160 frames with jittered lights and sky, then stops until
+you move the view.
 
 The backdrop reads the page's current theme colours (`render/tone.ts`) so it
 follows every palette. Multiple characters stand side by side at true relative
@@ -119,9 +134,10 @@ All simulation and rendering run in the browser tab. Nothing is sent to a
 server or saved.
 
 The figure route itself is small. three.js, the simulation engine, the 5.9 MB
-`assets/body.bin` model, and about 2.5 MB of AVIF surface textures
+`assets/body.bin` model, and about 2.8 MB of AVIF surface textures
 (`assets/detail.avif`, `assets/pores.avif`, `assets/tint.avif`,
-`assets/face*.avif`, `assets/body.avif`, `assets/iris.avif`,
+`assets/face.avif`, `assets/face-age.avif`, `assets/body.avif`,
+`assets/areola.avif`, `assets/intimate.avif`, `assets/iris.avif`,
 `assets/cloth.avif`, `assets/socks.avif`) load lazily
 through `loader.ts` only when you open a figure. `app/preload.ts` never
 prefetches them. The decoded model stays in tab memory, and the GPU device is

@@ -1,10 +1,13 @@
+import type { FigureIntimate } from "@ephemera/core";
 import {
   areaNormals,
   areas,
   type BodyModel,
   boneOf,
   type Cage,
+  clamp,
   inRegion,
+  mix,
   smooth,
 } from "./model.ts";
 import type { Work } from "./work.ts";
@@ -70,7 +73,8 @@ export class Anatomy {
         this.belly[v] = smooth(0.88, 0.97, y) * (1 - smooth(1.12, 1.2, y)) * smooth(-0.02, 0.06, z);
       }
       if (z > 0 && !limb && N[3 * v + 2]! > -0.2) {
-        const r = Math.hypot((x - 0.1) / 0.1, (y - 1.24) / (y > 1.24 ? 0.13 : 0.115));
+        const rx = x > 0.1 ? 0.106 : 0.1;
+        const r = Math.hypot((x - 0.1) / rx, (y - 1.24) / (y > 1.24 ? 0.13 : 0.12));
         this.breast[v] = 1 - smooth(0.82, 1, r);
       }
     }
@@ -245,45 +249,107 @@ export interface Mound {
   direction: Float32Array;
 }
 
+export type BreastMorph = FigureIntimate["breasts"];
+
+const DEFAULT_BREAST: BreastMorph = {
+  shape: "teardrop",
+  upperFullness: 0.84,
+  lowerFullness: 1.12,
+  spacing: 0.02,
+  splay: 0.12,
+  projection: 1.0,
+  conicality: 0.96,
+  ptosis: 0.34,
+  asymmetry: 0,
+  heightOffset: 0,
+};
+
 /** Distance from the apex raised to a power, rounded off so the apex itself stays smooth. */
-function dome(u: number, y: number, power: number): number {
-  const e = 0.14;
-  const f = (r2: number) => (r2 + e) ** (power / 2);
+function dome(u: number, y: number, power: number, eps = 0.14): number {
+  const f = (r2: number) => (r2 + eps) ** (power / 2);
   return Math.min(1, (f(u * u + y * y) - f(0)) / (f(1) - f(0)));
 }
 
-/** Weightless breast tissue laid on the chest: fuller below than above, as a teardrop. */
-export function breasts(anatomy: Anatomy, P: Float32Array, ml: number): Mound {
+/**
+ * Weightless breast tissue laid on the chest across distinct anatomical silhouettes
+ * (round, teardrop, bell, athletic, east-west, side-set, close-set, slender, conical,
+ * relaxed, and asymmetric), preserving bilateral volume while sculpting authentic
+ * upper/lower pole fullness, intermammary spacing, lateral splay, and dome profile.
+ */
+export function breasts(
+  anatomy: Anatomy,
+  P: Float32Array,
+  ml: number,
+  morph: BreastMorph = DEFAULT_BREAST,
+): Mound {
   const { model } = anatomy;
   const { skinCount: n, template: T } = model;
   const height = new Float32Array(n);
   const direction = new Float32Array(3 * n);
   const N = anatomy.normals(P);
   const area = anatomy.areas(P);
-  const radius = Math.max(0.055, 0.0102 * Math.cbrt(ml));
-  for (const side of [1, -1]) {
+
+  const widthScale = 1 / Math.sqrt(clamp(morph.projection, 0.72, 1.42));
+  const vertScale =
+    morph.shape === "slender"
+      ? 1.12
+      : morph.shape === "relaxed"
+        ? 1.1
+        : morph.shape === "athletic"
+          ? 0.94
+          : morph.shape === "round"
+            ? 1.03
+            : 1.0;
+  const conT = clamp((morph.conicality - 0.65) / 0.8, 0, 1);
+  const domePower = mix(2.45, 1.38, conT);
+  const domeExp = mix(0.86, 1.52, conT);
+  const domeEps = mix(0.18, 0.055, conT);
+  const flareGain = mix(0.24, 0.11, conT) + (morph.shape === "round" ? 0.04 : 0);
+
+  // Bound the shared asymmetry delta to available headroom so left + right preserves 2 * ml exactly.
+  const maxDelta = Math.min(Math.max(0, 1800 - ml), Math.max(0, ml - 50));
+  const deltaMl = clamp(ml * morph.asymmetry, -maxDelta, maxDelta);
+
+  for (const side of [1, -1] as const) {
+    const sideMl = ml + side * deltaMl;
+    const baseRadius = Math.max(0.052, 0.0102 * Math.cbrt(sideMl));
+    const radX = baseRadius * widthScale;
+    const radY = baseRadius * widthScale * vertScale;
+    const cx = clamp(0.1 + morph.spacing * 0.024, 0.082, 0.118);
+    const cy = clamp(
+      1.226 + morph.heightOffset * 0.022 - morph.ptosis * 0.014 - side * morph.asymmetry * 0.018,
+      1.202,
+      1.246,
+    );
+
     const list: number[] = [];
     let centre = 0;
     let distance = Infinity;
     for (let v = 0; v < n; v++) {
       if (T[3 * v]! * side <= 0.002 || anatomy.breast[v] === 0) continue;
       list.push(v);
-      const d = (T[3 * v]! * side - 0.1) ** 2 + (T[3 * v + 1]! - 1.226) ** 2;
+      const d = (T[3 * v]! * side - cx) ** 2 + (T[3 * v + 1]! - cy) ** 2;
       if (d < distance) {
         distance = d;
         centre = v;
       }
     }
     const o = [P[3 * centre]!, P[3 * centre + 1]!, P[3 * centre + 2]!] as const;
-    // Outward: the chest's own direction there, turned slightly to the side.
+    // Outward: chest surface direction turned by natural lateral splay and vertical pitch.
     const f = [0, 0, 0] as [number, number, number];
     for (const v of list) {
       if (Math.hypot(P[3 * v]! - o[0], P[3 * v + 1]! - o[1]) >= 0.06) continue;
       for (let k = 0; k < 3; k++) f[k]! += N[3 * v + k]!;
     }
-    const size = Math.hypot(...f);
-    const raw = [f[0] / size + side * 0.05, (0.25 * f[1]) / size, f[2] / size] as const;
-    const l = Math.hypot(...raw);
+    const size = Math.hypot(...f) || 1;
+    const splayTilt = 0.05 + morph.splay * 0.24;
+    const pitchTilt = 0.08 * (morph.upperFullness - 1) - 0.14 * morph.ptosis;
+    const raw = [
+      f[0] / size + side * splayTilt,
+      (0.25 * f[1]) / size + pitchTilt,
+      f[2] / size,
+    ] as const;
+    const l = Math.hypot(...raw) || 1;
     const out = [raw[0] / l, raw[1] / l, raw[2] / l] as const;
     const flat = Math.hypot(out[2], out[0]) * side;
     const lateral = [out[2] / flat, 0, -out[0] / flat] as const;
@@ -291,32 +357,67 @@ export function breasts(anatomy: Anatomy, P: Float32Array, ml: number): Mound {
       out[1] * lateral[2],
       out[2] * lateral[0] - out[0] * lateral[2],
       -out[1] * lateral[0],
-    ].map((v, _, all) => v * Math.sign(all[1]!)) as [number, number, number];
-    const middle = Math.abs(o[0]) - 0.008; // room to the midline
+    ].map((v, _, all) => v * Math.sign(all[1]! || 1)) as [number, number, number];
+
+    const middle = Math.abs(o[0]) - (morph.spacing < -0.15 ? 0.003 : 0.008);
+    const innerReach = Math.min(radX * (1 - 0.06 * Math.max(0, morph.splay)), middle);
+    const outerReach =
+      radX * (1.04 + 0.14 * Math.max(0, morph.splay) + (morph.shape === "sideSet" ? 0.1 : 0));
+    const upperSpan = 1.06 + 0.26 * morph.upperFullness;
+    const lowerSpan = 0.72 + 0.22 * morph.lowerFullness;
+    const apexShiftU = morph.splay * 0.24 * radX;
+    const apexShiftY =
+      (-0.14 * (morph.lowerFullness - morph.upperFullness) - 0.14 * morph.ptosis) * radY;
+
     let volume = 0;
     const heights = list.map((v) => {
       const d = [0, 1, 2].map((k) => P[3 * v + k]! - o[k]!) as [number, number, number];
       const u = d[0] * lateral[0] + d[2] * lateral[2];
-      const y = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / radius;
-      const inner = Math.min(radius, middle);
-      const reach = inner + (radius * 1.04 - inner) * smooth(-0.6, 0.6, u / radius);
-      const upper = 0.86 + (1.32 - 0.86) * smooth(-0.6, 0.6, y);
+      const yRaw = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+      const y = yRaw / radY;
+      const reach = innerReach + (outerReach - innerReach) * smooth(-0.6, 0.6, u / radX);
+      const ySpan = lowerSpan + (upperSpan - lowerSpan) * smooth(-0.55, 0.55, y);
+
+      const rBase = Math.hypot(u / reach, y / ySpan);
+      const wApex = Math.max(0, 1 - rBase * rBase);
+      const uEff = (u - apexShiftU * wApex) / reach;
+      const yEff = (yRaw - apexShiftY * wApex) / (radY * ySpan);
+
+      const upperSlope =
+        1 +
+        0.28 * (morph.upperFullness - 1) * smooth(-0.1, 0.85, y) -
+        0.24 * morph.ptosis * smooth(0.05, 0.95, y);
+      const lowerBell = 1 + 0.3 * (morph.lowerFullness - 1) * smooth(0.15, -0.85, y);
+      const medialBoost =
+        1 +
+        Math.max(0, -morph.spacing) *
+          0.35 *
+          smooth(0.1, -0.8, u / radX) *
+          (1 - smooth(0.65, 1, rBase));
+      const lateralBoost =
+        1 +
+        Math.max(0, morph.spacing) *
+          0.24 *
+          smooth(-0.1, 0.85, u / radX) *
+          (1 - smooth(0.65, 1, rBase));
+      const profile = Math.max(0.15, upperSlope * lowerBell * medialBoost * lateralBoost);
+
       const h =
-        (1 - dome(u / reach, y / upper, 2.2)) ** 1.1 *
-        (1 - 0.12 * y) *
+        (1 - dome(uEff, yEff, domePower, domeEps)) ** domeExp *
+        profile *
         smooth(0, 0.25, anatomy.breast[v]!);
       const facing = N[3 * v]! * out[0] + N[3 * v + 1]! * out[1] + N[3 * v + 2]! * out[2];
-      volume += h * area[v]! * facing;
+      volume += h * area[v]! * Math.max(0.05, facing);
       return h;
     });
-    const scale = ml / 1e6 / Math.max(volume, 1e-9);
+    const scale = sideMl / 1e6 / Math.max(volume, 1e-9);
     list.forEach((v, i) => {
       const h = heights[i]! * scale;
       height[v] = h;
       const d = [0, 1, 2].map((k) => P[3 * v + k]! - o[k]!);
-      const flare = (0.2 * smooth(0, 0.05, h)) / Math.hypot(Math.hypot(...d), 0.035);
+      const flare = (flareGain * smooth(0, 0.05, h)) / Math.hypot(Math.hypot(...d), 0.035);
       const e = [0, 1, 2].map((k) => out[k]! + flare * d[k]!);
-      const q = Math.hypot(...e);
+      const q = Math.hypot(...e) || 1;
       for (let k = 0; k < 3; k++) direction[3 * v + k] = e[k]! / q;
     });
   }

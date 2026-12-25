@@ -298,11 +298,12 @@ beside the 3D view, with inferred traits marked as estimates.
 
 Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
 buttons. A still view sharpens progressively over a few seconds. Figures stand
-bare by default; use **Bare / Clothed** in the studio bar to switch to plain
-training shorts, socks, and (where a bust applies) a sports top. Tattoos and
-scars are not drawn. Figures run locally in your browser tab, save nothing,
-and require WebGPU (such as current Chrome or Edge with hardware acceleration
-enabled). See [Figure](FIGURE.md).
+bare by default, with a **Relaxed / Cold / Semi / Aroused** state switch and a
+**Bare / Clothed** toggle in the studio bar for plain training shorts, socks,
+and (where a bust applies) a sports top. Tattoos and scars are not drawn.
+Figures run locally in your browser tab, save nothing, and require WebGPU (such
+as current Chrome or Edge with hardware acceleration enabled). See
+[Figure](FIGURE.md).
 
 ### Cast
 

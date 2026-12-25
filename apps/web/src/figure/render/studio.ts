@@ -1,4 +1,4 @@
-import type { FigureSpec, Rgb } from "@ephemera/core";
+import type { FigureSpec, FigureState, Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { type Lashes, lashes } from "../body/brows.ts";
 import { paced } from "../body/work.ts";
@@ -7,7 +7,7 @@ import { backdrop, Darkroom } from "./darkroom.ts";
 import { buildFigure, CASTERS, Figure } from "./figure.ts";
 import { SkySampler, StudioLighting, skyFull, skyShare, skyTexture } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
-import { Orbit, type Pose, type View } from "./orbit.ts";
+import { clearRayIntervals, Orbit, type Pose, type View } from "./orbit.ts";
 import { loadScans, type Scans } from "./skin.ts";
 import { Weave } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
@@ -66,7 +66,7 @@ export class Studio {
   private readonly scans: Scans;
   private readonly lashes: Lashes;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(24, 1, 0.1, 40);
+  private readonly camera = new THREE.PerspectiveCamera(24, 1, 0.05, 45);
   private readonly darkroom: Darkroom;
   private readonly sampler = new SkySampler();
   private readonly boxes: readonly Softbox[];
@@ -80,6 +80,7 @@ export class Studio {
   private readonly built = new Map<string, string>();
   private shown: readonly string[] = [];
   private clothed = false;
+  private state: FigureState = "relaxed";
   private bar = BAR;
   /** True after a discrete scene/clothing change so the next moving frame drops stale history. */
   private stale = false;
@@ -154,6 +155,7 @@ export class Studio {
     });
     this.furnish();
     this.orbit = new Orbit(this.camera, canvas, () => this.wake(), this.life.signal);
+    this.orbit.clearance = (view, direction, floor) => this.viewClearance(view, direction, floor);
     const size = new ResizeObserver(() => {
       if (this.orbit.framed) this.look(this.pose, false);
       this.wake();
@@ -183,6 +185,8 @@ export class Studio {
         maxStorageBufferBindingSize: Math.min(most, limits.maxStorageBufferBindingSize),
         maxBufferSize: Math.min(most, limits.maxBufferSize),
         maxColorAttachmentBytesPerSample: Math.min(64, limits.maxColorAttachmentBytesPerSample),
+        maxSampledTexturesPerShaderStage: Math.min(24, limits.maxSampledTexturesPerShaderStage),
+        maxSamplersPerShaderStage: Math.min(24, limits.maxSamplersPerShaderStage),
       },
     });
     renderer.toneMapping = THREE.NoToneMapping;
@@ -245,6 +249,7 @@ export class Studio {
       lashes: this.lashes,
       pixel: this.pixel,
       clothed: this.clothed,
+      state: this.state,
     });
     figure.group.visible = false;
     this.scene.add(figure.group);
@@ -270,6 +275,7 @@ export class Studio {
     let x = -halves.reduce((sum, half) => sum + 2 * half, ROOM * (row.length - 1)) / 2;
     for (const [id, figure] of this.figures) figure.group.visible = this.shown.includes(id);
     row.forEach((figure, i) => {
+      figure.sync(this.renderer, this.clothed, this.state);
       figure.group.position.x = x + halves[i]!;
       figure.group.updateMatrixWorld(true);
       x += 2 * halves[i]! + ROOM;
@@ -286,8 +292,26 @@ export class Studio {
     if (anew || this.orbit.framed) this.look(this.pose, false);
     else {
       this.orbit.follow((watched?.group.position.x ?? 0) - stood);
+      this.orbit.clampDistance();
       this.wake();
     }
+  }
+
+  /** Safe distance along `view`'s ray that places the near plane outside every blocking figure. */
+  private viewClearance(view: View, direction: "out" | "in" = "out", floor = 0): number {
+    const cosRise = Math.cos(view.rise);
+    const dx = cosRise * Math.sin(view.turn);
+    const dy = Math.sin(view.rise);
+    const dz = cosRise * Math.cos(view.turn);
+    // Near plane (0.05 m) + worst-case near-frustum corner radius (~0.025 m) + surface embossing margin (0.015 m).
+    const margin = this.camera.near + 0.04;
+    const intervals: (readonly [number, number])[] = [];
+    for (const id of this.shown) {
+      this.figures
+        .get(id)
+        ?.clearanceIntervals(view.x, view.y, view.z, dx, dy, dz, margin, intervals);
+    }
+    return clearRayIntervals(view.distance, intervals, direction, floor);
   }
 
   private offCentre(figure: Figure): number {
@@ -335,11 +359,22 @@ export class Studio {
     this.orbit.go(view, glide);
   }
 
-  /** Switches everyone in the studio between bare anatomy and plain training clothes. */
+  /** Switches currently shown figures between bare anatomy and plain training clothes; hidden ones sync on rejoin. */
   setClothed(clothed: boolean): void {
     if (this.clothed === clothed) return;
     this.clothed = clothed;
-    for (const figure of this.figures.values()) figure.setClothed(this.renderer, clothed);
+    for (const id of this.shown) this.figures.get(id)?.setClothed(this.renderer, clothed);
+    this.orbit.clampDistance();
+    this.stale = true;
+    this.wake();
+  }
+
+  /** Switches currently shown figures between physiological states; hidden ones sync on rejoin. */
+  setState(state: FigureState): void {
+    if (this.state === state) return;
+    this.state = state;
+    for (const id of this.shown) this.figures.get(id)?.setState(this.renderer, state);
+    this.orbit.clampDistance();
     this.stale = true;
     this.wake();
   }
@@ -449,6 +484,8 @@ export class Studio {
     this.light(i);
     const { camera } = this;
     camera.aspect = width / height;
+    const needFar = Math.max(45, Math.max(this.orbit.goal.distance, camera.position.length()) + 15);
+    if (camera.far !== needFar) camera.far = needFar;
     // In motion each frame leans on the one before it, which calms the edges of fine hair.
     const step = moving ? this.turned++ % 8 : i;
     const jitter = (base: number) => halton(step, base) - 0.5;

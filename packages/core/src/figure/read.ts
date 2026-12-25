@@ -1,4 +1,5 @@
 import { taggedCardKind } from "../creator/saved-art-source.ts";
+import { readIntimate, splitClauses } from "./intimate.ts";
 import {
   FACE_TRAITS,
   type FaceTrait,
@@ -563,9 +564,30 @@ function readPubic(raw: string): { pubic: FigurePubic; stated: boolean } {
   return { pubic: "natural", stated: false };
 }
 
+const LOCAL_NIPPLE_NOUN = /\b(?:nipples?|nips?|areolas?|areolae)\b/i;
+const BODY_OR_BUST_NOUN = /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b/i;
+const LOCAL_NIPPLE_PHRASE =
+  /\b(?:(?:bearing|having|showing|featuring|(?:topped|capped|tipped)\s+with)\s+(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+)*|(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+){0,8})(?:nipples?|nips?|areolas?|areolae)\b/gi;
+const LOCAL_BREAST_POLE_PHRASE =
+  /\b(?:(?:full|heavy|flat|slight)[-\s]+(?:upper|lower|top|bottom)(?:[-\s]+(?:pole|half))?|(?:top|bottom)[-\s]+heavy|heavy[-\s]+hanging)\b/gi;
+
+/** Removes local nipple/areola phrases (including coordinated adjectives & parentheticals) while preserving body skin and bust words. */
+function withoutNippleClauses(text: string): string {
+  const kept: string[] = [];
+  for (const part of splitClauses(text, false)) {
+    if (!LOCAL_NIPPLE_NOUN.test(part)) {
+      kept.push(part);
+    } else if (BODY_OR_BUST_NOUN.test(part)) {
+      const cleaned = part.replace(LOCAL_NIPPLE_PHRASE, " ").trim();
+      if (cleaned !== "") kept.push(cleaned);
+    }
+  }
+  return kept.join(", ");
+}
+
 /** The skin's tone, its freckles and, for one who is not human, its colour. */
 function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, number>) {
-  const text = anchor.skin;
+  const text = withoutNippleClauses(anchor.skin);
   const inherited = FIGURE_GROUPS.reduce(
     (sum, group) => sum + groups[group] * GROUP_TONE[group],
     0,
@@ -637,7 +659,8 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
   if (male < 0.5) {
     const band = clamp(Math.round((56 + 0.95 * bmi) / 5) * 5, [60, 110]);
     const cup = readBust(anchor.breasts, band);
-    const words = firstOf(anchor.breasts, BUST_WORDS);
+    const bustText = withoutNippleClauses(anchor.breasts).replace(LOCAL_BREAST_POLE_PHRASE, " ");
+    const words = firstOf(bustText, BUST_WORDS);
     breast = clamp(cup?.ml ?? words ?? 290 + 26 * (bmi - 21), FIGURE_RANGE.breast);
     fact("bust", cup?.words ?? cupOf(breast, band), cup !== undefined);
   }
@@ -665,12 +688,29 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
   const { pubic, stated: pubicStated } = readPubic(anchor.genitals);
   fact("grooming", PUBIC_LABEL[pubic], pubicStated);
 
+  const seed = figureSeed(anchor.name);
+  const activity = build.activity ?? 1.4;
+  const intimate = readIntimate({
+    breastsText: anchor.breasts,
+    genitalsText: anchor.genitals,
+    skinText: anchor.skin,
+    male,
+    breastMl: breast,
+    tone: skin.tone,
+    groups,
+    height,
+    bmi,
+    age,
+    activity,
+    seed,
+  });
+
   return {
     male,
     age,
     height,
     weight,
-    activity: build.activity ?? 1.4,
+    activity,
     waist,
     hips,
     girths,
@@ -686,7 +726,8 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
     hair: readHair(anchor, male, age, groups),
     beard: male < 0.5 ? "none" : (firstOf(`${anchor.face}, ${anchor.hair}`, BEARDS) ?? "none"),
     pubic,
-    seed: figureSeed(anchor.name),
+    intimate,
+    seed,
     facts,
   };
 }
