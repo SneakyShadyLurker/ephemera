@@ -14,7 +14,8 @@ import {
 } from "./encrypted-file.ts";
 
 /**
- * A user's portrait images (each PNG and its medium WebP), one encrypted
+ * A user's images (each portrait's PNG and medium WebP, each album picture's
+ * two WebPs), one encrypted
  * file each under `users/<username>/portraits/`, named by an id the store
  * assigns. A row in the user's database names its files; a file is written
  * before any image that names it, and deleted only once a durable image no

@@ -33,6 +33,7 @@ import { DisclosureChevron } from "@/components/ui/disclosure";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
 import { depthText, ROLE_NAMES } from "@/lib/roles";
+import { AlbumSection } from "../album/AlbumSection.tsx";
 import { isNotFound } from "../api.ts";
 import { CastSection } from "../cast/CastSection.tsx";
 import { castUnread, readSavedCast } from "../cast/read.ts";
@@ -111,6 +112,7 @@ const SECTIONS = [
   ["description", CARD_FIELD_LABELS.description],
   ["lorebook", "Lorebook"],
   ["memory", "Memory"],
+  ["album", "Album"],
   ["cast", "Cast"],
   ["greetings", "Greetings"],
   ["character-note", CARD_FIELD_LABELS.characterNote],
@@ -536,6 +538,8 @@ function SheetEditor({
 
         <MemorySection id={id} name={fields.name.trim() || "this character"} />
 
+        <AlbumSection id={id} name={fields.name.trim() || "this character"} />
+
         <CastSection
           id={id}
           name={fields.name.trim() || "this character"}
@@ -786,7 +790,7 @@ function MoreActions({
         { label: "Export as JSON", file: { kind: "character", id, format: "json" } },
       ]}
       deleteTitle={`Delete ${name.trim() || "this character"}?`}
-      deleteDescription="The card and its portrait are removed from Ephemera. Export first to keep a copy."
+      deleteDescription="The card, its portrait, memories and album are removed from Ephemera. Export first to keep a copy of the card."
       onDelete={remove}
       locked={locked}
       phoneLead={rework}

@@ -327,7 +327,17 @@ and in server memory for one request.
   selfie look. The ComfyUI client paints one picture
   (`count: 1`), with the portrait's top third as the default reference crop
   where a reference graph runs (below). The stream is the art route's framed format with
-  one image at index 0, under the same deadline and body bound. The log
+  one image at index 0, under the same deadline and body bound.
+  The request names the picture's album id (`picture`), a random one the tab
+  makes for each run, and the memory that already tells its turn (`memoryId`),
+  under which the album files it. While the character's album is on as the image frame is
+  sent, `pictureDue` (`album.ts`) starts keeping it beside ComfyUI's cleanup: it encodes
+  the picture and inserts it under that id with what was painted (`photo`,
+  the moment when a photo fell back to it, or for `focus: "person"` the
+  request's `person`). `done` waits for it, and the request's own flush makes
+  it durable; a failed one is written with the next flush. An owner
+  who leaves once the frame was sent does not end this, an orderly stop waits
+  for it, and one who stops before gets nothing kept. The log
   carries `scene.end` with the model, `reference` and `referenceGraph` as
   booleans and the duration, `scene.abort`, `scene.error` and
   `scene.comfyui` by error class; never the source, the prompt or the
@@ -764,7 +774,11 @@ and in server memory for one request.
   anchored to the newest message when it was asked for and to the alternate
   it showed (`replyId`), with its run, its request snapshot for Paint it again and, once painted, its PNG bytes.
   The history, previews, the inspector and memory calls read `messages`
-  only, so a picture reaches no model by construction. One runs at a time,
+  only, so a picture reaches no model by construction. The image frame completes
+  the item: it can no longer be stopped, and neither an error nor a lost connection after it takes the
+  picture back. The item then has its album id (`picture`), with which a memory call files
+  the pictures of its span ([Memory](MEMORY.md), step 2). `done` marks it `ended`:
+  from then on an album read can say that it is not there. One runs at a time,
   never while a reply streams; its controller joins the store's in-flight
   set, so Stop, Clear and `pagehide` abort it as they abort a generation,
   and every write checks the epoch. Deleting a message drops the pictures
@@ -797,9 +811,12 @@ and in server memory for one request.
   is sent, it stops. `PersonPicture.tsx` shows it in the record and, decoded
   small, as a face in the roster. A finished one takes the place of the one
   before it once the browser can draw it.
-  `SceneAlbum.tsx` orders the finished items by their turns, portraits last,
-  for the viewer (`ViewerDialog`) that every picture and More's Pictures open;
-  it decodes the one it shows.
+  `ScenePictures.tsx` orders the finished items by their turns, portraits last,
+  for the viewer (`ViewerDialog`) that every picture and More's Pictures in
+  this chat open; it decodes the one it shows. `keeping.ts` compares the items
+  with the album, for the viewer and the dialogs that close the chat; a dialog
+  reads the album for itself each time it opens and promises nothing before;
+  the page takes that answer over an older one.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
   Match choice and the Use run. Core's `savedCardArtSource`

@@ -1,18 +1,10 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { type ReactNode, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { startViewTransitionSafe } from "@/app/view-transition.ts";
 import { CloseIcon, NextIcon, PreviousIcon } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { LEAF_EDGE } from "./Portrait.tsx";
-
-/**
- * The shared-element name that carries a portrait out of its place into the
- * viewer and back, and the type of that view transition (styles.css), under
- * which the portrait is the only named element.
- */
-const VIEWER_TRANSITION = "portrait-viewer";
+import { travel, VIEWER_TRANSITION } from "./travel.ts";
 
 /** Where the viewer stands among several pictures, and the way to the one beside it. */
 export interface ViewerSteps {
@@ -20,6 +12,31 @@ export interface ViewerSteps {
   at: number;
   count: number;
   onStep: (by: -1 | 1) => void;
+}
+
+/** The way to the picture before or after; at an end it keeps its place, and focus. */
+export function StepButton({
+  by,
+  steps,
+  onStep,
+}: {
+  by: -1 | 1;
+  steps: Pick<ViewerSteps, "at" | "count">;
+  onStep: (by: -1 | 1) => void;
+}) {
+  const Icon = by === -1 ? PreviousIcon : NextIcon;
+  return (
+    <Button
+      size="icon"
+      aria-label={by === -1 ? "Previous picture" : "Next picture"}
+      disabled={by === -1 ? steps.at === 0 : steps.at === steps.count - 1}
+      focusableWhenDisabled
+      onClick={() => onStep(by)}
+      className="rounded-full"
+    >
+      <Icon size={20} />
+    </Button>
+  );
 }
 
 /**
@@ -34,6 +51,7 @@ export function ViewerDialog({
   label,
   closeLabel,
   steps,
+  note,
   finalFocus,
   children,
 }: {
@@ -42,6 +60,8 @@ export function ViewerDialog({
   label: string;
   closeLabel: string;
   steps?: ViewerSteps | undefined;
+  /** After the picture's name: where else it is, or that it is nowhere else. */
+  note?: ReactNode;
   finalFocus?: DialogPrimitive.Popup.Props["finalFocus"];
   children: ReactNode;
 }) {
@@ -86,37 +106,26 @@ export function ViewerDialog({
               >
                 {children}
               </div>
-              {several !== undefined && (
+              {(several !== undefined || note !== undefined) && (
                 <div className="pointer-events-auto fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 rounded-full border border-rush bg-surface p-1 shadow-overlay">
-                  <Button
-                    size="icon"
-                    aria-label="Previous picture"
-                    disabled={several.at === 0}
-                    focusableWhenDisabled
-                    onClick={() => step(-1)}
-                    className="rounded-full"
-                  >
-                    <PreviousIcon size={20} />
-                  </Button>
-                  <p className="flex min-w-0 gap-2 text-ink text-note">
-                    <span className="truncate">{label}</span>
-                    <span className="shrink-0 text-reed tabular-nums">
-                      {several.at + 1} / {several.count}
-                    </span>
-                  </p>
-                  <Button
-                    size="icon"
-                    aria-label="Next picture"
-                    disabled={several.at === several.count - 1}
-                    focusableWhenDisabled
-                    onClick={() => step(1)}
-                    className="rounded-full"
-                  >
-                    <NextIcon size={20} />
-                  </Button>
-                  <span role="status" className="sr-only">
-                    {`${label}, ${several.at + 1} of ${several.count}`}
-                  </span>
+                  {several === undefined ? (
+                    <p className="min-w-0 truncate pl-3 text-ink text-note">{label}</p>
+                  ) : (
+                    <>
+                      <StepButton by={-1} steps={several} onStep={step} />
+                      <p className="flex min-w-0 gap-2 text-ink text-note">
+                        <span className="truncate">{label}</span>
+                        <span className="shrink-0 text-reed tabular-nums">
+                          {several.at + 1} / {several.count}
+                        </span>
+                      </p>
+                      <StepButton by={1} steps={several} onStep={step} />
+                      <span role="status" className="sr-only">
+                        {`${label}, ${several.at + 1} of ${several.count}`}
+                      </span>
+                    </>
+                  )}
+                  {note}
                 </div>
               )}
               <DialogPrimitive.Close
@@ -148,6 +157,7 @@ export function PortraitViewer({
   art,
   viewed = label,
   steps,
+  note,
   onOpen,
   children,
   disabled = false,
@@ -162,6 +172,7 @@ export function PortraitViewer({
   /** Names the art the viewer shows, where it can step to another. */
   viewed?: string;
   steps?: ViewerSteps | undefined;
+  note?: ReactNode;
   /** Hears the press before the viewer opens. */
   onOpen?: () => void;
   /** The art in its place. */
@@ -171,49 +182,9 @@ export function PortraitViewer({
   className?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const runs = useRef(0);
   const [open, setOpen] = useState(false);
 
-  // The name moves from the art in its place to the viewer's art and back
-  // inside one view transition; a newer run keeps the name a skipped one
-  // would otherwise clear. Not React's <ViewTransition share>: that pairs a
-  // name leaving the tree with one entering it, and the art here stays
-  // mounted, holding its place, while the viewer is open; remounting it to
-  // make the pair would decode it again.
-  const morph = (next: boolean) => {
-    const source = trigger.current;
-    if (source === null) {
-      setOpen(next);
-      return;
-    }
-    const run = ++runs.current;
-    if (next) source.style.viewTransitionName = VIEWER_TRANSITION;
-    const transition = startViewTransitionSafe(async () => {
-      source.style.viewTransitionName = next ? "" : VIEWER_TRANSITION;
-      flushSync(() => setOpen(next));
-      if (!next) {
-        source.focus({ preventScroll: true });
-        return;
-      }
-      // Let a cached/revalidating portrait decode before WebKit captures the new snapshot.
-      const img = document.querySelector<HTMLImageElement>(
-        "[data-portrait-viewer] [data-portrait-travel] img",
-      );
-      if (img) {
-        await Promise.race([
-          img.decode().catch(() => undefined),
-          new Promise((resolve) => setTimeout(resolve, 120)),
-        ]);
-      }
-    }, [VIEWER_TRANSITION]);
-    if (transition === null) {
-      if (runs.current === run) source.style.viewTransitionName = "";
-    } else {
-      void transition.finished.finally(() => {
-        if (runs.current === run) source.style.viewTransitionName = "";
-      });
-    }
-  };
+  const show = (next: boolean) => travel(trigger.current, next, () => setOpen(next));
 
   return (
     <>
@@ -226,7 +197,7 @@ export function PortraitViewer({
         disabled={disabled}
         onClick={() => {
           onOpen?.();
-          morph(true);
+          show(true);
         }}
         className={cn(
           "block cursor-zoom-in rounded-lg outline-offset-4 transition-[filter] duration-(--duration-tint-quick) ease-fade enabled:hover:brightness-[1.04] disabled:cursor-default",
@@ -238,10 +209,11 @@ export function PortraitViewer({
       </button>
       <ViewerDialog
         open={open}
-        onClose={() => morph(false)}
+        onClose={() => show(false)}
         label={viewed}
         closeLabel={closeLabel}
         steps={steps}
+        note={note}
       >
         {art}
       </ViewerDialog>

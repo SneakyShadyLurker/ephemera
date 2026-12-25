@@ -143,13 +143,13 @@ export const EXEMPTIONS: { file: string; problem: string; reason: string }[] = [
     file: "apps/web/src/signin/ExportLink.tsx",
     problem: "creates a downloadable file, which would write content to disk",
     reason:
-      "Downloads a character card, a library lorebook or one preset from the export route its typed target names; no chat content is in reach.",
+      "Downloads a character card, a library lorebook, one preset or a picture of a character's album from the route its typed target names; no chat content is in reach.",
   },
   {
     file: "apps/web/src/signin/download.ts",
     problem: "creates a downloadable file, which would write content to disk",
     reason:
-      "Downloads the export an export link names (a card, a preset or a lorebook), after confirming the session; no chat content is in reach.",
+      "Downloads what an export link names (a card, a preset, a lorebook or an album picture), after confirming the session; no chat content is in reach.",
   },
   {
     file: "apps/web/src/api.ts",
@@ -180,6 +180,12 @@ export const EXEMPTIONS: { file: string; problem: string; reason: string }[] = [
     problem: "passes router state, search or hash, which reach the URL or history",
     reason:
       "Opens the memory screen with the constant `from=chat` (a static UI origin, validated as that one literal), so its Back returns to the chat; no chat content is in reach.",
+  },
+  {
+    file: "apps/web/src/album/AlbumLink.tsx",
+    problem: "passes router state, search or hash, which reach the URL or history",
+    reason:
+      "Opens the album with the constant `from=chat` (a static UI origin, validated as that one literal), as the chat's Memory mark does; no chat content is in reach.",
   },
   {
     file: "apps/web/src/memory/FailureAction.tsx",

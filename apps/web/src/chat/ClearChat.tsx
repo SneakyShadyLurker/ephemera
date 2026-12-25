@@ -55,7 +55,7 @@ export function useClearChatDialog({
       title="Clear this chat?"
       description={{
         remembering: `${closes}The chat itself is never saved, so its messages cannot be restored.`,
-        plain: `${closes}Messages and your draft are removed from this tab. Nothing is saved anywhere, so they cannot be restored.`,
+        plain: `${closes}Messages and your draft are removed from this tab. They are saved nowhere, so they cannot be restored.`,
       }}
       labels={{
         remember: "Remember and clear",

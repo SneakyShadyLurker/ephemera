@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { CAST_LIMITS } from "../cast/limits.ts";
 import { modelIdSchema } from "../chat.ts";
 import { creatorKindSchema, creatorReasoningSchema } from "../creator/schema.ts";
+import { isOneLine } from "../lines.ts";
 import { comfyuiWorkflowIdSchema } from "../settings.ts";
 import { SCENE_LIMITS } from "./limits.ts";
 import { PHOTO_KINDS } from "./photo.ts";
@@ -23,6 +25,10 @@ export const sceneRequestSchema = z
     workflow: comfyuiWorkflowIdSchema.optional(),
     /** The chat's character, whose portrait the server loads from the requester's own store. */
     characterId: z.uuid(),
+    /** The finished picture's id in the character's album, chosen by the tab: a new one each run. */
+    picture: z.uuid(),
+    /** The memory that tells the turn it is of already; the album files the picture under it. */
+    memoryId: z.uuid().exactOptional(),
     /** The card's kind as the tab read it; the server reads the stored card's own. */
     kind: creatorKindSchema,
     /** A photo the excerpt talks about, painted instead of its current moment; absent for the moment. */
@@ -32,6 +38,8 @@ export const sceneRequestSchema = z
      * someone of the cast, from what the player knows of them alone; the source is those notes.
      */
     focus: z.enum(SCENE_FOCUSES).exactOptional(),
+    /** Who a portrait is of, for the album; nothing is painted from it. */
+    person: z.string().trim().min(1).max(CAST_LIMITS.name).refine(isOneLine).exactOptional(),
     /**
      * What `sceneSource` made in the tab: the notes, the names and the excerpt; for a person,
      * `castPersonNotes`. Chat content.
@@ -40,5 +48,8 @@ export const sceneRequestSchema = z
   })
   .refine(({ photo, focus }) => photo === undefined || focus === undefined, {
     message: "a photo has no focus",
+  })
+  .refine(({ focus, person }) => (focus === "person") === (person !== undefined), {
+    message: "a portrait, and nothing else, names its person",
   });
 export type SceneRequest = z.infer<typeof sceneRequestSchema>;

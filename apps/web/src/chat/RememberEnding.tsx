@@ -8,6 +8,7 @@ import { failureNote } from "../memory/failure.ts";
 import { memoryOnIn, memoryQuery, type RememberFailure } from "../memory/queries.ts";
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
+import { useClosingText } from "./keeping.ts";
 import { chatStore, useChat } from "./session.ts";
 import { endingToRemember } from "./store.ts";
 
@@ -166,13 +167,16 @@ function EndingActions({
   );
 }
 
+/** What becomes of the chat's pictures; mounted with the open dialog, so asked anew each time. */
+const ClosingPictures = () => useClosingText();
+
 /**
  * The confirmation before the chat is discarded (Clear, starting a chat
  * with someone else). While memory is on and the ending is unremembered it
  * offers to remember the ending first, held open while that is written, and
  * `proceed` discards the chat once it lands; otherwise Keep chatting or
- * the discard. `description.remembering` leads the sentence that says what
- * remembering keeps. Closing it starts the ending over.
+ * the discard. What becomes of the chat's pictures follows `description`,
+ * then what remembering keeps. Closing it starts the ending over.
  */
 export function DiscardChatDialog({
   open,
@@ -212,9 +216,11 @@ export function DiscardChatDialog({
       <AlertDialogContent
         title={title}
         description={
-          remembers
-            ? `${description.remembering} Remembering keeps how it ended as a memory${character ? ` of ${character.name}` : ""} for the next chat.`
-            : description.plain
+          <>
+            {remembers ? description.remembering : description.plain} <ClosingPictures />{" "}
+            {remembers &&
+              `Remembering keeps how it ended as a memory${character ? ` of ${character.name}` : ""} for the next chat.`}
+          </>
         }
         status={<EndingStatus ending={ending} />}
         {...(finalFocus === undefined ? {} : { finalFocus })}

@@ -248,6 +248,7 @@ describe("sceneRequestSchema", () => {
   const valid = {
     model: "m",
     characterId: crypto.randomUUID(),
+    picture: crypto.randomUUID(),
     kind: "subject",
     source: "Ava: Hi.",
   };
@@ -262,12 +263,15 @@ describe("sceneRequestSchema", () => {
       photo: "selfie",
     });
     expect(sceneRequestSchema.safeParse({ ...valid, photo: "video" }).success).toBe(false);
-    for (const focus of ["passage", "person"]) {
-      expect(sceneRequestSchema.safeParse({ ...valid, focus }).success).toBe(true);
-      expect(sceneRequestSchema.safeParse({ ...valid, focus, photo: "selfie" }).success).toBe(
+    for (const focus of [{ focus: "passage" }, { focus: "person", person: "Nell" }]) {
+      expect(sceneRequestSchema.safeParse({ ...valid, ...focus }).success).toBe(true);
+      expect(sceneRequestSchema.safeParse({ ...valid, ...focus, photo: "selfie" }).success).toBe(
         false,
       );
     }
+    // The album files a portrait under its person; no other picture names one.
+    expect(sceneRequestSchema.safeParse({ ...valid, focus: "person" }).success).toBe(false);
+    expect(sceneRequestSchema.safeParse({ ...valid, person: "Nell" }).success).toBe(false);
     expect(sceneRequestSchema.safeParse({ ...valid, focus: "place" }).success).toBe(false);
     expect(
       sceneRequestSchema.safeParse({ ...valid, source: "x".repeat(SCENE_LIMITS.sourceLength + 1) })

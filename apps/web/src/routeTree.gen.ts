@@ -20,6 +20,7 @@ import { Route as LorebooksIdRouteImport } from './routes/lorebooks.$id'
 import { Route as PersonasIndexRouteImport } from './routes/personas.index'
 import { Route as PersonasIdRouteImport } from './routes/personas.$id'
 import { Route as PresetsIndexRouteImport } from './routes/presets.index'
+import { Route as CharactersIdAlbumRouteImport } from './routes/characters.$id_.album'
 import { Route as CharactersIdLorebookRouteImport } from './routes/characters.$id_.lorebook'
 import { Route as CharactersIdMemoryRouteImport } from './routes/characters.$id_.memory'
 import { Route as PresetsPromptIdRouteImport } from './routes/presets.prompt.$id'
@@ -80,6 +81,11 @@ const PresetsIndexRoute = PresetsIndexRouteImport.update({
   path: '/presets/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CharactersIdAlbumRoute = CharactersIdAlbumRouteImport.update({
+  id: '/characters/$id_/album',
+  path: '/characters/$id/album',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const CharactersIdLorebookRoute = CharactersIdLorebookRouteImport.update({
   id: '/characters/$id_/lorebook',
   path: '/characters/$id/lorebook',
@@ -113,6 +119,7 @@ export interface FileRoutesByFullPath {
   '/lorebooks/': typeof LorebooksIndexRoute
   '/personas/': typeof PersonasIndexRoute
   '/presets/': typeof PresetsIndexRoute
+  '/characters/$id/album': typeof CharactersIdAlbumRoute
   '/characters/$id/lorebook': typeof CharactersIdLorebookRoute
   '/characters/$id/memory': typeof CharactersIdMemoryRoute
   '/presets/prompt/$id': typeof PresetsPromptIdRoute
@@ -130,6 +137,7 @@ export interface FileRoutesByTo {
   '/lorebooks': typeof LorebooksIndexRoute
   '/personas': typeof PersonasIndexRoute
   '/presets': typeof PresetsIndexRoute
+  '/characters/$id/album': typeof CharactersIdAlbumRoute
   '/characters/$id/lorebook': typeof CharactersIdLorebookRoute
   '/characters/$id/memory': typeof CharactersIdMemoryRoute
   '/presets/prompt/$id': typeof PresetsPromptIdRoute
@@ -148,6 +156,7 @@ export interface FileRoutesById {
   '/lorebooks/': typeof LorebooksIndexRoute
   '/personas/': typeof PersonasIndexRoute
   '/presets/': typeof PresetsIndexRoute
+  '/characters/$id_/album': typeof CharactersIdAlbumRoute
   '/characters/$id_/lorebook': typeof CharactersIdLorebookRoute
   '/characters/$id_/memory': typeof CharactersIdMemoryRoute
   '/presets/prompt/$id': typeof PresetsPromptIdRoute
@@ -167,6 +176,7 @@ export interface FileRouteTypes {
     | '/lorebooks/'
     | '/personas/'
     | '/presets/'
+    | '/characters/$id/album'
     | '/characters/$id/lorebook'
     | '/characters/$id/memory'
     | '/presets/prompt/$id'
@@ -184,6 +194,7 @@ export interface FileRouteTypes {
     | '/lorebooks'
     | '/personas'
     | '/presets'
+    | '/characters/$id/album'
     | '/characters/$id/lorebook'
     | '/characters/$id/memory'
     | '/presets/prompt/$id'
@@ -201,6 +212,7 @@ export interface FileRouteTypes {
     | '/lorebooks/'
     | '/personas/'
     | '/presets/'
+    | '/characters/$id_/album'
     | '/characters/$id_/lorebook'
     | '/characters/$id_/memory'
     | '/presets/prompt/$id'
@@ -219,6 +231,7 @@ export interface RootRouteChildren {
   LorebooksIndexRoute: typeof LorebooksIndexRoute
   PersonasIndexRoute: typeof PersonasIndexRoute
   PresetsIndexRoute: typeof PresetsIndexRoute
+  CharactersIdAlbumRoute: typeof CharactersIdAlbumRoute
   CharactersIdLorebookRoute: typeof CharactersIdLorebookRoute
   CharactersIdMemoryRoute: typeof CharactersIdMemoryRoute
   PresetsPromptIdRoute: typeof PresetsPromptIdRoute
@@ -304,6 +317,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PresetsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/characters/$id_/album': {
+      id: '/characters/$id_/album'
+      path: '/characters/$id/album'
+      fullPath: '/characters/$id/album'
+      preLoaderRoute: typeof CharactersIdAlbumRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/characters/$id_/lorebook': {
       id: '/characters/$id_/lorebook'
       path: '/characters/$id/lorebook'
@@ -347,6 +367,7 @@ const rootRouteChildren: RootRouteChildren = {
   LorebooksIndexRoute: LorebooksIndexRoute,
   PersonasIndexRoute: PersonasIndexRoute,
   PresetsIndexRoute: PresetsIndexRoute,
+  CharactersIdAlbumRoute: CharactersIdAlbumRoute,
   CharactersIdLorebookRoute: CharactersIdLorebookRoute,
   CharactersIdMemoryRoute: CharactersIdMemoryRoute,
   PresetsPromptIdRoute: PresetsPromptIdRoute,

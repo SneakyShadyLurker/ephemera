@@ -21,6 +21,7 @@ import {
 import { Hono } from "hono";
 import type { ApplyGlobalResponse } from "hono/client";
 import { z } from "zod";
+import { createAlbumApi, picturesKept } from "./album.ts";
 import { ART_TIMEOUT_MS } from "./art.ts";
 import { createCastApi } from "./cast.ts";
 import { createCatalog, type UpstreamFetch } from "./catalog.ts";
@@ -60,7 +61,7 @@ import { callRecorder, reportedUsage } from "./usage.ts";
 import type { UserEnv } from "./user.ts";
 import { createWorkflowsApi } from "./workflows.ts";
 
-export type { PortraitSize } from "./persistence/store.ts";
+export type { PictureSize, PortraitSize } from "./persistence/store.ts";
 export type { PortraitKind } from "./routes.ts";
 
 /** The status of each reason a prompt could not be built. */
@@ -122,6 +123,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     ...deps.comfyuiTiming,
   });
   deps.shutdown?.drain(comfyui.settled);
+  deps.shutdown?.drain(picturesKept);
   // A reply's request bound and closing grace, then its hold: nothing of it is kept longer.
   const held = createHeldReplies({
     holdMs: config.replyHoldMs,
@@ -150,6 +152,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
       createEventsApi((c) => c.var.user.stores.events),
     )
     .route("/memory", createMemoryApi(models))
+    .route("/album", createAlbumApi())
     .route("/cast", createCastApi(models))
     .route(
       "/presets",

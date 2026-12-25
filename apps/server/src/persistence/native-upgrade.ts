@@ -11,7 +11,7 @@ import {
   upgradeLegacyPromptPreset,
 } from "@ephemera/core";
 
-const NATIVE_DATA_VERSION = 4;
+const NATIVE_DATA_VERSION = 5;
 
 export class NativeDataError extends Error {
   override name = "NativeDataError";
@@ -202,12 +202,20 @@ function upgradeToFour(client: Database): void {
   }
 }
 
+/**
+ * Version 4: no row changes. A build from before the album would open its
+ * library, find files no table it knows names and collect them, so the album
+ * is a version of its own, which such a build refuses.
+ */
+function upgradeToFive(): void {}
+
 /** At index `n`, the step from version `n` to `n + 1`. */
 const STEPS: readonly ((client: Database) => void)[] = [
   upgradeToOne,
   upgradeToTwo,
   upgradeToThree,
   upgradeToFour,
+  upgradeToFive,
 ];
 
 /** One synchronous transaction, before any native store sees the rows. */

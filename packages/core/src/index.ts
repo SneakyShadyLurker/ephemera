@@ -1,3 +1,4 @@
+export * from "./album/index.ts";
 export * from "./card/index.ts";
 export * from "./cast/index.ts";
 export {
