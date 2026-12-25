@@ -50,7 +50,8 @@ for reading width, scaling and accessibility.
 - **Transitions.** Gallery order and tag changes use typed React transitions.
   Search applies immediately. Creation and portrait viewing start native
   transitions manually (`creator-complete`, `portrait-viewer`). Only the
-  portrait is named in the latter. Touch swipes hold height through layout.
+  portrait or picture is named in the latter, by `portraits/travel.ts`, which every viewer opens and
+  closes through. Touch swipes hold height through layout.
   Greeting and prompt reorders apply immediately with layout animation.
   Observe sheet titles with `IntersectionObserver` and a timed transition.
   Avoid scroll-linked title transitions that can rest half faded.
@@ -144,6 +145,26 @@ Back remains available. A new character or persona starts locally; its first
 save keeps the mounted editor under its logical saved pathname, so replacing
 `/new` with the created id preserves typing and focus. Search-only book entry
 navigation stays local and does not fetch the book again.
+
+## Album
+
+`album/pages.ts` gathers an album's pictures on pages, by the memory they
+belong to or else by day, and composes each page: `mosaic` gives every print
+its columns of twelve and its rows, opening on a lead and filling every row.
+Column gaps are two thirds of the row gaps, so a lead over two rows keeps 2:3.
+Two columns on phones, where an odd page opens on a print across both. The
+prints' width follows the window's height, so a lead is seen whole.
+`AlbumImage` hands the browser both files through `srcset` with `sizes="auto"`,
+so a place loads the smaller one that has its pixels, near the screen only.
+
+`AlbumViewer.tsx` holds the whole album in one native scroll-snap row that
+mounts images beside the picture shown or aimed at. Swipes, arrow keys and
+buttons all scroll it, and its words, light and position follow at `scrollend`.
+The light is the picture's preview, blurred, around the print alone. Words
+stand on solid canvas. Closing brings the print's place into view behind the
+viewer, then travels there and gives it focus. A caption (`CaptionField`)
+settles before the page turns or the viewer closes, and one that could not
+be saved holds the first attempt.
 
 ## Art session
 

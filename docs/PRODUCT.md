@@ -6,7 +6,7 @@ and settings persist. The [chat](#chat) lasts until you clear it, reload
 or close the tab.
 
 - **Authoring** · [Create with AI](AUTHORING.md#create-with-ai) · [AI Rework](AUTHORING.md#ai-rework) · [Collection rework](AUTHORING.md#ai-rework-for-the-whole-collection) · [New art](AUTHORING.md#new-art-for-a-saved-character)
-- **Story** · [Memory](#memory) · [Cast](#cast) · [Events](#events) · [Lorebooks](#lorebooks)
+- **Story** · [Memory](#memory) · [Album](#album) · [Cast](#cast) · [Events](#events) · [Lorebooks](#lorebooks)
 - **Controls** · [Presets](#presets) · [Prompting](#prompting) · [World Info](#world-info) · [Settings](#settings)
 
 ## Access
@@ -37,16 +37,18 @@ state and reloads for the new user.
 | Events: each instruction, its chance, its cooldown, its scope and whether it is on | The lorebook's timed effects (which entries stay in or rest) |
 | | Which event fired on which reply, and the event text as filled for a request |
 | Memory, on for every character until the owner turns it off: its notebook and its memories (title, summary, cues) | The turns a memory was written from, which of them are folded, and which memories this chat carries |
+| Albums, on for every character until the owner turns them off: the finished pictures of its chats, what each shows, when it was painted, the memory it belongs to and the owner's caption | A picture's place in the chat, and a picture painted while the album is off |
 | Cast sheets: the people each character's card names, their fixed details, what the player knows of them and how the card's greetings place them, read from the card | The cast register: who is in the story and how they stand, by reply, with the owner's corrections and removals |
 | | Local and global macro variables, both scoped to this tab's chat |
 | | Session's Reasoning, when it overrides the sampler preset's effort |
 | | An AI-written card before Keep: its description, the card, a direction for new art, the image prompt and the candidate portraits |
 | | An AI rework before Apply: the request, the proposed changes and the review |
 | | New art for a saved character before Use as portrait: the direction, the image prompt and the candidate portraits |
-| | Pictures of scenes, passages and the cast, and the source and image prompts written for them |
+| | The source and image prompts written for pictures of scenes, passages and the cast |
 
 Navigation preserves the chat. Reload restores saved choices and starts a
-fresh chat. Clear drops the conversation, draft, inspector, pictures and cast.
+fresh chat. Clear drops the conversation, draft, inspector, the chat's pictures
+and cast. Kept pictures stay in the [album](#album).
 Session’s reasoning override and separate editor drafts have their own
 lifetimes. Replacing a chat with user content or leaving an unkept card
 requires confirmation. On page exit Ephemera requests a browser warning.
@@ -104,7 +106,7 @@ it cannot be enabled until valid instructions are supplied.
   The notice goes once the blocks are gone.
 - Export a character as PNG to include its portrait, or as JSON for the card
   data alone. Both include the embedded lorebook and can be imported again.
-  Linked books, memories and cast sheets stay in the instance.
+  Linked books, memories, albums and cast sheets stay in the instance.
 - Duplicating a character keeps its links to library lorebooks.
 - Search across name, nickname, creator and tags. A card must have every
   selected tag. Sort by Recently edited (default), Name or Recent stories,
@@ -356,6 +358,33 @@ it cannot be enabled until valid instructions are supplied.
   inspector identifies each part of a memory message. See
   [what persists](#what-persists-and-what-vanishes).
 
+### Album
+
+- Every finished picture of a character's chats is kept in the character's
+  album: scenes, passages, selfies and photos, and portraits of the cast.
+  It is there after Clear, a reload and a restart. A picture stopped or
+  failed is not. The album is on by default. **Keep pictures** on the
+  character sheet or at the end of the album turns it off: new pictures
+  then leave with their chat, and those in the album stay.
+- Pictures keep the size they were painted at, as high-quality WebP. A
+  1024 x 1536 picture takes about half a megabyte with its preview, an eighth
+  of its PNG. The end of the album says how much room it takes.
+- Open it from the character sheet, or from **More** in the chat once it holds
+  a picture; Back returns there. Pages come newest first. Pictures painted in
+  turns the character remembers stand under that memory, with its title and
+  summary by the name of the persona in play. The others stand under their
+  day, as do those of a memory you forget. With more than five pages, **Pages** goes
+  to one directly.
+- A picture opens over the whole window, lit by its own colours. On desktop
+  the scene's words face it. On tablets and phones **Details** holds them.
+  Swipe, use the arrow keys or the buttons to go through the whole album.
+  Closing lays the picture back in its place on the page.
+- Under **Caption**, write one line of up to 200 characters. It saves by
+  itself and stands on the picture's page. **Download picture** saves the
+  WebP as a file. **Delete** and **Delete all pictures** ask first and are final.
+- Deleting the character deletes its album. A duplicate starts with an empty
+  one. Forget everything leaves the pictures and says so.
+
 ### Cast
 
 - In Settings, under Memory & cast, **Cast updates** defaults to **Every
@@ -537,8 +566,8 @@ it cannot be enabled until valid instructions are supplied.
   portrait stay out of it, so it shows no more than the record does. It is a
   plain portrait from the chest up. Her face then stands beside her name in the
   roster, larger in the record and at the end of the chat’s pictures.
-  Picture again replaces it once the new one is there. It lives in the open
-  tab only, like every picture of the chat. The card’s own character has the
+  Picture again replaces it once the new one is there. The album keeps each.
+  The card’s own character has the
   card’s portrait instead.
 - How a card's greeting opens the story is read from the card too, once for
   every chat that starts on it: who is there, what they wear and do. The
@@ -810,9 +839,9 @@ it cannot be enabled until valid instructions are supplied.
   A picture belongs to the alternate it was painted from. It shows with that
   text alone, leaves when the alternate is deleted and returns with Undo. A
   Replace that succeeds takes the old text’s pictures with it. A picture is
-  never sent to the text model and lives in the open tab only:
+  never sent to the text model. In the chat it lives in the open tab only:
   Clear, a reload, leaving the page or deleting the message it follows
-  takes it for good.
+  takes it from there. The [album](#album) has it already.
 - **Picture this passage**: select words in a reply, and a button beside the
   selection pictures what they tell instead of the end of the story. The
   prompt model reads the story up to that reply, with the passage quoted
@@ -820,8 +849,10 @@ it cannot be enabled until valid instructions are supplied.
   rules of Picture this scene and is offered while that is.
 - **Pictures**: any picture opens large and steps through all of the chat’s
   with Previous picture, Next picture or the arrow keys, in the order of the
-  story, the portraits of the cast last. More lists them as **Pictures** with
-  their number once there is one.
+  story, the portraits of the cast last. The viewer says that a picture is in
+  the album and leads there, or that it could not be kept. More lists them as
+  **Pictures in this chat** with their number once there is one, and the
+  character’s **Album** with its own.
 - **Develop this photo**: when the newest reply, or your line it answers,
   mentions a selfie, a photo or a picture someone takes, sends or shows, a
   button under that reply offers to develop it, named for a selfie or a
@@ -1048,6 +1079,7 @@ full preview includes inactive reply actions and composer.
 - Extensions, plugins, scripting and slash commands.
 - Text Completion backends, image generation beyond card portraits and
   scene pictures, TTS and STT.
+- Uploading pictures to an album or sharing one.
 - Support outside [current Chromium on desktop and Android](ARCHITECTURE.md#browser-baseline).
 
 ## Done means

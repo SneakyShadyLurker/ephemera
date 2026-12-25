@@ -13,6 +13,7 @@ for the boundary between library and chat.
 | `lorebooks`, `character_lorebooks` | Embedded schema and limits. Mirror names and refresh stored counts on write and open. Append links transactionally, at most eight per character. Relinking is idempotent. Unlink preserves other positions, deletion cascades and duplication copies links |
 | `events` | Up to 200 definitions. Unresolved character IDs match nothing. Firing history stays in the tab |
 | `memory_notebooks`, `memories` | One notebook and up to 2,000 episodes or chapters per character. PATCH replaces a supplied notebook or opening (600 characters) and preserves omitted fields. Sequence, title, summary, cues, covered count, chapter membership and pins persist. No source turns, chat or span IDs |
+| `albums`, `pictures` | A row in `albums` only once the switch was moved; without one the album is on. A picture names its character (cascade), its memory (set null when that is forgotten), its kind, a portrait's person, caption, size and two file ids. No prompt, source, turn, message or chat id has a column. Captions take a revision; filing under a memory of the same character does not |
 | `cast_sheets` | One per character with card fingerprint, up to eight fixed records and revision, and one opening per greeting of the card, emptied by every sheet write. Memory and sheet rows cascade with the character |
 | `custom_palettes` | Three slots with name, base, colours by scheme and manual roles. Deleting the selection restores its base or Tokyo Night atomically |
 | `workflows` | Up to 24 ASCII case-insensitively unique names. Store image family, finalized API template with `{{prompt}}`, node count and revision. Deleting the selection restores the default atomically |
@@ -91,7 +92,10 @@ files). Each portrait's re-encoded PNG and its medium WebP are files of the
 same format beside it, `users/<username>/portraits/<id>.enc` (0600 in a 0700
 folder), each named by a UUID the server assigns and the portrait row holds
 (`apps/server/src/persistence/portrait-files.ts`), so the database image
-encrypted on every flush stays small. A row stored without a medium file
+encrypted on every flush stays small. An album picture's two WebPs are files of
+the same folder, format and rules, named by its row (`toKeptPicture` in
+`images.ts`: quality 95 at the painted size, and a preview covering core's
+`ALBUM_PREVIEW`; two encoded at a time across all users). A row stored without a medium file
 derives it from the PNG on its first medium request and keeps it, two such
 derivations at a time across all users. Every write derives its key with HKDF-SHA256 from
 `EPHEMERA_DATA_KEY` (32 random bytes as 64 hex characters), a fresh salt and
@@ -137,8 +141,8 @@ flushes and closes every instance.
 file in memory, applies generated SQL migrations and the synchronous native-data
 upgrade, checks foreign keys and SQLite integrity, and atomically replaces every changed encrypted
 snapshot through the existing writer. The application data version is SQLite
-`user_version` (native version 4); even a version-only change is dirty. An older
-database runs each step in turn (0 to 1, 1 to 2, 2 to 3, 3 to 4) inside one transaction, and
+`user_version` (native version 5); even a version-only change is dirty. An older
+database runs each step in turn (0 to 1 up to 4 to 5) inside one transaction, and
 a conversion failure rolls back every row and version change. A failed encrypted write refuses
 startup. Earlier users already written may remain upgraded if a later user fails;
 the deployment snapshot is the downgrade recovery, and retry recognizes upgraded
@@ -167,6 +171,8 @@ field each (`upgradeCastLine`, `upgradeCastEntries` in core's
 `cast/upgrade.ts`), in the notebooks' cast lines and the cast sheets, whose
 greetings' readings go with the old fields. It cuts a text where it names
 another part of the body and loses no word of it but an "and" between two parts.
+The 4 to 5 step changes no row: an earlier build would collect the album's files as
+orphans, since no table it knows names them, so it refuses the library instead.
 Wider saved text uses distinct stored-read schemas and stays visible for reduction;
 public writes, file imports and native exports keep their bounds. Oversized exports
 answer 413. A no-op event that becomes blank retains its identity and settings but
@@ -178,7 +184,9 @@ which is `private, no-cache, no-transform` with an `ETag` derived from the
 username, entity, version and size: the browser revalidates it on every use
 and gets a 304 only for a matching validator from that user's current portrait.
 The same URL resolves against each user's own store and returns 404 when their
-portrait is absent. The local gateway's own responses are `no-store`, and Bun's
+portrait is absent. Album pictures
+(`GET /api/album/pictures/:id/image?size=preview|full`) are no exception: they come
+from chats, so they are `no-store` and no copy reaches the browser's disk. The local gateway's own responses are `no-store`, and Bun's
 pre-handler size refusal carries no application cache headers (see
 [browser retention](PRINCIPLES.md#browser)).
 

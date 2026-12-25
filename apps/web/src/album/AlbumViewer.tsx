@@ -277,7 +277,7 @@ function Spread({
           tabIndex={0}
           onScrollEnd={rest}
           className={cn(
-            "relative z-(--z-raised) flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain [scrollbar-width:none]",
+            "relative z-(--z-raised) flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain outline-offset-4 [scrollbar-width:none] focus-visible:outline-1",
             facing && "gap-4 rounded-xl shadow-overlay",
           )}
         >
@@ -444,7 +444,7 @@ function Words({
       </div>
       <CaptionField characterId={characterId} picture={picture} handle={caption} />
       {memory !== null && memory.summary !== "" && (
-        <p className="whitespace-pre-line text-pretty border-rush border-t pt-5 font-story text-narration text-turn">
+        <p className="whitespace-pre-line text-pretty font-story text-narration text-turn">
           {toldTo(memory.summary, persona)}
         </p>
       )}

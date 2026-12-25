@@ -327,7 +327,14 @@ and in server memory for one request.
   selfie look. The ComfyUI client paints one picture
   (`count: 1`), with the portrait's top third as the default reference crop
   where a reference graph runs (below). The stream is the art route's framed format with
-  one image at index 0, under the same deadline and body bound. The log
+  one image at index 0, under the same deadline and body bound.
+  While the character's album is on, `keepPicture` (`album.ts`) starts as the
+  image frame is sent, beside ComfyUI's cleanup: it encodes the picture,
+  inserts it with what it is of (`photo`, or for `focus: "person"` the
+  request's `person`) and flushes. `done` then carries `kept`: its album id, or
+  null when it could not be written, after which nothing of it stays. An owner
+  who leaves once the frame was sent does not end this; one who stops before
+  gets nothing kept. The log
   carries `scene.end` with the model, `reference` and `referenceGraph` as
   booleans and the duration, `scene.abort`, `scene.error` and
   `scene.comfyui` by error class; never the source, the prompt or the
@@ -764,7 +771,10 @@ and in server memory for one request.
   anchored to the newest message when it was asked for and to the alternate
   it showed (`replyId`), with its run, its request snapshot for Paint it again and, once painted, its PNG bytes.
   The history, previews, the inspector and memory calls read `messages`
-  only, so a picture reaches no model by construction. One runs at a time,
+  only, so a picture reaches no model by construction. The image frame completes
+  the item: it can no longer be stopped, and neither an error nor a lost connection after it takes the
+  picture back. `done` adds its album id (`kept`), with which a memory call files
+  the pictures of its span ([Memory](MEMORY.md), step 2). One runs at a time,
   never while a reply streams; its controller joins the store's in-flight
   set, so Stop, Clear and `pagehide` abort it as they abort a generation,
   and every write checks the epoch. Deleting a message drops the pictures

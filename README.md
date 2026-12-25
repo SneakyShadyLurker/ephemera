@@ -68,6 +68,12 @@ stories wait. Turn memory off to pause it for that character.
 **Forget everything** permanently deletes that character’s notebook,
 memories and next opening.
 
+### Album
+
+Pictures from your chats stay with the character. Each one is kept as it is
+finished and grouped under the memory of its scene, ready to open, caption and
+browse long after the chat is gone. **Keep pictures** turns this off for a character.
+
 ### Cast register
 
 A card is read once when you save it, so a chat opens with its people in
@@ -108,10 +114,11 @@ The illustrations follow your palette and animations respect reduced motion.
 
 ## Zero chat retention
 
-Messages, drafts, assembled prompts, replies and scene pictures stay in the
-open tab between requests. Refreshing or closing it clears them. Ephemera
-processes requests in server memory. Saved cards, accepted edits, character
-memory and cast sheets belong to your encrypted library.
+Messages, drafts, assembled prompts and replies stay in the open tab between
+requests. Refreshing or closing it clears them. Ephemera processes requests in
+server memory. Saved cards, accepted edits, character memory, albums and cast
+sheets belong to your encrypted library. **The album is on by default** and
+keeps finished pictures, never the prompts or messages behind them.
 
 See **Settings > What is kept** or the [data table](docs/PRODUCT.md#what-persists-and-what-vanishes).
 Your model provider, image backend and browser may retain data independently.
