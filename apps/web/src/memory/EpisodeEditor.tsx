@@ -334,7 +334,8 @@ function EpisodeDialog({
     // Before the list moves: the row's neighbours are read while it is still there.
     afterDelete.current = onDeleted?.(episode.id) ?? null;
     chatStore.getState().episodeGone(episode.id);
-    void dropEpisode(queryClient, episode.characterId, episode.id);
+    // The seam's Forget takes the server's answer into the cache itself.
+    if (!isLatest) void dropEpisode(queryClient, episode.characterId, episode.id);
     chatStore.getState().schedulePreview();
     setOpen(false);
   };

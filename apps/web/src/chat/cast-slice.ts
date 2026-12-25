@@ -23,7 +23,6 @@ import {
   clampCastCorrection,
   emptyCastState,
   fillCastEntries,
-  type MemoryText,
   memoryCastContext,
   memoryCastEntries,
   memoryIsOn,
@@ -31,7 +30,6 @@ import {
   type ReasoningEffort,
   resolveCastEntry,
   type Settings,
-  sameMemoryText,
   withKnownIdentities,
   withSheet,
 } from "@ephemera/core";
@@ -180,12 +178,12 @@ export interface CastSliceState {
   receiveCastMemory: (characterId: string, memory: CharacterMemory | undefined) => void;
   /**
    * The memory `episodeId` is being forgotten with its notebook edits, which
-   * leaves the notebook saying `before`. However that reaches the chat, by the
-   * answer, a reload before it or one after it was lost, the memory gone and
-   * those words back are that undo, not the owner forgetting what the chat
-   * found out; the memory gone and any other words there are no undo at all.
+   * leaves the cast list at `lines`. However that reaches the chat, by the
+   * answer, a reload before it or one after it was lost, that list as the
+   * memory is first seen gone is the undo, not the owner forgetting what the
+   * chat found out; another list then says that nothing was undone.
    */
-  expectCastUndo: (characterId: string, episodeId: string, before: MemoryText) => void;
+  expectCastUndo: (characterId: string, episodeId: string, lines: readonly string[]) => void;
 }
 
 export interface CastDeps {
@@ -787,7 +785,7 @@ export function createCastSlice(
   let sheetFor: { epoch: number; characterId: string; controller: AbortController } | undefined;
   let sheetLoading: Promise<void> | undefined;
   /** A Forget on its way (`expectCastUndo`), until the memory it deletes is gone. */
-  let undoing: { characterId: string; episodeId: string; before: MemoryText } | undefined;
+  let undoing: { characterId: string; episodeId: string; lines: string } | undefined;
   let memoryFor: { epoch: number; characterId: string; token: object; loaded: boolean } | undefined;
   let memoryLoading: Promise<void> | undefined;
   let releaseMemory: (() => void) | undefined;
@@ -895,7 +893,7 @@ export function createCastSlice(
       expected !== undefined &&
       memory !== undefined &&
       !memory.episodes.some(({ id }) => id === expected.episodeId);
-    const undone = gone && memory.state !== null && sameMemoryText(memory.state, expected.before);
+    const undone = gone && JSON.stringify(memory.state?.notebook.cast ?? []) === expected.lines;
     // Decided once: what changes after it is the owner's or a memory's again.
     if (gone) undoing = undefined;
     const on = memory !== undefined && memoryIsOn(memory.state);
@@ -1585,8 +1583,8 @@ export function createCastSlice(
       host.changed();
     },
     receiveCastMemory: receiveMemory,
-    expectCastUndo: (characterId, episodeId, before) => {
-      undoing = { characterId, episodeId, before };
+    expectCastUndo: (characterId, episodeId, lines) => {
+      undoing = { characterId, episodeId, lines: JSON.stringify(lines) };
     },
 
     correctCast: (entryId, patch) => {

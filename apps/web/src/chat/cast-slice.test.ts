@@ -4764,11 +4764,10 @@ describe("what the player learned, between chats", () => {
         ({ anchor }) => anchor.name === RUTH,
       )?.known;
     chat.state().receiveCastMemory(CHARACTER, remembered([knownLine(told)], 2));
-    // Said as the Forget goes out: the memory gone and the earlier words back is the undo,
-    // answered or not.
-    const before = { notebook: { ...emptyNotebook(), cast: [knownLine({})] }, opening: "" };
-    chat.state().expectCastUndo(CHARACTER, crypto.randomUUID(), before);
-    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 3));
+    // Said as the Forget goes out: the memory gone and the earlier list back is the undo, answered
+    // or not, and whatever else of the notebook was edited before this chat saw it.
+    chat.state().expectCastUndo(CHARACTER, crypto.randomUUID(), [knownLine({})]);
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 4, true, "Edited."));
     expect(chat.state().cast.forgotten).toEqual({});
     // Its turns are still the chat's: the next memory takes it up again.
     expect(learned()).toEqual(told);
@@ -4787,8 +4786,7 @@ describe("what the player learned, between chats", () => {
     const told = knownLine({ hair: "grey crop, dyed" });
     // The owner rewrote the situation since the memory, so its Forget leaves the notebook as it is.
     chat.state().receiveCastMemory(CHARACTER, remembered([told], 3, true, "Mine."));
-    const before = { notebook: { ...emptyNotebook(), cast: [knownLine({})] }, opening: "" };
-    chat.state().expectCastUndo(CHARACTER, crypto.randomUUID(), before);
+    chat.state().expectCastUndo(CHARACTER, crypto.randomUUID(), [knownLine({})]);
     chat.state().receiveCastMemory(CHARACTER, remembered([told], 3, true, "Mine."));
     // Then they have the detail itself forgotten: that is theirs.
     chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 4, true, "Mine."));

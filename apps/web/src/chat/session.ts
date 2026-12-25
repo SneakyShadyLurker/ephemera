@@ -317,9 +317,11 @@ export const chatStore = createChatStore(
         const { characterId } = currentSettings();
         // The turns are still the chat's: what it found out is not forgotten with them.
         if (characterId !== null && undo !== undefined)
-          chatStore.getState().expectCastUndo(characterId, id, undo.before);
+          chatStore.getState().expectCastUndo(characterId, id, undo.before.notebook.cast);
         const forgotten = await forgetEpisode(id, undo);
-        if (forgotten !== null && characterId !== null)
+        // Gone already, by a Forget whose answer was lost: how that left the notebook only a
+        // reload says, which brings both at once.
+        if (forgotten !== null && forgotten.state !== null && characterId !== null)
           void dropEpisode(queryClient, characterId, id, forgotten.state);
         return forgotten;
       },

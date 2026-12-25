@@ -534,6 +534,35 @@ describe("the chosen character's memory", () => {
     }
   });
 
+  it("leaves what a Forget whose answer was lost did to the notebook to the next reload", async () => {
+    let memory = stored([E1]);
+    // Every other route answers 404 here, as the server does for a memory already forgotten.
+    server(async () => Response.json(memory));
+    settle({ model: "model-a", characterId: CHARACTER });
+    await waitFor(() => expect(queryClient.getQueryData(MEMORY_KEY(CHARACTER))).toEqual(memory));
+    chatStore.setState({
+      messages: [{ id: "u", role: "user", text: "Hello.", personaId: null, sentAt: 0 }],
+      memory: { ...NO_MEMORY, held: [{ id: E1, title: "Memory 0", from: 0, to: 1 }] },
+    });
+    const seen: string[] = [];
+    const stop = queryClient.getQueryCache().subscribe(() => {
+      const data = queryClient.getQueryData<CharacterMemory>(MEMORY_KEY(CHARACTER));
+      seen.push(`${data?.state?.revision}:${data?.episodes.length}`);
+    });
+    try {
+      memory = stored([]);
+      if (memory.state !== null) memory.state.revision = 2;
+      expect(await chatStore.getState().forgetLatest(E1)).toBe(true);
+      expect(chatStore.getState().memory.held).toEqual([]);
+      await queryClient.query({ ...memoryQuery(CHARACTER), staleTime: 0 });
+      // The memory gone beside the notebook as it was would read as nothing undone.
+      expect(new Set(seen)).toEqual(new Set(["1:1", "2:0"]));
+    } finally {
+      stop();
+      chatStore.getState().clear();
+    }
+  });
+
   it("reads a character deleted in another tab as off: the folded chat unfolds and carries no memory", async () => {
     let gone = false;
     const previews = server(async () =>
