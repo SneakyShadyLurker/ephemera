@@ -12,7 +12,7 @@ import { isRecord } from "../json.ts";
 import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { revisionSchema, storedFields, withRevision } from "../revision.ts";
 import { callAccountingSchema } from "../usage.ts";
-import { clampMemoryCastLine, readMemoryCastLine } from "./cast.ts";
+import { clampMemoryCastLine, readMemoryCastLine, unlistedCast } from "./cast.ts";
 import { clampKeys, clampLines, clampText } from "./clamp.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import { chatMemoryStateSchema, RECAP_IDS } from "./state.ts";
@@ -197,7 +197,9 @@ function renumbered(
  * A memory call's `answer`, made to the memory its message `shown`, as it
  * applies to the memory as it is `now`: an owner may have edited it during
  * the call. Each edit goes where its line still stands as shown; a line, a
- * situation or an opening the owner rewrote stays theirs.
+ * situation or an opening the owner rewrote stays theirs, and so does a person
+ * they put on the cast list themselves. The cast's edits come settled on the
+ * people `shown` (`settledCastEdits`), so a line is the person it names.
  */
 export function rebasedAnswer(
   answer: MemoryAnswer,
@@ -207,6 +209,7 @@ export function rebasedAnswer(
   const { notebook: edits } = answer;
   const lines = (key: NotebookList) =>
     renumbered(edits[key], shown.notebook[key], now.notebook[key]);
+  const cast = lines("cast");
   return {
     ...answer,
     notebook: {
@@ -217,7 +220,7 @@ export function rebasedAnswer(
       relationships: lines("relationships"),
       facts: lines("facts"),
       threads: lines("threads"),
-      cast: lines("cast"),
+      cast: { ...cast, add: unlistedCast(cast.add, now.notebook.cast) },
     },
     opening: now.opening === shown.opening ? answer.opening : now.opening,
   };

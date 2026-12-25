@@ -475,23 +475,17 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       if (!written.ok) return written;
       // Forgotten or turned off during the call, even if on again since: nothing is written.
       if (moved()) return { ok: false, error: "memory_off" };
-      // The owner may have edited the notebook since the message showed it: the answer's edits go
-      // where its lines still stand, the cast's as one line per person.
+      const answer = unnamedAnswer(written.value, userNames, memoryAnswerSchema, clampMemoryAnswer);
+      // One cast line per person, by the notebook the message showed. The owner may have edited it
+      // since: the edits go where its lines still stand.
+      const cast = settledCastEdits(answer.notebook.cast, state.notebook.cast, heard);
       const now = memoryStateOf(stores.memory.state(characterId) ?? null);
-      const answer = rebasedAnswer(
-        unnamedAnswer(written.value, userNames, memoryAnswerSchema, clampMemoryAnswer),
-        state,
-        now,
-      );
       const stored = stores.memory.remember(characterId, {
         id: episodeIdOf(request),
-        output: applyMemoryAnswer(now.notebook, {
-          ...answer,
-          notebook: {
-            ...answer.notebook,
-            cast: settledCastEdits(answer.notebook.cast, now.notebook.cast, heard),
-          },
-        }),
+        output: applyMemoryAnswer(
+          now.notebook,
+          rebasedAnswer({ ...answer, notebook: { ...answer.notebook, cast } }, state, now),
+        ),
         turns: request.turns.length,
         notebookRevision: now.revision,
       });

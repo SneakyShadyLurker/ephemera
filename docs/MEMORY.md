@@ -58,8 +58,9 @@ replay carries it.
    oldest part, so one summary can tell its turns whole. A part the server
    refuses as `prompt_too_long`, before any model call, goes again at half
    its size, down to the least turns a call takes. The next reply takes the
-   next part; Remember now goes on to where the span ended when it was asked,
-   a single turn left there included, and the ending until nothing is left.
+   next part; Remember now, which takes a single turn too, goes on to the
+   message its span ended on when it was asked, and the ending until nothing
+   is left.
    A lost answer retries its attempt.
    After `memory_failed`, `upstream_busy`, `timeout`
    or `memory_off`, the next eligible reply may try again if memory is on,
@@ -270,7 +271,9 @@ replay carries it.
    nothing. A notebook the owner edited meanwhile takes the model's edits
    where they still fit (`rebasedAnswer`): a line it changes or drops
    must stand as the message showed it, new lines are added, and a situation
-   or an opening the owner rewrote stays. Every write parses a core schema first.
+   or an opening the owner rewrote stays, and so does a person they put on
+   the cast list themselves. The cast's edits are settled on people first
+   (`settledCastEdits`), by the notebook the message showed. Every write parses a core schema first.
 5. **Roll-up.** What a chat is told is the story before it (the episodes
    and chapters no chapter holds, but the chat's own, in story order: core
    `bookStory`) and its own folded episodes. When the two together weigh
@@ -405,9 +408,11 @@ replay carries it.
    of its own under "Story notes, as of this point in the chat": it says
    where the story had come to there, the newer turns go on from it, and a
    provider's prefix cache keeps everything ahead of it. A memory that lands
-   then costs its own span uncached, not the whole history. A chat's first
-   memory takes the notebook out of the block and so costs the history once,
-   which is one span and the newest turns then: a second copy kept in the
+   then costs its own span uncached, not the whole history. The first
+   memory held, in a new chat or after every held one folded (a window with
+   room for little more than one span), takes the notebook out of the block
+   and so costs the history once, which is about one span and the newest
+   turns then: a second copy kept in the
    block would cost more over the chat and tell superseded facts. After it a
    fold, a changed persona, cast anchors, episode selection or token budget
    changes the prefix.

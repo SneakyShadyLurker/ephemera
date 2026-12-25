@@ -175,11 +175,14 @@ export interface CastSliceState {
   /** A cast model became available: a sheet that waited for one is asked for now. */
   castModelReady: () => void;
   /** A memory query changed or became unavailable. Old seed-only identities are replaced. */
-  receiveCastMemory: (
-    characterId: string,
-    memory: CharacterMemory | undefined,
-    undone?: boolean,
-  ) => void;
+  receiveCastMemory: (characterId: string, memory: CharacterMemory | undefined) => void;
+  /**
+   * A memory is being forgotten with its notebook edits, which leaves the cast
+   * list at `lines`: however that reaches the chat, by the answer, a reload
+   * before it or one after it was lost, it is that undo, not the owner
+   * forgetting what the chat found out.
+   */
+  expectCastUndo: (characterId: string, lines: readonly string[]) => void;
 }
 
 export interface CastDeps {
@@ -780,6 +783,8 @@ export function createCastSlice(
   /** The sheet request this chat made, and for which epoch and character. */
   let sheetFor: { epoch: number; characterId: string; controller: AbortController } | undefined;
   let sheetLoading: Promise<void> | undefined;
+  /** The cast list a Forget on its way leaves (`expectCastUndo`). */
+  let undoing: { characterId: string; lines: string } | undefined;
   let memoryFor: { epoch: number; characterId: string; token: object; loaded: boolean } | undefined;
   let memoryLoading: Promise<void> | undefined;
   let releaseMemory: (() => void) | undefined;
@@ -879,12 +884,7 @@ export function createCastSlice(
     host.changed();
   };
 
-  /** `undone`: a memory was forgotten with its notebook edits, so nothing its lines lose is the owner's to forget. */
-  const receiveMemory = (
-    characterId: string,
-    memory: CharacterMemory | undefined,
-    undone = false,
-  ) => {
+  const receiveMemory = (characterId: string, memory: CharacterMemory | undefined) => {
     if (paused() || host.chosen().characterId !== characterId) return;
     const revision = memory?.state?.revision ?? -1;
     const on = memory !== undefined && memoryIsOn(memory.state);
@@ -911,6 +911,11 @@ export function createCastSlice(
       if (prior.revision !== revision) patchCast({ memory: { ...prior, revision } });
       return;
     }
+    const undone =
+      undoing?.characterId === characterId &&
+      undoing.lines === JSON.stringify(memory?.state?.notebook.cast ?? []);
+    // It is expected once: the next change of the list is the owner's or a memory's again.
+    undoing = undefined;
     // Turned off, the notebook forgets nothing: it only stays out of this chat.
     const forgotten =
       on && !undone && prior?.characterId === characterId
@@ -1574,6 +1579,9 @@ export function createCastSlice(
       host.changed();
     },
     receiveCastMemory: receiveMemory,
+    expectCastUndo: (characterId, lines) => {
+      undoing = { characterId, lines: JSON.stringify(lines) };
+    },
 
     correctCast: (entryId, patch) => {
       // Within the register's bounds, so the next request stays valid; a blank name is refused.

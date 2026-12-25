@@ -313,15 +313,14 @@ export const chatStore = createChatStore(
       },
       remember,
       forget: async (id, undo) => {
-        const forgotten = await forgetEpisode(id, undo);
+        // The memory's character, whoever the chat is with once the server answers.
         const { characterId } = currentSettings();
-        if (forgotten === null || characterId === null) return forgotten;
-        const { state, restored } = forgotten;
-        // The cast takes the restored notebook as undone, not as the owner forgetting what this
-        // chat found out: its turns are still there, and the next memory may take it up again.
-        if (restored)
-          chatStore.getState().receiveCastMemory(characterId, { state, episodes: [] }, true);
-        void dropEpisode(queryClient, characterId, id, state);
+        // The turns are still the chat's: what it found out is not forgotten with them.
+        if (characterId !== null && undo !== undefined)
+          chatStore.getState().expectCastUndo(characterId, undo.before.notebook.cast);
+        const forgotten = await forgetEpisode(id, undo);
+        if (forgotten !== null && characterId !== null)
+          void dropEpisode(queryClient, characterId, id, forgotten.state);
         return forgotten;
       },
       changed: memoryChanged,

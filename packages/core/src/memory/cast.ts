@@ -193,6 +193,15 @@ function whoIs(names: readonly (string | null)[], name: string): number {
   return near.length === 1 ? (near[0] ?? -1) : -1;
 }
 
+/** Of the new lines `add`, those of people no line of `lines` names. */
+export function unlistedCast(add: readonly string[], lines: readonly string[]): string[] {
+  const names = lines.map((line) => readMemoryCastLine(line)?.name ?? null);
+  return add.filter((line) => {
+    const person = readMemoryCastLine(line);
+    return person === null || whoIs(names, person.name) === -1;
+  });
+}
+
 /**
  * The archivist's cast edits as the notebook takes them: one line per person
  * (`settledPerson`), whoever an edit numbers, since a chat reads one line per

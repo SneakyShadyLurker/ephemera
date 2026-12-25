@@ -27,7 +27,7 @@ import { charLimit, countOf } from "@/lib/text";
 import { InlineStatus, NoticeCard } from "../app/NoticeCard.tsx";
 import { useStoryPersona } from "../chat/character.ts";
 import { chatStore, useChat } from "../chat/session.ts";
-import { latestMemory } from "../chat/store.ts";
+import { latestMemory, sentCount } from "../chat/store.ts";
 import { toldTo } from "../chat/story-text.ts";
 import { KeywordsField } from "../lorebook/KeywordsField.tsx";
 import { isFailure, saveStatusText, useAutosave } from "../sheet/autosave.ts";
@@ -235,6 +235,10 @@ function EpisodeDialog({
   const chatMemory = useChat((state) => state.memory);
   const newest = latestMemory(chatMemory);
   const latest = newest?.id === episode.id ? newest : null;
+  /** The turns its span covers now, those of a memory deleted before it included. */
+  const spanTurns = useChat((state) =>
+    latest === null ? 0 : sentCount(state.messages, latest.from, latest.to),
+  );
   const persona = useStoryPersona(episode.characterId)?.name;
   // The memory being written starts where this one ends: this one stays until it lands.
   const held =
@@ -502,7 +506,7 @@ function EpisodeDialog({
           title="Delete this memory?"
           description={`“${toldTo(episode.title, persona)}” is deleted for good.${
             chapter ? " The memories it gathers stay." : ""
-          }${latest === null ? "" : ` ${forgetText(latest, episode.turns, state)}`}`}
+          }${latest === null ? "" : ` ${forgetText(latest, spanTurns, state)}`}`}
           confirm="Delete"
           onConfirm={() => void remove()}
         />

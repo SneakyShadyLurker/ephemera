@@ -100,12 +100,12 @@ export function rowAfterDelete(shown: readonly string[], deleted: string): strin
 }
 
 /**
- * Whether the open chat holds enough to remember now: at least two turns
- * with text between the folded ones and the newest `keepTurns` messages,
+ * Whether the open chat holds anything to remember now: a turn
+ * with text between the remembered ones and the newest `keepTurns` messages,
  * as Remember now takes them, and no memory being written.
  */
 export function rememberable(state: ChatState, keepTurns: number): boolean {
-  return state.memory.status !== "remembering" && rememberableTurns(state, keepTurns).length >= 2;
+  return state.memory.status !== "remembering" && rememberableTurns(state, keepTurns).length > 0;
 }
 
 /** Whether an open message edit in the span Remember now takes holds it until Save or Cancel. */

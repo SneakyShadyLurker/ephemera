@@ -4843,26 +4843,54 @@ describe("memory", () => {
     expect(chat.store.getState().memory).toMatchObject({ status: "remembering", failure: null });
     await refuse();
     expect(chat.calls.at(-1)?.request.turns).toHaveLength(2);
-    expect(new Set(chat.calls.map((call) => call.request.attempt)).size).toBe(3);
-    // Two turns are the least a call takes: refused too, it says so.
+    await refuse();
+    expect(chat.calls.at(-1)?.request.turns).toHaveLength(1);
+    expect(new Set(chat.calls.map((call) => call.request.attempt)).size).toBe(4);
+    // One turn is the least Remember now takes: refused too, it says so.
     await refuse();
     await now;
-    expect(chat.calls).toHaveLength(3);
+    expect(chat.calls).toHaveLength(4);
     expect(chat.store.getState().memory).toMatchObject({
       status: "failed",
       failure: "prompt_too_long",
     });
   });
 
-  it("Remember now takes the one turn a backlog leaves, and none sent meanwhile", async () => {
+  it("takes a shorter part from the turns freed before it while the longer one waited", async () => {
+    const chat = await held(E1);
+    await chat.exchange(turn("g"), turn("h"));
+    await chat.exchange(turn("i"), turn("j"));
+    expect(chat.store.getState().memory.pending).toMatchObject({ from: 4, boundary: 8 });
+    chat.store.getState().episodeGone(E1);
+    chat.calls[1]?.answer({ ok: false, reason: "prompt_too_long", lost: false });
+    await tick();
+    expect(chat.calls[2]?.request.turns.map((sent) => sent.content)).toEqual(
+      ["a", "b", "c", "d"].map(turn),
+    );
+    // Its lost answer keeps the attempt, which starts where the remembered turns end.
+    chat.calls[2]?.answer({ ok: false, reason: "unreachable", lost: true });
+    await tick();
+    void chat.store.getState().rememberNow();
+    expect(chat.calls[3]?.request.attempt).toBe(chat.calls[2]?.request.attempt);
+    chat.calls[3]?.answer(answered(E2, []));
+    await tick();
+    expect(chat.store.getState().memory.held).toMatchObject([{ id: E2, from: 0, to: 4 }]);
+  });
+
+  /** Ten turns, the newest kept out, and Remember now over the nine others: eight, then one. */
+  async function manualBacklog() {
     const chat = memoryChat({ keepTurns: 1 });
     chat.memory.enabled = false;
     for (const letter of ["a", "b", "c", "d", "e"]) await chat.exchange(turn(letter), turn(letter));
     chat.memory.enabled = true;
-    // Ten turns, the newest kept: eight, then one.
     const now = chat.store.getState().rememberNow();
     expect(chat.calls[0]?.request.turns).toHaveLength(8);
-    await chat.exchange(turn("f"), turn("f"));
+    return { chat, now };
+  }
+
+  it("Remember now takes the one turn a backlog leaves, again after a refusal, and none sent meanwhile", async () => {
+    const { chat, now } = await manualBacklog();
+    await chat.exchange("Meanwhile.", "Yes.");
     chat.calls[0]?.answer(answered(E1, []));
     await tick();
     expect(chat.calls[1]?.request.turns.map((sent) => sent.content)).toEqual([turn("e")]);
@@ -4870,40 +4898,25 @@ describe("memory", () => {
     await now;
     expect(chat.calls).toHaveLength(2);
     expect(chat.store.getState().memory.held.at(-1)).toMatchObject({ from: 8, to: 9 });
+
+    const refused = await manualBacklog();
+    refused.chat.calls[0]?.answer(answered(E1, []));
+    await tick();
+    refused.chat.calls[1]?.answer({ ok: false, reason: "memory_failed", lost: false });
+    await refused.now;
+    void refused.chat.store.getState().rememberNow();
+    expect(refused.chat.calls[2]?.request.turns.map((sent) => sent.content)).toEqual([turn("e")]);
   });
 
-  it("remembers a backlog part by part: one with each reply, all of it for Remember now", async () => {
-    const chat = memoryChat();
-    chat.memory.enabled = false;
-    for (const letter of ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])
-      await chat.exchange(turn(letter), turn(letter));
-    chat.memory.enabled = true;
-    const now = chat.store.getState().rememberNow();
-    // Twenty turns, the newest two kept: eight at most in each call.
-    expect(chat.calls[0]?.request.turns).toHaveLength(8);
+  it("Remember now stops where a turn it was to end on was deleted meanwhile", async () => {
+    const { chat, now } = await manualBacklog();
+    const ninth = chat.store.getState().messages[8];
+    chat.store.getState().remove(ninth?.id ?? "");
+    await chat.exchange("Meanwhile.", "Yes.");
     chat.calls[0]?.answer(answered(E1, []));
-    await tick();
-    expect(chat.calls[1]?.request.turns).toHaveLength(8);
-    expect(chat.calls[1]?.request.held).toEqual([E1]);
-    chat.calls[1]?.answer(answered(E2, []));
-    await tick();
-    expect(chat.calls[2]?.request.turns).toHaveLength(2);
-    chat.calls[2]?.answer(answered(B, []));
     await now;
-    expect(chat.calls).toHaveLength(3);
-    expect(chat.store.getState().memory.held.at(-1)).toMatchObject({ from: 16, to: 18 });
-
-    const automatic = memoryChat();
-    automatic.memory.enabled = false;
-    for (const letter of ["a", "b", "c", "d", "e"])
-      await automatic.exchange(turn(letter), turn(letter));
-    automatic.memory.enabled = true;
-    await automatic.exchange(turn("f"), turn("f"));
-    expect(automatic.calls[0]?.request.turns).toHaveLength(8);
-    automatic.calls[0]?.answer(answered(E1, []));
-    await tick();
-    // What is left is under the span: it waits for more.
-    expect(automatic.calls).toHaveLength(1);
+    expect(chat.calls).toHaveLength(1);
+    expect(chat.store.getState().memory.held).toMatchObject([{ id: E1, from: 0, to: 8 }]);
   });
 
   it("waits for some more turns after a refused call, however large the backlog", async () => {

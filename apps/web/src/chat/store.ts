@@ -600,7 +600,7 @@ export interface ChatState extends SceneSliceState, CastSliceState {
   resume: () => Promise<boolean>;
   /**
    * Remembers the unfolded turns but the newest ones now, whatever their
-   * size (at least two turns); after a lost answer, the same span again.
+   * size; after a lost answer, the same span again.
    * Nothing while an open edit is in that span.
    */
   rememberNow: () => Promise<void>;
@@ -732,7 +732,7 @@ export type Speaker = { personaId: string; name: string | null } | null;
 
 /**
  * The turns Remember now would send: the unremembered messages but the
- * newest `keepTurns`, as the thread shows them. Two or more make a span.
+ * newest `keepTurns`, as the thread shows them.
  */
 export function rememberableTurns(state: ChatState, keepTurns: number): ChatTurn[] {
   const end = rememberedEnd(state.memory);

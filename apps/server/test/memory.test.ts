@@ -1351,6 +1351,44 @@ describe("memory API", () => {
     expect(body.before).toEqual({ notebook: edit, opening: "" });
   });
 
+  it("keeps the owner's own line for a person the model adds meanwhile, and places a misnumbered one by name", async () => {
+    const line = (name: string, hair: string) => JSON.stringify({ name, gender: "female", hair });
+    const model = {
+      ...reply,
+      notebook: {
+        ...reply.notebook,
+        // Tove is the only line shown, and named under another number.
+        cast: {
+          change: [{ line: 4, text: line("Tove", "red") }],
+          drop: [],
+          add: [line("Ruth", "black"), line("Wren", "brown")],
+        },
+      },
+    };
+    const { app, stores, characterId } = setup([answer(model)], {
+      before: (edited) => {
+        const state = edited.memory.state(characterId);
+        if (state === undefined) throw new Error("state");
+        const cast = [line("Tove", "fair"), line("Ruth", "grey")];
+        edited.memory.setState(
+          characterId,
+          { notebook: { ...state.notebook, cast } },
+          state.revision,
+        );
+      },
+    });
+    const notebook = { ...object.notebook, cast: [line("Tove", "fair")] };
+    stores.memory.setState(characterId, { notebook }, 0);
+    const body = rememberResponseSchema.parse(
+      await (await remember(app, request(characterId))).json(),
+    );
+    expect(body.notebook.notebook.cast).toEqual([
+      line("Tove", "red"),
+      line("Ruth", "grey"),
+      line("Wren", "brown"),
+    ]);
+  });
+
   it("forgets a memory with its notebook edits, and keeps a notebook edited since", async () => {
     const second = { ...reply, notebook: { ...reply.notebook, situation: "Later." } };
     const { app, stores, characterId } = setup([
