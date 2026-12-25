@@ -96,6 +96,7 @@ async function setup(options: Setup = {}) {
 const request = (characterId: string, extra: Record<string, unknown> = {}) => ({
   model: "fake-model",
   characterId,
+  picture: crypto.randomUUID(),
   kind: "subject",
   source: SOURCE,
   workflow: "h3-sample",

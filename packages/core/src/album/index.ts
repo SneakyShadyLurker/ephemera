@@ -4,6 +4,7 @@ export {
   ALBUM_PREVIEW,
   type Album,
   albumPatchSchema,
+  albumRemovalSchema,
   albumSchema,
   PICTURE_KINDS,
   type Picture,

@@ -1,5 +1,6 @@
 import {
   albumPatchSchema,
+  albumRemovalSchema,
   type albumSchema,
   type PictureSubject,
   pictureMemorySchema,
@@ -13,7 +14,7 @@ import { toKeptPicture } from "./images.ts";
 import { errorClass, type Logger } from "./log.ts";
 import { PICTURE_SIZES, type UserInstance } from "./persistence/store.ts";
 import { answerUpdate, idParam, invalid, jsonLimit, notFound, removed } from "./routes.ts";
-import type { UserEnv } from "./user.ts";
+import { perUserMap, type UserEnv } from "./user.ts";
 
 /*
  * A character's album (PRINCIPLES.md 1): the finished pictures of its chats,
@@ -28,35 +29,70 @@ const encodings = createGate(2);
 /** A finished picture's place in line is never given up: the chat may be gone, the picture stays. */
 const stay = new AbortController().signal;
 
+/** Pictures being encoded, by id, each with the memory that took its turn meanwhile. */
+const arriving = perUserMap<{ memoryId?: string }>();
+
+/** Every picture on its way into an album, across all users. */
+const keeping = new Set<Promise<void>>();
+
+/** Every picture finished so far is stored: an orderly stop waits for it (index.ts). */
+export async function picturesKept(): Promise<void> {
+  while (keeping.size > 0) await Promise.all(keeping);
+}
+
 /**
- * Keeps a finished picture of a character's chat: encoded, inserted and
- * durable before the answer, its id. Undefined when it is not to be kept (the
- * album is off, the character is gone). Null when it could not be, logged by
- * class: then nothing of it is stored, and the chat still has the picture.
+ * Keeps a finished picture of a character's chat under the id its tab chose,
+ * when the character's album is on at this moment: a switch turned off while
+ * it is encoded is for the next one. The request that painted it makes it
+ * durable (`withUser`). It never throws: one that cannot be encoded is logged
+ * by class, and only the chat then has it.
  */
-export async function keepPicture(
+export function keepPicture(
   user: UserInstance,
   log: Logger,
-  characterId: string,
-  subject: PictureSubject,
+  of: { id: string; characterId: string; subject: PictureSubject },
   painted: Uint8Array,
-): Promise<string | null | undefined> {
+): Promise<void> {
   const { album } = user.stores;
-  if (!album.keeps(characterId)) return undefined;
-  const release = await encodings.enter(stay);
-  let id: string | undefined;
-  try {
-    id = album.add(characterId, subject, await toKeptPicture(painted));
-    if (id !== undefined) await user.flushIfDirty();
-    return id;
-  } catch (error) {
-    // A failed flush is retried with the next one, which must not store what was called lost.
-    if (id !== undefined) album.remove(id);
-    log.error({ event: "album.keep", errorClass: errorClass(error) });
-    return null;
-  } finally {
-    release?.();
+  if (!album.keeps(of.characterId)) return Promise.resolve();
+  const waiting = arriving(user);
+  const arrival: { memoryId?: string } = {};
+  waiting.set(of.id, arrival);
+  const store = async () => {
+    const release = await encodings.enter(stay);
+    try {
+      const stored = album.add(of, await toKeptPicture(painted));
+      if (stored && arrival.memoryId !== undefined) album.fileUnder(arrival.memoryId, [of.id]);
+    } catch (error) {
+      log.error({ event: "album.keep", errorClass: errorClass(error) });
+    } finally {
+      release?.();
+      waiting.delete(of.id);
+    }
+  };
+  const kept: Promise<void> = store().finally(() => keeping.delete(kept));
+  keeping.add(kept);
+  return kept;
+}
+
+/**
+ * Files pictures under a memory of their character, one still being encoded
+ * as soon as it is stored; false when none of them is there or on its way.
+ */
+export function filePictures(
+  user: UserInstance,
+  memoryId: string,
+  ids: readonly string[],
+): boolean {
+  let filed = user.stores.album.fileUnder(memoryId, ids);
+  const waiting = arriving(user);
+  for (const id of ids) {
+    const arrival = waiting.get(id);
+    if (arrival === undefined) continue;
+    arrival.memoryId = memoryId;
+    filed = true;
   }
+  return filed;
 }
 
 const imageQuery = z.object({ size: z.enum(PICTURE_SIZES).default("preview") });
@@ -81,8 +117,16 @@ export function createAlbumApi() {
           c.var.user.stores.album.setEnabled(c.req.valid("param").id, c.req.valid("json")),
         ),
     )
-    .delete("/characters/:id", idParam, (c) =>
-      answerAlbum(c, c.var.user.stores.album.clear(c.req.valid("param").id)),
+    .post(
+      "/characters/:id/remove",
+      idParam,
+      jsonLimit,
+      zValidator("json", albumRemovalSchema, invalid),
+      (c) =>
+        answerAlbum(
+          c,
+          c.var.user.stores.album.removeAll(c.req.valid("param").id, c.req.valid("json").pictures),
+        ),
     )
     .patch(
       "/pictures/:id",
@@ -106,7 +150,7 @@ export function createAlbumApi() {
         const { id } = c.req.valid("param");
         const { memoryId } = c.req.valid("json");
         // 204 once it is filed, 404 when the picture or that memory is gone.
-        return removed(c, c.var.user.stores.album.fileUnder(memoryId, [id]));
+        return removed(c, filePictures(c.var.user, memoryId, [id]));
       },
     )
     .delete("/pictures/:id", idParam, (c) =>

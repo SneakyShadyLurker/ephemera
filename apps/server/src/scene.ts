@@ -45,13 +45,13 @@ export function createSceneApi(deps: CreatorDeps) {
     boundedBody(MAX_CREATOR_BODY_BYTES),
     zValidator("json", sceneRequestSchema, invalid),
     (c) => {
-      const { model, reasoning, source, characterId, photo, focus, person, ...body } =
+      const { model, reasoning, source, characterId, photo, focus, person, picture, ...body } =
         c.req.valid("json");
       // The run reads the requester's own stores after the handler returned.
       const { user } = c.var;
       const { characters } = user.stores;
       const saved = user.stores.settings.get();
-      const subject: PictureSubject =
+      let subject: PictureSubject =
         person === undefined
           ? { kind: photo ?? "scene", person: null }
           : { kind: "portrait", person };
@@ -110,12 +110,20 @@ export function createSceneApi(deps: CreatorDeps) {
                     portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
                   }),
               ...writing(photo),
-              ...(photo === undefined ? {} : { moment: () => writing() }),
+              ...(photo === undefined
+                ? {}
+                : {
+                    // The chat held no such photo after all: the album says what was painted.
+                    moment: () => {
+                      subject = { kind: "scene", person: null };
+                      return writing();
+                    },
+                  }),
             };
           },
           cacheKey: body.cacheKey,
           ratio: user.calibration.get(model) ?? 1,
-          keep: (png) => keepPicture(user, log, characterId, subject, png),
+          keep: (png) => keepPicture(user, log, { id: picture, characterId, subject }, png),
           send,
           signal,
         });

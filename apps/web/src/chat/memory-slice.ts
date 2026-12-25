@@ -63,8 +63,8 @@ interface MemoryHost {
   /** Resolves once the cast keeper has read what it was asked to; nothing while it is idle. */
   castSettled: () => Promise<void> | undefined;
   /** The album pictures of the turns from `from` to before `to`, by their ids there. */
-  keptPictures: (from: number, to: number) => string[];
-  /** A memory took `pictures` with it; any finished since is filed under it now. */
+  paintedPictures: (from: number, to: number) => string[];
+  /** A memory took `pictures` with it; the others of its turns are filed under it now. */
   picturesFiled: (memoryId: string, pictures: readonly string[]) => void;
 }
 
@@ -383,7 +383,7 @@ export function createMemorySlice(
       },
     });
     const castContext = memoryContextAt(get(), boundary);
-    const pictures = host.keptPictures(from, boundary);
+    const pictures = host.paintedPictures(from, boundary);
     const request: RememberRequest = {
       characterId,
       ...(personaId === null ? {} : { personaId }),

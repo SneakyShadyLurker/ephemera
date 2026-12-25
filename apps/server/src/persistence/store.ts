@@ -272,11 +272,14 @@ export type PictureSize = (typeof PICTURE_SIZES)[number];
 export interface AlbumStore {
   /** Newest first; undefined for an unknown character. */
   get(characterId: string): Album | undefined;
-  /** Whether a picture of the character's chat is kept now: it exists and its album is on. */
+  /** Whether a picture finished now is to be kept: the character exists and its album is on. */
   keeps(characterId: string): boolean;
   setEnabled(characterId: string, patch: Pick<Album, "enabled">): Album | undefined;
-  /** Keeps a finished picture and answers its id; undefined when `keeps` says no by now. */
-  add(characterId: string, subject: PictureSubject, picture: KeptPicture): string | undefined;
+  /** Keeps a finished picture under its id; false when its character is gone or it is there already. */
+  add(
+    of: { id: string; characterId: string; subject: PictureSubject },
+    picture: KeptPicture,
+  ): boolean;
   update(id: string, patch: Pick<Picture, "caption">, revision: number): Updated<Picture>;
   /**
    * Files pictures under a memory of their own character; true when any was
@@ -284,8 +287,8 @@ export interface AlbumStore {
    */
   fileUnder(memoryId: string, ids: readonly string[]): boolean;
   remove(id: string): boolean;
-  /** Deletes every picture and keeps the switch; undefined for an unknown character. */
-  clear(characterId: string): Album | undefined;
+  /** Deletes those of the character's pictures; undefined for an unknown character. */
+  removeAll(characterId: string, ids: readonly string[]): Album | undefined;
   /** Undefined for an unknown picture or a missing file. */
   image(id: string, size: PictureSize): Promise<Uint8Array | undefined>;
 }

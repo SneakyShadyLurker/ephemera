@@ -11,7 +11,13 @@ import {
   type Settings,
   type StoredEpisode,
 } from "@ephemera/core";
-import { hashKey, noop, type QueryExecuteOptions, type QueryKey } from "@tanstack/react-query";
+import {
+  hashKey,
+  noop,
+  onlineManager,
+  type QueryExecuteOptions,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { isCoarsePointer } from "@/app/form-factor.ts";
 import { queryClient } from "@/app/query.ts";
@@ -348,8 +354,9 @@ export const chatStore = createChatStore(
       subject: sceneSubject,
       painted: (characterId) => void refreshAlbum(queryClient, characterId),
       file: async (characterId, pictureId, memoryId) => {
-        await filePicture(pictureId, memoryId);
-        void refreshAlbum(queryClient, characterId);
+        const answered = await filePicture(pictureId, memoryId);
+        if (answered) void refreshAlbum(queryClient, characterId);
+        return answered;
       },
     },
     cast: {
@@ -550,6 +557,11 @@ signIn.store.subscribe((state, previous) => {
   if (state.phase !== "renewed" || previous.phase === "renewed") return;
   resumeIfReady();
   chatStore.getState().schedulePreview();
+});
+
+// Back online: a picture the album was not told where to file is.
+onlineManager.subscribe((online) => {
+  if (online) resumeIfReady();
 });
 
 export function useChat<T>(selector: (state: ChatState) => T): T {

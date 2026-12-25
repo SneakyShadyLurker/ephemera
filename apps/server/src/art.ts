@@ -212,7 +212,7 @@ class ArtFailure extends Error {
  * events count across the runs from 0. A scene renders at its family's
  * scene size and a reference graph runs the source's reference prompt when it
  * has one. A scene's picture is kept (`keep`) between its image and `done`,
- * so what the tab shows and what the album holds agree. Every failure is sent as an
+ * so an album read after `done` has it. Every failure is sent as an
  * error event and logged under `${event}.error` or `${event}.comfyui`, by
  * class only; an owner who stopped or left ends the run with an abort log.
  */
@@ -231,11 +231,10 @@ export async function paint(
     cacheKey: string | undefined;
     ratio: number;
     /**
-     * Keeps the finished picture before the run says `done`, which then names it: its id, null
-     * when it could not be, undefined when it was not to be. It never throws, and an owner who
+     * Keeps the finished picture before the run says `done`. It never throws, and an owner who
      * left once the picture was sent does not end it.
      */
-    keep?: (png: Uint8Array) => Promise<string | null | undefined>;
+    keep?: (png: Uint8Array) => Promise<void>;
     send: (event: ArtStreamEvent) => void;
     signal: AbortSignal;
   },
@@ -263,7 +262,7 @@ export async function paint(
    * Under way once a picture was sent whole, beside ComfyUI's cleanup: from there on it is the
    * owner's, however the run or the connection ends.
    */
-  let keeping: Promise<string | null | undefined> | undefined;
+  let keeping: Promise<void> | undefined;
   try {
     const baseUrl = settings.comfyuiBaseUrl;
     if (baseUrl === "") throw new ArtFailure({ code: "not_configured" });
@@ -299,8 +298,8 @@ export async function paint(
       }
     }
     log.info({ event: `${event}.end`, model, reference, referenceGraph, ...elapsed() });
-    const kept = await keeping;
-    send({ type: "done", ...(kept === undefined ? {} : { kept }) });
+    await keeping;
+    send({ type: "done" });
   } catch (error) {
     await keeping;
     if (left()) return log.info({ event: `${event}.abort`, model, reference, ...elapsed() });

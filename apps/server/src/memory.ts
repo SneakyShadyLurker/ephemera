@@ -64,6 +64,7 @@ import {
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import type { z } from "zod";
+import { filePictures } from "./album.ts";
 import { boundedBody, requestLifetime, untilAborted } from "./lifetime.ts";
 import { errorClass, type Logger } from "./log.ts";
 import {
@@ -492,8 +493,8 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       if (stored === "off" || stored === "missing") return { ok: false, error: "memory_off" };
       if (stored === "full") return { ok: false, error: "too_many_memories" };
       const { episode, notebook } = stored;
-      // The pictures painted in these turns belong to their memory, in the same flush.
-      stores.album.fileUnder(episode.id, request.pictures ?? []);
+      // The pictures painted in these turns belong to their memory, whoever waits for its answer.
+      filePictures(user, episode.id, request.pictures ?? []);
       const before = { notebook: now.notebook, opening: now.opening };
       const unrolled: Outcome = {
         ok: true,
@@ -756,6 +757,8 @@ export function createMemoryApi(deps: ModelRouteDeps) {
             written === undefined ? { ok: false, error: "memory_off" } : { ok: true, written };
         }
         if (settled.ok) {
+          // A repeat names the pictures finished since the attempt it repeats.
+          filePictures(user, settled.written.episode.id, request.pictures ?? []);
           const answer = answerOf(request, settled.written, user.stores);
           // One read back from the store lost its receipt: the tab's row of the call stays unknown.
           return receipt === undefined ? answer : { ...answer, accounting: receipt };

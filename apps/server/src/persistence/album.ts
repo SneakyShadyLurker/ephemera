@@ -77,13 +77,11 @@ export function createAlbumStore(db: Db, files: PortraitFiles): AlbumStore {
       });
     },
 
-    add(characterId, subject, input) {
+    add({ id, characterId, subject }, input) {
       const { kind, person } = pictureSubjectSchema.parse(subject);
       const { full, preview, width, height } = keptPictureSchema.parse(input);
       return db.transaction(() => {
-        // Gone or switched off since the picture was asked for.
-        if (!exists(characterId) || !enabled(characterId)) return undefined;
-        const id = crypto.randomUUID();
+        if (!exists(characterId) || picture(id) !== undefined) return false;
         db.insert(pictures)
           .values({
             id,
@@ -98,7 +96,7 @@ export function createAlbumStore(db: Db, files: PortraitFiles): AlbumStore {
             createdAt: Date.now(),
           })
           .run();
-        return id;
+        return true;
       });
     },
 
@@ -134,9 +132,13 @@ export function createAlbumStore(db: Db, files: PortraitFiles): AlbumStore {
 
     remove: (id) => deleteBy(db, pictures, pictures.id, id),
 
-    clear(characterId) {
+    removeAll(characterId, ids) {
       return db.transaction(() => {
-        db.delete(pictures).where(eq(pictures.characterId, characterId)).run();
+        // One parameter, however many pictures an album holds.
+        const named = sql`${pictures.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;
+        db.delete(pictures)
+          .where(and(eq(pictures.characterId, characterId), named))
+          .run();
         return get(characterId);
       });
     },

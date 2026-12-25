@@ -16,27 +16,28 @@ export async function storedAlbum(request: APIRequestContext, characterId: strin
   return albumSchema.parse(await response.json());
 }
 
-/**
- * A character whose album holds `count` pictures, painted by the scene route
- * as a chat asks for them; the test has a mock ComfyUI (`comfy`).
- */
+/** Paints a picture of the character by the scene route, as a chat asks for it; its id in the album. */
+export async function paintInto(request: APIRequestContext, characterId: string): Promise<string> {
+  const picture = crypto.randomUUID();
+  const response = await request.post("/api/scene", {
+    headers: unsafe(),
+    data: {
+      model: "mock-fast",
+      characterId,
+      picture,
+      kind: "subject",
+      source: `By the lamp ${mark(keptBase(), "steer")}`,
+    },
+  });
+  expect(response.status()).toBe(200);
+  await response.body();
+  return picture;
+}
+
+/** A character whose album holds `count` pictures; the test has a mock ComfyUI (`comfy`). */
 export async function albumWith(request: APIRequestContext, name: string, count: number) {
   const characterId = await createCharacterViaApi(request, name);
-  await Promise.all(
-    Array.from({ length: count }, async () => {
-      const response = await request.post("/api/scene", {
-        headers: unsafe(),
-        data: {
-          model: "mock-fast",
-          characterId,
-          kind: "subject",
-          source: `By the lamp ${mark(keptBase(), "steer")}`,
-        },
-      });
-      expect(response.status()).toBe(200);
-      await response.body();
-    }),
-  );
+  await Promise.all(Array.from({ length: count }, () => paintInto(request, characterId)));
   expect((await storedAlbum(request, characterId)).pictures).toHaveLength(count);
   return characterId;
 }

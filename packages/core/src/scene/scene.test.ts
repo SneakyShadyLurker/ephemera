@@ -248,6 +248,7 @@ describe("sceneRequestSchema", () => {
   const valid = {
     model: "m",
     characterId: crypto.randomUUID(),
+    picture: crypto.randomUUID(),
     kind: "subject",
     source: "Ava: Hi.",
   };

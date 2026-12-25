@@ -1,4 +1,5 @@
 import {
+  ALBUM_LIMITS,
   type ArtStreamEvent,
   type CallAccounting,
   type CharacterCard,
@@ -24,8 +25,8 @@ import type { UsageHandle } from "./usage.ts";
  * turns it was asked from, the source written from them and the picture's
  * PNG bytes are held in tab memory on the item and nowhere else: no URL, no
  * Blob, no storage. The server keeps a finished picture in the character's
- * album while that is on (apps/server/src/album.ts); the item then holds its
- * id there, and which turn it follows never leaves the tab. The items live beside `messages`, never
+ * album while that is on (apps/server/src/album.ts), under the id the run
+ * chose for it; which turn it follows never leaves the tab. The items live beside `messages`, never
  * in them, so no generation, preview, inspector or memory request can carry
  * them. Clear, Stop, `pagehide` and deleting the message they follow end
  * them; nothing late lands in a chat that moved on.
@@ -58,8 +59,11 @@ export interface SceneDeps {
   subject: (characterId: string, personaId: string | null) => Promise<SceneSubject | null>;
   /** A run that handed over its picture ended: the character's album may hold one more. */
   painted: (characterId: string) => void;
-  /** Files a kept picture under the memory that tells its turn. */
-  file: (characterId: string, pictureId: string, memoryId: string) => void;
+  /**
+   * Files a finished picture under the memory that tells its turn, where the album has it.
+   * False when the server never said: it is asked again.
+   */
+  file: (characterId: string, pictureId: string, memoryId: string) => Promise<boolean>;
 }
 
 /**
@@ -116,9 +120,11 @@ export interface SceneItem {
   request: SceneSnapshot;
   /** The one picture, once whole; never a partial one. */
   png?: ArtImage;
-  /** Its id in the character's album; null when it could not be kept there. */
-  kept?: string | null;
-  /** The memory it was filed under there. */
+  /** The finished picture's id in the character's album, where it is unless the album was off. */
+  picture?: string;
+  /** Its run was heard to the end: an album read since has it by now, or never will. */
+  ended?: true;
+  /** The memory it was filed under. */
   filed?: string;
 }
 
@@ -140,7 +146,7 @@ export interface SceneSliceState {
   stopScene: () => void;
   /** Removes an item that is not on its way. */
   hideScene: (id: string) => void;
-  /** Sends the picture a sign-in interrupted once more, if it still waits. */
+  /** Sends the picture a sign-in interrupted once more, if it still waits, and files any left unfiled. */
   resumeScene: () => void;
 }
 
@@ -244,6 +250,9 @@ export function createSceneSlice(
     let promptComplete = false;
     /** The picture is whole in the tab: nothing after it takes that back, and it cannot be stopped. */
     let finished = false;
+    /** Its id in the album: a new one each run, so a run whose picture was lost never takes its place. */
+    const picture = crypto.randomUUID();
+    let ended = false;
     try {
       let { request } = item;
       let { written } = request;
@@ -297,6 +306,7 @@ export function createSceneSlice(
           model: request.model,
           workflow: request.workflow,
           characterId: request.characterId,
+          picture,
           kind: written.kind,
           ...(request.photo === undefined ? {} : { photo: request.photo.kind }),
           ...(request.passage === undefined ? {} : { focus: "passage" }),
@@ -309,14 +319,12 @@ export function createSceneSlice(
           accounting?.receive(receipt);
         },
       );
-      // One image, index 0, finishes the picture; `done` then says how the album has it.
+      // One image, index 0, finishes the picture; the album has taken it by `done`.
       for await (const event of events) {
         if (!current()) return;
         if (event.type === "done") {
-          if (finished) {
-            if (event.kept !== undefined) update(id, { kept: event.kept });
-            fileKept();
-          } else update(id, { run: failed("stream") });
+          ended = finished;
+          if (!finished) update(id, { run: failed("stream") });
           return;
         }
         if (finished) continue;
@@ -339,7 +347,9 @@ export function createSceneSlice(
           finished = true;
           // Another picture can be asked for while the album takes this one.
           if (active?.controller === controller) active = undefined;
-          update(id, { run: { status: "complete" }, png });
+          update(id, { run: { status: "complete" }, png, picture });
+          // At once: a chat cleared now has said where it belongs, though the album is taking it still.
+          filePictures();
         } else {
           update(id, { run: failed(event.type === "error" ? event.code : "stream") });
           return;
@@ -348,7 +358,7 @@ export function createSceneSlice(
       if (finished) return;
       if (current()) update(id, { run: failed("stream") });
     } catch (error) {
-      // A connection lost after the picture arrived costs only the word that it was kept.
+      // A connection lost after the picture arrived takes nothing back.
       if (finished || !current()) return;
       if (error instanceof SignedOut) {
         signedOut = true;
@@ -371,20 +381,47 @@ export function createSceneSlice(
       );
       release();
       if (active?.controller === controller) active = undefined;
-      if (finished) deps.painted(item.request.characterId);
+      if (finished) {
+        deps.painted(item.request.characterId);
+        // After the album is asked anew: a read from before this says nothing of the picture.
+        if (ended) update(id, { ended: true });
+        filePictures();
+      }
     }
   };
 
-  /** Files the kept pictures whose turn a memory tells by now, unless they are under it already. */
-  const fileKept = () => {
-    for (const item of get().scenes) {
-      if (typeof item.kept !== "string") continue;
-      const memoryId = host.memoryOf(item);
-      if (memoryId === undefined || memoryId === item.filed) continue;
-      update(item.id, { filed: memoryId });
-      deps?.file(item.request.characterId, item.kept, memoryId);
+  /** The pictures being filed, by their album ids. */
+  const filing = new Set<string>();
+
+  /**
+   * Files the finished pictures whose turn a memory tells by now, unless they are under it
+   * already. One the server did not answer for is asked again with the next picture or memory,
+   * and once signed in again.
+   */
+  const filePictures = () => {
+    for (const { picture, filed, request, ...item } of get().scenes) {
+      const memoryId = picture === undefined ? undefined : host.memoryOf(item);
+      if (deps === undefined || picture === undefined || memoryId === undefined) continue;
+      if (memoryId === filed || filing.has(picture)) continue;
+      filing.add(picture);
+      void deps.file(request.characterId, picture, memoryId).then((answered) => {
+        filing.delete(picture);
+        if (!answered) return;
+        markFiled([picture], memoryId);
+        // Its memory may have been forgotten, and written anew, meanwhile.
+        filePictures();
+      });
     }
   };
+
+  const markFiled = (pictures: readonly string[], memoryId: string) =>
+    set((state) => ({
+      scenes: state.scenes.map((item) =>
+        item.picture !== undefined && pictures.includes(item.picture)
+          ? { ...item, filed: memoryId }
+          : item,
+      ),
+    }));
 
   /** Someone has one portrait at a time: the one before leaves as the new one arrives. */
   const replaceFace = (id: string, person: NonNullable<SceneSnapshot["person"]>) =>
@@ -472,6 +509,7 @@ export function createSceneSlice(
     resumeScene: () => {
       const waiting = get().scenes.find((item) => item.run.status === "waiting");
       if (pending && waiting !== undefined) void runScene(waiting.id, true);
+      filePictures();
     },
   };
 
@@ -490,21 +528,18 @@ export function createSceneSlice(
       settle((item) => item.replyId !== replyId, null);
       return taken;
     },
-    /** The kept pictures of the turns a memory call takes, on the alternates it tells, by their album ids. */
-    keptIn: (told: (item: SceneItem) => boolean): string[] =>
-      get().scenes.flatMap((item) =>
-        typeof item.kept === "string" && told(item) ? item.kept : [],
-      ),
-    /** A memory was written: `taken` went with it, and any kept since is filed now. */
+    /**
+     * The finished pictures of the turns a memory call takes, on the alternates it tells, by their
+     * album ids; those past what one call files are filed after it.
+     */
+    paintedIn: (told: (item: SceneItem) => boolean): string[] =>
+      get()
+        .scenes.flatMap((item) => (item.picture !== undefined && told(item) ? item.picture : []))
+        .slice(0, ALBUM_LIMITS.filed),
+    /** A memory was written: `taken` went with it, and the others it tells are filed now. */
     remembered: (memoryId: string, taken: readonly string[]) => {
-      set((state) => ({
-        scenes: state.scenes.map((item) =>
-          typeof item.kept === "string" && taken.includes(item.kept)
-            ? { ...item, filed: memoryId }
-            : item,
-        ),
-      }));
-      fileKept();
+      markFiled(taken, memoryId);
+      filePictures();
     },
     /** Puts back what `takeReply` took, after the pictures asked for since. */
     restore: (items: readonly SceneItem[]) => {

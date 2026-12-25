@@ -28,11 +28,10 @@ import { LEAF_EDGE } from "../portraits/Portrait.tsx";
 import { StepButton } from "../portraits/PortraitViewer.tsx";
 import { VIEWER_TRANSITION } from "../portraits/travel.ts";
 import { ExportLink } from "../signin/ExportLink.tsx";
-import { notReached } from "../signin/signin.ts";
 import { AlbumImage } from "./AlbumImage.tsx";
 import { CaptionField, type CaptionHandle } from "./CaptionField.tsx";
 import type { AlbumPage } from "./pages.ts";
-import { deletePicture } from "./queries.ts";
+import { deletePicture, outcomeText } from "./queries.ts";
 
 /*
  * One picture of the album lifted off its page: the print, lit by its own
@@ -79,14 +78,16 @@ export function AlbumViewer({
   const last = useRef<string | null>(null);
   const track = useRef<HTMLElement>(null);
   const caption = useRef<CaptionHandle>(null);
-  const [held, setHeld] = useState(false);
-  // An edit that could not be saved holds the first attempt to leave it, and says why where it is.
+  /** The words that held the viewer last. */
+  const held = useRef<string | null>(null);
+  // Words that could not be saved hold the first attempt to leave them, and say why where they are.
   const settled = async () => {
-    if (held || caption.current === null || (await caption.current.settle())) {
-      setHeld(false);
+    const editor = caption.current;
+    if (editor === null || (await editor.settle()) || held.current === editor.words) {
+      held.current = null;
       return true;
     }
-    setHeld(true);
+    held.current = editor.words;
     return false;
   };
   const close = async () => {
@@ -166,8 +167,10 @@ function Spread({
   /** The place a step is on its way to, so quick presses add up and its picture is there on arrival. */
   const [aim, setAim] = useState(at);
   const [details, setDetails] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  /** The picture the open question is about, whatever the row shows by the time it is answered. */
+  const [asked, setAsked] = useState<string | null>(null);
+  /** Why the last download or deletion of a picture did not happen, said beside that one alone. */
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
   const queryClient = useQueryClient();
   const count = leaves.length;
 
@@ -184,26 +187,34 @@ function Spread({
   const { picture, page } = leaf;
   useLayoutEffect(() => onShown(picture.id), [picture.id, onShown]);
 
+  // Deleted elsewhere meanwhile: there is nothing left to ask.
+  if (asked !== null && !leaves.some((own) => own.picture.id === asked)) setAsked(null);
+
   // Its page goes with it, so the question stands outside: focus then has the row to return to.
-  const remove = async () => {
+  const remove = async (id: string) => {
     setNotice(null);
-    if (!(await deletePicture(queryClient, characterId, picture.id))) {
-      return setNotice(`Not deleted: ${notReached()}.`);
+    const outcome = await deletePicture(queryClient, characterId, id);
+    if (outcome !== "done") {
+      return setNotice({ id, text: outcomeText(outcome, "Not deleted. Try again.") });
     }
     setDetails(false);
     track.current?.focus({ preventScroll: true });
   };
 
-  /** The page the row came to rest on: only then do its words, its light and its place follow. */
-  const rest = () => {
+  /**
+   * The page the row came to rest on: only then do its words, its light and its place follow.
+   * A caption that could not be saved takes the row back to its picture.
+   */
+  const rest = async () => {
     const row = track.current;
     if (row === null) return;
     const step = (slide(1)?.offsetLeft ?? 0) - (slide(0)?.offsetLeft ?? 0);
     const index = step === 0 ? 0 : Math.round(row.scrollLeft / step);
     setAim(index);
     if (index === at) return;
-    void settled();
-    turnTo(index);
+    if (await settled()) return turnTo(index);
+    setAim(at);
+    lay(at, scrollBehavior());
   };
   const step = async (by: -1 | 1) => {
     const next = aim + by;
@@ -224,9 +235,9 @@ function Spread({
       persona={persona}
       leaf={leaf}
       caption={caption}
-      notice={notice}
-      onNotice={setNotice}
-      onDelete={() => setDeleting(true)}
+      notice={notice?.id === picture.id ? notice.text : null}
+      onNotice={(text) => setNotice({ id: picture.id, text })}
+      onDelete={() => setAsked(picture.id)}
     />
   );
   const position = (
@@ -252,7 +263,8 @@ function Spread({
     <div
       onKeyDown={(event) => {
         const by = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
-        if (by === 0 || details || inField(event)) return;
+        // A question's keys reach here through it, as a drawer's do.
+        if (by === 0 || details || asked !== null || inField(event)) return;
         event.preventDefault();
         void step(by);
       }}
@@ -275,7 +287,7 @@ function Spread({
           aria-label="Pictures of the album"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: what scrolls takes the keyboard.
           tabIndex={0}
-          onScrollEnd={rest}
+          onScrollEnd={() => void rest()}
           className={cn(
             "relative z-(--z-raised) flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain outline-offset-4 [scrollbar-width:none] focus-visible:outline-1",
             facing && "gap-4 rounded-xl shadow-overlay",
@@ -315,7 +327,15 @@ function Spread({
               Details
             </Button>
           </div>
-          <Drawer open={details} onOpenChange={setDetails} showSwipeHandle keyboardAware>
+          <Drawer
+            open={details}
+            onOpenChange={(next) => {
+              if (next) setDetails(true);
+              else void settled().then((left) => left && setDetails(false));
+            }}
+            showSwipeHandle
+            keyboardAware
+          >
             <DrawerContent>
               <DrawerHeader>
                 <DrawerTitle>Details</DrawerTitle>
@@ -329,12 +349,12 @@ function Spread({
         </footer>
       )}
       <ConfirmDialog
-        open={deleting}
-        onOpenChange={setDeleting}
+        open={asked !== null}
+        onOpenChange={(next) => !next && setAsked(null)}
         title="Delete this picture?"
         description={`It leaves ${name}'s album for good.`}
         confirm="Delete picture"
-        onConfirm={() => void remove()}
+        onConfirm={() => asked !== null && void remove(asked)}
       />
       <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
       <DialogPrimitive.Close

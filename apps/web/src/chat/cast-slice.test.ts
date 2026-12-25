@@ -180,7 +180,7 @@ function castChat(
       imagePromptModel: () => null,
       subject: async () => ({ card: blankCard("Ava"), persona: "Rowan" }),
       painted: () => {},
-      file: () => {},
+      file: async () => true,
     },
   });
   const state = () => store.getState();

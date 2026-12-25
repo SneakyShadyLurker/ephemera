@@ -25,6 +25,8 @@ export const sceneRequestSchema = z
     workflow: comfyuiWorkflowIdSchema.optional(),
     /** The chat's character, whose portrait the server loads from the requester's own store. */
     characterId: z.uuid(),
+    /** The finished picture's id in the character's album, chosen by the tab: a new one each run. */
+    picture: z.uuid(),
     /** The card's kind as the tab read it; the server reads the stored card's own. */
     kind: creatorKindSchema,
     /** A photo the excerpt talks about, painted instead of its current moment; absent for the moment. */

@@ -381,7 +381,8 @@ it cannot be enabled until valid instructions are supplied.
   Closing lays the picture back in its place on the page.
 - Under **Caption**, write one line of up to 200 characters. It saves by
   itself and stands on the picture's page. **Download picture** saves the
-  WebP as a file. **Delete** and **Delete all pictures** ask first and are final.
+  WebP as a file. **Delete** and **Delete all pictures** ask first and are final;
+  a picture painted while you are asked stays.
 - Deleting the character deletes its album. A duplicate starts with an empty
   one. Forget everything leaves the pictures and says so.
 
@@ -850,7 +851,8 @@ it cannot be enabled until valid instructions are supplied.
 - **Pictures**: any picture opens large and steps through all of the chat’s
   with Previous picture, Next picture or the arrow keys, in the order of the
   story, the portraits of the cast last. The viewer says that a picture is in
-  the album and leads there, or that it could not be kept. More lists them as
+  the album and leads there, or that it is not in the album. Clear and a new
+  chat say which of them stay. More lists them as
   **Pictures in this chat** with their number once there is one, and the
   character’s **Album** with its own.
 - **Develop this photo**: when the newest reply, or your line it answers,

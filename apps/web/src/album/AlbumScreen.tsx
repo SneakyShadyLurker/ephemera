@@ -35,12 +35,11 @@ import {
   useLeavingSheet,
   useSheetState,
 } from "../sheet/SheetFrame.tsx";
-import { notReached } from "../signin/signin.ts";
 import { AlbumImage } from "./AlbumImage.tsx";
 import { AlbumSwitch, NotTurned, useAlbumSwitch } from "./AlbumSwitch.tsx";
 import { AlbumViewer } from "./AlbumViewer.tsx";
 import { type AlbumPage, albumPages, albumText, dayText, mosaic, roomText } from "./pages.ts";
-import { albumQuery, clearAlbum } from "./queries.ts";
+import { albumQuery, deletePictures, outcomeText } from "./queries.ts";
 
 /*
  * A character's album: the finished pictures of its chats, on pages that
@@ -263,7 +262,7 @@ function TitlePage({
           <Button variant="outline" disabled={busy} onClick={() => void turn(true)}>
             Turn on
           </Button>
-          {failed && <NotTurned on={on} />}
+          {failed && <NotTurned on={on} outcome={failed} />}
         </div>
       </Unfold>
     </header>
@@ -449,7 +448,7 @@ function PagesMenu({
   );
 }
 
-/** Delete all pictures, behind a confirmation that says how many go. */
+/** Delete all pictures, behind a confirmation that says how many go: those, and none kept since. */
 function AlbumMenu({
   id,
   name,
@@ -463,9 +462,11 @@ function AlbumMenu({
 }) {
   const queryClient = useQueryClient();
   const [confirm, setConfirm] = useState(false);
+  const [named, setNamed] = useState<readonly string[]>([]);
   const clear = async () => {
     onFailed(null);
-    if (!(await clearAlbum(queryClient, id))) return onFailed(`Not deleted: ${notReached()}.`);
+    const outcome = await deletePictures(queryClient, id, named);
+    if (outcome !== "done") return onFailed(outcomeText(outcome, "Not deleted. Try again."));
     // The menu left with the pictures: the empty album's title takes the focus.
     requestAnimationFrame(() => document.getElementById(HEADING)?.focus());
   };
@@ -476,7 +477,13 @@ function AlbumMenu({
           <MoreIcon />
         </MenuTrigger>
         <MenuContent label="Album actions">
-          <MenuItem danger onClick={() => setConfirm(true)}>
+          <MenuItem
+            danger
+            onClick={() => {
+              setNamed(pictures.map((picture) => picture.id));
+              setConfirm(true);
+            }}
+          >
             Delete all pictures
           </MenuItem>
         </MenuContent>
@@ -485,7 +492,7 @@ function AlbumMenu({
         open={confirm}
         onOpenChange={setConfirm}
         title={`Delete every picture of ${name}?`}
-        description={`${countOf(pictures.length, "picture")} and their captions are deleted for good. Memories stay, and so do the character's portrait and the pictures in the open chat.`}
+        description={`${countOf(named.length, "picture")} and their captions are deleted for good. Memories stay, and so do the character's portrait and the pictures in the open chat.`}
         confirm="Delete all pictures"
         cancel="Keep them"
         onConfirm={() => void clear()}
@@ -538,7 +545,7 @@ function EmptyAlbum({ id, name, on }: { id: string; name: string; on: boolean })
           <p className="mt-2">Painting needs a picture server, which Settings connects.</p>
         )}
       </EmptyState>
-      {failed && <NotTurned on={on} />}
+      {failed && <NotTurned on={on} outcome={failed} />}
       {dialog}
     </>
   );

@@ -4,6 +4,7 @@ import { AlbumLink } from "../album/AlbumLink.tsx";
 import { ArtCanvas } from "../creator/ArtCanvas.tsx";
 import { ViewerDialog, type ViewerSteps } from "../portraits/PortraitViewer.tsx";
 import { useChatCharacter } from "./character.ts";
+import { useKeeping } from "./keeping.ts";
 import { useSceneBitmap } from "./scene-bitmap.ts";
 import { captionOf } from "./scene-caption.ts";
 import type { SceneItem } from "./scene-slice.ts";
@@ -42,17 +43,23 @@ function usePicturePlace(start: string | undefined) {
     const item = state.scenes.find((scene) => scene.id === shown);
     return item === undefined ? "" : captionOf(item, character?.name);
   });
-  const kept = useChat((state) => state.scenes.find((scene) => scene.id === shown)?.kept);
   const at = shown === undefined ? -1 : ids.indexOf(shown);
   const steps: ViewerSteps | undefined =
     at === -1 ? undefined : { at, count: ids.length, onStep: (by) => setPicked(ids[at + by]) };
-  const note =
-    typeof kept === "string" ? (
-      <AlbumLink />
-    ) : kept === null ? (
-      <span className="shrink-0 pr-2 text-note text-reed">Not in the album</span>
-    ) : undefined;
+  const note = shown === undefined ? undefined : <AlbumNote id={shown} />;
   return { shown, label, steps, note, show: setPicked };
+}
+
+/** Whether the album has the picture too, once that is known; asked only while the viewer is open. */
+function AlbumNote({ id }: { id: string }) {
+  const item = useChat((state) => state.scenes.find((scene) => scene.id === id));
+  const keeping = useKeeping(true);
+  if (item === undefined) return null;
+  const kept = keeping(item);
+  if (kept === "kept") return <AlbumLink />;
+  return kept === "apart" ? (
+    <span className="shrink-0 pr-2 text-note text-reed">Not in the album</span>
+  ) : null;
 }
 
 /** One of the pictures at the viewer's size, decoded while it is shown. */

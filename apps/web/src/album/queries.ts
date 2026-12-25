@@ -2,7 +2,9 @@ import { type Album, albumSchema, type Picture, pictureSchema } from "@ephemera/
 import type { PictureSize } from "@ephemera/server/api";
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { api, apiHref, entityError, entityRetry } from "../api.ts";
-import { removing, type SaveResult, saving, unsafeOptions } from "../sheet/saving.ts";
+import { loadFresh } from "../app/query.ts";
+import { type SaveResult, saving, unsafeOptions } from "../sheet/saving.ts";
+import { notReached } from "../signin/signin.ts";
 
 /*
  * Server data for a character's album: which pictures it holds and what is
@@ -42,48 +44,97 @@ export const pictureUrl = (id: string, size: PictureSize): string =>
 export const refreshAlbum = (queryClient: QueryClient, characterId: string): Promise<void> =>
   queryClient.invalidateQueries({ queryKey: ALBUM_KEY(characterId), exact: true });
 
-/** Takes a change the server made into the cached album, over a load that may still answer without it. */
+/**
+ * Takes a change the server made into the cached album. A load under way may
+ * answer without it, so it is asked again: what it was to bring still comes.
+ */
 async function changed(
   queryClient: QueryClient,
   characterId: string,
   change: (album: Album) => Album,
 ): Promise<void> {
   const queryKey = ALBUM_KEY(characterId);
+  const loading = queryClient.isFetching({ queryKey, exact: true }) > 0;
   await queryClient.cancelQueries({ queryKey, exact: true });
   queryClient.setQueryData<Album>(queryKey, (album) =>
     album === undefined ? undefined : change(album),
   );
+  if (loading) void refreshAlbum(queryClient, characterId);
 }
 
-/** Sends a change that answers with the whole album; false when the server did not make it. */
-async function album(
+/**
+ * What came of a change to the album: the server made it, it did not, or
+ * neither its answer nor the album read after it could say.
+ */
+export type Outcome = "done" | "refused" | "unknown";
+
+/** Why a change that did not come through is not on the page; `refused` is the sentence for one not made. */
+export const outcomeText = (outcome: Exclude<Outcome, "done">, refused: string): string =>
+  outcome === "refused" ? refused : `Not confirmed: ${notReached()}.`;
+
+/**
+ * Sends a change. One refused, or whose answer was lost, may stand on the
+ * server all the same, so the album itself then says whether it `stands`.
+ */
+async function changing(
   queryClient: QueryClient,
   characterId: string,
   send: () => Promise<Response>,
-): Promise<boolean> {
+  made: (response: Response) => Promise<(album: Album) => Album>,
+  stands: (album: Album) => boolean,
+): Promise<Outcome> {
   try {
     const response = await send();
-    if (!response.ok) return false;
-    const answer = albumSchema.parse(await response.json());
-    await changed(queryClient, characterId, () => answer);
-    return true;
-  } catch {
-    return false;
-  }
+    if (response.ok) {
+      await changed(queryClient, characterId, await made(response));
+      return "done";
+    }
+  } catch {}
+  const query = albumQuery(characterId);
+  // A load from before the change says nothing of it.
+  await queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+  const album = await loadFresh(queryClient, { ...query, retry: false });
+  if (album === undefined) return "unknown";
+  return stands(album) ? "done" : "refused";
 }
 
+/** A change that answers with the whole album. */
+const whole = async (response: Response) => {
+  const answer = albumSchema.parse(await response.json());
+  return () => answer;
+};
+
+const has = (album: Album, id: string) => album.pictures.some((picture) => picture.id === id);
+
 export const setAlbumOn = (queryClient: QueryClient, characterId: string, enabled: boolean) =>
-  album(queryClient, characterId, () =>
-    api.album.characters[":id"].$patch(
-      { param: { id: characterId }, json: { enabled } },
-      unsafeOptions(),
-    ),
+  changing(
+    queryClient,
+    characterId,
+    () =>
+      api.album.characters[":id"].$patch(
+        { param: { id: characterId }, json: { enabled } },
+        unsafeOptions(),
+      ),
+    whole,
+    (album) => album.enabled === enabled,
   );
 
-/** Deletes every picture; the switch stays as it is. */
-export const clearAlbum = (queryClient: QueryClient, characterId: string) =>
-  album(queryClient, characterId, () =>
-    api.album.characters[":id"].$delete({ param: { id: characterId } }, unsafeOptions()),
+/** Deletes the pictures the owner was shown; one kept since stays, and so does the switch. */
+export const deletePictures = (
+  queryClient: QueryClient,
+  characterId: string,
+  pictures: readonly string[],
+) =>
+  changing(
+    queryClient,
+    characterId,
+    () =>
+      api.album.characters[":id"].remove.$post(
+        { param: { id: characterId }, json: { pictures: [...pictures] } },
+        unsafeOptions(),
+      ),
+    whole,
+    (album) => !pictures.some((id) => has(album, id)),
   );
 
 /** Saves the owner's caption against `revision`; the saved picture is in the cache at once. */
@@ -99,37 +150,47 @@ export function saveCaption(
   );
 }
 
-export const captionSaved = (queryClient: QueryClient, characterId: string, saved: Picture) =>
-  changed(queryClient, characterId, (album) => ({
-    ...album,
-    pictures: album.pictures.map((picture) => (picture.id === saved.id ? saved : picture)),
-  }));
-
-/** Deletes one picture; false when the server did not (already gone counts as deleted). */
-export async function deletePicture(
+/** Takes a saved caption, and nothing else of the answer: the picture may have been filed since. */
+export const captionSaved = (
   queryClient: QueryClient,
   characterId: string,
-  id: string,
-): Promise<boolean> {
-  const gone = await removing((init) => api.album.pictures[":id"].$delete({ param: { id } }, init));
-  if (gone) {
-    await changed(queryClient, characterId, (album) => ({
+  { id, caption, revision }: Picture,
+) =>
+  changed(queryClient, characterId, (album) => ({
+    ...album,
+    pictures: album.pictures.map((picture) =>
+      picture.id === id && picture.revision < revision
+        ? { ...picture, caption, revision }
+        : picture,
+    ),
+  }));
+
+/** Deletes one picture; one already gone, which the album read after it shows, counts as deleted. */
+export const deletePicture = (queryClient: QueryClient, characterId: string, id: string) =>
+  changing(
+    queryClient,
+    characterId,
+    () => api.album.pictures[":id"].$delete({ param: { id } }, unsafeOptions()),
+    async () => (album) => ({
       ...album,
       pictures: album.pictures.filter((picture) => picture.id !== id),
-    }));
-  }
-  return gone;
-}
+    }),
+    (album) => !has(album, id),
+  );
 
 /**
  * Files a picture finished while or after its turns were remembered under
- * that memory. Nothing waits for it: one that fails stands under its day.
+ * that memory. False when the server gave no answer worth keeping: a picture
+ * or a memory it does not have (404) is one, as nothing is left to file.
  */
-export async function filePicture(id: string, memoryId: string): Promise<void> {
+export async function filePicture(id: string, memoryId: string): Promise<boolean> {
   try {
-    await api.album.pictures[":id"].memory.$put(
+    const { ok, status } = await api.album.pictures[":id"].memory.$put(
       { param: { id }, json: { memoryId } },
       unsafeOptions(),
     );
-  } catch {}
+    return ok || status === 404;
+  } catch {
+    return false;
+  }
 }

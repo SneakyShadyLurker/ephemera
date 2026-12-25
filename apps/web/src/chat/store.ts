@@ -943,10 +943,10 @@ export function createChatStore(
       trackUsage: (purpose, model, generation, id) =>
         get().trackUsage(purpose, model, generation, id),
       castSettled: cast.settled,
-      keptPictures: (from, to) => {
+      paintedPictures: (from, to) => {
         const { messages } = get();
         const told = new Map(messages.slice(from, to).map((message) => [message.id, message]));
-        return scene.keptIn((item) => tells(told.get(item.anchorId ?? ""), item));
+        return scene.paintedIn((item) => tells(told.get(item.anchorId ?? ""), item));
       },
       picturesFiled: scene.remembered,
     });

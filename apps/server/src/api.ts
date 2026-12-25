@@ -21,7 +21,7 @@ import {
 import { Hono } from "hono";
 import type { ApplyGlobalResponse } from "hono/client";
 import { z } from "zod";
-import { createAlbumApi } from "./album.ts";
+import { createAlbumApi, picturesKept } from "./album.ts";
 import { ART_TIMEOUT_MS } from "./art.ts";
 import { createCastApi } from "./cast.ts";
 import { createCatalog, type UpstreamFetch } from "./catalog.ts";
@@ -123,6 +123,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     ...deps.comfyuiTiming,
   });
   deps.shutdown?.drain(comfyui.settled);
+  deps.shutdown?.drain(picturesKept);
   // A reply's request bound and closing grace, then its hold: nothing of it is kept longer.
   const held = createHeldReplies({
     holdMs: config.replyHoldMs,

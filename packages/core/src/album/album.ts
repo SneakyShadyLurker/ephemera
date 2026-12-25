@@ -69,6 +69,9 @@ export type Album = z.infer<typeof albumSchema>;
 /** Turning a character's album on or off. */
 export const albumPatchSchema = z.strictObject({ enabled: z.boolean() });
 
+/** The pictures to delete together, as the owner saw them; one kept since stays. */
+export const albumRemovalSchema = z.strictObject({ pictures: z.array(z.uuid()) });
+
 /** The one thing the owner writes on a picture. */
 export const picturePatchSchema = z.strictObject({ caption: captionSchema });
 export const picturePatchRequestSchema = withRevision(picturePatchSchema);

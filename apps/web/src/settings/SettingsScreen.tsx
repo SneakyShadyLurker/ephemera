@@ -766,7 +766,7 @@ const KEPT: { title: string; lines: [lead: string, rest: string][] }[] = [
       ],
       [
         "Each character's album",
-        ": the finished pictures of its chats and the captions you write, until you delete them or turn the album off.",
+        ": the finished pictures of its chats and the captions you write, until you delete them. An album is on until you turn it off; then no new pictures are kept, and the ones there stay.",
       ],
       ["Each character's cast sheet", ", read from its card alone."],
     ],

@@ -407,12 +407,5 @@ export const artControlEventSchema = z.discriminatedUnion("type", [
     code: creatorErrorCodeSchema,
     retryAfterS: retryAfterSchema.exactOptional(),
   }),
-  z.strictObject({
-    type: z.literal("done"),
-    /**
-     * A scene's picture in the character's album: its id, or null when it could not be kept.
-     * Absent when nothing was to be kept (the album is off, a portrait batch).
-     */
-    kept: z.uuid().nullable().exactOptional(),
-  }),
+  z.strictObject({ type: z.literal("done") }),
 ]);

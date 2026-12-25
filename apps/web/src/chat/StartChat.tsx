@@ -122,7 +122,7 @@ export function useStartChat() {
       }
       description={{
         remembering: "The current chat is cleared from this tab and never saved.",
-        plain: "The current chat is cleared from this tab. Nothing from it is saved.",
+        plain: "The current chat is cleared from this tab. Its messages are saved nowhere.",
       }}
       labels={{
         remember: "Remember and start new",

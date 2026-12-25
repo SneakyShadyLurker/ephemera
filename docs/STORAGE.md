@@ -134,8 +134,9 @@ for or writing, so a replaced or removed portrait, or a deleted owner's,
 keeps its files until then. A crash leaves at most files no image names, which the
 next collection deletes; deleting a file needs no folder sync for the same
 reason. An
-orderly stop waits for in-flight responses within the drain deadline, then
-flushes and closes every instance.
+orderly stop waits for in-flight responses and for finished pictures still
+being encoded for an album, within the drain deadline, then flushes and closes
+every instance.
 
 **Startup.** Before serving, `persistence/verification.ts` decrypts each user's
 file in memory, applies generated SQL migrations and the synchronous native-data

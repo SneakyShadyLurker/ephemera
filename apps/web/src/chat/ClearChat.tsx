@@ -3,7 +3,7 @@ import { currentSettings } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
 import { DiscardChatDialog } from "./RememberEnding.tsx";
 import { useClearChat } from "./StartChat.tsx";
-import { chatStore, useChat } from "./session.ts";
+import { chatStore } from "./session.ts";
 import { hasChatContent } from "./store.ts";
 
 /**
@@ -26,8 +26,6 @@ export function useClearChatDialog({
   const character = useChatCharacter();
   const [open, setOpen] = useState(false);
   const closes = character ? `The chat with ${character.name} closes. ` : "";
-  const kept = useChat((state) => state.scenes.some(({ kept }) => typeof kept === "string"));
-  const pictures = kept ? " Its pictures stay in the album." : "";
   const onOpenChange = (next: boolean) => {
     // Nothing written yet, at most the untouched greeting: nothing to lose or remember.
     if (next && !hasChatContent(chatStore.getState())) {
@@ -56,8 +54,8 @@ export function useClearChatDialog({
       }}
       title="Clear this chat?"
       description={{
-        remembering: `${closes}The chat itself is never saved, so its messages cannot be restored.${pictures}`,
-        plain: `${closes}Messages and your draft are removed from this tab. They are saved nowhere, so they cannot be restored.${pictures}`,
+        remembering: `${closes}The chat itself is never saved, so its messages cannot be restored.`,
+        plain: `${closes}Messages and your draft are removed from this tab. They are saved nowhere, so they cannot be restored.`,
       }}
       labels={{
         remember: "Remember and clear",

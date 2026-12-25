@@ -1,4 +1,5 @@
 import {
+  ALBUM_LIMITS,
   type ArtStreamEvent,
   blankCard,
   type CallAccounting,
@@ -3461,104 +3462,162 @@ describe("memory", () => {
     };
   }
 
-  /** A picture server whose every picture is whole at once and kept once `keep` says so. */
+  /**
+   * A picture server whose every picture is whole at once, its run over only
+   * with `end`, and an album that answers a filing while `album.answers`.
+   */
   function pictures() {
-    const waiting: ((kept: string | null) => void)[] = [];
+    const ends: (() => void)[] = [];
+    /** The album ids of the pictures asked for, in order. */
+    const ids: string[] = [];
     const filed: [picture: string, memory: string][] = [];
+    const album = { answers: true };
     const deps: SceneDeps = {
-      streamScene: async () =>
-        (async function* (): AsyncGenerator<ArtStreamEvent> {
+      streamScene: async ({ picture }) => {
+        ids.push(picture);
+        return (async function* (): AsyncGenerator<ArtStreamEvent> {
           yield { type: "image", index: 0, png: new Uint8Array([1]) };
-          const kept = await new Promise<string | null>((resolve) => waiting.push(resolve));
-          yield { type: "done", kept };
-        })(),
+          await new Promise<void>((resolve) => ends.push(resolve));
+          yield { type: "done" };
+        })();
+      },
       artStatus: async () => ({ state: "ready" }),
       readable: async () => true,
       workflow: () => "w",
       imagePromptModel: () => null,
       subject: async () => ({ card: blankCard("Mira"), persona: null }),
       painted: () => {},
-      file: (characterId, picture, memory) => {
+      file: async (characterId, picture, memory) => {
         expect(characterId).toBe(CHARACTER);
         filed.push([picture, memory]);
+        return album.answers;
       },
     };
-    /** Answers the oldest picture still waiting for its place in the album; its id there. */
-    const keep = async (id: string | null = crypto.randomUUID()) => {
-      waiting.shift()?.(id);
+    const end = async () => {
+      for (const over of ends.splice(0)) over();
       await tick();
-      return id;
     };
-    return { deps, filed, keep };
+    return { deps, ids, filed, album, end };
   }
 
-  it("takes the pictures of the turns it tells with it, and files one kept meanwhile after it", async () => {
-    const album = pictures();
-    const { store, calls, exchange } = memoryChat({ scene: album.deps });
+  it("takes the pictures of the turns it tells with it, and files those finished meanwhile after it", async () => {
+    const { deps, ids, filed, end } = pictures();
+    const { store, calls, exchange } = memoryChat({ scene: deps });
     const picture = async () => {
       store.getState().pictureScene();
       await tick();
+      return ids.at(-1) ?? "";
+    };
+    /** Pictures the first reply, whatever came after it. */
+    const passage = async () => {
+      const told = store.getState().messages[1];
+      if (told?.role !== "assistant") throw new Error("no reply");
+      store.getState().picturePassage({
+        messageId: told.id,
+        replyId: told.replies[0]?.id ?? "",
+        text: "bbbb",
+      });
+      await tick();
+      return ids.at(-1) ?? "";
     };
     await exchange(turn("a"), turn("b"));
-    await picture();
-    const first = await album.keep();
-    await picture();
-    // One that could not be kept has nothing to file.
-    await album.keep(null);
+    const first = await picture();
     await exchange(turn("c"), turn("d"));
-    await picture();
+    const second = await picture();
     await exchange(turn("e"), turn("f"));
-    // The span is the first four messages; the third picture's own place is still awaited.
-    await picture();
-    const fourth = crypto.randomUUID();
-    expect(calls[0]?.request.pictures).toEqual([first]);
-    const third = await album.keep();
-    await album.keep(fourth);
-    expect(album.filed).toEqual([]);
+    // The span is the first four messages. No run is over: the server takes the pictures still.
+    const outside = await picture();
+    expect(calls[0]?.request.pictures).toEqual([first, second]);
+    const meanwhile = await passage();
+    await end();
+    expect(filed).toEqual([]);
 
     calls[0]?.answer(answered(E1, []));
     await tick();
-    expect(album.filed).toEqual([[third, E1]]);
+    expect(filed).toEqual([[meanwhile, E1]]);
 
-    // One of a turn already remembered goes under its memory as soon as it is kept.
+    // One of a turn already remembered goes under its memory as it arrives, before its run is
+    // over, and once: a chat cleared now has said where it belongs.
+    const late = await passage();
+    expect(filed).toEqual([
+      [meanwhile, E1],
+      [late, E1],
+    ]);
+    await end();
+    expect(filed).toHaveLength(2);
+
+    // Forgotten, its turns are remembered anew: their pictures go with the next memory.
+    store.getState().episodeGone(E1);
+    void store.getState().rememberNow();
+    await tick();
+    expect(calls.at(-1)?.request.pictures).toEqual([first, second, meanwhile, late]);
+    expect(new Set(ids)).toEqual(new Set([first, second, outside, meanwhile, late]));
+  });
+
+  it("files a picture again until the album answered", async () => {
+    const { deps, ids, filed, album, end } = pictures();
+    const { store, calls, exchange } = memoryChat({ scene: deps });
+    await exchange(turn("a"), turn("b"));
+    await exchange(turn("c"), turn("d"));
+    await exchange(turn("e"), turn("f"));
+    calls[0]?.answer(answered(E1, []));
+    await tick();
     const told = store.getState().messages[1];
     if (told?.role !== "assistant") throw new Error("no reply");
+    album.answers = false;
     store.getState().picturePassage({
       messageId: told.id,
       replyId: told.replies[0]?.id ?? "",
       text: "bbbb",
     });
     await tick();
-    const late = await album.keep();
-    expect(album.filed).toEqual([
-      [third, E1],
-      [late, E1],
-    ]);
-
-    // Forgotten, its turns are remembered anew: their pictures go with the next memory.
-    store.getState().episodeGone(E1);
-    void store.getState().rememberNow();
+    // Not in a loop: with the next picture or memory, here the end of its own run.
+    expect(filed).toEqual([[ids[0], E1]]);
+    await end();
+    expect(filed).toHaveLength(2);
+    expect(store.getState().scenes[0]).not.toHaveProperty("filed");
+    // Signed in again, or online.
+    album.answers = true;
+    store.getState().resumeScene();
     await tick();
-    expect(calls.at(-1)?.request.pictures).toEqual([first, third, late]);
+    expect(filed).toHaveLength(3);
+    expect(store.getState().scenes[0]).toMatchObject({ filed: E1 });
+    store.getState().resumeScene();
+    await tick();
+    expect(filed).toHaveLength(3);
+  });
+
+  it("takes as many pictures as one memory call files, and files the rest after it", async () => {
+    const { deps, ids, filed } = pictures();
+    const { store, calls, exchange } = memoryChat({ scene: deps });
+    await exchange(turn("a"), turn("b"));
+    for (let count = 0; count <= ALBUM_LIMITS.filed; count++) {
+      store.getState().pictureScene();
+      await tick();
+    }
+    await exchange(turn("c"), turn("d"));
+    await exchange(turn("e"), turn("f"));
+    expect(calls[0]?.request.pictures).toEqual(ids.slice(0, ALBUM_LIMITS.filed));
+    calls[0]?.answer(answered(E1, []));
+    await tick();
+    expect(filed).toEqual([[ids.at(-1), E1]]);
   });
 
   it("leaves out the pictures of an alternate it does not tell", async () => {
-    const album = pictures();
-    const { store, reply, calls, exchange } = memoryChat({ scene: album.deps });
+    const { deps, ids } = pictures();
+    const { store, reply, calls, exchange } = memoryChat({ scene: deps });
     await exchange(turn("a"), turn("b"));
     store.getState().pictureScene();
     await tick();
-    await album.keep();
     const alternate = store.getState().appendAlternate();
     reply.push(turn("z"));
     reply.finish();
     await alternate;
     store.getState().pictureScene();
     await tick();
-    const shown = await album.keep();
     await exchange(turn("c"), turn("d"));
     await exchange(turn("e"), turn("f"));
-    expect(calls[0]?.request.pictures).toEqual([shown]);
+    expect(calls[0]?.request.pictures).toEqual([ids[1]]);
   });
 
   /** Three exchanges: the first four messages are a full span, the last two kept out. */
@@ -5562,7 +5621,7 @@ describe("scenes", () => {
           return { card, persona: "Ash" };
         },
         painted: (characterId) => painted.push(characterId),
-        file: () => {},
+        file: async () => true,
       },
     });
     /** One exchange: the user's line and the reply to it. */
@@ -5820,12 +5879,13 @@ describe("scenes", () => {
     expect(chat.item()?.run.status).toBe("complete");
     await chat.press();
     expect(chat.calls).toHaveLength(2);
-    // The first one's connection breaks off: it stays, only not known to be kept.
+    // The first one's connection breaks off: it stays, only its run was not heard to the end.
     chat.calls[0]?.end();
     await tick();
     const [first] = chat.store.getState().scenes;
     expect(first).toMatchObject({ run: { status: "complete" }, png: PNG });
-    expect(first).not.toHaveProperty("kept");
+    expect(first).toMatchObject({ picture: chat.calls[0]?.request.picture });
+    expect(first).not.toHaveProperty("ended");
     expect(chat.painted).toEqual([CHARACTER_ID]);
     // The second fails without one.
     chat.calls[1]?.end();
@@ -5834,18 +5894,23 @@ describe("scenes", () => {
     expect(chat.painted).toHaveLength(1);
   });
 
-  it("know how the album has them: by an id, not at all, or not asked", async () => {
+  it("have an id for the album from the run that painted them, a new one each time", async () => {
     const chat = sceneChat();
     await chat.exchange("Hi", "Hello");
-    const id = crypto.randomUUID();
-    for (const kept of [{ kept: id }, { kept: null }, {}]) {
-      await chat.press();
-      chat.calls.at(-1)?.send(image());
-      chat.calls.at(-1)?.send({ type: "done", ...kept });
-      await tick();
-      const item = chat.item();
-      expect(item && "kept" in item ? { kept: item.kept } : {}).toEqual(kept);
-    }
+    await chat.press();
+    // The picture was lost on its way: the album may have it, and the next is another one.
+    chat.calls[0]?.end();
+    await tick();
+    expect(chat.item()).not.toHaveProperty("picture");
+    chat.store.getState().retryScene(chat.item()?.id ?? "");
+    await tick();
+    chat.calls[1]?.send(image());
+    chat.calls[1]?.send(done);
+    await tick();
+    const [lost, whole] = chat.calls.map((call) => call.request.picture);
+    expect(whole).not.toBe(lost);
+    expect(chat.item()).toMatchObject({ picture: whole, ended: true });
+    expect(chat.painted).toEqual([CHARACTER_ID]);
   });
 
   it("keep a portrait when the greeting under it goes, whose own pictures leave with it", async () => {
@@ -6194,7 +6259,10 @@ describe("scenes", () => {
     expect(offer()).toBeNull();
     chat.store.getState().retryScene(chat.item()?.id ?? "");
     await tick();
-    expect(chat.calls[2]?.request).toEqual(chat.calls[1]?.request);
+    expect(chat.calls[2]?.request).toEqual({
+      ...chat.calls[1]?.request,
+      picture: expect.any(String),
+    });
     chat.store.getState().stopScene();
     chat.store.getState().hideScene(chat.item()?.id ?? "");
     expect(offer()).toEqual(photo);
