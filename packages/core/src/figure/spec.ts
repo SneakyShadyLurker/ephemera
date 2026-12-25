@@ -68,10 +68,21 @@ export interface FigureHair {
 }
 
 export type FigureBeard = "none" | "stubble" | "moustache" | "goatee" | "short" | "full";
+export type FigurePubic = "natural" | "trimmed" | "none";
 
 /** One line of what the figure rests on, for the page to list. */
 export interface FigureFact {
-  key: "age" | "height" | "weight" | "build" | "bust" | "skin" | "face" | "eyes" | "hair";
+  key:
+    | "age"
+    | "height"
+    | "weight"
+    | "build"
+    | "bust"
+    | "skin"
+    | "face"
+    | "eyes"
+    | "hair"
+    | "grooming";
   /** What the figure uses, in words. */
   value: string;
   /** `card`: the card says so. `estimate`: the card is silent or vague, so it is a typical value. */
@@ -108,6 +119,7 @@ export interface FigureSpec {
   eyes: { inner: Rgb; outer: Rgb };
   hair: FigureHair;
   beard: FigureBeard;
+  pubic: FigurePubic;
   /** Picks the features no word settles, the same ones every time. */
   seed: number;
   facts: readonly FigureFact[];

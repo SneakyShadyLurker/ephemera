@@ -297,10 +297,12 @@ changed since, the page offers to read it first. Every value used is listed
 beside the 3D view, with inferred traits marked as estimates.
 
 Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
-buttons. A still view sharpens progressively over a few seconds. Everyone
-wears uniform training clothes; tattoos and scars are not drawn. Figures run
-locally in your browser tab, save nothing, and require WebGPU (such as current
-Chrome or Edge with hardware acceleration enabled). See [Figure](FIGURE.md).
+buttons. A still view sharpens progressively over a few seconds. Figures stand
+bare by default; use **Bare / Clothed** in the studio bar to switch to plain
+training shorts, socks, and (where a bust applies) a sports top. Tattoos and
+scars are not drawn. Figures run locally in your browser tab, save nothing,
+and require WebGPU (such as current Chrome or Edge with hardware acceleration
+enabled). See [Figure](FIGURE.md).
 
 ### Cast
 

@@ -8,6 +8,7 @@ import {
   type FigureFact,
   type FigureGroup,
   type FigureHair,
+  type FigurePubic,
   type FigureSpec,
   type FigureSubject,
   type Rgb,
@@ -116,28 +117,57 @@ function readAgeClause(clause: string): ParsedAge | null {
     const low = Number(range[1]);
     const high = Number(range[2]);
     if (low <= LONG_LIVED && high <= LONG_LIVED) {
-      return { apparent, counted: true, year: Math.round((low + high) / 2), exact: false };
+      return {
+        apparent,
+        counted: true,
+        year: Math.round((low + high) / 2),
+        exact: false,
+      };
     }
   }
   const byDecade = decade(clause);
   if (byDecade !== undefined) {
-    return { apparent, counted: false, year: byDecade, exact: false };
+    return {
+      apparent,
+      counted: false,
+      year: byDecade,
+      exact: false,
+    };
   }
   if (!/\b\d+\s*(?:years?|yrs?|yo)\b/.test(clause)) {
     const subYear = /\b(\d+)\s*(?:months?|weeks?|days?)\b/.exec(clause);
     if (subYear !== null) {
       const year = /month/.test(subYear[0]) ? Math.floor(Number(subYear[1]) / 12) : 0;
-      return { apparent, counted: true, year, exact: false };
+      return {
+        apparent,
+        counted: true,
+        year,
+        exact: false,
+      };
     }
   }
   const number = /\b(\d+)\b(?!\s*of\b)/.exec(clause);
   if (number !== null) {
     const year = Number(number[1]);
     // Beyond human years, a number is a date or a non-human lifespan, not how the body looks.
-    if (year <= LONG_LIVED) return { apparent, counted: true, year, exact: !hedged };
+    if (year <= LONG_LIVED) {
+      return {
+        apparent,
+        counted: true,
+        year,
+        exact: !hedged,
+      };
+    }
   }
   const word = firstOf(clause, AGE_WORDS);
-  return word === undefined ? null : { apparent, counted: false, year: word, exact: false };
+  return word === undefined
+    ? null
+    : {
+        apparent,
+        counted: false,
+        year: word,
+        exact: false,
+      };
 }
 
 /**
@@ -449,6 +479,90 @@ const BEARDS: Words<FigureBeard> = [
   [/\b(?:moustache|mustache)\b/i, "moustache"],
 ];
 
+const HAIR_CLAUSE = /\b(?:pubic|hair|pubes|bush|patch|triangle|mound|mons|strip|grooming)\b/i;
+const NON_HAIR_ANATOMY =
+  /\b(?:skin|shaft|cock|penis|balls|scrotum|testes|lips|labia|vulva|clit|pussy|glans|head|tip|length|girth|size|inch(?:es)?|cm|placeholder)\b/i;
+
+const PUBIC_LABEL: Record<FigurePubic, string> = {
+  natural: "Natural",
+  trimmed: "Trimmed",
+  none: "No pubic hair",
+};
+
+const NEGATED_TERM =
+  "(?:(?:clean[- ]?|neatly\\s+)?(?:shaved|shaven|waxed|bare|hairless|depilated|bald|trimmed|cropped|manicured))";
+const NEGATED_GROOMING = new RegExp(
+  `\\b(?:not|never|no longer|neither)\\s+${NEGATED_TERM}(?:(?:\\s*,\\s*${NEGATED_TERM})*\\s*,?\\s+(?:or|nor)\\s+${NEGATED_TERM})*\\b`,
+  "gi",
+);
+
+/**
+ * Reads pubic grooming from the `genitals` field while stripping negated
+ * grooming terms (including coordinated "or"/"nor" lists) before matching
+ * positive keywords and scoping ambiguous adjectives ("smooth", "short", "thick")
+ * to hair clauses.
+ */
+function readPubic(raw: string): { pubic: FigurePubic; stated: boolean } {
+  const text = raw.trim();
+  if (text === "") return { pubic: "natural", stated: false };
+
+  const hadNegation = NEGATED_GROOMING.test(text);
+  NEGATED_GROOMING.lastIndex = 0;
+
+  // Strip negated grooming tokens and coordinated "or"/"nor" lists before classification so
+  // "not shaved or trimmed", "not trimmed or shaved", and "not clean shaven" never hit positive
+  // removal/trimming branches, while a separate positive clause ("not shaved, neatly trimmed") wins.
+  const cleaned = text.replace(NEGATED_GROOMING, " ");
+  const list = clauses(cleaned)
+    .map((c) => c.trim())
+    .filter((c) => c !== "");
+
+  const inspect = (subset: readonly string[], allowAmbiguous: boolean): FigurePubic | undefined => {
+    for (const clause of subset) {
+      if (
+        /\b(?:no|without|lacks?|zero|devoid of|free of)\s+(?:pubic\s+)?(?:hair|pubes|bush)\b/i.test(
+          clause,
+        ) ||
+        /\b(?:clean[- ]?shaven|shaved|shaven|hairless|waxed|brazilian|depilated)\b/i.test(clause)
+      ) {
+        return "none";
+      }
+      if (/\b(?:trimmed|landing strip|cropped|well-?groomed|manicured)\b/i.test(clause)) {
+        return "trimmed";
+      }
+      if (/\b(?:bushy|hairy|unshaven|untrimmed)\b/i.test(clause)) return "natural";
+      if (allowAmbiguous) {
+        if (/\b(?:bare|smooth|bald)\b/i.test(clause)) return "none";
+        if (/\b(?:neat(?:ly)?|short|groomed)\b/i.test(clause)) return "trimmed";
+        if (/\b(?:natural|full|thick|dense|wild)\b/i.test(clause)) return "natural";
+      }
+    }
+    return undefined;
+  };
+
+  // 1. Positive hair-scoped clauses first (highest specificity).
+  const fromHairClause = inspect(
+    list.filter((c) => HAIR_CLAUSE.test(c)),
+    true,
+  );
+  if (fromHairClause !== undefined) return { pubic: fromHairClause, stated: true };
+
+  // 2. Unambiguous positive grooming words anywhere else in the field.
+  const unambiguous = inspect(list, false);
+  if (unambiguous !== undefined) return { pubic: unambiguous, stated: true };
+
+  // 3. Standalone grooming-only description with no unrelated anatomy nouns.
+  if (!NON_HAIR_ANATOMY.test(cleaned)) {
+    const standalone = inspect(list, true);
+    if (standalone !== undefined) return { pubic: standalone, stated: true };
+  }
+
+  // 4. Fallback when only a negation ("not shaved", "not waxed", "not shaved or trimmed") was stated.
+  if (hadNegation) return { pubic: "natural", stated: true };
+
+  return { pubic: "natural", stated: false };
+}
+
 /** The skin's tone, its freckles and, for one who is not human, its colour. */
 function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, number>) {
   const text = anchor.skin;
@@ -548,6 +662,8 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
     eyes !== undefined,
   );
   fact("hair", anchor.hair === "" ? "Typical for the person" : anchor.hair, anchor.hair !== "");
+  const { pubic, stated: pubicStated } = readPubic(anchor.genitals);
+  fact("grooming", PUBIC_LABEL[pubic], pubicStated);
 
   return {
     male,
@@ -569,6 +685,7 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
       },
     hair: readHair(anchor, male, age, groups),
     beard: male < 0.5 ? "none" : (firstOf(`${anchor.face}, ${anchor.hair}`, BEARDS) ?? "none"),
+    pubic,
     seed: figureSeed(anchor.name),
     facts,
   };

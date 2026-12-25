@@ -7,7 +7,6 @@ import { triangles } from "./subdivide.ts";
 
 const {
   abs,
-  atan,
   attribute,
   cameraPosition,
   float,
@@ -17,6 +16,7 @@ const {
   mx_noise_float,
   positionLocal,
   smoothstep,
+  texture,
   transformNormalToView,
   varying,
   vec2,
@@ -110,8 +110,13 @@ export interface Iris {
   outer: Uniform<THREE.Vector3>;
 }
 
-/** Eyeballs: a painted inner globe under a clear, wet cornea. */
-export function eyeMesh(model: BodyModel, skin: Float32Array, iris: Iris): THREE.Mesh {
+/** Eyeballs: a photographic inner iris globe under a clear, wet cornea. */
+export function eyeMesh(
+  model: BodyModel,
+  skin: Float32Array,
+  iris: Iris,
+  irisMap: THREE.Texture,
+): THREE.Mesh {
   const { template: T, skinCount: base, eyeQuads } = model;
   const n = model.n - base;
   const left = inRegion(model, "left_eye");
@@ -151,64 +156,89 @@ export function eyeMesh(model: BodyModel, skin: Float32Array, iris: Iris): THREE
   geometry.setIndex(new THREE.BufferAttribute(triangles(Uint32Array.from(quads)), 1));
   geometry.computeVertexNormals();
 
-  const R = 0.0057;
+  const R = 0.00585;
   const p = varying(attribute("iris", "vec3"), "vIris");
   const r = p.xy.length();
-  const angle = atan(p.y, p.x);
-  const rays = mx_noise_float(vec2(angle.mul(17), r.mul(500)))
-    .mul(0.5)
-    .add(mx_noise_float(vec2(angle.mul(41), r.mul(900))).mul(0.5));
-  const collar = smoothstep(0.0034, 0.0024, r);
-  const colour = mix(iris.inner, iris.outer, smoothstep(0.0027, 0.0055, r))
-    .mul(rays.mul(0.75).add(0.62))
-    .add(iris.inner.mul(collar).mul(0.2));
-  const vessel = smoothstep(0.03, 0, abs(mx_noise_float(p.mul(330))))
-    .mul(smoothstep(0.0075, 0.012, r))
-    .mul(0.5);
-  const white = mix(
-    vec3(0.72, 0.68, 0.63),
-    vec3(0.6, 0.24, 0.2),
-    vessel.mul(0.5).add(smoothstep(0.008, 0.013, r).mul(0.18)),
-  ).mul(mx_fractal_noise_float(p.mul(120), 2).mul(0.06).add(1));
-  const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.55 });
-  const limbus = smoothstep(R * 1.12, R * 0.9, r);
-  const ring = smoothstep(R, R * 0.82, r)
-    .mul(0.82)
-    .add(0.18);
-  // The lids shade the globe in the paint, so the catchlight survives.
-  const shaded = smoothstep(0.0056, -0.001, p.y)
+  // Sample photorealistic macro iris texture (outer limbal edge mapped at radius 0.48 in UV).
+  const irisUv = vec2(p.x.div(R * 2.083).add(0.5), float(0.5).sub(p.y.div(R * 2.083))).clamp(0, 1);
+  const irisTex = texture(irisMap, irisUv);
+  const stroma = irisTex.x;
+  const collarette = irisTex.y;
+  const fiberRelief = irisTex.z.sub(0.5);
+
+  // Recolour photographic stroma fibers and starburst collarette to the person's eye colours.
+  const baseHue = mix(iris.outer, iris.inner, collarette);
+  // Subtle concave iris bowl caustic: key light from upper-left illuminates opposite lower-right bowl.
+  const bowlCaustic = p.x
     .mul(0.55)
-    .add(0.3)
-    .mul(smoothstep(0.014, 0.006, abs(p.x)).mul(0.5).add(0.5));
+    .sub(p.y.mul(0.72))
+    .div(R)
+    .clamp(-1, 1)
+    .mul(0.24)
+    .add(1.0)
+    .mul(smoothstep(0.002, 0.0052, r).mul(0.85).add(0.15));
+  // Subtle dark pupillary ruff rim right around the pupil edge.
+  const ruff = smoothstep(0.0019, 0.00235, r).mul(0.32).add(0.68);
+  const irisColour = baseHue
+    .mul(stroma.mul(1.18).add(0.14))
+    .mul(bowlCaustic)
+    .mul(ruff)
+    .add(iris.inner.mul(fiberRelief.max(0)).mul(0.16));
+
+  // Delicate conjunctival micro-capillaries and warm vascular pinkness near the sclera corners.
+  const v1 = smoothstep(0.022, 0, abs(mx_noise_float(p.mul(360))));
+  const v2 = smoothstep(0.018, 0, abs(mx_noise_float(p.mul(620).add(7.3))));
+  const vessel = v1
+    .mul(0.55)
+    .add(v2.mul(0.45))
+    .mul(smoothstep(0.0074, 0.0125, r));
+  const cornerWarm = smoothstep(0.0072, 0.0135, r);
+  const white = mix(
+    vec3(0.76, 0.725, 0.675),
+    vec3(0.64, 0.3, 0.25),
+    vessel.mul(0.26).add(cornerWarm.mul(0.2)),
+  ).mul(mx_fractal_noise_float(p.mul(110), 2).mul(0.045).add(1));
+
+  const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.42 });
+  const limbus = smoothstep(R * 1.07, R * 0.9, r);
+  // Subtle dark blue-grey scleral transition right at the limbal border.
+  const limbalRim = smoothstep(R * 1.08, R * 0.98, r)
+    .mul(smoothstep(R * 0.8, R * 0.94, r))
+    .mul(0.22);
+  // Soft upper eyelid & lash shadow across the top of the iris and sclera, plus corner AO.
+  const lidShadow = smoothstep(0.0058, -0.0006, p.y).mul(0.52).add(0.42);
+  const sideShadow = smoothstep(0.0145, 0.0065, abs(p.x)).mul(0.42).add(0.58);
+  const shaded = lidShadow.mul(sideShadow);
   const set = material as unknown as Record<string, N>;
-  set.colorNode = mix(
-    mix(white, colour.mul(ring), limbus),
-    vec3(0.004),
-    smoothstep(0.0021, 0.00188, r),
-  ).mul(shaded);
-  // The wet surface: a steep cornea over the iris, the round globe elsewhere.
+  const globe = mix(white, irisColour, limbus).mul(limbalRim.oneMinus());
+  set.colorNode = mix(globe, vec3(0.003), smoothstep(0.00208, 0.00184, r)).mul(shaded);
+
+  // The wet surface: a steep glassy cornea over the iris, the round globe elsewhere.
   const curve = mix(float(0.0078), float(0.0118), smoothstep(0.0052, 0.0068, r));
   const wet = vec3(p.x, p.y, curve.mul(curve).sub(r.mul(r)).max(1e-8).sqrt());
-  set.clearcoatNode = float(0.55);
-  set.clearcoatRoughnessNode = float(0.09);
+  set.clearcoatNode = float(0.88);
+  set.clearcoatRoughnessNode = float(0.052);
   const surface = wet.normalize().toVar();
   set.clearcoatNormalNode = transformNormalToView(surface);
-  set.specularIntensityNode = float(0.1);
-  // A tall window beside the camera, mirrored in the cornea: without it an eye looks dead.
+  set.specularIntensityNode = float(0.14);
+
+  // Studio softbox reflections in the wet cornea: primary key softbox (left-above) + subtle fill glint.
   const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
   const toEye = varying(eye.sub(positionLocal), "vToEye").normalize().toVar();
   const mirrored = surface.mul(surface.dot(toEye).mul(2)).sub(toEye).toVar();
-  const pane = (axis: N, half: number) => smoothstep(half, half * 0.78, abs(mirrored.dot(axis)));
-  const catching = pane(vec3(0.891, 0, 0.456), 0.13)
-    .mul(pane(vec3(0.17, 0.925, -0.34), 0.21))
+  const pane = (axis: N, half: number) => smoothstep(half, half * 0.72, abs(mirrored.dot(axis)));
+  const keyBox = pane(vec3(0.891, 0, 0.456), 0.135)
+    .mul(pane(vec3(0.17, 0.925, -0.34), 0.205))
     .mul(smoothstep(0.2, 0.4, mirrored.dot(vec3(-0.42, 0.38, 0.82))));
-  set.emissiveNode = vec3(0.95, 0.97, 1)
-    .mul(catching)
-    .mul(smoothstep(0.0078, 0.0062, r))
-    .mul(0.85);
-  // Lids and brows hide the sky from the eye; what it mirrors is the window above.
+  const fillBox = pane(vec3(-0.84, 0, 0.54), 0.11)
+    .mul(pane(vec3(0.1, 0.96, 0.25), 0.14))
+    .mul(smoothstep(0.25, 0.45, mirrored.dot(vec3(0.55, 0.18, 0.81))))
+    .mul(0.28);
+  const corneaMask = smoothstep(0.008, 0.0062, r);
+  set.emissiveNode = vec3(0.98, 0.97, 0.95).mul(keyBox.add(fillBox)).mul(corneaMask).mul(0.92);
+  // Lids and brows hide the sky from the eye; what it mirrors are the studio softboxes above.
   material.setupLightingModel = () =>
-    new StudioLighting(null, true, float(1), float(0.04)) as never;
+    new StudioLighting(null, true, float(1), float(0.06)) as never;
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = false;
   mesh.frustumCulled = false;

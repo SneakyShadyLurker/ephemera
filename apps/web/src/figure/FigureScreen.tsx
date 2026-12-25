@@ -233,8 +233,8 @@ function Sitting({ people }: { people: readonly FigurePerson[] }) {
             />
           ))}
           <p className={HELP}>
-            What the card leaves open is typical for the rest. Clothes, tattoos and scars are not
-            drawn: everyone wears the same training clothes.
+            What the card leaves open is typical for the rest. Tattoos, scars and the card's own
+            clothes are not drawn; switch to Clothed in the studio bar for plain training kit.
           </p>
         </aside>
       </div>

@@ -41,9 +41,12 @@ interface Builder {
 /** The base class with the hooks its own types leave out. */
 const Physical = THREE.PhysicalLightingModel as unknown as new (
   clearcoat?: boolean,
+  sheen?: boolean,
 ) => {
   clearcoat: boolean;
+  sheen: boolean;
   clearcoatRadiance: N;
+  sheenSpecularIndirect: N;
   start(builder: Builder): void;
   direct(data: Lit, builder: Builder): void;
   indirectDiffuse(builder: Builder): void;
@@ -61,8 +64,14 @@ export class StudioLighting extends Physical {
   private readonly cavity: N;
 
   /** `tint` is the root of the surface's colour, for skin alone: its light scatters by `spread`. */
-  constructor(tint: N | null, clearcoat: boolean, spread: N = float(1), cavity: N = float(1)) {
-    super(clearcoat);
+  constructor(
+    tint: N | null,
+    clearcoat: boolean,
+    spread: N = float(1),
+    cavity: N = float(1),
+    sheen = false,
+  ) {
+    super(clearcoat, sheen);
     this.tint = tint;
     this.spread = spread;
     this.cavity = cavity;
@@ -98,6 +107,7 @@ export class StudioLighting extends Physical {
   override indirectDiffuse(builder: Builder): void {
     super.indirectDiffuse(builder);
     builder.context.reflectedLight.indirectDiffuse.mulAssign(skyShare);
+    if (this.sheen) this.sheenSpecularIndirect.mulAssign(skyShare);
   }
 
   override finish(builder: Builder): void {
