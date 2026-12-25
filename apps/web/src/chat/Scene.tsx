@@ -363,11 +363,12 @@ export function SceneStatus({ scene, className }: { scene: SceneProps; className
   const { id, run, decoded, onStop, onRetry, onHide } = scene;
   const progress = artProgress(run, "picture");
   const retry = useRef<HTMLButtonElement>(null);
-  // Stop leaves with focus: it moves to Paint it again, which takes its place, here or below.
+  // Stop leaves with focus: it moves to Paint it again, which takes its place, here or below. The
+  // browser would centre a button on the edge of view, which the story reads as scrolling away.
   useLayoutEffect(() => {
     if (stoppedHere !== id || run.status === "running" || run.status === "waiting") return;
     stoppedHere = null;
-    retry.current?.focus();
+    retry.current?.focus({ preventScroll: true });
   }, [id, run.status]);
 
   let line: ReactNode = null;

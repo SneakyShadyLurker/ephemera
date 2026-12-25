@@ -126,6 +126,8 @@ function AlbumBook({
   const [notice, setNotice] = useState<string | null>(null);
   const pages = albumPages(pictures, memories);
   const leaves = pages.flatMap((page) => page.pictures.map((picture) => ({ picture, page })));
+  // The last picture was deleted in the viewer, which closed with it.
+  if (viewing !== null && leaves.length === 0) setViewing(null);
   const back: BackTarget =
     from === "chat" ? { to: "/", label: "Chat" } : { to: "/characters/$id", id, label: name };
 

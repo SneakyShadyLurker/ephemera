@@ -77,7 +77,7 @@ export function AlbumViewer({
   returnTo: (shown: string | null) => HTMLElement | null;
 }) {
   const last = useRef<string | null>(null);
-  const stage = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLElement>(null);
   const caption = useRef<CaptionHandle>(null);
   const [held, setHeld] = useState(false);
   // An edit that could not be saved holds the first attempt to leave it, and says why where it is.
@@ -101,7 +101,7 @@ export function AlbumViewer({
           render={(props, state) => <div {...props} inert={!state.open} />}
           data-portrait-viewer=""
           // Neither its caption nor a button: the arrow keys turn the pages at once.
-          initialFocus={stage}
+          initialFocus={track}
           finalFocus={() => returnTo(last.current) ?? true}
           className="fixed inset-0 z-(--z-overlay) overflow-hidden outline-none"
         >
@@ -112,7 +112,7 @@ export function AlbumViewer({
               persona={persona}
               leaves={leaves}
               start={start}
-              stage={stage}
+              track={track}
               caption={caption}
               settled={settled}
               onShown={(id) => {
@@ -145,7 +145,7 @@ function Spread({
   persona,
   leaves,
   start,
-  stage,
+  track,
   caption,
   settled,
   onShown,
@@ -155,18 +155,20 @@ function Spread({
   persona: string | undefined;
   leaves: readonly Leaf[];
   start: string;
-  /** Holds focus at first, for the arrow keys. */
-  stage: RefObject<HTMLDivElement | null>;
+  /** The row of pictures, which holds focus at first: the arrow keys turn its pages. */
+  track: RefObject<HTMLElement | null>;
   caption: RefObject<CaptionHandle | null>;
   settled: () => Promise<boolean>;
   onShown: (id: string) => void;
 }) {
   const facing = useFormFactor() === "desktop";
-  const track = useRef<HTMLDivElement>(null);
   const { at, turnTo } = usePlace(leaves, start);
   /** The place a step is on its way to, so quick presses add up and its picture is there on arrival. */
   const [aim, setAim] = useState(at);
   const [details, setDetails] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const queryClient = useQueryClient();
   const count = leaves.length;
 
   const slide = (index: number) => track.current?.children[index] as HTMLElement | undefined;
@@ -181,6 +183,16 @@ function Spread({
   const leaf = leaves[at] as Leaf;
   const { picture, page } = leaf;
   useLayoutEffect(() => onShown(picture.id), [picture.id, onShown]);
+
+  // Its page goes with it, so the question stands outside: focus then has the row to return to.
+  const remove = async () => {
+    setNotice(null);
+    if (!(await deletePicture(queryClient, characterId, picture.id))) {
+      return setNotice(`Not deleted: ${notReached()}.`);
+    }
+    setDetails(false);
+    track.current?.focus({ preventScroll: true });
+  };
 
   /** The page the row came to rest on: only then do its words, its light and its place follow. */
   const rest = () => {
@@ -212,9 +224,9 @@ function Spread({
       persona={persona}
       leaf={leaf}
       caption={caption}
-      onDeleted={() => {
-        if (count === 1) setDetails(false);
-      }}
+      notice={notice}
+      onNotice={setNotice}
+      onDelete={() => setDeleting(true)}
     />
   );
   const position = (
@@ -238,8 +250,6 @@ function Spread({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the dialog's arrow keys, beside its buttons.
     <div
-      ref={stage}
-      tabIndex={-1}
       onKeyDown={(event) => {
         const by = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
         if (by === 0 || details || inField(event)) return;
@@ -247,7 +257,7 @@ function Spread({
         void step(by);
       }}
       className={cn(
-        "isolate flex size-full outline-none",
+        "isolate flex size-full",
         facing
           ? "items-center justify-center gap-(--gap-presence) px-10 [--print:min(calc((100dvh-5rem)*2/3),calc(100vw-22rem-var(--gap-presence)-9rem))]"
           : "flex-col pt-[calc(1rem+env(safe-area-inset-top))] [--print:min(calc(100vw-2rem),calc((100dvh-11rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))]",
@@ -260,13 +270,14 @@ function Spread({
         )}
       >
         <Light picture={picture} />
-        <div
+        <section
           ref={track}
-          // A row that scrolls would otherwise be a stop of its own, with its own arrow keys.
-          tabIndex={-1}
+          aria-label="Pictures of the album"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: what scrolls takes the keyboard.
+          tabIndex={0}
           onScrollEnd={rest}
           className={cn(
-            "relative z-(--z-raised) flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain outline-none [scrollbar-width:none]",
+            "relative z-(--z-raised) flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain [scrollbar-width:none]",
             facing && "gap-4 rounded-xl shadow-overlay",
           )}
         >
@@ -278,7 +289,7 @@ function Spread({
               near={Math.min(Math.abs(index - at), Math.abs(index - aim)) <= 1}
             />
           ))}
-        </div>
+        </section>
       </div>
       {facing ? (
         // A page of solid canvas at the window's height, its edge feathered over the light, so the
@@ -317,6 +328,14 @@ function Spread({
           </Drawer>
         </footer>
       )}
+      <ConfirmDialog
+        open={deleting}
+        onOpenChange={setDeleting}
+        title="Delete this picture?"
+        description={`It leaves ${name}'s album for good.`}
+        confirm="Delete picture"
+        onConfirm={() => void remove()}
+      />
       <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
       <DialogPrimitive.Close
         aria-label="Close the picture"
@@ -396,25 +415,22 @@ function Words({
   persona,
   leaf: { picture, page },
   caption,
-  onDeleted,
+  notice,
+  onNotice,
+  onDelete,
 }: {
   characterId: string;
   name: string;
   persona: string | undefined;
   leaf: Leaf;
   caption: RefObject<CaptionHandle | null>;
-  onDeleted: () => void;
+  /** Why the last download or deletion did not happen. */
+  notice: string | null;
+  onNotice: (notice: string) => void;
+  onDelete: () => void;
 }) {
-  const queryClient = useQueryClient();
-  const [confirming, setConfirming] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const { memory } = page;
   const label = pictureLabel(picture, name);
-  const remove = async () => {
-    setNotice(null);
-    if (await deletePicture(queryClient, characterId, picture.id)) onDeleted();
-    else setNotice(`Not deleted: ${notReached()}.`);
-  };
   let heading: ReactNode = label;
   if (memory !== null) heading = toldTo(memory.title, persona);
   return (
@@ -436,13 +452,13 @@ function Words({
         <ExportLink
           file={{ kind: "picture", id: picture.id }}
           name={picture.caption || label}
-          onError={setNotice}
+          onError={onNotice}
           className={cn(buttonVariants({ variant: "quiet" }), "px-2")}
         >
           <ExportIcon size={16} />
           Download picture
         </ExportLink>
-        <Button variant="remove" className="px-2" onClick={() => setConfirming(true)}>
+        <Button variant="remove" className="px-2" onClick={onDelete}>
           <DeleteIcon size={16} />
           Delete
         </Button>
@@ -452,14 +468,6 @@ function Words({
           {notice}
         </InlineStatus>
       )}
-      <ConfirmDialog
-        open={confirming}
-        onOpenChange={setConfirming}
-        title="Delete this picture?"
-        description={`It leaves ${name}'s album for good.`}
-        confirm="Delete picture"
-        onConfirm={() => void remove()}
-      />
     </div>
   );
 }

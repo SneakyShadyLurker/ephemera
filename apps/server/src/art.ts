@@ -259,9 +259,11 @@ export async function paint(
   const left = () => signal.aborted && !timedOut(signal);
   /** Whether a vision copy of the stored portrait went to the model. */
   let reference = false;
-  /** A picture sent whole: from here on it is the owner's, however the run or the connection ends. */
-  let finished: Uint8Array | undefined;
-  const keep = async () => (finished === undefined ? undefined : options.keep?.(finished));
+  /**
+   * Under way once a picture was sent whole, beside ComfyUI's cleanup: from there on it is the
+   * owner's, however the run or the connection ends.
+   */
+  let keeping: Promise<string | null | undefined> | undefined;
   try {
     const baseUrl = settings.comfyuiBaseUrl;
     if (baseUrl === "") throw new ArtFailure({ code: "not_configured" });
@@ -293,14 +295,14 @@ export async function paint(
       referenceGraph = painted.referenceGraph;
       for (const png of painted.pngs) {
         send({ type: "image", index: index++, png: new Uint8Array(png) });
-        finished = png;
+        keeping = options.keep?.(png);
       }
     }
     log.info({ event: `${event}.end`, model, reference, referenceGraph, ...elapsed() });
-    const kept = await keep();
+    const kept = await keeping;
     send({ type: "done", ...(kept === undefined ? {} : { kept }) });
   } catch (error) {
-    await keep();
+    await keeping;
     if (left()) return log.info({ event: `${event}.abort`, model, reference, ...elapsed() });
     if (error instanceof ArtFailure) return send({ type: "error", ...error.answer });
     const { reason, code } =

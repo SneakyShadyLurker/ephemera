@@ -45,11 +45,11 @@ export const IMAGE_LIMITS = {
   vision: { width: 1024, height: 1024, quality: 80, worstCaseBytes: 800_000 },
   /**
    * A chat's picture in the album, at its painted size. A real 1024 x 1536
-   * picture of 3.9 MB as PNG measured 435 KB at 43 dB PSNR (sharp 0.35.5),
+   * picture of 3.9 MB as PNG measured 457 KB at 43 dB PSNR (sharp 0.35.5),
    * beyond telling apart at any size it is shown. `smartSubsample` halves the
    * colour resolution by what the eye sees, so saturated edges stay clean.
    */
-  album: { quality: 95, effort: 6, smartSubsample: true },
+  album: { quality: 95, effort: 5, smartSubsample: true },
   /** Image of a PNG export for a character without a portrait. */
   placeholder: { width: 512, height: 768, background: "#e1e2e7" },
 } as const;
