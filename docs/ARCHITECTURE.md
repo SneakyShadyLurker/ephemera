@@ -320,8 +320,9 @@ A retry pass is flaky and **fails the suite**. Rerun its spec alone on a
 quiet machine with `EPHEMERA_E2E_SPECS`. A repeat flake is a defect.
 First-failure traces retain DOM snapshots and HAR data without screenshots.
 The `server-writes` teardown scans even after failures and never retries.
-Preflight checks the Chromium build. Agents get failures and a summary,
-people get the list.
+Preflight checks the Chromium build. `figure-studio` draws a [figure](FIGURE.md)
+in full Chromium and fails on a machine without a graphics device. Agents get
+failures and a summary, people get the list.
 
 Fail on CSP violations or uncaught page errors (`e2e/support/test.ts`,
 `expectNoPageFaults` for retention profiles). Use `ownServer` for a test’s
