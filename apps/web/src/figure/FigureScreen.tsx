@@ -23,7 +23,7 @@ import {
 } from "../sheet/SheetFrame.tsx";
 import { FigureFacts, type Girths } from "./FigureFacts.tsx";
 import { FigurePlate } from "./FigurePlate.tsx";
-import { type FigurePerson, figurePeople, sittersOf } from "./people.ts";
+import { type FigurePerson, figurePeople } from "./people.ts";
 
 /*
  * A card's people as lifelike figures. Everything comes from the cast sheet
@@ -85,12 +85,6 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
           name={card.name}
           why={cast.data.sheet === null ? "never" : cast.data.current ? "nobody" : "changed"}
         />
-      ) : sittersOf(people).length === 0 ? (
-        <Without id={id} title="No figure to show">
-          {people.map((person) => (
-            <FigureFacts key={person.id} person={person} girths={undefined} heading />
-          ))}
-        </Without>
       ) : (
         // A new reading is another set of people: nothing of the last one stays.
         <Sitting key={`${id} ${cast.data.sheet.revision}`} people={people} />
@@ -150,8 +144,8 @@ const NO_RECORD: Record<NoRecord, { title: string; action: string }> = {
 
 /**
  * Offers to read the card, with the settings as they are at the click. A
- * record the card has moved past draws nobody: its people may be older,
- * younger or other ones by now.
+ * record the card has moved past asks to be read again first, since the card's
+ * people or looks may have changed.
  */
 function Unread({ id, name, why }: { id: string; name: string; why: NoRecord }) {
   const queryClient = useQueryClient();
@@ -181,7 +175,6 @@ function Unread({ id, name, why }: { id: string; name: string; why: NoRecord }) 
 
 function Sitting({ people }: { people: readonly FigurePerson[] }) {
   const leaving = useLeavingSheet();
-  const sitters = sittersOf(people);
   const [chosen, setChosen] = useState<string>(TOGETHER);
   const [girths, setGirths] = useState<Readonly<Record<string, Girths>>>({});
   const onBuilt = useCallback((sitter: string, measured: Girths) => {
@@ -191,9 +184,8 @@ function Sitting({ people }: { people: readonly FigurePerson[] }) {
         : { ...known, [sitter]: measured },
     );
   }, []);
-  const alone = sitters.filter((sitter) => sitter.id === chosen);
-  const shown = alone.length > 0 ? alone : sitters;
-  const listed = alone.length > 0 ? people.filter((person) => person.id === chosen) : people;
+  const alone = people.filter((person) => person.id === chosen);
+  const shown = alone.length > 0 ? alone : people;
   const label =
     shown.length === 1
       ? `Figure of ${shown[0]?.name ?? ""}, standing`
@@ -215,7 +207,7 @@ function Sitting({ people }: { people: readonly FigurePerson[] }) {
           className="h-[max(24rem,68dvh)] desktop:h-auto"
         />
         <aside className="grid min-h-0 content-start gap-5 desktop:overflow-y-auto desktop:pr-1">
-          {sitters.length > 1 && (
+          {people.length > 1 && (
             <ToggleGroup
               aria-label="Who is shown"
               value={[chosen]}
@@ -225,14 +217,14 @@ function Sitting({ people }: { people: readonly FigurePerson[] }) {
               <ToggleGroupItem value={TOGETHER} labelled>
                 Together
               </ToggleGroupItem>
-              {sitters.map((sitter) => (
-                <ToggleGroupItem key={sitter.id} value={sitter.id} labelled>
-                  <span className="max-w-40 truncate">{sitter.name}</span>
+              {people.map((person) => (
+                <ToggleGroupItem key={person.id} value={person.id} labelled>
+                  <span className="max-w-40 truncate">{person.name}</span>
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
           )}
-          {listed.map((person) => (
+          {shown.map((person) => (
             <FigureFacts
               key={person.id}
               person={person}

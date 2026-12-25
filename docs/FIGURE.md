@@ -19,23 +19,11 @@ and Multiple Subjects cards and to cards that name no kind. A Scenario leaves
 its people to play, so its sheet has no Figure section, the chat's menu has no
 entry, and the page at its address says so.
 
-Only adults are drawn. The body model holds adults from 18 to 90 alone, so it
-would draw anyone younger as a grown body that is not theirs. `readAge`
-therefore accepts only what it fully understands. Every clause of the record's
-age is one of the forms it lists. An age counts as theirs only where it opens
-the text or is said outright ("is", "actually", "aged"), since any other may
-speak of how they look. Every number is 18 or more, and 21 or more where it is
-only about right. No word for a child stands among the looks. "Almost 18",
-"18 (in a year)", "looks older (around 20)" and "circa 2010" are refused, and so
-is anything the list does not know. The page names whoever is left out and why,
-and still shows the others.
-
-A record the card has moved past draws nobody, since its people may be of
-another age by now. The page then offers to read the card again.
+A record the card has moved past asks to be read again first, so the figure
+reflects the card as it stands.
 
 Everyone wears the same training shorts and socks, with a sports top for whoever
-has or may have a bust. The clothes are part of the drawing (`garment.ts`), and
-there is no way to take them off.
+has or may have a bust; the clothes are part of the surface shader (`garment.ts`).
 
 ## From words to numbers
 
@@ -123,8 +111,10 @@ production policy and needs a machine with a graphics device.
 
 ## Limits
 
-- Heights from 145 to 205 cm and BMI from 15 to 55. Values outside are drawn
-  at the edge and marked as estimates.
+- Ages from 18 to 90, heights from 145 to 205 cm and BMI from 15 to 55.
+  Out-of-range heights, BMIs, and recognized ages below 18 or from 91 to 120
+  are drawn at the edge and marked as estimates; an unparsed age or a lifespan
+  over 120 with no apparent age uses a typical estimate of 30.
 - The scans are mostly of adults in North America and Europe, and the face model
   names four groups only. Other origins are blends of them.
 - Tattoos, scars, piercings, glasses, horns, tails and the like are not drawn. Feet

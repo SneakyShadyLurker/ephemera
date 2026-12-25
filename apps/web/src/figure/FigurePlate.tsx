@@ -9,7 +9,7 @@ import { LEAF_EDGE } from "../portraits/Portrait.tsx";
 import type { Girths } from "./FigureFacts.tsx";
 import { loadStudio } from "./loader.ts";
 import type { Studio } from "./open.ts";
-import type { Sitter } from "./people.ts";
+import type { FigurePerson } from "./people.ts";
 import type { Pose } from "./render/orbit.ts";
 
 /** Why there is no picture: the browser cannot draw it, it did not load, or the device was taken back. */
@@ -44,7 +44,7 @@ export function FigurePlate({
   onBuilt,
   className,
 }: {
-  sitters: readonly Sitter[];
+  sitters: readonly FigurePerson[];
   /** What the picture shows, for whoever does not see it. */
   label: string;
   onBuilt: (id: string, girths: Girths) => void;
@@ -101,7 +101,7 @@ export function FigurePlate({
   useEffect(() => {
     if (studio === null) return;
     const life = new AbortController();
-    const people = JSON.parse(wanted) as Sitter[];
+    const people = JSON.parse(wanted) as FigurePerson[];
     const build = async () => {
       // Whoever is not asked for any more leaves before anyone new is calculated.
       const ready = new Set(

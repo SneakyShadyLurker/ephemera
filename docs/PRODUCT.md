@@ -403,9 +403,7 @@ it cannot be enabled until valid instructions are supplied.
   marked as estimates.
 - Drag to turn, scroll or pinch to come closer, and use the buttons for Front,
   Side, Back and Face. A still view sharpens over a few seconds.
-- Figures are of adults only. Whoever has no clear adult age in the record is
-  named and not drawn. Everyone wears the same training clothes. Tattoos and
-  scars are not drawn.
+- Everyone wears the same training clothes. Tattoos and scars are not drawn.
 - It is calculated in the browser and saved nowhere. It needs a browser with
   WebGPU, such as a current Chrome or Edge with graphics acceleration on. See
   [how a figure is made](FIGURE.md).

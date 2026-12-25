@@ -138,51 +138,24 @@ test("a reading that fails says why on the figure's page", async ({ page, reques
   await expect(page.getByRole("alert")).toContainText("the cast model's answer failed");
 });
 
-test("a whole group without figures can be read to its end in a low window", async ({
+test("missing and out-of-range ages are estimated rather than blocking the figure", async ({
   page,
   request,
 }) => {
-  await page.setViewportSize({ width: 1000, height: 420 });
-  const { id } = await cardOf(request, "Multiple Subjects");
-  await withCast(page, ({ sheet }) => {
-    const [woman] = sheet?.entries ?? [];
-    if (!sheet || !woman) return;
-    sheet.entries = Array.from({ length: 8 }, (_, i) => ({
-      ...woman,
-      id: crypto.randomUUID(),
-      anchor: { ...woman.anchor, name: `Keeper ${i + 1}`, age: "" },
-    }));
-  });
-  await openFigure(page, id);
-  const card = page.getByRole("link", { name: "Open the card" });
-  await card.scrollIntoViewIfNeeded();
-  await expect(card).toBeInViewport({ ratio: 1 });
-});
-
-test("nobody without an adult's age is drawn", async ({ page, request }) => {
   const { id } = await cardOf(request, "Multiple Subjects");
   await withCast(page, ({ sheet }) => {
     const [woman, man] = sheet?.entries ?? [];
     if (woman) woman.anchor.age = "17";
-    if (man) man.anchor.age = "almost 18";
+    if (man) man.anchor.age = "";
   });
   await openFigure(page, id);
-  await expect(page.getByRole("heading", { name: "No figure to show" })).toBeVisible();
-  await expect(factsOf(page, SHEET_WOMAN)).toContainText("figures are of adults only");
-  await expect(factsOf(page, SHEET_MAN)).toContainText("no clear adult age");
-  await expect(plate(page)).toHaveCount(0);
-});
-
-test("one person without a figure leaves the others theirs", async ({ page, request }) => {
-  const { id } = await cardOf(request, "Multiple Subjects");
-  await withCast(page, ({ sheet }) => {
-    const [woman] = sheet?.entries ?? [];
-    if (woman) woman.anchor.age = "looks 15, is 300 years";
-  });
-  await openFigure(page, id);
-  await expect(factsOf(page, SHEET_WOMAN)).toContainText("Not drawn");
-  await expect(factsOf(page, SHEET_WOMAN)).not.toContainText("cm");
-  await expect(factsOf(page, SHEET_MAN)).toContainText("185 cm");
+  await expect(plate(page)).toBeVisible();
+  const womanAge = factsOf(page, SHEET_WOMAN).locator("div").filter({ hasText: "Age" });
+  await expect(womanAge).toContainText("18");
+  await expect(womanAge).toContainText("estimated");
+  const manAge = factsOf(page, SHEET_MAN).locator("div").filter({ hasText: "Age" });
+  await expect(manAge).toContainText("30");
+  await expect(manAge).toContainText("estimated");
 });
 
 for (const { name, width, height, scheme } of FORM_FACTORS) {

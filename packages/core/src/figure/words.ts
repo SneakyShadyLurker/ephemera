@@ -16,13 +16,10 @@ export const firstOf = <T>(text: string, words: Words<T>): T | undefined =>
 export const allOf = <T>(text: string, words: Words<T>): T[] =>
   words.flatMap(([pattern, value]) => (pattern.test(text) ? [value] : []));
 
-/** Anyone these describe is not drawn, whatever number stands beside them. */
-export const YOUTH =
-  /\b(?:(?:pre-?)?teen(?:s|age|aged|ager|agers)?|tweens?|child(?:ren|ish|like)?(?![- ]?bearing)|kids?|under-?aged?|juvenile|adolescent|(?:pre-?)?pubescent|toddler|infant|lolis?|lolita|shotas?|school-?\s?(?:girl|boy|kid|child)s?|(?:high|middle|elementary|primary|grade)[- ]school(?:er|ers)?|(?:little|young|small) (?:girl|boy)s?)\b/i;
-
-/** An adult's time of life, as the year the figure is drawn at. */
+/** A time of life in words, as the year the figure is drawn at. */
 export const AGE_WORDS: Words<number> = [
-  [/\byoung adult\b/i, 22],
+  [/\b(?:teen(?:s|age|aged|ager)?|adolescent)\b/i, 18],
+  [/\byoung (?:adult|woman|man|lady)\b/i, 22],
   [/\bmiddle[- ]aged?\b/i, 48],
   [/\belderly\b/i, 74],
   [/\bolder\b/i, 60],

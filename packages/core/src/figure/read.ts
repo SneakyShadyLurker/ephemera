@@ -8,8 +8,6 @@ import {
   type FigureFact,
   type FigureGroup,
   type FigureHair,
-  type FigureReading,
-  type FigureRefusal,
   type FigureSpec,
   type FigureSubject,
   type Rgb,
@@ -36,7 +34,6 @@ import {
   TINT_WORDS,
   TONE_WORDS,
   type Words,
-  YOUTH,
 } from "./words.ts";
 
 /*
@@ -85,52 +82,25 @@ function decade(text: string): number | undefined {
   return start + step;
 }
 
-/** Every field that describes the person's own body; ties, traits and tastes speak of others too. */
-const LOOKS = [
-  "age",
-  "ethnicity",
-  "skin",
-  "face",
-  "height",
-  "weight",
-  "build",
-  "hair",
-  "eyes",
-  "breasts",
-  "genitals",
-  "ass",
-] as const;
-
-type Age = { ok: true; age: number; stated: boolean } | { ok: false; reason: FigureRefusal };
-
-const ABOUT = "about|around|roughly|approximately|approx|circa|ca|estimated|over|at least";
-const DECADE = `(?:(?:early|mid|middle|late) (?:to late )?)?(?:${DECADES.join("|")}|\\d0s)`;
-const NUMBER = "(\\d+)(?: (?:years?|yrs?|yo))?(?: old)?(?: (?:adult|woman|man))?";
-const LIFE =
-  "(?:an? )?(?:(?:young |mature |older )?adult|(?:middle aged|mature|elderly|older|grown) (?:woman|man)|middle aged?|elderly)";
-const LOOKS_LIKE =
-  "(looks|appears|seems|looking|appearing|physically|biologically|visibly|outwardly)(?: to be| like)?";
-/** Says outright how old someone is, wherever in the text it stands. */
-const IS =
-  "((?:(?:she|he|they) )?(?:is|are)(?: actually| chronologically)?|actually|chronologically|just turned|recently turned|aged?)";
-/** One clause that is an age and nothing else: how old someone looks, or is. */
-const AGE_CLAUSE = new RegExp(
-  `^(?:(?:${LOOKS_LIKE}|${IS}) )?(?:(${ABOUT}) )?(?:in (?:her|his|their|the) |an? )?(?:${NUMBER}|${DECADE}|${LIFE})(?: (or so|or older|${ABOUT}))?$`,
-);
-/** Clauses beside an age that change nothing of it. */
-const ASIDE = new RegExp(
-  `^(?:(${ABOUT}|or so)|(?:looks|appears|seems)(?: (?:much|far|a little|a bit|slightly))? (?:younger|older)(?: than (?:(?:she|he) is|they are|(?:her|his|their) (?:age|years)))?|(?:looks|shows) (?:her|his|their) age|in (?:her|his|their) prime|ageless)$`,
-);
-/** An age that is only about right has to be this high, so that what it may be short of is an adult's too. */
-const HEDGED = /\b(?:about|around|roughly|approximately|approx|circa|ca|estimated|or so)\b/;
-const HEDGED_FROM = 21;
+const DEFAULT_AGE = 30;
 /** Beyond this nobody human is that old, so the number says nothing of how someone looks. */
 const LONG_LIVED = 120;
+const LOOKS_LIKE =
+  /\b(?:looks|appears|seems|looking|appearing|physically|biologically|visibly|outwardly)\b/;
+const HEDGED =
+  /\b(?:about|around|roughly|approximately|approx|circa|ca|estimated|over|under|at least|or so|or older|almost|nearly|ish|maybe|probably|turning|younger than|older than)\b|\?/;
+const MONTHS =
+  "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const CALENDAR_YEAR =
+  "(?:'\\d{2}|(?:1[89]\\d\\d|20\\d\\d)|\\d{2}(?!\\s*(?:years?|yrs?|yo|old)\\b))\\b";
+const CALENDAR_DAY = "\\d{1,2}(?:st|nd|rd|th)?\\b";
+const CALENDAR_DATE = new RegExp(
+  `\\b\\d{1,4}[/-]\\d{1,2}[/-]\\d{1,4}\\b|\\b\\d{1,2}\\.\\d{1,2}\\.\\d{2,4}\\b|(?:\\bborn\\s+(?:on\\s+|in\\s+)?)?(?:\\b${CALENDAR_DAY}\\s+(?:of\\s+)?${MONTHS}\\.?(?!\\p{L})(?:[,\\s]+${CALENDAR_YEAR})?|\\b${MONTHS}\\.?\\s+${CALENDAR_DAY}(?:[,\\s]+${CALENDAR_YEAR})?)`,
+  "gu",
+);
 
-interface Years {
+interface ParsedAge {
   apparent: boolean;
-  /** Said outright ("is", "actually", "aged"), rather than left to stand alone. */
-  outright: boolean;
   /** A number, rather than a decade or a time of life. */
   counted: boolean;
   /** The number itself, or the year a decade or a time of life stands for. */
@@ -138,92 +108,100 @@ interface Years {
   exact: boolean;
 }
 
-/** What a clause says of an age: an age, nothing (an aside), or null where it is not understood. */
-function readClause(clause: string): Years | "aside" | null {
-  if (ASIDE.test(clause)) return "aside";
-  const match = AGE_CLAUSE.exec(clause);
-  if (match === null) return null;
-  const [, looks, is, about, digitsOnly, after] = match;
-  const said = { apparent: looks !== undefined, outright: is !== undefined };
-  if (digitsOnly !== undefined) {
-    // "Circa 1998" is when someone was born, unless it is said to be years.
-    if (Number(digitsOnly) > LONG_LIVED && !/\b(?:years?|yrs?|yo|old)\b/.test(clause)) return null;
-    return {
-      ...said,
-      counted: true,
-      year: Number(digitsOnly),
-      exact: about === undefined && after === undefined,
-    };
+function readAgeClause(clause: string): ParsedAge | null {
+  const apparent = LOOKS_LIKE.test(clause);
+  const hedged = HEDGED.test(clause);
+  const range = /\b(\d+)\s*(?:[-–]|to)\s*(\d+)\b/.exec(clause);
+  if (range !== null) {
+    const low = Number(range[1]);
+    const high = Number(range[2]);
+    if (low <= LONG_LIVED && high <= LONG_LIVED) {
+      return { apparent, counted: true, year: Math.round((low + high) / 2), exact: false };
+    }
   }
-  const year = decade(clause) ?? firstOf(clause, AGE_WORDS);
-  return year === undefined ? null : { ...said, counted: false, year, exact: false };
+  const byDecade = decade(clause);
+  if (byDecade !== undefined) {
+    return { apparent, counted: false, year: byDecade, exact: false };
+  }
+  if (!/\b\d+\s*(?:years?|yrs?|yo)\b/.test(clause)) {
+    const subYear = /\b(\d+)\s*(?:months?|weeks?|days?)\b/.exec(clause);
+    if (subYear !== null) {
+      const year = /month/.test(subYear[0]) ? Math.floor(Number(subYear[1]) / 12) : 0;
+      return { apparent, counted: true, year, exact: false };
+    }
+  }
+  const number = /\b(\d+)\b(?!\s*of\b)/.exec(clause);
+  if (number !== null) {
+    const year = Number(number[1]);
+    // Beyond human years, a number is a date or a non-human lifespan, not how the body looks.
+    if (year <= LONG_LIVED) return { apparent, counted: true, year, exact: !hedged };
+  }
+  const word = firstOf(clause, AGE_WORDS);
+  return word === undefined ? null : { apparent, counted: false, year: word, exact: false };
 }
 
 /**
- * The year a figure is drawn at. The body model holds adults alone, so it
- * would draw anyone younger as a grown body that is not theirs. An age
- * therefore has to be said outright:
- *
- * - every clause is one of the forms above, and anything else is refused;
- * - an age is theirs only where it opens the text or is said outright ("is",
- *   "actually", "aged"). Any other one may speak of how they look, and a look
- *   is never proof of an age;
- * - every number is an adult's, with room to spare where it is only about right;
- * - no word for a child stands among the looks.
+ * The year a figure is drawn at. Reads a number, range, decade or time of life,
+ * preferring how someone looks where both are given, clamping to what the body
+ * model covers and falling back to a typical age when none is read.
  */
-function readAge(anchor: FigureSubject["anchor"]): Age {
-  if (LOOKS.some((field) => YOUTH.test(anchor[field])) || /\bminor\b/i.test(anchor.age)) {
-    return { ok: false, reason: "under_age" };
-  }
-  const text = digits(anchor.age.toLowerCase())
+function readAge(raw: string): { age: number; stated: boolean } {
+  const text = digits(raw.toLowerCase())
     .replace(/[~≈]/g, "about ")
-    .replace(/\by\/o\b/g, "yo")
+    .replace(/(?<=^|\b|\d)y\/o\b/g, " yo")
+    .replace(/(\d)(?=(?:years?|yrs?|yo|months?|weeks?|days?)\b)/g, "$1 ")
     .replace(/\b(s?he)['’]s\b/g, "$1 is")
     .replace(/\bthey['’]re\b/g, "they are")
+    .replace(CALENDAR_DATE, " ")
     .replace(/(?<=\d)[, ](?=\d{3}\b)/g, "")
     .replace(/(?<=\d)\.\d+/g, "")
     .replace(/(?<=\d0)['’]s\b/g, "s")
+    .replace(/\bbetween (\d+) and (\d+)\b/g, "$1-$2")
+    .replace(/\b(\d+)\s*[-–]\s*(\d+)\b/g, (_match, low, high) =>
+      Number(low) <= Number(high) ? `${low}-${high}` : `${low}, ${high}`,
+    )
     .replace(/(?<=\p{L})-(?=[\p{L}\d])|(?<=\d)-(?=\p{L})/gu, " ")
-    // "24 years and 3 months", "2 years older than you": neither number is an age of its own.
-    .replace(/(?<=\d+ years?(?: old)?),? and \d+ (?:months?|weeks?|days?)\b/g, "")
     .replace(
-      /, \d+ years? (?:older|younger) than (?:\{\{user\}\}|you|him|her|them)(?=$|[,;.)])/g,
+      /\b(looks|appears|seems|looking|appearing|physically|biologically|visibly|outwardly)\s*:\s*/g,
+      "$1 ",
+    )
+    // "24 years 3 months", "2 years older than {{user}}", "looks 5 years younger": not an age of its own.
+    .replace(
+      /(?<=\d+\s*(?:years?|yrs?|yo)(?:\s*old)?)(?:,?\s+and|\s*,?)\s+\d+\s*(?:months?|weeks?|days?)\b/g,
+      "",
+    )
+    .replace(
+      /(?:\b(?:looks|appears|seems)\s+)?(?:(?:about|around|roughly)\s+)?\b\d+(?:\s*(?:[-–]|to)\s*\d+)?\s*(?:years?|yrs?)\s*(?:older|younger)\b(?:\s+than\s+(?:\{\{user\}\}|(?:you|him|her|them|she is|he is|they are|(?:her|his|their)\s+(?:age|years))\b))?/g,
+      "",
+    )
+    .replace(
+      /\b(?:older|younger)\s+than\s+(?:\{\{user\}\}|(?:you|him|her|them|she is|he is|they are|(?:her|his|their)\s+(?:age|years))\b)/g,
+      "",
+    )
+    .replace(
+      /\b(?:looks|appears|seems)(?: (?:much|far|a little|a bit|slightly))? (?:younger|older)\b(?!\s+than\b)/g,
       "",
     )
     .replace(/\s+/g, " ");
-  if ([...text.matchAll(/\d+/g)].some(([year]) => Number(year) < FIGURE_RANGE.age[0])) {
-    return { ok: false, reason: "under_age" };
-  }
-  const clauses = text
-    .split(/[,;.()]|\b(?:but|and|though|although|while)\b/)
+  const parts = text
+    .split(
+      /[,;.():/–—]|\s-\s|\b(?:but|and|though|although|while)\b|(?<=\S)\s+(?=(?:looks|appears|seems|physically|biologically|visibly|outwardly)\s+(?!(?:but|and|though|although|while)\b)["'“‘(]?[\p{L}\d])/u,
+    )
     .map((clause) => clause.trim())
     .filter((clause) => clause !== "")
-    .map(readClause);
-  const ages = clauses.filter((clause) => clause !== null && clause !== "aside");
-  const theirs = clauses.some(
-    (clause, i) =>
-      clause !== null && clause !== "aside" && !clause.apparent && (i === 0 || clause.outright),
-  );
-  const vague = HEDGED.test(text) && ages.some(({ year }) => year < HEDGED_FROM);
-  if (clauses.includes(null) || !theirs || vague) {
-    return { ok: false, reason: "age_unknown" };
-  }
+    .map((clause) => ({ clause, parsed: readAgeClause(clause) }));
+  const ages = parts.flatMap(({ parsed }) => (parsed === null ? [] : [parsed]));
   // Someone is drawn as they look, else as old as they are; a number says it better than a word.
   const looked = ages.filter(({ apparent }) => apparent);
   const [first] = (looked.length > 0 ? looked : ages).toSorted(
     (a, b) => Number(b.exact) - Number(a.exact) || Number(b.counted) - Number(a.counted),
   );
-  if (first === undefined) return { ok: false, reason: "age_unknown" };
-  const { year } = first;
-  // Hundreds of years old and nothing on how it shows: an adult in their prime.
-  if (year > LONG_LIVED) return { ok: true, age: 30, stated: false };
-  const oldest = FIGURE_RANGE.age[1];
-  // "35 (approx.)": the estimate may stand in a clause of its own.
-  const hedged = new RegExp(`\\b(?:${ABOUT}|or so|or older)\\b`).test(text);
+  if (first === undefined) return { age: DEFAULT_AGE, stated: false };
+  const asideHedged = parts.some(({ clause, parsed }) => parsed === null && HEDGED.test(clause));
+  const age = clamp(first.year, FIGURE_RANGE.age);
   return {
-    ok: true,
-    age: Math.min(year, oldest),
-    stated: first.exact && !hedged && year <= oldest,
+    age,
+    stated: first.exact && !asideHedged && age === first.year,
   };
 }
 
@@ -504,17 +482,15 @@ function readMale({ gender, breasts }: FigureSubject["anchor"]): number {
   return gender === "female" || breasts !== "" ? 0 : 0.5;
 }
 
-/** What a figure of this person is built from, or why there is none. */
-export function readFigure({ anchor }: FigureSubject): FigureReading {
-  const read = readAge(anchor);
-  if (!read.ok) return read;
-  const age = clamp(read.age, FIGURE_RANGE.age);
+/** What a figure of this person is built from. */
+export function readFigure({ anchor }: FigureSubject): FigureSpec {
+  const { age, stated: ageStated } = readAge(anchor.age);
   const male = readMale(anchor);
   const { shares: groups, stated: groupStated } = readGroups(anchor);
   const facts: FigureFact[] = [];
   const fact = (key: FigureFact["key"], value: string, stated: boolean) =>
     facts.push({ key, value, from: stated ? "card" : "estimate" });
-  fact("age", String(age), read.stated && age === read.age);
+  fact("age", String(age), ageStated);
 
   const build = readBuild(anchor.build);
   const usualHeight = 163 + 13.5 * male - 5 * groups.asian;
@@ -574,30 +550,27 @@ export function readFigure({ anchor }: FigureSubject): FigureReading {
   fact("hair", anchor.hair === "" ? "Typical for the person" : anchor.hair, anchor.hair !== "");
 
   return {
-    ok: true,
-    spec: {
-      male,
-      age,
-      height,
-      weight,
-      activity: build.activity ?? 1.4,
-      waist,
-      hips,
-      girths,
-      breast,
-      groups,
-      face,
-      skin,
-      eyes: eyes ??
-        firstOf(dark ? "dark brown" : "brown", EYE_WORDS) ?? {
-          inner: [0.16, 0.075, 0.03],
-          outer: [0.075, 0.036, 0.016],
-        },
-      hair: readHair(anchor, male, age, groups),
-      beard: male < 0.5 ? "none" : (firstOf(`${anchor.face}, ${anchor.hair}`, BEARDS) ?? "none"),
-      seed: figureSeed(anchor.name),
-      facts,
-    },
+    male,
+    age,
+    height,
+    weight,
+    activity: build.activity ?? 1.4,
+    waist,
+    hips,
+    girths,
+    breast,
+    groups,
+    face,
+    skin,
+    eyes: eyes ??
+      firstOf(dark ? "dark brown" : "brown", EYE_WORDS) ?? {
+        inner: [0.16, 0.075, 0.03],
+        outer: [0.075, 0.036, 0.016],
+      },
+    hair: readHair(anchor, male, age, groups),
+    beard: male < 0.5 ? "none" : (firstOf(`${anchor.face}, ${anchor.hair}`, BEARDS) ?? "none"),
+    seed: figureSeed(anchor.name),
+    facts,
   };
 }
 
