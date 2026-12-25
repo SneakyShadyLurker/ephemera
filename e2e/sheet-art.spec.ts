@@ -449,7 +449,7 @@ test("the studio is worked with the keyboard: Tab order, arrows, Enter in Direct
     `Current portrait of ${name}: show larger`,
     "Regular",
     "Look",
-    "Options· Workflow MiniMax H3 Image· Prompt model mock-fast· Reasoning Model default",
+    "Options Workflow MiniMax H3 Image Prompt model mock-fast Reasoning Model default",
     "New art",
     "Use as portrait",
   ]);
