@@ -177,15 +177,18 @@ interface SceneHost {
 /**
  * A run the album may have a picture of, whatever the thread shows: one whose picture broke off on
  * its way here, or was hidden or asked for anew, is still filed with the turn it was painted in.
- * Gone with the chat (`close`).
+ * Once the chat is gone (`close`), what is left is a picture and its memory, until the album
+ * answered for them.
  */
 interface Filing extends Pick<SceneItem, "anchorId" | "replyId"> {
   picture: string;
   characterId: string;
   /** Its picture is here, or its run broke off: until then the album has nothing to file. */
   over: boolean;
-  /** The memory the album has it under. */
-  filed?: string;
+  /** The memory the album has it under, or files it under as it takes it. */
+  filed: string | undefined;
+  /** The memory it belongs to, once the chat that said so is gone. */
+  last?: string;
   /** A request of its own is under way. */
   asking: boolean;
 }
@@ -325,7 +328,9 @@ export function createSceneSlice(
       accounting = host.trackUsage?.(request.model, request.generation ?? null);
       const { anchorId, replyId } = item;
       const { characterId } = request;
-      filing = { picture, characterId, anchorId, replyId, over: false, asking: false };
+      const memoryId = host.memoryOf(item);
+      const filed = memoryId;
+      filing = { picture, characterId, anchorId, replyId, over: false, filed, asking: false };
       filings.push(filing);
       const events = await deps.streamScene(
         {
@@ -333,6 +338,7 @@ export function createSceneSlice(
           workflow: request.workflow,
           characterId: request.characterId,
           picture,
+          ...(memoryId === undefined ? {} : { memoryId }),
           kind: written.kind,
           ...(request.photo === undefined ? {} : { photo: request.photo.kind }),
           ...(request.passage === undefined ? {} : { focus: "passage" }),
@@ -423,19 +429,19 @@ export function createSceneSlice(
   /**
    * Files the pictures whose turn a memory tells by now, unless they are under it already. One the
    * server did not answer for is asked again with the next picture or memory, once signed in again
-   * and once back online. `closing` files those still on their way too: the server may have one
-   * whole that never gets here.
+   * and once back online.
    */
-  const filePictures = (closing = false) => {
+  const filePictures = () => {
     for (const own of filings) {
-      const memoryId = host.memoryOf(own);
-      if (deps === undefined || memoryId === undefined || !(own.over || closing)) continue;
+      const memoryId = own.last ?? host.memoryOf(own);
+      if (deps === undefined || memoryId === undefined || !own.over) continue;
       if (memoryId === own.filed || own.asking) continue;
       own.asking = true;
       void deps.file(own.characterId, own.picture, memoryId).then((answered) => {
         own.asking = false;
         if (!answered) return;
         own.filed = memoryId;
+        if (own.last !== undefined) filings = filings.filter((other) => other !== own);
         // Its memory may have been forgotten, and written anew, meanwhile.
         filePictures();
       });
@@ -536,10 +542,19 @@ export function createSceneSlice(
     actions,
     /** Drops the items `gone` names; one on its way is aborted after. */
     drop: (gone: (item: SceneItem) => boolean) => settle((item) => !gone(item), null),
-    /** The chat ends: the album is told what only this chat knows, then everything of it goes. */
+    /**
+     * The chat ends, and everything of it goes. What only it knew, the memory a picture belongs
+     * to, is told to the album first, of those still on their way too: the server may have one
+     * whole that never gets here.
+     */
     close: () => {
-      filePictures(true);
-      filings = [];
+      filings = filings.filter((own) => {
+        const last = own.last ?? host.memoryOf(own);
+        if (last === undefined || last === own.filed) return false;
+        Object.assign(own, { last, over: true, anchorId: null, replyId: null });
+        return true;
+      });
+      filePictures();
       settle(() => false, null);
     },
     /**

@@ -329,7 +329,8 @@ and in server memory for one request.
   where a reference graph runs (below). The stream is the art route's framed format with
   one image at index 0, under the same deadline and body bound.
   The request names the picture's album id (`picture`), a random one the tab
-  makes for each run. While the character's album is on as the image frame is
+  makes for each run, and the memory that already tells its turn (`memoryId`),
+  under which the album files it. While the character's album is on as the image frame is
   sent, `keepPicture` (`album.ts`) starts beside ComfyUI's cleanup: it encodes
   the picture and inserts it under that id with what was painted (`photo`,
   the moment when a photo fell back to it, or for `focus: "person"` the
@@ -814,7 +815,8 @@ and in server memory for one request.
   for the viewer (`ViewerDialog`) that every picture and More's Pictures in
   this chat open; it decodes the one it shows. `keeping.ts` compares the items
   with the album, for the viewer and the dialogs that close the chat; a dialog
-  reads the album for itself each time it opens and promises nothing before.
+  reads the album for itself each time it opens and promises nothing before;
+  the page takes that answer over an older one.
 - **Sheet art** (`apps/web/src/sheet-art/`): a second store without
   `persist`, bound to the open sheet on each opening, with the kind, the
   Match choice and the Use run. Core's `savedCardArtSource`

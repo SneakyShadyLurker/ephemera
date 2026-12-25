@@ -158,6 +158,23 @@ describe("leaving a caption", () => {
     expect(leaving.free()).toBe(false);
   });
 
+  it("warns of nothing for a field that took the place of the one being saved", async () => {
+    const { leaving, open, answer } = caption();
+    const gone = open();
+    gone.write("Our pier");
+    const left = leaving.settled();
+    await tick();
+    // Its picture was deleted elsewhere, and the next one's caption is written before it answers.
+    gone.close();
+    open().write("The lighthouse");
+    await answer(false);
+    expect(leaving.free()).toBe(false);
+    // The attempt is about these words now, and holds once they could not be saved.
+    await answer(false);
+    expect(await left).toBe(false);
+    expect(leaving.free()).toBe(true);
+  });
+
   it("is over once the field is gone", async () => {
     const { leaving, open, answer } = caption();
     const field = open();

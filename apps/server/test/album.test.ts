@@ -687,6 +687,19 @@ describe("a memory's pictures", () => {
     expect(memoriesOf(stores.album, characterId)).toEqual({ [id]: episode });
   });
 
+  it("take one whose request names a memory of the character, however its run ended", async () => {
+    const { stores, characterId, id, picture } = setup({});
+    const episode = written(stores, characterId);
+    await takePicture(await picture({ memoryId: episode }));
+    await picturesKept();
+    expect(memoriesOf(stores.album, characterId)).toEqual({ [id]: episode });
+
+    const other = setup({});
+    const ilse = other.stores.characters.create(blankCard("Ilse"));
+    await eventsOf(await other.picture({ memoryId: written(other.stores, ilse) }));
+    expect(memoriesOf(other.stores.album, other.characterId)).toEqual({ [other.id]: null });
+  });
+
   it("take one still on its way into the album, by either", async () => {
     for (const way of ["write", "request"] as const) {
       const { app, stores, characterId, id, picture } = setup({

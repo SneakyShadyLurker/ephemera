@@ -35,7 +35,13 @@ export const albumQueryFor = (characterId: string, reader: string) =>
     queryKey: [...ALBUM_KEY(characterId), reader],
     retry: entityRetry,
     gcTime: 0,
-    queryFn: ({ signal }) => readAlbum(characterId, signal),
+    queryFn: async ({ signal, client }) => {
+      const album = await readAlbum(characterId, signal);
+      // The page's own copy, and a read of it still under way, may be older than this answer.
+      await changed(client, characterId, () => album);
+      void refreshAlbum(client, characterId);
+      return album;
+    },
   });
 
 /**
@@ -55,21 +61,22 @@ export const refreshAlbum = (queryClient: QueryClient, characterId: string): Pro
   queryClient.invalidateQueries({ queryKey: ALBUM_KEY(characterId), exact: true });
 
 /**
- * Takes a change the server made into the cached album. A load under way may
- * answer without it, so it is asked again: what it was to bring still comes.
+ * Takes a change the server made into the cached album, and ends a load under
+ * way, which may answer without it. True when there was one: what it was to
+ * bring has to be asked for again.
  */
 async function changed(
   queryClient: QueryClient,
   characterId: string,
   change: (album: Album) => Album,
-): Promise<void> {
+): Promise<boolean> {
   const queryKey = ALBUM_KEY(characterId);
   const loading = queryClient.isFetching({ queryKey, exact: true }) > 0;
   await queryClient.cancelQueries({ queryKey, exact: true });
   queryClient.setQueryData<Album>(queryKey, (album) =>
     album === undefined ? undefined : change(album),
   );
-  if (loading) void refreshAlbum(queryClient, characterId);
+  return loading;
 }
 
 /**
@@ -164,12 +171,12 @@ export function saveCaption(
 }
 
 /** Takes a saved caption, and nothing else of the answer: the picture may have been filed since. */
-export const captionSaved = (
+export async function captionSaved(
   queryClient: QueryClient,
   characterId: string,
   { id, caption, revision }: Picture,
-) =>
-  changed(queryClient, characterId, (album) => ({
+): Promise<void> {
+  const interrupted = await changed(queryClient, characterId, (album) => ({
     ...album,
     pictures: album.pictures.map((picture) =>
       picture.id === id && picture.revision < revision
@@ -177,6 +184,8 @@ export const captionSaved = (
         : picture,
     ),
   }));
+  if (interrupted) void refreshAlbum(queryClient, characterId);
+}
 
 /**
  * Files a picture finished while or after its turns were remembered under

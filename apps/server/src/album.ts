@@ -30,7 +30,7 @@ const encodings = createGate(2);
 const stay = new AbortController().signal;
 
 /** Pictures being encoded, by id, each with the memory that took its turn meanwhile. */
-const arriving = perUserMap<{ memoryId?: string }>();
+const arriving = perUserMap<{ memoryId: string | undefined }>();
 
 /** Every picture on its way into an album, across all users. */
 const keeping = new Set<Promise<void>>();
@@ -50,13 +50,22 @@ export async function picturesKept(): Promise<void> {
 export function keepPicture(
   user: UserInstance,
   log: Logger,
-  of: { id: string; characterId: string; subject: PictureSubject },
+  {
+    memoryId,
+    ...of
+  }: {
+    id: string;
+    characterId: string;
+    subject: PictureSubject;
+    /** The memory that told its turn as it was asked for. */
+    memoryId: string | undefined;
+  },
   painted: Uint8Array,
 ): Promise<void> {
   const { album } = user.stores;
   if (!album.keeps(of.characterId)) return Promise.resolve();
   const waiting = arriving(user);
-  const arrival: { memoryId?: string } = {};
+  const arrival = { memoryId };
   waiting.set(of.id, arrival);
   const store = async () => {
     const release = await encodings.enter(stay);

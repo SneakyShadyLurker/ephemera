@@ -27,6 +27,8 @@ export const sceneRequestSchema = z
     characterId: z.uuid(),
     /** The finished picture's id in the character's album, chosen by the tab: a new one each run. */
     picture: z.uuid(),
+    /** The memory that tells the turn it is of already; the album files the picture under it. */
+    memoryId: z.uuid().exactOptional(),
     /** The card's kind as the tab read it; the server reads the stored card's own. */
     kind: creatorKindSchema,
     /** A photo the excerpt talks about, painted instead of its current moment; absent for the moment. */

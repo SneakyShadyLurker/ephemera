@@ -45,8 +45,18 @@ export function createSceneApi(deps: CreatorDeps) {
     boundedBody(MAX_CREATOR_BODY_BYTES),
     zValidator("json", sceneRequestSchema, invalid),
     (c) => {
-      const { model, reasoning, source, characterId, photo, focus, person, picture, ...body } =
-        c.req.valid("json");
+      const {
+        model,
+        reasoning,
+        source,
+        characterId,
+        photo,
+        focus,
+        person,
+        picture,
+        memoryId,
+        ...body
+      } = c.req.valid("json");
       // The run reads the requester's own stores after the handler returned.
       const { user } = c.var;
       const { characters } = user.stores;
@@ -123,7 +133,8 @@ export function createSceneApi(deps: CreatorDeps) {
           },
           cacheKey: body.cacheKey,
           ratio: user.calibration.get(model) ?? 1,
-          keep: (png) => keepPicture(user, log, { id: picture, characterId, subject }, png),
+          keep: (png) =>
+            keepPicture(user, log, { id: picture, characterId, subject, memoryId }, png),
           send,
           signal,
         });

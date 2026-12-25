@@ -39,8 +39,9 @@ export function createLeaving(caption: RefObject<CaptionHandle | null>) {
       if (now === null) return true;
       const unchanged = same(words, stateOf(now));
       if (unchanged && (saved || again)) return true;
-      // Words written during a save that succeeded are saved in their turn.
-      if (saved) continue;
+      // Words written during a save that succeeded are saved in their turn. Another field took
+      // this one's place: what became of the old words is no warning about the new ones.
+      if (saved || now.edits !== tried.edits) continue;
       held = stateOf(now);
       return false;
     }

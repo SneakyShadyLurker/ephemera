@@ -480,15 +480,13 @@ test("closing a chat says which of its pictures the album has", async ({
     "1 of its 2 pictures stays in the album; the other goes with it.",
   );
   await question.getByRole("button", { name: "Keep chatting" }).click();
+  await expect(question).toHaveCount(0);
 
-  // Deleted from the album since, while an answer from before is still on its way to the page:
-  // neither the dialog nor the viewer calls it kept.
+  // Deleted from the album since, while an answer from before is still on its way to the page.
   const [kept] = (await storedAlbum(request, characterId)).pictures;
-  const [captured, late, asked] = [0, 1, 2].map(() => Promise.withResolvers<void>()) as [
-    PromiseWithResolvers<void>,
-    PromiseWithResolvers<void>,
-    PromiseWithResolvers<void>,
-  ];
+  const captured = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
   let reads = 0;
   await page.route("**/api/album/characters/*", async (route) => {
     reads += 1;
@@ -504,18 +502,30 @@ test("closing a chat says which of its pictures the album has", async ({
   await lookAgain(page);
   await captured.promise;
   await removeFrom(request, characterId, kept?.id ?? "");
+  // The dialog waits for an answer of its own, and the page takes that one over the older.
   await headerAction(page, "Clear chat");
-  await expect(question).toContainText("The album has not confirmed 2 of its 2 pictures yet.");
-  late.resolve();
   await expect(question).toContainText("The album has not confirmed 2 of its 2 pictures yet.");
   asked.resolve();
   await expect(question).toContainText("Its pictures are not in the album and go with it.");
   await question.getByRole("button", { name: "Keep chatting" }).click();
+  await expect(question).toHaveCount(0);
+  late.resolve();
   await page
     .getByRole("button", { name: /: show larger$/ })
     .first()
     .click();
+  await expect(viewer(page)).toContainText("2 / 2");
   await expect(viewer(page)).toContainText("Not in the album");
+  // The one that was kept.
+  await viewer(page).getByRole("button", { name: "Previous picture" }).click();
+  await expect(viewer(page)).toContainText("1 / 2");
+  await expect(viewer(page)).toContainText("Not in the album");
+  await expect(viewer(page).getByRole("link")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(viewer(page)).toHaveCount(0);
+  await chatMenuButton(page).click();
+  await expect(page.getByRole("menuitem", { name: /^Pictures in this chat/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /^Album/ })).toHaveCount(0);
 });
 
 test("on a phone a swipe turns the page, and Details holds the words", async ({
