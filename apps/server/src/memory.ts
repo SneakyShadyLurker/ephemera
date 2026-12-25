@@ -42,6 +42,7 @@ import {
   RECAP_IDS,
   type RememberRequest,
   type RememberResponse,
+  rebasedAnswer,
   recapAfter,
   recapBudget,
   reconcileRecap,
@@ -51,10 +52,12 @@ import {
   rollupDue,
   type SpeakerNames,
   type StoredEpisode,
+  settledCastEdits,
   storyBefore,
   summaryWords,
   transcriptLines,
   unnamedAnswer,
+  unnamedCast,
   userNameForms,
   withoutUndefined,
 } from "@ephemera/core";
@@ -127,7 +130,7 @@ interface Written {
   episode: StoredEpisode;
   notebook: MemoryState;
   /** What its edits replaced; unknown once the kept answer is gone (`writtenBy`). */
-  before?: MemoryText & { revision: number };
+  before?: MemoryText;
   chapter?: StoredEpisode;
   /** The chapter merged the book's story before the chat, so it is not the chat's. */
   book?: true;
@@ -444,6 +447,8 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       Math.min(2048, Math.floor((call.window - MEMORY_LIMITS.replyReserve) / 8)),
       (text) => countText(text) * call.ratio,
     );
+    // What the answer may say the player knows, the persona called as the answer calls it.
+    const heard = unnamedCast(request.castContext ?? [], userNames);
     let message = rememberMessage({ ...parts, castContext });
     let room = roomFor(call, [instructions, message]);
     if (room === null && castContext.length > 0) {
@@ -470,23 +475,30 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       if (!written.ok) return written;
       // Forgotten or turned off during the call, even if on again since: nothing is written.
       if (moved()) return { ok: false, error: "memory_off" };
-      // The edits were made to the notebook the message showed; one the owner edited since takes
-      // them where its lines still stand (`applyMemoryAnswer`).
+      // The owner may have edited the notebook since the message showed it: the answer's edits go
+      // where its lines still stand, the cast's as one line per person.
       const now = memoryStateOf(stores.memory.state(characterId) ?? null);
+      const answer = rebasedAnswer(
+        unnamedAnswer(written.value, userNames, memoryAnswerSchema, clampMemoryAnswer),
+        state,
+        now,
+      );
       const stored = stores.memory.remember(characterId, {
         id: episodeIdOf(request),
-        output: applyMemoryAnswer(
-          state,
-          unnamedAnswer(written.value, userNames, memoryAnswerSchema, clampMemoryAnswer),
-          now,
-        ),
+        output: applyMemoryAnswer(now.notebook, {
+          ...answer,
+          notebook: {
+            ...answer.notebook,
+            cast: settledCastEdits(answer.notebook.cast, now.notebook.cast, heard),
+          },
+        }),
         turns: request.turns.length,
         notebookRevision: now.revision,
       });
       if (stored === "off" || stored === "missing") return { ok: false, error: "memory_off" };
       if (stored === "full") return { ok: false, error: "too_many_memories" };
       const { episode, notebook } = stored;
-      const before = { notebook: now.notebook, opening: now.opening, revision: now.revision };
+      const before = { notebook: now.notebook, opening: now.opening };
       const unrolled: Outcome = {
         ok: true,
         written: { characterId, episode, notebook, before },
@@ -736,7 +748,7 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       { cancelled, failure: { log, event: "memory.remember.error", code: "memory_failed" } },
       async () => {
         let settled = await outcome;
-        const accounting = settled.accounting ?? emptyAccounting();
+        const receipt = settled.accounting;
         // A kept memory gone since is not replayed: the attempt goes, a retry calls again.
         if (settled.ok) {
           const written = standing(request, settled.written, user);
@@ -749,9 +761,16 @@ export function createMemoryApi(deps: ModelRouteDeps) {
         }
         if (settled.ok) {
           const answer = answerOf(request, settled.written, user.stores);
-          return { ...answer, accounting };
+          // One read back from the store lost its receipt: the tab's row of the call stays unknown.
+          return receipt === undefined ? answer : { ...answer, accounting: receipt };
         }
-        return streamedRefusal(log, "memory.remember", request.model, settled, accounting);
+        return streamedRefusal(
+          log,
+          "memory.remember",
+          request.model,
+          settled,
+          receipt ?? emptyAccounting(),
+        );
       },
     );
   }

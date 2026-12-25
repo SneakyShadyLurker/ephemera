@@ -221,8 +221,8 @@ export interface MemoryStore {
   remove(id: string): boolean;
   /**
    * Removes an episode and, in the same transaction, puts back the notebook
-   * and the opening its edits replaced (`undo`) while they still stand at the
-   * revision those edits left; undefined for an unknown episode.
+   * and the opening its edits replaced (`undo`) while they still say what
+   * those edits left; undefined for an unknown episode.
    */
   forgetEpisode(id: string, input: ForgetEpisodeRequest): ForgetEpisodeResponse | undefined;
   /**

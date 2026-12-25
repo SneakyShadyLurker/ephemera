@@ -25,6 +25,7 @@ import {
   openingRefusalSchema,
   openingRequestSchema,
   openingResponseSchema,
+  rebasedAnswer,
   rememberRequestSchema,
   type StoredEpisode,
   storedEpisodeSchema,
@@ -536,18 +537,20 @@ describe("memory prompts", () => {
 
   it("keeps unrelated memory instructions word for word while adding grounded cast context guidance", async () => {
     const withoutCastContext = (text: string) =>
-      text.replace(/\n\nWhen supplied, cast context is[^\n]+/, "");
+      text
+        .replace(/\n\nWhen supplied, cast context is[^\n]+/, "")
+        .replace(/\n {2}- Cast holds[^\n]+/, "");
     const sha256 = async (text: string) =>
       Array.from(
         new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))),
         (byte) => byte.toString(16).padStart(2, "0"),
       ).join("");
     expect(await sha256(withoutCastContext(rememberInstructions(names, { words: 120 })))).toBe(
-      "08b030f95b7beaaf3e329b214d46a46a6c113ba31f047c113b70c0e4eeae2bfb",
+      "ef621ed199f362f54e6e834c15c7f7392fde998cd76f2b195e18f44a33311cae",
     );
     expect(
       await sha256(withoutCastContext(rememberInstructions(names, { words: 120, room: 3200 }))),
-    ).toBe("2c7ba6273b123aed3fbd62b909e5785aa77776600503fa5926956ab0f90288e3");
+    ).toBe("3a21b97e451cbad4ce3d9f259897426f11965c8e905c2c330426d7228b1b8a2c");
     const instructions = rememberInstructions(names, { words: 120 });
     expect(instructions).toContain(
       "distinctive voices, forms of address, motivations and who-knows-what",
@@ -877,7 +880,7 @@ describe("applying an answer's edits", () => {
   const shown = { notebook, opening: "The old opening." };
 
   it("keeps every line not named word for word, changes, drops and adds the rest", () => {
-    const written = applyMemoryAnswer(shown, {
+    const written = applyMemoryAnswer(notebook, {
       ...answer,
       notebook: {
         situation: "After.",
@@ -903,9 +906,9 @@ describe("applying an answer's edits", () => {
   });
 
   it("writes the answer's opening, or none when it gave none", () => {
-    expect(applyMemoryAnswer(shown, answer).opening).toBe(answer.opening);
+    expect(applyMemoryAnswer(notebook, answer).opening).toBe(answer.opening);
     const { opening: _, ...without } = answer;
-    const written = applyMemoryAnswer(shown, memoryAnswerSchema.parse(without));
+    const written = applyMemoryAnswer(notebook, memoryAnswerSchema.parse(without));
     expect(written.opening).toBe("");
     expect(memoryOutputSchema.parse(written)).toEqual(written);
   });
@@ -914,7 +917,7 @@ describe("applying an answer's edits", () => {
     const full = Array.from({ length: MEMORY_LIMITS.facts }, (_, i) => `fact ${i}`);
     const add = (drop: number[]) =>
       applyMemoryAnswer(
-        { ...shown, notebook: { ...notebook, facts: full } },
+        { ...notebook, facts: full },
         { ...answer, notebook: { ...answer.notebook, facts: { change: [], drop, add: ["new"] } } },
       ).notebook.facts;
     expect(add([])).toEqual(full);
@@ -948,7 +951,7 @@ describe("applying an answer's edits", () => {
       },
       opening: "The owner's opening.",
     };
-    const written = applyMemoryAnswer(shown, edits, now);
+    const written = applyMemoryAnswer(now.notebook, rebasedAnswer(edits, shown, now));
     expect(written.notebook).toMatchObject({
       situation: "After.",
       facts: ["Mine.", "The key is lost.", "The pier burned down.", "The vault is empty."],
@@ -956,20 +959,19 @@ describe("applying an answer's edits", () => {
     });
     expect(written.opening).toBe("The owner's opening.");
     // A situation the owner rewrote stays; an opening they left takes the answer's.
-    const rewritten = applyMemoryAnswer(shown, edits, {
-      ...shown,
-      notebook: { ...notebook, situation: "Mine too." },
-    });
+    const mine = { ...shown, notebook: { ...notebook, situation: "Mine too." } };
+    const rewritten = applyMemoryAnswer(mine.notebook, rebasedAnswer(edits, shown, mine));
     expect(rewritten.notebook.situation).toBe("Mine too.");
     expect(rewritten.opening).toBe("The new opening.");
   });
 
   it("pairs repeated lines in their order", () => {
     const twice = { ...shown, notebook: { ...notebook, facts: ["same", "other", "same"] } };
-    const written = applyMemoryAnswer(twice, {
+    const edits = {
       ...answer,
       notebook: { ...answer.notebook, facts: { change: [], drop: [3], add: [] } },
-    });
+    };
+    const written = applyMemoryAnswer(twice.notebook, rebasedAnswer(edits, twice, twice));
     expect(written.notebook.facts).toEqual(["same", "other"]);
   });
 });

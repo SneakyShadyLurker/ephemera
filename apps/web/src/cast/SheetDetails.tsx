@@ -23,9 +23,12 @@ const mentions: Record<CastAnchorField, RegExp> = {
   build: /\b(?:build|physique|body type)\b/gi,
   hair: /\bhair\b/gi,
   eyes: /\beyes?\b/gi,
-  intimate: /\b(?:intimate body|breasts|genitals)\b/gi,
+  breasts: /\b(?:breasts?|nipples?|\d{2,3} ?[A-K]{1,3}[ -]?cup)\b/gi,
+  genitals: /\b(?:genitals|pussy|labia|cock|penis)\b/gi,
+  ass: /\b(?:ass|butt|buttocks)\b/gi,
   personality: /\b(?:personality|temperament)\b/gi,
-  fetishes: /\b(?:fetish(?:es)?|taboos?)\b/gi,
+  fetishes: /\b(?:fetish(?:es)?|kinks?)\b/gi,
+  taboos: /\btaboos?\b/gi,
 };
 
 const MAX_EXCERPTS = 8;

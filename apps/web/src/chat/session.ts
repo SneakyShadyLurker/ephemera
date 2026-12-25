@@ -6,6 +6,7 @@ import {
   defaultPromptPreset,
   effectiveWindow,
   type MemoryState,
+  memoryStateOf,
   replyReserve,
   type Settings,
   type StoredEpisode,
@@ -306,12 +307,21 @@ export const chatStore = createChatStore(
           reasoning: settings.memoryReasoning,
         };
       },
+      state: (characterId) => {
+        const memory = queryClient.getQueryData(memoryQuery(characterId).queryKey);
+        return memory === undefined ? undefined : memoryStateOf(memory.state);
+      },
       remember,
       forget: async (id, undo) => {
         const forgotten = await forgetEpisode(id, undo);
         const { characterId } = currentSettings();
-        if (forgotten !== null && characterId !== null)
-          void dropEpisode(queryClient, characterId, id, forgotten.state);
+        if (forgotten === null || characterId === null) return forgotten;
+        const { state, restored } = forgotten;
+        // The cast takes the restored notebook as undone, not as the owner forgetting what this
+        // chat found out: its turns are still there, and the next memory may take it up again.
+        if (restored)
+          chatStore.getState().receiveCastMemory(characterId, { state, episodes: [] }, true);
+        void dropEpisode(queryClient, characterId, id, state);
         return forgotten;
       },
       changed: memoryChanged,
@@ -442,7 +452,7 @@ function followMemory(): () => void {
     // None of them left (Forget everything, in another tab): the whole chat unfolds, not only
     // the latest memory's turns.
     if (carried.size > 0 && carried.isDisjointFrom(stored)) {
-      chatStore.getState().memoryReset();
+      chatStore.getState().memoriesGone();
       return;
     }
     for (const id of carried) if (!stored.has(id)) chatStore.getState().episodeGone(id);

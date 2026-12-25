@@ -309,8 +309,17 @@ function EpisodeDialog({
     // Stop saving, keeping the edits, until the deletion has answered.
     autosave.pause();
     await autosave.settle();
-    const deleted =
-      latest === null ? await deleteEpisode(episode.id) : await chatStore.getState().forgetLatest();
+    // Read now: while its edits saved, another memory may have become the latest, or be on its way.
+    const { memory } = chatStore.getState();
+    const isLatest = latestMemory(memory)?.id === episode.id;
+    if (isLatest && memory.pending !== null) {
+      setDeleting(false);
+      autosave.resume();
+      return;
+    }
+    const deleted = isLatest
+      ? await chatStore.getState().forgetLatest(episode.id)
+      : await deleteEpisode(episode.id);
     if (!deleted) {
       setDeleting(false);
       setDeleteFailed(true);

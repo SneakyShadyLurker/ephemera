@@ -131,9 +131,29 @@ describe("memory in assembly", () => {
   });
 
   it("keeps the notebook apart from what is recalled at the same depth, ahead of it", () => {
-    const messages = flatten(assemblePrompt(input(memory({ heldTurns: 2 }))));
+    const preset = plainPromptPreset();
+    // An imported block at its depth and role that would go first by its order.
+    const early = {
+      kind: "custom" as const,
+      id: "early",
+      name: "Early",
+      role: "user" as const,
+      content: "Early block.",
+      enabled: true,
+      depth: 4,
+      order: 1,
+    };
+    const messages = flatten(
+      assemblePrompt({
+        ...input(memory({ heldTurns: 2 })),
+        preset: { ...preset, blocks: [...preset.blocks, early] },
+      }),
+    );
     const parts = messages.flatMap(({ source }) => (source.kind === "memory" ? [source.part] : []));
     expect(parts).toEqual(["story", "notebook", "recalled"]);
+    const at = messages.findIndex(({ content }) => content.startsWith(STANDING_HEADING));
+    expect(messages[at]?.content).not.toContain("Early block.");
+    expect(messages[at + 1]?.content).toBe("Early block.");
   });
 
   it("changes nothing ahead of the last notebook when a new memory lands", () => {

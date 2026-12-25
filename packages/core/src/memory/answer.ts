@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { type MemoryCastContext, memoryCastContextSchema } from "../cast/effective.ts";
 import { CREATOR_LIMITS } from "../creator/limits.ts";
 import { parseModelJson } from "../json.ts";
 import { readMemoryCastLine } from "./cast.ts";
@@ -154,16 +155,9 @@ export function unnamedAnswer<T>(
 ): T {
   if (forms.length === 0) return value;
   const swapText = (text: string): string => {
-    const anchor = readMemoryCastLine(text);
-    return anchor === null
-      ? forms.reduce(withUserPlaceholder, text)
-      : JSON.stringify(
-          Object.fromEntries(
-            Object.entries(anchor).flatMap(([key, value]) =>
-              value === undefined ? [] : [[key, forms.reduce(withUserPlaceholder, value)]],
-            ),
-          ),
-        );
+    // A cast line is JSON of its own: its texts are swapped, never its quotes and keys.
+    const person = readMemoryCastLine(text);
+    return person === null ? forms.reduce(withUserPlaceholder, text) : JSON.stringify(swap(person));
   };
   const swap = (field: unknown): unknown =>
     typeof field === "string"
@@ -176,6 +170,12 @@ export function unnamedAnswer<T>(
   const parsed = schema.safeParse(clamp(swap(value)));
   return parsed.success ? parsed.data : value;
 }
+
+/** The cast context with the persona's name `forms` as `{{user}}`, as the answer it is held against has them. */
+export const unnamedCast = (
+  context: MemoryCastContext,
+  forms: readonly string[],
+): MemoryCastContext => unnamedAnswer(context, forms, memoryCastContextSchema, (value) => value);
 
 /**
  * An object call's room for its answer: what the `window` leaves after

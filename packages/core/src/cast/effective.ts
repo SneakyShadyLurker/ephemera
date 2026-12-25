@@ -7,11 +7,14 @@ import { CAST_LIMITS } from "./limits.ts";
 import {
   CAST_ANCHOR_FIELDS,
   type CastAnchor,
+  type CastAnchorField,
   type CastChange,
   type CastChanges,
   type CastEntry,
+  type CastKnown,
   type CastRegister,
   castContinuitySchema,
+  castKnownSchema,
   rememberedCastAnchorSchema,
   setAnchorFields,
 } from "./register.ts";
@@ -31,18 +34,20 @@ export const effectiveCastAnchor = (
 
 /**
  * The anchor as the player knows it, never a fallback to hidden canon: what
- * the chat discovered, else what the player knew before it (`known`). That
- * shows at once for someone they have met, and for anyone else once a scene
- * had them in it: a stranger the story only speaks of has not been seen yet.
+ * the chat discovered, else what earlier chats taught them (`recalled`),
+ * else what the card has them know (`known`). The card's shows at once for
+ * someone they have met, and for anyone else once a scene had them in it: a
+ * stranger the story only speaks of has not been seen yet.
  */
 export const discoveredCastAnchor = (
-  entry: Pick<CastEntry, "anchor" | "discovered" | "known" | "met" | "seen">,
+  entry: Pick<CastEntry, "anchor" | "discovered" | "recalled" | "known" | "met" | "seen">,
   correction: Partial<CastAnchor> = {},
 ): CastAnchor => {
   const known = entry.met === true || entry.seen !== undefined ? entry.known : undefined;
   const anchor = { ...entry.anchor };
   for (const field of CAST_ANCHOR_FIELDS)
-    anchor[field] = entry.discovered?.[field]?.value ?? known?.[field] ?? "";
+    anchor[field] =
+      entry.discovered?.[field]?.value ?? entry.recalled?.[field] ?? known?.[field] ?? "";
   return { ...anchor, ...correction };
 };
 
@@ -55,12 +60,16 @@ export const discoveredCastEntry = (
   return { ...rest, anchor: discoveredCastAnchor(entry, correction) };
 };
 
-/** Identity recovery must never borrow knowledge, developments, hidden state or recency from a future scene. */
+/**
+ * Identity recovery must never borrow knowledge, developments, hidden state
+ * or recency from a future scene, nor what a notebook said of them then.
+ */
 export const castIdentity = ({
   developments: _developments,
   continuity: _continuity,
   introduced: _introduced,
   discovered: _discovered,
+  recalled: _recalled,
   seen: _seen,
   hidden: _hidden,
   ...entry
@@ -142,6 +151,17 @@ const quotedIn = (keys: readonly string[], evidence: string): boolean => {
     }
     return words.length >= NEAR_WORDS && nearlyQuoted(key.match(WORDS) ?? [], words);
   });
+};
+
+/**
+ * What a turn says before the text's words, which it has to have one after
+ * the other, as a quote is compared; null when it does not have them.
+ */
+export const leadingTo = (turn: string, text: string): string | null => {
+  const quote = quoteKey(text).replace(QUOTE_EDGE, "");
+  const said = quoteKey(turn);
+  const found = quote === "" ? null : wholeName(quote).exec(said);
+  return found === null ? null : said.slice(0, found.index);
 };
 
 /**
@@ -255,22 +275,90 @@ export function namedInTurns(
   return named;
 }
 
-/** Request-only archivist context: no ids, aliases, role or volatile scene state. */
+/**
+ * Request-only archivist context: no ids, aliases, role or volatile scene
+ * state. `known` is what the player learned of them in this chat and the ones
+ * before, beyond what the card already says they know; `card` marks a person
+ * the card describes, of whom nothing else is remembered.
+ */
 export const memoryCastContextSchema = z
   .array(
     z.strictObject({
       anchor: rememberedCastAnchorSchema,
       continuity: castContinuitySchema.exactOptional(),
+      known: castKnownSchema.exactOptional(),
+      card: z.literal(true).exactOptional(),
     }),
   )
   .max(CAST_LIMITS.entries);
 export type MemoryCastContext = z.infer<typeof memoryCastContextSchema>;
 
-export const memoryCastContext = (register: CastRegister): MemoryCastContext =>
+/**
+ * What the player learned of an entry in this chat beyond the card's word:
+ * discoveries and the owner's corrections, which they wrote themselves. What
+ * earlier chats taught them the notebook holds already, and only as it is
+ * now: `recalled`, by field, matters where this chat found the card right
+ * again and the notebook still says otherwise. `true` is the anchor's own value, and only for someone
+ * the notebook holds the anchor of: a card's person has theirs in the card.
+ */
+function learnedOf(
+  entry: CastEntry,
+  correction: Partial<CastAnchor>,
+  ofCard: boolean,
+  recalled: CastEntry["recalled"] = {},
+  forgotten: (field: CastAnchorField, item: unknown) => boolean = () => false,
+): CastKnown {
+  const truth = effectiveCastAnchor(entry);
+  const { known: _known, recalled: _recalled, ...learned } = entry;
+  const player = discoveredCastAnchor(learned, correction);
+  return Object.fromEntries(
+    CAST_ANCHOR_FIELDS.flatMap((field) => {
+      const text = player[field];
+      if (text === "") return [];
+      if (correction[field] === undefined && forgotten(field, entry.discovered?.[field])) return [];
+      // The card tells the next chat this much by itself, unless the notebook would speak over it.
+      const byCard = ofCard && castKey(text) === castKey(entry.known?.[field] ?? "");
+      if (byCard && castKey(recalled[field] ?? text) === castKey(text)) return [];
+      return [[field, !ofCard && castKey(text) === castKey(truth[field]) ? true : text]];
+    }),
+  );
+}
+
+/**
+ * The register as the archivist reads it, corrections included in its
+ * anchors already. `ofCard` holds the ids of the card's people, `correction`
+ * gives the owner's words on an entry, `recalled` what the notebook has the
+ * player know of it today, and `forgotten` whether the owner has had the
+ * notebook forget a discovery this chat made.
+ */
+export const memoryCastContext = (
+  register: CastRegister,
+  {
+    ofCard = new Set(),
+    correction = () => ({}),
+    recalled = () => undefined,
+    forgotten = () => false,
+  }: {
+    ofCard?: ReadonlySet<string>;
+    correction?: (entryId: string) => Partial<CastAnchor>;
+    recalled?: (entryId: string) => CastEntry["recalled"];
+    forgotten?: (entryId: string, field: CastAnchorField, item: unknown) => boolean;
+  } = {},
+): MemoryCastContext =>
   register.entries.map((entry) => {
     const anchor = effectiveCastAnchor(entry);
+    const card = ofCard.has(entry.id);
+    // Someone the story has not brought before the player has taught them nothing.
+    const known =
+      entry.introduced === true
+        ? learnedOf(entry, correction(entry.id), card, recalled(entry.id), (field, item) =>
+            forgotten(entry.id, field, item),
+          )
+        : {};
     return {
       anchor: { name: anchor.name, gender: anchor.gender, ...setAnchorFields(anchor) },
       ...(entry.continuity === undefined ? {} : { continuity: entry.continuity }),
+      ...(Object.keys(known).length === 0 ? {} : { known }),
+      ...(card ? { card: true as const } : {}),
     };
   });

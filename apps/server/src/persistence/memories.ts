@@ -16,6 +16,7 @@ import {
   memoryStateOf,
   memoryStatePatchSchema,
   type StoredEpisode,
+  sameMemoryText,
 } from "@ephemera/core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -258,9 +259,9 @@ export function createMemoryStore(db: Db): MemoryStore {
         deleteBy(db, memories, memories.id, id);
         const current = state(episode.characterId);
         const restored =
-          undo === undefined || current?.revision !== undo.written
+          undo === undefined || current === undefined || !sameMemoryText(current, undo.left)
             ? undefined
-            : writeNotebook(episode.characterId, undo, current.revision);
+            : writeNotebook(episode.characterId, undo.before, current.revision);
         return {
           state: restored === undefined ? (current ?? null) : toState(restored),
           restored: restored !== undefined,

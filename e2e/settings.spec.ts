@@ -37,7 +37,7 @@ import {
 import { boundHeaders, CANARY_MARKER, canary, UPSTREAM_PORT } from "./support/env.ts";
 import { openSettings, settingsTab } from "./support/settings.ts";
 import { expect, test, unsafe } from "./support/test.ts";
-import { codeArrived } from "./support/waits.ts";
+import { codeArrived, viewSettled } from "./support/waits.ts";
 
 const canvas = (page: import("@playwright/test").Page) =>
   page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
@@ -711,6 +711,11 @@ test("a custom palette starts from a built-in, warns, saves, paints before scrip
   await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Nord");
   // The whole app shows the draft at once.
   await expect.poll(() => canvas(page)).toBe("rgb(229, 233, 240)");
+  // On a busy machine the sample scene may still arrive after its code did, with a reveal.
+  await expect(
+    editor.getByLabel("Sample scene").locator(".voice-scene p:visible").first(),
+  ).toBeVisible();
+  await viewSettled(page);
 
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Harbour");
   // Editing Night shows the app by night while the editor is open.

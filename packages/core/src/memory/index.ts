@@ -1,4 +1,4 @@
-export { answerRoom, repairObject, unnamedAnswer } from "./answer.ts";
+export { answerRoom, repairObject, unnamedAnswer, unnamedCast } from "./answer.ts";
 export { memoryCanon } from "./canon.ts";
 export * from "./cast.ts";
 export { foldToFit } from "./fold.ts";
@@ -48,10 +48,12 @@ export {
   openingResponseSchema,
   type RememberRequest,
   type RememberResponse,
+  rebasedAnswer,
   rememberRefusalSchema,
   rememberRequestSchema,
   rememberResponseSchema,
   type StoredEpisode,
+  sameMemoryText,
   storedEpisodeSchema,
 } from "./memory.ts";
 export { addressUser, fillUserPlaceholder, namesUser } from "./placeholder.ts";

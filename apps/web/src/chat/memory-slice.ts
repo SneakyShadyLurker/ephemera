@@ -22,10 +22,10 @@ import {
   NO_MEMORY,
   partEnd,
   rememberedEnd,
-  spanDue,
   spanSize,
   spanToRemember,
   TRANSIENT_FAILURES,
+  undoOf,
 } from "./memory-span.ts";
 import { isUser, sentMessages, shownTurns } from "./messages.ts";
 import { continuesStory } from "./shown-reply.ts";
@@ -34,7 +34,6 @@ import type {
   ChatState,
   HeldSpan,
   MemoryDeps,
-  MemoryUndo,
   RememberRun,
   Selection,
 } from "./store.ts";
@@ -61,11 +60,19 @@ interface MemoryHost {
     generation: string | null,
     id?: string,
   ) => UsageHandle;
+  /** Resolves once the cast keeper has read what it was asked to; nothing while it is idle. */
+  castSettled: () => Promise<void> | undefined;
 }
 
 type MemoryActions = Pick<
   ChatState,
-  "rememberNow" | "rememberEnding" | "forgetLatest" | "episodeGone" | "memoryReset" | "showFolded"
+  | "rememberNow"
+  | "rememberEnding"
+  | "forgetLatest"
+  | "episodeGone"
+  | "memoriesGone"
+  | "memoryReset"
+  | "showFolded"
 >;
 
 export function createMemorySlice(
@@ -224,6 +231,7 @@ export function createMemorySlice(
     keep?: number,
     least = 2,
     generation: string | null = null,
+    until = Number.POSITIVE_INFINITY,
   ): Promise<RememberRun> => {
     const nothing: RememberRun = { status: "none" };
     // An automatic call is held only by the edit open when it was last asked for.
@@ -240,8 +248,7 @@ export function createMemorySlice(
     let { memory } = get();
     const { messages, epoch } = get();
     if (forgetting !== null || memory.status === "remembering") return { status: "busy" };
-    // A lost answer's attempt holds only for its span: once the remembered end or the messages
-    // moved, a new one is drawn.
+    // A lost answer's attempt holds only while its turns are all there.
     const stale = memory.pending;
     if (
       stale !== null &&
@@ -261,19 +268,20 @@ export function createMemorySlice(
     const settings = memoryDeps.settings();
     const model = memoryModelOf({ memoryModel: settings.memoryModel, model: chosen.model });
     if (model === null) return { status: "failed", reason: "no_model" };
-    const { from, to, again } = spanToRemember({ memory, messages }, keep ?? settings.keepTurns);
+    const span = spanToRemember({ memory, messages }, keep ?? settings.keepTurns);
+    const { from, again } = span;
+    // A manual run over several parts ends where it was asked to: later turns are not its.
+    const to = again === null ? Math.min(span.to, until) : span.to;
     if (to <= from) return nothing;
     // A lost attempt goes again over its own span, one turn if an ending's was.
     if (shownTurns(messages.slice(from, to)).length < (again === null ? least : 1)) return nothing;
-    if (
-      !force &&
-      again === null &&
-      spanSize(messages.slice(from, to)) < spanDue(settings.spanTokens, memory.refusals)
-    )
+    const eligible = spanSize(messages.slice(from, to));
+    if (!force && again === null && eligible < Math.max(settings.spanTokens, memory.retryAt))
       return nothing;
     const boundary =
-      again === null ? partEnd(messages, { from, to }, settings.spanTokens, least) : to;
-    const turns = shownTurns(messages.slice(from, boundary));
+      again === null
+        ? partEnd(messages, { from, to }, settings.spanTokens * MEMORY_LIMITS.spanParts, least)
+        : to;
     // The span would go as it was and lock the edit's message: an automatic call is asked for
     // again once that edit closes (saved, cancelled, deleted or ended) or another opens.
     if (editHolds(get(), { from, to: boundary })) {
@@ -283,19 +291,34 @@ export function createMemorySlice(
       }
       return { status: "editing" };
     }
-    const run = callMemory(
-      memoryDeps,
-      memory,
-      { characterId, personaId, model, settings },
-      {
-        epoch,
-        from,
-        boundary,
-        turns,
-        attempt: again?.attempt ?? crypto.randomUUID(),
-        generation,
-      },
-    );
+    const ask = (boundary: number, smaller: number | null) =>
+      callMemory(
+        memoryDeps,
+        get().memory,
+        { characterId, personaId, model, settings },
+        {
+          epoch,
+          from,
+          boundary,
+          attempt: again?.attempt ?? crypto.randomUUID(),
+          generation,
+          // The next automatic call waits for some more turns than these, should this one be refused.
+          retryAt: eligible + Math.round(settings.spanTokens / 4),
+          shrinks: smaller !== null,
+        },
+      );
+    /** The part, and while the memory model's window is too small for it, half of it, down to `least` turns. */
+    const askWithin = async (): Promise<RememberRun> => {
+      let end = boundary;
+      for (;;) {
+        const half = Math.floor(spanSize(messages.slice(from, end)) / 2);
+        const shorter = again === null ? partEnd(messages, { from, to: end }, half, least) : end;
+        const run = await ask(end, shorter < end ? shorter : null);
+        if (run.status !== "too_long") return run;
+        end = shorter;
+      }
+    };
+    const run = askWithin();
     rememberRun = run;
     void run.finally(() => {
       if (rememberRun === run) rememberRun = undefined;
@@ -303,7 +326,11 @@ export function createMemorySlice(
     return run;
   };
 
-  /** The memory call `rememberSpan` decided on, its answer taken for this chat. */
+  /**
+   * The memory call `rememberSpan` decided on, its answer taken for this
+   * chat; `too_long`, saying nothing in the chat, when the memory model's
+   * window cannot take its turns and fewer can go (`shrinks`).
+   */
   const callMemory = async (
     memoryDeps: MemoryDeps,
     memory: ChatMemory,
@@ -317,13 +344,19 @@ export function createMemorySlice(
       epoch: number;
       from: number;
       boundary: number;
-      turns: ChatTurn[];
       attempt: string;
       generation: string | null;
+      retryAt: number;
+      shrinks: boolean;
     },
-  ): Promise<RememberRun> => {
+  ): Promise<RememberRun | { status: "too_long" }> => {
     const { characterId, personaId, model, settings } = chosen;
-    const { epoch, from, boundary, turns, attempt } = call;
+    const { epoch, from, boundary, attempt } = call;
+    const turns = shownTurns(get().messages.slice(from, boundary));
+    // What the notebook says as the call goes out: a memory read back after a restart comes
+    // without what it replaced, and this tells it (`undoOf`). A retry keeps the first one's.
+    const known = memory.pending?.attempt === attempt ? memory.pending.known : undefined;
+    const pending = { attempt, boundary, from, known: known ?? memoryDeps.state?.(characterId) };
     const controller = new AbortController();
     remembering = controller;
     set({
@@ -331,7 +364,7 @@ export function createMemorySlice(
         ...memory,
         status: "remembering",
         boundary,
-        pending: { attempt, boundary, from },
+        pending,
       },
     });
     const castContext = memoryContextAt(get(), boundary);
@@ -361,38 +394,24 @@ export function createMemorySlice(
     if (remembering === controller) remembering = undefined;
     // Cleared, reset or another character meanwhile: the server's write stands, this chat moves on.
     if (controller.signal.aborted || get().epoch !== epoch) return { status: "cancelled" };
-    if (rememberedEnd(get().memory) !== from) {
-      // The memory before it was deleted meanwhile: this span no longer starts where the
-      // remembered turns end, so nothing is held. (A request folding held spans meanwhile
-      // moves the horizon, never the remembered end.)
-      set((state) => ({
-        memory: { ...state.memory, status: "idle", boundary: null, pending: null },
-      }));
-      return { status: "moved" };
-    }
+    // The memory before it may be gone meanwhile: its turns joined this span (`episodeGone`).
+    const start = get().memory.pending?.from ?? from;
     if (!outcome.ok) {
+      if (call.shrinks && outcome.reason === "prompt_too_long") return { status: "too_long" };
       set((state) => ({
         memory: {
           ...state.memory,
           status: "failed",
           failure: outcome.reason,
-          refusals: state.memory.refusals + (outcome.lost ? 0 : 1),
-          pending: outcome.lost ? { attempt, boundary, from } : null,
+          retryAt: outcome.lost ? state.memory.retryAt : call.retryAt,
+          pending: outcome.lost ? { ...pending, from: start } : null,
         },
       }));
       if (outcome.reason === "memory_off") memoryDeps.changed?.(characterId);
       return { status: "failed", reason: outcome.reason };
     }
-    const { episode, recap, notebook, before } = outcome.response;
-    const undo: MemoryUndo | undefined =
-      before === undefined
-        ? undefined
-        : {
-            notebook: before.notebook,
-            opening: before.opening,
-            written: notebook.revision,
-            over: before.revision,
-          };
+    const { episode, recap, notebook } = outcome.response;
+    const undo = undoOf(outcome.response, pending.known);
     // No edit is open in the span: none was when the call went out (`editHolds`), and the span
     // has been read-only since.
     set((state) => ({
@@ -403,7 +422,7 @@ export function createMemorySlice(
           {
             id: episode.id,
             title: episode.title,
-            from,
+            from: start,
             to: boundary,
             ...(undo === undefined ? {} : { undo }),
           },
@@ -416,7 +435,7 @@ export function createMemorySlice(
         ],
         boundary: null,
         status: "idle",
-        refusals: 0,
+        retryAt: 0,
         pending: null,
       },
     }));
@@ -436,11 +455,12 @@ export function createMemorySlice(
 
   const actions: MemoryActions = {
     rememberNow: async () => {
-      // All there is now: a backlog goes part by part, turns sent meanwhile stay out.
+      // All there is now: a backlog goes part by part, a single turn left at its end included,
+      // and turns sent meanwhile stay out.
       const { to } = spanToRemember(get(), deps?.settings().keepTurns ?? 0);
-      let run = await rememberSpan(true);
+      let run = await rememberSpan(true, undefined, 2, null, to);
       while (run.status === "written" && rememberedEnd(get().memory) < to)
-        run = await rememberSpan(true);
+        run = await rememberSpan(true, undefined, 1, null, to);
     },
 
     rememberEnding: async () => {
@@ -468,6 +488,15 @@ export function createMemorySlice(
         }
         if (moved()) return { status: "cancelled" };
         if (get().generating || rememberRun !== undefined || forgetRun !== undefined) continue;
+        // The keeper may still be reading the last reply: what the player learned in it is
+        // remembered only from the cast.
+        const reading = host.castSettled();
+        if (reading !== undefined) {
+          await reading;
+          // The chat may have moved on, or taken an edit, meanwhile.
+          if (moved()) return { status: "cancelled" };
+          continue;
+        }
         // Newest turns included, and a single one is enough: nothing of the ending is left out.
         const run = await rememberSpan(true, 0, ENDING_LEAST);
         switch (run.status) {
@@ -476,7 +505,6 @@ export function createMemorySlice(
             episodeId = run.episodeId;
             continue;
           case "busy":
-          case "moved":
             continue;
           case "none":
             return { status: "done", episodeId };
@@ -491,22 +519,19 @@ export function createMemorySlice(
       }
     },
 
-    forgetLatest: async () => {
+    forgetLatest: async (id) => {
       const memoryDeps = deps;
       const { epoch, memory } = get();
       const latest = latestMemory(memory);
       const end = rememberedEnd(memory);
       // A memory being written, or one whose answer was lost, starts where the latest ends.
       if (memoryDeps === undefined || latest === null || memory.pending !== null) return false;
-      if (forgetting !== null) return false;
+      // The latest one may be another by now: only the one the owner confirmed goes.
+      if (latest.id !== id || forgetting !== null) return false;
       const token = {};
       forgetting = token;
-      const { undo } = latest;
       let forgot: ForgetEpisodeResponse | null;
-      const call = memoryDeps.forget(
-        latest.id,
-        undo && { notebook: undo.notebook, opening: undo.opening, written: undo.written },
-      );
+      const call = memoryDeps.forget(latest.id, latest.undo);
       forgetRun = call;
       try {
         forgot = await call;
@@ -524,16 +549,6 @@ export function createMemorySlice(
       if (latestMemory(now.memory)?.id !== latest.id || rememberedEnd(now.memory) !== end)
         return true;
       get().episodeGone(latest.id);
-      // The notebook says again what the memory before this one left, so that one can be undone
-      // in its turn, at the revision it now has.
-      const left = get().memory.held.at(-1);
-      const written = forgot.restored ? forgot.state?.revision : undefined;
-      if (written !== undefined && left?.undo !== undefined && left.undo.written === undo?.over) {
-        const rebased = { ...left, undo: { ...left.undo, written } };
-        set((state) => ({
-          memory: { ...state.memory, held: [...state.memory.held.slice(0, -1), rebased] },
-        }));
-      }
       const { characterId } = selection();
       if (characterId !== null) memoryDeps.changed?.(characterId);
       return true;
@@ -544,16 +559,15 @@ export function createMemorySlice(
       const { held, foldedLatest } = memory;
       const at = held.findIndex((span) => span.id === id);
       const recap = memory.recap.filter((other) => other !== id);
-      // The remembered end moves back: a lost answer's attempt was for the chat as it was, so
-      // it is dropped; the call running keeps its span until it answers.
-      const dropped: Partial<ChatMemory> =
-        memory.pending === null || memory.status === "remembering"
-          ? {}
-          : { status: "idle", boundary: null, pending: null };
+      // The remembered end moves back. A memory under way or unconfirmed may be written already,
+      // so its attempt stays, and the turns before it join its span as they would a held one's.
+      const joined = (from: number): Partial<ChatMemory> =>
+        memory.pending === null ? {} : { pending: { ...memory.pending, from } };
       if (at !== -1 && at === held.length - 1) {
         // The latest memory, held: its turns are no longer remembered, and the next memory
         // call takes them again.
-        set({ memory: { ...memory, held: held.slice(0, -1), ...dropped } });
+        const from = held[at]?.from ?? memory.horizon;
+        set({ memory: { ...memory, held: held.slice(0, -1), ...joined(from) } });
       } else if (at !== -1) {
         // An older held one: its turns join the next held span, so nothing is remembered
         // twice, and the story goes without that memory, as without a deleted folded one.
@@ -567,7 +581,11 @@ export function createMemorySlice(
         });
       } else if (foldedLatest?.id === id && held.length === 0) {
         // The latest memory, folded: the horizon moves back and its turns unfold.
-        moveHorizon(foldedLatest.from, { recap, foldedLatest: null, ...dropped });
+        moveHorizon(foldedLatest.from, {
+          recap,
+          foldedLatest: null,
+          ...joined(foldedLatest.from),
+        });
       } else if (memory.recap.includes(id) || foldedLatest?.id === id) {
         // An older folded episode leaves the recap; the horizon stays, and so does a pending
         // attempt. Behind held memories, the newest folded one is no longer Forget's to unfold.
@@ -581,6 +599,20 @@ export function createMemorySlice(
       } else {
         return;
       }
+      get().schedulePreview();
+    },
+
+    memoriesGone: () => {
+      const { pending, status, failure, boundary } = get().memory;
+      if (pending === null) return get().memoryReset();
+      // The one under way or unconfirmed may be written: it answers for all the turns before it.
+      moveHorizon(0, {
+        ...NO_MEMORY,
+        status,
+        failure,
+        boundary,
+        pending: { ...pending, from: 0 },
+      });
       get().schedulePreview();
     },
 

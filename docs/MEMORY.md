@@ -25,11 +25,22 @@ and the queries in `apps/web/src/memory/`, the chat's side in
 `apps/web/src/chat/memory-slice.ts`, the seam and the mark beside the
 thread.
 
-The notebook's Cast list stores at most 32 JSON strings of 1,200 characters
+The notebook's Cast list stores at most 32 JSON strings of 1,600 characters
 each. Core derives their schema from `castAnchorSchema`: name and gender are
 required, the existing fixed anchor fields optional, and ids and scene state
-forbidden. Owner lines that do not parse remain editable and do not seed.
+forbidden. An optional `known` says, by anchor field, what the player has
+learned of the person, `true` for the line's own value or a short text; a
+card's person has a line only to carry it, with name and gender beside it.
+Owner lines that do not parse remain editable and do not seed.
 New or changed model lines must validate; clamping never cuts their JSON.
+`settledCastEdits` keeps one line per person. An edit goes to the line of the
+person it names, a first name finding the full one and the other way round,
+whichever line it numbers, and several for one person add up; an owner's own
+text is never written over. A detail the answer leaves out or calls unknown
+stays and `""` removes one, and a change past the bound leaves the
+old line. `known` counts only in the words the cast context or the earlier
+line has the player know it by, since the archivist reads the
+whole anchor as well.
 Untouched lines stay word for word. The `memory_notebooks.cast` JSON column
 defaults to `[]`, including migrated rows. A notebook PATCH carries cast with
 the rest of the notebook, and every notebook answer and remembered-answer
@@ -44,13 +55,16 @@ replay carries it.
    once; Remember now skips the size. One call takes at most
    `MEMORY_LIMITS.spanParts` (two) times that size (`partEnd`): of a backlog,
    left by memory turned on late or by calls that kept failing, it takes the
-   oldest part, so each summary can tell its turns whole and the memory
-   model's window holds them. The next reply takes the next part; Remember
-   now and the ending go on until all they set out to take is written. A lost answer retries its attempt.
+   oldest part, so one summary can tell its turns whole. A part the server
+   refuses as `prompt_too_long`, before any model call, goes again at half
+   its size, down to the least turns a call takes. The next reply takes the
+   next part; Remember now goes on to where the span ended when it was asked,
+   a single turn left there included, and the ending until nothing is left.
+   A lost answer retries its attempt.
    After `memory_failed`, `upstream_busy`, `timeout`
    or `memory_off`, the next eligible reply may try again if memory is on,
-   once the span is a quarter larger for each call refused since the last
-   memory, up to twice the size (`spanDue`), so a model that cannot answer is
+   once the unremembered turns are a quarter of the size larger than those
+   refused (`retryAt`), so a model that cannot answer is
    not asked at full price after every reply.
    Other confirmed refusals wait for Try again. A new span (`spanToRemember`, for the
    call and the screen alike) ends at its last turn with text: trailing
@@ -79,7 +93,9 @@ replay carries it.
    unremembered) is the same call with no turn kept out, no size and a
    single turn enough (the remember route takes one turn or more). It
    first lets a reply still streaming settle whole, then waits for a
-   memory call or a Forget under way, and calls again while turns remain
+   memory call or a Forget under way and for the cast keeper while it
+   reads (`settled` in the cast slice), so what the player learned in the
+   last reply goes with it, and calls again while turns remain
    after a written one. It resolves done, with the id of the last
    memory written, a call already running included, once no unremembered turn is
    left, failed with the reason (no model chosen among them), editing
@@ -195,9 +211,13 @@ replay carries it.
    recording it; it is chat content, built for the call and never stored,
    kept or logged. The optional `castContext` comes only from the newest
    valid snapshot at or before the remembered span's boundary, or is omitted.
-   It carries effective anchors and voice/goals/knowledge continuity, without
+   It carries effective anchors, voice/goals/knowledge continuity, `known`
+   (what the player learned in this chat beyond the card's own word; what
+   earlier chats taught them the notebook holds, as it is today) and a mark on
+   the card's people, without
    scene ids, aliases, roles, volatile or hidden state. The server selects
-   people named in the span, or the sole candidate if nobody is named.
+   people named in the span, or the sole candidate if nobody is named, and
+   after them anyone whose `known` holds something their line does not.
    It removes matching notebook facts and budgets up to 2,048 tokens
    within an eighth of the window after the answer reserve. If the prompt
    cannot fit, the server checks again without this context before making
@@ -248,7 +268,7 @@ replay carries it.
    it is on again: the instance counts, per character, how often memory
    went off or was forgotten, and a call that saw another count writes
    nothing. A notebook the owner edited meanwhile takes the model's edits
-   where they still fit (`applyMemoryAnswer`): a line it changes or drops
+   where they still fit (`rebasedAnswer`): a line it changes or drops
    must stand as the message showed it, new lines are added, and a situation
    or an opening the owner rewrote stays. Every write parses a core schema first.
 5. **Roll-up.** What a chat is told is the story before it (the episodes
@@ -303,9 +323,8 @@ replay carries it.
    writes the span twice. Each answer builds the chat's episode list from its own
    request and the book as it is then, so a chapter written since stands
    in place of its members. The
-   tab sends the same attempt again after a lost answer, and a new one
-   after a refusal or once the remembered end moved (a fold moves only
-   the horizon, so it keeps the attempt); so a lost answer says the
+   tab sends the same attempt again after a lost answer, also when a memory
+   before it was deleted or folded meanwhile, and a new one after a refusal; so a lost answer says the
    outcome is unconfirmed, that its turns stay read-only until confirmed
    and that Try again recovers it, and only a
    refusal says the memory was not written. An episode's id is a digest of
@@ -345,17 +364,25 @@ replay carries it.
    memory: a held one's turns stay
    sent and are remembered again by the next call; a folded one moves the
    horizon back. The notebook's edits go with it: a remember answer carries
-   what they replaced (`before`), the tab keeps that with the span, and
-   `POST /api/memory/episodes/:id/forget` deletes the episode and puts it
-   back in one transaction while the notebook still stands at the revision
-   those edits left. Edited since, by the owner or another chat's memory, the
-   notebook stays, and the dialog says which it will be. A memory put back so
-   lets the one before it be undone in its turn. Memories deleted on the
+   what they replaced (`before`), the tab keeps that and what they left with
+   the span, and `POST /api/memory/episodes/:id/forget` deletes the episode
+   and puts the earlier text back in one transaction while the notebook and
+   the opening still say what those edits left (`sameMemoryText`: the words
+   decide, so undoing one memory lets the one before it be undone in its
+   turn). In other words since, by the owner or another chat's memory, they
+   stay, and the dialog says which it will be. An answer read back from the
+   store after a restart has no `before`; the notebook as the tab had it when
+   the call went out stands in, when the memory's write is the only one since
+   (`undoOf`). The cast takes a restored notebook as undone, not as the owner
+   forgetting what the chat found out. Memories deleted on the
    Memory screen that are not the open chat's latest leave the notebook. Turning memory off, Forget everything or another
    character unfolds the chat and empties both lists. An episode the
    server no longer has, once the memory query reloads, leaves the lists:
    the latest frees or unfolds its turns, an older held one's turns join
-   the next held span, an older folded one only leaves the recap.
+   the next held span, an older folded one only leaves the recap. A memory
+   under way or unconfirmed may be written already, so it keeps its attempt,
+   and the turns freed before it join its span; so they do, over the whole
+   chat, when every memory it carries was deleted elsewhere (`memoriesGone`).
 8. **Recall and placement.** For a character with memory on, in a request
    that carries `memoryState` (one without gets no memory),
    `generation.prepare` passes core assembly the notebook, the request's
@@ -378,8 +405,12 @@ replay carries it.
    of its own under "Story notes, as of this point in the chat": it says
    where the story had come to there, the newer turns go on from it, and a
    provider's prefix cache keeps everything ahead of it. A memory that lands
-   then costs its own span uncached, not the whole history; only a fold, a
-   changed persona, episode selection or token budget changes the prefix.
+   then costs its own span uncached, not the whole history. A chat's first
+   memory takes the notebook out of the block and so costs the history once,
+   which is one span and the newest turns then: a second copy kept in the
+   block would cost more over the chat and tell superseded facts. After it a
+   fold, a changed persona, cast anchors, episode selection or token budget
+   changes the prefix.
    While the chat's beginning is still in the history (nothing folded) a line under the heading says it
    is a new scene set some time later, in which everyone keeps what they
    remember and an opening that reads as a first meeting of people who

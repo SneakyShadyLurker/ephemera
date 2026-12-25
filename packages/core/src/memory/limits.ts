@@ -43,7 +43,7 @@ export const MEMORY_LIMITS = {
   threads: 12,
   /** Fixed NPC anchors, stored as independently editable JSON lines. */
   cast: 32,
-  castLine: 1_200,
+  castLine: 1_600,
   /** Characters of one relationship, fact or thread. */
   line: 240,
   /** Episodes per character, chapters included. */

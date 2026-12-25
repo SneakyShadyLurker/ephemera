@@ -135,7 +135,7 @@ export function MemorySeam() {
   const forget = async () => {
     if (latest === null) return;
     setForgetFailed(false);
-    if (!(await chatStore.getState().forgetLatest())) setForgetFailed(true);
+    if (!(await chatStore.getState().forgetLatest(latest.id))) setForgetFailed(true);
   };
 
   return (

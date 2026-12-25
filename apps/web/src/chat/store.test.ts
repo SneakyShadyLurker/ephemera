@@ -39,6 +39,7 @@ import {
   endingToRemember,
   type GreetingChoice,
   hasChatContent,
+  latestMemory,
   lockedBefore,
   type MacroSubject,
   NO_MEMORY,
@@ -3386,7 +3387,7 @@ describe("memory", () => {
     const changed: string[] = [];
     /** The notebook row each change brought, when a memory landed. */
     const notebooks: (MemoryState | undefined)[] = [];
-    const memory = { enabled: true };
+    const memory: { enabled: boolean; state?: MemoryState } = { enabled: true };
     const session = { signedIn: true, resumable: true };
     const store = createChatStore(
       reply.streamReply,
@@ -3402,6 +3403,7 @@ describe("memory", () => {
         ...(subject === undefined ? {} : { subject }),
         memory: {
           enabled: (id) => id === CHARACTER && memory.enabled,
+          state: () => memory.state,
           settings: () => ({ spanTokens: 100, keepTurns, memoryModel: null, reasoning: null }),
           remember: (request, signal, receive) =>
             new Promise((resolve) =>
@@ -3464,6 +3466,10 @@ describe("memory", () => {
     await chat.exchange(turn("e"), turn("f"));
     return chat;
   }
+
+  /** The seam's Forget: the latest memory as the tab has it. */
+  const forgetLatest = (store: ReturnType<typeof memoryChat>["store"]) =>
+    store.getState().forgetLatest(latestMemory(store.getState().memory)?.id ?? "");
 
   /** Remembers the first span with the episode `id`: held, its turns still sent. */
   async function held(id = E1) {
@@ -3737,7 +3743,7 @@ describe("memory", () => {
 
   it("waits for a Forget under way, then remembers the turns it freed", async () => {
     const chat = await held(E1);
-    void chat.store.getState().forgetLatest();
+    void forgetLatest(chat.store);
     const ending = chat.store.getState().rememberEnding();
     await tick();
     expect(chat.calls).toHaveLength(1);
@@ -4064,7 +4070,7 @@ describe("memory", () => {
       } else if (end === "reset") {
         chat.store.getState().memoryReset();
       } else {
-        void chat.store.getState().forgetLatest();
+        void forgetLatest(chat.store);
         chat.forgets[0]?.answer(true);
       }
       await tick();
@@ -4590,7 +4596,7 @@ describe("memory", () => {
     expect(third?.request.attempt).not.toBe(first?.request.attempt);
     expect(third?.request.turns.length).toBeGreaterThan(first?.request.turns.length ?? 0);
 
-    third?.answer({ ok: false, reason: "prompt_too_long", lost: false });
+    third?.answer({ ok: false, reason: "context_window_unknown", lost: false });
     await tick();
     // A refusal another call would repeat waits for Try again.
     await chat.exchange(turn("k"), turn("l"));
@@ -4624,7 +4630,7 @@ describe("memory", () => {
     expect(chat.calls).toHaveLength(2);
   });
 
-  it("draws a new attempt over the unremembered span once the memory before a lost answer is gone", async () => {
+  it("asks for a lost answer again over the turns of a memory deleted before it, never writing its own twice", async () => {
     const chat = await held(E1);
     await chat.exchange(turn("g"), turn("h"));
     await chat.exchange(turn("i"), turn("j"));
@@ -4634,24 +4640,28 @@ describe("memory", () => {
     await tick();
     expect(chat.store.getState().memory.pending).toMatchObject({ boundary: 8, from: 4 });
 
-    // The latest memory leaves (another tab deleted it): its turns are no longer remembered,
-    // and the lost attempt goes.
+    // The memory before it leaves (another tab deleted it). The lost one may be written: its
+    // attempt stays, and the freed turns join its span as they would a held one's.
     chat.store.getState().episodeGone(E1);
     expect(chat.store.getState().memory).toMatchObject({
       horizon: 0,
-      status: "idle",
-      boundary: null,
-      pending: null,
+      held: [],
+      status: "failed",
+      pending: { boundary: 8, from: 0 },
     });
 
     await chat.exchange(turn("k"), turn("l"));
-    const fresh = chat.calls[2];
-    expect(fresh?.request.attempt).not.toBe(lost?.request.attempt);
-    // Ten turns are past what one call takes, twice the span: its oldest eight.
-    expect(fresh?.request.turns.map((sent) => sent.content)).toEqual(
+    const again = chat.calls[2];
+    expect(again?.request.attempt).toBe(lost?.request.attempt);
+    expect(again?.request.turns.map((sent) => sent.content)).toEqual(
       ["a", "b", "c", "d", "e", "f", "g", "h"].map(turn),
     );
-    expect(chat.store.getState().memory.pending).toMatchObject({ boundary: 8, from: 0 });
+    again?.answer(answered(E2, []));
+    await tick();
+    expect(chat.store.getState().memory).toMatchObject({
+      status: "idle",
+      held: [{ id: E2, from: 0, to: 8 }],
+    });
   });
 
   it("Clear aborts the call and drops its late answer", async () => {
@@ -4679,14 +4689,14 @@ describe("memory", () => {
     });
 
     // Forget the held latest: its turns are still sent, no longer remembered.
-    let forgetting = chat.store.getState().forgetLatest();
+    let forgetting = forgetLatest(chat.store);
     expect(chat.forgets.map((forget) => forget.id)).toEqual([E2]);
     chat.forgets[0]?.answer(true);
     await forgetting;
     expect(chat.store.getState().memory).toMatchObject({ horizon: 4, held: [], recap: [E1] });
 
     // Then the folded latest: its turns unfold.
-    forgetting = chat.store.getState().forgetLatest();
+    forgetting = forgetLatest(chat.store);
     expect(chat.forgets.at(-1)?.id).toBe(E1);
     chat.forgets.at(-1)?.answer(true);
     await forgetting;
@@ -4700,51 +4710,51 @@ describe("memory", () => {
     expect(chat.preview.calls.at(-1)?.request.messages).toHaveLength(12);
   });
 
-  it("Forget sends what the memory's edits replaced, one memory after the other", async () => {
-    const chat = await grown();
-    const text = (situation: string) => ({
-      notebook: { situation, relationships: [], facts: [], threads: [], cast: [] },
-      opening: "",
-    });
-    /** An answer over the notebook `was` at `over`, which it left at `written`. */
-    const over = (id: string, was: string, over: number, written: number): RememberOutcome => {
-      const outcome = answered(id, []);
-      if (!outcome.ok) throw new Error("answered");
-      const { response } = outcome;
-      return {
-        ok: true,
-        response: {
-          ...response,
-          notebook: { ...response.notebook, revision: written },
-          before: { ...text(was), revision: over },
-        },
-      };
+  const text = (situation: string) => ({
+    notebook: { situation, relationships: [], facts: [], threads: [], cast: [] },
+    opening: "",
+  });
+  const row = (situation: string, revision: number): MemoryState => ({
+    enabled: true,
+    ...text(situation),
+    revision,
+    updatedAt: 0,
+  });
+  /** An answer that left the notebook saying `left` at `revision`, over `before` when the server still knows it. */
+  const wrote = (id: string, left: string, revision: number, before?: string): RememberOutcome => {
+    const outcome = answered(id, []);
+    if (!outcome.ok) throw new Error("answered");
+    return {
+      ok: true,
+      response: {
+        ...outcome.response,
+        notebook: row(left, revision),
+        ...(before === undefined ? {} : { before: text(before) }),
+      },
     };
-    const row = (situation: string, revision: number): MemoryState => ({
-      enabled: true,
-      ...text(situation),
-      revision,
-      updatedAt: 0,
-    });
-    chat.calls[0]?.answer(over(E1, "Before both.", 4, 5));
+  };
+
+  it("Forget sends what the memory's edits replaced and what they left, one memory after the other", async () => {
+    const chat = await grown();
+    chat.calls[0]?.answer(wrote(E1, "After the first.", 5, "Before both."));
     await tick();
     await chat.exchange(turn("g"), turn("h"));
     await chat.exchange(turn("i"), turn("j"));
-    chat.calls[1]?.answer(over(E2, "After the first.", 5, 6));
+    chat.calls[1]?.answer(wrote(E2, "After the second.", 6, "After the first."));
     await tick();
 
-    let forgetting = chat.store.getState().forgetLatest();
+    let forgetting = forgetLatest(chat.store);
     expect(chat.forgets[0]).toMatchObject({
       id: E2,
-      undo: { ...text("After the first."), written: 6 },
+      undo: { before: text("After the first."), left: text("After the second.") },
     });
     chat.forgets[0]?.answer(true, row("After the first.", 7));
     expect(await forgetting).toBe(true);
-    // The notebook says again what the first memory left, now at revision 7: it can go back too.
-    forgetting = chat.store.getState().forgetLatest();
+    // The words decide, not the revision the first undo left: this one can go back too.
+    forgetting = forgetLatest(chat.store);
     expect(chat.forgets[1]).toMatchObject({
       id: E1,
-      undo: { ...text("Before both."), written: 7 },
+      undo: { before: text("Before both."), left: text("After the first.") },
     });
     // A failure leaves the memory where it was.
     chat.forgets[1]?.answer(false);
@@ -4752,28 +4762,114 @@ describe("memory", () => {
     expect(chat.store.getState().memory.held).toMatchObject([{ id: E1 }]);
   });
 
-  it("leaves an earlier memory's undo as it was once the notebook was edited between the two", async () => {
+  it("Forget deletes the memory it was asked for, never one that became the latest since", async () => {
     const chat = await twoHeld();
-    const undo = (written: number, over: number) => ({
-      notebook: { situation: "", relationships: [], facts: [], threads: [], cast: [] },
-      opening: "",
-      written,
-      over,
+    expect(await chat.store.getState().forgetLatest(E1)).toBe(false);
+    expect(chat.forgets).toHaveLength(0);
+    expect(chat.store.getState().memory.held.map((span) => span.id)).toEqual([E1, E2]);
+  });
+
+  it("knows what a memory read back after a restart was written over, when its write is the only one since", async () => {
+    for (const [revision, undone] of [
+      [5, true],
+      [6, false],
+    ] as const) {
+      const chat = memoryChat();
+      chat.memory.state = row("Before.", 4);
+      await chat.exchange(turn("a"), turn("b"));
+      await chat.exchange(turn("c"), turn("d"));
+      await chat.exchange(turn("e"), turn("f"));
+      chat.calls[0]?.answer({ ok: false, reason: "unreachable", lost: true });
+      await tick();
+      // The tab reloads the notebook the lost answer wrote before it asks again.
+      chat.memory.state = row("After.", revision);
+      void chat.store.getState().rememberNow();
+      expect(chat.calls[1]?.request.attempt).toBe(chat.calls[0]?.request.attempt);
+      chat.calls[1]?.answer(wrote(E1, "After.", revision));
+      await tick();
+      void forgetLatest(chat.store);
+      expect(chat.forgets[0]?.undo).toEqual(
+        undone ? { before: text("Before."), left: text("After.") } : undefined,
+      );
+    }
+  });
+
+  it("keeps a memory under way over the turns of one deleted before it", async () => {
+    const chat = await held(E1);
+    await chat.exchange(turn("g"), turn("h"));
+    await chat.exchange(turn("i"), turn("j"));
+    expect(chat.store.getState().memory.status).toBe("remembering");
+    chat.store.getState().episodeGone(E1);
+    chat.calls[1]?.answer(answered(E2, []));
+    await tick();
+    expect(chat.store.getState().memory).toMatchObject({
+      status: "idle",
+      held: [{ id: E2, from: 0, to: 8 }],
     });
-    // The owner's edit took revision 6: the second memory was made over it, not over the first's.
-    chat.store.setState((state) => ({
-      memory: {
-        ...state.memory,
-        held: state.memory.held.map((span, at) => ({
-          ...span,
-          undo: at === 0 ? undo(5, 4) : undo(7, 6),
-        })),
-      },
-    }));
-    const forgetting = chat.store.getState().forgetLatest();
-    chat.forgets[0]?.answer(true, { enabled: true, ...undo(0, 0), revision: 8, updatedAt: 0 });
-    await forgetting;
-    expect(chat.store.getState().memory.held).toMatchObject([{ id: E1, undo: { written: 5 } }]);
+  });
+
+  it("keeps an unconfirmed memory over the whole chat when every one it carries was deleted", async () => {
+    const chat = await held(E1);
+    await chat.exchange(turn("g"), turn("h"));
+    await chat.exchange(turn("i"), turn("j"));
+    chat.calls[1]?.answer({ ok: false, reason: "unreachable", lost: true });
+    await tick();
+    chat.store.getState().memoriesGone();
+    expect(chat.store.getState().memory).toMatchObject({
+      status: "failed",
+      held: [],
+      pending: { attempt: chat.calls[1]?.request.attempt, from: 0, boundary: 8 },
+    });
+    // Nothing under way: it unfolds as after a reset.
+    const idle = await held(E1);
+    idle.store.getState().memoriesGone();
+    expect(idle.store.getState().memory).toEqual(NO_MEMORY);
+  });
+
+  it("asks for a shorter part while the memory model's window cannot take one", async () => {
+    const chat = memoryChat();
+    chat.memory.enabled = false;
+    for (const letter of ["a", "b", "c", "d", "e"]) await chat.exchange(turn(letter), turn(letter));
+    chat.memory.enabled = true;
+    const now = chat.store.getState().rememberNow();
+    const refuse = async () => {
+      chat.calls.at(-1)?.answer({ ok: false, reason: "prompt_too_long", lost: false });
+      await tick();
+    };
+    expect(chat.calls.at(-1)?.request.turns).toHaveLength(8);
+    await refuse();
+    expect(chat.calls.at(-1)?.request.turns).toHaveLength(4);
+    // Nothing is said of it: the memory is still being written.
+    expect(chat.store.getState().memory).toMatchObject({ status: "remembering", failure: null });
+    await refuse();
+    expect(chat.calls.at(-1)?.request.turns).toHaveLength(2);
+    expect(new Set(chat.calls.map((call) => call.request.attempt)).size).toBe(3);
+    // Two turns are the least a call takes: refused too, it says so.
+    await refuse();
+    await now;
+    expect(chat.calls).toHaveLength(3);
+    expect(chat.store.getState().memory).toMatchObject({
+      status: "failed",
+      failure: "prompt_too_long",
+    });
+  });
+
+  it("Remember now takes the one turn a backlog leaves, and none sent meanwhile", async () => {
+    const chat = memoryChat({ keepTurns: 1 });
+    chat.memory.enabled = false;
+    for (const letter of ["a", "b", "c", "d", "e"]) await chat.exchange(turn(letter), turn(letter));
+    chat.memory.enabled = true;
+    // Ten turns, the newest kept: eight, then one.
+    const now = chat.store.getState().rememberNow();
+    expect(chat.calls[0]?.request.turns).toHaveLength(8);
+    await chat.exchange(turn("f"), turn("f"));
+    chat.calls[0]?.answer(answered(E1, []));
+    await tick();
+    expect(chat.calls[1]?.request.turns.map((sent) => sent.content)).toEqual([turn("e")]);
+    chat.calls[1]?.answer(answered(E2, []));
+    await now;
+    expect(chat.calls).toHaveLength(2);
+    expect(chat.store.getState().memory.held.at(-1)).toMatchObject({ from: 8, to: 9 });
   });
 
   it("remembers a backlog part by part: one with each reply, all of it for Remember now", async () => {
@@ -4810,26 +4906,33 @@ describe("memory", () => {
     expect(automatic.calls).toHaveLength(1);
   });
 
-  it("waits for more turns with each refused call, and no longer once a memory is written", async () => {
-    const chat = await grown();
-    const refused = async () => {
-      chat.calls.at(-1)?.answer({ ok: false, reason: "memory_failed", lost: false });
+  it("waits for some more turns after a refused call, however large the backlog", async () => {
+    for (const before of [
+      ["a", "b"],
+      ["a", "b", "c", "d", "e", "f", "g"],
+    ]) {
+      const chat = memoryChat();
+      chat.memory.enabled = false;
+      for (const letter of before) await chat.exchange(turn(letter), turn(letter));
+      chat.memory.enabled = true;
+      await chat.exchange(turn("x"), turn("y"));
+      expect(chat.calls).toHaveLength(1);
+      chat.calls[0]?.answer({ ok: false, reason: "memory_failed", lost: false });
+      await tick();
+      // The turns kept out come in, then next to nothing: a quarter of the span more is due.
+      await chat.exchange("Hm.", "Yes.");
+      expect(chat.calls).toHaveLength(2);
+      chat.calls[1]?.answer({ ok: false, reason: "memory_failed", lost: false });
       await tick();
       await chat.exchange("Hm.", "Yes.");
-      return chat.calls.length;
-    };
-    // The span is 150 tokens and little more from here on: past 125 and 150, not past 175.
-    expect(await refused()).toBe(2);
-    expect(await refused()).toBe(3);
-    expect(await refused()).toBe(3);
-    await chat.exchange(turn("g"), turn("h"));
-    expect(chat.calls).toHaveLength(3);
-    // Two more full turns leave the newest ones behind.
-    await chat.exchange(turn("i"), turn("j"));
-    expect(chat.calls).toHaveLength(4);
-    chat.calls.at(-1)?.answer(answered(E1, []));
-    await tick();
-    expect(chat.store.getState().memory.refusals).toBe(0);
+      await chat.exchange(turn("m"), turn("n"));
+      expect(chat.calls).toHaveLength(2);
+      await chat.exchange("Hm.", "Yes.");
+      expect(chat.calls).toHaveLength(3);
+      chat.calls[2]?.answer(answered(E1, []));
+      await tick();
+      expect(chat.store.getState().memory.retryAt).toBe(0);
+    }
   });
 
   it("merges a held memory deleted elsewhere into the next held span", async () => {
@@ -4846,7 +4949,7 @@ describe("memory", () => {
 
   it("Forget changes nothing once the chat or the latest memory moved on", async () => {
     const chat = await held(E1);
-    const forgetting = chat.store.getState().forgetLatest();
+    const forgetting = forgetLatest(chat.store);
     chat.store.getState().clear();
     await chat.exchange(turn("a"), turn("b"));
     await chat.exchange(turn("c"), turn("d"));
@@ -4927,7 +5030,7 @@ describe("memory", () => {
       { lorebookState, eventsState },
       () => {
         // Forgotten while the reply is under way: the held span the server folds is gone.
-        void chat.store.getState().forgetLatest();
+        void forgetLatest(chat.store);
         chat.forgets[0]?.answer(true);
       },
     );
@@ -4984,7 +5087,7 @@ describe("memory", () => {
       continued: false,
     });
 
-    const forgetting = chat.store.getState().forgetLatest();
+    const forgetting = forgetLatest(chat.store);
     chat.forgets.at(-1)?.answer(true);
     await forgetting;
     expect(chat.store.getState().eventsState?.fired).toEqual([{ id: B, start: 1 }]);
@@ -5138,20 +5241,18 @@ describe("memory", () => {
     });
   });
 
-  it("draws a new attempt once a Forget frees the held span before a lost answer", async () => {
+  it("joins the turns of the latest held memory deleted elsewhere to the lost answer's span after it", async () => {
     const chat = await twoHeld();
     await chat.exchange(turn("k"), turn("l"));
     await chat.exchange(turn("m"), turn("n"));
     const lost = chat.calls[2];
     lost?.answer({ ok: false, reason: "unreachable", lost: true });
     await tick();
-    // Deleted elsewhere: the latest held span frees its turns, and the attempt goes with it.
     chat.store.getState().episodeGone(E2);
-    expect(chat.store.getState().memory).toMatchObject({ held: [{ id: E1 }], pending: null });
-    await chat.exchange(turn("o"), turn("p"));
-    const fresh = chat.calls[3];
-    expect(fresh?.request.attempt).not.toBe(lost?.request.attempt);
-    expect(fresh?.request.turns[0]?.content).toBe(turn("e"));
+    expect(chat.store.getState().memory).toMatchObject({
+      held: [{ id: E1 }],
+      pending: { attempt: lost?.request.attempt, from: 4, boundary: 12 },
+    });
   });
 
   it("folds held spans itself when a request would pass the turn or byte limit", async () => {

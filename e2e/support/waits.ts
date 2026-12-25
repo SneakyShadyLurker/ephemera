@@ -19,6 +19,16 @@ export async function codeArrived(page: Page): Promise<void> {
 }
 
 /**
+ * Waits until no view transition is drawn over the page: while one is, its
+ * picture of the page takes a press in place of the control under it.
+ */
+export async function viewSettled(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () => !(document as { activeViewTransition?: unknown }).activeViewTransition,
+  );
+}
+
+/**
  * Lets `ms` pass before a test asserts that something did not happen: a late
  * event of an aborted stream, a beacon, a choice that should have been
  * dropped. An event that must never come cannot be awaited.

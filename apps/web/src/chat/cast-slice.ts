@@ -10,6 +10,7 @@ import {
   type CastCorrectionPatch,
   type CastEntry,
   type CastRegister,
+  type CastSeedEntry,
   type CastSheetEntry,
   type CastSheetRequest,
   type CastState,
@@ -105,8 +106,14 @@ export interface ChatCast {
     characterId: string;
     revision: number;
     player: string | null;
-    entries: CastSheetEntry[];
+    entries: CastSeedEntry[];
   } | null;
+  /**
+   * Discoveries of this chat that the owner has had the notebook forget
+   * since, by entry and field, each as it stood: the next memory leaves them
+   * out. The same thing found out anew has another quote, and counts again.
+   */
+  forgotten: Readonly<Record<string, string>>;
   /** The sheet this chat acknowledged, laid over every base; null without one. */
   sheet: { fingerprint: string; revision: number; entries: CastSheetEntry[] } | null;
   /** The persona's name, which the sheet's `{{user}}` reads as; null when none is chosen or known. */
@@ -132,6 +139,7 @@ export interface ChatCast {
 export const EMPTY_CAST: ChatCast = {
   frequency: "every",
   memory: null,
+  forgotten: {},
   sheet: null,
   player: null,
   sheetStatus: "idle",
@@ -167,7 +175,11 @@ export interface CastSliceState {
   /** A cast model became available: a sheet that waited for one is asked for now. */
   castModelReady: () => void;
   /** A memory query changed or became unavailable. Old seed-only identities are replaced. */
-  receiveCastMemory: (characterId: string, memory: CharacterMemory | undefined) => void;
+  receiveCastMemory: (
+    characterId: string,
+    memory: CharacterMemory | undefined,
+    undone?: boolean,
+  ) => void;
 }
 
 export interface CastDeps {
@@ -394,13 +406,22 @@ const namedSheet = ({ sheet, player }: ChatCast): ChatCast["sheet"] =>
     ? null
     : { ...sheet, entries: fillCastEntries(sheet.entries, player ?? NO_PERSONA_NAME) };
 
+/**
+ * Without what a notebook said of them: that is laid over again from the
+ * notebook as it is now, so a detail forgotten there leaves the record too.
+ */
+const withoutRecalled = (register: CastRegister): CastRegister =>
+  register.entries.some((entry) => entry.recalled !== undefined)
+    ? { entries: register.entries.map(({ recalled: _recalled, ...entry }) => entry) }
+    : register;
+
 /** The sheet over the base at `index`, with no correction. */
 function sheetedAt(
   state: CastView,
   index: number,
   recovering: CastRegister = EMPTY_REGISTER,
 ): CastRegister {
-  const base = baseBefore(state, index);
+  const base = withoutRecalled(baseBefore(state, index));
   const { memory } = state.cast;
   const sheet = namedSheet(state.cast);
   const message = state.messages[baseIndex(state, index)];
@@ -527,14 +548,54 @@ export const registerAt = (state: CastView, index: number): CastRegister =>
 /** Only a shown snapshot at/before the archival boundary lends context, never current seeds. */
 export function memoryContextAt(state: CastView, boundary: number) {
   if (state.cast.frequency === "off") return undefined;
+  const at = baseIndex(state, boundary, true) + 1;
+  // What earlier chats taught comes from the notebook alone, as it is now: a snapshot may still
+  // hold a detail the owner has forgotten there since.
   const register = withoutRemoved(
-    withAnchorCorrections(
-      baseBefore(state, baseIndex(state, boundary, true) + 1),
-      state.cast.corrections,
-    ),
+    withAnchorCorrections(withoutRecalled(baseBefore(state, at)), state.cast.corrections),
     removedIds(state.cast.corrections),
   );
-  return register.entries.length === 0 ? undefined : memoryCastContext(register);
+  const { sheet, corrections, forgotten } = state.cast;
+  const recalled = new Map(sheetedAt(state, at).entries.map((entry) => [entry.id, entry.recalled]));
+  return register.entries.length === 0
+    ? undefined
+    : memoryCastContext(register, {
+        ofCard: new Set(sheet?.entries.map((entry) => entry.id)),
+        correction: (id) => corrections[id]?.anchor ?? {},
+        recalled: (id) => recalled.get(id),
+        forgotten: (id, field, item) =>
+          item !== undefined && forgotten[`${id}:${field}`] === JSON.stringify(item),
+      });
+}
+
+/**
+ * This chat's discoveries that the notebook had taken over (`before`) and no
+ * longer has (`now`), as `ChatCast.forgotten` holds them. One in other words
+ * than the notebook's is news to it still. Both name people as the register
+ * resolves them, so one the notebook renamed is still themselves.
+ */
+function forgottenSince(
+  state: CastView,
+  before: readonly CastSeedEntry[],
+  now: readonly CastSeedEntry[],
+): ChatCast["forgotten"] {
+  const register = currentRegister(state);
+  const whose = ({ anchor }: CastSeedEntry) => resolveCastEntry(register, anchor.name);
+  const kept = new Map(now.map((entry) => [whose(entry)?.id, entry.recalled]));
+  return Object.fromEntries(
+    before.flatMap((earlier) => {
+      const entry = whose(earlier);
+      if (entry === undefined) return [];
+      return CAST_ANCHOR_FIELDS.flatMap((field) => {
+        const item = entry.discovered?.[field];
+        const taken =
+          item !== undefined && castKey(earlier.recalled?.[field] ?? "") === castKey(item.value);
+        return taken && kept.get(entry.id)?.[field] === undefined
+          ? [[`${entry.id}:${field}`, JSON.stringify(item)]]
+          : [];
+      });
+    }),
+  );
 }
 
 /** By the shown-reply topology and the cast it was read from: held no longer than they are. */
@@ -634,6 +695,8 @@ export function createCastSlice(
     /** Only an explicit failed-sheet retry waits for canon before spending on the keeper. */
     waitForSheet: Promise<void> | undefined;
   };
+  /** The run that holds `pending` or `running`, for whoever waits until the cast is up to date. */
+  let work: Promise<void> | undefined;
   /** Reserve before awaiting readiness, including starts from same-tick source completions. */
   let pending: Start | undefined;
   let replacement: Start | undefined;
@@ -650,7 +713,7 @@ export function createCastSlice(
     reasoning: ReasoningEffort | null;
     player: string | null;
     sheet: ChatCast["sheet"];
-    memoryEntries: readonly CastSheetEntry[] | undefined;
+    memoryEntries: readonly CastSeedEntry[] | undefined;
     memoryPlayer: string | null | undefined;
     corrections: ChatCast["corrections"];
     correctionVersion: number;
@@ -816,7 +879,12 @@ export function createCastSlice(
     host.changed();
   };
 
-  const receiveMemory = (characterId: string, memory: CharacterMemory | undefined) => {
+  /** `undone`: a memory was forgotten with its notebook edits, so nothing its lines lose is the owner's to forget. */
+  const receiveMemory = (
+    characterId: string,
+    memory: CharacterMemory | undefined,
+    undone = false,
+  ) => {
     if (paused() || host.chosen().characterId !== characterId) return;
     const revision = memory?.state?.revision ?? -1;
     const on = memory !== undefined && memoryIsOn(memory.state);
@@ -843,7 +911,18 @@ export function createCastSlice(
       if (prior.revision !== revision) patchCast({ memory: { ...prior, revision } });
       return;
     }
+    // Turned off, the notebook forgets nothing: it only stays out of this chat.
+    const forgotten =
+      on && !undone && prior?.characterId === characterId
+        ? forgottenSince(
+            get(),
+            fillCastEntries(prior.entries, prior.player ?? NO_PERSONA_NAME),
+            entries,
+          )
+        : {};
     replaceSeedOverlay(on ? { characterId, revision, player, entries } : null);
+    if (Object.keys(forgotten).length > 0)
+      patchCast((cast) => ({ forgotten: { ...cast.forgotten, ...forgotten } }));
   };
 
   const followMemory = (retry = true) => {
@@ -946,7 +1025,7 @@ export function createCastSlice(
     replacement = undefined;
     calling?.abort();
     if (reloadSheet) reloadFor(start);
-    void runKeep(start).finally(() => {
+    work = runKeep(start).finally(() => {
       if (pending === start) pending = undefined;
       if (calling !== undefined || pending !== undefined) return;
       const next = queued;
@@ -1695,6 +1774,21 @@ export function createCastSlice(
       keep(messageId);
     },
     seedGreeting,
+    /**
+     * Once no keeper call is under way or about to start, or nothing when none
+     * is: what a memory that ends the chat waits for, so the last reply's
+     * discoveries go with it. It starts none, so a reply left for the next
+     * pair stays unread.
+     */
+    settled: (): Promise<void> | undefined => {
+      const busy = () =>
+        pending !== undefined || running !== undefined || replacement !== undefined;
+      return busy()
+        ? (async () => {
+            while (busy()) await work;
+          })()
+        : undefined;
+    },
     /**
      * A chat's greeting was set: the character's sheet is asked for once per
      * chat and character; a refill of the same chat's greeting seeds again.

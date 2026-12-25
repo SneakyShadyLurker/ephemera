@@ -1348,21 +1348,29 @@ describe("memory API", () => {
       revision: 2,
     });
     // Forgetting it can put back the notebook as the owner left it.
-    expect(body.before).toEqual({ notebook: edit, opening: "", revision: 1 });
+    expect(body.before).toEqual({ notebook: edit, opening: "" });
   });
 
   it("forgets a memory with its notebook edits, and keeps a notebook edited since", async () => {
-    const { app, stores, characterId } = setup([answer(reply), answer(reply)]);
+    const second = { ...reply, notebook: { ...reply.notebook, situation: "Later." } };
+    const { app, stores, characterId } = setup([
+      answer(reply),
+      answer(reply),
+      answer(reply),
+      answer(second),
+    ]);
     const earlier = { ...object.notebook, situation: "Before the storm.", facts: ["An old fact."] };
     stores.memory.setState(characterId, { notebook: earlier, opening: "The old opening." }, 0);
     const write = async () =>
       rememberResponseSchema.parse(await (await remember(app, request(characterId))).json());
     const forget = async (written: RememberResponse) => {
       if (written.before === undefined) throw new Error("before");
-      const { notebook, opening } = written.before;
+      const { before, notebook: left } = written;
       const response = await app.request(
         `/api/memory/episodes/${written.episode.id}/forget`,
-        postJson({ undo: { notebook, opening, written: written.notebook.revision } }),
+        postJson({
+          undo: { before, left: { notebook: left.notebook, opening: left.opening } },
+        }),
       );
       expect(response.status).toBe(200);
       return forgetEpisodeResponseSchema.parse(await response.json());
@@ -1376,17 +1384,21 @@ describe("memory API", () => {
     expect(stores.memory.state(characterId)).toEqual(first.state);
     expect(stores.memory.list(characterId)).toEqual([]);
 
-    const second = await write();
-    const edited = { ...second.notebook.notebook, situation: "The owner's words." };
-    stores.memory.setState(characterId, { notebook: edited }, second.notebook.revision);
-    const kept = await forget(second);
+    const edit = await write();
+    const edited = { ...edit.notebook.notebook, situation: "The owner's words." };
+    stores.memory.setState(characterId, { notebook: edited }, edit.notebook.revision);
+    const kept = await forget(edit);
     expect(kept).toMatchObject({ restored: false, state: { notebook: edited } });
     expect(stores.memory.list(characterId)).toEqual([]);
 
-    const gone = await app.request(
-      `/api/memory/episodes/${second.episode.id}/forget`,
-      postJson({}),
-    );
+    // Two memories go back one after the other, whatever revisions the first undo left.
+    stores.memory.setState(characterId, { notebook: earlier }, kept.state?.revision ?? 0);
+    const third = await write();
+    const fourth = await write();
+    expect(await forget(fourth)).toMatchObject({ restored: true });
+    expect(await forget(third)).toMatchObject({ restored: true, state: { notebook: earlier } });
+
+    const gone = await app.request(`/api/memory/episodes/${edit.episode.id}/forget`, postJson({}));
     expect(gone.status).toBe(404);
   });
 
@@ -1405,6 +1417,9 @@ describe("memory API", () => {
     expect(calls()).toBe(before);
     expect(again.episode).toEqual(first.episode);
     expect(again.notebook).toEqual(first.notebook);
+    // Its receipt and what it was written over went with the kept answer: neither is made up.
+    expect(again.accounting).toBeUndefined();
+    expect(again.before).toBeUndefined();
     expect(stores.memory.list(characterId)).toHaveLength(1);
   });
 

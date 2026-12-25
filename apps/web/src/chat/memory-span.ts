@@ -1,7 +1,7 @@
-import { estimateTokens, MEMORY_LIMITS } from "@ephemera/core";
+import { estimateTokens, type MemoryState, type RememberResponse } from "@ephemera/core";
 import type { RememberFailure } from "../memory/queries.ts";
 import { shownTurns } from "./messages.ts";
-import type { ChatMemory, ChatMessage, ChatState, HeldSpan } from "./store.ts";
+import type { ChatMemory, ChatMessage, ChatState, HeldSpan, MemoryUndo } from "./store.ts";
 
 export const NO_MEMORY: ChatMemory = {
   horizon: 0,
@@ -11,7 +11,7 @@ export const NO_MEMORY: ChatMemory = {
   foldedLatest: null,
   status: "idle",
   failure: null,
-  refusals: 0,
+  retryAt: 0,
   pending: null,
   shown: false,
 };
@@ -89,18 +89,17 @@ export const spanSize = (messages: ChatMessage[]): number =>
   );
 
 /**
- * Where one call's part of the span [from, to) ends: all of it up to
- * `MEMORY_LIMITS.spanParts` times `spanTokens`, else its oldest turns within
- * that, `least` at least, for a backlog one summary could not tell and the
- * memory model's window might not hold. The next call takes it up from there.
+ * Where one call's part of the span [from, to) ends: all of it up to `most`
+ * estimated tokens, else its oldest turns within that, `least` at least. A
+ * backlog goes so: one summary could not tell all of it, and the memory
+ * model's window might not hold it. The next call takes it up from there.
  */
 export function partEnd(
   messages: ChatMessage[],
   { from, to }: { from: number; to: number },
-  spanTokens: number,
+  most: number,
   least: number,
 ): number {
-  const most = spanTokens * MEMORY_LIMITS.spanParts;
   let size = 0;
   let taken = 0;
   for (let at = from; at < to; at += 1) {
@@ -114,12 +113,23 @@ export function partEnd(
 }
 
 /**
- * The size at which an automatic call goes out: `spanTokens`, and a quarter
- * more for each call refused since the last memory, up to twice as much, so a
- * model that cannot answer is not asked again, at full price, after every reply.
+ * What forgetting a memory just written puts back. A memory the server read
+ * back from its book (a restart lost the answer) comes without what it was
+ * written over; then the notebook `known` as the call went out was that, but
+ * only if the memory's is the one write since.
  */
-export const spanDue = (spanTokens: number, refusals: number): number =>
-  Math.round(spanTokens * (1 + Math.min(refusals, 4) / 4));
+export function undoOf(
+  { before, notebook: { notebook, opening, revision } }: RememberResponse,
+  known: MemoryState | undefined,
+): MemoryUndo | undefined {
+  const over = before ?? (known !== undefined && revision === known.revision + 1 ? known : null);
+  return over === null
+    ? undefined
+    : {
+        before: { notebook: over.notebook, opening: over.opening },
+        left: { notebook, opening },
+      };
+}
 
 /**
  * Whether the open edit is of a message in [from, to). Remembering those

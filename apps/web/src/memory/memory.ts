@@ -6,6 +6,7 @@ import {
   type OpeningRequest,
   type Settings,
   type StoredEpisode,
+  sameMemoryText,
 } from "@ephemera/core";
 import type { QueryClient } from "@tanstack/react-query";
 import { countOf, formatCount } from "@/lib/text";
@@ -137,17 +138,19 @@ export function countsText(episodes: readonly StoredEpisode[], now: number): str
 /**
  * What forgetting the open chat's latest memory does, on the seam and in its
  * editor alike: its turns are free again, and the notebook goes back to what
- * it said before, unless it was edited since (`state` moved on) or the server
- * no longer knew what that was.
+ * it said before, unless it was edited since (`state` says something else) or
+ * what that was is no longer known.
  */
 export function forgetText(
   latest: { held: boolean; undo?: MemoryUndo },
   turns: number,
   state: MemoryState | null | undefined,
 ): string {
-  const undone = latest.undo !== undefined && state?.revision === latest.undo.written;
+  const undone =
+    latest.undo !== undefined && state != null && sameMemoryText(state, latest.undo.left);
+  const s = turns === 1 ? "s" : "";
   return `Its ${countOf(turns, "turn")} ${
-    latest.held ? "stay in the story, no longer remembered" : "return to the story"
+    latest.held ? `stay${s} in the story, no longer remembered` : `return${s} to the story`
   }. The notebook ${undone ? "goes back to what it said before" : "keeps what it says"}.`;
 }
 

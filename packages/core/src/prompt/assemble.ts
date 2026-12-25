@@ -771,14 +771,6 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
   }
   placeStory();
   const hasHistory = segments.some((segment) => segment.kind === "history");
-  // Right after the turns it was written from, ahead of anything else at that depth and on its own.
-  if (memory?.standing != null) {
-    injections.push({
-      depth: memory.standing.depth,
-      order: PRESET_LIMITS.defaultOrder - 1,
-      message: memory.standing.message,
-    });
-  }
   /** Where a message follows the story block without a history to sit in. */
   let afterMemory = afterStory ?? segments.length;
   if (memory?.recalled != null) {
@@ -825,6 +817,9 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
   }
 
   const ordered = injectionMessages(injections, provenance);
+  // Right after the turns it was written from: ahead of anything else at that depth, whatever
+  // its order, and never merged with it.
+  if (memory?.standing != null) ordered.unshift(memory.standing);
   // The event follows every other depth-0 message, apart from them; without a history, last.
   if (event !== null) {
     if (segments.some((segment) => segment.kind === "history"))
