@@ -1,4 +1,4 @@
-import type { FigureSpec } from "@ephemera/core";
+import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import type { Lashes } from "../body/brows.ts";
 import { random } from "../body/face.ts";
@@ -6,10 +6,18 @@ import { groom, growBeard, growPubic, type Strands } from "../body/groom.ts";
 import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
-import { malePelvisMeshes } from "./anatomy.ts";
+import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { browMesh, eyeMesh } from "./face.ts";
 import { bareFeetMeshes } from "./feet.ts";
+import {
+  anchorOnSurfaceWork,
+  createNipples,
+  type NippleRig,
+  nippleStateMetrics,
+  type SurfaceAnchor,
+} from "./nipples.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
+import { type BoundsBox, rayBoxInterval } from "./orbit.ts";
 import { attachedSkinMaterial, type Look, type Scans, skinMaterial } from "./skin.ts";
 import { hairMeshes } from "./strands.ts";
 import { Surface, type Weave } from "./surface.ts";
@@ -25,20 +33,105 @@ const vector = (rgb: readonly [number, number, number]) => new THREE.Vector3(...
 export interface Build {
   spec: FigureSpec;
   shape: Shape;
+  nippleAnchors: readonly [SurfaceAnchor, SurfaceAnchor];
   hair: Strands | null;
   beard: Strands | null;
   pubic: Strands | null;
 }
 
+/** Computes tight local-space bounding boxes across horizontal height slabs of a posed body skin. */
+export function bodyBoundsBoxes(skin: Float32Array): BoundsBox[] {
+  const bands: readonly (readonly [number, number])[] = [
+    [-0.1, 0.3],
+    [0.3, 0.65],
+    [0.65, 1.0],
+    [1.0, 1.35],
+    [1.35, 1.55],
+    [1.55, 2.5],
+  ];
+  const boxes = bands.map(() => ({
+    minX: Infinity,
+    maxX: -Infinity,
+    minY: Infinity,
+    maxY: -Infinity,
+    minZ: Infinity,
+    maxZ: -Infinity,
+  }));
+  for (let i = 0; i < skin.length; i += 4) {
+    const x = skin[i]!;
+    const y = skin[i + 1]!;
+    const z = skin[i + 2]!;
+    for (let b = 0; b < bands.length; b++) {
+      const [lo, hi] = bands[b]!;
+      if (y >= lo && y < hi) {
+        const box = boxes[b]!;
+        if (x < box.minX) box.minX = x;
+        if (x > box.maxX) box.maxX = x;
+        if (y < box.minY) box.minY = y;
+        if (y > box.maxY) box.maxY = y;
+        if (z < box.minZ) box.minZ = z;
+        if (z > box.maxZ) box.maxZ = z;
+        break;
+      }
+    }
+  }
+  return boxes.filter((box) => Number.isFinite(box.minX));
+}
+
+/** Computes a tight local-space AABB from a geometry's position buffer. */
+export function geometryBounds(geometry: THREE.BufferGeometry): BoundsBox {
+  const arr = geometry.getAttribute("position").array;
+  const box: BoundsBox = {
+    minX: Infinity,
+    maxX: -Infinity,
+    minY: Infinity,
+    maxY: -Infinity,
+    minZ: Infinity,
+    maxZ: -Infinity,
+  };
+  for (let i = 0; i < arr.length; i += 3) {
+    const x = arr[i]!;
+    const y = arr[i + 1]!;
+    const z = arr[i + 2]!;
+    if (x < box.minX) box.minX = x;
+    if (x > box.maxX) box.maxX = x;
+    if (y < box.minY) box.minY = y;
+    if (y > box.maxY) box.maxY = y;
+    if (z < box.minZ) box.minZ = z;
+    if (z > box.maxZ) box.maxZ = z;
+  }
+  return box;
+}
+
 export function* buildFigure(engine: Engine, spec: FigureSpec): Work<Build> {
   const shape = yield* engine.build(spec);
   const { model } = engine;
+  const [lx, ly] = shape.nippleLeft;
+  const [rx, ry] = shape.nippleRight;
+  const nippleAnchors: readonly [SurfaceAnchor, SurfaceAnchor] = [
+    yield* anchorOnSurfaceWork(model, shape.skin, lx, ly, 0.08, shape.traits),
+    yield* anchorOnSurfaceWork(model, shape.skin, rx, ry, 0.08, shape.traits),
+  ];
+  const { vulva } = spec.intimate;
   return {
     spec,
     shape,
+    nippleAnchors,
     hair: yield* groom(model, shape.skin, spec.hair, spec.seed),
     beard: yield* growBeard(model, shape.skin, spec.beard, spec.seed),
-    pubic: yield* growPubic(model, shape.skin, spec.pubic, spec.male, spec.seed),
+    pubic: yield* growPubic(
+      model,
+      shape.skin,
+      spec.pubic,
+      spec.intimate.anatomy,
+      {
+        majoraFullness: vulva.majoraFullness,
+        majoraSpread: vulva.majoraSpread,
+        monsFullness: vulva.monsFullness,
+        cleftLength: vulva.cleftLength,
+      },
+      spec.seed,
+    ),
   };
 }
 
@@ -49,10 +142,19 @@ export class Figure {
   readonly spec: FigureSpec;
   private readonly look: Look;
   private readonly surface: Surface;
+  private readonly nipples: NippleRig;
+  private readonly pelvis: PelvisRig;
   private readonly bareOnly: THREE.Mesh[] = [];
+  private readonly toppedHide: THREE.Mesh[] = [];
+  private readonly bodyBoxes: readonly BoundsBox[];
+  private pelvisBox: BoundsBox;
+  private nippleBox: BoundsBox;
+  private readonly isTopped: boolean;
+  private clothed: boolean;
+  private state: FigureState;
 
   constructor(
-    { spec, shape, hair, beard, pubic }: Build,
+    { spec, shape, nippleAnchors, hair, beard, pubic }: Build,
     shared: {
       renderer: THREE.WebGPURenderer;
       model: BodyModel;
@@ -61,24 +163,64 @@ export class Figure {
       lashes: Lashes;
       pixel: Uniform<number>;
       clothed: boolean;
+      state: FigureState;
     },
   ) {
-    const { renderer, model, weave, scans, lashes, pixel, clothed } = shared;
+    const { renderer, model, weave, scans, lashes, pixel, clothed, state } = shared;
     this.shape = shape;
     this.spec = spec;
+    this.clothed = clothed;
+    this.state = state;
+    this.isTopped = spec.male <= 0.75;
+    this.bodyBoxes = bodyBoundsBoxes(shape.skin);
+    const isMalePelvis = spec.intimate.anatomy === "male";
     const root = uniform(vector(spec.hair.root));
     // Body/pubic hair is naturally darker and greys much later than scalp hair.
     const pubicTint = uniform(vector(spec.hair.root).multiplyScalar(0.52).clampScalar(0.004, 0.14));
     const next = random(spec.seed);
     const seed = uniform(new THREE.Vector3(next() * 23, next() * 23, next() * 23));
+    const nippleAngle = next() * Math.PI * 2;
+    const metrics = nippleStateMetrics(spec, shape.bust, state);
+    const {
+      breasts: breastSpec,
+      nipples: nipSpec,
+      penis: penSpec,
+      vulva: vulvSpec,
+    } = spec.intimate;
+    const breastFold = Math.min(
+      1.6,
+      Math.max(0.6, 0.72 + 0.58 * breastSpec.ptosis + 0.32 * (breastSpec.lowerFullness - 0.8)),
+    );
     const look: Look = {
       female: uniform(1 - spec.male),
+      femalePelvis: uniform(isMalePelvis ? 0 : 1),
       age: uniform(Math.min(1, Math.max(0, (spec.age - 20) / 60))),
-      topped: uniform(spec.male > 0.75 ? 0 : 1),
+      topped: uniform(this.isTopped ? 1 : 0),
       clothed: uniform(clothed ? 1 : 0),
-      nipple: uniform(new THREE.Vector2(shape.nipple[0], shape.nipple[1])),
-      areolaRadius: uniform(shape.areolaRadius),
+      nipples: uniform(
+        new THREE.Vector4(
+          shape.nippleLeft[0],
+          shape.nippleLeft[1],
+          -shape.nippleRight[0],
+          shape.nippleRight[1],
+        ),
+      ),
+      areolaRadius: uniform(shape.areolaRadius * nipSpec.areolaScale),
       bust: uniform(shape.bust),
+      breastFold: uniform(breastFold),
+      areolaDome: uniform(metrics.areolaDomeLift),
+      nippleInvert: uniform(metrics.invertDip),
+      areolaContract: uniform(metrics.areolaContract),
+      cold: uniform(metrics.cold),
+      arousal: uniform(metrics.arousal),
+      vulvaOuter: uniform(
+        new THREE.Vector4(
+          vulvSpec.majoraFullness,
+          vulvSpec.majoraSpread,
+          vulvSpec.monsFullness,
+          vulvSpec.cleftLength,
+        ),
+      ),
       tone: uniform(spec.skin.tone),
       freckles: uniform(spec.skin.freckles),
       tint: uniform(vector(spec.skin.tint ?? [1, 1, 1])),
@@ -87,6 +229,11 @@ export class Figure {
       scalp: uniform(hair === null ? 0 : 1),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
       pubicDensity: uniform(spec.pubic === "none" ? 0 : spec.pubic === "trimmed" ? 0.55 : 1),
+      nipplePigment: uniform(nipSpec.pigmentShift),
+      nippleRose: uniform(nipSpec.roseShift),
+      montgomery: uniform(nipSpec.montgomery),
+      pelvisPigment: uniform(isMalePelvis ? penSpec.pigmentShift : vulvSpec.pigmentShift),
+      nippleAngle: uniform(nippleAngle),
       seed,
     };
     this.look = look;
@@ -122,15 +269,32 @@ export class Figure {
       this.bareOnly.push(pair.shown, pair.caster);
     };
 
+    // Bilateral high-poly 3D sculpted nipples (hidden in Clothed mode only when wearing a sports top).
+    this.nipples = createNipples(
+      nippleAnchors,
+      shape,
+      spec,
+      state,
+      attachedSkinMaterial(look, scans, "nipple"),
+    );
+    const hideNipples = clothed && this.isTopped;
+    this.nipples.shown.visible = !hideNipples;
+    this.nipples.caster.visible = !hideNipples;
+    this.group.add(this.nipples.shown);
+    casters.push(this.nipples.caster);
+    this.toppedHide.push(this.nipples.shown, this.nipples.caster);
+
     // High-poly bare 5-toe feet (swaps cleanly to ribbed socks in Clothed mode).
     addBare(bareFeetMeshes(model, shape.skin, attachedSkinMaterial(look, scans, "foot")));
 
-    // High-poly male external pelvic anatomy (visible in Bare mode).
-    if (spec.male > 0.5) {
-      addBare(
-        malePelvisMeshes(model, shape.skin, spec, attachedSkinMaterial(look, scans, "pelvis")),
-      );
-    }
+    // High-poly variable male or female external pelvic anatomy (visible in Bare mode).
+    const pelvisMat = attachedSkinMaterial(look, scans, "pelvis");
+    this.pelvis = isMalePelvis
+      ? createMalePelvis(model, shape.skin, spec, state, pelvisMat)
+      : createFemalePelvis(model, shape.skin, spec, state, pelvisMat);
+    addBare(this.pelvis);
+    this.nippleBox = geometryBounds(this.nipples.shown.geometry);
+    this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
 
     // Marschner strand-based pubic hair (visible in Bare mode).
     if (pubic !== null) {
@@ -157,9 +321,61 @@ export class Figure {
 
   /** Switches immediately between bare anatomy and plain training clothes. */
   setClothed(renderer: THREE.WebGPURenderer, clothed: boolean): void {
-    this.look.clothed.value = clothed ? 1 : 0;
-    this.surface.update(renderer, clothed);
-    for (const mesh of this.bareOnly) mesh.visible = !clothed;
+    this.sync(renderer, clothed, this.state);
+  }
+
+  /** Updates physiological state (relaxed, cold, semi, aroused) across nipples, pelvis and skin. */
+  setState(renderer: THREE.WebGPURenderer, state: FigureState): void {
+    this.sync(renderer, this.clothed, state);
+  }
+
+  /** Synchronizes clothing and physiological state in a single GPU surface update when either changed. */
+  sync(renderer: THREE.WebGPURenderer, clothed: boolean, state: FigureState): void {
+    const clothedChanged = this.clothed !== clothed;
+    const stateChanged = this.state !== state;
+    if (!clothedChanged && !stateChanged) return;
+    if (clothedChanged) {
+      this.clothed = clothed;
+      this.look.clothed.value = clothed ? 1 : 0;
+      for (const mesh of this.bareOnly) mesh.visible = !clothed;
+      const hideNipples = clothed && this.isTopped;
+      for (const mesh of this.toppedHide) mesh.visible = !hideNipples;
+    }
+    if (stateChanged) {
+      this.state = state;
+      const metrics = nippleStateMetrics(this.spec, this.shape.bust, state);
+      this.look.areolaDome.value = metrics.areolaDomeLift;
+      this.look.nippleInvert.value = metrics.invertDip;
+      this.look.areolaContract.value = metrics.areolaContract;
+      this.look.cold.value = metrics.cold;
+      this.look.arousal.value = metrics.arousal;
+      this.nipples.update(state);
+      this.pelvis.update(state);
+      this.nippleBox = geometryBounds(this.nipples.shown.geometry);
+      this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
+    }
+    this.surface.update(renderer, this.clothed);
+  }
+
+  /** Appends all ray intervals `[tMin, tMax]` along `(ox,oy,oz)+t*(dx,dy,dz)` intersecting this figure expanded by `margin`. */
+  clearanceIntervals(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    margin: number,
+    out: (readonly [number, number])[],
+  ): void {
+    const lx = ox - this.group.position.x;
+    const push = (box: BoundsBox) => {
+      const iv = rayBoxInterval(lx, oy, oz, dx, dy, dz, box, margin);
+      if (iv !== null) out.push(iv);
+    };
+    for (const box of this.bodyBoxes) push(box);
+    if (!this.clothed) push(this.pelvisBox);
+    if (!(this.clothed && this.isTopped)) push(this.nippleBox);
   }
 
   /** Half the room the figure takes from side to side, in metres. */

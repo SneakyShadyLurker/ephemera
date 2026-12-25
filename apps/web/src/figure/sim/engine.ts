@@ -33,8 +33,12 @@ export interface Shape {
   clothedSkin: Float32Array<ArrayBuffer>;
   /** Four per skin vertex: fat depth in mm, muscle definition, breast mound height in m, openness. */
   traits: Float32Array<ArrayBuffer>;
-  /** Canonical template (|x|, y) of the nipple apex. */
+  /** Canonical template (|x|, y) mean of the nipple apexes. */
   nipple: readonly [x: number, y: number];
+  /** Canonical template (x > 0, y) of the anatomical left nipple apex. */
+  nippleLeft: readonly [x: number, y: number];
+  /** Canonical template (x < 0, y) of the anatomical right nipple apex. */
+  nippleRight: readonly [x: number, y: number];
   /** Canonical template areola radius in metres. */
   areolaRadius: number;
   /** 0 flat chest to 1 full female breast. */
@@ -220,8 +224,11 @@ export class Engine {
     yield;
     const { composition: c, skin, wall } = standing;
     const old = (age - 25) / 55;
+    const bMorph = person.intimate?.breasts;
+    const ptosis = bMorph?.ptosis ?? 0.34;
     const fat = 2600 * (1 - 0.35 * clamp(old, 0, 1));
-    const gland = 2300 * (1 - 0.5 * clamp(old, 0, 1));
+    const ptosisFactor = clamp(1.38 - 0.82 * ptosis, 0.56, 1.38);
+    const gland = Math.max(950, 2300 * (1 - 0.42 * clamp(old, 0, 1)) * ptosisFactor);
     const offset = yield* this.unload(standing, fat);
 
     // The weightless body, with breasts laid on it.
@@ -238,7 +245,8 @@ export class Engine {
       );
     }
     yield;
-    const mound: Mound | null = person.breast > 0 ? breasts(anatomy, skin, person.breast) : null;
+    const mound: Mound | null =
+      person.breast > 0 ? breasts(anatomy, skin, person.breast, bMorph) : null;
     const envelope = rest.slice();
     if (mound) {
       for (let i = 0; i < 3 * n; i++) {
@@ -257,11 +265,8 @@ export class Engine {
       },
     });
     const skinNodes = this.nodes(wall, middle, envelope).subarray(surface);
-    tissue.setFibres(
-      skinNodes,
-      0,
-      (i) => 1 + 0.05 * clamp(old, 0, 1.2) * smooth(0.003, 0.015, raised(i)),
-    );
+    const fibreSlack = 0.045 * clamp(old, 0, 1.2) + 0.065 * clamp(ptosis - 0.3, -0.25, 0.7);
+    tissue.setFibres(skinNodes, 0, (i) => 1 + fibreSlack * smooth(0.003, 0.015, raised(i)));
     yield;
     for (let i = 0; i < tissue.overhang.length; i++) tissue.overhang[i] = raised(i) > 0.005 ? 1 : 0;
     tissue.field = mound ? this.trunkField(skin) : null;
@@ -281,31 +286,40 @@ export class Engine {
     const hips = this.fitter.tape(P, "hips");
     const height = 100 * this.fitter.height(P);
 
-    // Find exact canonical template (|x|, y) of the breast apex when breasts are present.
-    let nipple: readonly [number, number] = [0.1202, 1.2633];
+    // Find exact canonical template coordinates of BOTH left (+x) and right (-x) breast apexes
+    // so bilateral nipples and areola maps remain dead-centered even on asymmetric/east-west/bell shapes.
+    let nippleLeft: readonly [number, number] = [0.1202, 1.2633];
+    let nippleRight: readonly [number, number] = [-0.1202, 1.2633];
     if (mound !== null) {
       const T = model.template;
-      let maxH = 0;
-      for (let v = 0; v < n; v++) {
-        if (T[3 * v]! > 0.03 && mound.height[v]! > maxH) maxH = mound.height[v]!;
-      }
-      if (maxH > 0.002) {
+      const findSide = (side: 1 | -1): readonly [number, number] | null => {
+        let maxH = 0;
+        for (let v = 0; v < n; v++) {
+          if (T[3 * v]! * side > 0.022 && mound.height[v]! > maxH) maxH = mound.height[v]!;
+        }
+        if (maxH <= 0.002) return null;
         let wx = 0;
         let wy = 0;
         let wSum = 0;
-        const cut = 0.9 * maxH;
+        const cut = 0.88 * maxH;
         for (let v = 0; v < n; v++) {
           const h = mound.height[v]!;
-          if (T[3 * v]! > 0.03 && h > cut) {
+          if (T[3 * v]! * side > 0.022 && h > cut) {
             const w = h - cut;
             wx += T[3 * v]! * w;
             wy += T[3 * v + 1]! * w;
             wSum += w;
           }
         }
-        if (wSum > 0) nipple = [wx / wSum, wy / wSum];
-      }
+        return wSum > 0 ? [wx / wSum, wy / wSum] : null;
+      };
+      nippleLeft = findSide(1) ?? nippleLeft;
+      nippleRight = findSide(-1) ?? nippleRight;
     }
+    const nipple: readonly [number, number] = [
+      0.5 * (nippleLeft[0] - nippleRight[0]),
+      0.5 * (nippleLeft[1] + nippleRight[1]),
+    ];
     const bust = person.breast > 0 ? smooth(60, 260, person.breast) : 0;
     const areolaRadius =
       person.breast > 0 ? 0.0185 + 0.009 * smooth(120, 900, person.breast) : 0.0116;
@@ -336,6 +350,8 @@ export class Engine {
       clothedSkin: pack(clothedP),
       traits,
       nipple,
+      nippleLeft,
+      nippleRight,
       areolaRadius,
       bust,
       composition: c,

@@ -70,6 +70,144 @@ export interface FigureHair {
 export type FigureBeard = "none" | "stubble" | "moustache" | "goatee" | "short" | "full";
 export type FigurePubic = "natural" | "trimmed" | "none";
 
+/** Physiological states the figure viewer can display live without altering card identity. */
+export const FIGURE_STATES = ["relaxed", "cold", "semi", "aroused"] as const;
+export type FigureState = (typeof FIGURE_STATES)[number];
+
+export type NippleShape = "classic" | "puffy" | "prominent" | "flat" | "inverted";
+export type ForeskinKind = "intact" | "partial" | "circumcised";
+export type LabiaMinoraKind = "tucked" | "flush" | "prominent";
+
+export const BREAST_SHAPES = [
+  "round",
+  "teardrop",
+  "bell",
+  "athletic",
+  "eastWest",
+  "sideSet",
+  "closeSet",
+  "slender",
+  "conical",
+  "relaxed",
+  "asymmetric",
+] as const;
+export type BreastShape = (typeof BREAST_SHAPES)[number];
+
+export const VULVA_SHAPES = [
+  "closed",
+  "tulip",
+  "horseshoe",
+  "curtain",
+  "butterfly",
+  "asymmetric",
+  "puffy",
+  "open",
+] as const;
+export type VulvaShape = (typeof VULVA_SHAPES)[number];
+
+/** Detailed intimate anatomical variations across skin tones, phenotypes, sizes and shapes. */
+export interface FigureIntimate {
+  /** Resolved external pelvic anatomy rig, honoring explicit genital descriptions even when gender is `other`. */
+  anatomy: "male" | "female";
+  breasts: {
+    /** Distinct anatomical breast silhouette archetype. */
+    shape: BreastShape;
+    /** Upper-pole fullness (0.45 gently sloped to 1.42 full rounded upper pole). */
+    upperFullness: number;
+    /** Lower-pole fullness & bell drop (0.72 taut athletic to 1.48 lush heavy lower pole). */
+    lowerFullness: number;
+    /** Intermammary spacing offset (-0.38 close-set cleavage to +0.55 wide-set sternum gap). */
+    spacing: number;
+    /** Lateral outward angle / splay (-0.2 inward to +0.85 pronounced east-west divergence). */
+    splay: number;
+    /** Forward projection vs chest footprint width (0.72 broad/shallow to 1.42 narrow/projected). */
+    projection: number;
+    /** Dome taper profile (0.65 soft hemispherical round to 1.45 tapered conical). */
+    conicality: number;
+    /** Tissue softness & natural gravity ptosis (0.08 firm/perky to 1.0 soft/relaxed pendulous). */
+    ptosis: number;
+    /** Bilateral size & height asymmetry (-0.24 anatomical right fuller to +0.24 anatomical left fuller). */
+    asymmetry: number;
+    /** Vertical placement along chest wall (-0.35 low-set to +0.35 high-set). */
+    heightOffset: number;
+  };
+  nipples: {
+    /** Areola diameter multiplier relative to typical for bust/sex (0.62 small to 1.62 broad). */
+    areolaScale: number;
+    /** Papilla projection scale (0.65 petite to 1.65 prominent/long). */
+    papillaScale: number;
+    /** Papilla diameter scale (0.72 slender to 1.45 broad). */
+    papillaWidth: number;
+    shape: NippleShape;
+    /** Melanin shift relative to phenotype baseline (-1 pale/pink to +1 deep dark brown). */
+    pigmentShift: number;
+    /** Vascular rose warmth shift (-0.5 brown/earthy to +1 rosy/pink/berry). */
+    roseShift: number;
+    /** Prominence of Montgomery's tubercles (0.15 subtle to 1.0 pronounced). */
+    montgomery: number;
+  };
+  penis: {
+    /** Flaccid shaft length in centimetres (6.0 to 13.5). */
+    flaccidLength: number;
+    /** Erect shaft length in centimetres (11.0 to 24.0). */
+    erectLength: number;
+    /** Flaccid shaft circumference in centimetres (7.0 to 12.0). */
+    flaccidGirth: number;
+    /** Erect shaft circumference in centimetres (10.0 to 16.5). */
+    erectGirth: number;
+    foreskin: ForeskinKind;
+    /** Overhang length when intact (0.15 snug to 1.0 long tapered), or scar height when circumcised (0.35 low to 0.75 high). */
+    prepuceDetail: number;
+    /** Vertical erect angle in degrees (-10 slight downward to +38 upward). */
+    erectAngle: number;
+    /** Dorsal/ventral curvature (-0.6 slight downward to +1.0 upward bow). */
+    curveUp: number;
+    /** Lateral curvature (-0.7 anatomical right to +0.7 anatomical left, matching +x). */
+    curveSide: number;
+    /** Glans corona flare (0.65 tapered/conical to 1.35 broad flared). */
+    glansFlare: number;
+    /** Scrotal hang and fullness (0.65 tight/compact to 1.45 heavy/low-hanging). */
+    scrotumHang: number;
+    /** Natural testis hang asymmetry: +1 left lower, -1 right lower. */
+    leftLower: 1 | -1;
+    /** Intimate hyperpigmentation shift relative to phenotype baseline (-0.6 to +0.8). */
+    pigmentShift: number;
+  };
+  vulva: {
+    /** Distinct anatomical vulva/labia silhouette archetype. */
+    shape: VulvaShape;
+    /** Labia majora fullness (0.62 slim/taut to 1.5 plump/pillowy). */
+    majoraFullness: number;
+    /** Outer majora midline separation (0.55 tightly closed slit to 1.45 parted/open cleft). */
+    majoraSpread: number;
+    /** Mons pubis adipose cushion fullness (0.65 flat/lean to 1.5 high pillowy mound). */
+    monsFullness: number;
+    /** Cleft longitudinal reach (0.82 compact high to 1.18 long vertical). */
+    cleftLength: number;
+    minora: LabiaMinoraKind;
+    /** Labia minora protrusion scale (0.45 delicate tucked to 1.75 lush prominent petals). */
+    minoraScale: number;
+    /** Labia minora fold thickness (0.65 thin delicate wafer to 1.45 thick fleshy folds). */
+    minoraThickness: number;
+    /** Margin scalloping & organic ruffling amplitude (0.1 smooth curtain to 1.0 heavily ruffled butterfly). */
+    minoraRuffle: number;
+    /** Longitudinal peak locus along the minora (0.25 anterior horseshoe to 0.72 posterior curtain drape). */
+    minoraPeak: number;
+    /** Lateral outward wing flare vs downward vertical drape (0.05 vertical curtain/closed to 1.0 broad flaring wings). */
+    minoraFlare: number;
+    /** Natural left/right labial asymmetry (-0.55 anatomical right fuller to +0.55 anatomical left fuller). */
+    asymmetry: number;
+    /** Clitoral hood and glans scale (0.7 petite/tucked to 1.45 prominent). */
+    clitorisScale: number;
+    /** Clitoral prepuce coverage (0.25 parted/exposed glans to 1.0 deep snug hood). */
+    hoodCoverage: number;
+    /** Intimate margin hyperpigmentation shift (-0.6 lighter pink to +0.9 deeper plum/brown). */
+    pigmentShift: number;
+    /** Rim-to-base melanin contrast on the free edge of the labia minora (0.15 uniform to 1.0 strongly darker margin). */
+    marginDarkening: number;
+  };
+}
+
 /** One line of what the figure rests on, for the page to list. */
 export interface FigureFact {
   key:
@@ -120,6 +258,7 @@ export interface FigureSpec {
   hair: FigureHair;
   beard: FigureBeard;
   pubic: FigurePubic;
+  intimate: FigureIntimate;
   /** Picks the features no word settles, the same ones every time. */
   seed: number;
   facts: readonly FigureFact[];

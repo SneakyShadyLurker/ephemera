@@ -1,3 +1,4 @@
+import { FIGURE_STATES, type FigureState } from "@ephemera/core";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { useReducedMotion } from "@/app/reduced-motion.ts";
@@ -30,6 +31,15 @@ const VIEWS: readonly (readonly [Exclude<Pose, "turned">, string])[] = [
 const isView = (value: string | undefined): value is Exclude<Pose, "turned"> =>
   VIEWS.some(([view]) => view === value);
 
+const STATES: readonly (readonly [FigureState, string])[] = [
+  ["relaxed", "Relaxed"],
+  ["cold", "Cold"],
+  ["semi", "Semi"],
+  ["aroused", "Aroused"],
+];
+const isState = (value: string | undefined): value is FigureState =>
+  FIGURE_STATES.some((s) => s === value);
+
 /** Radians one press of a turn button takes. */
 const TURN = Math.PI / 6;
 
@@ -59,6 +69,7 @@ export function FigurePlate({
   const [standing, setStanding] = useState(false);
   const [pose, setPose] = useState<Pose | null>("turned");
   const [clothed, setClothed] = useState(false);
+  const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const still = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
@@ -100,6 +111,10 @@ export function FigurePlate({
   useEffect(() => {
     studio?.setClothed(clothed);
   }, [studio, clothed]);
+
+  useEffect(() => {
+    studio?.setState(bodyState);
+  }, [studio, bodyState]);
 
   useEffect(() => {
     const bar = controls.current;
@@ -222,6 +237,23 @@ export function FigurePlate({
                 Clothed
               </ToggleGroupItem>
             </ToggleGroup>
+            {!clothed && (
+              <ToggleGroup
+                aria-label="State"
+                disabled={!standing}
+                value={[bodyState]}
+                onValueChange={(value) => {
+                  const next = value[0];
+                  if (isState(next)) setBodyState(next);
+                }}
+              >
+                {STATES.map(([stateKey, name]) => (
+                  <ToggleGroupItem key={stateKey} value={stateKey} labelled>
+                    {name}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            )}
           </div>
           <div
             role="toolbar"

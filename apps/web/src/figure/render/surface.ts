@@ -182,18 +182,34 @@ export class Weave {
 export interface Relief {
   /** 0 a man's muscle outline, 1 a woman's. */
   female: Uniform<number>;
+  /** 0 male pelvic anatomy, 1 female pelvic anatomy (follows explicit anatomy independently of body proportions). */
+  femalePelvis: Uniform<number>;
   /** 0 at 20 years, 1 at 80. */
   age: Uniform<number>;
   /** 1 with a sports top (when clothed). */
   topped: Uniform<number>;
   /** 0 bare anatomy, 1 wearing training clothes and socks. */
   clothed: Uniform<number>;
-  /** Canonical template (|x|, y) of the nipple apex. */
-  nipple: Uniform<THREE.Vector2>;
-  /** Canonical template areola radius in metres. */
+  /** Canonical template bilateral nipple apexes: (leftX > 0, leftY, -rightX > 0, rightY). */
+  nipples: Uniform<THREE.Vector4>;
+  /** Canonical template areola radius in metres (before physiological contraction). */
   areolaRadius: Uniform<number>;
   /** 0 flat chest, 1 full female breast. */
   bust: Uniform<number>;
+  /** Inframammary crease prominence multiplier (0.65 shallow athletic to 1.55 deep bell/relaxed). */
+  breastFold: Uniform<number>;
+  /** Areola dome centre lift in metres (synced with nipples.ts across phenotypes & states). */
+  areolaDome: Uniform<number>;
+  /** Central inversion dimple depth in metres on relaxed inverted nipples (0 when everted). */
+  nippleInvert: Uniform<number>;
+  /** Physiological contraction multiplier on areola radius (0.84 cold to 1.0 relaxed). */
+  areolaContract: Uniform<number>;
+  /** 0 relaxed to 1 cold/taut thermoregulatory state. */
+  cold: Uniform<number>;
+  /** 0 relaxed to 1 full arousal state. */
+  arousal: Uniform<number>;
+  /** Female outer vulva sculpture: (majoraFullness, majoraSpread, monsFullness, cleftLength). */
+  vulvaOuter: Uniform<THREE.Vector4>;
 }
 
 /**
@@ -321,7 +337,21 @@ export class Surface {
 
   /** Lays fine anatomical relief on the smooth body: muscles, chest, pelvis, glutes, feet, cloth and nails. */
   private emboss(weave: Weave, smoothBuf: THREE.StorageBufferAttribute, relief: Relief): N {
-    const { female, age, topped, clothed, nipple, areolaRadius, bust } = relief;
+    const {
+      female,
+      femalePelvis,
+      age,
+      topped,
+      clothed,
+      nipples,
+      areolaRadius,
+      bust,
+      breastFold,
+      areolaDome,
+      nippleInvert,
+      areolaContract,
+      vulvaOuter,
+    } = relief;
     const sq = (v: N) => v.mul(v);
     return Fn(() => {
       const p = four(smoothBuf).element(instanceIndex).toVar();
@@ -361,30 +391,29 @@ export class Surface {
           .mul(0.0006),
       );
 
-      // Bare-chest areola dome, Montgomery micro-relief & protruding nipple papilla (both sexes).
+      // Bare-chest areola dome (and central dimple for relaxed inverted nipples) tracked per side;
+      // the high-poly 3D papilla mesh in nipples.ts anchors directly onto this exact dome height.
       const bareChest = clothed.mul(topped).oneMinus();
-      const nipDx = abs(r.x).sub(nipple.x);
-      const nipDy = r.y.sub(nipple.y);
+      const isLeft = r.x.greaterThanEqual(0);
+      const nipX = isLeft.select(nipples.x, nipples.z);
+      const nipY = isLeft.select(nipples.y, nipples.w);
+      const nipDx = abs(r.x).sub(nipX);
+      const nipDy = r.y.sub(nipY);
       const nipFront = smoothstep(0.08, 0.12, r.z).mul(smoothstep(0.55, 0.45, rest.w));
       const nipR2 = sq(nipDx).add(sq(nipDy));
-      const areolaW2 = max(sq(areolaRadius.mul(0.84)), float(0.0001));
-      const papillaR = mix(float(0.0032), float(0.0047), bust);
-      const montgomery = mx_noise_float(r.mul(360)).mul(0.00024).mul(bust);
-      const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(
-        mix(float(0.00042), float(0.0013), bust).add(montgomery),
-      );
-      const papillaLift = exp(nipR2.div(sq(papillaR)).negate()).mul(
-        mix(float(0.00125), float(0.0048), bust),
-      );
-      h.addAssign(areolaLift.add(papillaLift).mul(nipFront).mul(bareChest));
+      const effAreolaR = max(areolaRadius.mul(areolaContract), float(0.008));
+      const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
+      const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
+      const invertIndent = exp(nipR2.div(sq(float(0.0052))).negate()).mul(nippleInvert);
+      h.addAssign(areolaLift.sub(invertIndent).mul(nipFront).mul(bareChest));
 
-      // Subtle female inframammary crease along the lower breast-ribcage junction.
+      // Shape-calibrated female inframammary crease along the lower breast-ribcage junction.
       const underBreast = smoothstep(0.001, 0.012, t.z)
         .mul(smoothstep(0.024, 0.007, t.z))
-        .mul(smoothstep(nipple.y.sub(0.025), nipple.y.sub(0.068), r.y))
+        .mul(smoothstep(nipY.sub(0.024), nipY.sub(0.068), r.y))
         .mul(smoothstep(0.05, 0.1, r.z))
         .mul(smoothstep(0.55, 0.45, rest.w));
-      h.subAssign(underBreast.mul(bust).mul(bare).mul(0.0014));
+      h.subAssign(underBreast.mul(bust).mul(breastFold).mul(bare).mul(0.0014));
 
       // Bare gluteal & pelvic sculpting (intergluteal cleft, infragluteal fold, sacral dimples, vulva).
       const trunk = smoothstep(0.55, 0.45, rest.w);
@@ -428,26 +457,53 @@ export class Surface {
         .mul(trunk);
       h.subAssign(inguinal.mul(mix(0.0018, 0.0024, female)).mul(bare));
 
-      // Female bare pelvic anatomy: soft mons pubis cushion, paired labia majora & recessed pudendal cleft.
+      // Subtle discreet recessed perianal hollow tucked deep in lower intergluteal cleft (both sexes, bare only).
+      const perianal = exp(
+        sq(r.x.div(0.0085))
+          .add(sq(r.y.sub(0.784).div(0.01)))
+          .add(sq(r.z.add(0.044).div(0.014)))
+          .negate(),
+      )
+        .mul(trunk)
+        .mul(bare);
+      h.subAssign(perianal.mul(0.0022));
+
+      // Seamless female bare pelvic anatomy sculpted directly into the body mesh across all 8 vulva
+      // shapes: mons pubis cushion, paired outer labia majora cushions with shape-driven spread and
+      // upper horseshoe parting, and recessed vertical pudendal cleft (matched 1:1 with groom.ts
+      // `femaleLift` so pubic hair roots never float or sink across builds or physiological states).
+      const majFull = vulvaOuter.x;
+      const majSpread = vulvaOuter.y;
+      const monsFull = vulvaOuter.z;
+      const cleftLen = vulvaOuter.w;
+      const spread01 = majSpread.sub(0.55).div(0.9).clamp(0, 1);
+      const zLo = float(0.012).sub(cleftLen.sub(1).mul(0.008));
+      const zHi = float(0.118).add(cleftLen.sub(1).mul(0.012));
       const mons = exp(
         sq(r.x.div(0.048))
-          .add(sq(r.y.sub(0.822).div(0.036)))
+          .add(sq(r.y.sub(0.828).div(0.035)))
           .negate(),
       )
         .mul(smoothstep(0.085, 0.118, r.z))
         .mul(trunk);
-      const vulvaZone = smoothstep(0.008, 0.024, r.z)
-        .mul(smoothstep(0.112, 0.092, r.z))
-        .mul(smoothstep(0.812, 0.794, r.y))
+      const vulvaZone = smoothstep(zLo, zLo.add(0.018), r.z)
+        .mul(smoothstep(zHi, zHi.sub(0.019), r.z))
+        .mul(smoothstep(0.814, 0.79, r.y))
         .mul(trunk);
-      const labiaMajora = exp(sq(abs(r.x).sub(0.0145).div(0.0095)).negate()).mul(vulvaZone);
-      const pudendalCleft = exp(sq(r.x.div(0.0068)).negate()).mul(vulvaZone);
+      const upperPart = smoothstep(0.062, 0.108, r.z).mul(max(float(0), majSpread.sub(0.98)));
+      const majCenterX = float(0.0112).add(spread01.mul(0.0084)).add(upperPart.mul(0.0042));
+      const majWidth = float(0.0108).add(majFull.sub(0.75).clamp(0, 0.8).mul(0.0038));
+      const labiaMajora = exp(sq(abs(r.x).sub(majCenterX).div(majWidth)).negate()).mul(vulvaZone);
+      const cleftWidth = float(0.0038).add(spread01.mul(0.0054)).add(upperPart.mul(0.0028));
+      const pudendalCleft = exp(sq(r.x.div(cleftWidth)).negate()).mul(vulvaZone);
+      const cleftDepth = float(0.0064).add(spread01.mul(0.0048));
       h.addAssign(
         mons
-          .mul(0.0032)
-          .add(labiaMajora.mul(0.0038))
-          .sub(pudendalCleft.mul(0.0078))
-          .mul(female)
+          .mul(0.0046)
+          .mul(monsFull)
+          .add(labiaMajora.mul(0.0056).mul(majFull))
+          .sub(pudendalCleft.mul(cleftDepth))
+          .mul(femalePelvis)
           .mul(bare),
       );
 

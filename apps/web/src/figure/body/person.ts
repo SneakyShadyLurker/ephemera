@@ -21,7 +21,9 @@ export type Person = Pick<
   | "groups"
   | "face"
   | "seed"
->;
+> & {
+  intimate?: Pick<FigureSpec["intimate"], "breasts">;
+};
 
 export interface Composition {
   bmi: number;

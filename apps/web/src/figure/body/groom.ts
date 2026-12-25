@@ -907,19 +907,31 @@ export function* growBeard(
   return out;
 }
 
+/** Outer female vulva relief parameters matched 1:1 with `surface.ts`. */
+export interface VulvaOuterRelief {
+  majoraFullness: number;
+  majoraSpread: number;
+  monsFullness: number;
+  cleftLength: number;
+}
+
 /** Grows naturally curled strand-based pubic hair; null when shaved. */
 export function* growPubic(
   model: BodyModel,
   skin: Float32Array,
   pubic: FigurePubic,
-  male: number,
+  anatomy: "male" | "female",
+  vulvaOuter: VulvaOuterRelief,
   seed: number,
 ): Work<Strands | null> {
   if (pubic === "none") return null;
   const trimmed = pubic === "trimmed";
   const next = random(seed ^ 0x7a31c9);
-  const isMale = male > 0.5;
+  const isMale = anatomy === "male";
   const count = trimmed ? 1450 : 2250;
+  const spread01 = clamp((vulvaOuter.majoraSpread - 0.55) / 0.9, 0, 1);
+  const cleftClearInner = 0.0125 + 0.0055 * spread01;
+  const cleftClearOuter = cleftClearInner + 0.01;
   const pubicDensityAt = ([x0, y, z]: Vec): number => {
     const x = Math.abs(x0);
     if (z < 0.04 || y < 0.76 || y > 0.92) return 0;
@@ -945,10 +957,10 @@ export function* growPubic(
           smooth(0.84, 0.875, y) *
           smooth(0.11, 0.135, z)
         : 0;
-    // Keep roots cleanly off the penile root emergence socket (male) and inner pudendal cleft (female).
+    // Keep roots cleanly off the penile root emergence socket (male) and hairless inner pudendal cleft (female).
     const clear = isMale
-      ? smooth(0.016, 0.025, Math.hypot(x, y - 0.802))
-      : 1 - (1 - smooth(0.007, 0.017, x)) * smooth(0.806, 0.786, y);
+      ? smooth(0.021, 0.032, Math.hypot(x, y - 0.802))
+      : 1 - (1 - smooth(cleftClearInner, cleftClearOuter, x)) * smooth(0.812, 0.798, y);
     return clamp((tri + trail) * clear, 0, 1);
   };
   const roots = yield* plant(model, skin, count, pubicDensityAt, next, 0.72);
@@ -956,6 +968,11 @@ export function* growPubic(
   const points = trimmed ? 5 : 7;
   const baseLen = trimmed ? 0.0088 : 0.019;
   const out = empty(roots.length, points, 1.18);
+  const femalePelvis = isMale ? 0 : 1;
+  const zLo = 0.012 - (vulvaOuter.cleftLength - 1) * 0.008;
+  const zHi = 0.118 + (vulvaOuter.cleftLength - 1) * 0.012;
+  const majWidth = 0.0108 + clamp(vulvaOuter.majoraFullness - 0.75, 0, 0.8) * 0.0038;
+  const cleftDepth = 0.0064 + spread01 * 0.0048;
   for (const [i, { p, n, t }] of roots.entries()) {
     if (i % 400 === 0) yield;
     const own = next();
@@ -968,17 +985,23 @@ export function* growPubic(
     const down: Vec = unit([-up0[0] + proj * n[0], -up0[1] + proj * n[1], -up0[2] + proj * n[2]]);
     const across: Vec = unit(cross(down, n));
     const step = len / (points - 1);
-    // Match the sculpted female mons/labia relief offset in surface.ts so roots emerge right from bare skin.
+    // Exact closed-form match to the sculpted female mons/majora/cleft relief in surface.ts.
+    const vulvaZone =
+      smooth(zLo, zLo + 0.018, t[2]) * smooth(zHi, zHi - 0.019, t[2]) * smooth(0.814, 0.79, t[1]);
+    const upperPart = smooth(0.062, 0.108, t[2]) * Math.max(0, vulvaOuter.majoraSpread - 0.98);
+    const majCenterX = 0.0112 + spread01 * 0.0084 + upperPart * 0.0042;
+    const cleftWidth = 0.0038 + spread01 * 0.0054 + upperPart * 0.0028;
     const femaleLift =
-      (1 - male) *
-      (0.0032 *
-        Math.exp(-((t[0] / 0.048) ** 2 + ((t[1] - 0.822) / 0.036) ** 2)) *
+      femalePelvis *
+      (0.0046 *
+        vulvaOuter.monsFullness *
+        Math.exp(-((t[0] / 0.048) ** 2 + ((t[1] - 0.828) / 0.035) ** 2)) *
         smooth(0.085, 0.118, t[2]) +
-        0.0038 *
-          Math.exp(-(((Math.abs(t[0]) - 0.0145) / 0.0095) ** 2)) *
-          smooth(0.008, 0.024, t[2]) *
-          smooth(0.112, 0.092, t[2]) *
-          smooth(0.812, 0.794, t[1]));
+        0.0056 *
+          vulvaOuter.majoraFullness *
+          Math.exp(-(((Math.abs(t[0]) - majCenterX) / majWidth) ** 2)) *
+          vulvaZone -
+        cleftDepth * Math.exp(-((t[0] / cleftWidth) ** 2)) * vulvaZone);
     const lift0 = 0.0004 + femaleLift;
     let at: Vec = [p[0] + lift0 * n[0], p[1] + lift0 * n[1], p[2] + lift0 * n[2]];
     const inward = -Math.sign(t[0] || 1) * 0.25;

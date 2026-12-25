@@ -1,0 +1,958 @@
+import type { FigureSpec, FigureState } from "@ephemera/core";
+import * as THREE from "three/webgpu";
+import { random } from "../body/face.ts";
+import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
+import { atOnce, type Work } from "../body/work.ts";
+import { around, type Level, subdivide } from "./subdivide.ts";
+
+/*
+ * Exact Catmull-Clark limit-surface anchoring and bilateral high-poly 3D
+ * nipple papillae, morphing live across physiological states (relaxed, cold,
+ * semi, aroused) and resting phenotypes (classic, puffy, prominent, flat,
+ * inverted). Shares the physical skin shader and areola macro maps so the
+ * papilla merges cleanly into the central areolar sulcus.
+ */
+
+export type Vec = [number, number, number];
+
+const cross = (a: Vec, b: Vec): Vec => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const dot = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit = (a: Vec): Vec => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+
+/** Evaluates the exact Catmull-Clark limit position of one skin control vertex. */
+export function limitVertex(model: BodyModel, skin: Float32Array, vertex: number): Vec {
+  const { skinQuads: Q } = model;
+  let fx = 0;
+  let fy = 0;
+  let fz = 0;
+  let ex = 0;
+  let ey = 0;
+  let ez = 0;
+  let nFace = 0;
+  for (let q = 0; q < Q.length; q += 4) {
+    const a = Q[q]!;
+    const b = Q[q + 1]!;
+    const c = Q[q + 2]!;
+    const d = Q[q + 3]!;
+    let next = -1;
+    if (a === vertex) next = b;
+    else if (b === vertex) next = c;
+    else if (c === vertex) next = d;
+    else if (d === vertex) next = a;
+    if (next < 0) continue;
+    nFace++;
+    fx += 0.25 * (skin[4 * a]! + skin[4 * b]! + skin[4 * c]! + skin[4 * d]!);
+    fy += 0.25 * (skin[4 * a + 1]! + skin[4 * b + 1]! + skin[4 * c + 1]! + skin[4 * d + 1]!);
+    fz += 0.25 * (skin[4 * a + 2]! + skin[4 * b + 2]! + skin[4 * c + 2]! + skin[4 * d + 2]!);
+    ex += skin[4 * next]!;
+    ey += skin[4 * next + 1]!;
+    ez += skin[4 * next + 2]!;
+  }
+  if (nFace === 0) return [skin[4 * vertex]!, skin[4 * vertex + 1]!, skin[4 * vertex + 2]!];
+  const denom = nFace * (nFace + 5);
+  const w0 = nFace * (nFace - 1);
+  return [
+    (w0 * skin[4 * vertex]! + 2 * ex + 4 * fx) / denom,
+    (w0 * skin[4 * vertex + 1]! + 2 * ey + 4 * fy) / denom,
+    (w0 * skin[4 * vertex + 2]! + 2 * ez + 4 * fz) / denom,
+  ];
+}
+
+export interface SurfaceAnchor {
+  pos: Vec;
+  /** Interpolated canonical template coordinate on the 2x refined surface. */
+  tpl: Vec;
+  /** Outward unit surface normal at the Catmull-Clark limit surface. */
+  N: Vec;
+  /** Horizontal tangent (+x on left breast, -x mirrored or +x canonical). */
+  U: Vec;
+  /** Vertical tangent (+y upward along chest). */
+  V: Vec;
+  /** Interpolated muscle-definition trait (`traits.y`) at the anchor point. */
+  muscle: number;
+}
+
+/**
+ * Exact CPU mirror of the front-trunk muscle relief in `surface.ts:muscles`
+ * (in metres) so chest nipple meshes anchor flush to the GPU-embossed surface
+ * even on highly muscular male chests.
+ */
+export function chestMuscleOffset(tpl: Vec, female: number, muscleTrait: number): number {
+  if (muscleTrait <= 1e-6) return 0;
+  const x = Math.abs(tpl[0]);
+  const y = tpl[1];
+  const z = tpl[2];
+  if (y <= 0.82 || x >= 0.21) return 0;
+  const bell = (v: number, width: number) => Math.exp(-((v / width) ** 2));
+  const front = smooth(0.02, 0.09, z);
+  const wall = bell(x - 0.034, 0.03) * smooth(0.86, 0.95, y) * smooth(1.215, 1.17, y);
+  const dip = (at: number, slope: number) => bell(y - at - x * slope, 0.0065);
+  const tendons = dip(1.052, 0.1) + dip(1.108, 0.14) + dip(1.163, 0.2);
+  const midline = bell(x, 0.006) * smooth(0.98, 1.05, y) * smooth(1.21, 1.17, y);
+  const abdomen = wall * 3.4 - wall * tendons * 4.2 - midline * 2.4;
+  const semilunar =
+    bell(x - 0.071 - (y - 1.08) * 0.12, 0.009) *
+    smooth(0.93, 0.98, y) *
+    smooth(1.19, 1.15, y) *
+    -2.2;
+  const iliac =
+    bell(y - 0.86 - x * 0.93, 0.011) * smooth(0.045, 0.075, x) * smooth(0.145, 0.115, x) * -2.8;
+  const oblique = bell(y - 0.885 - x * 0.93, 0.024) * smooth(0.075, 0.105, x) * 1.8;
+  const serratus =
+    Math.sin((y - x * 0.8) * 210) *
+    bell(x - 0.145, 0.022) *
+    smooth(1.1, 1.14, y) *
+    smooth(1.235, 1.2, y) *
+    1.5;
+  const male = 1 - female;
+  const chest = bell(x - 0.085, 0.075) * bell(y - 1.275, 0.055) * 5.2 * male;
+  const crease =
+    bell(y - 1.2 - Math.max(0, x - 0.03) * 0.42, 0.012) *
+    smooth(0.012, 0.04, x) *
+    smooth(0.165, 0.13, x) *
+    -3.2 *
+    male;
+  const sternum = bell(x, 0.011) * smooth(1.2, 1.23, y) * smooth(1.37, 1.33, y) * -2.2;
+  const clavicle =
+    bell(y - 1.383 - x * 0.07, 0.009) * smooth(0.02, 0.05, x) * smooth(0.17, 0.13, x) * 2.6;
+  const mm =
+    front *
+    (abdomen + semilunar + iliac + oblique + serratus + chest + crease + sternum + clavicle) *
+    mix(1, 0.62, female);
+  return mm * muscleTrait * 0.001;
+}
+
+/**
+ * Computes triangle-derived vertex tangents `vec4(tU.x, tU.y, tU.z, hand)` matching
+ * the exact UV derivatives (`tU ~ +dP/du`, `cross(N, tU) * hand ~ +dP/dv`).
+ * Optional `seams` pairs stitch duplicated seam vertices so closed tubes have zero crease.
+ */
+export function computeMeshTangents(
+  pos: Float32Array,
+  uvBuf: Float32Array,
+  uvStride: number,
+  uvOffset: number,
+  normals: Float32Array,
+  indices: readonly number[],
+  out: Float32Array,
+  seams?: readonly (readonly [number, number])[],
+): void {
+  const nVerts = pos.length / 3;
+  const tanU = new Float32Array(nVerts * 3);
+  const tanV = new Float32Array(nVerts * 3);
+
+  for (let i = 0; i < indices.length; i += 3) {
+    const i0 = indices[i]!;
+    const i1 = indices[i + 1]!;
+    const i2 = indices[i + 2]!;
+    const x0 = pos[3 * i0]!;
+    const y0 = pos[3 * i0 + 1]!;
+    const z0 = pos[3 * i0 + 2]!;
+    const e1x = pos[3 * i1]! - x0;
+    const e1y = pos[3 * i1 + 1]! - y0;
+    const e1z = pos[3 * i1 + 2]! - z0;
+    const e2x = pos[3 * i2]! - x0;
+    const e2y = pos[3 * i2 + 1]! - y0;
+    const e2z = pos[3 * i2 + 2]! - z0;
+
+    const u0 = uvBuf[uvStride * i0 + uvOffset]!;
+    const v0 = uvBuf[uvStride * i0 + uvOffset + 1]!;
+    const du1 = uvBuf[uvStride * i1 + uvOffset]! - u0;
+    const dv1 = uvBuf[uvStride * i1 + uvOffset + 1]! - v0;
+    const du2 = uvBuf[uvStride * i2 + uvOffset]! - u0;
+    const dv2 = uvBuf[uvStride * i2 + uvOffset + 1]! - v0;
+
+    const det = du1 * dv2 - du2 * dv1;
+    if (Math.abs(det) < 1e-16) continue;
+    const s = det > 0 ? 1 : -1;
+    const tx = s * (dv2 * e1x - dv1 * e2x);
+    const ty = s * (dv2 * e1y - dv1 * e2y);
+    const tz = s * (dv2 * e1z - dv1 * e2z);
+    const bx = s * (-du2 * e1x + du1 * e2x);
+    const by = s * (-du2 * e1y + du1 * e2y);
+    const bz = s * (-du2 * e1z + du1 * e2z);
+
+    for (const vi of [i0, i1, i2]) {
+      tanU[3 * vi] = tanU[3 * vi]! + tx;
+      tanU[3 * vi + 1] = tanU[3 * vi + 1]! + ty;
+      tanU[3 * vi + 2] = tanU[3 * vi + 2]! + tz;
+      tanV[3 * vi] = tanV[3 * vi]! + bx;
+      tanV[3 * vi + 1] = tanV[3 * vi + 1]! + by;
+      tanV[3 * vi + 2] = tanV[3 * vi + 2]! + bz;
+    }
+  }
+
+  if (seams) {
+    for (const [a, b] of seams) {
+      for (let k = 0; k < 3; k++) {
+        const su = tanU[3 * a + k]! + tanU[3 * b + k]!;
+        const sv = tanV[3 * a + k]! + tanV[3 * b + k]!;
+        tanU[3 * a + k] = su;
+        tanU[3 * b + k] = su;
+        tanV[3 * a + k] = sv;
+        tanV[3 * b + k] = sv;
+      }
+    }
+  }
+
+  for (let v = 0; v < nVerts; v++) {
+    const nx = normals[3 * v]!;
+    const ny = normals[3 * v + 1]!;
+    const nz = normals[3 * v + 2]!;
+    let tx = tanU[3 * v]!;
+    let ty = tanU[3 * v + 1]!;
+    let tz = tanU[3 * v + 2]!;
+    const d = nx * tx + ny * ty + nz * tz;
+    tx -= nx * d;
+    ty -= ny * d;
+    tz -= nz * d;
+    let len = Math.hypot(tx, ty, tz);
+    if (len < 1e-10) {
+      // Degenerate UV pole fallback: pick a deterministic unit vector orthogonal to N.
+      if (Math.abs(ny) < 0.9) {
+        tx = nz;
+        ty = 0;
+        tz = -nx;
+      } else {
+        tx = 0;
+        ty = -nz;
+        tz = ny;
+      }
+      len = Math.hypot(tx, ty, tz) || 1;
+    }
+    tx /= len;
+    ty /= len;
+    tz /= len;
+    const cx = ny * tz - nz * ty;
+    const cy = nz * tx - nx * tz;
+    const cz = nx * ty - ny * tx;
+    const bx = tanV[3 * v]!;
+    const by = tanV[3 * v + 1]!;
+    const bz = tanV[3 * v + 2]!;
+    const hand = cx * bx + cy * by + cz * bz < 0 ? -1 : 1;
+    out[4 * v] = tx;
+    out[4 * v + 1] = ty;
+    out[4 * v + 2] = tz;
+    out[4 * v + 3] = hand;
+  }
+}
+
+/** Applies one sparse Catmull-Clark refinement matrix to a packed xyz buffer. */
+function applyLevel(level: Level, src: Float32Array): Float32Array {
+  const out = new Float32Array(level.count * 3);
+  for (let v = 0; v < level.count; v++) {
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    const start = level.offset[v]!;
+    const end = level.offset[v + 1]!;
+    for (let i = start; i < end; i++) {
+      const u = level.index[i]!;
+      const w = level.weight[i]!;
+      x += src[3 * u]! * w;
+      y += src[3 * u + 1]! * w;
+      z += src[3 * u + 2]! * w;
+    }
+    out[3 * v] = x;
+    out[3 * v + 1] = y;
+    out[3 * v + 2] = z;
+  }
+  return out;
+}
+
+/** Closest point & barycentric weights on a 2D triangle (x, y) to query (qx, qy). */
+function closestBary2D(
+  qx: number,
+  qy: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+): { w0: number; w1: number; w2: number; dist2: number; inside: boolean } {
+  const v0x = bx - ax;
+  const v0y = by - ay;
+  const v1x = cx - ax;
+  const v1y = cy - ay;
+  const v2x = qx - ax;
+  const v2y = qy - ay;
+  const den = v0x * v1y - v1x * v0y;
+  if (Math.abs(den) > 1e-16) {
+    const w1 = (v2x * v1y - v1x * v2y) / den;
+    const w2 = (v0x * v2y - v2x * v0y) / den;
+    const w0 = 1 - w1 - w2;
+    if (w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6) {
+      const c0 = Math.max(0, w0);
+      const c1 = Math.max(0, w1);
+      const c2 = Math.max(0, w2);
+      const inv = 1 / (c0 + c1 + c2);
+      return { w0: c0 * inv, w1: c1 * inv, w2: c2 * inv, dist2: 0, inside: true };
+    }
+  }
+  // Project onto the three edges and take the nearest point.
+  const edges: readonly [number, number, number, number, number, number][] = [
+    [ax, ay, bx, by, 0, 1],
+    [bx, by, cx, cy, 1, 2],
+    [cx, cy, ax, ay, 2, 0],
+  ];
+  let bestD = Infinity;
+  let bestW: [number, number, number] = [1, 0, 0];
+  for (const [p0x, p0y, p1x, p1y, i0, i1] of edges) {
+    const dx = p1x - p0x;
+    const dy = p1y - p0y;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 > 1e-16 ? clamp(((qx - p0x) * dx + (qy - p0y) * dy) / l2, 0, 1) : 0;
+    const px = p0x + t * dx;
+    const py = p0y + t * dy;
+    const d2 = (qx - px) ** 2 + (qy - py) ** 2;
+    if (d2 < bestD) {
+      bestD = d2;
+      const w: [number, number, number] = [0, 0, 0];
+      w[i0] = 1 - t;
+      w[i1] = t;
+      bestW = w;
+    }
+  }
+  return { w0: bestW[0], w1: bestW[1], w2: bestW[2], dist2: bestD, inside: false };
+}
+
+/** Applies one sparse Catmull-Clark refinement matrix to a packed 1-channel buffer. */
+function applyLevel1(level: Level, src: Float32Array): Float32Array {
+  const out = new Float32Array(level.count);
+  for (let v = 0; v < level.count; v++) {
+    let val = 0;
+    const start = level.offset[v]!;
+    const end = level.offset[v + 1]!;
+    for (let i = start; i < end; i++) {
+      val += src[level.index[i]!]! * level.weight[i]!;
+    }
+    out[v] = val;
+  }
+  return out;
+}
+
+/**
+ * Finds the exact 2x Catmull-Clark subdivided position and smooth normal on the posed
+ * front chest matching `Weave`'s rendered surface at canonical template `(tx, ty)` with `z >= zMin`.
+ * Yields across local subdivision steps so it stays within `body/work.ts` time slices and honours cancellation.
+ */
+export function* anchorOnSurfaceWork(
+  model: BodyModel,
+  skin: Float32Array,
+  tx: number,
+  ty: number,
+  zMin = 0.08,
+  traits?: Float32Array,
+): Work<SurfaceAnchor> {
+  const { template: T, skinQuads: Q } = model;
+  const faceCount = Q.length / 4;
+  let bestFace = 0;
+  let bestD = Infinity;
+  for (let f = 0; f < faceCount; f++) {
+    const q = 4 * f;
+    const a = Q[q]!;
+    const b = Q[q + 1]!;
+    const c = Q[q + 2]!;
+    const d = Q[q + 3]!;
+    const qz = 0.25 * (T[3 * a + 2]! + T[3 * b + 2]! + T[3 * c + 2]! + T[3 * d + 2]!);
+    if (qz < zMin) continue;
+    const qx = 0.25 * (T[3 * a]! + T[3 * b]! + T[3 * c]! + T[3 * d]!);
+    const qy = 0.25 * (T[3 * a + 1]! + T[3 * b + 1]! + T[3 * c + 1]! + T[3 * d + 1]!);
+    const dist = Math.hypot(qx - tx, qy - ty);
+    if (dist < bestD) {
+      bestD = dist;
+      bestFace = f;
+    }
+  }
+
+  // Extract a 3-ring patch around `bestFace` so every level-2 child of its 1-ring (`s1`)
+  // has the exact bit-for-bit Catmull-Clark weights and vertex normals of the full mesh.
+  const expand = (faces: Set<number>): Set<number> => {
+    const verts = new Set<number>();
+    for (const f of faces) {
+      for (let k = 0; k < 4; k++) verts.add(Q[4 * f + k]!);
+    }
+    const next = new Set<number>(faces);
+    for (let f = 0; f < faceCount; f++) {
+      const q = 4 * f;
+      if (verts.has(Q[q]!) || verts.has(Q[q + 1]!) || verts.has(Q[q + 2]!) || verts.has(Q[q + 3]!))
+        next.add(f);
+    }
+    return next;
+  };
+  const s1 = expand(new Set([bestFace]));
+  const s3 = expand(expand(s1));
+
+  // Place `s1` faces first so their 16*s1.size level-2 children occupy indices [0..16*s1.size).
+  const orderedFaces = [...s1, ...[...s3].filter((f) => !s1.has(f))];
+  const vertMap = new Map<number, number>();
+  const globalVerts: number[] = [];
+  const localQuads = new Uint32Array(orderedFaces.length * 4);
+  for (let i = 0; i < orderedFaces.length; i++) {
+    const f = orderedFaces[i]!;
+    for (let k = 0; k < 4; k++) {
+      const gv = Q[4 * f + k]!;
+      let lv = vertMap.get(gv);
+      if (lv === undefined) {
+        lv = globalVerts.length;
+        vertMap.set(gv, lv);
+        globalVerts.push(gv);
+      }
+      localQuads[4 * i + k] = lv;
+    }
+  }
+
+  const localN = globalVerts.length;
+  const localTpl = new Float32Array(localN * 3);
+  const localSkin = new Float32Array(localN * 3);
+  const localMuscle = traits ? new Float32Array(localN) : null;
+  for (let i = 0; i < localN; i++) {
+    const gv = globalVerts[i]!;
+    localTpl[3 * i] = T[3 * gv]!;
+    localTpl[3 * i + 1] = T[3 * gv + 1]!;
+    localTpl[3 * i + 2] = T[3 * gv + 2]!;
+    localSkin[3 * i] = skin[4 * gv]!;
+    localSkin[3 * i + 1] = skin[4 * gv + 1]!;
+    localSkin[3 * i + 2] = skin[4 * gv + 2]!;
+    if (localMuscle && traits) localMuscle[i] = traits[4 * gv + 1]!;
+  }
+
+  yield;
+  const l1 = yield* subdivide(localQuads, localN);
+  yield;
+  const l2 = yield* subdivide(l1.quads, l1.count);
+  yield;
+  const tpl2 = applyLevel(l2, applyLevel(l1, localTpl));
+  const skin2 = applyLevel(l2, applyLevel(l1, localSkin));
+  const muscle2 = localMuscle ? applyLevel1(l2, applyLevel1(l1, localMuscle)) : null;
+
+  // Smooth vertex normals identical to `Weave.normals`.
+  const near = around(l2.quads, l2.count);
+  const norm2 = new Float32Array(l2.count * 3);
+  for (let v = 0; v < l2.count; v++) {
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (let i = near.offset[v]!; i < near.offset[v + 1]!; i++) {
+      const fq = 4 * near.face[i]!;
+      const qa = l2.quads[fq]!;
+      const qb = l2.quads[fq + 1]!;
+      const qc = l2.quads[fq + 2]!;
+      const qd = l2.quads[fq + 3]!;
+      const ax = skin2[3 * qc]! - skin2[3 * qa]!;
+      const ay = skin2[3 * qc + 1]! - skin2[3 * qa + 1]!;
+      const az = skin2[3 * qc + 2]! - skin2[3 * qa + 2]!;
+      const bx = skin2[3 * qd]! - skin2[3 * qb]!;
+      const by = skin2[3 * qd + 1]! - skin2[3 * qb + 1]!;
+      const bz = skin2[3 * qd + 2]! - skin2[3 * qb + 2]!;
+      sx += ay * bz - az * by;
+      sy += az * bx - ax * bz;
+      sz += ax * by - ay * bx;
+    }
+    const l = Math.hypot(sx, sy, sz) || 1;
+    norm2[3 * v] = sx / l;
+    norm2[3 * v + 1] = sy / l;
+    norm2[3 * v + 2] = sz / l;
+  }
+
+  // Search the 16 * s1.size refined quads (triangulated as [0,1,2] and [0,2,3], matching Weave.fine).
+  const checkQuads = s1.size * 16;
+  let bestTri: readonly [number, number, number] = [l2.quads[0]!, l2.quads[1]!, l2.quads[2]!];
+  let bestBary: readonly [number, number, number] = [1, 0, 0];
+  let bestMetric = Infinity;
+  let bestFrontZ = -Infinity;
+  let foundInside = false;
+
+  for (let rq = 0; rq < checkQuads; rq++) {
+    const q = 4 * rq;
+    const qa = l2.quads[q]!;
+    const qb = l2.quads[q + 1]!;
+    const qc = l2.quads[q + 2]!;
+    const qd = l2.quads[q + 3]!;
+    for (const tri of [[qa, qb, qc] as const, [qa, qc, qd] as const]) {
+      const [i0, i1, i2] = tri;
+      const z0 = tpl2[3 * i0 + 2]!;
+      const z1 = tpl2[3 * i1 + 2]!;
+      const z2 = tpl2[3 * i2 + 2]!;
+      if ((z0 + z1 + z2) / 3 < zMin) continue;
+      const res = closestBary2D(
+        tx,
+        ty,
+        tpl2[3 * i0]!,
+        tpl2[3 * i0 + 1]!,
+        tpl2[3 * i1]!,
+        tpl2[3 * i1 + 1]!,
+        tpl2[3 * i2]!,
+        tpl2[3 * i2 + 1]!,
+      );
+      const triZ = res.w0 * z0 + res.w1 * z1 + res.w2 * z2;
+      if (res.inside) {
+        if (!foundInside || triZ > bestFrontZ) {
+          foundInside = true;
+          bestFrontZ = triZ;
+          bestMetric = 0;
+          bestTri = tri;
+          bestBary = [res.w0, res.w1, res.w2];
+        }
+      } else if (!foundInside && res.dist2 < bestMetric) {
+        bestMetric = res.dist2;
+        bestTri = tri;
+        bestBary = [res.w0, res.w1, res.w2];
+      }
+    }
+  }
+
+  const [i0, i1, i2] = bestTri;
+  const [w0, w1, w2] = bestBary;
+  const pos: Vec = [
+    w0 * skin2[3 * i0]! + w1 * skin2[3 * i1]! + w2 * skin2[3 * i2]!,
+    w0 * skin2[3 * i0 + 1]! + w1 * skin2[3 * i1 + 1]! + w2 * skin2[3 * i2 + 1]!,
+    w0 * skin2[3 * i0 + 2]! + w1 * skin2[3 * i1 + 2]! + w2 * skin2[3 * i2 + 2]!,
+  ];
+  const tpl: Vec = [
+    w0 * tpl2[3 * i0]! + w1 * tpl2[3 * i1]! + w2 * tpl2[3 * i2]!,
+    w0 * tpl2[3 * i0 + 1]! + w1 * tpl2[3 * i1 + 1]! + w2 * tpl2[3 * i2 + 1]!,
+    w0 * tpl2[3 * i0 + 2]! + w1 * tpl2[3 * i1 + 2]! + w2 * tpl2[3 * i2 + 2]!,
+  ];
+  const muscle = muscle2 ? w0 * muscle2[i0]! + w1 * muscle2[i1]! + w2 * muscle2[i2]! : 0;
+  const N = unit([
+    w0 * norm2[3 * i0]! + w1 * norm2[3 * i1]! + w2 * norm2[3 * i2]!,
+    w0 * norm2[3 * i0 + 1]! + w1 * norm2[3 * i1 + 1]! + w2 * norm2[3 * i2 + 1]!,
+    w0 * norm2[3 * i0 + 2]! + w1 * norm2[3 * i1 + 2]! + w2 * norm2[3 * i2 + 2]!,
+  ]);
+  // Build right-handed (U, V, N) frame aligned with world +x (horizontal) and +y (vertical).
+  const refV: Vec = [0, 1, 0];
+  const projV = dot(refV, N);
+  const V = unit([refV[0] - projV * N[0], refV[1] - projV * N[1], refV[2] - projV * N[2]]);
+  const U = unit(cross(V, N));
+  return { pos, tpl, N, U, V, muscle };
+}
+
+/** Synchronous helper for tests; production builds use `anchorOnSurfaceWork` inside `buildFigure`. */
+export function anchorOnSurface(
+  model: BodyModel,
+  skin: Float32Array,
+  tx: number,
+  ty: number,
+  zMin = 0.08,
+  traits?: Float32Array,
+): SurfaceAnchor {
+  return atOnce(anchorOnSurfaceWork(model, skin, tx, ty, zMin, traits));
+}
+
+/** Shared physiological state coefficients for nipples & areolae (synced with surface.ts & skin.ts). */
+export interface NippleStateMetrics {
+  /** 0 relaxed to 1 erect/hardened (driven by cold, semi, aroused). */
+  erect: number;
+  /** 0 relaxed to 1 thermoregulatory contraction (cold tightens areola & deepens puckering). */
+  cold: number;
+  /** 0 relaxed to 1 arousal vasocongestion flush. */
+  arousal: number;
+  /** Areola dome centre lift in metres (must match surface.ts so papilla roots stay flush). */
+  areolaDomeLift: number;
+  /** Central inversion dimple depth in metres (positive = inward dimple on relaxed inverted nipples). */
+  invertDip: number;
+  /** Contraction factor on areola radius (0.84 cold -> 1.0 relaxed -> 0.94 aroused). */
+  areolaContract: number;
+}
+
+export function nippleStateMetrics(
+  spec: FigureSpec,
+  bust: number,
+  state: FigureState,
+): NippleStateMetrics {
+  const { shape, papillaScale } = spec.intimate.nipples;
+  const cold = state === "cold" ? 1 : 0;
+  const arousal = state === "aroused" ? 1 : state === "semi" ? 0.45 : 0;
+  const erect = state === "cold" ? 0.92 : state === "aroused" ? 1 : state === "semi" ? 0.48 : 0;
+
+  // Puffy nipples have a prominent soft conical areolar cushion when relaxed that flattens & firms on stimulation.
+  const puffyRelax = shape === "puffy" ? 1 - 0.78 * erect : 0;
+  const baseDome = mix(0.00042, 0.00145, bust);
+  const puffyExtra = mix(0.0009, 0.0034, bust) * puffyRelax;
+  const areolaDomeLift = baseDome * (1 - 0.25 * cold) + puffyExtra;
+
+  // Inverted nipples retract into a gentle central dimple when relaxed and evert cleanly on cold/arousal.
+  const invertDip =
+    shape === "inverted" ? mix(0.0014, 0.0026, bust) * (1 - smooth(0.15, 0.72, erect)) : 0;
+
+  // Cold and arousal contract areolar smooth muscle, shrinking areola diameter noticeably.
+  const areolaContract =
+    1 -
+    0.16 * cold -
+    0.07 * arousal -
+    (shape === "puffy" ? 0.08 * erect : 0) +
+    0.03 * (papillaScale - 1) * (1 - erect);
+
+  return {
+    erect,
+    cold,
+    arousal,
+    areolaDomeLift,
+    invertDip,
+    areolaContract: clamp(areolaContract, 0.76, 1.08),
+  };
+}
+
+export interface NippleRig {
+  shown: THREE.Mesh;
+  caster: THREE.Mesh;
+  update(state: FigureState): void;
+}
+
+const SEGS = 44;
+const RINGS = 22;
+
+/**
+ * Builds watertight bilateral high-poly 3D nipple papilla meshes anchored to
+ * precomputed 2x Catmull-Clark breast apexes (`buildFigure` runs `anchorOnSurfaceWork`
+ * within the paced work queue so construction never blocks the main thread).
+ */
+export function createNipples(
+  precomputed: readonly [SurfaceAnchor, SurfaceAnchor],
+  shape: {
+    nipple: readonly [number, number];
+    nippleLeft?: readonly [number, number];
+    nippleRight?: readonly [number, number];
+    areolaRadius: number;
+    bust: number;
+  },
+  spec: FigureSpec,
+  initialState: FigureState,
+  material: THREE.Material,
+): NippleRig {
+  const leftTpl = shape.nippleLeft ?? [shape.nipple[0], shape.nipple[1]];
+  const rightTpl = shape.nippleRight ?? [-shape.nipple[0], shape.nipple[1]];
+  const anchors: readonly {
+    side: 1 | -1;
+    anchor: SurfaceAnchor;
+    tplX: number;
+    tplY: number;
+    rot: number;
+    asym: number;
+  }[] = ([1, -1] as const).map((side, i) => {
+    const next = random(spec.seed ^ (side > 0 ? 0x2c91a4 : 0x8f17b2));
+    const tpl = side > 0 ? leftTpl : rightTpl;
+    return {
+      side,
+      anchor: precomputed[i as 0 | 1],
+      tplX: tpl[0],
+      tplY: tpl[1],
+      rot: next() * Math.PI * 2,
+      asym: 0.96 + 0.08 * next(),
+    };
+  });
+
+  // Per nipple: RINGS * SEGS grid vertices + 1 bottom embedded cap + 1 central apex cap.
+  const perNipple = RINGS * SEGS + 2;
+  const totalVerts = perNipple * 2;
+  const pos = new Float32Array(totalVerts * 3);
+  const rest = new Float32Array(totalVerts * 4);
+  const anat = new Float32Array(totalVerts * 4);
+  const anat2 = new Float32Array(totalVerts * 4);
+  const tangent = new Float32Array(totalVerts * 4);
+  const idx: number[] = [];
+
+  for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+    const base = sideIdx * perNipple;
+    const backCap = base + RINGS * SEGS;
+    const tipCap = backCap + 1;
+    for (let k = 0; k < SEGS; k++) {
+      const kn = (k + 1) % SEGS;
+      const firstK = base + k;
+      const firstKn = base + kn;
+      const lastK = base + (RINGS - 1) * SEGS + k;
+      const lastKn = base + (RINGS - 1) * SEGS + kn;
+      idx.push(backCap, firstKn, firstK);
+      idx.push(lastK, lastKn, tipCap);
+    }
+    for (let r = 0; r < RINGS - 1; r++) {
+      const rowA = base + r * SEGS;
+      const rowB = base + (r + 1) * SEGS;
+      for (let k = 0; k < SEGS; k++) {
+        const kn = (k + 1) % SEGS;
+        idx.push(rowA + k, rowA + kn, rowB + kn, rowA + k, rowB + kn, rowB + k);
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(pos, 3);
+  const restAttr = new THREE.BufferAttribute(rest, 4);
+  const anatAttr = new THREE.BufferAttribute(anat, 4);
+  const anat2Attr = new THREE.BufferAttribute(anat2, 4);
+  const tangentAttr = new THREE.BufferAttribute(tangent, 4);
+  geometry.setAttribute("position", posAttr);
+  geometry.setAttribute("rest", restAttr);
+  geometry.setAttribute("anat", anatAttr);
+  geometry.setAttribute("anat2", anat2Attr);
+  geometry.setAttribute("tangent", tangentAttr);
+  geometry.setIndex(idx);
+
+  const update = (state: FigureState): void => {
+    const metrics = nippleStateMetrics(spec, shape.bust, state);
+    const { shape: nipShape, papillaScale, papillaWidth, areolaScale } = spec.intimate.nipples;
+    const { erect, cold, arousal, areolaDomeLift, invertDip, areolaContract } = metrics;
+    const bust = shape.bust;
+    const isInvertedRest = nipShape === "inverted" && erect < 0.35;
+
+    // Base papilla radius & projection calibrated by sex/bust, phenotype and physiological state.
+    const baseR = mix(0.0034, 0.0058, bust) * papillaWidth;
+    const stateR =
+      baseR *
+      (1 - 0.14 * cold + 0.1 * arousal) *
+      (nipShape === "puffy" ? mix(1.22, 0.96, erect) : nipShape === "flat" ? 0.92 : 1);
+
+    const restH =
+      mix(0.0017, 0.0038, bust) *
+      papillaScale *
+      (nipShape === "prominent"
+        ? 1.48
+        : nipShape === "flat"
+          ? 0.42
+          : nipShape === "puffy"
+            ? 0.68
+            : nipShape === "inverted"
+              ? 0.32
+              : 1);
+    const erectH =
+      mix(0.0036, 0.0086, bust) *
+      papillaScale *
+      (nipShape === "prominent"
+        ? 1.38
+        : nipShape === "flat"
+          ? 0.78
+          : nipShape === "inverted"
+            ? 0.85
+            : 1);
+    const height = mix(restH, erectH, erect);
+
+    // Subtle basal constriction (neck pinch) when erect/cold/prominent.
+    const neckPinch = clamp(
+      0.16 * erect + 0.08 * cold + (nipShape === "prominent" ? 0.08 : 0),
+      0,
+      0.28,
+    );
+    // Slight soft bulbous flare on aroused/erect female papilla tips.
+    const tipFlare = clamp(0.09 * arousal + 0.06 * erect * bust, 0, 0.16);
+    const effAreolaR = Math.max(0.009, shape.areolaRadius * areolaScale * areolaContract);
+
+    const bSpec = spec.intimate.breasts;
+    anchors.forEach(({ side, anchor, tplX, tplY, rot, asym }, sideIdx) => {
+      const base = sideIdx * perNipple;
+      const { pos: p0, N, U, V } = anchor;
+      // Anchor flush onto the underlying GPU-embossed chest surface (muscle relief + areola dome).
+      const muscleLift = chestMuscleOffset(anchor.tpl, 1 - spec.male, anchor.muscle);
+      const surfaceOffset = muscleLift + areolaDomeLift - invertDip;
+      const cx = p0[0] + N[0] * surfaceOffset;
+      const cy = p0[1] + N[1] * surfaceOffset;
+      const cz = p0[2] + N[2] * surfaceOffset;
+
+      const radScale = stateR * asym;
+      const hScale = height * asym;
+      // Shape-aware organic papilla orientation (east-west angles slightly outward, relaxed/bell slightly downward).
+      const tiltU = side * (0.04 + (0.04 + 0.14 * bSpec.splay) * bust) * (1 - 0.55 * erect);
+      const tiltV =
+        (-0.02 - 0.14 * bSpec.ptosis + 0.06 * (bSpec.upperFullness - 1)) *
+        bust *
+        (1 - 0.65 * erect);
+
+      const writeVert = (
+        vi: number,
+        px: number,
+        py: number,
+        pz: number,
+        uAr: number,
+        vAr: number,
+        papF: number,
+        open: number,
+        arFlush: number,
+        crinkle: number,
+      ) => {
+        pos[3 * vi] = px;
+        pos[3 * vi + 1] = py;
+        pos[3 * vi + 2] = pz;
+        // Approximate canonical template coordinate for continuous triplanar tint/micro sampling.
+        const dx = px - cx;
+        const dy = py - cy;
+        const dz = pz - cz;
+        rest[4 * vi] = tplX + dot([dx, dy, dz], U);
+        rest[4 * vi + 1] = tplY + dot([dx, dy, dz], V);
+        rest[4 * vi + 2] = 0.145 + dot([dx, dy, dz], N);
+        rest[4 * vi + 3] = 0;
+        anat[4 * vi] = uAr;
+        anat[4 * vi + 1] = vAr;
+        anat[4 * vi + 2] = papF;
+        anat[4 * vi + 3] = open;
+        anat2[4 * vi] = arFlush;
+        anat2[4 * vi + 1] = crinkle;
+        anat2[4 * vi + 2] = bust;
+        anat2[4 * vi + 3] = erect;
+      };
+
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+
+      for (let r = 0; r < RINGS; r++) {
+        const s = r / (RINGS - 1); // 0 = embedded collar skirt -> 0.14 = sulcus -> 0.68 = wall -> 1 = crown edge
+        // Radial & axial profile of the papilla:
+        let radN: number;
+        let zLocal: number;
+        let papF: number;
+        let open: number;
+
+        if (isInvertedRest) {
+          // Inverted resting papilla: soft folded collar rim curving inward into a gentle central dimple
+          // while remaining strictly in front of the embedded back cap (-4.2 mm).
+          const rim = smooth(0, 0.35, s);
+          const dive = smooth(0.42, 0.96, s);
+          radN = mix(1.38, 0.14, s ** 0.92);
+          zLocal =
+            mix(-0.0013, 0.00055 * (1 + 0.6 * bust), rim * (1 - dive * 0.72)) - 0.00135 * dive;
+          papF = smooth(0.18, 0.6, s);
+          open = mix(0.68, 0.28, dive) * mix(0.55, 1, smooth(0, 0.25, s));
+        } else if (s < 0.18) {
+          // Embedded transition collar tucked cleanly 1.2 mm under the breast skin into the papilla base sulcus.
+          const t = s / 0.18;
+          radN = mix(1.28, 1.0 - neckPinch * 0.65, smooth(0, 1, t));
+          zLocal = mix(-0.0013, 0.00025, t ** 0.85);
+          papF = smooth(0.25, 1.0, t) * 0.55;
+          open = mix(0.45, 0.72, t);
+        } else if (s < 0.72) {
+          // Papilla cylindrical/conical stalk wall with optional neck pinch & soft tip flare.
+          const t = (s - 0.18) / 0.54;
+          const pinch = Math.exp(-(((t - 0.14) / 0.22) ** 2)) * neckPinch;
+          const flare = Math.exp(-(((t - 0.84) / 0.28) ** 2)) * tipFlare;
+          const taper = mix(1.0, nipShape === "puffy" ? 0.74 : 0.88, t);
+          radN = taper - pinch + flare;
+          zLocal = 0.00025 + hScale * (0.76 * t);
+          papF = mix(0.55, 1.0, smooth(0, 0.28, t));
+          open = mix(0.64, 0.98, smooth(0, 0.45, t));
+        } else {
+          // Rounded organic lobular crown dome closing cleanly to the apex.
+          const t = (s - 0.72) / 0.28;
+          const wallTopR = (nipShape === "puffy" ? 0.74 : 0.88) + tipFlare * 0.75;
+          const domeAngle = t * (Math.PI * 0.47);
+          radN = wallTopR * Math.cos(domeAngle);
+          zLocal = 0.00025 + hScale * (0.76 + 0.24 * Math.sin(domeAngle));
+          papF = 1.0;
+          open = 0.98;
+        }
+
+        const radius = radScale * radN;
+        for (let k = 0; k < SEGS; k++) {
+          const phi = (2 * Math.PI * k) / SEGS;
+          const cp = Math.cos(phi);
+          const sp = Math.sin(phi);
+
+          // Subtle organic lobular contour & micro-asymmetry so the papilla is never a lathe-turned peg.
+          const lobule =
+            1 +
+            (0.045 * Math.cos(phi * 3 + rot) +
+              0.03 * Math.sin(phi * 5 - rot * 1.3) +
+              0.018 * Math.cos(phi * 7 + rot * 0.7)) *
+              smooth(0.18, 0.75, s);
+          const localR = radius * lobule;
+          const tipLobuleZ =
+            smooth(0.7, 0.98, s) *
+            (0.00022 * Math.sin(phi * 4 + rot) + 0.00014 * Math.cos(phi * 6 - rot)) *
+            (isInvertedRest ? 0.35 : 0.7 + 0.5 * erect);
+
+          const offU = localR * cp + tiltU * Math.max(0, zLocal);
+          const offV = localR * sp + tiltV * Math.max(0, zLocal);
+          const offN = zLocal + tipLobuleZ;
+
+          const px = cx + offU * U[0] + offV * V[0] + offN * N[0];
+          const py = cy + offU * U[1] + offV * V[1] + offN * N[1];
+          const pz = cz + offU * U[2] + offV * V[2] + offN * N[2];
+
+          // Map papilla position onto central zone of areola.avif, bounding endpoint radii before
+          // interpolation so consecutive rings stay strictly monotone with nonzero UV triangle area.
+          const outerUvR = isInvertedRest
+            ? 0.2
+            : clamp(0.24 * (radScale / Math.max(0.0032, effAreolaR * 0.24)), 0.1, 0.28);
+          const innerUvR = isInvertedRest ? 0.02 : 0.015;
+          const uvR = mix(outerUvR, innerUvR, s);
+          const ru = uvR * (cp * cosR - sp * sinR);
+          const rv = uvR * (cp * sinR + sp * cosR);
+
+          writeVert(
+            base + r * SEGS + k,
+            px,
+            py,
+            pz,
+            0.5 + ru * side,
+            0.5 + rv,
+            papF,
+            open,
+            arousal,
+            clamp(cold + 0.45 * erect, 0, 1),
+          );
+        }
+      }
+
+      // Embedded back cap deep inside breast tissue (>2 mm behind the deepest inverted profile).
+      const backCap = base + RINGS * SEGS;
+      writeVert(
+        backCap,
+        cx - 0.0042 * N[0],
+        cy - 0.0042 * N[1],
+        cz - 0.0042 * N[2],
+        0.5,
+        0.5,
+        0,
+        0.35,
+        arousal,
+        0,
+      );
+
+      // Distal central apex cap (or recessed dimple center when inverted at rest).
+      const tipCap = backCap + 1;
+      const tipZ = isInvertedRest ? -0.00175 : 0.00025 + hScale;
+      const tipU = tiltU * Math.max(0, tipZ);
+      const tipV = tiltV * Math.max(0, tipZ);
+      writeVert(
+        tipCap,
+        cx + tipU * U[0] + tipV * V[0] + tipZ * N[0],
+        cy + tipU * U[1] + tipV * V[1] + tipZ * N[1],
+        cz + tipU * U[2] + tipV * V[2] + tipZ * N[2],
+        0.5,
+        0.5,
+        1,
+        isInvertedRest ? 0.22 : 0.96,
+        arousal,
+        clamp(cold + 0.45 * erect, 0, 1),
+      );
+    });
+
+    posAttr.needsUpdate = true;
+    restAttr.needsUpdate = true;
+    anatAttr.needsUpdate = true;
+    anat2Attr.needsUpdate = true;
+    geometry.computeVertexNormals();
+    const normArr = geometry.getAttribute("normal").array as Float32Array;
+    computeMeshTangents(pos, anat, 4, 0, normArr, idx, tangent);
+    tangentAttr.needsUpdate = true;
+  };
+
+  update(initialState);
+
+  const shown = new THREE.Mesh(geometry, material);
+  shown.receiveShadow = true;
+  shown.frustumCulled = false;
+
+  const dark = new THREE.MeshBasicNodeMaterial();
+  const caster = new THREE.Mesh(geometry, dark);
+  caster.castShadow = true;
+  caster.frustumCulled = false;
+
+  return { shown, caster, update };
+}

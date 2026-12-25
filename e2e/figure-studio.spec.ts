@@ -82,7 +82,37 @@ async function torsoSample(page: Page): Promise<{ luminance: number; coverage: n
   }, picture.toString("base64"));
 }
 
+/** Horizontal foreground span (in pixels) inside the pelvic silhouette band in Side view. */
+async function pelvicSpanPx(page: Page): Promise<number> {
+  const picture = await plate(page).screenshot();
+  return page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const { width, height } = bitmap;
+    const context = new OffscreenCanvas(width, height).getContext("2d");
+    if (context === null) throw new Error("Missing 2D canvas context");
+    context.drawImage(bitmap, 0, 0);
+    const { data } = context.getImageData(0, 0, width, height);
+    const corner = 4 * (width * 40 + width - 40);
+    const y0 = Math.floor(height * 0.36);
+    const y1 = Math.floor(height * 0.58);
+    let minX = width;
+    let maxX = -1;
+    for (let y = y0; y < y1; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = 4 * (y * width + x);
+        const away = [0, 1, 2].map((k) => Math.abs((data[i + k] ?? 0) - (data[corner + k] ?? 0)));
+        if (Math.max(...away) <= 24) continue;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+    return maxX >= minX ? maxX - minX : 0;
+  }, picture.toString("base64"));
+}
+
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
+  test.setTimeout(60_000);
   await patchSettings(request, { castModel: "mock-cast" });
   const id = await createCharacterViaApi(request, uniqueName("Harbour"), {
     description: "Two people who keep a harbour light.",
@@ -110,12 +140,39 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
     })
     .toBe(true);
 
+  // Verify State toggle visibly updates live WebGPU pelvic geometry and restores on Relaxed.
+  await page.getByRole("button", { name: SHEET_MAN }).click();
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready");
+  await page.getByRole("button", { name: "Side", exact: true }).click();
+  const bare = page.getByRole("button", { name: "Bare", exact: true });
+  const clothed = page.getByRole("button", { name: "Clothed", exact: true });
+  const relaxed = page.getByRole("button", { name: "Relaxed", exact: true });
+  const aroused = page.getByRole("button", { name: "Aroused", exact: true });
+  await expect(bare).toHaveAttribute("aria-pressed", "true");
+  await expect(relaxed).toHaveAttribute("aria-pressed", "true");
+  // Wait for Side camera glide to settle before sampling the Relaxed silhouette span.
+  let prevSpan = -1;
+  let relaxedSpan = 0;
+  await expect
+    .poll(async () => {
+      const span = await pelvicSpanPx(page);
+      const settled = span > 25 && Math.abs(span - prevSpan) <= 1;
+      prevSpan = span;
+      if (settled) relaxedSpan = span;
+      return settled;
+    })
+    .toBe(true);
+  await aroused.click();
+  await expect(aroused).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => pelvicSpanPx(page)).toBeGreaterThan(relaxedSpan + 8);
+  await relaxed.click();
+  await expect(relaxed).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => Math.abs((await pelvicSpanPx(page)) - relaxedSpan)).toBeLessThan(4);
+
   await page.getByRole("button", { name: SHEET_WOMAN }).click();
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
   // Figures stand bare by default; toggling Clothed darkens the torso/hip band on the canvas and Bare restores it.
-  const bare = page.getByRole("button", { name: "Bare", exact: true });
-  const clothed = page.getByRole("button", { name: "Clothed", exact: true });
-  await expect(bare).toHaveAttribute("aria-pressed", "true");
+
   await page.getByRole("button", { name: "Front", exact: true }).click();
   await expect
     .poll(async () => {
@@ -126,6 +183,7 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   const { luminance: bareLuma } = await torsoSample(page);
   await clothed.click();
   await expect(clothed).toHaveAttribute("aria-pressed", "true");
+  await expect(relaxed).toBeHidden();
   await expect
     .poll(async () => {
       const sample = await torsoSample(page);
@@ -134,6 +192,7 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
     .toBe(true);
   await bare.click();
   await expect(bare).toHaveAttribute("aria-pressed", "true");
+  await expect(relaxed).toBeVisible();
   await expect
     .poll(async () => {
       const sample = await torsoSample(page);
