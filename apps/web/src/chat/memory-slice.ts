@@ -468,11 +468,15 @@ export function createMemorySlice(
     rememberNow: async () => {
       // All there is now, a single turn included: a backlog goes part by part, and turns sent
       // meanwhile stay out.
-      const { to } = spanToRemember(get(), deps?.settings().keepTurns ?? 0);
-      const last = get().messages[to - 1]?.id;
-      // Later turns may be deleted between two parts: the message says where it ends, and
-      // without that message there is no more to it.
-      const until = () => get().messages.findIndex((message) => message.id === last) + 1;
+      const { from, to } = spanToRemember(get(), deps?.settings().keepTurns ?? 0);
+      const chosen = new Set(
+        get()
+          .messages.slice(from, to)
+          .map((message) => message.id),
+      );
+      // Turns may be deleted between two parts: the last one left of those it was asked for
+      // says where it ends.
+      const until = () => get().messages.findLastIndex(({ id }) => chosen.has(id)) + 1;
       let run = await rememberSpan(true, undefined, 1, null, until());
       while (run.status === "written" && rememberedEnd(get().memory) < until())
         run = await rememberSpan(true, undefined, 1, null, until());

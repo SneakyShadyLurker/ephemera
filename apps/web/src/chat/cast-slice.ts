@@ -23,6 +23,7 @@ import {
   clampCastCorrection,
   emptyCastState,
   fillCastEntries,
+  type MemoryText,
   memoryCastContext,
   memoryCastEntries,
   memoryIsOn,
@@ -30,6 +31,7 @@ import {
   type ReasoningEffort,
   resolveCastEntry,
   type Settings,
+  sameMemoryText,
   withKnownIdentities,
   withSheet,
 } from "@ephemera/core";
@@ -177,12 +179,13 @@ export interface CastSliceState {
   /** A memory query changed or became unavailable. Old seed-only identities are replaced. */
   receiveCastMemory: (characterId: string, memory: CharacterMemory | undefined) => void;
   /**
-   * A memory is being forgotten with its notebook edits, which leaves the cast
-   * list at `lines`: however that reaches the chat, by the answer, a reload
-   * before it or one after it was lost, it is that undo, not the owner
-   * forgetting what the chat found out.
+   * The memory `episodeId` is being forgotten with its notebook edits, which
+   * leaves the notebook saying `before`. However that reaches the chat, by the
+   * answer, a reload before it or one after it was lost, the memory gone and
+   * those words back are that undo, not the owner forgetting what the chat
+   * found out; the memory gone and any other words there are no undo at all.
    */
-  expectCastUndo: (characterId: string, lines: readonly string[]) => void;
+  expectCastUndo: (characterId: string, episodeId: string, before: MemoryText) => void;
 }
 
 export interface CastDeps {
@@ -783,8 +786,8 @@ export function createCastSlice(
   /** The sheet request this chat made, and for which epoch and character. */
   let sheetFor: { epoch: number; characterId: string; controller: AbortController } | undefined;
   let sheetLoading: Promise<void> | undefined;
-  /** The cast list a Forget on its way leaves (`expectCastUndo`). */
-  let undoing: { characterId: string; lines: string } | undefined;
+  /** A Forget on its way (`expectCastUndo`), until the memory it deletes is gone. */
+  let undoing: { characterId: string; episodeId: string; before: MemoryText } | undefined;
   let memoryFor: { epoch: number; characterId: string; token: object; loaded: boolean } | undefined;
   let memoryLoading: Promise<void> | undefined;
   let releaseMemory: (() => void) | undefined;
@@ -887,6 +890,14 @@ export function createCastSlice(
   const receiveMemory = (characterId: string, memory: CharacterMemory | undefined) => {
     if (paused() || host.chosen().characterId !== characterId) return;
     const revision = memory?.state?.revision ?? -1;
+    const expected = undoing?.characterId === characterId ? undoing : undefined;
+    const gone =
+      expected !== undefined &&
+      memory !== undefined &&
+      !memory.episodes.some(({ id }) => id === expected.episodeId);
+    const undone = gone && memory.state !== null && sameMemoryText(memory.state, expected.before);
+    // Decided once: what changes after it is the owner's or a memory's again.
+    if (gone) undoing = undefined;
     const on = memory !== undefined && memoryIsOn(memory.state);
     const prior = get().cast.memory;
     const player = playerNow();
@@ -911,11 +922,6 @@ export function createCastSlice(
       if (prior.revision !== revision) patchCast({ memory: { ...prior, revision } });
       return;
     }
-    const undone =
-      undoing?.characterId === characterId &&
-      undoing.lines === JSON.stringify(memory?.state?.notebook.cast ?? []);
-    // It is expected once: the next change of the list is the owner's or a memory's again.
-    undoing = undefined;
     // Turned off, the notebook forgets nothing: it only stays out of this chat.
     const forgotten =
       on && !undone && prior?.characterId === characterId
@@ -1579,8 +1585,8 @@ export function createCastSlice(
       host.changed();
     },
     receiveCastMemory: receiveMemory,
-    expectCastUndo: (characterId, lines) => {
-      undoing = { characterId, lines: JSON.stringify(lines) };
+    expectCastUndo: (characterId, episodeId, before) => {
+      undoing = { characterId, episodeId, before };
     },
 
     correctCast: (entryId, patch) => {

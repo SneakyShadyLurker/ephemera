@@ -12,7 +12,7 @@ import { isRecord } from "../json.ts";
 import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { revisionSchema, storedFields, withRevision } from "../revision.ts";
 import { callAccountingSchema } from "../usage.ts";
-import { clampMemoryCastLine, readMemoryCastLine, unlistedCast } from "./cast.ts";
+import { besideOwnCast, clampMemoryCastLine, readMemoryCastLine } from "./cast.ts";
 import { clampKeys, clampLines, clampText } from "./clamp.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import { chatMemoryStateSchema, RECAP_IDS } from "./state.ts";
@@ -173,12 +173,16 @@ export function sameMemoryText(a: MemoryText, b: MemoryText): boolean {
   return said(a) === said(b);
 }
 
-/** A list's edits, made to the lines `shown`, numbered as those lines stand `now`; one whose line is gone or in other words falls away. */
+/**
+ * A list's edits, made to the lines `shown`, numbered as those lines stand
+ * `now`; one whose line is gone or in other words falls away. `own` are the
+ * lines of `now` that were not shown: the owner's since.
+ */
 function renumbered(
   { change, drop, add }: ListEdits,
   shown: readonly string[],
   now: readonly string[],
-): ListEdits {
+): { edits: ListEdits; own: string[] } {
   /** Where each text stands now, first to last, so repeated lines pair up in order. */
   const places = Map.groupBy(now.keys(), (at) => now[at] ?? "");
   const placeOf = shown.map((text) => places.get(text)?.shift());
@@ -186,10 +190,14 @@ function renumbered(
     const at = placeOf[line - 1];
     return at === undefined ? [] : [at + 1];
   };
+  const paired = new Set(placeOf);
   return {
-    change: change.flatMap(({ line, text }) => lineNow(line).map((at) => ({ line: at, text }))),
-    drop: drop.flatMap(lineNow),
-    add,
+    edits: {
+      change: change.flatMap(({ line, text }) => lineNow(line).map((at) => ({ line: at, text }))),
+      drop: drop.flatMap(lineNow),
+      add,
+    },
+    own: now.filter((_, at) => !paired.has(at)),
   };
 }
 
@@ -217,10 +225,10 @@ export function rebasedAnswer(
         now.notebook.situation === shown.notebook.situation
           ? edits.situation
           : now.notebook.situation,
-      relationships: lines("relationships"),
-      facts: lines("facts"),
-      threads: lines("threads"),
-      cast: { ...cast, add: unlistedCast(cast.add, now.notebook.cast) },
+      relationships: lines("relationships").edits,
+      facts: lines("facts").edits,
+      threads: lines("threads").edits,
+      cast: besideOwnCast(cast.edits, cast.own),
     },
     opening: now.opening === shown.opening ? answer.opening : now.opening,
   };

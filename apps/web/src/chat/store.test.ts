@@ -3562,7 +3562,7 @@ describe("memory", () => {
     expect(chat.store.getState().memory).toMatchObject({ status: "remembering", boundary: 4 });
   });
 
-  it("Remember now takes a span below the size, but never fewer than two turns", async () => {
+  it("Remember now takes a span below the size, without the newest turns kept out", async () => {
     const chat = memoryChat();
     await chat.exchange(turn("a"), turn("b"));
     await chat.store.getState().rememberNow();
@@ -4908,15 +4908,31 @@ describe("memory", () => {
     expect(refused.chat.calls[2]?.request.turns.map((sent) => sent.content)).toEqual([turn("e")]);
   });
 
-  it("Remember now stops where a turn it was to end on was deleted meanwhile", async () => {
+  it("Remember now ends on the last turn left of those it was asked for", async () => {
     const { chat, now } = await manualBacklog();
     const ninth = chat.store.getState().messages[8];
     chat.store.getState().remove(ninth?.id ?? "");
     await chat.exchange("Meanwhile.", "Yes.");
     chat.calls[0]?.answer(answered(E1, []));
     await now;
+    // The one turn after the first part is gone: nothing of the run is left.
     expect(chat.calls).toHaveLength(1);
     expect(chat.store.getState().memory.held).toMatchObject([{ id: E1, from: 0, to: 8 }]);
+
+    const longer = memoryChat({ keepTurns: 1 });
+    longer.memory.enabled = false;
+    for (const letter of ["a", "b", "c", "d", "e", "f", "g"])
+      await longer.exchange(turn(letter), turn(letter));
+    longer.memory.enabled = true;
+    // Thirteen turns: eight, and of the five others the last is deleted meanwhile.
+    void longer.store.getState().rememberNow();
+    longer.store.getState().remove(longer.store.getState().messages[12]?.id ?? "");
+    await longer.exchange("Meanwhile.", "Yes.");
+    longer.calls[0]?.answer(answered(E1, []));
+    await tick();
+    expect(longer.calls[1]?.request.turns.map((sent) => sent.content)).toEqual(
+      ["e", "e", "f", "f"].map(turn),
+    );
   });
 
   it("waits for some more turns after a refused call, however large the backlog", async () => {

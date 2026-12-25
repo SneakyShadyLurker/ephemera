@@ -14,6 +14,7 @@ import {
   emptyNotebook,
   episodePatchRequestSchema,
   type MemoryAnswer,
+  type MemoryText,
   memoryAnswerSchema,
   memoryIsOn,
   memoryOutputSchema,
@@ -963,6 +964,35 @@ describe("applying an answer's edits", () => {
     const rewritten = applyMemoryAnswer(mine.notebook, rebasedAnswer(edits, shown, mine));
     expect(rewritten.notebook.situation).toBe("Mine too.");
     expect(rewritten.opening).toBe("The new opening.");
+  });
+
+  it("leaves people the owner put on the cast meanwhile to them, and tells namesakes apart", () => {
+    const line = (name: string, hair: string) => JSON.stringify({ name, gender: "female", hair });
+    const castEdits = (change: { line: number; text: string }[], add: string[]) => ({
+      ...answer,
+      notebook: { ...answer.notebook, cast: { change, drop: [], add } },
+    });
+    const withCast = (...cast: string[]) => ({ ...shown, notebook: { ...notebook, cast } });
+    const written = (edits: MemoryAnswer, before: MemoryText, now: MemoryText) =>
+      applyMemoryAnswer(now.notebook, rebasedAnswer(edits, before, now)).notebook.cast;
+
+    // The model gives Ruth her full name; the owner wrote a line of that name themselves.
+    const ruth = withCast(line("Ruth", "fair"));
+    const owned = withCast(line("Ruth", "fair"), line("Ruth Amsel", "grey"));
+    const fuller = castEdits([{ line: 1, text: line("Ruth Amsel", "black") }], []);
+    expect(written(fuller, ruth, owned)).toEqual(owned.notebook.cast);
+    expect(written(fuller, ruth, ruth)).toEqual([line("Ruth Amsel", "black")]);
+
+    // One Maren takes a surname and another one joins: both stay, with no owner's edit about.
+    const maren = withCast(line("Maren", "red"));
+    const two = castEdits(
+      [{ line: 1, text: line("Maren Holt", "red") }],
+      [line("Maren Voss", "dark")],
+    );
+    expect(written(two, maren, maren)).toEqual([
+      line("Maren Holt", "red"),
+      line("Maren Voss", "dark"),
+    ]);
   });
 
   it("pairs repeated lines in their order", () => {

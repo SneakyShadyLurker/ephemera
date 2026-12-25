@@ -317,7 +317,7 @@ export const chatStore = createChatStore(
         const { characterId } = currentSettings();
         // The turns are still the chat's: what it found out is not forgotten with them.
         if (characterId !== null && undo !== undefined)
-          chatStore.getState().expectCastUndo(characterId, undo.before.notebook.cast);
+          chatStore.getState().expectCastUndo(characterId, id, undo.before);
         const forgotten = await forgetEpisode(id, undo);
         if (forgotten !== null && characterId !== null)
           void dropEpisode(queryClient, characterId, id, forgotten.state);

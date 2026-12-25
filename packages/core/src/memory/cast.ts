@@ -193,13 +193,20 @@ function whoIs(names: readonly (string | null)[], name: string): number {
   return near.length === 1 ? (near[0] ?? -1) : -1;
 }
 
-/** Of the new lines `add`, those of people no line of `lines` names. */
-export function unlistedCast(add: readonly string[], lines: readonly string[]): string[] {
-  const names = lines.map((line) => readMemoryCastLine(line)?.name ?? null);
-  return add.filter((line) => {
-    const person = readMemoryCastLine(line);
-    return person === null || whoIs(names, person.name) === -1;
-  });
+/**
+ * Settled cast edits (`settledCastEdits`) beside the lines the owner wrote
+ * themselves during the call (`own`): who those name is theirs, so no edit
+ * adds them again and none takes their name for another line.
+ */
+export function besideOwnCast({ change, drop, add }: CastEdits, own: readonly string[]): CastEdits {
+  const names = own.map((line) => readMemoryCastLine(line)?.name ?? null);
+  const keys = new Set(names.flatMap((name) => (name === null ? [] : [castKey(name)])));
+  const named = (line: string) => readMemoryCastLine(line)?.name ?? "";
+  return {
+    change: change.filter(({ text }) => !keys.has(castKey(named(text)))),
+    drop,
+    add: add.filter((line) => whoIs(names, named(line)) === -1),
+  };
 }
 
 /**
