@@ -639,6 +639,98 @@ test("a turn about a selfie offers to develop it, and the picture follows the tu
   await expect(photoOffer(page)).toHaveCount(0);
 });
 
+/** What the story still has below its view; on a zoomed page the rounded heights leave a little. */
+const storyBelow = (page: Page) =>
+  page
+    .getByRole("log")
+    .locator(":scope > div")
+    .first()
+    .evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
+
+const latestButton = (page: Page) => page.getByRole("button", { name: "Latest", exact: true });
+
+/** The story rests at its end: nothing below, Latest away. */
+async function expectAtEnd(page: Page) {
+  await expect.poll(() => storyBelow(page)).toBeLessThan(2);
+  await expect(latestButton(page)).toBeHidden();
+}
+
+for (const { width, zoom } of [
+  { width: 390, zoom: 1 },
+  { width: 1440, zoom: 1 },
+  { width: 1440, zoom: 1.25 },
+]) {
+  test.describe(`on a page ${width} wide at zoom ${zoom}`, () => {
+    // The page's own zoom rounds its heights as the browser's does; the ratio says it is zoomed.
+    test.use({ viewport: { width, height: 700 }, deviceScaleFactor: zoom });
+    test("scrolled up and back down by hand, the story follows the selfies developed after it", async ({
+      comfy,
+      page,
+      request,
+    }) => {
+      test.setTimeout(90_000);
+      await comfy({ mode: "plain" });
+      const name = await sceneChat(page, request, `Send me a selfie ${mark(keptBase(), "steer")}`);
+      await page.evaluate((zoom) => {
+        document.documentElement.style.zoom = String(zoom);
+      }, zoom);
+      for (const count of [1, 2, 3]) {
+        if (count > 1) {
+          await send(page, `Another selfie ${crypto.randomUUID()}`);
+          await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+        }
+        await expect(photoOffer(page)).toBeEnabled();
+        await expectAtEnd(page);
+        await page.getByRole("log").hover();
+        await page.mouse.wheel(0, -240);
+        await expect.poll(() => storyBelow(page)).toBeGreaterThan(80);
+        await expect(latestButton(page)).toBeVisible();
+        // Down again, resting a few pixels short of the end, as a hand does.
+        await expect
+          .poll(async () => {
+            const before = await storyBelow(page);
+            await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+            return (await storyBelow(page)) - before;
+          })
+          .toBe(0);
+        await page.mouse.wheel(0, ((await storyBelow(page)) - 20) * zoom);
+        await expectAtEnd(page);
+        await photoOffer(page).evaluate((button: HTMLButtonElement) => button.click());
+        await expect(sceneItems(page)).toHaveCount(count);
+        await expect(sceneItems(page).last()).toHaveAttribute("data-status", "complete", {
+          timeout: ART_TIMEOUT,
+        });
+        await expect(
+          page.getByRole("img", { name: `Photo of ${name}`, exact: true }).last(),
+        ).toBeInViewport({ ratio: 0.99 });
+        await expectAtEnd(page);
+      }
+    });
+  });
+}
+
+test("a selfie developed from a little way up is followed as it lands", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 700 });
+  await comfy({ mode: "plain" });
+  const name = await sceneChat(page, request, `Send me a selfie ${mark(keptBase(), "steer")}`);
+  await expect(photoOffer(page)).toBeEnabled();
+  await expectAtEnd(page);
+  await page.getByRole("log").hover();
+  await page.mouse.wheel(0, -30);
+  await expect(latestButton(page)).toBeVisible();
+  await photoOffer(page).evaluate((button: HTMLButtonElement) => button.click());
+  await expect(page.getByRole("img", { name: `Photo of ${name}`, exact: true })).toBeInViewport({
+    ratio: 0.99,
+    timeout: ART_TIMEOUT,
+  });
+  await expectAtEnd(page);
+});
+
 test("developed from the keyboard, focus goes on to the picture and stays there as it ends", async ({
   comfy,
   page,

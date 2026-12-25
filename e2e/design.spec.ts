@@ -53,6 +53,7 @@ import { canary } from "./support/env.ts";
 import { illustrationFile } from "./support/illustration.ts";
 import { expect, test, unsafe } from "./support/test.ts";
 import { MOCK_SLOW_REPEATS } from "./support/upstream.ts";
+import { letPass } from "./support/waits.ts";
 
 /** Ordinary resting settlement, without revealing a target or writing scroll state. */
 async function settleReading(page: Page) {
@@ -1645,6 +1646,365 @@ for (const { escapePath, width } of [
     await expectFollowedReply(page);
   });
 }
+
+for (const by of ["wheel", "finger"] as const)
+  test(`a reader back at the end by ${by} while the story still grows follows it again`, async ({
+    page,
+    context,
+  }) => {
+    await openChat(page, "mock-long");
+    await send(page, canary("in"));
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+    const thread = scroller(page);
+    const gap = () =>
+      thread.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+    await expect.poll(gap).toBeLessThan(1);
+    await thread.hover();
+    await page.mouse.wheel(0, -400);
+    await expect.poll(gap).toBe(400);
+    // The story grows a little every frame, as it does under a streaming reply, until told to stop.
+    const growth = await thread.evaluateHandle((node) => {
+      const last = node.querySelector<HTMLElement>("[data-message]:last-of-type");
+      if (!last) throw new Error("Missing turn");
+      let grown = 0;
+      let frame = 0;
+      const grow = () => {
+        grown += 1;
+        last.style.paddingBottom = `${grown}px`;
+        frame = requestAnimationFrame(grow);
+      };
+      frame = requestAnimationFrame(grow);
+      return { grown: () => grown, stop: () => cancelAnimationFrame(frame) };
+    });
+    const grown = () => growth.evaluate((value) => value.grown());
+    try {
+      if (by === "wheel") await page.mouse.wheel(0, 2_000);
+      else {
+        const client = await context.newCDPSession(page);
+        await client.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+        const bounds = await thread.boundingBox();
+        const x = (bounds?.x ?? 0) + 30;
+        const y = (bounds?.y ?? 0) + (bounds?.height ?? 0) - 20;
+        const touch = (type: "touchStart" | "touchMove" | "touchEnd", up = 0) =>
+          client.send("Input.dispatchTouchEvent", {
+            type,
+            touchPoints: type === "touchEnd" ? [] : [{ x, y: y - up }],
+          });
+        await touch("touchStart");
+        for (const up of [40, 160, 280, 400, 480, 520]) await touch("touchMove", up);
+        await expect.poll(gap).toBeLessThan(60);
+        // The finger rests on the end while more arrives: nothing moves under it until it lifts.
+        const top = () => thread.evaluate((node) => node.scrollTop);
+        let held = Number.NaN;
+        await expect
+          .poll(async () => {
+            const before = held;
+            held = await top();
+            return held === before;
+          })
+          .toBe(true);
+        const from = await grown();
+        await expect.poll(grown, { intervals: [50] }).toBeGreaterThan(from + 20);
+        expect(await top()).toBe(held);
+        await touch("touchEnd");
+        await client.detach();
+      }
+      await expect.poll(gap).toBeLessThan(4);
+      // Still there after much more has arrived than the near-end margin would forgive.
+      const from = await grown();
+      await expect.poll(grown, { intervals: [50] }).toBeGreaterThan(from + 100);
+      expect(await gap()).toBeLessThan(4);
+    } finally {
+      await growth.evaluate((value) => value.stop());
+      await growth.dispose();
+    }
+    await expect.poll(gap).toBeLessThan(1);
+    await expect(page.getByRole("button", { name: "Latest", exact: true })).toBeHidden();
+  });
+
+/** A finished long reply, its story at the end. */
+async function longStory(page: Page) {
+  await openChat(page, "mock-long");
+  await send(page, canary("in"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+  const thread = scroller(page);
+  const gap = () =>
+    thread.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await expect.poll(gap).toBeLessThan(2);
+  return { thread, gap, latest: page.getByRole("button", { name: "Latest", exact: true }) };
+}
+
+test("a line that arrives with the reader's small step down does not hide their return", async ({
+  page,
+}) => {
+  const { thread, gap, latest } = await longStory(page);
+  await thread.hover();
+  await page.mouse.wheel(0, -40);
+  await expect.poll(gap).toBe(40);
+  await expect(latest).toBeVisible();
+  // Each part of the step finds a little more arrived below than it took away.
+  await thread.evaluate((node) => {
+    const last = node.querySelector<HTMLElement>("[data-message]:last-of-type");
+    const from = node.scrollTop;
+    const grow = () => {
+      const moved = node.scrollTop - from;
+      if (moved > 20) window.removeEventListener("scroll", grow, true);
+      else if (last) last.style.paddingBottom = `${moved + 1}px`;
+    };
+    window.addEventListener("scroll", grow, true);
+  });
+  await page.mouse.wheel(0, 20);
+  await expect.poll(gap).toBeLessThan(1);
+  await expect(latest).toBeHidden();
+});
+
+test("a wheel that a message under edit passes on to the story brings the reader back", async ({
+  page,
+}) => {
+  const { thread, gap, latest } = await longStory(page);
+  await moreAction(page, lastReply(page), "Edit");
+  const field = lastReply(page).getByRole("textbox");
+  const left = () =>
+    field.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
+  await expect.poll(() => field.evaluate((n) => n.scrollHeight > n.clientHeight + 200)).toBe(true);
+  await latest.evaluate((button: HTMLButtonElement) => button.click());
+  await expect.poll(gap).toBeLessThan(1);
+  await thread.evaluate((node) => {
+    node.scrollTop -= 60;
+  });
+  await expect.poll(gap).toBe(60);
+  await field.evaluate((node) => {
+    node.scrollTop = node.scrollHeight - node.clientHeight - 100;
+  });
+  const box = await field.boundingBox();
+  await page.mouse.move(
+    (box?.x ?? 0) + (box?.width ?? 0) / 2,
+    (box?.y ?? 0) + (box?.height ?? 0) / 2,
+  );
+  // Its own text first: the story stays with the reader.
+  await page.mouse.wheel(0, 60);
+  await expect.poll(left).toBe(40);
+  expect(await gap()).toBe(60);
+  await page.mouse.wheel(0, 40);
+  await expect.poll(left).toBe(0);
+  expect(await gap()).toBe(60);
+  // A pause ends the gesture the field held on to; the next one is the story's.
+  await letPass(1_000);
+  await page.mouse.wheel(0, 40);
+  await expect.poll(gap).toBeLessThan(1);
+  await expect(latest).toBeHidden();
+});
+
+test("a story that grows above a reader near its end holds their place and stays theirs", async ({
+  page,
+}) => {
+  const { thread, gap, latest } = await longStory(page);
+  await thread.hover();
+  await page.mouse.wheel(0, -40);
+  await expect.poll(gap).toBe(40);
+  await expect(latest).toBeVisible();
+  // As an earlier picture does when it develops, then as a reply does.
+  const grow = (selector: string, side: "marginBottom" | "paddingBottom") =>
+    thread.evaluate(
+      async (node, [selector, side]) => {
+        const turn = node.querySelector<HTMLElement>(selector);
+        if (!turn) throw new Error("Missing turn");
+        const from = node.scrollTop;
+        turn.style[side] = "300px";
+        for (let frame = 0; frame < 30; frame++)
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        return node.scrollTop - from;
+      },
+      [selector, side] as const,
+    );
+  expect(await grow('[data-role="user"]', "marginBottom")).toBe(300);
+  expect(await gap()).toBe(40);
+  expect(await grow("[data-message]:last-of-type", "paddingBottom")).toBe(0);
+  expect(await gap()).toBe(340);
+  await expect(latest).toBeVisible();
+});
+
+test.describe("on a screen of two device pixels to one", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test("a zoom or a sideways drag at the end is no return", async ({ page, context }) => {
+    const { thread, gap } = await longStory(page);
+    await thread.hover();
+    await page.mouse.wheel(0, -1);
+    await expect.poll(gap).toBe(1);
+    await thread.dispatchEvent("wheel", { deltaY: 40, ctrlKey: true, bubbles: true });
+    const client = await context.newCDPSession(page);
+    await client.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const bounds = await thread.boundingBox();
+    const x = (bounds?.x ?? 0) + (bounds?.width ?? 0) / 2;
+    const y = (bounds?.y ?? 0) + (bounds?.height ?? 0) / 2;
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", left = 0) =>
+      client.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: type === "touchEnd" ? [] : [{ x: x - left, y: y - left / 10 }],
+      });
+    await touch("touchStart");
+    for (const left of [10, 20, 30, 40]) await touch("touchMove", left);
+    await touch("touchEnd");
+    await client.detach();
+    await thread.evaluate(async (node) => {
+      const last = node.querySelector<HTMLElement>("[data-message]:last-of-type");
+      if (last) last.style.paddingBottom = "300px";
+      for (let frame = 0; frame < 30; frame++)
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(await gap()).toBe(301);
+  });
+
+  test("a pixel up and a pixel down again is a return, whatever arrives with it", async ({
+    page,
+  }) => {
+    const { thread, gap, latest } = await longStory(page);
+    await thread.hover();
+    await page.mouse.wheel(0, -1);
+    await expect.poll(gap).toBe(1);
+    const grow = (by: number) =>
+      thread.evaluate((node, by) => {
+        const last = node.querySelector<HTMLElement>("[data-message]:last-of-type");
+        if (last) last.style.paddingBottom = `${by}px`;
+      }, by);
+    await thread.evaluate((node) => {
+      const last = node.querySelector<HTMLElement>("[data-message]:last-of-type");
+      const arrive = () => {
+        if (last) last.style.paddingBottom = "30px";
+      };
+      window.addEventListener("scroll", arrive, { capture: true, once: true });
+    });
+    await page.mouse.wheel(0, 1);
+    await expect.poll(gap).toBeLessThan(1);
+    await grow(400);
+    await expect.poll(gap).toBeLessThan(1);
+    await expect(latest).toBeHidden();
+  });
+});
+
+test.describe("where a CSS pixel is not a device pixel", () => {
+  test.use({ deviceScaleFactor: 1.25 });
+
+  test("a story brought back to its end comes to rest there", async ({ page }) => {
+    const { thread, gap, latest } = await longStory(page);
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "1.25";
+    });
+    // Counts what is written to the story's position from here on.
+    const writes = await thread.evaluateHandle((node) => {
+      const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      let count = 0;
+      Object.defineProperty(node, "scrollTop", {
+        configurable: true,
+        get: () => top?.get?.call(node),
+        set: (value: number) => {
+          count++;
+          top?.set?.call(node, value);
+        },
+      });
+      return { count: () => count };
+    });
+    const gaps: number[] = [];
+    for (const height of [600, 607, 614, 621, 628]) {
+      await page.setViewportSize({ width: 811, height });
+      await thread.hover();
+      await page.mouse.wheel(0, -300);
+      await expect(latest).toBeVisible();
+      await page.mouse.wheel(0, 2_000);
+      await expect(latest).toBeHidden();
+      // At rest nothing moves the story any more: as many writes after ten frames as before them.
+      await expect
+        .poll(async () => {
+          const before = await writes.evaluate((value) => value.count());
+          await page.evaluate(async () => {
+            for (let frame = 0; frame < 10; frame++)
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+          });
+          return (await writes.evaluate((value) => value.count())) - before;
+        })
+        .toBe(0);
+      gaps.push(await gap());
+    }
+    // The case this is about came up: the browser's true end reads as more than a pixel short.
+    expect(Math.max(...gaps)).toBeGreaterThan(1);
+    await writes.dispose();
+  });
+
+  test("a return to just short of the end settles at once under reduced motion", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const { thread } = await longStory(page);
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = "1.25";
+    });
+    const rounded: boolean[] = [];
+    for (const height of [600, 607, 614, 621, 628]) {
+      await page.setViewportSize({ width: 811, height });
+      const settled = await thread.evaluate(async (node) => {
+        const frames = async (count: number) => {
+          for (let frame = 0; frame < count; frame++)
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+        };
+        await frames(5);
+        node.scrollTop -= 200;
+        await frames(5);
+        // Where the library aims, which the browser can only hold a part of a pixel short.
+        const aim = node.scrollHeight - node.clientHeight - 3;
+        node.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 1 }));
+        node.scrollTop = aim;
+        const short = node.scrollTop < aim;
+        await frames(10);
+        const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+        let writes = 0;
+        Object.defineProperty(node, "scrollTop", {
+          configurable: true,
+          get: () => top?.get?.call(node),
+          set: (value: number) => {
+            writes++;
+            top?.set?.call(node, value);
+          },
+        });
+        await frames(10);
+        Reflect.deleteProperty(node, "scrollTop");
+        return { short, writes, below: node.scrollHeight - node.clientHeight - node.scrollTop };
+      });
+      rounded.push(settled.short);
+      expect(settled.writes).toBe(0);
+      expect(settled.below).toBeLessThan(2);
+    }
+    expect(rounded).toContain(true);
+  });
+
+  test("the slightest drag of the scrollbar up leaves the end while text arrives", async ({
+    page,
+  }) => {
+    const { thread } = await longStory(page);
+    const moved = await thread.evaluate(async (node) => {
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      const last = node.querySelector<HTMLElement>("[data-message]:last-of-type");
+      if (!last) throw new Error("Missing turn");
+      // Headless Chromium draws no scrollbar to hold: its press lands on the story's own edge.
+      const edge = node.getBoundingClientRect().right - 2;
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: edge }));
+      const from = node.scrollTop;
+      node.addEventListener(
+        "scroll",
+        () => {
+          last.style.paddingBottom = "60px";
+        },
+        { once: true },
+      );
+      node.scrollTop = from - 1;
+      for (let count = 0; count < 10; count++) await frame();
+      node.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: edge }));
+      return node.scrollTop - from;
+    });
+    expect(moved).toBeLessThan(0);
+    expect(moved).toBeGreaterThan(-3);
+  });
+});
 
 test("scrolling stays anchored while a reply streams", async ({ page }) => {
   await openChat(page, "mock-long");
