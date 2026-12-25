@@ -22,8 +22,10 @@ entry, and the page at its address says so.
 A record the card has moved past asks to be read again first, so the figure
 reflects the card as it stands.
 
-Everyone wears the same training shorts and socks, with a sports top for whoever
-has or may have a bust; the clothes are part of the surface shader (`garment.ts`).
+Figures stand bare by default with sculpted chest, pelvic, gluteal and five-toe
+foot anatomy and strand-based pubic hair; the studio bar's **Bare / Clothed**
+control switches immediately to plain training shorts, socks and (for sitters
+who have or may have a bust) a sports top (`garment.ts`).
 
 ## From words to numbers
 
@@ -40,6 +42,7 @@ shows whom the card describes.
 | `face`, `eyes` | Twelve measures of a face in standard deviations, each adjective for the noun beside it; the iris's colours |
 | `skin` | Tone, freckles and, for someone not human, a colour |
 | `hair` | Length at the crown and the sides, curl, volume, parting, fringe, how it is tied, colour of roots and tips |
+| `genitals` | Pubic grooming (`natural`, `trimmed`, `none`), recorded in Figure facts as Natural, Trimmed or No pubic hair (estimated when unstated) |
 
 `words.ts` holds the vocabulary. The spec's `facts` list what the figure uses
 and whether the card or an estimate gave it, and the page shows that beside
@@ -64,7 +67,8 @@ so a person looks the same on every visit.
    shape already. The engine finds the weightless body that sags into this one,
    lays breasts on it, and lets a finite-element solver bring 31,200 cells to
    rest. How a body hangs follows from that, not from a stored shape.
-5. **Cloth** spans the hollows under it.
+5. **Cloth** spans the hollows under it on a separate copy used when **Clothed**
+   is selected, leaving bare tissue untouched.
 
 A finished body meets the stated height within 7 mm and measured girths within
 about a centimetre. `engine.test.ts` holds height, volume and balance.
@@ -74,17 +78,28 @@ about a centimetre. `engine.test.ts` holds height, volume and balance.
 `groom.ts` plants up to 90,000 strands along a hairline. Some 900 guides are combed
 from the part and brought to rest on the head and shoulders. The strands
 between them are drawn into locks and curled. Tied hair runs along the scalp
-to its tie and goes on as a tail, a braid or a bun. Beards, brows and lashes are
-strands too.
+to its tie and goes on as a tail, a braid or a bun. Beards, pubic hair, brows
+and lashes are strands too.
 
 ## The picture
 
 `Studio` (`render/studio.ts`) draws with three.js on WebGPU. A compute pass
 refines each skin to 507,970 points, a little over a million triangles, and
-embosses muscle, cloth and nails. Skin colour comes from two pigments, and its
-light scatters below the surface in screen space. While nothing moves, 160
-frames lit from different points of the lamps and the sky are averaged into one
-picture. Then drawing stops until something changes.
+embosses muscle, nipples, pelvic and gluteal folds, cloth, seams and nails.
+Closed high-poly individual bare toes with overlapping interdigital web patches
+(`render/feet.ts`) and closed high-poly adult male external pelvic anatomy
+(`render/anatomy.ts`) anchor directly to each posed body and share the same
+two-pigment skin shader and screen-space subsurface scattering so junctions
+disappear. Skin colour comes from two pigments modulated
+by photographic skin-detail, pore and chromophore maps, canonical head and trunk
+maps (`face*.avif`, `body.avif`) for facial and body physiology, lip and eyelid
+relief and age lines, and a macro iris map for the eyes; light scatters below
+the surface in screen space, with subtle vellus and textile sheen. Toggling to
+**Clothed** re-runs the surface compute pass in a few milliseconds and swaps to
+knit training clothes and 2×2 ribbed cotton crew socks with elastic bands,
+flatlock seams and contact shadows. While nothing moves, 160 frames lit from
+different points of the lamps and the sky are averaged into one picture. Then
+drawing stops until something changes.
 
 The backdrop takes the page's own colours (`tone.ts`), so it follows every
 palette. Several people stand side by side at their true sizes and face the
@@ -117,8 +132,8 @@ production policy and needs a machine with a graphics device.
   over 120 with no apparent age uses a typical estimate of 30.
 - The scans are mostly of adults in North America and Europe, and the face model
   names four groups only. Other origins are blends of them.
-- Tattoos, scars, piercings, glasses, horns, tails and the like are not drawn. Feet
-  wear socks because the scans have no separate toes.
+- Tattoos, scars, piercings, glasses, horns, tails and the like are not drawn.
+  In bare mode, sculpted five-toe forefeet replace the scans' smooth toe caps.
 - The vocabulary is English. A record in another language keeps its numbers
   and gets estimates for the rest.
 

@@ -79,6 +79,10 @@ export class Studio {
   /** What each figure was built from, as text: the same words need no second body. */
   private readonly built = new Map<string, string>();
   private shown: readonly string[] = [];
+  private clothed = false;
+  private bar = BAR;
+  /** True after a discrete scene/clothing change so the next moving frame drops stale history. */
+  private stale = false;
   private pose: Pose = "turned";
   /** Told of every fixed view taken. */
   posed: (pose: Pose) => void = () => undefined;
@@ -240,6 +244,7 @@ export class Studio {
       scans: this.scans,
       lashes: this.lashes,
       pixel: this.pixel,
+      clothed: this.clothed,
     });
     figure.group.visible = false;
     this.scene.add(figure.group);
@@ -277,6 +282,7 @@ export class Studio {
       camera.updateProjectionMatrix();
     }
     this.orbit.reach = Math.max(0.4, this.half);
+    this.stale = true;
     if (anew || this.orbit.framed) this.look(this.pose, false);
     else {
       this.orbit.follow((watched?.group.position.x ?? 0) - stood);
@@ -303,9 +309,11 @@ export class Studio {
     const heights = this.shown.map((id) => this.figures.get(id)!.shape.height / 100);
     const tallest = Math.max(1, ...heights);
     const shortest = Math.min(tallest, ...heights);
-    const aspect = Math.max(0.2, this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight));
+    const h = Math.max(1, this.canvas.clientHeight);
+    const aspect = Math.max(0.2, this.canvas.clientWidth / h);
     const tangent = Math.tan((this.camera.fov * Math.PI) / 360);
-    const free = 1 - BAR / Math.max(4 * BAR, this.canvas.clientHeight);
+    const reserved = Math.min(this.bar, Math.max(0, h - 96));
+    const free = Math.max(0.25, 1 - reserved / h);
     // Several people face the camera: turned, the nearer one would look the larger.
     const alone = this.shown.length < 2;
     const turns = { front: 0, turned: 0.42, side: Math.PI / 2, back: Math.PI, face: 0.3 };
@@ -325,6 +333,24 @@ export class Studio {
         Math.max((tallest * 0.545) / (tangent * free), wide / (tangent * aspect)) + 0.2;
     }
     this.orbit.go(view, glide);
+  }
+
+  /** Switches everyone in the studio between bare anatomy and plain training clothes. */
+  setClothed(clothed: boolean): void {
+    if (this.clothed === clothed) return;
+    this.clothed = clothed;
+    for (const figure of this.figures.values()) figure.setClothed(this.renderer, clothed);
+    this.stale = true;
+    this.wake();
+  }
+
+  /** Reserves the measured height of bottom controls in CSS pixels so feet stay above wrapped bars. */
+  inset(px: number): void {
+    const next = Math.max(BAR, Math.ceil(px));
+    if (next === this.bar) return;
+    this.bar = next;
+    if (this.orbit.framed) this.look(this.pose, false);
+    this.wake();
   }
 
   /** Paints the backdrop in the colours an element of the page stands in. */
@@ -415,7 +441,9 @@ export class Studio {
     const ratio = Math.min(2, devicePixelRatio) * this.pace;
     const { clientWidth, clientHeight } = this.canvas;
     const resized = this.darkroom.resize(clientWidth * ratio, clientHeight * ratio);
-    if (resized) this.samples = 0;
+    const fresh = resized || this.stale;
+    this.stale = false;
+    if (fresh) this.samples = 0;
     const { width, height } = this.darkroom;
     const i = moving ? 0 : this.samples;
     this.light(i);
@@ -424,13 +452,14 @@ export class Studio {
     // In motion each frame leans on the one before it, which calms the edges of fine hair.
     const step = moving ? this.turned++ % 8 : i;
     const jitter = (base: number) => halton(step, base) - 0.5;
-    // Everything sits above the bar, so the feet are never behind it.
-    const lift = ((BAR * ratio) / 2) * Math.min(1, clientHeight / (4 * BAR));
+    // Everything sits above the measured bottom controls, even when touch bars wrap on narrow phones.
+    const reserved = Math.min(this.bar, Math.max(0, clientHeight - 96));
+    const lift = (reserved * ratio) / 2;
     camera.setViewOffset(width, height, jitter(2), lift + jitter(3), width, height);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     this.pixel.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height;
-    this.darkroom.expose(this.scene, camera, moving && !resized ? 0.55 : 1 / (i + 1));
+    this.darkroom.expose(this.scene, camera, moving && !fresh ? 0.55 : 1 / (i + 1));
     this.samples = moving ? 0 : i + 1;
     if (moving || !this.finished) this.frame = requestAnimationFrame((next) => this.tick(next));
   }

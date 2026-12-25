@@ -8,6 +8,7 @@ export {
   type FigureFact,
   type FigureGroup,
   type FigureHair,
+  type FigurePubic,
   type FigureSpec,
   type FigureSubject,
   type HairParting,

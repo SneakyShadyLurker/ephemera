@@ -1,4 +1,4 @@
-import type { FigureBeard, FigureHair } from "@ephemera/core";
+import type { FigureBeard, FigureHair, FigurePubic } from "@ephemera/core";
 import { Collider } from "./collider.ts";
 import { random } from "./face.ts";
 import { areaNormals, type BodyModel, clamp, inRegion, mix, smooth } from "./model.ts";
@@ -110,6 +110,7 @@ function* plant(
   count: number,
   chance: (t: Vec) => number,
   next: () => number,
+  minY = 1.45,
 ): Work<Root[]> {
   const { template: T, skinQuads: Q, skinCount } = model;
   const hidden = inRegion(model, "ears", "mouth_sock", "eye_sockets");
@@ -125,7 +126,7 @@ function* plant(
     const corners = [Q[q]!, Q[q + 1]!, Q[q + 2]!, Q[q + 3]!];
     if (corners.some(hidden)) continue;
     const some = corners.some(
-      (v) => T[3 * v + 1]! > 1.45 && chance([T[3 * v]!, T[3 * v + 1]!, T[3 * v + 2]!]) > 0,
+      (v) => T[3 * v + 1]! > minY && chance([T[3 * v]!, T[3 * v + 1]!, T[3 * v + 2]!]) > 0,
     );
     if (!some) continue;
     const [a, b, c, d] = corners.map((v) => 3 * v) as [number, number, number, number];
@@ -902,6 +903,100 @@ export function* growBeard(
       at = [at[0] + step * d[0], at[1] + step * d[1], at[2] + step * d[2]];
     }
     out.own.set([own, 0.6 + 0.4 * own, next()], 4 * i);
+  }
+  return out;
+}
+
+/** Grows naturally curled strand-based pubic hair; null when shaved. */
+export function* growPubic(
+  model: BodyModel,
+  skin: Float32Array,
+  pubic: FigurePubic,
+  male: number,
+  seed: number,
+): Work<Strands | null> {
+  if (pubic === "none") return null;
+  const trimmed = pubic === "trimmed";
+  const next = random(seed ^ 0x7a31c9);
+  const isMale = male > 0.5;
+  const count = trimmed ? 1450 : 2250;
+  const pubicDensityAt = ([x0, y, z]: Vec): number => {
+    const x = Math.abs(x0);
+    if (z < 0.04 || y < 0.76 || y > 0.92) return 0;
+    // Gently domed organic upper hairline (never a ruler-straight horizontal cut).
+    const arch = 0.01 * Math.cos(clamp(x / 0.055, 0, 1) * Math.PI * 0.5) - 0.006 * (x / 0.06) ** 2;
+    const top = (isMale ? (trimmed ? 0.854 : 0.868) : trimmed ? 0.842 : 0.852) + arch;
+    const bot = isMale ? 0.785 : 0.768;
+    const tY = smooth(bot, top - 0.008, y);
+    // Softly rounded shield/teardrop outline instead of sharp triangle corners.
+    const roundTop = 1 - 0.22 * smooth(top - 0.022, top + 0.006, y);
+    const halfW = mix(trimmed ? 0.02 : 0.025, trimmed ? 0.045 : 0.06, tY) * roundTop;
+    const tri =
+      smooth(halfW + 0.022, halfW - 0.02, x) *
+      smooth(bot - 0.008, bot + 0.016, y) *
+      smooth(top + 0.024, top - 0.024, y) *
+      smooth(0.045, 0.095, z);
+    // Subtle sparse lower-belly midline trail on natural male builds.
+    const trail =
+      isMale && !trimmed
+        ? 0.26 *
+          smooth(0.017, 0.002, x) *
+          smooth(0.94, 0.855, y) *
+          smooth(0.84, 0.875, y) *
+          smooth(0.11, 0.135, z)
+        : 0;
+    // Keep roots cleanly off the penile root emergence socket (male) and inner pudendal cleft (female).
+    const clear = isMale
+      ? smooth(0.016, 0.025, Math.hypot(x, y - 0.802))
+      : 1 - (1 - smooth(0.007, 0.017, x)) * smooth(0.806, 0.786, y);
+    return clamp((tri + trail) * clear, 0, 1);
+  };
+  const roots = yield* plant(model, skin, count, pubicDensityAt, next, 0.72);
+  if (roots.length === 0) return null;
+  const points = trimmed ? 5 : 7;
+  const baseLen = trimmed ? 0.0088 : 0.019;
+  const out = empty(roots.length, points, 1.18);
+  for (const [i, { p, n, t }] of roots.entries()) {
+    if (i % 400 === 0) yield;
+    const own = next();
+    const curlPhase = 2 * Math.PI * next();
+    const edgeFade = 0.42 + 0.58 * pubicDensityAt(t);
+    const len = baseLen * edgeFade * (0.65 + 0.52 * next());
+    // Tangent frame on the pelvic skin so tightly curled strands hug the mons without poking through it.
+    const up0: Vec = [0, 1, 0];
+    const proj = dot(up0, n);
+    const down: Vec = unit([-up0[0] + proj * n[0], -up0[1] + proj * n[1], -up0[2] + proj * n[2]]);
+    const across: Vec = unit(cross(down, n));
+    const step = len / (points - 1);
+    // Match the sculpted female mons/labia relief offset in surface.ts so roots emerge right from bare skin.
+    const femaleLift =
+      (1 - male) *
+      (0.0032 *
+        Math.exp(-((t[0] / 0.048) ** 2 + ((t[1] - 0.822) / 0.036) ** 2)) *
+        smooth(0.085, 0.118, t[2]) +
+        0.0038 *
+          Math.exp(-(((Math.abs(t[0]) - 0.0145) / 0.0095) ** 2)) *
+          smooth(0.008, 0.024, t[2]) *
+          smooth(0.112, 0.092, t[2]) *
+          smooth(0.812, 0.794, t[1]));
+    const lift0 = 0.0004 + femaleLift;
+    let at: Vec = [p[0] + lift0 * n[0], p[1] + lift0 * n[1], p[2] + lift0 * n[2]];
+    const inward = -Math.sign(t[0] || 1) * 0.25;
+    for (let s = 0; s < points; s++) {
+      out.at.set([...at, s / (points - 1)], 4 * (i * points + s));
+      const f = s / (points - 1);
+      const angle = curlPhase + f * (trimmed ? 3.2 : 7.5);
+      const lift = (trimmed ? 0.46 : 0.32) * (1 - 0.74 * f) + 0.12 * Math.sin(angle);
+      const sweep = (trimmed ? 0.45 : 0.78) * Math.cos(angle) + inward * (1 - f);
+      const fall = 0.65 + 0.45 * Math.sin(angle * 0.75 + own * 5);
+      const d = unit([
+        lift * n[0] + fall * down[0] + sweep * across[0],
+        lift * n[1] + fall * down[1] + sweep * across[1],
+        lift * n[2] + fall * down[2] + sweep * across[2],
+      ]);
+      at = [at[0] + step * d[0], at[1] + step * d[1], at[2] + step * d[2]];
+    }
+    out.own.set([own, 0.48 + 0.52 * own, next()], 4 * i);
   }
   return out;
 }

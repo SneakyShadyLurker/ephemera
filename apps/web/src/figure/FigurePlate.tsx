@@ -51,12 +51,14 @@ export function FigurePlate({
   className?: string;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
   const [studio, setStudio] = useState<Studio | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   /** Whose body is being calculated; null once everyone stands. */
   const [building, setBuilding] = useState<string | null>(null);
   const [standing, setStanding] = useState(false);
   const [pose, setPose] = useState<Pose | null>("turned");
+  const [clothed, setClothed] = useState(false);
   const still = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
@@ -94,6 +96,20 @@ export function FigurePlate({
   }, [failed]);
 
   useBackdrop(studio, canvas);
+
+  useEffect(() => {
+    studio?.setClothed(clothed);
+  }, [studio, clothed]);
+
+  useEffect(() => {
+    const bar = controls.current;
+    if (studio === null || bar === null) return;
+    const sync = () => studio.inset(bar.getBoundingClientRect().height + 16);
+    sync();
+    const size = new ResizeObserver(sync);
+    size.observe(bar);
+    return () => size.disconnect();
+  }, [studio]);
 
   // By what it says, not by which array says it: a body reports its girths as it is built,
   // which renders this again, and must not start the building over.
@@ -171,7 +187,10 @@ export function FigurePlate({
       )}
       {failure === null && (
         <div className="pointer-events-none absolute inset-0 z-(--z-raised) flex flex-col-reverse items-end justify-between p-3 tablet:flex-row">
-          <div className="pointer-events-auto max-tablet:self-start">
+          <div
+            ref={controls}
+            className="pointer-events-auto flex flex-wrap items-center gap-2 max-tablet:self-start"
+          >
             <ToggleGroup
               aria-label="View"
               disabled={!standing}
@@ -186,6 +205,22 @@ export function FigurePlate({
                   {name}
                 </ToggleGroupItem>
               ))}
+            </ToggleGroup>
+            <ToggleGroup
+              aria-label="Clothing"
+              disabled={!standing}
+              value={[clothed ? "clothed" : "bare"]}
+              onValueChange={(value) => {
+                const next = value[0];
+                if (next === "bare" || next === "clothed") setClothed(next === "clothed");
+              }}
+            >
+              <ToggleGroupItem value="bare" labelled>
+                Bare
+              </ToggleGroupItem>
+              <ToggleGroupItem value="clothed" labelled>
+                Clothed
+              </ToggleGroupItem>
             </ToggleGroup>
           </div>
           <div
