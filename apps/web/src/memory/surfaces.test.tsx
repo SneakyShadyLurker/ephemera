@@ -51,9 +51,12 @@ vi.mock("../chat/character.ts", async (importActual) => ({
   useChatCharacter: () => ({ id: "5a1e2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b", name: "Mira" }),
   usePersona: () => undefined,
   useChatPersona: () => undefined,
+  useStoryPersona: () => told.persona,
 }));
 vi.mock("../chat/Presence.tsx", () => ({ PictureColumn: () => null, Presence: () => null }));
 vi.mock("../rework/session.ts", () => ({ useReworkLocked: () => false }));
+/** The persona memories are told to; none reads as "you". */
+const told = vi.hoisted(() => ({ persona: undefined as { name: string } | undefined }));
 /** A touch screen says why Remember now waits in a line of its own, where a pointer reads a tooltip. */
 const pointer = vi.hoisted(() => ({ coarse: false }));
 vi.mock("@/app/form-factor.ts", () => ({
@@ -390,9 +393,36 @@ describe("the memory screen", () => {
     });
     expect(out.indexOf("The crossing")).toBeLessThan(out.indexOf("The bank"));
     expect(out).toContain("Show the 1 memory it gathers");
-    expect(out).toContain("A chapter of 1 memory, 8 turns.");
+    expect(out).toContain("A chapter of 1 memory, 8 turns, ");
     expect(out).toContain("ferryman");
     expect(out).not.toContain("Nothing remembered yet");
+  });
+
+  it("tells the memories by the persona's name, and says who the placeholder in the notebook is", () => {
+    const named = {
+      ...EPISODE,
+      title: "{{user}} at dawn",
+      summary: "{{user}} was late.",
+      cues: ["{{user}}'s map"],
+    };
+    const notebook = { ...ON.notebook, facts: ["{{user}} owes the ferryman."] };
+    const memory = { state: { ...ON, notebook }, episodes: [named] };
+    const you = screen(memory);
+    expect(you).toContain("You were late.");
+    expect(you).toContain("{{user}} stands for whoever plays.");
+    told.persona = { name: "Aria" };
+    try {
+      const out = screen(memory);
+      expect(out).toContain("Aria at dawn");
+      expect(out).toContain("Aria was late.");
+      expect(out).toMatch(/Aria(&#x27;|')s map/);
+      expect(out).toContain("{{user}} stands for whoever plays, now Aria.");
+      // The field keeps the text as stored, open to edit.
+      expect(out).toContain("{{user}} owes the ferryman.");
+      expect(screen({ state: ON, episodes: [EPISODE] })).not.toContain("stands for whoever plays");
+    } finally {
+      told.persona = undefined;
+    }
   });
 
   it("counts a chapter's memories on one basis: those it gathers directly, a chapter among them as one", () => {
@@ -421,7 +451,7 @@ describe("the memory screen", () => {
         outer,
       ],
     });
-    expect(out).toContain("A chapter of 2 memories, 12 turns.");
+    expect(out).toContain("A chapter of 2 memories, 12 turns, ");
     expect(out).toContain("Show the 2 memories it gathers");
     expect(out).not.toContain("A chapter of 3 memories");
   });

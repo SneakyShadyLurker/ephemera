@@ -22,8 +22,8 @@ import { characterQuery } from "../characters/queries.ts";
 import { decodePng } from "../creator/art.ts";
 import { artStatusQuery } from "../creator/queries.ts";
 import {
-  deleteEpisode,
   dropEpisode,
+  forgetEpisode,
   memoryOnIn,
   memoryQuery,
   publishMemoryState,
@@ -307,11 +307,12 @@ export const chatStore = createChatStore(
         };
       },
       remember,
-      forget: async (id) => {
-        const forgot = await deleteEpisode(id);
+      forget: async (id, undo) => {
+        const forgotten = await forgetEpisode(id, undo);
         const { characterId } = currentSettings();
-        if (forgot && characterId !== null) void dropEpisode(queryClient, characterId, id);
-        return forgot;
+        if (forgotten !== null && characterId !== null)
+          void dropEpisode(queryClient, characterId, id, forgotten.state);
+        return forgotten;
       },
       changed: memoryChanged,
     },

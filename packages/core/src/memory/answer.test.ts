@@ -14,7 +14,7 @@ import {
   type StoredEpisode,
 } from "./memory.ts";
 import { chapterCorrection, chapterInstructions } from "./prompt.ts";
-import { chapterRoom, fitChapterMembers, memberTurns } from "./recap.ts";
+import { fitChapterMembers, memberTurns } from "./recap.ts";
 
 const final = { title: "The harbour", summary: "Mara and Aria left at dawn.", cues: ["harbour"] };
 const draft = { title: "Draft", summary: "A first try.", cues: ["try"] };
@@ -291,14 +291,6 @@ describe("chapter roll-up", () => {
         () => null,
       ),
     ).toBeNull();
-  });
-
-  it("sizes a chapter's summary by the recap it lives in, within an episode's and the largest", () => {
-    expect(chapterRoom(MEMORY_LIMITS.recapTokens.min)).toBe(MEMORY_LIMITS.summary);
-    expect(chapterRoom(MEMORY_LIMITS.recapTokens.max)).toBe(MEMORY_LIMITS.chapterSummary);
-    expect(chapterRoom(1_000_000)).toBe(MEMORY_LIMITS.chapterSummary);
-    // Open tabs validate stored summaries at an episode's bound, so a chapter's stays within it.
-    expect(MEMORY_LIMITS.chapterSummary).toBe(MEMORY_LIMITS.summary);
   });
 
   it("tells the chapter call its room, and asks a summary past it to compress, not cut", () => {

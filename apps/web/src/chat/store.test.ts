@@ -8,6 +8,7 @@ import {
   type EventsState,
   emptyCastAnchor,
   emptyCastState,
+  type ForgetEpisodeRequest,
   fillChatText,
   type GenerateRequest,
   type InspectedPrompt,
@@ -3376,7 +3377,12 @@ describe("memory", () => {
       receive?: (accounting: CallAccounting) => void;
       answer: (outcome: RememberOutcome) => void;
     }[] = [];
-    const forgets: { id: string; answer: (forgot: boolean) => void }[] = [];
+    const forgets: {
+      id: string;
+      undo: ForgetEpisodeRequest["undo"];
+      /** `state`, the notebook row when the forget put it back. */
+      answer: (forgot: boolean, state?: MemoryState | null) => void;
+    }[] = [];
     const changed: string[] = [];
     /** The notebook row each change brought, when a memory landed. */
     const notebooks: (MemoryState | undefined)[] = [];
@@ -3406,7 +3412,15 @@ describe("memory", () => {
                 ...(receive === undefined ? {} : { receive }),
               }),
             ),
-          forget: (id) => new Promise((resolve) => forgets.push({ id, answer: resolve })),
+          forget: (id, undo) =>
+            new Promise((resolve) =>
+              forgets.push({
+                id,
+                undo,
+                answer: (forgot, state = null) =>
+                  resolve(forgot ? { state, restored: state !== null } : null),
+              }),
+            ),
           changed: (id, notebook) => {
             changed.push(id);
             notebooks.push(notebook);
@@ -4633,10 +4647,11 @@ describe("memory", () => {
     await chat.exchange(turn("k"), turn("l"));
     const fresh = chat.calls[2];
     expect(fresh?.request.attempt).not.toBe(lost?.request.attempt);
+    // Ten turns are past what one call takes, twice the span: its oldest eight.
     expect(fresh?.request.turns.map((sent) => sent.content)).toEqual(
-      ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"].map(turn),
+      ["a", "b", "c", "d", "e", "f", "g", "h"].map(turn),
     );
-    expect(chat.store.getState().memory.pending).toMatchObject({ boundary: 10, from: 0 });
+    expect(chat.store.getState().memory.pending).toMatchObject({ boundary: 8, from: 0 });
   });
 
   it("Clear aborts the call and drops its late answer", async () => {
@@ -4683,6 +4698,138 @@ describe("memory", () => {
     });
     void chat.store.getState().requestPreview();
     expect(chat.preview.calls.at(-1)?.request.messages).toHaveLength(12);
+  });
+
+  it("Forget sends what the memory's edits replaced, one memory after the other", async () => {
+    const chat = await grown();
+    const text = (situation: string) => ({
+      notebook: { situation, relationships: [], facts: [], threads: [], cast: [] },
+      opening: "",
+    });
+    /** An answer over the notebook `was` at `over`, which it left at `written`. */
+    const over = (id: string, was: string, over: number, written: number): RememberOutcome => {
+      const outcome = answered(id, []);
+      if (!outcome.ok) throw new Error("answered");
+      const { response } = outcome;
+      return {
+        ok: true,
+        response: {
+          ...response,
+          notebook: { ...response.notebook, revision: written },
+          before: { ...text(was), revision: over },
+        },
+      };
+    };
+    const row = (situation: string, revision: number): MemoryState => ({
+      enabled: true,
+      ...text(situation),
+      revision,
+      updatedAt: 0,
+    });
+    chat.calls[0]?.answer(over(E1, "Before both.", 4, 5));
+    await tick();
+    await chat.exchange(turn("g"), turn("h"));
+    await chat.exchange(turn("i"), turn("j"));
+    chat.calls[1]?.answer(over(E2, "After the first.", 5, 6));
+    await tick();
+
+    let forgetting = chat.store.getState().forgetLatest();
+    expect(chat.forgets[0]).toMatchObject({
+      id: E2,
+      undo: { ...text("After the first."), written: 6 },
+    });
+    chat.forgets[0]?.answer(true, row("After the first.", 7));
+    expect(await forgetting).toBe(true);
+    // The notebook says again what the first memory left, now at revision 7: it can go back too.
+    forgetting = chat.store.getState().forgetLatest();
+    expect(chat.forgets[1]).toMatchObject({
+      id: E1,
+      undo: { ...text("Before both."), written: 7 },
+    });
+    // A failure leaves the memory where it was.
+    chat.forgets[1]?.answer(false);
+    expect(await forgetting).toBe(false);
+    expect(chat.store.getState().memory.held).toMatchObject([{ id: E1 }]);
+  });
+
+  it("leaves an earlier memory's undo as it was once the notebook was edited between the two", async () => {
+    const chat = await twoHeld();
+    const undo = (written: number, over: number) => ({
+      notebook: { situation: "", relationships: [], facts: [], threads: [], cast: [] },
+      opening: "",
+      written,
+      over,
+    });
+    // The owner's edit took revision 6: the second memory was made over it, not over the first's.
+    chat.store.setState((state) => ({
+      memory: {
+        ...state.memory,
+        held: state.memory.held.map((span, at) => ({
+          ...span,
+          undo: at === 0 ? undo(5, 4) : undo(7, 6),
+        })),
+      },
+    }));
+    const forgetting = chat.store.getState().forgetLatest();
+    chat.forgets[0]?.answer(true, { enabled: true, ...undo(0, 0), revision: 8, updatedAt: 0 });
+    await forgetting;
+    expect(chat.store.getState().memory.held).toMatchObject([{ id: E1, undo: { written: 5 } }]);
+  });
+
+  it("remembers a backlog part by part: one with each reply, all of it for Remember now", async () => {
+    const chat = memoryChat();
+    chat.memory.enabled = false;
+    for (const letter of ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])
+      await chat.exchange(turn(letter), turn(letter));
+    chat.memory.enabled = true;
+    const now = chat.store.getState().rememberNow();
+    // Twenty turns, the newest two kept: eight at most in each call.
+    expect(chat.calls[0]?.request.turns).toHaveLength(8);
+    chat.calls[0]?.answer(answered(E1, []));
+    await tick();
+    expect(chat.calls[1]?.request.turns).toHaveLength(8);
+    expect(chat.calls[1]?.request.held).toEqual([E1]);
+    chat.calls[1]?.answer(answered(E2, []));
+    await tick();
+    expect(chat.calls[2]?.request.turns).toHaveLength(2);
+    chat.calls[2]?.answer(answered(B, []));
+    await now;
+    expect(chat.calls).toHaveLength(3);
+    expect(chat.store.getState().memory.held.at(-1)).toMatchObject({ from: 16, to: 18 });
+
+    const automatic = memoryChat();
+    automatic.memory.enabled = false;
+    for (const letter of ["a", "b", "c", "d", "e"])
+      await automatic.exchange(turn(letter), turn(letter));
+    automatic.memory.enabled = true;
+    await automatic.exchange(turn("f"), turn("f"));
+    expect(automatic.calls[0]?.request.turns).toHaveLength(8);
+    automatic.calls[0]?.answer(answered(E1, []));
+    await tick();
+    // What is left is under the span: it waits for more.
+    expect(automatic.calls).toHaveLength(1);
+  });
+
+  it("waits for more turns with each refused call, and no longer once a memory is written", async () => {
+    const chat = await grown();
+    const refused = async () => {
+      chat.calls.at(-1)?.answer({ ok: false, reason: "memory_failed", lost: false });
+      await tick();
+      await chat.exchange("Hm.", "Yes.");
+      return chat.calls.length;
+    };
+    // The span is 150 tokens and little more from here on: past 125 and 150, not past 175.
+    expect(await refused()).toBe(2);
+    expect(await refused()).toBe(3);
+    expect(await refused()).toBe(3);
+    await chat.exchange(turn("g"), turn("h"));
+    expect(chat.calls).toHaveLength(3);
+    // Two more full turns leave the newest ones behind.
+    await chat.exchange(turn("i"), turn("j"));
+    expect(chat.calls).toHaveLength(4);
+    chat.calls.at(-1)?.answer(answered(E1, []));
+    await tick();
+    expect(chat.store.getState().memory.refusals).toBe(0);
   });
 
   it("merges a held memory deleted elsewhere into the next held span", async () => {

@@ -11,6 +11,8 @@ import {
   eventsAfterDeletion,
   eventsAfterInsertion,
   eventsAfterTruncation,
+  type ForgetEpisodeRequest,
+  type ForgetEpisodeResponse,
   type GenerateRequest,
   type GenerationMode,
   type GenerationType,
@@ -352,6 +354,13 @@ export interface GreetingChoice {
 const NO_PREVIEW: Preview = { status: "idle", prompt: null, draftIndex: null };
 
 /**
+ * What forgetting a memory puts back: the notebook and the opening its edits
+ * replaced, the revision they were made over (`over`) and the one they left
+ * (`written`), at which alone they can be undone.
+ */
+export type MemoryUndo = NonNullable<ForgetEpisodeRequest["undo"]> & { over: number };
+
+/**
  * One remembered span still in the history, as message indices [from, to)
  * in `messages`, and its memory. Chat content: tab memory only.
  */
@@ -360,6 +369,7 @@ export interface HeldSpan {
   title: string;
   from: number;
   to: number;
+  undo?: MemoryUndo;
 }
 
 /**
@@ -385,10 +395,12 @@ export interface ChatMemory {
    * The newest folded memory: its title and the horizon before it, which
    * Forget restores while no memory is held.
    */
-  foldedLatest: { id: string; title: string; from: number } | null;
+  foldedLatest: Omit<HeldSpan, "to"> | null;
   status: "idle" | "remembering" | "failed";
   /** Why the last call failed, while `status` is failed. */
   failure: RememberFailure | null;
+  /** Calls refused since the last memory: each has the next automatic one wait for more turns. */
+  refusals: number;
   /**
    * The call running, or the one whose answer was lost: a retry sends its
    * attempt for its span while the remembered end is still `from`, where it started.
@@ -447,8 +459,11 @@ export interface MemoryDeps {
     signal: AbortSignal,
     onAccounting?: (accounting: CallAccounting) => void,
   ) => Promise<RememberOutcome>;
-  /** Deletes one episode; false when the server did not. */
-  forget: (episodeId: string) => Promise<boolean>;
+  /** Deletes one episode and undoes its notebook edits where they still stand; null when the server did not. */
+  forget: (
+    episodeId: string,
+    undo: ForgetEpisodeRequest["undo"],
+  ) => Promise<ForgetEpisodeResponse | null>;
   /**
    * The character's memory changed: a memory landed, was forgotten, or memory
    * is off. A memory that landed brings the notebook row the server left.
@@ -597,9 +612,10 @@ export interface ChatState extends SceneSliceState, CastSliceState {
   rememberEnding: () => Promise<EndingOutcome>;
   /**
    * Deletes the latest memory: a held one's turns are no longer remembered,
-   * a folded one's unfold.
+   * a folded one's unfold, and the notebook goes back to what it said before
+   * it unless it was edited since. False when it was not deleted.
    */
-  forgetLatest: () => Promise<void>;
+  forgetLatest: () => Promise<boolean>;
   /**
    * An episode was deleted (the Memory screen): it leaves the recap or the
    * held spans; the latest one frees or unfolds its turns.

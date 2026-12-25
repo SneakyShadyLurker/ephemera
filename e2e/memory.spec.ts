@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import type { APIRequestContext, Page, Route } from "@playwright/test";
-import { CONTINUED_SCENE, NEW_SCENE, STORY_HEADING } from "../packages/core/src/memory/prompt.ts";
+import {
+  CONTINUED_SCENE,
+  NEW_SCENE,
+  STANDING_HEADING,
+  STORY_HEADING,
+} from "../packages/core/src/memory/prompt.ts";
 import { openSheet, uniqueName } from "./support/cards.ts";
 import {
   captionRow,
@@ -592,11 +597,13 @@ test("a fresh character shows the mark and remembers by itself past the span: th
   await exchange(page, third);
   const [record] = await upstreamRecords(third);
   const contents = record?.messages.map((message) => message.content) ?? [];
-  const story = contents.findIndex((content) => content.startsWith(STORY_HEADING));
-  expect(story).toBeGreaterThanOrEqual(0);
-  expect(contents[story]).toContain(MEMORY_SITUATION);
+  // The notebook stands where it was written: after the held turns, before the reply kept out.
+  const notebook = contents.findIndex((content) => content.startsWith(STANDING_HEADING));
+  expect(contents[notebook]).toContain(MEMORY_SITUATION);
+  expect(contents[notebook - 1]).toMatch(/^Second/);
+  expect(contents[notebook + 1]).toContain("Second");
   expect(contents.join("\n")).not.toContain(MEMORY_TITLE);
-  expect(contents.some((content) => content.includes(long.slice(0, 20)))).toBe(true);
+  expect(contents.findIndex((content) => content.startsWith(long.slice(0, 20)))).toBe(notebook - 3);
   await headerAction(page, "Prompt");
   await expect(prompt(page)).toContainText("Sent to mock-fold");
   await expect(prompt(page).getByRole("button", { name: /Chat history/ })).toContainText(
@@ -1224,16 +1231,19 @@ test("a title edited on the memory screen shows on the seam and survives a reloa
   await expect(episodeRows(page)).toContainText(title);
 });
 
-test("Forget on the seam frees the held turns and deletes the memory", async ({
+test("Forget on the seam frees the held turns, deletes the memory and takes its notebook edits back", async ({
   page,
   request,
 }) => {
   const { characterId } = await memoryChat(request);
+  const before = await rememberSituation(request, characterId);
   await page.goto("/");
+  await expect(greeting(page)).toHaveCount(1);
   await twoExchanges(page);
   await rememberNow(page);
   const line = seam(page).getByRole("status");
-  await expect(line).toHaveText(heldLine(3));
+  // The memory's opening, the first exchange and the second's line; its reply is kept out.
+  await expect(line).toHaveText(heldLine(4));
   await expect(turns(page)).toHaveCount(4);
   // The line stands centred under the title: Edit and Forget take no room from it.
   const offCentre = await seam(page).evaluate((li) => {
@@ -1246,11 +1256,15 @@ test("Forget on the seam frees the held turns and deletes the memory", async ({
   await seam(page).hover();
   await seam(page).getByRole("button", { name: "Forget", exact: true }).click();
   const confirm = page.getByRole("alertdialog", { name: "Forget this memory?" });
+  await expect(confirm).toContainText("The notebook goes back to what it said before.");
+  expect((await storedMemory(request, characterId)).state?.notebook.facts).toContain(MEMORY_FACT);
   await confirm.getByRole("button", { name: "Forget", exact: true }).click();
   await expect(seam(page)).toHaveCount(0);
-  await expect(turns(page)).toHaveCount(4);
   await expect(folded(page)).toHaveCount(0);
-  expect((await storedMemory(request, characterId)).episodes).toEqual([]);
+  const { state, episodes } = await storedMemory(request, characterId);
+  expect(episodes).toEqual([]);
+  expect(state?.notebook).toMatchObject({ situation: before, relationships: [], facts: [] });
+  expect(state?.opening).toBe(MEMORY_OPENING);
 });
 
 test("deleting the last memory in its editor leaves focus on the list's heading", async ({

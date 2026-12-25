@@ -100,7 +100,10 @@ describe("notebook cast", () => {
         );
       }
     }
-    const original = { ...emptyNotebook(), cast: ["unfinished {", line] };
+    const original = {
+      notebook: { ...emptyNotebook(), cast: ["unfinished {", line] },
+      opening: "",
+    };
     const changed = memoryAnswerSchema.parse(
       withCast({ change: [{ line: 2, text: line.replace("31", "32") }], drop: [], add: [line] }),
     );
@@ -110,11 +113,11 @@ describe("notebook cast", () => {
       line,
     ]);
     expect(
-      memoryNotebookSchema.safeParse({ ...original, cast: Array(33).fill(line) }).success,
+      memoryNotebookSchema.safeParse({ ...original.notebook, cast: Array(33).fill(line) }).success,
     ).toBe(false);
-    expect(memoryNotebookSchema.safeParse({ ...original, cast: ["x".repeat(1201)] }).success).toBe(
-      false,
-    );
+    expect(
+      memoryNotebookSchema.safeParse({ ...original.notebook, cast: ["x".repeat(1201)] }).success,
+    ).toBe(false);
   });
 
   it("discards malformed optional cast edits individually while keeping other edits and owner lines", () => {
@@ -134,7 +137,7 @@ describe("notebook cast", () => {
               { line: 3, text: line },
             ],
             drop: [],
-            add: [{ name: "Wrong", gender: "female" }, invalid, line],
+            add: [{ name: "Wrong", gender: "female", mood: "calm" }, invalid, line],
           },
         },
       }),
@@ -146,18 +149,46 @@ describe("notebook cast", () => {
       add: [line],
     });
     const output = applyMemoryAnswer(
-      { ...emptyNotebook(), cast: ["unfinished owner {", invalid, "old owner line"] },
+      {
+        notebook: { ...emptyNotebook(), cast: ["unfinished owner {", invalid, "old owner line"] },
+        opening: "",
+      },
       parsed,
     );
     expect(output.notebook.cast).toEqual(["unfinished owner {", invalid, line]);
     expect(output.notebook.facts).toEqual(["A valid fact"]);
   });
 
+  it("takes a cast line given as the object itself, as its JSON", () => {
+    const response = answer();
+    const person = { name: "Ilse Brandt", gender: "female", hair: "black bob" };
+    const parsed = memoryAnswerSchema.parse(
+      clampMemoryAnswer({
+        ...response,
+        notebook: {
+          ...response.notebook,
+          cast: { change: [{ line: 1, text: person }], drop: [], add: [person] },
+        },
+      }),
+    );
+    expect(parsed.notebook.cast).toEqual({
+      change: [{ line: 1, text: JSON.stringify(person) }],
+      drop: [],
+      add: [JSON.stringify(person)],
+    });
+  });
+
   it("numbers full notebook prompts and keeps narrator cast authoritative", () => {
     const notebook = { ...emptyNotebook(), cast: [line] };
     expect(notebookHasContent(notebook)).toBe(true);
     expect(
-      rememberMessage({ canon: null, notebook, previous: [], transcript: "A span", room: 4000 }),
+      rememberMessage({
+        canon: null,
+        notebook,
+        previous: [],
+        transcript: "A span",
+        room: 4000,
+      }),
     ).toContain(`Cast (1 of 32):\n1. ${line}`);
     expect(openingMessage({ canon: null, notebook, episodes: [] })).toContain(line);
     expect(memoryStoryText(notebook, { recap: [] })).not.toContain(line);

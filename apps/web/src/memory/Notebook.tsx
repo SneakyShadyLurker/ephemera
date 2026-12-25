@@ -54,6 +54,7 @@ import {
   openingWriteAfter,
   regenerateReason,
 } from "./memory.ts";
+import { PlayerNote } from "./PlayerNote.tsx";
 import { publishMemoryState, saveMemoryState, writeOpening } from "./queries.ts";
 import {
   MEMORY_SECTIONS,
@@ -209,6 +210,7 @@ interface OpeningSource {
 export function NotebookEditor({
   fields,
   readOnly = false,
+  persona,
   source,
   onChange,
   onCommit,
@@ -217,6 +219,8 @@ export function NotebookEditor({
 }: {
   fields: NotebookFields;
   readOnly?: boolean;
+  /** Whom the story is told to: who `{{user}}` stands for now. */
+  persona?: string | undefined;
   /** Regenerate's source; without one the opening is edited by hand alone. */
   source?: OpeningSource;
   onChange: (patch: Partial<NotebookFields>) => void;
@@ -229,6 +233,10 @@ export function NotebookEditor({
   const [write, dispatch] = useReducer(openingWriteAfter, { kind: "idle" });
   const writing = write.kind === "writing";
   const held = readOnly || writing;
+  /** The field edited last, which says beside it how its save stands; a list's lines say their own. */
+  const [edited, setEdited] = useState<"name" | "opening" | "cast" | null>(null);
+  const saved = (key: typeof edited) =>
+    edited === key && saveStatus && <InlineSave status={saveStatus} noun="notebook" />;
   return (
     <div
       className="group/notebook grid gap-6"
@@ -249,17 +257,35 @@ export function NotebookEditor({
         >
           {MEMORY_SECTIONS.situation}
         </label>
-        <ProseField
-          id={situationId}
-          value={fields.name}
-          readOnly={held}
-          aria-busy={writing}
-          maxLength={MEMORY_LIMITS.situation}
-          placeholder="Where the story stands now, in a few sentences."
-          onChange={(event) => onChange({ name: event.target.value })}
-          // On touch, with no pointer to bring up its edge, the field keeps its lower rule at rest.
-          className={cn(PROSE_FIELD, "-mx-2 min-h-13")}
-        />
+        <div className="grid gap-1">
+          <ProseField
+            id={situationId}
+            value={fields.name}
+            readOnly={held}
+            aria-busy={writing}
+            maxLength={MEMORY_LIMITS.situation}
+            placeholder="Where the story stands now, in a few sentences."
+            onChange={(event) => {
+              setEdited("name");
+              onChange({ name: event.target.value });
+            }}
+            // On touch, with no pointer to bring up its edge, the field keeps its lower rule at rest.
+            className={cn(PROSE_FIELD, "-mx-2 min-h-13")}
+          />
+          {saved("name")}
+          {/* Above every field that may hold it, so it is read before the first of them. */}
+          <PlayerNote
+            texts={[
+              fields.name,
+              fields.opening,
+              ...fields.relationships,
+              ...fields.facts,
+              ...fields.threads,
+            ]}
+            persona={persona}
+            className={HELP}
+          />
+        </div>
       </fieldset>
       <OpeningField
         onSectionTarget={onSectionTarget}
@@ -268,7 +294,11 @@ export function NotebookEditor({
         write={write}
         dispatch={dispatch}
         source={source}
-        onChange={(opening) => onChange({ opening })}
+        onChange={(opening) => {
+          setEdited("opening");
+          onChange({ opening });
+        }}
+        saved={saved("opening")}
       />
       <Lines
         label={MEMORY_SECTIONS.relationships}
@@ -311,15 +341,12 @@ export function NotebookEditor({
         lines={fields.cast}
         readOnly={held}
         pending={writing}
-        onChange={(cast) => onChange({ cast })}
+        onChange={(cast) => {
+          setEdited("cast");
+          onChange({ cast });
+        }}
+        saved={saved("cast")}
       />
-      {saveStatus && (
-        <div className={NOTEBOOK_GRID}>
-          <div className="flex min-h-11 items-center gap-3 tablet:col-start-2">
-            <InlineSave status={saveStatus} noun="notebook" />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -346,6 +373,7 @@ function OpeningField({
   dispatch,
   source,
   onChange,
+  saved,
 }: {
   onSectionTarget: RegisterMemorySection;
   opening: string;
@@ -354,6 +382,8 @@ function OpeningField({
   dispatch: (event: OpeningWriteEvent) => void;
   source: OpeningSource | undefined;
   onChange: (opening: string) => void;
+  /** How the last edit's save stands, beside the field. */
+  saved: ReactNode;
 }) {
   const fieldId = useId();
   const labelId = useId();
@@ -477,6 +507,7 @@ function OpeningField({
           />
           {writing && <span aria-hidden="true" className="lamplight-edge" />}
         </div>
+        {saved}
         {/* One region for what Regenerate did, so each change is announced; empty, it takes no room. */}
         <InlineStatus
           as="div"
@@ -698,6 +729,7 @@ function CastLines({
   readOnly,
   pending,
   onChange,
+  saved,
 }: {
   targetRef: (node: HTMLFieldSetElement | null) => void;
   lines: string[];
@@ -705,6 +737,8 @@ function CastLines({
   /** Held while the opening is written. */
   pending: boolean;
   onChange: (lines: string[]) => void;
+  /** How the last edit's save stands, beside the people. */
+  saved: ReactNode;
 }) {
   const helpId = useId();
   const add = useRef<HTMLButtonElement>(null);
@@ -875,6 +909,7 @@ function CastLines({
           <PlusIcon size={16} />
           {full ? `${MEMORY_LIMITS.cast} people is the most a notebook keeps` : "Add a person"}
         </Button>
+        {saved}
         <p id={helpId} className={HELP}>
           Recurring people: a name, gender and fixed details. Current activity belongs in the scene.
           Unnamed people are not kept; unrecognized lines stay as written and bring no one into a

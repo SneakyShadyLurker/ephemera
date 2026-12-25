@@ -1,7 +1,7 @@
-import type { CharacterSummary, PersonaSummary } from "@ephemera/core";
+import { type CharacterSummary, type PersonaSummary, resolvePersona } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { charactersQuery } from "../characters/queries.ts";
-import { personasQuery } from "../personas/queries.ts";
+import { boundPersona, personasQuery } from "../personas/queries.ts";
 import { useSetting } from "../settings/settings.ts";
 
 /*
@@ -48,4 +48,22 @@ export const speakerName = (
 /** The persona the next message is sent as. */
 export function useChatPersona(): PersonaSummary | undefined {
   return usePersona(useSetting((settings) => settings.personaId));
+}
+
+/** The persona the next chat with a character starts as, as `useStartChat` resolves it. */
+export function useNextPersona(characterId: string): PersonaSummary | undefined {
+  const { data: personas } = useQuery(personasQuery);
+  const defaultPersona = useSetting((settings) => settings.defaultPersonaId);
+  const current = useSetting((settings) => settings.personaId);
+  return usePersona(
+    resolvePersona({ bound: boundPersona(personas, characterId), defaultPersona, current }),
+  );
+}
+
+/** Whom a character's memory is told to: the persona of its open chat, else of its next one. */
+export function useStoryPersona(characterId: string): PersonaSummary | undefined {
+  const inChat = useSetting((settings) => settings.characterId) === characterId;
+  const chat = useChatPersona();
+  const next = useNextPersona(characterId);
+  return inChat ? chat : next;
 }

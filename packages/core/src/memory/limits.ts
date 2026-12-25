@@ -8,9 +8,9 @@
 const RECAP_TOKENS = { min: 1_000, max: 16_000 } as const;
 
 /**
- * The share of a recap's budget one chapter's summary may take: a roll-up
- * merges at most half the recap, so a chapter at most half of that leaves
- * the recap lighter after every merge.
+ * The share of a story's budget one chapter's summary may take: a roll-up
+ * merges at most half the story it condenses, so a chapter at most half of
+ * that leaves it lighter after every merge.
  */
 const CHAPTER_SHARE = 0.25;
 
@@ -22,10 +22,10 @@ export const MEMORY_LIMITS = {
   /** The share of a recap's budget one chapter's summary may take (`chapterRoom`). */
   chapterShare: CHAPTER_SHARE,
   /**
-   * Characters of a chapter's summary at most. A chapter call is told its
-   * share of its own recap's budget (`chapterRoom`) within this and an
-   * episode's summary.
+   * Characters of a chapter's summary at least and at most. A chapter call is
+   * told its share of the budget it lives in (`chapterRoom`) within them.
    */
+  chapterLeast: 1_000,
   chapterSummary: 4_000,
   /** Cues per episode. */
   cues: 12,
@@ -50,6 +50,12 @@ export const MEMORY_LIMITS = {
   episodes: 2_000,
   /** Estimated tokens of unremembered turns that start a memory call (Settings). */
   spanTokens: { min: 1_500, max: 32_000, default: 6_000 },
+  /**
+   * How many times that size one call takes at most: a backlog (memory turned
+   * on late in a chat, calls that kept failing) is remembered part by part,
+   * each part still small enough to be told whole in one summary.
+   */
+  spanParts: 2,
   /** Newest turns a memory call leaves live (Settings). */
   keepTurns: { min: 1, max: 20, default: 4 },
   /**

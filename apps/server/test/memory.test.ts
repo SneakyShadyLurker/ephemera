@@ -7,6 +7,7 @@ import {
   CONTINUED_SCENE,
   CREATOR_LIMITS,
   type EventsState,
+  forgetEpisodeResponseSchema,
   inspectedPromptSchema,
   type LorebookEntry,
   type LorebookState,
@@ -19,6 +20,7 @@ import {
   openingResponseSchema,
   promptBudget,
   RECAP_IDS,
+  type RememberResponse,
   rememberRefusalSchema,
   rememberResponseSchema,
   replyReserve,
@@ -626,7 +628,7 @@ describe("memory API", () => {
     const changed = JSON.stringify({ name: "Ilse Brandt", gender: "female", hair: "black braid" });
     const added = JSON.stringify({ name: "Oskar", gender: "male", eyes: "green" });
     const malformed = [
-      { name: "Wrong", gender: "female" },
+      { name: "Wrong", gender: "female", mood: "tense" },
       JSON.stringify({ name: "Wrong", gender: "female", mood: "tense" }),
       "",
     ];
@@ -1321,11 +1323,11 @@ describe("memory API", () => {
     }
   });
 
-  it("keeps the owner's notebook edit made during the call", async () => {
+  it("keeps the owner's notebook edit made during the call and adds what the span established", async () => {
     const edit = {
       situation: "The owner's words.",
       relationships: [],
-      facts: [],
+      facts: ["The owner's fact."],
       threads: [],
       cast: [],
     };
@@ -1337,7 +1339,91 @@ describe("memory API", () => {
     const body = rememberResponseSchema.parse(
       await (await remember(app, request(characterId))).json(),
     );
-    expect(body.notebook.notebook).toEqual(edit);
+    expect(body.notebook).toMatchObject({
+      notebook: {
+        ...object.notebook,
+        situation: edit.situation,
+        facts: [...edit.facts, ...object.notebook.facts],
+      },
+      revision: 2,
+    });
+    // Forgetting it can put back the notebook as the owner left it.
+    expect(body.before).toEqual({ notebook: edit, opening: "", revision: 1 });
+  });
+
+  it("forgets a memory with its notebook edits, and keeps a notebook edited since", async () => {
+    const { app, stores, characterId } = setup([answer(reply), answer(reply)]);
+    const earlier = { ...object.notebook, situation: "Before the storm.", facts: ["An old fact."] };
+    stores.memory.setState(characterId, { notebook: earlier, opening: "The old opening." }, 0);
+    const write = async () =>
+      rememberResponseSchema.parse(await (await remember(app, request(characterId))).json());
+    const forget = async (written: RememberResponse) => {
+      if (written.before === undefined) throw new Error("before");
+      const { notebook, opening } = written.before;
+      const response = await app.request(
+        `/api/memory/episodes/${written.episode.id}/forget`,
+        postJson({ undo: { notebook, opening, written: written.notebook.revision } }),
+      );
+      expect(response.status).toBe(200);
+      return forgetEpisodeResponseSchema.parse(await response.json());
+    };
+
+    const first = await forget(await write());
+    expect(first).toMatchObject({
+      restored: true,
+      state: { notebook: earlier, opening: "The old opening.", revision: 3 },
+    });
+    expect(stores.memory.state(characterId)).toEqual(first.state);
+    expect(stores.memory.list(characterId)).toEqual([]);
+
+    const second = await write();
+    const edited = { ...second.notebook.notebook, situation: "The owner's words." };
+    stores.memory.setState(characterId, { notebook: edited }, second.notebook.revision);
+    const kept = await forget(second);
+    expect(kept).toMatchObject({ restored: false, state: { notebook: edited } });
+    expect(stores.memory.list(characterId)).toEqual([]);
+
+    const gone = await app.request(
+      `/api/memory/episodes/${second.episode.id}/forget`,
+      postJson({}),
+    );
+    expect(gone.status).toBe(404);
+  });
+
+  it("answers a repeat with the memory it wrote even once the kept answers are gone", async () => {
+    const { app, stores, characterId, calls } = setup(
+      Array.from({ length: KEPT_ATTEMPTS + 2 }, () => answer(reply)),
+    );
+    const body = request(characterId);
+    const first = rememberResponseSchema.parse(await (await remember(app, body)).json());
+    // Enough later attempts evict its kept answer, as a restart would lose it.
+    const other = stores.characters.create(blankCard("Ilse"));
+    for (let index = 0; index <= KEPT_ATTEMPTS; index += 1)
+      await (await remember(app, request(other))).text();
+    const before = calls();
+    const again = rememberResponseSchema.parse(await (await remember(app, body)).json());
+    expect(calls()).toBe(before);
+    expect(again.episode).toEqual(first.episode);
+    expect(again.notebook).toEqual(first.notebook);
+    expect(stores.memory.list(characterId)).toHaveLength(1);
+  });
+
+  it("condenses the story before the chat once it and the chat's own weigh too much together", async () => {
+    const { app, stores, characterId } = setup([answer(reply), answer(chapterObject)]);
+    const heavy = (id: string) => {
+      stores.memory.update(id, { summary: "w".repeat(3_000) }, 0);
+      return id;
+    };
+    const before = seed(stores, characterId, 8).map(heavy);
+    const recap = seed(stores, characterId, 8).map(heavy);
+    // About 6,000 estimated tokens each: neither alone passes the window's budget.
+    const response = await remember(app, request(characterId, { episodes: recap }));
+    const body = rememberResponseSchema.parse(await response.json());
+    expect(body.recap).toEqual(recap);
+    const members = stores.memory
+      .list(characterId)
+      .filter((episode) => episode.chapterId === body.chapter?.id);
+    expect(members.map((episode) => episode.id)).toEqual(before.slice(0, 4));
   });
 
   it("rolls the oldest half of a recap past its count into a chapter", async () => {
@@ -2009,6 +2095,7 @@ describe("memory in the prompt", () => {
     return {
       estimate: parsed.estimate,
       story: part("story"),
+      notebook: part("notebook"),
       recalled: part("recalled"),
       lorebook: parsed.lorebook,
     };
@@ -2098,12 +2185,11 @@ describe("memory in the prompt", () => {
     );
     expect(fresh.recalled).toBeUndefined();
 
-    // Once it remembers anything of its own, it is no new scene, and the story before it is
-    // still told, all but the chat's own memories.
+    // Once its beginning is folded, it is no new scene, and the story before it is still told,
+    // all but the chat's own memories.
     for (const memoryState of [
       { recap: [second], folded: 2 },
       { recap: [], folded: 2 },
-      { recap: [], held: [{ id: second, turns: 1 }] },
     ]) {
       const own = await read(app, characterId, cue, memoryState);
       expect(own.story?.source).toMatchObject({ part: "story" });
@@ -2112,12 +2198,19 @@ describe("memory in the prompt", () => {
       expect(own.story?.content).toContain("Before this chat\nEpisode 0.");
       expect(own.recalled).toBeUndefined();
     }
-    // The chat's held memory is its own: not told before it.
+    // The chat's held memory is its own: not told before it. Its turns are still the chat's
+    // beginning, a new scene, and the notebook stands after them.
     const held = await read(app, characterId, cue, {
       recap: [],
       held: [{ id: second, turns: 1 }],
     });
+    expect(held.story?.content).toContain(`The story so far\n${NEW_SCENE}`);
+    expect(held.story?.content).toContain("Before this chat\nEpisode 0.");
     expect(held.story?.content).not.toContain("Episode 1");
+    expect(held.story?.content).not.toContain("The storm has passed.");
+    expect(held.notebook?.content).toContain("Where things stand\nThe storm has passed.");
+    expect(held.notebook?.role).toBe("user");
+    expect(held.recalled).toBeUndefined();
     const content =
       (await read(app, characterId, cue, { recap: [second], folded: 2 })).story?.content ?? "";
     expect(content).toContain("Before this chat\nEpisode 0.");
@@ -2159,13 +2252,9 @@ describe("memory in the prompt", () => {
     const fresh = { recap: [], folded: 0 };
     const small = await read(app, characterId, cue, fresh);
     expect(small.story?.source).toMatchObject({ part: "story", episodes: 1 });
-    // As a chat whose own memory it is: the notebook alone in the story block.
-    const notebookOnly = await read(app, characterId, cue, {
-      recap: [],
-      held: [{ id: written.episode.id, turns: 1 }],
-    });
-    expect(notebookOnly.story?.source).toMatchObject({ part: "story", episodes: 0 });
-    const told = (small.story?.tokens ?? 0) - (notebookOnly.story?.tokens ?? 0);
+    // What the block takes for the story before the chat: its heading and that one memory.
+    const { title, summary } = written.episode;
+    const told = countText(`Before this chat\n${title}. ${summary}\n\n`);
     expect(told).toBeGreaterThan(4);
 
     const large = await read(app, characterId, overflowing(small.estimate, told), fresh);

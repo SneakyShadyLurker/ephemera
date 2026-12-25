@@ -12,6 +12,8 @@ import type {
   EmbeddedLorebook,
   EpisodeFields,
   EventFields,
+  ForgetEpisodeRequest,
+  ForgetEpisodeResponse,
   Lorebook,
   LorebookFields,
   LorebookLinks,
@@ -218,18 +220,25 @@ export interface MemoryStore {
   /** Removes an episode; the episodes a chapter merged are free again. */
   remove(id: string): boolean;
   /**
+   * Removes an episode and, in the same transaction, puts back the notebook
+   * and the opening its edits replaced (`undo`) while they still stand at the
+   * revision those edits left; undefined for an unknown episode.
+   */
+  forgetEpisode(id: string, input: ForgetEpisodeRequest): ForgetEpisodeResponse | undefined;
+  /**
    * Removes every episode and empties the notebook and the opening, keeping
    * on or off; false for an unknown character.
    */
   forget(characterId: string): boolean;
   /**
-   * Writes one episode, next in `seq`, while memory is still on; the notebook
-   * and the opening only when its revision is still `notebookRevision` (else
-   * the owner's edit stays), creating the row when the character has none.
+   * Writes one episode under `id` (derived from its attempt, so a repeat finds
+   * it; a new one by default), next in `seq`, while memory is still on; the notebook and
+   * the opening only when its revision is still `notebookRevision`, creating
+   * the row when the character has none.
    */
   remember(
     characterId: string,
-    input: { output: MemoryOutput; turns: number; notebookRevision: number },
+    input: { id?: string; output: MemoryOutput; turns: number; notebookRevision: number },
   ): Remembered;
   /**
    * Writes a chapter merging `members` (episodes of the character, as read

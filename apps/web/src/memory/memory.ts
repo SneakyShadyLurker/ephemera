@@ -9,7 +9,13 @@ import {
 } from "@ephemera/core";
 import type { QueryClient } from "@tanstack/react-query";
 import { countOf, formatCount } from "@/lib/text";
-import { type ChatState, editHolds, rememberableTurns, spanToRemember } from "../chat/store.ts";
+import {
+  type ChatState,
+  editHolds,
+  type MemoryUndo,
+  rememberableTurns,
+  spanToRemember,
+} from "../chat/store.ts";
 import type { SaveResult } from "../sheet/saving.ts";
 import { MEMORY_KEY, type OpeningFailure, refreshMemory, saveMemoryState } from "./queries.ts";
 
@@ -110,7 +116,7 @@ const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const dated = new Intl.DateTimeFormat("en", { day: "numeric", month: "long", year: "numeric" });
 
 /** When `at` was, in plain words: "today", "3 days ago", or the date past a month. */
-function whenText(at: number, now: number): string {
+export function whenText(at: number, now: number): string {
   const start = (time: number) => {
     const day = new Date(time);
     day.setHours(0, 0, 0, 0);
@@ -126,6 +132,23 @@ export function countsText(episodes: readonly StoredEpisode[], now: number): str
   const newest = Math.max(...episodes.map((episode) => episode.createdAt));
   const count = episodes.length;
   return `${countOf(count, "memory", "memories")}, last one ${whenText(newest, now)}.`;
+}
+
+/**
+ * What forgetting the open chat's latest memory does, on the seam and in its
+ * editor alike: its turns are free again, and the notebook goes back to what
+ * it said before, unless it was edited since (`state` moved on) or the server
+ * no longer knew what that was.
+ */
+export function forgetText(
+  latest: { held: boolean; undo?: MemoryUndo },
+  turns: number,
+  state: MemoryState | null | undefined,
+): string {
+  const undone = latest.undo !== undefined && state?.revision === latest.undo.written;
+  return `Its ${countOf(turns, "turn")} ${
+    latest.held ? "stay in the story, no longer remembered" : "return to the story"
+  }. The notebook ${undone ? "goes back to what it said before" : "keeps what it says"}.`;
 }
 
 /**

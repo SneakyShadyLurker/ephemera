@@ -422,6 +422,9 @@ function useLabels(speakers: Speaker[], isDraft: (message: Message) => boolean) 
       case "event":
         return "Event";
       case "memory": {
+        if (source.part === "notebook") {
+          return `Memory: where things stand, ${depthText(source.depth)}`;
+        }
         const episodes = countOf(source.episodes, "memory", "memories");
         return source.part === "story"
           ? `Memory: the story so far (${episodes})`

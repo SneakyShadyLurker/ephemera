@@ -21,6 +21,7 @@ import { cn } from "@/lib/cn";
 import { countOf } from "@/lib/text";
 import { isNotFound } from "../api.ts";
 import { characterQuery } from "../characters/queries.ts";
+import { useStoryPersona } from "../chat/character.ts";
 import { chatStore, useChat } from "../chat/session.ts";
 import { currentSettings, useSetting, useSettings } from "../settings/settings.ts";
 import { isFailure, type SaveStatus } from "../sheet/autosave.ts";
@@ -401,6 +402,7 @@ function Book({
   // Off, the notebook stays only while its edits are on their way or could not be saved.
   const holding = notebook !== null && notebook.status.kind !== "saved";
   const [now] = useState(Date.now);
+  const persona = useStoryPersona(id)?.name;
   return (
     <MemoryFrame
       id={id}
@@ -480,6 +482,7 @@ function Book({
               state={state}
               readOnly={closing}
               resetAt={forgottenAt}
+              persona={persona}
               onReport={setNotebook}
               onRemount={remount}
               onSectionTarget={registerSection}
@@ -497,7 +500,12 @@ function Book({
                 >
                   {MEMORY_SECTIONS.memories}
                 </h2>
-                <EpisodeList episodes={memory.episodes} onOpen={onOpen} />
+                <EpisodeList
+                  episodes={memory.episodes}
+                  onOpen={onOpen}
+                  persona={persona}
+                  now={now}
+                />
               </section>
             )}
           </div>
@@ -521,12 +529,15 @@ function NotebookPart({
   state,
   readOnly,
   resetAt,
+  persona,
   onReport,
   onRemount,
   onSectionTarget,
 }: {
   id: string;
   name: string;
+  /** Whom the story is told to: who `{{user}}` stands for now. */
+  persona: string | undefined;
   on: boolean;
   /** The saved notebook holds something, or the book a memory: Regenerate has something to write from. */
   remembered: boolean;
@@ -561,6 +572,7 @@ function NotebookPart({
         saveStatus={status}
         onCommit={flush}
         readOnly={readOnly}
+        persona={persona}
         source={{
           characterId: id,
           name,

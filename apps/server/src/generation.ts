@@ -123,37 +123,35 @@ type Purpose = "send" | "preview";
 /**
  * The character's memory for assembly while it is on (core `memoryIsOn`:
  * a character without a notebook row is on, its notebook empty) and the request
- * carries a `memoryState`, as a function of the held spans a prompt folds:
- * the notebook, this chat's folded episodes the request names, then the
- * `folded` held ones, as the book has them now (`reconcileRecap`), and the
+ * carries a `memoryState`, as a function of how many of the oldest held spans
+ * a prompt folds: the notebook, this chat's folded episodes the request names,
+ * then those spans' own, as the book has them now (`reconcileRecap`), and the
  * rest of the book as recall candidates, chapter members included. A held
  * memory is never a candidate, folded or not: its turns are in the history,
  * or its memory is in the story block. Every request also gets the story
  * before this chat (`storyBefore`) outside the chat's own memories, which
  * are then no candidates; computed per request,
- * never stored. A request that names no memory of its chat (no folded
- * episode, no held span, no folded turn) is `fresh`, a new scene, or
- * `continued`, the last scene going on, when the tab says its greeting in
- * play is the memory's opening (chat state, read for this request only). A
- * request without a `memoryState` (its memory reads as off) gets none, so
- * memory goes only into the prompts of the tab that folds.
+ * never stored. While the chat's own beginning is still in the history
+ * (nothing of it folded, this prompt's spans included) the chat is `fresh`,
+ * a new scene, or `continued`, the last scene going on, when the tab says
+ * its greeting in play is the memory's opening (chat state, read for this
+ * request only). The turns the spans left held cover say where in the
+ * history the notebook stands. A request without a `memoryState` (its memory
+ * reads as off) gets none, so memory goes only into the prompts of the tab
+ * that folds.
  */
 function memoryInput(
   stores: UserInstance["stores"],
   request: Pick<PreviewRequest, "characterId" | "memoryState">,
   count: (text: string) => number,
   window: number,
-): ((folded: readonly string[]) => NonNullable<AssemblyInput["memory"]>) | null {
+): ((spans: number) => NonNullable<AssemblyInput["memory"]>) | null {
   if (request.characterId === undefined || request.memoryState === undefined) return null;
   const state = memoryStateOf(stores.memory.state(request.characterId) ?? null);
   if (!memoryIsOn(state)) return null;
   const book = stores.memory.list(request.characterId);
-  const { recap: sent, held, folded: foldedTurns } = request.memoryState;
+  const { recap: sent, held, folded: foldedTurns, continued } = request.memoryState;
   const heldIds = new Set(held.map(({ id }) => id));
-  // Nothing of this chat is remembered yet: a new scene.
-  const fresh = sent.length === 0 && held.length === 0 && foldedTurns === 0;
-  // A fresh chat opened on the memory's opening is the day after the last scene ended.
-  const continued = fresh && request.memoryState.continued;
   // The chat's own memories, as the book has them now, are never the story before it.
   const own = new Set([
     ...heldIds,
@@ -163,15 +161,18 @@ function memoryInput(
   // A held memory's turns are in the history: neither it nor any chapter that took it since
   // (another chat's roll-up of the book), at any depth, is recalled.
   const heldChapters = chaptersHolding(heldIds, book);
-  return (folded) => {
-    const recap = reconcileRecap([...sent, ...folded], book);
+  return (spans) => {
+    const recap = reconcileRecap([...sent, ...held.slice(0, spans).map(({ id }) => id)], book);
     const told = new Set([...[...recap, ...before].map((episode) => episode.id), ...heldChapters]);
+    const fresh = sent.length === 0 && foldedTurns === 0 && spans === 0;
     return {
       notebook: state.notebook,
       recap,
       before,
+      heldTurns: held.slice(spans).reduce((total, { turns }) => total + turns, 0),
       fresh,
-      continued,
+      // A chat opened on the memory's opening is the day after the last scene ended.
+      continued: fresh && continued,
       candidates: book.filter((episode) => !told.has(episode.id) && !heldIds.has(episode.id)),
       count,
       window,
@@ -376,8 +377,7 @@ export function createGeneration(
         // that trims folds the oldest of them, before anything of memory is left out.
         folded = foldToFit(
           held,
-          (spans, turns) =>
-            attempt(turns, memoryFor?.(held.slice(0, spans).map(({ id }) => id)) ?? null),
+          (spans, turns) => attempt(turns, memoryFor?.(spans) ?? null),
           ({ fitted }) =>
             fitted.ok
               ? { ok: true, trimmed: fitted.history.total - fitted.history.sent }
@@ -393,7 +393,7 @@ export function createGeneration(
       // Memories never make a prompt unsendable that fits without them: past the window,
       // with every held memory folded, the recalled episodes go first, then this chat's
       // recap with the story before it, the notebook last to stay.
-      const memory = memoryFor?.(held.slice(0, spans).map(({ id }) => id)) ?? null;
+      const memory = memoryFor?.(spans) ?? null;
       if (!chosen.fitted.ok && memory !== null) {
         const withoutRecall = { ...memory, recall: false };
         const withoutRecap = { ...memory, recall: false, recap: [], before: [] };

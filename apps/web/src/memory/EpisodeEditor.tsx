@@ -3,6 +3,7 @@ import {
   collapseLines,
   episodeFieldsSchema,
   MEMORY_LIMITS,
+  type MemoryState,
   type StoredEpisode,
 } from "@ephemera/core";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -24,15 +25,18 @@ import { cn } from "@/lib/cn";
 import { isComposing } from "@/lib/keys.ts";
 import { charLimit, countOf } from "@/lib/text";
 import { InlineStatus, NoticeCard } from "../app/NoticeCard.tsx";
+import { useStoryPersona } from "../chat/character.ts";
 import { chatStore, useChat } from "../chat/session.ts";
 import { latestMemory } from "../chat/store.ts";
+import { toldTo } from "../chat/story-text.ts";
 import { KeywordsField } from "../lorebook/KeywordsField.tsx";
 import { isFailure, saveStatusText, useAutosave } from "../sheet/autosave.ts";
 import { ConflictNotice, useReload } from "../sheet/ConflictNotice.tsx";
 import { FIELD, FIELD_LABEL } from "../sheet/fields.ts";
 import { useLeaveGuard } from "../sheet/SheetFrame.tsx";
 import { notReached } from "../signin/signin.ts";
-import { cueProblem, episodeOverLimit } from "./memory.ts";
+import { cueProblem, episodeOverLimit, forgetText } from "./memory.ts";
+import { PlayerNote } from "./PlayerNote.tsx";
 import {
   deleteEpisode,
   dropEpisode,
@@ -181,6 +185,7 @@ function EpisodeEditor({
     <EpisodeDialog
       key={round}
       episode={episode}
+      state={data?.state}
       members={members}
       dismissed={dismissed}
       gone={data !== undefined && found === undefined}
@@ -193,6 +198,7 @@ function EpisodeEditor({
 
 function EpisodeDialog({
   episode,
+  state,
   members,
   dismissed,
   gone,
@@ -201,6 +207,8 @@ function EpisodeDialog({
   onClose,
 }: {
   episode: StoredEpisode;
+  /** The notebook row beside it, as loaded. */
+  state: MemoryState | null | undefined;
   members: number;
   /** Its owner moved on (another character, a cleared chat): the dialog saves what it can and closes. */
   dismissed: boolean;
@@ -222,17 +230,15 @@ function EpisodeDialog({
   const [deleteFailed, setDeleteFailed] = useState(false);
   /** Deleted elsewhere with edits here that could not be saved: they stay until the owner gives them up. */
   const [orphaned, setOrphaned] = useState(false);
-  // The open chat's latest memory, folded: deleting it brings its turns back into the story.
-  const unfolds = useChat((state) => {
-    const latest = latestMemory(state.memory);
-    return latest?.id === episode.id && !latest.held;
-  });
+  // The open chat's latest memory: deleting it is the seam's Forget, its turns and the notebook's
+  // edits undone with it.
+  const chatMemory = useChat((state) => state.memory);
+  const newest = latestMemory(chatMemory);
+  const latest = newest?.id === episode.id ? newest : null;
+  const persona = useStoryPersona(episode.characterId)?.name;
   // The memory being written starts where this one ends: this one stays until it lands.
-  const held = useChat(
-    (state) =>
-      latestMemory(state.memory)?.id === episode.id &&
-      (state.memory.status === "remembering" || state.memory.pending !== null),
-  );
+  const held =
+    latest !== null && (chatMemory.status === "remembering" || chatMemory.pending !== null);
   const titleId = useId();
   const summaryId = useId();
   const heldId = useId();
@@ -303,7 +309,9 @@ function EpisodeDialog({
     // Stop saving, keeping the edits, until the deletion has answered.
     autosave.pause();
     await autosave.settle();
-    if (!(await deleteEpisode(episode.id))) {
+    const deleted =
+      latest === null ? await deleteEpisode(episode.id) : await chatStore.getState().forgetLatest();
+    if (!deleted) {
       setDeleting(false);
       setDeleteFailed(true);
       autosave.resume();
@@ -425,6 +433,11 @@ function EpisodeDialog({
               // Grows with its text to a bound, then scrolls inside, so the cues stay within reach.
               className={cn(FIELD, "max-h-[min(18rem,36dvh)] min-h-32 font-story")}
             />
+            <PlayerNote
+              texts={[fields.name, fields.summary, ...fields.cues]}
+              persona={persona}
+              className="text-reed text-ui"
+            />
           </div>
           <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
             <KeywordsField
@@ -478,9 +491,9 @@ function EpisodeDialog({
           open={confirming}
           onOpenChange={setConfirming}
           title="Delete this memory?"
-          description={`“${episode.title}” is deleted for good.${
+          description={`“${toldTo(episode.title, persona)}” is deleted for good.${
             chapter ? " The memories it gathers stay." : ""
-          }${unfolds ? ` Its ${turnsText(episode.turns)} return to the story.` : ""}`}
+          }${latest === null ? "" : ` ${forgetText(latest, episode.turns, state)}`}`}
           confirm="Delete"
           onConfirm={() => void remove()}
         />
