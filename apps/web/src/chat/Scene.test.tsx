@@ -284,6 +284,7 @@ describe("the offer to develop a photo", () => {
       anchorId: "a1",
       replyId: "r1",
       run: { status: "complete" },
+      png: new Uint8Array([1]),
       request: {
         characterId: "ava",
         personaId: null,
@@ -298,8 +299,9 @@ describe("the offer to develop a photo", () => {
     chatStore.setState({ scenes: [picture] });
     const out = thread();
     expect(out).not.toContain("Develop this");
-    expect(out).toMatch(/data-pictures|data-scene/);
-    expect(out).toContain('data-status="complete"');
+    // After the turn, never in the portrait's column.
+    expect(out).toMatch(/<li data-scene="" data-status="complete"/);
+    expect(out).not.toContain('data-pictures=""');
   });
 
   it("is captioned as a photo", () => {
@@ -433,6 +435,28 @@ describe("the thread's pictures", () => {
         arts: [],
         trying: "on",
       });
+    });
+
+    it("a developed photo follows the turn from its first stage on, and leaves the column to the scenes", () => {
+      const photo = (id: string, run: SceneRun): SceneItem => {
+        const own = item(id, "a1", "r1", run);
+        return { ...own, request: { ...own.request, photo: { kind: "selfie", of: "r1" } } };
+      };
+      for (const portrait of [true, false]) {
+        for (const run of [RUNNING, stopped, complete]) {
+          expect(place([photo("selfie", run)], { portrait })).toEqual({
+            arts: undefined,
+            trying: undefined,
+            below: ["selfie"],
+          });
+        }
+        expect(place([one, photo("selfie", complete)], { portrait })).toEqual({
+          arts: ["one"],
+          trying: undefined,
+          below: ["selfie"],
+        });
+      }
+      expect(place([photo("selfie", complete)], { shown: "r0" }).below).toEqual([]);
     });
 
     it("they follow the turn off the desktop, and always after a line of the owner's", () => {

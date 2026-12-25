@@ -246,8 +246,8 @@ included, it is sticky under the nameplate and the prose keeps a column of
 its own. `Scene.tsx` places pictures: `placeScenes`
 gives a reply's own to the column's frame on desktop, over the portrait,
 which turns inert, or in a frame of their own (`PictureColumn`) beside an
-earlier reply, and everything else to a row or plate after the turn,
-capped by `--picture-tallest`. An item keeps its `replyId`; one still being
+earlier reply, and everything else, a developed photo included, to a row or
+plate after the turn, capped by `--picture-tallest`. An item keeps its `replyId`; one still being
 painted keeps its row whichever alternate shows. A picture anchors to the
 newest turn it is written from, so never to a failed reply. During Continue
 the pictures after the turn step aside, and as they return the view stops

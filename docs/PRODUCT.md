@@ -864,6 +864,8 @@ it cannot be enabled until valid instructions are supplied.
   the card’s subjects who appear in it. The persona stays out of frame.
   If the photo would show only the persona or someone excluded from the
   frame, the app requests the current POV scene instead.
+  The photo follows the turn in the chat on every screen and never takes the
+  portrait’s place; the [album](#album) keeps it like any other picture.
   The button arrives once the reply is written, gives way to
   the picture and returns if you hide that picture. The next message about
   something else takes it away. Finding the words happens in the tab, in
