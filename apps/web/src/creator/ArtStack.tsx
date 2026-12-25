@@ -43,7 +43,7 @@ import { CardFrame, FRAME_GLIDE, NameLeaf } from "./CardLayout.tsx";
 import { CompositionChoice } from "./CompositionChoice.tsx";
 import { stepOption } from "./choice.ts";
 import { LookChoice } from "./LookChoice.tsx";
-import { SummaryValue, WorkflowSummary } from "./OptionsSummary.tsx";
+import { WorkflowName } from "./OptionsSummary.tsx";
 import { artFailureReason, artProgress, artSkippedReason } from "./progress.ts";
 import { WorkflowSelect } from "./WorkflowSelect.tsx";
 
@@ -311,7 +311,7 @@ function ArtDirection({
 
 /** The choices' rows: the labels beside their controls where the column has room for both. */
 const CHOICE_GRID =
-  "grid min-w-0 gap-y-2.5 @3xs:grid-cols-[5.25rem_minmax(0,1fr)] @3xs:gap-x-4 @3xs:gap-y-2";
+  "grid min-w-0 grid-cols-1 gap-y-2.5 @3xs:grid-cols-[5.25rem_minmax(0,1fr)] @3xs:gap-x-4 @3xs:gap-y-2";
 
 /** A compact trigger in the art column, filling its cell. */
 const CHOICE = "h-8 text-note tablet:w-full touch:h-11";
@@ -321,8 +321,23 @@ const CHOICE = "h-8 text-note tablet:w-full touch:h-11";
  * label over its control; wider ones set the labels beside them, the rows
  * sharing one label column. A host's own rows take the same.
  */
-export const CHOICE_ROW = "grid gap-y-1 @3xs:col-span-2 @3xs:grid-cols-subgrid @3xs:items-center";
+export const CHOICE_ROW =
+  "grid grid-cols-1 gap-y-1 @3xs:col-span-2 @3xs:grid-cols-subgrid @3xs:items-center";
 export const CHOICE_LABEL = COMPACT_LABEL;
+
+/**
+ * A choice folded into Options, read in the same columns as the pickers: its
+ * value stands where its picker's text does, so opening puts the control
+ * around it.
+ */
+function ChosenOption({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <span className={cn(CHOICE_ROW, "gap-y-0")}>
+      <span className={CHOICE_LABEL}>{label} </span>
+      <span className="min-w-0 truncate text-ink @3xs:pl-3.25">{value} </span>
+    </span>
+  );
+}
 
 /**
  * The model that writes the next image prompt and how hard it reasons:
@@ -405,19 +420,22 @@ function ArtChoices({
             />
           </div>
         )}
-        <details className="disclosure group/options min-w-0 @3xs:col-span-2">
-          <summary className={cn(SUMMARY_LINE, "w-full")}>
-            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1">
-              <span className="font-medium text-ink">Options</span>
-              <span className="contents group-open/options:hidden">
-                <WorkflowSummary />
-                <SummaryValue label="Prompt model" value={model ?? "None chosen"} />
-                <SummaryValue label="Reasoning" value={REASONING_LABELS[effort]} />
+        <details className="disclosure min-w-0 border-rush border-t pt-1.5 @3xs:col-span-2 @3xs:mt-1">
+          <summary className={cn(SUMMARY_LINE, "block w-full")}>
+            <span className="flex min-h-8 items-center justify-between touch:min-h-11">
+              <span className="font-medium text-ink">Options</span>{" "}
+              {/* Under the pickers' own chevrons. */}
+              <DisclosureChevron className="mr-2.25" />
+            </span>
+            <span className="disclosure-gist">
+              <span className={cn(CHOICE_GRID, "gap-y-1.5 pb-1 @3xs:gap-y-1")}>
+                <ChosenOption label="Workflow" value={<WorkflowName />} />
+                <ChosenOption label="Prompt model" value={model ?? "None chosen"} />
+                <ChosenOption label="Reasoning" value={REASONING_LABELS[effort]} />
               </span>
             </span>
-            <DisclosureChevron className="ml-auto" />
           </summary>
-          <div className={cn(CHOICE_GRID, "pt-2.5 pb-1")}>
+          <div className={cn(CHOICE_GRID, "pt-1 pb-1")}>
             <div className={row}>
               <span id={workflowLabel} className={label}>
                 Workflow

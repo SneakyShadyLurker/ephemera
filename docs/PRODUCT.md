@@ -445,6 +445,10 @@ Replace this reply). Swipe alternates with Previous and Next, or edit and
 delete unlocked messages (single message, message and everything after, or one
 alternate) with Undo.
 
+The chat follows new text and pictures while you are at its end. Scrolling up
+stops that and holds your place; scrolling back down to the end, sending, or
+Latest, which shows while more lies below, follows again.
+
 Collapsible reasoning displays model thinking (inline tags like `<think>` when
 Auto-Parse is enabled in the prompt preset, or provider reasoning parts),
 editable and optionally sent back with recent replies, plus elapsed thinking

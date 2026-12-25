@@ -1332,6 +1332,24 @@
 }
 
 /*
+ * What a disclosure's summary says of its content while folded: it folds
+ * away as the content grows, on the same spring, so the two trade places
+ * without a jump. Open, it is hidden from everyone.
+ */
+@utility disclosure-gist {
+  display: block;
+  block-size: auto;
+  overflow: clip;
+  transition:
+    block-size var(--duration-panel-in) var(--ease-spring),
+    opacity var(--duration-quick) var(--ease-fade),
+    visibility var(--duration-quick);
+  @media (prefers-reduced-motion: reduce) {
+    transition: opacity var(--duration-quick) var(--ease-fade);
+  }
+}
+
+/*
  * The same growth and fade for what cannot be a details: a Base UI
  * Collapsible panel (components/ui/disclosure.tsx Unfold, and the rows that
  * own a Collapsible), open and closed on its starting and ending styles.
@@ -1389,6 +1407,17 @@
 [aria-expanded="true"] > .disclosure-chevron,
 details[open] > summary .disclosure-chevron {
   rotate: var(--chevron-open, 180deg);
+}
+details[open] > summary .disclosure-gist {
+  block-size: 0;
+  opacity: 0;
+  visibility: hidden;
+}
+/* Closing under reduced motion, the content leaves at once: the two never take up room together. */
+@media (prefers-reduced-motion: reduce) {
+  details:not([open]):has(> summary .disclosure-gist)::details-content {
+    transition: none;
+  }
 }
 
 /* The header hairline gains contrast as content scrolls beneath it. */

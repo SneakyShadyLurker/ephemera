@@ -143,8 +143,9 @@ runs from the start of a batch so arriving portraits never shift content or
 focus: placeholder slots wait for each candidate, the progress line keeps a
 fixed height, and Stop stays in place. The stage caption sits in the main
 frame until the first portrait arrives, then moves to the status note.
-`creator/OptionsSummary.tsx` formats the collapsed Options summary in both
-Describe and art views.
+Folded, Options lists its choices in the pickers' own columns, and that list
+folds away as the pickers unfold (styles.css `disclosure-gist`). Describe's
+folded choices run as one wrapping line (`creator/OptionsSummary.tsx`).
 
 ## Chat layout
 
@@ -183,8 +184,13 @@ Under each turn, New reply, Continue, Picture, and More precede the alternate
 pager (below 24 rem, Picture moves into More). Pager endpoints retain focus,
 and `Swipe.tsx` holds turn height while generating an alternate. `Conversation`
 coordinates auto-follow with native scroll anchoring: scrolling up detaches
-without jumping and survives resizes; Latest or sending rejoins without false
-escapes. `chat/deletion-view.tsx` keeps an in-memory scroll and focus bookmark
+without jumping and survives resizes; Latest, sending, a picture asked for at
+the end, or scrolling back down near the end rejoins without false escapes. A
+return by hand rejoins at `scrollend` and comes only from the reader's wheel,
+touch, scroll keys, or scrollbar, never from anchoring, a deletion, or focus.
+On zoomed or dense screens rounded `scrollHeight` and `clientHeight` can miss
+the true end, so compare through `atEnd` and scroll to the whole
+`scrollHeight`. `chat/deletion-view.tsx` keeps an in-memory scroll and focus bookmark
 across delete and Undo. `portraits/Portrait.tsx` and `portraits/fit.ts` hold
 decoded images across updates and upgrade from thumbnail to medium once based
 on rendered size and DPR (lazy in galleries, eager in chat; see

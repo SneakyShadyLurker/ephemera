@@ -451,7 +451,7 @@ function useEmptyStoryEdge(chosen: boolean) {
     const align = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (state.isAtBottom) state.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+        if (state.isAtBottom) state.scrollTop = scroll.scrollHeight;
       });
     };
     const observer = new ResizeObserver(align);
