@@ -23,7 +23,7 @@ import { PortraitViewer } from "../portraits/PortraitViewer.tsx";
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
 import type { ScenePhoto } from "./photo-offer.ts";
-import { useAlbum } from "./SceneAlbum.tsx";
+import { usePictureSteps } from "./ScenePictures.tsx";
 import { type SceneBitmap, useSceneBitmap } from "./scene-bitmap.ts";
 import { captionOf } from "./scene-caption.ts";
 import { onItsWay, type SceneItem, type ScenePassage, type SceneRun } from "./scene-slice.ts";
@@ -322,7 +322,7 @@ export function Picture({ scene, className }: { scene: SceneProps; className?: s
   const own = decoded.status === "ready" && (
     <ArtCanvas bitmap={decoded.bitmap} label={label} className="absolute inset-0" />
   );
-  const album = useAlbum(scene.id, own);
+  const album = usePictureSteps(scene.id, own);
   if (decoded.status !== "ready") return null;
   return (
     <PortraitViewer

@@ -16,6 +16,7 @@ import { useStore } from "zustand";
 import { isCoarsePointer } from "@/app/form-factor.ts";
 import { queryClient } from "@/app/query.ts";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
+import { filePicture, refreshAlbum } from "../album/queries.ts";
 import { isNotFound, modelsQuery } from "../api.ts";
 import { ensureCastSheet, updateCast } from "../cast/queries.ts";
 import { castWindowKnown } from "../cast/read.ts";
@@ -267,6 +268,8 @@ export function memoryChanged(
   notebook?: MemoryState,
   episode?: StoredEpisode,
 ): void {
+  // Its pictures are filed under a memory that landed, and stand on their own once one is gone.
+  void refreshAlbum(queryClient, characterId);
   void (notebook === undefined
     ? refreshMemory(queryClient, characterId)
     : publishMemoryState(queryClient, characterId, notebook, episode));
@@ -343,6 +346,11 @@ export const chatStore = createChatStore(
       workflow: () => currentSettings().comfyuiWorkflow,
       imagePromptModel: () => currentSettings().imagePromptModel,
       subject: sceneSubject,
+      painted: (characterId) => void refreshAlbum(queryClient, characterId),
+      file: async (characterId, pictureId, memoryId) => {
+        await filePicture(pictureId, memoryId);
+        void refreshAlbum(queryClient, characterId);
+      },
     },
     cast: {
       memory: async (characterId) => {

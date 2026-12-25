@@ -764,6 +764,10 @@ const KEPT: { title: string; lines: [lead: string, rest: string][] }[] = [
         "Each character's memories",
         ": its notebook, the next chat's opening and the scene memories written from its chats, until you forget them.",
       ],
+      [
+        "Each character's album",
+        ": the finished pictures of its chats and the captions you write, until you delete them or turn the album off.",
+      ],
       ["Each character's cast sheet", ", read from its card alone."],
     ],
   },
@@ -772,7 +776,7 @@ const KEPT: { title: string; lines: [lead: string, rest: string][] }[] = [
     lines: [
       ["Messages", ", drafts, replies and their reasoning."],
       ["The chat's cast", ", with your corrections."],
-      ["Scene pictures", ", and the prompts written for them."],
+      ["The prompts written for pictures", ", and pictures painted while an album is off."],
     ],
   },
 ];

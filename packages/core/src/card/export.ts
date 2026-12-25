@@ -1,7 +1,7 @@
 import { clipText } from "./limits.ts";
 
 /** Safe filename shared by HTTP downloads and the browser. */
-export function exportFileName(name: string, extension: "png" | "json"): string {
+export function exportFileName(name: string, extension: "png" | "json" | "webp"): string {
   const cleaned = clipText(
     name
       .toWellFormed()

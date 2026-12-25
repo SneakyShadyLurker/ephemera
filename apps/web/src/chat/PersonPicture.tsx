@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { ArtCanvas } from "../creator/ArtCanvas.tsx";
 import { useChatCharacter } from "./character.ts";
 import { Picture, SceneStatus, useScene, useScenePress } from "./Scene.tsx";
-import { Unshown } from "./SceneAlbum.tsx";
+import { Unshown } from "./ScenePictures.tsx";
 import { useSceneBitmap } from "./scene-bitmap.ts";
 import { chatStore, useChat } from "./session.ts";
 import type { ChatState } from "./store.ts";
