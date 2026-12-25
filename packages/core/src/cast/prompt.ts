@@ -9,10 +9,10 @@ import { tagged } from "../prompt/tagged.ts";
 import { effectiveCastAnchor, namedInTurns } from "./effective.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
 import {
-  CAST_ANCHOR_FIELDS,
   type CastAnchorField,
   type CastRegister,
   type CastStateField,
+  castFieldsOf,
   setAnchorFields,
 } from "./register.ts";
 
@@ -38,13 +38,16 @@ const anchorKeys = (
 - "build": the body's build; never the chest.
 - "hair": colour, length and style, with its texture.
 - "eyes": colour, with their shape.
-- "intimate": the intimate body. For a woman, in this order: one exact EU cup size (never a range), the breasts' size and shape, the nipples and areolae; the pussy described graphically, with its lips, clit and hair; then the ass's size and shape. ${man}
+- "breasts": for a woman, one exact EU cup size (never a range), then their size and shape, the nipples and areolae.
+- "genitals": for a woman, the pussy described graphically, with its lips, clit and hair. ${man}
+- "ass": its size and shape.
 - "personality": personality keywords.
-- "fetishes": fetishes and taboos together, such as "fetishes: cum, pregnancy; taboos: none".
-Metric units throughout. Each detail appears once: build never mentions the chest, and no state field repeats the body. Every value reads on its own and names what it describes, as in "green almond-shaped eyes", "wavy brown bob with a loose texture", "freckled fair skin with a pink undertone" or "oval face, small upturned nose, full lips"; never a bare "blue" or "round". Every value holds at most ${L.field} characters, "intimate" at most ${L.longField}; a longer one is cut, so write within the bound.`;
+- "fetishes": keywords, such as "cum, pregnancy".
+- "taboos": keywords; "none" only for someone said to have none.
+Metric units throughout. Each detail appears once: build never mentions the chest, and no state field repeats the body. Every value reads on its own and names what it describes, as in "green almond-shaped eyes", "wavy brown bob with a loose texture", "freckled fair skin with a pink undertone" or "oval face, small upturned nose, full lips"; never a bare "blue" or "round". Every value holds at most ${L.field} characters, "breasts", "genitals" and "ass" at most ${L.longField}; a longer one is cut, so write within the bound.`;
 
 /** How keeper and sheet put a source's stated facts into the anchor's fields. */
-const EXTRACTED = `Record only what the source states and add nothing. Keep its descriptive words, put into the field's form: stated measures converted to metric, a stated cup size converted to EU. Where it gives no cup size, describe the breasts as it does and give none. Where it gives no exact age, write the age as it does, such as "in her forties". Where it gives no height or weight, leave them empty.`;
+const EXTRACTED = `Record only what the source states and add nothing. Keep its descriptive words, put into the field's form: stated measures converted to metric, a stated cup size converted to EU. Where it gives no cup size, describe the breasts as it does and give none. Where it gives no exact age, write the age as it does, such as "in her forties". Where it gives no height or weight, leave them empty. Never write that a detail is unknown or not stated: leave its key out.`;
 
 /** Keys as a sentence lists them: each quoted, the last joined by `type`'s word. */
 const keyList = (keys: readonly string[], type: "conjunction" | "disjunction"): string =>
@@ -112,7 +115,7 @@ Rules:
 - The canonical anchor is the NPC's complete truth, not what the player knows. An anchor field once set is fixed: never send it again, never paraphrase or correct it. Fill an empty one only.
 - Outside a Scenario's invention, an anchor comes only from explicit canon and turn evidence. ${EXTRACTED} Leave every field they do not settle empty or omitted, regardless of role. Never invent details to complete a record or expose hidden anatomy or history.
 - <lore>, when the message has it, is canon about the world and its people. An NPC a lore entry describes takes anchor fields from it once the turns bring them in; add no entry for a lore person the turns do not show.
-- For a new NPC in a Scenario (the message then opens with "Kind: Scenario"), invent the anchor by role at introduction, preserving every established fact. A new principal gets one complete, coherent canonical anchor: invent what remains hidden, including anatomy, personality and preferences. A new minor gets the looks alone: "age", "ethnicity", "skin", "face", "height", "weight", "build", "hair" and "eyes", invented where the turns leave them open. A minor's "experience", "relationship", "intimate", "personality" and "fetishes" hold only what the turns show and stay empty otherwise. When you promote a Scenario's minor to "principal", complete the anchor in the same answer: fill every field still empty, coherent with what is set. Do the same for a Scenario principal the message's task names with its empty fields. These are the only permitted gap fillings. Invented canon is not player discovery.
+- For a new NPC in a Scenario (the message then opens with "Kind: Scenario"), invent the anchor by role at introduction, preserving every established fact. A new principal gets one complete, coherent canonical anchor: invent what remains hidden, including anatomy, personality and preferences. A new minor gets the looks alone: "age", "ethnicity", "skin", "face", "height", "weight", "build", "hair" and "eyes", invented where the turns leave them open. A minor's "experience", "relationship", "breasts", "genitals", "ass", "personality", "fetishes" and "taboos" hold only what the turns show and stay empty otherwise. When you promote a Scenario's minor to "principal", complete the anchor in the same answer: fill every field still empty, coherent with what is set. Do the same for a Scenario principal the message's task names with its empty fields. These are the only permitted gap fillings. Invented canon is not player discovery.
 - Name everyone who left the scene in "absent".
 - When a known NPC is named more fully, such as "Ilse" becoming "Ilse Brandt", key the change by the full name and give the earlier one in "was".
 - Never write an entry for the player, by any of their names.
@@ -121,17 +124,17 @@ Rules:
 - The message's register writes out in full only who is in the scene or named in the turns. Everyone else is listed by "name", "role" and "gender" alone, with "aka" and "introduced" where set: their anchor and state stand as recorded. Leave such an entry unchanged unless the turns involve them after all.
 
 Each cast change may also have:
-- "developments": an object keyed only by the anchor's text fields (never name or gender). Use it for explicit durable transitions to already established facts, such as changed age, relationship, experience, hair or physique. The anchor remains the card/initial baseline; the register shows effective current values. Empty baseline fields still use "anchor".
+- "developments": an object keyed only by the anchor's text fields (never name or gender). Use it for explicit durable transitions to already established facts, such as changed age, relationship, experience, hair or physique, or a new piercing, tattoo or scar. The value replaces the whole field, so it keeps what still holds of it: breasts that gain a piercing keep their size and shape. The anchor remains the card/initial baseline; the register shows effective current values. Empty baseline fields still use "anchor".
 - "continuity": optional "voice", "goals" and "knowledge" cues. Preserve distinctive speech and forms of address, motivations, and who knows what without inventing psychology or shared knowledge. "voice" and "goals" are one value each, rewritten whole. "knowledge" is a list of the new items alone, at most ${L.knowledgeAdded}, one fact each, written as "knowledge":[{"value":"knows where the spare key is kept","evidence":"the key is under the third step"}]. The register lists the items already known as plain text: they stay, so never repeat them. A fact that was disproven or has ended is added as its correction, never removed.
 - "hidden": an object keyed only by the state's text keys, for what these turns establish of the NPC that the player cannot perceive: a concealed injury or object, arousal or intoxication that does not show, an unseen action, a feeling the turns state while the NPC shows another. The storyteller alone reads it; the Cast panel never shows it. A hidden ${keyList(KEEPER_HIDDEN_BESIDE_SHOWN, "disjunction")} stands beside the shown one, a surface over what it conceals: writing that field in "state" leaves it, and it stays until you send it as "", once the turns reveal it or it no longer holds. Every other hidden field stays until you write the same field in "state", once the turns reveal it to the player, or send it as "", once it no longer holds. Clothes, underwear included, always go in "outfit" and "disarray". Thoughts and motives are no state: they stay with "goals" and "knowledge".
 Each populated field in these objects, and each knowledge item, is {"value":"short current fact", "evidence":"exact short quote from these turns"}, both nonempty and at most ${L.field} characters, a knowledge item's value at most ${L.knowledge}. Only update from the shown batch, never canon alone or speculation. Omitted cues stay unchanged; an explicitly ended goal may be recorded as such. Evidence must quote the text exactly; it grounds the update without proving its meaning.
 
 The Cast panel shows player knowledge, never hidden canon:
 - "introduce": {"evidence":"exact short quote"} for each NPC the shown turns let the player meet, see, hear or learn of, named or not. The register marks who is introduced with "introduced": true. Anyone without it has not been, a card's own subjects included, however long they have been in the register: introduce them with the first turns that show them to the player. Only an NPC the turns keep out of the player's sight and knowledge stays unintroduced. Once introduced, omit this key. Whatever those turns show or tell the player of them goes under "discovered" in the same change.
-- "discovered": an object keyed only by the anchor's text fields. Each populated field is {"value":"what the player now knows", "basis":"seen", "told" or "demonstrated", "evidence":"exact short quote from these turns"}. Omit undiscovered and unchanged fields. A discovery may refine an earlier approximation.
+- "discovered": an object keyed only by the anchor's text fields. Each populated field is {"value":"what the player now knows", "basis":"seen", "told" or "demonstrated", "evidence":"exact short quote from these turns"}. Omit undiscovered and unchanged fields. A discovery may refine an earlier approximation; its value replaces what the register shows for that field, so it keeps what still holds.
 - Canon and durable developments never reveal themselves. Every introduction and discovery needs player-accessible evidence in the shown batch, not the card, private NPC thoughts or speculation.
 - "seen" is direct observation, "told" preserves what someone said as a claim when appropriate, and "demonstrated" is a trait or preference established by conduct.
-- Record visible looks only when seen. Exact measurements require explicit knowledge; otherwise use a visual approximation. Before exposure, a discovered "build" holds the figure as the clothes show it, chest, hips and ass included, written as an impression through the garment, such as "slim, chest flat under a tight hoodie" or "deep cleavage pushed up in a lace bra"; never nipples, genitals, a cup size or other concealed "intimate" detail. That impression records what the clothes suggest, which may be false. Intimate anatomy requires actual exposure and observation; once seen, record "intimate" and refine "build" without the clothed guess. An exact cup size requires it to be stated or otherwise established.
+- Record visible looks only when seen. Exact measurements require explicit knowledge; otherwise use a visual approximation. Before exposure, a discovered "build" holds the figure as the clothes show it, chest, hips and ass included, written as an impression through the garment, such as "slim, chest flat under a tight hoodie" or "deep cleavage pushed up in a lace bra"; never nipples, genitals, a cup size or anything else they conceal. That impression records what the clothes suggest, which may be false. "breasts", "genitals" and "ass" each require their own exposure and observation, with a quote for that part; once seen, record the part as the turns show it and refine "build" without the clothed guess. An exact cup size requires it to be stated or otherwise established.
 - Personality, experience, relationships, fetishes, taboos, goals and private knowledge enter only when learned through dialogue or demonstrated conduct. Mood and arousal must be perceptible or communicated. Once discovered, a field stays known while the NPC is away.
 - State is what the player can observe now: keep private thoughts, unseen actions and concealed injuries out of it as well. What the turns establish beyond the player's perception goes under "hidden".
 
@@ -195,7 +198,7 @@ function registerJson(register: CastRegister, whole: (at: number) => boolean): s
       // What the player knew before the chat counts as discovered, so the keeper spends no answer
       // on it; `true` for the anchor's own value, which stands beside it.
       const known = Object.fromEntries(
-        Object.entries(entry.known ?? {}).map(([field, value]) => [
+        Object.entries({ ...entry.known, ...entry.recalled }).map(([field, value]) => [
           field,
           value === anchor[field as CastAnchorField] ? true : value,
         ]),
@@ -263,7 +266,7 @@ function completionTask(
 ): string | null {
   if (kind !== CREATOR_TAGS.scenario) return null;
   const asks = register.entries.flatMap(({ id, role, anchor }, at) => {
-    const empty = CAST_ANCHOR_FIELDS.filter(
+    const empty = castFieldsOf(anchor.gender).filter(
       (field) => anchor[field] === "" && cleared[id]?.includes(field) !== true,
     );
     return role !== "principal" || !whole(at) || empty.length === 0
@@ -363,7 +366,7 @@ Return one JSON object with exactly one key, "cast": a list of at most ${L.sheet
 - "met": true when the card has {{user}} know them before the story opens, under this very name and gender; false for a stranger, for someone {{user}} knows only by another name or as someone else, or when the card does not say.
 - "known": what {{user}} could tell of them as the story opens, for the player to look up: an object keyed only by the anchor's keys, each value true when it is the anchor's own, else a short text. Take it straight from the card:
   - Always the looks: "age", "ethnicity", "skin", "face", "height", "build", "hair" and "eyes". For a stranger, "age" as they look, such as "late twenties", and "build" as their clothes show it.
-  - Only when "met" is true: "personality" as they come across, and "relationship" as who they are to {{user}}, what they do and their status, such as "{{user}}'s upstairs neighbour, a night nurse; single". For {{user}}'s lover also "experience", "intimate" and "fetishes".
+  - Only when "met" is true: "personality" as they come across, and "relationship" as who they are to {{user}}, what they do and their status, such as "{{user}}'s upstairs neighbour, a night nurse; single". For {{user}}'s lover also "experience", "breasts", "genitals", "ass", "fetishes" and "taboos".
   - What the card hides from {{user}} stays out. What {{user}} wrongly takes for true is written as plain fact, never with words that betray it, such as "on the surface", "appears" or "passes for".
 
 Answer with the JSON object alone, with nothing before or after it and no code fence.`;

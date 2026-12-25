@@ -10,7 +10,7 @@ export const CAST_LIMITS = {
   name: 80,
   /** Characters of one field. */
   field: 240,
-  /** Characters of the densest fields: `intimate`, `outfit` and `disarray`. */
+  /** Characters of the densest fields (`LONG_FIELDS`). */
   longField: 480,
   /** Characters of one knowledge item. */
   knowledge: 160,
@@ -26,13 +26,22 @@ export const CAST_LIMITS = {
   turns: 12,
 } as const;
 
+/** The anchor and state fields that describe the most: the body's parts and the clothes. */
+const LONG_FIELDS: ReadonlySet<string> = new Set([
+  "breasts",
+  "genitals",
+  "ass",
+  "outfit",
+  "disarray",
+]);
+
 /**
  * The characters a field's text holds, by its key: `longField` for the
  * densest anchor and state fields, `knowledge` for one knowledge item,
  * `field` for the rest.
  */
 export const castFieldLimit = (key: string): number =>
-  key === "intimate" || key === "outfit" || key === "disarray"
+  LONG_FIELDS.has(key)
     ? CAST_LIMITS.longField
     : key === "knowledge"
       ? CAST_LIMITS.knowledge

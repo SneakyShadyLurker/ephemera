@@ -281,7 +281,10 @@ for (const hasTouch of [false, true]) {
       await expect(castEntry(page, present)).toBeVisible();
       let checkedAllPalettes = false;
       const check = async (button: Locator) => {
-        expect((await button.boundingBox())?.height).toBe(hasTouch ? 44 : 36);
+        // The surface it stands on may still be settling into its size.
+        await expect
+          .poll(async () => (await button.boundingBox())?.height)
+          .toBeCloseTo(hasTouch ? 44 : 36, 2);
         const sweepAll = !hasTouch && !checkedAllPalettes;
         const schemes = sweepAll ? (["light", "dark"] as const) : (["light"] as const);
         const palettes = sweepAll ? PALETTES : [PALETTES[0]];

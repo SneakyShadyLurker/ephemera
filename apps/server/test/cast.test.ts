@@ -378,11 +378,11 @@ describe("cast keeper", () => {
     await ask({});
     expect(sent(upstream, 0).user).toContain("Also fill Guest 0's empty anchor fields");
     expect(sent(upstream, 0).user).toContain('"hair"');
-    await ask({ cleared: { [principal.id]: ["hair", "intimate"] } });
+    await ask({ cleared: { [principal.id]: ["hair", "genitals"] } });
     const asked = sent(upstream, 1).user.split("\n\n").at(-1) ?? "";
     expect(asked).toContain("Also fill Guest 0's empty anchor fields");
     expect(asked).not.toContain('"hair"');
-    expect(asked).not.toContain('"intimate"');
+    expect(asked).not.toContain('"genitals"');
     expect(asked).toContain('"eyes"');
     // Every empty field cleared: no line at all. A field that is no anchor field is refused.
     await ask({ cleared: { [principal.id]: fields } });

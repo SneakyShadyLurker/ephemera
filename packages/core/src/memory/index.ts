@@ -1,4 +1,4 @@
-export { answerRoom, repairObject, unnamedAnswer } from "./answer.ts";
+export { answerRoom, repairObject, unnamedAnswer, unnamedCast } from "./answer.ts";
 export { memoryCanon } from "./canon.ts";
 export * from "./cast.ts";
 export { foldToFit } from "./fold.ts";

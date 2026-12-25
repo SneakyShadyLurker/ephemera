@@ -43,11 +43,18 @@ export async function openRecord(page: Page, name: string): Promise<Locator> {
   return record;
 }
 
+/** On touch a record reads as text until its "Correct details" is pressed; nothing to press under a pointer. */
+export async function correctDetails(record: Locator) {
+  const control = record.getByRole("button", { name: "Correct details", exact: true });
+  if ((await control.count()) > 0) await control.click();
+}
+
 /**
  * The value of `field` in an open record, as the owner presses it to correct
  * it: where it stands, or under "More details" while it is not recorded.
  */
 export async function recordValue(record: Locator, field: CastField): Promise<Locator> {
+  await correctDetails(record);
   const value = record.locator(`[data-cast-edit="${field}"]`);
   if (!(await value.isVisible())) {
     await value.locator("xpath=ancestor::details[1]").locator("summary").click();

@@ -242,7 +242,9 @@ describe("the keeper prompt", () => {
     expect(keeperInstructions()).toContain("A new minor gets the looks alone");
     expect(keeperInstructions()).toContain("complete the anchor in the same answer");
     expect(keeperInstructions()).toContain("Invented canon is not player discovery");
-    expect(keeperInstructions()).toContain("Intimate anatomy requires actual exposure");
+    expect(keeperInstructions()).toContain(
+      '"breasts", "genitals" and "ass" each require their own exposure',
+    );
   });
 
   it("asks for the empty anchor fields of a Scenario principal it writes whole, by name", () => {
@@ -283,7 +285,7 @@ describe("the keeper prompt", () => {
     // One line after the task and before the full note: the present principal, then the named
     // away one, and last that the turns' changes come first.
     const fields =
-      '"ethnicity", "skin", "face", "experience", "relationship", "height", "weight", "build", "eyes", "intimate", "personality" and "fetishes"';
+      '"ethnicity", "skin", "face", "experience", "relationship", "height", "weight", "build", "eyes", "breasts", "genitals", "ass", "personality", "fetishes" and "taboos"';
     expect(scenario.slice(-3)).toEqual([
       "These are the newest turns. Answer with what changed.",
       `Also fill Mara Battin's empty anchor fields, coherent with what is set: ${fields}. Also fill Wren Okoro's empty anchor fields, coherent with what is set: ${fields}. Do this last, after everything the turns change.`,
@@ -298,7 +300,7 @@ describe("the keeper prompt", () => {
       [crypto.randomUUID()]: ["eyes"],
     });
     expect(some.split("\n\n").at(-2)).toBe(
-      `Also fill Mara Battin's empty anchor fields, coherent with what is set: "ethnicity", "face", "experience", "relationship", "height", "weight", "build", "eyes", "intimate" and "personality". Also fill Wren Okoro's empty anchor fields, coherent with what is set: ${fields}. Do this last, after everything the turns change.`,
+      `Also fill Mara Battin's empty anchor fields, coherent with what is set: "ethnicity", "face", "experience", "relationship", "height", "weight", "build", "eyes", "breasts", "genitals", "ass", "personality" and "taboos". Also fill Wren Okoro's empty anchor fields, coherent with what is set: ${fields}. Do this last, after everything the turns change.`,
     );
     const empty = CAST_ANCHOR_FIELDS.filter((field) => field !== "age" && field !== "hair");
     expect(
@@ -439,7 +441,9 @@ describe("the keeper's and sheet's shared rules", () => {
   it("states both field bounds and that a longer value is cut", () => {
     for (const instructions of both) {
       expect(instructions).toContain(`at most ${CAST_LIMITS.field} characters`);
-      expect(instructions).toContain(`"intimate" at most ${CAST_LIMITS.longField}`);
+      expect(instructions).toContain(
+        `"breasts", "genitals" and "ass" at most ${CAST_LIMITS.longField}`,
+      );
       expect(instructions).toContain("a longer one is cut");
     }
     expect(keeperInstructions()).toContain(

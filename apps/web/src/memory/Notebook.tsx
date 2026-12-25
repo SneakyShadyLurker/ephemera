@@ -1,4 +1,5 @@
 import {
+  addressUser,
   CAST_ANCHOR_FIELDS,
   CAST_LIMITS,
   type CastAnchorField,
@@ -11,7 +12,15 @@ import {
   oneLine,
 } from "@ephemera/core";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useReducer, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
 import { useCoarsePointer } from "@/app/form-factor.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
@@ -41,9 +50,12 @@ import {
   CAST_GENDERS,
   type CastLinePerson,
   castLineDetails,
+  castLineForget,
+  castLineKnown,
   castLineLength,
   castLinePerson,
   castLineText,
+  NEW_PERSON,
 } from "./cast-line.ts";
 import { MemoryFailureAction } from "./FailureAction.tsx";
 import { FAILURE_ACTION_LABEL, openingFailureNote } from "./failure.ts";
@@ -681,7 +693,13 @@ function Lines({
 
 /** A cast detail's words after its label, in the line under a person's name. */
 const detailText = (person: CastLinePerson, field: CastAnchorField) =>
-  `${CAST_FIELD_LABELS[field].toLowerCase()} ${person[field]?.trim()}`;
+  `${CAST_FIELD_LABELS[field].toLowerCase()} ${person.fields[field]?.trim()}`;
+
+/** What you know of them, after "You know": the details by their labels, as a sentence lists them. */
+const knownText = (person: CastLinePerson) =>
+  new Intl.ListFormat("en-GB").format(
+    castLineKnown(person).map(([field]) => CAST_FIELD_LABELS[field].toLowerCase()),
+  );
 
 /**
  * The cast: people the story invented and keeps meeting, each a row that
@@ -759,7 +777,7 @@ function CastLines({
                 draft !== undefined && castLineText(draft) === line
                   ? draft
                   : line.trim() === ""
-                    ? { name: "", gender: "female" }
+                    ? NEW_PERSON
                     : castLinePerson(line);
               const removeButton = (
                 <Button
@@ -838,17 +856,20 @@ function CastLines({
                           className="pointer-events-none absolute top-2 right-2 text-reed"
                         />
                         <span className="font-story text-ink text-turn">
-                          {person.name?.trim() || "Unnamed"}
+                          {person.fields.name?.trim() || "Unnamed"}
                         </span>
                         <span className={HELP}>
                           {[
-                            person.gender?.trim() &&
-                              `${person.gender.charAt(0).toUpperCase()}${person.gender.slice(1)}`,
+                            person.fields.gender?.trim() &&
+                              `${person.fields.gender.charAt(0).toUpperCase()}${person.fields.gender.slice(1)}`,
                             ...castLineDetails(person).map((field) => detailText(person, field)),
                           ]
                             .filter(Boolean)
                             .join(", ")}
                         </span>
+                        {castLineKnown(person).length > 0 && (
+                          <span className={HELP}>You know their {knownText(person)}.</span>
+                        )}
                       </button>
                       {removeButton}
                     </div>
@@ -868,7 +889,7 @@ function CastLines({
             if (full) return;
             onChange([...list, ""]);
             setOpen(list.length);
-            keep(list.length, { name: "", gender: "female" });
+            keep(list.length, NEW_PERSON);
             setFocusAt(list.length);
           }}
         >
@@ -907,6 +928,7 @@ function CastPersonForm({
   remove: ReactNode;
 }) {
   const genderId = useId();
+  const done = useRef<HTMLButtonElement>(null);
   const [full, setFull] = useState(false);
   const change = (next: CastLinePerson) => {
     const fits = castLineLength(next) <= MEMORY_LIMITS.castLine;
@@ -918,12 +940,14 @@ function CastPersonForm({
       <span className={COMPACT_LABEL}>{label}</span>
       <input
         ref={ref}
-        value={person[key] ?? ""}
+        value={person.fields[key] ?? ""}
         autoComplete="off"
-        {...charLimit(maxLength, person[key] ?? "")}
+        {...charLimit(maxLength, person.fields[key] ?? "")}
         readOnly={readOnly}
         aria-readonly={readOnly || undefined}
-        onChange={(event) => change({ ...person, [key]: event.target.value })}
+        onChange={(event) =>
+          change({ ...person, fields: { ...person.fields, [key]: event.target.value } })
+        }
         className={LINE_FIELD}
       />
     </label>
@@ -937,11 +961,12 @@ function CastPersonForm({
             Gender
           </span>
           <Select
-            value={person.gender ?? null}
+            value={person.fields.gender ?? null}
             items={GENDER_LABELS}
             readOnly={readOnly}
             onValueChange={(gender) => {
-              if (typeof gender === "string") change({ ...person, gender });
+              if (typeof gender === "string")
+                change({ ...person, fields: { ...person.fields, gender } });
             }}
           >
             <SelectTrigger aria-labelledby={genderId} placeholder="Gender" />
@@ -958,17 +983,84 @@ function CastPersonForm({
       <div className="grid gap-3 tablet:grid-cols-2">
         {CAST_ANCHOR_FIELDS.map((key) => field(key, CAST_FIELD_LABELS[key], castFieldLimit(key)))}
       </div>
+      <KnownDetails person={person} readOnly={readOnly} onChange={onChange} after={done} />
       <InlineStatus tone="error" as="p" role="status" className="empty:sr-only">
         {full &&
           `This person's details are at the ${MEMORY_LIMITS.castLine.toLocaleString("en")} characters a cast line holds. Shorten one to add more.`}
       </InlineStatus>
       <div className="flex items-center justify-between gap-2">
-        <Button variant="outline" onClick={onDone}>
+        <Button ref={done} variant="outline" onClick={onDone}>
           Done
         </Button>
         {remove}
       </div>
     </div>
+  );
+}
+
+/**
+ * What you learned of someone in earlier chats: a new chat shows it in their
+ * record as soon as the story brings them in. A detail forgotten here is
+ * hidden there again until the story tells it.
+ */
+function KnownDetails({
+  person,
+  readOnly,
+  onChange,
+  after,
+}: {
+  person: CastLinePerson;
+  readOnly: boolean;
+  onChange: (person: CastLinePerson) => void;
+  /** What follows the list: where the focus goes once nothing of it is left. */
+  after: RefObject<HTMLButtonElement | null>;
+}) {
+  const headingId = useId();
+  const list = useRef<HTMLUListElement>(null);
+  const known = castLineKnown(person);
+  /** The place a forgotten detail left: the one that moves into it takes the focus. */
+  const [left, setLeft] = useState<number | null>(null);
+  useEffect(() => {
+    if (left === null) return;
+    const controls = list.current?.querySelectorAll<HTMLButtonElement>("button");
+    (controls?.[Math.min(left, controls.length - 1)] ?? after.current)?.focus();
+    setLeft(null);
+  }, [left, after]);
+  if (known.length === 0) return null;
+  return (
+    <section aria-labelledby={headingId} className="grid gap-1.5">
+      <h4 id={headingId} className={COMPACT_LABEL}>
+        What you know of them
+      </h4>
+      <p className={HELP}>
+        A new chat shows this in their record. What you forget here stays hidden until the story
+        tells it again.
+      </p>
+      <ul ref={list} className="grid">
+        {known.map(([field, text], at) => (
+          <li
+            key={field}
+            className="grid grid-cols-[7rem_minmax(0,1fr)_auto] items-baseline gap-x-3 border-rush border-b"
+          >
+            <span className="text-meta text-reed">{CAST_FIELD_LABELS[field]}</span>
+            <span className="wrap-break-word min-w-0 py-1.5 font-story text-narration text-ui">
+              {addressUser(text)}
+            </span>
+            <Button
+              size="text"
+              disabled={readOnly}
+              aria-label={`Forget ${CAST_FIELD_LABELS[field].toLowerCase()}`}
+              onClick={() => {
+                onChange(castLineForget(person, field));
+                setLeft(at);
+              }}
+            >
+              Forget
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

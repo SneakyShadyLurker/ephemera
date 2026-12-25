@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import type { APIRequestContext, Page, Route } from "@playwright/test";
+import { MEMORY_LIMITS } from "../packages/core/src/memory/limits.ts";
 import { CONTINUED_SCENE, NEW_SCENE, STORY_HEADING } from "../packages/core/src/memory/prompt.ts";
 import { openSheet, uniqueName } from "./support/cards.ts";
+import { castPanel, openRecord } from "./support/cast.ts";
 import {
   captionRow,
   characterRow,
@@ -1787,13 +1789,15 @@ test("a cast line at its limit cannot grow past it, says why, and the notebook s
     gender: "female",
     skin: words(240),
     face: "",
+    experience: words(100),
     build: words(240),
     hair: words(240),
     eyes: words(240),
+    personality: words(240),
   };
-  const atLimit = { ...fixed, face: words(1_200 - JSON.stringify(fixed).length) };
+  const atLimit = { ...fixed, face: words(MEMORY_LIMITS.castLine - JSON.stringify(fixed).length) };
   const line = JSON.stringify(atLimit);
-  expect(line).toHaveLength(1_200);
+  expect(line).toHaveLength(MEMORY_LIMITS.castLine);
   const revision = (await storedMemory(request, characterId)).state?.revision ?? 0;
   const seeded = await request.patch(`/api/memory/characters/${characterId}`, {
     headers: unsafe(),
@@ -1812,7 +1816,7 @@ test("a cast line at its limit cannot grow past it, says why, and the notebook s
   await expect(age).toHaveValue("");
   await expect(
     page.getByRole("status").filter({ hasText: "a cast line holds. Shorten one to add more." }),
-  ).toContainText("at the 1,200 characters");
+  ).toContainText(`at the ${MEMORY_LIMITS.castLine.toLocaleString("en")} characters`);
   // Shortened, the line takes the age, and the notebook saves it.
   await page.getByRole("textbox", { name: "Face", exact: true }).fill("round");
   await age.fill("31");
@@ -1820,6 +1824,94 @@ test("a cast line at its limit cannot grow past it, says why, and the notebook s
   await expect
     .poll(async () => (await storedMemory(request, characterId)).state?.notebook.cast)
     .toEqual([JSON.stringify({ name, gender, age: "31", ...details, face: "round" })]);
+});
+
+test("what you know of a remembered person shows in the next chat, and what the notebook forgets does not", async ({
+  page,
+  request,
+}) => {
+  const { characterId } = await memoryChat(request);
+  const patch = await request.patch(`/api/memory/characters/${characterId}`, {
+    headers: unsafe(),
+    data: {
+      notebook: {
+        situation: "",
+        relationships: [],
+        facts: [],
+        threads: [],
+        cast: [
+          JSON.stringify({
+            name: "Rosa Quill",
+            gender: "female",
+            age: "41",
+            hair: "auburn crop",
+            breasts: "small and freckled",
+            known: { hair: true, breasts: true, relationship: "your lover since the storm" },
+          }),
+        ],
+      },
+      revision: (await storedMemory(request, characterId)).state?.revision ?? 0,
+    },
+  });
+  expect(patch.status()).toBe(200);
+  await request.patch("/api/settings", {
+    headers: unsafe(),
+    data: { castModel: "mock-cast", castFrequency: "every" },
+  });
+  await page.goto("/");
+  await openMemory(page);
+  const person = page.getByRole("button", { name: /^Rosa Quill/ });
+  await expect(person).toContainText("You know their relationship, hair and breasts.");
+  await person.click();
+  await page.getByRole("button", { name: "Forget relationship", exact: true }).click();
+  // The focus moves on to what takes its place.
+  await expect(page.getByRole("button", { name: "Forget hair", exact: true })).toBeFocused();
+  await expect
+    .poll(async () => {
+      const [line = "{}"] = (await storedMemory(request, characterId)).state?.notebook.cast ?? [];
+      return JSON.parse(line).known;
+    })
+    .toEqual({ hair: true, breasts: true });
+  // The last one gone, the focus goes to what follows, by keyboard too.
+  await page.getByRole("button", { name: "Forget breasts", exact: true }).click();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: /^Forget / })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeFocused();
+  await expect
+    .poll(async () => {
+      const [line = "{}"] = (await storedMemory(request, characterId)).state?.notebook.cast ?? [];
+      return JSON.parse(line);
+    })
+    .not.toHaveProperty("known");
+  const current = (await storedMemory(request, characterId)).state;
+  const restored = await request.patch(`/api/memory/characters/${characterId}`, {
+    headers: unsafe(),
+    data: {
+      notebook: {
+        ...current?.notebook,
+        cast: [
+          JSON.stringify({
+            ...JSON.parse(current?.notebook.cast[0] ?? "{}"),
+            known: { hair: true, breasts: true },
+          }),
+        ],
+      },
+      revision: current?.revision ?? 0,
+    },
+  });
+  expect(restored.status()).toBe(200);
+  await page.goto("/");
+  // Not listed before the story brings her in.
+  await exchange(page, unique("The bar is quiet"));
+  await expect(castPanel(page)).not.toContainText("Rosa Quill");
+  await exchange(page, unique("Rosa Quill looks up"));
+  await castPanel(page).locator("summary").filter({ hasText: "and Rosa Quill away" }).click();
+  const record = await openRecord(page, "Rosa Quill");
+  await expect(record.locator('[data-cast-field="hair"]')).toHaveText("auburn crop");
+  await expect(record.locator('[data-cast-field="breasts"]')).toHaveText("small and freckled");
+  await expect(record.locator('[data-cast-field="relationship"]')).toHaveCount(0);
+  // Her age the notebook holds, but nobody told you.
+  await expect(record).not.toContainText("(41)");
 });
 
 test("memory off and Forget prevent notebook cast from seeding another chat", async ({

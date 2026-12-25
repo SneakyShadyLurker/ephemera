@@ -664,7 +664,7 @@ describe("player discoveries", () => {
   const answer = castChangesSchema.parse({
     cast: {
       "Mara Holt": {
-        anchor: { age: "31", intimate: "canonical hidden anatomy", personality: "guarded" },
+        anchor: { age: "31", genitals: "canonical hidden anatomy", personality: "guarded" },
         introduce: { evidence: "Mara arrives" },
         discovered: {
           age: { value: "early thirties", basis: "seen", evidence: "Mara arrives" },
@@ -688,12 +688,12 @@ describe("player discoveries", () => {
       }),
     );
     expect(result.introduced).toBe(true);
-    expect(result.anchor).toMatchObject({ age: "31", intimate: "canonical hidden anatomy" });
+    expect(result.anchor).toMatchObject({ age: "31", genitals: "canonical hidden anatomy" });
     expect(result.discovered?.personality).toBeUndefined();
     expect(discoveredCastAnchor(result)).toMatchObject({
       age: "early thirties",
       build: "curvy beneath her coat",
-      intimate: "",
+      genitals: "",
       personality: "",
     });
     const publicEntry = discoveredCastEntry(result);
@@ -737,7 +737,7 @@ describe("player discoveries", () => {
         "Mara Holt": {
           discovered: {
             age: { value: "31", basis: "told", evidence: "I am 31" },
-            intimate: { value: "canonical hidden anatomy", basis: "seen", evidence: "not shown" },
+            genitals: { value: "canonical hidden anatomy", basis: "seen", evidence: "not shown" },
           },
         },
       },
@@ -751,7 +751,7 @@ describe("player discoveries", () => {
     );
     expect(next.introduced).toBe(true);
     expect(discoveredCastAnchor(next).age).toBe("31");
-    expect(discoveredCastAnchor(next).intimate).toBe("");
+    expect(discoveredCastAnchor(next).genitals).toBe("");
     expect(discoveredCastAnchor(next).build).toBe("curvy beneath her coat");
   });
 

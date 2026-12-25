@@ -170,9 +170,9 @@ describe("unnamedAnswer", () => {
               name: "Ilse",
               gender: "female",
               ...Object.fromEntries(
-                ["age", "hair", "eyes", "skin", "face"].map((field) => [
+                ["age", "hair", "eyes", "skin", "face", "build", "experience"].map((field) => [
                   field,
-                  `Al ${"x".repeat(217)}`,
+                  `Al ${"x".repeat(210)}`,
                 ]),
               ),
             };

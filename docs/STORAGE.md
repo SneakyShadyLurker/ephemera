@@ -137,8 +137,8 @@ flushes and closes every instance.
 file in memory, applies generated SQL migrations and the synchronous native-data
 upgrade, checks foreign keys and SQLite integrity, and atomically replaces every changed encrypted
 snapshot through the existing writer. The application data version is SQLite
-`user_version` (native version 3); even a version-only change is dirty. An older
-database runs each step in turn (0 to 1, 1 to 2, 2 to 3) inside one transaction, and
+`user_version` (native version 4); even a version-only change is dirty. An older
+database runs each step in turn (0 to 1, 1 to 2, 2 to 3, 3 to 4) inside one transaction, and
 a conversion failure rolls back every row and version change. A failed encrypted write refuses
 startup. Earlier users already written may remain upgraded if a later user fails;
 the deployment snapshot is the downgrade recovery, and retry recognizes upgraded
@@ -161,7 +161,12 @@ presets' personality and scenario source blocks and their card-override flags
 (`retireLegacyPresetBlocks`);
 migration 0027 drops the two settings that preferred a card's prompts.
 The 2 to 3 step fills the `pitch` column that migration 0033 adds, from each
-card's creator notes; no card, revision or timestamp changes.
+card's creator notes; no card, revision or timestamp changes. The 3 to 4 step
+gives the cast's one text for the body and its one for fetishes and taboos a
+field each (`upgradeCastLine`, `upgradeCastEntries` in core's
+`cast/upgrade.ts`), in the notebooks' cast lines and the cast sheets, whose
+greetings' readings go with the old fields. It cuts a text where it names
+another part of the body and loses no word of it but an "and" between two parts.
 Wider saved text uses distinct stored-read schemas and stays visible for reduction;
 public writes, file imports and native exports keep their bounds. Oversized exports
 answer 413. A no-op event that becomes blank retains its identity and settings but

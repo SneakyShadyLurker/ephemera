@@ -551,7 +551,10 @@ test.describe("portrait-side phone cast", () => {
       await expectStackFit(page, `${width}/${reducedMotion}/long-away`);
       await tail.click();
       await expect(
-        page.getByRole("dialog", { name: "Cast", exact: true }).getByText(name, { exact: false }),
+        castRecord(page, "Cast")
+          .getByRole("region", { name: "Away" })
+          .locator("summary")
+          .filter({ hasText: name }),
       ).toBeVisible();
     });
     test(`single away identity fits after names ${width}/${reducedMotion}`, async ({
@@ -2025,6 +2028,12 @@ test("a value corrects where it stands, Escape and leaving unchanged keep it, an
   const outfit = record.locator('[data-cast-edit="outfit"]');
   const box = record.getByRole("textbox", { name: "Outfit", exact: true });
 
+  // At rest the record reads as text: the pencil waits for the pointer or the keyboard.
+  const pencil = outfit.locator('[data-icon="Edit"]');
+  await expect(pencil).toHaveCSS("opacity", "0");
+  await outfit.hover();
+  await expect(pencil).toHaveCSS("opacity", "1");
+
   // Escape leaves the field, not the record, and keeps the value.
   await outfit.click();
   await expect(box).toBeFocused();
@@ -2072,7 +2081,7 @@ test("a value corrects where it stands, Escape and leaving unchanged keep it, an
   await expect(field("outfit")).toContainText(KEEPER_WOMAN_OUTFIT);
   await expect(field("outfit")).not.toHaveAttribute("data-cast-corrected");
 
-  await record.locator("summary").filter({ hasText: "Looks" }).click();
+  // Looks was unfolded to correct her hair, and stays so.
   await record.getByRole("button", { name: "Revert hair" }).click();
   await expect(field("hair")).toContainText("long copper-red hair in a braid");
   await expect(field("hair")).not.toHaveAttribute("data-cast-corrected");
@@ -2092,6 +2101,11 @@ test.describe("narrow cast correction", () => {
       await seeded(page);
       const record = await openRecord(page, SEEDED);
       const outfit = record.locator('[data-cast-edit="outfit"]');
+      // Read by touch it is text, nothing in it to press by mistake while scrolling.
+      await expect(record).toContainText(KEEPER_WOMAN_OUTFIT);
+      await expect(record.locator("[data-cast-edit]")).toHaveCount(0);
+      await expect(record.locator("summary").filter({ hasText: "More details" })).toHaveCount(0);
+      await record.getByRole("button", { name: "Correct details", exact: true }).tap();
       const row = record
         .locator("dt")
         .filter({ hasText: /^Outfit$/ })
@@ -2154,6 +2168,9 @@ test.describe("narrow cast correction", () => {
       await expect(outfit).toContainText("a green scarf");
       await row.getByRole("button", { name: "Revert outfit" }).click();
       await expect(outfit).toContainText(KEEPER_WOMAN_OUTFIT);
+      await record.getByRole("button", { name: "Done correcting", exact: true }).tap();
+      await expect(record.locator("[data-cast-edit]")).toHaveCount(0);
+      await expect(record).toContainText(KEEPER_WOMAN_OUTFIT);
     });
   }
 });
@@ -2264,6 +2281,95 @@ test("an empty More details correction moves with focus and Saved feedback", asy
   await expect(value).toContainText("coat unbuttoned");
   await expect(value.locator("..").locator("[data-inline-save]")).toHaveText("Saved");
   await expect(value.locator("xpath=ancestor::section[1]")).toContainText("Now");
+});
+
+test("a section left open stays open in every record of the chat, its body labelled part by part", async ({
+  page,
+  request,
+}) => {
+  await castChat(request);
+  await seeded(page);
+  const record = await openRecord(page, SEEDED);
+  const intimate = () =>
+    page
+      .getByRole("dialog")
+      .locator("details")
+      .filter({ has: page.getByRole("heading", { name: "Intimate", exact: true }) });
+  await expect(intimate()).not.toHaveAttribute("open", "");
+  await intimate().locator("summary").click();
+  for (const [label, text] of [
+    ["Breasts", "placeholder breasts"],
+    ["Sex", "placeholder genitals"],
+    ["Ass", "placeholder ass"],
+    ["Fetishes", "placeholder fetish"],
+    ["Taboos", "placeholder taboo"],
+  ] as const) {
+    const row = record
+      .locator("dt")
+      .filter({ hasText: new RegExp(`^${label}$`) })
+      .locator("..");
+    await expect(row.locator("dd")).toContainText(text);
+  }
+  await page.keyboard.press("Escape");
+  await expect(record).toHaveCount(0);
+  await castPanel(page)
+    .locator("summary")
+    .filter({ hasText: `and ${SHEET_WOMAN} away` })
+    .click();
+  await openRecord(page, SHEET_WOMAN);
+  await expect(intimate()).toHaveAttribute("open", "");
+});
+
+test("a short desktop column keeps how she seems beside her name", async ({ page, request }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { characterId } = await castChat(request);
+  await setPortraitViaApi(request, characterId, portraitPng("cue-line"));
+  await seeded(page);
+  const entry = castEntry(page, SEEDED);
+  await expect(entry.locator("[data-cast-cue]")).toHaveText("amused");
+  const [name, cue] = await Promise.all([
+    entry.getByText(SEEDED, { exact: true }).boundingBox(),
+    entry.locator("[data-cast-cue]").boundingBox(),
+  ]);
+  expect(cue?.x).toBeGreaterThan((name?.x ?? Infinity) + (name?.width ?? Infinity));
+  expect(Math.abs((cue?.y ?? 0) - (name?.y ?? 0))).toBeLessThan(8);
+  // With no room for a line each, the names run on as the phone's band sets them.
+  await exchange(page, "Someone comes in: a-in-1");
+  await expect(castEntry(page, "a-cast-1")).toBeVisible();
+  await expect(entry).toBeVisible();
+  await expect(entry.locator("[data-cast-cue]")).toHaveCount(0);
+  const tail = castPanel(page).locator("[data-cast-tail]");
+  await expect(tail).toHaveText("1 away");
+  await tail.click();
+  await expect(castRecord(page, "Cast")).toContainText(SHEET_WOMAN);
+});
+
+test("the phone's whole cast goes to a record by its name, an away one unfolded", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await castChat(request);
+  await seeded(page);
+  await page.getByRole("button", { name: "Show the cast", exact: true }).click();
+  const roster = castRecord(page, "Cast");
+  const names = roster.getByRole("navigation", { name: "Go to someone" });
+  await expect(names.getByRole("button")).toHaveText([SEEDED, SHEET_WOMAN]);
+  const folded = roster
+    .getByRole("region", { name: "Away" })
+    .locator("details")
+    .filter({ hasText: SHEET_WOMAN })
+    .first();
+  await expect(folded).not.toHaveAttribute("open", "");
+  await names.getByRole("button", { name: SHEET_WOMAN }).click();
+  await expect(folded).toHaveAttribute("open", "");
+  await expect(folded.locator(":scope > summary")).toBeFocused();
+  await expect(folded.locator(":scope > summary")).toBeInViewport();
+  await names.getByRole("button", { name: SEEDED }).click();
+  await expect(roster.getByRole("heading", { name: SEEDED })).toBeFocused();
+  await expect(roster.getByRole("heading", { name: SEEDED })).toBeInViewport();
+  // The names hold their place while the records scroll under them.
+  await expect(names).toBeInViewport();
 });
 
 test("the phone roster can remove an expanded away member", async ({ page, request }) => {
