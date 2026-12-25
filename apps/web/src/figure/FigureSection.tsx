@@ -5,7 +5,6 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { castSheetQuery } from "../cast/queries.ts";
 import { useReworkLocked } from "../rework/session.ts";
 import { HELP, SHEET_GRID, sheetLabel } from "../sheet/fields.ts";
-import { figurePeople, sittersOf } from "./people.ts";
 
 /**
  * The character sheet's Figure section: what a figure is and the way to it.
@@ -31,7 +30,7 @@ export function FigureSection({ id, name }: { id: string | null; name: string })
 function FigureEntry({ id }: { id: string }) {
   const locked = useReworkLocked();
   const { data } = useQuery(castSheetQuery(id));
-  const several = sittersOf(figurePeople(data)).length > 1;
+  const several = (data?.sheet?.entries.length ?? 0) > 1;
   const label = (
     <>
       <FigureIcon size={16} />

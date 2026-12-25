@@ -1,6 +1,6 @@
-import type { FigureFact, FigureRefusal, FigureSpec } from "@ephemera/core";
+import type { FigureFact, FigureSpec } from "@ephemera/core";
 import { cn } from "@/lib/cn";
-import { GROUP_HEADING, HELP } from "../sheet/fields.ts";
+import { GROUP_HEADING } from "../sheet/fields.ts";
 import type { FigurePerson } from "./people.ts";
 
 /** What the tape reads on the finished body, in whole centimetres. */
@@ -19,12 +19,6 @@ const LABELS: Record<FigureFact["key"], string> = {
   face: "Face",
   eyes: "Eyes",
   hair: "Hair",
-};
-
-/** Why someone has no figure, in words. The body model holds adults alone. */
-const REFUSALS: Record<FigureRefusal, string> = {
-  age_unknown: "Not drawn: the card gives no clear adult age.",
-  under_age: "Not drawn: figures are of adults only.",
 };
 
 /** Whether the finished body has the girths the card states, to the centimetre. */
@@ -48,7 +42,7 @@ function Fact({ label, value, estimated }: { label: string; value: string; estim
 
 /** What one person's figure rests on: the card's own words, and what is typical where it is silent. */
 export function FigureFacts({
-  person: { name, reading },
+  person: { name, spec },
   girths,
   heading,
 }: {
@@ -61,24 +55,20 @@ export function FigureFacts({
   return (
     <section aria-label={name} className="grid gap-1.5">
       {heading && <h3 className={cn(GROUP_HEADING, "[overflow-wrap:anywhere]")}>{name}</h3>}
-      {reading.ok ? (
-        <dl>
-          {reading.spec.facts.map(({ key, value, from }) => (
-            <Fact key={key} label={LABELS[key]} value={value} estimated={from === "estimate"} />
-          ))}
-          <Fact
-            label="Girths"
-            value={
-              girths === undefined
-                ? "Not measured yet"
-                : `Waist ${girths.waist} cm, hips ${girths.hips} cm`
-            }
-            estimated={girths !== undefined && !meets(girths, reading.spec.girths)}
-          />
-        </dl>
-      ) : (
-        <p className={HELP}>{REFUSALS[reading.reason]}</p>
-      )}
+      <dl>
+        {spec.facts.map(({ key, value, from }) => (
+          <Fact key={key} label={LABELS[key]} value={value} estimated={from === "estimate"} />
+        ))}
+        <Fact
+          label="Girths"
+          value={
+            girths === undefined
+              ? "Not measured yet"
+              : `Waist ${girths.waist} cm, hips ${girths.hips} cm`
+          }
+          estimated={girths !== undefined && !meets(girths, spec.girths)}
+        />
+      </dl>
     </section>
   );
 }

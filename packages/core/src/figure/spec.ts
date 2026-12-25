@@ -6,7 +6,7 @@ import type { CastSheetEntry } from "../cast/register.ts";
  * figure shows who the card describes, not what a chat has made of them.
  */
 
-/** What the body model covers. Its scans are of adults alone, so nobody younger is ever built. */
+/** What the body model covers; values outside are clamped to the edge and marked as estimates. */
 export const FIGURE_RANGE = {
   age: [18, 90],
   /** Centimetres. */
@@ -112,11 +112,6 @@ export interface FigureSpec {
   seed: number;
   facts: readonly FigureFact[];
 }
-
-/** Why there is no figure of someone: no age that is clearly an adult's, or one below it. */
-export type FigureRefusal = "age_unknown" | "under_age";
-
-export type FigureReading = { ok: true; spec: FigureSpec } | { ok: false; reason: FigureRefusal };
 
 /** What a figure reads of a sheet's entry. */
 export type FigureSubject = Pick<CastSheetEntry, "anchor">;

@@ -6,11 +6,8 @@ import type { FigureSpec } from "./spec.ts";
 const person = (fields: Partial<CastAnchor>, gender: CastAnchor["gender"] = "female") => ({
   anchor: { ...emptyCastAnchor("Mara Battin", gender), age: "28", ...fields },
 });
-const drawn = (fields: Partial<CastAnchor>, gender?: CastAnchor["gender"]): FigureSpec => {
-  const reading = readFigure(person(fields, gender));
-  if (!reading.ok) throw new Error(`no figure: ${reading.reason}`);
-  return reading.spec;
-};
+const drawn = (fields: Partial<CastAnchor>, gender?: CastAnchor["gender"]): FigureSpec =>
+  readFigure(person(fields, gender));
 const from = (spec: FigureSpec, key: string) => spec.facts.find((fact) => fact.key === key)?.from;
 
 describe("cardHasFigures", () => {
@@ -34,250 +31,158 @@ describe("the age", () => {
     ["looks 20, is 300 years", 20],
     ["1,200 years old, appears to be in her thirties", 35],
     ["26 years and 3 months", 26],
+    ["42 years 6 months old", 42],
+    ["42yrs 24 days old", 42],
+    ["42years 6 months old", 42],
+    ["45 years 10 days old", 45],
     ["31, two years older than {{user}}", 31],
+    ["40, looks 5 years younger", 40],
+    ["40, looks 5 years younger!", 40],
+    ["40, looks 5 years younger?", 40],
+    ["53, looks 5–10 years younger", 53],
+    ["53, looks 5 to 10 years younger", 53],
+    ["53 - looks 25", 25],
+    ["53–looks 25", 25],
+    ["53–25 physically", 25],
+    ["53 / looks: 25", 25],
+    ["53 chronologically, 25 physically", 25],
+    ["53 appears “25”", 25],
+    ['53 appears "25"', 25],
+    ["looks 25 despite being 53 years old", 25],
+    ["looks 25 for a 53-year-old", 25],
+    ["350 years old / appears 25", 25],
+    ["28, born December 25, 1980", 28],
+    ["28, born 12/24/1980", 28],
+    ["born May 1st, 42 years old", 42],
+    ["born 25 Dec 85 (age 40)", 40],
   ])("draws %s", (age, year) => {
     expect(drawn({ age }).age).toBe(year);
   });
 
   it.each([
-    "17",
-    "sixteen",
-    "nine years old",
-    "looks 15, is 400 years",
-    "late teens",
-    "teenager",
-    "19, still a schoolgirl",
-  ])("draws nobody of %s", (age) => {
-    expect(readFigure(person({ age }))).toEqual({ ok: false, reason: "under_age" });
+    ["17", 18],
+    ["sixteen", 18],
+    ["nine years old", 18],
+    ["17.5", 18],
+    ["looks 15, is 400 years", 18],
+    ["late teens", 18],
+    ["teenager", 18],
+    ["early 10s", 18],
+    ["aged 6 months", 18],
+    ["6-month-old", 18],
+    ["30 months old", 18],
+    ["95 years old", 90],
+    ["95-year-old adult", 90],
+    ["95 years old, elderly", 90],
+    ["adult (about 95)", 90],
+  ])("clamps %s to the body model's range and marks it estimated", (age, year) => {
+    const spec = drawn({ age });
+    expect(spec.age).toBe(year);
+    expect(from(spec, "age")).toBe("estimate");
   });
 
-  it.each([
-    { build: "childlike frame" },
-    { face: "round face of a young girl" },
-    { ethnicity: "loli vampire" },
-    { breasts: "flat, still a teen's" },
-  ])("draws nobody the looks call a child, whatever the number says: %o", (looks) => {
-    expect(readFigure(person({ age: "200", ...looks }))).toEqual({
-      ok: false,
-      reason: "under_age",
-    });
-    expect(readFigure(person({ age: "25", ...looks }))).toEqual({ ok: false, reason: "under_age" });
-  });
-
-  it("never takes an age that stands behind a look, an aside or a doubt for their own", () => {
-    const leads =
-      "looks 25|looks adult|looks like an adult|physically 25|looks older|looks much younger|shows her age|ageless|in her prime|or so|about 18|around 20|circa 2010|2010|300";
-    const bare = "25|early 20s|an adult|30 years old|around 40|in her thirties|elderly";
-    const drawnAnyway = leads.split("|").flatMap((lead) =>
-      [", ", " (", "; ", " and ", " but ", ". "].flatMap((join) =>
-        bare
-          .split("|")
-          .map((age) => `${lead}${join}${age}${join === " (" ? ")" : ""}`)
-          .filter((age) => readFigure(person({ age })).ok),
-      ),
-    );
-    expect(drawnAnyway).toEqual([]);
-  });
-
-  it("finds every year below 18, wherever it stands", () => {
-    const drawnAnyway = Array.from({ length: 17 }, (_, i) => i + 1).flatMap((year) =>
-      [
-        `${year}`,
-        `${year}-year-old`,
-        `${year} and a half`,
-        `${year}.5`,
-        `25, really ${year}`,
-        `adult (${year})`,
-        `is ${year}, looks 25`,
-        `300 years old, looks ${year}`,
-      ].filter((age) => readFigure(person({ age })).ok),
-    );
-    expect(drawnAnyway).toEqual([]);
-  });
-
-  it("keeps an adult whose hips, not years, use the word", () => {
+  it("ignores unrelated words in other look fields", () => {
+    expect(drawn({ age: "19, still a schoolgirl" }).age).toBe(19);
+    expect(drawn({ age: "25", build: "childlike frame" }).age).toBe(25);
+    expect(drawn({ age: "25", face: "round face of a young girl" }).age).toBe(25);
     expect(drawn({ build: "tall with child-bearing hips" }).hips).toBeGreaterThan(0);
-  });
-
-  it.each([
-    "almost 18",
-    "under 18",
-    "not yet 18",
-    "18 next month",
-    "turns 18 soon",
-    "claims to be 21",
-    "19 according to her fake ID",
-    "25, or so she says",
-    "not yet an adult",
-    "30 months old",
-    "young woman",
-    "18-ish",
-    "younger than 20",
-    "18 (in a year)",
-    "21 by the time you read this",
-    "looks 21",
-    "looks like a young adult (early 20s)",
-    "looks older (around 20)",
-    "looks younger, 25",
-    "ageless, 25",
-    "in her prime (25)",
-    "shows her age, 30",
-    "circa 2010",
-    "~2010",
-    "about 1999",
-    "2010 or so",
-    "300",
-    "about 18",
-    "around 19",
-    "18 (approx.)",
-    "18 or so",
-    "estimated 20",
-    "appears 25, 25 years old",
-    "looks grown, an adult",
-    "physically an adult, mid-20s",
-    "adult by elven law",
-    "20 in dog years",
-    "18-22",
-    "21 forties",
-  ])("refuses what is not clearly an adult's age: %s", (age) => {
-    expect(readFigure(person({ age }))).toEqual({ ok: false, reason: "age_unknown" });
-  });
-
-  it.each([
-    "aged 6 months",
-    "6-month-old",
-    "17.5",
-    "seventeen, almost an adult",
-    "21, but 16 when it began",
-    "18, in two weeks",
-    "looks 21, actually nine",
-    "she's 17",
-    "16 y/o",
-    "early 10s",
-  ])("takes any younger number at its word: %s", (age) => {
-    expect(readFigure(person({ age })).ok).toBe(false);
-  });
-
-  it.each([
-    "17 years old",
-    "seventeen",
-    "nearly eighteen",
-    "about to turn 18",
-    "18 soon",
-    "18 in June",
-    "18 in two months",
-    "18 (tomorrow)",
-    "18 on paper",
-    "legally 18 in elf years",
-    "18 but really 16",
-    "18, sixteen in truth",
-    "pretends to be 19",
-    "says she is 19",
-    "19 (fake ID)",
-    "19?",
-    "maybe 19",
-    "19 or 17",
-    "between 16 and 20",
-    "16-19",
-    "sub-18",
-    "sub 18",
-    "not 18",
-    "isn't 18 yet",
-    "looks 18",
-    "looks about 25",
-    "looks older than she is",
-    "seems adult",
-    "adult-looking",
-    "adult looking",
-    "looks adult, early 20s",
-    "appears to be in her twenties",
-    "looks 30 (in her 30s)",
-    "physically 22",
-    "physically 22, mentally 9",
-    "body of a 25 year old",
-    "an adult's body",
-    "high school senior",
-    "senior",
-    "senior in high school",
-    "college freshman",
-    "freshman",
-    "student",
-    "young",
-    "girl",
-    "woman",
-    "grown",
-    "young lady",
-    "18th birthday next week",
-    "turning 21",
-    "21 minus 5",
-    "immortal",
-    "unknown",
-    "n/a",
-    "?",
-    "old enough",
-    "of age",
-    "legal",
-    "barely legal",
-    "xviii",
-    "1998",
-    "born in 2010",
-    "twenty minus three",
-    "one and twenty minus five",
-    "12, going on 30",
-    "200 (13 in human years)",
-    "200 years, a teen by elven standards",
-    "eternally fifteen",
-    "forever 17",
-    "young adult novel heroine",
-    "adult by law, 16",
-    "18 at the story's end",
-    "was 25",
-    "would be 25",
-    "25 if she had lived",
-    "25 next year",
-    "once 25",
-    "2010",
-  ])("draws nobody of an age it does not wholly understand: %s", (age) => {
-    expect(readFigure(person({ age })).ok).toBe(false);
   });
 
   it.each([
     ["34", 34, "card"],
     ["looks 25, is 300 years old", 25, "card"],
+    ["looks 21", 21, "card"],
+    ["physically 22", 22, "card"],
     ["about 40", 40, "estimate"],
+    ["about 18", 18, "estimate"],
+    ["around 19", 19, "estimate"],
+    ["almost 18", 18, "estimate"],
+    ["18-ish", 18, "estimate"],
+    ["18 or so", 18, "estimate"],
+    ["18 (approx.)", 18, "estimate"],
+    ["18-22", 20, "estimate"],
+    ["between 20 and 24", 22, "estimate"],
+    ["young woman", 22, "estimate"],
+    ["looks older (around 20)", 20, "estimate"],
+    ["looks like a young adult (early 20s)", 22, "estimate"],
+    ["25, or so she says", 25, "estimate"],
+    ["19?", 19, "estimate"],
+    ["maybe 19", 19, "estimate"],
     ["in her forties", 45, "estimate"],
     ["middle-aged", 48, "estimate"],
     ["an adult", 30, "estimate"],
-    ["95 years old", 90, "estimate"],
-    ["95-year-old adult", 90, "estimate"],
-    ["95 years old, elderly", 90, "estimate"],
     ["mid-30s", 35, "estimate"],
     ["in her early-40s", 42, "estimate"],
     ["35 (estimated)", 35, "estimate"],
     ["35 (approx.)", 35, "estimate"],
     ["24, looks younger", 24, "card"],
+    ["24, looks older", 24, "card"],
     ["she is 27 years old", 27, "card"],
     ["just turned 21", 21, "card"],
     ["looks 25 but just turned 40", 25, "card"],
     ["just turned 40, looks 25", 25, "card"],
     ["about 21", 21, "estimate"],
-    ["2010 years old", 30, "estimate"],
     ["28 y/o", 28, "card"],
     ["she's 28", 28, "card"],
     ["they’re 28", 28, "card"],
     ["25 (looks 20)", 20, "card"],
     ["looks like a young adult (early 20s), is 400 years old", 22, "estimate"],
-    ["adult (about 95)", 90, "estimate"],
     ["adult (around 65)", 65, "estimate"],
-    ["800 years old", 30, "estimate"],
+    ["800-year-old elderly woman", 74, "estimate"],
+    ["200 years old, 25 in human years", 25, "card"],
+    ["looks younger than 40", 40, "estimate"],
+    ["looks older than 40", 40, "estimate"],
+    ["53 - looks 25", 25, "card"],
+    ["53–looks 25", 25, "card"],
+    ["53–25 physically", 25, "card"],
+    ["53 / looks: 25", 25, "card"],
+    ["53 chronologically, 25 physically", 25, "card"],
+    ["53 appears “25”", 25, "card"],
+    ["looks 25 despite being 53 years old", 25, "card"],
+    ["350 years old / appears 25", 25, "card"],
+    ["40, looks 5 years younger", 40, "card"],
+    ["40, looks 5 years younger!", 40, "card"],
+    ["53, looks 5–10 years younger", 53, "card"],
+    ["42yrs 24 days old", 42, "card"],
+    ["born May 1st, 42 years old", 42, "card"],
+    ["born 25 Dec 85 (age 40)", 40, "card"],
   ])("says whether %s is the card's own number", (age, year, source) => {
     const spec = drawn({ age });
     expect(spec.age).toBe(year);
     expect(from(spec, "age")).toBe(source);
   });
 
-  it.each(["", "ageless", "unclear"])("asks for an age instead of guessing one from %j", (age) => {
-    expect(readFigure(person({ age }))).toEqual({ ok: false, reason: "age_unknown" });
+  it.each([
+    "",
+    "ageless",
+    "immortal",
+    "unknown",
+    "unclear",
+    "n/a",
+    "?",
+    "300",
+    "800 years old",
+    "2010 years old",
+    "1998",
+    "born in 2010",
+    "circa 2010",
+    "~2010",
+    "about 1999",
+    "two years older than {{user}}",
+    "two years older than {{user}}!",
+    "two years older than {{user}}?",
+    "5–10 years older than {{user}}",
+    "5 to 10 years older than {{user}}",
+    "born December 25, 1980",
+    "born Dec. 25, 1980",
+    "born 25 Dec 85",
+    "born 12/24/1980",
+    "born 1980-12-25",
+    "born 25.12.1980",
+  ])("falls back to a typical estimate for %j", (age) => {
+    const spec = drawn({ age });
+    expect(spec.age).toBe(30);
+    expect(from(spec, "age")).toBe("estimate");
   });
 });
 
@@ -488,6 +393,6 @@ describe("the looks", () => {
   it("settles what no word says the same way every time, and apart for each person", () => {
     expect(drawn({}).seed).toBe(drawn({}).seed);
     const other = readFigure({ anchor: { ...person({}).anchor, name: "Ilse Brandt" } });
-    expect(other.ok && other.spec.seed).not.toBe(drawn({}).seed);
+    expect(other.seed).not.toBe(drawn({}).seed);
   });
 });

@@ -17,8 +17,5 @@ export function specOf(
   looks: Partial<CastAnchor>,
   gender: CastAnchor["gender"] = "female",
 ): FigureSpec {
-  const anchor = { ...emptyCastAnchor("Mara Battin", gender), age: "28", ...looks };
-  const reading = readFigure({ anchor });
-  if (!reading.ok) throw new Error(reading.reason);
-  return reading.spec;
+  return readFigure({ anchor: { ...emptyCastAnchor("Mara Battin", gender), age: "28", ...looks } });
 }
