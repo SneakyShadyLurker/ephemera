@@ -381,7 +381,8 @@ field, lorebook entry and model reply is untrusted text.
   noticeable quality loss rules an optimization out.
 - Ship little JavaScript: split routes to keep the first paint small, and
   preload route and chat chunks after that paint while the session is fresh
-  (principle 2 outranks on-demand loading). If a chunk fails, show the
+  (principle 2 outranks on-demand loading). The [figure's](FIGURE.md) code and
+  data are the exception: they load when one is opened. If a chunk fails, show the
   unavailable state and preserve the chat without reloading the tab.
 - Streaming must not re-render the whole thread: fine-grained store
   selectors and the React Compiler keep updates local.

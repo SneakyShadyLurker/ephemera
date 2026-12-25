@@ -1,0 +1,254 @@
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { InlineStatus } from "@/app/NoticeCard.tsx";
+import { useReducedMotion } from "@/app/reduced-motion.ts";
+import { MinusIcon, PlusIcon, TurnLeftIcon, TurnRightIcon } from "@/components/icons";
+import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { cn } from "@/lib/cn";
+import { LEAF_EDGE } from "../portraits/Portrait.tsx";
+import type { Girths } from "./FigureFacts.tsx";
+import { loadStudio } from "./loader.ts";
+import type { Studio } from "./open.ts";
+import type { Sitter } from "./people.ts";
+import type { Pose } from "./render/orbit.ts";
+
+/** Why there is no picture: the browser cannot draw it, it did not load, or the device was taken back. */
+type Failure = "graphics" | "load" | "lost";
+const FAILURES: Record<Failure, string> = {
+  graphics:
+    "This browser gives no WebGPU, which figures are drawn with. A current Chrome or Edge with graphics acceleration on can show them.",
+  load: "The figure could not be loaded.",
+  lost: "The browser stopped the graphics device.",
+};
+
+const VIEWS: readonly (readonly [Exclude<Pose, "turned">, string])[] = [
+  ["front", "Front"],
+  ["side", "Side"],
+  ["back", "Back"],
+  ["face", "Face"],
+];
+const isView = (value: string | undefined): value is Exclude<Pose, "turned"> =>
+  VIEWS.some(([view]) => view === value);
+
+/** Radians one press of a turn button takes. */
+const TURN = Math.PI / 6;
+
+/**
+ * The studio's window: whoever is shown, standing side by side at their true
+ * sizes, and the ways to walk around them. The heavy code, the body model and
+ * the graphics device live only while this is on screen.
+ */
+export function FigurePlate({
+  sitters,
+  label,
+  onBuilt,
+  className,
+}: {
+  sitters: readonly Sitter[];
+  /** What the picture shows, for whoever does not see it. */
+  label: string;
+  onBuilt: (id: string, girths: Girths) => void;
+  className?: string;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [studio, setStudio] = useState<Studio | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  /** Whose body is being calculated; null once everyone stands. */
+  const [building, setBuilding] = useState<string | null>(null);
+  const [standing, setStanding] = useState(false);
+  const [pose, setPose] = useState<Pose | null>("turned");
+  const still = useReducedMotion();
+
+  // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
+  const failed = failure !== null;
+  useEffect(() => {
+    const element = canvas.current;
+    if (failed || element === null) return;
+    const life = new AbortController();
+    let opened: Studio | null = null;
+    const open = async () => {
+      if (!("gpu" in navigator)) return setFailure("graphics");
+      try {
+        const { openStudio } = await loadStudio();
+        life.signal.throwIfAborted();
+        const made = await openStudio(element, () => setFailure("lost"), life.signal);
+        // It may have been finished just as the page was left.
+        if (life.signal.aborted) return made.dispose();
+        opened = made;
+        made.orbit.freed = () => setPose(null);
+        made.posed = setPose;
+        setStudio(made);
+      } catch (error) {
+        if (life.signal.aborted) return;
+        setFailure(error instanceof Error && error.name === "NoGraphics" ? "graphics" : "load");
+      }
+    };
+    void open();
+    return () => {
+      life.abort();
+      opened?.dispose();
+      setStudio(null);
+      setStanding(false);
+      setBuilding(null);
+    };
+  }, [failed]);
+
+  useBackdrop(studio, canvas);
+
+  // By what it says, not by which array says it: a body reports its girths as it is built,
+  // which renders this again, and must not start the building over.
+  const wanted = JSON.stringify(sitters);
+  useEffect(() => {
+    if (studio === null) return;
+    const life = new AbortController();
+    const people = JSON.parse(wanted) as Sitter[];
+    const build = async () => {
+      // Whoever is not asked for any more leaves before anyone new is calculated.
+      const ready = new Set(
+        people.filter((one) => studio.knows(one.id, one.spec)).map(({ id }) => id),
+      );
+      const row = () => people.flatMap(({ id }) => (ready.has(id) ? [id] : []));
+      studio.show(row(), true);
+      setStanding(ready.size > 0);
+      try {
+        for (const { id, name, spec } of people) {
+          if (!ready.has(id)) setBuilding(name);
+          const { waist, hips } = await studio.invite(id, spec, life.signal);
+          life.signal.throwIfAborted();
+          onBuilt(id, { waist: Math.round(waist), hips: Math.round(hips) });
+          if (ready.has(id)) continue;
+          ready.add(id);
+          studio.show(row(), ready.size === 1);
+          setStanding(true);
+        }
+        setBuilding(null);
+      } catch {
+        if (!life.signal.aborted) setFailure("load");
+      }
+    };
+    void build();
+    return () => life.abort();
+  }, [studio, wanted, onBuilt]);
+
+  const look = (next: Pose) => studio?.look(next, !still);
+  const again = () => setFailure(null);
+  const state = failure !== null ? "failed" : standing && building === null ? "ready" : "building";
+  const status = building === null ? "Setting up the studio" : `Building ${building}`;
+
+  return (
+    <div
+      data-figure={state}
+      className={cn(
+        "relative isolate grid min-h-0 overflow-hidden rounded-xl bg-canvas text-ink",
+        LEAF_EDGE,
+        className,
+      )}
+    >
+      {failure === null ? (
+        <canvas
+          ref={canvas}
+          role="img"
+          aria-label={label}
+          className={cn(
+            "absolute inset-0 size-full cursor-grab touch-none bg-canvas text-ink outline-none transition-opacity duration-(--duration-panel-in) active:cursor-grabbing motion-reduce:transition-none",
+            standing ? "opacity-100" : "opacity-0",
+          )}
+        />
+      ) : (
+        <InlineStatus
+          tone="error"
+          className="m-auto grid max-w-empty justify-items-center gap-3 p-6 text-center"
+          actions={
+            failure === "graphics" ? undefined : (
+              <Button variant="outline" onClick={again}>
+                Try again
+              </Button>
+            )
+          }
+        >
+          {FAILURES[failure]}
+        </InlineStatus>
+      )}
+      {failure === null && (
+        <div className="pointer-events-none absolute inset-0 z-(--z-raised) flex flex-col-reverse items-end justify-between p-3 tablet:flex-row">
+          <div className="pointer-events-auto max-tablet:self-start">
+            <ToggleGroup
+              aria-label="View"
+              disabled={!standing}
+              value={isView(pose ?? undefined) ? [pose as string] : []}
+              onValueChange={(value) => {
+                const next = value[0];
+                look(isView(next) ? next : "turned");
+              }}
+            >
+              {VIEWS.map(([view, name]) => (
+                <ToggleGroupItem key={view} value={view} labelled>
+                  {name}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+          <div
+            role="toolbar"
+            aria-label="Camera"
+            className="pointer-events-auto flex gap-0.5 rounded-lg border border-rush bg-canvas p-0.5"
+          >
+            {(
+              [
+                ["Turn left", TurnLeftIcon, () => studio?.orbit.rotate(TURN, 0)],
+                ["Turn right", TurnRightIcon, () => studio?.orbit.rotate(-TURN, 0)],
+                ["Closer", PlusIcon, () => studio?.orbit.zoom(0.8)],
+                ["Further", MinusIcon, () => studio?.orbit.zoom(1.25)],
+              ] as const
+            ).map(([name, Icon, act]) => (
+              <Button
+                key={name}
+                variant="quiet"
+                size="icon"
+                aria-label={name}
+                disabled={!standing}
+                onClick={act}
+                className="size-8 rounded-sm touch:size-11"
+              >
+                <Icon size={16} />
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div
+        aria-live="polite"
+        className={cn(
+          "pointer-events-none absolute top-0 left-0 z-(--z-raised) p-4 text-note text-reed",
+          state !== "building" && "sr-only",
+        )}
+      >
+        {state === "building" ? status : state === "ready" ? "The figure is ready." : ""}
+      </div>
+      {state === "building" && (
+        <div aria-hidden="true" className="lamplight-late absolute inset-x-0 top-0 h-px bg-rush">
+          <span className="lamplight-edge" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Keeps the studio's backdrop in the page's colours, whichever scheme or palette it changes to. */
+function useBackdrop(studio: Studio | null, canvas: RefObject<HTMLCanvasElement | null>) {
+  useEffect(() => {
+    if (studio === null) return;
+    const paint = () => {
+      if (canvas.current !== null) studio.paper(canvas.current);
+    };
+    paint();
+    const root = new MutationObserver(paint);
+    root.observe(document.documentElement, { attributes: true });
+    const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+    scheme.addEventListener("change", paint);
+    return () => {
+      root.disconnect();
+      scheme.removeEventListener("change", paint);
+    };
+  }, [studio, canvas]);
+}

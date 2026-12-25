@@ -188,6 +188,12 @@ export const EXEMPTIONS: { file: string; problem: string; reason: string }[] = [
       "Opens the album with the constant `from=chat` (a static UI origin, validated as that one literal), as the chat's Memory mark does; no chat content is in reach.",
   },
   {
+    file: "apps/web/src/figure/FigureLink.tsx",
+    problem: "passes router state, search or hash, which reach the URL or history",
+    reason:
+      "Opens the figure with the constant `from=chat` (a static UI origin, validated as that one literal), as the album's link does; no chat content is in reach.",
+  },
+  {
     file: "apps/web/src/memory/FailureAction.tsx",
     problem: "passes router state, search or hash, which reach the URL or history",
     reason:

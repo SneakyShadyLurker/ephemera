@@ -109,6 +109,26 @@ export const AlbumIcon = icon(
   </>,
 );
 
+/** Someone standing whole on a round plinth. */
+export const FigureIcon = icon(
+  "Figure",
+  <>
+    <circle cx="12" cy="5" r="2.25" />
+    <path d="M8.75 13.5v-2.75c0-1.4 1.05-2.25 2.4-2.25h1.7c1.35 0 2.4.85 2.4 2.25v2.75M10.25 12v6M13.75 12v6" />
+    <path d="M8 16.6c-2.1.35-3.5 1.05-3.5 1.9 0 1.25 3.35 2.25 7.5 2.25s7.5-1 7.5-2.25c0-.85-1.4-1.55-3.5-1.9" />
+  </>,
+);
+
+/** Around a standing thing, one way and the other. */
+export const TurnLeftIcon = icon(
+  "TurnLeft",
+  <path d="M8.5 5.5 5 9l3.5 3.5M5 9h8.5a5.25 5.25 0 0 1 0 10.5H9" />,
+);
+export const TurnRightIcon = icon(
+  "TurnRight",
+  <path d="M15.5 5.5 19 9l-3.5 3.5M19 9h-8.5a5.25 5.25 0 0 0 0 10.5H15" />,
+);
+
 /** Ordered prompt blocks, the second indented to show order. */
 export const PresetsIcon = icon(
   "Presets",

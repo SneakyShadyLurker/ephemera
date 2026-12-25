@@ -21,6 +21,7 @@ import { Route as PersonasIndexRouteImport } from './routes/personas.index'
 import { Route as PersonasIdRouteImport } from './routes/personas.$id'
 import { Route as PresetsIndexRouteImport } from './routes/presets.index'
 import { Route as CharactersIdAlbumRouteImport } from './routes/characters.$id_.album'
+import { Route as CharactersIdFigureRouteImport } from './routes/characters.$id_.figure'
 import { Route as CharactersIdLorebookRouteImport } from './routes/characters.$id_.lorebook'
 import { Route as CharactersIdMemoryRouteImport } from './routes/characters.$id_.memory'
 import { Route as PresetsPromptIdRouteImport } from './routes/presets.prompt.$id'
@@ -86,6 +87,11 @@ const CharactersIdAlbumRoute = CharactersIdAlbumRouteImport.update({
   path: '/characters/$id/album',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CharactersIdFigureRoute = CharactersIdFigureRouteImport.update({
+  id: '/characters/$id_/figure',
+  path: '/characters/$id/figure',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const CharactersIdLorebookRoute = CharactersIdLorebookRouteImport.update({
   id: '/characters/$id_/lorebook',
   path: '/characters/$id/lorebook',
@@ -120,6 +126,7 @@ export interface FileRoutesByFullPath {
   '/personas/': typeof PersonasIndexRoute
   '/presets/': typeof PresetsIndexRoute
   '/characters/$id/album': typeof CharactersIdAlbumRoute
+  '/characters/$id/figure': typeof CharactersIdFigureRoute
   '/characters/$id/lorebook': typeof CharactersIdLorebookRoute
   '/characters/$id/memory': typeof CharactersIdMemoryRoute
   '/presets/prompt/$id': typeof PresetsPromptIdRoute
@@ -138,6 +145,7 @@ export interface FileRoutesByTo {
   '/personas': typeof PersonasIndexRoute
   '/presets': typeof PresetsIndexRoute
   '/characters/$id/album': typeof CharactersIdAlbumRoute
+  '/characters/$id/figure': typeof CharactersIdFigureRoute
   '/characters/$id/lorebook': typeof CharactersIdLorebookRoute
   '/characters/$id/memory': typeof CharactersIdMemoryRoute
   '/presets/prompt/$id': typeof PresetsPromptIdRoute
@@ -157,6 +165,7 @@ export interface FileRoutesById {
   '/personas/': typeof PersonasIndexRoute
   '/presets/': typeof PresetsIndexRoute
   '/characters/$id_/album': typeof CharactersIdAlbumRoute
+  '/characters/$id_/figure': typeof CharactersIdFigureRoute
   '/characters/$id_/lorebook': typeof CharactersIdLorebookRoute
   '/characters/$id_/memory': typeof CharactersIdMemoryRoute
   '/presets/prompt/$id': typeof PresetsPromptIdRoute
@@ -177,6 +186,7 @@ export interface FileRouteTypes {
     | '/personas/'
     | '/presets/'
     | '/characters/$id/album'
+    | '/characters/$id/figure'
     | '/characters/$id/lorebook'
     | '/characters/$id/memory'
     | '/presets/prompt/$id'
@@ -195,6 +205,7 @@ export interface FileRouteTypes {
     | '/personas'
     | '/presets'
     | '/characters/$id/album'
+    | '/characters/$id/figure'
     | '/characters/$id/lorebook'
     | '/characters/$id/memory'
     | '/presets/prompt/$id'
@@ -213,6 +224,7 @@ export interface FileRouteTypes {
     | '/personas/'
     | '/presets/'
     | '/characters/$id_/album'
+    | '/characters/$id_/figure'
     | '/characters/$id_/lorebook'
     | '/characters/$id_/memory'
     | '/presets/prompt/$id'
@@ -232,6 +244,7 @@ export interface RootRouteChildren {
   PersonasIndexRoute: typeof PersonasIndexRoute
   PresetsIndexRoute: typeof PresetsIndexRoute
   CharactersIdAlbumRoute: typeof CharactersIdAlbumRoute
+  CharactersIdFigureRoute: typeof CharactersIdFigureRoute
   CharactersIdLorebookRoute: typeof CharactersIdLorebookRoute
   CharactersIdMemoryRoute: typeof CharactersIdMemoryRoute
   PresetsPromptIdRoute: typeof PresetsPromptIdRoute
@@ -324,6 +337,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CharactersIdAlbumRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/characters/$id_/figure': {
+      id: '/characters/$id_/figure'
+      path: '/characters/$id/figure'
+      fullPath: '/characters/$id/figure'
+      preLoaderRoute: typeof CharactersIdFigureRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/characters/$id_/lorebook': {
       id: '/characters/$id_/lorebook'
       path: '/characters/$id/lorebook'
@@ -368,6 +388,7 @@ const rootRouteChildren: RootRouteChildren = {
   PersonasIndexRoute: PersonasIndexRoute,
   PresetsIndexRoute: PresetsIndexRoute,
   CharactersIdAlbumRoute: CharactersIdAlbumRoute,
+  CharactersIdFigureRoute: CharactersIdFigureRoute,
   CharactersIdLorebookRoute: CharactersIdLorebookRoute,
   CharactersIdMemoryRoute: CharactersIdMemoryRoute,
   PresetsPromptIdRoute: PresetsPromptIdRoute,
