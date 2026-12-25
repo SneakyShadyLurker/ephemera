@@ -24,8 +24,10 @@ sheet, no chat menu entry, and a notice if you open their figure URL directly.
 If the card changed since its cast sheet was last read, the page prompts you
 to reread the card first so the figure matches the current text.
 
-Everyone wears training shorts and socks, plus a sports top for female or
-unspecified body types. Clothing is drawn in the surface shader
+Figures stand bare by default with sculpted chest, pelvic, gluteal, and
+five-toe foot anatomy plus strand-based pubic hair. The studio bar's **Bare /
+Clothed** switch toggles immediately to plain training shorts, socks, and
+(for female or unspecified body types with a bust) a sports top
 (`render/garment.ts`).
 
 ## From words to numbers
@@ -49,6 +51,9 @@ who the card describes.
 - `skin` parses tone, freckles, and non-human colours when stated.
 - `hair` parses crown and side length, curl, volume, parting, fringe, tie
   style, and root/tip colours.
+- `genitals` parses pubic grooming (`natural`, `trimmed`, `none`), shown in
+  Figure facts as Natural, Trimmed, or No pubic hair (marked as an estimate
+  when unstated).
 
 The parser vocabulary lives in `packages/core/src/figure/words.ts`. The
 resulting `facts` list shows every value used and whether it came from the
@@ -72,7 +77,8 @@ name so they look the same on every visit.
 4. Tissue solves for the weightless rest body that sags under gravity into the
    standing scan shape, adds breasts if present, and settles 31,200
    finite-element cells so gravity sag is simulated rather than baked in.
-5. Cloth pulls the clothing mesh across hollows underneath it.
+5. Cloth pulls a separate clothing copy across hollows underneath it when
+   **Clothed** is selected, leaving bare tissue untouched.
 
 Finished bodies match stated heights within 7 mm and stated girths within
 about 1 cm. `sim/engine.test.ts` tests height, volume, and force balance.
@@ -83,15 +89,25 @@ about 1 cm. `sim/engine.test.ts` tests height, volume, and force balance.
 guide strands are combed from the part and settled onto the head and
 shoulders; the rest cluster into curled locks around them. Tied styles follow
 the scalp to the tie point and continue as a ponytail, braid, or bun. Beards,
-brows, and lashes use strands too.
+pubic hair, brows, and lashes use strands too.
 
 ## The picture
 
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. A compute pass
 subdivides each skin mesh to 507,970 vertices (just over a million triangles)
-and adds muscle, cloth, and nail relief. Skin combines two pigments with
-screen-space subsurface scattering. While nothing moves, the renderer averages
-160 frames with jittered lights and sky, then stops until you move the view.
+and adds muscle, nipple, pelvic, gluteal, cloth, seam, and nail relief. Closed
+high-poly individual bare toes with overlapping interdigital web patches
+(`render/feet.ts`) and closed high-poly adult male external pelvic anatomy
+(`render/anatomy.ts`) anchor directly to each posed body and share the same
+two-pigment skin shader and screen-space subsurface scattering so junctions
+disappear. Skin colour combines two pigments with photographic micro-detail,
+pore, chromophore, canonical head and trunk (`face*.avif`, `body.avif`), and
+macro iris maps, plus screen-space subsurface scattering and subtle vellus or
+textile sheen. Switching to **Clothed** re-runs the surface compute pass in a
+few milliseconds and swaps to knit training clothes and 2×2 ribbed cotton crew
+socks with elastic bands, flatlock seams, and contact shadows. While nothing
+moves, the renderer averages 160 frames with jittered lights and sky, then
+stops until you move the view.
 
 The backdrop reads the page's current theme colours (`render/tone.ts`) so it
 follows every palette. Multiple characters stand side by side at true relative
@@ -103,8 +119,10 @@ All simulation and rendering run in the browser tab. Nothing is sent to a
 server or saved.
 
 The figure route itself is small. three.js, the simulation engine, the 5.9 MB
-`assets/body.bin` model, and about 1 MB of AVIF surface textures
-(`assets/detail.avif`, `assets/cloth.avif`, `assets/tint.avif`) load lazily
+`assets/body.bin` model, and about 2.5 MB of AVIF surface textures
+(`assets/detail.avif`, `assets/pores.avif`, `assets/tint.avif`,
+`assets/face*.avif`, `assets/body.avif`, `assets/iris.avif`,
+`assets/cloth.avif`, `assets/socks.avif`) load lazily
 through `loader.ts` only when you open a figure. `app/preload.ts` never
 prefetches them. The decoded model stays in tab memory, and the GPU device is
 released when you leave the page.
@@ -128,7 +146,8 @@ production CSP and needs a machine with a GPU.
 - The source scans come mostly from North American and European adults, and
   the face model defines four base groups; other ancestries blend those four.
 - Tattoos, scars, piercings, glasses, horns, tails, and custom outfits are not
-  drawn. Feet wear socks because the scan mesh has no separate toes.
+  drawn. In bare mode, sculpted five-toe forefeet replace the scan mesh's
+  smooth toe caps.
 - Parsing vocabulary is English-only. Other languages still parse numeric
   measurements and fall back to estimates for descriptive words.
 

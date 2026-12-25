@@ -50,6 +50,38 @@ async function halves(page: Page): Promise<{ covered: number; top: number }[]> {
 const covered = async (page: Page): Promise<number> =>
   (await halves(page)).reduce((sum, half) => sum + half.covered / 2, 0);
 
+/** Mean luminance (0..255) and foreground share (0..1) of non-backdrop pixels in the sitter's torso/hip band. */
+async function torsoSample(page: Page): Promise<{ luminance: number; coverage: number }> {
+  const picture = await plate(page).screenshot();
+  return page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const { width, height } = bitmap;
+    const context = new OffscreenCanvas(width, height).getContext("2d");
+    if (context === null) throw new Error("Missing 2D canvas context");
+    context.drawImage(bitmap, 0, 0);
+    const { data } = context.getImageData(0, 0, width, height);
+    const corner = 4 * (width * 40 + width - 40);
+    const y0 = Math.floor(height * 0.25);
+    const y1 = Math.floor(height * 0.62);
+    const x0 = Math.floor(width * 0.35);
+    const x1 = Math.floor(width * 0.65);
+    let sum = 0;
+    let n = 0;
+    const total = Math.max(1, (y1 - y0) * (x1 - x0));
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = 4 * (y * width + x);
+        const away = [0, 1, 2].map((k) => Math.abs((data[i + k] ?? 0) - (data[corner + k] ?? 0)));
+        if (Math.max(...away) <= 24) continue;
+        sum += 0.2126 * (data[i] ?? 0) + 0.7152 * (data[i + 1] ?? 0) + 0.0722 * (data[i + 2] ?? 0);
+        n++;
+      }
+    }
+    return { luminance: n > 0 ? sum / n : -1, coverage: n / total };
+  }, picture.toString("base64"));
+}
+
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
   await patchSettings(request, { castModel: "mock-cast" });
   const id = await createCharacterViaApi(request, uniqueName("Harbour"), {
@@ -80,6 +112,35 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
 
   await page.getByRole("button", { name: SHEET_WOMAN }).click();
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
+  // Figures stand bare by default; toggling Clothed darkens the torso/hip band on the canvas and Bare restores it.
+  const bare = page.getByRole("button", { name: "Bare", exact: true });
+  const clothed = page.getByRole("button", { name: "Clothed", exact: true });
+  await expect(bare).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Front", exact: true }).click();
+  await expect
+    .poll(async () => {
+      const sample = await torsoSample(page);
+      return sample.coverage > 0.12 && sample.luminance > 110;
+    })
+    .toBe(true);
+  const { luminance: bareLuma } = await torsoSample(page);
+  await clothed.click();
+  await expect(clothed).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => {
+      const sample = await torsoSample(page);
+      return sample.coverage > 0.12 && sample.luminance < bareLuma - 20;
+    })
+    .toBe(true);
+  await bare.click();
+  await expect(bare).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => {
+      const sample = await torsoSample(page);
+      return sample.coverage > 0.12 && sample.luminance > bareLuma - 12;
+    })
+    .toBe(true);
+
   await page.getByRole("button", { name: "Face", exact: true }).click();
   // Her head fills far more of the window than two whole people did.
   await expect.poll(() => covered(page)).toBeGreaterThan(0.25);

@@ -390,6 +390,50 @@ describe("the looks", () => {
     expect(drawn({ face: "square jaw" }, "male").beard).toBe("none");
   });
 
+  it("reads pubic grooming with negations, hair-scoped clauses and a fact source", () => {
+    const fallback = drawn({});
+    expect(fallback.pubic).toBe("natural");
+    expect(fallback.facts.find(({ key }) => key === "grooming")).toEqual({
+      key: "grooming",
+      value: "Natural",
+      from: "estimate",
+    });
+
+    const trimmed = drawn({ genitals: "smooth skin, neatly trimmed hair" });
+    expect(trimmed.pubic).toBe("trimmed");
+    expect(trimmed.facts.find(({ key }) => key === "grooming")).toEqual({
+      key: "grooming",
+      value: "Trimmed",
+      from: "card",
+    });
+
+    expect(drawn({ genitals: "not shaved" }).pubic).toBe("natural");
+    expect(from(drawn({ genitals: "not shaved" }), "grooming")).toBe("card");
+    expect(drawn({ genitals: "not waxed" }).pubic).toBe("natural");
+    expect(drawn({ genitals: "not clean-shaven" }).pubic).toBe("natural");
+    expect(drawn({ genitals: "not clean shaven" }).pubic).toBe("natural");
+    expect(drawn({ genitals: "not trimmed" }).pubic).toBe("natural");
+    expect(drawn({ genitals: "not shaved or trimmed" }).pubic).toBe("natural");
+    expect(drawn({ genitals: "not trimmed or shaved" }).pubic).toBe("natural");
+    expect(drawn({ genitals: "neither shaved nor trimmed" }).pubic).toBe("natural");
+    expect(drawn({ genitals: "not shaved, neatly trimmed" }).pubic).toBe("trimmed");
+    const hairless = drawn({ genitals: "naturally hairless" });
+    expect(hairless.pubic).toBe("none");
+    expect(hairless.facts.find(({ key }) => key === "grooming")).toEqual({
+      key: "grooming",
+      value: "No pubic hair",
+      from: "card",
+    });
+    expect(drawn({ genitals: "no pubic hair" }).pubic).toBe("none");
+    expect(from(drawn({ genitals: "no pubic hair" }), "grooming")).toBe("card");
+    expect(drawn({ genitals: "short shaft, thick natural hair" }).pubic).toBe("natural");
+    expect(from(drawn({ genitals: "short shaft, thick natural hair" }), "grooming")).toBe("card");
+    expect(drawn({ genitals: "clean-shaven, smooth" }).pubic).toBe("none");
+    expect(drawn({ genitals: "neatly trimmed" }).pubic).toBe("trimmed");
+    expect(drawn({ genitals: "placeholder genitals" }).pubic).toBe("natural");
+    expect(from(drawn({ genitals: "placeholder genitals" }), "grooming")).toBe("estimate");
+  });
+
   it("settles what no word says the same way every time, and apart for each person", () => {
     expect(drawn({}).seed).toBe(drawn({}).seed);
     const other = readFigure({ anchor: { ...person({}).anchor, name: "Ilse Brandt" } });

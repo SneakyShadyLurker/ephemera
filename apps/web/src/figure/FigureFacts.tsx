@@ -19,6 +19,7 @@ const LABELS: Record<FigureFact["key"], string> = {
   face: "Face",
   eyes: "Eyes",
   hair: "Hair",
+  grooming: "Grooming",
 };
 
 /** Whether the finished body has the girths the card states, to the centimetre. */

@@ -27,10 +27,18 @@ const SEXED = 1;
 
 /** A person's body, standing and at rest. */
 export interface Shape {
-  /** Four numbers per vertex, eyes included: x, y, z in metres and a free one. */
+  /** Four numbers per vertex, eyes included: bare anatomy in metres and a free one. */
   skin: Float32Array<ArrayBuffer>;
-  /** Four per skin vertex: fat depth in mm, muscle definition, and two free ones. */
+  /** The same standing body with training clothes pulled across the hollows under them. */
+  clothedSkin: Float32Array<ArrayBuffer>;
+  /** Four per skin vertex: fat depth in mm, muscle definition, breast mound height in m, openness. */
   traits: Float32Array<ArrayBuffer>;
+  /** Canonical template (|x|, y) of the nipple apex. */
+  nipple: readonly [x: number, y: number];
+  /** Canonical template areola radius in metres. */
+  areolaRadius: number;
+  /** 0 flat chest to 1 full female breast. */
+  bust: number;
   composition: Composition;
   /** Measured on the finished body. */
   height: number;
@@ -266,28 +274,76 @@ export class Engine {
     const P = rest.slice();
     for (let i = 0; i < 3 * n; i++) P[i]! += sag[i]!;
     yield;
-    this.stretchCloth(P, male <= 0.75);
+    // Keep bare anatomy untouched in P; bridge hollows on a separate copy for Clothed mode.
+    const clothedP = P.slice();
+    this.stretchCloth(clothedP, male <= 0.75);
     const waist = this.fitter.tape(P, "waist");
     const hips = this.fitter.tape(P, "hips");
     const height = 100 * this.fitter.height(P);
 
+    // Find exact canonical template (|x|, y) of the breast apex when breasts are present.
+    let nipple: readonly [number, number] = [0.1202, 1.2633];
+    if (mound !== null) {
+      const T = model.template;
+      let maxH = 0;
+      for (let v = 0; v < n; v++) {
+        if (T[3 * v]! > 0.03 && mound.height[v]! > maxH) maxH = mound.height[v]!;
+      }
+      if (maxH > 0.002) {
+        let wx = 0;
+        let wy = 0;
+        let wSum = 0;
+        const cut = 0.9 * maxH;
+        for (let v = 0; v < n; v++) {
+          const h = mound.height[v]!;
+          if (T[3 * v]! > 0.03 && h > cut) {
+            const w = h - cut;
+            wx += T[3 * v]! * w;
+            wy += T[3 * v + 1]! * w;
+            wSum += w;
+          }
+        }
+        if (wSum > 0) nipple = [wx / wSum, wy / wSum];
+      }
+    }
+    const bust = person.breast > 0 ? smooth(60, 260, person.breast) : 0;
+    const areolaRadius =
+      person.breast > 0 ? 0.0185 + 0.009 * smooth(120, 900, person.breast) : 0.0116;
+
     const lean = clamp(1 - (c.fatPercent - mix(16, 8, male)) / 16, 0, 1);
     const traits = new Float32Array(4 * n);
     for (let v = 0; v < n; v++) {
+      const mh = mound?.height[v] ?? 0;
       traits[4 * v] = 1000 * depth[v]!;
       // Ribs and muscle do not print through a breast.
-      const covered = smooth(0.0005, 0.006, mound?.height[v] ?? 0);
+      const covered = smooth(0.0005, 0.006, mh);
       traits[4 * v + 1] = lean * (0.25 + 0.95 * c.muscle) * anatomy.soft[v]! * (1 - covered);
+      traits[4 * v + 2] = mh;
       traits[4 * v + 3] = model.open[v]! / 255;
     }
-    const out = new Float32Array(4 * model.n);
-    for (let v = 0; v < model.n; v++) {
-      for (let k = 0; k < 3; k++) {
-        const i = 3 * v + k;
-        out[4 * v + k] = P[i]! + LIDS * model.closed.step * model.closed.values[i]!;
+    const pack = (source: Float32Array): Float32Array<ArrayBuffer> => {
+      const out = new Float32Array(4 * model.n);
+      for (let v = 0; v < model.n; v++) {
+        for (let k = 0; k < 3; k++) {
+          const i = 3 * v + k;
+          out[4 * v + k] = source[i]! + LIDS * model.closed.step * model.closed.values[i]!;
+        }
       }
-    }
-    return { skin: out, traits, composition: c, height, waist, hips, residual };
+      return out;
+    };
+    return {
+      skin: pack(P),
+      clothedSkin: pack(clothedP),
+      traits,
+      nipple,
+      areolaRadius,
+      bust,
+      composition: c,
+      height,
+      waist,
+      hips,
+      residual,
+    };
   }
 
   /** Lets cloth span the hollows under it: it is pulled outward to its neighbours, never inward. */
