@@ -1198,7 +1198,7 @@ test("the workflow under New art paints the next batch without writing the card 
   const summary = page.getByRole("group", { name: "Next art" }).locator("summary");
   await expect(workflow).toBeHidden();
   await expect(summary).toHaveText(
-    "Options· Workflow MiniMax H3 Image· Prompt model mock-fast· Reasoning Model default",
+    "Options Workflow MiniMax H3 Image Prompt model mock-fast Reasoning Model default",
   );
   await openArtOptions(page);
   await expect(summary).toHaveText("Options", { useInnerText: true });
