@@ -36,39 +36,41 @@ function partOf(piece: string): BodyPart | null {
 
 const trimmed = (text: string): string => text.replace(/^[\s,;.]+|[\s,;]+$/g, "");
 
-/** A piece cut where "and" or "with" leads on to another part of the body: "full breasts and a round ass". */
-function atOtherParts(piece: string): string[] {
-  const cut: string[] = [];
-  let open = "";
-  // Pieces and the words that join them, in turn.
-  const spans = piece.split(/(\s+(?:and|with|plus|&)\s+)/i);
-  for (let at = 0; at < spans.length; at += 2) {
-    const span = spans[at] ?? "";
-    const [was, next] = [partOf(open), partOf(span)];
-    if (was !== null && next !== null && was !== next) {
-      cut.push(`${open}, `);
-      open = span;
-    } else open += `${at === 0 ? "" : (spans[at - 1] ?? "")}${span}`;
-  }
-  return [...cut, open];
-}
+/** What stands between two spans of a text: marks, or a word that joins them. */
+const BETWEEN = /(\s*[,;.]+\s*|\s+(?:and|with|plus|&)\s+)/i;
+/** A span that opens a phrase the next one ends: "a small" before "round ass". */
+const OPENS = /^(?:an?|the|her|his)\s(?!(?:little|bit|touch)\b)/i;
+/** What such a phrase is whole with: "a scar" waits for no other part. */
+const MARK =
+  /\b(?:scars?|tattoos?|piercings?|moles?|birthmarks?|rings?|studs?|barbells?|freckles?)\b/i;
 
 /**
- * One text about the body as a text per part. Each piece between commas,
- * semicolons and full stops, or before an "and" that leads to another part,
- * goes to the part it names, and one that names none stays with the piece
- * before it, or with the first that names one. A text that names no part at
- * all is kept under `genitals`. No word is lost but the "and" between two
- * parts, and no part is longer than the text was.
+ * One text about the body as a text per part. Each span between commas,
+ * semicolons, full stops and "and" goes to the part it names. One that names
+ * none stays with the span before it, unless it opens a phrase that leads to
+ * the next part ("full breasts and a small, round ass"), or none before it
+ * names one. A text that names no part at all is kept under `genitals`. No
+ * word is lost but the "and" between two parts, and no part is longer than
+ * the text was.
  */
 function bodyParts(text: string): Partial<Record<BodyPart, string>> {
-  const pieces = (text.match(/[^,;.]*[,;.]+\s*|[^,;.]+$/g) ?? []).flatMap(atOtherParts);
-  const named = pieces.map(partOf);
-  let part: BodyPart = named.find((found) => found !== null) ?? "genitals";
+  // Spans and what stands between them, in turn.
+  const cut = text.split(BETWEEN);
+  const spans = cut.flatMap((span, at) =>
+    at % 2 === 1 ? [] : [{ span, before: cut[at - 1] ?? "", part: partOf(span) }],
+  );
+  let part: BodyPart = spans.find((span) => span.part !== null)?.part ?? "genitals";
+  let leads = false;
+  let previous: BodyPart | null = null;
   const parts: Record<BodyPart, string> = { breasts: "", genitals: "", ass: "" };
-  for (const [at, piece] of pieces.entries()) {
-    part = named[at] ?? part;
-    parts[part] += piece;
+  for (const [at, { span, before, part: named }] of spans.entries()) {
+    leads = named === null && (leads || (OPENS.test(span) && !MARK.test(span)));
+    const next = leads ? spans.slice(at).find((later) => later.part !== null)?.part : null;
+    part = named ?? next ?? part;
+    // Within a part the text runs on as it was; one taken up later or again starts anew.
+    const joint = parts[part] === "" ? "" : ", ";
+    parts[part] += `${previous === part ? before : joint}${span}`;
+    previous = part;
   }
   return Object.fromEntries(
     Object.entries(parts).flatMap(([key, value]) =>

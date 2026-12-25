@@ -7,6 +7,7 @@ import { CAST_LIMITS } from "./limits.ts";
 import {
   CAST_ANCHOR_FIELDS,
   type CastAnchor,
+  type CastAnchorField,
   type CastChange,
   type CastChanges,
   type CastEntry,
@@ -152,10 +153,15 @@ const quotedIn = (keys: readonly string[], evidence: string): boolean => {
   });
 };
 
-/** Whether a turn has the text's words one after the other, as a quote is compared. */
-export const standsIn = (shown: readonly string[], text: string): boolean => {
+/**
+ * What a turn says before the text's words, which it has to have one after
+ * the other, as a quote is compared; null when it does not have them.
+ */
+export const leadingTo = (turn: string, text: string): string | null => {
   const quote = quoteKey(text).replace(QUOTE_EDGE, "");
-  return quote !== "" && shown.some((turn) => wholeName(quote).test(quoteKey(turn)));
+  const said = quoteKey(turn);
+  const found = quote === "" ? null : wholeName(quote).exec(said);
+  return found === null ? null : said.slice(0, found.index);
 };
 
 /**
@@ -300,6 +306,7 @@ function learnedOf(
   correction: Partial<CastAnchor>,
   ofCard: boolean,
   recalled: CastEntry["recalled"] = {},
+  forgotten: (field: CastAnchorField, item: unknown) => boolean = () => false,
 ): CastKnown {
   const truth = effectiveCastAnchor(entry);
   const { known: _known, recalled: _recalled, ...learned } = entry;
@@ -308,6 +315,7 @@ function learnedOf(
     CAST_ANCHOR_FIELDS.flatMap((field) => {
       const text = player[field];
       if (text === "") return [];
+      if (correction[field] === undefined && forgotten(field, entry.discovered?.[field])) return [];
       // The card tells the next chat this much by itself, unless the notebook would speak over it.
       const byCard = ofCard && castKey(text) === castKey(entry.known?.[field] ?? "");
       if (byCard && castKey(recalled[field] ?? text) === castKey(text)) return [];
@@ -319,8 +327,9 @@ function learnedOf(
 /**
  * The register as the archivist reads it, corrections included in its
  * anchors already. `ofCard` holds the ids of the card's people, `correction`
- * gives the owner's words on an entry and `recalled` what the notebook has
- * the player know of it today.
+ * gives the owner's words on an entry, `recalled` what the notebook has the
+ * player know of it today, and `forgotten` whether the owner has had the
+ * notebook forget a discovery this chat made.
  */
 export const memoryCastContext = (
   register: CastRegister,
@@ -328,10 +337,12 @@ export const memoryCastContext = (
     ofCard = new Set(),
     correction = () => ({}),
     recalled = () => undefined,
+    forgotten = () => false,
   }: {
     ofCard?: ReadonlySet<string>;
     correction?: (entryId: string) => Partial<CastAnchor>;
     recalled?: (entryId: string) => CastEntry["recalled"];
+    forgotten?: (entryId: string, field: CastAnchorField, item: unknown) => boolean;
   } = {},
 ): MemoryCastContext =>
   register.entries.map((entry) => {
@@ -340,7 +351,9 @@ export const memoryCastContext = (
     // Someone the story has not brought before the player has taught them nothing.
     const known =
       entry.introduced === true
-        ? learnedOf(entry, correction(entry.id), card, recalled(entry.id))
+        ? learnedOf(entry, correction(entry.id), card, recalled(entry.id), (field, item) =>
+            forgotten(entry.id, field, item),
+          )
         : {};
     return {
       anchor: { name: anchor.name, gender: anchor.gender, ...setAnchorFields(anchor) },

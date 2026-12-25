@@ -12,7 +12,7 @@ const SHOWN = "established|provided|determined|applicable|seen|shown|revealed|di
 
 /** Where a detail is missing from, or how long: what may stand after the words without saying more. */
 const SOURCE =
-  "yet|so far|(?:anywhere )?(?:in|on|by|from) (?:the |this |these |her |his |their )?(?:card|description|text|source|story|turns?|scene|profile|record|sheet|lore|canon)";
+  "yet|so far|(?:anywhere )?(?:in|on|by|from) (?:\\p{L}+ ){0,3}(?:card|description|text|source|story|turns?|scene|profile|record|sheet|lore|canon)";
 /** A piece that says only that nothing is known, with at most a word before it: "age unknown", "none stated yet". */
 const NOT_KNOWN = new RegExp(
   `^(?:\\p{L}+ )?(?:unknown|unclear|unstated|unspecified|undisclosed|undetermined|n/a|(?:none|not|nothing|never)(?: (?:yet|explicitly|otherwise|further|currently))? (?:${SAID}|${SHOWN}))(?: (?:${SOURCE}))?$`,

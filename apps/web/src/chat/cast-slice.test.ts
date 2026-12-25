@@ -4717,6 +4717,47 @@ describe("what the player learned, between chats", () => {
     });
   });
 
+  it("leaves a discovery the owner had the notebook forget out of the next memory", async () => {
+    const chat = castChat(() => Promise.resolve(remembered([knownLine({})])));
+    chat.state().setGreetings(["The bar is empty."]);
+    await tick();
+    const learned = () =>
+      memoryContextAt(chat.state(), chat.state().messages.length)?.find(
+        ({ anchor }) => anchor.name === RUTH,
+      )?.known;
+    await chat.say("Ruth Amsel, are you there?");
+    await chat.answer(discovers("grey crop, dyed"));
+    expect(learned()).toEqual({ hair: "grey crop, dyed" });
+    // The first memory took it over, and the owner has it forgotten.
+    const told = { hair: "grey crop, dyed" };
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine(told)], 2));
+    expect(learned()).toEqual(told);
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 3));
+    expect(learned()).toBeUndefined();
+    // The record of this chat still shows it: the notebook is what forgot.
+    expect(shown(chat.state())?.hair).toBe("grey crop, dyed");
+    // Seen again, it is learned again.
+    await chat.say("Ruth Amsel turns under the lamp.");
+    const again = discovers("grey crop, dyed");
+    const hair = { value: "grey crop, dyed", basis: "seen", evidence: "turns under the lamp" };
+    await chat.answer({
+      ...again,
+      cast: { [RUTH]: { discovered: { hair } } },
+    } as CastChanges);
+    expect(learned()).toEqual(told);
+  });
+
+  it("forgets nothing because the notebook is turned off", async () => {
+    const lines = [knownLine({ hair: "grey crop, dyed" })];
+    const chat = castChat(() => Promise.resolve(remembered(lines)));
+    chat.state().setGreetings(["The bar is empty."]);
+    await tick();
+    await chat.say("Ruth Amsel, are you there?");
+    await chat.answer(discovers("grey crop, dyed"));
+    chat.state().receiveCastMemory(CHARACTER, undefined);
+    expect(chat.state().cast.forgotten).toEqual({});
+  });
+
   it("hands the archivist what was learned, and marks the card's own people", async () => {
     const chat = castChat();
     chat.state().setGreetings(["Ava Lind waves."]);

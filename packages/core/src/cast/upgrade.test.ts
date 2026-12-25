@@ -31,6 +31,41 @@ describe("the body's one text as a field per part", () => {
     ).toEqual({ breasts: "soft breasts with pale nipples", genitals: "a trimmed bush" });
   });
 
+  it("keeps the words that lead to a part with that part, in a sheet and in a saved line", () => {
+    for (const [intimate, parts] of [
+      [
+        "full breasts and a small and round ass",
+        { breasts: "full breasts", ass: "a small and round ass" },
+      ],
+      [
+        "full breasts and a small, round ass",
+        { breasts: "full breasts", ass: "a small, round ass" },
+      ],
+      [
+        "full breasts, a little uneven, and a scar, shaved pussy",
+        { breasts: "full breasts, a little uneven, and a scar", genitals: "shaved pussy" },
+      ],
+      ["round ass, a small mole", { ass: "round ass, a small mole" }],
+    ] as const) {
+      const person = { name: "Ilse Brandt", gender: "female", intimate };
+      expect(JSON.parse(upgradeCastLine(JSON.stringify(person)))).toEqual({
+        name: "Ilse Brandt",
+        gender: "female",
+        ...parts,
+      });
+      expect(upgradeCastEntries([{ anchor: person }])).toEqual([
+        {
+          anchor: {
+            name: "Ilse Brandt",
+            gender: "female",
+            ...{ breasts: "", genitals: "", ass: "", fetishes: "", taboos: "" },
+            ...parts,
+          },
+        },
+      ]);
+    }
+  });
+
   it("keeps a man's, a text in another language and one that names no part", () => {
     expect(upgradeCastDetails({ intimate: "thick cock, heavy balls" })).toEqual({
       genitals: "thick cock, heavy balls",

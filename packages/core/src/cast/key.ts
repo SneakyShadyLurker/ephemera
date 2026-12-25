@@ -19,16 +19,26 @@ const FRAME = new Set(
 const ESTIMATE = /[~≈]|\b(?:about|around|roughly|nearly|almost|circa|approximately)\b/i;
 
 /**
- * Whether two texts say the same detail: the same words, whatever their
- * order and the words that only frame them, and an estimate only the same as
- * an estimate. Any other word sets them apart, a "not" above all.
+ * Whether two texts say the same detail: the same phrases between commas and
+ * "and"s in any order, each of the same words in the same order but for the
+ * ones that only frame them, and an estimate only the same as an estimate.
+ * Any other word sets them apart, a "not" above all.
  */
 export function sameDetail(one: string, other: string): boolean {
   if (castKey(one) === castKey(other)) return true;
-  const said = (text: string) => new Set(castWords(text).filter((word) => !FRAME.has(word)));
-  const [a, b] = [said(one), said(other)];
+  const said = (text: string): string =>
+    text
+      .split(/[,;]|\band\b/i)
+      .map((phrase) =>
+        castWords(phrase)
+          .filter((word) => !FRAME.has(word) && !ESTIMATE.test(word))
+          .join(" "),
+      )
+      .filter((phrase) => phrase !== "")
+      .toSorted()
+      .join(",");
   return (
-    ESTIMATE.test(one) === ESTIMATE.test(other) && a.size > 0 && a.symmetricDifference(b).size === 0
+    ESTIMATE.test(one) === ESTIMATE.test(other) && said(one) !== "" && said(one) === said(other)
   );
 }
 

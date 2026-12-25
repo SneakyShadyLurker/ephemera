@@ -1,5 +1,5 @@
 import { cutText } from "../memory/clamp.ts";
-import { castKey, castWords } from "./key.ts";
+import { castKey } from "./key.ts";
 import { castFieldLimit } from "./limits.ts";
 import type { CastAnchor, CastAnchorField, CastDiscoveries } from "./register.ts";
 
@@ -17,15 +17,47 @@ const MEASURE =
 /** An estimate already: what stands before its number says so. */
 const ESTIMATED =
   /(?:[~≈]|\b(?:about|around|roughly|nearly|almost|circa|ca\.?|approximately))\s*$/i;
-/** What looking shows nothing of: only telling or conduct does. */
+/** What looking shows nothing of: only telling or conduct does, and a discovery's basis says so. */
 const UNSEEN: readonly CastAnchorField[] = ["experience", "fetishes", "taboos"];
+
+/** A text with the other metric spellings of a height or a weight ("1.78 m", "72 kilos") as "178cm" and "72kg". */
+const metric = (text: string): string =>
+  text
+    .replace(
+      /(?<![\d.,])([12])(?:[.,]| ?m ?)(\d{2})(?: ?m(?:et(?:re|er)s?)?)?(?![\p{L}\d])/giu,
+      (all, metres, rest) => (/m/i.test(all) ? `${metres}${rest}cm` : all),
+    )
+    .replace(/(?<![\d.,])(\d{2,3})[- ]?centimet(?:re|er)s?(?!\p{L})/giu, "$1cm")
+    .replace(/(?<![\d.,])(\d{2,3})[- ]?kilo(?:gram(?:me)?)?s?(?!\p{L})/giu, "$1kg");
+
+const CHEST = "(?:breasts?|chest|tits|boobs)";
+const GARMENT =
+  "(?:shirts?|blouse|bra|dress|top|tee|fabric|cloth|clothes|clothing|silk|lace|cotton|satin|mesh|sweater|jumper|towel|robe|coat|jacket|corset|bodice|bikini|swimsuit|sheets?|blanket|cardigan|camisole|vest|hoodie|gown|nightgown|lingerie|apron)";
 /**
- * Words that say a chest is bare. Without one a sight of it may be of a full
- * blouse, so no size shows: the cautious side for a story in another
+ * Words that say a chest is bare. Without them a sight of it may be of a
+ * full blouse, so no size shows: the cautious side for a story in another
  * language too.
  */
-const BARE =
-  /\b(?:bare|bared|naked|nude|topless|undressed|exposed|uncovered|nipples?|areola[es]?|(?:swing|spill|hang|fall|sway|bounce)(?:s|ing)? free|(?:drops?|sheds?|unhooks?|removes?|loses?|without|no) (?:her |the |a )?bra)\b/i;
+const BARE = new RegExp(
+  `\\b(?:topless|naked|nude|undressed|(?:bare|bared|exposed|uncovered),? (?:\\p{L}+,? ){0,3}${CHEST}|${CHEST} (?:\\p{L}+ ){0,4}(?:bare|bared|exposed|uncovered|free))\\b`,
+  "iu",
+);
+/** The bra on its way off, which bares a chest the same text speaks of. */
+const OFF = /\b(?:drop|shed|unhook|remove|lose|let|slip|peel|pull|take)s? (?:\p{L}+ ){0,3}bra\b/iu;
+const NIPPLES = /\b(?:nipples?|areola[es]?)\b/i;
+/** Seen through or under something, or bare in no more than the word. */
+const COVERED = new RegExp(
+  `\\b(?:(?:under|beneath|through|behind|inside) (?:\\p{L}+ ){0,3}${GARMENT}|(?:covered|hidden)(?! (?:in|with))|(?:not|never|almost|nearly|half|barely)[- ](?:\\p{L}+ ){0,2}(?:bare|bared|exposed|uncovered|topless|naked|nude|undressed))\\b`,
+  "iu",
+);
+/** Whether a sight of a chest is of the bare one. */
+function bared(look: string): boolean {
+  if (COVERED.test(look)) return false;
+  if (BARE.test(look)) return true;
+  const nipples = NIPPLES.test(look);
+  if (OFF.test(look)) return nipples || new RegExp(`\\b${CHEST}\\b`, "i").test(look);
+  return nipples && !new RegExp(`\\b${GARMENT}\\b`, "i").test(look);
+}
 
 interface Measure {
   /** Centimetres or kilograms with the unit, or a cup size's letters, with or without a band. */
@@ -36,8 +68,10 @@ interface Measure {
   estimated: boolean;
 }
 
-const measuresOf = (text: string): Measure[] =>
-  [...text.matchAll(MEASURE)].map((match) => {
+/** The measurements of a text, placed in its `metric` spelling. */
+function measuresOf(raw: string): Measure[] {
+  const text = metric(raw);
+  return [...text.matchAll(MEASURE)].map((match) => {
     const [whole, digits, unit = "", letters] = match;
     const cup = unit !== "cm" && unit !== "kg";
     return {
@@ -48,21 +82,11 @@ const measuresOf = (text: string): Measure[] =>
       estimated: ESTIMATED.test(text.slice(0, match.index)),
     };
   });
-
-/** Whether a turn writes the measurement: with its unit, or a height in metres. */
-function written({ size, cup }: Measure, shown: readonly string[]): boolean {
-  if (shown.some((text) => measuresOf(text).some((said) => said.size === size && !said.estimated)))
-    return true;
-  if (cup) return false;
-  const number = size.slice(0, -2);
-  const form = size.endsWith("cm")
-    ? new RegExp(
-        `(?<!\\d)(?:${number}[- ]?centimet(?:re|er)s?|${number.slice(0, -2)}[.,]${number.slice(-2)} ?m(?:et(?:re|er)s?)?)(?!\\p{L})`,
-        "iu",
-      )
-    : new RegExp(`(?<!\\d)${number}[- ]?kilo(?:gram)?s?(?!\\p{L})`, "iu");
-  return shown.some((text) => form.test(text));
 }
+
+/** Whether a turn writes the measurement, and as no estimate. */
+const written = ({ size }: Measure, shown: readonly string[]): boolean =>
+  shown.some((text) => measuresOf(text).some((said) => said.size === size && !said.estimated));
 
 /** The pieces of a text between commas and semicolons that `keep` keeps, with the marks between them. */
 function pieces(text: string, keep: (piece: string) => boolean): string {
@@ -72,11 +96,13 @@ function pieces(text: string, keep: (piece: string) => boolean): string {
 
 /**
  * A text as the eye reads it: a height or weight `exact` picks to the
- * nearest five, and no piece that holds a cup size it picks.
+ * nearest five, and no piece that holds a cup size it picks. One without
+ * such a measurement comes back as it was.
  */
 function estimated(text: string, exact: (measure: Measure) => boolean): string {
+  if (!measuresOf(text).some((one) => (one.cup || !one.estimated) && exact(one))) return text;
   const dressed = pieces(
-    text,
+    metric(text),
     (piece) => !measuresOf(piece).some((measure) => measure.cup && exact(measure)),
   );
   return measuresOf(dressed)
@@ -90,9 +116,14 @@ function estimated(text: string, exact: (measure: Measure) => boolean): string {
     );
 }
 
-/** What a card says a stranger looks like, as sight tells it: nobody has told the player a number yet. */
+/** What a card says a stranger looks like, as sight tells it, within the field's bound: nobody has told the player a number yet. */
 export const asSeenStranger = (field: CastAnchorField, text: string): string =>
-  field === "height" || field === "build" ? estimated(text, () => true) : text;
+  field === "height" || field === "build"
+    ? cutText(
+        estimated(text, () => true),
+        castFieldLimit(field),
+      )
+    : text;
 
 /**
  * The discoveries as sight can make them, over `truth` (the anchor after
@@ -101,10 +132,10 @@ export const asSeenStranger = (field: CastAnchorField, text: string): string =>
  * - a height or weight that is canon's to the unit becomes an estimate;
  * - a chest the value or its quote calls bare shows its size, so canon's cup
  *   size joins it, while one read through the clothes goes with its piece;
- * - a piece of experience, fetishes or taboos in canon's words is not seen.
+ * - experience, fetishes and taboos are never seen.
  *
- * What a turn writes, someone said, conduct showed or the player knew stays
- * as it is, a value keeps within its field's bound, and one with nothing
+ * A measurement a turn writes, and what someone said, conduct showed or the
+ * player knew, stays as it is, a value keeps within its field's bound, and one with nothing
  * left is no discovery.
  */
 export function asSeen(
@@ -133,25 +164,11 @@ export function asSeen(
     settle(field, (text) => estimated(text, copied));
   const size = measuresOf(truth.breasts).find(({ cup }) => cup);
   settle("breasts", (text, evidence) => {
-    if (!BARE.test(text) && !BARE.test(evidence)) return estimated(text, copied);
+    if (!bared(`${text}. ${evidence}`)) return estimated(text, copied);
     return size === undefined || measuresOf(text).some(({ cup }) => cup)
       ? text
       : `${size.text}, ${text}`;
   });
-  const read = new Set(shown.flatMap(castWords));
-  for (const field of UNSEEN) {
-    const secret = new Set(castWords(truth[field]));
-    const had = new Set(castWords(before[field]));
-    settle(field, (text) =>
-      pieces(
-        text,
-        (piece) =>
-          !castWords(piece).some(
-            // The words that carry a history or a taste, not the ones that join them.
-            (word) => word.length > 3 && secret.has(word) && !had.has(word) && !read.has(word),
-          ),
-      ),
-    );
-  }
+  for (const field of UNSEEN) if (kept[field]?.basis === "seen") delete kept[field];
   return kept;
 }

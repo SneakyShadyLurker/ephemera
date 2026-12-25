@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { clampMemoryCastLine } from "../memory/cast.ts";
 import { saysGone, withoutFiller } from "./filler.ts";
 import {
   castChangesSchema,
   castSheetAnswerSchema,
   clampCastChanges,
+  clampCastKnown,
   clampCastSheetAnswer,
   sheetEntriesFromAnswer,
 } from "./register.ts";
@@ -19,6 +21,8 @@ describe("a text that says only that nothing is known", () => {
     "not yet known",
     "none mentioned in the card",
     "not stated in the description",
+    "not stated in the character card",
+    "Not mentioned in her own character description.",
     "Not specified anywhere in this text.",
     "unknown (not stated)",
     "N/A",
@@ -70,6 +74,15 @@ describe("filler in a model's answer", () => {
     );
     expect(entry?.anchor).toMatchObject({ age: "45", fetishes: "", taboos: "none", skin: "" });
     expect(entry).not.toHaveProperty("known");
+  });
+
+  it("keeps a guess in brackets the player has, and no aside about the card", () => {
+    const known = { age: "unknown (early thirties)", hair: "unknown (not in the card)" };
+    expect(clampCastKnown({ ...known, eyes: "unknown, she says" })).toEqual({ age: known.age });
+    const line = { name: "Ruth", gender: "female", known };
+    expect(JSON.parse(String(clampMemoryCastLine(JSON.stringify(line)))).known).toEqual({
+      age: known.age,
+    });
   });
 
   it("is no development and no discovery, and clears a state field it says is gone", () => {

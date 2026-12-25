@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { castSheetWriteSchema } from "./api.ts";
 import { applyCastChanges } from "./apply.ts";
 import { discoveredCastAnchor, effectiveCastAnchor } from "./effective.ts";
 import {
@@ -7,8 +8,11 @@ import {
   type CastEntry,
   castChangesSchema,
   castEntrySchema,
+  castSheetAnswerSchema,
+  clampCastSheetAnswer,
   emptyCastAnchor,
   emptyCastState,
+  sheetEntriesFromAnswer,
 } from "./register.ts";
 
 const dana = (more: Partial<CastEntry> = {}): CastEntry => ({
@@ -138,7 +142,27 @@ describe("how exactly a look tells something", () => {
     });
   });
 
-  it("never sees a history or a taste, only what a turn writes of it", () => {
+  it.each([
+    ["Her nipples show through her shirt.", "full under her shirt"],
+    ["Her nipples strain the thin blouse.", "full"],
+    ["She wears no bra tonight.", "full, no bra"],
+    ["Her bare arms fold under her breasts.", "full"],
+    ["Her breasts are almost bare.", "full"],
+    ["She leans in half-naked.", "full"],
+  ])("tells no size from %j", (quote, value) => {
+    expect(seenBy({ breasts: seen(value, quote) }, quote)).toEqual({ breasts: value });
+  });
+
+  it.each([
+    "Her breasts are heavy and low, with broad brown nipples.",
+    "She drops the lace bra on the chair. Her breasts are heavy.",
+    "She stands naked by the window.",
+    "Her bare, heavy breasts sway.",
+  ])("tells the size from %j", (quote) => {
+    expect(seenBy({ breasts: seen("heavy", quote) }, quote)).toEqual({ breasts: "EU 80E, heavy" });
+  });
+
+  it("never sees a history or a taste, only learns it from words or conduct", () => {
     const secret = dana({
       anchor: {
         ...emptyCastAnchor("Dana Whitlock", "female"),
@@ -146,21 +170,33 @@ describe("how exactly a look tells something", () => {
         taboos: "pain, humiliation",
       },
     });
-    const looks = { experience: seen("virgin, visibly nervous"), taboos: seen("pain") };
-    expect(seenBy(looks, bare, secret)).toEqual({ experience: "visibly nervous" });
-    // Another word beside it makes a secret no sight.
-    expect(seenBy({ experience: seen("apparently a virgin") }, bare, secret)).toEqual({});
-    const says = '"I am a virgin," she whispers, and her breasts swing free.';
-    expect(seenBy({ experience: seen("a virgin") }, says, secret)).toEqual({
-      experience: "a virgin",
-    });
-    const told = { value: "virgin", basis: "told", evidence: "her breasts swing free" } as const;
-    expect(seenBy({ experience: told }, bare, secret)).toEqual({ experience: "virgin" });
+    const looks = {
+      experience: seen("virgin, visibly nervous"),
+      fetishes: seen("cum, pregnancy"),
+      taboos: seen("pain"),
+    };
+    // The word may stand there for something else.
+    const hurt = "She winces in pain from the ankle, and her breasts swing free.";
+    for (const turn of [bare, hurt]) expect(seenBy(looks, turn, secret)).toEqual({});
+    for (const basis of ["told", "demonstrated"] as const) {
+      const item = { value: "virgin", basis, evidence: "her breasts swing free" };
+      expect(seenBy({ experience: item }, bare, secret)).toEqual({ experience: "virgin" });
+    }
   });
 
   it("keeps what a turn writes, someone tells or the player knew to the unit", () => {
-    const metres = "She is 1.78 m in bare feet, and her breasts swing free.";
-    expect(seenBy({ height: seen("178cm") }, metres)).toEqual({ height: "178cm" });
+    const turn = (size: string) => `She is ${size} in bare feet, and her breasts swing free.`;
+    for (const size of ["1.78 m", "1m78", "1,78 metres", "178 centimetres", "178cm"]) {
+      expect(seenBy({ height: seen("178cm") }, turn(size))).toEqual({ height: "178cm" });
+      // Guessed at in the turn, it is a guess in the record.
+      expect(seenBy({ height: seen("178cm") }, turn(`about ${size}`))).toEqual({
+        height: "~180cm",
+      });
+    }
+    expect(seenBy({ weight: seen("72kg") }, turn("72 kilos"))).toEqual({ weight: "72kg" });
+    expect(seenBy({ weight: seen("72kg") }, turn("roughly 72 kilos"))).toEqual({
+      weight: "~70kg",
+    });
     const told = { value: "72kg", basis: "told", evidence: "her breasts swing free" } as const;
     expect(seenBy({ weight: told })).toEqual({ weight: "72kg" });
     const known = dana({ met: true, known: { height: "178cm" } });
@@ -196,6 +232,26 @@ describe("the body, part by part", () => {
       [{ ...now, basis: "told" } as const, lover()],
     ] as const)
       expect(narrated(after({ genitals: sight }, LINE, entry))).toBe(old);
+  });
+
+  it("keeps what passes with the moment out of the lasting record", () => {
+    const wet = "Her wide ass is wet from the rain, a red print where the chair was.";
+    const known = { ...dana(), met: true, known: { ass: "wide and soft" } };
+    for (const value of ["wide ass wet from the rain", "wide ass, a red print", "wide, level now"])
+      expect(effectiveCastAnchor(after({ ass: seen(value, wet) }, wet, known)).ass).toBe(
+        "wide and soft",
+      );
+    // A lasting change beside it is kept, without it.
+    const inked = "A swallow tattoo sits on her wide ass, still wet from the shower.";
+    const next = after(
+      { ass: seen("wide and soft, a swallow tattoo, wet from the shower", inked) },
+      inked,
+      known,
+    );
+    expect(effectiveCastAnchor(next).ass).toBe("wide and soft, a swallow tattoo");
+    expect(discoveredCastAnchor(next).ass).toBe(
+      "wide and soft, a swallow tattoo, wet from the shower",
+    );
   });
 
   it("keeps the parts an update does not name, for the player and for the narrator", () => {
@@ -265,6 +321,30 @@ describe("a look the player has just read", () => {
     expect(ruth).not.toHaveProperty("discovered");
   });
 
+  it.each([
+    ["Mara's blue eyes follow Ruth, who is wearing dark glasses.", false],
+    ["Your blue eyes meet Ruth's dark glasses.", false],
+    ["The waiter's pale blue eyes follow her.", false],
+    ["The man with blue eyes watches Ruth.", false],
+    ["He looks up. His blue eyes find her.", false],
+    ["Ingrid is blonde, with blue eyes, and Ruth is not.", false],
+    ["Ruth looks up. Her blue eyes find yours.", true],
+    ["Ruth's pale blue eyes find yours.", true],
+    ["She's tall, with blue eyes.", true],
+  ])("reads %j as said of her: %s", (turn, said) => {
+    const changes = castChangesSchema.parse({
+      cast: { Ruth: { gender: "female", anchor: { eyes: "blue eyes" } } },
+      absent: [],
+    });
+    const ingrid = { ...dana(), anchor: emptyCastAnchor("Ingrid", "female") };
+    const ruth = applyCastChanges({ entries: [ingrid] }, changes, {
+      player: "Theo Marsh",
+      newId: () => crypto.randomUUID(),
+      shown: [turn],
+    }).entries.find(({ anchor }) => anchor.name === "Ruth");
+    expect(ruth?.discovered?.eyes?.value).toBe(said ? "blue eyes" : undefined);
+  });
+
   it("is none where the record says more than the turn, or speaks of what no look shows", () => {
     const known = meet({
       hair: "grey crop, dyed",
@@ -277,5 +357,27 @@ describe("a look the player has just read", () => {
   it("leaves the keeper's own word on what was seen", () => {
     const hair = { value: "cropped grey", basis: "seen", evidence: "a grey crop" };
     expect(meet({ hair: "grey crop" }, { discovered: { hair } }).hair).toBe("cropped grey");
+  });
+});
+
+describe("a stranger's measurements on a card", () => {
+  const sheet = (known: Record<string, string | true>, anchor: Record<string, string>) => {
+    const cast = [{ name: "Dana Whitlock", gender: "female", anchor, met: false, known }];
+    return sheetEntriesFromAnswer(
+      castSheetAnswerSchema.parse(clampCastSheetAnswer({ cast })),
+      () => "00000000-0000-4000-8000-000000000001",
+    );
+  };
+
+  it.each(["178cm", "178 centimetres", "1.78 m"])("reads %j as an estimate", (height) => {
+    expect(sheet({ height: true }, { height })[0]?.known?.height).toBe("~180cm");
+    expect(sheet({ height }, { height: "178cm" })[0]?.known?.height).toBe("~180cm");
+  });
+
+  it("stays within the field, so the estimate does not cost the sheet", () => {
+    const build = `178cm, ${"broad ".repeat(60)}`;
+    const entries = sheet({ build }, { build });
+    expect(entries[0]?.known?.build).toMatch(/^~180cm, broad/);
+    expect(castSheetWriteSchema.shape.entries.parse(entries)).toEqual(entries);
   });
 });

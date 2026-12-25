@@ -4,8 +4,8 @@ import {
   discoveredCastAnchor,
   effectiveCastAnchor,
   groundedCastChanges,
+  leadingTo,
   namedInTurns,
-  standsIn,
 } from "./effective.ts";
 import { castKey, castWords, firstNameOf, firstWordKey, isOneWord, retells } from "./key.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
@@ -16,6 +16,7 @@ import {
   CAST_HIDDEN_BESIDE_SHOWN,
   CAST_HIDDEN_OF_SCENE,
   CAST_STATE_FIELDS,
+  type CastAnchorField,
   type CastChange,
   type CastChanges,
   type CastEntry,
@@ -281,6 +282,65 @@ function withAka(entry: CastEntry, earlier: string): string[] {
   return [...entry.aka, earlier].slice(-L.aka);
 }
 
+/** What passes with the moment: a piece with one of these says how a body is now, not what it is like. */
+const PASSING =
+  /\b(?:wet|damp|soaked|slick|glisten\w*|sweat\w*|flushed|goose(?:bumps|flesh)|stiff\w*|hard|erect|swollen|trembl\w*|quiver\w*|sway\w*|jiggl\w*|bounc\w*|parted|spread|smeared|dripping|bruis\w*)\b/i;
+/** A sight without its passing pieces, between commas or before an "and"; "" when nothing else is left. */
+const withoutPassing = (text: string): string =>
+  text
+    .split(/(?<=[,;])|(?=\s(?:and|with|but)\s)/)
+    .filter((piece) => !PASSING.test(piece))
+    .join("")
+    .replace(/^(?:[\s,;]+|(?:and|with|but)\s)+|[\s,;]+$/g, "");
+
+/** Words of a change to a body that stays: what is worn in it, drawn on it, cut or grown. */
+const LASTING =
+  /^(?:pierc\w*|rings?|studs?|barbells?|tattoo\w*|ink(?:ed)?|scar\w*|brand(?:ed)?|shav\w*|wax\w*|trimm\w*|hairless|bald|grown|regrown|stubbl\w*|implants?|enlarg\w*|augment\w*|surg\w*|reduc(?:ed|tion)|bigger|larger|fuller|heavier|smaller)$/;
+/**
+ * Whether a sight or its quote names a lasting change that the detail as it
+ * was does not. Other words, or another language, leave it to the keeper's
+ * own `developments`: a remark taken for a change would stay in the story.
+ */
+function tellsChange(field: CastAnchorField, text: string, was: string): boolean {
+  const before = new Set(castWords(was));
+  return castWords(text).some(
+    (word) =>
+      !before.has(word) && (LASTING.test(word) || (field === "genitals" && word === "smooth")),
+  );
+}
+
+/** Whose the words that follow are, up to a few words on: "Mara's pale", "your". */
+const OWNER = /(?<![\p{L}'])(your|my|our|his|her|their|\p{L}+'s)\s(?:[\p{L}-]+,?\s){0,3}$/u;
+/** "she's", "it's": a verb, no owner. */
+const IS = /^(?:she|he|it|that|there|who|here|what)'s$/;
+
+/**
+ * Whether a sentence of the turns says `text` of `entry`: it names none of
+ * the `others`, gives the words to no one else ("your", "Mara's", "his" of a
+ * woman), and has the entry's name, if at all, before them. "The man with
+ * blue eyes watches Ruth" says nothing of Ruth.
+ */
+function saidOf(
+  entry: CastEntry,
+  others: readonly CastEntry[],
+  shown: readonly string[],
+  text: string,
+): boolean {
+  const names = new Set([entry.anchor.name, ...entry.aka].map(firstWordKey));
+  const named = (words: string) => castWords(words).some((word) => names.has(word));
+  const own = { female: "her", male: "his", other: "their" }[entry.anchor.gender];
+  return shown
+    .flatMap((turn) => turn.split(/(?<=[.!?…]["'”’*]*)\s+|\n+/u))
+    .some((sentence) => {
+      const before = leadingTo(sentence, text);
+      if (before === null || namedInTurns(others, [sentence], null).size > 0) return false;
+      const owner = OWNER.exec(before)?.[1] ?? "";
+      if (owner === own) return true;
+      if (owner !== "" && !IS.test(owner)) return named(owner);
+      return named(before) || !named(sentence);
+    });
+}
+
 /**
  * `entry` with the change's anchor filled where empty, its role and state
  * written, its knowledge items added and its hidden fields set or ended: by
@@ -292,6 +352,7 @@ function changed(
   entry: CastEntry,
   change: CastChange,
   shown: readonly string[],
+  others: readonly CastEntry[],
   correction: Partial<CastEntry["anchor"]> = {},
 ): CastEntry {
   const anchor = { ...entry.anchor };
@@ -340,24 +401,25 @@ function changed(
     if (update !== undefined) discovered[field] = update;
   }
   // The player knew a part of the body as it was, and what they see now tells it whole with
-  // something new: it changed. A keeper that records the sight leaves the change out in up to
-  // half of its answers, and the narrator, who never reads discoveries, would tell the old state.
+  // a change that lasts. A keeper that records the sight leaves the change out in up to half of
+  // its answers, and the narrator, who never reads discoveries, would tell the old state.
   const was = effectiveCastAnchor(entry);
   for (const field of CAST_BODY_FIELDS) {
     const sight = learned[field];
+    if (sight?.basis !== "seen" || was[field] === "" || field in correction) continue;
+    if (castKey(known[field]) !== castKey(was[field])) continue;
+    const value = withoutPassing(sight.value);
     if (
-      sight?.basis === "seen" &&
-      was[field] !== "" &&
-      castKey(known[field]) === castKey(was[field]) &&
       change.developments?.[field] === undefined &&
-      !(field in correction) &&
-      retells(sight.value, was[field])
+      retells(value, was[field]) &&
+      tellsChange(field, `${value} ${sight.evidence}`, was[field])
     )
-      developments[field] = sight.value;
+      developments[field] = value;
   }
   // A look recorded just now in words the player has just read is one they have seen: a keeper
   // that fills the record from a turn often leaves out that the turn showed it. The words have to
-  // stand there as they are, and more than one, so nothing invented or taken from lore gets by.
+  // stand there as they are, more than one, and be said of them (`saidOf`), so nothing invented,
+  // taken from lore or true of someone else gets by.
   for (const field of STRANGER_KNOWS) {
     const value = given[field];
     if (
@@ -367,7 +429,7 @@ function changed(
       learned[field] === undefined &&
       castWords(value).length > 1 &&
       value.length <= L.field &&
-      standsIn(shown, value)
+      saidOf(entry, others, shown, value)
     )
       discovered[field] = { value, basis: "seen", evidence: value };
   }
@@ -491,6 +553,7 @@ export function applyCastChanges(
         renamed ? renamedTo(entry, name) : entry,
         change,
         shown,
+        entries.filter((other) => other.id !== entry.id),
         corrected[entry.id]?.anchor,
       );
       continue;
@@ -509,7 +572,13 @@ export function applyCastChanges(
       }
       const identity =
         here !== -1 && named(target, castKey(name)) ? target : reconciled(target, known, name);
-      const next = changed(identity, change, shown, corrected[target.id]?.anchor);
+      const next = changed(
+        identity,
+        change,
+        shown,
+        entries.filter((other) => other.id !== target.id),
+        corrected[target.id]?.anchor,
+      );
       if (here !== -1) {
         spared.add(next.id);
         entries[here] = next;
@@ -532,6 +601,7 @@ export function applyCastChanges(
         },
         change,
         shown,
+        entries,
       ),
     );
   }

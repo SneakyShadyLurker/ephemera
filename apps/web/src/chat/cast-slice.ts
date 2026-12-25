@@ -108,6 +108,12 @@ export interface ChatCast {
     player: string | null;
     entries: CastSeedEntry[];
   } | null;
+  /**
+   * Discoveries of this chat that the owner has had the notebook forget
+   * since, by entry and field, each as it stood: the next memory leaves them
+   * out. The same thing found out anew has another quote, and counts again.
+   */
+  forgotten: Readonly<Record<string, string>>;
   /** The sheet this chat acknowledged, laid over every base; null without one. */
   sheet: { fingerprint: string; revision: number; entries: CastSheetEntry[] } | null;
   /** The persona's name, which the sheet's `{{user}}` reads as; null when none is chosen or known. */
@@ -133,6 +139,7 @@ export interface ChatCast {
 export const EMPTY_CAST: ChatCast = {
   frequency: "every",
   memory: null,
+  forgotten: {},
   sheet: null,
   player: null,
   sheetStatus: "idle",
@@ -544,7 +551,7 @@ export function memoryContextAt(state: CastView, boundary: number) {
     withAnchorCorrections(withoutRecalled(baseBefore(state, at)), state.cast.corrections),
     removedIds(state.cast.corrections),
   );
-  const { sheet, corrections } = state.cast;
+  const { sheet, corrections, forgotten } = state.cast;
   const recalled = new Map(sheetedAt(state, at).entries.map((entry) => [entry.id, entry.recalled]));
   return register.entries.length === 0
     ? undefined
@@ -552,7 +559,39 @@ export function memoryContextAt(state: CastView, boundary: number) {
         ofCard: new Set(sheet?.entries.map((entry) => entry.id)),
         correction: (id) => corrections[id]?.anchor ?? {},
         recalled: (id) => recalled.get(id),
+        forgotten: (id, field, item) =>
+          item !== undefined && forgotten[`${id}:${field}`] === JSON.stringify(item),
       });
+}
+
+/**
+ * This chat's discoveries that the notebook had taken over (`before`) and no
+ * longer has (`now`), as `ChatCast.forgotten` holds them. One in other words
+ * than the notebook's is news to it still. Both name people as the register
+ * resolves them, so one the notebook renamed is still themselves.
+ */
+function forgottenSince(
+  state: CastView,
+  before: readonly CastSeedEntry[],
+  now: readonly CastSeedEntry[],
+): ChatCast["forgotten"] {
+  const register = currentRegister(state);
+  const whose = ({ anchor }: CastSeedEntry) => resolveCastEntry(register, anchor.name);
+  const kept = new Map(now.map((entry) => [whose(entry)?.id, entry.recalled]));
+  return Object.fromEntries(
+    before.flatMap((earlier) => {
+      const entry = whose(earlier);
+      if (entry === undefined) return [];
+      return CAST_ANCHOR_FIELDS.flatMap((field) => {
+        const item = entry.discovered?.[field];
+        const taken =
+          item !== undefined && castKey(earlier.recalled?.[field] ?? "") === castKey(item.value);
+        return taken && kept.get(entry.id)?.[field] === undefined
+          ? [[`${entry.id}:${field}`, JSON.stringify(item)]]
+          : [];
+      });
+    }),
+  );
 }
 
 /** By the shown-reply topology and the cast it was read from: held no longer than they are. */
@@ -863,7 +902,18 @@ export function createCastSlice(
       if (prior.revision !== revision) patchCast({ memory: { ...prior, revision } });
       return;
     }
+    // Turned off, the notebook forgets nothing: it only stays out of this chat.
+    const forgotten =
+      on && prior?.characterId === characterId
+        ? forgottenSince(
+            get(),
+            fillCastEntries(prior.entries, prior.player ?? NO_PERSONA_NAME),
+            entries,
+          )
+        : {};
     replaceSeedOverlay(on ? { characterId, revision, player, entries } : null);
+    if (Object.keys(forgotten).length > 0)
+      patchCast((cast) => ({ forgotten: { ...cast.forgotten, ...forgotten } }));
   };
 
   const followMemory = (retry = true) => {

@@ -524,8 +524,11 @@ export type CastSheetEntry = z.infer<typeof castSheetEntrySchema>;
 /** Someone laid over a chat's register: of the card's sheet, or remembered, with what the player learned of them before. */
 export type CastSeedEntry = CastSheetEntry & Pick<CastEntry, "recalled">;
 
-/** A text that opens by saying the field is not known, as models write one they should leave out. */
-const NOT_KNOWN = /^(?:\w+ )?(?:unknown|unclear|not known)\s*(?:[.,;:(].*)?$/i;
+/**
+ * A text that opens by saying the field is not known, as models write one
+ * they should leave out. What an aside in brackets adds, `withoutFiller` weighs.
+ */
+const NOT_KNOWN = /^(?:\w+ )?(?:unknown|unclear|not known)\s*(?:[.,;:].*)?$/i;
 
 /**
  * What the player knows as a sheet answer writes it: by anchor field, `true`

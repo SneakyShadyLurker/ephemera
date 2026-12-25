@@ -399,6 +399,25 @@ describe("what the player learned, from one chat to the next", () => {
     expect(known(change?.text)).toBeUndefined();
   });
 
+  it("takes no new fact for known because both sides say the player knows the detail", () => {
+    const context = [
+      {
+        anchor: { name: "Ruth Amsel", gender: "female" as const, relationship: "not married" },
+        known: { relationship: true as const },
+      },
+    ];
+    const claim = (relationship: string) =>
+      known(
+        settledCastEdits(
+          { ...edits, add: [person({ relationship, known: { relationship: true } })] },
+          [],
+          context,
+        ).add[0],
+      );
+    expect(claim("married")).toBeUndefined();
+    expect(claim("Not married")).toEqual({ relationship: true });
+  });
+
   it("removes a detail only where the answer empties it, never for calling it unknown", () => {
     const old = person({ hair: "grey crop", ass: "a scar", known: { ass: true } });
     const [change] = settledCastEdits(
@@ -482,6 +501,12 @@ describe("what the player learned, from one chat to the next", () => {
     const past = { line: 1, text: person({ hair: "y".repeat(240), known: {} }) };
     expect(settledCastEdits({ ...edits, change: [grown] }, [old], []).change).toEqual([]);
     expect(settledCastEdits({ ...edits, change: [past] }, [old], []).change).toEqual([]);
+    // Dropped and written anew past the bound, she is still there as she was.
+    const notebook = { ...emptyNotebook(), cast: [line, old] };
+    const anew = { change: [], drop: [2], add: [past.text] };
+    const settled = settledCastEdits(anew, notebook.cast, []);
+    const written = { ...answer(), notebook: { ...answer().notebook, cast: settled } };
+    expect(applyMemoryAnswer(notebook, written).notebook.cast).toEqual([line, old]);
     const twice = settledCastEdits(
       { ...edits, add: [person({ age: "51" })] },
       [line, person({})],

@@ -19,15 +19,16 @@ The panel preserves an open draft across keeper updates and reports the
 update. `RecordText` compares the public entry with the effective anchor
 from `currentRegister`. Missing fixed fields go under More details only
 when neither has a value. A fixed fact counts as kept from the player only
-when it has a word their version lacks (`saysMore`), so the same detail in
-other words is no secret. The owner can inspect differences and correct
+when `sameDetail` finds it another one: the same phrases in another order
+are the same detail, while a word more or less, a "not" or an exact number
+for an estimate is not. The owner can inspect differences and correct
 undiscovered values behind the spoiler warning. Opening it does not mark
 a discovery. `HiddenFromYou` reads hidden scene state from `recordedHidden`,
 excludes hidden rows from change highlighting, and ends or restores scene
 fields through `endCastHidden` and `restoreCastHidden`. End and
 Undo exchange focus; if an update removes the row or section holding
 focus, focus moves to a remaining action, the disclosure summary or the
-surface heading. Looks and Intimate fold: `castFold` keeps how the owner
+surface heading. Looks and Intimate fold: `useCastFold` keeps how the owner
 last left each in the chat, and until they chose, Intimate opens when the
 entry is aroused in the scene or the newest snapshot changed one of
 `CAST_BODY_FIELDS`. On touch a record is text until Correct details is
@@ -226,9 +227,10 @@ controls.
    by full name, fields to set, a `was` for a fuller name; `absent`
    names), clamped to the limits (`clampCastChanges`) before validation,
    dropping unusable evidenced items and unrecognized genders, reading a
-   text that says only that nothing is known ("none stated", `castText` in
+   text that says only that nothing is known ("none stated", `withoutFiller` in
    `filler.ts`) as empty, since kept it would stand as a fact and hold the
-   field against the detail the story brings later, and
+   field against the detail the story brings later, while a state field that
+   says what it holds is gone ("none" for injuries, `saysGone`) ends it, and
    preserving the rest (gender matching ignores case and accepts words
    such as "woman" and "man"). A
    change's `continuity.knowledge` lists items to add, at most
@@ -260,9 +262,11 @@ controls.
    since a model that reads the whole anchor copies it: canon's height or
    weight to the unit becomes an estimate ("~180cm"), as in what a card has a
    stranger look like, its cup size joins what was seen of breasts the value
-   or its quote calls bare and leaves an impression of dressed ones, and
-   experience, fetishes and taboos in canon's words are not seen at all. What
-   a turn writes, someone said, conduct showed or the player knew stays exact.
+   or its quote calls bare and leaves an impression of covered ones, and
+   experience, fetishes and taboos are never seen, only told or
+   demonstrated. A measurement a turn writes as no estimate, in any metric
+   spelling, and what someone said, conduct showed or the player knew stay
+   exact.
    Keeper and sheet instructions forbid inventing gaps except for a
    Scenario's new NPC, invented by role: a principal's complete hidden
    canonical profile is created once at introduction, a minor's looks alone
@@ -352,14 +356,18 @@ controls.
    feeling stays with the entry, unread while it is away, and returns with
    it. It merges grounded discoveries
    monotonically within the branch. Where the player knew a part of the body
-   as it was, a sight that keeps at least half of its words and adds one
-   (`retells`) becomes a development too, since
+   as it was, a sight that keeps at least half of its words (`retells`) and
+   names a lasting change (`tellsChange`: a piercing, a tattoo, a shave)
+   becomes a development too, without the pieces that pass with the moment
+   ("wet from the rain"), since
    the narrator never reads discoveries and a keeper that records what the
-   player saw leaves the lasting change out in up to half of its answers; a
-   passing remark keeps too few words to count. It takes a look
+   player saw leaves the lasting change out in up to half of its answers.
+   Those words are English; in another language the change is the keeper's to
+   record. It takes a look
    recorded in this batch as seen when the words of it, two or more, stand
-   in a turn as they are, since a keeper that fills the record from a turn may
-   not say that the turn showed it. It writes the state as given (`""` clears
+   as they are in a sentence that says them of that person (`saidOf`), since a
+   keeper that fills the record from a turn may not say that the turn showed
+   it. It writes the state as given (`""` clears
    a field), takes `present` from the change when it says so, else marks
    an entry present when its state sets a field and otherwise keeps its
    presence, a new entry starting away, and marks the `absent` names away. A change that resolves to a removed entry leaves
@@ -481,7 +489,9 @@ controls.
    shows once the story brings them in. `recalled` is laid over from the
    notebook as it stands each time the register is read and is never taken
    from a snapshot or an identity, so a detail forgotten there leaves the
-   record. Persona placeholders fill only after JSON parsing and
+   record. A discovery of this chat that the notebook had taken over
+   and the owner then forgot there stays in the chat's record, but the next
+   memory leaves it out (`forgotten`) until the story shows it again. Persona placeholders fill only after JSON parsing and
    follow the selected persona without another memory load. Sheet anchors
    win and overlays preserve scene state.
    Snapshots identify unused seed-only entries, which are recomposed around

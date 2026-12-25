@@ -171,9 +171,7 @@ function settledPerson(
       heard === undefined ? "" : knownText({ ...heard.anchor, known: heard.known }, field);
     const claim = said.known?.[field];
     const text = claim === true ? value : (claim ?? "");
-    // The player knows the detail whole, so the words this very answer gives it are theirs too.
-    const whole = claim === true && heard?.known?.[field] === true && (given ?? "") !== "";
-    const learned = whole || told(text, now) || told(text, before) ? text : before;
+    const learned = told(text, now) || told(text, before) ? text : before;
     if (learned !== "") known[field] = learned === value ? true : learned;
   }
   return {
@@ -228,13 +226,14 @@ export function settledCastEdits(
           said.name,
         )
       ];
+    // Written anew, they stay on the list, whether or not the change fits.
+    dropped.delete(at + 1);
     const settled = settledPerson(said, people[at] ?? null, heard);
     if (JSON.stringify(settled).length > MEMORY_LIMITS.castLine) return;
     if (at === -1) people.push(settled);
     else {
       people[at] = settled;
       if (at < lines.length) changed.add(at);
-      dropped.delete(at + 1);
     }
   };
   for (const { text } of change) take(text, true);
