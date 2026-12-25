@@ -3471,13 +3471,17 @@ describe("memory", () => {
     /** The album ids of the pictures asked for, in order. */
     const ids: string[] = [];
     const filed: [picture: string, memory: string][] = [];
-    /** `breaks`: the picture is lost on its way here; `fails`: the server says it painted none. */
-    const album = { answers: true, breaks: false, fails: false };
+    /**
+     * `breaks`: the picture is lost on its way here, once `arriving` settles;
+     * `fails`: the server says it painted none.
+     */
+    const album = { answers: true, breaks: false, fails: false, arriving: Promise.resolve() };
     const deps: SceneDeps = {
       streamScene: async ({ picture }) => {
         ids.push(picture);
-        const { breaks, fails } = album;
+        const { breaks, fails, arriving } = album;
         return (async function* (): AsyncGenerator<ArtStreamEvent> {
+          await arriving;
           if (breaks) throw new TypeError("lost");
           if (fails) {
             yield { type: "error", code: "comfyui" };
@@ -3629,11 +3633,25 @@ describe("memory", () => {
     });
     await tick();
     expect(filed).toEqual([[ids[3], E1]]);
-    // Nothing of a cleared chat is.
-    store.getState().clear();
-    store.getState().resumeScene();
+
+    // Clear cuts one off that the server may have whole: the chat says where it belongs first.
+    const cut = Promise.withResolvers<void>();
+    album.arriving = cut.promise;
+    store.getState().picturePassage({
+      messageId: told.id,
+      replyId: told.replies[0]?.id ?? "",
+      text: "bbbb",
+    });
     await tick();
     expect(filed).toHaveLength(1);
+    store.getState().clear();
+    expect(filed.slice(1)).toEqual([[ids[4], E1]]);
+    // Nothing of a cleared chat is filed later.
+    cut.resolve();
+    await tick();
+    store.getState().resumeScene();
+    await tick();
+    expect(filed).toHaveLength(2);
   });
 
   it("takes as many pictures as one memory call files, and files the rest after it", async () => {

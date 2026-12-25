@@ -343,6 +343,25 @@ test("words given up after a warning no longer hold the pages", async ({
   await next.click();
   await expect(position).toContainText("picture 3 of 3");
   expect(await captionsOf(request, characterId)).toEqual(["", "", ""]);
+
+  // The same words on the same picture again, written now that they can be saved, are saved.
+  const previous = viewer(page).getByRole("button", { name: "Previous picture" });
+  await previous.click();
+  await previous.click();
+  await expect(position).toContainText("picture 1 of 3");
+  await page.unroute("**/api/album/pictures/*");
+  // Two presses while they are being saved turn the page and leave it to use.
+  const saved = Promise.withResolvers<void>();
+  await page.route("**/api/album/pictures/*", async (route) => {
+    if (route.request().method() === "PATCH") await saved.promise;
+    await route.fallback();
+  });
+  await caption.click();
+  await caption.fill("Our first evening");
+  await next.dblclick();
+  saved.resolve();
+  await expect(position).toContainText(/picture [23] of 3/);
+  await expect.poll(() => captionsOf(request, characterId)).toContain("Our first evening");
 });
 
 test("what stands beside a picture is about that picture, however the row was moved", async ({
@@ -462,16 +481,32 @@ test("closing a chat says which of its pictures the album has", async ({
   );
   await question.getByRole("button", { name: "Keep chatting" }).click();
 
-  // Deleted from the album since: neither the dialog nor the viewer calls it kept.
+  // Deleted from the album since, while an answer from before is still on its way to the page:
+  // neither the dialog nor the viewer calls it kept.
   const [kept] = (await storedAlbum(request, characterId)).pictures;
-  await removeFrom(request, characterId, kept?.id ?? "");
-  // Until the album has answered again, its last answer promises nothing.
-  const asked = Promise.withResolvers<void>();
+  const [captured, late, asked] = [0, 1, 2].map(() => Promise.withResolvers<void>()) as [
+    PromiseWithResolvers<void>,
+    PromiseWithResolvers<void>,
+    PromiseWithResolvers<void>,
+  ];
+  let reads = 0;
   await page.route("**/api/album/characters/*", async (route) => {
-    await asked.promise;
-    await route.fallback();
+    reads += 1;
+    if (reads > 1) {
+      await asked.promise;
+      return route.fallback();
+    }
+    const response = await route.fetch();
+    captured.resolve();
+    await late.promise;
+    await route.fulfill({ response });
   });
+  await lookAgain(page);
+  await captured.promise;
+  await removeFrom(request, characterId, kept?.id ?? "");
   await headerAction(page, "Clear chat");
+  await expect(question).toContainText("The album has not confirmed 2 of its 2 pictures yet.");
+  late.resolve();
   await expect(question).toContainText("The album has not confirmed 2 of its 2 pictures yet.");
   asked.resolve();
   await expect(question).toContainText("Its pictures are not in the album and go with it.");

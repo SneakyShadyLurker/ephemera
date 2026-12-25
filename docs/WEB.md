@@ -164,7 +164,7 @@ The light is the picture's preview, blurred, around the print alone. Words
 stand on solid canvas. Closing brings the print's place into view behind the
 viewer, then travels there and gives it focus. A caption (`CaptionField`)
 settles before the page turns, Details closes or the viewer closes
-(`leaving.ts`). Words that could not be saved hold the first attempt, and a row
+(`leaving.ts`). Words that could not be saved hold the first attempt after each edit, and a row
 moved by hand goes back to them; leaving the album asks. Nothing is awaited
 between the row's rest and the change of its words, so what stands beside a
 picture is about that picture. When the album's order changes, the row

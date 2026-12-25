@@ -53,9 +53,7 @@ function usePicturePlace(start: string | undefined) {
 /** Whether the album has the picture too, once that is known; asked only while the viewer is open. */
 function AlbumNote({ id }: { id: string }) {
   const item = useChat((state) => state.scenes.find((scene) => scene.id === id));
-  const { keeping } = useKeeping(true);
-  if (item === undefined) return null;
-  const kept = keeping(item);
+  const kept = useKeeping(item);
   if (kept === "kept") return <AlbumLink />;
   return kept === "apart" ? (
     <span className="shrink-0 pr-2 text-note text-reed">Not in the album</span>

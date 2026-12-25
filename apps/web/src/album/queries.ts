@@ -29,6 +29,15 @@ export const albumQuery = (characterId: string) =>
     queryFn: ({ signal }) => readAlbum(characterId, signal),
   });
 
+/** A read of the album for one `reader` alone, which joins none under way and is not kept. */
+export const albumQueryFor = (characterId: string, reader: string) =>
+  queryOptions({
+    queryKey: [...ALBUM_KEY(characterId), reader],
+    retry: entityRetry,
+    gcTime: 0,
+    queryFn: ({ signal }) => readAlbum(characterId, signal),
+  });
+
 /**
  * The same-origin address of a kept picture. The server answers it
  * `no-store`, so the browser holds it only while the page shows it.

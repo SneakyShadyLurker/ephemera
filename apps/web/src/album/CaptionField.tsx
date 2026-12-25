@@ -1,6 +1,6 @@
 import { ALBUM_LIMITS, collapseLines, type Picture, picturePatchSchema } from "@ephemera/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useId, useImperativeHandle, useState } from "react";
+import { type RefObject, useId, useImperativeHandle, useRef, useState } from "react";
 import { z } from "zod";
 import { cn } from "@/lib/cn";
 import { useAutosave } from "../sheet/autosave.ts";
@@ -48,6 +48,7 @@ function CaptionEditor({
   const queryClient = useQueryClient();
   const fieldId = useId();
   const [caption, setCaption] = useState(picture.caption);
+  const edits = useRef(0);
   const autosave = useAutosave<z.infer<typeof schema>, Picture>({
     id: picture.id,
     revision: picture.revision,
@@ -65,7 +66,7 @@ function CaptionEditor({
     onSaved: () => {},
   });
   useImperativeHandle(handle, () => ({
-    draft: `${picture.id} ${caption}`,
+    edits,
     unsaved: autosave.hasUnsaved,
     settle: autosave.flush,
   }));
@@ -82,6 +83,7 @@ function CaptionEditor({
         maxLength={ALBUM_LIMITS.caption}
         placeholder="Write a caption"
         onChange={(event) => {
+          edits.current += 1;
           setCaption(collapseLines(event.target.value));
           autosave.touch("caption");
         }}

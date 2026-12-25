@@ -1440,9 +1440,10 @@ export function createChatStore(
 
       /** One operation: advance the epoch, abort everything in flight, empty the chat and the inspector. */
       clear: () => {
+        // First, while the turns and the memories that tell them are there.
+        scene.close();
         generations.clear();
         usageSequence = 0;
-        scene.drop(() => true);
         cast.reset();
         for (const controller of inFlight) controller.abort();
         inFlight.clear();

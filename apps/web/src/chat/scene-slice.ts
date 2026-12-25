@@ -177,11 +177,13 @@ interface SceneHost {
 /**
  * A run the album may have a picture of, whatever the thread shows: one whose picture broke off on
  * its way here, or was hidden or asked for anew, is still filed with the turn it was painted in.
+ * Gone with the chat (`close`).
  */
 interface Filing extends Pick<SceneItem, "anchorId" | "replyId"> {
   picture: string;
   characterId: string;
-  epoch: number;
+  /** Its picture is here, or its run broke off: until then the album has nothing to file. */
+  over: boolean;
   /** The memory the album has it under. */
   filed?: string;
   /** A request of its own is under way. */
@@ -267,14 +269,11 @@ export function createSceneSlice(
     /** Its id in the album: a new one each run, so a run whose picture was lost never takes its place. */
     const picture = crypto.randomUUID();
     let ended = false;
-    /** The request went out and the server did not say how it ended: the album may have its picture. */
-    let unheard = false;
-    const file = () => {
-      const { anchorId, replyId, request } = item;
-      const { characterId } = request;
-      if (get().epoch !== epoch || filings.some((own) => own.picture === picture)) return;
-      filings.push({ picture, characterId, anchorId, replyId, epoch, asking: false });
-      filePictures();
+    /** From the request on, until the server says that it painted none. */
+    let filing: Filing | undefined;
+    const unpainted = () => {
+      filings = filings.filter((own) => own !== filing);
+      filing = undefined;
     };
     try {
       let { request } = item;
@@ -324,7 +323,10 @@ export function createSceneSlice(
       // ComfyUI answered; the server writes the image prompt first.
       progress("prompt", 0, 1);
       accounting = host.trackUsage?.(request.model, request.generation ?? null);
-      unheard = true;
+      const { anchorId, replyId } = item;
+      const { characterId } = request;
+      filing = { picture, characterId, anchorId, replyId, over: false, asking: false };
+      filings.push(filing);
       const events = await deps.streamScene(
         {
           model: request.model,
@@ -346,13 +348,13 @@ export function createSceneSlice(
       // One image, index 0, finishes the picture; the album has taken it by `done`.
       for await (const event of events) {
         if (!current()) return;
-        if (event.type === "done" || event.type === "error") unheard = false;
         if (event.type === "done") {
           ended = finished;
           if (!finished) update(id, { run: failed("stream") });
           return;
         }
         if (finished) continue;
+        if (event.type === "error") unpainted();
         if (event.type === "progress") {
           if (event.phase === "prompt" && event.value === event.max) promptComplete = true;
           progress(event.phase, event.value, event.max, event.position);
@@ -374,7 +376,8 @@ export function createSceneSlice(
           if (active?.controller === controller) active = undefined;
           update(id, { run: { status: "complete" }, png, picture });
           // At once: a chat cleared now has said where it belongs, though the album is taking it still.
-          file();
+          filing.over = true;
+          filePictures();
         } else {
           update(id, { run: failed(event.type === "error" ? event.code : "stream") });
           return;
@@ -386,7 +389,7 @@ export function createSceneSlice(
       // A connection lost after the picture arrived takes nothing back.
       if (finished || !current()) return;
       if (error instanceof SignedOut) {
-        unheard = false;
+        unpainted();
         signedOut = true;
         // It waits for the renewal, or goes again now for a stale refusal.
         update(id, { run: { status: "waiting" } });
@@ -412,7 +415,7 @@ export function createSceneSlice(
         // After the album is asked anew: a read from before this says nothing of the picture.
         if (ended) update(id, { ended: true });
       }
-      if (unheard) file();
+      if (filing !== undefined) filing.over = true;
       filePictures();
     }
   };
@@ -420,14 +423,13 @@ export function createSceneSlice(
   /**
    * Files the pictures whose turn a memory tells by now, unless they are under it already. One the
    * server did not answer for is asked again with the next picture or memory, once signed in again
-   * and once back online.
+   * and once back online. `closing` files those still on their way too: the server may have one
+   * whole that never gets here.
    */
-  const filePictures = () => {
-    const { epoch } = get();
-    filings = filings.filter((own) => own.epoch === epoch);
+  const filePictures = (closing = false) => {
     for (const own of filings) {
       const memoryId = host.memoryOf(own);
-      if (deps === undefined || memoryId === undefined) continue;
+      if (deps === undefined || memoryId === undefined || !(own.over || closing)) continue;
       if (memoryId === own.filed || own.asking) continue;
       own.asking = true;
       void deps.file(own.characterId, own.picture, memoryId).then((answered) => {
@@ -534,6 +536,12 @@ export function createSceneSlice(
     actions,
     /** Drops the items `gone` names; one on its way is aborted after. */
     drop: (gone: (item: SceneItem) => boolean) => settle((item) => !gone(item), null),
+    /** The chat ends: the album is told what only this chat knows, then everything of it goes. */
+    close: () => {
+      filePictures(true);
+      filings = [];
+      settle(() => false, null);
+    },
     /**
      * Takes the items of one alternate, deleted or replaced on its own: one on
      * its way is aborted, and the finished ones are returned for Undo.
@@ -551,7 +559,7 @@ export function createSceneSlice(
      */
     paintedIn: (told: (item: Pick<SceneItem, "anchorId" | "replyId">) => boolean): string[] =>
       filings
-        .filter((own) => own.epoch === get().epoch && told(own))
+        .filter((own) => own.over && told(own))
         .map((own) => own.picture)
         .slice(0, ALBUM_LIMITS.filed),
     /** A memory was written: `taken` went with it, and the others it tells are filed now. */
