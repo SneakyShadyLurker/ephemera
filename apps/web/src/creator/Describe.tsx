@@ -31,7 +31,7 @@ import { StatusDot } from "../workflows/WorkflowRow.tsx";
 import { COLUMN, KINDS } from "./Choose.tsx";
 import { COMPOSITION_LABELS, CompositionChoice } from "./CompositionChoice.tsx";
 import { LookChoice, lookLabel } from "./LookChoice.tsx";
-import { SummaryValue, WorkflowSummary } from "./OptionsSummary.tsx";
+import { SummaryValue, WorkflowName } from "./OptionsSummary.tsx";
 import { artStatusQuery } from "./queries.ts";
 import { useCreator } from "./session.ts";
 import { inTransition, kindTransition } from "./transition.ts";
@@ -202,17 +202,12 @@ export function Describe({ scroller }: { scroller: RefObject<HTMLDivElement | nu
             <span className="hidden group-open/options:inline">
               {portraits ? "Reasoning, persona and portraits" : "Reasoning and persona"}
             </span>
-            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1 group-open/options:hidden">
-              <span className="inline-flex max-w-full min-w-0 items-baseline gap-1">
-                <span>Reasoning </span>
-                <span className="max-w-48 min-w-0 truncate text-ink">
-                  {REASONING_LABELS[effort]}
-                </span>
-              </span>
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-0.5 group-open/options:hidden">
+              <SummaryValue label="Reasoning" value={REASONING_LABELS[effort]} />
               <SummaryValue label="Persona" value={persona?.name ?? "You"} />
               {portraits && (
                 <>
-                  <WorkflowSummary />
+                  <SummaryValue label="Workflow" value={<WorkflowName />} />
                   {kind === "subject" && (
                     <SummaryValue label="Composition" value={COMPOSITION_LABELS[composition]} />
                   )}

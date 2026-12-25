@@ -143,8 +143,9 @@ runs from the start of a batch so arriving portraits never shift content or
 focus: placeholder slots wait for each candidate, the progress line keeps a
 fixed height, and Stop stays in place. The stage caption sits in the main
 frame until the first portrait arrives, then moves to the status note.
-`creator/OptionsSummary.tsx` formats the collapsed Options summary in both
-Describe and art views.
+Folded, Options lists its choices in the pickers' own columns, and that list
+folds away as the pickers unfold (styles.css `disclosure-gist`). Describe's
+folded choices run as one wrapping line (`creator/OptionsSummary.tsx`).
 
 ## Chat layout
 
