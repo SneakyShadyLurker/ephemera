@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
+import { useConversationReading } from "@/components/ai-elements/conversation";
 import { UndoIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { useChatCharacter } from "./character.ts";
@@ -26,14 +27,15 @@ function deletedText(deleted: Deleted, character: string): string {
  */
 export function Tombstone() {
   const view = useDeletionView();
+  const { focusRevealed } = useConversationReading();
   const deleted = useChat((state) => state.deleted);
   const character = useChatCharacter()?.name ?? "The model";
   const undo = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (deleted !== null && (document.activeElement === document.body || !document.activeElement)) {
-      undo.current?.focus();
+      if (undo.current) focusRevealed(undo.current);
     }
-  }, [deleted]);
+  }, [deleted, focusRevealed]);
   if (deleted === null) return null;
   const what = deletedText(deleted, character);
   return (
