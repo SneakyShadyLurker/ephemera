@@ -1,0 +1,128 @@
+import { areaNormals, type BodyModel, boneOf, inRegion, smooth } from "../body/model.ts";
+
+type Vec = readonly [number, number, number];
+const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec, b: Vec): Vec => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+function unit(a: Vec): Vec {
+  const l = Math.hypot(...a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+}
+
+/** What is painted on the template once, four numbers per skin vertex. */
+export function paintings(model: BodyModel) {
+  const { template: T, skinCount } = model;
+  const rest = new Float32Array(4 * skinCount);
+  for (let v = 0; v < skinCount; v++) {
+    rest.set(T.subarray(3 * v, 3 * v + 3), 4 * v);
+    rest[4 * v + 3] = /arm|elbow|hand/.test(boneOf(model, v)) ? 1 : 0;
+  }
+  return { rest, paint: colouring(model), finger: fingers(model) };
+}
+
+/** Lips, where blood shows, palms and soles, and where the sun reaches. */
+function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
+  const { template: T, skinCount } = model;
+  const out = new Float32Array(4 * skinCount);
+  const N = areaNormals(T, model.skinQuads, skinCount);
+  const lips = inRegion(model, "upper_lip", "lower_lip");
+  const nose = inRegion(model, "nose_region");
+  const ears = inRegion(model, "ears");
+  const cheeks = inRegion(model, "left_cheek_region", "right_cheek_region");
+  const hands = inRegion(model, "left_hand", "right_hand");
+  const forearm = inRegion(model, "left_forearm", "right_forearm");
+  const inner = inRegion(model, "mouth_sock", "eye_sockets");
+  const bell = (d: number, width: number) => Math.exp(-((d / width) ** 2));
+  for (let v = 0; v < skinCount; v++) {
+    const x = Math.abs(T[3 * v]!);
+    const y = T[3 * v + 1]!;
+    const z = T[3 * v + 2]!;
+    const down = -N[3 * v + 1]!;
+    const face = y > 1.44 && /head|neck/.test(boneOf(model, v));
+    const elbow = bell(Math.hypot(x - 0.356, y - 1.187), 0.032) * (z < -0.02 ? 1 : 0.2);
+    const knee = bell(y - 0.475, 0.03) * smooth(0, 0.05, z) * (x > 0.08 ? 1 : 0);
+    const flush = Math.max(
+      nose(v) ? 0.55 * smooth(0.13, 0.17, z) : 0,
+      cheeks(v) ? 0.5 : 0,
+      ears(v) ? 0.75 : 0,
+      hands(v) ? 0.35 + 0.4 * smooth(0.6, 0.66, x) : 0,
+      0.55 * knee,
+      0.5 * elbow,
+      0.45 * (1 - smooth(0.02, 0.07, y)),
+      inner(v) ? 1.6 : 0,
+    );
+    out[4 * v] = lips(v) ? 1 : 0;
+    out[4 * v + 1] = flush;
+    out[4 * v + 2] = Math.max(
+      hands(v) ? smooth(0.1, 0.6, down) : 0,
+      y < 0.05 ? smooth(0.2, 0.7, down) : 0,
+    );
+    out[4 * v + 3] = Math.max(
+      face ? 0.8 : 0,
+      hands(v) ? 1 : 0,
+      forearm(v) ? 0.8 : 0,
+      0.5 * smooth(1.33, 1.42, y),
+    );
+  }
+  return out;
+}
+
+/** Nail coordinates in x and y, the way along the finger in z, the back of the hand in w. */
+function fingers(model: BodyModel): Float32Array<ArrayBuffer> {
+  const { template: T, joints: J, skinCount, jointNames, boneIndex } = model;
+  const out = new Float32Array(4 * skinCount);
+  for (let v = 0; v < skinCount; v++) out.set([9, 9], 4 * v);
+  const joint = (name: string): Vec => {
+    const i = 3 * jointNames.indexOf(name);
+    return [J[i]!, J[i + 1]!, J[i + 2]!];
+  };
+  const at = (v: number): Vec => [T[3 * v]!, T[3 * v + 1]!, T[3 * v + 2]!];
+  for (const side of ["left", "right"]) {
+    const hand = `${side}_hand`;
+    const across = unit(sub(joint(`${hand}_index_1`), joint(`${hand}_pinky_1`)));
+    const forward = unit(sub(joint(`${hand}_middle_1`), joint(hand)));
+    const out0 = unit(cross(forward, across));
+    const back = (out0[1] < 0 ? out0.map((x) => -x) : out0) as unknown as Vec;
+    for (const finger of ["thumb", "index", "middle", "ring", "pinky"]) {
+      const names = [1, 2, 3, 4].map((k) => `${hand}_${finger}_${k}`);
+      const p = names.map(joint) as [Vec, Vec, Vec, Vec];
+      const ids = new Set(names.map((name) => jointNames.indexOf(name)));
+      const own: number[] = [];
+      for (let v = 0; v < skinCount; v++) if (ids.has(boneIndex[4 * v]!)) own.push(v);
+      const axis = unit(sub(p[3], p[2]));
+      const raised: Vec =
+        finger === "thumb"
+          ? unit(back.map((x, i) => 0.45 * x + 0.9 * across[i]!) as unknown as Vec)
+          : back;
+      const d = dot(raised, axis);
+      const up = unit(raised.map((x, i) => x - d * axis[i]!) as unknown as Vec);
+      const wide = cross(axis, up);
+      const tip = own.reduce((most, v) => Math.max(most, dot(sub(at(v), p[2]), axis)), -1);
+      const half = own.reduce((most, v) => {
+        const q = sub(at(v), p[2]);
+        return dot(q, axis) > tip * 0.45 ? Math.max(most, Math.abs(dot(q, wide))) : most;
+      }, 0);
+      for (const v of own) {
+        const q = sub(at(v), p[2]);
+        const top = dot(q, up) > 0;
+        let along = 0;
+        for (const [k, start] of [p[0], p[1], p[2]].entries()) {
+          const bone = sub(p[k + 1] ?? start, start);
+          const t = dot(sub(at(v), start), bone) / dot(bone, bone);
+          if (t > 0) along = k + Math.min(t, 1.6);
+        }
+        if (top) {
+          out[4 * v] = dot(q, wide) / (half * 0.74);
+          out[4 * v + 1] = (dot(q, axis) - tip * 0.71) / (tip * 0.25);
+        }
+        out[4 * v + 2] = along;
+        out[4 * v + 3] = top ? 1 : -1;
+      }
+    }
+  }
+  return out;
+}

@@ -1,0 +1,143 @@
+import { random } from "./face.ts";
+import { type BodyModel, inRegion } from "./model.ts";
+
+/** Brow hairs and lashes: where each one grows and which way it lies. */
+export interface Lashes {
+  count: number;
+  /** Three skin vertices and their weights for each root. */
+  root: Uint32Array;
+  weight: Float32Array;
+  /** Six numbers each: the first direction, length, bend and radius. */
+  shape: Float32Array;
+  kind: Uint8Array;
+}
+export const BROW = 0;
+export const UPPER_LASH = 1;
+export const LOWER_LASH = 2;
+
+export function lashes(model: BodyModel): Lashes {
+  const { template: T, skinQuads: Q } = model;
+  const root: number[] = [];
+  const weight: number[] = [];
+  const shape: number[] = [];
+  const kind: number[] = [];
+  const next = random(20261225);
+  const spread = () => next() + next() - 1;
+  const put = (
+    hit: { v: readonly number[]; w: readonly number[] },
+    direction: readonly [number, number, number],
+    length: number,
+    bend: number,
+    radius: number,
+    type: number,
+  ) => {
+    const l = Math.hypot(...direction);
+    root.push(...hit.v);
+    weight.push(...hit.w);
+    shape.push(...direction.map((x) => x / l), length, bend, radius);
+    kind.push(type);
+  };
+
+  const near = inRegion(
+    model,
+    "left_brow_region",
+    "right_brow_region",
+    "middle_brow_region",
+    "left_orbital_region",
+    "right_orbital_region",
+  );
+  const faces: number[] = [];
+  for (let q = 0; q < Q.length; q += 4) {
+    if ([0, 1, 2, 3].some((i) => near(Q[q + i]!))) faces.push(q);
+  }
+  /** The skin straight behind a point of the face. */
+  const behind = (x: number, y: number) => {
+    for (const q of faces) {
+      for (let s = 0; s < 2; s++) {
+        const [a, b, c] = [Q[q]!, Q[q + 1 + s]!, Q[q + 2 + s]!];
+        const [ax, ay] = [T[3 * a]!, T[3 * a + 1]!];
+        const [bx, by] = [T[3 * b]! - ax, T[3 * b + 1]! - ay];
+        const [cx, cy] = [T[3 * c]! - ax, T[3 * c + 1]! - ay];
+        const d = bx * cy - cx * by;
+        if (d <= 1e-10) continue;
+        const u = ((x - ax) * cy - cx * (y - ay)) / d;
+        const v = (bx * (y - ay) - (x - ax) * by) / d;
+        if (u >= 0 && v >= 0 && u + v <= 1) return { v: [a, b, c], w: [1 - u - v, u, v] };
+      }
+    }
+    return null;
+  };
+  for (const side of [1, -1]) {
+    for (let i = 0; i < 560; i++) {
+      const s = next() ** 0.92;
+      const t = spread() * 0.9;
+      const half = 0.0046 * (1 - s) ** 0.55 * (0.55 + 0.45 * Math.min(1, s * 7)) + 0.0009;
+      const y =
+        1.6215 +
+        0.0062 * Math.sin(Math.PI * Math.min(1, s * 0.78 + 0.06)) -
+        (0.0042 * Math.max(0, s - 0.68)) / 0.32;
+      const hit = behind(side * (0.0118 + 0.0405 * s), y + t * half);
+      if (hit === null) continue;
+      const up = s < 0.22 ? 1.1 - 3 * s : 0.42 - 0.95 * (s - 0.22);
+      put(
+        hit,
+        [
+          side * (0.35 + Math.min(1, 2.6 * s)) + 0.16 * spread(),
+          up - 0.55 * t + 0.16 * spread(),
+          0.3,
+        ],
+        (0.0062 + 0.0026 * Math.sin(Math.PI * s)) * (0.75 + 0.45 * next()),
+        0.55,
+        0.000042,
+        BROW,
+      );
+    }
+  }
+
+  // Lid margins: skin vertices that touch the inside of the socket.
+  const socket = inRegion(model, "eye_sockets");
+  const margin = new Set<number>();
+  for (let i = 0; i < Q.length; i++) {
+    const a = Q[i]!;
+    const b = Q[(i & ~3) + ((i + 1) & 3)]!;
+    if (socket(a) && !socket(b)) margin.add(b);
+    if (socket(b) && !socket(a)) margin.add(a);
+  }
+  for (const side of [1, -1]) {
+    const outward = (v: number) => T[3 * v]! * side;
+    const rim = [...margin].filter((v) => outward(v) > 0).sort((a, b) => outward(a) - outward(b));
+    const [first, last] = [rim[0]!, rim.at(-1)!];
+    const [low, high] = [outward(first), outward(last)];
+    const line = (x: number) =>
+      T[3 * first + 1]! + ((T[3 * last + 1]! - T[3 * first + 1]!) * (x - low)) / (high - low);
+    for (const upper of [true, false]) {
+      const list = rim.filter(
+        (v) =>
+          outward(v) > low + 0.0035 &&
+          outward(v) < high - 0.0004 &&
+          T[3 * v + 1]! > line(outward(v)) + 0.0004 === upper,
+      );
+      for (let i = 0; i < (upper ? 130 : 60); i++) {
+        const at = (next() * 0.98 + 0.01) * (list.length - 1);
+        const j = Math.min(list.length - 2, Math.floor(at));
+        const [p, q] = [list[j]!, list[j + 1]!];
+        const s = (outward(p) - low) / (high - low) - 0.42;
+        put(
+          { v: [p, q, q], w: [1 - at + j, at - j, 0] },
+          [side * s * 1.15 + 0.1 * spread(), (upper ? -0.12 : -0.35) + 0.07 * spread(), 1],
+          (upper ? 0.0074 + 0.0022 * s : 0.0042) * (0.75 + 0.4 * next()),
+          upper ? 1.25 : -0.25,
+          upper ? 0.000042 : 0.000028,
+          upper ? UPPER_LASH : LOWER_LASH,
+        );
+      }
+    }
+  }
+  return {
+    count: kind.length,
+    root: Uint32Array.from(root),
+    weight: Float32Array.from(weight),
+    shape: Float32Array.from(shape),
+    kind: Uint8Array.from(kind),
+  };
+}

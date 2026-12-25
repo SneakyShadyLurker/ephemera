@@ -1,0 +1,457 @@
+import type { FaceTrait, FigureGroup, HairTie, Rgb } from "./spec.ts";
+
+/*
+ * The words cards use for looks, and what each means to the body model. A list
+ * is read in order and its first match wins, so the longer phrase stands
+ * before the word inside it.
+ */
+
+export type Words<T> = readonly (readonly [RegExp, T])[];
+
+/** The value of the first entry whose pattern the text holds. */
+export const firstOf = <T>(text: string, words: Words<T>): T | undefined =>
+  words.find(([pattern]) => pattern.test(text))?.[1];
+
+/** The values of every entry the text holds. */
+export const allOf = <T>(text: string, words: Words<T>): T[] =>
+  words.flatMap(([pattern, value]) => (pattern.test(text) ? [value] : []));
+
+/** Anyone these describe is not drawn, whatever number stands beside them. */
+export const YOUTH =
+  /\b(?:(?:pre-?)?teen(?:s|age|aged|ager|agers)?|tweens?|child(?:ren|ish|like)?(?![- ]?bearing)|kids?|under-?aged?|juvenile|adolescent|(?:pre-?)?pubescent|toddler|infant|lolis?|lolita|shotas?|school-?\s?(?:girl|boy|kid|child)s?|(?:high|middle|elementary|primary|grade)[- ]school(?:er|ers)?|(?:little|young|small) (?:girl|boy)s?)\b/i;
+
+/** An adult's time of life, as the year the figure is drawn at. */
+export const AGE_WORDS: Words<number> = [
+  [/\byoung adult\b/i, 22],
+  [/\bmiddle[- ]aged?\b/i, 48],
+  [/\belderly\b/i, 74],
+  [/\bolder\b/i, 60],
+  [/\b(?:adult|grown|mature)\b/i, 30],
+];
+
+export interface Build {
+  /** Body mass index where no weight is stated. */
+  bmi?: number;
+  /** Centimetres where no height is stated, beside the typical height. */
+  height?: number;
+  activity?: number;
+  waist?: number;
+  hips?: number;
+}
+
+/** What a build says; every match counts, a later one only where an earlier says nothing. */
+export const BUILD_WORDS: Words<Build> = [
+  [/\b(?:morbidly obese|obese)\b/i, { bmi: 38, activity: 0 }],
+  [/\b(?:fat|very heavy|bbw|rotund)\b/i, { bmi: 34, activity: 0 }],
+  [
+    /\b(?:chubby|plump|pudgy|overweight|plus[- ]size[d]?|heavyset|heavy-set)\b/i,
+    { bmi: 29.5, activity: 1 },
+  ],
+  [/\b(?:thick|thicc|full[- ]figured|rubenesque)\b/i, { bmi: 27, activity: 2, hips: 5 }],
+  [
+    /\b(?:bodybuilder|massively muscular|hulking|heavily muscled|jacked)\b/i,
+    { bmi: 30, activity: 4, waist: -3 },
+  ],
+  [
+    /\b(?:very muscular|muscular|muscled|brawny|ripped|chiselled|chiseled|powerful(?:ly)?)\b/i,
+    { bmi: 26.5, activity: 4, waist: -2 },
+  ],
+  [
+    /\b(?:stocky|burly|barrel[- ]chested|heavy[- ]shouldered|broad|sturdy|solid)\b/i,
+    { bmi: 27, activity: 3 },
+  ],
+  [/\b(?:hourglass)\b/i, { bmi: 22.5, waist: -5, hips: 5 }],
+  [/\b(?:pear[- ]shaped)\b/i, { bmi: 24, waist: -2, hips: 7 }],
+  [/\b(?:voluptuous|buxom)\b/i, { bmi: 25.5, waist: -3, hips: 5 }],
+  [/\b(?:curvy|curvaceous|curves|shapely)\b/i, { bmi: 24, waist: -3, hips: 4 }],
+  [
+    /\b(?:athletic|toned|fit|sporty|well[- ]trained|firm|wiry|lithe|sinewy)\b/i,
+    { bmi: 21.5, activity: 3 },
+  ],
+  [
+    /\b(?:emaciated|gaunt|bony|skinny|scrawny|rail[- ]thin|very thin|waif(?:ish)?)\b/i,
+    { bmi: 17.4, activity: 1 },
+  ],
+  [
+    /\b(?:thin|slender|willowy|svelte|slight|lanky|gangly|delicate|dainty)\b/i,
+    { bmi: 18.9, activity: 1.5 },
+  ],
+  [/\b(?:slim|lean|trim|petite|small[- ]framed)\b/i, { bmi: 19.8, activity: 2 }],
+  [/\b(?:soft|cuddly|dad bod)\b/i, { bmi: 25.5, activity: 0.5 }],
+  [/\b(?:average|medium|normal|ordinary)\b/i, { bmi: 22.8, activity: 1 }],
+  [/\b(?:very tall|towering|statuesque)\b/i, { height: 13 }],
+  [/\b(?:tall|long-?legged|leggy|lanky)\b/i, { height: 8 }],
+  [/\b(?:very short|tiny|diminutive)\b/i, { height: -13 }],
+  [/\b(?:petite|short|small)\b/i, { height: -8 }],
+];
+
+const PARTS =
+  "shoulders|shouldered|arms|hands|fingers|legs|thighs|calves|feet|ankles|wrists|neck|back|chest|chested|stomach|belly|potbelly|paunch|abs|waist|waisted|hips|hipped|bust|breasts|limbs";
+/** A word that may describe a part: none that begins another thought, and no other part. */
+const LOCAL = `(?!(?:with|and|but|has|have|having|of|on|in|for|a|an|the|her|his|their|build|built|frame|body|figure|physique|curves|${PARTS})\\b)\\p{L}+(?:-\\p{L}+)*?`;
+/** A part of the body with every word for it; after "with", its list of them too ("with thick, strong arms"). */
+export const BODY_PART = new RegExp(
+  `\\b(with (?:(?:a|an|her|his|their) )?)((?:${LOCAL}(?:,| and|, and)? ){0,4}${LOCAL}[- ](?:${PARTS}))\\b|(?<![\\p{L}-])((?:${LOCAL} ){0,3}${LOCAL}[- ](?:${PARTS}))\\b|\\b(?:paunch|(?:pot|beer)[- ]?belly)\\b`,
+  "giu",
+);
+/** What such a phrase says of the girths. */
+export const PART_WORDS: Words<Build> = [
+  [
+    /\b(?:wide|broad|full|generous|child-?bearing|curvy|round(?:ed)?)\b.*\bhip(?:s|ped)$/i,
+    { hips: 5 },
+  ],
+  [/\b(?:narrow|slim|slender)\b.*\bhip(?:s|ped)$/i, { hips: -4 }],
+  [
+    /\b(?:narrow|tiny|small|cinched|slim|slender|trim|wasp|tapered)\b.*\bwaist(?:ed)?$/i,
+    { waist: -5 },
+  ],
+  [/\b(?:thick|wide|broad)\b.*\bwaist(?:ed)?$/i, { waist: 5 }],
+  [/\b(?:beer|pot)[- ]?belly$|\bpaunch$/i, { waist: 9, activity: 0 }],
+];
+
+/** The seat's size in words, as centimetres on the hips. */
+export const SEAT_WORDS: Words<number> = [
+  [/\b(?:huge|massive|enormous)\b/i, 9],
+  [/\b(?:big|large|wide|full|thick|plump|generous|heavy)\b/i, 5],
+  [/\b(?:round|rounded|curvy|bubble)\b/i, 2],
+  [/\b(?:small|flat|narrow|tiny|slim|petite)\b/i, -4],
+];
+
+/** A bust in words, as millilitres on each side. */
+export const BUST_WORDS: Words<number> = [
+  [/\b(?:flat|tiny|barely)\b/i, 110],
+  [/\b(?:gigantic|enormous|massive|huge)\b/i, 1250],
+  [/\b(?:very large|very big)\b/i, 950],
+  [/\b(?:large|big|heavy|ample|full|generous|voluptuous)\b/i, 640],
+  [/\b(?:small|modest|petite|slight)\b/i, 190],
+  [/\b(?:medium|average|moderate)\b/i, 340],
+];
+
+type Shares = Partial<Record<FigureGroup, number>>;
+/** Which of the face model's four groups a word points to; several words share evenly. */
+export const GROUP_WORDS: Words<Shares> = [
+  [
+    /\b(?:japanese|chinese|korean|(?<!south[- ])asian|vietnamese|thai|taiwanese|mongolian|filipin[oa]|indonesian|malaysian|singaporean|tibetan|cambodian|laotian|burmese|hmong|inuit)\b/i,
+    { asian: 1 },
+  ],
+  [
+    /\b(?:black|african|afro|nigerian|ghanaian|kenyan|ethiopian|somali|jamaican|haitian|senegalese|congolese|ugandan|zulu|sudanese|caribbean)\b/i,
+    { black: 1 },
+  ],
+  [
+    /\b(?:arab(?:ic|ian)?|persian|iranian|iraqi|turkish|lebanese|syrian|egyptian|moroccan|israeli|middle[- ]eastern|kurdish|afghan|jordanian|saudi|yemeni|algerian|tunisian|libyan|armenian)\b/i,
+    { middleEastern: 1 },
+  ],
+  [
+    /\b(?:(?<!american )(?<!native )indian|pakistani|bangladeshi|bengali|punjabi|tamil|sri lankan|nepali|south[- ]asian|desi)\b/i,
+    { middleEastern: 0.6, white: 0.15, black: 0.25 },
+  ],
+  [
+    /\b(?:native american|american indian|indigenous|first nations|navajo|cherokee|lakota|maori|polynesian|hawaiian|samoan)\b/i,
+    { asian: 0.65, white: 0.2, black: 0.15 },
+  ],
+  [
+    /\b(?:mexican|latin[oax]|hispanic|colombian|peruvian|venezuelan|chilean|cuban|puerto rican|dominican|brazilian|guatemalan|bolivian|ecuadorian|salvadoran|honduran)\b/i,
+    { white: 0.45, asian: 0.25, middleEastern: 0.2, black: 0.1 },
+  ],
+  [
+    /\b(?:italian|greek|spanish|portuguese|sicilian|mediterranean|maltese)\b/i,
+    { white: 0.75, middleEastern: 0.25 },
+  ],
+  [
+    /\b(?:white|caucasian|european|(?<!native )american|canadian|australian|british|english|scottish|irish|welsh|german|austrian|swiss|french|dutch|belgian|nordic|scandinavian|swedish|norwegian|danish|finnish|icelandic|polish|russian|ukrainian|belarusian|czech|slovak|slavic|hungarian|romanian|bulgarian|serbian|croatian|bosnian|slovenian|lithuanian|latvian|estonian|jewish)\b/i,
+    { white: 1 },
+  ],
+];
+
+/** A skin's tone from 0, very fair, to 1, very deep. */
+export const TONE_WORDS: Words<number> = [
+  [
+    /\b(?:porcelain|alabaster|milky|ghostly|snow(?:y|-white)?|very (?:pale|fair)|paper[- ]white|deathly pale)\b/i,
+    0.03,
+  ],
+  [
+    /\b(?:ebony|jet[- ]black|very dark|deep(?:est)? (?:brown|black)|onyx|blue-black|deep dark)\b/i,
+    0.95,
+  ],
+  [/\b(?:light brown|caramel|honey(?:ed)?|toffee|cinnamon)\b/i, 0.52],
+  [/\b(?:dark brown|dark|chocolate|mahogany|umber|espresso)\b/i, 0.82],
+  [/\b(?:warm brown|brown|copper|russet|bronze)\b/i, 0.64],
+  [/\b(?:olive)\b/i, 0.36],
+  [/\b(?:light(?:ly)? tan(?:ned)?|sun[- ]kissed|golden)\b/i, 0.34],
+  [/\b(?:tan|tanned|bronzed|swarthy|sun-?browned|weathered)\b/i, 0.43],
+  [/\b(?:pale|fair|ivory|cream(?:y)?|pallid|white)\b/i, 0.09],
+  [/\b(?:light|peach(?:y)?|rosy|beige|pink)\b/i, 0.18],
+];
+
+/** The tone where the card names none, by group. */
+export const GROUP_TONE: Readonly<Record<FigureGroup, number>> = {
+  middleEastern: 0.38,
+  asian: 0.22,
+  white: 0.15,
+  black: 0.78,
+};
+
+/** Skin no human has. The word has to stand by the skin itself, never beside an undertone or veins. */
+export const TINT_WORDS: Words<Rgb> = [
+  [/\b(?:green|emerald|jade)\b/i, [0.2, 0.42, 0.13]],
+  [/\b(?:teal|turquoise|aqua)\b/i, [0.1, 0.42, 0.42]],
+  [/\b(?:blue|azure|cobalt|cerulean)\b/i, [0.13, 0.28, 0.6]],
+  [/\b(?:purple|violet|lavender|lilac)\b/i, [0.36, 0.2, 0.56]],
+  [/\b(?:crimson|scarlet|red)\b/i, [0.6, 0.07, 0.05]],
+  [/\b(?:grey|gray|slate|silver)\b/i, [0.34, 0.35, 0.38]],
+];
+
+type Iris = { inner: Rgb; outer: Rgb };
+export const EYE_WORDS: Words<Iris> = [
+  [/\bhazel\b/i, { inner: [0.2, 0.115, 0.035], outer: [0.105, 0.13, 0.05] }],
+  [
+    /\b(?:amber|gold(?:en)?|honey|yellow)\b/i,
+    { inner: [0.42, 0.22, 0.03], outer: [0.24, 0.115, 0.02] },
+  ],
+  [
+    /\b(?:violet|purple|lavender|amethyst)\b/i,
+    { inner: [0.25, 0.15, 0.42], outer: [0.12, 0.06, 0.26] },
+  ],
+  [/\b(?:red|crimson|scarlet|ruby)\b/i, { inner: [0.5, 0.04, 0.03], outer: [0.24, 0.015, 0.015] }],
+  [/\b(?:pink|rose)\b/i, { inner: [0.55, 0.2, 0.26], outer: [0.34, 0.09, 0.14] }],
+  [
+    /\b(?:ice|icy|pale|light|sky)[- ]?blue\b/i,
+    { inner: [0.36, 0.5, 0.62], outer: [0.16, 0.28, 0.42] },
+  ],
+  [
+    /\b(?:blue-?gr[ea]y|gr[ea]y-?blue|steel|stormy)\b/i,
+    { inner: [0.26, 0.32, 0.38], outer: [0.12, 0.17, 0.23] },
+  ],
+  [/\bgr[ea]y-?green|green-?gr[ea]y\b/i, { inner: [0.24, 0.29, 0.2], outer: [0.11, 0.155, 0.11] }],
+  [
+    /\b(?:blue-?green|green-?blue|teal|turquoise|aqua|sea)\b/i,
+    { inner: [0.17, 0.36, 0.34], outer: [0.06, 0.18, 0.2] },
+  ],
+  [
+    /\b(?:blue|sapphire|cobalt|azure|cerulean)\b/i,
+    { inner: [0.19, 0.33, 0.5], outer: [0.07, 0.15, 0.31] },
+  ],
+  [
+    /\b(?:green|emerald|jade|moss|olive)\b/i,
+    { inner: [0.19, 0.28, 0.09], outer: [0.075, 0.15, 0.06] },
+  ],
+  [/\b(?:gr[ea]y|silver(?:y)?|slate)\b/i, { inner: [0.31, 0.33, 0.34], outer: [0.15, 0.17, 0.19] }],
+  [
+    /\b(?:dark brown|deep brown|black|onyx|obsidian|dark|espresso)\b/i,
+    { inner: [0.1, 0.044, 0.018], outer: [0.042, 0.018, 0.009] },
+  ],
+  [
+    /\b(?:light brown|caramel|copper)\b/i,
+    { inner: [0.29, 0.15, 0.055], outer: [0.15, 0.072, 0.028] },
+  ],
+  [
+    /\b(?:brown|chestnut|chocolate|mahogany)\b/i,
+    { inner: [0.16, 0.075, 0.03], outer: [0.075, 0.036, 0.016] },
+  ],
+];
+
+/** Hair colours in linear light, as light leaves a full head of it. */
+export const HAIR_COLOURS: Words<Rgb> = [
+  [/\bstrawberry[- ]blonde?\b/i, [0.46, 0.2, 0.085]],
+  [/\b(?:platinum|white[- ]blonde?|ice[- ]blonde?|bleach(?:ed)?)\b/i, [0.72, 0.62, 0.46]],
+  [/\b(?:dirty|dark|sandy|ash(?:en|y)?|dishwater)[- ]blonde?\b/i, [0.24, 0.155, 0.078]],
+  [/\b(?:honey|golden)[- ]blonde?\b/i, [0.44, 0.255, 0.085]],
+  [/\b(?:blonde?|flaxen|golden|gold|wheat|straw)\b/i, [0.48, 0.32, 0.14]],
+  [/\b(?:jet|raven|ink(?:y)?|midnight|pitch)[- ]?(?:black|dark)?\b/i, [0.0065, 0.006, 0.0068]],
+  [/\b(?:pink|magenta|rose|fuchsia)\b/i, [0.62, 0.1, 0.24]],
+  [/\b(?:purple|violet|lavender|lilac|plum)\b/i, [0.2, 0.055, 0.34]],
+  [/\b(?:teal|turquoise|aqua|cyan|mint)\b/i, [0.035, 0.3, 0.3]],
+  [/\b(?:blue|navy|azure|cobalt|indigo)\b/i, [0.03, 0.085, 0.36]],
+  [/\b(?:green|emerald)\b/i, [0.04, 0.22, 0.06]],
+  [/\b(?:salt[- ]and[- ]pepper|greying|graying|grizzled)\b/i, [0.12, 0.115, 0.11]],
+  [/\b(?:silver(?:y)?|gr[ea]y|steel|ash(?:en|y)?)\b/i, [0.36, 0.355, 0.35]],
+  [/\b(?:white|snow(?:y)?)\b/i, [0.74, 0.72, 0.68]],
+  [/\b(?:auburn|mahogany|burgundy|wine)\b/i, [0.105, 0.025, 0.012]],
+  [/\b(?:ginger|copper|orange|fiery|carrot)\b/i, [0.36, 0.088, 0.018]],
+  [/\b(?:crimson|scarlet|bright red)\b/i, [0.38, 0.018, 0.018]],
+  [/\b(?:red|redhead(?:ed)?|russet)\b/i, [0.25, 0.05, 0.016]],
+  [/\b(?:light brown|caramel|honey|tawny|mousy)\b/i, [0.15, 0.08, 0.037]],
+  [/\b(?:dark brown|deep brown|espresso|brunette|umber|dark)\b/i, [0.026, 0.0135, 0.0075]],
+  [/\b(?:chestnut|chocolate)\b/i, [0.062, 0.025, 0.0115]],
+  [/\bbrown\b/i, [0.062, 0.031, 0.0155]],
+  [/\bblack\b/i, [0.0085, 0.0068, 0.006]],
+];
+
+/** A cut that is short at the sides or the nape alone. */
+export const SIDES_ONLY =
+  /\b(?:shaved|shaven|buzzed|faded|short|cropped|clipped)[- ](?:sides?|nape|back(?: and sides)?|undercut)\b|\b(?:sides?|nape) (?:shaved|shaven|buzzed)\b|\bundercut\b|\bfaded?\b/i;
+
+/** Hair length in metres, along the crown. */
+export const HAIR_LENGTHS: Words<number> = [
+  [/\b(?:bald|hairless|shaved head|shaven head|no hair)\b/i, 0],
+  [/\b(?:buzz(?:ed|[- ]?cut)?|shaved|shaven|crew[- ]?cut|close-?cropped|military)\b/i, 0.009],
+  [/\b(?:floor|ankle|knee|thigh)[- ]length\b/i, 0.98],
+  [/\b(?:hip|ass|tailbone)[- ]length\b|\bto (?:her|his|their) hips\b/i, 0.84],
+  [
+    /\b(?:waist)[- ]length\b|\b(?:to|down to|past) (?:her|his|their|the) waist\b|\bvery long\b/i,
+    0.74,
+  ],
+  [/\b(?:mid-?|lower )back\b/i, 0.62],
+  [/\b(?:pixie|cropped|fade|short back and sides|undercut|very short)\b/i, 0.055],
+  [/\b(?:chin|jaw|ear)[- ]length\b|\bbob\b/i, 0.25],
+  [/\bshoulder(?:[- ]length|-?\s?blades?)?\b/i, 0.36],
+  [/\b(?:collarbone|lob|mid(?:dle|um)?[- ]length|medium)\b/i, 0.42],
+  [/\bafro\b/i, 0.19],
+  [/\blong\b/i, 0.55],
+  [/\bshort\b/i, 0.085],
+];
+
+export const CURL_WORDS: Words<number> = [
+  [/\bloose(?:ly)? (?:curls|curled|curly)\b/i, 0.36],
+  [/\b(?:coil(?:y|s|ed)?|kinky|afro|tight curls|tightly curled|frizzy)\b/i, 0.95],
+  [/\b(?:curly|curls|ringlets|corkscrew|curled)\b/i, 0.68],
+  [/\b(?:wav(?:y|es)|tousled)\b/i, 0.36],
+  [/\b(?:straight|sleek|silky)\b/i, 0.02],
+];
+
+export const TIE_WORDS: Words<HairTie> = [
+  [/\b(?:twin ?tails|pigtails|bunches)\b/i, "twintails"],
+  [/\b(?:two|twin|double|french|dutch) (?:braids|plaits)\b/i, "braids"],
+  [/\b(?:braid(?:ed|s)?|plait(?:ed|s)?)\b/i, "braid"],
+  [/\b(?:bun|chignon|top-?knot|up-?do|pinned up|coiled up|french twist)\b/i, "bun"],
+  [/\b(?:pony-?tail|tied (?:back|up)|pulled back)\b/i, "ponytail"],
+];
+
+/** The adjectives beside a feature, as steps along its measure. */
+const more = (words: string, step: number) =>
+  [new RegExp(`\\b(?:${words})\\b`, "i"), step] as const;
+/** By the noun a clause is about: what its adjectives do to which measures. */
+export const FACE_WORDS: readonly {
+  noun: RegExp;
+  traits: readonly { trait: FaceTrait; words: Words<number> }[];
+}[] = [
+  {
+    noun: /\bnose\b/i,
+    traits: [
+      {
+        trait: "noseWidth",
+        words: [
+          more("wide|broad|flat|large|big|bulbous", 1.8),
+          more("narrow|slim|thin|small|petite|button|delicate|straight|aquiline|dainty|fine", -1.3),
+        ],
+      },
+      {
+        trait: "noseLength",
+        words: [
+          more("long|large|big|aquiline|hooked|prominent|roman|strong", 1.6),
+          more("small|short|petite|button|snub|dainty|tiny|cute", -1.5),
+        ],
+      },
+      {
+        trait: "noseTilt",
+        words: [
+          more("upturned|snub|button|turned-up|ski-slope", 1.9),
+          more("hooked|aquiline|roman|drooping", -1.6),
+        ],
+      },
+    ],
+  },
+  {
+    noun: /\b(?:lips?|mouth)\b/i,
+    traits: [
+      {
+        trait: "lips",
+        words: [
+          more("full|plump|thick|pouty|lush|big|voluptuous|pillowy", 1.8),
+          more("thin|narrow|small", -1.7),
+        ],
+      },
+      {
+        trait: "mouthWidth",
+        words: [
+          more("wide|broad|generous", 1.6),
+          more("small|narrow|rosebud|bow-shaped|cupid's bow", -1.3),
+        ],
+      },
+    ],
+  },
+  {
+    noun: /\bjaw(?:line)?\b/i,
+    traits: [
+      {
+        trait: "jawWidth",
+        words: [
+          more("strong|square|wide|broad|heavy|chiselled|chiseled|defined|sharp", 1.6),
+          more("soft|narrow|delicate|slim|slender", -1.3),
+        ],
+      },
+    ],
+  },
+  {
+    noun: /\bchin\b/i,
+    traits: [
+      {
+        trait: "chinWidth",
+        words: [
+          more("pointed|narrow|small|delicate|sharp", -1.7),
+          more("wide|square|strong|broad|cleft", 1.4),
+        ],
+      },
+    ],
+  },
+  {
+    noun: /\bcheek(?:bones?|s)?\b/i,
+    traits: [
+      {
+        trait: "cheekbones",
+        words: [
+          more("high|prominent|sharp|pronounced|defined|chiselled|chiseled|wide", 1.7),
+          more("round|soft|chubby|full", 0.7),
+          more("hollow|flat", -1),
+        ],
+      },
+    ],
+  },
+  {
+    noun: /\b(?:face|features)\b/i,
+    traits: [
+      {
+        trait: "faceWidth",
+        words: [
+          more("round|wide|broad|square|full", 1.5),
+          more("narrow|slim|long|thin|oblong|gaunt|slender", -1.5),
+          more("oval", -0.4),
+        ],
+      },
+      {
+        trait: "faceLength",
+        words: [more("long|oblong|narrow|oval", 1), more("round|short|heart", -1)],
+      },
+      {
+        trait: "jawWidth",
+        words: [
+          more("square|angular", 1.7),
+          more("heart|triangular|oval|delicate", -1.2),
+          more("round", 0.5),
+        ],
+      },
+      { trait: "chinWidth", words: [more("heart|triangular", -1.7), more("square", 1.4)] },
+      { trait: "cheekbones", words: [more("heart|angular|sharp|diamond|sculpted", 1.2)] },
+    ],
+  },
+  {
+    noun: /\beyes?\b/i,
+    traits: [
+      {
+        trait: "eyeSize",
+        words: [
+          more("large|big|wide|round|doe", 1.7),
+          more("small|narrow|hooded|heavy-lidded|deep-set|sleepy", -1.4),
+        ],
+      },
+      {
+        trait: "eyeTilt",
+        words: [
+          more("almond(?:-shaped)?|upturned|cat-?like|slanted|fox|feline", 1.4),
+          more("downturned|droopy|sad", -1.6),
+        ],
+      },
+    ],
+  },
+];

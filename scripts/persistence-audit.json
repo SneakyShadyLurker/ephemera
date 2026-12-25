@@ -85,9 +85,17 @@
       "persistsByDefault": false,
       "note": "Types only."
     },
+    "@types/three": {
+      "persistsByDefault": false,
+      "note": "Types only."
+    },
     "@vitejs/plugin-react": {
       "persistsByDefault": false,
       "note": "Build tool; never shipped."
+    },
+    "@webgpu/types": {
+      "persistsByDefault": false,
+      "note": "Types only."
     },
     "ai": {
       "persistsByDefault": false,
@@ -137,6 +145,10 @@
       "persistsByDefault": false,
       "note": "Turns directive tokens into syntax tree nodes in the Markdown pipeline; no storage."
     },
+    "meshoptimizer": {
+      "persistsByDefault": false,
+      "note": "Development tool; coarsens a mesh in scripts/figure/pack.ts, never shipped."
+    },
     "micromark-extension-directive": {
       "persistsByDefault": false,
       "note": "Syntax extension in the Markdown pipeline; only its text directive construct is used, for :tone[words] highlights; no storage."
@@ -184,6 +196,10 @@
     "tailwindcss": {
       "persistsByDefault": false,
       "note": "Build tool; never shipped."
+    },
+    "three": {
+      "persistsByDefault": false,
+      "note": "The figure's renderer (WebGPU build), in a chunk that loads when a figure is opened. Geometry, textures and shaders in memory; its file cache is off by default. Loaders request only same-origin assets through image elements. No storage, workers, WebAssembly, eval or HTML sinks on the paths used; the e2e policy watcher covers them."
     },
     "typescript": {
       "persistsByDefault": false,

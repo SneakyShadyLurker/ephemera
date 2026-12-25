@@ -1,0 +1,6 @@
+body.bin includes data derived from GNM Body and GNM Head (Generative
+aNthropometric Model), Copyright Google LLC, licensed under the Apache License,
+Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The data was
+reduced, quantised and combined; docs/FIGURE.md says how.
+
+detail.avif, tint.avif and cloth.avif were generated for this project.

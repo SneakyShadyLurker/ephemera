@@ -1,0 +1,361 @@
+import { Anatomy, breasts, type Mound } from "../body/anatomy.ts";
+import { Faces } from "../body/face.ts";
+import { Fitter } from "../body/fit.ts";
+import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
+import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
+import { Poser } from "../body/pose.ts";
+import type { Work } from "../body/work.ts";
+import { type HeightField, LAYERS, Tissue } from "./tissue.ts";
+
+/** Where along the direction to closed eyes a relaxed look rests. */
+const LIDS = 0.13;
+/** How often cloth is pulled straight, each time as far as its neighbours reach. */
+const PULLS = 36;
+
+/**
+ * Whether a point of the template lies well inside the shorts or the top that
+ * `render/garment.ts` draws.
+ */
+function clothed(x: number, y: number, z: number, topped: boolean): boolean {
+  if (y > 0.65 && y < 0.965) return true;
+  const side = Math.abs(x);
+  return topped && y > 1.122 && y < (z > 0 ? 1.31 : 1.335) && side < 0.185;
+}
+
+/** The skeletal direction, after the bones, along which women's and men's bodies differ most. */
+const SEXED = 1;
+
+/** A person's body, standing and at rest. */
+export interface Shape {
+  /** Four numbers per vertex, eyes included: x, y, z in metres and a free one. */
+  skin: Float32Array<ArrayBuffer>;
+  /** Four per skin vertex: fat depth in mm, muscle definition, and two free ones. */
+  traits: Float32Array<ArrayBuffer>;
+  composition: Composition;
+  /** Measured on the finished body. */
+  height: number;
+  waist: number;
+  hips: number;
+  /** What is left unbalanced of the tissue, as a share of its weight. */
+  residual: number;
+}
+
+interface Standing {
+  composition: Composition;
+  /** Skin (and eyes) as posed, with a flat chest under breasts, and the muscle wall inside it. */
+  skin: Float32Array;
+  wall: Float32Array;
+}
+
+/**
+ * Builds bodies one after another: the most typical one with the person's
+ * measures, split into a lean core and the fat over it, then breasts, then
+ * the soft tissue brought to rest under its own weight.
+ */
+export class Engine {
+  private readonly fitter: Fitter;
+  private readonly poser: Poser;
+  private readonly anatomy: Anatomy;
+  private readonly tissue: Tissue;
+  private readonly faces: Faces;
+  /** Every skin vertex, for smoothing. */
+  private readonly all: Uint32Array;
+
+  readonly model: BodyModel;
+
+  constructor(model: BodyModel) {
+    this.model = model;
+    const { cage, skinCount } = model;
+    this.anatomy = new Anatomy(model);
+    this.fitter = new Fitter(model);
+    this.poser = new Poser(model);
+    this.faces = new Faces(model);
+    this.tissue = new Tissue(cage.nodes.length, cage.tris, cage.border);
+    this.all = Uint32Array.from({ length: skinCount }, (_, v) => v);
+  }
+
+  /** The posed body and its lean core, before any tissue moves. */
+  private *stand(person: Person): Work<Standing> {
+    const { model, anatomy, fitter, poser } = this;
+    const { male } = person;
+    const c = compose(person);
+    const bones = model.skeletal;
+    const mean = new Float64Array(model.k);
+    mean[bones + SEXED] = mix(1.3, -1.2, male);
+    const free = new Float64Array(model.k).fill(1);
+    // Girths the card shaped hold tighter than the typical ones.
+    const girth = (cm: number, own: number, loose: number) =>
+      [cm / 100, person.girths !== null ? 0.002 : own === 0 ? loose : 0.005] as const;
+    const body = yield* fitter.fit(
+      {
+        height: [person.height / 100, 0.0005],
+        volume: [bodyVolume(person.weight, c.fatPercent), 0.0002],
+        waist: girth(c.waist, person.waist, 0.014),
+        hips: girth(c.hips, person.hips, 0.018),
+        chest: [c.chest / 100, 0.025],
+      },
+      mean,
+      free,
+    );
+    // The same skeleton carrying only its lean tissue and essential fat.
+    const leanMean = body.z.map((value, i) => (i < bones ? value : 0));
+    leanMean[bones + SEXED] = mix(0.35, -1.2, male);
+    const lean = yield* fitter.fit(
+      { volume: [(c.leanKg / 1.1 + (0.035 * person.weight) / 0.9 + 1.3) / 1000, 0.0002] },
+      leanMean,
+      free.map((value, i) => (i < bones ? 0 : value)),
+      5,
+    );
+    const joints = poser.joints(body.z);
+    const pose = poser.standing(body.P, joints);
+    const skin = pose(body.P);
+    yield;
+    const core = pose(lean.P);
+    yield;
+    const floor = fitter.floor(skin);
+    // The head keeps its orientation, so the face can be laid on after posing.
+    const face = this.faces.shape(person);
+    for (const P of [skin, core]) {
+      for (let i = 0; i < P.length; i++) P[i]! += face[i]! - (i % 3 === 1 ? floor : 0);
+    }
+    yield;
+    if (person.breast > 0) {
+      yield* anatomy.flattenChest(skin);
+      yield* anatomy.flattenChest(core);
+    }
+    return { composition: c, skin, wall: this.wall(skin, core, c) };
+  }
+
+  /** The rigid surface inside the skin: the lean core, pushed out by what lies behind it. */
+  private wall(skin: Float32Array, core: Float32Array, c: Composition): Float32Array {
+    const { anatomy } = this;
+    const { skinCount: n } = this.model;
+    const N = anatomy.normals(skin);
+    const across = (v: number) => {
+      const i = 3 * v;
+      const d = [skin[i]! - core[i]!, skin[i + 1]! - core[i + 1]!, skin[i + 2]! - core[i + 2]!];
+      const out = d[0]! * N[i]! + d[1]! * N[i + 1]! + d[2]! * N[i + 2]!;
+      return { out, aside: d.map((value, k) => value - out * N[i + k]!) };
+    };
+    // Tissue over the muscle, never thinner than skin itself.
+    const depth = Float32Array.from({ length: n }, (_, v) =>
+      Math.max(across(v).out, 0.003 + anatomy.soft[v]! * (0.0025 + 0.0025 * anatomy.trunk[v]!)),
+    );
+    anatomy.blur(depth, 1, 4, this.all);
+    const area = anatomy.areas(skin);
+    let belly = 0;
+    for (let v = 0; v < n; v++) belly += anatomy.belly[v]! * depth[v]! * area[v]!;
+    const behind = clamp(c.visceralKg / 920 / Math.max(belly, 1e-6), 0, 0.8);
+    const wall = skin.slice();
+    for (let v = 0; v < n; v++) {
+      const i = 3 * v;
+      const d = Math.max(0.004, depth[v]! * (1 - behind * anatomy.belly[v]!));
+      const { aside } = across(v);
+      const length = Math.max(1e-6, Math.hypot(...aside));
+      const share = Math.min(1, (0.35 * d) / length) * smooth(0.012, 0.045, d);
+      for (let k = 0; k < 3; k++) wall[i + k] = skin[i + k]! - d * N[i + k]! - share * aside[k]!;
+    }
+    return wall;
+  }
+
+  /** The cage's nodes on three surfaces, layer by layer. */
+  private nodes(wall: Float32Array, middle: Float32Array, skin: Float32Array): Float64Array {
+    const { nodes } = this.model.cage;
+    const out = new Float64Array(9 * nodes.length);
+    [wall, middle, skin].forEach((surface, layer) => {
+      nodes.forEach((v, i) => {
+        for (let k = 0; k < 3; k++) out[3 * (layer * nodes.length + i) + k] = surface[3 * v + k]!;
+      });
+    });
+    return out;
+  }
+
+  /**
+   * The offset to the weightless shape. The scans the statistics come from
+   * were standing, so gravity is in them already: this finds what sags into
+   * exactly the standing body, so that weight is not applied twice.
+   */
+  private *unload({ skin, wall }: Standing, young: number): Work<Float64Array> {
+    const { tissue } = this;
+    const middle = skin.map((value, i) => 0.5 * (value + wall[i]!));
+    const target = this.nodes(wall, middle, skin);
+    const offset = new Float64Array(target.length);
+    const surface = 3 * LAYERS * this.model.cage.nodes.length;
+    tissue.field = null;
+    tissue.overhang.fill(0);
+    for (let pass = 0; pass < 3; pass++) {
+      const X = target.map((value, i) => value + offset[i]!);
+      tissue.setRest(X, { young: () => young });
+      tissue.setFibres(X, surface, () => 1);
+      yield;
+      tissue.x.set(target);
+      this.hold(X);
+      yield* tissue.settle(4e-3);
+      for (let i = 0; i < offset.length; i++) {
+        if (tissue.free[Math.floor(i / 3)] !== 0) offset[i]! += target[i]! - tissue.x[i]!;
+      }
+    }
+    return offset;
+  }
+
+  /** Puts the nodes that never move where the shape has them. */
+  private hold(X: Float64Array): void {
+    const { free, x } = this.tissue;
+    for (let i = 0; i < X.length; i++) if (free[Math.floor(i / 3)] === 0) x[i] = X[i]!;
+  }
+
+  *build(person: Person): Work<Shape> {
+    const { model, anatomy, tissue } = this;
+    const { skinCount: n, cage } = model;
+    const { male, age } = person;
+    const standing = yield* this.stand(person);
+    yield;
+    const { composition: c, skin, wall } = standing;
+    const old = (age - 25) / 55;
+    const fat = 2600 * (1 - 0.35 * clamp(old, 0, 1));
+    const gland = 2300 * (1 - 0.5 * clamp(old, 0, 1));
+    const offset = yield* this.unload(standing, fat);
+
+    // The weightless body, with breasts laid on it.
+    const surface = 3 * LAYERS * cage.nodes.length;
+    const lift = anatomy.spread(offset.subarray(surface));
+    const depth = new Float32Array(n);
+    const rest = skin.slice();
+    for (let i = 0; i < 3 * n; i++) rest[i]! += lift[i]!;
+    for (let v = 0; v < n; v++) {
+      depth[v] = Math.hypot(
+        rest[3 * v]! - wall[3 * v]!,
+        rest[3 * v + 1]! - wall[3 * v + 1]!,
+        rest[3 * v + 2]! - wall[3 * v + 2]!,
+      );
+    }
+    yield;
+    const mound: Mound | null = person.breast > 0 ? breasts(anatomy, skin, person.breast) : null;
+    const envelope = rest.slice();
+    if (mound) {
+      for (let i = 0; i < 3 * n; i++) {
+        const raised = mound.height[Math.floor(i / 3)]! * mound.direction[i]!;
+        rest[i]! += raised;
+        envelope[i]! += 0.5 * raised;
+      }
+    }
+    const middle = rest.map((value, i) => 0.5 * (value + wall[i]!));
+    const X = this.nodes(wall, middle, rest);
+    const raised = (node: number) => mound?.height[cage.nodes[node]!] ?? 0;
+    tissue.setRest(X, {
+      young: (x, y, z) => {
+        const share = smooth(0.004, 0.02, (raised(x) + raised(y) + raised(z)) / 3);
+        return mix(fat, gland, share);
+      },
+    });
+    const skinNodes = this.nodes(wall, middle, envelope).subarray(surface);
+    tissue.setFibres(
+      skinNodes,
+      0,
+      (i) => 1 + 0.05 * clamp(old, 0, 1.2) * smooth(0.003, 0.015, raised(i)),
+    );
+    yield;
+    for (let i = 0; i < tissue.overhang.length; i++) tissue.overhang[i] = raised(i) > 0.005 ? 1 : 0;
+    tissue.field = mound ? this.trunkField(skin) : null;
+    // Start near rest: where this body's own tissue already hangs.
+    for (let i = 0; i < X.length; i++) tissue.x[i] = X[i]! - offset[i]!;
+    this.hold(X);
+    const residual = yield* tissue.settle(1.5e-3);
+
+    const sag = anatomy.spread(tissue.x.map((value, i) => value - X[i]!).subarray(surface));
+    const P = rest.slice();
+    for (let i = 0; i < 3 * n; i++) P[i]! += sag[i]!;
+    yield;
+    this.stretchCloth(P, male <= 0.75);
+    const waist = this.fitter.tape(P, "waist");
+    const hips = this.fitter.tape(P, "hips");
+    const height = 100 * this.fitter.height(P);
+
+    const lean = clamp(1 - (c.fatPercent - mix(16, 8, male)) / 16, 0, 1);
+    const traits = new Float32Array(4 * n);
+    for (let v = 0; v < n; v++) {
+      traits[4 * v] = 1000 * depth[v]!;
+      // Ribs and muscle do not print through a breast.
+      const covered = smooth(0.0005, 0.006, mound?.height[v] ?? 0);
+      traits[4 * v + 1] = lean * (0.25 + 0.95 * c.muscle) * anatomy.soft[v]! * (1 - covered);
+      traits[4 * v + 3] = model.open[v]! / 255;
+    }
+    const out = new Float32Array(4 * model.n);
+    for (let v = 0; v < model.n; v++) {
+      for (let k = 0; k < 3; k++) {
+        const i = 3 * v + k;
+        out[4 * v + k] = P[i]! + LIDS * model.closed.step * model.closed.values[i]!;
+      }
+    }
+    return { skin: out, traits, composition: c, height, waist, hips, residual };
+  }
+
+  /** Lets cloth span the hollows under it: it is pulled outward to its neighbours, never inward. */
+  private stretchCloth(P: Float32Array, topped: boolean): void {
+    const { anatomy } = this;
+    const { template: T, skinCount } = this.model;
+    const N = anatomy.normals(P);
+    const list: number[] = [];
+    for (let v = 0; v < skinCount; v++) {
+      if (anatomy.soft[v] === 0 && anatomy.trunk[v] === 0) continue;
+      const x = T[3 * v]!;
+      // Past the shoulder's height, what lies further out than the trunk is an arm.
+      if (Math.abs(x) < 0.21 && clothed(x, T[3 * v + 1]!, T[3 * v + 2]!, topped)) list.push(v);
+    }
+    const lift = new Float32Array(list.length);
+    for (let pull = 0; pull < PULLS; pull++) {
+      list.forEach((v, i) => {
+        let out = 0;
+        for (let k = 0; k < 3; k++)
+          out += (anatomy.mean(P, 3, v, k) - P[3 * v + k]!) * N[3 * v + k]!;
+        lift[i] = Math.max(0, 0.7 * out);
+      });
+      list.forEach((v, i) => {
+        for (let k = 0; k < 3; k++) P[3 * v + k]! += lift[i]! * N[3 * v + k]!;
+      });
+    }
+  }
+
+  /** The front of the trunk as a height map, so a heavy breast rests on it. */
+  private trunkField(P: Float32Array): HeightField {
+    const { anatomy } = this;
+    const { skinQuads: Q } = this.model;
+    const cell = 0.005;
+    const w = 97;
+    const h = 100;
+    const x0 = -0.24;
+    const y0 = P[3 * this.fitter.front(0.95) + 1]! - 0.06;
+    const z = new Float32Array(w * h).fill(-1);
+    for (let q = 0; q < Q.length; q += 4) {
+      if (anatomy.trunk[Q[q]!] === 0) continue;
+      for (let s = 0; s < 2; s++) {
+        const [A, B, C] = [Q[q]!, Q[q + 1 + s]!, Q[q + 2 + s]!].map((v) => 3 * v) as [
+          number,
+          number,
+          number,
+        ];
+        const [ax, bx, cx] = [A, B, C].map((v) => (P[v]! - x0) / cell) as [number, number, number];
+        const [ay, by, cy] = [A, B, C].map((v) => (P[v + 1]! - y0) / cell) as [
+          number,
+          number,
+          number,
+        ];
+        const d = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+        if (d <= 1e-6) continue; // faces away from the front
+        const top = Math.min(h - 1, Math.floor(Math.max(ay, by, cy)));
+        const right = Math.min(w - 1, Math.floor(Math.max(ax, bx, cx)));
+        for (let v = Math.max(0, Math.ceil(Math.min(ay, by, cy))); v <= top; v++) {
+          for (let u = Math.max(0, Math.ceil(Math.min(ax, bx, cx))); u <= right; u++) {
+            const b = ((u - ax) * (cy - ay) - (cx - ax) * (v - ay)) / d;
+            const c = ((bx - ax) * (v - ay) - (u - ax) * (by - ay)) / d;
+            if (b < -1e-6 || c < -1e-6 || b + c > 1 + 1e-6) continue;
+            const at =
+              P[A + 2]! + b * (P[B + 2]! - P[A + 2]!) + c * (P[C + 2]! - P[A + 2]!) - 0.0015;
+            z[v * w + u] = Math.max(z[v * w + u]!, at);
+          }
+        }
+      }
+    }
+    return { x0, y0, cell, w, h, z };
+  }
+}

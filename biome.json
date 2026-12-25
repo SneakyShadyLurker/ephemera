@@ -97,6 +97,16 @@
       }
     },
     {
+      "includes": ["apps/web/src/figure/{body,sim,render}/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noNonNullAssertion": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["apps/server/src/log.ts", "scripts/**", "e2e/support/**"],
       "linter": {
         "rules": {
