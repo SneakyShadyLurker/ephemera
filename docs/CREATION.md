@@ -331,11 +331,11 @@ and in server memory for one request.
   The request names the picture's album id (`picture`), a random one the tab
   makes for each run, and the memory that already tells its turn (`memoryId`),
   under which the album files it. While the character's album is on as the image frame is
-  sent, `keepPicture` (`album.ts`) starts beside ComfyUI's cleanup: it encodes
+  sent, `pictureDue` (`album.ts`) starts keeping it beside ComfyUI's cleanup: it encodes
   the picture and inserts it under that id with what was painted (`photo`,
   the moment when a photo fell back to it, or for `focus: "person"` the
   request's `person`). `done` waits for it, and the request's own flush makes
-  it durable; a failed one stays due as any write does. An owner
+  it durable; a failed one is written with the next flush. An owner
   who leaves once the frame was sent does not end this, an orderly stop waits
   for it, and one who stops before gets nothing kept. The log
   carries `scene.end` with the model, `reference` and `referenceGraph` as

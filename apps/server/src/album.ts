@@ -19,7 +19,7 @@ import { perUserMap, type UserEnv } from "./user.ts";
 /*
  * A character's album (PRINCIPLES.md 1): the finished pictures of its chats,
  * character data from the moment they are kept. The scene run keeps them
- * (`keepPicture`); the owner captions, files and deletes them here. Every
+ * (`pictureDue`); the owner captions, files and deletes them here. Every
  * answer is `no-store`, images included, so the browser's disk holds none.
  */
 
@@ -29,8 +29,8 @@ const encodings = createGate(2);
 /** A finished picture's place in line is never given up: the chat may be gone, the picture stays. */
 const stay = new AbortController().signal;
 
-/** Pictures being encoded, by id, each with the memory that took its turn meanwhile. */
-const arriving = perUserMap<{ memoryId: string | undefined }>();
+/** Pictures asked for and not stored yet, by id, each with the memory that tells its turn by now. */
+const due = perUserMap<{ memoryId: string | undefined }>();
 
 /** Every picture on its way into an album, across all users. */
 const keeping = new Set<Promise<void>>();
@@ -41,52 +41,60 @@ export async function picturesKept(): Promise<void> {
 }
 
 /**
- * Keeps a finished picture of a character's chat under the id its tab chose,
- * when the character's album is on at this moment: a switch turned off while
- * it is encoded is for the next one. The request that painted it makes it
- * durable (`withUser`). It never throws: one that cannot be encoded is logged
- * by class, and only the chat then has it.
+ * A picture a run is about to paint, under the id its tab chose. From here to
+ * `release`, at the run's end, a memory that takes its turn is noted on it
+ * (`filePictures`), whether or not there is a picture yet.
  */
-export function keepPicture(
+export function pictureDue(
   user: UserInstance,
   log: Logger,
-  {
-    memoryId,
-    ...of
-  }: {
+  asked: {
     id: string;
     characterId: string;
-    subject: PictureSubject;
     /** The memory that told its turn as it was asked for. */
     memoryId: string | undefined;
   },
-  painted: Uint8Array,
-): Promise<void> {
+) {
   const { album } = user.stores;
-  if (!album.keeps(of.characterId)) return Promise.resolve();
-  const waiting = arriving(user);
-  const arrival = { memoryId };
-  waiting.set(of.id, arrival);
-  const store = async () => {
+  const { id, characterId } = asked;
+  const waiting = due(user);
+  const noted = { memoryId: asked.memoryId };
+  waiting.set(id, noted);
+
+  const store = async (subject: PictureSubject, painted: Uint8Array) => {
     const release = await encodings.enter(stay);
     try {
-      const stored = album.add(of, await toKeptPicture(painted));
-      if (stored && arrival.memoryId !== undefined) album.fileUnder(arrival.memoryId, [of.id]);
+      const stored = album.add({ id, characterId, subject }, await toKeptPicture(painted));
+      if (stored && noted.memoryId !== undefined) album.fileUnder(noted.memoryId, [id]);
     } catch (error) {
       log.error({ event: "album.keep", errorClass: errorClass(error) });
     } finally {
       release?.();
-      waiting.delete(of.id);
     }
   };
-  const kept: Promise<void> = store().finally(() => keeping.delete(kept));
-  keeping.add(kept);
-  return kept;
+
+  return {
+    /**
+     * Keeps the finished picture when the character's album is on at this
+     * moment: a switch turned off while it is encoded is for the next one. The
+     * request that painted it makes it durable (`withUser`). It never throws:
+     * one that cannot be encoded is logged by class, and only the chat has it.
+     */
+    keep(subject: PictureSubject, painted: Uint8Array): Promise<void> {
+      if (!album.keeps(characterId)) return Promise.resolve();
+      const kept: Promise<void> = store(subject, painted).finally(() => keeping.delete(kept));
+      keeping.add(kept);
+      return kept;
+    },
+    release() {
+      if (waiting.get(id) === noted) waiting.delete(id);
+    },
+  };
 }
 
 /**
- * Files pictures under a memory of their character, one still being encoded
- * as soon as it is stored; false when none of them is there or on its way.
+ * Files pictures under a memory of their character, one not stored yet as
+ * soon as it is; false when none of them is there or due.
  */
 export function filePictures(
   user: UserInstance,
@@ -94,11 +102,11 @@ export function filePictures(
   ids: readonly string[],
 ): boolean {
   let filed = user.stores.album.fileUnder(memoryId, ids);
-  const waiting = arriving(user);
+  const waiting = due(user);
   for (const id of ids) {
-    const arrival = waiting.get(id);
-    if (arrival === undefined) continue;
-    arrival.memoryId = memoryId;
+    const noted = waiting.get(id);
+    if (noted === undefined) continue;
+    noted.memoryId = memoryId;
     filed = true;
   }
   return filed;

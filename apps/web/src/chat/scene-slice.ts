@@ -57,7 +57,7 @@ export interface SceneDeps {
   imagePromptModel: () => string | null;
   /** The card and persona, loaded when a picture first starts; null when the character is gone. */
   subject: (characterId: string, personaId: string | null) => Promise<SceneSubject | null>;
-  /** A run that handed over its picture ended: the character's album may hold one more. */
+  /** A run that may have brought a picture ended: the character's album may hold one more. */
   painted: (characterId: string) => void;
   /**
    * Files a finished picture under the memory that tells its turn, where the album has it.
@@ -191,7 +191,12 @@ interface Filing extends Pick<SceneItem, "anchorId" | "replyId"> {
   last?: string;
   /** A request of its own is under way. */
   asking: boolean;
+  /** How often one was not answered. */
+  tries: number;
 }
+
+/** When a filing the server did not answer for is asked again by itself; then only with the next occasion. */
+export const FILING_RETRY_MS = [5_000, 15_000, 60_000] as const;
 
 type SceneStore = SceneSliceState & { epoch: number };
 
@@ -330,7 +335,16 @@ export function createSceneSlice(
       const { characterId } = request;
       const memoryId = host.memoryOf(item);
       const filed = memoryId;
-      filing = { picture, characterId, anchorId, replyId, over: false, filed, asking: false };
+      filing = {
+        picture,
+        characterId,
+        anchorId,
+        replyId,
+        over: false,
+        filed,
+        asking: false,
+        tries: 0,
+      };
       filings.push(filing);
       const events = await deps.streamScene(
         {
@@ -416,20 +430,21 @@ export function createSceneSlice(
       );
       release();
       if (active?.controller === controller) active = undefined;
-      if (finished) {
+      if (filing !== undefined) {
+        filing.over = true;
+        // Also when the picture broke off on its way here: the album may hold one more.
         deps.painted(item.request.characterId);
-        // After the album is asked anew: a read from before this says nothing of the picture.
-        if (ended) update(id, { ended: true });
       }
-      if (filing !== undefined) filing.over = true;
+      // After the album is asked anew: a read from before this says nothing of the picture.
+      if (ended) update(id, { ended: true });
       filePictures();
     }
   };
 
   /**
    * Files the pictures whose turn a memory tells by now, unless they are under it already. One the
-   * server did not answer for is asked again with the next picture or memory, once signed in again
-   * and once back online.
+   * server did not answer for is asked again after a while, with the next picture or memory, once
+   * signed in again and once back online.
    */
   const filePictures = () => {
     for (const own of filings) {
@@ -439,7 +454,12 @@ export function createSceneSlice(
       own.asking = true;
       void deps.file(own.characterId, own.picture, memoryId).then((answered) => {
         own.asking = false;
-        if (!answered) return;
+        if (!answered) {
+          const wait = FILING_RETRY_MS[own.tries];
+          own.tries += 1;
+          if (wait !== undefined) setTimeout(filePictures, wait);
+          return;
+        }
         own.filed = memoryId;
         if (own.last !== undefined) filings = filings.filter((other) => other !== own);
         // Its memory may have been forgotten, and written anew, meanwhile.

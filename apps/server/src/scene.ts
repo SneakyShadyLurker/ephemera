@@ -9,7 +9,7 @@ import {
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
-import { keepPicture } from "./album.ts";
+import { pictureDue } from "./album.ts";
 import {
   ART_TIMEOUT_MS,
   admittedWorkflow,
@@ -68,6 +68,7 @@ export function createSceneApi(deps: CreatorDeps) {
       const workflow = admittedWorkflow(deps.catalogFor(c), body.workflow, saved.comfyuiWorkflow);
       if (workflow === undefined) return invalidRequest(c);
       return artEventStream(c, deps.stopping, { log, event: SCENE_ERROR }, (send, signal) => {
+        const due = pictureDue(user, log, { id: picture, characterId, memoryId });
         return paint(deps, {
           event: "scene",
           model,
@@ -133,11 +134,10 @@ export function createSceneApi(deps: CreatorDeps) {
           },
           cacheKey: body.cacheKey,
           ratio: user.calibration.get(model) ?? 1,
-          keep: (png) =>
-            keepPicture(user, log, { id: picture, characterId, subject, memoryId }, png),
+          keep: (png) => due.keep(subject, png),
           send,
           signal,
-        });
+        }).finally(due.release);
       });
     },
   );

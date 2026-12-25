@@ -24,13 +24,13 @@ import {
   rollEvents,
   type SceneRequest,
 } from "@ephemera/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import type { RememberOutcome } from "../memory/queries.ts";
 import { SignedOut } from "../signin/signin.ts";
 import { tick } from "../testing.ts";
 import { photoOffer } from "./photo-offer.ts";
-import type { SceneDeps, SceneSubject } from "./scene-slice.ts";
+import { FILING_RETRY_MS, type SceneDeps, type SceneSubject } from "./scene-slice.ts";
 import {
   type ChatMessage,
   type ChatState,
@@ -3606,6 +3606,47 @@ describe("memory", () => {
     }
   });
 
+  it("asks again by itself for a filing that failed after Clear and reconnecting passed it by", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const { deps, ids, filed } = pictures();
+    const requests: ((answered: boolean) => void)[] = [];
+    const { store, calls, exchange } = memoryChat({
+      scene: {
+        ...deps,
+        file: (characterId, picture, memory) => {
+          void deps.file(characterId, picture, memory);
+          return new Promise((resolve) => requests.push(resolve));
+        },
+      },
+    });
+    await exchange(turn("a"), turn("b"));
+    await exchange(turn("c"), turn("d"));
+    await exchange(turn("e"), turn("f"));
+    await pictureFirstReply(store);
+    calls[0]?.answer(answered(E1, []));
+    await tick();
+    expect(requests).toHaveLength(1);
+    // Both occasions find the request still under way.
+    store.getState().clear();
+    store.getState().resumeScene();
+    expect(requests).toHaveLength(1);
+    for (const [index, wait] of FILING_RETRY_MS.entries()) {
+      requests.at(-1)?.(false);
+      await tick();
+      vi.advanceTimersByTime(wait - 1);
+      expect(requests).toHaveLength(index + 1);
+      vi.advanceTimersByTime(1);
+      expect(requests).toHaveLength(index + 2);
+    }
+    requests.at(-1)?.(true);
+    await tick();
+    vi.advanceTimersByTime(600_000);
+    store.getState().resumeScene();
+    expect(new Set(filed.map(String))).toEqual(new Set([String([ids[0], E1])]));
+    expect(requests).toHaveLength(FILING_RETRY_MS.length + 1);
+  });
+
   it("files a picture that was lost on its way here, though the thread never shows it", async () => {
     const { deps, ids, filed, album } = pictures();
     const { store, calls, exchange } = memoryChat({ scene: deps });
@@ -5948,11 +5989,16 @@ describe("scenes", () => {
     expect(first).toMatchObject({ picture: chat.calls[0]?.request.picture });
     expect(first).not.toHaveProperty("ended");
     expect(chat.painted).toEqual([CHARACTER_ID]);
-    // The second fails without one.
+    // The second breaks off before its picture is here: the album may have it all the same.
     chat.calls[1]?.end();
     await tick();
     expect(chat.item()?.run).toEqual({ status: "failed", code: "stream" });
-    expect(chat.painted).toHaveLength(1);
+    expect(chat.painted).toHaveLength(2);
+    // The third painted none, and says so.
+    await chat.press();
+    chat.calls[2]?.send({ type: "error", code: "comfyui" });
+    await tick();
+    expect(chat.painted).toHaveLength(2);
   });
 
   it("have an id for the album from the run that painted them, a new one each time", async () => {
@@ -5971,7 +6017,6 @@ describe("scenes", () => {
     const [lost, whole] = chat.calls.map((call) => call.request.picture);
     expect(whole).not.toBe(lost);
     expect(chat.item()).toMatchObject({ picture: whole, ended: true });
-    expect(chat.painted).toEqual([CHARACTER_ID]);
   });
 
   it("keep a portrait when the greeting under it goes, whose own pictures leave with it", async () => {

@@ -309,6 +309,8 @@ const PAINTED = await plainPng(1024, 1536);
 function setup(options: {
   comfy?: FakeComfyuiOptions;
   chunks?: string[];
+  /** Holds the image prompt's answer, and so the picture, until it settles. */
+  held?: Promise<void>;
   /** The model's replies in order, one per call; without them `chunks`, every time. */
   turns?: { chunks: string[] }[];
   registry?: Partial<InstanceRegistryOptions>;
@@ -317,6 +319,9 @@ function setup(options: {
   const upstream = fakeUpstream({
     chunks: options.chunks ?? [IMAGE_PROMPT],
     ...(options.turns === undefined ? {} : { turns: options.turns }),
+    ...(options.held === undefined
+      ? {}
+      : { pauseAfter: { index: 0, wait: async () => options.held?.then(() => true) ?? true } }),
   });
   const comfy = fakeComfyui({ images: [PAINTED], ...options.comfy });
   const fetch = (input: string | URL | Request, init?: RequestInit) =>
@@ -698,6 +703,22 @@ describe("a memory's pictures", () => {
     const ilse = other.stores.characters.create(blankCard("Ilse"));
     await eventsOf(await other.picture({ memoryId: written(other.stores, ilse) }));
     expect(memoriesOf(other.stores.album, other.characterId)).toEqual({ [other.id]: null });
+  });
+
+  it("take one that is not painted yet, and none whose run is over without it", async () => {
+    const painting = Promise.withResolvers<void>();
+    const { app, stores, characterId, id, picture } = setup({ held: painting.promise });
+    const response = await picture();
+    const episode = written(stores, characterId);
+    expect((await file(app, id, episode)).status).toBe(204);
+    painting.resolve();
+    await eventsOf(response);
+    expect(memoriesOf(stores.album, characterId)).toEqual({ [id]: episode });
+
+    const failed = setup({ comfy: { executionError: true } });
+    await eventsOf(await failed.picture());
+    const other = written(failed.stores, failed.characterId);
+    expect((await file(failed.app, failed.id, other)).status).toBe(404);
   });
 
   it("take one still on its way into the album, by either", async () => {
