@@ -5,6 +5,8 @@ import createScenarioDay from "@/assets/illustrations/create-scenario-day.webp";
 import createScenarioNight from "@/assets/illustrations/create-scenario-night.webp";
 import createSubjectDay from "@/assets/illustrations/create-subject-day.webp";
 import createSubjectNight from "@/assets/illustrations/create-subject-night.webp";
+import emptyAlbumDay from "@/assets/illustrations/empty-album-day.webp";
+import emptyAlbumNight from "@/assets/illustrations/empty-album-night.webp";
 import emptyCharactersDay from "@/assets/illustrations/empty-characters-day.webp";
 import emptyCharactersNight from "@/assets/illustrations/empty-characters-night.webp";
 import emptyChatDay from "@/assets/illustrations/empty-chat-day.webp";
@@ -63,6 +65,7 @@ const ILLUSTRATIONS = {
     day: emptyMemoryDay,
     night: emptyMemoryNight,
   },
+  "empty-album": { ratio: "4 / 3", lamp: [0.73, 0.3], day: emptyAlbumDay, night: emptyAlbumNight },
   "not-found": { ratio: "4 / 3", lamp: null, day: notFoundDay, night: notFoundNight },
   error: { ratio: "4 / 3", lamp: [0.56, 0.57], day: errorDay, night: errorNight },
   "create-subject": {

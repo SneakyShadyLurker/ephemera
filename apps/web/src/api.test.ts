@@ -168,6 +168,7 @@ describe("art stream RPC requests", () => {
     kind: "subject",
     model: "scene-model",
     characterId: "11111111-1111-4111-8111-111111111111",
+    picture: "22222222-2222-4222-8222-222222222222",
     source: "The character enters a garden",
   };
 

@@ -332,6 +332,7 @@ describe("reported provider attempt usage", () => {
     const body = {
       model: "fake-model",
       characterId,
+      picture: crypto.randomUUID(),
       kind: "subject",
       source: "Synthetic scene",
       workflow: "h3-image",

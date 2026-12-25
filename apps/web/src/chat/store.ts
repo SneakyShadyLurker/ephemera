@@ -781,6 +781,11 @@ export function hasChatContent(state: ChatState): boolean {
   );
 }
 
+/** Whether `message`, as the chat tells it, is the turn an item was painted from: its own alternate, if a reply. */
+const tells = (message: ChatMessage | undefined, { replyId }: Pick<SceneItem, "replyId">) =>
+  message !== undefined &&
+  (replyId === null || (message.role === "assistant" && shownReply(message).id === replyId));
+
 /**
  * Whether the owner wrote, edited or deleted since `before`, by the fields
  * `hasChatContent` counts. A pending Undo or an edit that closes on its own
@@ -905,6 +910,15 @@ export function createChatStore(
           ),
         };
       },
+      memoryOf: (item) => {
+        const { messages, memory } = get();
+        const at = messages.findIndex((message) => message.id === item.anchorId);
+        if (!tells(messages[at], item)) return undefined;
+        const span = memory.held.find(({ from, to }) => at >= from && at < to);
+        if (span !== undefined) return span.id;
+        const folded = memory.foldedLatest;
+        return folded !== null && at >= folded.from && at < memory.horizon ? folded.id : undefined;
+      },
       generating: () => get().generating,
       signedIn: () => deps.signedIn?.() ?? true,
       register: (controller) => {
@@ -929,6 +943,12 @@ export function createChatStore(
       trackUsage: (purpose, model, generation, id) =>
         get().trackUsage(purpose, model, generation, id),
       castSettled: cast.settled,
+      paintedPictures: (from, to) => {
+        const { messages } = get();
+        const told = new Map(messages.slice(from, to).map((message) => [message.id, message]));
+        return scene.paintedIn((item) => tells(told.get(item.anchorId ?? ""), item));
+      },
+      picturesFiled: scene.remembered,
     });
 
     /** The message at `index` is read-only (folded, or being remembered). */
@@ -1420,9 +1440,10 @@ export function createChatStore(
 
       /** One operation: advance the epoch, abort everything in flight, empty the chat and the inspector. */
       clear: () => {
+        // First, while the turns and the memories that tell them are there.
+        scene.close();
         generations.clear();
         usageSequence = 0;
-        scene.drop(() => true);
         cast.reset();
         for (const controller of inFlight) controller.abort();
         inFlight.clear();

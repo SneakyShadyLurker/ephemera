@@ -404,6 +404,7 @@ export async function hitBytes(hit: string, key: Buffer = DATA_KEY): Promise<Buf
 export const FRAGMENT_OFFSETS = {
   jpeg: [3_584, 5_120, 6_656, 8_192],
   png: [2_048, 16_384, 40_960, 65_536],
+  webp: [2_048, 8_192, 16_384],
 } as const;
 const FRAGMENT_BYTES = 32;
 

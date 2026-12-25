@@ -119,7 +119,19 @@ replay carries it.
    carries the character, persona, model, effort, the span as turns
    in their shown text (reasoning left out, macros already filled), this
    chat's folded episode ids in order (`episodes`), the ids of the
-   memories it holds (`held`) and an attempt id. The episode and chapter
+   memories it holds (`held`), the album ids of the pictures painted in the
+   span on the alternates it tells (`pictures`, at most 200) and an attempt id. The
+   pictures are filed under the episode in the flush that writes it, those a
+   repeat names in the flush of the repeat, and one still being painted or
+   encoded once it is stored. One finished during or after the call, or past
+   the 200, is filed by a request of its own
+   (`PUT /api/album/pictures/:id/memory`) while its turn is held or in the
+   newest fold; otherwise it stays under its day. The tab asks again after 5,
+   15 and 60 seconds and with each later occasion until the server answered,
+   for a picture lost on its way to it as well, which the album may have. Past
+   Clear it keeps only the two ids of what is unanswered. A picture asked for
+   when a memory already tells its turn names that memory in its scene request
+   (`memoryId`). The episode and chapter
    calls share the model target and effort selected by `effortFor` (see
    [Generation flow](GENERATION.md)). Every reader of a chat's episode ids (this route, its
    replay and prompt assembly) reconciles them with the book by one core

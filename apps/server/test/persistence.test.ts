@@ -109,6 +109,7 @@ describe("database", () => {
       .all();
     expect(tables).toEqual([
       { name: "__drizzle_migrations" },
+      { name: "albums" },
       { name: "cast_sheets" },
       { name: "character_lorebooks" },
       { name: "characters" },
@@ -119,6 +120,7 @@ describe("database", () => {
       { name: "memory_notebooks" },
       { name: "persona_bindings" },
       { name: "personas" },
+      { name: "pictures" },
       { name: "portraits" },
       { name: "prompt_presets" },
       { name: "sampler_presets" },

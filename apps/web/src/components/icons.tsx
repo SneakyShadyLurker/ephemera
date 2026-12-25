@@ -99,6 +99,16 @@ export const SceneIcon = icon(
   </>,
 );
 
+/** A bound album, its spine at the left, with a print mounted on the cover. */
+export const AlbumIcon = icon(
+  "Album",
+  <>
+    <rect x="3.5" y="3.5" width="17" height="17" rx="2.5" />
+    <path d="M7.5 3.5v17" />
+    <rect x="11" y="7.25" width="6" height="9.5" rx="1" />
+  </>,
+);
+
 /** Ordered prompt blocks, the second indented to show order. */
 export const PresetsIcon = icon(
   "Presets",

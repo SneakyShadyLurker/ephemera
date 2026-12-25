@@ -88,12 +88,15 @@ async function setup(options: Setup = {}) {
   });
   const stored = await toPortrait(fakePng(200, 300));
   if (options.portrait ?? true) stores.characters.setPortrait(characterId, stored);
+  // What the album keeps of a scene is album.test.ts's subject.
+  stores.album.setEnabled(characterId, { enabled: false });
   return { app, lines, upstream, comfy, stores, instances, characterId, stored };
 }
 
 const request = (characterId: string, extra: Record<string, unknown> = {}) => ({
   model: "fake-model",
   characterId,
+  picture: crypto.randomUUID(),
   kind: "subject",
   source: SOURCE,
   workflow: "h3-sample",
@@ -599,7 +602,10 @@ describe("POST /api/scene", () => {
         comfy: { mode: "private" },
       });
       const all = await sceneEvents(
-        await app.request("/api/scene", postJson(request(characterId, { focus: "person" }))),
+        await app.request(
+          "/api/scene",
+          postJson(request(characterId, { focus: "person", person: "Nell" })),
+        ),
       );
       expect(all.at(-1)).toEqual({ type: "done" });
       expect(all.filter((event) => event.type === "image")).toHaveLength(1);

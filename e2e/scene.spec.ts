@@ -155,12 +155,17 @@ test("on a phone a picture takes one row until it is there, then fits the visibl
   // One row, with the words still in view above it.
   expect((await sceneItems(page).boundingBox())?.height).toBeLessThan(80);
   await expect(row).toBeInViewport();
-  await page.getByRole("button", { name: "Stop the picture", exact: true }).click();
+  // A click on what still moves first scrolls it into view, which the story takes for reading back.
+  const stop = page.getByRole("button", { name: "Stop the picture", exact: true });
+  await restingBox(stop);
+  await stop.click();
   await expect(sceneItems(page)).toHaveAttribute("data-status", "stopped");
   expect((await sceneItems(page).boundingBox())?.height).toBeLessThan(80);
 
   await scope.configure({ mode: "plain" });
-  await page.getByRole("button", { name: "Paint it again", exact: true }).click();
+  const again = page.getByRole("button", { name: "Paint it again", exact: true });
+  await restingBox(again);
+  await again.click();
   await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
   await expect(sceneItems(page)).toHaveCount(1);
   // Whole, its caption included, inside the visible story.
@@ -874,7 +879,7 @@ test("the pictures of a chat are one album, stepped through by buttons and arrow
   await comfy({ mode: "plain" });
   const name = await sceneChat(page, request, `At the mill ${mark(keptBase(), "steer")}`);
   const more = page.getByRole("button", { name: "More", exact: true });
-  const pictures = page.getByRole("menuitem", { name: /^Pictures/ });
+  const pictures = page.getByRole("menuitem", { name: /^Pictures in this chat/ });
   const menu = page.getByRole("menu", { name: "Chat actions" });
   await more.click();
   // Open before its lack of pictures says anything, and before Escape has something to close.
@@ -917,7 +922,7 @@ test("the pictures of a chat are one album, stepped through by buttons and arrow
   await expect(larger.first()).toBeFocused();
 
   await more.click();
-  await expect(pictures).toHaveText("Pictures2");
+  await expect(pictures).toHaveText("Pictures in this chat2");
   await pictures.click();
   await expect(viewer).toContainText("2 / 2");
   await viewer.getByRole("button", { name: "Close the pictures" }).click();

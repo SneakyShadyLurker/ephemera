@@ -5,7 +5,7 @@ vi.mock("./session.ts", () => ({ chatStore: {}, useChat: () => undefined }));
 import type { SceneItem } from "./scene-slice.ts";
 import type { ChatMessage } from "./store.ts";
 
-const { albumOf } = await import("./SceneAlbum.tsx");
+const { picturesOf } = await import("./ScenePictures.tsx");
 
 const messages = ["a", "b", "c"].map((id) => ({ id })) as ChatMessage[];
 const picture = (id: string, anchorId: string | null, finished = true) =>
@@ -21,10 +21,10 @@ describe("the chat's album", () => {
       picture("b-trying", "b", false),
       picture("a-2", "a"),
     ];
-    expect(albumOf({ scenes, messages })).toEqual(["a-1", "a-2", "c-1", "c-2", "face"]);
+    expect(picturesOf({ scenes, messages })).toEqual(["a-1", "a-2", "c-1", "c-2", "face"]);
   });
 
   it("is empty until a picture is finished", () => {
-    expect(albumOf({ scenes: [picture("a-1", "a", false)], messages })).toEqual([]);
+    expect(picturesOf({ scenes: [picture("a-1", "a", false)], messages })).toEqual([]);
   });
 });

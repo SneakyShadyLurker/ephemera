@@ -12,6 +12,7 @@ export const AREAS = [
   "lorebook",
   "events",
   "memory",
+  "album",
   "personas",
   "presets",
   "settings",
@@ -30,6 +31,7 @@ export type Area = (typeof AREAS)[number];
  * planner, so a new spec is placed when it is written.
  */
 export const SPEC_AREAS: Record<string, readonly Area[]> = {
+  "album.spec.ts": ["album"],
   "art-transport.spec.ts": ["creator", "chat"],
   "autosave.spec.ts": ["characters", "personas", "presets", "lorebook"],
   "cast-retention.spec.ts": ["chat", "characters"],
@@ -61,7 +63,7 @@ export const SPEC_AREAS: Record<string, readonly Area[]> = {
   "rework-retention.spec.ts": ["rework"],
   "rework.spec.ts": ["rework"],
   "sampler-choice.spec.ts": ["presets"],
-  "scene-retention.spec.ts": ["chat", "creator"],
+  "scene-retention.spec.ts": ["chat", "creator", "album"],
   "scene.spec.ts": ["chat", "creator"],
   "settings.spec.ts": ["settings", "presets"],
   "sheet-art-retention.spec.ts": ["characters", "creator"],
@@ -145,6 +147,9 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     // A character's memory: its screen, the sheet's section, its queries.
     ["apps/web/src/memory/", ["memory"]],
     ["apps/web/src/routes/characters.$id_.memory", ["memory"]],
+    // A character's album: its screen and viewer, the sheet's section, its queries.
+    ["apps/web/src/album/", ["album"]],
+    ["apps/web/src/routes/characters.$id_.album", ["album"]],
     ["apps/web/src/personas/", ["personas"]],
     ["apps/web/src/presets/", ["presets"]],
     ["apps/web/src/settings/", ["settings"]],
@@ -182,6 +187,9 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     ["apps/server/src/persistence/events.ts", ["events"]],
     ["apps/server/src/memory.ts", ["memory"]],
     ["apps/server/src/persistence/memories.ts", ["memory"]],
+    // The kept pictures; the scene run that keeps them is the creator's (scene.ts).
+    ["apps/server/src/album.ts", ["album"]],
+    ["apps/server/src/persistence/album.ts", ["album"]],
     ["apps/server/src/personas.ts", ["personas"]],
     ["apps/server/src/presets.ts", ["presets"]],
     ["apps/server/src/settings.ts", ["settings", "chat"]],
@@ -194,6 +202,7 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     ["packages/core/src/events/", ["events", "chat"]],
     // The memory call's prompts and schemas, recall and the memory blocks' placement.
     ["packages/core/src/memory/", ["memory", "chat"]],
+    ["packages/core/src/album/", ["album", "chat"]],
     // The cast register, the keeper's and the sheet's prompts and schemas.
     ["packages/core/src/cast/", ["chat", "characters"]],
     ["packages/core/src/prompt/", ["chat"]],

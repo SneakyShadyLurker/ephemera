@@ -19,6 +19,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { countOf } from "@/lib/text";
+import { albumQuery } from "../album/queries.ts";
 import { isNotFound } from "../api.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { useStoryPersona } from "../chat/character.ts";
@@ -720,6 +721,9 @@ function ForgetEverything({
     void refreshMemory(queryClient, id);
   };
   const on = memoryIsOn(memory.state);
+  // The album is told from memories but is no part of them: said only where there is one.
+  const album = useQuery(albumQuery(id));
+  const pictures = album.data?.pictures.length ?? 0;
   return (
     <>
       <Menu>
@@ -738,7 +742,7 @@ function ForgetEverything({
         title={`Forget everything ${name} remembers?`}
         description={`The notebook and ${countOf(count, "memory", "memories")} are deleted for good, and the open chat shows all its turns again. Memory stays ${
           on ? "on" : "off"
-        } for ${name}.`}
+        } for ${name}.${pictures === 0 ? "" : ` ${countOf(pictures, "picture")} in the album ${pictures === 1 ? "stays" : "stay"}.`}`}
         confirm="Forget everything"
         cancel="Keep them"
         onConfirm={() => void forget()}

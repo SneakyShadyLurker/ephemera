@@ -1,7 +1,9 @@
 import type { APIRequestContext, Page } from "@playwright/test";
-import { clearChat, lastReply, turns } from "./support/chat.ts";
+import { drawnWidth, prints, storedAlbum, viewer } from "./support/album.ts";
+import { chatMenuButton, clearChat, lastReply, turns } from "./support/chat.ts";
 import { ART_TIMEOUT, type ComfyScope } from "./support/creator.ts";
 import { mark } from "./support/creator-fixtures.ts";
+import { readSettings } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { matrixRow, type RowLabel, serverHopsHolding } from "./support/retention.ts";
 import { FRAGMENT_OFFSETS, imageFragments } from "./support/scan.ts";
@@ -19,14 +21,16 @@ import { letPass } from "./support/waits.ts";
 /*
  * Retention matrix, Picture this scene (docs/ARCHITECTURE.md § Retention
  * matrix): the scene source the tab wrote from the card and the chat's
- * turns, the image prompt and the one picture are chat content. A row chats
+ * turns and the image prompt are chat content; a finished picture is kept in
+ * the character's album, its pixels alone. A row chats
  * with a saved character from a non-canary `kept-` base, saying a line that
  * holds `zqcanary7w-<label>-<id>-steer`, which outranks the card's mark, so
  * the image prompt holds `-prompt` and the picture `-img0`
  * (e2e/support/scene.ts). A row proves each existed as far as its path
  * reaches (at the mock upstream's scene call, at the mock ComfyUI, in the
  * scene stream the tab read), then runs the browser cells; ComfyUI must hold
- * nothing of the run afterwards.
+ * nothing of the run afterwards, and the album no picture that was stopped,
+ * failed or cleared before it was finished.
  */
 
 /** The time a row may take: a chat, a picture and, for `scene`, fragment scans of every hop. */
@@ -53,6 +57,12 @@ async function pictureFromChat(
     })
     .toBe(1);
   return { base, name };
+}
+
+/** The album of the chat's character, as the server keeps it. */
+async function chatAlbum(request: APIRequestContext) {
+  const { characterId } = await readSettings(request);
+  return (await storedAlbum(request, characterId ?? "")).pictures;
 }
 
 /** Selects the newest reply's words, as a drag over them does. */
@@ -89,6 +99,27 @@ matrixRow(
     const picture = await imageFragments(scene.image(), FRAGMENT_OFFSETS.png);
     expect(await serverHopsHolding(picture)).toEqual([]);
     fragments.push(...picture);
+
+    // The album has it re-encoded: in the data directory alone, and only once decrypted.
+    await expect.poll(async () => (await chatAlbum(request)).length).toBe(1);
+    const [kept] = await chatAlbum(request);
+    const image = await request.get(`/api/album/pictures/${kept?.id}/image?size=full`);
+    expect(image.headers()["cache-control"]).toBe("no-store, no-transform");
+    const stored = await imageFragments(await image.body(), FRAGMENT_OFFSETS.webp);
+    expect(await serverHopsHolding(stored)).toEqual(["S-data"]);
+
+    // Looked at page and viewer, both sizes drawn, it leaves nothing on the browser's disk.
+    await chatMenuButton(page).click();
+    await page.getByRole("menuitem", { name: /^Album/ }).click();
+    await prints(page).click();
+    await expect
+      .poll(() => drawnWidth(viewer(page).locator("[data-portrait-travel] img").last()))
+      .toBe(1024);
+    fragments.push(...stored);
+    await page.keyboard.press("Escape");
+    await expect(viewer(page)).toHaveCount(0);
+    await page.getByRole("link", { name: "Back to chat", exact: true }).click();
+    await expect(scenePicture(page, name)).toBeVisible();
   },
   SCENE,
 );
@@ -107,6 +138,7 @@ matrixRow(
     await expect(sceneItems(page).locator("canvas")).toHaveCount(0);
     await scope.expectClean();
     expect((await scope.state()).released).toBe(1);
+    expect(await chatAlbum(request)).toEqual([]);
   },
   SCENE,
 );
@@ -141,6 +173,7 @@ matrixRow(
     // Stop aborted the scene request: ComfyUI interrupted the run and holds nothing of it.
     await scope.expectClean();
     expect((await scope.state()).interrupted).toBe(1);
+    expect(await chatAlbum(request)).toEqual([]);
   },
   SCENE,
 );
@@ -151,6 +184,8 @@ matrixRow(
     const scope = await comfy({ mode: "plain", stall: true });
     const { base } = await pictureFromChat(page, request, scope, "sceneclear");
     await expectPainting(scope, base);
+    // Clear closes the character: its album is asked for by id afterwards.
+    const { characterId } = await readSettings(request);
     await clearChat(page);
     await expect(turns(page)).toHaveCount(0);
     await expect(sceneItems(page)).toHaveCount(0);
@@ -159,6 +194,7 @@ matrixRow(
     // A late event of the aborted stream must not bring the item back.
     await letPass(500);
     await expect(sceneItems(page)).toHaveCount(0);
+    expect((await storedAlbum(request, characterId ?? "")).pictures).toEqual([]);
   },
   SCENE,
 );

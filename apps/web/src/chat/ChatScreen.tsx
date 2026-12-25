@@ -22,6 +22,7 @@ import {
   useUi,
 } from "@/app/ui.ts";
 import {
+  AlbumIcon,
   ClearIcon,
   EventsIcon,
   InspectIcon,
@@ -31,9 +32,17 @@ import {
   SessionIcon,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuLinkItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { ChatAlbumLink, useKeptCount } from "../album/AlbumLink.tsx";
 import { api, useModelInfo } from "../api.ts";
 import { OpenEpisodeContext, useEpisodeEditor } from "../memory/EpisodeEditor.tsx";
 import { applyAtmosphere, useAtmosphere } from "../portraits/atmosphere.ts";
@@ -51,7 +60,7 @@ import { METER_ID, MeterFigures, useMeterFigures, Waterline } from "./Meter.tsx"
 import { ModelNotice } from "./ModelNotice.tsx";
 import { loadInspector, openInspector } from "./open-inspector.ts";
 import { HeaderPortrait } from "./Presence.tsx";
-import { Album, useAlbumCount } from "./SceneAlbum.tsx";
+import { PicturesViewer, usePictureCount } from "./ScenePictures.tsx";
 import { SESSION_SHEET, SessionPanel } from "./SessionPanel.tsx";
 import { chatStore, useChat } from "./session.ts";
 import { useChatShortcuts } from "./shortcuts.ts";
@@ -241,8 +250,8 @@ function ChatHeader({
 
 /**
  * What a chat needs now and then waits here, so the header keeps the story's
- * name and the actions of play: the prompt, the pictures once there are any,
- * and Clear, and on phones Events.
+ * name and the actions of play: the prompt, the chat's pictures and the
+ * character's album once there are any, and Clear, and on phones Events.
  * In narrow character chats only Cast keeps its word so every action fits.
  */
 function ChatMenu({
@@ -262,8 +271,9 @@ function ChatMenu({
   const phone = useFormFactor() === "phone";
   const figures = useMeterFigures();
   const clear = useClearChatDialog({ composer, returnTo: trigger });
-  const pictures = useAlbumCount();
-  const [album, setAlbum] = useState(false);
+  const pictures = usePictureCount();
+  const kept = useKeptCount();
+  const [viewing, setViewing] = useState(false);
   return (
     <>
       <Menu>
@@ -312,11 +322,18 @@ function ChatMenu({
             )}
           </MenuItem>
           {pictures > 0 && (
-            <MenuItem aria-haspopup="dialog" onClick={() => setAlbum(true)}>
+            <MenuItem aria-haspopup="dialog" onClick={() => setViewing(true)}>
               <SceneIcon size={16} />
-              <span className="flex-1">Pictures</span>
+              <span className="flex-1">Pictures in this chat</span>
               <span className="text-meta text-reed tabular-nums">{pictures}</span>
             </MenuItem>
+          )}
+          {kept > 0 && (
+            <MenuLinkItem closeOnClick render={<ChatAlbumLink />}>
+              <AlbumIcon size={16} />
+              <span className="flex-1">Album</span>
+              <span className="text-meta text-reed tabular-nums">{kept}</span>
+            </MenuLinkItem>
           )}
           <MenuSeparator />
           <MenuItem danger disabled={empty} onClick={clear.request}>
@@ -326,7 +343,7 @@ function ChatMenu({
         </MenuContent>
       </Menu>
       {clear.dialog}
-      <Album open={album} onClose={() => setAlbum(false)} returnTo={trigger} />
+      <PicturesViewer open={viewing} onClose={() => setViewing(false)} returnTo={trigger} />
     </>
   );
 }

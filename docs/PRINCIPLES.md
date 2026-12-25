@@ -9,7 +9,7 @@ Earlier principles take precedence. For specific behaviour, see
 Ephemera keeps no chat transcript. The [data table](PRODUCT.md#what-persists-and-what-vanishes)
 defines what belongs to the encrypted library and what stays in memory.
 Apply the same protection to raw and displayed text, expanded prompts,
-reasoning, scene pictures, source prompts, macro variables, timed effects,
+reasoning, source and image prompts, macro variables, timed effects,
 event history and the live cast register. This includes cast snapshots,
 corrections, removals, continuity cues, developments, evidence quotes and
 keeper inputs and answers. The saved Author’s Note belongs to its preset.
@@ -36,7 +36,17 @@ counts can persist with the character, including phrases from chat. A
 memory's id is a one-way digest of the attempt that wrote it. Keep
 source turns, IDs, spans, folds, chat identity and recall selections
 transient. Memory follows the character across personas. Duplicates have
-independent memory. The archivist may read a cast snapshot no later than its
+independent memory.
+
+**The album is on by default.** A finished picture of a chat (a scene, a
+passage, a photo or someone of the cast) is kept with the character.
+Disclose this where pictures are kept and in Settings. Owners can switch it
+off, caption, download or delete. Finished means painted whole and sent to
+the tab. One stopped, failed or abandoned before that is not kept. Only its
+pixels, re-encoded without metadata, its kind, time and size, the name of
+the person a portrait shows, the owner’s caption and the memory it belongs
+to can persist. The image prompt, the source, the passage, the turns, the
+chat and the message it follows stay transient. The archivist may read a cast snapshot no later than its
 span end, excluding scene IDs and volatile state. Only validated memory
 fields from the response can cross into storage.
 
@@ -60,12 +70,14 @@ guarantee.
   commit the returned state for its still-current session epoch.
 - No chat content in localStorage, sessionStorage, IndexedDB, cookies, Cache
   Storage, URLs, query strings or history state. No service worker.
-- A scene picture is PNG bytes in the chat store, drawn onto a canvas from
-  a bitmap decoded in memory, never a URL or a Blob, and outside the
+- In the chat, a scene picture is PNG bytes in the chat store, drawn onto a
+  canvas from a bitmap decoded in memory, never a URL or a Blob, and outside the
   messages, so no generation, preview, inspector or memory call carries it.
   Clear, refresh and `pagehide` drop it, and so does deleting the message
   it follows. Pictures of a deleted alternate wait in its Undo record, in
-  the same memory and under the same rules.
+  the same memory and under the same rules. The album's copy is library data
+  and outlives all of these. The page loads it from the server, which answers
+  `no-store`, so the browser's disk holds none.
 - Per-chat metadata, the `{{pick}}` seed and the cache affinity id, lives
   in the same memory and is renewed on Clear. The affinity id leaves the
   tab only with a generation request; previews, logs and storage never
@@ -121,8 +133,8 @@ guarantee.
   its response at once: nothing stays queued for a connection that
   stopped reading.
 - The persistence layer accepts only character, persona, preset, lorebook,
-  event, memory, cast sheet, workflow and settings schemas, so chat objects
-  have no path to the writable data mount. An event is its definition; which event
+  event, memory, album, cast sheet, workflow and settings schemas, so chat
+  objects have no path to the writable data mount. An event is its definition; which event
   fired where never reaches it. A saved memory holds validated memory fields,
   owner edits and bookkeeping such as the number of turns covered; the span it
   was written from never reaches it. A cast sheet is character
@@ -133,8 +145,8 @@ guarantee.
   with `{{prompt}}` where the prompt goes; the text the file had there never
   reaches it.
 - Each user's in-memory database reaches disk only as an encrypted snapshot.
-  Full portraits and available medium renditions use separate encrypted files.
-  Thumbnails stay in the snapshot. No plaintext database, image, temporary
+  Full portraits, available medium renditions and both sizes of an album
+  picture use separate encrypted files. Portrait thumbnails stay in the snapshot. No plaintext database, image, temporary
   file, journal or WAL reaches disk.
 - Logs carry operational fields only: route, status, duration, model id.
   They never carry a username.
@@ -277,7 +289,7 @@ real services with the [deployment checks](ARCHITECTURE.md#deployment-checks).
   user and sends only for users its `EPHEMERA_USERS` allows, so the
   `Remote-User` the integration key carries is a verified identity.
 - Each user's characters, personas, presets, lorebooks, events, memories,
-  portraits and settings live in a separate instance and folder, encrypted at rest under a key
+  albums, portraits and settings live in a separate instance and folder, encrypted at rest under a key
   derived for that user. No route, cache or server memory lets one user read, list, change or infer
   another's data.
 - A tab is bound to the user it loaded as. A request bound to a user other

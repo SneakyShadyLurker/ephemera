@@ -24,11 +24,15 @@ type Checked = Omit<Portrait, "png" | "medium" | "thumb"> & {
   thumb: Uint8Array;
 };
 
-/** The file ids the database's portrait rows name: every PNG and every medium WebP. */
+/**
+ * The file ids the database names: every portrait's PNG and medium WebP and
+ * both WebPs of every album picture. The one owner of what a file in the
+ * folder is kept for: any other is an orphan.
+ */
 export function referencedFiles(client: Database): Set<string> {
   const rows = client
     .query<{ file: string; medium_file: string | null }, []>(
-      "SELECT file, medium_file FROM portraits",
+      "SELECT file, medium_file FROM portraits UNION ALL SELECT file, preview_file FROM pictures",
     )
     .all();
   const ids = new Set<string>();

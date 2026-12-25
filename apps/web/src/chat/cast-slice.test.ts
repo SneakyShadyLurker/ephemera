@@ -179,6 +179,8 @@ function castChat(
       workflow: () => "w",
       imagePromptModel: () => null,
       subject: async () => ({ card: blankCard("Ava"), persona: "Rowan" }),
+      painted: () => {},
+      file: async () => true,
     },
   });
   const state = () => store.getState();

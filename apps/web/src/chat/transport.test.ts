@@ -194,6 +194,7 @@ describe("streamReply", () => {
       {
         model: "m",
         characterId: crypto.randomUUID(),
+        picture: crypto.randomUUID(),
         kind: "subject",
         source: "Synthetic",
         workflow: "h3-image",

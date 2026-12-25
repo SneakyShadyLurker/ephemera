@@ -62,6 +62,10 @@ interface MemoryHost {
   ) => UsageHandle;
   /** Resolves once the cast keeper has read what it was asked to; nothing while it is idle. */
   castSettled: () => Promise<void> | undefined;
+  /** The album pictures of the turns from `from` to before `to`, by their ids there. */
+  paintedPictures: (from: number, to: number) => string[];
+  /** A memory took `pictures` with it; the others of its turns are filed under it now. */
+  picturesFiled: (memoryId: string, pictures: readonly string[]) => void;
 }
 
 type MemoryActions = Pick<
@@ -379,6 +383,7 @@ export function createMemorySlice(
       },
     });
     const castContext = memoryContextAt(get(), boundary);
+    const pictures = host.paintedPictures(from, boundary);
     const request: RememberRequest = {
       characterId,
       ...(personaId === null ? {} : { personaId }),
@@ -388,6 +393,7 @@ export function createMemorySlice(
       ...(castContext === undefined ? {} : { castContext }),
       episodes: memory.recap,
       held: memory.held.map((span) => span.id),
+      ...(pictures.length === 0 ? {} : { pictures }),
       attempt,
     };
     let outcome: RememberOutcome;
@@ -450,6 +456,7 @@ export function createMemorySlice(
         pending: null,
       },
     }));
+    host.picturesFiled(episode.id, pictures);
     get().schedulePreview();
     memoryDeps.changed?.(characterId, notebook, episode);
     return { status: "written", episodeId: episode.id };
