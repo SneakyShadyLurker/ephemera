@@ -32,7 +32,8 @@ state. Only these actions commit results to the library.
 
 **Memory is on by default.** Disclose this where offered and in Settings.
 Owners can disable, edit or erase it. Validated fields, owner edits and
-counts can persist with the character, including phrases from chat. Keep
+counts can persist with the character, including phrases from chat. A
+memory's id is a one-way digest of the attempt that wrote it. Keep
 source turns, IDs, spans, folds, chat identity and recall selections
 transient. Memory follows the character across personas. Duplicates have
 independent memory. The archivist may read a cast snapshot no later than its

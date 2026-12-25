@@ -6,6 +6,7 @@ import {
   defaultPromptPreset,
   effectiveWindow,
   type MemoryState,
+  memoryStateOf,
   replyReserve,
   type Settings,
   type StoredEpisode,
@@ -22,8 +23,8 @@ import { characterQuery } from "../characters/queries.ts";
 import { decodePng } from "../creator/art.ts";
 import { artStatusQuery } from "../creator/queries.ts";
 import {
-  deleteEpisode,
   dropEpisode,
+  forgetEpisode,
   memoryOnIn,
   memoryQuery,
   publishMemoryState,
@@ -306,12 +307,23 @@ export const chatStore = createChatStore(
           reasoning: settings.memoryReasoning,
         };
       },
+      state: (characterId) => {
+        const memory = queryClient.getQueryData(memoryQuery(characterId).queryKey);
+        return memory === undefined ? undefined : memoryStateOf(memory.state);
+      },
       remember,
-      forget: async (id) => {
-        const forgot = await deleteEpisode(id);
+      forget: async (id, undo) => {
+        // The memory's character, whoever the chat is with once the server answers.
         const { characterId } = currentSettings();
-        if (forgot && characterId !== null) void dropEpisode(queryClient, characterId, id);
-        return forgot;
+        // The turns are still the chat's: what it found out is not forgotten with them.
+        if (characterId !== null && undo !== undefined)
+          chatStore.getState().expectCastUndo(characterId, id, undo.before.notebook.cast);
+        const forgotten = await forgetEpisode(id, undo);
+        // Gone already, by a Forget whose answer was lost: how that left the notebook only a
+        // reload says, which brings both at once.
+        if (forgotten !== null && forgotten.state !== null && characterId !== null)
+          void dropEpisode(queryClient, characterId, id, forgotten.state);
+        return forgotten;
       },
       changed: memoryChanged,
     },
@@ -441,7 +453,7 @@ function followMemory(): () => void {
     // None of them left (Forget everything, in another tab): the whole chat unfolds, not only
     // the latest memory's turns.
     if (carried.size > 0 && carried.isDisjointFrom(stored)) {
-      chatStore.getState().memoryReset();
+      chatStore.getState().memoriesGone();
       return;
     }
     for (const id of carried) if (!stored.has(id)) chatStore.getState().episodeGone(id);

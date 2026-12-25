@@ -10,6 +10,7 @@ import {
   fillUserPlaceholder,
   memoryStoryText,
   NEW_SCENE,
+  STANDING_HEADING,
 } from "../memory/prompt.ts";
 import { estimateTokens } from "../tokens.ts";
 import { type AssemblyInput, assemblePrompt, flatten } from "./assemble.ts";
@@ -82,10 +83,10 @@ describe("memory in assembly", () => {
     expect(story?.content).toBe(
       [
         "The story so far",
+        "Earlier in this chat\nScene 1. Summary 1.\n\nScene 2. Summary 2.",
         "Where things stand\nThey hide in the hold, Aria keeps watch.",
         "Relationships\n- Mara Voss and Aria: partners since the vault, wary of each other.",
         "What holds true\n- The {{char}} key opens the vault.",
-        "Earlier in this chat\nScene 1. Summary 1.\n\nScene 2. Summary 2.",
       ].join("\n\n"),
     );
     expect(messages[at + 1]?.source.kind).toBe("history");
@@ -98,6 +99,107 @@ describe("memory in assembly", () => {
       episodes: 2,
     });
     for (const message of messages) expect(promptSourceSchema.parse(message.source)).toBeTruthy();
+  });
+
+  it("stands the notebook right after the held turns it was written from, on its own", () => {
+    const assembly = assemblePrompt(input(memory({ heldTurns: 2, candidates: [] })));
+    const messages = flatten(assembly);
+    const story = messages.find(
+      (message) => message.source.kind === "memory" && message.source.part === "story",
+    );
+    expect(story?.content).toBe(
+      "The story so far\n\nEarlier in this chat\nScene 1. Summary 1.\n\nScene 2. Summary 2.",
+    );
+    expect(story?.source).toMatchObject({ notebook: false, episodes: 2 });
+    const at = messages.findIndex(
+      (message) => message.source.kind === "memory" && message.source.part === "notebook",
+    );
+    // A user message, so a proxy cannot hoist it out of its place.
+    expect(messages[at]).toMatchObject({
+      role: "user",
+      source: { kind: "memory", part: "notebook", depth: 4 },
+      content: [
+        STANDING_HEADING,
+        "Where things stand\nThey hide in the hold, Aria keeps watch.",
+        "Relationships\n- Mara Voss and Aria: partners since the vault, wary of each other.",
+        "What holds true\n- The {{char}} key opens the vault.",
+      ].join("\n\n"),
+    });
+    const turnsBefore = messages.slice(0, at).filter(({ source }) => source.kind === "history");
+    expect(turnsBefore).toHaveLength(2);
+    for (const message of messages) expect(promptSourceSchema.parse(message.source)).toBeTruthy();
+  });
+
+  it("keeps the notebook apart from what is recalled at the same depth, ahead of it", () => {
+    const preset = plainPromptPreset();
+    // An imported block at its depth and role that would go first by its order.
+    const early = {
+      kind: "custom" as const,
+      id: "early",
+      name: "Early",
+      role: "user" as const,
+      content: "Early block.",
+      enabled: true,
+      depth: 4,
+      order: 1,
+    };
+    const messages = flatten(
+      assemblePrompt({
+        ...input(memory({ heldTurns: 2 })),
+        preset: { ...preset, blocks: [...preset.blocks, early] },
+      }),
+    );
+    const parts = messages.flatMap(({ source }) => (source.kind === "memory" ? [source.part] : []));
+    expect(parts).toEqual(["story", "notebook", "recalled"]);
+    const at = messages.findIndex(({ content }) => content.startsWith(STANDING_HEADING));
+    expect(messages[at]?.content).not.toContain("Early block.");
+    expect(messages[at + 1]?.content).toBe("Early block.");
+  });
+
+  it("changes nothing ahead of the last notebook when a new memory lands", () => {
+    const wire = (overrides: Partial<NonNullable<AssemblyInput["memory"]>>) =>
+      flatten(assemblePrompt(input(memory({ before: [episode(0)], recap: [], ...overrides })))).map(
+        ({ role, content }) => ({ role, content }),
+      );
+    const first = wire({ heldTurns: 2, fresh: true, candidates: [] });
+    const next = wire({
+      heldTurns: 4,
+      fresh: true,
+      candidates: [],
+      notebook: { ...notebook, situation: "They are through the vault door." },
+    });
+    const stood = first.findIndex(({ content }) => content.startsWith(STANDING_HEADING));
+    expect(stood).toBeGreaterThan(2);
+    expect(next.slice(0, stood)).toEqual(first.slice(0, stood));
+    // While the chat's own beginning is in the history, it is still told as a new scene.
+    expect(first.some(({ content }) => content.includes(NEW_SCENE))).toBe(true);
+  });
+
+  it("tells the notebook in the story block when the preset sends no history", () => {
+    const preset = plainPromptPreset();
+    const messages = flatten(
+      assemblePrompt({
+        ...input(memory({ heldTurns: 2 })),
+        preset: {
+          ...preset,
+          blocks: preset.blocks.filter((block) => block.kind !== "chatHistory"),
+        },
+      }),
+    );
+    const parts = messages.flatMap(({ source }) => (source.kind === "memory" ? [source.part] : []));
+    expect(parts).toEqual(["story", "recalled"]);
+    expect(messages.some(({ content }) => content.includes("Where things stand"))).toBe(true);
+  });
+
+  it("leaves recall its reserve beside a story that would fill the whole share", () => {
+    const recap = Array.from({ length: 40 }, (_, at) =>
+      episode(at + 10, { summary: "z".repeat(400) }),
+    );
+    const pinned = episode(1, { pinned: true, summary: "x".repeat(400) });
+    const assembly = assemblePrompt(input(memory({ recap, candidates: [pinned], window: 20_000 })));
+    expect(assembly.memory?.recap.length).toBeGreaterThan(0);
+    expect(assembly.memory?.recap.length).toBeLessThan(recap.length);
+    expect(assembly.memory?.recalled).toContain(pinned.id);
   });
 
   it("recalls matching episodes at depth 4 in the chat", () => {
@@ -313,21 +415,23 @@ describe("memory in assembly", () => {
         memoryStoryText(notebook, { recap: recap.slice(recap.length - kept) }),
         "Aria",
       ).length;
-    /** A window whose memory share is exactly `limit` by `length`. */
+    /** The room the story has in `window`: the share less what recall keeps. */
+    const storyRoom = (window: number) =>
+      Math.floor(Math.floor(MEMORY_LIMITS.share * window) * (1 - MEMORY_LIMITS.recallReserve));
+    /** The smallest window whose story room is `limit` by `length`, and the largest below it. */
     const windowFor = (limit: number) => {
-      let window = Math.ceil(limit / MEMORY_LIMITS.share);
-      while (Math.floor(MEMORY_LIMITS.share * window) < limit) window += 1;
-      while (Math.floor(MEMORY_LIMITS.share * window) > limit) window -= 1;
-      expect(Math.floor(MEMORY_LIMITS.share * window)).toBe(limit);
+      let window = Math.floor(limit / MEMORY_LIMITS.share);
+      while (storyRoom(window) < limit) window += 1;
       return window;
     };
     for (let kept = 1; kept <= recap.length; kept += 1) {
-      for (const [limit, expected] of [
-        [storyLength(kept), kept],
-        [storyLength(kept) - 1, kept - 1],
+      const enough = windowFor(storyLength(kept));
+      for (const [window, expected] of [
+        [enough, kept],
+        [enough - 1, kept - 1],
       ] as const) {
         const assembly = assemblePrompt(
-          input(memory({ recap, candidates: [], count: length, window: windowFor(limit) })),
+          input(memory({ recap, candidates: [], count: length, window })),
         );
         expect(assembly.memory?.recap).toEqual(
           recap.slice(recap.length - expected).map((episode) => episode.id),
@@ -390,10 +494,10 @@ describe("memory in assembly", () => {
     expect(story?.content).toBe(
       [
         `The story so far\n${NEW_SCENE}`,
+        "Before this chat\nThe vault. Summary 9.\n\nScene 5. Summary 5.",
         "Where the last scene ended\nThey hide in the hold, Aria keeps watch.",
         "Relationships\n- Mara Voss and Aria: partners since the vault, wary of each other.",
         "What holds true\n- The {{char}} key opens the vault.",
-        "Before this chat\nThe vault. Summary 9.\n\nScene 5. Summary 5.",
       ].join("\n\n"),
     );
     // Told before this chat, never as this chat's own.
@@ -431,8 +535,9 @@ describe("memory in assembly", () => {
           before: kept,
         }),
       );
-    const window = Math.ceil((room(before.slice(1)) + 1) / MEMORY_LIMITS.share);
-    expect(room(before)).toBeGreaterThan(Math.floor(MEMORY_LIMITS.share * window));
+    const share = MEMORY_LIMITS.share * (1 - MEMORY_LIMITS.recallReserve);
+    const window = Math.ceil((room(before.slice(1)) + 2) / share);
+    expect(room(before)).toBeGreaterThan(Math.floor(share * window));
     const tight = assemblePrompt(
       input(memory({ notebook: emptyNotebook(), recap: own, before, candidates: [], window })),
     );

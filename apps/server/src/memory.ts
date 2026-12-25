@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   applyMemoryAnswer,
   bookStory,
@@ -15,10 +16,12 @@ import {
   episodePatchRequestSchema,
   fitChapterMembers,
   fitMemoryCast,
+  forgetEpisodeRequestSchema,
   MAX_CHAT_BODY_BYTES,
   MEMORY_LIMITS,
   type MemoryRefusal,
   type MemoryState,
+  type MemoryText,
   memberTurns,
   memoryAnswerSchema,
   memoryCanon,
@@ -39,13 +42,14 @@ import {
   RECAP_IDS,
   type RememberRequest,
   type RememberResponse,
+  rebasedAnswer,
   recapAfter,
   recapBudget,
   reconcileRecap,
   rememberInstructions,
   rememberMessage,
   rememberRequestSchema,
-  rollupMembers,
+  rollupDue,
   type SpeakerNames,
   type StoredEpisode,
   settledCastEdits,
@@ -55,6 +59,7 @@ import {
   unnamedAnswer,
   unnamedCast,
   userNameForms,
+  withoutUndefined,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
@@ -124,6 +129,8 @@ interface Written {
   characterId: string;
   episode: StoredEpisode;
   notebook: MemoryState;
+  /** What its edits replaced; unknown once the kept answer is gone (`writtenBy`). */
+  before?: MemoryText;
   chapter?: StoredEpisode;
   /** The chapter merged the book's story before the chat, so it is not the chat's. */
   book?: true;
@@ -203,6 +210,32 @@ function joinAttempt(user: UserInstance, attempt: string, signal: AbortSignal) {
   const entry = attemptsOf(user).get(attempt);
   if (entry !== undefined) waitOn(entry, signal);
   return entry?.outcome;
+}
+
+/**
+ * The id of the episode an attempt writes, the same for each repeat of it: a
+ * digest as a UUID, so the store holds nothing an attempt can be read from.
+ */
+function episodeIdOf({ characterId, attempt }: RememberRequest): string {
+  const hex = createHash("sha256").update(`${characterId} ${attempt}`).digest("hex");
+  // Version 8, the one for ids an application derives, and the standard variant.
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * What an attempt wrote, from the store alone: a retry whose kept answer is
+ * gone (evicted, an idle instance flushed, a restart) still gets its memory
+ * back, never a second one of the same turns.
+ */
+function writtenBy({ stores }: UserInstance, request: RememberRequest): Written | undefined {
+  const episode = stores.memory.get(episodeIdOf(request));
+  if (episode === undefined) return undefined;
+  const { characterId } = episode;
+  return {
+    characterId,
+    episode,
+    notebook: memoryStateOf(stores.memory.state(characterId) ?? null),
+  };
 }
 
 /** Drops a kept attempt whose memory no longer stands, so a retry calls again. */
@@ -443,46 +476,47 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       // Forgotten or turned off during the call, even if on again since: nothing is written.
       if (moved()) return { ok: false, error: "memory_off" };
       const answer = unnamedAnswer(written.value, userNames, memoryAnswerSchema, clampMemoryAnswer);
+      // One cast line per person, by the notebook the message showed. The owner may have edited it
+      // since: the edits go where its lines still stand.
+      const cast = settledCastEdits(answer.notebook.cast, state.notebook.cast, heard);
+      const now = memoryStateOf(stores.memory.state(characterId) ?? null);
       const stored = stores.memory.remember(characterId, {
-        // The edits apply to the notebook the message showed; the store keeps an owner's
-        // edit made since instead.
-        output: applyMemoryAnswer(state.notebook, {
-          ...answer,
-          notebook: {
-            ...answer.notebook,
-            cast: settledCastEdits(answer.notebook.cast, state.notebook.cast, heard),
-          },
-        }),
+        id: episodeIdOf(request),
+        output: applyMemoryAnswer(
+          now.notebook,
+          rebasedAnswer({ ...answer, notebook: { ...answer.notebook, cast } }, state, now),
+        ),
         turns: request.turns.length,
-        notebookRevision: state.revision,
+        notebookRevision: now.revision,
       });
       if (stored === "off" || stored === "missing") return { ok: false, error: "memory_off" };
       if (stored === "full") return { ok: false, error: "too_many_memories" };
       const { episode, notebook } = stored;
+      const before = { notebook: now.notebook, opening: now.opening };
       const unrolled: Outcome = {
         ok: true,
-        written: { characterId, episode, notebook },
+        written: { characterId, episode, notebook, before },
       };
       // Optional roll-up must never make a committed episode retryable.
       committed = unrolled;
 
-      // Roll-up: the folded recap past its weight or its count merges its oldest half into a
-      // chapter. Held memories, the new one among them, are never members: their turns are
-      // still in the history, and a fold brings them into the recap first. Else the book's
-      // story before this chat, past the same weight or count, merges its oldest half, so
-      // the story every later chat is told keeps fitting, its oldest part ever more condensed.
+      // Roll-up: once the story a chat is told, its folded recap and what came before it, is past
+      // its weight or its count, the heavier part's oldest half merges into a chapter, so both
+      // keep fitting, the oldest part ever more condensed. Held memories, the new one among them,
+      // are never members: their turns are still in the history, and a fold brings them into the
+      // recap first.
       const budget = recapBudget(call.window, notebook.notebook, settings.memoryRecapTokens);
-      const chatMembers = rollupMembers(recap, budget);
       const own = new Set([
         episode.id,
         ...request.held,
         ...[...recap, ...held].map(({ id }) => id),
       ]);
-      const ofBook = chatMembers.length === 0;
-      const members = ofBook
-        ? rollupMembers(bookStory(stores.memory.list(characterId), own), budget)
-        : chatMembers;
-      if (members.length === 0) return unrolled;
+      const due = rollupDue(
+        { before: bookStory(stores.memory.list(characterId), own), recap },
+        budget,
+      );
+      if (due === null) return unrolled;
+      const { members, book: ofBook } = due;
       // The chapter's summary takes its share of the recap it lives in.
       const summaryRoom = chapterRoom(budget);
       const chapterSystem = chapterInstructions(names, summaryRoom);
@@ -541,6 +575,7 @@ export function createMemoryApi(deps: ModelRouteDeps) {
           characterId,
           episode,
           notebook,
+          before,
           chapter: kept,
           ...(ofBook ? { book: true as const } : {}),
         },
@@ -674,7 +709,7 @@ export function createMemoryApi(deps: ModelRouteDeps) {
    */
   function answerOf(
     request: RememberRequest,
-    { characterId, episode, notebook, chapter, book }: Written,
+    { characterId, episode, notebook, before, chapter, book }: Written,
     stores: UserInstance["stores"],
   ): RememberResponse {
     // A chapter of the story before the chat stays out of the recap.
@@ -682,7 +717,7 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       episode,
       chapter: book ? undefined : chapter,
     });
-    return { episode, notebook, recap, ...(chapter === undefined ? {} : { chapter }) };
+    return { episode, notebook, recap, ...withoutUndefined({ chapter, before }) };
   }
 
   /**
@@ -707,7 +742,7 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       { cancelled, failure: { log, event: "memory.remember.error", code: "memory_failed" } },
       async () => {
         let settled = await outcome;
-        const accounting = settled.accounting ?? emptyAccounting();
+        const receipt = settled.accounting;
         // A kept memory gone since is not replayed: the attempt goes, a retry calls again.
         if (settled.ok) {
           const written = standing(request, settled.written, user);
@@ -720,9 +755,16 @@ export function createMemoryApi(deps: ModelRouteDeps) {
         }
         if (settled.ok) {
           const answer = answerOf(request, settled.written, user.stores);
-          return { ...answer, accounting };
+          // One read back from the store lost its receipt: the tab's row of the call stays unknown.
+          return receipt === undefined ? answer : { ...answer, accounting: receipt };
         }
-        return streamedRefusal(log, "memory.remember", request.model, settled, accounting);
+        return streamedRefusal(
+          log,
+          "memory.remember",
+          request.model,
+          settled,
+          receipt ?? emptyAccounting(),
+        );
       },
     );
   }
@@ -775,6 +817,17 @@ export function createMemoryApi(deps: ModelRouteDeps) {
     )
     .delete("/episodes/:id", idParam, (c) =>
       removed(c, c.var.user.stores.memory.remove(c.req.valid("param").id)),
+    )
+    .post(
+      "/episodes/:id/forget",
+      idParam,
+      jsonLimit,
+      zValidator("json", forgetEpisodeRequestSchema, invalid),
+      (c) => {
+        const { memory } = c.var.user.stores;
+        const forgotten = memory.forgetEpisode(c.req.valid("param").id, c.req.valid("json"));
+        return forgotten === undefined ? notFound(c) : c.json(forgotten, 200);
+      },
     )
     .post(
       "/characters/:id/opening",
@@ -836,6 +889,10 @@ export function createMemoryApi(deps: ModelRouteDeps) {
         > => {
           const joined = joinAttempt(user, request.attempt, signal);
           if (joined !== undefined) return { ok: true, outcome: joined };
+          const written = writtenBy(user, request);
+          if (written !== undefined) {
+            return { ok: true, outcome: Promise.resolve({ ok: true, written }) };
+          }
           const prepared = await prepare(request, generation, signal, user);
           if (!prepared.ok) return prepared;
           return { ok: true, outcome: start(prepared) };

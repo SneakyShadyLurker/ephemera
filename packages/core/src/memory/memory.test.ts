@@ -14,6 +14,7 @@ import {
   emptyNotebook,
   episodePatchRequestSchema,
   type MemoryAnswer,
+  type MemoryText,
   memoryAnswerSchema,
   memoryIsOn,
   memoryOutputSchema,
@@ -25,6 +26,7 @@ import {
   openingRefusalSchema,
   openingRequestSchema,
   openingResponseSchema,
+  rebasedAnswer,
   rememberRequestSchema,
   type StoredEpisode,
   storedEpisodeSchema,
@@ -49,13 +51,14 @@ import {
 import { fitRecall, rankRecall, storyOrder } from "./recall.ts";
 import {
   bookStory,
+  chapterRoom,
   latestWithin,
   notebookRoom,
   previousEpisodes,
   recapAfter,
   recapBudget,
   reconcileRecap,
-  rollupMembers,
+  rollupDue,
   storyBefore,
 } from "./recap.ts";
 import { chatMemoryStateSchema, MAX_FOLDED_TURNS, RECAP_IDS } from "./state.ts";
@@ -875,6 +878,7 @@ describe("applying an answer's edits", () => {
     threads: ["Who sent the letter?"],
     cast: [],
   };
+  const shown = { notebook, opening: "The old opening." };
 
   it("keeps every line not named word for word, changes, drops and adds the rest", () => {
     const written = applyMemoryAnswer(notebook, {
@@ -920,10 +924,101 @@ describe("applying an answer's edits", () => {
     expect(add([])).toEqual(full);
     expect(add([1])).toEqual([...full.slice(1), "new"]);
   });
+
+  it("makes its edits to a notebook the owner edited meanwhile, where the lines still stand", () => {
+    const edits = {
+      ...answer,
+      opening: "The new opening.",
+      notebook: {
+        situation: "After.",
+        relationships: { change: [], drop: [], add: [] },
+        facts: {
+          change: [
+            { line: 1, text: "The key is lost." },
+            { line: 2, text: "The pier reopened." },
+          ],
+          drop: [3],
+          add: ["The vault is empty."],
+        },
+        threads: { change: [], drop: [1], add: [] },
+        cast: { change: [], drop: [], add: [] },
+      },
+    };
+    // The owner put a line first, rewrote the pier's and the opening, and removed no other.
+    const now = {
+      notebook: {
+        ...notebook,
+        facts: ["Mine.", "The key opens the vault.", "The pier burned down.", "Ilse owes Mara."],
+      },
+      opening: "The owner's opening.",
+    };
+    const written = applyMemoryAnswer(now.notebook, rebasedAnswer(edits, shown, now));
+    expect(written.notebook).toMatchObject({
+      situation: "After.",
+      facts: ["Mine.", "The key is lost.", "The pier burned down.", "The vault is empty."],
+      threads: [],
+    });
+    expect(written.opening).toBe("The owner's opening.");
+    // A situation the owner rewrote stays; an opening they left takes the answer's.
+    const mine = { ...shown, notebook: { ...notebook, situation: "Mine too." } };
+    const rewritten = applyMemoryAnswer(mine.notebook, rebasedAnswer(edits, shown, mine));
+    expect(rewritten.notebook.situation).toBe("Mine too.");
+    expect(rewritten.opening).toBe("The new opening.");
+  });
+
+  it("leaves people the owner put on the cast meanwhile to them, and tells namesakes apart", () => {
+    const line = (name: string, hair: string) => JSON.stringify({ name, gender: "female", hair });
+    const castEdits = (change: { line: number; text: string }[], add: string[]) => ({
+      ...answer,
+      notebook: { ...answer.notebook, cast: { change, drop: [], add } },
+    });
+    const withCast = (...cast: string[]) => ({ ...shown, notebook: { ...notebook, cast } });
+    const written = (edits: MemoryAnswer, before: MemoryText, now: MemoryText) =>
+      applyMemoryAnswer(now.notebook, rebasedAnswer(edits, before, now)).notebook.cast;
+
+    // The model gives Ruth her full name; the owner wrote a line of that name themselves.
+    const ruth = withCast(line("Ruth", "fair"));
+    const owned = withCast(line("Ruth", "fair"), line("Ruth Amsel", "grey"));
+    const fuller = castEdits([{ line: 1, text: line("Ruth Amsel", "black") }], []);
+    expect(written(fuller, ruth, owned)).toEqual(owned.notebook.cast);
+    expect(written(fuller, ruth, ruth)).toEqual([line("Ruth Amsel", "black")]);
+
+    // One Maren takes a surname and another one joins: both stay, with no owner's edit about.
+    const maren = withCast(line("Maren", "red"));
+    const two = castEdits(
+      [{ line: 1, text: line("Maren Holt", "red") }],
+      [line("Maren Voss", "dark")],
+    );
+    expect(written(two, maren, maren)).toEqual([
+      line("Maren Holt", "red"),
+      line("Maren Voss", "dark"),
+    ]);
+  });
+
+  it("pairs repeated lines in their order", () => {
+    const twice = { ...shown, notebook: { ...notebook, facts: ["same", "other", "same"] } };
+    const edits = {
+      ...answer,
+      notebook: { ...answer.notebook, facts: { change: [], drop: [3], add: [] } },
+    };
+    const written = applyMemoryAnswer(twice.notebook, rebasedAnswer(edits, twice, twice));
+    expect(written.notebook.facts).toEqual(["same", "other"]);
+  });
 });
 
 describe("rankRecall", () => {
   const turns = (...contents: string[]) => contents.map((content) => ({ content }));
+
+  it("puts what few memories hold before what many share", () => {
+    const friends = Array.from({ length: 6 }, (_, at) =>
+      episode(at + 5, { title: "Untitled", cues: ["Ilse"] }),
+    );
+    const locket = episode(1, { title: "Untitled", cues: ["silver locket"] });
+    const ranked = rankRecall([locket, ...friends], turns("Ilse still wears the silver locket."));
+    expect(ranked[0]).toEqual(locket);
+    // What qualifies is as before: one shared cue is enough.
+    expect(ranked).toHaveLength(7);
+  });
 
   it("matches cues as whole words and phrases, in any case", () => {
     const key = episode(1, { cues: ["brass key"] });
@@ -1194,6 +1289,8 @@ describe("the recap rule", () => {
   });
 
   it("rolls up the oldest half, the newest kept, only past the weight or the count", () => {
+    const rollupMembers = (recap: StoredEpisode[], budget: number) =>
+      rollupDue({ before: [], recap }, budget)?.members ?? [];
     const recap = Array.from({ length: MEMORY_LIMITS.recapCount + 1 }, (_, seq) => episode(seq));
     expect(rollupMembers(recap, MEMORY_LIMITS.recapTokens.max)).toEqual(
       recap.slice(0, Math.floor(recap.length / 2)),
@@ -1202,6 +1299,38 @@ describe("the recap rule", () => {
     // Past the weight, three episodes merge only the oldest, which is too few.
     expect(rollupMembers(recap.slice(0, 3), 1)).toEqual([]);
     expect(rollupMembers(recap.slice(0, 4), 1)).toEqual(recap.slice(0, 2));
+  });
+
+  it("weighs the chat's recap and the story before it together, and condenses the heavier", () => {
+    const part = (from: number, count: number, size: number) =>
+      Array.from({ length: count }, (_, at) =>
+        episode(from + at, { summary: "s".repeat(size * 4) }),
+      );
+    const before = part(0, 6, 300);
+    const recap = part(10, 4, 300);
+    // Each alone is within the budget; told together they pass it.
+    expect(rollupDue({ before, recap: [] }, 2_500)).toBeNull();
+    expect(rollupDue({ before: [], recap }, 2_500)).toBeNull();
+    expect(rollupDue({ before, recap }, 2_500)).toEqual({
+      members: before.slice(0, 3),
+      book: true,
+    });
+    expect(rollupDue({ before: before.slice(0, 4), recap: part(10, 6, 300) }, 2_500)).toEqual({
+      members: part(10, 6, 300).slice(0, 3),
+      book: false,
+    });
+    // The heavier part has too few to merge: the other one does.
+    expect(rollupDue({ before: part(0, 2, 1_500), recap }, 2_500)).toEqual({
+      members: recap.slice(0, 2),
+      book: false,
+    });
+    expect(rollupDue({ before: part(0, 2, 1_500), recap: part(9, 1, 9) }, 2_500)).toBeNull();
+  });
+
+  it("gives a chapter a share of the story's budget, so a merge always lightens it", () => {
+    expect(chapterRoom(1_000)).toBe(MEMORY_LIMITS.chapterLeast);
+    expect(chapterRoom(2_000)).toBe(2_000);
+    expect(chapterRoom(100_000)).toBe(MEMORY_LIMITS.chapterSummary);
   });
 });
 

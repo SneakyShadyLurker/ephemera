@@ -1,4 +1,3 @@
-import { resolvePersona } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId } from "react";
@@ -7,10 +6,9 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { charactersQuery } from "../characters/queries.ts";
 import { memoryOnIn, memoryQuery } from "../memory/queries.ts";
-import { boundPersona, personasQuery } from "../personas/queries.ts";
 import { Portrait } from "../portraits/Portrait.tsx";
 import { useSetting } from "../settings/settings.ts";
-import { usePersona } from "./character.ts";
+import { useNextPersona } from "./character.ts";
 import { useStartChat } from "./StartChat.tsx";
 import { useChat } from "./session.ts";
 import { openingPlace, toldTo } from "./story-text.ts";
@@ -34,16 +32,6 @@ export function useRestingStory() {
   const episode = memory.data?.episodes.find(({ id }) => id === rest.episodeId);
   if (episode === undefined) return null;
   return { character, episode, opening: memory.data?.state?.opening ?? "" };
-}
-
-/** The persona the next chat with a character starts as, as `useStartChat` resolves it. */
-function useNextPersona(characterId: string) {
-  const { data: personas } = useQuery(personasQuery);
-  const defaultPersona = useSetting((settings) => settings.defaultPersonaId);
-  const current = useSetting((settings) => settings.personaId);
-  return usePersona(
-    resolvePersona({ bound: boundPersona(personas, characterId), defaultPersona, current }),
-  );
 }
 
 export function StoryRest({ story }: { story: NonNullable<ReturnType<typeof useRestingStory>> }) {

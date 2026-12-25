@@ -1,6 +1,7 @@
+import { estimateTokens, type MemoryState, type RememberResponse } from "@ephemera/core";
 import type { RememberFailure } from "../memory/queries.ts";
 import { shownTurns } from "./messages.ts";
-import type { ChatMemory, ChatState } from "./store.ts";
+import type { ChatMemory, ChatMessage, ChatState, HeldSpan, MemoryUndo } from "./store.ts";
 
 export const NO_MEMORY: ChatMemory = {
   horizon: 0,
@@ -10,6 +11,7 @@ export const NO_MEMORY: ChatMemory = {
   foldedLatest: null,
   status: "idle",
   failure: null,
+  retryAt: 0,
   pending: null,
   shown: false,
 };
@@ -22,9 +24,7 @@ export const rememberedEnd = (memory: ChatMemory): number =>
  * The latest memory, which the seam shows, edits and forgets: the newest
  * held one, else the newest folded one; `to` is where its span ends.
  */
-export function latestMemory(
-  memory: ChatMemory,
-): { id: string; title: string; from: number; to: number; held: boolean } | null {
+export function latestMemory(memory: ChatMemory): (HeldSpan & { held: boolean }) | null {
   const last = memory.held.at(-1);
   if (last !== undefined) return { ...last, held: true };
   const folded = memory.foldedLatest;
@@ -78,6 +78,57 @@ export function spanToRemember(
   let to = messages.length - keep;
   while (to > from && shownTurns(messages.slice(to - 1, to)).length === 0) to -= 1;
   return { from, to, again };
+}
+
+/** The estimated tokens of messages as a memory call reads them. */
+export const spanSize = (messages: ChatMessage[]): number =>
+  estimateTokens(
+    shownTurns(messages)
+      .map((turn) => turn.content)
+      .join("\n\n"),
+  );
+
+/**
+ * Where one call's part of the span [from, to) ends: all of it up to `most`
+ * estimated tokens, else its oldest turns within that, `least` at least. A
+ * backlog goes so: one summary could not tell all of it, and the memory
+ * model's window might not hold it. The next call takes it up from there.
+ */
+export function partEnd(
+  messages: ChatMessage[],
+  { from, to }: { from: number; to: number },
+  most: number,
+  least: number,
+): number {
+  let size = 0;
+  let taken = 0;
+  for (let at = from; at < to; at += 1) {
+    const one = messages.slice(at, at + 1);
+    if (shownTurns(one).length === 0) continue;
+    size += spanSize(one);
+    if (size > most && taken >= least) return at;
+    taken += 1;
+  }
+  return to;
+}
+
+/**
+ * What forgetting a memory just written puts back. A memory the server read
+ * back from its book (a restart lost the answer) comes without what it was
+ * written over; then the notebook `known` as the call went out was that, but
+ * only if the memory's is the one write since.
+ */
+export function undoOf(
+  { before, notebook: { notebook, opening, revision } }: RememberResponse,
+  known: MemoryState | undefined,
+): MemoryUndo | undefined {
+  const over = before ?? (known !== undefined && revision === known.revision + 1 ? known : null);
+  return over === null
+    ? undefined
+    : {
+        before: { notebook: over.notebook, opening: over.opening },
+        left: { notebook, opening },
+      };
 }
 
 /**

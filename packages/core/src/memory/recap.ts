@@ -35,9 +35,10 @@ export function reconcileRecap<T extends Placed>(ids: readonly string[], book: r
 }
 
 /**
- * How heavy a chat's recap may grow before a roll-up, in estimated tokens:
- * the memory blocks' share of the call's `window`, less the notebook and the
- * part left to recall (`MEMORY_LIMITS.recallReserve`), never under
+ * How heavy the story a chat is told may grow before a roll-up, its own recap
+ * and the story before it together, in estimated tokens: what the prompt
+ * gives them (`memoryMessages`), the memory blocks' share of the call's
+ * `window`, less the notebook and the part left to recall (`MEMORY_LIMITS.recallReserve`), never under
  * `recapTokens.min`; the owner's `cap`, when set, is the most it may be.
  */
 export function recapBudget(
@@ -154,32 +155,48 @@ export function notebookRoom(window: number): number | null {
   return room >= NOTEBOOK_CHARACTERS ? null : room;
 }
 
-/**
- * The oldest part of a recap a roll-up merges into a chapter: half of it,
- * the newest `MEMORY_LIMITS.recapKeep` never, once the recap is heavier than
- * `recapTokens` or longer than `MEMORY_LIMITS.recapCount`. Empty when no
- * roll-up is due or fewer than two episodes would merge.
- */
-export function rollupMembers<T extends Pick<StoredEpisode, "title" | "summary">>(
-  recap: readonly T[],
-  recapTokens: number,
-): T[] {
-  const heavy =
-    estimateTokens(recap.map(episodeText).join("\n\n")) > recapTokens ||
-    recap.length > MEMORY_LIMITS.recapCount;
-  const merged = Math.min(Math.floor(recap.length / 2), recap.length - MEMORY_LIMITS.recapKeep);
-  return heavy && merged >= 2 ? recap.slice(0, merged) : [];
+/** The estimated tokens `episodes` take together, as the story block tells them. */
+const storyWeight = (episodes: readonly Pick<StoredEpisode, "title" | "summary">[]): number =>
+  estimateTokens(episodes.map(episodeText).join("\n\n"));
+
+/** The oldest half of `part`, the newest `MEMORY_LIMITS.recapKeep` never; empty when fewer than two would merge. */
+function oldestHalf<T>(part: readonly T[]): T[] {
+  const merged = Math.min(Math.floor(part.length / 2), part.length - MEMORY_LIMITS.recapKeep);
+  return merged >= 2 ? part.slice(0, merged) : [];
 }
 
 /**
- * The characters a chapter's summary may take in a recap of `recapTokens`
- * (`recapBudget`): its share (`MEMORY_LIMITS.chapterShare`), about four
- * characters a token, never less than an episode's summary and never more
- * than `MEMORY_LIMITS.chapterSummary`.
+ * What a roll-up merges into a chapter, once the story a chat is told is
+ * heavier than `budget` (`recapBudget`) or longer than
+ * `MEMORY_LIMITS.recapCount`: the oldest half of the story `before` the chat
+ * or of its own `recap`, the heavier of the two that has a half to merge, so
+ * neither pushes the other out of the prompt. `book` says it was the story
+ * before. Null when no roll-up is due or neither part can merge.
  */
-export function chapterRoom(recapTokens: number): number {
-  const share = Math.floor(recapTokens * MEMORY_LIMITS.chapterShare * BOUNDARY_BYTES_PER_TOKEN);
-  return Math.min(MEMORY_LIMITS.chapterSummary, Math.max(MEMORY_LIMITS.summary, share));
+export function rollupDue<T extends Pick<StoredEpisode, "title" | "summary">>(
+  { before, recap }: { before: readonly T[]; recap: readonly T[] },
+  budget: number,
+): { members: T[]; book: boolean } | null {
+  const weights = { before: storyWeight(before), recap: storyWeight(recap) };
+  const due =
+    weights.before + weights.recap > budget ||
+    before.length + recap.length > MEMORY_LIMITS.recapCount;
+  if (!due) return null;
+  const ofBook = { members: oldestHalf(before), book: true };
+  const ofChat = { members: oldestHalf(recap), book: false };
+  const order = weights.before >= weights.recap ? [ofBook, ofChat] : [ofChat, ofBook];
+  return order.find(({ members }) => members.length > 0) ?? null;
+}
+
+/**
+ * The characters a chapter's summary may take in a story of `budget` tokens
+ * (`recapBudget`): its share (`MEMORY_LIMITS.chapterShare`), about four
+ * characters a token, within `MEMORY_LIMITS.chapterLeast` and
+ * `MEMORY_LIMITS.chapterSummary`.
+ */
+export function chapterRoom(budget: number): number {
+  const share = Math.floor(budget * MEMORY_LIMITS.chapterShare * BOUNDARY_BYTES_PER_TOKEN);
+  return Math.min(MEMORY_LIMITS.chapterSummary, Math.max(MEMORY_LIMITS.chapterLeast, share));
 }
 
 /**

@@ -52,9 +52,21 @@ replay carries it.
    `memoryKeepTurns` and estimates their shown text with `estimateTokens`
    (four UTF-8 bytes a token, the estimate block trimming uses). At
    `memorySpanTokens` or more, and at least two turns with text, it calls
-   once; Remember now skips the size. A lost answer retries its attempt.
-   After `memory_failed`, `upstream_busy`, `upstream_signed_out`, `timeout`
-   or `memory_off`, the next eligible reply may try again if memory is on.
+   once; Remember now skips the size. One call takes at most
+   `MEMORY_LIMITS.spanParts` (two) times that size (`partEnd`): of a backlog,
+   left by memory turned on late or by calls that kept failing, it takes the
+   oldest part, so one summary can tell its turns whole. A part the server
+   refuses as `prompt_too_long`, before any model call, goes again at half
+   its size, down to the least turns a call takes. The next reply takes the
+   next part; Remember now, which takes a single turn too, goes on to the
+   message its span ended on when it was asked, and the ending until nothing
+   is left.
+   A lost answer retries its attempt.
+   After `memory_failed`, `upstream_busy`, `timeout`
+   or `memory_off`, the next eligible reply may try again if memory is on,
+   once the unremembered turns are a quarter of the size larger than those
+   refused (`retryAt`), so a model that cannot answer is
+   not asked at full price after every reply.
    Other confirmed refusals wait for Try again. A new span (`spanToRemember`, for the
    call and the screen alike) ends at its last turn with text: trailing
    messages no turn comes from (a blank slot waiting for a sign-in, a
@@ -239,9 +251,9 @@ replay carries it.
    already kept, and the members, a chapter among them marked as such, in
    `<canon>`, `<notebook>` and `<memories>`. A chapter's summary has its own
    bound (core `chapterRoom`): a quarter of the recap budget it lives in, four
-   characters a token, within `MEMORY_LIMITS.summary` and
-   `MEMORY_LIMITS.chapterSummary` (both 4,000 now, so the room is 4,000), and
-   its instructions state it.
+   characters a token, from `MEMORY_LIMITS.chapterLeast` (1,000) to
+   `MEMORY_LIMITS.chapterSummary` (4,000), so a merge lightens a small budget
+   too, and its instructions state it.
    A summary past it is not cut: the second call, when the window holds
    it, follows the answer with a correction asking for the same object
    compressed to the bound. Only a correction that overshoots too, or one
@@ -256,13 +268,21 @@ replay carries it.
    forgotten meanwhile writes nothing and answers `memory_off`, even when
    it is on again: the instance counts, per character, how often memory
    went off or was forgotten, and a call that saw another count writes
-   nothing. A notebook the owner edited
-   meanwhile (its revision moved) keeps the edit, and the answer carries
-   the stored one. Every write parses a core schema first.
-5. **Roll-up.** When this chat's folded episodes weigh more than the
-   recap budget by `estimateTokens`, or number more than 40, the
-   oldest half (never the newest two, and only when that is two or more)
-   merges into a chapter by a second call, written in its own transaction
+   nothing. A notebook the owner edited meanwhile takes the model's edits
+   where they still fit (`rebasedAnswer`): a line it changes or drops
+   must stand as the message showed it, new lines are added, and a situation
+   or an opening the owner rewrote stays, and so does a person they put on
+   the cast list themselves. The cast's edits are settled on people first
+   (`settledCastEdits`), by the notebook the message showed. Every write parses a core schema first.
+5. **Roll-up.** What a chat is told is the story before it (the episodes
+   and chapters no chapter holds, but the chat's own, in story order: core
+   `bookStory`) and its own folded episodes. When the two together weigh
+   more than the recap budget by `estimateTokens`, or number more than 40,
+   the oldest half of the heavier (never its newest two, and only when that
+   is two or more; else of the other) merges into a chapter
+   (`rollupDue`), so neither pushes the other out of the prompt and a long
+   story keeps fitting, its oldest part merged again and again. The chapter
+   comes from a second call, written in its own transaction
    with the members' `chapterId` set. The transaction refuses (`stale`) when
    a member is gone, was edited or joined a chapter since it was read. A
    chapter call that fails or is refused, or an exception anywhere in optional
@@ -273,17 +293,13 @@ replay carries it.
    cancels the chapter write. The answer includes the committed episode
    only while it still exists; Forget everything removes it and the request
    answers `memory_off`. `recapBudget` sets aside a quarter of memory's 12%
-   window share for recall, then subtracts the estimated situation,
-   relationships, facts and threads. The result has a 1,000-token floor and
+   window share for recall, as the prompt does (step 9), then subtracts the
+   estimated situation, relationships, facts and threads. The result has a 1,000-token floor and
    an optional `memoryRecapTokens` cap (Automatic by default).
    Held memories, the new one among them, are never members: their turns
    are still sent, and a fold brings them into the recap first, so roll-up
    lags the folds by one call while the story block's share keeps it
-   bounded. A call that rolls up no recap rolls up the book's story before
-   the chat instead, by the same rule and budget: the episodes and chapters
-   no chapter holds, in story order (core `bookStory`), but the chat's own
-   (its folded and held ones and the new one), so a long story told across
-   many chats keeps fitting, its oldest part merged again and again.
+   bounded.
    If chapter input leaves too little reply room, it tries the oldest half
    of the proposed members, down to two. If two still do not fit, it keeps
    the new episode and skips the chapter. The server
@@ -310,14 +326,15 @@ replay carries it.
    writes the span twice. Each answer builds the chat's episode list from its own
    request and the book as it is then, so a chapter written since stands
    in place of its members. The
-   tab sends the same attempt again after a lost answer, and a new one
-   after a refusal or once the remembered end moved (a fold moves only
-   the horizon, so it keeps the attempt); so a lost answer says the
+   tab sends the same attempt again after a lost answer, also when a memory
+   before it was deleted or folded meanwhile, and a new one after a refusal; so a lost answer says the
    outcome is unconfirmed, that its turns stay read-only until confirmed
    and that Try again recovers it, and only a
-   refusal says the memory was not written. A retry after the kept
-   answers are gone (evicted, an idle instance flushed, a restart) writes
-   a second memory of the span, which the owner can delete.
+   refusal says the memory was not written. An episode's id is a digest of
+   its character and attempt (`episodeIdOf`), from which neither can be read:
+   a retry after the kept answers are gone (evicted, an idle instance
+   flushed, a restart) finds its episode in the store and gets it with the
+   notebook as it is, never a second memory of the span.
 7. **The hold and the fold.** On success for the current epoch the store
    holds the span (`held`, message indices `[from, to)`, oldest first,
    contiguous from the horizon) and takes the folded list; nothing folds
@@ -346,13 +363,29 @@ replay carries it.
    held bound lets roll-up, which takes folded memories only, keep a
    chat's memories far below `RECAP_IDS` when its window never fills. Clear aborts the call, and a late
    answer for an older epoch is dropped while the server's write stands.
-   Forget on the seam deletes the latest memory: a held one's turns stay
+   Forget on the seam, or deleting it in its editor, deletes the latest
+   memory: a held one's turns stay
    sent and are remembered again by the next call; a folded one moves the
-   horizon back. Turning memory off, Forget everything or another
+   horizon back. The notebook's edits go with it: a remember answer carries
+   what they replaced (`before`), the tab keeps that and what they left with
+   the span, and `POST /api/memory/episodes/:id/forget` deletes the episode
+   and puts the earlier text back in one transaction while the notebook and
+   the opening still say what those edits left (`sameMemoryText`: the words
+   decide, so undoing one memory lets the one before it be undone in its
+   turn). In other words since, by the owner or another chat's memory, they
+   stay, and the dialog says which it will be. An answer read back from the
+   store after a restart has no `before`; the notebook as the tab had it when
+   the call went out stands in, when the memory's write is the only one since
+   (`undoOf`). The cast takes a restored notebook as undone, not as the owner
+   forgetting what the chat found out. Memories deleted on the
+   Memory screen that are not the open chat's latest leave the notebook. Turning memory off, Forget everything or another
    character unfolds the chat and empties both lists. An episode the
    server no longer has, once the memory query reloads, leaves the lists:
    the latest frees or unfolds its turns, an older held one's turns join
-   the next held span, an older folded one only leaves the recap.
+   the next held span, an older folded one only leaves the recap. A memory
+   under way or unconfirmed may be written already, so it keeps its attempt,
+   and the turns freed before it join its span; so they do, over the whole
+   chat, when every memory it carries was deleted elsewhere (`memoriesGone`).
 8. **Recall and placement.** For a character with memory on, in a request
    that carries `memoryState` (one without gets no memory),
    `generation.prepare` passes core assembly the notebook, the request's
@@ -366,25 +399,35 @@ replay carries it.
    fits the memory blocks' share (`latestWithin`), computed per request and
    never stored; those the story block tells are no recall candidates, and
    those left out of it for room join the candidates, as the recap's do.
-   The story block, "The story so far" with "Where things stand",
-   "Relationships", "What holds true" and "Open threads" from the
-   notebook, then "Before this chat" and this chat's "Earlier in this
-   chat", goes as a system message right before the history, after every
-   preset block before it, so unchanged story text can share a provider
-   cache prefix; a changed persona, notebook, episode selection, fold or
-   token budget can change that prefix. In a chat with no memory of its own (recap,
-   held spans and folded turns all empty) a line under the heading says it
+   The story block, "The story so far", tells it in the order it happened:
+   "Before this chat", this chat's "Earlier in this chat", then the notebook
+   as "Where things stand", "Relationships", "What holds true" and "Open
+   threads". It goes as a system message right before the history, after every
+   preset block before it. While held turns are in the history the notebook
+   leaves the block and stands right after the last of them, a user message
+   of its own under "Story notes, as of this point in the chat": it says
+   where the story had come to there, the newer turns go on from it, and a
+   provider's prefix cache keeps everything ahead of it. A memory that lands
+   then costs its own span uncached, not the whole history. The first
+   memory held, in a new chat or after every held one folded (a window with
+   room for little more than one span), takes the notebook out of the block
+   and so costs the history once, which is about one span and the newest
+   turns then: a second copy kept in the
+   block would cost more over the chat and tell superseded facts. After it a
+   fold, a changed persona, cast anchors, episode selection or token budget
+   changes the prefix.
+   While the chat's beginning is still in the history (nothing folded) a line under the heading says it
    is a new scene set some time later, in which everyone keeps what they
    remember and an opening that reads as a first meeting of people who
-   know each other is a reunion, and the situation is headed "Where the
-   last scene ended". When the request's `memoryState.continued` is true,
+   know each other is a reunion, and a situation told in the block is headed
+   "Where the last scene ended". When the request's `memoryState.continued` is true,
    which the tab sends while the greeting in play is the memory's
    opening, that line is core `CONTINUED_SCENE` instead: the chat opens on
    the day after the last scene ended, its opening message being that day
    as the ending left it, and the block goes in even when the notebook and the book are empty.
    `continued` is required chat state when `memoryState` is present, is
-   false unless the memory greeting is in play, and counts only in a chat
-   with no memory of its own. Recalled episodes go in-chat at
+   false unless the memory greeting is in play, and counts only while the
+   chat's beginning is in the history. Recalled episodes go in-chat at
    depth 4 as one user message (CLIProxyAPI hoists a mid-chat system
    message into Claude's system prompt, which would change the stable
    prefix), ranked by `rankRecall`, which scans the last 4,000 words across
@@ -394,7 +437,9 @@ replay carries it.
    the last word of a longer cue that did not match, and title words that
    are not function words, of three or more letters, at half weight; one
    cue or two half words the least that recalls,
-   pinned ones first, ties by recency, an episode tied with a chapter that
+   each match weighing toward the rank by one over the square root of how
+   many candidates hold it, so what one memory holds comes before what thirty
+   share, pinned ones first, ties by recency, an episode tied with a chapter that
    holds it ahead of that chapter; `fitRecall` takes every pinned one and
    up to four others, each while it fits, skipping any that a chosen
    chapter holds or that holds a chosen one (members of a chapter in the
@@ -409,9 +454,12 @@ replay carries it.
    current persona's name. Other macros remain literal.
 9. **Budget.** The story block retains nonempty notebook prose within its
    field bounds. Notebook Cast anchors reach the narrator through the cast
-   register. Then this chat's episodes newest first and recall in rank order go in
-   while both blocks together fit 12% of the context in use, counted with
-   the request's calibrated estimate (the story before the chat fits after
+   register. The memory's messages together fit 12% of the context in use,
+   counted with the request's calibrated estimate: this chat's episodes newest
+   first go in while they and the notebook leave a quarter of that
+   (`MEMORY_LIMITS.recallReserve`) to recall, so a long story never starves
+   the recalled and the pinned memories, then recall in rank order takes
+   what is left (the story before the chat fits after
    this chat's episodes, newest first; an episode left out joins the
    recall candidates; a recalled one that does not fit is skipped, not the
    end of the scan). The story block's fit is found by a binary search
@@ -448,8 +496,10 @@ replay carries it.
    can change which entries or macros consume a draw.
    The assembly reports the ids that went in, the story before the chat
    apart from this chat's recap.
-10. **The inspector.** A memory message has source `memory`. A `story`
-    source carries the notebook flag and the combined episode count (the
+10. **The inspector.** A memory message has source `memory`. A `notebook`
+    source, the notebook after the held turns, is shown as "Memory: where
+    things stand" with its depth. A `story`
+    source carries whether the notebook is in it and the combined episode count (the
     prompt's separate `before` and `recap` lists identify which episodes
     came from each), shown as "Memory: the story so far (n memories)";
     `recalled`, shown as "Memory: recalled (n memories)". A prompt that folded held

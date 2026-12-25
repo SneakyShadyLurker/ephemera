@@ -6,13 +6,13 @@ type Source = Message["source"];
 /** Every source a message carries: post-processing can merge several into one. */
 const sources = (message: Message): Source[] => [message.source, ...(message.merged ?? [])];
 
-/** Chat turns and what sits among them, by depth: lorebook entries placed there, recalled memories and the event included. */
+/** Chat turns and what sits among them, by depth: lorebook entries placed there, the notebook after held turns, recalled memories and the event included. */
 const inChat = (source: Source) =>
   source.kind === "history" ||
   source.kind === "characterNote" ||
   source.kind === "castState" ||
   source.kind === "event" ||
-  (source.kind === "memory" && source.part === "recalled") ||
+  (source.kind === "memory" && source.part !== "story") ||
   ((source.kind === "custom" || source.kind === "authorsNote") && source.depth !== null) ||
   (source.kind === "lorebook" &&
     (source.position === "depth" || (source.position === "authorsNote" && source.depth !== null)));

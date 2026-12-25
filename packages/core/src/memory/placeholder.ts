@@ -1,6 +1,9 @@
 /** The placeholder as an owner may type it too: any case, spaces inside the braces, or `<user>`. */
 export const USER_MACRO = /\{\{\s*user\s*\}\}|<user>/gi;
 
+/** Whether `text` names the persona by its placeholder. */
+export const namesUser = (text: string): boolean => text.search(USER_MACRO) !== -1;
+
 /** `text` with each placeholder as `name`; nothing else is filled. */
 export const fillUserPlaceholder = (text: string, name: string): string =>
   text.replace(USER_MACRO, () => name);

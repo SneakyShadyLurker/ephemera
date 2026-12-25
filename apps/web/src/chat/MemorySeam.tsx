@@ -13,9 +13,11 @@ import { countOf, formatCount } from "@/lib/text";
 import { OpenEpisodeContext } from "../memory/EpisodeEditor.tsx";
 import { MemoryFailureAction } from "../memory/FailureAction.tsx";
 import { failureNote } from "../memory/failure.ts";
+import { forgetText } from "../memory/memory.ts";
 import { memoryQuery } from "../memory/queries.ts";
 import { useSetting } from "../settings/settings.ts";
 import { notReached } from "../signin/signin.ts";
+import { useChatPersona } from "./character.ts";
 import { chatStore, useChat } from "./session.ts";
 import {
   type ChatMemory,
@@ -26,6 +28,7 @@ import {
   rememberedEnd,
   sentCount,
 } from "./store.ts";
+import { toldTo } from "./story-text.ts";
 
 /*
  * The seam: where the chat's remembered turns end and the unremembered ones
@@ -126,13 +129,13 @@ export function MemorySeam() {
   // The title as last saved, when the owner renamed it on the memory screen.
   const stored =
     latest === null ? undefined : data?.episodes.find((episode) => episode.id === latest.id);
-  const title = stored?.title ?? latest?.title ?? "";
+  const persona = useChatPersona()?.name;
+  const title = toldTo(stored?.title ?? latest?.title ?? "", persona);
 
   const forget = async () => {
     if (latest === null) return;
     setForgetFailed(false);
-    await chatStore.getState().forgetLatest();
-    if (latestMemory(chatStore.getState().memory)?.id === latest.id) setForgetFailed(true);
+    if (!(await chatStore.getState().forgetLatest(latest.id))) setForgetFailed(true);
   };
 
   return (
@@ -216,11 +219,7 @@ export function MemorySeam() {
         open={confirming}
         onOpenChange={setConfirming}
         title="Forget this memory?"
-        description={
-          latest?.held === true
-            ? `Its ${turns(forgotten)} stay in the story, no longer remembered.`
-            : `Its ${turns(forgotten)} return to the story.`
-        }
+        description={latest === null ? "" : forgetText(latest, forgotten, data?.state)}
         confirm="Forget"
         onConfirm={() => void forget()}
       />

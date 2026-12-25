@@ -249,29 +249,36 @@ it cannot be enabled until valid instructions are supplied.
 - Once the unremembered part of a chat passes a size, after a reply, one
   model call writes a memory of the older turns and revises the notebook:
   it rewrites the situation and names only the lines it changes, drops or
-  adds, every other line kept word for word. In a small context window it
+  adds, every other line kept word for word, and your own edits made while
+  it writes stay. In a small context window it
   is told how much room the notebook has. The newest turns stay out of
-  it, so the scene in play is sent as it is. Remembered turns stay in the model's history while the history fits the
+  it, so the scene in play is sent as it is. A backlog, from memory turned on
+  late in a chat for example, is remembered in parts of at most twice the size.
+  After a call that failed, the next automatic one waits for some more turns. Remembered turns stay in the model's history while the history fits the
   model's context and request limits. The oldest spans also fold when more
   than 40 are held or the request would exceed its turn or byte limit. Their
   summaries go before the retained history. The memories still waiting are
   never recalled. Up to four older memories whose cues match the latest
-  turns are recalled into the chat near its end, and every memory marked
+  turns are recalled into the chat near its end, those few memories share
+  before those many do, and every memory marked
   Always in the prompt is as well, in story order. The notebook always
-  goes in; this chat's memories and the recalled ones go in while all of
-  it fits 12% of the context in use, a memory too large for what is left
-  skipped for smaller ones.
-  When folded memories from this chat, or eligible memories from earlier
-  chats, exceed their recap budget or number more than 40, the oldest half can
-  merge into a chapter. At least two must merge, and the newest two stay
+  goes in, right after the remembered turns while they are still sent, so
+  it reads as where the story had come to there and the turns ahead of it
+  stay in the provider's cache. This chat's memories, the earlier ones and
+  the recalled ones go in while all of
+  it fits 12% of the context in use, a quarter of that kept for recall, a
+  memory too large for what is left skipped for smaller ones.
+  When folded memories from this chat and memories from earlier
+  chats together exceed the recap budget or number more than 40, the oldest half
+  of the larger part can merge into a chapter. At least two must merge, and the newest two stay
   separate. A memory and a chapter
   that holds it are never recalled together. Once the episode and notebook are
   written, a failed chapter step leaves that success intact. Repeating the same
   kept attempt returns it without writing another episode, while it still exists.
 - A new chat reads as the next scene of the same story. The character's
   memories from before it go in as what came before this chat, in story
-  order, the newest that fit, for the whole chat. Until it remembers
-  anything of its own, the model is told that the chat is a new scene set
+  order, the newest that fit, for the whole chat. While the chat's beginning
+  is still sent, the model is told that the chat is a new scene set
   some time later, the notebook's situation being where the last scene
   ended, unless its opening or the player picks up from there, and that
   everyone keeps what they
@@ -304,7 +311,9 @@ it cannot be enabled until valid instructions are supplied.
   are still sent. Remembered turns still sent stay in the thread,
   read-only; Show the folded turns brings the folded ones back, dimmed
   and read-only. Edit opens the latest memory; Forget deletes it and frees
-  its turns, which return to the story when they were folded. The
+  its turns, which return to the story when they were folded. The notebook
+  and the next chat's opening go back to what they said before that memory,
+  unless they were edited since; the dialog says which. The
   inspector says when a prompt folded memories, and a preview when it
   would. While a memory is being written, the seam shows its progress. A refusal
   leaves its turns editable. If the answer is lost, the affected turns stay
@@ -322,7 +331,9 @@ it cannot be enabled until valid instructions are supplied.
 - Under **Next chat opens with**, Regenerate uses the notebook and newest
   memories to write and save a replacement with the memory model. Undo
   restores the previous opening. Memories appear newest first, grouped
-  under chapters where applicable. Open one to edit its title, summary,
+  under chapters where applicable, by the name of the persona in play, with
+  how many turns each covers and when it was written. Fields open to edit keep
+  `{{user}}` as stored and a line says who it stands for. Open one to edit its title, summary,
   cues or Always in the prompt, or to delete it.
 - **Remember now** bypasses the size threshold for this character’s open
   chat. At least one eligible turn must precede the protected recent turns.

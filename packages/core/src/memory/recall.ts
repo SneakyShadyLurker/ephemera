@@ -14,6 +14,8 @@ import { EPISODE_SEPARATOR, episodeText, memoryRecalledText } from "./prompt.ts"
  * function word, count half when present and three or more letters long.
  * Pinned episodes come first and always while they fit; the rest need one
  * cue or two half words, so a stray "night" in a title recalls nothing.
+ * Among those, what few memories share says more than what many do, so the
+ * one memory of the silver locket comes before the thirty that name a friend.
  * An episode and a chapter that holds it, directly or through another, tell
  * the same part of the story: only one of them is recalled.
  */
@@ -104,13 +106,17 @@ const titleWords = (title: string): string[] =>
     .filter((word) => !FUNCTION_WORDS.has(word))
     .map(stem);
 
+/** Scores are sums of weights in no fixed order; within this they are the same. */
+const SCORE_STEP = 1e6;
+
 /**
  * The candidates these turns call for, best first: pinned ones by recency,
  * then the rest by score, ties by recency (higher `seq`), except that an
  * episode tied with a chapter that holds it goes first, the more specific
- * telling. The last `limits.depth` turns are scanned, their last
- * `limits.words` words only. How many go in, and which of a chapter and
- * its members, is `fitRecall`'s.
+ * telling. A match counts toward `RECALL_MIN` whole, and toward the score
+ * divided by the square root of how many candidates hold it. The last
+ * `limits.depth` turns are scanned, their last `limits.words` words only.
+ * How many go in, and which of a chapter and its members, is `fitRecall`'s.
  */
 export function rankRecall(
   candidates: readonly StoredEpisode[],
@@ -124,20 +130,34 @@ export function rankRecall(
       .join("\n"),
   ).slice(-limits.words);
   const present = indexWords(scanned);
-  const scored = candidates.map((episode) => {
-    let cues = 0;
+  /** How many candidates each match belongs to. */
+  const holders = new Map<string, number>();
+  const matched = candidates.map((episode) => {
+    const cues = new Set<string>();
     /** Words that count half when present: unmatched longer cues' last ones and the title's. */
     const half = new Set(titleWords(episode.title));
     for (const cue of episode.cues) {
       const phrase = cueWords(cue);
-      if (containsPhrase(scanned, present, phrase)) cues += 1;
+      if (containsPhrase(scanned, present, phrase)) cues.add(phrase.join(" "));
       else if (phrase.length > 1) half.add(phrase[phrase.length - 1] ?? "");
     }
     const found = [...half].filter((word) => textLength(word) >= HALF_MIN && present.has(word));
-    return { episode, score: cues + HALF_WEIGHT * found.length };
+    for (const match of new Set([...cues, ...found]))
+      holders.set(match, (holders.get(match) ?? 0) + 1);
+    return { episode, cues: [...cues], found };
   });
-  const sorted = scored
-    .filter(({ episode, score }) => episode.pinned || score >= RECALL_MIN)
+  const rarity = (match: string) => 1 / Math.sqrt(holders.get(match) ?? 1);
+  const total = (matches: readonly string[]) =>
+    matches.reduce((sum, match) => sum + rarity(match), 0);
+  const sorted = matched
+    .filter(
+      ({ episode, cues, found }) =>
+        episode.pinned || cues.length + HALF_WEIGHT * found.length >= RECALL_MIN,
+    )
+    .map(({ episode, cues, found }) => ({
+      episode,
+      score: Math.round((total(cues) + HALF_WEIGHT * total(found)) * SCORE_STEP),
+    }))
     .sort(
       (a, b) =>
         Number(b.episode.pinned) - Number(a.episode.pinned) ||
