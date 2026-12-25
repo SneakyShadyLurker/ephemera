@@ -663,10 +663,11 @@ function useNearView(ref: RefObject<HTMLElement | null>): boolean {
 
 /**
  * The place a press opened comes into view once, its stage and Stop
- * included, unless it is already in full view; progress never scrolls.
+ * included, unless it is already in full view; progress never scrolls. A
+ * picture that ends the story is followed as it lands: the press asked for it.
  */
 function useRevealOnce(id: string, ref: RefObject<HTMLElement | null>) {
-  const { scrollRef } = useStickToBottomContext();
+  const { scrollRef, scrollToBottom } = useStickToBottomContext();
   useEffect(() => {
     if (revealing?.id !== id) return;
     const { focus } = revealing;
@@ -676,9 +677,13 @@ function useRevealOnce(id: string, ref: RefObject<HTMLElement | null>) {
     const scroller = scrollRef.current;
     if (focus) ref.current?.focus({ preventScroll: true });
     if (element == null || scroller === null) return;
+    if (element.matches("li[data-scene]:last-child")) {
+      void scrollToBottom(scrollBehavior());
+      return;
+    }
     const rect = element.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();
     if (rect.top >= view.top && rect.bottom <= view.bottom) return;
     element.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
-  }, [id, ref, scrollRef]);
+  }, [id, ref, scrollRef, scrollToBottom]);
 }

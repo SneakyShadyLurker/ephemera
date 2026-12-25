@@ -33,6 +33,8 @@ const ConversationReading = createContext<{
   rejoin: RefObject<{ version: number; movement: number }>;
   restoringFocus: RefObject<boolean>;
   focusRestored: (target: HTMLElement) => void;
+  /** Focuses a control the app chose and brings it into view, which is no scroll of the reader's. */
+  focusRevealed: (target: HTMLElement) => void;
   restoreScrollTop: (top: number) => void;
   restoreTail: () => void;
 } | null>(null);
@@ -43,17 +45,42 @@ export function useConversationReading() {
   return reading;
 }
 
+/** What the story still has below its view, in CSS pixels. */
+const below = (scroller: HTMLElement) =>
+  scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+
+/**
+ * How far `below` may read from zero at the very end. The browser rounds both heights to whole
+ * CSS pixels but not the scroll position; they agree only while a CSS pixel is a device pixel.
+ * A page zoomed to 125% left up to 1.4 there, measured in Chromium.
+ */
+const slack = () => (window.devicePixelRatio === 1 ? 0.5 : 2);
+
+/** The library aims a pixel short of the rounded end, which can lie past the true one: it would chase it for ever. */
+const reachable = (target: number) => (slack() < 1 ? target : target - slack());
+
+/** Whether a scroll down over a scroll area inside the story goes on to the story: it has nothing left itself. */
+const passesDown = (inner: Element) =>
+  inner instanceof HTMLElement &&
+  atEnd(inner) &&
+  getComputedStyle(inner).overscrollBehaviorY === "auto";
+
+const atEnd = (scroller: HTMLElement) => below(scroller) <= slack();
+
 /**
  * While the story is locked to the bottom, a scroller that gets shorter keeps the bottom in
  * view. The lock is the library's live `state.isAtBottom`: any scroll up by the owner clears it,
- * even a slight one, and Latest or a send sets it again. The context's `isAtBottom` is no lock:
- * it also holds a little way up, near the bottom.
+ * even a slight one, and Latest, a send or coming back down near the end sets it again. The
+ * context's `isAtBottom` is no lock: it also holds a little way up, near the bottom.
  */
 function KeepTail({
   escaped,
+  returning,
   restoredTop,
 }: {
   escaped: RefObject<boolean>;
+  /** The reader came back down near the end; the lock returns once the scroll rests. */
+  returning: RefObject<boolean>;
   restoredTop: RefObject<number | undefined>;
 }) {
   const { scrollRef, contentRef, state, scrollToBottom, stopScroll } = useStickToBottomContext();
@@ -63,6 +90,20 @@ function KeepTail({
     if (!scroller) return;
     let scrollbar = false;
     let touchY: number | undefined;
+    // Where the one finger went down, and whether on a scroll area inside the story that is at its end.
+    let touch = { x: 0, y: 0, inner: false };
+    // The view as last seen, by a scroll or by a change of size: both from the same moment.
+    const look = () => ({ top: scroller.scrollTop, below: below(scroller) });
+    let seen = look();
+    const rejoin = () => void scrollToBottom(scrollBehavior());
+    // The reader's own input is taking the story down, until that scroll rests.
+    let down = false;
+    // At the end already nothing may be left to scroll, so no scroll will rest: pushing on is the return.
+    const pushedOn = () => {
+      if (escaped.current && atEnd(scroller)) return true;
+      down = true;
+      return false;
+    };
     const onPointerDown = (event: PointerEvent) => {
       // A native scrollbar drag is owner input; layout clamping is not.
       scrollbar =
@@ -80,46 +121,71 @@ function KeepTail({
       if (event.target !== scroller) return;
       restoredTop.current = undefined;
       const top = scroller.scrollTop;
-      const end = scroller.scrollHeight - scroller.clientHeight;
+      const now = look();
+      const remaining = now.below;
+      const further = remaining > seen.below;
+      // The view also moves down by native anchoring, a deletion or focus going to a control, so
+      // only the reader's input makes it their return, and the library's near-end margin decides
+      // whether they are back.
+      if (escaped.current && top !== state.ignoreScrollToTop) {
+        if (top > seen.top && (down || scrollbar)) returning.current = state.isNearBottom;
+        else if (top < seen.top && further) returning.current = false;
+      }
+      seen = now;
       // A late library write may leave its target one pixel short after our
       // resize callback. Only its marked write is ours; an owner pixel still escapes.
       if (
         !escaped.current &&
         state.isAtBottom &&
         top === state.ignoreScrollToTop &&
-        end > top &&
-        end - top <= 1
+        remaining > 0 &&
+        remaining <= 2 * slack() + 1
       ) {
-        restoreScrollTop(end);
+        restoreScrollTop(scroller.scrollHeight);
         return;
       }
       const previous = Math.max(state.lastScrollTop ?? top, state.ignoreScrollToTop ?? top);
       if (
         top < previous &&
         top !== state.ignoreScrollToTop &&
-        // A shorter story or taller viewport may clamp the scroll position to its new end.
-        top < scroller.scrollHeight - scroller.clientHeight &&
+        // A shorter story or taller viewport may clamp the scroll position to its new end. A held
+        // scrollbar has no event of its own that says up, so its slightest move counts.
+        (!atEnd(scroller) || (scrollbar && further)) &&
         !state.animation?.ignoreEscapes
       ) {
         if (scrollbar) movement.current++;
         stopScroll();
       }
     };
+    // The library would lock again mid-gesture. Waiting for the scroll to rest never takes the
+    // story from under a finger, a held scrollbar or a wheel still turning.
+    const onScrollEnd = (event: Event) => {
+      if (event.target !== scroller) return;
+      down = false;
+      if (returning.current && escaped.current) rejoin();
+    };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY >= 0 || state.animation?.ignoreEscapes) return;
+      if (event.deltaY === 0 || state.animation?.ignoreEscapes) return;
+      // With Ctrl held, or pinched on a trackpad, the wheel zooms the page.
+      if (event.deltaY > 0 && event.ctrlKey) return;
       let target = event.target instanceof Element ? event.target : null;
       while (target !== null && target !== scroller) {
         if (
           /(auto|scroll)/.test(getComputedStyle(target).overflowY) &&
-          target.scrollHeight > target.clientHeight
+          target.scrollHeight > target.clientHeight &&
+          !(event.deltaY > 0 && passesDown(target))
         )
           return;
         target = target.parentElement;
       }
-      if (target === scroller && scroller.scrollHeight > scroller.clientHeight) {
-        movement.current++;
-        stopScroll();
+      if (target !== scroller || scroller.scrollHeight <= scroller.clientHeight) return;
+      if (event.deltaY > 0) {
+        if (pushedOn()) rejoin();
+        return;
       }
+      down = false;
+      movement.current++;
+      stopScroll();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -135,20 +201,32 @@ function KeepTail({
         ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
         (event.key === " " && event.shiftKey)
       ) {
+        down = false;
         movement.current++;
         stopScroll();
-      }
+      } else if (
+        (["ArrowDown", "PageDown", "End"].includes(event.key) ||
+          // On a control Space presses it.
+          (event.key === " " && !event.target.closest("button, summary"))) &&
+        pushedOn()
+      )
+        rejoin();
     };
     const onTouchStart = (event: TouchEvent) => {
-      touchY = event.touches[0]?.clientY;
+      const finger = event.touches.length === 1 ? event.touches[0] : undefined;
+      touchY = finger?.clientY;
+      touch = { x: finger?.clientX ?? 0, y: finger?.clientY ?? 0, inner: false };
       let target = event.target instanceof Element ? event.target : null;
       while (target !== null && target !== scroller) {
         if (
           /(auto|scroll)/.test(getComputedStyle(target).overflowY) &&
           target.scrollHeight > target.clientHeight
         ) {
-          touchY = undefined;
-          return;
+          if (!passesDown(target)) {
+            touchY = undefined;
+            return;
+          }
+          touch.inner = true;
         }
         target = target.parentElement;
       }
@@ -159,13 +237,30 @@ function KeepTail({
         next !== undefined &&
         touchY !== undefined &&
         next > touchY &&
+        !touch.inner &&
         !state.animation?.ignoreEscapes &&
         scroller.scrollHeight > scroller.clientHeight
       ) {
+        down = false;
         movement.current++;
         stopScroll();
-      }
+      } else if (
+        next !== undefined &&
+        touchY !== undefined &&
+        next < touchY &&
+        // A sideways drag swipes the reply.
+        touch.y - next > Math.abs((event.touches[0]?.clientX ?? touch.x) - touch.x) &&
+        pushedOn()
+      )
+        returning.current = true;
       touchY = next;
+    };
+    // A finger that pushed on at the end scrolled nothing, so its lifting is the rest to wait for.
+    const onTouchEnd = () => {
+      if (returning.current && escaped.current && !down) rejoin();
+    };
+    const onTouchCancel = () => {
+      if (!down) returning.current = false;
     };
     const onFocusIn = (event: FocusEvent) => {
       if (restoringFocus.current) return;
@@ -186,6 +281,7 @@ function KeepTail({
       scroller.scrollTop += turn.getBoundingClientRect().top - top - clearance;
     };
     scroller.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    scroller.addEventListener("scrollend", onScrollEnd);
     scroller.addEventListener("wheel", onWheel, { passive: true });
     scroller.addEventListener("keydown", onKeyDown);
     scroller.addEventListener("focusin", onFocusIn);
@@ -194,12 +290,17 @@ function KeepTail({
     scroller.addEventListener("pointercancel", onPointerUp);
     scroller.addEventListener("touchstart", onTouchStart, { passive: true });
     scroller.addEventListener("touchmove", onTouchMove, { passive: true });
+    scroller.addEventListener("touchend", onTouchEnd, { passive: true });
+    scroller.addEventListener("touchcancel", onTouchCancel, { passive: true });
     const observer = new ResizeObserver(() => {
       // A negative content resize can make the library re-lock an escaped view.
       // Reconcile that callback before its next animation frame, using the same
-      // stop API as user escape. Only Latest/send explicitly release this intent.
+      // stop API as user escape. Only Latest, a send or the reader's own return release it.
       if (escaped.current) {
+        // The story changing size is no turning away: a return under way still counts.
+        const back = returning.current;
         stopScroll();
+        returning.current = back;
         // The library also clamps a manual return to its one-pixel-short
         // target. Correct that write before paint, without rejoining or
         // moving a reader who scrolled up or restored an Undo bookmark.
@@ -207,18 +308,19 @@ function KeepTail({
         if (
           top === state.ignoreScrollToTop &&
           top !== restoredTop.current &&
-          Math.abs(top - state.targetScrollTop) <= 0.5
+          Math.abs(top - state.targetScrollTop) <= slack()
         )
-          restoreScrollTop(scroller.scrollHeight - scroller.clientHeight);
+          restoreScrollTop(scroller.scrollHeight);
       } else if (state.isAtBottom) {
         // The library's target is one pixel short. Our Latest affordance reflects
         // the physical end, so a following view takes that final pixel as well.
-        const end = scroller.scrollHeight - scroller.clientHeight;
-        if (Math.abs(scroller.scrollTop - end) > 0.5) {
-          restoreScrollTop(end);
+        const top = scroller.scrollTop;
+        restoreScrollTop(scroller.scrollHeight);
+        if (scroller.scrollTop !== top) {
           void scrollToBottom({ animation: "instant", preserveScrollPosition: true });
         }
       }
+      seen = look();
     });
     observer.observe(scroller);
     if (contentRef.current) observer.observe(contentRef.current);
@@ -232,8 +334,7 @@ function KeepTail({
       const previous = Math.max(state.lastScrollTop ?? 0, state.ignoreScrollToTop ?? 0);
       if (previous <= 0) return;
       const top = scroller.scrollTop;
-      if (top < previous && top === Math.max(0, scroller.scrollHeight - scroller.clientHeight))
-        restoreScrollTop(top);
+      if (top < previous && atEnd(scroller)) restoreScrollTop(top);
     });
     if (contentRef.current)
       clamped.observe(contentRef.current, { childList: true, characterData: true, subtree: true });
@@ -241,6 +342,7 @@ function KeepTail({
       observer.disconnect();
       clamped.disconnect();
       scroller.removeEventListener("scroll", onScroll, true);
+      scroller.removeEventListener("scrollend", onScrollEnd);
       scroller.removeEventListener("wheel", onWheel);
       scroller.removeEventListener("keydown", onKeyDown);
       scroller.removeEventListener("focusin", onFocusIn);
@@ -249,6 +351,8 @@ function KeepTail({
       scroller.removeEventListener("pointercancel", onPointerUp);
       scroller.removeEventListener("touchstart", onTouchStart);
       scroller.removeEventListener("touchmove", onTouchMove);
+      scroller.removeEventListener("touchend", onTouchEnd);
+      scroller.removeEventListener("touchcancel", onTouchCancel);
     };
   }, [
     scrollRef,
@@ -260,12 +364,13 @@ function KeepTail({
     restoredTop,
     movement,
     restoringFocus,
+    returning,
     restoreScrollTop,
   ]);
   return null;
 }
 
-/** The one scroll owner for the thread: follows the bottom until the owner scrolls away. */
+/** The one scroll owner for the thread: follows the bottom until the owner scrolls away, and again on their return. */
 export const Conversation = ({
   className,
   children,
@@ -273,7 +378,7 @@ export const Conversation = ({
   resize = "instant",
   ...props
 }: ConversationProps) => {
-  const instance = useStickToBottom({ initial, resize });
+  const instance = useStickToBottom({ initial, resize, targetScrollTop: reachable });
   const { scrollRef, stopScroll: stop, scrollToBottom: follow } = instance;
   const live = useRef(instance.state);
   // Intent belongs to this scroll owner alone. The library may reset its public
@@ -283,8 +388,10 @@ export const Conversation = ({
   const movement = useRef(0);
   const rejoin = useRef({ version: 0, movement: 0 });
   const restoringFocus = useRef(false);
+  const returning = useRef(false);
   const adoptFollowing = useCallback(() => {
     escaped.current = false;
+    returning.current = false;
     const scroller = scrollRef.current;
     if (scroller) scroller.style.overflowAnchor = "none";
     // Adopt the current origin through the library's public setter, so an
@@ -292,6 +399,8 @@ export const Conversation = ({
     const origin = live.current.scrollTop;
     live.current.scrollTop = origin;
   }, [scrollRef]);
+  // The browser holds a position past the end at the end, so the story's whole height always
+  // reaches it; an end worked out from the rounded heights can stop short.
   const restoreScrollTop = useCallback((top: number) => {
     live.current.scrollTop = top;
     restoredTop.current = live.current.scrollTop;
@@ -301,10 +410,11 @@ export const Conversation = ({
     adoptFollowing();
     void follow("instant");
     const scroller = scrollRef.current;
-    if (scroller) live.current.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    if (scroller) live.current.scrollTop = scroller.scrollHeight;
   }, [adoptFollowing, follow, scrollRef]);
   const stopScroll = useCallback(() => {
     escaped.current = true;
+    returning.current = false;
     const scroller = scrollRef.current;
     if (scroller) scroller.style.overflowAnchor = "auto";
     stop();
@@ -316,10 +426,14 @@ export const Conversation = ({
         adoptFollowing();
       }
       const followed = follow(options);
-      void Promise.resolve(followed).then((atEnd) => {
+      // At a fractional position the library's own instant write can land where it already is and be
+      // repeated every frame. The true end is past its target, so it finds nothing left to do.
+      if (options === "instant" && scrollRef.current)
+        live.current.scrollTop = scrollRef.current.scrollHeight;
+      void Promise.resolve(followed).then((reached) => {
         const scroller = scrollRef.current;
-        if (atEnd && !escaped.current && scroller && live.current.isAtBottom)
-          live.current.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+        if (reached && !escaped.current && scroller && live.current.isAtBottom)
+          live.current.scrollTop = scroller.scrollHeight;
       });
       return followed;
     },
@@ -338,8 +452,22 @@ export const Conversation = ({
         target.focus({ preventScroll: true });
         restoringFocus.current = false;
       },
+      focusRevealed: (target: HTMLElement) => {
+        target.focus({ preventScroll: true });
+        const scroller = scrollRef.current;
+        if (!scroller) return;
+        const view = scroller.getBoundingClientRect();
+        const box = target.getBoundingClientRect();
+        const above = box.top < view.top;
+        // While following, the tail is kept in view already.
+        if (!above && (box.bottom <= view.bottom || !escaped.current)) return;
+        if (above) stopScroll();
+        restoreScrollTop(
+          scroller.scrollTop + (box.top + box.bottom) / 2 - (view.top + view.bottom) / 2,
+        );
+      },
     }),
-    [restoreScrollTop, restoreTail],
+    [scrollRef, stopScroll, restoreScrollTop, restoreTail],
   );
   const stickInstance = useMemo(
     () => ({
@@ -362,7 +490,7 @@ export const Conversation = ({
       {(context) => (
         <ConversationReading value={readingValue}>
           {typeof children === "function" ? children(context) : children}
-          <KeepTail escaped={escaped} restoredTop={restoredTop} />
+          <KeepTail escaped={escaped} returning={returning} restoredTop={restoredTop} />
         </ConversationReading>
       )}
     </StickToBottom>
@@ -394,12 +522,11 @@ export const ConversationScrollButton = ({
   overlay?: boolean;
 }) => {
   const { scrollRef, contentRef, scrollToBottom } = useStickToBottomContext();
-  const [atEnd, setAtEnd] = useState(true);
+  const [ended, setEnded] = useState(true);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
-    const update = () =>
-      setAtEnd(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 0.5);
+    const update = () => setEnded(atEnd(scroller));
     let frame = 0;
     // Read after the resize batch: the library can briefly write its one-pixel
     // target before KeepTail restores the physical end in that same batch.
@@ -422,8 +549,8 @@ export const ConversationScrollButton = ({
   return (
     <div className={overlay ? "contents" : "max-tablet:h-11 max-tablet:shrink-0 tablet:contents"}>
       <div
-        hidden={atEnd}
-        inert={atEnd}
+        hidden={ended}
+        inert={ended}
         className={cn(
           // Above the turns' sticky nameplates, which pass behind it while the story scrolls.
           "relative grid h-11 place-items-center arrive tablet:absolute tablet:bottom-3 tablet:left-1/2 tablet:-translate-x-1/2 tablet:z-(--z-raised)",

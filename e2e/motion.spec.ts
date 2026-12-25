@@ -614,7 +614,7 @@ for (const width of [390, 1440]) {
   }
 
   if (width === 390)
-    test(`Latest hides at the physical end without rejoining an escaped view at ${width}`, async ({
+    test(`a view brought back to the end by hand follows it again at ${width}`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: 844 });
@@ -803,9 +803,16 @@ for (const width of [390, 1440]) {
           // instead of depending on when the last Markdown layout finishes.
           const turn = node.querySelector<HTMLElement>('[data-role="user"]');
           if (!turn) throw new Error("Missing user turn");
-          turn.style.marginBottom = "1rem";
-          node.scrollTop = node.scrollHeight - node.clientHeight;
+          node.addEventListener(
+            "wheel",
+            () => {
+              turn.style.marginBottom = "1rem";
+            },
+            { once: true },
+          );
         });
+        await view.hover();
+        await page.mouse.wheel(0, 200);
         await expect(latest).toBeHidden();
         await expect
           .poll(() =>
@@ -831,11 +838,18 @@ for (const width of [390, 1440]) {
         });
         expect(shrink).toEqual({ shorter: true, gap: 0 });
         await expect(latest).toBeHidden();
-        const kept = await view.evaluate((node) => node.scrollTop);
+        // Back at the end by hand is back to following: a keyboard-sized shrink keeps the tail.
         await page.setViewportSize({ width, height: 480 });
-        await expect(latest).toBeVisible();
-        expect(await view.evaluate((node) => node.scrollTop)).toBe(kept);
-        await ordering.evaluate((trace) => trace.mark("escaped-resize"));
+        await expect
+          .poll(() => view.evaluate((node) => node.clientHeight), { message: "the view shrinks" })
+          .toBeLessThan(480);
+        await expect
+          .poll(() =>
+            view.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop),
+          )
+          .toBe(0);
+        await expect(latest).toBeHidden();
+        await ordering.evaluate((trace) => trace.mark("returned-resize"));
       } finally {
         try {
           const diagnostics = { width, ...(await ordering.evaluate((trace) => trace.stop())) };
@@ -1282,6 +1296,65 @@ for (const width of [390, 1440]) {
     });
   }
 }
+
+test("a deletion that moves the story is no return of the reader's: Undo gives their place back", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const characterId = await createCharacterViaApi(request, uniqueName("Undo place"), {
+    firstMessage: Array.from({ length: 30 }, () => "The lamp lights the harbour.").join("\n\n"),
+  });
+  await setPortraitViaApi(request, characterId, portraitPng("undo-place"));
+  await patchSettings(request, { characterId, model: "mock-fast" });
+  await page.goto("/");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  for (const line of ["First exchange.", "Second exchange."]) {
+    await send(
+      page,
+      `${line}\n\n${Array.from({ length: 24 }, () => "The tide crosses the harbour.").join("\n\n")}`,
+    );
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  }
+  const view = page.getByRole("log").locator(":scope > div").first();
+  const target = messages(page).nth(3);
+  // Reading history: the turn to delete starts near the view's lower edge.
+  const place = () =>
+    target.evaluate((node) => {
+      const view = node.closest('[role="log"]')?.firstElementChild;
+      return node.getBoundingClientRect().top - (view?.getBoundingClientRect().top ?? 0);
+    });
+  const height = await view.evaluate((node) => node.clientHeight);
+  await view.hover();
+  await page.mouse.wheel(0, (await place()) - (height - 120));
+  await expect.poll(async () => Math.abs((await place()) - (height - 120))).toBeLessThan(20);
+  const before = await place();
+  await target
+    .getByRole("button", { name: /^More actions/ })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await page.getByRole("menuitem", { name: "Delete from here", exact: true }).click();
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeFocused();
+  await expect(undo).toBeInViewport({ ratio: 1 });
+  // Any scroll the focus started comes to rest first.
+  await view.evaluate(
+    (node) =>
+      new Promise<void>((resolve) => {
+        let top = node.scrollTop;
+        let stable = 0;
+        const settle = () => {
+          stable = top === node.scrollTop ? stable + 1 : 0;
+          top = node.scrollTop;
+          if (stable >= 20) resolve();
+          else requestAnimationFrame(settle);
+        };
+        requestAnimationFrame(settle);
+      }),
+  );
+  await page.keyboard.press("Enter");
+  await expect(messages(page)).toHaveCount(5);
+  await expect.poll(async () => Math.abs((await place()) - before)).toBeLessThanOrEqual(28);
+});
 
 for (const [width, reducedMotion] of [[1440, "no-preference"]] as const) {
   test(`deletion samples start at its mutation and preserve portrait, Undo and tail ${width}/${reducedMotion}`, async ({
