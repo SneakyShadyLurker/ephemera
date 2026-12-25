@@ -6,10 +6,17 @@ import {
   type OpeningRequest,
   type Settings,
   type StoredEpisode,
+  sameMemoryText,
 } from "@ephemera/core";
 import type { QueryClient } from "@tanstack/react-query";
 import { countOf, formatCount } from "@/lib/text";
-import { type ChatState, editHolds, rememberableTurns, spanToRemember } from "../chat/store.ts";
+import {
+  type ChatState,
+  editHolds,
+  type MemoryUndo,
+  rememberableTurns,
+  spanToRemember,
+} from "../chat/store.ts";
 import type { SaveResult } from "../sheet/saving.ts";
 import { MEMORY_KEY, type OpeningFailure, refreshMemory, saveMemoryState } from "./queries.ts";
 
@@ -93,12 +100,12 @@ export function rowAfterDelete(shown: readonly string[], deleted: string): strin
 }
 
 /**
- * Whether the open chat holds enough to remember now: at least two turns
- * with text between the folded ones and the newest `keepTurns` messages,
+ * Whether the open chat holds anything to remember now: a turn
+ * with text between the remembered ones and the newest `keepTurns` messages,
  * as Remember now takes them, and no memory being written.
  */
 export function rememberable(state: ChatState, keepTurns: number): boolean {
-  return state.memory.status !== "remembering" && rememberableTurns(state, keepTurns).length >= 2;
+  return state.memory.status !== "remembering" && rememberableTurns(state, keepTurns).length > 0;
 }
 
 /** Whether an open message edit in the span Remember now takes holds it until Save or Cancel. */
@@ -110,7 +117,7 @@ const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const dated = new Intl.DateTimeFormat("en", { day: "numeric", month: "long", year: "numeric" });
 
 /** When `at` was, in plain words: "today", "3 days ago", or the date past a month. */
-function whenText(at: number, now: number): string {
+export function whenText(at: number, now: number): string {
   const start = (time: number) => {
     const day = new Date(time);
     day.setHours(0, 0, 0, 0);
@@ -126,6 +133,25 @@ export function countsText(episodes: readonly StoredEpisode[], now: number): str
   const newest = Math.max(...episodes.map((episode) => episode.createdAt));
   const count = episodes.length;
   return `${countOf(count, "memory", "memories")}, last one ${whenText(newest, now)}.`;
+}
+
+/**
+ * What forgetting the open chat's latest memory does, on the seam and in its
+ * editor alike: its turns are free again, and the notebook goes back to what
+ * it said before, unless it was edited since (`state` says something else) or
+ * what that was is no longer known.
+ */
+export function forgetText(
+  latest: { held: boolean; undo?: MemoryUndo },
+  turns: number,
+  state: MemoryState | null | undefined,
+): string {
+  const undone =
+    latest.undo !== undefined && state != null && sameMemoryText(state, latest.undo.left);
+  const s = turns === 1 ? "s" : "";
+  return `Its ${countOf(turns, "turn")} ${
+    latest.held ? `stay${s} in the story, no longer remembered` : `return${s} to the story`
+  }. The notebook ${undone ? "goes back to what it said before" : "keeps what it says"}.`;
 }
 
 /**

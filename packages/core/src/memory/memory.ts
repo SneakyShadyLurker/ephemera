@@ -12,7 +12,7 @@ import { isRecord } from "../json.ts";
 import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { revisionSchema, storedFields, withRevision } from "../revision.ts";
 import { callAccountingSchema } from "../usage.ts";
-import { clampMemoryCastLine, readMemoryCastLine } from "./cast.ts";
+import { besideOwnCast, clampMemoryCastLine, readMemoryCastLine } from "./cast.ts";
 import { clampKeys, clampLines, clampText } from "./clamp.ts";
 import { MEMORY_LIMITS } from "./limits.ts";
 import { chatMemoryStateSchema, RECAP_IDS } from "./state.ts";
@@ -154,7 +154,87 @@ function applyLines(lines: readonly string[], edits: ListEdits, max: number): st
   return kept;
 }
 
-/** The memory a call's `answer` writes over `notebook`, the one its message showed. */
+/** What a memory call reads and rewrites beside the episodes: the notebook and the next chat's opening. */
+const memoryTextSchema = z.strictObject({
+  notebook: memoryNotebookSchema,
+  /** As `memoryStateSchema`: a converted one can pass the public bound. */
+  opening: z.string(),
+});
+export type MemoryText = z.infer<typeof memoryTextSchema>;
+
+/** Whether two notebook rows say the same, whatever wrote them and whenever. */
+export function sameMemoryText(a: MemoryText, b: MemoryText): boolean {
+  const said = ({ notebook, opening }: MemoryText) =>
+    JSON.stringify([
+      opening,
+      notebook.situation,
+      ...NOTEBOOK_LIST_KEYS.map((key) => notebook[key]),
+    ]);
+  return said(a) === said(b);
+}
+
+/**
+ * A list's edits, made to the lines `shown`, numbered as those lines stand
+ * `now`; one whose line is gone or in other words falls away. `own` are the
+ * lines of `now` that were not shown: the owner's since.
+ */
+function renumbered(
+  { change, drop, add }: ListEdits,
+  shown: readonly string[],
+  now: readonly string[],
+): { edits: ListEdits; own: string[] } {
+  /** Where each text stands now, first to last, so repeated lines pair up in order. */
+  const places = Map.groupBy(now.keys(), (at) => now[at] ?? "");
+  const placeOf = shown.map((text) => places.get(text)?.shift());
+  const lineNow = (line: number): number[] => {
+    const at = placeOf[line - 1];
+    return at === undefined ? [] : [at + 1];
+  };
+  const paired = new Set(placeOf);
+  return {
+    edits: {
+      change: change.flatMap(({ line, text }) => lineNow(line).map((at) => ({ line: at, text }))),
+      drop: drop.flatMap(lineNow),
+      add,
+    },
+    own: now.filter((_, at) => !paired.has(at)),
+  };
+}
+
+/**
+ * A memory call's `answer`, made to the memory its message `shown`, as it
+ * applies to the memory as it is `now`: an owner may have edited it during
+ * the call. Each edit goes where its line still stands as shown; a line, a
+ * situation or an opening the owner rewrote stays theirs, and so does a person
+ * they put on the cast list themselves. The cast's edits come settled on the
+ * people `shown` (`settledCastEdits`), so a line is the person it names.
+ */
+export function rebasedAnswer(
+  answer: MemoryAnswer,
+  shown: MemoryText,
+  now: MemoryText,
+): MemoryAnswer {
+  const { notebook: edits } = answer;
+  const lines = (key: NotebookList) =>
+    renumbered(edits[key], shown.notebook[key], now.notebook[key]);
+  const cast = lines("cast");
+  return {
+    ...answer,
+    notebook: {
+      situation:
+        now.notebook.situation === shown.notebook.situation
+          ? edits.situation
+          : now.notebook.situation,
+      relationships: lines("relationships").edits,
+      facts: lines("facts").edits,
+      threads: lines("threads").edits,
+      cast: besideOwnCast(cast.edits, cast.own),
+    },
+    opening: now.opening === shown.opening ? answer.opening : now.opening,
+  };
+}
+
+/** The memory a call's `answer` writes over `notebook`, the one its edits number. */
 export function applyMemoryAnswer(notebook: MemoryNotebook, answer: MemoryAnswer): MemoryOutput {
   const { title, summary, cues, notebook: edits, opening } = answer;
   const L = MEMORY_LIMITS;
@@ -417,10 +497,32 @@ export const rememberResponseSchema = z.strictObject({
   episode: storedEpisodeSchema,
   notebook: memoryStateSchema,
   recap: chatMemoryStateSchema.shape.recap,
-  /** The chapter a roll-up wrote, when the recap grew past its budget. */
+  /** The chapter a roll-up wrote, when the story grew past its budget. */
   chapter: storedEpisodeSchema.exactOptional(),
+  /**
+   * What the memory's edits replaced, so forgetting it can put that back
+   * (`forgetEpisodeRequestSchema`); left out by a server that no longer knows it.
+   */
+  before: memoryTextSchema.exactOptional(),
 });
 export type RememberResponse = z.infer<typeof rememberResponseSchema>;
+
+/**
+ * Forgetting the chat's latest memory: `undo` puts back what the memory was
+ * written over (`before`), while the notebook and the opening still say what
+ * it `left` (`sameMemoryText`); any other words there since keep them as they are.
+ */
+export const forgetEpisodeRequestSchema = z.strictObject({
+  undo: z.strictObject({ before: memoryTextSchema, left: memoryTextSchema }).exactOptional(),
+});
+export type ForgetEpisodeRequest = z.infer<typeof forgetEpisodeRequestSchema>;
+
+/** The memory forgotten: the notebook row as it stands now, and whether `undo` put it back. */
+export const forgetEpisodeResponseSchema = z.strictObject({
+  state: memoryStateSchema.nullable(),
+  restored: z.boolean(),
+});
+export type ForgetEpisodeResponse = z.infer<typeof forgetEpisodeResponseSchema>;
 
 /**
  * One opening call: the next chat's opening written from what the

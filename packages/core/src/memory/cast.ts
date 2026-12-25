@@ -194,6 +194,22 @@ function whoIs(names: readonly (string | null)[], name: string): number {
 }
 
 /**
+ * Settled cast edits (`settledCastEdits`) beside the lines the owner wrote
+ * themselves during the call (`own`): who those name is theirs, so no edit
+ * adds them again and none takes their name for another line.
+ */
+export function besideOwnCast({ change, drop, add }: CastEdits, own: readonly string[]): CastEdits {
+  const names = own.map((line) => readMemoryCastLine(line)?.name ?? null);
+  const keys = new Set(names.flatMap((name) => (name === null ? [] : [castKey(name)])));
+  const named = (line: string) => readMemoryCastLine(line)?.name ?? "";
+  return {
+    change: change.filter(({ text }) => !keys.has(castKey(named(text)))),
+    drop,
+    add: add.filter((line) => whoIs(names, named(line)) === -1),
+  };
+}
+
+/**
  * The archivist's cast edits as the notebook takes them: one line per person
  * (`settledPerson`), whoever an edit numbers, since a chat reads one line per
  * name. An edit goes to the line of the person it names, a new line for

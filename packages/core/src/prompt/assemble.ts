@@ -12,6 +12,7 @@ import type { MemoryNotebook, StoredEpisode } from "../memory/memory.ts";
 import {
   fillUserPlaceholder,
   memoryRecalledText,
+  memoryStandingText,
   memoryStoryText,
   notebookHasContent,
 } from "../memory/prompt.ts";
@@ -153,28 +154,34 @@ export interface AssemblyInput {
    */
   castBehind?: boolean;
   /**
-   * The character's memory, when it is on: the notebook and this chat's
-   * episodes (`recap`, in order) go in as one system message right before
-   * the history; `candidates`, the rest of the book, may be recalled into
-   * the chat at `MEMORY_RECALL_DEPTH` as a user message, or right after the
-   * story block when the preset sends no history. Both together take at most
+   * The character's memory, when it is on. The story goes in as one system
+   * message right before the history, in the order it happened: `before`,
+   * the book's story outside this chat in story order, this chat's folded
+   * episodes (`recap`, in order), then the notebook they lead to. While
+   * `heldTurns` leading history turns are remembered and still sent, the
+   * notebook stands right after them instead, as a user message: where the
+   * story had come to when it was written, so the turns it was written from
+   * stay ahead of it and a rewrite leaves them to the provider's cache.
+   * `candidates`, the rest of the book, may be recalled into the chat at
+   * `MEMORY_RECALL_DEPTH` as a user message, or right after the story block
+   * when the preset sends no history. All of it together takes at most
    * `MEMORY_LIMITS.share` of `window` by `count`: the notebook always goes
-   * in, the recap newest first while it fits (older episodes left out may
-   * be recalled instead), then recall in rank order while it fits
-   * (`fitRecall`). `recall: false` recalls nothing, the recap's left-out
-   * episodes included. Memory text is literal, never macro-filled.
-   * `before`, the book's story outside this chat in story order, goes in
-   * under "Before this chat", fitted after the recap: this chat's own
-   * episodes newest first, then these newest first, the ones left out
-   * joining the candidates. `fresh`, while the chat has no memory of its
-   * own, frames the chat as a new scene, or with `continued`, when its
-   * greeting in play is the memory's opening, as the last scene going on.
+   * in, then the episodes newest first, this chat's own before the older
+   * ones, while they leave `MEMORY_LIMITS.recallReserve` of the share to
+   * recall; the ones left out join the candidates, and recall takes the room
+   * left in rank order (`fitRecall`). `recall: false` recalls nothing, the
+   * left-out episodes included. Memory text is literal, never macro-filled.
+   * `fresh`, while the chat's own beginning is still in the history, frames
+   * the chat as a new scene, or with `continued`, when its greeting in play
+   * is the memory's opening, as the last scene going on.
    */
   memory?: {
     notebook: MemoryNotebook;
     recap: StoredEpisode[];
     before?: StoredEpisode[];
-    /** Whether the chat has no memory of its own; false when absent. */
+    /** The leading history turns this chat's held memories cover; none when absent. */
+    heldTurns?: number;
+    /** Whether the chat's own beginning is still in the history; false when absent. */
     fresh?: boolean;
     /** Whether the greeting in play is the memory's opening; false when absent. */
     continued?: boolean;
@@ -810,6 +817,9 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
   }
 
   const ordered = injectionMessages(injections, provenance);
+  // Right after the turns it was written from: ahead of anything else at that depth, whatever
+  // its order, and never merged with it.
+  if (memory?.standing != null) ordered.unshift(memory.standing);
   // The event follows every other depth-0 message, apart from them; without a history, last.
   if (event !== null) {
     if (segments.some((segment) => segment.kind === "history"))
@@ -840,15 +850,19 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
   };
 }
 
+/** Whether the preset sends the chat's turns. */
+const sendsHistory = (preset: PromptPreset): boolean =>
+  preset.blocks.some((block) => block.kind === "chatHistory" && block.enabled !== false);
+
 /**
- * The memory's two messages within `MEMORY_LIMITS.share` of the window: the
- * story block with the notebook, always, and the newest of this chat's
- * recap, or of the episodes told before it, while they fit; then, unless
- * recall is off, the recalled block with the ranked candidates, the left-out
- * episodes among them, that fit. Episodes from the book at large go in
- * story order (`storyOrder`). The notebook and the episodes read the
- * persona's placeholder as `user`, the persona's name, before anything
- * ranks, measures or tells them.
+ * The memory's messages within `MEMORY_LIMITS.share` of the window: the
+ * story block with the newest episodes that leave recall its reserve, the
+ * notebook at its end or, while held turns are in the history, `standing`
+ * right after them; then, unless recall is off, the recalled block with the
+ * ranked candidates, the left-out episodes among them, that fit. Episodes
+ * from the book at large go in story order (`storyOrder`). The notebook and
+ * the episodes read the persona's placeholder as `user`, the persona's name,
+ * before anything ranks, measures or tells them.
  */
 function memoryMessages(
   memory: NonNullable<AssemblyInput["memory"]>,
@@ -856,10 +870,11 @@ function memoryMessages(
   user: string,
 ): {
   story: PromptMessage | null;
+  standing: { depth: number; message: PromptMessage } | null;
   recalled: PromptMessage | null;
   report: NonNullable<Assembly["memory"]>;
 } {
-  const { fresh = false, continued = false, count, window, recall = true } = memory;
+  const { fresh = false, continued = false, heldTurns = 0, count, window, recall = true } = memory;
   const named = (text: string) => fillUserPlaceholder(text, user);
   const namedEpisode = (episode: StoredEpisode): StoredEpisode => ({
     ...episode,
@@ -879,26 +894,39 @@ function memoryMessages(
   const before = memory.before?.map(namedEpisode);
   const candidates = memory.candidates.map(namedEpisode);
   const limit = Math.floor(MEMORY_LIMITS.share * window);
+  // What the story may take: a roll-up condenses it to the same measure (`recapBudget`).
+  const storyLimit = Math.floor(limit * (1 - MEMORY_LIMITS.recallReserve));
   const hasNotebook = notebookHasContent(notebook);
+  const depth = input.history.length - heldTurns;
+  const apart = hasNotebook && heldTurns > 0 && depth >= 0 && sendsHistory(input.preset);
+  const standingText = apart ? memoryStandingText(notebook) : null;
+  const standingTokens = standingText === null ? 0 : count(standingText);
   const book = [...recap, ...(before ?? []), ...candidates];
   // The episodes the story block may tell, oldest first: those before this chat, then its own.
   const tellable = [...storyOrder(before ?? [], book), ...recap];
   const isBefore = new Set((before ?? []).map((episode) => episode.id));
-  const storyText = (told: readonly StoredEpisode[]) =>
-    memoryStoryText(notebook, {
+  /** The story block with the newest `kept` episodes; null with nothing to tell. */
+  const storyText = (kept: number): string | null => {
+    const told = tellable.slice(tellable.length - kept);
+    // A chat opened on the memory's opening is told it continues, even with nothing else to tell.
+    if (told.length === 0 && (apart || !hasNotebook) && !(fresh && continued)) return null;
+    return memoryStoryText(apart ? null : notebook, {
       recap: told.filter((episode) => !isBefore.has(episode.id)),
       before: told.filter((episode) => isBefore.has(episode.id)),
       fresh,
       continued,
     });
+  };
   // How many of the newest episodes go in: the most that fit with the notebook. A longer
   // suffix only adds text, so the fit is monotonic in the count and a binary search finds it
   // with a few exact counts instead of one per episode.
   const counted = new Map<number, number>();
+  /** The tokens of the story block with `kept` episodes and of the notebook, wherever it stands. */
   const storyTokens = (kept: number) => {
     let tokens = counted.get(kept);
     if (tokens === undefined) {
-      tokens = count(storyText(tellable.slice(tellable.length - kept)));
+      const text = storyText(kept);
+      tokens = standingTokens + (text === null ? 0 : count(text));
       counted.set(kept, tokens);
     }
     return tokens;
@@ -907,13 +935,12 @@ function memoryMessages(
   let over = tellable.length + 1;
   while (over - kept > 1) {
     const middle = Math.floor((kept + over) / 2);
-    if (storyTokens(middle) <= limit) kept = middle;
+    if (storyTokens(middle) <= storyLimit) kept = middle;
     else over = middle;
   }
   const told = tellable.slice(tellable.length - kept);
   const left = tellable.slice(0, tellable.length - kept);
-  // A chat opened on the memory's opening is told it continues, even with nothing else to tell.
-  const content = hasNotebook || told.length > 0 || (fresh && continued) ? storyText(told) : null;
+  const content = storyText(kept);
   const toldBefore = told.filter((episode) => isBefore.has(episode.id));
   const toldRecap = told.filter((episode) => !isBefore.has(episode.id));
   const story: PromptMessage | null =
@@ -925,11 +952,23 @@ function memoryMessages(
           source: {
             kind: "memory",
             part: "story",
-            notebook: hasNotebook,
+            notebook: hasNotebook && !apart,
             episodes: told.length,
           },
         };
-  const room = limit - (content === null ? 0 : storyTokens(kept));
+  // The user role, as the recalled block below takes, for the same reason.
+  const standing =
+    standingText === null
+      ? null
+      : {
+          depth,
+          message: {
+            role: "user" as const,
+            content: standingText,
+            source: { kind: "memory" as const, part: "notebook" as const, depth },
+          },
+        };
+  const room = limit - storyTokens(kept);
   // Ranking needs room for the recalled block's heading at least.
   const pool = [...left, ...candidates];
   // Generated replies keep their macros until sent: the persona's reads as its name here too.
@@ -955,6 +994,7 @@ function memoryMessages(
         };
   return {
     story,
+    standing,
     recalled,
     report: {
       recap: toldRecap.map((episode) => episode.id),
@@ -1031,9 +1071,7 @@ function lorebook(input: AssemblyInput, context: MacroContext, noteDue: boolean)
       (block) => block.id === id && block.kind === "source" && block.enabled,
     );
   const { state, characterId, digest, folded } = input.lorebook;
-  const history = input.preset.blocks.some(
-    (block) => block.kind === "chatHistory" && block.enabled !== false,
-  );
+  const history = sendsHistory(input.preset);
   const { books, budget } = combineLorebooks(sources, input.lorebook.window);
   return activateLorebooks({
     books,

@@ -80,13 +80,19 @@ export const promptSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("placeholder") }),
   // The event rolled for this reply, always its own message.
   z.strictObject({ kind: z.literal("event") }),
-  // The memory before the history (the notebook and the episodes that fit), and recalled episodes in the chat.
+  // The memory before the history (the episodes that fit, and the notebook unless it stands after
+  // the remembered turns still sent), that notebook in the chat, and recalled episodes there.
   z.discriminatedUnion("part", [
     z.strictObject({
       kind: z.literal("memory"),
       part: z.literal("story"),
       notebook: z.boolean(),
       episodes: z.number().int().min(0),
+    }),
+    z.strictObject({
+      kind: z.literal("memory"),
+      part: z.literal("notebook"),
+      depth: z.number().int().min(0),
     }),
     z.strictObject({
       kind: z.literal("memory"),

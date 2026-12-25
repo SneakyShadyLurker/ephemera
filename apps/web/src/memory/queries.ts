@@ -3,6 +3,9 @@ import {
   type CharacterMemory,
   characterMemorySchema,
   type EpisodeFields,
+  type ForgetEpisodeRequest,
+  type ForgetEpisodeResponse,
+  forgetEpisodeResponseSchema,
   type MemoryNotebook,
   type MemoryRefusal,
   type MemoryState,
@@ -124,6 +127,28 @@ export function deleteEpisode(id: string): Promise<boolean> {
 }
 
 /**
+ * Deletes the open chat's latest memory and, with `undo`, puts back what its
+ * edits replaced in the notebook while they still stand; null when the server
+ * did not. Already gone counts as deleted, its edits left as they are.
+ */
+export async function forgetEpisode(
+  id: string,
+  undo: ForgetEpisodeRequest["undo"],
+): Promise<ForgetEpisodeResponse | null> {
+  try {
+    const response = await api.memory.episodes[":id"].forget.$post(
+      { param: { id }, json: undo === undefined ? {} : { undo } },
+      unsafeOptions(),
+    );
+    if (response.status === 404) return { state: null, restored: false };
+    if (!response.ok) return null;
+    return forgetEpisodeResponseSchema.parse(await response.json());
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Why a memory call wrote nothing the tab can use. `unreachable` and
  * `signed_out` lost the answer (the server may have written the memory):
  * a retry sends the same attempt, so it gets that memory back. Every other
@@ -227,17 +252,22 @@ export function publishMemoryState(
 /**
  * The server forgot one memory: the cache lets it go at once, so no page tells
  * it while the reload is on its way or fails. The memories a chapter held
- * stand on their own again.
+ * stand on their own again, and the notebook row takes the `state` the server
+ * left, when it is newer.
  */
 export function dropEpisode(
   queryClient: QueryClient,
   characterId: string,
   gone: string,
+  state: MemoryState | null = null,
 ): Promise<void> {
   return changeMemory(queryClient, characterId, (current) =>
     current.episodes.some(({ id }) => id === gone)
       ? {
-          ...current,
+          state:
+            state !== null && state.revision > (current.state?.revision ?? -1)
+              ? state
+              : current.state,
           episodes: current.episodes
             .filter(({ id }) => id !== gone)
             .map((episode) =>

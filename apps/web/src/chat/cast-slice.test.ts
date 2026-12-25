@@ -144,7 +144,7 @@ function castChat(
               reasoning: null,
             }),
             remember,
-            forget: async () => true,
+            forget: async () => ({ state: null, restored: false }),
           },
         }),
     cast: {
@@ -3808,10 +3808,15 @@ describe("corrected catch-up inputs", () => {
   }
 });
 
-const remembered = (lines: string[], revision = 1, enabled = true): CharacterMemory => ({
+const remembered = (
+  lines: string[],
+  revision = 1,
+  enabled = true,
+  situation = "",
+): CharacterMemory => ({
   state: {
     enabled,
-    notebook: { ...emptyNotebook(), cast: lines },
+    notebook: { ...emptyNotebook(), situation, cast: lines },
     opening: "",
     revision,
     updatedAt: revision,
@@ -4745,6 +4750,48 @@ describe("what the player learned, between chats", () => {
       cast: { [RUTH]: { discovered: { hair } } },
     } as CastChanges);
     expect(learned()).toEqual(told);
+  });
+
+  it("forgets nothing because a memory was forgotten with its notebook edits, however that arrives", async () => {
+    const chat = castChat(() => Promise.resolve(remembered([knownLine({})])));
+    chat.state().setGreetings(["The bar is empty."]);
+    await tick();
+    await chat.say("Ruth Amsel, are you there?");
+    await chat.answer(discovers("grey crop, dyed"));
+    const told = { hair: "grey crop, dyed" };
+    const learned = () =>
+      memoryContextAt(chat.state(), chat.state().messages.length)?.find(
+        ({ anchor }) => anchor.name === RUTH,
+      )?.known;
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine(told)], 2));
+    // Said as the Forget goes out: the memory gone and the earlier list back is the undo, answered
+    // or not, and whatever else of the notebook was edited before this chat saw it.
+    chat.state().expectCastUndo(CHARACTER, crypto.randomUUID(), [knownLine({})]);
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 4, true, "Edited."));
+    expect(chat.state().cast.forgotten).toEqual({});
+    // Its turns are still the chat's: the next memory takes it up again.
+    expect(learned()).toEqual(told);
+    // Once only: the same list left by the owner's own edit later is theirs.
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine(told)], 4));
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 5));
+    expect(learned()).toBeUndefined();
+  });
+
+  it("takes the owner's own Forget of a detail after a memory was forgotten without undoing the notebook", async () => {
+    const chat = castChat(() => Promise.resolve(remembered([knownLine({})])));
+    chat.state().setGreetings(["The bar is empty."]);
+    await tick();
+    await chat.say("Ruth Amsel, are you there?");
+    await chat.answer(discovers("grey crop, dyed"));
+    const told = knownLine({ hair: "grey crop, dyed" });
+    // The owner rewrote the situation since the memory, so its Forget leaves the notebook as it is.
+    chat.state().receiveCastMemory(CHARACTER, remembered([told], 3, true, "Mine."));
+    chat.state().expectCastUndo(CHARACTER, crypto.randomUUID(), [knownLine({})]);
+    chat.state().receiveCastMemory(CHARACTER, remembered([told], 3, true, "Mine."));
+    // Then they have the detail itself forgotten: that is theirs.
+    chat.state().receiveCastMemory(CHARACTER, remembered([knownLine({})], 4, true, "Mine."));
+    const context = memoryContextAt(chat.state(), chat.state().messages.length);
+    expect(context?.find(({ anchor }) => anchor.name === RUTH)?.known).toBeUndefined();
   });
 
   it("forgets nothing because the notebook is turned off", async () => {

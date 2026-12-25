@@ -17,6 +17,10 @@ export {
   episodeFieldsSchema,
   episodePatchRequestSchema,
   episodePatchSchema,
+  type ForgetEpisodeRequest,
+  type ForgetEpisodeResponse,
+  forgetEpisodeRequestSchema,
+  forgetEpisodeResponseSchema,
   MEMORY_ON_BY_DEFAULT,
   MEMORY_REFUSALS,
   type MemoryAnswer,
@@ -25,6 +29,7 @@ export {
   type MemoryRefusal,
   type MemoryState,
   type MemoryStatePatchRequest,
+  type MemoryText,
   memoryAnswerSchema,
   memoryIsOn,
   memoryNotebookSchema,
@@ -43,13 +48,15 @@ export {
   openingResponseSchema,
   type RememberRequest,
   type RememberResponse,
+  rebasedAnswer,
   rememberRefusalSchema,
   rememberRequestSchema,
   rememberResponseSchema,
   type StoredEpisode,
+  sameMemoryText,
   storedEpisodeSchema,
 } from "./memory.ts";
-export { addressUser, fillUserPlaceholder } from "./placeholder.ts";
+export { addressUser, fillUserPlaceholder, namesUser } from "./placeholder.ts";
 export {
   CONTINUED_SCENE,
   chapterCorrection,
@@ -77,7 +84,7 @@ export {
   recapAfter,
   recapBudget,
   reconcileRecap,
-  rollupMembers,
+  rollupDue,
   storyBefore,
 } from "./recap.ts";
 export type { ChatMemoryState } from "./state.ts";

@@ -4,6 +4,7 @@ import {
   type EpisodeFields,
   emptyNotebook,
   episodePatchSchema,
+  forgetEpisodeRequestSchema,
   latestStory,
   MEMORY_LIMITS,
   MEMORY_ON_BY_DEFAULT,
@@ -15,6 +16,7 @@ import {
   memoryStateOf,
   memoryStatePatchSchema,
   type StoredEpisode,
+  sameMemoryText,
 } from "@ephemera/core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -120,13 +122,15 @@ export function createMemoryStore(db: Db): MemoryStore {
   /** Inserts one episode or chapter, next in `seq`, and returns it as stored. */
   const insert = (
     characterId: string,
-    fields: { kind: StoredEpisode["kind"]; turns: number } & Omit<EpisodeFields, "pinned">,
+    fields: { id: string; kind: StoredEpisode["kind"]; turns: number } & Omit<
+      EpisodeFields,
+      "pinned"
+    >,
   ): StoredEpisode => {
     const time = now();
     return db
       .insert(memories)
       .values({
-        id: crypto.randomUUID(),
         characterId,
         seq: nextSeq(characterId),
         ...fields,
@@ -247,6 +251,24 @@ export function createMemoryStore(db: Db): MemoryStore {
       return deleteBy(db, memories, memories.id, id);
     },
 
+    forgetEpisode(id, input) {
+      const { undo } = forgetEpisodeRequestSchema.parse(input);
+      return db.transaction(() => {
+        const episode = get(id);
+        if (episode === undefined) return undefined;
+        deleteBy(db, memories, memories.id, id);
+        const current = state(episode.characterId);
+        const restored =
+          undo === undefined || current === undefined || !sameMemoryText(current, undo.left)
+            ? undefined
+            : writeNotebook(episode.characterId, undo.before, current.revision);
+        return {
+          state: restored === undefined ? (current ?? null) : toState(restored),
+          restored: restored !== undefined,
+        };
+      });
+    },
+
     forget(characterId): boolean {
       return db.transaction(() => {
         if (!characterExists(characterId)) return false;
@@ -262,9 +284,10 @@ export function createMemoryStore(db: Db): MemoryStore {
 
     remember(
       characterId,
-      input: { output: MemoryOutput; turns: number; notebookRevision: number },
+      input: { id?: string; output: MemoryOutput; turns: number; notebookRevision: number },
     ) {
       const { title, summary, cues, notebook, opening } = memoryOutputSchema.parse(input.output);
+      const id = z.uuid().parse(input.id ?? crypto.randomUUID());
       const turns = turnsSchema.parse(input.turns);
       return db.transaction((): Remembered => {
         if (!characterExists(characterId)) return "missing";
@@ -272,8 +295,15 @@ export function createMemoryStore(db: Db): MemoryStore {
         const current = memoryStateOf(stored ?? null);
         if (!memoryIsOn(current)) return "off";
         if (episodeCount(characterId) >= MEMORY_LIMITS.episodes) return "full";
-        const episode = insert(characterId, { kind: "episode", turns, title, summary, cues });
-        // The owner edited the notebook or the opening during the call: their edit stays.
+        const episode = insert(characterId, {
+          id,
+          kind: "episode",
+          turns,
+          title,
+          summary,
+          cues,
+        });
+        // An output made over another revision than the one stored writes no notebook.
         const written =
           current.revision !== input.notebookRevision
             ? undefined
@@ -314,7 +344,14 @@ export function createMemoryStore(db: Db): MemoryStore {
         if (moved) return "stale";
         if (episodeCount(characterId) >= MEMORY_LIMITS.episodes) return "full";
         const turns = members.reduce((sum, member) => sum + member.turns, 0);
-        const chapter = insert(characterId, { kind: "chapter", turns, title, summary, cues });
+        const chapter = insert(characterId, {
+          id: crypto.randomUUID(),
+          kind: "chapter",
+          turns,
+          title,
+          summary,
+          cues,
+        });
         db.update(memories)
           .set({ chapterId: chapter.id, updatedAt: now() })
           .where(and(eq(memories.characterId, characterId), inArray(memories.id, ids)))

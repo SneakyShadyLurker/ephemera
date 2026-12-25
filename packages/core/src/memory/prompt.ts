@@ -115,7 +115,10 @@ export const openingRule = ({ end, unlike }: { end: string; unlike: string }): s
 /**
  * The memory call's instructions (system). `words` is the summary's length
  * (`summaryWords`); `room`, when set, the characters the whole notebook may
- * take in this window (`notebookRoom`).
+ * take in this window (`notebookRoom`). The length stays here, not in the
+ * message: said after the span instead, which would let a provider cache
+ * these instructions across spans, it cost a small model 4 of 104 answers
+ * (unreadable, or without an opening) against none.
  */
 export function rememberInstructions(
   names: SpeakerNames,
@@ -382,29 +385,53 @@ export function transcriptLines(
 /** What opens the chat prompt's story block. */
 export const STORY_HEADING = "The story so far";
 
-/** What the story block says, under its heading, while the chat has no memory of its own. */
+/**
+ * What opens the notebook where it stands among the turns, right after the
+ * last one it was written from.
+ */
+export const STANDING_HEADING = "Story notes, as of this point in the chat";
+
+/** What the story block says, under its heading, while the chat's own beginning is still in the history. */
 export const NEW_SCENE =
   "This chat is a new scene, set some time after what is remembered here, unless its opening or the player picks up where the last scene ended: then it goes on from that moment. Everyone keeps what they remember and where they stand with each other: an opening that reads as a first meeting of people who already know each other is a reunion.";
 
 /**
- * What the story block says instead, under its heading, while the chat has
- * no memory of its own and its greeting in play is the memory's opening.
+ * What the story block says instead, under its heading, while the chat's
+ * beginning is in the history and its greeting in play is the memory's opening.
  */
 export const CONTINUED_SCENE =
   "This chat opens on the day after the last scene ended. Its opening message is that day as the last scene's ending left it, written from what is remembered here, and the story goes on from it. Everyone keeps what they remember and where they stand with each other.";
 
+/** The notebook's sections as the narrator reads them, the situation under `heading`; blank ones left out. */
+function notebookSections(notebook: MemoryNotebook, heading: string): string[] {
+  const situation = notebook.situation.trim();
+  const list = (label: string, items: readonly string[]) =>
+    items.length === 0 ? [] : [`${label}\n${items.map((item) => `- ${item}`).join("\n")}`];
+  return [
+    ...(situation === "" ? [] : [`${heading}\n${situation}`]),
+    ...list("Relationships", notebook.relationships),
+    ...list("What holds true", notebook.facts),
+    ...list("Open threads", notebook.threads),
+  ];
+}
+
+const WHERE_THINGS_STAND = "Where things stand";
+
 /**
- * The notebook and episodes as the chat prompt's story block reads them:
- * literal, never macro-filled; the assembly fills only the persona's
- * placeholder (`fillUserPlaceholder`). `before`, the story told before this
- * chat in story order, and `recap`, this chat's own episodes in order. A `fresh`
- * chat, one with no memory of its own, is framed as a new scene, its
- * situation as where the last scene ended; `continued`, when its greeting in
- * play is the memory's opening, as the day after the last scene. `continued` is
- * read only in a fresh chat.
+ * The story as the chat prompt's story block tells it, in the order it
+ * happened: literal, never macro-filled; the assembly fills only the
+ * persona's placeholder (`fillUserPlaceholder`). `before`, the story told
+ * before this chat in story order, `recap`, this chat's own episodes in
+ * order, then the `notebook` they lead to; none while it stands among the
+ * turns (`memoryStandingText`). Ordered so, a memory that lands changes the
+ * block's end and leaves its start to the provider's prefix cache. While the
+ * chat's own beginning is still in the history (`fresh`) the chat is framed
+ * as a new scene, the notebook's situation as where the last scene ended;
+ * `continued`, when its greeting in play is the memory's opening, as the day
+ * after the last scene. `continued` is read only in a fresh chat.
  */
 export function memoryStoryText(
-  notebook: MemoryNotebook,
+  notebook: MemoryNotebook | null,
   {
     recap,
     before = [],
@@ -417,22 +444,22 @@ export function memoryStoryText(
     continued?: boolean;
   },
 ): string {
-  const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join("\n");
-  const episodes = (told: readonly StoredEpisode[]) => told.map(episodeText).join("\n\n");
-  const situation = notebook.situation.trim();
-  const sections = [
-    situation === ""
-      ? null
-      : `${fresh ? "Where the last scene ended" : "Where things stand"}\n${situation}`,
-    notebook.relationships.length === 0 ? null : `Relationships\n${list(notebook.relationships)}`,
-    notebook.facts.length === 0 ? null : `What holds true\n${list(notebook.facts)}`,
-    notebook.threads.length === 0 ? null : `Open threads\n${list(notebook.threads)}`,
-    before.length === 0 ? null : `Before this chat\n${episodes(before)}`,
-    recap.length === 0 ? null : `Earlier in this chat\n${episodes(recap)}`,
-  ].filter((section) => section !== null);
+  const episodes = (heading: string, told: readonly StoredEpisode[]) =>
+    told.length === 0 ? [] : [`${heading}\n${told.map(episodeText).join("\n\n")}`];
   const framing = continued ? CONTINUED_SCENE : NEW_SCENE;
-  return [fresh ? `${STORY_HEADING}\n${framing}` : STORY_HEADING, ...sections].join("\n\n");
+  return [
+    fresh ? `${STORY_HEADING}\n${framing}` : STORY_HEADING,
+    ...episodes("Before this chat", before),
+    ...episodes("Earlier in this chat", recap),
+    ...(notebook === null
+      ? []
+      : notebookSections(notebook, fresh ? "Where the last scene ended" : WHERE_THINGS_STAND)),
+  ].join("\n\n");
 }
+
+/** The notebook as it stands among the turns, after the last remembered one. */
+export const memoryStandingText = (notebook: MemoryNotebook): string =>
+  [STANDING_HEADING, ...notebookSections(notebook, WHERE_THINGS_STAND)].join("\n\n");
 
 /** What stands between two episodes in the recalled block. */
 export const EPISODE_SEPARATOR = "\n\n";
