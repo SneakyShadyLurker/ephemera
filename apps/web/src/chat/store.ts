@@ -903,6 +903,7 @@ export function createChatStore(
       subscribe: api.subscribe,
       trackUsage: (purpose, model, generation, id) =>
         get().trackUsage(purpose, model, generation, id),
+      castSettled: cast.settled,
     });
 
     /** The message at `index` is read-only (folded, or being remembered). */

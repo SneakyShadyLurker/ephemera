@@ -86,9 +86,12 @@ const SHEET: CastSheetAnswer = castSheetAnswerSchema.parse({
         build: "slim, long-legged build",
         hair: "shoulder-length dark brown hair in loose waves",
         eyes: "grey-green almond-shaped eyes",
-        intimate: "placeholder intimate description",
+        breasts: "placeholder breasts",
+        genitals: "placeholder genitals",
+        ass: "placeholder ass",
         personality: "dry, watchful, loyal personality",
-        fetishes: "fetishes: placeholder; taboos: placeholder",
+        fetishes: "placeholder fetish",
+        taboos: "placeholder taboo",
       },
     },
     {
@@ -107,9 +110,12 @@ const SHEET: CastSheetAnswer = castSheetAnswerSchema.parse({
         build: "broad, heavy-shouldered build",
         hair: "short-cropped black hair",
         eyes: "deep-set brown eyes",
-        intimate: "placeholder intimate description",
+        breasts: "placeholder breasts",
+        genitals: "placeholder genitals",
+        ass: "placeholder ass",
         personality: "gruff, patient, protective personality",
-        fetishes: "fetishes: placeholder; taboos: placeholder",
+        fetishes: "placeholder fetish",
+        taboos: "placeholder taboo",
       },
     },
   ],
@@ -167,6 +173,16 @@ function discoveryEvidence(user: string): string {
   return (colon === -1 ? line : line.slice(colon + 2)).slice(0, 120);
 }
 
+/** What nobody learns by looking, or not to the unit: the fixture's people say it. */
+const SAID: readonly CastAnchorField[] = [
+  "height",
+  "weight",
+  "experience",
+  "relationship",
+  "fetishes",
+  "taboos",
+];
+
 const discoveries = (
   anchor: Partial<Record<CastAnchorField, string | undefined>>,
   evidence: string,
@@ -176,7 +192,7 @@ const discoveries = (
       const value = anchor[field];
       return value === undefined || value === ""
         ? []
-        : [[field, { value, basis: "seen", evidence }]];
+        : [[field, { value, basis: SAID.includes(field) ? "told" : "seen", evidence }]];
     }),
   );
 
@@ -204,9 +220,12 @@ export function castAnswer(messages: { role: string; content: string }[]): strin
     build: "petite build",
     hair: "long copper-red hair in a braid",
     eyes: "round blue eyes",
-    intimate: "placeholder intimate description",
+    breasts: "placeholder breasts",
+    genitals: "placeholder genitals",
+    ass: "placeholder ass",
     personality: "curious, quick, teasing personality",
-    fetishes: "fetishes: placeholder; taboos: placeholder",
+    fetishes: "placeholder fetish",
+    taboos: "placeholder taboo",
   };
   const changes: CastChanges = castChangesSchema.parse({
     cast: {

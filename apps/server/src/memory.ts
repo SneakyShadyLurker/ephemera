@@ -48,10 +48,12 @@ import {
   rollupMembers,
   type SpeakerNames,
   type StoredEpisode,
+  settledCastEdits,
   storyBefore,
   summaryWords,
   transcriptLines,
   unnamedAnswer,
+  unnamedCast,
   userNameForms,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
@@ -412,6 +414,8 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       Math.min(2048, Math.floor((call.window - MEMORY_LIMITS.replyReserve) / 8)),
       (text) => countText(text) * call.ratio,
     );
+    // What the answer may say the player knows, the persona called as the answer calls it.
+    const heard = unnamedCast(request.castContext ?? [], userNames);
     let message = rememberMessage({ ...parts, castContext });
     let room = roomFor(call, [instructions, message]);
     if (room === null && castContext.length > 0) {
@@ -438,13 +442,17 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       if (!written.ok) return written;
       // Forgotten or turned off during the call, even if on again since: nothing is written.
       if (moved()) return { ok: false, error: "memory_off" };
+      const answer = unnamedAnswer(written.value, userNames, memoryAnswerSchema, clampMemoryAnswer);
       const stored = stores.memory.remember(characterId, {
         // The edits apply to the notebook the message showed; the store keeps an owner's
         // edit made since instead.
-        output: applyMemoryAnswer(
-          state.notebook,
-          unnamedAnswer(written.value, userNames, memoryAnswerSchema, clampMemoryAnswer),
-        ),
+        output: applyMemoryAnswer(state.notebook, {
+          ...answer,
+          notebook: {
+            ...answer.notebook,
+            cast: settledCastEdits(answer.notebook.cast, state.notebook.cast, heard),
+          },
+        }),
         turns: request.turns.length,
         notebookRevision: state.revision,
       });

@@ -15,43 +15,72 @@ import {
 
 export const CAST_GENDERS: readonly CastGender[] = ["female", "male", "other"];
 
-/** A person as edited: the name, the gender and the details set. */
-export type CastLinePerson = Record<string, string>;
+/** By field, what the owner's persona knows of a person: `true` for the detail as written. */
+export type CastLineKnown = Readonly<Partial<Record<CastAnchorField, string | true>>>;
+
+/** A person as edited: the name, the gender and the details set, and what of them is known. */
+export interface CastLinePerson {
+  fields: Readonly<Record<string, string>>;
+  known: CastLineKnown;
+}
+
+/** A person with nothing set yet. */
+export const NEW_PERSON: CastLinePerson = { fields: { name: "", gender: "female" }, known: {} };
 
 /** The person in a stored line, or null when it does not read as one that seeds a chat. */
 export function castLinePerson(line: string): CastLinePerson | null {
-  const anchor = readMemoryCastLine(line);
-  return anchor === null
-    ? null
-    : Object.fromEntries(
-        Object.entries(anchor).filter(
-          (entry): entry is [string, string] => typeof entry[1] === "string",
-        ),
-      );
+  const person = readMemoryCastLine(line);
+  if (person === null) return null;
+  const { known = {}, ...details } = person;
+  return {
+    fields: Object.fromEntries(
+      Object.entries(details).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    ),
+    known,
+  };
+}
+
+/** What is known of a person, by field in the anchor's order, as it reads: a detail left empty is not known by `true`. */
+export const castLineKnown = ({ fields, known }: CastLinePerson): [CastAnchorField, string][] =>
+  CAST_ANCHOR_FIELDS.flatMap((field) => {
+    const said = known[field];
+    const text = (said === true ? fields[field] : said)?.trim() ?? "";
+    return text === "" ? [] : [[field, text]];
+  });
+
+/** The person without what is known of `field`: the story tells it again. */
+export function castLineForget(person: CastLinePerson, field: CastAnchorField): CastLinePerson {
+  const { [field]: _forgotten, ...known } = person.known;
+  return { ...person, known };
 }
 
 /**
  * The line for an edited person: name, gender, then the details in the
- * anchor's order, empty details left out. A person with no name yet is
- * unfinished, a blank line, which is not saved.
+ * anchor's order, empty details left out, and what is known of them. A person
+ * with no name yet is unfinished, a blank line, which is not saved.
  */
 export function castLineText(person: CastLinePerson): string {
-  if ((person.name ?? "").trim() === "") return "";
-  return JSON.stringify(
-    Object.fromEntries(
+  const { fields, known } = person;
+  if ((fields.name ?? "").trim() === "") return "";
+  const kept = castLineKnown(person).map(([field]) => [field, known[field]]);
+  return JSON.stringify({
+    ...Object.fromEntries(
       ["name", "gender", ...CAST_ANCHOR_FIELDS].flatMap((key) => {
-        const value = person[key];
+        const value = fields[key];
         return value === undefined || (key !== "gender" && value.trim() === "")
           ? []
           : [[key, value]];
       }),
     ),
-  );
+    ...(kept.length === 0 ? {} : { known: Object.fromEntries(kept) }),
+  });
 }
 
 /** The details set on a person, in the anchor's order. */
-export const castLineDetails = (person: CastLinePerson): CastAnchorField[] =>
-  CAST_ANCHOR_FIELDS.filter((field) => (person[field] ?? "").trim() !== "");
+export const castLineDetails = ({ fields }: CastLinePerson): CastAnchorField[] =>
+  CAST_ANCHOR_FIELDS.filter((field) => (fields[field] ?? "").trim() !== "");
 
 /**
  * The length of a person's line once named: one with no name yet is
@@ -59,4 +88,8 @@ export const castLineDetails = (person: CastLinePerson): CastAnchorField[] =>
  * limit before the name comes and the name's first letter still fits.
  */
 export const castLineLength = (person: CastLinePerson): number =>
-  castLineText((person.name ?? "").trim() === "" ? { ...person, name: "x" } : person).length;
+  castLineText(
+    (person.fields.name ?? "").trim() === ""
+      ? { ...person, fields: { ...person.fields, name: "x" } }
+      : person,
+  ).length;

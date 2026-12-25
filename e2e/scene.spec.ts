@@ -875,9 +875,13 @@ test("the pictures of a chat are one album, stepped through by buttons and arrow
   const name = await sceneChat(page, request, `At the mill ${mark(keptBase(), "steer")}`);
   const more = page.getByRole("button", { name: "More", exact: true });
   const pictures = page.getByRole("menuitem", { name: /^Pictures/ });
+  const menu = page.getByRole("menu", { name: "Chat actions" });
   await more.click();
+  // Open before its lack of pictures says anything, and before Escape has something to close.
+  await expect(menu).toBeFocused();
   await expect(pictures).toHaveCount(0);
   await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
   await sceneButton(page).click();
   await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
   const larger = page.getByRole("button", { name: `Scene with ${name}: show larger`, exact: true });
@@ -922,5 +926,6 @@ test("the pictures of a chat are one album, stepped through by buttons and arrow
 
   await clearChat(page);
   await more.click();
+  await expect(menu).toBeVisible();
   await expect(pictures).toHaveCount(0);
 });

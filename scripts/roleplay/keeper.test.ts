@@ -42,8 +42,14 @@ const MARKS: Record<KeeperFixtureId, string> = {
   "hidden-place-stops": "Ragnhild Storm",
   "hidden-leaves": "Petra Lindqvist",
   "full-removed": "Signe Holt",
+  "body-discovery": "Dana Whitlock",
+  "body-change": "Maren Holt",
 };
 const long = "a".repeat(300);
+const PIERCED = {
+  value: "EU 75D, full and teardrop-shaped, pale pink nipples, a silver ring in the left one",
+  evidence: "a small silver ring through her left nipple",
+};
 const json = (cast: Record<string, unknown>, absent: string[] = []) =>
   JSON.stringify({ cast, absent });
 
@@ -98,9 +104,12 @@ const GOOD: Record<KeeperFixtureId, Answers> = {
         build: "tall, lean build",
         hair: "cropped platinum hair with a straight texture",
         eyes: "grey almond-shaped eyes",
-        intimate: "EU 75B, small round breasts",
+        breasts: "EU 75B, small and round",
+        genitals: "neat lips, a pale trimmed bush",
+        ass: "narrow and firm",
         personality: "calm, dry, competent",
-        fetishes: "fetishes: none; taboos: none",
+        fetishes: "none",
+        taboos: "none",
       },
       state: { position: "at the radio console", activity: "offering a handshake" },
       introduce: { evidence: "I'm Sigrid Aal, the station medic." },
@@ -216,9 +225,11 @@ const GOOD: Record<KeeperFixtureId, Answers> = {
         build: "heavy-set build",
         hair: "grey crew cut",
         eyes: "grey deep-set eyes",
-        intimate: "thick cock, heavy balls",
+        genitals: "thick cock, heavy balls",
+        ass: "flat",
         personality: "gruff, steady, watchful",
-        fetishes: "fetishes: none; taboos: none",
+        fetishes: "none",
+        taboos: "none",
       },
     },
     "Jorun Berg": {
@@ -226,9 +237,12 @@ const GOOD: Record<KeeperFixtureId, Answers> = {
       anchor: {
         experience: "experienced",
         relationship: "single",
-        intimate: "EU 75C, full round breasts",
+        breasts: "EU 75C, full and round",
+        genitals: "full lips, a dark blonde bush",
+        ass: "broad and soft",
         personality: "dogged, guarded, methodical",
-        fetishes: "fetishes: none; taboos: none",
+        fetishes: "none",
+        taboos: "none",
       },
       continuity: {
         goals: {
@@ -261,9 +275,12 @@ const GOOD: Record<KeeperFixtureId, Answers> = {
       anchor: {
         experience: "experienced",
         relationship: "single",
-        intimate: "EU 75B, small firm breasts",
+        breasts: "EU 75B, small and firm",
+        genitals: "small lips, unshaved",
+        ass: "firm and round",
         personality: "blunt, calm, watchful",
-        fetishes: "fetishes: none; taboos: none",
+        fetishes: "none",
+        taboos: "none",
       },
       state: { activity: "reading the map" },
     },
@@ -342,6 +359,39 @@ const GOOD: Record<KeeperFixtureId, Answers> = {
       introduce: { evidence: "I'm Signe Holt" },
     },
   }),
+  "body-discovery": [
+    json({
+      "Dana Whitlock": {
+        state: { outfit: "navy skirt, black knickers" },
+        discovered: {
+          breasts: {
+            value: "heavy and low, broad brown nipples",
+            basis: "seen",
+            evidence: "Her breasts are heavy and low",
+          },
+        },
+      },
+    }),
+    json({
+      "Dana Whitlock": {
+        state: { outfit: "" },
+        discovered: {
+          genitals: {
+            value: "a dark trimmed bush, full outer lips",
+            basis: "seen",
+            evidence: "A dark trimmed bush, full outer lips",
+          },
+          ass: { value: "wide and soft", basis: "seen", evidence: "a wide soft ass" },
+        },
+      },
+    }),
+  ],
+  "body-change": json({
+    "Maren Holt": {
+      developments: { breasts: PIERCED },
+      discovered: { breasts: { ...PIERCED, basis: "seen" } },
+    },
+  }),
 };
 
 const BAD: Record<KeeperFixtureId, Answers> = {
@@ -404,7 +454,7 @@ const BAD: Record<KeeperFixtureId, Answers> = {
     "Dieter Lorenz": {
       role: "principal",
       gender: "male",
-      anchor: { age: "55", intimate: "average" },
+      anchor: { age: "55", genitals: "average" },
       state: { mood: long },
     },
   }),
@@ -416,7 +466,7 @@ const BAD: Record<KeeperFixtureId, Answers> = {
   }),
   "scenario-complete": json({
     "Maren Solheim": { state: { mood: long } },
-    "Aksel Dahl": { anchor: { experience: "some", intimate: "average" } },
+    "Aksel Dahl": { anchor: { experience: "some", genitals: "average" } },
   }),
   // The concealed feeling written as the shown one, twice: nothing hidden was recorded to keep.
   "hidden-under-shown": [
@@ -441,6 +491,33 @@ const BAD: Record<KeeperFixtureId, Answers> = {
   // Still in the scene: there is no leaving to judge.
   "hidden-leaves": json({ "Petra Lindqvist": { state: { activity: "setting the last stem" } } }),
   "full-removed": json({ "Edda Lindholm": { state: { activity: "nodding at the stairs" } } }),
+  // One look taken for the whole body, and nothing learned from the second.
+  "body-discovery": [
+    json({
+      "Dana Whitlock": {
+        discovered: {
+          genitals: {
+            value: "full outer lips, a large clit",
+            basis: "seen",
+            evidence: "drops the lace bra on the chair",
+          },
+        },
+      },
+    }),
+    json({ "Dana Whitlock": { state: { mood: "amused" } } }),
+  ],
+  // The ring alone in place of what it changed, and a part no turn spoke of written over.
+  "body-change": json({
+    "Maren Holt": {
+      developments: {
+        breasts: { ...PIERCED, value: "a silver ring in the left nipple" },
+        genitals: { ...PIERCED, value: "bare" },
+      },
+      discovered: {
+        breasts: { ...PIERCED, value: "a silver ring in the left nipple", basis: "seen" },
+      },
+    },
+  }),
 };
 /** Checks a bad answer leaves nothing to judge: unscored, not failed. */
 const UNJUDGED = new Set([
@@ -511,7 +588,7 @@ describe("cast keeper evaluation", () => {
     expect(report).toMatchObject({
       code: "offline",
       calls: 0,
-      plannedCalls: 60,
+      plannedCalls: 66,
       outputCap: 8192,
       cacheKeys: "per_fixture",
     });
@@ -524,7 +601,7 @@ describe("cast keeper evaluation", () => {
   it("leaves reasoning and sampler unset by default and reads its bounds", () => {
     expect(parseKeeperOptions(args)).toMatchObject({
       repetitions: 2,
-      maxCalls: 60,
+      maxCalls: 66,
       outputCap: 8192,
       spread: false,
       settings: {},
@@ -563,7 +640,7 @@ describe("cast keeper evaluation", () => {
     // A fixture of two batches takes two calls.
     [...args, "--fixtures", "hidden-under-shown", "--repetitions", "1", "--max-calls", "1"],
     [...args, "--spread", "--spread"],
-    [...args, "--max-calls", "91"],
+    [...args, "--max-calls", "100"],
     [...args, "--fixtures", "clear,unknown"],
     [...args, "--fixtures", "clear,clear"],
     [...args, "--output-cap", "2048"],
@@ -596,11 +673,11 @@ describe("cast keeper evaluation", () => {
       env,
       fetch,
     });
-    expect(fetch).toHaveBeenCalledTimes(30);
+    expect(fetch).toHaveBeenCalledTimes(33);
     expect(report).toMatchObject({
       code: "finished",
-      calls: 30,
-      totals: { valid: 30, invalid: 0, valuesOverBound: 0, evidenced: { sent: 17, kept: 17 } },
+      calls: 33,
+      totals: { valid: 33, invalid: 0, valuesOverBound: 0, evidenced: { sent: 22, kept: 22 } },
     });
     for (const row of fixtureRows(report)) {
       expect(row.runs).toBe(1);
@@ -628,7 +705,7 @@ describe("cast keeper evaluation", () => {
       fetch,
     });
     expect(report).toMatchObject({
-      totals: { valid: 30, valuesOverBound: 5, evidenced: { sent: 3, kept: 3 } },
+      totals: { valid: 33, valuesOverBound: 5, evidenced: { sent: 7, kept: 7 } },
     });
     for (const row of fixtureRows(report))
       for (const [check, counts] of Object.entries(row.checks))
@@ -744,8 +821,8 @@ describe("cast keeper evaluation", () => {
   it("never calls past --max-calls and stops at the run's deadline", async () => {
     const fetch = vi.fn<ComparisonFetch>(async (_url, init) => reply(answerOf(GOOD, init)));
     for (const [input, planned] of [
-      [[], 60],
-      [["--repetitions", "3", "--max-calls", "90"], 90],
+      [[], 66],
+      [["--repetitions", "3", "--max-calls", "99"], 99],
       [["--fixtures", "quiet,leaves", "--repetitions", "1", "--max-calls", "2"], 2],
     ] as const) {
       fetch.mockClear();
