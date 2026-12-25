@@ -211,7 +211,8 @@ class ArtFailure extends Error {
  * one-picture workflow hands them over one run at a time, so the image
  * events count across the runs from 0. A scene renders at its family's
  * scene size and a reference graph runs the source's reference prompt when it
- * has one. Every failure is sent as an
+ * has one. A scene's picture is kept (`keep`) between its image and `done`,
+ * so what the tab shows and what the album holds agree. Every failure is sent as an
  * error event and logged under `${event}.error` or `${event}.comfyui`, by
  * class only; an owner who stopped or left ends the run with an abort log.
  */
@@ -229,6 +230,12 @@ export async function paint(
     source: (info: ModelInfo | undefined) => ArtSource | "not_found";
     cacheKey: string | undefined;
     ratio: number;
+    /**
+     * Keeps the finished picture before the run says `done`, which then names it: its id, null
+     * when it could not be, undefined when it was not to be. It never throws, and an owner who
+     * left once the picture was sent does not end it.
+     */
+    keep?: (png: Uint8Array) => Promise<string | null | undefined>;
     send: (event: ArtStreamEvent) => void;
     signal: AbortSignal;
   },
@@ -252,6 +259,9 @@ export async function paint(
   const left = () => signal.aborted && !timedOut(signal);
   /** Whether a vision copy of the stored portrait went to the model. */
   let reference = false;
+  /** A picture sent whole: from here on it is the owner's, however the run or the connection ends. */
+  let finished: Uint8Array | undefined;
+  const keep = async () => (finished === undefined ? undefined : options.keep?.(finished));
   try {
     const baseUrl = settings.comfyuiBaseUrl;
     if (baseUrl === "") throw new ArtFailure({ code: "not_configured" });
@@ -281,12 +291,16 @@ export async function paint(
         continue;
       }
       referenceGraph = painted.referenceGraph;
-      for (const png of painted.pngs)
+      for (const png of painted.pngs) {
         send({ type: "image", index: index++, png: new Uint8Array(png) });
+        finished = png;
+      }
     }
     log.info({ event: `${event}.end`, model, reference, referenceGraph, ...elapsed() });
-    send({ type: "done" });
+    const kept = await keep();
+    send({ type: "done", ...(kept === undefined ? {} : { kept }) });
   } catch (error) {
+    await keep();
     if (left()) return log.info({ event: `${event}.abort`, model, reference, ...elapsed() });
     if (error instanceof ArtFailure) return send({ type: "error", ...error.answer });
     const { reason, code } =

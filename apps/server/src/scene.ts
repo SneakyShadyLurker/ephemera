@@ -1,6 +1,7 @@
 import {
   artLayout,
   PERSON_METAPROMPTS,
+  type PictureSubject,
   savedCardKind,
   sceneMetaprompt,
   scenePrompt,
@@ -8,6 +9,7 @@ import {
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
+import { keepPicture } from "./album.ts";
 import {
   ART_TIMEOUT_MS,
   admittedWorkflow,
@@ -22,10 +24,11 @@ import type { UserEnv } from "./user.ts";
 
 /*
  * Picture this scene (PRINCIPLES.md 1): the scene source the tab built from
- * the card and the chat's latest turns, the image prompt written from it and
- * the one picture painted are chat content. They live in this request's
- * memory only, stream to the browser in the framed art stream and are
- * never written, cached or logged. A Subject or Group card's stored portrait
+ * the card and the chat's latest turns and the image prompt written from it
+ * are chat content. They live in this request's memory only and are never
+ * written, cached or logged. The one picture painted streams to the browser
+ * in the framed art stream and, while the character's album is on, is kept
+ * there (album.ts): its pixels, what it is of and nothing it was made from. A Subject or Group card's stored portrait
  * goes to a model that reads images. Only the private worker can receive a
  * reference crop or, with SAM3 enabled, a Subject portrait for detection.
  * A Scenario card sends no portrait anywhere, and neither does a picture of
@@ -42,10 +45,16 @@ export function createSceneApi(deps: CreatorDeps) {
     boundedBody(MAX_CREATOR_BODY_BYTES),
     zValidator("json", sceneRequestSchema, invalid),
     (c) => {
-      const { model, reasoning, source, characterId, photo, focus, ...body } = c.req.valid("json");
+      const { model, reasoning, source, characterId, photo, focus, person, ...body } =
+        c.req.valid("json");
       // The run reads the requester's own stores after the handler returned.
-      const { characters } = c.var.user.stores;
-      const saved = c.var.user.stores.settings.get();
+      const { user } = c.var;
+      const { characters } = user.stores;
+      const saved = user.stores.settings.get();
+      const subject: PictureSubject =
+        person === undefined
+          ? { kind: photo ?? "scene", person: null }
+          : { kind: "portrait", person };
       const workflow = admittedWorkflow(deps.catalogFor(c), body.workflow, saved.comfyuiWorkflow);
       if (workflow === undefined) return invalidRequest(c);
       return artEventStream(c, deps.stopping, { log, event: SCENE_ERROR }, (send, signal) => {
@@ -105,7 +114,8 @@ export function createSceneApi(deps: CreatorDeps) {
             };
           },
           cacheKey: body.cacheKey,
-          ratio: c.var.user.calibration.get(model) ?? 1,
+          ratio: user.calibration.get(model) ?? 1,
+          keep: (png) => keepPicture(user, log, characterId, subject, png),
           send,
           signal,
         });

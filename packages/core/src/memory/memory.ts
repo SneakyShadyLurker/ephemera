@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ALBUM_LIMITS } from "../album/album.ts";
 import { memoryCastContextSchema } from "../cast/effective.ts";
 import {
   COMMON_REFUSALS,
@@ -484,6 +485,8 @@ export const rememberRequestSchema = z.strictObject({
   episodes: chatMemoryStateSchema.shape.recap,
   /** The memories this chat holds, oldest first, before the span: ids only. */
   held: z.array(z.uuid()).max(RECAP_IDS),
+  /** The album pictures painted in the span, by their ids: filed under the memory it becomes. */
+  pictures: z.array(z.uuid()).max(ALBUM_LIMITS.filed).exactOptional(),
   attempt: z.uuid(),
 });
 export type RememberRequest = z.infer<typeof rememberRequestSchema>;

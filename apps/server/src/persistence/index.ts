@@ -26,10 +26,12 @@ export {
 export { createPresetStore } from "./presets.ts";
 export { createSettingsStore } from "./settings.ts";
 export {
+  type AlbumStore,
   type CharacterStore,
   type CustomPaletteStore,
   type EventStore,
   type InstanceRegistry,
+  type KeptPicture,
   type LorebookStore,
   type PersonaStore,
   type Portrait,

@@ -1,4 +1,5 @@
 import type {
+  Album,
   CastChanges,
   CastSheet,
   CastSheetEntry,
@@ -24,6 +25,8 @@ import type {
   PersonaFields,
   PersonaPatch,
   PersonaSummary,
+  Picture,
+  PictureSubject,
   PromptPreset,
   SamplerPreset,
   Settings,
@@ -64,6 +67,15 @@ export const portraitSchema = z.strictObject({
   height: z.number().int().positive(),
 });
 export type Portrait = z.infer<typeof portraitSchema>;
+
+/** A chat's picture as the image pipeline keeps it: at its painted size, and small. */
+export const keptPictureSchema = z.strictObject({
+  full: z.instanceof(Uint8Array).refine(isWebp, "full must be a WebP"),
+  preview: z.instanceof(Uint8Array).refine(isWebp, "preview must be a WebP"),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+export type KeptPicture = z.infer<typeof keptPictureSchema>;
 
 export type { StoredCharacter, StoredLorebook, StoredPersona };
 
@@ -252,6 +264,32 @@ export interface MemoryStore {
   ): StoredEpisode | "off" | "missing" | "full" | "stale";
 }
 
+/** The images a kept picture is served as: at its painted size, and small (core `ALBUM_PREVIEW`). */
+export const PICTURE_SIZES = ["full", "preview"] as const;
+export type PictureSize = (typeof PICTURE_SIZES)[number];
+
+/** Characters' albums; an album goes with its character (cascade). */
+export interface AlbumStore {
+  /** Newest first; undefined for an unknown character. */
+  get(characterId: string): Album | undefined;
+  /** Whether a picture of the character's chat is kept now: it exists and its album is on. */
+  keeps(characterId: string): boolean;
+  setEnabled(characterId: string, patch: Pick<Album, "enabled">): Album | undefined;
+  /** Keeps a finished picture and answers its id; undefined when `keeps` says no by now. */
+  add(characterId: string, subject: PictureSubject, picture: KeptPicture): string | undefined;
+  update(id: string, patch: Pick<Picture, "caption">, revision: number): Updated<Picture>;
+  /**
+   * Files pictures under a memory of their own character; true when any was
+   * (others are passed over). No edit of theirs: the revision stays.
+   */
+  fileUnder(memoryId: string, ids: readonly string[]): boolean;
+  remove(id: string): boolean;
+  /** Deletes every picture and keeps the switch; undefined for an unknown character. */
+  clear(characterId: string): Album | undefined;
+  /** Undefined for an unknown picture or a missing file. */
+  image(id: string, size: PictureSize): Promise<Uint8Array | undefined>;
+}
+
 /** The outcome of deleting a preset: the last one of a kind stays. */
 export type PresetRemoval = "removed" | "missing" | "last";
 
@@ -357,6 +395,7 @@ export interface Stores {
   lorebooks: LorebookStore;
   events: EventStore;
   memory: MemoryStore;
+  album: AlbumStore;
   castSheets: CastSheetStore;
   settings: SettingsStore;
   palettes: CustomPaletteStore;

@@ -492,6 +492,8 @@ export function createMemoryApi(deps: ModelRouteDeps) {
       if (stored === "off" || stored === "missing") return { ok: false, error: "memory_off" };
       if (stored === "full") return { ok: false, error: "too_many_memories" };
       const { episode, notebook } = stored;
+      // The pictures painted in these turns belong to their memory, in the same flush.
+      stores.album.fileUnder(episode.id, request.pictures ?? []);
       const before = { notebook: now.notebook, opening: now.opening };
       const unrolled: Outcome = {
         ok: true,

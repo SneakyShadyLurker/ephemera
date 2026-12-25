@@ -13,6 +13,7 @@ import type {
   Lorebook,
   LorebookCounts,
   PaletteChoice,
+  PictureKind,
   PromptActions,
   PromptBlock,
   PromptProcessingSettings,
@@ -46,12 +47,14 @@ import {
  * and the episodes the memory call wrote; the span they came from, its
  * turns and its chat have no column), characters' cast sheets (the
  * people the card names, derived from the card alone; a chat's cast
- * register has no column) and imported ComfyUI workflows (configuration:
+ * register has no column), characters' albums (the finished pictures of
+ * their chats; the prompts and words they were painted from have no
+ * column) and imported ComfyUI workflows (configuration:
  * a graph template whose prompt is a placeholder, never text). There is no
- * table, column or code path for chat content. Card data and portrait images are separate rows
+ * table, column or code path for chat text. Card data and portrait images are separate rows
  * (PRINCIPLES.md 3); a portrait row keeps the thumbnail and names the
  * encrypted files under `users/<username>/portraits/` that hold the PNG and
- * its medium WebP.
+ * its medium WebP, and an album picture's row the two there that hold its own.
  * Column names are snake_case through Drizzle's casing.
  */
 
@@ -281,6 +284,50 @@ export const portraits = sqliteTable(
       "portraits_one_owner",
       sql`(${table.characterId} IS NULL) <> (${table.personaId} IS NULL)`,
     ),
+  ],
+);
+
+/** A character's album switch: new pictures are kept without a row, and while `enabled`. */
+export const albums = sqliteTable("albums", {
+  characterId: text()
+    .primaryKey()
+    .references(() => characters.id, { onDelete: "cascade" }),
+  enabled: integer({ mode: "boolean" }).notNull(),
+});
+
+/**
+ * A picture kept from a character's chat: its two WebPs are files beside the
+ * portraits', so the database image stays small however long an album grows.
+ */
+export const pictures = sqliteTable(
+  "pictures",
+  {
+    id: text().primaryKey(),
+    characterId: text()
+      .notNull()
+      .references(() => characters.id, { onDelete: "cascade" }),
+    /** The memory it was painted in; forgetting that leaves the picture. */
+    memoryId: text().references(() => memories.id, { onDelete: "set null" }),
+    kind: text().$type<PictureKind>().notNull(),
+    /** Whom a portrait of the cast shows. */
+    person: text(),
+    caption: text().notNull().default(""),
+    width: integer().notNull(),
+    height: integer().notNull(),
+    /** What both files hold, before encryption's fixed overhead. */
+    bytes: integer().notNull(),
+    /** The file id of the picture at its painted size. */
+    file: text().notNull(),
+    /** The file id of the small rendition (core `ALBUM_PREVIEW`). */
+    previewFile: text().notNull(),
+    /** One more with every edit; a stale edit is refused (optimistic concurrency). */
+    revision: integer().notNull().default(0),
+    createdAt: integer().notNull(),
+  },
+  (table) => [
+    index("pictures_character_id_idx").on(table.characterId),
+    // A forgotten memory frees its pictures; unindexed, a table scan.
+    index("pictures_memory_id_idx").on(table.memoryId),
   ],
 );
 

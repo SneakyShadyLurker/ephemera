@@ -1,6 +1,12 @@
-import { CARD_LIMITS, PORTRAIT_FORMATS, PORTRAIT_RENDITIONS, PORTRAIT_SIZE } from "@ephemera/core";
+import {
+  ALBUM_PREVIEW,
+  CARD_LIMITS,
+  PORTRAIT_FORMATS,
+  PORTRAIT_RENDITIONS,
+  PORTRAIT_SIZE,
+} from "@ephemera/core";
 import sharp, { type Metadata } from "sharp";
-import type { Portrait } from "./persistence/store.ts";
+import type { KeptPicture, Portrait } from "./persistence/store.ts";
 import { isPng, pngChunks, pngPortraitInput } from "./png.ts";
 
 /*
@@ -37,6 +43,13 @@ export const IMAGE_LIMITS = {
    * cut at run time.
    */
   vision: { width: 1024, height: 1024, quality: 80, worstCaseBytes: 800_000 },
+  /**
+   * A chat's picture in the album, at its painted size. A real 1024 x 1536
+   * picture of 3.9 MB as PNG measured 435 KB at 43 dB PSNR (sharp 0.35.5),
+   * beyond telling apart at any size it is shown. `smartSubsample` halves the
+   * colour resolution by what the eye sees, so saturated edges stay clean.
+   */
+  album: { quality: 95, effort: 6, smartSubsample: true },
   /** Image of a PNG export for a character without a portrait. */
   placeholder: { width: 512, height: 768, background: "#e1e2e7" },
 } as const;
@@ -183,6 +196,34 @@ export async function toSceneReference(
       .png()
       .toBuffer();
     return new Uint8Array(png);
+  } catch {
+    throw new ImageError("invalid_image");
+  }
+}
+
+/**
+ * A chat's finished picture as the album keeps it: the painted pixels at
+ * their own size as a high-quality WebP, never resized, and the small
+ * rendition its page shows. Re-encoding leaves nothing but pixels, so what a
+ * workflow wrote into the PNG (a prompt) stays behind.
+ */
+export async function toKeptPicture(painted: Uint8Array): Promise<KeptPicture> {
+  const input = portraitInput(painted);
+  await readImageHeader(input);
+  try {
+    const { data: full, info } = await sharp(input, decodeOptions)
+      .webp(IMAGE_LIMITS.album)
+      .toBuffer({ resolveWithObject: true });
+    const preview = await sharp(input, decodeOptions)
+      .resize({ ...ALBUM_PREVIEW, fit: "outside", withoutEnlargement: true })
+      .webp({ quality: IMAGE_LIMITS.webpQuality })
+      .toBuffer();
+    return {
+      full: new Uint8Array(full),
+      preview: new Uint8Array(preview),
+      width: info.width,
+      height: info.height,
+    };
   } catch {
     throw new ImageError("invalid_image");
   }
