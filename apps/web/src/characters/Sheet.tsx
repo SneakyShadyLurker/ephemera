@@ -4,6 +4,7 @@ import {
   CARD_LIMITS,
   type CharacterCard,
   type CharacterNote,
+  cardHasFigures,
   DEFAULT_CHARACTER_NOTE,
   type EditableFields,
   editableFieldsSchema,
@@ -38,6 +39,7 @@ import { isNotFound } from "../api.ts";
 import { CastSection } from "../cast/CastSection.tsx";
 import { castUnread, readSavedCast } from "../cast/read.ts";
 import { useStartChat } from "../chat/StartChat.tsx";
+import { FigureSection } from "../figure/FigureSection.tsx";
 import { LinkedBooks } from "../lorebook/LinkedBooks.tsx";
 import { LorebookSection } from "../lorebook/SheetSection.tsx";
 import { MemorySection } from "../memory/MemorySection.tsx";
@@ -114,10 +116,15 @@ const SECTIONS = [
   ["memory", "Memory"],
   ["album", "Album"],
   ["cast", "Cast"],
+  ["figure", "Figure"],
   ["greetings", "Greetings"],
   ["character-note", CARD_FIELD_LABELS.characterNote],
   ["notes", CARD_FIELD_LABELS.creatorNotes],
 ] as const;
+
+/** The sections a card with these tags has: a Scenario leaves its people to play, so it has no figure. */
+const sectionsOf = (tags: readonly string[]) =>
+  SECTIONS.filter(([key]) => key !== "figure" || cardHasFigures(tags));
 
 /** The sheet's fields: the card's editable ones, its Character's Note, and its book. */
 const editable = (card: CharacterCard): SheetDraft => {
@@ -375,7 +382,7 @@ function SheetEditor({
         frame={wide ? SHEET_FRAME.indexed : SHEET_FRAME.form}
         direct={
           <div className="flex shrink-0 items-center gap-1 tablet:max-[56rem]:[&_button]:gap-1 tablet:max-[56rem]:[&_button]:px-2 tablet:max-[50rem]:[&_button>svg]:hidden">
-            {!wide && !phone && <SectionsMenu />}
+            {!wide && !phone && <SectionsMenu tags={fields.tags} />}
             <ChatButton id={id} name={fields.name} flush={autosave.flush} locked={locked} />
             <ReworkButton
               id={id}
@@ -434,6 +441,7 @@ function SheetEditor({
               id={id}
               name={fields.name}
               locked={locked}
+              tags={fields.tags}
             />
           )
         }
@@ -476,7 +484,7 @@ function SheetEditor({
                   toolbar={
                     phone ? (
                       <>
-                        <SectionsMenu />
+                        <SectionsMenu tags={fields.tags} />
                         <LinkedBooks id={id} name={fields.name} locked={locked} utility />
                       </>
                     ) : undefined
@@ -545,6 +553,10 @@ function SheetEditor({
           name={fields.name.trim() || "this character"}
           description={autosave.isUnsaved("description") ? "" : fields.description}
         />
+
+        {cardHasFigures(fields.tags) && (
+          <FigureSection id={id} name={fields.name.trim() || "this character"} />
+        )}
 
         <Greetings
           first={fields.firstMessage}
@@ -814,7 +826,7 @@ function goToSection(key: string): HTMLElement | null {
   return field;
 }
 
-function SectionsMenu() {
+function SectionsMenu({ tags }: { tags: readonly string[] }) {
   // The menu returns focus when it closes: to the chosen section's field, not the trigger.
   const chosen = useRef<HTMLElement | null>(null);
   return (
@@ -833,7 +845,7 @@ function SectionsMenu() {
             return field === null;
           }}
         >
-          {SECTIONS.map(([key, label]) => (
+          {sectionsOf(tags).map(([key, label]) => (
             <MenuItem
               key={key}
               onClick={() => {
@@ -855,12 +867,16 @@ function SheetIndex({
   id,
   name,
   locked,
+  tags,
 }: {
   count: number;
   id: string | null;
   name: string;
   locked: boolean;
+  tags: readonly string[];
 }) {
+  const sections = sectionsOf(tags);
+  const drawn = cardHasFigures(tags);
   const [current, setCurrent] = useState<string>("identity");
   useEffect(() => {
     // A callback reports only the sections whose state changed, so the band's
@@ -891,6 +907,8 @@ function SheetIndex({
       { rootMargin: "-10% 0px -60% 0px" },
     );
     for (const [key] of SECTIONS) {
+      // The figure's section comes and goes with the card's kind.
+      if (key === "figure" && !drawn) continue;
       const section = document.getElementById(`s-${key}`);
       if (section) observer.observe(section);
     }
@@ -905,7 +923,7 @@ function SheetIndex({
       observer.disconnect();
       document.removeEventListener("focusin", onFocus);
     };
-  }, []);
+  }, [drawn]);
   return (
     <nav
       aria-label="On this sheet"
@@ -915,7 +933,7 @@ function SheetIndex({
         <li className="mb-3">
           <LinkedBooks id={id} name={name} locked={locked} utility />
         </li>
-        {SECTIONS.map(([key, label]) => (
+        {sections.map(([key, label]) => (
           <li key={key}>
             <a
               href={`#s-${key}`}

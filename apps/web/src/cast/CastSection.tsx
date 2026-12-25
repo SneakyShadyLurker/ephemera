@@ -211,7 +211,7 @@ export function CastSheetView({
 }
 
 /** A failed read: what went wrong and, where it is Settings, the link there. */
-function ReadFailure({ reason }: { reason: CastReadFailure }) {
+export function ReadFailure({ reason }: { reason: CastReadFailure }) {
   const { text, action } = castReadFailure(reason);
   const look = cn(buttonVariants({ variant: "quiet" }), "h-8 px-2 text-ink text-note touch:h-11");
   const actionNode =

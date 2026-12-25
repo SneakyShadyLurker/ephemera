@@ -44,6 +44,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { ChatAlbumLink, useKeptCount } from "../album/AlbumLink.tsx";
 import { api, useModelInfo } from "../api.ts";
+import { FigureMenuItem } from "../figure/FigureLink.tsx";
 import { OpenEpisodeContext, useEpisodeEditor } from "../memory/EpisodeEditor.tsx";
 import { applyAtmosphere, useAtmosphere } from "../portraits/atmosphere.ts";
 import { useSetting } from "../settings/settings.ts";
@@ -335,6 +336,7 @@ function ChatMenu({
               <span className="text-meta text-reed tabular-nums">{kept}</span>
             </MenuLinkItem>
           )}
+          <FigureMenuItem />
           <MenuSeparator />
           <MenuItem danger disabled={empty} onClick={clear.request}>
             <ClearIcon size={16} />

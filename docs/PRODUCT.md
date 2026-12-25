@@ -6,7 +6,7 @@ and settings persist. The [chat](#chat) lasts until you clear it, reload
 or close the tab.
 
 - **Authoring** · [Create with AI](AUTHORING.md#create-with-ai) · [AI Rework](AUTHORING.md#ai-rework) · [Collection rework](AUTHORING.md#ai-rework-for-the-whole-collection) · [New art](AUTHORING.md#new-art-for-a-saved-character)
-- **Story** · [Memory](#memory) · [Album](#album) · [Cast](#cast) · [Events](#events) · [Lorebooks](#lorebooks)
+- **Story** · [Memory](#memory) · [Album](#album) · [Figure](#figure) · [Cast](#cast) · [Events](#events) · [Lorebooks](#lorebooks)
 - **Controls** · [Presets](#presets) · [Prompting](#prompting) · [World Info](#world-info) · [Settings](#settings)
 
 ## Access
@@ -39,6 +39,7 @@ state and reloads for the new user.
 | Memory, on for every character until the owner turns it off: its notebook and its memories (title, summary, cues) | The turns a memory was written from, which of them are folded, and which memories this chat carries |
 | Albums, on for every character until the owner turns them off: the finished pictures of its chats, what each shows, when it was painted, the memory it belongs to and the owner's caption | A picture's place in the chat, and a picture painted while the album is off |
 | Cast sheets: the people each character's card names, their fixed details, what the player knows of them and how the card's greetings place them, read from the card | The cast register: who is in the story and how they stand, by reply, with the owner's corrections and removals |
+| | [Figures](#figure): the bodies calculated from the cast sheet, until you leave their page |
 | | Local and global macro variables, both scoped to this tab's chat |
 | | Session's Reasoning, when it overrides the sampler preset's effort |
 | | An AI-written card before Keep: its description, the card, a direction for new art, the image prompt and the candidate portraits |
@@ -385,6 +386,27 @@ it cannot be enabled until valid instructions are supplied.
   a picture painted while you are asked stays.
 - Deleting the character deletes its album. A duplicate starts with an empty
   one. Forget everything leaves the pictures and says so.
+
+### Figure
+
+- See a card's people as lifelike bodies in 3D: true to the card's age, height,
+  weight, build, skin, face, eyes and hair, down to pores, brows and single
+  strands. It is there for whoever wants it. Nothing of it loads before you
+  open it from the character sheet, or from **More** in the chat, where Back
+  returns.
+- Subject and Multiple Subjects cards have figures, and so do cards that name no
+  kind. A Scenario has none. A group stands side by side at true sizes, and each
+  can be seen alone.
+- A figure is built from the record the cast was [read into](#cast). If the card
+  was never read, or changed since, the page offers to read it. Beside the
+  picture stands every value the figure uses, with those the card leaves open
+  marked as estimates.
+- Drag to turn, scroll or pinch to come closer, and use the buttons for Front,
+  Side, Back and Face. A still view sharpens over a few seconds.
+- Everyone wears the same training clothes. Tattoos and scars are not drawn.
+- It is calculated in the browser and saved nowhere. It needs a browser with
+  WebGPU, such as a current Chrome or Edge with graphics acceleration on. See
+  [how a figure is made](FIGURE.md).
 
 ### Cast
 

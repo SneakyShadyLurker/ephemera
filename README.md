@@ -74,6 +74,16 @@ Pictures from your chats stay with the character. Each one is kept as it is
 finished and grouped under the memory of its scene, ready to open, caption and
 browse long after the chat is gone. **Keep pictures** turns this off for a character.
 
+### Figures
+
+See the people of a card in 3D: lifelike bodies built from the age, height,
+weight, build and looks the card gives them, side by side at true sizes for a
+group. They are calculated in your browser when you open one, and need WebGPU.
+
+<p align="center">
+  <img src="docs/images/figure.png" alt="Two people of one card as 3D figures standing side by side, with the values each is built from">
+</p>
+
 ### Cast register
 
 A card is read once when you save it, so a chat opens with its people in

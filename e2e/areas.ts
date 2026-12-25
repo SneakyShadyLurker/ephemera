@@ -13,6 +13,7 @@ export const AREAS = [
   "events",
   "memory",
   "album",
+  "figure",
   "personas",
   "presets",
   "settings",
@@ -43,6 +44,8 @@ export const SPEC_AREAS: Record<string, readonly Area[]> = {
   "creator.spec.ts": ["creator"],
   "design.spec.ts": ["design"],
   "events.spec.ts": ["events"],
+  "figure.spec.ts": ["figure"],
+  "figure-studio.spec.ts": ["figure"],
   "follow-ups.spec.ts": ["chat"],
   "hostile-cards.spec.ts": ["characters", "chat", "lorebook"],
   "hostile-entities.spec.ts": ["personas", "presets", "chat"],
@@ -150,6 +153,9 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     // A character's album: its screen and viewer, the sheet's section, its queries.
     ["apps/web/src/album/", ["album"]],
     ["apps/web/src/routes/characters.$id_.album", ["album"]],
+    // A card's people as figures: its screen, the sheet's section, the engine and its assets.
+    ["apps/web/src/figure/", ["figure"]],
+    ["apps/web/src/routes/characters.$id_.figure", ["figure"]],
     ["apps/web/src/personas/", ["personas"]],
     ["apps/web/src/presets/", ["presets"]],
     ["apps/web/src/settings/", ["settings"]],
@@ -203,6 +209,8 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     // The memory call's prompts and schemas, recall and the memory blocks' placement.
     ["packages/core/src/memory/", ["memory", "chat"]],
     ["packages/core/src/album/", ["album", "chat"]],
+    // A cast sheet's words as the numbers a figure is built from.
+    ["packages/core/src/figure/", ["figure"]],
     // The cast register, the keeper's and the sheet's prompts and schemas.
     ["packages/core/src/cast/", ["chat", "characters"]],
     ["packages/core/src/prompt/", ["chat"]],

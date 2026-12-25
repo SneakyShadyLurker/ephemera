@@ -50,6 +50,7 @@ Bun workspace, strict TypeScript, ESM.
 | `infra/docker` | The `@ephemera/infra` workspace: Dockerfile, Compose file, healthcheck and the container contract check |
 | `e2e` | Playwright flows and the retention matrix, against a synthetic mock upstream and a mock ComfyUI |
 | `scripts` | Workspace checks, dependency persistence audit and in-memory native card checks |
+| `scripts/figure` | Rebuilds the [figure's](FIGURE.md#rebuilding-the-data) body model |
 | `scripts/ephemera` | The `./ephemera` command: setup wizard, server management, updates of installed copies and the local gateway; `ephemera.cmd` and `install.ps1` at the root start it on Windows |
 | `packages/core/test-fixtures/imports` | Synthetic foreign card import corpus |
 | [Workflow fixtures](../packages/core/test-fixtures/workflows/README.md) | Paired ComfyUI exports, node definitions and import expectations |
@@ -75,6 +76,7 @@ dependency ranges, `bun.lock` records their resolutions and
 | Chat UI | AI Elements, Streamdown, remark-breaks, remark-smartypants, micromark-extension-directive | Conversation scrolling, inert streaming Markdown, line breaks, typographic punctuation, highlight and thought directives |
 | Motion | Native CSS, View Transitions, Motion 15 | Presence, gestures and layout |
 | Type and art | Geist, Marcellus, Atkinson Hyperlegible Next, local SVG and WebP | Interface, display headings, story text, icons and engravings |
+| Figure | three.js (WebGPU build) | A card's people [in 3D](FIGURE.md), in a chunk that loads when a figure is opened. Shape, tissue and hair are the app's own code |
 | Tracked changes | jsdiff (`diff`) 10 | AI Rework's word diffs in the browser: bounded, whitespace-preserving word diffs (`diffWordsWithSpace`), with direct insert/delete or passage rendering when diffing is unnecessary or exceeds its bound; results are memoized and cleared with the review |
 | Dates | dayjs with `utc`, `timezone`, `duration` and `relativeTime` | Date macros, UTC offsets and relative differences in `packages/core`; naive dates use the browser's zone, including DST. It reaches the browser in the shared API chunk |
 | API | Hono 5 with `@hono/bun`, Zod 4 | Validated routes, streaming, typed RPC client, precompressed static SPA |
@@ -318,8 +320,9 @@ A retry pass is flaky and **fails the suite**. Rerun its spec alone on a
 quiet machine with `EPHEMERA_E2E_SPECS`. A repeat flake is a defect.
 First-failure traces retain DOM snapshots and HAR data without screenshots.
 The `server-writes` teardown scans even after failures and never retries.
-Preflight checks the Chromium build. Agents get failures and a summary,
-people get the list.
+Preflight checks the Chromium build. `figure-studio` draws a [figure](FIGURE.md)
+in full Chromium and fails on a machine without a graphics device. Agents get
+failures and a summary, people get the list.
 
 Fail on CSP violations or uncaught page errors (`e2e/support/test.ts`,
 `expectNoPageFaults` for retention profiles). Use `ownServer` for a test’s

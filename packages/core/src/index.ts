@@ -37,6 +37,7 @@ export {
 } from "./chat.ts";
 export * from "./creator/index.ts";
 export * from "./events/index.ts";
+export * from "./figure/index.ts";
 export {
   fitsNativeFile,
   isNativeFileAttempt,

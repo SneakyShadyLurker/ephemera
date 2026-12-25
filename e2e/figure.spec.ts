@@ -1,0 +1,171 @@
+import type { APIRequestContext } from "@playwright/test";
+import { uniqueName } from "./support/cards.ts";
+import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
+import { chatMenuButton, openChat } from "./support/chat.ts";
+import {
+  createCharacterViaApi,
+  expectNoOverflow,
+  FORM_FACTORS,
+  patchSettings,
+  seriousAxeViolations,
+} from "./support/entities.ts";
+import { factsOf, openFigure, plate, withCast } from "./support/figure.ts";
+import { expect, test, unsafe } from "./support/test.ts";
+
+/*
+ * A card's figure around its picture (docs/FIGURE.md): who has one, what it
+ * rests on, and what the page says where it cannot be drawn. This browser
+ * has no graphics device; e2e/figure-studio.spec.ts draws on a real one.
+ */
+
+/** A card of `kind`, read into the mock's cast of a woman and a man unless `read` is false. */
+async function cardOf(request: APIRequestContext, kind: string, read = true) {
+  await patchSettings(request, { castModel: "mock-cast" });
+  const name = uniqueName("Harbour");
+  const id = await createCharacterViaApi(request, name, {
+    description: "Two people who keep a harbour light.",
+    tags: [kind],
+  });
+  if (read) {
+    const response = await request.post(`/api/cast/sheets/${id}`, {
+      headers: unsafe(),
+      data: { model: "mock-cast" },
+    });
+    expect(response.status()).toBe(200);
+    await response.body();
+  }
+  return { id, name };
+}
+
+test("a group card leads to its people's figures and says what each rests on", async ({
+  page,
+  request,
+}) => {
+  const { id, name } = await cardOf(request, "Multiple Subjects");
+  await page.goto(`/characters/${id}`);
+  await page.locator("#s-figure").getByRole("link", { name: "Open figures" }).click();
+
+  await expect(plate(page)).toHaveAttribute("data-figure", "failed");
+  await expect(plate(page)).toContainText("gives no WebGPU");
+  const woman = factsOf(page, SHEET_WOMAN);
+  await expect(woman).toContainText("168 cm");
+  await expect(woman).toContainText("60 kg");
+  await expect(woman.locator("div").filter({ hasText: "168 cm" })).not.toContainText("estimated");
+  // The card gives no cup size, so the figure says that its own is a guess.
+  await expect(woman.locator("div").filter({ hasText: "EU " })).toContainText("estimated");
+  await expect(factsOf(page, SHEET_MAN)).toContainText("185 cm");
+
+  await page.getByRole("button", { name: SHEET_MAN }).click();
+  await expect(factsOf(page, SHEET_MAN)).toBeVisible();
+  await expect(factsOf(page, SHEET_WOMAN)).toBeHidden();
+
+  await page.getByRole("link", { name, exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/characters/${id}$`));
+});
+
+test("a Scenario card has no figure, on its sheet, in its chat or by its address", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Scenario");
+  await page.goto(`/characters/${id}`);
+  await expect(page.locator("#s-cast")).toBeVisible();
+  await expect(page.locator("#s-figure")).toHaveCount(0);
+
+  await openFigure(page, id);
+  await expect(page.getByRole("heading", { name: "A scenario has no figure" })).toBeVisible();
+  await expect(plate(page)).toHaveCount(0);
+
+  await patchSettings(request, { characterId: id });
+  await openChat(page, "mock-fast");
+  await chatMenuButton(page).click();
+  await expect(page.getByRole("menuitem", { name: "Prompt" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Figure" })).toHaveCount(0);
+});
+
+test("the chat's menu opens the figure, and Back returns to the chat", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Subject");
+  await patchSettings(request, { characterId: id });
+  await openChat(page, "mock-fast");
+  await page.getByLabel("Message", { exact: true }).fill("The lamp is lit.");
+  await chatMenuButton(page).click();
+  await page.getByRole("menuitem", { name: "Figure" }).click();
+  await expect(plate(page)).toBeVisible();
+  await page.getByRole("link", { name: "Back to chat" }).click();
+  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("The lamp is lit.");
+});
+
+test("a card that was never read is read from the figure's page", async ({ page, request }) => {
+  const { id } = await cardOf(request, "Subject", false);
+  await openFigure(page, id);
+  await expect(plate(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Read the card" }).click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+});
+
+test("a card that changed since it was read draws nobody until it is read again", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Multiple Subjects");
+  let changed = true;
+  await withCast(page, (cast) => {
+    cast.current = !changed;
+  });
+  await openFigure(page, id);
+  await expect(
+    page.getByRole("heading", { name: "The card changed since it was read" }),
+  ).toBeVisible();
+  await expect(plate(page)).toHaveCount(0);
+  await expect(factsOf(page, SHEET_WOMAN)).toHaveCount(0);
+  changed = false;
+  await page.getByRole("button", { name: "Read the card again" }).click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+});
+
+test("a reading that fails says why on the figure's page", async ({ page, request }) => {
+  const { id } = await cardOf(request, "Subject", false);
+  await page.route("**/api/cast/sheets/**", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 502, json: { error: "cast_failed" } })
+      : route.continue(),
+  );
+  await openFigure(page, id);
+  await page.getByRole("button", { name: "Read the card" }).click();
+  await expect(page.getByRole("alert")).toContainText("the cast model's answer failed");
+});
+
+test("missing and out-of-range ages are estimated rather than blocking the figure", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Multiple Subjects");
+  await withCast(page, ({ sheet }) => {
+    const [woman, man] = sheet?.entries ?? [];
+    if (woman) woman.anchor.age = "17";
+    if (man) man.anchor.age = "";
+  });
+  await openFigure(page, id);
+  await expect(plate(page)).toBeVisible();
+  const womanAge = factsOf(page, SHEET_WOMAN).locator("div").filter({ hasText: "Age" });
+  await expect(womanAge).toContainText("18");
+  await expect(womanAge).toContainText("estimated");
+  const manAge = factsOf(page, SHEET_MAN).locator("div").filter({ hasText: "Age" });
+  await expect(manAge).toContainText("30");
+  await expect(manAge).toContainText("estimated");
+});
+
+for (const { name, width, height, scheme } of FORM_FACTORS) {
+  test(`the figure's page fits and reads well on a ${name}`, async ({ page, request }) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme });
+    const { id } = await cardOf(request, "Multiple Subjects");
+    await openFigure(page, id);
+    await expect(factsOf(page, SHEET_MAN)).toBeVisible();
+    await expectNoOverflow(page);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+  });
+}
