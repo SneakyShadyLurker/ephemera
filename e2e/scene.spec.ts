@@ -594,7 +594,7 @@ test("a long reply keeps the portrait beside it while it scrolls past", async ({
 const photoOffer = (page: Page) =>
   page.getByRole("button", { name: "Develop this selfie", exact: true });
 
-test("a turn about a selfie offers to develop it, and the picture takes the offer's place", async ({
+test("a turn about a selfie offers to develop it, and the picture follows the turn, not in the portrait's place", async ({
   comfy,
   page,
   request,
@@ -616,10 +616,13 @@ test("a turn about a selfie offers to develop it, and the picture takes the offe
 
   await photoOffer(page).click();
   await expect(photoOffer(page)).toHaveCount(0);
-  await expect(page.getByRole("img", { name: `Photo of ${name}`, exact: true })).toBeVisible({
-    timeout: ART_TIMEOUT,
-  });
+  const photo = page.getByRole("img", { name: `Photo of ${name}`, exact: true });
+  await expect(photo).toBeVisible({ timeout: ART_TIMEOUT });
   await expect(photoOffer(page)).toHaveCount(0);
+  // Whole in view after the turn; the portrait keeps its frame and its viewer.
+  await expect(photo).toBeInViewport({ ratio: 0.99 });
+  await expect(lastReply(page).locator("[data-scene]")).toHaveCount(0);
+  await expect(chatPortrait(page, name)).toBeEnabled();
   const [call, ...more] = await sceneCalls(line);
   expect(more).toEqual([]);
   // Written with the workflow family's own selfie metaprompt, from the same turns.
@@ -632,6 +635,7 @@ test("a turn about a selfie offers to develop it, and the picture takes the offe
   await send(page, `Good night ${crypto.randomUUID()}`);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   await expect(sceneItems(page)).toHaveCount(1);
+  await expect(page.locator("[data-pictures]")).toHaveCount(0);
   await expect(photoOffer(page)).toHaveCount(0);
 });
 

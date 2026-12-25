@@ -34,14 +34,16 @@ import { type ChatState, shownReply } from "./store.ts";
  * Picture this scene in the thread (PRINCIPLES.md 1). On desktop the picture
  * belongs to the story's picture column: it develops inside the portrait's own
  * frame, so nothing moves while it is painted or when it lands, and stays
- * beside the reply it shows once the portrait has moved on. On narrower pages,
- * and after a line of the owner's, it follows the turn: one row while it is
- * painted, then a plate that fits the visible story. The lamp's light travels
- * the rim (closing when it is done) and a thin dusk line measures the steps;
- * the picture develops out of blur once, and a quick fade brings it back after
- * it was scrolled away. Its bytes are drawn from memory onto a canvas, never
- * given a URL, and decoded only while the picture is within a viewport of
- * view, so many pictures never hold many bitmaps.
+ * beside the reply it shows once the portrait has moved on. A photo the story
+ * tells of is part of the story, never in the portrait's place: it follows the
+ * turn, as every picture does on narrower pages and after a line of the
+ * owner's: one row while it is painted, then a plate that fits the visible
+ * story. The lamp's light travels the rim (closing when it is done) and a thin
+ * dusk line measures the steps; the picture develops out of blur once, and a
+ * quick fade brings it back after it was scrolled away. Its bytes are drawn
+ * from memory onto a canvas, never given a URL, and decoded only while the
+ * picture is within a viewport of view, so many pictures never hold many
+ * bitmaps.
  */
 
 /** The item's stage line, which the button names as its description while it runs. */
@@ -175,11 +177,11 @@ interface ScenePlaces {
 /**
  * Where a message's pictures go, `shown` being the alternate it shows (null
  * for a line of the owner's). A picture shows with its own alternate alone;
- * one still on its way keeps its row and Stop whichever is shown. The column
- * takes a reply's when it has a frame for them: the portrait's, a finished
- * picture's own, or one reserved while the first is painted. A try that
- * brought nothing, with no frame to say so in, says it after the turn, so no
- * empty frame is ever left.
+ * one still on its way keeps its row and Stop whichever is shown. A developed
+ * photo always follows the turn. The column takes a reply's other pictures
+ * when it has a frame for them: the portrait's, a finished picture's own, or
+ * one reserved while the first is painted. A try that brought nothing, with no
+ * frame to say so in, says it after the turn, so no empty frame is ever left.
  */
 export function placeScenes(
   items: readonly SceneItem[],
@@ -189,7 +191,10 @@ export function placeScenes(
     (item) => item.replyId === null || item.replyId === shown || onItsWay(item.run),
   );
   const own = column
-    ? visible.filter((item) => item.replyId !== null && item.replyId === shown)
+    ? visible.filter(
+        (item) =>
+          item.replyId !== null && item.replyId === shown && item.request.photo === undefined,
+      )
     : NO_ITEMS;
   const newest = own.at(-1);
   if (newest === undefined) return { column: null, below: visible };
