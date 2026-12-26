@@ -51,7 +51,7 @@ Bun workspace, strict TypeScript, ESM.
 | `infra/docker` | `@ephemera/infra`: Dockerfile, Compose file, healthcheck, and container security contract (`contract.ts`). |
 | `e2e` | Playwright browser flows and the 69-row retention matrix against mock model and ComfyUI servers. |
 | `scripts` | Affected-test planner, dependency persistence audit, roleplay evaluation harnesses, and native card checks. |
-| `scripts/figure` | Pipeline for rebuilding the [3D figure](FIGURE.md#rebuilding-the-data) body model (`body.bin`). |
+| `scripts/figure` | Pipeline for rebuilding the [3D figure](FIGURE.md#rebuilding-the-data) body model (`body.gnm`). |
 | `scripts/ephemera` | `./ephemera` CLI launcher, setup wizard, updater, and local gateway (`ephemera.cmd` and `install.ps1` at root for Windows). |
 | `packages/core/test-fixtures/imports` | Synthetic SillyTavern card import test corpus. |
 | [Workflow fixtures](../packages/core/test-fixtures/workflows/README.md) | Paired ComfyUI UI/API exports, `/object_info` snapshots, and import expectations. |
@@ -151,7 +151,8 @@ without `eval` or `innerHTML`, the web bundle aliases `zod` to
 `zod-jitless.ts`, uses micromark's table-based entity decoder, compiles `cn`
 class-merge tables at build time (shared with Streamdown's `tailwind-merge`),
 and stubs `rehype-harden` in favor of explicit inert and voice rehype plugins.
-Vite emits `.br` and `.gz` sidecars for `.js`, `.css`, and `.svg` assets
+Vite emits `.br` and `.gz` sidecars for `.js`, `.css`, and `.svg` assets (and an
+unzipped copy beside the `.gz` of those kept gzipped, `.gnm`),
 served via `serveStatic({ precompressed: true })`, leaving HTML uncompressed
 for per-request `HTMLRewriter` attributes (`data-theme`, `data-palette`,
 `data-user`). Only Bun's pre-handler 413 body-size refusal bypasses app

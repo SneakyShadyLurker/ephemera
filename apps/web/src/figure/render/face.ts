@@ -27,12 +27,15 @@ const {
 const RINGS = 6;
 const SIDES = 3;
 
+/** Something on the face: there before the body is, and in its place once it is given the skin. */
+export interface Feature {
+  mesh: THREE.Mesh;
+  /** `skin` holds four numbers per vertex, eyes included. */
+  wear(skin: Float32Array): void;
+}
+
 /** Brows and lashes as fine tapered tubes that follow the skin they grow from. */
-export function browMesh(
-  lashes: Lashes,
-  skin: Float32Array,
-  hair: Uniform<THREE.Vector3>,
-): THREE.Mesh {
+export function browMesh(lashes: Lashes, hair: Uniform<THREE.Vector3>): Feature {
   const { count, root, weight, shape, kind } = lashes;
   const points = count * RINGS * SIDES;
   const position = new Float32Array(3 * points);
@@ -40,7 +43,7 @@ export function browMesh(
   const shade = new Float32Array(points);
   const lash = new Float32Array(points);
   const index: number[] = [];
-  for (let i = 0; i < count; i++) {
+  const grow = (skin: Float32Array, i: number) => {
     const base = i * RINGS * SIDES;
     const type = kind[i]!;
     const [length, bend, radius] = [shape[6 * i + 3]!, shape[6 * i + 4]!, shape[6 * i + 5]!];
@@ -68,12 +71,6 @@ export function browMesh(
           position[3 * at + k] = p[k]! + wide * n[k]!;
           normal[3 * at + k] = n[k]!;
         }
-        shade[at] = ((i * 0.618) % 1) * 0.6 + (r / RINGS) * 0.4;
-        lash[at] = type === BROW ? 0 : 1;
-        if (r + 1 < RINGS) {
-          const b = base + r * SIDES + ((q + 1) % SIDES);
-          index.push(at, b, at + SIDES, b, b + SIDES, at + SIDES);
-        }
       }
       const step = length / (RINGS - 1);
       p[0] += ux * step;
@@ -82,6 +79,15 @@ export function browMesh(
       if (type === BROW) d[2] -= bend * 0.13;
       else d[1] += bend * 0.2;
     }
+  };
+  for (let at = 0; at < points; at++) {
+    const i = Math.floor(at / (RINGS * SIDES));
+    const r = Math.floor(at / SIDES) % RINGS;
+    shade[at] = ((i * 0.618) % 1) * 0.6 + (r / RINGS) * 0.4;
+    lash[at] = kind[i] === BROW ? 0 : 1;
+    if (r + 1 === RINGS) continue;
+    const b = at - (at % SIDES) + ((at + 1) % SIDES);
+    index.push(at, b, at + SIDES, b, b + SIDES, at + SIDES);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
@@ -102,7 +108,11 @@ export function browMesh(
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   mesh.receiveShadow = true;
-  return mesh;
+  const wear = (skin: Float32Array) => {
+    for (let i = 0; i < count; i++) grow(skin, i);
+    for (const name of ["position", "normal"]) geometry.getAttribute(name).needsUpdate = true;
+  };
+  return { mesh, wear };
 }
 
 export interface Iris {
@@ -111,12 +121,7 @@ export interface Iris {
 }
 
 /** Eyeballs: a photographic inner iris globe under a clear, wet cornea. */
-export function eyeMesh(
-  model: BodyModel,
-  skin: Float32Array,
-  iris: Iris,
-  irisMap: THREE.Texture,
-): THREE.Mesh {
+export function eyeMesh(model: BodyModel, iris: Iris, irisMap: THREE.Texture): Feature {
   const { template: T, skinCount: base, eyeQuads } = model;
   const n = model.n - base;
   const left = inRegion(model, "left_eye");
@@ -142,18 +147,22 @@ export function eyeMesh(
       local.set([p.dot(x), p.dot(y), p.dot(z)], 3 * (v - base));
     }
   }
-  const position = Float32Array.from(
-    { length: 3 * n },
-    (_, i) => skin[4 * (base + Math.floor(i / 3)) + (i % 3)]!,
-  );
   const quads: number[] = [];
   for (let q = 0; q < eyeQuads.length; q += 4) {
     if (!outside(eyeQuads[q]!)) for (let k = 0; k < 4; k++) quads.push(eyeQuads[q + k]! - base);
   }
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
+  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * n), 3));
   geometry.setAttribute("iris", new THREE.BufferAttribute(local, 3));
   geometry.setIndex(new THREE.BufferAttribute(triangles(Uint32Array.from(quads)), 1));
+  const wear = (skin: Float32Array) => {
+    const position = geometry.getAttribute("position");
+    position.array.set(
+      Float32Array.from(position.array, (_, i) => skin[4 * (base + Math.floor(i / 3)) + (i % 3)]!),
+    );
+    position.needsUpdate = true;
+    geometry.computeVertexNormals();
+  };
   geometry.computeVertexNormals();
 
   const R = 0.00585;
@@ -242,5 +251,5 @@ export function eyeMesh(
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = false;
   mesh.frustumCulled = false;
-  return mesh;
+  return { mesh, wear };
 }

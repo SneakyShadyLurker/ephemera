@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { earlier, readFile, squeeze, unsqueeze, writeFile } from "./packing.ts";
+import { edgesOf } from "./model.ts";
+import { earlier, readFile, receive, squeeze, unsqueeze, writeFile } from "./packing.ts";
 import { atOnce, paced } from "./work.ts";
 
 describe("the body model's file", () => {
@@ -46,6 +47,65 @@ describe("the body model's file", () => {
     expect([...part("b", "Float32Array")]).toEqual([0.25, -8]);
     expect(() => part("b", "Uint8Array")).toThrow();
   });
+});
+
+describe("the body model's file on its way here", () => {
+  const head = { steps: {}, counts: {}, joints: [], regions: [] };
+  const mesh = Uint32Array.from({ length: 5000 }, (_, i) => i * 7);
+  const rest = Uint8Array.from({ length: 90_001 }, (_, i) => i % 251);
+  const whole = writeFile(head, { mesh, rest });
+  /** The file in pieces of `size` bytes; the last ones wait for `open`. */
+  const inPieces = (size: number, open: Promise<void>, until = whole.length) =>
+    new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (let at = 0; at < until; at += size) {
+          if (at > whole.length / 2) await open;
+          controller.enqueue(whole.slice(at, Math.min(until, at + size)));
+        }
+        controller.close();
+      },
+    });
+
+  it.each([1000, 3, whole.length])(
+    "can be read from its first part on, %i bytes at a time",
+    async (size) => {
+      const open = Promise.withResolvers<void>();
+      if (size === whole.length) open.resolve();
+      const { file, rest: others } = await receive(inPieces(size, open.promise), "mesh");
+      expect(file.part("mesh", "Uint32Array")).toEqual(mesh);
+      open.resolve();
+      await others;
+      expect(file.part("rest", "Uint8Array")).toEqual(rest);
+    },
+  );
+
+  it("says so when it ends too soon", async () => {
+    const { rest: others } = await receive(
+      inPieces(1000, Promise.resolve(), whole.length - 500),
+      "mesh",
+    );
+    await expect(others).rejects.toThrow("too soon");
+    await expect(receive(inPieces(10, Promise.resolve(), 60), "mesh")).rejects.toThrow("too soon");
+  });
+});
+
+describe("a mesh's edges", () => {
+  it.each([3, 4] as const)(
+    "are named once each, in the order of its faces of %i corners",
+    (corners) => {
+      const faces = Uint32Array.from({ length: 60 * corners }, (_, i) => {
+        const [face, corner] = [Math.floor(i / corners), i % corners];
+        return (face * 5 + corner * (1 + (face % 3))) % 40;
+      });
+      const seen = new Map<string, number[]>();
+      for (let i = 0; i < faces.length; i++) {
+        const [a, b] = [faces[i]!, faces[i - (i % corners) + ((i + 1) % corners)]!];
+        const name = [Math.min(a, b), Math.max(a, b)].join();
+        if (!seen.has(name)) seen.set(name, [a, b]);
+      }
+      expect([...edgesOf(faces, 40, corners)]).toEqual([...seen.values()].flat());
+    },
+  );
 });
 
 describe("long calculations", () => {

@@ -3,13 +3,19 @@
  * `pack.py` makes. Lays the soft tissue's coarse cage on the skin, squeezes
  * the shape directions and zips the file.
  *
- *     bun scripts/figure/pack.ts <raw.npz> apps/web/src/figure/assets/body.bin
+ *     bun scripts/figure/pack.ts <raw.npz> apps/web/src/figure/assets/body.gnm
  */
 import { gzipSync } from "node:zlib";
 import { MeshoptSimplifier } from "meshoptimizer";
 import { Anatomy } from "../../apps/web/src/figure/body/anatomy.ts";
 import { type BodyModel, type Cage, readModel } from "../../apps/web/src/figure/body/model.ts";
-import { earlier, squeeze, type Typed, writeFile } from "../../apps/web/src/figure/body/packing.ts";
+import {
+  earlier,
+  readFile,
+  squeeze,
+  type Typed,
+  writeFile,
+} from "../../apps/web/src/figure/body/packing.ts";
 import { atOnce } from "../../apps/web/src/figure/body/work.ts";
 import { readNpz } from "./npz.ts";
 
@@ -203,14 +209,16 @@ async function lay({
 const none = new Uint32Array();
 const bare = atOnce(
   readModel(
-    pack({
-      nodes: none,
-      tris: none,
-      border: new Uint8Array(),
-      soft: none,
-      corner: none,
-      bary: new Float32Array(),
-    }).buffer,
+    readFile(
+      pack({
+        nodes: none,
+        tris: none,
+        border: new Uint8Array(),
+        soft: none,
+        corner: none,
+        bary: new Float32Array(),
+      }).buffer,
+    ),
   ),
 );
 const anatomy = new Anatomy(bare);

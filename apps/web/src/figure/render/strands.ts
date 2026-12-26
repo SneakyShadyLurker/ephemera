@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { COLLIDER_CELL } from "../body/collider.ts";
 import { type LooseHairPlan, NO_HAIR_LOCK, type Strands } from "../body/groom.ts";
+import { blank } from "./blank.ts";
 import { HairLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { type Depths, LATE, Sieve } from "./sieve.ts";
@@ -50,32 +51,13 @@ export interface Dye {
 }
 
 /** Every which strand casts a shadow, and how much thicker, so the few block the light of all. */
-const CASTING = 7;
+export const CASTING = 7;
 
 /** Bounded per-renderer free-list of loose-hair GPU output buffers so rebuilds reuse GPUBuffers with zero CPU reallocation or zero-upload. */
 const MAX_POOLED_HAIR_OUTPUTS = 4;
 const hairOutputPool = new WeakMap<THREE.WebGPURenderer, THREE.StorageBufferAttribute[]>();
 
-/**
- * Shared grow-on-demand zeroed CPU backing for GPU-only loose-hair output storage attributes.
- * Compute writes GPU storage directly and never mutates CPU bytes, so distinct attributes on
- * fresh renderers or simultaneous sitters safely share read-only zeroed views without reallocating.
- */
-let sharedZeroBacking: Float32Array<ArrayBuffer> | null = null;
-
-function zeroHairView(floats: number): Float32Array<ArrayBuffer> {
-  if (sharedZeroBacking === null || sharedZeroBacking.length < floats) {
-    sharedZeroBacking = new Float32Array(floats);
-  }
-  return sharedZeroBacking.subarray(0, floats);
-}
-
-/** Releases the shared zeroed CPU backing on tab pagehide. */
-export function clearSharedHairBacking(): void {
-  sharedZeroBacking = null;
-}
-
-/** Acquires a pooled output storage attribute for this renderer when a compatible buffer is free, else binds a shared zeroed view. */
+/** Acquires a pooled output storage attribute for this renderer when a compatible buffer is free, else a new one. */
 export function acquireHairOutput(
   renderer: THREE.WebGPURenderer,
   needed: number,
@@ -97,7 +79,7 @@ export function acquireHairOutput(
       if (reused !== undefined) return reused;
     }
   }
-  return new THREE.StorageBufferAttribute(zeroHairView(4 * needed), 4);
+  return blank(renderer, needed);
 }
 
 /** Returns a loose-hair output storage attribute to the renderer's bounded free-list for reuse across rebuilds. */

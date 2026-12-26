@@ -14,7 +14,7 @@ import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
-import { browMesh, eyeMesh } from "./face.ts";
+import { browMesh, eyeMesh, type Feature } from "./face.ts";
 import { bareFeetMeshes } from "./feet.ts";
 import {
   anchorOnSurfaceWork,
@@ -27,7 +27,14 @@ import { type N, tsl, type Uniform } from "./nodes.ts";
 import { type BoundsBox, rayBoxInterval } from "./orbit.ts";
 import type { Sieve } from "./sieve.ts";
 import { attachedSkinMaterial, type Look, type Scans, skinMaterial } from "./skin.ts";
-import { type Counting, type HairMeshes, hairMeshes, hairMeshesFromPlan } from "./strands.ts";
+import {
+  CASTING,
+  type Counting,
+  type Dye,
+  type HairMeshes,
+  hairMeshes,
+  hairMeshesFromPlan,
+} from "./strands.ts";
 import { Surface, type Weave } from "./surface.ts";
 import { marks, type Seen, skinMeshes } from "./visible.ts";
 
@@ -158,6 +165,12 @@ export interface Shared {
   state: FigureState;
 }
 
+/** What each corner of the parts with a finer mesh than the body's carries, and how many numbers. */
+const ATTACHED = { position: 3, normal: 3, uv: 2, rest: 4, anat: 4, anat2: 4, tangent: 4 };
+
+/** One colour all along, but as two values: with one for both, three would write another shader. */
+const plain = (colour: THREE.Vector3): Dye => ({ root: uniform(colour), tip: uniform(colour) });
+
 /** Someone standing in the studio. */
 export class Figure {
   readonly group = new THREE.Group();
@@ -183,10 +196,15 @@ export class Figure {
   private state: FigureState;
 
   private readonly shared: Shared;
+  private readonly features: readonly Feature[];
+  /** What the parts finer than the body's own mesh are covered in. */
+  private readonly hides: Readonly<Record<"nipple" | "foot" | "pelvis", THREE.Material>>;
+  /** One of everything that is to grow on the body, too small to see (`rehearse`). */
+  private readonly understudies: THREE.Object3D[] = [];
 
   /** Someone as described: skin that can be drawn for practice, and no body in it yet. */
   constructor(spec: FigureSpec, shared: Shared) {
-    const { model, weave, scans, counting, clothed, state } = shared;
+    const { renderer, model, weave, scans, lashes, counting, clothed, state } = shared;
     this.shared = shared;
     this.spec = spec;
     this.clothed = clothed;
@@ -248,7 +266,7 @@ export class Figure {
       seed,
     };
     this.look = look;
-    const surface = new Surface(weave, model, look);
+    const surface = new Surface(renderer, weave, model, look);
     this.surface = surface;
     this.add(
       skinMeshes(weave, surface, counting?.numbers ?? null, (site) =>
@@ -260,6 +278,23 @@ export class Figure {
       .toReadOnly()
       .element(vertexIndex).xyz;
     this.cast(new THREE.Mesh(weave.caster, dark));
+    this.features = [
+      eyeMesh(
+        model,
+        { inner: uniform(vector(spec.eyes.inner)), outer: uniform(vector(spec.eyes.outer)) },
+        scans.iris,
+      ),
+      browMesh(lashes, root),
+    ];
+    this.group.add(...this.features.map(({ mesh }) => mesh));
+    this.hides = {
+      nipple: attachedSkinMaterial(look, scans, "nipple"),
+      foot: attachedSkinMaterial(look, scans, "foot"),
+      pelvis: attachedSkinMaterial(look, scans, "pelvis"),
+    };
+    if (counting === null) return;
+    for (const { mesh } of this.features) marks(mesh.material as THREE.Material);
+    for (const hide of Object.values(this.hides)) marks(hide);
   }
 
   private add(seen: Seen): void {
@@ -282,19 +317,56 @@ export class Figure {
     return this.body;
   }
 
-  /** Runs what will refine the body, before there is one, to have it compiled. */
-  rehearse(): void {
-    this.surface.update(this.shared.renderer, this.clothed);
+  /**
+   * Puts up an understudy for everything that grows on the body once there is
+   * one, so that all its shaders can be compiled before. Returns what is
+   * computed for the figure; `embody` sends the understudies off.
+   */
+  rehearse(): THREE.ComputeNode[] {
+    const { pixel, counting } = this.shared;
+    const speck = new THREE.BufferGeometry();
+    for (const [name, size] of Object.entries(ATTACHED)) {
+      speck.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * size), size));
+    }
+    for (const hide of Object.values(this.hides)) {
+      const mesh = new THREE.Mesh(speck, hide);
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      this.understudies.push(mesh);
+      this.group.add(mesh);
+    }
+    const caster = new THREE.Mesh(speck, new THREE.MeshBasicNodeMaterial());
+    const hair = hairMeshes(
+      {
+        count: CASTING,
+        points: 2,
+        at: new Float32Array(8 * CASTING),
+        own: new Float32Array(4 * CASTING),
+      },
+      plain(this.look.hair.value),
+      pixel,
+      counting,
+    );
+    this.strands.push(hair);
+    this.group.add(hair.shown);
+    for (const one of hair.counted) this.counted.add(one);
+    for (const one of [caster, hair.caster]) this.cast(one);
+    this.understudies.push(caster, hair.caster, hair.shown, ...hair.counted);
+    return [
+      ...this.surface.passes(this.clothed),
+      ...(hair.sieve === null ? [] : [hair.sieve.pass]),
+    ];
   }
 
   /** Gives the figure its calculated body, with all that grows on it. */
   embody({ shape, nippleAnchors, hair, beard, pubic }: Build): void {
     const { spec, look, clothed, state } = this;
-    const { renderer, model, scans, lashes, pixel, counting } = this.shared;
+    const { renderer, model, pixel, counting } = this.shared;
     const isMalePelvis = spec.intimate.anatomy === "male";
     const root = look.hair;
     // Body/pubic hair is naturally darker and greys much later than scalp hair.
-    const pubicTint = uniform(vector(spec.hair.root).multiplyScalar(0.52).clampScalar(0.004, 0.14));
+    const pubicTint = vector(spec.hair.root).multiplyScalar(0.52).clampScalar(0.004, 0.14);
+    for (const one of this.understudies) one.visible = false;
     this.body = shape;
     this.bodyBoxes = bodyBoundsBoxes(shape.skin);
     const [left, right] = [shape.nippleLeft, shape.nippleRight];
@@ -306,18 +378,7 @@ export class Figure {
     this.surface.wear(renderer, shape);
     this.surface.update(renderer, clothed);
     const casters: THREE.Mesh[] = [];
-    this.group.add(
-      eyeMesh(
-        model,
-        shape.skin,
-        {
-          inner: uniform(vector(spec.eyes.inner)),
-          outer: uniform(vector(spec.eyes.outer)),
-        },
-        scans.iris,
-      ),
-      browMesh(lashes, shape.skin, root),
-    );
+    for (const { wear } of this.features) wear(shape.skin);
 
     const addBare = (meshes: { shown: THREE.Mesh; caster: THREE.Mesh }) => {
       this.group.add(meshes.shown);
@@ -331,13 +392,7 @@ export class Figure {
     };
 
     // Bilateral high-poly 3D sculpted nipples (hidden in Clothed mode only when wearing a sports top).
-    this.nipples = createNipples(
-      nippleAnchors,
-      shape,
-      spec,
-      state,
-      attachedSkinMaterial(look, scans, "nipple"),
-    );
+    this.nipples = createNipples(nippleAnchors, shape, spec, state, this.hides.nipple);
     const hideNipples = clothed && this.isTopped;
     this.nipples.shown.visible = !hideNipples;
     this.nipples.caster.visible = !hideNipples;
@@ -346,10 +401,10 @@ export class Figure {
     this.toppedHide.push(this.nipples.shown, this.nipples.caster);
 
     // High-poly bare 5-toe feet (swaps cleanly to ribbed socks in Clothed mode).
-    addBare(bareFeetMeshes(model, shape.skin, attachedSkinMaterial(look, scans, "foot")));
+    addBare(bareFeetMeshes(model, shape.skin, this.hides.foot));
 
     // High-poly variable male or female external pelvic anatomy (visible in Bare mode).
-    const pelvisMat = attachedSkinMaterial(look, scans, "pelvis");
+    const pelvisMat = this.hides.pelvis;
     this.pelvis = isMalePelvis
       ? createMalePelvis(model, shape.skin, spec, state, pelvisMat)
       : createFemalePelvis(model, shape.skin, spec, state, pelvisMat);
@@ -359,25 +414,20 @@ export class Figure {
 
     // Marschner strand-based pubic hair (visible in Bare mode).
     if (pubic !== null) {
-      const strands = hairMeshes(pubic, { root: pubicTint, tip: pubicTint }, pixel, counting);
+      const strands = hairMeshes(pubic, plain(pubicTint), pixel, counting);
       addHair(strands);
       this.bareOnly.push(strands.shown, strands.caster, ...strands.counted);
     }
     for (const mesh of this.bareOnly) mesh.visible = !clothed;
 
-    const dye = { root, tip: uniform(vector(spec.hair.tip)) };
+    const dye: Dye = { root, tip: uniform(vector(spec.hair.tip)) };
     if (hair !== null) {
       if (isLooseHairPlan(hair)) {
         addHair(hairMeshesFromPlan(renderer, hair, dye, pixel, counting));
       } else addHair(hairMeshes(hair, dye, pixel, counting));
     }
-    if (beard !== null) addHair(hairMeshes(beard, { root, tip: root }, pixel, counting));
+    if (beard !== null) addHair(hairMeshes(beard, plain(root.value), pixel, counting));
     for (const caster of casters) this.cast(caster);
-    if (counting === null) return;
-    const counted = new Set(this.pairs.map(({ shown }) => shown));
-    for (const mesh of this.group.children as THREE.Mesh[]) {
-      if (!counted.has(mesh) && !mesh.castShadow) marks(mesh.material as THREE.Material);
-    }
   }
 
   /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */

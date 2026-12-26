@@ -6,6 +6,7 @@ import type { Counting } from "./strands.ts";
 
 const {
   agxToneMapping,
+  attribute,
   clamp,
   dot,
   exp,
@@ -80,12 +81,15 @@ export class Darkroom {
       INPUTS.map((name) => [name, texture(blank, uv())]),
     ) as unknown as Record<Input, N & { value: unknown }>;
     this.counting = counting
-      ? { numbers: this.inputs.numbers, depths: new Depths(this.inputs.depth) }
+      ? { numbers: this.inputs.numbers, depths: new Depths(renderer, this.inputs.depth) }
       : null;
     const at = (name: Input, p: N = uv()) => this.inputs[name].sample(p);
     const step = (fragment: N) => {
       const material = new THREE.NodeMaterial();
-      (material as unknown as Record<string, N>).fragmentNode = fragment;
+      const set = material as unknown as Record<string, N>;
+      set.fragmentNode = fragment;
+      // three's own for a quad is there only while that draws itself, and not while it is compiled.
+      set.vertexNode = vec4(attribute("position", "vec3"), 1);
       material.depthTest = false;
       material.depthWrite = false;
       return new THREE.QuadMesh(material);
@@ -242,6 +246,42 @@ export class Darkroom {
     return true;
   }
 
+  /**
+   * Has the driver compile what a frame of this scene needs, and `more` passes,
+   * all at once and beside the page's own work. Whatever a frame meets first is
+   * compiled there and then, one thing after another, which on a chip that has
+   * never seen it takes seconds.
+   */
+  async prepare(
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    more: readonly THREE.ComputeNode[],
+  ): Promise<void> {
+    const { renderer, target, across, count, counted, counting, steps } = this;
+    if (target === null || across === null) return;
+    const compiled: Promise<void>[] = [];
+    const { depth, stencil } = renderer;
+    const into = (to: THREE.RenderTarget | null, what: THREE.Object3D, by: THREE.Camera) => {
+      renderer.setRenderTarget(to);
+      // Drawing asks the target for these, compiling only the renderer.
+      renderer.depth = to?.depthBuffer ?? depth;
+      renderer.stencil = to?.stencilBuffer ?? stencil;
+      compiled.push(renderer.compileAsync(what, by));
+    };
+    into(across, steps.across, steps.across.camera);
+    into(this.sums[0]!, steps.sum, steps.sum.camera);
+    into(null, steps.show, steps.show.camera);
+    if (counted !== null) into(count, counted, camera);
+    renderer.setMRT(this.outputs as never);
+    into(target, scene, camera);
+    renderer.setMRT(null);
+    renderer.setRenderTarget(null);
+    Object.assign(renderer, { depth, stencil });
+    const passes = [...(counting?.depths.passes ?? []), ...more];
+    if (passes.length > 0) compiled.push(renderer.compileComputeAsync(passes));
+    await Promise.all(compiled);
+  }
+
   /** Renders one frame into the running average, `share` of the new one, and shows that if it may. */
   expose(
     scene: THREE.Scene,
@@ -268,7 +308,7 @@ export class Darkroom {
     renderer.autoClearDepth = renderer.autoClearStencil = true;
     const draw = (step: keyof Darkroom["steps"], to: THREE.RenderTarget | null) => {
       renderer.setRenderTarget(to);
-      this.steps[step].render(renderer);
+      renderer.render(this.steps[step], this.steps[step].camera);
     };
     draw("across", across);
     this.share.value = share;

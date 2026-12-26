@@ -130,6 +130,10 @@ export class Studio {
   private readonly centre = uniform(new THREE.Vector3(0.27, 0.27, 0.275));
   private readonly edge = uniform(new THREE.Vector3(0.075, 0.077, 0.084));
   private readonly figures = new Map<string, Figure>();
+  /** Everyone who holds anything on the graphics chip, those still being calculated included. */
+  private readonly guests = new Set<Figure>();
+  /** What the driver is compiling; no frame is drawn before it is done. */
+  private readonly compiling = new Set<Promise<void>>();
   /** What each figure was built from, as text: the same words need no second body. */
   private readonly built = new Map<string, string>();
   private shown: readonly string[] = [];
@@ -230,22 +234,29 @@ export class Studio {
    */
   static async open(
     canvas: HTMLCanvasElement,
-    load: () => Promise<Sitting>,
+    load: (signal: AbortSignal) => Promise<Sitting>,
     lost: () => void,
     signal: AbortSignal,
     cache?: BuildCache,
   ): Promise<Studio> {
-    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
-    signal.throwIfAborted();
-    if (!adapter) throw new NoGraphics();
-    // All at once: the page unpacks the model while the rest is on its way, and
+    if (!("gpu" in navigator)) throw new NoGraphics();
+    // All at once: the page works on the model while the rest is on its way, and
     // the scans may take until the first body is calculated (`invite`).
-    const scans = loadScans(signal);
+    const given = new AbortController();
+    const until = AbortSignal.any([signal, given.signal]);
+    const scans = loadScans(until);
     scans.catch(() => undefined);
-    const loading = load();
+    const loading = load(until);
     loading.catch(() => undefined);
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+    signal.throwIfAborted();
+    if (!adapter) {
+      given.abort();
+      throw new NoGraphics();
+    }
     const device = await deviceOf(adapter);
-    const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, device });
+    // Whatever needs a depth is drawn to a target of its own; the canvas gets the toned picture.
+    const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, depth: false, device });
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     renderer.shadowMap.enabled = true;
@@ -262,7 +273,7 @@ export class Studio {
       signal.throwIfAborted();
       // The empty room readies its lights, floor and toning while the model is still on its way.
       studio = new Studio(canvas, device, counting, renderer, scans, cache);
-      studio.wake();
+      void studio.prepare([]);
       const { engine, topology } = await wanted(loading, signal);
       studio.stock = {
         engine,
@@ -309,8 +320,12 @@ export class Studio {
     if (known !== undefined && this.built.get(id) === words) return known.shape;
     const alive = AbortSignal.any([signal, this.life.signal]);
     let build = this.cache?.get(words);
-    const describe = (scans: Scans) =>
-      new Figure(spec, {
+    // Whoever comes later finds the shaders of the first.
+    const first = build === undefined && this.figures.size === 0;
+    let figure = null as Figure | null;
+    const describe = async () => {
+      const scans = await wanted(this.scans, alive);
+      figure = new Figure(spec, {
         renderer: this.renderer,
         model: stock.engine.model,
         weave: stock.weave,
@@ -321,34 +336,28 @@ export class Studio {
         clothed: this.clothed,
         state: this.state,
       });
-    let figure = null as Figure | null;
-    let calculating = build === undefined;
+      this.guests.add(figure);
+      if (!first) return figure;
+      this.admit(figure);
+      await this.prepare(figure.rehearse());
+      return figure;
+    };
     try {
+      const described = describe();
+      described.catch(() => undefined);
       if (build === undefined) {
-        // Whoever comes later finds the shaders of the first.
-        if (this.figures.size === 0) {
-          this.scans
-            .then((scans) => {
-              if (!calculating || alive.aborted) return;
-              figure = describe(scans);
-              this.rehearse(figure);
-            })
-            .catch(() => undefined);
-        }
         build = await paced(buildFigure(stock.engine, spec), alive);
-        calculating = false;
         this.cache?.set(words, build);
       }
-      figure ??= describe(await wanted(this.scans, alive));
+      figure = await wanted(described, alive);
       figure.embody(build);
     } catch (error) {
-      calculating = false;
-      figure?.dispose(stock.weave);
+      if (figure !== null) this.dismiss(figure);
       throw error;
     }
-    known?.dispose(stock.weave);
+    if (known !== undefined) this.dismiss(known);
     figure.visible = false;
-    this.admit(figure);
+    if (!first) this.admit(figure);
     this.figures.set(id, figure);
     this.built.set(id, words);
     return figure.shape;
@@ -359,15 +368,33 @@ export class Studio {
     this.darkroom.counted?.add(figure.counted);
   }
 
+  /** Sees somebody out for good. While three compiles it still needs all there is; `dispose` then does this. */
+  private dismiss(figure: Figure): void {
+    figure.visible = false;
+    void this.compiled().then(() => {
+      if (this.guests.delete(figure) && this.stock !== null) figure.dispose(this.stock.weave);
+    });
+  }
+
+  private compiled(): Promise<unknown> {
+    return Promise.all(this.compiling);
+  }
+
   /**
-   * Draws a figure that has no body yet, in the empty room, where it shows
-   * nothing: its shaders, the largest there are, are then compiled beside the
-   * calculation of the body, and not after it.
+   * Compiles all that stands in the room, and the `passes` it is computed by,
+   * then draws it once. Beside the calculation of a body this costs no time.
    */
-  private rehearse(figure: Figure): void {
-    this.admit(figure);
-    figure.rehearse();
-    figure.stand(0, 1);
+  private async prepare(passes: readonly THREE.ComputeNode[]): Promise<void> {
+    this.measure(1);
+    const { width, height } = this.darkroom;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    const compiled = this.darkroom
+      .prepare(this.scene, this.camera, passes)
+      .catch(() => undefined)
+      .finally(() => this.compiling.delete(compiled));
+    this.compiling.add(compiled);
+    await compiled;
     this.stale = true;
     this.wake();
   }
@@ -599,8 +626,20 @@ export class Studio {
     }
   }
 
+  /** Fits the pictures to the canvas; `pace` is the share of the screen's pixels each way that are drawn. */
+  private measure(pace: number): { ratio: number; resized: boolean } {
+    const { clientWidth, clientHeight } = this.canvas;
+    const ratio = Math.min(
+      Math.min(2, devicePixelRatio) * pace,
+      Math.sqrt(LARGEST / Math.max(1, clientWidth * clientHeight)),
+    );
+    return { ratio, resized: this.darkroom.resize(clientWidth * ratio, clientHeight * ratio) };
+  }
+
   private tick(time: number): void {
     this.frame = 0;
+    // `prepare` asks for a frame again once all is compiled.
+    if (this.compiling.size > 0) return;
     if (this.life.signal.aborted || document.hidden || this.canvas.clientWidth === 0) return;
     const seconds = Math.min(0.1, Math.max(0, time - this.last) / 1000);
     this.last = time;
@@ -608,12 +647,8 @@ export class Studio {
     // Full sharpness at rest; in motion, pixels make way for smoothness if the machine needs it.
     this.slow = moving ? this.slow * 0.9 + seconds * 0.1 : 0;
     this.pace = moving ? (this.slow > 0.024 ? 0.6 : this.pace) : 1;
-    const { clientWidth, clientHeight } = this.canvas;
-    const ratio = Math.min(
-      Math.min(2, devicePixelRatio) * this.pace,
-      Math.sqrt(LARGEST / (clientWidth * clientHeight)),
-    );
-    const resized = this.darkroom.resize(clientWidth * ratio, clientHeight * ratio);
+    const { clientHeight } = this.canvas;
+    const { ratio, resized } = this.measure(this.pace);
     const fresh = resized || this.stale;
     if (this.stale) this.lit = -1;
     this.stale = false;
@@ -655,20 +690,22 @@ export class Studio {
   dispose(): void {
     this.life.abort();
     cancelAnimationFrame(this.frame);
-    if (this.stock !== null) {
-      for (const figure of this.figures.values()) figure.dispose(this.stock.weave);
-    }
     this.figures.clear();
-    releaseHairBufferPool(this.renderer);
-    this.stock?.weave.dispose();
-    this.darkroom.dispose();
-    void this.scans.then(
-      (maps) => {
-        for (const scan of Object.values(maps) as THREE.Texture[]) scan.dispose();
-      },
-      () => undefined,
-    );
-    this.scene.environment?.dispose();
-    close(this.renderer, this.device);
+    void this.compiled().then(() => {
+      const { stock, renderer } = this;
+      for (const guest of this.guests) if (stock !== null) guest.dispose(stock.weave);
+      this.guests.clear();
+      releaseHairBufferPool(renderer);
+      stock?.weave.dispose();
+      this.darkroom.dispose();
+      void this.scans.then(
+        (maps) => {
+          for (const scan of Object.values(maps) as THREE.Texture[]) scan.dispose();
+        },
+        () => undefined,
+      );
+      this.scene.environment?.dispose();
+      close(renderer, this.device);
+    });
   }
 }

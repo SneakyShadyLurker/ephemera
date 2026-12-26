@@ -1,11 +1,13 @@
 import { apiFetch } from "../api.ts";
-import bodyUrl from "./assets/body.bin?url";
+import bodyUrl from "./assets/body.gnm?url";
 import { readModel } from "./body/model.ts";
+import { receive } from "./body/packing.ts";
 import { paced } from "./body/work.ts";
+import { clearZeros } from "./render/blank.ts";
 import type { Build } from "./render/figure.ts";
-import { clearSharedHairBacking } from "./render/strands.ts";
+import { paintings } from "./render/paint.ts";
 import { type Sitting, Studio } from "./render/studio.ts";
-import { buildWeaveTopology, type WeaveTopology } from "./render/surface.ts";
+import { buildMeshTopology, type WeaveTopology } from "./render/surface.ts";
 import { Engine } from "./sim/engine.ts";
 
 /*
@@ -17,8 +19,7 @@ export type { Studio } from "./render/studio.ts";
 export { NoGraphics } from "./render/studio.ts";
 
 /** The body model and static subdivision topology stay with the tab once built, so reopening is immediate. */
-let keptEngine: Engine | null = null;
-let keptTopology: WeaveTopology | null = null;
+let kept: Sitting | null = null;
 
 /** Tab-memory LRU of built figures (keyed by canonical spec string), cleared on pagehide. */
 const BUILD_CACHE_MAX = 8;
@@ -27,7 +28,7 @@ const buildCache = new Map<string, Build>();
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     buildCache.clear();
-    clearSharedHairBacking();
+    clearZeros();
   });
 }
 
@@ -50,17 +51,18 @@ function recallBuild(key: string): Build | undefined {
 }
 
 async function loadShared(signal: AbortSignal): Promise<Sitting> {
-  if (keptEngine === null) {
-    const response = await apiFetch(bodyUrl, { signal });
-    if (!response.ok || response.body === null) throw new Error("The body model did not load");
-    const unzipped = response.body.pipeThrough(new DecompressionStream("gzip"));
-    const model = await paced(readModel(await new Response(unzipped).arrayBuffer()), signal);
-    keptEngine = new Engine(model);
-  }
-  if (keptTopology === null) {
-    keptTopology = await paced(buildWeaveTopology(keptEngine.model), signal);
-  }
-  return { engine: keptEngine, topology: keptTopology };
+  if (kept !== null) return kept;
+  const response = await apiFetch(bodyUrl, { signal });
+  if (!response.ok || response.body === null) throw new Error("The body model did not load");
+  // The browser unzips it on its way here. The mesh comes first, and is refined while the rest arrives.
+  const { file, rest } = await receive(response.body, "skinQuads");
+  const quads = file.part("skinQuads", "Uint32Array");
+  const mesh = await paced(buildMeshTopology(quads, file.head.counts.skinCount ?? 0), signal);
+  await rest;
+  const model = await paced(readModel(file), signal);
+  const topology: WeaveTopology = { ...mesh, ...paintings(model) };
+  kept = { engine: new Engine(model), topology };
+  return kept;
 }
 
 /** Sets a studio up on a canvas; `lost` when the browser takes the graphics device back. */
@@ -69,7 +71,7 @@ export const openStudio = (
   lost: () => void,
   signal: AbortSignal,
 ): Promise<Studio> =>
-  Studio.open(canvas, () => loadShared(signal), lost, signal, {
+  Studio.open(canvas, loadShared, lost, signal, {
     get: recallBuild,
     set: rememberBuild,
   });

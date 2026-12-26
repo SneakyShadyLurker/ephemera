@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { blank } from "./blank.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 
 /*
@@ -58,10 +59,13 @@ export class Depths {
   private readonly wide = SQUARES.map(() => uniform(1, "int"));
   private readonly high = SQUARES.map(() => uniform(1, "int"));
   private readonly from = SQUARES.map(() => uniform(0, "int"));
-  private readonly cells = new THREE.StorageBufferAttribute(new Float32Array(ROOM), 1);
+  private readonly cells: THREE.StorageBufferAttribute;
+  readonly renderer: THREE.WebGPURenderer;
   readonly passes: readonly THREE.ComputeNode[];
   /** `depth` is the depth texture of what is drawn so far. */
-  constructor(depth: N) {
+  constructor(renderer: THREE.WebGPURenderer, depth: N) {
+    this.renderer = renderer;
+    this.cells = blank(renderer, ROOM, 1);
     const out = storage(this.cells, "float");
     this.passes = SQUARES.map((_, k) => {
       const read = k === 0 ? null : this.reader(k - 1, out);
@@ -200,8 +204,8 @@ export class Sieve {
     const pieces = count * (points - 1);
     this.start = new Uint32Array([0, 1, 0, 0, 0, 1, CORNERS * pieces, 0]);
     this.draws = new THREE.IndirectStorageBufferAttribute(this.start.slice(), 1);
-    const listed = new THREE.StorageBufferAttribute(new Uint32Array(pieces), 1);
-    const shown = new THREE.StorageBufferAttribute(new Uint32Array(2 * count), 2);
+    const listed = blank(depths.renderer, pieces, 1, Uint32Array);
+    const shown = blank(depths.renderer, count, 2, Uint32Array);
     this.held = [this.draws, listed, shown];
     for (const geometry of [this.early, this.late]) geometry.setDrawRange(0, CORNERS * pieces);
     this.early.setIndirect(this.draws, [0, 16]);

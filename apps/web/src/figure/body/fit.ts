@@ -1,4 +1,4 @@
-import { addDirections, type BodyModel, boneOf, inRegion } from "./model.ts";
+import { addDirections, type BodyModel, edgesOf, inRegion, movedBy } from "./model.ts";
 import type { Work } from "./work.ts";
 
 export type ProportionMeasure = "shoulders" | "legRatio" | "thigh" | "arm" | "glute" | "belly";
@@ -81,32 +81,27 @@ export class Fitter {
 
   constructor(model: BodyModel) {
     this.model = model;
-    const { template: T, skinCount, skinQuads, n, joints, jointNames } = model;
+    const { template: T, skinCount, skinQuads, joints, jointNames } = model;
     const hidden = inRegion(model, "left_hand", "right_hand", "mouth_sock", "eye_sockets");
+    const reaching = movedBy(model, /arm|elbow|hand/);
+    const walking = movedBy(model, /leg/);
+    const lifting = movedBy(model, /left_arm/);
     const torso = Uint8Array.from({ length: skinCount }, (_, v) =>
-      /arm|elbow|hand/.test(boneOf(model, v)) || hidden(v) ? 0 : 1,
+      reaching(v) || hidden(v) ? 0 : 1,
     );
     const leftThigh = Uint8Array.from({ length: skinCount }, (_, v) =>
-      T[3 * v]! > 0.015 &&
-      T[3 * v + 1]! > 0.56 &&
-      T[3 * v + 1]! < 0.78 &&
-      /leg/.test(boneOf(model, v))
-        ? 1
-        : 0,
+      T[3 * v]! > 0.015 && T[3 * v + 1]! > 0.56 && T[3 * v + 1]! < 0.78 && walking(v) ? 1 : 0,
     );
     const leftArm = Uint8Array.from({ length: skinCount }, (_, v) =>
-      T[3 * v]! > 0.16 && /left_arm/.test(boneOf(model, v)) ? 1 : 0,
+      T[3 * v]! > 0.16 && lifting(v) ? 1 : 0,
     );
-    const seen = new Set<number>();
+    const all = edgesOf(skinQuads, skinCount);
     const edges: number[] = [];
     const thighEdges: number[] = [];
     const armEdges: number[] = [];
-    for (let i = 0; i < skinQuads.length; i++) {
-      const a = skinQuads[i]!;
-      const b = skinQuads[(i & ~3) + ((i + 1) & 3)]!;
-      const key = Math.min(a, b) * n + Math.max(a, b);
-      if (seen.has(key)) continue;
-      seen.add(key);
+    for (let e = 0; e < all.length; e += 2) {
+      const a = all[e]!;
+      const b = all[e + 1]!;
       if (torso[a] !== 0 && torso[b] !== 0) edges.push(a, b);
       if (leftThigh[a] !== 0 && leftThigh[b] !== 0) thighEdges.push(a, b);
       if (leftArm[a] !== 0 && leftArm[b] !== 0) armEdges.push(a, b);

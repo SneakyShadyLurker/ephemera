@@ -1,4 +1,6 @@
+import { edgesOf } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
+import { around } from "../render/subdivide.ts";
 
 /*
  * Finite-element soft tissue at rest. Tetrahedra of nearly incompressible fat
@@ -88,40 +90,41 @@ export class Tissue {
   constructor(nodes: number, tris: Uint32Array, border: Uint8Array) {
     this.nodes = nodes;
     this.tris = tris;
-    const cells: number[] = [];
+    this.count = tris.length * LAYERS;
+    const cells = new Uint32Array(4 * this.count);
+    let size = 0;
     for (let t = 0; t < tris.length; t += 3) {
-      const o = [tris[t]!, tris[t + 1]!, tris[t + 2]!];
+      const [i, j, k] = [tris[t]!, tris[t + 1]!, tris[t + 2]!];
       // One order for shared faces, so neighbouring prisms split alike.
-      const s = o.toSorted((a, b) => a - b);
-      const turned = o.indexOf(s[0]!);
-      const even = o[(turned + 1) % 3] === s[1];
+      const least = Math.min(i, j, k);
+      const most = Math.max(i, j, k);
+      const middle = i + j + k - least - most;
+      const even = (i === least ? j : j === least ? k : i) === middle;
       for (let layer = 0; layer < LAYERS; layer++) {
-        const [a, b, c] = s.map((v) => v + layer * nodes) as [number, number, number];
+        const a = least + layer * nodes;
+        const b = middle + layer * nodes;
+        const c = most + layer * nodes;
         const [A, B, D] = [a + nodes, b + nodes, c + nodes];
-        for (const q of [
-          [a, b, c, D],
-          [a, B, b, D],
-          [a, A, B, D],
-        ] as const) {
-          cells.push(...(even ? q : ([q[0], q[2], q[1], q[3]] as const)));
-        }
+        cells.set(
+          even ? [a, b, c, D, a, B, b, D, a, A, B, D] : [a, c, b, D, a, b, B, D, a, B, A, D],
+          size,
+        );
+        size += 12;
       }
     }
-    this.cells = Uint32Array.from(cells);
+    this.cells = cells;
     this.n = nodes * (LAYERS + 1);
-    this.count = cells.length / 4;
     this.free = new Uint8Array(this.n).fill(1, nodes);
     border.forEach((held, i) => {
       if (held) for (let l = 1; l <= LAYERS; l++) this.free[l * nodes + i] = 0;
     });
-    const edges = new Set<number>();
-    for (let i = 0; i < tris.length; i++) {
-      const a = tris[i]!;
-      const b = tris[i - (i % 3) + ((i + 1) % 3)]!;
-      edges.add(Math.min(a, b) * nodes + Math.max(a, b));
+    this.fibres = edgesOf(tris, nodes, 3);
+    for (let e = 0; e < this.fibres.length; e += 2) {
+      const [a, b] = [this.fibres[e]!, this.fibres[e + 1]!];
+      this.fibres[e] = Math.min(a, b);
+      this.fibres[e + 1] = Math.max(a, b);
     }
-    this.fibres = Uint32Array.from([...edges].flatMap((e) => [Math.floor(e / nodes), e % nodes]));
-    this.rest = new Float64Array(edges.size);
+    this.rest = new Float64Array(this.fibres.length / 2);
     const reals = (size: number) => new Float64Array(size);
     const L = 3 * this.n;
     const m = this.count;
@@ -144,38 +147,57 @@ export class Tissue {
     // Which nodes that move meet in a cell; the fibres run along the cells' edges.
     const { free } = this;
     const row = new Int32Array(this.n).fill(-1);
-    const movers: number[] = [];
-    const met: number[][] = [];
+    const movers = new Uint32Array(this.n);
+    let moving = 0;
     for (let i = 0; i < this.n; i++) {
       if (free[i] === 0) continue;
-      row[i] = movers.length;
-      movers.push(i);
-      met.push([i]);
+      row[i] = moving;
+      movers[moving++] = i;
     }
-    for (let i = 0; i < this.cells.length; i++) {
-      const near = met[row[this.cells[i]!]!];
-      if (near === undefined) continue;
-      for (let k = 0; k < 4; k++) {
-        const other = this.cells[(i & ~3) + k]!;
-        if (free[other] !== 0 && !near.includes(other)) near.push(other);
+    this.movers = movers.slice(0, moving);
+    this.heads = new Uint32Array(moving + 1);
+    this.turns = new Uint32Array(moving);
+    this.cellAt = new Int32Array(16 * m).fill(-1);
+    const { offset, face } = around(cells, this.n);
+    const beside: number[] = [];
+    /** For the node at hand, where each node beside it stands in `beside`; what is lower is of an earlier one. */
+    const place = new Int32Array(moving).fill(-1);
+    const near = new Uint32Array(moving);
+    for (let r = 0; r < moving; r++) {
+      const own = this.movers[r]!;
+      const start = this.heads[r]!;
+      let found = 0;
+      place[r] = start;
+      for (let j = offset[own]!; j < offset[own + 1]!; j++) {
+        for (let k = 4 * face[j]!; k < 4 * face[j]! + 4; k++) {
+          const other = row[cells[k]!]!;
+          if (other < 0 || place[other]! >= start) continue;
+          place[other] = start;
+          near[found++] = other;
+        }
+      }
+      const beyond = near.subarray(0, found).sort();
+      beside.push(r, ...beyond);
+      let before = 0;
+      for (let i = 0; i < found; i++) {
+        place[beyond[i]!] = start + 1 + i;
+        if (beyond[i]! < r) before++;
+      }
+      this.turns[r] = start + 1 + before;
+      this.heads[r + 1] = start + 1 + found;
+      for (let j = offset[own]!; j < offset[own + 1]!; j++) {
+        const cell = 4 * face[j]!;
+        const mine = cells.indexOf(own, cell) - cell;
+        for (let k = 0; k < 4; k++) {
+          const other = row[cells[cell + k]!]!;
+          if (other >= 0) this.cellAt[4 * cell + 4 * mine + k] = 9 * place[other]!;
+        }
       }
     }
-    for (const near of met) {
-      const [own] = near;
-      near.sort((a, b) => (a === own ? -1 : b === own ? 1 : a - b));
-    }
-    this.movers = Uint32Array.from(movers);
-    this.heads = new Uint32Array(movers.length + 1);
-    this.turns = new Uint32Array(movers.length);
-    met.forEach((near, r) => {
-      const before = near.filter((other) => other < near[0]!).length;
-      this.turns[r] = this.heads[r]! + 1 + before;
-      this.heads[r + 1] = this.heads[r]! + near.length;
-    });
-    this.beside = Uint32Array.from(met.flat(), (i) => row[i]!);
+    this.beside = Uint32Array.from(beside);
     this.blocks = reals(9 * this.beside.length);
-    this.inverses = reals(9 * movers.length);
-    const vector = () => reals(3 * movers.length);
+    this.inverses = reals(9 * moving);
+    const vector = () => reals(3 * moving);
     this.work = {
       b: vector(),
       r: vector(),
@@ -186,24 +208,14 @@ export class Tissue {
       sum: vector(),
     };
     this.step = reals(L);
-    const place = (a: number, b: number): number => {
-      const r = row[a]!;
-      return r < 0 || row[b]! < 0 ? -1 : 9 * (this.heads[r]! + met[r]!.indexOf(b));
-    };
-    this.cellAt = new Int32Array(16 * m);
-    for (let e = 0; e < m; e++) {
-      for (let k = 0; k < 16; k++) {
-        this.cellAt[16 * e + k] = place(
-          this.cells[4 * e + (k >> 2)]!,
-          this.cells[4 * e + (k & 3)]!,
-        );
-      }
-    }
+    const block = (a: number, b: number): number =>
+      a < 0 || b < 0 ? -1 : 9 * this.beside.indexOf(b, this.heads[a]!);
     const skin = LAYERS * nodes;
     this.fibreAt = new Int32Array(2 * this.fibres.length);
     for (let e = 0; e < this.rest.length; e++) {
-      const [a, b] = [skin + this.fibres[2 * e]!, skin + this.fibres[2 * e + 1]!];
-      this.fibreAt.set([place(a, a), place(b, b), place(a, b), place(b, a)], 4 * e);
+      const a = row[skin + this.fibres[2 * e]!]!;
+      const b = row[skin + this.fibres[2 * e + 1]!]!;
+      this.fibreAt.set([block(a, a), block(b, b), block(a, b), block(b, a)], 4 * e);
     }
   }
 

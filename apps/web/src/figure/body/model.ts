@@ -1,4 +1,4 @@
-import { earlier, readFile, unsqueeze } from "./packing.ts";
+import { earlier, type ModelFile, unsqueeze } from "./packing.ts";
 import type { Work } from "./work.ts";
 
 /*
@@ -60,8 +60,7 @@ export interface BodyModel {
 }
 
 /** Reads the unzipped file; the packed directions take long enough to pause between. */
-export function* readModel(buffer: ArrayBuffer): Work<BodyModel> {
-  const { head, part } = readFile(buffer);
+export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
   const { skinCount = 0, n = 0, skeletal = 0 } = head.counts;
   const skinQuads = part("skinQuads", "Uint32Array");
   const eyeQuads = part("eyeQuads", "Uint32Array");
@@ -121,9 +120,43 @@ export function inRegion(model: Regions, ...names: string[]): (v: number) => boo
   return (v) => (model.regions[v]! & bits) !== 0;
 }
 
-/** The joint that moves a vertex most. */
-export const boneOf = (model: Pick<BodyModel, "boneIndex" | "jointNames">, v: number): string =>
-  model.jointNames[model.boneIndex[4 * v]!]!;
+/** Whether the joint that moves a vertex most has a name like that. */
+export function movedBy(
+  { boneIndex, jointNames }: Pick<BodyModel, "boneIndex" | "jointNames">,
+  name: RegExp,
+): (v: number) => boolean {
+  const like = jointNames.map((joint) => name.test(joint));
+  return (v) => like[boneIndex[4 * v]!]!;
+}
+
+/** Every edge of a mesh once, as its two ends, in the order the faces first name them. */
+export function edgesOf(
+  faces: Uint32Array,
+  count: number,
+  corners: 3 | 4 = 4,
+): Uint32Array<ArrayBuffer> {
+  // Each vertex starts a chain of the edges it is the lower end of.
+  const chain = new Int32Array(count).fill(-1);
+  const after = new Int32Array(faces.length);
+  const out = new Uint32Array(2 * faces.length);
+  let size = 0;
+  for (let f = 0; f < faces.length; f += corners) {
+    for (let i = 0; i < corners; i++) {
+      const a = faces[f + i]!;
+      const b = faces[f + ((i + 1) % corners)]!;
+      const low = Math.min(a, b);
+      let e = chain[low]!;
+      while (e >= 0 && out[2 * e]! + out[2 * e + 1]! !== a + b) e = after[e]!;
+      if (e >= 0) continue;
+      after[size] = chain[low]!;
+      chain[low] = size;
+      out[2 * size] = a;
+      out[2 * size + 1] = b;
+      size++;
+    }
+  }
+  return out.slice(0, 2 * size);
+}
 
 export const clamp = (x: number, low: number, high: number): number =>
   Math.min(high, Math.max(low, x));

@@ -1,19 +1,15 @@
 import type { FigureProfileResponse } from "@ephemera/core";
 import { QueryClient } from "@tanstack/react-query";
 import type * as THREE from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   nextDirtyStateAfterEdit,
   pruneDirtyAfterSave,
   pruneRevertedOnFailure,
 } from "./FigureEditor.tsx";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, mergeFigureProfileResponse } from "./queries.ts";
-import {
-  acquireHairOutput,
-  clearSharedHairBacking,
-  releaseHairBufferPool,
-  releaseHairOutput,
-} from "./render/strands.ts";
+import { clearZeros } from "./render/blank.ts";
+import { acquireHairOutput, releaseHairBufferPool, releaseHairOutput } from "./render/strands.ts";
 
 const CHAR_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -223,10 +219,17 @@ describe("FigureEditor sparse dirty helpers", () => {
   });
 });
 
+/** As much of a renderer as making a buffer asks for. */
+const fakeRenderer = () =>
+  ({
+    backend: { device: { createBuffer: () => ({}) }, get: () => ({}) },
+  }) as unknown as THREE.WebGPURenderer;
+
 describe("loose hair GPU output buffer pool and shared zero backing", () => {
   it("reuses pooled attributes within a renderer and shares zeroed CPU backing across renderer disposal", () => {
-    clearSharedHairBacking();
-    const rendererA = {} as THREE.WebGPURenderer;
+    vi.stubGlobal("GPUBufferUsage", {});
+    clearZeros();
+    const rendererA = fakeRenderer();
     const first = acquireHairOutput(rendererA, 1024);
     expect(first.count).toBe(1024);
     const second = acquireHairOutput(rendererA, 1024);
@@ -241,14 +244,14 @@ describe("loose hair GPU output buffer pool and shared zero backing", () => {
     // Closing rendererA and opening a fresh rendererB still reuses the shared zeroed CPU backing.
     releaseHairOutput(rendererA, reused);
     releaseHairBufferPool(rendererA);
-    const rendererB = {} as THREE.WebGPURenderer;
+    const rendererB = fakeRenderer();
     const reopened = acquireHairOutput(rendererB, 900);
     expect(reopened).not.toBe(first);
     expect(reopened.array.buffer).toBe(first.array.buffer);
     expect(reopened.count).toBe(900);
 
     // Tab pagehide clears the shared CPU backing cleanly.
-    clearSharedHairBacking();
+    clearZeros();
     const afterPagehide = acquireHairOutput(rendererB, 900);
     expect(afterPagehide.array.buffer).not.toBe(first.array.buffer);
   });

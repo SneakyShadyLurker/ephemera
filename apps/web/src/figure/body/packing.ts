@@ -212,6 +212,51 @@ export function writeFile(
   return file;
 }
 
+export type ModelFile = ReturnType<typeof readFile>;
+
+/**
+ * Reads a file from a stream while the rest of it is still on its way: gives it
+ * out once the part named `first` is there, and says when the others are.
+ */
+export async function receive(
+  stream: ReadableStream<Uint8Array>,
+  first: string,
+): Promise<{ file: ModelFile; rest: Promise<void> }> {
+  const reader = stream.getReader();
+  let bytes = new Uint8Array(1 << 16);
+  let size = 0;
+  const room = (needed: number) => {
+    if (needed <= bytes.length) return;
+    const more = new Uint8Array(needed);
+    more.set(bytes.subarray(0, size));
+    bytes = more;
+  };
+  const upTo = async (end: number) => {
+    while (size < end) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("The body model ends too soon");
+      room(size + value.length);
+      bytes.set(value, size);
+      size += value.length;
+    }
+  };
+  await upTo(4);
+  const start = 4 + (new Uint32Array(bytes.buffer, 0, 1)[0] ?? 0);
+  await upTo(start);
+  const { parts } = JSON.parse(new TextDecoder().decode(bytes.subarray(4, start))) as Head;
+  const ends = ({ offset, length, kind }: Part) =>
+    start + offset + 4 * Math.ceil((length * KINDS[kind].BYTES_PER_ELEMENT) / 4);
+  const total = Math.max(...Object.values(parts).map(ends));
+  room(total);
+  const file = readFile(bytes.buffer);
+  const mark = parts[first];
+  if (mark === undefined) throw new Error(`The body model has no "${first}"`);
+  await upTo(ends(mark));
+  const rest = upTo(total);
+  rest.catch(() => undefined);
+  return { file, rest };
+}
+
 export function readFile(buffer: ArrayBuffer) {
   const size = new Uint32Array(buffer, 0, 1)[0] ?? 0;
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, size))) as Head;

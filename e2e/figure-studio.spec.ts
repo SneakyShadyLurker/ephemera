@@ -354,6 +354,72 @@ test("the skin's shaders are made while the body is calculated", async ({ page, 
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
 });
 
+test("no large shader is left for a frame to compile", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const id = await lamplighter(request);
+  const sent: (string | undefined)[] = [];
+  page.on("response", (response) => {
+    if (response.url().includes(".gnm")) sent.push(response.headers()["content-encoding"]);
+  });
+  // A driver compiles what is asked for the plain way one after another, and takes seconds to.
+  await page.addInitScript(() => {
+    const { createShaderModule } = GPUDevice.prototype;
+    const code = new WeakMap<GPUShaderModule, string>();
+    GPUDevice.prototype.createShaderModule = function (description) {
+      const made = createShaderModule.call(this, description);
+      code.set(made, description.code);
+      return made;
+    };
+    const ahead = new Set<string>();
+    const late: string[] = [];
+    Reflect.set(window, "lateShaders", late);
+    const note = (
+      kind: "early" | "late",
+      stages: (GPUProgrammableStage | undefined)[],
+      state = "",
+    ) => {
+      const text = stages.map((stage) => (stage && code.get(stage.module)) ?? "");
+      const key = text.join("\n") + state;
+      if (kind === "early") ahead.add(key);
+      else if (!ahead.has(key) && Math.max(...text.map(({ length }) => length)) > 10_000) {
+        late.push(text.at(-1)?.slice(0, 200) ?? "");
+      }
+    };
+    const stateOf = (d: GPURenderPipelineDescriptor) =>
+      JSON.stringify([d.vertex.buffers, d.fragment?.targets, d.primitive, d.depthStencil]);
+    const { prototype } = GPUDevice;
+    const plain = prototype.createRenderPipeline;
+    prototype.createRenderPipeline = function (d) {
+      note("late", [d.vertex, d.fragment], stateOf(d));
+      return plain.call(this, d);
+    };
+    const beside = prototype.createRenderPipelineAsync;
+    prototype.createRenderPipelineAsync = function (d) {
+      note("early", [d.vertex, d.fragment], stateOf(d));
+      return beside.call(this, d);
+    };
+    const compute = prototype.createComputePipeline;
+    prototype.createComputePipeline = function (d) {
+      note("late", [d.compute]);
+      return compute.call(this, d);
+    };
+    const computeBeside = prototype.createComputePipelineAsync;
+    prototype.createComputePipelineAsync = function (d) {
+      note("early", [d.compute]);
+      return computeBeside.call(this, d);
+    };
+  });
+  await openFigure(page, id);
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await page.getByRole("button", { name: "Clothed", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.querySelector("[data-figure] canvas") !== null))
+    .toBe(true);
+  expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
+  // The browser unzips the model beside the page's own work, not on its thread.
+  expect(sent).toEqual(["gzip"]);
+});
+
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
   test.setTimeout(60_000);
   await patchSettings(request, { castModel: "mock-cast" });

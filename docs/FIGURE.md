@@ -189,6 +189,9 @@ most of the work is in not shading what nobody sees:
 - **Even samples.** The 64 frames follow scrambled Sobol points
   (`render/samples.ts`), one independent pair for each lamp, the sky and the
   shift under the pixels, so any power of two of them covers all evenly.
+- **Nothing for nothing.** Buffers that only shaders write are made by the
+  graphics chip itself (`render/blank.ts`), and not filled with zeros from the
+  page.
 - **Nothing twice.** Shadow maps are drawn again only when a light or a figure
   changes, so turning the view reuses them, and a finished picture asks the
   browser for no further frames.
@@ -205,7 +208,7 @@ user's encrypted SQLite library; heavy meshes, hair buffers, and textures never
 leave tab memory.
 
 The figure route itself is small. three.js, the simulation engine, the 5.9 MB
-`assets/body.bin` model, and about 2.8 MB of AVIF surface textures
+`assets/body.gnm` model, and about 2.8 MB of AVIF surface textures
 (`assets/detail.avif`, `assets/pores.avif`, `assets/tint.avif`,
 `assets/face.avif`, `assets/face-age.avif`, `assets/body.avif`,
 `assets/areola.avif`, `assets/intimate.avif`, `assets/iris.avif`,
@@ -216,9 +219,18 @@ the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
 you leave the page, and a figure's buffers as soon as another takes its place.
-Model, scans and device load side by side. Once they are there, the first
-figure's skin is drawn unseen and without a body, so that its shaders compile
-while the body is calculated.
+Model, scans and device load side by side. The model is stored gzipped and sent
+that way, so the browser unzips it beside the page; its mesh comes first and is
+refined while the rest arrives.
+
+Shaders are the slowest part of a first visit: a graphics driver compiles what a
+frame meets one after another, which takes seconds for the first figure a
+machine ever draws. So a figure is made from its description first, without a
+body, with a stand-in for everything that will grow on it (`Figure.rehearse`).
+`Darkroom.prepare` has all of that compiled at once while the body is
+calculated, and no frame is drawn before it is done. A material that is added
+belongs among the stand-ins; `e2e/figure-studio.spec.ts` fails if a frame has to
+compile a large shader itself.
 
 Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
 WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
@@ -248,7 +260,7 @@ offers `primitive-index`.
 
 ## Rebuilding the data
 
-`apps/web/src/figure/assets/body.bin` is derived from GNM Body and GNM Head
+`apps/web/src/figure/assets/body.gnm` is derived from GNM Body and GNM Head
 (Apache-2.0; see `apps/web/src/figure/assets/NOTICE`). Rebuilding requires a
 checkout of <https://github.com/google/GNM>, [uv](https://docs.astral.sh/uv/),
 and Blender. The first command downloads the model weights.
@@ -257,7 +269,7 @@ and Blender. The first command downloads the model weights.
 uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz
 blender -b --factory-startup -P scripts/figure/openness.py -- raw.npz openness.npy
 uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz openness.npy
-bun scripts/figure/pack.ts raw.npz apps/web/src/figure/assets/body.bin
+bun scripts/figure/pack.ts raw.npz apps/web/src/figure/assets/body.gnm
 ```
 
 `body/packing.ts` owns the binary format: shape directions quantize to 2 or 4
