@@ -28,7 +28,7 @@ export function BrainstormBar() {
     // The scroller's gutters above it, so the bar's frame keeps the column's edges.
     <div
       className={cn(
-        "shrink-0 border-rush border-t bg-canvas pb-[env(safe-area-inset-bottom)] arrive",
+        "shrink-0 border-rush border-t bg-canvas pb-[var(--safe-bottom)] arrive",
         SCROLL_GUTTERS,
       )}
     >

@@ -7,6 +7,7 @@ import { useSetting, useSettings, useUpdateSettings } from "../settings/settings
 import { WindowLink } from "../settings/window-link.tsx";
 import { useSignInPhase } from "../signin/hooks.ts";
 import { useChatCharacter } from "./character.ts";
+import { focusComposer } from "./composer-focus.ts";
 import { SCRIPT_FRAME } from "./frame.ts";
 import { useChat } from "./session.ts";
 import { storyEmpty } from "./store.ts";
@@ -85,7 +86,7 @@ function useModelChoice(
     // Another model chosen meanwhile (Session) supersedes the pick: nothing to hand on.
     if (!mine) return;
     if (blocker === "window") focusModelNotice();
-    else if (blocker === null) composer.current?.focus({ preventScroll: true });
+    else if (blocker === null) focusComposer(composer.current);
   }, [model, blocker, settling, composer]);
 
   const pick = (chosen: string) => {

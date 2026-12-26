@@ -660,6 +660,27 @@ describe("review fixes", () => {
     expect(store.get(id)?.card.alternateGreetings).toEqual([]);
   });
 
+  it("names each export by its bytes, so a waiting file can be told from a newer one", async () => {
+    const { app, store } = setup();
+    const id = store.create(blankCard("Mara Voss"));
+    const tags = async () =>
+      Promise.all(
+        ["json", "png"].map(async (format) => {
+          const response = await app.request(`/api/characters/${id}/export.${format}`, {
+            headers: ownerHeaders(),
+          });
+          return response.headers.get("X-Ephemera-Content");
+        }),
+      );
+    const before = await tags();
+    for (const tag of before) expect(tag).toMatch(/^[\w-]{43}$/);
+    expect(await tags()).toEqual(before);
+    store.update(id, { name: "Mara Vell" }, 0);
+    const after = await tags();
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+  });
+
   it.each([
     ["an emoji at the cut", `${"a".repeat(99)}😀tail`],
     ["a lone surrogate", `Broken \ud800 name`],

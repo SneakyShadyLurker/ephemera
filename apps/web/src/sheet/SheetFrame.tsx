@@ -76,6 +76,7 @@ export function SheetHeaderFrame({
   titleProps,
   titleClassName,
   subtitle,
+  subtitleClassName,
   titleReplacement,
   direct,
   children,
@@ -87,6 +88,7 @@ export function SheetHeaderFrame({
   titleProps?: { id?: string; tabIndex?: number; "aria-label"?: string };
   titleClassName?: string;
   subtitle?: ReactNode;
+  subtitleClassName?: string;
   titleReplacement?: ReactNode;
   direct?: ReactNode;
   children?: ReactNode;
@@ -120,7 +122,9 @@ export function SheetHeaderFrame({
                   {title}
                 </HeaderTitle>
               )}
-              {subtitle && <p className="truncate text-meta text-reed">{subtitle}</p>}
+              {subtitle && (
+                <p className={cn("truncate text-meta text-reed", subtitleClassName)}>{subtitle}</p>
+              )}
             </div>
             <HeaderActions>
               {!phone && direct}
@@ -234,6 +238,7 @@ export function SheetHeader({
       gutters={gutters}
       title={title}
       titleClassName="title-in"
+      subtitleClassName="title-wait"
       titleReplacement={
         failing ? <SaveState status={status} creating={creating} noun={noun} short /> : undefined
       }

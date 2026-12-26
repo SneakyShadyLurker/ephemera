@@ -84,7 +84,7 @@ export function DockFrame({
       }}
       className="shrink-0 overflow-clip"
     >
-      <div className="w-full border-rush border-t bg-surface pb-[env(safe-area-inset-bottom)]">
+      <div className="w-full border-rush border-t bg-surface pb-[var(--safe-bottom)]">
         <div className={cn("mx-auto grid w-full gap-2 px-5 py-3", column)}>
           <div
             className={cn(

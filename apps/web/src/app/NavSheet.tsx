@@ -29,7 +29,7 @@ export function NavSheet() {
         </DrawerHeader>
         <nav
           aria-label="Main"
-          className="min-h-0 overflow-y-auto px-3 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+          className="min-h-0 overflow-y-auto px-3 pt-3 pb-[calc(1rem+var(--safe-bottom))]"
         >
           <Destinations layout="sheet" onNavigate={() => setNavOpen(false)} />
           <div className="mt-3 grid gap-2 border-rush border-t px-4 pt-3">

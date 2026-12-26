@@ -102,6 +102,7 @@ export function ChatScreen() {
   const sessionToggle = useRef<HTMLButtonElement>(null);
   // While a reply is in flight; the composer's listening ring reads it (styles.css `lamplight-rim`).
   const writing = useChat((state) => state.generating);
+  const editing = useChat((state) => state.editing !== null);
   // One memory editor for the chat, so the seam moving under it keeps it open; a Clear closes it.
   const characterId = useSetting((settings) => settings.characterId);
   const epoch = useChat((state) => state.epoch);
@@ -110,6 +111,7 @@ export function ChatScreen() {
     <>
       <main
         data-writing={writing ? "" : undefined}
+        data-editing={editing ? "" : undefined}
         className={cn(
           "@container/chat flex min-w-0 flex-1 flex-col [timeline-scope:--thread,--presence]",
           characterId !== null && "character-chat",
@@ -120,7 +122,13 @@ export function ChatScreen() {
           <Thread composer={composer} />
         </OpenEpisodeContext>
         {/* From tablet up, the thread scroller's gutters on both sides, so the composer shares the story's width. */}
-        <div className={cn("shrink-0 overflow-hidden pt-1", SCROLL_GUTTERS)}>
+        {/* It makes way for a turn edited over an on-screen keyboard, where the two leave two lines of it. */}
+        <div
+          className={cn(
+            "shrink-0 overflow-hidden pt-1 sliver:pt-0 [[data-soft-keyboard]_main[data-editing]_&:not(:focus-within)]:hidden",
+            SCROLL_GUTTERS,
+          )}
+        >
           <ModelNotice composer={composer} />
           <SignInDock composer={composer} />
           <div className={SCRIPT_FRAME}>

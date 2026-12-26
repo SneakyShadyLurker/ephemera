@@ -15,6 +15,7 @@ import { bodyLimit } from "hono/body-limit";
 import { defineMiddleware } from "hono/handler";
 import { routePath } from "hono/route";
 import { z } from "zod";
+import { CONTENT_TAG_HEADER } from "./content-tag.ts";
 import { createGate } from "./gate.ts";
 import { NO_STORE, PORTRAIT_CACHE_CONTROL } from "./http.ts";
 import { ImageError, toPortrait } from "./images.ts";
@@ -192,8 +193,13 @@ export function jsonExport(
   return c.body(json, 200, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Disposition": attachment(name, "json"),
+    [CONTENT_TAG_HEADER]: contentTag(json),
   });
 }
+
+/** The value of `CONTENT_TAG_HEADER`: the bytes' own hash. */
+export const contentTag = (content: string | Uint8Array): string =>
+  createHash("sha256").update(content).digest("base64url");
 
 /**
  * A native export's text from `write` (core's envelope), or undefined when

@@ -127,7 +127,7 @@ export function KeepBar({ kind }: { kind: CreatorKind }) {
     // view-transition group: it fades in over the card's arrival, not mixed into the text.
     <div
       className={cn(
-        "shrink-0 overflow-hidden border-rush border-t bg-canvas pb-[env(safe-area-inset-bottom)] [view-transition-name:creator-keep]",
+        "shrink-0 overflow-hidden border-rush border-t bg-canvas pb-[var(--safe-bottom)] [view-transition-name:creator-keep]",
         SCROLL_GUTTERS,
       )}
     >

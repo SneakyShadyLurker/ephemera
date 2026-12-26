@@ -1474,7 +1474,7 @@ function RosterView({
           ))}
         </nav>
       )}
-      <EditorBody className="grid content-start gap-3 font-story pb-[calc(1rem+env(safe-area-inset-bottom))]">
+      <EditorBody className="grid content-start gap-3 font-story pb-[calc(1rem+var(--safe-bottom))]">
         <div ref={list} className="contents">
           {present.length > 0 && (
             <ul aria-label="Present" className="grid gap-1">

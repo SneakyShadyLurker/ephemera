@@ -105,7 +105,7 @@ export function Rail({ compact }: { compact: boolean }) {
     <nav
       aria-label="Main"
       className={cn(
-        "flex h-dvh shrink-0 flex-col overflow-y-auto border-rush border-r bg-surface pt-[env(safe-area-inset-top)] pb-[calc(1.25rem+env(safe-area-inset-bottom))]",
+        "flex h-dvh shrink-0 flex-col overflow-y-auto border-rush border-r bg-surface pt-[env(safe-area-inset-top)] pb-[calc(1.25rem+var(--safe-bottom))]",
         compact ? "w-20 items-stretch px-1.5" : "w-rail px-3",
       )}
     >

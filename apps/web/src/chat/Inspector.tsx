@@ -97,7 +97,7 @@ export function Inspector() {
         </DrawerHeader>
         <div
           key={shown}
-          className="min-h-0 flex-1 overflow-y-auto pb-[calc(1.5rem+env(safe-area-inset-bottom))] fade-quick"
+          className="min-h-0 flex-1 overflow-y-auto pb-[calc(1.5rem+var(--safe-bottom))] fade-quick"
         >
           {shown === "sent" ? <LastSentView /> : <PreviewView />}
         </div>

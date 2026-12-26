@@ -202,7 +202,8 @@ end the chat) without auto-reloading. Ordinary export clicks
 (`signin/download.ts`) flush pending edits, verify the session, and preflight
 the file before triggering a separate browser download so obvious session
 failures stay inline (if the proxy session expires between preflight and the
-download request, the browser can still follow a sign-in redirect). Modified
+download request, the browser can still follow a sign-in redirect). On iPhone and iPad the
+file goes to the [share sheet](WEB.md#iphone) without navigating. Modified
 and middle clicks keep default browser behavior.
 
 ### Cross-user tab binding

@@ -117,9 +117,14 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
       <DeletionView>
         <FollowWriting />
         <ConversationContent
-          // Phones keep no reserved scrollbar gutter, so the story keeps its 20px margins.
+          // Phones keep no reserved scrollbar gutter, so the story keeps its 20px margins, and
+          // little room at the end: the row kept for Latest already parts it from the composer.
           scrollClassName="overscroll-contain [scroll-timeline:--thread] max-tablet:[scrollbar-gutter:auto]!"
-          className={cn(SCRIPT_FRAME, "min-h-full pt-6 pb-8", welcome && "max-tablet:py-3")}
+          className={cn(
+            SCRIPT_FRAME,
+            "min-h-full pt-6 pb-8 max-tablet:pb-2",
+            welcome && "max-tablet:py-3",
+          )}
         >
           {/*
            * A flow root, so a portrait floated beside an empty story stays inside it, and the
@@ -188,7 +193,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
         </ConversationContent>
         <div
           aria-hidden="true"
-          className="story-top-edge pointer-events-none absolute inset-x-0 top-0 z-(--z-raised) h-3"
+          className="story-top-edge pointer-events-none absolute inset-x-0 top-0 z-(--z-raised) h-3 sliver:hidden"
         />
         <ConversationScrollButton
           overlay={welcome}
@@ -357,7 +362,7 @@ export function RetentionNote() {
   const empty = useChat(storyEmpty);
   if (!empty) return null;
   return (
-    <div className={SCRIPT_FRAME}>
+    <div className={cn(SCRIPT_FRAME, "sliver:hidden")}>
       <p className="max-w-empty pb-2 text-pretty text-note text-reed change-arrive">{RETENTION}</p>
     </div>
   );

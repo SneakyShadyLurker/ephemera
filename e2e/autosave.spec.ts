@@ -100,10 +100,16 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
           // The hidden title is translated during arrival; measure the slot it occupies.
           const shift = Number.parseFloat(getComputedStyle(title).translate.split(" ")[1] ?? "0");
           const state = (node.parentElement?.parentElement ?? node).getBoundingClientRect();
+          // While the title is away the line under it waits level with the row's controls: its slot
+          // is still under the title's.
+          const wait = slot
+            ? Number.parseFloat(getComputedStyle(slot).translate.split(" ")[1] ?? "0")
+            : 0;
           return {
             row: row && { top: row.top, bottom: row.bottom, height: row.height },
             title: { top: heading.top - shift, bottom: heading.bottom - shift },
-            status: { top: state.top, bottom: state.bottom, left: state.left },
+            status: { top: state.top - wait, bottom: state.bottom - wait, left: state.left },
+            painted: (state.top + state.bottom) / 2,
             titleLeft: heading.left,
           };
         }, width < 768);
@@ -113,6 +119,8 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         if (width < 768) {
           expect(geometry.status.top).toBeGreaterThanOrEqual(geometry.title.bottom);
           expect(geometry.status.left).toBeCloseTo(geometry.titleLeft, 0);
+          const middle = ((geometry.row?.top ?? 0) + (geometry.row?.bottom ?? 0)) / 2;
+          expect(Math.abs(geometry.painted - middle)).toBeLessThanOrEqual(3);
         } else expect(geometry.status.top).toBeLessThan(geometry.title.bottom);
       }
       // At a height that contains this form, its name stays in the field.

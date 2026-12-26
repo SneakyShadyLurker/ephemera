@@ -61,7 +61,7 @@ export function ConflictNotice({
   if (placement === "inline") return card;
   if (placement === "footer") {
     return (
-      <div className="flex shrink-0 justify-center px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] tablet:px-6 tablet:pb-6">
+      <div className="flex shrink-0 justify-center px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] tablet:px-6 tablet:pb-6">
         <div className="w-full max-w-notice">{card}</div>
       </div>
     );

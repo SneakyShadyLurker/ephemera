@@ -72,6 +72,7 @@ export const SPEC_AREAS: Record<string, readonly Area[]> = {
   "sheet-art-retention.spec.ts": ["characters", "creator"],
   "sheet-art.spec.ts": ["characters", "creator"],
   "signin.spec.ts": ["signin"],
+  "touch-keyboard.spec.ts": ["design", "chat"],
   "vast-lorebook.spec.ts": ["lorebook"],
   "workflows.spec.ts": ["settings", "creator"],
   "workflows-retention.spec.ts": ["settings", "creator"],

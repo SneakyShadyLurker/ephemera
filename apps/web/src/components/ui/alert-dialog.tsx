@@ -16,7 +16,7 @@ export const SCRIM =
  * safe area, no wider than `--dialog-width`, rising and fading as it opens.
  */
 export const DIALOG_SURFACE =
-  "pop fixed top-[calc(1rem+env(safe-area-inset-top))] right-[calc(1rem+env(safe-area-inset-right))] bottom-[calc(1rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))] z-(--z-overlay) m-auto h-fit max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-[min(var(--dialog-width),calc(100vw-2rem-env(safe-area-inset-left)-env(safe-area-inset-right)))] rounded-xl border border-rush bg-surface shadow-overlay outline-none";
+  "pop fixed top-[calc(1rem+env(safe-area-inset-top))] right-[calc(1rem+env(safe-area-inset-right))] bottom-[calc(1rem+var(--safe-bottom))] left-[calc(1rem+env(safe-area-inset-left))] z-(--z-overlay) m-auto h-fit max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-var(--safe-bottom))] w-[min(var(--dialog-width),calc(100vw-2rem-env(safe-area-inset-left)-env(safe-area-inset-right)))] rounded-xl border border-rush bg-surface shadow-overlay outline-none";
 
 /**
  * A confirmation that interrupts: scrim, centered surface, focus held inside.
@@ -40,7 +40,7 @@ function AlertDialogContent({
 }) {
   return (
     <AlertDialogPrimitive.Portal>
-      <AlertDialogPrimitive.Backdrop className={SCRIM} />
+      <AlertDialogPrimitive.Backdrop data-slot="scrim" className={SCRIM} />
       <AlertDialogPrimitive.Popup
         render={(props, state) => <div {...props} inert={!state.open} />}
         {...(finalFocus === undefined ? {} : { finalFocus })}

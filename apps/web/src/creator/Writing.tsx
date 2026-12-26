@@ -195,7 +195,7 @@ export function Writing({
           : ""}
       </p>
       {writing && !following && (
-        <div className="pointer-events-none sticky bottom-[calc(0.75rem+env(safe-area-inset-bottom))] flex justify-center">
+        <div className="pointer-events-none sticky bottom-[calc(0.75rem+var(--safe-bottom))] flex justify-center">
           <Button
             variant="outline"
             className="pointer-events-auto bg-surface shadow-overlay arrive"

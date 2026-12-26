@@ -86,7 +86,10 @@ export function AlbumViewer({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => !next && void close()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Backdrop className="fixed inset-0 z-(--z-overlay) bg-canvas transition-opacity duration-(--duration-arrive) ease-fade data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <DialogPrimitive.Backdrop
+          data-slot="viewer-scrim"
+          className="fixed inset-0 z-(--z-overlay) bg-canvas transition-opacity duration-(--duration-arrive) ease-fade data-ending-style:opacity-0 data-starting-style:opacity-0"
+        />
         <DialogPrimitive.Popup
           render={(props, state) => <div {...props} inert={!state.open} />}
           data-portrait-viewer=""
@@ -280,7 +283,7 @@ function Spread({
         "isolate flex size-full",
         facing
           ? "items-center justify-center gap-(--gap-presence) px-10 [--print:min(calc((100dvh-5rem)*2/3),calc(100vw-22rem-var(--gap-presence)-9rem))]"
-          : "flex-col pt-[calc(1rem+env(safe-area-inset-top))] [--print:min(calc(100vw-2rem),calc((100dvh-11rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))]",
+          : "flex-col pt-[calc(4.25rem+env(safe-area-inset-top))] [--print:min(calc(100vw-2rem),calc((100dvh-13.5rem-env(safe-area-inset-top)-var(--safe-bottom))*2/3))]",
       )}
     >
       <div
@@ -320,7 +323,7 @@ function Spread({
           {stepper && <div className="shrink-0 pt-6">{stepper}</div>}
         </div>
       ) : (
-        <footer className="relative grid shrink-0 gap-2 bg-canvas px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_0_1.5rem_1rem_var(--canvas)]">
+        <footer className="relative grid shrink-0 gap-2 bg-canvas px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] shadow-[0_0_1.5rem_1rem_var(--canvas)]">
           <div className="grid min-h-11 content-center text-center">
             <p className="truncate font-semibold font-story text-ink text-lead">{title}</p>
             <p className="truncate text-meta text-reed">{when}</p>
@@ -350,7 +353,7 @@ function Spread({
                 <DrawerTitle>Details</DrawerTitle>
                 <DrawerCloseIcon label="Close details" />
               </DrawerHeader>
-              <div className="min-h-0 overflow-y-auto px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+              <div className="min-h-0 overflow-y-auto px-5 pt-3 pb-[calc(1.25rem+var(--safe-bottom))]">
                 {words}
               </div>
             </DrawerContent>

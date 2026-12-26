@@ -7,7 +7,7 @@ import {
 import { creatorKindSchema } from "../../packages/core/src/creator/schema.ts";
 import { PHOTO_KINDS } from "../../packages/core/src/scene/photo.ts";
 import { recordArtStream } from "./art-stream.ts";
-import { chooseCharacter, lastReply, openChat, send, upstreamRecords } from "./chat.ts";
+import { chooseCharacter, lastReply, messages, openChat, send, upstreamRecords } from "./chat.ts";
 import { ART_TIMEOUT } from "./creator.ts";
 import { keptBase, mark } from "./creator-fixtures.ts";
 import { holds } from "./scan.ts";
@@ -76,6 +76,8 @@ export async function sceneChat(
   const name = artName(kept);
   await openChat(page, "mock-fast");
   await chooseCharacter(page, name);
+  // Said before it arrives, the line leaves the greeting out, and the story a turn short.
+  await expect(messages(page)).toHaveCount(1);
   await send(page, line);
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   return name;

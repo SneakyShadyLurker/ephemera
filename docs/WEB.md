@@ -34,7 +34,10 @@ The form-factor hook reads tablet, desktop, and dock breakpoints from theme
 tokens (docking Session requires room for story, rail, dock, and insets).
 Shared frames live in `app/Header.tsx` and `components/ui/editor-shell.tsx`
 (keeping footer actions outside scrollers above safe areas). Phone editors,
-pickers, Events, and Rework use Base UI virtual-keyboard handling.
+pickers, Events, and Rework use Base UI virtual-keyboard handling. On a page
+too short for a second row (a phone on its side), `short:` puts the
+composer's choices in the message's row; under a sideways phone's keyboard,
+`sliver:` leaves the one remaining line to the field.
 `row-layout.ts` separates row actions, and `app/NoticeCard.tsx` provides
 `InlineStatus`.
 
@@ -63,6 +66,28 @@ cues. After sanitization, rehype runs `splitCue` to style quoted speech and
 speaker lines, and Streamdown fades in newly streamed words. Lamplight styles
 in `styles.css` animate the SVG portrait rim (path length 100), hairline, and
 crescent through the Web Animations API (`components/lamplight.tsx`).
+
+## iPhone
+
+`app/soft-keyboard.ts` owns the on-screen keyboard. `interactive-widget` ends
+the page at the keys, but Safari also scrolls the window to reveal the field,
+so a tapped field takes focus without that scroll, its own scroller brings the
+tapped line into view, and any window scroll left is undone. While the keyboard
+is up `<html>` carries `data-soft-keyboard`: `--safe-bottom` drops the home
+bar's inset, the composer makes way for a turn being edited, and Return writes
+a new line (a hardware keyboard's still sends). Send puts the keyboard away,
+and no action raises it unasked (`chat/composer-focus.ts`).
+
+Safari paints its status bar in the header's colour and does not notice a
+scrim. `status-edge` in `styles.css` lies on that edge in the dimmed colour
+while any backdrop marked `data-slot="scrim"` or `"viewer-scrim"` is open, so a
+new kind of backdrop needs the mark.
+
+A download inside a Home Screen app replaces the app, chat included, with a
+page about the file. On iPhone and iPad exports therefore go through the share
+sheet (`signin/download.ts`), the one place allowed to call it. A file that took
+too long for its tap waits in memory for the next one, which first compares the
+route's `X-Ephemera-Content` so an older version is never shared.
 
 ## Editor arrival and navigation
 
@@ -188,6 +213,9 @@ without jumping and survives resizes; Latest, sending, a picture asked for at
 the end, or scrolling back down near the end rejoins without false escapes. A
 return by hand rejoins at `scrollend` and comes only from the reader's wheel,
 touch, scroll keys, or scrollbar, never from anchoring, a deletion, or focus.
+Safari also moves the view by itself, while a draft grows, when the keyboard
+closes and as a finished reply takes its final render; `KeepTail` puts it back
+before the library reads it as the reader leaving.
 On zoomed or dense screens rounded `scrollHeight` and `clientHeight` can miss
 the true end, so compare through `atEnd` and scroll to the whole
 `scrollHeight`. `chat/deletion-view.tsx` keeps an in-memory scroll and focus bookmark

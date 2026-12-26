@@ -60,7 +60,7 @@ function DrawerClose({ ...props }: DrawerPrimitive.Close.Props) {
 function DrawerOverlay({ className, ...props }: DrawerPrimitive.Backdrop.Props) {
   return (
     <DrawerPrimitive.Backdrop
-      data-slot="drawer-overlay"
+      data-slot="scrim"
       className={cn(
         "fixed inset-0 z-(--z-overlay) min-h-dvh bg-scrim opacity-[calc(1-var(--drawer-swipe-progress))] transition-opacity duration-(--duration-panel-in) ease-fade select-none data-ending-style:pointer-events-none data-ending-style:opacity-0 data-ending-style:duration-(--duration-panel-out) data-starting-style:opacity-0 starting:opacity-0 data-swiping:duration-0 data-ending-style:data-swiping:duration-(--duration-panel-out) supports-[-webkit-touch-callout:none]:absolute",
         className,
@@ -131,7 +131,7 @@ function DrawerContent({ className, children, render, ...props }: DrawerPrimitiv
             // Bleed.
             "after:pointer-events-none after:absolute after:bg-(--drawer-bleed-background,var(--color-surface)) data-[swipe-axis=x]:after:inset-y-0 data-[swipe-axis=x]:after:w-(--bleed) data-[swipe-axis=y]:after:inset-x-0 data-[swipe-axis=y]:after:h-(--bleed) data-[swipe-direction=down]:after:top-full data-[swipe-direction=left]:after:right-full data-[swipe-direction=right]:after:left-full data-[swipe-direction=up]:after:bottom-full",
             // Sizing.
-            "[--drawer-content-height:var(--drawer-height,auto)] data-[swipe-axis=x]:[--drawer-content-width:min(22.5rem,calc(100vw-6rem))] data-[swipe-axis=y]:[--drawer-content-max-height:80dvh]",
+            "[--drawer-content-height:var(--drawer-height,auto)] data-[swipe-axis=x]:[--drawer-content-width:min(22.5rem,calc(100vw-6rem))] data-[swipe-axis=y]:[--drawer-content-max-height:80dvh] sliver:data-[swipe-axis=y]:[--drawer-content-max-height:100dvh]",
             // Stack.
             "[--bleed:3rem] [--peek:1rem] [--stack-height:var(--drawer-frontmost-height,var(--drawer-height,0px))] [--stack-peek-offset:max(0px,calc((var(--nested-drawers)-var(--stack-progress))*var(--peek)))] [--stack-progress:clamp(0,var(--drawer-swipe-progress),1)] [--stack-scale-base:max(0,calc(1-(var(--nested-drawers)*var(--stack-step))))] [--stack-scale:clamp(0,calc(var(--stack-scale-base)+(var(--stack-step)*var(--stack-progress))),1)] [--stack-shrink:calc(1-var(--stack-scale))] [--stack-step:0.05]",
             // Transitions. A drawer mounted open enters from its starting style, as Base UI's never shows.
@@ -200,7 +200,7 @@ function DrawerHeader({ className, ...props }: React.ComponentProps<"header">) {
     <header
       data-slot="drawer-header"
       className={cn(
-        "flex h-14 shrink-0 items-center justify-between gap-2 border-rush border-b pr-2 pl-5",
+        "flex h-14 shrink-0 items-center justify-between gap-2 border-rush border-b pr-2 pl-5 sliver:hidden",
         className,
       )}
       {...props}

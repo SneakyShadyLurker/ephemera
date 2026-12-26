@@ -79,7 +79,10 @@ export function ViewerDialog({
       }}
     >
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Backdrop className="fixed inset-0 z-(--z-overlay) bg-[color-mix(in_oklab,var(--canvas)_76%,transparent)] backdrop-blur-md transition-opacity duration-(--duration-arrive) ease-fade data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <DialogPrimitive.Backdrop
+          data-slot="viewer-scrim"
+          className="fixed inset-0 z-(--z-overlay) bg-[color-mix(in_oklab,var(--canvas)_76%,transparent)] backdrop-blur-md transition-opacity duration-(--duration-arrive) ease-fade data-ending-style:opacity-0 data-starting-style:opacity-0"
+        />
         {/* Clicks pass through the popup's empty space to the backdrop, which closes the viewer. */}
         <DialogPrimitive.Popup
           render={(props, state) => <div {...props} inert={!state.open} />}
@@ -91,7 +94,7 @@ export function ViewerDialog({
             event.preventDefault();
             step(by);
           }}
-          className="pointer-events-none fixed inset-0 z-(--z-overlay) grid place-items-center pt-[calc(1rem+env(safe-area-inset-top))] pr-[calc(1rem+env(safe-area-inset-right))] pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] outline-none tablet:pt-[calc(2.5rem+env(safe-area-inset-top))] tablet:pr-[calc(2.5rem+env(safe-area-inset-right))] tablet:pb-[calc(2.5rem+env(safe-area-inset-bottom))] tablet:pl-[calc(2.5rem+env(safe-area-inset-left))]"
+          className="pointer-events-none fixed inset-0 z-(--z-overlay) grid place-items-center pt-[calc(1rem+env(safe-area-inset-top))] pr-[calc(1rem+env(safe-area-inset-right))] pb-[calc(1rem+var(--safe-bottom))] pl-[calc(1rem+env(safe-area-inset-left))] outline-none tablet:pt-[calc(2.5rem+env(safe-area-inset-top))] tablet:pr-[calc(2.5rem+env(safe-area-inset-right))] tablet:pb-[calc(2.5rem+var(--safe-bottom))] tablet:pl-[calc(2.5rem+env(safe-area-inset-left))]"
         >
           <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
           {open && (
@@ -100,14 +103,14 @@ export function ViewerDialog({
                 data-portrait-travel=""
                 style={{ viewTransitionName: VIEWER_TRANSITION }}
                 className={cn(
-                  "pointer-events-auto relative isolate aspect-[2/3] w-[min(100%,calc((100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))] overflow-hidden rounded-xl bg-surface-hover shadow-overlay tablet:w-[min(100%,calc((100dvh-5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))*2/3))]",
+                  "pointer-events-auto relative isolate aspect-[2/3] w-[min(100%,calc((100dvh-2rem-env(safe-area-inset-top)-var(--safe-bottom))*2/3))] overflow-hidden rounded-xl bg-surface-hover shadow-overlay tablet:w-[min(100%,calc((100dvh-5rem-env(safe-area-inset-top)-var(--safe-bottom))*2/3))]",
                   LEAF_EDGE,
                 )}
               >
                 {children}
               </div>
               {(several !== undefined || note !== undefined) && (
-                <div className="pointer-events-auto fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-1/2 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 rounded-full border border-rush bg-surface p-1 shadow-overlay">
+                <div className="pointer-events-auto fixed bottom-[calc(1rem+var(--safe-bottom))] left-1/2 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 rounded-full border border-rush bg-surface p-1 shadow-overlay">
                   {several === undefined ? (
                     <p className="min-w-0 truncate pl-3 text-ink text-note">{label}</p>
                   ) : (

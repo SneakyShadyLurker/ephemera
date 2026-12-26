@@ -878,7 +878,8 @@ test.describe("on a touch screen", () => {
     await expect(lastReply(page).locator("[data-prose]")).toHaveCount(1);
     await selectWords(page, "At the lock");
     await expect(passageButton(page)).toBeInViewport({ ratio: 1 });
-    expect((await passageButton(page).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    // At a fractional position the box reads a hair under its 44px.
+    expect((await passageButton(page).boundingBox())?.height).toBeCloseTo(44, 2);
     await passageButton(page).tap();
     await expect(scenePicture(page, name)).toBeVisible({ timeout: ART_TIMEOUT });
   });

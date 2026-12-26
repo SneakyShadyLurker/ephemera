@@ -59,7 +59,7 @@ export function EditorFooter({ className, ...props }: ComponentProps<"footer">) 
   return (
     <footer
       className={cn(
-        "grid shrink-0 gap-2 border-rush border-t px-5 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]",
+        "grid shrink-0 gap-2 border-rush border-t px-5 pt-3 pb-[calc(1rem+var(--safe-bottom))]",
         className,
       )}
       {...props}
@@ -168,7 +168,7 @@ export function ResponsiveEditor({
       onOpenChangeComplete={onOpenChangeComplete}
     >
       <Dialog.Portal>
-        <Dialog.Backdrop className={cn(SCRIM, "starting:opacity-0")} />
+        <Dialog.Backdrop data-slot="scrim" className={cn(SCRIM, "starting:opacity-0")} />
         <Dialog.Popup
           render={(props, state) => <div {...props} inert={!state.open} />}
           ref={popupRef}

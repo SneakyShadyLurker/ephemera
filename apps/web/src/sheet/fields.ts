@@ -48,7 +48,7 @@ export const LINE_FIELD = cn(FIELD, "h-9 py-0 text-ui touch:h-11 touch:text-lead
 export const COMPACT_FIELD = cn(LINE_FIELD, "px-2 tabular-nums");
 
 /** A chat message under edit: a sheet field's box in the turn's own type. */
-export const EDIT_FIELD = cn(BOXED, "max-h-[60dvh] px-3.5 py-2.5");
+export const EDIT_FIELD = cn(BOXED, "max-h-[60dvh] px-3.5 py-2.5 sliver:max-h-dvh sliver:py-1");
 
 /**
  * The owner's words to a model (the creator's description, the rework's
@@ -129,7 +129,7 @@ export const SHEET_GRID = "tablet:grid tablet:grid-cols-[7rem_minmax(0,40rem)] t
 /** The memory screen's: the same, with a margin wide enough on desktop for its longer labels on one line. */
 export const NOTEBOOK_GRID = `${SHEET_GRID} desktop:grid-cols-[10.5rem_minmax(0,1fr)]`;
 /** Sticky footer row aligned to a sheet's field column (conflict notice, sign-in notice). */
-export const SHEET_STICKY_FOOTER = `${SHEET_GRID} sticky bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-(--z-raised) tablet:bottom-6`;
+export const SHEET_STICKY_FOOTER = `${SHEET_GRID} sticky bottom-[calc(0.75rem+var(--safe-bottom))] z-(--z-raised) tablet:bottom-6`;
 /** Two-column control rows in standalone request composers (Create, Collection rework). */
 export const CONTROL_ROWS =
   "grid w-full grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5";
