@@ -14,7 +14,7 @@ import tintUrl from "../assets/tint.avif";
 import { HAIRLINE } from "../body/groom.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
-import { type N, tsl, type Uniform } from "./nodes.ts";
+import { type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { personal, type Relief } from "./surface.ts";
 import type { AttachedKind, AttachedSite, Site } from "./visible.ts";
 
@@ -310,7 +310,14 @@ function laying(
     (q: N) => vec3(q.x, 0, q.y),
     (q: N) => vec3(q.x, q.y, 0),
   ] as const;
-  const lay = (map: THREE.Texture, scale: number, turn = 0, at: N = rest.xyz): Laid => {
+  const lay = (
+    map: THREE.Texture,
+    scale: number,
+    turn = 0,
+    at: N = rest.xyz,
+    ac: N = across,
+    dn: N = down,
+  ): Laid => {
     const w = weight!;
     const c = Math.cos(turn);
     const k = Math.sin(turn);
@@ -322,7 +329,7 @@ function laying(
       const share = [w.x, w.y, w.z][i]!;
       If(share.greaterThan(0), () => {
         const v = texture(map, spread(side(at)))
-          .grad(spread(side(across)), spread(side(down)))
+          .grad(spread(side(ac)), spread(side(dn)))
           .toVar();
         tone.addAssign(v.xyz.mul(share));
         // TextureLoader uploads with flipY=true (increasing V goes up the source image),
@@ -338,8 +345,15 @@ function laying(
   /**
    * Fused triplanar fetch of the four core bare-skin maps (`detail@23`, `detail@12.5`, `tint@9.5`,
    * `tint@3.6`) inside a single 3-axis branch loop (3 branches instead of 12, skipping slope math on tint).
+   * Accepts optional tension-warped detail coords & analytic gradients for directional pore elongation.
    */
-  const skinBase = (scans: Scans, rs: N) => {
+  const skinBase = (
+    scans: Scans,
+    rs: N,
+    detailPos: N = rest.xyz,
+    detailAc: N = across,
+    detailDn: N = down,
+  ) => {
     const skinWeight = triplanarWeights(facing, 8, SKIN_FAINT);
     const cB = Math.cos(0.85);
     const kB = Math.sin(0.85);
@@ -355,13 +369,15 @@ function laying(
     sides.forEach((side, i) => {
       const share = shares[i]!;
       If(share.greaterThan(0), () => {
-        const pRest = side(rest.xyz);
+        const pDet = side(detailPos);
+        const pDetAc = side(detailAc);
+        const pDetDn = side(detailDn);
         const pRs = side(rs);
         const pAc = side(across);
         const pDn = side(down);
-        const f = texture(scans.detail, pRest.mul(23)).grad(pAc.mul(23), pDn.mul(23)).toVar();
-        const b = texture(scans.detail, rot(pRest, cB, kB, 12.5))
-          .grad(rot(pAc, cB, kB, 12.5), rot(pDn, cB, kB, 12.5))
+        const f = texture(scans.detail, pDet.mul(23)).grad(pDetAc.mul(23), pDetDn.mul(23)).toVar();
+        const b = texture(scans.detail, rot(pDet, cB, kB, 12.5))
+          .grad(rot(pDetAc, cB, kB, 12.5), rot(pDetDn, cB, kB, 12.5))
           .toVar();
         const m = texture(scans.tint, pRs.mul(9.5)).grad(pAc.mul(9.5), pDn.mul(9.5)).xyz;
         const w = texture(scans.tint, rot(pRs, cW, kW, 3.6)).grad(
@@ -452,12 +468,16 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       finger: readFinger,
       flat,
       traits,
+      strain,
       normal: n0,
       mottle,
       across,
       down,
     } = site;
     const r = rest.xyz;
+    const skinStretch = strain.x.mul(look.clothed.oneMinus()).toVar();
+    const skinCompress = strain.y.mul(look.clothed.oneMinus()).toVar();
+    const stretchAngle = strain.z;
 
     // Per-person spatial offset for organic non-anatomical variation (moles, freckles, mottling, veins).
     const rs = personal(r, look).toVar();
@@ -701,6 +721,21 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .clamp(0.08, 0.94)
         .toVar();
 
+      // Local, origin-independent, frame-transported anisotropic pore elongation along the 3D tension axis (zero cost when Still).
+      const stretchDir = vec3(0, 1, 0).toVar();
+      If(skinStretch.greaterThan(0.0005), () => {
+        const { tU, tV } = tangentBasis(normalize(flat).toVar());
+        stretchDir.assign(tU.mul(cos(stretchAngle)).add(tV.mul(sin(stretchAngle))));
+        const wElong = smoothstep(0, 0.06, skinStretch).mul(0.55).toVar();
+        const dTap = stretchDir.mul(skinStretch.mul(0.0014)).toVar();
+        const tapP = lay(scans.detail, 23, 0, r.add(dTap), across, down);
+        const tapM = lay(scans.detail, 23, 0, r.sub(dTap), across, down);
+        const elongSlope = tapP.slope.add(tapM.slope).mul(0.5);
+        const elongCav = tapP.tone.z.add(tapM.tone.z).mul(0.5);
+        micro.assign(mix(micro, elongSlope, wElong));
+        cavity.assign(mix(cavity, elongCav, wElong));
+      });
+
       const paTex = vec3(0.5).toVar();
       const paBump = vec3(0).toVar();
       If(paZone.greaterThan(0), () => {
@@ -927,6 +962,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .add(labiaShade.mul(mix(0.16, 0.07, look.tone)))
         .add(paZone.mul(mix(0.16, 0.07, look.tone)))
         .add(paint.z.mul(0.14))
+        // Physiological capillary blanching / slight paling when skin is pulled taut under tension.
+        .mul(skinStretch.mul(0.24).oneMinus())
         .max(0.04)
         .toVar();
 
@@ -1006,7 +1043,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const hairLuma = look.hair.dot(vec3(0.2126, 0.7152, 0.0722));
       const hairDarkness = smoothstep(0.32, 0.03, hairLuma);
       const subDermalShadow = shaved.mul(look.stubble.mul(0.15).add(0.02)).mul(hairDarkness);
-      const pubRoot = pubArea.mul(follicle.mul(0.55).add(0.2)).mul(0.22);
+      const pubRoot = pubArea.mul(follicle.mul(0.55).add(0.18)).mul(0.11);
       const covered = max(max(brow.mul(0.38), pubRoot), max(stubbleDots, rooted.mul(0.92)));
 
       const human = skinColour(melanin, blood, look.undertone);
@@ -1016,6 +1053,40 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .mul(lips.mul(0.25).oneMinus())
         .mul(areola.mul(0.24).oneMinus())
         .mul(faceMel.mul(0.55).oneMinus().clamp(0.5, 1.2));
+      // Soft lashline tightlining occlusion, orbital lid crease depth, medial caruncle warmth, and wet lower lid margin.
+      const lashTightline = float(0).toVar();
+      const lidWetMargin = float(0).toVar();
+      const lipSeam = float(0).toVar();
+      If(frontFace.greaterThan(0), () => {
+        const ex = abs(r.x);
+        const upperLidArc = float(1.6085).add(
+          sin(ex.sub(0.016).div(0.032).clamp(0, 1).mul(Math.PI)).mul(0.0032),
+        );
+        const lowerLidArc = float(1.599).sub(
+          sin(ex.sub(0.016).div(0.032).clamp(0, 1).mul(Math.PI)).mul(0.0018),
+        );
+        const eyeHoriz = smoothstep(0.014, 0.02, ex)
+          .mul(smoothstep(0.05, 0.044, ex))
+          .mul(smoothstep(0.105, 0.122, r.z));
+        lashTightline.assign(
+          exp(sq(r.y.sub(upperLidArc).div(0.0024)).negate())
+            .mul(eyeHoriz)
+            .mul(frontFace),
+        );
+        lidWetMargin.assign(
+          exp(sq(r.y.sub(lowerLidArc).div(0.0018)).negate())
+            .mul(eyeHoriz)
+            .mul(frontFace),
+        );
+        // Subtle crisp mouth parting crease shadow & inner lip wetness.
+        lipSeam.assign(
+          exp(sq(r.y.sub(1.5335).div(0.0022)).negate())
+            .mul(smoothstep(0.029, 0.018, ex))
+            .mul(lips)
+            .mul(frontFace),
+        );
+      });
+
       const bare = mix(human, nonHuman, look.tinted)
         .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, openness)))
         .mul(mix(vec3(1), photo, mix(0.76, 0.52, frontFace)))
@@ -1026,6 +1097,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .mul(0.46)
             .add(arCav.mul(0.62))
             .add(paTex.z.sub(0.5).mul(paZone).mul(0.55))
+            .sub(lashTightline.mul(0.26))
+            .sub(lipSeam.mul(0.32))
             .add(1),
         )
         .mul(mix(vec3(1), vec3(0.78, 0.8, 0.84), subDermalShadow))
@@ -1110,8 +1183,42 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         gooseBump.assign(gDiff.mul(gProfile.mul(gooseZone).mul(-4.5)));
       });
 
+      // Dynamic compression buckling micro-wrinkles & subtle fold cavity darkening (zero cost when still).
+      const strainWrinkleBump = vec3(0).toVar();
+      const strainFoldCav = float(0).toVar();
+      If(skinCompress.greaterThan(0.08), () => {
+        const thinness = smoothstep(42, 6, traits.x).mul(0.55).add(0.45);
+        const foldStrength = smoothstep(0.08, 0.42, skinCompress).mul(thinness).mul(bareMask);
+        // Domain-warped organic skin micro-creases (avoids regular horizontal banding on glutes/thighs).
+        const creaseCoord = vec3(
+          rs.x.mul(135).add(patch.mul(3.2)),
+          rs.y.mul(410).add(slow.mul(4.5)).add(flake.mul(2.1)),
+          rs.z.mul(135).sub(patch.mul(2.8)),
+        ).toVar();
+        const c0 = mx_noise_float(creaseCoord);
+        const c1 = mx_noise_float(creaseCoord.mul(1.85).add(vec3(2.3, 4.1, 1.7)));
+        const cY = mx_noise_float(creaseCoord.add(vec3(0, 0.25, 0)));
+        const ridge = abs(c0.mul(0.68).add(c1.mul(0.32)))
+          .oneMinus()
+          .max(0);
+        const slopeH = cY.sub(c0).mul(3.2);
+        const foldAxis = normalize(
+          vec3(0, 1, 0)
+            .sub(n0.mul(n0.y))
+            .add(vec3(0, 1e-5, 1e-5)),
+        );
+        strainWrinkleBump.assign(foldAxis.mul(slopeH).mul(foldStrength).mul(0.22));
+        strainFoldCav.assign(ridge.mul(foldStrength).mul(-0.075));
+      });
+
+      // Anisotropic micro-relief tautening: flatten ridges along tension axis faster than perpendicular (continuous from 0).
+      const microPar = stretchDir.mul(dot(micro, stretchDir));
+      const stretchedMicro = microPar
+        .mul(float(1).sub(skinStretch.mul(0.34)))
+        .add(micro.sub(microPar).mul(float(1).sub(skinStretch.mul(0.08))));
+
       skinBump.assign(
-        micro
+        stretchedMicro
           .mul(mix(1, 0.76, lips))
           .mul(insideArBox.mul(0.45).oneMinus())
           .mul(look.age.mul(0.22).add(0.95))
@@ -1119,8 +1226,12 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .add(paBump)
           .add(gooseBump)
           .add(stubbleBump)
+          .add(strainWrinkleBump)
           .mul(0.55),
       );
+
+      // Apply subtle fold cavity darkening from dynamic compression & tiny taut brightening from tension.
+      colour.mulAssign(float(1).add(strainFoldCav).add(skinStretch.mul(0.03)));
 
       // Calibrated roughness across all skin tones (eliminates plastic sheen on deep skin).
       const poreRough = cavity.sub(0.5).mul(-0.28);
@@ -1138,16 +1249,20 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .add(areola.mul(0.048))
           .sub(montMask.mul(0.095))
           .sub(cleftMucosa.mul(0.09))
-          .add(jointPigment.mul(0.06)),
+          .add(jointPigment.mul(0.06))
+          .sub(skinStretch.mul(0.048))
+          .add(skinCompress.mul(0.055)),
       );
-      const lipCoat = lips.mul(mix(0.06, 0.13, look.female));
+      const lipCoat = lips.mul(mix(0.09, 0.17, look.female)).add(lipSeam.mul(0.18));
       skinCoat.assign(
         float(0.065)
           .add(faceSebum.max(0).mul(0.16))
           .add(bodySebum.max(0).mul(0.06))
           .add(montMask.mul(0.08))
           .add(lipCoat)
+          .add(lidWetMargin.mul(0.38))
           .add(cleftMucosa.mul(0.1))
+          .add(skinStretch.mul(0.032))
           .mul(look.tone.mul(0.35).oneMinus()),
       );
     });
@@ -1543,11 +1658,18 @@ export function attachedSkinMaterial(
   return material;
 }
 
-/** Where a beard grows, from 0 to 1. */
+/** Where a beard grows, from 0 to 1 (anatomically contoured cheek dip & soft fade matching groom.ts). */
 function beardArea(r: N): N {
   const side = abs(r.x);
-  const jaw = r.y.sub(r.z.sub(0.1).negate().max(0).mul(0.6)).sub(1.466);
-  return smoothstep(-0.006, 0.026, jaw)
-    .mul(smoothstep(1.552, 1.528, r.y.sub(side.mul(0.12))))
-    .mul(smoothstep(0.015, 0.055, r.z));
+  const mouthDip = exp(sq(side.sub(0.045).div(0.024)).negate()).mul(0.022);
+  const mustachePeak = exp(sq(side.div(0.022)).negate()).mul(0.009);
+  const cheekLine = float(1.552)
+    .add(mustachePeak)
+    .sub(mouthDip)
+    .add(side.sub(0.045).max(0).mul(0.24))
+    .add(float(0.05).sub(r.z).max(0).mul(0.48));
+  const jaw = r.y.sub(float(0.1).sub(r.z).max(0).mul(0.52)).sub(1.474);
+  return smoothstep(-0.006, 0.024, jaw)
+    .mul(smoothstep(cheekLine.add(0.008), cheekLine.sub(0.014), r.y))
+    .mul(smoothstep(0.02, 0.055, r.z));
 }

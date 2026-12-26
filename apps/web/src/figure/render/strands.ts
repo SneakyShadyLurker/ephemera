@@ -53,8 +53,8 @@ export interface Dye {
 /** Every which strand casts a shadow, and how much thicker, so the few block the light of all. */
 export const CASTING = 7;
 
-/** Bounded per-renderer free-list of loose-hair GPU output buffers so rebuilds reuse GPUBuffers with zero CPU reallocation or zero-upload. */
-const MAX_POOLED_HAIR_OUTPUTS = 4;
+/** Bounded per-renderer free-list of loose-hair GPU output buffers so rebuilds reuse GPUBuffers without hoarding idle VRAM across aborted edits. */
+const MAX_POOLED_HAIR_OUTPUTS = 1;
 const hairOutputPool = new WeakMap<THREE.WebGPURenderer, THREE.StorageBufferAttribute[]>();
 
 /** Acquires a pooled output storage attribute for this renderer when a compatible buffer is free, else a new one. */
@@ -445,13 +445,17 @@ function buildHairMeshes(
   counting: Counting | null,
   bounds: THREE.Box3,
   dispose: () => void,
+  sway: Uniform<THREE.Vector3> = uniform(new THREE.Vector3()),
 ): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
   const own = storage(ownAttr, "vec4").toReadOnly();
   const corner = attribute("position", "vec3");
   // Read, not written into the shaders: so all heads and beards share the same few pipelines.
   const each = uniform(points, "uint");
-  const read = (strand: N, i: N) => at.element(strand.mul(int(each)).add(i));
+  const read = (strand: N, i: N) => {
+    const raw = at.element(strand.mul(int(each)).add(i)).toVar();
+    return vec4(raw.xyz.add(sway.mul(raw.w.mul(raw.w))), raw.w);
+  };
   const line = (strand: N, i: N) => {
     const here = read(strand, i).toVar();
     const before = read(strand, max(i.sub(1), 0)).xyz;
@@ -578,7 +582,12 @@ function buildHairMeshes(
     return makeState(shown, [], null, dispose);
   }
 
-  const sieve = new Sieve({ at: atAttr, own: ownAttr, count, points }, counting.depths, pixel);
+  const sieve = new Sieve(
+    { at: atAttr, own: ownAttr, count, points },
+    counting.depths,
+    pixel,
+    sway,
+  );
   const { corner: place } = ribbon(
     sieve.piece.div(each),
     int(sieve.piece.mod(each).add(sieve.end)),
@@ -639,6 +648,7 @@ export function hairMeshes(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
+  sway?: Uniform<THREE.Vector3>,
 ): HairMeshes {
   const at = new THREE.StorageBufferAttribute(strands.at, 4);
   const own = new THREE.StorageBufferAttribute(strands.own, 4);
@@ -655,6 +665,7 @@ export function hairMeshes(
       at.dispose();
       own.dispose();
     },
+    sway,
   );
 }
 
@@ -665,6 +676,7 @@ export function hairMeshesFromPlan(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
+  sway?: Uniform<THREE.Vector3>,
 ): HairMeshes {
   const { at, own, dispose } = expandLooseHairGpu(renderer, plan);
   return buildHairMeshes(
@@ -677,5 +689,6 @@ export function hairMeshesFromPlan(
     counting,
     planBounds(plan),
     dispose,
+    sway,
   );
 }

@@ -1,11 +1,14 @@
 import * as THREE from "three/webgpu";
+import { retractBareFeet } from "../body/feet.ts";
 import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
 import { blank } from "./blank.ts";
 import { garment } from "./garment.ts";
 import { mottled, specked } from "./mottle.ts";
-import { type N, tsl, type Uniform } from "./nodes.ts";
+import { type N, projectNematicTensor, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { around, type Level, subdivide, triangles } from "./subdivide.ts";
+
+export { retractBareFeet };
 
 const {
   abs,
@@ -132,6 +135,9 @@ export class Weave {
   /** Work space of the refinement, one body at a time: half and fully refined, before any relief. */
   private readonly middle: THREE.StorageBufferAttribute;
   readonly smooth: THREE.StorageBufferAttribute;
+  /** Shared L2 scratch buffers for dynamic skin strain `(stretch, compress, mxx, myy)` and `(mxy, myz, mzx, w)`. */
+  readonly strain: THREE.StorageBufferAttribute;
+  readonly strainDir: THREE.StorageBufferAttribute;
 
   private constructor(topology: WeaveTopology, renderer: THREE.WebGPURenderer) {
     const { baseCount, one, two, near, fineIndex, coarseIndex } = topology;
@@ -146,6 +152,8 @@ export class Weave {
     this.faces = storage(new THREE.StorageBufferAttribute(near.face, 1), "uint").toReadOnly();
     this.middle = blank(renderer, one.count);
     this.smooth = blank(renderer, two.count);
+    this.strain = blank(renderer, two.count);
+    this.strainDir = blank(renderer, two.count);
     this.rest = blank(renderer, two.count);
     this.restNormal = blank(renderer, two.count);
     this.paint = blank(renderer, two.count);
@@ -251,88 +259,6 @@ export interface Relief {
 /** The place on the template a person's own noises are read at. */
 export const personal = (rest: N, { seed }: Pick<Relief, "seed">): N => rest.add(seed.mul(0.11));
 
-/**
- * Smoothly tapers GNM's coarse toe-mitten into the metatarsal-toe web line in
- * bare mode using a strictly monotone C1 exponential compression beyond `zLimit`
- * so forward edges never reverse or fold backward on control or subdivided meshes.
- */
-export function retractBareFeet(model: BodyModel, bareSkin: Float32Array): void {
-  const { template: T, skinCount } = model;
-  const footVerts: [number[], number[]] = [[], []];
-  const webSum = [0, 0];
-  const webN = [0, 0];
-  const ballMidX = [0, 0];
-  const ballN = [0, 0];
-
-  // Single scan over skinCount gathers both feet's distal vertices and ball-line anchors.
-  for (let v = 0; v < skinCount; v++) {
-    const t3 = 3 * v;
-    const ty = T[t3 + 1]!;
-    if (ty > 0.072) continue;
-    const tx = T[t3]!;
-    const ax = Math.abs(tx);
-    if (ax < 0.1) continue;
-    const si = tx >= 0 ? 0 : 1;
-    footVerts[si]!.push(v);
-    if (ty <= 0.065) {
-      const tz = T[t3 + 2]!;
-      if (tz > 0.078 && tz < 0.094) {
-        webSum[si]! += bareSkin[4 * v + 2]!;
-        webN[si]!++;
-      }
-      if (tz > 0.07 && tz < 0.09) {
-        ballMidX[si]! += bareSkin[4 * v]!;
-        ballN[si]!++;
-      }
-    }
-  }
-
-  for (let si = 0; si < 2; si++) {
-    const side = si === 0 ? 1 : -1;
-    const ballZ = webN[si]! > 0 ? webSum[si]! / webN[si]! : 0.085;
-    const midX = ballN[si]! > 0 ? ballMidX[si]! / ballN[si]! : side * 0.175;
-    const zLimit = ballZ - 0.012;
-    const span = 0.015;
-    const verts = footVerts[si]!;
-    for (let i = 0; i < verts.length; i++) {
-      const v = verts[i]!;
-      const t3 = 3 * v;
-      const s4 = 4 * v;
-      const ax = T[t3]! * side;
-      const tz = T[t3 + 2]!;
-      const uFoot = Math.min(1, Math.max(0, (ax - 0.148) / 0.092));
-      // Diagonal toe-base line matching feet.ts (big toe further forward than pinky).
-      const zWebT = 0.094 + (0.074 - 0.094) * uFoot;
-      // Gently slope the distal forefoot dorsum down toward the toe roots before the web line.
-      const slopeRaw = (tz - (zWebT - 0.032)) / 0.036;
-      if (slopeRaw > 0) {
-        const st = Math.min(1, slopeRaw);
-        const sBlend = st * st * (3 - 2 * st);
-        const targetTop = 0.023 - 0.007 * uFoot;
-        const py = bareSkin[s4 + 1]!;
-        if (py > targetTop) {
-          bareSkin[s4 + 1] = py + (targetTop - py) * 0.55 * sBlend;
-        }
-      }
-      // Strictly monotone C1 compression of forward z beyond a foot-constant zLimit
-      // (no x-dependence in z so every forward-ordered edge stays strictly increasing before & after subdivision).
-      const pz = bareSkin[s4 + 2]!;
-      if (pz > zLimit) {
-        bareSkin[s4 + 2] = zLimit + span * (1 - Math.exp(-(pz - zLimit) / span));
-      }
-      const raw = (tz - (zWebT - 0.002)) / 0.024;
-      if (raw <= 0) continue;
-      const t = Math.min(1, raw);
-      const retract = t * t * (3 - 2 * t);
-      const py = bareSkin[s4 + 1]!;
-      const targetCoreY = 0.01 + 0.003 * (1 - uFoot);
-      bareSkin[s4 + 1] = py + (targetCoreY - py) * 0.82 * retract;
-      const px = bareSkin[s4]!;
-      bareSkin[s4] = px + (midX - px) * 0.22 * retract;
-    }
-  }
-}
-
 /** One person's skin on the GPU: control points in, a million shaded triangles out. */
 export class Surface {
   /** With `mottled` in w. */
@@ -342,10 +268,15 @@ export class Surface {
   readonly traits: THREE.StorageBufferAttribute;
   /** The half-refined mesh, which casts the shadows. */
   readonly coarse: THREE.StorageBufferAttribute;
+  /** Exposed L0 bare skin and strain control buffers so `GpuDynamics` writes directly with zero copy. */
+  readonly bareControl: THREE.StorageBufferAttribute;
+  readonly strainControl: THREE.StorageBufferAttribute;
+  readonly strainDirControl: THREE.StorageBufferAttribute;
   private readonly controls: Readonly<
-    Record<"bare" | "clothed" | "traits", THREE.StorageBufferAttribute>
+    Record<"bare" | "clothed" | "traits" | "strain" | "strainDir", THREE.StorageBufferAttribute>
   >;
   private readonly traitPasses: readonly N[];
+  private readonly strainPasses: readonly N[];
   private readonly mottlePass: N;
   private readonly barePasses: readonly N[];
   private readonly clothedPasses: readonly N[];
@@ -363,9 +294,20 @@ export class Surface {
       bare: buffer(model.skinCount),
       clothed: buffer(model.skinCount),
       traits: buffer(model.skinCount),
+      strain: buffer(model.skinCount),
+      strainDir: buffer(model.skinCount),
     };
+    this.bareControl = this.controls.bare;
+    this.strainControl = this.controls.strain;
+    this.strainDirControl = this.controls.strainDir;
     this.traitPasses = weave.refined(this.controls.traits, this.traits);
-    // Static per-person template mottle/speck noise: computed once in `wear`, preserved across Bare/Clothed & State updates.
+    this.strainPasses = [
+      ...weave.refined(this.controls.strain, weave.strain),
+      ...weave.refined(this.controls.strainDir, weave.strainDir),
+    ];
+    // Static per-person template mottle/speck noise + lossless 8-bit openness packing into `traits.w`
+    // (low 8 bits = openness, mid 6 bits = stretch, next 6 bits = compress, top 4 bits = principal stretch bin).
+    const traitsRW = four(this.traits);
     this.mottlePass = Fn(() => {
       const p = personal(four(weave.rest).element(instanceIndex).xyz, relief).toVar();
       four(this.position)
@@ -374,12 +316,17 @@ export class Surface {
       four(this.normal)
         .element(instanceIndex)
         .assign(vec4(0, 0, 0, specked(p)));
+      const t = traitsRW.element(instanceIndex).toVar();
+      const openByte = t.w.clamp(0, 1).mul(255).add(0.5).toUint().toFloat();
+      traitsRW.element(instanceIndex).assign(vec4(t.xyz, openByte));
       return undefined;
     })().compute(count);
+    const packStrain = this.packStrain(weave, relief);
     const build = (control: THREE.StorageBufferAttribute): readonly N[] => [
       ...weave.refined(control, weave.smooth, this.coarse),
       weave.normals(weave.smooth, this.normal, true),
       this.emboss(weave, weave.smooth, relief),
+      packStrain,
       weave.normals(this.position, this.normal, true),
     ];
     this.barePasses = build(this.controls.bare);
@@ -402,31 +349,49 @@ export class Surface {
     controls.bare.array.set(bare);
     controls.clothed.array.set(clothedSkin.subarray(0, traits.length));
     controls.traits.array.set(traits);
+    (controls.strain.array as Float32Array).fill(0);
+    (controls.strainDir.array as Float32Array).fill(0);
     for (const control of Object.values(controls)) control.needsUpdate = true;
     for (const pass of this.traitPasses) void renderer.compute(pass as never);
+    for (const pass of this.strainPasses) void renderer.compute(pass as never);
     void renderer.compute(this.mottlePass as never);
+  }
+
+  /** Restores static standing bare skin & zero strain after returning to `Still` mode. */
+  restoreStill(renderer: THREE.WebGPURenderer, skin: Float32Array, traitsLen: number): void {
+    const bare = skin.slice(0, traitsLen);
+    retractBareFeet(this.model, bare);
+    this.controls.bare.array.set(bare);
+    (this.controls.strain.array as Float32Array).fill(0);
+    (this.controls.strainDir.array as Float32Array).fill(0);
+    this.controls.bare.needsUpdate = true;
+    this.controls.strain.needsUpdate = true;
+    this.controls.strainDir.needsUpdate = true;
+    this.update(renderer, false);
   }
 
   /** All that is computed to dress a body so, for `Darkroom.prepare`. */
   passes(clothed: boolean): THREE.ComputeNode[] {
     const passes = [
       ...this.traitPasses,
+      ...this.strainPasses,
       this.mottlePass,
       ...(clothed ? this.clothedPasses : this.barePasses),
     ];
     return passes as unknown as THREE.ComputeNode[];
   }
 
-  /** Recomputes bare or clothed subdivided geometry and normals on the GPU (~1.5 ms). */
+  /** Recomputes bare or clothed subdivided geometry, strain packing, and normals in one batched GPU submit (~1.5 ms). */
   update(renderer: THREE.WebGPURenderer, clothed: boolean): void {
-    const passes = clothed ? this.clothedPasses : this.barePasses;
-    for (const pass of passes) void renderer.compute(pass as never);
+    const passes = clothed ? this.clothedPasses : [...this.strainPasses, ...this.barePasses];
+    void renderer.compute(passes as never);
   }
 
   /** Gives back what this surface holds on the graphics chip; the weave stays with the studio. */
   dispose(): void {
     for (const pass of [
       ...this.traitPasses,
+      ...this.strainPasses,
       this.mottlePass,
       ...this.barePasses,
       ...this.clothedPasses,
@@ -458,12 +423,13 @@ export class Surface {
     } = relief;
     const sq = (v: N) => v.mul(v);
     const posBuf = four(this.position);
+    const traitsBuf = four(this.traits).toReadOnly();
     return Fn(() => {
       const p = four(smoothBuf).element(instanceIndex).toVar();
       const normal = four(this.normal).element(instanceIndex).xyz;
       const rest = four(weave.rest).element(instanceIndex).toVar();
       const r = rest.xyz;
-      const t = four(this.traits).element(instanceIndex);
+      const t = traitsBuf.element(instanceIndex).toVar();
       const bare = clothed.oneMinus();
       const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
       const h = muscles(r, female).mul(t.y).mul(0.001).toVar();
@@ -688,6 +654,39 @@ export class Surface {
 
       const keepMottle = posBuf.element(instanceIndex).w;
       posBuf.element(instanceIndex).assign(vec4(p.xyz.add(normal.mul(h)), keepMottle));
+      return undefined;
+    })().compute(weave.count);
+  }
+
+  /**
+   * Projects the Catmull-Clark refined 3D symmetric nematic strain tensor into each L2 vertex's
+   * canonical rest tangent frame and packs `(openness 8b, stretch 6b, compress 6b, angleBin 4b)`
+   * into `traits.w` (4 storage buffers: `weave.strain`, `weave.strainDir`, `weave.restNormal`, `traits`).
+   */
+  private packStrain(weave: Weave, relief: Relief): N {
+    const { clothed } = relief;
+    const traitsBuf = four(this.traits);
+    const strainBuf = four(weave.strain).toReadOnly();
+    const strainDirBuf = four(weave.strainDir).toReadOnly();
+    const restNormBuf = four(weave.restNormal).toReadOnly();
+    return Fn(() => {
+      const bare = clothed.oneMinus();
+      const t = traitsBuf.element(instanceIndex).toVar();
+      const openByte = t.w.toUint().mod(256).toFloat();
+      const sA = strainBuf.element(instanceIndex).toVar();
+      const sB = strainDirBuf.element(instanceIndex).toVar();
+      const nRest = normalize(restNormBuf.element(instanceIndex).xyz).toVar();
+      const { tU, tV } = tangentBasis(nRest);
+      const mzz = max(float(0), sB.w.sub(sA.z).sub(sA.w));
+      const ang = projectNematicTensor(vec3(sA.z, sA.w, mzz), sB.xyz, tU, tV);
+      const strQ = sA.x.mul(bare).clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
+      const cmpQ = sA.y.mul(bare).clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
+      const angQ = ang.div(Math.PI).mul(bare).mul(16).add(0.5).toUint().mod(16).toFloat();
+      traitsBuf
+        .element(instanceIndex)
+        .assign(
+          vec4(t.xyz, openByte.add(strQ.mul(256)).add(cmpQ.mul(16384)).add(angQ.mul(1048576))),
+        );
       return undefined;
     })().compute(weave.count);
   }

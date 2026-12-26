@@ -27,7 +27,10 @@ to reread the card first so the figure matches the current text.
 Figures stand bare by default with sculpted chest, nipple, pelvic, gluteal,
 and five-toe foot anatomy plus strand-based pubic hair. In bare mode, the
 studio bar's **State** switch (**Relaxed / Cold / Semi / Aroused**) morphs
-physiological state live across nipples, areolae, and external pelvic anatomy.
+physiological state live across nipples, areolae, and external pelvic anatomy,
+and the **Motion** switch (**Still / Idle / Turn / Walk / Bend**) drives
+real-time 88-joint skeletal articulation, blinking, ocular micro-saccades,
+breathing, and GPU volumetric soft-tissue dynamics.
 The **Bare / Clothed** switch toggles immediately to plain training shorts,
 socks, and (for female or unspecified body types with a bust) a sports top
 (`render/garment.ts`).
@@ -107,7 +110,10 @@ running locally) so they look the same on every visit.
 
 1. Composition (`compose`) splits weight into fat and lean mass from BMI, age,
    and sex (Deurenberg 1991), shifted by athletic cues, then computes body
-   volume (Siri).
+   volume (Siri). Unstated waist, hip, and chest girths include ANSUR II
+   height-allometry terms (`packages/core/src/figure/read.ts`, `body/person.ts`)
+   so short and tall builds match real anthropometric proportions rather than
+   BMI alone.
 2. Shape (`Fitter`) finds the most typical body matching height, volume, girths,
    and regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
    `glutes`, `belly`, plus explicit chest/bust girth) across the 88 shape
@@ -123,12 +129,60 @@ running locally) so they look the same on every visit.
    preconditioning over layer-interleaved active nodes, and register-only
    line-search energy evaluation; it adds breasts if present and settles
    31,200 finite-element cells so gravity sag is simulated rather than baked in.
+   It also prepares `DynamicRigData` (`sim/dynamic.ts`): unskinned muscle wall,
+   per-tetrahedron inverse rest frames, graph-colored conflict-free XPBD
+   batches, fat-depth-scaled fascial mobility, limb contact capsules, exact
+   per-half-edge rest lengths, and lower-hull sole grounding landmarks for
+   real-time GPU motion.
 5. Cloth pulls a separate clothing copy across hollows underneath it when
    **Clothed** is selected, leaving bare tissue untouched.
 
 Finished bodies match stated heights within 7 mm and stated girths within
-about 1 cm. `sim/engine.test.ts` tests height, volume, regional proportions,
-facial landmarks, and force balance.
+about 1 cm. `sim/engine.test.ts` tests height, volume, ANSUR II cohort
+proportions, regional targets, facial landmarks, and force balance;
+`sim/dynamic.test.ts` verifies conflict-free coloring, XPBD convergence against
+the Newton-FEM equilibrium, deep-squat volume preservation, fascial sliding,
+and walk-cycle soft-tissue momentum.
+
+### Motion and live soft-tissue physics
+
+In bare mode, selecting **Idle**, **Turn**, **Walk**, or **Bend** steps a
+native WebGPU compute pipeline (`render/dynamics.ts`, `body/pose.ts`,
+`body/motion.ts`) at 60 fps alongside the Catmull-Clark surface pass:
+
+- **88-joint hybrid DQS-LBS + swing-twist + correctives.** Twenty-four
+  procedural limb twist helper joints (`0.25 / 0.50 / 0.75` along upper arms,
+  forearms, thighs, and shins) are derived analytically from GNM's 64-joint
+  skeleton and blended with hemisphere-aligned Dual Quaternion Skinning
+  (hip-localized hybrid DQS-LBS for bulge-free deep hip flexion) plus
+  pose-space musculoskeletal correctives (costal/diaphragmatic breathing,
+  deltoid/pec/axilla, biceps/olecranon/cubital anti-bulge, gluteal
+  preservation/inguinal anti-bulge, patella/calf/popliteal anti-bulge, and
+  lumbar/oblique waist volume).
+- **GPU volumetric XPBD soft tissue.** Four substeps per frame solve all 31,200
+  Stable Neo-Hookean tetrahedra (deviatoric + volume-preserving hydrostatic
+  constraints) and ~7,800 tension-only skin dermis fibres in conflict-free
+  graph-colored compute batches (zero atomics, `<= 8` storage buffers per pass),
+  with momentum, kinematic-relative visco-elastic damping, and vertex-colored
+  star-guarded convex anti-inversion recovery that unfolds kinematic crease
+  targets separately from live recovery while keeping locked wall/border nodes
+  fixed, preserving fascial glide limits, and guaranteeing zero newly flipped
+  neighbors.
+- **Fascial sliding and multi-region skin-to-skin contact.** Inner Layer-0 wall
+  nodes glide tangentially over the contracting muscle surface (clamped by
+  anatomical retaining ligaments and local fat depth), while Layer-2 skin
+  resolves dynamic breast-to-chest heightfield, medial cleavage, inner
+  thigh-to-thigh, belly-to-thigh, calf-to-hamstring, and arm-to-trunk contacts
+  plus unilateral core non-penetration.
+- **Dynamic skin strain shading.** Per-half-edge rest length comparison
+  (`strainPass`) refines stretch, compression, and a frame-independent 3D
+  symmetric nematic stretch tensor across Catmull-Clark levels and packs
+  quantized strain into `traits.w` (`render/surface.ts`, `render/visible.ts`)
+  so `render/skin.ts` drives subtle capillary paling, directional pore
+  elongation without tangent-frame seams, and taut specular lift under stretch,
+  plus organic compression micro-creases with fold cavity darkening under
+  buckling. Returning to **Still** restores the exact Newton-FEM equilibrium
+  with zero strain and resumes 64-sample progressive studio accumulation.
 
 ## Hair
 
@@ -136,7 +190,7 @@ facial landmarks, and force balance.
 per-group spatial grids. Roughly 900 guide strands are combed from the part and
 settled onto the head and shoulders, and ~1,200 lock curves cluster strands
 around them. For loose scalp hair, the CPU builds a compact `LooseHairPlan`
-(guides, lock frames, collider grid, and per-strand descriptors — keeping long
+(guides, lock frames, collider grid, and per-strand descriptors, keeping long
 multi-segment styles such as 44-point wavy hair several times smaller in tab
 cache than expanded per-point buffers) and WebGPU compute (`render/strands.ts`)
 evaluates per-point strand positions on the GPU, reusing pooled output storage
@@ -158,7 +212,8 @@ skin shader and screen-space subsurface scattering so junctions disappear. Skin
 colour combines melanin, blood, and warm/cool undertone with photographic
 micro-detail, pore, chromophore, canonical head, trunk, areola, and intimate
 skin (`face.avif`, `face-age.avif`, `body.avif`, `areola.avif`,
-`intimate.avif`), and macro iris maps, plus screen-space subsurface scattering
+`intimate.avif`), and macro iris maps (with corneal refraction parallax, medial caruncle tint,
+and dual studio softbox catchlights), plus screen-space subsurface scattering
 and subtle vellus or textile sheen. Switching **State** updates nipple, pelvic,
 and surface relief buffers in place in a few milliseconds; switching to
 **Clothed** re-runs the surface compute pass and swaps to knit training clothes

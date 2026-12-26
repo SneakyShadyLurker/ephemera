@@ -246,4 +246,30 @@ describe("a body", () => {
       Math.abs(volume(stage2Seeded.P, model.skinQuads) - volume(stage2Plain.P, model.skinQuads)),
     ).toBeLessThan(1e-5);
   });
+
+  it("matches ANSUR II height-allometric hip, chest, and arm proportions across stature and sex", () => {
+    const fitter = new Fitter(engine.model);
+    const toP = ({ skin }: Shape) =>
+      Float32Array.from(
+        { length: 3 * engine.model.n },
+        (_, i) => skin[4 * Math.floor(i / 3) + (i % 3)]!,
+      );
+    // Short vs tall women at identical BMI (~24.1): ANSUR II hip means 95.9 cm (153cm) vs 103.1 cm (172cm).
+    const shortWoman = build(specOf({ age: "28", height: "153cm", weight: "57kg" }));
+    const tallWoman = build(specOf({ age: "28", height: "172cm", weight: "71kg" }));
+    expect(Math.abs(shortWoman.hips - 95.9)).toBeLessThan(2.5);
+    expect(Math.abs(tallWoman.hips - 103.1)).toBeLessThan(2.5);
+    expect(tallWoman.hips).toBeGreaterThan(shortWoman.hips + 4);
+    expect(tallWoman.waist).toBeGreaterThan(shortWoman.waist + 3);
+
+    // Average ANSUR II male (176 cm, 76 kg, BMI 24.5): hip mean 96.9 cm, chest mean 99.9 cm.
+    const avgMan = build(specOf({ age: "30", height: "176cm", weight: "76kg" }, "male"));
+    const avgWoman = build(specOf({ age: "29", height: "163cm", weight: "65kg" }));
+    expect(Math.abs(avgMan.hips - 96.9)).toBeLessThan(2.0);
+    expect(Math.abs(fitter.tape(toP(avgMan), "chest") - 99.9)).toBeLessThan(2.0);
+    // Live mid-humerus slice ensures average male upper arm is never narrower than smaller female arm.
+    expect(fitter.measure(toP(avgMan), "arm")).toBeGreaterThan(
+      fitter.measure(toP(avgWoman), "arm"),
+    );
+  });
 });

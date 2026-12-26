@@ -1,6 +1,6 @@
 import * as THREE from "three/webgpu";
 import { attachMottled, type Mottle, unattachMottled, unmottled, unspecked } from "./mottle.ts";
-import { type N, tsl } from "./nodes.ts";
+import { type N, projectNematicTensor, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import type { Surface, Weave } from "./surface.ts";
 
 /*
@@ -16,12 +16,14 @@ const {
   attribute,
   cameraProjectionMatrix,
   cameraWorldMatrix,
+  cos,
   dFdx,
   dFdy,
   float,
   Fn,
   instanceIndex,
   ivec2,
+  mix,
   modelViewMatrix,
   mx_fractal_noise_float,
   nodeObject,
@@ -32,6 +34,8 @@ const {
   positionWorld,
   screenCoordinate,
   screenSize,
+  sin,
+  smoothstep,
   storage,
   varying,
   vec2,
@@ -110,6 +114,8 @@ export interface Site {
   /** The way the template's skin faces there. */
   flat: N;
   traits: N;
+  /** Simulated skin surface strain: `(stretch [0..1], compress [0..1], stretchAngleRad [0..π])`. */
+  strain: N;
   /** The way the person's own skin faces, of length 1. */
   normal: N;
   mottle: Mottle;
@@ -157,6 +163,19 @@ export interface AttachedSite {
 
 export type AttachedKind = "foot" | "pelvis" | "nipple";
 
+/** Optional live GPU deformation for attached anatomy (GPU surface-tracked nipple frame or toe articulation). */
+export type AttachedLiveTransform =
+  | {
+      readonly kind: "matrix";
+      readonly buf: THREE.StorageBufferAttribute;
+      readonly offset: Uniform<number>;
+    }
+  | {
+      readonly kind: "toe";
+      readonly mat: Uniform<THREE.Matrix4>;
+      readonly pivotZ: Uniform<number>;
+    };
+
 /** An attached anatomical mesh with optional visibility-buffer storage sync and cleanup. */
 export interface AttachedSeen extends Seen {
   /** Copies current geometry attributes into GPU storage arrays without dispatching compute. */
@@ -167,16 +186,60 @@ export interface AttachedSeen extends Seen {
   sync(renderer: THREE.WebGPURenderer): void;
   /** Compute pass to precompile asynchronously before first dispatch (null on forward fallback). */
   pass: THREE.ComputeNode | null;
+  /** Optional vertex `positionNode` for the matching shadow caster so shadows track live GPU deformation 1:1. */
+  casterPosNode: N | null;
   /** Releases GPU storage buffers and compute pass. */
   dispose(): void;
 }
 
 /**
+ * Prepares a single-binding live transform closure so multi-corner fragment passes
+ * bind `xform.buf` only once (keeping deferred nipples strictly at 8 storage buffers)
+ * and rotate position, normal, and UV tangent identically.
+ */
+function prepareAttachedTransform(
+  xform: AttachedLiveTransform | undefined,
+): (pos: N, norm: N | null, tan?: N | null) => { pos: N; norm: N | null; tan: N | null } {
+  if (xform === undefined) return (pos, norm, tan = null) => ({ pos, norm, tan });
+  if (xform.kind === "matrix") {
+    const mBuf = read(xform.buf);
+    const baseOff = xform.offset.toUint().toVar();
+    const c0 = mBuf.element(baseOff).xyz.toVar();
+    const c1 = mBuf.element(baseOff.add(1)).xyz.toVar();
+    const c2 = mBuf.element(baseOff.add(2)).xyz.toVar();
+    const c3 = mBuf.element(baseOff.add(3)).xyz.toVar();
+    const rot = (v: N) => normalize(c0.mul(v.x).add(c1.mul(v.y)).add(c2.mul(v.z)));
+    return (pos, norm, tan = null) => ({
+      pos: c0.mul(pos.x).add(c1.mul(pos.y)).add(c2.mul(pos.z)).add(c3),
+      norm: norm === null ? null : rot(norm),
+      tan: tan === null ? null : vec4(rot(tan.xyz), tan.w),
+    });
+  }
+  return (pos, norm, tan = null) => {
+    const wToe = smoothstep(xform.pivotZ.sub(0.012), xform.pivotZ.add(0.014), pos.z);
+    const pRot = xform.mat.mul(vec4(pos, 1)).xyz;
+    const tp = mix(pos, pRot, wToe);
+    const tn =
+      norm === null
+        ? null
+        : normalize(mix(norm, normalize(xform.mat.mul(vec4(norm, 0)).xyz), wToe));
+    const tt =
+      tan === null
+        ? null
+        : vec4(
+            normalize(mix(tan.xyz, normalize(xform.mat.mul(vec4(tan.xyz, 0)).xyz), wToe)),
+            tan.w,
+          );
+    return { pos: tp, norm: tn, tan: tt };
+  };
+}
+
+/**
  * Wraps an attached anatomical `BufferGeometry` (nipples, bare feet, or pelvis)
  * in the visibility-buffer deferred path when `numbers !== null`, eliminating
- * 2x2 quad overshading and depth overdraw while staying within 7 storage buffers
- * (5 for feet, 7 for nipples/pelvis) and evaluating low-frequency mottle once
- * per vertex. Falls back cleanly to vertex-mottled forward shading when `numbers === null`.
+ * 2x2 quad overshading and depth overdraw while staying within 8 storage buffers
+ * (5 for feet, 7 for pelvis, 8 for GPU-tracked nipples) and evaluating low-frequency
+ * mottle once per vertex. Falls back cleanly to vertex-mottled forward shading when `numbers === null`.
  */
 export function attachedMeshes(
   geometry: THREE.BufferGeometry,
@@ -184,20 +247,29 @@ export function attachedMeshes(
   personalOf: (restXyz: N) => N,
   numbers: N | null,
   dress: (site: AttachedSite) => THREE.NodeMaterial,
+  liveTransform?: AttachedLiveTransform,
 ): AttachedSeen {
   const needsExtra = kind !== "foot";
   const needsUv = kind === "pelvis";
+  const casterPosNode =
+    liveTransform === undefined
+      ? null
+      : prepareAttachedTransform(liveTransform)(attribute("position", "vec3"), null).pos;
 
   if (numbers === null) {
     const restAttr = attribute("rest", "vec4");
     const rest = varying(restAttr, "vAttachRest");
     const anat = varying(attribute("anat", "vec4"), "vAttachAnat");
-    const normal = normalize(varying(attribute("normal", "vec3"), "vAttachNormal"));
+    const xf = prepareAttachedTransform(liveTransform)(
+      attribute("position", "vec3"),
+      attribute("normal", "vec3"),
+      needsExtra ? attribute("tangent", "vec4") : null,
+    );
+    const normal = normalize(varying(xf.norm!, "vAttachNormal"));
     const uv = needsUv ? varying(attribute("uv", "vec2"), "vAttachUv") : vec2(0);
     const anat2 = needsExtra ? varying(attribute("anat2", "vec4"), "vAttachAnat2") : vec4(0);
-    const tangent = needsExtra
-      ? varying(attribute("tangent", "vec4"), "vAttachTangent")
-      : vec4(1, 0, 0, 1);
+    const liveTan = xf.tan !== null ? varying(xf.tan, "vAttachTangent") : vec4(1, 0, 0, 1);
+    const tangent = needsExtra ? vec4(normalize(liveTan.xyz), liveTan.w) : vec4(1, 0, 0, 1);
     const rsVert = personalOf(restAttr.xyz).toVar();
     const attachMottle = varying(
       vec3(
@@ -220,6 +292,9 @@ export function attachedMeshes(
       uvAcross: needsUv ? dFdx(uv).toVar() : vec2(0),
       uvDown: needsUv ? dFdy(uv).toVar() : vec2(0),
     });
+    if (liveTransform !== undefined) {
+      (material as unknown as Record<string, N>).positionNode = xf.pos;
+    }
     const shown = new THREE.Mesh(geometry, material);
     shown.receiveShadow = true;
     shown.frustumCulled = false;
@@ -230,6 +305,7 @@ export function attachedMeshes(
       dispatch: () => undefined,
       sync: () => undefined,
       pass: null,
+      casterPosNode,
       dispose: () => undefined,
     };
   }
@@ -335,7 +411,20 @@ export function attachedMeshes(
   const places = each(cornered(posMottleAttr), (p) => p.toVar());
   const normUs = each(cornered(normUvXAttr), (n) => n.toVar());
   const restVs = each(cornered(restUvYAttr), (r) => r.toVar());
-  const [a, b, c] = each(places, (p) => modelViewMatrix.mul(vec4(p.xyz, 1)).xyz.toVar());
+  const tanCorners = tangentAttr !== null ? each(cornered(tangentAttr), (t) => t.toVar()) : null;
+  const applyFrag = prepareAttachedTransform(liveTransform);
+  const xfCorners = [0, 1, 2].map((k) =>
+    applyFrag(places[k]!.xyz, normUs[k]!.xyz, tanCorners !== null ? tanCorners[k]! : null),
+  ) as [
+    { pos: N; norm: N | null; tan: N | null },
+    { pos: N; norm: N | null; tan: N | null },
+    { pos: N; norm: N | null; tan: N | null },
+  ];
+  const [a, b, c] = xfCorners.map(({ pos }) => modelViewMatrix.mul(vec4(pos, 1)).xyz.toVar()) as [
+    N,
+    N,
+    N,
+  ];
   const u = b.sub(a).toVar();
   const v = c.sub(a).toVar();
   const from = a.negate();
@@ -356,6 +445,9 @@ export function attachedMeshes(
 
   const normU = blend(normUs).toVar();
   const restV = blend(restVs).toVar();
+  const liveNorm = normalize(
+    blend([xfCorners[0].norm!, xfCorners[1].norm!, xfCorners[2].norm!]),
+  ).toVar();
   const uv = needsUv ? vec2(normU.w, restV.w).toVar() : vec2(0);
   const uvAcross = needsUv
     ? vec2(blend(normUs, right).w, blend(restVs, right).w).sub(uv).toVar()
@@ -365,13 +457,20 @@ export function attachedMeshes(
     : vec2(0);
   const seen = blend([a, b, c]).toVar();
 
+  const blendedTan =
+    tanCorners !== null
+      ? blend([xfCorners[0].tan!, xfCorners[1].tan!, xfCorners[2].tan!]).toVar()
+      : null;
   const site: AttachedSite = {
     rest: vec4(restV.xyz, 0).toVar(),
     anat: blend(cornered(anatAttr)).toVar(),
     anat2: anat2Attr !== null ? blend(cornered(anat2Attr)).toVar() : vec4(0),
     uv,
-    tangent: tangentAttr !== null ? blend(cornered(tangentAttr)).toVar() : vec4(1, 0, 0, 1),
-    normal: normalize(normU.xyz).toVar(),
+    tangent:
+      blendedTan !== null
+        ? vec4(normalize(blendedTan.xyz), blendedTan.w).toVar()
+        : vec4(1, 0, 0, 1),
+    normal: liveNorm,
     mottle: blend(each(places, (p) => unattachMottled(p.w))).toVar(),
     across: blend(restVs, right).xyz.sub(restV.xyz).toVar(),
     down: blend(restVs, below).xyz.sub(restV.xyz).toVar(),
@@ -382,14 +481,15 @@ export function attachedMeshes(
   const dispatch = (renderer: THREE.WebGPURenderer): void => {
     void renderer.compute(mottlePass as never);
   };
+  const countedAt =
+    liveTransform === undefined
+      ? attribute("position", "vec3")
+      : prepareAttachedTransform(liveTransform)(attribute("position", "vec3"), null).pos;
 
   return {
     shown: shadingMesh(dress(site), litAt(seen)),
     counted: [
-      new Counted(
-        geometry,
-        countedMaterial(attribute("position", "vec3"), nodeObject(new PrimitiveIndex()).toVar()),
-      ),
+      new Counted(geometry, countedMaterial(countedAt, nodeObject(new PrimitiveIndex()).toVar())),
     ],
     pack,
     dispatch,
@@ -398,6 +498,7 @@ export function attachedMeshes(
       dispatch(renderer);
     },
     pass: mottlePass,
+    casterPosNode,
     dispose(): void {
       mottlePass.dispose();
       for (const attr of held) attr.dispose();
@@ -431,19 +532,63 @@ export function skinMeshes(
   };
 }
 
+/** Unpacks `(openness [0..1], stretch [0..1], compress [0..1], stretchAngleRad [0..π))` stored as 8+6+6+4 bits inside `traits.w`. */
+const unpackTraitW = (packed: N): N => {
+  const bits = packed.toUint().toVar();
+  return vec4(
+    bits.mod(256).toFloat().div(255),
+    bits.div(256).mod(64).toFloat().div(63),
+    bits.div(16384).mod(64).toFloat().div(63),
+    bits
+      .div(1048576)
+      .toFloat()
+      .mul(Math.PI / 16),
+  );
+};
+
+/** Reconstructs a corner's 3D unit stretch axis and symmetric nematic tensor `(diag, off)` in global rest space. */
+const cornerNematicTensor = (nRest: N, unpacked: N): { diag: N; off: N } => {
+  const { tU, tV } = tangentBasis(nRest);
+  const d = tU
+    .mul(cos(unpacked.w))
+    .add(tV.mul(sin(unpacked.w)))
+    .toVar();
+  const w = unpacked.y.add(1e-4).toVar();
+  return {
+    diag: vec3(d.x.mul(d.x), d.y.mul(d.y), d.z.mul(d.z)).mul(w).toVar(),
+    off: vec3(d.x.mul(d.y), d.y.mul(d.z), d.z.mul(d.x)).mul(w).toVar(),
+  };
+};
+
 /** The skin as the mesh itself is drawn, for a chip that cannot number triangles. */
 function drawnSite(weave: Weave, surface: Surface, place: N): Site {
   const at = (from: THREE.StorageBufferAttribute, name: string) =>
     varying(read(from).element(vertexIndex), name);
   const rest = at(weave.rest, "vRest");
+  const restNormRaw = read(weave.restNormal).element(vertexIndex).toVar();
   const facing = read(surface.normal).element(vertexIndex);
+  const rawTraits = read(surface.traits).element(vertexIndex).toVar();
+  const unpacked = unpackTraitW(rawTraits.w).toVar();
+  // Transport into a global 3D symmetric nematic tensor before triangle interpolation so chart switches
+  // (`|n.y| = 0.92`) and 0/π wraps never jump across a triangle.
+  const vTen = cornerNematicTensor(normalize(restNormRaw.xyz).toVar(), unpacked);
+  const flat = varying(restNormRaw, "vRestNormal").xyz.toVar();
+  const strainScalar = varying(vec2(unpacked.y, unpacked.z), "vStrainScalar").toVar();
+  const nemDiag = varying(vTen.diag, "vNemDiag").toVar();
+  const nemOff = varying(vTen.off, "vNemOff").toVar();
+  const fragBasis = tangentBasis(normalize(flat).toVar());
   const finger = at(weave.finger, "vFinger");
   return {
     rest,
     paint: at(weave.paint, "vPaint"),
     finger: () => finger,
-    flat: at(weave.restNormal, "vRestNormal").xyz,
-    traits: at(surface.traits, "vTraits"),
+    flat,
+    traits: varying(vec4(rawTraits.xyz, unpacked.x), "vTraits"),
+    strain: vec3(
+      strainScalar.x,
+      strainScalar.y,
+      projectNematicTensor(nemDiag, nemOff, fragBasis.tU, fragBasis.tV),
+    ).toVar(),
     normal: normalize(varying(facing.xyz, "vNormalObject")),
     mottle: mottle(
       varying(unmottled(place.w), "vMottled"),
@@ -497,6 +642,25 @@ function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; 
   const beside = (offset: N) => blend(template, shares(offset)).xyz.sub(rest.xyz).toVar();
   const seen = blend([a, b, c]).toVar();
   const fingers = read(weave.finger);
+  const rawRestNormals = each(cornered(weave.restNormal), (n) => n.toVar());
+  const flat = blend(rawRestNormals).xyz.toVar();
+  const fragBasis = tangentBasis(normalize(flat).toVar());
+  const rawTraits = each(cornered(surface.traits), (t) => t.toVar());
+  const traitUnpacked = each(rawTraits, (t) => unpackTraitW(t.w).toVar());
+  const cornerTensors = [0, 1, 2].map((k) =>
+    cornerNematicTensor(normalize(rawRestNormals[k]!.xyz).toVar(), traitUnpacked[k]!),
+  ) as [{ diag: N; off: N }, { diag: N; off: N }, { diag: N; off: N }];
+  const blendedExtra = blend(traitUnpacked).toVar();
+  const blendedDiag = blend([
+    cornerTensors[0].diag,
+    cornerTensors[1].diag,
+    cornerTensors[2].diag,
+  ]).toVar();
+  const blendedOff = blend([
+    cornerTensors[0].off,
+    cornerTensors[1].off,
+    cornerTensors[2].off,
+  ]).toVar();
   return {
     site: {
       rest,
@@ -507,8 +671,13 @@ function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; 
           fingers.element(corners[1]),
           fingers.element(corners[2]),
         ]).toVar(),
-      flat: blend(cornered(weave.restNormal)).xyz.toVar(),
-      traits: blend(cornered(surface.traits)).toVar(),
+      flat,
+      traits: vec4(blend(each(rawTraits, (t) => t.xyz)), blendedExtra.x).toVar(),
+      strain: vec3(
+        blendedExtra.y,
+        blendedExtra.z,
+        projectNematicTensor(blendedDiag, blendedOff, fragBasis.tU, fragBasis.tV),
+      ).toVar(),
       normal: normalize(blend(facing).xyz).toVar(),
       mottle: mottle(
         blend(each(places, (p) => unmottled(p.w))).toVar(),

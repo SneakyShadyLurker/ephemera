@@ -92,6 +92,9 @@ export interface SurfaceAnchor {
   V: Vec;
   /** Interpolated muscle-definition trait (`traits.y`) at the anchor point. */
   muscle: number;
+  /** Coarse control-mesh triangle indices & barycentric weights on `Surface.controls.bare` for live GPU surface tracking. */
+  skinTri: readonly [number, number, number];
+  skinBary: readonly [number, number, number];
 }
 
 /**
@@ -585,12 +588,44 @@ export function* anchorOnSurfaceWork(
     w0 * norm2[3 * i0 + 1]! + w1 * norm2[3 * i1 + 1]! + w2 * norm2[3 * i2 + 1]!,
     w0 * norm2[3 * i0 + 2]! + w1 * norm2[3 * i1 + 2]! + w2 * norm2[3 * i2 + 2]!,
   ]);
+  // Also record exact coarse-mesh control triangle & barycentric weights on `bestFace` for live GPU XPBD tracking.
+  const qBest = 4 * bestFace;
+  const qa0 = Q[qBest]!;
+  const qb0 = Q[qBest + 1]!;
+  const qc0 = Q[qBest + 2]!;
+  const qd0 = Q[qBest + 3]!;
+  const triA = closestBary2D(
+    tx,
+    ty,
+    T[3 * qa0]!,
+    T[3 * qa0 + 1]!,
+    T[3 * qb0]!,
+    T[3 * qb0 + 1]!,
+    T[3 * qc0]!,
+    T[3 * qc0 + 1]!,
+  );
+  const triB = closestBary2D(
+    tx,
+    ty,
+    T[3 * qa0]!,
+    T[3 * qa0 + 1]!,
+    T[3 * qc0]!,
+    T[3 * qc0 + 1]!,
+    T[3 * qd0]!,
+    T[3 * qd0 + 1]!,
+  );
+  const useA = triA.inside || (!triB.inside && triA.dist2 <= triB.dist2);
+  const skinTri: readonly [number, number, number] = useA ? [qa0, qb0, qc0] : [qa0, qc0, qd0];
+  const skinBary: readonly [number, number, number] = useA
+    ? [triA.w0, triA.w1, triA.w2]
+    : [triB.w0, triB.w1, triB.w2];
+
   // Build right-handed (U, V, N) frame aligned with world +x (horizontal) and +y (vertical).
   const refV: Vec = [0, 1, 0];
   const projV = dot(refV, N);
   const V = unit([refV[0] - projV * N[0], refV[1] - projV * N[1], refV[2] - projV * N[2]]);
   const U = unit(cross(V, N));
-  return { pos, tpl, N, U, V, muscle };
+  return { pos, tpl, N, U, V, muscle, skinTri, skinBary };
 }
 
 /** Synchronous helper for tests; production builds use `anchorOnSurfaceWork` inside `buildFigure`. */
@@ -692,9 +727,11 @@ export function createNipples(
   spec: FigureSpec,
   initialState: FigureState,
   material: THREE.Material,
+  onlySide?: 1 | -1,
 ): NippleRig {
   const leftTpl = shape.nippleLeft ?? [shape.nipple[0], shape.nipple[1]];
   const rightTpl = shape.nippleRight ?? [-shape.nipple[0], shape.nipple[1]];
+  const sides: readonly (1 | -1)[] = onlySide !== undefined ? [onlySide] : [1, -1];
   const anchors: readonly {
     side: 1 | -1;
     anchor: SurfaceAnchor;
@@ -702,12 +739,12 @@ export function createNipples(
     tplY: number;
     rot: number;
     asym: number;
-  }[] = ([1, -1] as const).map((side, i) => {
+  }[] = sides.map((side) => {
     const next = random(spec.seed ^ (side > 0 ? 0x2c91a4 : 0x8f17b2));
     const tpl = side > 0 ? leftTpl : rightTpl;
     return {
       side,
-      anchor: precomputed[i as 0 | 1],
+      anchor: precomputed[side > 0 ? 0 : 1],
       tplX: tpl[0],
       tplY: tpl[1],
       rot: next() * Math.PI * 2,
@@ -717,7 +754,7 @@ export function createNipples(
 
   // Per nipple: RINGS * SEGS grid vertices + 1 bottom embedded cap + 1 central apex cap.
   const perNipple = RINGS * SEGS + 2;
-  const totalVerts = perNipple * 2;
+  const totalVerts = perNipple * anchors.length;
   const pos = new Float32Array(totalVerts * 3);
   const rest = new Float32Array(totalVerts * 4);
   const anat = new Float32Array(totalVerts * 4);
@@ -725,7 +762,7 @@ export function createNipples(
   const tangent = new Float32Array(totalVerts * 4);
   const idx: number[] = [];
 
-  for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+  for (let sideIdx = 0; sideIdx < anchors.length; sideIdx++) {
     const base = sideIdx * perNipple;
     const backCap = base + RINGS * SEGS;
     const tipCap = backCap + 1;
@@ -766,7 +803,7 @@ export function createNipples(
   const shadowRings: number[] = [];
   for (let r = 0; r < RINGS - 1; r += 2) shadowRings.push(r);
   if (shadowRings[shadowRings.length - 1] !== RINGS - 1) shadowRings.push(RINGS - 1);
-  for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+  for (let sideIdx = 0; sideIdx < anchors.length; sideIdx++) {
     const base = sideIdx * perNipple;
     const backCap = base + RINGS * SEGS;
     const tipCap = backCap + 1;

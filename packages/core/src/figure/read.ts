@@ -913,11 +913,23 @@ export function readFigure({ anchor }: FigureSubject, explicitSeed?: number): Fi
   };
 }
 
-/** Average girths in centimetres for a body mass index, before age and fatness move them. */
-export const typicalGirths = (bmi: number, male: number): { waist: number; hips: number } => ({
-  waist: (2.4 + 0.2 * male) * bmi + 23.5 + 2 * male,
-  hips: (1.95 - 0.23 * male) * bmi + 54 + 3 * male,
-});
+/**
+ * Average natural waist and hip girths in centimetres calibrated against the
+ * 6,066-subject ANSUR II anthropometric survey (height allometry at fixed BMI
+ * prevents short people from getting over-wide hips and tall people narrow waists).
+ */
+export const typicalGirths = (
+  bmi: number,
+  male: number,
+  heightCm?: number,
+): { waist: number; hips: number } => {
+  const refH = 163 + 12 * male;
+  const dH = (heightCm ?? refH) - refH;
+  return {
+    waist: (2.36 + 0.01 * male) * bmi + (22.4 + 4.4 * male) + (0.285 + 0.055 * male) * dH,
+    hips: (1.83 - 0.13 * male) * bmi + (55.5 - 0.7 * male) + (0.39 - 0.01 * male) * dH,
+  };
+};
 
 /** The EU cup a volume comes to on a band. */
 export function cupOf(ml: number, band: number): string {

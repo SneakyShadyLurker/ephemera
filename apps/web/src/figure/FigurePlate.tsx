@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
 import { LEAF_EDGE } from "../portraits/Portrait.tsx";
+import { FIGURE_MOTIONS, type FigureMotion } from "./body/motion.ts";
 import type { Girths } from "./FigureFacts.tsx";
 import { loadStudio } from "./loader.ts";
 import type { Studio } from "./open.ts";
@@ -40,6 +41,16 @@ const STATES: readonly (readonly [FigureState, string])[] = [
 const isState = (value: string | undefined): value is FigureState =>
   FIGURE_STATES.some((s) => s === value);
 
+const MOTIONS: readonly (readonly [FigureMotion, string])[] = [
+  ["still", "Still"],
+  ["idle", "Idle"],
+  ["turn", "Turn"],
+  ["walk", "Walk"],
+  ["bend", "Bend"],
+];
+const isMotion = (value: string | undefined): value is FigureMotion =>
+  FIGURE_MOTIONS.some((m) => m === value);
+
 /** Radians one press of a turn button takes. */
 const TURN = Math.PI / 6;
 
@@ -70,6 +81,7 @@ export function FigurePlate({
   const [pose, setPose] = useState<Pose | null>("turned");
   const [clothed, setClothed] = useState(false);
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
+  const [motion, setMotion] = useState<FigureMotion>("still");
   const still = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
@@ -115,6 +127,10 @@ export function FigurePlate({
   useEffect(() => {
     studio?.setState(bodyState);
   }, [studio, bodyState]);
+
+  useEffect(() => {
+    studio?.setMotion(motion);
+  }, [studio, motion]);
 
   useEffect(() => {
     const bar = controls.current;
@@ -243,21 +259,38 @@ export function FigurePlate({
               </ToggleGroupItem>
             </ToggleGroup>
             {!clothed && (
-              <ToggleGroup
-                aria-label="State"
-                disabled={!standing}
-                value={[bodyState]}
-                onValueChange={(value) => {
-                  const next = value[0];
-                  if (isState(next)) setBodyState(next);
-                }}
-              >
-                {STATES.map(([stateKey, name]) => (
-                  <ToggleGroupItem key={stateKey} value={stateKey} labelled>
-                    {name}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
+              <>
+                <ToggleGroup
+                  aria-label="State"
+                  disabled={!standing}
+                  value={[bodyState]}
+                  onValueChange={(value) => {
+                    const next = value[0];
+                    if (isState(next)) setBodyState(next);
+                  }}
+                >
+                  {STATES.map(([stateKey, name]) => (
+                    <ToggleGroupItem key={stateKey} value={stateKey} labelled>
+                      {name}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+                <ToggleGroup
+                  aria-label="Motion"
+                  disabled={!standing}
+                  value={[motion]}
+                  onValueChange={(value) => {
+                    const next = value[0];
+                    if (isMotion(next)) setMotion(next);
+                  }}
+                >
+                  {MOTIONS.map(([motionKey, name]) => (
+                    <ToggleGroupItem key={motionKey} value={motionKey} labelled>
+                      {name}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              </>
             )}
           </div>
           <div
