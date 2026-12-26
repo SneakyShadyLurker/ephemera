@@ -1,5 +1,6 @@
 import type { FigureIntimate } from "@ephemera/core";
 import {
+  areaAndNormals,
   areaNormals,
   areas,
   type BodyModel,
@@ -7,6 +8,7 @@ import {
   clamp,
   edgesOf,
   inRegion,
+  long,
   mix,
   movedBy,
   smooth,
@@ -42,7 +44,7 @@ export class Anatomy {
 
   readonly model: BodyModel;
 
-  constructor(model: BodyModel) {
+  constructor(model: BodyModel, sharedEdges?: Uint32Array) {
     this.model = model;
     const { skinCount: n, template: T, skinQuads: Q } = model;
     this.cage = model.cage;
@@ -73,7 +75,7 @@ export class Anatomy {
       if (leg) s = smooth(0.15, 0.25, y);
       // The pelvis holds the pelvic floor, and a fascia the top of the armpit.
       s *= 1 - (1 - smooth(0.022, 0.05, x)) * (1 - smooth(0.8, 0.83, y)) * smooth(0.6, 0.7, y);
-      s *= smooth(0.022, 0.06, Math.hypot(x - 0.188, y - 1.3, z + 0.005));
+      s *= smooth(0.022, 0.06, long(x - 0.188, y - 1.3, z + 0.005));
       this.soft[v] = s;
       if (!limb && !leg) {
         this.trunk[v] = 1;
@@ -81,13 +83,14 @@ export class Anatomy {
       }
       if (z > 0 && !limb && N[3 * v + 2]! > -0.2) {
         const rx = x > 0.1 ? 0.106 : 0.1;
-        const r = Math.hypot((x - 0.1) / rx, (y - 1.24) / (y > 1.24 ? 0.13 : 0.12));
-        this.breast[v] = 1 - smooth(0.82, 1, r);
+        const dx = (x - 0.1) / rx;
+        const dy = (y - 1.24) / (y > 1.24 ? 0.13 : 0.12);
+        this.breast[v] = 1 - smooth(0.82, 1, Math.sqrt(dx * dx + dy * dy));
       }
     }
-    const edges = edgesOf(Q, n);
+    const edges = sharedEdges ?? edgesOf(Q, n);
     this.from = new Uint32Array(n + 1);
-    for (const v of edges) this.from[v + 1]!++;
+    for (let e = 0; e < edges.length; e++) this.from[edges[e]! + 1]!++;
     for (let v = 0; v < n; v++) this.from[v + 1]! += this.from[v]!;
     const at = this.from.slice(0, n);
     this.to = new Uint32Array(edges.length);
@@ -95,40 +98,100 @@ export class Anatomy {
     // Closer neighbours count for more, so uneven mesh spacing does not dent the skin.
     this.near = new Float32Array(this.to.length);
     for (let v = 0; v < n; v++) {
+      const vx = T[3 * v]!;
+      const vy = T[3 * v + 1]!;
+      const vz = T[3 * v + 2]!;
+      const start = this.from[v]!;
+      const end = this.from[v + 1]!;
       let sum = 0;
-      for (let j = this.from[v]!; j < this.from[v + 1]!; j++) {
+      for (let j = start; j < end; j++) {
         const u = 3 * this.to[j]!;
-        const d = Math.hypot(
-          T[u]! - T[3 * v]!,
-          T[u + 1]! - T[3 * v + 1]!,
-          T[u + 2]! - T[3 * v + 2]!,
-        );
-        this.near[j] = 1 / Math.max(1e-4, d);
-        sum += this.near[j]!;
+        const d = long(T[u]! - vx, T[u + 1]! - vy, T[u + 2]! - vz);
+        const w = 1 / Math.max(1e-4, d);
+        this.near[j] = w;
+        sum += w;
       }
-      for (let j = this.from[v]!; j < this.from[v + 1]!; j++) this.near[j]! /= sum;
+      const invSum = 1 / sum;
+      for (let j = start; j < end; j++) this.near[j]! *= invSum;
     }
   }
 
   /** The local average around a vertex, for one channel of a field. */
   mean(f: Float32Array, size: number, v: number, channel: number): number {
     let sum = 0;
-    for (let j = this.from[v]!; j < this.from[v + 1]!; j++) {
-      sum += this.near[j]! * f[size * this.to[j]! + channel]!;
+    const from = this.from[v]!;
+    const end = this.from[v + 1]!;
+    const { to, near } = this;
+    for (let j = from; j < end; j++) {
+      sum += near[j]! * f[size * to[j]! + channel]!;
     }
     return sum;
   }
 
+  /** Local weighted mean for a 3-channel field at vertex `v` in a single neighbour traversal. */
+  mean3(f: Float32Array, v: number, out: Float32Array, at: number): void {
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    const from = this.from[v]!;
+    const end = this.from[v + 1]!;
+    const { to, near } = this;
+    for (let j = from; j < end; j++) {
+      const w = near[j]!;
+      const u = 3 * to[j]!;
+      sx += w * f[u]!;
+      sy += w * f[u + 1]!;
+      sz += w * f[u + 2]!;
+    }
+    out[at] = sx;
+    out[at + 1] = sy;
+    out[at + 2] = sz;
+  }
+
   blur(f: Float32Array, size: number, passes: number, list: ArrayLike<number>): void {
-    const next = new Float32Array(size * list.length);
+    const len = list.length;
+    const next = new Float32Array(size * len);
+    const { from, to, near } = this;
+    if (size === 3) {
+      for (let pass = 0; pass < passes; pass++) {
+        for (let i = 0; i < len; i++) {
+          const v = list[i]!;
+          let sx = 0;
+          let sy = 0;
+          let sz = 0;
+          const start = from[v]!;
+          const end = from[v + 1]!;
+          for (let j = start; j < end; j++) {
+            const w = near[j]!;
+            const u = 3 * to[j]!;
+            sx += w * f[u]!;
+            sy += w * f[u + 1]!;
+            sz += w * f[u + 2]!;
+          }
+          const v3 = 3 * v;
+          const o = 3 * i;
+          next[o] = 0.5 * (f[v3]! + sx);
+          next[o + 1] = 0.5 * (f[v3 + 1]! + sy);
+          next[o + 2] = 0.5 * (f[v3 + 2]! + sz);
+        }
+        for (let i = 0; i < len; i++) {
+          const v3 = 3 * list[i]!;
+          const o = 3 * i;
+          f[v3] = next[o]!;
+          f[v3 + 1] = next[o + 1]!;
+          f[v3 + 2] = next[o + 2]!;
+        }
+      }
+      return;
+    }
     for (let pass = 0; pass < passes; pass++) {
-      for (let i = 0; i < list.length; i++) {
+      for (let i = 0; i < len; i++) {
         const v = list[i]!;
         for (let c = 0; c < size; c++) {
           next[size * i + c] = 0.5 * (f[size * v + c]! + this.mean(f, size, v, c));
         }
       }
-      for (let i = 0; i < list.length; i++) {
+      for (let i = 0; i < len; i++) {
         for (let c = 0; c < size; c++) f[size * list[i]! + c] = next[size * i + c]!;
       }
     }
@@ -156,16 +219,32 @@ export class Anatomy {
   *flattenChest(P: Float32Array): Work<void> {
     this.bridge ??= yield* this.planBridge();
     const { inside, blend, ring, weights } = this.bridge;
-    const flat = new Float32Array(3 * inside.length);
-    inside.forEach((_, i) => {
-      ring.forEach((v, j) => {
-        const w = weights[i * ring.length + j]!;
-        for (let k = 0; k < 3; k++) flat[3 * i + k]! += w * P[3 * v + k]!;
-      });
-    });
-    inside.forEach((v, i) => {
-      for (let k = 0; k < 3; k++) P[3 * v + k]! += blend[i]! * (flat[3 * i + k]! - P[3 * v + k]!);
-    });
+    const rn = ring.length;
+    const ringPos = new Float32Array(3 * rn);
+    for (let j = 0; j < rn; j++) {
+      const v3 = 3 * ring[j]!;
+      ringPos[3 * j] = P[v3]!;
+      ringPos[3 * j + 1] = P[v3 + 1]!;
+      ringPos[3 * j + 2] = P[v3 + 2]!;
+    }
+    for (let i = 0; i < inside.length; i++) {
+      const rowOff = i * rn;
+      let fx = 0;
+      let fy = 0;
+      let fz = 0;
+      for (let j = 0; j < rn; j++) {
+        const w = weights[rowOff + j]!;
+        const j3 = 3 * j;
+        fx += w * ringPos[j3]!;
+        fy += w * ringPos[j3 + 1]!;
+        fz += w * ringPos[j3 + 2]!;
+      }
+      const v3 = 3 * inside[i]!;
+      const b = blend[i]!;
+      P[v3]! += b * (fx - P[v3]!);
+      P[v3 + 1]! += b * (fy - P[v3 + 1]!);
+      P[v3 + 2]! += b * (fz - P[v3 + 2]!);
+    }
   }
 
   /** Each bridged vertex as a fixed weighted sum of the ring around it. */
@@ -235,6 +314,10 @@ export class Anatomy {
     return { inside, blend, ring, weights };
   }
 
+  areaAndNormals(P: Float32Array): { normals: Float32Array; areas: Float32Array } {
+    return areaAndNormals(P, this.model.skinQuads, this.model.skinCount);
+  }
+
   areas(P: Float32Array): Float32Array {
     return areas(P, this.model.skinQuads, this.model.skinCount);
   }
@@ -288,8 +371,7 @@ export function breasts(
   const { skinCount: n, template: T } = model;
   const height = new Float32Array(n);
   const direction = new Float32Array(3 * n);
-  const N = anatomy.normals(P);
-  const area = anatomy.areas(P);
+  const { normals: N, areas: area } = anatomy.areaAndNormals(P);
 
   const widthScale = 1 / Math.sqrt(clamp(morph.projection, 0.72, 1.42));
   const vertScale =
@@ -336,32 +418,44 @@ export function breasts(
         centre = v;
       }
     }
-    const o = [P[3 * centre]!, P[3 * centre + 1]!, P[3 * centre + 2]!] as const;
+    const ox = P[3 * centre]!;
+    const oy = P[3 * centre + 1]!;
+    const oz = P[3 * centre + 2]!;
     // Outward: chest surface direction turned by natural lateral splay and vertical pitch.
-    const f = [0, 0, 0] as [number, number, number];
-    for (const v of list) {
-      if (Math.hypot(P[3 * v]! - o[0], P[3 * v + 1]! - o[1]) >= 0.06) continue;
-      for (let k = 0; k < 3; k++) f[k]! += N[3 * v + k]!;
+    let fx = 0;
+    let fy = 0;
+    let fz = 0;
+    for (let li = 0; li < list.length; li++) {
+      const v3 = 3 * list[li]!;
+      const dx = P[v3]! - ox;
+      const dy = P[v3 + 1]! - oy;
+      if (dx * dx + dy * dy >= 0.0036) continue;
+      fx += N[v3]!;
+      fy += N[v3 + 1]!;
+      fz += N[v3 + 2]!;
     }
-    const size = Math.hypot(...f) || 1;
+    const size = long(fx, fy, fz) || 1;
     const splayTilt = 0.05 + morph.splay * 0.24;
     const pitchTilt = 0.08 * (morph.upperFullness - 1) - 0.14 * morph.ptosis;
-    const raw = [
-      f[0] / size + side * splayTilt,
-      (0.25 * f[1]) / size + pitchTilt,
-      f[2] / size,
-    ] as const;
-    const l = Math.hypot(...raw) || 1;
-    const out = [raw[0] / l, raw[1] / l, raw[2] / l] as const;
-    const flat = Math.hypot(out[2], out[0]) * side;
-    const lateral = [out[2] / flat, 0, -out[0] / flat] as const;
-    const up = [
-      out[1] * lateral[2],
-      out[2] * lateral[0] - out[0] * lateral[2],
-      -out[1] * lateral[0],
-    ].map((v, _, all) => v * Math.sign(all[1]! || 1)) as [number, number, number];
+    const rawX = fx / size + side * splayTilt;
+    const rawY = (0.25 * fy) / size + pitchTilt;
+    const rawZ = fz / size;
+    const l = long(rawX, rawY, rawZ) || 1;
+    const outX = rawX / l;
+    const outY = rawY / l;
+    const outZ = rawZ / l;
+    const flat = Math.sqrt(outZ * outZ + outX * outX) * side;
+    const latX = outZ / flat;
+    const latZ = -outX / flat;
+    const up0 = outY * latZ;
+    const up1 = outZ * latX - outX * latZ;
+    const up2 = -outY * latX;
+    const upSign = Math.sign(up1 || 1);
+    const upX = up0 * upSign;
+    const upY = up1 * upSign;
+    const upZ = up2 * upSign;
 
-    const middle = Math.abs(o[0]) - (morph.spacing < -0.15 ? 0.003 : 0.008);
+    const middle = Math.abs(ox) - (morph.spacing < -0.15 ? 0.003 : 0.008);
     const innerReach = Math.min(radX * (1 - 0.06 * Math.max(0, morph.splay)), middle);
     const outerReach =
       radX * (1.04 + 0.14 * Math.max(0, morph.splay) + (morph.shape === "sideSet" ? 0.1 : 0));
@@ -372,15 +466,22 @@ export function breasts(
       (-0.14 * (morph.lowerFullness - morph.upperFullness) - 0.14 * morph.ptosis) * radY;
 
     let volume = 0;
-    const heights = list.map((v) => {
-      const d = [0, 1, 2].map((k) => P[3 * v + k]! - o[k]!) as [number, number, number];
-      const u = d[0] * lateral[0] + d[2] * lateral[2];
-      const yRaw = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+    const heights = new Float32Array(list.length);
+    for (let li = 0; li < list.length; li++) {
+      const v = list[li]!;
+      const v3 = 3 * v;
+      const dx = P[v3]! - ox;
+      const dy = P[v3 + 1]! - oy;
+      const dz = P[v3 + 2]! - oz;
+      const u = dx * latX + dz * latZ;
+      const yRaw = dx * upX + dy * upY + dz * upZ;
       const y = yRaw / radY;
       const reach = innerReach + (outerReach - innerReach) * smooth(-0.6, 0.6, u / radX);
       const ySpan = lowerSpan + (upperSpan - lowerSpan) * smooth(-0.55, 0.55, y);
 
-      const rBase = Math.hypot(u / reach, y / ySpan);
+      const ur = u / reach;
+      const yr = y / ySpan;
+      const rBase = Math.sqrt(ur * ur + yr * yr);
       const wApex = Math.max(0, 1 - rBase * rBase);
       const uEff = (u - apexShiftU * wApex) / reach;
       const yEff = (yRaw - apexShiftY * wApex) / (radY * ySpan);
@@ -408,20 +509,29 @@ export function breasts(
         (1 - dome(uEff, yEff, domePower, domeEps)) ** domeExp *
         profile *
         smooth(0, 0.25, anatomy.breast[v]!);
-      const facing = N[3 * v]! * out[0] + N[3 * v + 1]! * out[1] + N[3 * v + 2]! * out[2];
+      const facing = N[v3]! * outX + N[v3 + 1]! * outY + N[v3 + 2]! * outZ;
       volume += h * area[v]! * Math.max(0.05, facing);
-      return h;
-    });
+      heights[li] = h;
+    }
     const scale = sideMl / 1e6 / Math.max(volume, 1e-9);
-    list.forEach((v, i) => {
-      const h = heights[i]! * scale;
+    for (let li = 0; li < list.length; li++) {
+      const v = list[li]!;
+      const v3 = 3 * v;
+      const h = heights[li]! * scale;
       height[v] = h;
-      const d = [0, 1, 2].map((k) => P[3 * v + k]! - o[k]!);
-      const flare = (flareGain * smooth(0, 0.05, h)) / Math.hypot(Math.hypot(...d), 0.035);
-      const e = [0, 1, 2].map((k) => out[k]! + flare * d[k]!);
-      const q = Math.hypot(...e) || 1;
-      for (let k = 0; k < 3; k++) direction[3 * v + k] = e[k]! / q;
-    });
+      const dx = P[v3]! - ox;
+      const dy = P[v3 + 1]! - oy;
+      const dz = P[v3 + 2]! - oz;
+      const flare =
+        (flareGain * smooth(0, 0.05, h)) / Math.sqrt(dx * dx + dy * dy + dz * dz + 0.035 * 0.035);
+      const ex = outX + flare * dx;
+      const ey = outY + flare * dy;
+      const ez = outZ + flare * dz;
+      const invQ = 1 / (long(ex, ey, ez) || 1);
+      direction[v3] = ex * invQ;
+      direction[v3 + 1] = ey * invQ;
+      direction[v3 + 2] = ez * invQ;
+    }
   }
   return { height, direction };
 }

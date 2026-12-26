@@ -292,8 +292,108 @@ export interface HairMeshes extends Seen {
   caster: THREE.Mesh;
   /** Leaves out what does not show, where `counted` is drawn. */
   sieve: Sieve | null;
+  /** Conservative local-space bounding box for exact frustum culling of off-screen hair sieves. */
+  bounds: THREE.Box3;
+  /** Logical visibility controlled by clothing state (e.g. pubic hair hidden when clothed). */
+  enabled: boolean;
+  /** Updates logical enabled state and applies visibility cleanly with frustum culling. */
+  setEnabled(enabled: boolean): void;
+  /** Updates per-frame frustum cull state without clobbering logical enabled or shadow caster. */
+  setCulled(culled: boolean): void;
   /** Gives back the buffers they are drawn from. */
   dispose: () => void;
+}
+
+/** Conservative local-space AABB of explicit CPU strands (`at` packed xyz+u). */
+function strandsBounds(at: Float32Array): THREE.Box3 {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < at.length; i += 4) {
+    const x = at[i]!;
+    const y = at[i + 1]!;
+    const z = at[i + 2]!;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) return new THREE.Box3();
+  const pad = 0.015;
+  return new THREE.Box3(
+    new THREE.Vector3(minX - pad, minY - pad, minZ - pad),
+    new THREE.Vector3(maxX + pad, maxY + pad, maxZ + pad),
+  );
+}
+
+/** Conservative local-space AABB of a GPU-expanded loose-hair blueprint. */
+function planBounds(plan: LooseHairPlan): THREE.Box3 {
+  const { strandFloats, curves, lockBase, params } = plan;
+  let rMinX = Infinity;
+  let rMinY = Infinity;
+  let rMinZ = Infinity;
+  let rMaxX = -Infinity;
+  let rMaxY = -Infinity;
+  let rMaxZ = -Infinity;
+  for (let i = 0; i < strandFloats.length; i += 12) {
+    const x = strandFloats[i]!;
+    const y = strandFloats[i + 1]!;
+    const z = strandFloats[i + 2]!;
+    if (x < rMinX) rMinX = x;
+    if (x > rMaxX) rMaxX = x;
+    if (y < rMinY) rMinY = y;
+    if (y > rMaxY) rMaxY = y;
+    if (z < rMinZ) rMinZ = z;
+    if (z > rMaxZ) rMaxZ = z;
+  }
+  let dMinX = 0;
+  let dMinY = 0;
+  let dMinZ = 0;
+  let dMaxX = 0;
+  let dMaxY = 0;
+  let dMaxZ = 0;
+  const guideFloats = lockBase * 4;
+  for (let i = 0; i < guideFloats; i += 4) {
+    const dx = curves[i]!;
+    const dy = curves[i + 1]!;
+    const dz = curves[i + 2]!;
+    if (dx < dMinX) dMinX = dx;
+    if (dx > dMaxX) dMaxX = dx;
+    if (dy < dMinY) dMinY = dy;
+    if (dy > dMaxY) dMaxY = dy;
+    if (dz < dMinZ) dMinZ = dz;
+    if (dz > dMaxZ) dMaxZ = dz;
+  }
+  let minX = rMinX + dMinX;
+  let minY = rMinY + dMinY;
+  let minZ = rMinZ + dMinZ;
+  let maxX = rMaxX + dMaxX;
+  let maxY = rMaxY + dMaxY;
+  let maxZ = rMaxZ + dMaxZ;
+  // Lock centers in `curves[lockBase..]` are absolute positions (stride 3 vec4s: pos, u, w).
+  for (let i = guideFloats; i < curves.length; i += 12) {
+    const lx = curves[i]!;
+    const ly = curves[i + 1]!;
+    const lz = curves[i + 2]!;
+    if (lx < minX) minX = lx;
+    if (lx > maxX) maxX = lx;
+    if (ly < minY) minY = ly;
+    if (ly > maxY) maxY = ly;
+    if (lz < minZ) minZ = lz;
+    if (lz > maxZ) maxZ = lz;
+  }
+  if (!Number.isFinite(minX)) return new THREE.Box3();
+  // Generous margin covering swing, frizz, lock spread, and body sink push.
+  const pad = 0.06 + params.swing * 2 + params.frizz * 3 + params.body;
+  return new THREE.Box3(
+    new THREE.Vector3(minX - pad, minY - pad, minZ - pad),
+    new THREE.Vector3(maxX + pad, maxY + pad, maxZ + pad),
+  );
 }
 
 /** The picture of numbers strands are shaded from, and how deep it reaches. */
@@ -343,6 +443,7 @@ function buildHairMeshes(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
+  bounds: THREE.Box3,
   dispose: () => void,
 ): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
@@ -378,27 +479,39 @@ function buildHairMeshes(
   };
 
   const dark = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
-  const cast = line(int(instanceIndex).mul(CASTING), int(corner.y));
+  const castStrand = int(instanceIndex).mul(CASTING).toVar();
+  const castIdx = int(corner.y).toVar();
+  const castHere = read(castStrand, castIdx).xyz.toVar();
+  const isTip = castIdx.equal(int(each).sub(1));
+  const castOther = read(castStrand, isTip.select(max(castIdx.sub(1), 0), castIdx.add(1))).xyz;
+  const castTangent = normalize(
+    isTip.select(castHere.sub(castOther), castOther.sub(castHere)).add(vec3(0, -1e-9, 0)),
+  );
   const turned = normalize(
     cross(
-      cast.tangent,
+      castTangent,
       instanceIndex
         .mod(2)
         .equal(0)
         .select(vec3(1, 0.2, 0.1), vec3(0.1, 0.2, 1)),
     ).add(vec3(1e-6)),
   );
-  (dark as unknown as Record<string, N>).positionNode = cast.here.xyz.add(
-    turned.mul(corner.x).mul(own.element(int(instanceIndex).mul(CASTING)).w.mul(CASTING * 0.9)),
+  (dark as unknown as Record<string, N>).positionNode = castHere.add(
+    turned.mul(corner.x).mul(own.element(castStrand).w.mul(CASTING * 0.9)),
   );
 
-  const geometry = (instances: number) => {
+  const geometry = (instances: number, step = 1) => {
+    const pts: number[] = [];
+    for (let i = 0; i < points - 1; i += step) pts.push(i);
+    pts.push(points - 1);
     const g = new THREE.InstancedBufferGeometry();
-    const corners = new Float32Array(6 * points);
+    const corners = new Float32Array(6 * pts.length);
     const index: number[] = [];
-    for (let i = 0; i < points; i++) {
-      corners.set([-1, i, 0, 1, i, 0], 6 * i);
-      if (i + 1 < points) index.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
+    for (let k = 0; k < pts.length; k++) {
+      const pIdx = pts[k]!;
+      corners.set([-1, pIdx, 0, 1, pIdx, 0], 6 * k);
+      if (k + 1 < pts.length)
+        index.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
     }
     g.setAttribute("position", new THREE.BufferAttribute(corners, 3));
     g.setIndex(index);
@@ -411,8 +524,43 @@ function buildHairMeshes(
     mesh.frustumCulled = false;
     return mesh;
   };
-  const caster = make(geometry(Math.floor(count / CASTING)), dark);
+  const caster = make(geometry(Math.floor(count / CASTING), points >= 24 ? 2 : 1), dark);
   caster.castShadow = true;
+  const makeState = (
+    shown: THREE.Mesh,
+    counted: readonly THREE.Mesh[],
+    sieve: Sieve | null,
+    cleanup: () => void,
+  ): HairMeshes => {
+    let enabled = true;
+    let culled = false;
+    const apply = () => {
+      const showView = enabled && !culled;
+      shown.visible = showView;
+      for (const one of counted) one.visible = showView;
+      caster.visible = enabled;
+    };
+    return {
+      shown,
+      counted,
+      caster,
+      sieve,
+      bounds,
+      get enabled() {
+        return enabled;
+      },
+      setEnabled(next: boolean) {
+        enabled = next;
+        apply();
+      },
+      setCulled(next: boolean) {
+        if (culled === next) return;
+        culled = next;
+        apply();
+      },
+      dispose: cleanup,
+    };
+  };
   if (counting === null) {
     const { corner: place, site } = ribbon(instanceIndex, int(corner.y), corner.x);
     const lit = hairMaterial(
@@ -427,7 +575,7 @@ function buildHairMeshes(
     (lit as unknown as Record<string, N>).positionNode = place;
     const shown = make(geometry(count), lit);
     shown.receiveShadow = true;
-    return { shown, counted: [], caster, sieve: null, dispose };
+    return makeState(shown, [], null, dispose);
   }
 
   const sieve = new Sieve({ at: atAttr, own: ownAttr, count, points }, counting.depths, pixel);
@@ -479,16 +627,10 @@ function buildHairMeshes(
   (lit as unknown as Record<string, N>).normalNode = normalize(
     eyeward.sub(run.mul(eyeward.dot(run).div(run.dot(run)))),
   );
-  return {
-    shown: shadingMesh(lit, litAt(seen)),
-    counted,
-    caster,
-    sieve,
-    dispose: () => {
-      sieve.dispose();
-      dispose();
-    },
-  };
+  return makeState(shadingMesh(lit, litAt(seen)), counted, sieve, () => {
+    sieve.dispose();
+    dispose();
+  });
 }
 
 /** A ribbon along every strand that turns to the viewer, and a sparser set that casts the shadows. */
@@ -500,10 +642,20 @@ export function hairMeshes(
 ): HairMeshes {
   const at = new THREE.StorageBufferAttribute(strands.at, 4);
   const own = new THREE.StorageBufferAttribute(strands.own, 4);
-  return buildHairMeshes(strands.count, strands.points, at, own, dye, pixel, counting, () => {
-    at.dispose();
-    own.dispose();
-  });
+  return buildHairMeshes(
+    strands.count,
+    strands.points,
+    at,
+    own,
+    dye,
+    pixel,
+    counting,
+    strandsBounds(strands.at),
+    () => {
+      at.dispose();
+      own.dispose();
+    },
+  );
 }
 
 /** Expands a compact loose-hair blueprint on the GPU and returns its ribbon, shadow-caster meshes, and compute cleanup. */
@@ -515,5 +667,15 @@ export function hairMeshesFromPlan(
   counting: Counting | null,
 ): HairMeshes {
   const { at, own, dispose } = expandLooseHairGpu(renderer, plan);
-  return buildHairMeshes(plan.count, plan.points, at, own, dye, pixel, counting, dispose);
+  return buildHairMeshes(
+    plan.count,
+    plan.points,
+    at,
+    own,
+    dye,
+    pixel,
+    counting,
+    planBounds(plan),
+    dispose,
+  );
 }

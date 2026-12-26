@@ -1,7 +1,7 @@
 import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
-import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
+import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import { atOnce, type Work } from "../body/work.ts";
 import { around, type Level, subdivide } from "./subdivide.ts";
 
@@ -22,13 +22,27 @@ const cross = (a: Vec, b: Vec): Vec => [
 ];
 const dot = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (a: Vec): Vec => {
-  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  const l = long(a[0], a[1], a[2]) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
+
+/** Cached vertex-to-quad adjacency for a `BodyModel`, built lazily once per model. */
+const skinAroundCache = new WeakMap<BodyModel, { offset: Uint32Array; face: Uint32Array }>();
+function skinAround(model: BodyModel): { offset: Uint32Array; face: Uint32Array } {
+  let cached = skinAroundCache.get(model);
+  if (cached === undefined) {
+    cached = around(model.skinQuads, model.skinCount);
+    skinAroundCache.set(model, cached);
+  }
+  return cached;
+}
 
 /** Evaluates the exact Catmull-Clark limit position of one skin control vertex. */
 export function limitVertex(model: BodyModel, skin: Float32Array, vertex: number): Vec {
   const { skinQuads: Q } = model;
+  const { offset, face } = skinAround(model);
+  const start = offset[vertex]!;
+  const end = offset[vertex + 1]!;
   let fx = 0;
   let fy = 0;
   let fz = 0;
@@ -36,7 +50,8 @@ export function limitVertex(model: BodyModel, skin: Float32Array, vertex: number
   let ey = 0;
   let ez = 0;
   let nFace = 0;
-  for (let q = 0; q < Q.length; q += 4) {
+  for (let i = start; i < end; i++) {
+    const q = 4 * face[i]!;
     const a = Q[q]!;
     const b = Q[q + 1]!;
     const c = Q[q + 2]!;
@@ -129,6 +144,11 @@ export function chestMuscleOffset(tpl: Vec, female: number, muscleTrait: number)
   return mm * muscleTrait * 0.001;
 }
 
+export interface TangentScratch {
+  tanU: Float32Array;
+  tanV: Float32Array;
+}
+
 /**
  * Computes triangle-derived vertex tangents `vec4(tU.x, tU.y, tU.z, hand)` matching
  * the exact UV derivatives (`tU ~ +dP/du`, `cross(N, tU) * hand ~ +dP/dv`).
@@ -140,34 +160,50 @@ export function computeMeshTangents(
   uvStride: number,
   uvOffset: number,
   normals: Float32Array,
-  indices: readonly number[],
+  indices: ArrayLike<number>,
   out: Float32Array,
   seams?: readonly (readonly [number, number])[],
+  scratch?: TangentScratch,
 ): void {
   const nVerts = pos.length / 3;
-  const tanU = new Float32Array(nVerts * 3);
-  const tanV = new Float32Array(nVerts * 3);
+  let tanU: Float32Array;
+  let tanV: Float32Array;
+  if (scratch !== undefined && scratch.tanU.length >= nVerts * 3) {
+    tanU = scratch.tanU;
+    tanV = scratch.tanV;
+    tanU.fill(0, 0, nVerts * 3);
+    tanV.fill(0, 0, nVerts * 3);
+  } else {
+    tanU = new Float32Array(nVerts * 3);
+    tanV = new Float32Array(nVerts * 3);
+  }
 
   for (let i = 0; i < indices.length; i += 3) {
     const i0 = indices[i]!;
     const i1 = indices[i + 1]!;
     const i2 = indices[i + 2]!;
-    const x0 = pos[3 * i0]!;
-    const y0 = pos[3 * i0 + 1]!;
-    const z0 = pos[3 * i0 + 2]!;
-    const e1x = pos[3 * i1]! - x0;
-    const e1y = pos[3 * i1 + 1]! - y0;
-    const e1z = pos[3 * i1 + 2]! - z0;
-    const e2x = pos[3 * i2]! - x0;
-    const e2y = pos[3 * i2 + 1]! - y0;
-    const e2z = pos[3 * i2 + 2]! - z0;
+    const p0 = 3 * i0;
+    const p1 = 3 * i1;
+    const p2 = 3 * i2;
+    const x0 = pos[p0]!;
+    const y0 = pos[p0 + 1]!;
+    const z0 = pos[p0 + 2]!;
+    const e1x = pos[p1]! - x0;
+    const e1y = pos[p1 + 1]! - y0;
+    const e1z = pos[p1 + 2]! - z0;
+    const e2x = pos[p2]! - x0;
+    const e2y = pos[p2 + 1]! - y0;
+    const e2z = pos[p2 + 2]! - z0;
 
-    const u0 = uvBuf[uvStride * i0 + uvOffset]!;
-    const v0 = uvBuf[uvStride * i0 + uvOffset + 1]!;
-    const du1 = uvBuf[uvStride * i1 + uvOffset]! - u0;
-    const dv1 = uvBuf[uvStride * i1 + uvOffset + 1]! - v0;
-    const du2 = uvBuf[uvStride * i2 + uvOffset]! - u0;
-    const dv2 = uvBuf[uvStride * i2 + uvOffset + 1]! - v0;
+    const uv0 = uvStride * i0 + uvOffset;
+    const uv1 = uvStride * i1 + uvOffset;
+    const uv2 = uvStride * i2 + uvOffset;
+    const u0 = uvBuf[uv0]!;
+    const v0 = uvBuf[uv0 + 1]!;
+    const du1 = uvBuf[uv1]! - u0;
+    const dv1 = uvBuf[uv1 + 1]! - v0;
+    const du2 = uvBuf[uv2]! - u0;
+    const dv2 = uvBuf[uv2 + 1]! - v0;
 
     const det = du1 * dv2 - du2 * dv1;
     if (Math.abs(det) < 1e-16) continue;
@@ -179,41 +215,57 @@ export function computeMeshTangents(
     const by = s * (-du2 * e1y + du1 * e2y);
     const bz = s * (-du2 * e1z + du1 * e2z);
 
-    for (const vi of [i0, i1, i2]) {
-      tanU[3 * vi] = tanU[3 * vi]! + tx;
-      tanU[3 * vi + 1] = tanU[3 * vi + 1]! + ty;
-      tanU[3 * vi + 2] = tanU[3 * vi + 2]! + tz;
-      tanV[3 * vi] = tanV[3 * vi]! + bx;
-      tanV[3 * vi + 1] = tanV[3 * vi + 1]! + by;
-      tanV[3 * vi + 2] = tanV[3 * vi + 2]! + bz;
-    }
+    tanU[p0]! += tx;
+    tanU[p0 + 1]! += ty;
+    tanU[p0 + 2]! += tz;
+    tanV[p0]! += bx;
+    tanV[p0 + 1]! += by;
+    tanV[p0 + 2]! += bz;
+
+    tanU[p1]! += tx;
+    tanU[p1 + 1]! += ty;
+    tanU[p1 + 2]! += tz;
+    tanV[p1]! += bx;
+    tanV[p1 + 1]! += by;
+    tanV[p1 + 2]! += bz;
+
+    tanU[p2]! += tx;
+    tanU[p2 + 1]! += ty;
+    tanU[p2 + 2]! += tz;
+    tanV[p2]! += bx;
+    tanV[p2 + 1]! += by;
+    tanV[p2 + 2]! += bz;
   }
 
   if (seams) {
-    for (const [a, b] of seams) {
+    for (let si = 0; si < seams.length; si++) {
+      const pair = seams[si]!;
+      const a3 = 3 * pair[0];
+      const b3 = 3 * pair[1];
       for (let k = 0; k < 3; k++) {
-        const su = tanU[3 * a + k]! + tanU[3 * b + k]!;
-        const sv = tanV[3 * a + k]! + tanV[3 * b + k]!;
-        tanU[3 * a + k] = su;
-        tanU[3 * b + k] = su;
-        tanV[3 * a + k] = sv;
-        tanV[3 * b + k] = sv;
+        const su = tanU[a3 + k]! + tanU[b3 + k]!;
+        const sv = tanV[a3 + k]! + tanV[b3 + k]!;
+        tanU[a3 + k] = su;
+        tanU[b3 + k] = su;
+        tanV[a3 + k] = sv;
+        tanV[b3 + k] = sv;
       }
     }
   }
 
   for (let v = 0; v < nVerts; v++) {
-    const nx = normals[3 * v]!;
-    const ny = normals[3 * v + 1]!;
-    const nz = normals[3 * v + 2]!;
-    let tx = tanU[3 * v]!;
-    let ty = tanU[3 * v + 1]!;
-    let tz = tanU[3 * v + 2]!;
+    const v3 = 3 * v;
+    const nx = normals[v3]!;
+    const ny = normals[v3 + 1]!;
+    const nz = normals[v3 + 2]!;
+    let tx = tanU[v3]!;
+    let ty = tanU[v3 + 1]!;
+    let tz = tanU[v3 + 2]!;
     const d = nx * tx + ny * ty + nz * tz;
     tx -= nx * d;
     ty -= ny * d;
     tz -= nz * d;
-    let len = Math.hypot(tx, ty, tz);
+    let len = long(tx, ty, tz);
     if (len < 1e-10) {
       // Degenerate UV pole fallback: pick a deterministic unit vector orthogonal to N.
       if (Math.abs(ny) < 0.9) {
@@ -225,22 +277,24 @@ export function computeMeshTangents(
         ty = -nz;
         tz = ny;
       }
-      len = Math.hypot(tx, ty, tz) || 1;
+      len = long(tx, ty, tz) || 1;
     }
-    tx /= len;
-    ty /= len;
-    tz /= len;
+    const inv = 1 / len;
+    tx *= inv;
+    ty *= inv;
+    tz *= inv;
     const cx = ny * tz - nz * ty;
     const cy = nz * tx - nx * tz;
     const cz = nx * ty - ny * tx;
-    const bx = tanV[3 * v]!;
-    const by = tanV[3 * v + 1]!;
-    const bz = tanV[3 * v + 2]!;
+    const bx = tanV[v3]!;
+    const by = tanV[v3 + 1]!;
+    const bz = tanV[v3 + 2]!;
     const hand = cx * bx + cy * by + cz * bz < 0 ? -1 : 1;
-    out[4 * v] = tx;
-    out[4 * v + 1] = ty;
-    out[4 * v + 2] = tz;
-    out[4 * v + 3] = hand;
+    const v4 = 4 * v;
+    out[v4] = tx;
+    out[v4 + 1] = ty;
+    out[v4 + 2] = tz;
+    out[v4 + 3] = hand;
   }
 }
 
@@ -355,7 +409,7 @@ export function* anchorOnSurfaceWork(
   const { template: T, skinQuads: Q } = model;
   const faceCount = Q.length / 4;
   let bestFace = 0;
-  let bestD = Infinity;
+  let bestD2 = Infinity;
   for (let f = 0; f < faceCount; f++) {
     const q = 4 * f;
     const a = Q[q]!;
@@ -366,25 +420,28 @@ export function* anchorOnSurfaceWork(
     if (qz < zMin) continue;
     const qx = 0.25 * (T[3 * a]! + T[3 * b]! + T[3 * c]! + T[3 * d]!);
     const qy = 0.25 * (T[3 * a + 1]! + T[3 * b + 1]! + T[3 * c + 1]! + T[3 * d + 1]!);
-    const dist = Math.hypot(qx - tx, qy - ty);
-    if (dist < bestD) {
-      bestD = dist;
+    const dx = qx - tx;
+    const dy = qy - ty;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
       bestFace = f;
     }
   }
 
-  // Extract a 3-ring patch around `bestFace` so every level-2 child of its 1-ring (`s1`)
-  // has the exact bit-for-bit Catmull-Clark weights and vertex normals of the full mesh.
+  // Extract a 3-ring patch around `bestFace` via cached vertex-to-quad adjacency so every level-2 child
+  // of its 1-ring (`s1`) has the exact bit-for-bit Catmull-Clark weights and vertex normals of the full mesh.
+  const { offset: adjOffset, face: adjFace } = skinAround(model);
   const expand = (faces: Set<number>): Set<number> => {
-    const verts = new Set<number>();
-    for (const f of faces) {
-      for (let k = 0; k < 4; k++) verts.add(Q[4 * f + k]!);
-    }
     const next = new Set<number>(faces);
-    for (let f = 0; f < faceCount; f++) {
+    for (const f of faces) {
       const q = 4 * f;
-      if (verts.has(Q[q]!) || verts.has(Q[q + 1]!) || verts.has(Q[q + 2]!) || verts.has(Q[q + 3]!))
-        next.add(f);
+      for (let k = 0; k < 4; k++) {
+        const v = Q[q + k]!;
+        const start = adjOffset[v]!;
+        const end = adjOffset[v + 1]!;
+        for (let i = start; i < end; i++) next.add(adjFace[i]!);
+      }
     }
     return next;
   };
@@ -610,6 +667,13 @@ export interface NippleRig {
 
 const SEGS = 44;
 const RINGS = 22;
+const NIPPLE_COS = Float64Array.from({ length: SEGS }, (_, k) =>
+  Math.cos((2 * Math.PI * k) / SEGS),
+);
+const NIPPLE_SIN = Float64Array.from({ length: SEGS }, (_, k) =>
+  Math.sin((2 * Math.PI * k) / SEGS),
+);
+const NIPPLE_PHI = Float64Array.from({ length: SEGS }, (_, k) => (2 * Math.PI * k) / SEGS);
 
 /**
  * Builds watertight bilateral high-poly 3D nipple papilla meshes anchored to
@@ -697,6 +761,38 @@ export function createNipples(
   geometry.setAttribute("tangent", tangentAttr);
   geometry.setIndex(idx);
 
+  // Stride-2 coarse shadow index buffer sharing the same live position attribute (4x fewer shadow tris).
+  const shadowIdx: number[] = [];
+  const shadowRings: number[] = [];
+  for (let r = 0; r < RINGS - 1; r += 2) shadowRings.push(r);
+  if (shadowRings[shadowRings.length - 1] !== RINGS - 1) shadowRings.push(RINGS - 1);
+  for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+    const base = sideIdx * perNipple;
+    const backCap = base + RINGS * SEGS;
+    const tipCap = backCap + 1;
+    const lastRow = base + (RINGS - 1) * SEGS;
+    for (let k = 0; k < SEGS; k += 2) {
+      const kn = (k + 2) % SEGS;
+      shadowIdx.push(backCap, base + kn, base + k);
+      shadowIdx.push(lastRow + k, lastRow + kn, tipCap);
+    }
+    for (let ri = 0; ri < shadowRings.length - 1; ri++) {
+      const rowA = base + shadowRings[ri]! * SEGS;
+      const rowB = base + shadowRings[ri + 1]! * SEGS;
+      for (let k = 0; k < SEGS; k += 2) {
+        const kn = (k + 2) % SEGS;
+        shadowIdx.push(rowA + k, rowA + kn, rowB + kn, rowA + k, rowB + kn, rowB + k);
+      }
+    }
+  }
+  const casterGeo = new THREE.BufferGeometry();
+  casterGeo.setAttribute("position", posAttr);
+  casterGeo.setIndex(shadowIdx);
+  const tangentScratch: TangentScratch = {
+    tanU: new Float32Array(totalVerts * 3),
+    tanV: new Float32Array(totalVerts * 3),
+  };
+
   const update = (state: FigureState): void => {
     const metrics = nippleStateMetrics(spec, shape.bust, state);
     const { shape: nipShape, papillaScale, papillaWidth, areolaScale } = spec.intimate.nipples;
@@ -777,25 +873,27 @@ export function createNipples(
         arFlush: number,
         crinkle: number,
       ) => {
-        pos[3 * vi] = px;
-        pos[3 * vi + 1] = py;
-        pos[3 * vi + 2] = pz;
+        const v3 = 3 * vi;
+        const v4 = 4 * vi;
+        pos[v3] = px;
+        pos[v3 + 1] = py;
+        pos[v3 + 2] = pz;
         // Approximate canonical template coordinate for continuous triplanar tint/micro sampling.
         const dx = px - cx;
         const dy = py - cy;
         const dz = pz - cz;
-        rest[4 * vi] = tplX + dot([dx, dy, dz], U);
-        rest[4 * vi + 1] = tplY + dot([dx, dy, dz], V);
-        rest[4 * vi + 2] = 0.145 + dot([dx, dy, dz], N);
-        rest[4 * vi + 3] = 0;
-        anat[4 * vi] = uAr;
-        anat[4 * vi + 1] = vAr;
-        anat[4 * vi + 2] = papF;
-        anat[4 * vi + 3] = open;
-        anat2[4 * vi] = arFlush;
-        anat2[4 * vi + 1] = crinkle;
-        anat2[4 * vi + 2] = bust;
-        anat2[4 * vi + 3] = erect;
+        rest[v4] = tplX + dx * U[0] + dy * U[1] + dz * U[2];
+        rest[v4 + 1] = tplY + dx * V[0] + dy * V[1] + dz * V[2];
+        rest[v4 + 2] = 0.145 + dx * N[0] + dy * N[1] + dz * N[2];
+        rest[v4 + 3] = 0;
+        anat[v4] = uAr;
+        anat[v4 + 1] = vAr;
+        anat[v4 + 2] = papF;
+        anat[v4 + 3] = open;
+        anat2[v4] = arFlush;
+        anat2[v4 + 1] = crinkle;
+        anat2[v4 + 2] = bust;
+        anat2[v4 + 3] = erect;
       };
 
       const cosR = Math.cos(rot);
@@ -848,10 +946,21 @@ export function createNipples(
         }
 
         const radius = radScale * radN;
+        const lobuleEnv = smooth(0.18, 0.75, s);
+        const tipLobuleEnv = smooth(0.7, 0.98, s) * (isInvertedRest ? 0.35 : 0.7 + 0.5 * erect);
+        const outerUvR = isInvertedRest
+          ? 0.2
+          : clamp(0.24 * (radScale / Math.max(0.0032, effAreolaR * 0.24)), 0.1, 0.28);
+        const innerUvR = isInvertedRest ? 0.02 : 0.015;
+        const uvR = mix(outerUvR, innerUvR, s);
+        const crinkleVal = clamp(cold + 0.45 * erect, 0, 1);
+        const tiltOffU = tiltU * Math.max(0, zLocal);
+        const tiltOffV = tiltV * Math.max(0, zLocal);
+        const rowBase = base + r * SEGS;
         for (let k = 0; k < SEGS; k++) {
-          const phi = (2 * Math.PI * k) / SEGS;
-          const cp = Math.cos(phi);
-          const sp = Math.sin(phi);
+          const phi = NIPPLE_PHI[k]!;
+          const cp = NIPPLE_COS[k]!;
+          const sp = NIPPLE_SIN[k]!;
 
           // Subtle organic lobular contour & micro-asymmetry so the papilla is never a lathe-turned peg.
           const lobule =
@@ -859,33 +968,24 @@ export function createNipples(
             (0.045 * Math.cos(phi * 3 + rot) +
               0.03 * Math.sin(phi * 5 - rot * 1.3) +
               0.018 * Math.cos(phi * 7 + rot * 0.7)) *
-              smooth(0.18, 0.75, s);
+              lobuleEnv;
           const localR = radius * lobule;
           const tipLobuleZ =
-            smooth(0.7, 0.98, s) *
-            (0.00022 * Math.sin(phi * 4 + rot) + 0.00014 * Math.cos(phi * 6 - rot)) *
-            (isInvertedRest ? 0.35 : 0.7 + 0.5 * erect);
+            tipLobuleEnv * (0.00022 * Math.sin(phi * 4 + rot) + 0.00014 * Math.cos(phi * 6 - rot));
 
-          const offU = localR * cp + tiltU * Math.max(0, zLocal);
-          const offV = localR * sp + tiltV * Math.max(0, zLocal);
+          const offU = localR * cp + tiltOffU;
+          const offV = localR * sp + tiltOffV;
           const offN = zLocal + tipLobuleZ;
 
           const px = cx + offU * U[0] + offV * V[0] + offN * N[0];
           const py = cy + offU * U[1] + offV * V[1] + offN * N[1];
           const pz = cz + offU * U[2] + offV * V[2] + offN * N[2];
 
-          // Map papilla position onto central zone of areola.avif, bounding endpoint radii before
-          // interpolation so consecutive rings stay strictly monotone with nonzero UV triangle area.
-          const outerUvR = isInvertedRest
-            ? 0.2
-            : clamp(0.24 * (radScale / Math.max(0.0032, effAreolaR * 0.24)), 0.1, 0.28);
-          const innerUvR = isInvertedRest ? 0.02 : 0.015;
-          const uvR = mix(outerUvR, innerUvR, s);
           const ru = uvR * (cp * cosR - sp * sinR);
           const rv = uvR * (cp * sinR + sp * cosR);
 
           writeVert(
-            base + r * SEGS + k,
+            rowBase + k,
             px,
             py,
             pz,
@@ -894,7 +994,7 @@ export function createNipples(
             papF,
             open,
             arousal,
-            clamp(cold + 0.45 * erect, 0, 1),
+            crinkleVal,
           );
         }
       }
@@ -939,7 +1039,7 @@ export function createNipples(
     anat2Attr.needsUpdate = true;
     geometry.computeVertexNormals();
     const normArr = geometry.getAttribute("normal").array as Float32Array;
-    computeMeshTangents(pos, anat, 4, 0, normArr, idx, tangent);
+    computeMeshTangents(pos, anat, 4, 0, normArr, idx, tangent, undefined, tangentScratch);
     tangentAttr.needsUpdate = true;
   };
 
@@ -950,7 +1050,7 @@ export function createNipples(
   shown.frustumCulled = false;
 
   const dark = new THREE.MeshBasicNodeMaterial();
-  const caster = new THREE.Mesh(geometry, dark);
+  const caster = new THREE.Mesh(casterGeo, dark);
   caster.castShadow = true;
   caster.frustumCulled = false;
 

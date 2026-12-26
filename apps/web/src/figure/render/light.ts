@@ -146,6 +146,10 @@ export class HairLighting extends StudioLighting {
   private readonly tangent: N;
   private readonly colour: N;
   private readonly shade: N;
+  private readonly colourInner: N;
+  private readonly colourThrough: N;
+  private readonly seenAsin: N;
+  private readonly vPerp: N;
 
   /** `tangent` in view space; `shade` is how much of the light passes the hair around it. */
   constructor(tangent: N, colour: N, shade: N) {
@@ -153,31 +157,32 @@ export class HairLighting extends StudioLighting {
     this.tangent = tangent;
     this.colour = colour;
     this.shade = shade;
+    // Light-invariant per-pixel Marschner terms hoisted once across all five directional lights.
+    this.colourInner = colour.pow(vec3(0.55)).toVar();
+    this.colourThrough = colour.pow(vec3(0.42)).toVar();
+    const seen = tangent.dot(positionViewDirection).clamp(-1, 1).toVar();
+    this.seenAsin = asin(seen).toVar();
+    this.vPerp = positionViewDirection.sub(tangent.mul(seen)).normalize().toVar();
   }
 
   override direct({ lightDirection: L, lightColor, reflectedLight }: Lit): void {
     const T = this.tangent;
-    const V = positionViewDirection;
     const along = T.dot(L).clamp(-1, 1).toVar();
-    const seen = T.dot(V).clamp(-1, 1).toVar();
     const facing = sqrt(max(along.mul(along).oneMinus(), 0)).toVar();
-    const tilt = asin(along).add(asin(seen)).mul(0.5).toVar();
+    const tilt = asin(along).add(this.seenAsin).mul(0.5).toVar();
     // The angle around the fibre between where light comes from and where it goes.
-    const across = L.sub(T.mul(along))
-      .normalize()
-      .dot(V.sub(T.mul(seen)).normalize())
-      .clamp(-1, 1)
-      .toVar();
-    const lobe = (shift: number, width: number) =>
-      exp(tilt.sub(shift).div(width).pow(2).mul(-0.5)).div(width * 2.507);
-    const half = sqrt(across.mul(0.5).add(0.5));
+    const across = L.sub(T.mul(along)).normalize().dot(this.vPerp).clamp(-1, 1).toVar();
+    const lobe = (shift: number, width: number) => {
+      const z = tilt.sub(shift).mul(1 / width);
+      return exp(z.mul(z).mul(-0.5)).mul(1 / (width * 2.507));
+    };
+    const half = sqrt(across.mul(0.5).add(0.5)).toVar();
+    const half3 = half.mul(half).mul(half);
+    const back = across.negate().max(0).toVar();
+    const back3 = back.mul(back).mul(back);
     const surface = lobe(-0.07, 0.11).mul(half).mul(0.0065);
-    const inner = this.colour.pow(vec3(0.55)).mul(lobe(0.12, 0.2)).mul(half.pow(3)).mul(0.07);
-    const through = this.colour
-      .pow(vec3(0.42))
-      .mul(lobe(0.03, 0.16))
-      .mul(across.negate().max(0).pow(3))
-      .mul(0.13);
+    const inner = this.colourInner.mul(lobe(0.12, 0.2)).mul(half3).mul(0.07);
+    const through = this.colourThrough.mul(lobe(0.03, 0.16)).mul(back3).mul(0.13);
     const light = lightColor.mul(this.shade).toVar();
     const body = this.colour
       .mul(facing.mul(0.34))

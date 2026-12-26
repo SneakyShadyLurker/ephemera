@@ -82,6 +82,7 @@ function mesh(count: number, indices: Uint32Array): THREE.BufferGeometry {
 
 /** Pure CPU Catmull-Clark topology, reusable across Studio instances in tab memory. */
 interface MeshTopology {
+  readonly baseCount: number;
   readonly one: Level;
   readonly two: Level;
   readonly near: { readonly offset: Uint32Array; readonly face: Uint32Array };
@@ -102,8 +103,9 @@ export function* buildMeshTopology(quads: Uint32Array, count: number): Work<Mesh
   yield;
   const near = around(two.quads, two.count);
   const fineIndex = triangles(two.quads);
-  const coarseIndex = triangles(one.quads);
-  return { one, two, near, fineIndex, coarseIndex };
+  // Base-level quads indexed into level-1 smoothed vertices [0 .. count-1]: exact smooth surface, 4x fewer shadow tris.
+  const coarseIndex = triangles(quads);
+  return { baseCount: count, one, two, near, fineIndex, coarseIndex };
 }
 
 /**
@@ -132,11 +134,11 @@ export class Weave {
   readonly smooth: THREE.StorageBufferAttribute;
 
   private constructor(topology: WeaveTopology, renderer: THREE.WebGPURenderer) {
-    const { one, two, near, fineIndex, coarseIndex } = topology;
+    const { baseCount, one, two, near, fineIndex, coarseIndex } = topology;
     this.count = two.count;
     this.coarseCount = one.count;
     this.fine = mesh(two.count, fineIndex);
-    this.caster = mesh(one.count, coarseIndex);
+    this.caster = mesh(baseCount, coarseIndex);
     this.one = matrix(one);
     this.two = matrix(two);
     this.quads = new THREE.StorageBufferAttribute(two.quads, 4);
@@ -174,11 +176,11 @@ export class Weave {
     return [refine(this.one, from, coarse), refine(this.two, coarse, to)];
   }
 
-  /** The pass that finds the fine mesh's normals, and writes `beside` them what it is given. */
+  /** The pass that finds the fine mesh's normals, optionally preserving the existing `.w` payload. */
   normals(
     of: THREE.StorageBufferAttribute,
     to: THREE.StorageBufferAttribute,
-    beside: () => N = () => float(0),
+    preserveW = false,
   ): N {
     const P = four(of);
     const out = four(to);
@@ -199,7 +201,8 @@ export class Weave {
           sum.addAssign(across.cross(P.element(q.w).xyz.sub(P.element(q.y).xyz)));
         },
       );
-      out.element(instanceIndex).assign(vec4(normalize(sum.add(vec3(0, 1e-12, 0))), beside()));
+      const keep = preserveW ? out.element(instanceIndex).w : float(0);
+      out.element(instanceIndex).assign(vec4(normalize(sum.add(vec3(0, 1e-12, 0))), keep));
       return undefined;
     })().compute(this.count);
   }
@@ -255,32 +258,48 @@ export const personal = (rest: N, { seed }: Pick<Relief, "seed">): N => rest.add
  */
 export function retractBareFeet(model: BodyModel, bareSkin: Float32Array): void {
   const { template: T, skinCount } = model;
-  for (const side of [1, -1] as const) {
-    let webSum = 0;
-    let webN = 0;
-    let ballMidX = 0;
-    let ballN = 0;
-    for (let v = 0; v < skinCount; v++) {
-      const tx = T[3 * v]! * side;
-      const ty = T[3 * v + 1]!;
-      const tz = T[3 * v + 2]!;
-      if (tx < 0.1 || ty > 0.065) continue;
+  const footVerts: [number[], number[]] = [[], []];
+  const webSum = [0, 0];
+  const webN = [0, 0];
+  const ballMidX = [0, 0];
+  const ballN = [0, 0];
+
+  // Single scan over skinCount gathers both feet's distal vertices and ball-line anchors.
+  for (let v = 0; v < skinCount; v++) {
+    const t3 = 3 * v;
+    const ty = T[t3 + 1]!;
+    if (ty > 0.072) continue;
+    const tx = T[t3]!;
+    const ax = Math.abs(tx);
+    if (ax < 0.1) continue;
+    const si = tx >= 0 ? 0 : 1;
+    footVerts[si]!.push(v);
+    if (ty <= 0.065) {
+      const tz = T[t3 + 2]!;
       if (tz > 0.078 && tz < 0.094) {
-        webSum += bareSkin[4 * v + 2]!;
-        webN++;
+        webSum[si]! += bareSkin[4 * v + 2]!;
+        webN[si]!++;
       }
       if (tz > 0.07 && tz < 0.09) {
-        ballMidX += bareSkin[4 * v]!;
-        ballN++;
+        ballMidX[si]! += bareSkin[4 * v]!;
+        ballN[si]!++;
       }
     }
-    const ballZ = webN > 0 ? webSum / webN : 0.085;
-    const midX = ballN > 0 ? ballMidX / ballN : side * 0.175;
-    for (let v = 0; v < skinCount; v++) {
-      const ax = T[3 * v]! * side;
-      const ty = T[3 * v + 1]!;
-      const tz = T[3 * v + 2]!;
-      if (ax < 0.1 || ty > 0.072) continue;
+  }
+
+  for (let si = 0; si < 2; si++) {
+    const side = si === 0 ? 1 : -1;
+    const ballZ = webN[si]! > 0 ? webSum[si]! / webN[si]! : 0.085;
+    const midX = ballN[si]! > 0 ? ballMidX[si]! / ballN[si]! : side * 0.175;
+    const zLimit = ballZ - 0.012;
+    const span = 0.015;
+    const verts = footVerts[si]!;
+    for (let i = 0; i < verts.length; i++) {
+      const v = verts[i]!;
+      const t3 = 3 * v;
+      const s4 = 4 * v;
+      const ax = T[t3]! * side;
+      const tz = T[t3 + 2]!;
       const uFoot = Math.min(1, Math.max(0, (ax - 0.148) / 0.092));
       // Diagonal toe-base line matching feet.ts (big toe further forward than pinky).
       const zWebT = 0.094 + (0.074 - 0.094) * uFoot;
@@ -290,29 +309,26 @@ export function retractBareFeet(model: BodyModel, bareSkin: Float32Array): void 
         const st = Math.min(1, slopeRaw);
         const sBlend = st * st * (3 - 2 * st);
         const targetTop = 0.023 - 0.007 * uFoot;
-        const py = bareSkin[4 * v + 1]!;
+        const py = bareSkin[s4 + 1]!;
         if (py > targetTop) {
-          bareSkin[4 * v + 1] = py + (targetTop - py) * 0.55 * sBlend;
+          bareSkin[s4 + 1] = py + (targetTop - py) * 0.55 * sBlend;
         }
       }
       // Strictly monotone C1 compression of forward z beyond a foot-constant zLimit
       // (no x-dependence in z so every forward-ordered edge stays strictly increasing before & after subdivision).
-      const zLimit = ballZ - 0.012;
-      const span = 0.015;
-      const pz = bareSkin[4 * v + 2]!;
+      const pz = bareSkin[s4 + 2]!;
       if (pz > zLimit) {
-        const d = pz - zLimit;
-        bareSkin[4 * v + 2] = zLimit + span * (1 - Math.exp(-d / span));
+        bareSkin[s4 + 2] = zLimit + span * (1 - Math.exp(-(pz - zLimit) / span));
       }
       const raw = (tz - (zWebT - 0.002)) / 0.024;
       if (raw <= 0) continue;
       const t = Math.min(1, raw);
       const retract = t * t * (3 - 2 * t);
-      const py = bareSkin[4 * v + 1]!;
+      const py = bareSkin[s4 + 1]!;
       const targetCoreY = 0.01 + 0.003 * (1 - uFoot);
-      bareSkin[4 * v + 1] = py + (targetCoreY - py) * 0.82 * retract;
-      const px = bareSkin[4 * v]!;
-      bareSkin[4 * v] = px + (midX - px) * 0.22 * retract;
+      bareSkin[s4 + 1] = py + (targetCoreY - py) * 0.82 * retract;
+      const px = bareSkin[s4]!;
+      bareSkin[s4] = px + (midX - px) * 0.22 * retract;
     }
   }
 }
@@ -330,6 +346,7 @@ export class Surface {
     Record<"bare" | "clothed" | "traits", THREE.StorageBufferAttribute>
   >;
   private readonly traitPasses: readonly N[];
+  private readonly mottlePass: N;
   private readonly barePasses: readonly N[];
   private readonly clothedPasses: readonly N[];
   private readonly model: BodyModel;
@@ -348,13 +365,22 @@ export class Surface {
       traits: buffer(model.skinCount),
     };
     this.traitPasses = weave.refined(this.controls.traits, this.traits);
+    // Static per-person template mottle/speck noise: computed once in `wear`, preserved across Bare/Clothed & State updates.
+    this.mottlePass = Fn(() => {
+      const p = personal(four(weave.rest).element(instanceIndex).xyz, relief).toVar();
+      four(this.position)
+        .element(instanceIndex)
+        .assign(vec4(0, 0, 0, mottled(p)));
+      four(this.normal)
+        .element(instanceIndex)
+        .assign(vec4(0, 0, 0, specked(p)));
+      return undefined;
+    })().compute(count);
     const build = (control: THREE.StorageBufferAttribute): readonly N[] => [
       ...weave.refined(control, weave.smooth, this.coarse),
-      weave.normals(weave.smooth, this.normal),
+      weave.normals(weave.smooth, this.normal, true),
       this.emboss(weave, weave.smooth, relief),
-      weave.normals(this.position, this.normal, () =>
-        specked(personal(four(weave.rest).element(instanceIndex).xyz, relief)),
-      ),
+      weave.normals(this.position, this.normal, true),
     ];
     this.barePasses = build(this.controls.bare);
     this.clothedPasses = build(this.controls.clothed);
@@ -378,15 +404,20 @@ export class Surface {
     controls.traits.array.set(traits);
     for (const control of Object.values(controls)) control.needsUpdate = true;
     for (const pass of this.traitPasses) void renderer.compute(pass as never);
+    void renderer.compute(this.mottlePass as never);
   }
 
   /** All that is computed to dress a body so, for `Darkroom.prepare`. */
   passes(clothed: boolean): THREE.ComputeNode[] {
-    const passes = [...this.traitPasses, ...(clothed ? this.clothedPasses : this.barePasses)];
+    const passes = [
+      ...this.traitPasses,
+      this.mottlePass,
+      ...(clothed ? this.clothedPasses : this.barePasses),
+    ];
     return passes as unknown as THREE.ComputeNode[];
   }
 
-  /** Recomputes bare or clothed subdivided geometry and normals on the GPU (~4 ms). */
+  /** Recomputes bare or clothed subdivided geometry and normals on the GPU (~1.5 ms). */
   update(renderer: THREE.WebGPURenderer, clothed: boolean): void {
     const passes = clothed ? this.clothedPasses : this.barePasses;
     for (const pass of passes) void renderer.compute(pass as never);
@@ -394,7 +425,12 @@ export class Surface {
 
   /** Gives back what this surface holds on the graphics chip; the weave stays with the studio. */
   dispose(): void {
-    for (const pass of [...this.traitPasses, ...this.barePasses, ...this.clothedPasses]) {
+    for (const pass of [
+      ...this.traitPasses,
+      this.mottlePass,
+      ...this.barePasses,
+      ...this.clothedPasses,
+    ]) {
       (pass as unknown as THREE.ComputeNode).dispose();
     }
     const { position, normal, traits, coarse, controls } = this;
@@ -421,6 +457,7 @@ export class Surface {
       vulvaOuter,
     } = relief;
     const sq = (v: N) => v.mul(v);
+    const posBuf = four(this.position);
     return Fn(() => {
       const p = four(smoothBuf).element(instanceIndex).toVar();
       const normal = four(this.normal).element(instanceIndex).xyz;
@@ -428,35 +465,49 @@ export class Surface {
       const r = rest.xyz;
       const t = four(this.traits).element(instanceIndex);
       const bare = clothed.oneMinus();
+      const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
       const h = muscles(r, female).mul(t.y).mul(0.001).toVar();
 
-      // Fat lobules press through where the layer is thick.
-      const thick = smoothstep(14, 45, t.x);
-      const lower = smoothstep(1.02, 0.86, r.y).mul(smoothstep(0.42, 0.55, r.y));
-      const belly = smoothstep(1.15, 1.02, r.y).mul(0.35);
-      const lumps = mx_noise_float(r.mul(vec3(46, 38, 46)))
-        .mul(0.6)
-        .add(mx_noise_float(r.mul(vec3(88, 70, 88)).add(7)).mul(0.4));
-      h.addAssign(
-        lumps
-          .mul(thick)
-          .mul(lower.max(belly))
-          .mul(mix(0.35, 1, female))
-          .mul(mix(0.4, 1.25, age))
-          .mul(0.0017),
-      );
+      // Fat lobules press through only where the fat layer is thick below r.y = 1.15.
+      const thick = smoothstep(14, 45, t.x).toVar();
+      If(thick.greaterThan(0).and(r.y.lessThan(1.15)), () => {
+        const lower = smoothstep(1.02, 0.86, r.y).mul(smoothstep(0.42, 0.55, r.y));
+        const belly = smoothstep(1.15, 1.02, r.y).mul(0.35);
+        const zone = lower.max(belly).toVar();
+        If(zone.greaterThan(0), () => {
+          const lumps = mx_noise_float(r.mul(vec3(46, 38, 46)))
+            .mul(0.6)
+            .add(mx_noise_float(r.mul(vec3(88, 70, 88)).add(7)).mul(0.4));
+          h.addAssign(
+            lumps
+              .mul(thick)
+              .mul(zone)
+              .mul(mix(0.35, 1, female))
+              .mul(mix(0.4, 1.25, age))
+              .mul(0.0017),
+          );
+        });
+      });
 
       // The navel sits deeper where there is more fat around it.
-      const nx = r.x.div(0.0062);
-      const ny = r.y.sub(1.0165).div(0.0078);
-      const nd = sq(nx).add(sq(ny));
-      const ahead = smoothstep(0.1, 0.13, r.z);
-      const bowl = exp(nd.negate()).mul(ahead);
-      h.subAssign(bowl.mul(smoothstep(4, 45, t.x).mul(0.0085).add(0.0055)));
-      h.addAssign(
-        exp(sq(nd.sqrt().sub(1.75).div(0.7)).negate())
-          .mul(ahead)
-          .mul(0.0006),
+      If(
+        r.z
+          .greaterThan(0.1)
+          .and(abs(r.x).lessThan(0.04))
+          .and(abs(r.y.sub(1.0165)).lessThan(0.04)),
+        () => {
+          const nx = r.x.div(0.0062);
+          const ny = r.y.sub(1.0165).div(0.0078);
+          const nd = sq(nx).add(sq(ny));
+          const ahead = smoothstep(0.1, 0.13, r.z);
+          const bowl = exp(nd.negate()).mul(ahead);
+          h.subAssign(bowl.mul(smoothstep(4, 45, t.x).mul(0.0085).add(0.0055)));
+          h.addAssign(
+            exp(sq(nd.sqrt().sub(1.75).div(0.7)).negate())
+              .mul(ahead)
+              .mul(0.0006),
+          );
+        },
       );
 
       // Bare-chest areola dome (and central dimple for relaxed inverted nipples) tracked per side;
@@ -464,142 +515,179 @@ export class Surface {
       const bareChest = clothed.mul(topped).oneMinus();
       const isLeft = r.x.greaterThanEqual(0);
       const nipX = isLeft.select(nipples.x, nipples.z);
-      const nipY = isLeft.select(nipples.y, nipples.w);
-      const nipDx = abs(r.x).sub(nipX);
-      const nipDy = r.y.sub(nipY);
-      const nipFront = smoothstep(0.08, 0.12, r.z).mul(smoothstep(0.55, 0.45, rest.w));
-      const nipR2 = sq(nipDx).add(sq(nipDy));
-      const effAreolaR = max(areolaRadius.mul(areolaContract), float(0.008));
-      const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
-      const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
-      const invertIndent = exp(nipR2.div(sq(float(0.0052))).negate()).mul(nippleInvert);
-      h.addAssign(areolaLift.sub(invertIndent).mul(nipFront).mul(bareChest));
-
-      // Shape-calibrated female inframammary crease along the lower breast-ribcage junction.
-      const underBreast = smoothstep(0.001, 0.012, t.z)
-        .mul(smoothstep(0.024, 0.007, t.z))
-        .mul(smoothstep(nipY.sub(0.024), nipY.sub(0.068), r.y))
-        .mul(smoothstep(0.05, 0.1, r.z))
-        .mul(smoothstep(0.55, 0.45, rest.w));
-      h.subAssign(underBreast.mul(bust).mul(breastFold).mul(bare).mul(0.0014));
-
-      // Bare gluteal & pelvic sculpting (intergluteal cleft, infragluteal fold, sacral dimples, vulva).
-      const trunk = smoothstep(0.55, 0.45, rest.w);
-      const backPelvis = smoothstep(-0.015, -0.055, r.z).mul(trunk);
-      const cleftBand = smoothstep(0.735, 0.77, r.y).mul(smoothstep(0.94, 0.89, r.y));
-      const intergluteal = exp(sq(r.x.div(0.0165)).negate())
-        .mul(cleftBand)
-        .mul(backPelvis);
-      h.subAssign(intergluteal.mul(mix(0.01, 0.013, female)).mul(bare));
-      const gluteCheek = exp(
-        sq(abs(r.x).sub(0.082).div(0.056))
-          .add(sq(r.y.sub(0.835).div(0.068)))
-          .negate(),
-      )
-        .mul(smoothstep(-0.04, -0.085, r.z))
-        .mul(trunk);
-      h.addAssign(gluteCheek.mul(mix(0.0022, 0.0042, female)).mul(bare));
-      const foldY = float(0.758).add(abs(r.x).sub(0.02).max(0).mul(0.14));
-      const infragluteal = exp(sq(r.y.sub(foldY).div(0.011)).negate())
-        .mul(smoothstep(0.015, 0.045, abs(r.x)))
-        .mul(smoothstep(0.165, 0.115, abs(r.x)))
-        .mul(smoothstep(-0.03, -0.07, r.z))
-        .mul(trunk);
-      h.subAssign(infragluteal.mul(mix(0.0024, 0.0038, female)).mul(bare));
-      const dimples = exp(
-        sq(abs(r.x).sub(0.042).div(0.011))
-          .add(sq(r.y.sub(0.942).div(0.012)))
-          .negate(),
-      )
-        .mul(smoothstep(-0.04, -0.08, r.z))
-        .mul(trunk);
-      h.subAssign(dimples.mul(0.0018).mul(bare));
-
-      // Bilateral inguinal V-creases (mons/groin boundary).
-      const ingT = r.y.sub(0.768).div(0.155).clamp(0, 1);
-      const ingX = mix(float(0.024), float(0.118), ingT);
-      const inguinal = exp(sq(abs(r.x).sub(ingX).div(0.009)).negate())
-        .mul(smoothstep(0.76, 0.785, r.y))
-        .mul(smoothstep(0.93, 0.88, r.y))
-        .mul(smoothstep(0.055, 0.095, r.z))
-        .mul(trunk);
-      h.subAssign(inguinal.mul(mix(0.0018, 0.0024, female)).mul(bare));
-
-      // Subtle discreet recessed perianal hollow tucked deep in lower intergluteal cleft (both sexes, bare only).
-      const perianal = exp(
-        sq(r.x.div(0.0085))
-          .add(sq(r.y.sub(0.784).div(0.01)))
-          .add(sq(r.z.add(0.044).div(0.014)))
-          .negate(),
-      )
-        .mul(trunk)
-        .mul(bare);
-      h.subAssign(perianal.mul(0.0022));
-
-      // Seamless female bare pelvic anatomy sculpted directly into the body mesh across all 8 vulva
-      // shapes: mons pubis cushion, paired outer labia majora cushions with shape-driven spread and
-      // upper horseshoe parting, and recessed vertical pudendal cleft (matched 1:1 with groom.ts
-      // `femaleLift` so pubic hair roots never float or sink across builds or physiological states).
-      const majFull = vulvaOuter.x;
-      const majSpread = vulvaOuter.y;
-      const monsFull = vulvaOuter.z;
-      const cleftLen = vulvaOuter.w;
-      const spread01 = majSpread.sub(0.55).div(0.9).clamp(0, 1);
-      const zLo = float(0.012).sub(cleftLen.sub(1).mul(0.008));
-      const zHi = float(0.118).add(cleftLen.sub(1).mul(0.012));
-      const mons = exp(
-        sq(r.x.div(0.048))
-          .add(sq(r.y.sub(0.828).div(0.035)))
-          .negate(),
-      )
-        .mul(smoothstep(0.085, 0.118, r.z))
-        .mul(trunk);
-      const vulvaZone = smoothstep(zLo, zLo.add(0.018), r.z)
-        .mul(smoothstep(zHi, zHi.sub(0.019), r.z))
-        .mul(smoothstep(0.814, 0.79, r.y))
-        .mul(trunk);
-      const upperPart = smoothstep(0.062, 0.108, r.z).mul(max(float(0), majSpread.sub(0.98)));
-      const majCenterX = float(0.0112).add(spread01.mul(0.0084)).add(upperPart.mul(0.0042));
-      const majWidth = float(0.0108).add(majFull.sub(0.75).clamp(0, 0.8).mul(0.0038));
-      const labiaMajora = exp(sq(abs(r.x).sub(majCenterX).div(majWidth)).negate()).mul(vulvaZone);
-      const cleftWidth = float(0.0038).add(spread01.mul(0.0054)).add(upperPart.mul(0.0028));
-      const pudendalCleft = exp(sq(r.x.div(cleftWidth)).negate()).mul(vulvaZone);
-      const cleftDepth = float(0.0064).add(spread01.mul(0.0048));
-      h.addAssign(
-        mons
-          .mul(0.0046)
-          .mul(monsFull)
-          .add(labiaMajora.mul(0.0056).mul(majFull))
-          .sub(pudendalCleft.mul(cleftDepth))
-          .mul(femalePelvis)
-          .mul(bare),
+      const nipY = isLeft.select(nipples.y, nipples.w).toVar();
+      If(
+        bareChest
+          .greaterThan(0)
+          .and(r.z.greaterThan(0.08))
+          .and(trunk.greaterThan(0))
+          .and(abs(abs(r.x).sub(nipX)).lessThan(0.14))
+          .and(abs(r.y.sub(nipY)).lessThan(0.14)),
+        () => {
+          const nipDx = abs(r.x).sub(nipX);
+          const nipDy = r.y.sub(nipY);
+          const nipFront = smoothstep(0.08, 0.12, r.z).mul(trunk);
+          const nipR2 = sq(nipDx).add(sq(nipDy));
+          const effAreolaR = max(areolaRadius.mul(areolaContract), float(0.008));
+          const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
+          const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
+          const invertIndent = exp(nipR2.div(sq(float(0.0052))).negate()).mul(nippleInvert);
+          h.addAssign(areolaLift.sub(invertIndent).mul(nipFront).mul(bareChest));
+        },
       );
 
-      // Bare feet: subtle dorsal extensor tendons on the midfoot.
-      const uFoot = abs(r.x).sub(0.148).div(0.092).clamp(0, 1);
-      const isFoot = smoothstep(0.072, 0.055, r.y).mul(smoothstep(0.095, 0.125, abs(r.x)));
-      const tendons = sin(uFoot.mul(Math.PI * 10))
-        .mul(0.5)
-        .add(0.5)
-        .mul(smoothstep(0.022, 0.038, r.y))
-        .mul(smoothstep(0.0, 0.02, r.z))
-        .mul(smoothstep(0.086, 0.066, r.z))
-        .mul(isFoot);
-      h.addAssign(tendons.mul(0.00075).mul(bare));
+      // Bare-only anatomical sculpting (uniform-coherent skip when clothed = 1).
+      If(bare.greaterThan(0), () => {
+        // Shape-calibrated female inframammary crease along the lower breast-ribcage junction.
+        If(
+          bust
+            .greaterThan(0)
+            .and(trunk.greaterThan(0))
+            .and(r.z.greaterThan(0.05))
+            .and(t.z.greaterThan(0.001)),
+          () => {
+            const underBreast = smoothstep(0.001, 0.012, t.z)
+              .mul(smoothstep(0.024, 0.007, t.z))
+              .mul(smoothstep(nipY.sub(0.024), nipY.sub(0.068), r.y))
+              .mul(smoothstep(0.05, 0.1, r.z))
+              .mul(trunk);
+            h.subAssign(underBreast.mul(bust).mul(breastFold).mul(bare).mul(0.0014));
+          },
+        );
 
-      // Cloth bridges fine relief, and its elastic sinks into soft tissue (only when clothed).
-      const worn = garment(rest, topped);
-      const cover = worn.cover.mul(clothed);
-      h.assign(mix(h, h.mul(0.3), cover));
-      h.addAssign(cover.mul(0.0011));
-      h.addAssign(worn.ribbed.mul(0.00032).add(worn.seam.mul(0.00028)).mul(clothed));
-      h.subAssign(worn.band.mul(clothed).mul(smoothstep(6, 40, t.x).mul(0.0036).add(0.0005)));
-      const tip = four(weave.finger).element(instanceIndex);
-      h.addAssign(smoothstep(1.08, 0.95, max(abs(tip.x), abs(tip.y))).mul(0.00025));
+        // Bare gluteal, pelvic, inguinal, and perianal sculpting (trunk pelvic band only).
+        If(trunk.greaterThan(0).and(r.y.greaterThan(0.66)).and(r.y.lessThan(1.02)), () => {
+          If(r.z.lessThan(-0.015), () => {
+            const backPelvis = smoothstep(-0.015, -0.055, r.z).mul(trunk);
+            const cleftBand = smoothstep(0.735, 0.77, r.y).mul(smoothstep(0.94, 0.89, r.y));
+            const intergluteal = exp(sq(r.x.div(0.0165)).negate())
+              .mul(cleftBand)
+              .mul(backPelvis);
+            h.subAssign(intergluteal.mul(mix(0.01, 0.013, female)).mul(bare));
+            const gluteCheek = exp(
+              sq(abs(r.x).sub(0.082).div(0.056))
+                .add(sq(r.y.sub(0.835).div(0.068)))
+                .negate(),
+            )
+              .mul(smoothstep(-0.04, -0.085, r.z))
+              .mul(trunk);
+            h.addAssign(gluteCheek.mul(mix(0.0022, 0.0042, female)).mul(bare));
+            const foldY = float(0.758).add(abs(r.x).sub(0.02).max(0).mul(0.14));
+            const infragluteal = exp(sq(r.y.sub(foldY).div(0.011)).negate())
+              .mul(smoothstep(0.015, 0.045, abs(r.x)))
+              .mul(smoothstep(0.165, 0.115, abs(r.x)))
+              .mul(smoothstep(-0.03, -0.07, r.z))
+              .mul(trunk);
+            h.subAssign(infragluteal.mul(mix(0.0024, 0.0038, female)).mul(bare));
+            const dimples = exp(
+              sq(abs(r.x).sub(0.042).div(0.011))
+                .add(sq(r.y.sub(0.942).div(0.012)))
+                .negate(),
+            )
+              .mul(smoothstep(-0.04, -0.08, r.z))
+              .mul(trunk);
+            h.subAssign(dimples.mul(0.0018).mul(bare));
+            const perianal = exp(
+              sq(r.x.div(0.0085))
+                .add(sq(r.y.sub(0.784).div(0.01)))
+                .add(sq(r.z.add(0.044).div(0.014)))
+                .negate(),
+            )
+              .mul(trunk)
+              .mul(bare);
+            h.subAssign(perianal.mul(0.0022));
+          });
 
-      four(this.position)
-        .element(instanceIndex)
-        .assign(vec4(p.xyz.add(normal.mul(h)), mottled(personal(r, relief))));
+          // Bilateral inguinal V-creases (mons/groin boundary).
+          If(r.z.greaterThan(0.055), () => {
+            const ingT = r.y.sub(0.768).div(0.155).clamp(0, 1);
+            const ingX = mix(float(0.024), float(0.118), ingT);
+            const inguinal = exp(sq(abs(r.x).sub(ingX).div(0.009)).negate())
+              .mul(smoothstep(0.76, 0.785, r.y))
+              .mul(smoothstep(0.93, 0.88, r.y))
+              .mul(smoothstep(0.055, 0.095, r.z))
+              .mul(trunk);
+            h.subAssign(inguinal.mul(mix(0.0018, 0.0024, female)).mul(bare));
+          });
+
+          // Seamless female bare pelvic anatomy sculpted directly into the body mesh across all 8 vulva
+          // shapes (matched 1:1 with groom.ts `femaleLift`).
+          If(
+            femalePelvis.greaterThan(0).and(r.y.lessThan(0.92)).and(r.z.greaterThan(0.002)),
+            () => {
+              const majFull = vulvaOuter.x;
+              const majSpread = vulvaOuter.y;
+              const monsFull = vulvaOuter.z;
+              const cleftLen = vulvaOuter.w;
+              const spread01 = majSpread.sub(0.55).div(0.9).clamp(0, 1);
+              const zLo = float(0.012).sub(cleftLen.sub(1).mul(0.008));
+              const zHi = float(0.118).add(cleftLen.sub(1).mul(0.012));
+              const mons = exp(
+                sq(r.x.div(0.048))
+                  .add(sq(r.y.sub(0.828).div(0.035)))
+                  .negate(),
+              )
+                .mul(smoothstep(0.085, 0.118, r.z))
+                .mul(trunk);
+              const vulvaZone = smoothstep(zLo, zLo.add(0.018), r.z)
+                .mul(smoothstep(zHi, zHi.sub(0.019), r.z))
+                .mul(smoothstep(0.814, 0.79, r.y))
+                .mul(trunk);
+              const upperPart = smoothstep(0.062, 0.108, r.z).mul(
+                max(float(0), majSpread.sub(0.98)),
+              );
+              const majCenterX = float(0.0112).add(spread01.mul(0.0084)).add(upperPart.mul(0.0042));
+              const majWidth = float(0.0108).add(majFull.sub(0.75).clamp(0, 0.8).mul(0.0038));
+              const labiaMajora = exp(sq(abs(r.x).sub(majCenterX).div(majWidth)).negate()).mul(
+                vulvaZone,
+              );
+              const cleftWidth = float(0.0038).add(spread01.mul(0.0054)).add(upperPart.mul(0.0028));
+              const pudendalCleft = exp(sq(r.x.div(cleftWidth)).negate()).mul(vulvaZone);
+              const cleftDepth = float(0.0064).add(spread01.mul(0.0048));
+              h.addAssign(
+                mons
+                  .mul(0.0046)
+                  .mul(monsFull)
+                  .add(labiaMajora.mul(0.0056).mul(majFull))
+                  .sub(pudendalCleft.mul(cleftDepth))
+                  .mul(femalePelvis)
+                  .mul(bare),
+              );
+            },
+          );
+        });
+
+        // Bare feet: subtle dorsal extensor tendons on the midfoot.
+        If(r.y.lessThan(0.072).and(abs(r.x).greaterThan(0.095)), () => {
+          const uFoot = abs(r.x).sub(0.148).div(0.092).clamp(0, 1);
+          const isFoot = smoothstep(0.072, 0.055, r.y).mul(smoothstep(0.095, 0.125, abs(r.x)));
+          const tendons = sin(uFoot.mul(Math.PI * 10))
+            .mul(0.5)
+            .add(0.5)
+            .mul(smoothstep(0.022, 0.038, r.y))
+            .mul(smoothstep(0.0, 0.02, r.z))
+            .mul(smoothstep(0.086, 0.066, r.z))
+            .mul(isFoot);
+          h.addAssign(tendons.mul(0.00075).mul(bare));
+        });
+      });
+
+      // Cloth bridges fine relief, and its elastic sinks into soft tissue (uniform-coherent skip when bare).
+      If(clothed.greaterThan(0), () => {
+        const worn = garment(rest, topped);
+        const cover = worn.cover.mul(clothed);
+        h.assign(mix(h, h.mul(0.3), cover));
+        h.addAssign(cover.mul(0.0011));
+        h.addAssign(worn.ribbed.mul(0.00032).add(worn.seam.mul(0.00028)).mul(clothed));
+        h.subAssign(worn.band.mul(clothed).mul(smoothstep(6, 40, t.x).mul(0.0036).add(0.0005)));
+      });
+      If(rest.w.greaterThan(0.5), () => {
+        const tip = four(weave.finger).element(instanceIndex);
+        h.addAssign(smoothstep(1.08, 0.95, max(abs(tip.x), abs(tip.y))).mul(0.00025));
+      });
+
+      const keepMottle = posBuf.element(instanceIndex).w;
+      posBuf.element(instanceIndex).assign(vec4(p.xyz.add(normal.mul(h)), keepMottle));
       return undefined;
     })().compute(weave.count);
   }

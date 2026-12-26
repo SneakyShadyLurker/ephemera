@@ -121,6 +121,8 @@ export class Studio {
   private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
+  private readonly frustum = new THREE.Frustum();
+  private readonly viewProj = new THREE.Matrix4();
   private readonly darkroom: Darkroom;
   private readonly sampler = new SkySampler();
   private readonly boxes: readonly Softbox[];
@@ -134,6 +136,8 @@ export class Studio {
   private readonly guests = new Set<Figure>();
   /** What the driver is compiling; no frame is drawn before it is done. */
   private readonly compiling = new Set<Promise<void>>();
+  /** True when a scheduled frame was skipped while `compiling` was non-empty. */
+  private blocked = false;
   /** What each figure was built from, as text: the same words need no second body. */
   private readonly built = new Map<string, string>();
   private shown: readonly string[] = [];
@@ -355,7 +359,12 @@ export class Studio {
         this.cache?.set(words, build);
       }
       figure = await wanted(described, alive);
-      figure.embody(build);
+      const livePasses = figure.embody(build);
+      if (livePasses.length > 0) {
+        const compiled = this.trackCompile(this.renderer.compileComputeAsync(livePasses));
+        await wanted(compiled, alive);
+      }
+      figure.syncAttached(this.renderer);
     } catch (error) {
       if (figure !== null) this.dismiss(figure);
       throw error;
@@ -385,6 +394,21 @@ export class Studio {
     return Promise.all(this.compiling);
   }
 
+  /** Registers an async GPU compilation and re-wakes rendering if a frame was deferred by it. */
+  private trackCompile(work: Promise<void>): Promise<void> {
+    const compiled = work
+      .catch(() => undefined)
+      .finally(() => {
+        this.compiling.delete(compiled);
+        if (this.compiling.size === 0 && this.blocked) {
+          this.blocked = false;
+          this.wake();
+        }
+      });
+    this.compiling.add(compiled);
+    return compiled;
+  }
+
   /**
    * Compiles all that stands in the room, and the `passes` it is computed by,
    * then draws it once. Beside the calculation of a body this costs no time.
@@ -394,11 +418,7 @@ export class Studio {
     const { width, height } = this.darkroom;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    const compiled = this.darkroom
-      .prepare(this.scene, this.camera, passes)
-      .catch(() => undefined)
-      .finally(() => this.compiling.delete(compiled));
-    this.compiling.add(compiled);
+    const compiled = this.trackCompile(this.darkroom.prepare(this.scene, this.camera, passes));
     await compiled;
     this.stale = true;
     this.wake();
@@ -643,8 +663,12 @@ export class Studio {
 
   private tick(time: number): void {
     this.frame = 0;
-    // `prepare` asks for a frame again once all is compiled.
-    if (this.compiling.size > 0) return;
+    // `trackCompile` asks for a frame again once all pending compilations settle.
+    if (this.compiling.size > 0) {
+      this.blocked = true;
+      return;
+    }
+    this.blocked = false;
     if (this.life.signal.aborted || document.hidden || this.canvas.clientWidth === 0) return;
     const seconds = Math.min(0.1, Math.max(0, time - this.last) / 1000);
     this.last = time;
@@ -676,14 +700,18 @@ export class Studio {
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     this.pixel.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height;
+    this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProj, camera.coordinateSystem);
     this.darkroom.expose(
       this.scene,
       camera,
       moving && !fresh ? 0.55 : 1 / Math.max(1, i),
       i === 0 || i >= ENOUGH,
       this.shown.flatMap((id) => {
-        const { sieves, group } = this.figures.get(id)!;
-        return sieves.map((sieve) => [sieve, group.matrixWorld] as const);
+        const figure = this.figures.get(id)!;
+        return figure
+          .sievesFor(this.frustum)
+          .map((sieve) => [sieve, figure.group.matrixWorld] as const);
       }),
     );
     this.samples = i + 1;

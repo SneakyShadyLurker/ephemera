@@ -161,6 +161,28 @@ interface Root {
   n: Vec;
 }
 
+/** Packed skin positions and area normals shared across scalp, beard and pubic planting. */
+export interface SkinSurfaceData {
+  readonly P: Float32Array;
+  readonly N: Float32Array;
+}
+
+/** Computes packed 3-component skin coordinates and area-weighted vertex normals once per body. */
+export function skinSurfaceData(model: BodyModel, skin: Float32Array): SkinSurfaceData {
+  const { skinCount, skinQuads } = model;
+  const P = new Float32Array(3 * skinCount);
+  for (let v = 0; v < skinCount; v++) {
+    const s4 = 4 * v;
+    const p3 = 3 * v;
+    P[p3] = skin[s4]!;
+    P[p3 + 1] = skin[s4 + 1]!;
+    P[p3 + 2] = skin[s4 + 2]!;
+  }
+  return { P, N: areaNormals(P, skinQuads, skinCount) };
+}
+
+export type SkinSurfaceSource = SkinSurfaceData | (() => SkinSurfaceData);
+
 /** Plants roots over the skin, `chance` of a template point at a time. */
 function* plant(
   model: BodyModel,
@@ -169,16 +191,13 @@ function* plant(
   chance: (t: Vec) => number,
   next: () => number,
   minY = 1.45,
+  maxY = Infinity,
+  surface?: SkinSurfaceSource,
 ): Work<Root[]> {
-  const { template: T, skinQuads: Q, skinCount } = model;
+  const { template: T, skinQuads: Q } = model;
   const hidden = inRegion(model, "ears", "mouth_sock", "eye_sockets");
-  const P = new Float32Array(3 * skinCount);
-  for (let v = 0; v < skinCount; v++) {
-    P[3 * v] = skin[4 * v]!;
-    P[3 * v + 1] = skin[4 * v + 1]!;
-    P[3 * v + 2] = skin[4 * v + 2]!;
-  }
-  const N = areaNormals(P, Q, skinCount);
+  const resolved = typeof surface === "function" ? surface() : surface;
+  const { P, N } = resolved ?? skinSurfaceData(model, skin);
   const patches: number[] = [];
   const sums: number[] = [];
   let total = 0;
@@ -193,7 +212,7 @@ function* plant(
     for (let c = 0; c < 4; c++) {
       const v = Q[q + c]!;
       const ty = T[3 * v + 1]!;
-      if (ty <= minY) continue;
+      if (ty <= minY || ty >= maxY) continue;
       probe[0] = T[3 * v]!;
       probe[1] = ty;
       probe[2] = T[3 * v + 2]!;
@@ -1540,6 +1559,7 @@ export function* prepareHair(
   skin: Float32Array,
   hair: FigureHair,
   seed: number,
+  surface?: SkinSurfaceSource,
 ): Work<GroomedHair | null> {
   if (hair.length <= 0) return null;
   const next = random(seed ^ 0x9e3779b9);
@@ -1552,6 +1572,9 @@ export function* prepareHair(
     cutOf(hair).count,
     (t) => smooth(-0.0015, 0.007, insideHair(...t)),
     next,
+    1.45,
+    Infinity,
+    surface,
   );
   const groomer = new Groomer(head, collider, hair, next);
   return yield* hair.tie === "loose" ? groomer.loosePlan(roots) : groomer.tied(roots);
@@ -1593,6 +1616,7 @@ export function* growBeard(
   skin: Float32Array,
   beard: FigureBeard,
   seed: number,
+  surface?: SkinSurfaceSource,
 ): Work<Strands | null> {
   const cut = BEARD_AREAS[beard];
   if (cut === undefined) return null;
@@ -1611,27 +1635,50 @@ export function* growBeard(
       return cut.area(x, y) * smooth(cheek + 0.006, cheek - 0.012, y) * smooth(jaw, jaw + 0.02, y);
     },
     next,
+    1.44,
+    1.58,
+    surface,
   );
   const points = 8;
+  const invPts = 1 / (points - 1);
+  const swirlFreq = 6 + 20 * cut.length * 10;
   const out = empty(roots.length, points, 1.15);
-  for (const [i, { p, n, t }] of roots.entries()) {
+  const outAt = out.at;
+  const outOwn = out.own;
+  for (let i = 0; i < roots.length; i++) {
     if (i % 500 === 0) yield;
+    const { p, n, t } = roots[i]!;
     const length = cut.length * (0.65 + 0.45 * next()) * (t[1] > 1.543 ? 0.55 : 1);
     const own = next();
-    let at: Vec = [...p];
+    const step = length * invPts;
+    const sideBias = 0.25 * Math.sign(t[0]) * (t[1] > 1.543 ? 1 : 0);
+    const baseAt = 4 * i * points;
+    let ax = p[0];
+    let ay = p[1];
+    let az = p[2];
+    const nx = n[0] * 0.5;
+    const ny = n[1] * 0.6 - 0.75;
+    const nz = n[2] * 0.5;
     for (let s = 0; s < points; s++) {
-      out.at.set([...at, s / (points - 1)], 4 * (i * points + s));
-      const f = s / (points - 1);
-      const swirl = 0.35 * Math.sin(own * 40 + f * (6 + 20 * cut.length * 10));
-      const d = unit([
-        n[0] * 0.5 + swirl * 0.4 + 0.25 * Math.sign(t[0]) * (t[1] > 1.543 ? 1 : 0),
-        n[1] * 0.6 - 0.75 - 0.4 * f,
-        n[2] * 0.5 + 0.3 * Math.cos(own * 60 + 5 * f) * 0.4,
-      ]);
-      const step = length / (points - 1);
-      at = [at[0] + step * d[0], at[1] + step * d[1], at[2] + step * d[2]];
+      const f = s * invPts;
+      const o = baseAt + 4 * s;
+      outAt[o] = ax;
+      outAt[o + 1] = ay;
+      outAt[o + 2] = az;
+      outAt[o + 3] = f;
+      const swirl = 0.35 * Math.sin(own * 40 + f * swirlFreq);
+      const dx = nx + swirl * 0.4 + sideBias;
+      const dy = ny - 0.4 * f;
+      const dz = nz + 0.3 * Math.cos(own * 60 + 5 * f) * 0.4;
+      const invL = step / (long(dx, dy, dz) || 1);
+      ax += dx * invL;
+      ay += dy * invL;
+      az += dz * invL;
     }
-    out.own.set([own, 0.6 + 0.4 * own, next()], 4 * i);
+    const o4 = 4 * i;
+    outOwn[o4] = own;
+    outOwn[o4 + 1] = 0.6 + 0.4 * own;
+    outOwn[o4 + 2] = next();
   }
   return out;
 }
@@ -1652,6 +1699,7 @@ export function* growPubic(
   anatomy: "male" | "female",
   vulvaOuter: VulvaOuterRelief,
   seed: number,
+  surface?: SkinSurfaceSource,
 ): Work<Strands | null> {
   if (pubic === "none") return null;
   const trimmed = pubic === "trimmed";
@@ -1687,68 +1735,102 @@ export function* growPubic(
           smooth(0.11, 0.135, z)
         : 0;
     // Keep roots cleanly off the penile root emergence socket (male) and hairless inner pudendal cleft (female).
+    const dy0 = y - 0.802;
     const clear = isMale
-      ? smooth(0.021, 0.032, Math.hypot(x, y - 0.802))
+      ? smooth(0.021, 0.032, Math.sqrt(x * x + dy0 * dy0))
       : 1 - (1 - smooth(cleftClearInner, cleftClearOuter, x)) * smooth(0.812, 0.798, y);
     return clamp((tri + trail) * clear, 0, 1);
   };
-  const roots = yield* plant(model, skin, count, pubicDensityAt, next, 0.72);
+  const roots = yield* plant(model, skin, count, pubicDensityAt, next, 0.72, 0.96, surface);
   if (roots.length === 0) return null;
   const points = trimmed ? 5 : 7;
+  const invPts = 1 / (points - 1);
   const baseLen = trimmed ? 0.0088 : 0.019;
   const out = empty(roots.length, points, 1.18);
+  const outAt = out.at;
+  const outOwn = out.own;
   const femalePelvis = isMale ? 0 : 1;
   const zLo = 0.012 - (vulvaOuter.cleftLength - 1) * 0.008;
   const zHi = 0.118 + (vulvaOuter.cleftLength - 1) * 0.012;
   const majWidth = 0.0108 + clamp(vulvaOuter.majoraFullness - 0.75, 0, 0.8) * 0.0038;
   const cleftDepth = 0.0064 + spread01 * 0.0048;
-  for (const [i, { p, n, t }] of roots.entries()) {
+  const curlRate = trimmed ? 3.2 : 7.5;
+  const liftBase = trimmed ? 0.46 : 0.32;
+  const sweepBase = trimmed ? 0.45 : 0.78;
+  for (let i = 0; i < roots.length; i++) {
     if (i % 400 === 0) yield;
+    const { p, n, t } = roots[i]!;
     const own = next();
     const curlPhase = 2 * Math.PI * next();
     const edgeFade = 0.42 + 0.58 * pubicDensityAt(t);
     const len = baseLen * edgeFade * (0.65 + 0.52 * next());
     // Tangent frame on the pelvic skin so tightly curled strands hug the mons without poking through it.
-    const up0: Vec = [0, 1, 0];
-    const proj = dot(up0, n);
-    const down: Vec = unit([-up0[0] + proj * n[0], -up0[1] + proj * n[1], -up0[2] + proj * n[2]]);
-    const across: Vec = unit(cross(down, n));
-    const step = len / (points - 1);
+    const nx = n[0];
+    const ny = n[1];
+    const nz = n[2];
+    const downRawX = ny * nx;
+    const downRawY = -1 + ny * ny;
+    const downRawZ = ny * nz;
+    const invDown = 1 / (long(downRawX, downRawY, downRawZ) || 1);
+    const downX = downRawX * invDown;
+    const downY = downRawY * invDown;
+    const downZ = downRawZ * invDown;
+    const acRawX = downY * nz - downZ * ny;
+    const acRawY = downZ * nx - downX * nz;
+    const acRawZ = downX * ny - downY * nx;
+    const invAc = 1 / (long(acRawX, acRawY, acRawZ) || 1);
+    const acX = acRawX * invAc;
+    const acY = acRawY * invAc;
+    const acZ = acRawZ * invAc;
+    const step = len * invPts;
     // Exact closed-form match to the sculpted female mons/majora/cleft relief in surface.ts.
-    const vulvaZone =
-      smooth(zLo, zLo + 0.018, t[2]) * smooth(zHi, zHi - 0.019, t[2]) * smooth(0.814, 0.79, t[1]);
-    const upperPart = smooth(0.062, 0.108, t[2]) * Math.max(0, vulvaOuter.majoraSpread - 0.98);
-    const majCenterX = 0.0112 + spread01 * 0.0084 + upperPart * 0.0042;
-    const cleftWidth = 0.0038 + spread01 * 0.0054 + upperPart * 0.0028;
-    const femaleLift =
-      femalePelvis *
-      (0.0046 *
-        vulvaOuter.monsFullness *
-        Math.exp(-((t[0] / 0.048) ** 2 + ((t[1] - 0.828) / 0.035) ** 2)) *
-        smooth(0.085, 0.118, t[2]) +
+    let femaleLift = 0;
+    if (femalePelvis !== 0) {
+      const vulvaZone =
+        smooth(zLo, zLo + 0.018, t[2]) * smooth(zHi, zHi - 0.019, t[2]) * smooth(0.814, 0.79, t[1]);
+      const upperPart = smooth(0.062, 0.108, t[2]) * Math.max(0, vulvaOuter.majoraSpread - 0.98);
+      const majCenterX = 0.0112 + spread01 * 0.0084 + upperPart * 0.0042;
+      const cleftWidth = 0.0038 + spread01 * 0.0054 + upperPart * 0.0028;
+      femaleLift =
+        0.0046 *
+          vulvaOuter.monsFullness *
+          Math.exp(-((t[0] / 0.048) ** 2 + ((t[1] - 0.828) / 0.035) ** 2)) *
+          smooth(0.085, 0.118, t[2]) +
         0.0056 *
           vulvaOuter.majoraFullness *
           Math.exp(-(((Math.abs(t[0]) - majCenterX) / majWidth) ** 2)) *
           vulvaZone -
-        cleftDepth * Math.exp(-((t[0] / cleftWidth) ** 2)) * vulvaZone);
-    const lift0 = 0.0004 + femaleLift;
-    let at: Vec = [p[0] + lift0 * n[0], p[1] + lift0 * n[1], p[2] + lift0 * n[2]];
-    const inward = -Math.sign(t[0] || 1) * 0.25;
-    for (let s = 0; s < points; s++) {
-      out.at.set([...at, s / (points - 1)], 4 * (i * points + s));
-      const f = s / (points - 1);
-      const angle = curlPhase + f * (trimmed ? 3.2 : 7.5);
-      const lift = (trimmed ? 0.46 : 0.32) * (1 - 0.74 * f) + 0.12 * Math.sin(angle);
-      const sweep = (trimmed ? 0.45 : 0.78) * Math.cos(angle) + inward * (1 - f);
-      const fall = 0.65 + 0.45 * Math.sin(angle * 0.75 + own * 5);
-      const d = unit([
-        lift * n[0] + fall * down[0] + sweep * across[0],
-        lift * n[1] + fall * down[1] + sweep * across[1],
-        lift * n[2] + fall * down[2] + sweep * across[2],
-      ]);
-      at = [at[0] + step * d[0], at[1] + step * d[1], at[2] + step * d[2]];
+        cleftDepth * Math.exp(-((t[0] / cleftWidth) ** 2)) * vulvaZone;
     }
-    out.own.set([own, 0.48 + 0.52 * own, next()], 4 * i);
+    const lift0 = 0.0004 + femaleLift;
+    let ax = p[0] + lift0 * nx;
+    let ay = p[1] + lift0 * ny;
+    let az = p[2] + lift0 * nz;
+    const inward = -Math.sign(t[0] || 1) * 0.25;
+    const baseAt = 4 * i * points;
+    for (let s = 0; s < points; s++) {
+      const f = s * invPts;
+      const o = baseAt + 4 * s;
+      outAt[o] = ax;
+      outAt[o + 1] = ay;
+      outAt[o + 2] = az;
+      outAt[o + 3] = f;
+      const angle = curlPhase + f * curlRate;
+      const lift = liftBase * (1 - 0.74 * f) + 0.12 * Math.sin(angle);
+      const sweep = sweepBase * Math.cos(angle) + inward * (1 - f);
+      const fall = 0.65 + 0.45 * Math.sin(angle * 0.75 + own * 5);
+      const dx = lift * nx + fall * downX + sweep * acX;
+      const dy = lift * ny + fall * downY + sweep * acY;
+      const dz = lift * nz + fall * downZ + sweep * acZ;
+      const invL = step / (long(dx, dy, dz) || 1);
+      ax += dx * invL;
+      ay += dy * invL;
+      az += dz * invL;
+    }
+    const o4 = 4 * i;
+    outOwn[o4] = own;
+    outOwn[o4 + 1] = 0.48 + 0.52 * own;
+    outOwn[o4 + 2] = next();
   }
   return out;
 }

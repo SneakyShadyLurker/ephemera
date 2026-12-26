@@ -185,37 +185,106 @@ export function areaNormals(P: Float32Array, quads: Uint32Array, count: number):
     const nx = uy * vz - uz * vy;
     const ny = uz * vx - ux * vz;
     const nz = ux * vy - uy * vx;
-    for (const i of [a, b, c, d]) {
-      out[i]! += nx;
-      out[i + 1]! += ny;
-      out[i + 2]! += nz;
-    }
+    out[a]! += nx;
+    out[a + 1]! += ny;
+    out[a + 2]! += nz;
+    out[b]! += nx;
+    out[b + 1]! += ny;
+    out[b + 2]! += nz;
+    out[c]! += nx;
+    out[c + 1]! += ny;
+    out[c + 2]! += nz;
+    out[d]! += nx;
+    out[d + 1]! += ny;
+    out[d + 2]! += nz;
   }
   for (let i = 0; i < 3 * count; i += 3) {
     const l = long(out[i]!, out[i + 1]!, out[i + 2]!) || 1;
-    out[i]! /= l;
-    out[i + 1]! /= l;
-    out[i + 2]! /= l;
+    const inv = 1 / l;
+    out[i]! *= inv;
+    out[i + 1]! *= inv;
+    out[i + 2]! *= inv;
   }
   return out;
 }
 
-/** Skin area that belongs to each vertex, in square metres. */
-export function areas(P: Float32Array, quads: Uint32Array, count: number): Float32Array {
-  const out = new Float32Array(count);
+/** Vertex area-weighted unit normals and vertex areas in a single pass over quads. */
+export function areaAndNormals(
+  P: Float32Array,
+  quads: Uint32Array,
+  count: number,
+): { normals: Float32Array; areas: Float32Array } {
+  const normals = new Float32Array(3 * count);
+  const outAreas = new Float32Array(count);
   for (let q = 0; q < quads.length; q += 4) {
-    const a = 3 * quads[q]!;
-    const b = 3 * quads[q + 1]!;
-    const c = 3 * quads[q + 2]!;
-    const d = 3 * quads[q + 3]!;
+    const qa = quads[q]!;
+    const qb = quads[q + 1]!;
+    const qc = quads[q + 2]!;
+    const qd = quads[q + 3]!;
+    const a = 3 * qa;
+    const b = 3 * qb;
+    const c = 3 * qc;
+    const d = 3 * qd;
     const ux = P[c]! - P[a]!;
     const uy = P[c + 1]! - P[a + 1]!;
     const uz = P[c + 2]! - P[a + 2]!;
     const vx = P[d]! - P[b]!;
     const vy = P[d + 1]! - P[b + 1]!;
     const vz = P[d + 2]! - P[b + 2]!;
-    const share = long(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 8;
-    for (let i = 0; i < 4; i++) out[quads[q + i]!]! += share;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const share = long(nx, ny, nz) * 0.125;
+    outAreas[qa]! += share;
+    outAreas[qb]! += share;
+    outAreas[qc]! += share;
+    outAreas[qd]! += share;
+    normals[a]! += nx;
+    normals[a + 1]! += ny;
+    normals[a + 2]! += nz;
+    normals[b]! += nx;
+    normals[b + 1]! += ny;
+    normals[b + 2]! += nz;
+    normals[c]! += nx;
+    normals[c + 1]! += ny;
+    normals[c + 2]! += nz;
+    normals[d]! += nx;
+    normals[d + 1]! += ny;
+    normals[d + 2]! += nz;
+  }
+  for (let i = 0; i < 3 * count; i += 3) {
+    const l = long(normals[i]!, normals[i + 1]!, normals[i + 2]!) || 1;
+    const inv = 1 / l;
+    normals[i]! *= inv;
+    normals[i + 1]! *= inv;
+    normals[i + 2]! *= inv;
+  }
+  return { normals, areas: outAreas };
+}
+
+/** Skin area that belongs to each vertex, in square metres. */
+export function areas(P: Float32Array, quads: Uint32Array, count: number): Float32Array {
+  const out = new Float32Array(count);
+  for (let q = 0; q < quads.length; q += 4) {
+    const qa = quads[q]!;
+    const qb = quads[q + 1]!;
+    const qc = quads[q + 2]!;
+    const qd = quads[q + 3]!;
+    const a = 3 * qa;
+    const b = 3 * qb;
+    const c = 3 * qc;
+    const d = 3 * qd;
+    const ux = P[c]! - P[a]!;
+    const uy = P[c + 1]! - P[a + 1]!;
+    const uz = P[c + 2]! - P[a + 2]!;
+    const vx = P[d]! - P[b]!;
+    const vy = P[d + 1]! - P[b + 1]!;
+    const vz = P[d + 2]! - P[b + 2]!;
+    const share = long(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) * 0.125;
+    out[qa]! += share;
+    out[qb]! += share;
+    out[qc]! += share;
+    out[qd]! += share;
   }
   return out;
 }
@@ -237,33 +306,82 @@ export function volume(P: Float32Array, quads: Uint32Array): number {
   return Math.abs(v / 6);
 }
 
-/** Adds directions, each times its weight, to a shape: four at a time, which spares most of the reading and writing of `out`. */
+/**
+ * Adds directions, each times its weight, to `out[from..to)` in cache-tiled
+ * eight-way strips so `out` stays in L1 across all active directions.
+ */
 export function addDirections(
   out: Float32Array,
   { values, step, still }: Directions,
   weights: ArrayLike<number>,
+  from = still,
+  to = out.length,
 ): void {
-  const length = out.length;
+  const stride = out.length;
+  const start = Math.max(still, from);
+  if (start >= to) return;
   const used: number[] = [];
   for (let i = 0; i < weights.length; i++) if (Math.abs(weights[i]!) >= 1e-5) used.push(i);
-  let i = 0;
-  for (; i + 3 < used.length; i += 4) {
-    const [a, b, c, d] = [used[i]!, used[i + 1]!, used[i + 2]!, used[i + 3]!];
-    const [wa, wb, wc, wd] = [a, b, c, d].map((k) => weights[k]! * step) as [
-      number,
-      number,
-      number,
-      number,
-    ];
-    const [oa, ob, oc, od] = [a * length, b * length, c * length, d * length];
-    for (let j = still; j < length; j++) {
-      out[j]! +=
-        wa * values[oa + j]! + wb * values[ob + j]! + wc * values[oc + j]! + wd * values[od + j]!;
-    }
+  const count = used.length;
+  if (count === 0) return;
+  const scaled = new Float64Array(count);
+  const offsets = new Int32Array(count);
+  for (let i = 0; i < count; i++) {
+    const d = used[i]!;
+    scaled[i] = weights[d]! * step;
+    offsets[i] = d * stride;
   }
-  for (; i < used.length; i++) {
-    const w = weights[used[i]!]! * step;
-    const o = used[i]! * length;
-    for (let j = still; j < length; j++) out[j]! += w * values[o + j]!;
+  const BLOCK = 2048;
+  for (let j0 = start; j0 < to; j0 += BLOCK) {
+    const j1 = Math.min(to, j0 + BLOCK);
+    let i = 0;
+    for (; i + 7 < count; i += 8) {
+      const w0 = scaled[i]!;
+      const w1 = scaled[i + 1]!;
+      const w2 = scaled[i + 2]!;
+      const w3 = scaled[i + 3]!;
+      const w4 = scaled[i + 4]!;
+      const w5 = scaled[i + 5]!;
+      const w6 = scaled[i + 6]!;
+      const w7 = scaled[i + 7]!;
+      const o0 = offsets[i]!;
+      const o1 = offsets[i + 1]!;
+      const o2 = offsets[i + 2]!;
+      const o3 = offsets[i + 3]!;
+      const o4 = offsets[i + 4]!;
+      const o5 = offsets[i + 5]!;
+      const o6 = offsets[i + 6]!;
+      const o7 = offsets[i + 7]!;
+      for (let j = j0; j < j1; j++) {
+        out[j]! +=
+          w0 * values[o0 + j]! +
+          w1 * values[o1 + j]! +
+          w2 * values[o2 + j]! +
+          w3 * values[o3 + j]! +
+          w4 * values[o4 + j]! +
+          w5 * values[o5 + j]! +
+          w6 * values[o6 + j]! +
+          w7 * values[o7 + j]!;
+      }
+    }
+    for (; i + 3 < count; i += 4) {
+      const w0 = scaled[i]!;
+      const w1 = scaled[i + 1]!;
+      const w2 = scaled[i + 2]!;
+      const w3 = scaled[i + 3]!;
+      const o0 = offsets[i]!;
+      const o1 = offsets[i + 1]!;
+      const o2 = offsets[i + 2]!;
+      const o3 = offsets[i + 3]!;
+      for (let j = j0; j < j1; j++) {
+        out[j]! +=
+          w0 * values[o0 + j]! + w1 * values[o1 + j]! + w2 * values[o2 + j]! + w3 * values[o3 + j]!;
+      }
+    }
+    for (; i < count; i++) {
+      const w = scaled[i]!;
+      const o = offsets[i]!;
+      for (let j = j0; j < j1; j++) out[j]! += w * values[o + j]!;
+    }
   }
 }

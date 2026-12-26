@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { type Mottle, unmottled, unspecked } from "./mottle.ts";
+import { attachMottled, type Mottle, unattachMottled, unmottled, unspecked } from "./mottle.ts";
 import { type N, tsl } from "./nodes.ts";
 import type { Surface, Weave } from "./surface.ts";
 
@@ -19,8 +19,11 @@ const {
   dFdx,
   dFdy,
   float,
+  Fn,
+  instanceIndex,
   ivec2,
   modelViewMatrix,
+  mx_fractal_noise_float,
   nodeObject,
   normalize,
   overrideNodes,
@@ -102,7 +105,8 @@ export interface Site {
   /** On the template, with 1 for an arm in w. */
   rest: N;
   paint: N;
-  finger: N;
+  /** Lazily read finger-nail coordinates so non-hand pixels skip the 8 MB finger buffer. */
+  finger: () => N;
   /** The way the template's skin faces there. */
   flat: N;
   traits: N;
@@ -116,10 +120,11 @@ export interface Site {
 
 const mottle = (coarse: N, specks: N): Mottle => ({
   slow: coarse.x,
-  broad: coarse.y,
+  patch: coarse.y,
   vein: coarse.z,
   shallow: specks.x,
   mole: specks.y,
+  flake: specks.z,
 });
 
 type Kind = "vec4" | "uvec4";
@@ -130,6 +135,274 @@ const read = (from: THREE.StorageBufferAttribute, kind: Kind = "vec4"): N =>
 export interface Seen {
   shown: THREE.Mesh;
   counted: readonly THREE.Mesh[];
+}
+
+/** A point on an attached anatomical mesh (nipple, foot, pelvis) as its material reads it. */
+export interface AttachedSite {
+  rest: N;
+  anat: N;
+  anat2: N;
+  uv: N;
+  tangent: N;
+  normal: N;
+  /** Per-vertex (slow, patch, flake) mottling evaluated once per vertex. */
+  mottle: N;
+  /** How far on the template the next pixel lies, to the right and below. */
+  across: N;
+  down: N;
+  /** Analytic UV derivatives for UV-mapped intimate scans. */
+  uvAcross: N;
+  uvDown: N;
+}
+
+export type AttachedKind = "foot" | "pelvis" | "nipple";
+
+/** An attached anatomical mesh with optional visibility-buffer storage sync and cleanup. */
+export interface AttachedSeen extends Seen {
+  /** Copies current geometry attributes into GPU storage arrays without dispatching compute. */
+  pack(): void;
+  /** Dispatches the per-vertex mottle compute pass on the packed storage arrays. */
+  dispatch(renderer: THREE.WebGPURenderer): void;
+  /** Repacks updated geometry attributes and recomputes per-vertex mottle on GPU. */
+  sync(renderer: THREE.WebGPURenderer): void;
+  /** Compute pass to precompile asynchronously before first dispatch (null on forward fallback). */
+  pass: THREE.ComputeNode | null;
+  /** Releases GPU storage buffers and compute pass. */
+  dispose(): void;
+}
+
+/**
+ * Wraps an attached anatomical `BufferGeometry` (nipples, bare feet, or pelvis)
+ * in the visibility-buffer deferred path when `numbers !== null`, eliminating
+ * 2x2 quad overshading and depth overdraw while staying within 7 storage buffers
+ * (5 for feet, 7 for nipples/pelvis) and evaluating low-frequency mottle once
+ * per vertex. Falls back cleanly to vertex-mottled forward shading when `numbers === null`.
+ */
+export function attachedMeshes(
+  geometry: THREE.BufferGeometry,
+  kind: AttachedKind,
+  personalOf: (restXyz: N) => N,
+  numbers: N | null,
+  dress: (site: AttachedSite) => THREE.NodeMaterial,
+): AttachedSeen {
+  const needsExtra = kind !== "foot";
+  const needsUv = kind === "pelvis";
+
+  if (numbers === null) {
+    const restAttr = attribute("rest", "vec4");
+    const rest = varying(restAttr, "vAttachRest");
+    const anat = varying(attribute("anat", "vec4"), "vAttachAnat");
+    const normal = normalize(varying(attribute("normal", "vec3"), "vAttachNormal"));
+    const uv = needsUv ? varying(attribute("uv", "vec2"), "vAttachUv") : vec2(0);
+    const anat2 = needsExtra ? varying(attribute("anat2", "vec4"), "vAttachAnat2") : vec4(0);
+    const tangent = needsExtra
+      ? varying(attribute("tangent", "vec4"), "vAttachTangent")
+      : vec4(1, 0, 0, 1);
+    const rsVert = personalOf(restAttr.xyz).toVar();
+    const attachMottle = varying(
+      vec3(
+        mx_fractal_noise_float(rsVert.mul(7), 3, 2.1, 0.55),
+        mx_fractal_noise_float(rsVert.mul(31).add(3), 3, 2, 0.6),
+        mx_fractal_noise_float(rsVert.mul(145).add(11), 2, 2, 0.5),
+      ),
+      "vAttachMottle",
+    );
+    const material = dress({
+      rest,
+      anat,
+      anat2,
+      uv,
+      tangent,
+      normal,
+      mottle: attachMottle,
+      across: dFdx(rest.xyz).toVar(),
+      down: dFdy(rest.xyz).toVar(),
+      uvAcross: needsUv ? dFdx(uv).toVar() : vec2(0),
+      uvDown: needsUv ? dFdy(uv).toVar() : vec2(0),
+    });
+    const shown = new THREE.Mesh(geometry, material);
+    shown.receiveShadow = true;
+    shown.frustumCulled = false;
+    return {
+      shown,
+      counted: [],
+      pack: () => undefined,
+      dispatch: () => undefined,
+      sync: () => undefined,
+      pass: null,
+      dispose: () => undefined,
+    };
+  }
+
+  const vertCount = geometry.getAttribute("position").count;
+  const srcIndex = geometry.getIndex();
+  const idxData =
+    srcIndex !== null
+      ? Uint32Array.from(srcIndex.array)
+      : Uint32Array.from({ length: vertCount }, (_, i) => i);
+  const indicesAttr = new THREE.StorageBufferAttribute(idxData, 1);
+  const posMottleArr = new Float32Array(vertCount * 4);
+  const normUvXArr = new Float32Array(vertCount * 4);
+  const restUvYArr = new Float32Array(vertCount * 4);
+  const anatArr = new Float32Array(vertCount * 4);
+  const posMottleAttr = new THREE.StorageBufferAttribute(posMottleArr, 4);
+  const normUvXAttr = new THREE.StorageBufferAttribute(normUvXArr, 4);
+  const restUvYAttr = new THREE.StorageBufferAttribute(restUvYArr, 4);
+  const anatAttr = new THREE.StorageBufferAttribute(anatArr, 4);
+
+  const anat2Arr = needsExtra ? new Float32Array(vertCount * 4) : null;
+  const tangentArr = needsExtra ? new Float32Array(vertCount * 4) : null;
+  const anat2Attr = anat2Arr !== null ? new THREE.StorageBufferAttribute(anat2Arr, 4) : null;
+  const tangentAttr = tangentArr !== null ? new THREE.StorageBufferAttribute(tangentArr, 4) : null;
+
+  const held: THREE.StorageBufferAttribute[] = [
+    indicesAttr,
+    posMottleAttr,
+    normUvXAttr,
+    restUvYAttr,
+    anatAttr,
+  ];
+  if (anat2Attr !== null) held.push(anat2Attr);
+  if (tangentAttr !== null) held.push(tangentAttr);
+
+  const pack = (): void => {
+    const posSrc = geometry.getAttribute("position").array;
+    const normSrc = geometry.getAttribute("normal").array;
+    const restSrc = geometry.getAttribute("rest").array;
+    const anatSrc = geometry.getAttribute("anat").array;
+    const uvAttr = needsUv ? geometry.getAttribute("uv") : undefined;
+    const uvSrc = uvAttr?.array;
+    for (let v = 0; v < vertCount; v++) {
+      const v3 = 3 * v;
+      const v4 = 4 * v;
+      posMottleArr[v4] = posSrc[v3]!;
+      posMottleArr[v4 + 1] = posSrc[v3 + 1]!;
+      posMottleArr[v4 + 2] = posSrc[v3 + 2]!;
+      posMottleArr[v4 + 3] = 0;
+      normUvXArr[v4] = normSrc[v3]!;
+      normUvXArr[v4 + 1] = normSrc[v3 + 1]!;
+      normUvXArr[v4 + 2] = normSrc[v3 + 2]!;
+      restUvYArr[v4] = restSrc[v4]!;
+      restUvYArr[v4 + 1] = restSrc[v4 + 1]!;
+      restUvYArr[v4 + 2] = restSrc[v4 + 2]!;
+      if (uvSrc !== undefined) {
+        const v2 = 2 * v;
+        normUvXArr[v4 + 3] = uvSrc[v2]!;
+        restUvYArr[v4 + 3] = uvSrc[v2 + 1]!;
+      } else {
+        normUvXArr[v4 + 3] = 0;
+        restUvYArr[v4 + 3] = 0;
+      }
+    }
+    anatArr.set(anatSrc);
+    posMottleAttr.needsUpdate = true;
+    normUvXAttr.needsUpdate = true;
+    restUvYAttr.needsUpdate = true;
+    anatAttr.needsUpdate = true;
+    if (anat2Arr !== null && anat2Attr !== null) {
+      anat2Arr.set(geometry.getAttribute("anat2").array);
+      anat2Attr.needsUpdate = true;
+    }
+    if (tangentArr !== null && tangentAttr !== null) {
+      tangentArr.set(geometry.getAttribute("tangent").array);
+      tangentAttr.needsUpdate = true;
+    }
+  };
+
+  const posRW = storage(posMottleAttr, "vec4");
+  const restRO = storage(restUvYAttr, "vec4").toReadOnly();
+  const mottlePass = Fn(() => {
+    const p = posRW.element(instanceIndex).xyz;
+    const r = restRO.element(instanceIndex).xyz;
+    posRW.element(instanceIndex).assign(vec4(p, attachMottled(personalOf(r))));
+    return undefined;
+  })().compute(vertCount) as unknown as THREE.ComputeNode;
+
+  // Deferred visibility-buffer site: 5 buffers for foot, 7 for nipple/pelvis (all <= 8 limit).
+  const triangle = numberAt(numbers);
+  const base = triangle.mul(3).toVar();
+  const idxBuf = storage(indicesAttr, "uint").toReadOnly();
+  const corners = [
+    idxBuf.element(base).toVar(),
+    idxBuf.element(base.add(1)).toVar(),
+    idxBuf.element(base.add(2)).toVar(),
+  ] as [N, N, N];
+  const cornered = (from: THREE.StorageBufferAttribute) => {
+    const values = read(from);
+    return corners.map((v) => values.element(v)) as [N, N, N];
+  };
+  const each = (values: [N, N, N], change: (value: N) => N) => values.map(change) as [N, N, N];
+  const places = each(cornered(posMottleAttr), (p) => p.toVar());
+  const normUs = each(cornered(normUvXAttr), (n) => n.toVar());
+  const restVs = each(cornered(restUvYAttr), (r) => r.toVar());
+  const [a, b, c] = each(places, (p) => modelViewMatrix.mul(vec4(p.xyz, 1)).xyz.toVar());
+  const u = b.sub(a).toVar();
+  const v = c.sub(a).toVar();
+  const from = a.negate();
+  const swept = from.cross(u).toVar();
+  const shares = (offset: N) => {
+    const way = sightline(offset).toVar();
+    const p = way.cross(v).toVar();
+    const scale = float(1).div(u.dot(p));
+    const s = from.dot(p).mul(scale).toVar();
+    const t = way.dot(swept).mul(scale).toVar();
+    return vec3(s.add(t).oneMinus(), s, t).toVar();
+  };
+  const here = shares(vec2(0, 0));
+  const right = shares(vec2(1, 0));
+  const below = shares(vec2(0, 1));
+  const blend = ([p, q, r]: [N, N, N], by: N = here) =>
+    p.mul(by.x).add(q.mul(by.y)).add(r.mul(by.z));
+
+  const normU = blend(normUs).toVar();
+  const restV = blend(restVs).toVar();
+  const uv = needsUv ? vec2(normU.w, restV.w).toVar() : vec2(0);
+  const uvAcross = needsUv
+    ? vec2(blend(normUs, right).w, blend(restVs, right).w).sub(uv).toVar()
+    : vec2(0);
+  const uvDown = needsUv
+    ? vec2(blend(normUs, below).w, blend(restVs, below).w).sub(uv).toVar()
+    : vec2(0);
+  const seen = blend([a, b, c]).toVar();
+
+  const site: AttachedSite = {
+    rest: vec4(restV.xyz, 0).toVar(),
+    anat: blend(cornered(anatAttr)).toVar(),
+    anat2: anat2Attr !== null ? blend(cornered(anat2Attr)).toVar() : vec4(0),
+    uv,
+    tangent: tangentAttr !== null ? blend(cornered(tangentAttr)).toVar() : vec4(1, 0, 0, 1),
+    normal: normalize(normU.xyz).toVar(),
+    mottle: blend(each(places, (p) => unattachMottled(p.w))).toVar(),
+    across: blend(restVs, right).xyz.sub(restV.xyz).toVar(),
+    down: blend(restVs, below).xyz.sub(restV.xyz).toVar(),
+    uvAcross,
+    uvDown,
+  };
+
+  const dispatch = (renderer: THREE.WebGPURenderer): void => {
+    void renderer.compute(mottlePass as never);
+  };
+
+  return {
+    shown: shadingMesh(dress(site), litAt(seen)),
+    counted: [
+      new Counted(
+        geometry,
+        countedMaterial(attribute("position", "vec3"), nodeObject(new PrimitiveIndex()).toVar()),
+      ),
+    ],
+    pack,
+    dispatch,
+    sync(renderer: THREE.WebGPURenderer): void {
+      pack();
+      dispatch(renderer);
+    },
+    pass: mottlePass,
+    dispose(): void {
+      mottlePass.dispose();
+      for (const attr of held) attr.dispose();
+    },
+  };
 }
 
 /** A person's skin in the material `dress` makes for it; shaded as it is drawn where `numbers` is null. */
@@ -164,10 +437,11 @@ function drawnSite(weave: Weave, surface: Surface, place: N): Site {
     varying(read(from).element(vertexIndex), name);
   const rest = at(weave.rest, "vRest");
   const facing = read(surface.normal).element(vertexIndex);
+  const finger = at(weave.finger, "vFinger");
   return {
     rest,
     paint: at(weave.paint, "vPaint"),
-    finger: at(weave.finger, "vFinger"),
+    finger: () => finger,
     flat: at(weave.restNormal, "vRestNormal").xyz,
     traits: at(surface.traits, "vTraits"),
     normal: normalize(varying(facing.xyz, "vNormalObject")),
@@ -222,11 +496,17 @@ function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; 
   const rest = blend(template).toVar();
   const beside = (offset: N) => blend(template, shares(offset)).xyz.sub(rest.xyz).toVar();
   const seen = blend([a, b, c]).toVar();
+  const fingers = read(weave.finger);
   return {
     site: {
       rest,
       paint: blend(cornered(weave.paint)).toVar(),
-      finger: blend(cornered(weave.finger)).toVar(),
+      finger: () =>
+        blend([
+          fingers.element(corners[0]),
+          fingers.element(corners[1]),
+          fingers.element(corners[2]),
+        ]).toVar(),
       flat: blend(cornered(weave.restNormal)).xyz.toVar(),
       traits: blend(cornered(surface.traits)).toVar(),
       normal: normalize(blend(facing).xyz).toVar(),
