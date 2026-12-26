@@ -1,5 +1,7 @@
 import type { FigureSpec } from "@ephemera/core";
 import { beforeAll, describe, expect, it } from "vitest";
+import { Faces } from "../body/face.ts";
+import { Fitter } from "../body/fit.ts";
 import { volume } from "../body/model.ts";
 import { atOnce } from "../body/work.ts";
 import { shippedModel, specOf } from "../testing.ts";
@@ -151,5 +153,61 @@ describe("a body", () => {
     );
     expect(asymMax.residual).toBeLessThan(3e-3);
     expect(Math.abs(litres(asymMax) - litres(symMax))).toBeLessThan(0.04);
+  });
+
+  it("moves regional body proportions while keeping stated height, weight, and convergence", () => {
+    const fitter = new Fitter(engine.model);
+    const toPositions = ({ skin }: Shape) =>
+      Float32Array.from(
+        { length: 3 * engine.model.n },
+        (_, i) => skin[4 * Math.floor(i / 3) + (i % 3)]!,
+      );
+    const baseSpec = specOf({ age: "28", height: "174cm", weight: "70kg" }, "male");
+    const broad = build({
+      ...baseSpec,
+      proportions: { ...baseSpec.proportions, shoulders: 1.5, arms: 1.4 },
+    });
+    const narrow = build({
+      ...baseSpec,
+      proportions: { ...baseSpec.proportions, shoulders: -1.5, arms: -1.4 },
+    });
+    expect(broad.residual).toBeLessThan(3e-3);
+    expect(narrow.residual).toBeLessThan(3e-3);
+    expect(Math.abs(broad.height - 174)).toBeLessThan(0.8);
+    expect(Math.abs(narrow.height - 174)).toBeLessThan(0.8);
+    expect(fitter.measure(toPositions(broad), "shoulders")).toBeGreaterThan(
+      fitter.measure(toPositions(narrow), "shoulders") + 0.025,
+    );
+    expect(fitter.measure(toPositions(broad), "arm")).toBeGreaterThan(
+      fitter.measure(toPositions(narrow), "arm") + 0.015,
+    );
+
+    const longLegged = build({
+      ...baseSpec,
+      proportions: { ...baseSpec.proportions, legRatio: 1.5, glutes: 1.4 },
+    });
+    const shortLegged = build({
+      ...baseSpec,
+      proportions: { ...baseSpec.proportions, legRatio: -1.5, glutes: -1.4 },
+    });
+    expect(fitter.measure(toPositions(longLegged), "legRatio")).toBeGreaterThan(
+      fitter.measure(toPositions(shortLegged), "legRatio") + 0.015,
+    );
+    expect(fitter.measure(toPositions(longLegged), "glute")).toBeGreaterThan(
+      fitter.measure(toPositions(shortLegged), "glute") + 0.005,
+    );
+  });
+
+  it("applies the expanded facial landmarks cleanly", () => {
+    const faces = new Faces(engine.model);
+    const base = specOf({ age: "28" });
+    const wideEyes = faces.shape({ ...base, face: { eyeSpacing: 2 } });
+    const narrowEyes = faces.shape({ ...base, face: { eyeSpacing: -2 } });
+    let maxDiff = 0;
+    for (let i = 0; i < wideEyes.length; i++) {
+      maxDiff = Math.max(maxDiff, Math.abs(wideEyes[i]! - narrowEyes[i]!));
+    }
+    expect(maxDiff).toBeGreaterThan(0.002);
+    expect(wideEyes.every(Number.isFinite)).toBe(true);
   });
 });

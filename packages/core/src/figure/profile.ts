@@ -1,0 +1,1692 @@
+import { z } from "zod";
+import { isRecord } from "../card/json.ts";
+import { castKey } from "../cast/key.ts";
+import { CAST_LIMITS } from "../cast/limits.ts";
+import type { CastAnchorField, CastSheetEntry } from "../cast/register.ts";
+import { taggedCardKind } from "../creator/saved-art-source.ts";
+import {
+  breastShapeAsymmetry,
+  breastShapePreset,
+  vulvaShapeAsymmetry,
+  vulvaShapePreset,
+} from "./intimate.ts";
+import { figureExtractInstructions } from "./prompt.ts";
+import {
+  boundWeightForHeight,
+  breastFromBustGirth,
+  cupOf,
+  figureSeed,
+  hasStatedBustSize,
+  readBust,
+  readFigure,
+} from "./read.ts";
+import {
+  BREAST_SHAPES,
+  DEFAULT_PROPORTIONS,
+  FACE_TRAITS,
+  type FaceTrait,
+  FIGURE_GROUPS,
+  FIGURE_PROFILE_VERSION,
+  FIGURE_RANGE,
+  type FigureFact,
+  type FigureGroup,
+  type FigureIntimate,
+  type FigureProportions,
+  type FigureSpec,
+  type Rgb,
+  VULVA_SHAPES,
+} from "./spec.ts";
+
+/*
+ * Persistent per-character anatomical profiles: strict Zod schemas, pure-TS
+ * SHA-256 appearance hashing, LLM structured-extract clamping, and
+ * deterministic merging of card extraction + persisted seed + user overrides.
+ */
+
+const clamp = (value: number, low: number, high: number): number =>
+  Math.min(high, Math.max(low, value));
+
+const finite = (min: number, max: number) => z.number().finite().min(min).max(max);
+const rgbSchema = z.tuple([finite(0, 1), finite(0, 1), finite(0, 1)]);
+const hexSchema = z
+  .string()
+  .trim()
+  .regex(/^#?[0-9a-fA-F]{6}$/);
+const toRgb = (c: Rgb): [number, number, number] => [c[0], c[1], c[2]];
+
+/** Converts an sRGB hex string ("#rrggbb") to linear RGB [0..1]. */
+export function hexToLinearRgb(hex: string): [number, number, number] | undefined {
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return undefined;
+  const ch = (offset: number) => {
+    const s = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return [ch(0), ch(2), ch(4)];
+}
+
+/* ---------- Pure-TS synchronous SHA-256 (works identically on server & browser) ---------- */
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/** Synchronous UTF-8 SHA-256 hex digest shared across server and browser without node:crypto. */
+export function sha256Hex(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let o = 0; o < paddedLen; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(o + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const w15 = w[i - 15] ?? 0;
+      const w2 = w[i - 2] ?? 0;
+      const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3);
+      const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10);
+      w[i] = ((w[i - 16] ?? 0) + s0 + (w[i - 7] ?? 0) + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + (SHA256_K[i] ?? 0) + (w[i] ?? 0)) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
+}
+
+/** Appearance-bearing anchor fields hashed for figure invalidation (excludes backstory, personality, names, IDs). */
+export const FIGURE_APPEARANCE_FIELDS = [
+  "age",
+  "ethnicity",
+  "skin",
+  "face",
+  "height",
+  "weight",
+  "build",
+  "hair",
+  "eyes",
+  "breasts",
+  "genitals",
+  "ass",
+] as const satisfies readonly CastAnchorField[];
+
+/**
+ * Canonical input hashed for figure invalidation: depends only on appearance fields
+ * of the cast sheet entries, the card kind, schema version, and extraction prompt.
+ * Editing backstory, personality, greetings, or even renaming a subject does not
+ * invalidate an existing figure profile.
+ */
+export function figureAppearanceInput(
+  entries: readonly Pick<CastSheetEntry, "anchor">[],
+  tags: readonly string[],
+  instructions: string = figureExtractInstructions(),
+): string {
+  const subjects = entries.map(({ anchor }) => [
+    anchor.gender,
+    ...FIGURE_APPEARANCE_FIELDS.map((field) => anchor[field]),
+  ]);
+  return JSON.stringify([FIGURE_PROFILE_VERSION, taggedCardKind(tags), subjects, instructions]);
+}
+
+/** 16-char appearance digest of one subject's physical anchors, invariant to renames and UUID churn. */
+export function subjectAppearanceKey(entry: Pick<CastSheetEntry, "anchor">): string {
+  return sha256Hex(
+    JSON.stringify([
+      entry.anchor.gender,
+      ...FIGURE_APPEARANCE_FIELDS.map((field) => entry.anchor[field]),
+    ]),
+  ).slice(0, 16);
+}
+
+/** 64-char SHA-256 appearance digest shared between server and browser. */
+export const figureAppearanceHash = (
+  entries: readonly Pick<CastSheetEntry, "anchor">[],
+  tags: readonly string[],
+  instructions?: string,
+): string => sha256Hex(figureAppearanceInput(entries, tags, instructions));
+
+/* ---------- Stored Figure Profile Schemas ---------- */
+
+export const figureProportionsSchema = z.strictObject({
+  shoulders: finite(-2, 2),
+  legRatio: finite(-2, 2),
+  thighs: finite(-2, 2),
+  arms: finite(-2, 2),
+  glutes: finite(-2, 2),
+  belly: finite(-2, 2),
+  bustGirth: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1]).nullable(),
+});
+
+const groupsSchema = z.strictObject(
+  Object.fromEntries(FIGURE_GROUPS.map((g) => [g, finite(0, 1)])) as Record<
+    FigureGroup,
+    z.ZodNumber
+  >,
+);
+
+const faceRecordSchema = z.strictObject(
+  Object.fromEntries(FACE_TRAITS.map((t) => [t, finite(-2.5, 2.5).exactOptional()])) as Record<
+    FaceTrait,
+    z.ZodExactOptional<z.ZodNumber>
+  >,
+);
+
+const hairSchema = z.strictObject({
+  length: finite(0, 1.2),
+  sides: finite(0, 1.2),
+  curl: finite(0, 1),
+  volume: finite(0, 1),
+  mess: finite(0, 1),
+  tie: z.enum(["loose", "ponytail", "bun", "braid", "twintails", "braids"]),
+  parting: z.enum(["middle", "side", "back"]),
+  fringe: z.boolean(),
+  locks: z.boolean(),
+  root: rgbSchema,
+  tip: rgbSchema,
+});
+
+const intimateSchema = z.strictObject({
+  anatomy: z.enum(["male", "female"]),
+  breasts: z.strictObject({
+    shape: z.enum(BREAST_SHAPES),
+    upperFullness: finite(0.45, 1.42),
+    lowerFullness: finite(0.72, 1.48),
+    spacing: finite(-0.38, 0.55),
+    splay: finite(-0.2, 0.85),
+    projection: finite(0.72, 1.42),
+    conicality: finite(0.65, 1.45),
+    ptosis: finite(0.08, 1.0),
+    asymmetry: finite(-0.24, 0.24),
+    heightOffset: finite(-0.35, 0.35),
+  }),
+  nipples: z.strictObject({
+    areolaScale: finite(0.62, 1.62),
+    papillaScale: finite(0.65, 1.65),
+    papillaWidth: finite(0.72, 1.45),
+    shape: z.enum(["classic", "puffy", "prominent", "flat", "inverted"]),
+    pigmentShift: finite(-1, 1),
+    roseShift: finite(-0.5, 1),
+    montgomery: finite(0.15, 1),
+  }),
+  penis: z.strictObject({
+    flaccidLength: finite(6, 13.5),
+    erectLength: finite(11, 24),
+    flaccidGirth: finite(7, 12),
+    erectGirth: finite(10, 16.5),
+    foreskin: z.enum(["intact", "partial", "circumcised"]),
+    prepuceDetail: finite(0.15, 1),
+    erectAngle: finite(-10, 38),
+    curveUp: finite(-0.6, 1),
+    curveSide: finite(-0.7, 0.7),
+    glansFlare: finite(0.65, 1.35),
+    scrotumHang: finite(0.65, 1.45),
+    leftLower: z.union([z.literal(1), z.literal(-1)]),
+    pigmentShift: finite(-0.6, 0.8),
+  }),
+  vulva: z.strictObject({
+    shape: z.enum(VULVA_SHAPES),
+    majoraFullness: finite(0.62, 1.5),
+    majoraSpread: finite(0.55, 1.45),
+    monsFullness: finite(0.65, 1.5),
+    cleftLength: finite(0.82, 1.18),
+    minora: z.enum(["tucked", "flush", "prominent"]),
+    minoraScale: finite(0.45, 1.75),
+    minoraThickness: finite(0.65, 1.45),
+    minoraRuffle: finite(0.1, 1),
+    minoraPeak: finite(0.24, 0.72),
+    minoraFlare: finite(0.05, 1),
+    asymmetry: finite(-0.55, 0.55),
+    clitorisScale: finite(0.7, 1.45),
+    hoodCoverage: finite(0.25, 1),
+    pigmentShift: finite(-0.6, 0.9),
+    marginDarkening: finite(0.15, 1),
+  }),
+});
+
+export const figureSpecDataSchema = z.strictObject({
+  male: finite(0, 1),
+  age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]),
+  height: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]),
+  weight: finite(25, 240),
+  activity: finite(0, 4),
+  waist: finite(-14, 24),
+  hips: finite(-12, 18),
+  girths: z
+    .strictObject({
+      waist: finite(FIGURE_RANGE.waist[0], FIGURE_RANGE.waist[1]).exactOptional(),
+      hips: finite(FIGURE_RANGE.hips[0], FIGURE_RANGE.hips[1]).exactOptional(),
+      exact: z.boolean(),
+    })
+    .refine((g) => g.waist !== undefined || g.hips !== undefined, {
+      message: "girths must state waist or hips",
+    })
+    .nullable(),
+  breast: finite(0, FIGURE_RANGE.breast[1]),
+  proportions: figureProportionsSchema,
+  groups: groupsSchema,
+  face: faceRecordSchema,
+  skin: z.strictObject({
+    tone: finite(0, 1),
+    undertone: finite(-1, 1),
+    freckles: finite(0, 1),
+    tint: rgbSchema.nullable(),
+  }),
+  eyes: z.strictObject({ inner: rgbSchema, outer: rgbSchema }),
+  hair: hairSchema,
+  beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]),
+  pubic: z.enum(["natural", "trimmed", "none"]),
+  intimate: intimateSchema,
+});
+export type FigureSpecData = z.infer<typeof figureSpecDataSchema>;
+
+export const figureFactSchema = z.strictObject({
+  key: z.enum([
+    "age",
+    "height",
+    "weight",
+    "build",
+    "bust",
+    "skin",
+    "face",
+    "eyes",
+    "hair",
+    "grooming",
+  ]),
+  value: z.string().trim().min(1).max(480),
+  from: z.enum(["card", "estimate", "user"]),
+});
+
+/** User-locked manual anatomical adjustments; preserved across card edits and re-analysis. */
+export const figureUserOverridesSchema = z.strictObject({
+  male: finite(0, 1).exactOptional(),
+  age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
+  height: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]).exactOptional(),
+  weight: finite(25, 240).exactOptional(),
+  activity: finite(0, 4).exactOptional(),
+  waist: finite(-14, 24).exactOptional(),
+  hips: finite(-12, 18).exactOptional(),
+  breast: finite(0, FIGURE_RANGE.breast[1]).exactOptional(),
+  proportions: z
+    .strictObject({
+      shoulders: finite(-2, 2).exactOptional(),
+      legRatio: finite(-2, 2).exactOptional(),
+      thighs: finite(-2, 2).exactOptional(),
+      arms: finite(-2, 2).exactOptional(),
+      glutes: finite(-2, 2).exactOptional(),
+      belly: finite(-2, 2).exactOptional(),
+      bustGirth: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1])
+        .nullable()
+        .exactOptional(),
+    })
+    .exactOptional(),
+  skin: z
+    .strictObject({
+      tone: finite(0, 1).exactOptional(),
+      undertone: finite(-1, 1).exactOptional(),
+      freckles: finite(0, 1).exactOptional(),
+    })
+    .exactOptional(),
+  pubic: z.enum(["natural", "trimmed", "none"]).exactOptional(),
+  beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]).exactOptional(),
+  intimate: z
+    .strictObject({
+      anatomy: z.enum(["male", "female"]).exactOptional(),
+      breastShape: z.enum(BREAST_SHAPES).exactOptional(),
+      breastPtosis: finite(0.08, 1.0).exactOptional(),
+      nippleShape: z.enum(["classic", "puffy", "prominent", "flat", "inverted"]).exactOptional(),
+      vulvaShape: z.enum(VULVA_SHAPES).exactOptional(),
+      penisErectLength: finite(11, 24).exactOptional(),
+      penisErectGirth: finite(10, 16.5).exactOptional(),
+      penisForeskin: z.enum(["intact", "partial", "circumcised"]).exactOptional(),
+    })
+    .exactOptional(),
+});
+export type FigureUserOverrides = z.infer<typeof figureUserOverridesSchema>;
+
+/** One persisted subject in a character's figure profile. */
+export const figureSubjectProfileSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string().trim().min(1).max(CAST_LIMITS.name),
+  /** Per-subject appearance digest so renamed subjects in a group stay matched one-to-one. */
+  appearanceKey: z.string().length(16).exactOptional(),
+  /** Stable per-subject PRNG seed, decoupled from mutable character names. */
+  seed: z.number().int().min(0).max(0xffffffff),
+  version: z.number().int().min(1),
+  /** Sparse structured LLM extraction kept so resetting user overrides reverts cleanly at 0 tokens. */
+  extracted: z.lazy(() => figureExtractSubjectSchema).exactOptional(),
+  spec: figureSpecDataSchema,
+  facts: z.array(figureFactSchema).max(16),
+  overrides: figureUserOverridesSchema.exactOptional(),
+});
+export type FigureSubjectProfile = z.infer<typeof figureSubjectProfileSchema>;
+
+/** Persisted per-character anatomical profile row. */
+export const figureProfileSchema = z.strictObject({
+  characterId: z.uuid(),
+  appearanceHash: z.string().length(64),
+  subjects: z.array(figureSubjectProfileSchema).max(CAST_LIMITS.sheetEntries),
+  revision: z.number().int().nonnegative(),
+  updatedAt: z.number().int(),
+});
+export type FigureProfile = z.infer<typeof figureProfileSchema>;
+
+export const figureProfileWriteSchema = figureProfileSchema.pick({
+  appearanceHash: true,
+  subjects: true,
+});
+export type FigureProfileWrite = z.infer<typeof figureProfileWriteSchema>;
+
+/** Converts a stored subject profile directly into the runtime `FigureSpec` the 3D engine consumes. */
+export function profileToFigureSpec(subject: FigureSubjectProfile): FigureSpec {
+  return {
+    ...subject.spec,
+    seed: subject.seed,
+    facts: subject.facts,
+  };
+}
+
+/* ---------- LLM Structured Extraction Schema & Clamping ---------- */
+
+const extractedProportionsSchema = z.strictObject({
+  shoulders: finite(-2, 2).exactOptional(),
+  legRatio: finite(-2, 2).exactOptional(),
+  thighs: finite(-2, 2).exactOptional(),
+  arms: finite(-2, 2).exactOptional(),
+  glutes: finite(-2, 2).exactOptional(),
+  belly: finite(-2, 2).exactOptional(),
+});
+
+const extractedGroupsSchema = z.strictObject(
+  Object.fromEntries(FIGURE_GROUPS.map((g) => [g, finite(0, 1).exactOptional()])) as Record<
+    FigureGroup,
+    z.ZodExactOptional<z.ZodNumber>
+  >,
+);
+
+const extractedSkinSchema = z.strictObject({
+  tone: finite(0, 1).exactOptional(),
+  undertone: finite(-1, 1).exactOptional(),
+  freckles: finite(0, 1).exactOptional(),
+  tintHex: hexSchema.exactOptional(),
+});
+
+const extractedEyesSchema = z.strictObject({
+  innerHex: hexSchema.exactOptional(),
+  outerHex: hexSchema.exactOptional(),
+});
+
+const extractedHairSchema = z.strictObject({
+  lengthM: finite(0, 1.2).exactOptional(),
+  sidesM: finite(0, 1.2).exactOptional(),
+  curl: finite(0, 1).exactOptional(),
+  volume: finite(0, 1).exactOptional(),
+  mess: finite(0, 1).exactOptional(),
+  tie: z.enum(["loose", "ponytail", "bun", "braid", "twintails", "braids"]).exactOptional(),
+  parting: z.enum(["middle", "side", "back"]).exactOptional(),
+  fringe: z.boolean().exactOptional(),
+  locks: z.boolean().exactOptional(),
+  rootHex: hexSchema.exactOptional(),
+  tipHex: hexSchema.exactOptional(),
+});
+
+const extractedIntimateSchema = z.strictObject({
+  anatomy: z.enum(["male", "female"]).exactOptional(),
+  breasts: z
+    .strictObject({
+      shape: z.enum(BREAST_SHAPES).exactOptional(),
+      upperFullness: finite(0.45, 1.42).exactOptional(),
+      lowerFullness: finite(0.72, 1.48).exactOptional(),
+      spacing: finite(-0.38, 0.55).exactOptional(),
+      splay: finite(-0.2, 0.85).exactOptional(),
+      projection: finite(0.72, 1.42).exactOptional(),
+      conicality: finite(0.65, 1.45).exactOptional(),
+      ptosis: finite(0.08, 1.0).exactOptional(),
+      asymmetry: finite(-0.24, 0.24).exactOptional(),
+      heightOffset: finite(-0.35, 0.35).exactOptional(),
+    })
+    .exactOptional(),
+  nipples: z
+    .strictObject({
+      shape: z.enum(["classic", "puffy", "prominent", "flat", "inverted"]).exactOptional(),
+      areolaScale: finite(0.62, 1.62).exactOptional(),
+      papillaScale: finite(0.65, 1.65).exactOptional(),
+      papillaWidth: finite(0.72, 1.45).exactOptional(),
+      pigmentShift: finite(-1, 1).exactOptional(),
+      roseShift: finite(-0.5, 1).exactOptional(),
+      montgomery: finite(0.15, 1).exactOptional(),
+    })
+    .exactOptional(),
+  penis: z
+    .strictObject({
+      flaccidLength: finite(6, 13.5).exactOptional(),
+      erectLength: finite(11, 24).exactOptional(),
+      flaccidGirth: finite(7, 12).exactOptional(),
+      erectGirth: finite(10, 16.5).exactOptional(),
+      foreskin: z.enum(["intact", "partial", "circumcised"]).exactOptional(),
+      prepuceDetail: finite(0.15, 1).exactOptional(),
+      erectAngle: finite(-10, 38).exactOptional(),
+      curveUp: finite(-0.6, 1).exactOptional(),
+      curveSide: finite(-0.7, 0.7).exactOptional(),
+      glansFlare: finite(0.65, 1.35).exactOptional(),
+      scrotumHang: finite(0.65, 1.45).exactOptional(),
+      pigmentShift: finite(-0.6, 0.8).exactOptional(),
+    })
+    .exactOptional(),
+  vulva: z
+    .strictObject({
+      shape: z.enum(VULVA_SHAPES).exactOptional(),
+      majoraFullness: finite(0.62, 1.5).exactOptional(),
+      majoraSpread: finite(0.55, 1.45).exactOptional(),
+      monsFullness: finite(0.65, 1.5).exactOptional(),
+      cleftLength: finite(0.82, 1.18).exactOptional(),
+      minora: z.enum(["tucked", "flush", "prominent"]).exactOptional(),
+      minoraScale: finite(0.45, 1.75).exactOptional(),
+      minoraThickness: finite(0.65, 1.45).exactOptional(),
+      minoraRuffle: finite(0.1, 1).exactOptional(),
+      minoraPeak: finite(0.24, 0.72).exactOptional(),
+      minoraFlare: finite(0.05, 1).exactOptional(),
+      asymmetry: finite(-0.55, 0.55).exactOptional(),
+      clitorisScale: finite(0.7, 1.45).exactOptional(),
+      hoodCoverage: finite(0.25, 1).exactOptional(),
+      pigmentShift: finite(-0.6, 0.9).exactOptional(),
+      marginDarkening: finite(0.15, 1).exactOptional(),
+    })
+    .exactOptional(),
+});
+
+export const figureExtractSubjectSchema = z.strictObject({
+  name: z.string().trim().min(1).max(CAST_LIMITS.name),
+  male: finite(0, 1).exactOptional(),
+  age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
+  heightCm: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]).exactOptional(),
+  weightKg: finite(25, 240).exactOptional(),
+  bmi: finite(FIGURE_RANGE.bmi[0], FIGURE_RANGE.bmi[1]).exactOptional(),
+  activity: finite(0, 4).exactOptional(),
+  waistCm: finite(FIGURE_RANGE.waist[0], FIGURE_RANGE.waist[1]).exactOptional(),
+  hipsCm: finite(FIGURE_RANGE.hips[0], FIGURE_RANGE.hips[1]).exactOptional(),
+  bustCm: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1]).exactOptional(),
+  waistOffsetCm: finite(-14, 24).exactOptional(),
+  hipsOffsetCm: finite(-12, 18).exactOptional(),
+  breastMl: finite(0, FIGURE_RANGE.breast[1]).exactOptional(),
+  cupSize: z.string().trim().min(1).max(24).exactOptional(),
+  proportions: extractedProportionsSchema.exactOptional(),
+  groups: extractedGroupsSchema.exactOptional(),
+  face: faceRecordSchema.exactOptional(),
+  skin: extractedSkinSchema.exactOptional(),
+  eyes: extractedEyesSchema.exactOptional(),
+  hair: extractedHairSchema.exactOptional(),
+  beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]).exactOptional(),
+  pubic: z.enum(["natural", "trimmed", "none"]).exactOptional(),
+  intimate: extractedIntimateSchema.exactOptional(),
+});
+export type FigureExtractSubject = z.infer<typeof figureExtractSubjectSchema>;
+
+export const figureExtractAnswerSchema = z.strictObject({
+  subjects: z.array(figureExtractSubjectSchema).max(CAST_LIMITS.sheetEntries),
+});
+export type FigureExtractAnswer = z.infer<typeof figureExtractAnswerSchema>;
+
+const clampNum = (v: unknown, lo: number, hi: number): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) ? clamp(v, lo, hi) : undefined;
+const clampEnum = <T extends string>(v: unknown, allowed: readonly T[]): T | undefined =>
+  typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+const clampHex = (v: unknown): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const trimmed = v.trim();
+  return /^#?[0-9a-fA-F]{6}$/.test(trimmed)
+    ? trimmed.startsWith("#")
+      ? trimmed
+      : `#${trimmed}`
+    : undefined;
+};
+const cleanObj = (raw: Record<string, unknown>): Record<string, unknown> | undefined => {
+  const entries = Object.entries(raw).filter(([, v]) => v !== undefined);
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+};
+
+/**
+ * Gracefully clamps and strips malformed keys/values from an LLM extraction answer
+ * so one stray number or hallucinated key never discards the rest of a subject.
+ */
+export function clampFigureExtractAnswer(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.subjects)) return value;
+  const subjects = value.subjects.flatMap((raw): Record<string, unknown>[] => {
+    if (!isRecord(raw) || typeof raw.name !== "string" || raw.name.trim() === "") return [];
+    const props = isRecord(raw.proportions)
+      ? cleanObj({
+          shoulders: clampNum(raw.proportions.shoulders, -2, 2),
+          legRatio: clampNum(raw.proportions.legRatio, -2, 2),
+          thighs: clampNum(raw.proportions.thighs, -2, 2),
+          arms: clampNum(raw.proportions.arms, -2, 2),
+          glutes: clampNum(raw.proportions.glutes, -2, 2),
+          belly: clampNum(raw.proportions.belly, -2, 2),
+        })
+      : undefined;
+    const rawGroups = isRecord(raw.groups) ? raw.groups : undefined;
+    const groups = rawGroups
+      ? cleanObj(Object.fromEntries(FIGURE_GROUPS.map((g) => [g, clampNum(rawGroups[g], 0, 1)])))
+      : undefined;
+    const rawFace = isRecord(raw.face) ? raw.face : undefined;
+    const face = rawFace
+      ? cleanObj(Object.fromEntries(FACE_TRAITS.map((t) => [t, clampNum(rawFace[t], -2.5, 2.5)])))
+      : undefined;
+    const skin = isRecord(raw.skin)
+      ? cleanObj({
+          tone: clampNum(raw.skin.tone, 0, 1),
+          undertone: clampNum(raw.skin.undertone, -1, 1),
+          freckles: clampNum(raw.skin.freckles, 0, 1),
+          tintHex: clampHex(raw.skin.tintHex),
+        })
+      : undefined;
+    const eyes = isRecord(raw.eyes)
+      ? cleanObj({
+          innerHex: clampHex(raw.eyes.innerHex),
+          outerHex: clampHex(raw.eyes.outerHex),
+        })
+      : undefined;
+    const hair = isRecord(raw.hair)
+      ? cleanObj({
+          lengthM: clampNum(raw.hair.lengthM, 0, 1.2),
+          sidesM: clampNum(raw.hair.sidesM, 0, 1.2),
+          curl: clampNum(raw.hair.curl, 0, 1),
+          volume: clampNum(raw.hair.volume, 0, 1),
+          mess: clampNum(raw.hair.mess, 0, 1),
+          tie: clampEnum(raw.hair.tie, [
+            "loose",
+            "ponytail",
+            "bun",
+            "braid",
+            "twintails",
+            "braids",
+          ]),
+          parting: clampEnum(raw.hair.parting, ["middle", "side", "back"]),
+          fringe: typeof raw.hair.fringe === "boolean" ? raw.hair.fringe : undefined,
+          locks: typeof raw.hair.locks === "boolean" ? raw.hair.locks : undefined,
+          rootHex: clampHex(raw.hair.rootHex),
+          tipHex: clampHex(raw.hair.tipHex),
+        })
+      : undefined;
+    const intRaw = isRecord(raw.intimate) ? raw.intimate : undefined;
+    const intimate = intRaw
+      ? cleanObj({
+          anatomy: clampEnum(intRaw.anatomy, ["male", "female"]),
+          breasts: isRecord(intRaw.breasts)
+            ? cleanObj({
+                shape: clampEnum(intRaw.breasts.shape, BREAST_SHAPES),
+                upperFullness: clampNum(intRaw.breasts.upperFullness, 0.45, 1.42),
+                lowerFullness: clampNum(intRaw.breasts.lowerFullness, 0.72, 1.48),
+                spacing: clampNum(intRaw.breasts.spacing, -0.38, 0.55),
+                splay: clampNum(intRaw.breasts.splay, -0.2, 0.85),
+                projection: clampNum(intRaw.breasts.projection, 0.72, 1.42),
+                conicality: clampNum(intRaw.breasts.conicality, 0.65, 1.45),
+                ptosis: clampNum(intRaw.breasts.ptosis, 0.08, 1.0),
+                asymmetry: clampNum(intRaw.breasts.asymmetry, -0.24, 0.24),
+                heightOffset: clampNum(intRaw.breasts.heightOffset, -0.35, 0.35),
+              })
+            : undefined,
+          nipples: isRecord(intRaw.nipples)
+            ? cleanObj({
+                shape: clampEnum(intRaw.nipples.shape, [
+                  "classic",
+                  "puffy",
+                  "prominent",
+                  "flat",
+                  "inverted",
+                ]),
+                areolaScale: clampNum(intRaw.nipples.areolaScale, 0.62, 1.62),
+                papillaScale: clampNum(intRaw.nipples.papillaScale, 0.65, 1.65),
+                papillaWidth: clampNum(intRaw.nipples.papillaWidth, 0.72, 1.45),
+                pigmentShift: clampNum(intRaw.nipples.pigmentShift, -1, 1),
+                roseShift: clampNum(intRaw.nipples.roseShift, -0.5, 1),
+                montgomery: clampNum(intRaw.nipples.montgomery, 0.15, 1),
+              })
+            : undefined,
+          penis: isRecord(intRaw.penis)
+            ? cleanObj({
+                flaccidLength: clampNum(intRaw.penis.flaccidLength, 6, 13.5),
+                erectLength: clampNum(intRaw.penis.erectLength, 11, 24),
+                flaccidGirth: clampNum(intRaw.penis.flaccidGirth, 7, 12),
+                erectGirth: clampNum(intRaw.penis.erectGirth, 10, 16.5),
+                foreskin: clampEnum(intRaw.penis.foreskin, ["intact", "partial", "circumcised"]),
+                prepuceDetail: clampNum(intRaw.penis.prepuceDetail, 0.15, 1),
+                erectAngle: clampNum(intRaw.penis.erectAngle, -10, 38),
+                curveUp: clampNum(intRaw.penis.curveUp, -0.6, 1),
+                curveSide: clampNum(intRaw.penis.curveSide, -0.7, 0.7),
+                glansFlare: clampNum(intRaw.penis.glansFlare, 0.65, 1.35),
+                scrotumHang: clampNum(intRaw.penis.scrotumHang, 0.65, 1.45),
+                pigmentShift: clampNum(intRaw.penis.pigmentShift, -0.6, 0.8),
+              })
+            : undefined,
+          vulva: isRecord(intRaw.vulva)
+            ? cleanObj({
+                shape: clampEnum(intRaw.vulva.shape, VULVA_SHAPES),
+                majoraFullness: clampNum(intRaw.vulva.majoraFullness, 0.62, 1.5),
+                majoraSpread: clampNum(intRaw.vulva.majoraSpread, 0.55, 1.45),
+                monsFullness: clampNum(intRaw.vulva.monsFullness, 0.65, 1.5),
+                cleftLength: clampNum(intRaw.vulva.cleftLength, 0.82, 1.18),
+                minora: clampEnum(intRaw.vulva.minora, ["tucked", "flush", "prominent"]),
+                minoraScale: clampNum(intRaw.vulva.minoraScale, 0.45, 1.75),
+                minoraThickness: clampNum(intRaw.vulva.minoraThickness, 0.65, 1.45),
+                minoraRuffle: clampNum(intRaw.vulva.minoraRuffle, 0.1, 1),
+                minoraPeak: clampNum(intRaw.vulva.minoraPeak, 0.24, 0.72),
+                minoraFlare: clampNum(intRaw.vulva.minoraFlare, 0.05, 1),
+                asymmetry: clampNum(intRaw.vulva.asymmetry, -0.55, 0.55),
+                clitorisScale: clampNum(intRaw.vulva.clitorisScale, 0.7, 1.45),
+                hoodCoverage: clampNum(intRaw.vulva.hoodCoverage, 0.25, 1),
+                pigmentShift: clampNum(intRaw.vulva.pigmentShift, -0.6, 0.9),
+                marginDarkening: clampNum(intRaw.vulva.marginDarkening, 0.15, 1),
+              })
+            : undefined,
+        })
+      : undefined;
+    const cupSize =
+      typeof raw.cupSize === "string" && raw.cupSize.trim() !== ""
+        ? raw.cupSize.trim().slice(0, 24)
+        : undefined;
+    const item = cleanObj({
+      name: raw.name.trim().slice(0, CAST_LIMITS.name),
+      male: clampNum(raw.male, 0, 1),
+      age: clampNum(raw.age, FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]),
+      heightCm: clampNum(raw.heightCm, FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]),
+      weightKg: clampNum(raw.weightKg, 25, 240),
+      bmi: clampNum(raw.bmi, FIGURE_RANGE.bmi[0], FIGURE_RANGE.bmi[1]),
+      activity: clampNum(raw.activity, 0, 4),
+      waistCm: clampNum(raw.waistCm, FIGURE_RANGE.waist[0], FIGURE_RANGE.waist[1]),
+      hipsCm: clampNum(raw.hipsCm, FIGURE_RANGE.hips[0], FIGURE_RANGE.hips[1]),
+      bustCm: clampNum(raw.bustCm, FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1]),
+      waistOffsetCm: clampNum(raw.waistOffsetCm, -14, 24),
+      hipsOffsetCm: clampNum(raw.hipsOffsetCm, -12, 18),
+      breastMl: clampNum(raw.breastMl, 0, FIGURE_RANGE.breast[1]),
+      cupSize,
+      proportions: props,
+      groups,
+      face,
+      skin,
+      eyes,
+      hair,
+      beard: clampEnum(raw.beard, ["none", "stubble", "moustache", "goatee", "short", "full"]),
+      pubic: clampEnum(raw.pubic, ["natural", "trimmed", "none"]),
+      intimate,
+    });
+    return item === undefined ? [] : [item];
+  });
+  return { subjects };
+}
+
+/* ---------- Deterministic Profile Resolution & User Override Merging ---------- */
+
+const PUBIC_LABEL = { natural: "Natural", trimmed: "Trimmed", none: "No pubic hair" } as const;
+
+function upsertFact(
+  facts: FigureFact[],
+  key: FigureFact["key"],
+  value: string,
+  from: FigureFact["from"],
+): void {
+  const idx = facts.findIndex((f) => f.key === key);
+  if (idx >= 0) facts[idx] = { key, value, from };
+  else facts.push({ key, value, from });
+}
+
+/** Merges two sparse user-override objects; explicit `undefined` clears nothing. */
+export function mergeUserOverrides(
+  base: FigureUserOverrides | undefined,
+  patch: FigureUserOverrides,
+): FigureUserOverrides {
+  const cleanSub = <T extends Record<string, unknown>>(
+    a: T | undefined,
+    b: T | undefined,
+  ): T | undefined => {
+    if (a === undefined && b === undefined) return undefined;
+    const merged = { ...a, ...b };
+    return Object.keys(merged).length === 0 ? undefined : (merged as T);
+  };
+  const proportions = cleanSub(base?.proportions, patch.proportions);
+  const skin = cleanSub(base?.skin, patch.skin);
+  const intimate = cleanSub(base?.intimate, patch.intimate);
+  const out: FigureUserOverrides = {
+    ...base,
+    ...patch,
+    ...(proportions === undefined ? {} : { proportions }),
+    ...(skin === undefined ? {} : { skin }),
+    ...(intimate === undefined ? {} : { intimate }),
+  };
+  return figureUserOverridesSchema.parse(out);
+}
+
+const toSrgb = (c: number): number => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+
+function describeSkin(skin: FigureSpecData["skin"]): string {
+  if (skin.tint !== null) {
+    const [r, g, b] = skin.tint.map(toSrgb) as [number, number, number];
+    const tintName =
+      b > r + 0.12 && b > g + 0.08
+        ? "Blue-tinted"
+        : g > r + 0.1 && g > b + 0.08
+          ? "Green-tinted"
+          : r > g + 0.15 && r > b + 0.15
+            ? "Red-tinted"
+            : r > g + 0.06 && b > g + 0.06
+              ? "Violet-tinted"
+              : "Tinted";
+    return skin.freckles >= 0.25 ? `${tintName}, freckled` : tintName;
+  }
+  const tone =
+    skin.tone < 0.14
+      ? "Very fair"
+      : skin.tone < 0.28
+        ? "Fair"
+        : skin.tone < 0.44
+          ? "Light-medium"
+          : skin.tone < 0.62
+            ? "Medium"
+            : skin.tone < 0.78
+              ? "Deep brown"
+              : "Very deep";
+  const undertone =
+    skin.undertone > 0.2 ? ", warm undertone" : skin.undertone < -0.2 ? ", cool undertone" : "";
+  const freckles =
+    skin.freckles >= 0.75 ? ", freckled" : skin.freckles >= 0.25 ? ", lightly freckled" : "";
+  return `${tone}${undertone}${freckles}`;
+}
+
+function srgbDist(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): number {
+  const [ar, ag, ab] = a.map(toSrgb) as [number, number, number];
+  const [br, bg, bb] = b.map(toSrgb) as [number, number, number];
+  return Math.hypot(ar - br, ag - bg, ab - bb);
+}
+
+function describeEyeColor(linear: readonly [number, number, number]): string {
+  const [r, g, b] = linear.map(toSrgb) as [number, number, number];
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const maxC = Math.max(r, g, b);
+  const sat = maxC - Math.min(r, g, b);
+  if (maxC < 0.12 || (lum < 0.06 && sat < 0.08)) return "Black";
+  if (sat < 0.07) return lum < 0.35 ? "Dark grey" : "Grey";
+  if (b > r + 0.08 && b >= g) return r > g + 0.06 ? "Violet" : "Blue";
+  if (r > g + 0.14 && b > g && b >= r * 0.9) return "Violet";
+  if (r > g + 0.14 && b >= g && b * 1.8 >= r && r > 0.6) return "Pink";
+  if (g > r + 0.05 && g >= b) return "Green";
+  if (r > b + 0.18 && g > b + 0.12 && g > r * 0.62) return lum > 0.48 ? "Amber" : "Hazel";
+  if (r > g + 0.22 && r > b + 0.22) return "Red";
+  return lum < 0.22 ? "Dark brown" : lum < 0.42 ? "Brown" : "Light brown";
+}
+
+function describeHairColor(linear: readonly [number, number, number]): string {
+  const [r, g, b] = linear.map(toSrgb) as [number, number, number];
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const maxC = Math.max(r, g, b);
+  const sat = maxC - Math.min(r, g, b);
+  if (maxC < 0.16 || (lum < 0.08 && sat < 0.12)) return "black";
+  if (sat < 0.08) return lum > 0.76 ? "white" : lum > 0.52 ? "silver" : "grey";
+  if (b > r + 0.1 && b > g) return r > g + 0.08 ? "violet" : "blue";
+  if (r > g + 0.14 && b > g && b >= r * 0.9) return "violet";
+  if (r > g + 0.14 && b >= g && b * 1.8 >= r && r > 0.6) return "pink";
+  if (g > r + 0.1 && g > b) return "green";
+  if (r > g * 1.45 && r > b * 1.8) return lum > 0.35 ? "red" : "auburn";
+  if (lum > 0.6 && r > b * 1.25) return "blonde";
+  if (lum > 0.38 && r > b * 1.2) return "light brown";
+  return lum < 0.22 ? "dark brown" : "brown";
+}
+
+function describeHair(hair: FigureSpecData["hair"]): string {
+  if (hair.length <= 0) return "Bald";
+  const length =
+    hair.length < 0.08
+      ? "Short"
+      : hair.length < 0.2
+        ? "Chin-length"
+        : hair.length < 0.38
+          ? "Shoulder-length"
+          : hair.length < 0.65
+            ? "Long"
+            : "Very long";
+  const texture = hair.locks
+    ? "locs"
+    : hair.curl >= 0.72
+      ? "coily"
+      : hair.curl >= 0.42
+        ? "curly"
+        : hair.curl >= 0.18
+          ? "wavy"
+          : "straight";
+  const color = describeHairColor(hair.root);
+  const tie =
+    hair.tie === "loose"
+      ? ""
+      : hair.tie === "ponytail"
+        ? ", ponytail"
+        : hair.tie === "bun"
+          ? ", bun"
+          : hair.tie === "braid"
+            ? ", braid"
+            : hair.tie === "twintails"
+              ? ", twintails"
+              : ", braids";
+  return `${length} ${texture} ${color} hair${tie}`;
+}
+
+function clampFaceRecord(
+  face: Partial<Record<FaceTrait, number>>,
+): Partial<Record<FaceTrait, number>> {
+  const out: Partial<Record<FaceTrait, number>> = {};
+  for (const trait of FACE_TRAITS) {
+    const val = face[trait];
+    if (val !== undefined && Number.isFinite(val)) out[trait] = clamp(val, -2.5, 2.5);
+  }
+  return out;
+}
+
+/** Applies user overrides onto a resolved spec + facts, marking overridden facts as `"user"`. */
+export function applyUserOverrides(
+  spec: FigureSpecData,
+  facts: readonly FigureFact[],
+  overrides: FigureUserOverrides | undefined,
+  seed = 0,
+): { spec: FigureSpecData; facts: FigureFact[] } {
+  if (overrides === undefined) return { spec, facts: [...facts] };
+  const nextFacts = facts.map((f) => ({ ...f }));
+  const height = overrides.height ?? spec.height;
+  const rawWeight = overrides.weight ?? spec.weight;
+  const {
+    weight,
+    bmi: clampedBmi,
+    clamped: weightWasClamped,
+  } = boundWeightForHeight(rawWeight, height);
+  const male = overrides.male ?? spec.male;
+  const age = overrides.age ?? spec.age;
+  const activity = overrides.activity ?? spec.activity;
+  const waist = overrides.waist ?? spec.waist;
+  const hips = overrides.hips ?? spec.hips;
+  // Clearing only the girth axis the user explicitly overrides so an untouched stated girth stays exact.
+  let nextGirths = spec.girths;
+  if (nextGirths !== null && (overrides.waist !== undefined || overrides.hips !== undefined)) {
+    const keptWaist = overrides.waist !== undefined ? undefined : nextGirths.waist;
+    const keptHips = overrides.hips !== undefined ? undefined : nextGirths.hips;
+    nextGirths =
+      keptWaist === undefined && keptHips === undefined
+        ? null
+        : {
+            ...(keptWaist === undefined ? {} : { waist: keptWaist }),
+            ...(keptHips === undefined ? {} : { hips: keptHips }),
+            exact: nextGirths.exact,
+          };
+  }
+  // Match FigureEditor & Figure top-wear eligibility (< 0.75) so unspecified-gender bust edits take effect.
+  const breast = male >= 0.75 ? 0 : (overrides.breast ?? spec.breast);
+  const proportions: FigureProportions = {
+    ...spec.proportions,
+    ...overrides.proportions,
+  };
+  const skin = {
+    ...spec.skin,
+    ...overrides.skin,
+  };
+  const pubic = overrides.pubic ?? spec.pubic;
+  const beard = overrides.beard ?? spec.beard;
+  const nextBreastShape = overrides.intimate?.breastShape;
+  const breastBase =
+    nextBreastShape !== undefined && nextBreastShape !== spec.intimate.breasts.shape
+      ? {
+          ...spec.intimate.breasts,
+          ...breastShapePreset(nextBreastShape),
+          asymmetry: breastShapeAsymmetry(nextBreastShape, seed),
+          shape: nextBreastShape,
+        }
+      : spec.intimate.breasts;
+  const nextVulvaShape = overrides.intimate?.vulvaShape;
+  const vulvaBase =
+    nextVulvaShape !== undefined && nextVulvaShape !== spec.intimate.vulva.shape
+      ? {
+          ...spec.intimate.vulva,
+          ...vulvaShapePreset(nextVulvaShape),
+          asymmetry: vulvaShapeAsymmetry(nextVulvaShape, seed),
+          shape: nextVulvaShape,
+        }
+      : spec.intimate.vulva;
+  const intimate: FigureIntimate = {
+    ...spec.intimate,
+    ...(overrides.intimate?.anatomy === undefined ? {} : { anatomy: overrides.intimate.anatomy }),
+    breasts: {
+      ...breastBase,
+      ...(overrides.intimate?.breastPtosis === undefined
+        ? {}
+        : { ptosis: overrides.intimate.breastPtosis }),
+    },
+    nipples: {
+      ...spec.intimate.nipples,
+      ...(overrides.intimate?.nippleShape === undefined
+        ? {}
+        : { shape: overrides.intimate.nippleShape }),
+    },
+    penis: {
+      ...spec.intimate.penis,
+      ...(overrides.intimate?.penisErectLength === undefined
+        ? {}
+        : {
+            erectLength: overrides.intimate.penisErectLength,
+            flaccidLength: clamp(
+              Math.min(spec.intimate.penis.flaccidLength, overrides.intimate.penisErectLength),
+              6,
+              13.5,
+            ),
+          }),
+      ...(overrides.intimate?.penisErectGirth === undefined
+        ? {}
+        : {
+            erectGirth: overrides.intimate.penisErectGirth,
+            flaccidGirth: clamp(
+              Math.min(spec.intimate.penis.flaccidGirth, overrides.intimate.penisErectGirth),
+              7,
+              12,
+            ),
+          }),
+      ...(overrides.intimate?.penisForeskin === undefined
+        ? {}
+        : { foreskin: overrides.intimate.penisForeskin }),
+    },
+    vulva: vulvaBase,
+  };
+  if (overrides.age !== undefined) upsertFact(nextFacts, "age", String(Math.round(age)), "user");
+  if (overrides.height !== undefined)
+    upsertFact(nextFacts, "height", `${Math.round(height)} cm`, "user");
+  if (overrides.weight !== undefined) {
+    upsertFact(nextFacts, "weight", `${weight} kg`, weightWasClamped ? "estimate" : "user");
+  } else if (weightWasClamped) {
+    upsertFact(nextFacts, "weight", `${weight} kg`, "estimate");
+  }
+  if (overrides.breast !== undefined && male < 0.75) {
+    const band = clamp(Math.round((56 + 0.95 * clampedBmi) / 5) * 5, 60, 110);
+    upsertFact(nextFacts, "bust", breast <= 0 ? "Flat" : cupOf(breast, band), "user");
+  }
+  if (overrides.skin !== undefined) {
+    upsertFact(nextFacts, "skin", describeSkin(skin), "user");
+  }
+  if (overrides.pubic !== undefined) upsertFact(nextFacts, "grooming", PUBIC_LABEL[pubic], "user");
+  return {
+    spec: {
+      ...spec,
+      male,
+      age,
+      height,
+      weight,
+      activity,
+      waist,
+      hips,
+      girths: nextGirths,
+      breast,
+      proportions,
+      skin,
+      pubic,
+      beard,
+      intimate,
+    },
+    facts: nextFacts,
+  };
+}
+
+/**
+ * Resolves one subject's canonical persisted `FigureSubjectProfile` deterministically:
+ * 1. Preserves `prior.seed` across card edits and renames (or uses `newSeed` / deterministic `figureSeed`).
+ * 2. Starts from the local regex baseline `readFigure(entry, seed)`.
+ * 3. Overlays structured LLM `extracted` fields when present.
+ * 4. Re-applies `overrides` (defaulting to `prior?.overrides`) so user edits stay locked.
+ */
+export function resolveFigureSubject(input: {
+  entry: CastSheetEntry;
+  extracted?: FigureExtractSubject | undefined;
+  prior?: FigureSubjectProfile | undefined;
+  /** User-locked overrides (`undefined` preserves `prior.overrides`; `null` explicitly clears overrides). */
+  overrides?: FigureUserOverrides | null | undefined;
+  newSeed?: (() => number) | undefined;
+}): FigureSubjectProfile {
+  const { entry, extracted, prior } = input;
+  const seed = (prior?.seed ?? input.newSeed?.() ?? figureSeed(entry.anchor.name)) >>> 0;
+  const base = readFigure(entry, seed);
+  const { seed: _s, facts: baseFacts, ...baseData } = base;
+  const facts: FigureFact[] = baseFacts.map((f) => ({ ...f }));
+  let spec: FigureSpecData = {
+    ...baseData,
+    proportions: { ...DEFAULT_PROPORTIONS, ...baseData.proportions },
+    groups: { ...baseData.groups },
+    face: clampFaceRecord(baseData.face),
+    skin: {
+      tone: baseData.skin.tone,
+      undertone: baseData.skin.undertone,
+      freckles: baseData.skin.freckles,
+      tint: baseData.skin.tint === null ? null : toRgb(baseData.skin.tint),
+    },
+    eyes: { inner: toRgb(baseData.eyes.inner), outer: toRgb(baseData.eyes.outer) },
+    hair: { ...baseData.hair, root: toRgb(baseData.hair.root), tip: toRgb(baseData.hair.tip) },
+    intimate: {
+      anatomy: baseData.intimate.anatomy,
+      breasts: { ...baseData.intimate.breasts },
+      nipples: { ...baseData.intimate.nipples },
+      penis: { ...baseData.intimate.penis },
+      vulva: { ...baseData.intimate.vulva },
+    },
+  };
+
+  if (extracted !== undefined) {
+    const male = extracted.male ?? spec.male;
+    const age = extracted.age !== undefined ? Math.round(extracted.age) : spec.age;
+    const height = extracted.heightCm !== undefined ? Math.round(extracted.heightCm) : spec.height;
+    const squared = (height / 100) ** 2;
+    const rawWeight =
+      extracted.weightKg !== undefined
+        ? extracted.weightKg
+        : extracted.bmi !== undefined
+          ? extracted.bmi * squared
+          : spec.weight;
+    const { weight, bmi, clamped: weightClamped } = boundWeightForHeight(rawWeight, height);
+
+    if (extracted.age !== undefined) upsertFact(facts, "age", String(age), "card");
+    if (extracted.heightCm !== undefined) upsertFact(facts, "height", `${height} cm`, "card");
+    if (extracted.weightKg !== undefined) {
+      upsertFact(facts, "weight", `${weight} kg`, weightClamped ? "estimate" : "card");
+    } else if (extracted.bmi !== undefined || weight !== spec.weight) {
+      upsertFact(facts, "weight", `${weight} kg`, "estimate");
+    }
+
+    const nextWaistGirth = extracted.waistCm ?? spec.girths?.waist;
+    const nextHipsGirth = extracted.hipsCm ?? spec.girths?.hips;
+    const girths =
+      nextWaistGirth !== undefined || nextHipsGirth !== undefined
+        ? {
+            ...(nextWaistGirth === undefined ? {} : { waist: nextWaistGirth }),
+            ...(nextHipsGirth === undefined ? {} : { hips: nextHipsGirth }),
+            exact:
+              (extracted.waistCm !== undefined ||
+                extracted.hipsCm !== undefined ||
+                spec.girths?.exact !== false) &&
+              (extracted.waistCm !== undefined ||
+                spec.girths?.waist === undefined ||
+                spec.girths.exact) &&
+              (extracted.hipsCm !== undefined ||
+                spec.girths?.hips === undefined ||
+                spec.girths.exact),
+          }
+        : null;
+    const waist = extracted.waistOffsetCm ?? spec.waist;
+    const hips = extracted.hipsOffsetCm ?? spec.hips;
+
+    let breast = male >= 0.5 ? 0 : spec.breast;
+    if (male < 0.5) {
+      const band = clamp(Math.round((56 + 0.95 * bmi) / 5) * 5, 60, 110);
+      const parsedCup =
+        extracted.cupSize !== undefined ? readBust(extracted.cupSize, band) : undefined;
+      if (extracted.breastMl !== undefined) {
+        breast =
+          extracted.breastMl <= 0
+            ? 0
+            : clamp(extracted.breastMl, FIGURE_RANGE.breast[0], FIGURE_RANGE.breast[1]);
+        upsertFact(
+          facts,
+          "bust",
+          parsedCup?.words ?? (breast === 0 ? "Flat" : cupOf(breast, band)),
+          parsedCup !== undefined ? "card" : "estimate",
+        );
+      } else if (parsedCup !== undefined) {
+        breast = clamp(parsedCup.ml, FIGURE_RANGE.breast[0], FIGURE_RANGE.breast[1]);
+        upsertFact(facts, "bust", parsedCup.words, "card");
+      } else if (extracted.bustCm !== undefined) {
+        if (!hasStatedBustSize(entry.anchor.breasts, band)) {
+          breast = breastFromBustGirth(extracted.bustCm, band);
+          upsertFact(facts, "bust", cupOf(breast, band), "estimate");
+        }
+      }
+    }
+
+    let groups = spec.groups;
+    if (extracted.groups !== undefined) {
+      const sum = FIGURE_GROUPS.reduce((s, g) => s + (extracted.groups?.[g] ?? 0), 0);
+      if (sum > 0.01) {
+        groups = Object.fromEntries(
+          FIGURE_GROUPS.map((g) => [g, (extracted.groups?.[g] ?? 0) / sum]),
+        ) as Record<FigureGroup, number>;
+      }
+    }
+
+    const skinTint =
+      extracted.skin?.tintHex !== undefined
+        ? (hexToLinearRgb(extracted.skin.tintHex) ?? spec.skin.tint)
+        : spec.skin.tint;
+    const skin = {
+      tone: extracted.skin?.tone ?? spec.skin.tone,
+      undertone: extracted.skin?.undertone ?? spec.skin.undertone,
+      freckles: extracted.skin?.freckles ?? spec.skin.freckles,
+      tint: skinTint,
+    };
+    if (extracted.skin !== undefined) {
+      const skinFact = facts.find((f) => f.key === "skin");
+      const skinChanged =
+        Math.abs(skin.tone - spec.skin.tone) > 0.12 ||
+        Math.abs(skin.undertone - spec.skin.undertone) > 0.35 ||
+        Math.abs(skin.freckles - spec.skin.freckles) > 0.25 ||
+        (skin.tint !== null) !== (spec.skin.tint !== null) ||
+        (skin.tint !== null &&
+          spec.skin.tint !== null &&
+          (srgbDist(skin.tint, spec.skin.tint) > 0.18 ||
+            describeSkin(skin) !== describeSkin(spec.skin)));
+      if (skinFact === undefined || skinFact.from === "estimate" || skinChanged) {
+        upsertFact(facts, "skin", describeSkin(skin), "card");
+      }
+    }
+
+    const innerEye =
+      extracted.eyes?.innerHex !== undefined ? hexToLinearRgb(extracted.eyes.innerHex) : undefined;
+    const outerEye =
+      extracted.eyes?.outerHex !== undefined ? hexToLinearRgb(extracted.eyes.outerHex) : undefined;
+    const eyes = {
+      inner: innerEye ?? spec.eyes.inner,
+      outer: outerEye ?? innerEye ?? spec.eyes.outer,
+    };
+    if (extracted.eyes !== undefined) {
+      const eyeFact = facts.find((f) => f.key === "eyes");
+      const eyeChanged =
+        srgbDist(eyes.inner, spec.eyes.inner) > 0.18 ||
+        describeEyeColor(eyes.inner) !== describeEyeColor(spec.eyes.inner);
+      if (eyeFact === undefined || eyeFact.from === "estimate" || eyeChanged) {
+        upsertFact(facts, "eyes", describeEyeColor(eyes.inner), "card");
+      }
+    }
+
+    const hairRoot =
+      extracted.hair?.rootHex !== undefined ? hexToLinearRgb(extracted.hair.rootHex) : undefined;
+    const hairTip =
+      extracted.hair?.tipHex !== undefined ? hexToLinearRgb(extracted.hair.tipHex) : undefined;
+    const hairTie = extracted.hair?.tie ?? spec.hair.tie;
+    const rawHairLen = extracted.hair?.lengthM ?? spec.hair.length;
+    const hairLen = hairTie !== "loose" && rawHairLen > 0 && rawHairLen < 0.22 ? 0.22 : rawHairLen;
+    const hair = {
+      length: hairLen,
+      sides: extracted.hair?.sidesM ?? Math.min(spec.hair.sides, hairLen),
+      curl: extracted.hair?.curl ?? spec.hair.curl,
+      volume: extracted.hair?.volume ?? spec.hair.volume,
+      mess: extracted.hair?.mess ?? spec.hair.mess,
+      tie: hairLen <= 0 ? ("loose" as const) : hairTie,
+      parting: extracted.hair?.parting ?? spec.hair.parting,
+      fringe: extracted.hair?.fringe ?? spec.hair.fringe,
+      locks: extracted.hair?.locks ?? spec.hair.locks,
+      root: hairRoot ?? spec.hair.root,
+      tip: hairTip ?? hairRoot ?? spec.hair.tip,
+    };
+    if (extracted.hair !== undefined) {
+      const hairFact = facts.find((f) => f.key === "hair");
+      const hairChanged =
+        hair.length <= 0 !== spec.hair.length <= 0 ||
+        Math.abs(hair.length - spec.hair.length) > 0.12 ||
+        hair.tie !== spec.hair.tie ||
+        hair.locks !== spec.hair.locks ||
+        Math.abs(hair.curl - spec.hair.curl) > 0.35 ||
+        srgbDist(hair.root, spec.hair.root) > 0.18 ||
+        describeHairColor(hair.root) !== describeHairColor(spec.hair.root);
+      if (hairFact === undefined || hairFact.from === "estimate" || hairChanged) {
+        upsertFact(facts, "hair", describeHair(hair), "card");
+      }
+    }
+
+    const pubic = extracted.pubic ?? spec.pubic;
+    if (extracted.pubic !== undefined) upsertFact(facts, "grooming", PUBIC_LABEL[pubic], "card");
+
+    const penisErectLen = extracted.intimate?.penis?.erectLength ?? spec.intimate.penis.erectLength;
+    const penisErectGirth = extracted.intimate?.penis?.erectGirth ?? spec.intimate.penis.erectGirth;
+    const extractedBreastShape = extracted.intimate?.breasts?.shape;
+    const breastPresetBase =
+      extractedBreastShape !== undefined && extractedBreastShape !== spec.intimate.breasts.shape
+        ? {
+            ...spec.intimate.breasts,
+            ...breastShapePreset(extractedBreastShape),
+            asymmetry: breastShapeAsymmetry(extractedBreastShape, seed),
+          }
+        : spec.intimate.breasts;
+    const extractedVulvaShape = extracted.intimate?.vulva?.shape;
+    const vulvaPresetBase =
+      extractedVulvaShape !== undefined && extractedVulvaShape !== spec.intimate.vulva.shape
+        ? {
+            ...spec.intimate.vulva,
+            ...vulvaShapePreset(extractedVulvaShape),
+            asymmetry: vulvaShapeAsymmetry(extractedVulvaShape, seed),
+          }
+        : spec.intimate.vulva;
+    const intimate: FigureIntimate = {
+      anatomy: extracted.intimate?.anatomy ?? spec.intimate.anatomy,
+      breasts: { ...breastPresetBase, ...extracted.intimate?.breasts },
+      nipples: { ...spec.intimate.nipples, ...extracted.intimate?.nipples },
+      penis: {
+        ...spec.intimate.penis,
+        ...extracted.intimate?.penis,
+        flaccidLength: clamp(
+          extracted.intimate?.penis?.flaccidLength ??
+            Math.min(spec.intimate.penis.flaccidLength, penisErectLen),
+          6,
+          Math.min(13.5, penisErectLen),
+        ),
+        flaccidGirth: clamp(
+          extracted.intimate?.penis?.flaccidGirth ??
+            Math.min(spec.intimate.penis.flaccidGirth, penisErectGirth),
+          7,
+          Math.min(12, penisErectGirth),
+        ),
+      },
+      vulva: { ...vulvaPresetBase, ...extracted.intimate?.vulva },
+    };
+
+    spec = {
+      male,
+      age,
+      height,
+      weight,
+      activity: extracted.activity ?? spec.activity,
+      waist,
+      hips,
+      girths,
+      breast,
+      proportions: {
+        ...spec.proportions,
+        ...extracted.proportions,
+        ...(extracted.bustCm === undefined ? {} : { bustGirth: extracted.bustCm }),
+      },
+      groups,
+      face: clampFaceRecord({ ...spec.face, ...extracted.face }),
+      skin,
+      eyes,
+      hair,
+      beard: male < 0.5 ? "none" : (extracted.beard ?? spec.beard),
+      pubic,
+      intimate,
+    };
+  }
+
+  const effectiveOverrides =
+    input.overrides === null ? undefined : (input.overrides ?? prior?.overrides);
+  const applied = applyUserOverrides(spec, facts, effectiveOverrides, seed);
+
+  return {
+    id: entry.id,
+    name: entry.anchor.name,
+    appearanceKey: subjectAppearanceKey(entry),
+    seed,
+    version: FIGURE_PROFILE_VERSION,
+    ...(extracted === undefined ? {} : { extracted }),
+    spec: applied.spec,
+    facts: applied.facts,
+    ...(effectiveOverrides === undefined || Object.keys(effectiveOverrides).length === 0
+      ? {}
+      : { overrides: effectiveOverrides }),
+  };
+}
+
+/**
+ * Matches cast sheet entries one-to-one against prior persisted subjects without ever
+ * assigning the same prior subject twice or swapping distinct physical bodies:
+ * - On an unchanged `appearanceHash`: physical anchors are identical in order, so match
+ *   exact UUID (consistent key), then `appearanceKey` + normalized name, then `appearanceKey`,
+ *   then positional slot — preventing a reused name from swapping cached bodies.
+ * - On a changed `appearanceHash`: match exact UUID, normalized name, or `appearanceKey`;
+ *   only a single-subject card (`1` -> `1`) falls back without identity evidence so a
+ *   replacement group member never inherits a removed member's locks or seed.
+ */
+export function reconcilePriorSubjects(
+  entries: readonly CastSheetEntry[],
+  prior: readonly FigureSubjectProfile[] | undefined,
+  sameAppearanceHash = false,
+): (FigureSubjectProfile | undefined)[] {
+  const matched: (FigureSubjectProfile | undefined)[] = Array(entries.length).fill(undefined);
+  if (prior === undefined || prior.length === 0 || entries.length === 0) return matched;
+  const used = new Set<number>();
+  const entryKeys = entries.map((e) => subjectAppearanceKey(e));
+
+  if (sameAppearanceHash && entries.length === prior.length) {
+    // 1. Exact UUID match when the physical anchor key does not contradict it.
+    for (let i = 0; i < entries.length; i++) {
+      const id = entries[i]?.id;
+      const aKey = entryKeys[i];
+      const pIdx = prior.findIndex(
+        (s, j) =>
+          !used.has(j) &&
+          s.id === id &&
+          (s.appearanceKey === undefined || s.appearanceKey === aKey),
+      );
+      if (pIdx >= 0) {
+        matched[i] = prior[pIdx];
+        used.add(pIdx);
+      }
+    }
+    // 2. Exact appearanceKey + normalized name (disambiguates identical twins cleanly).
+    for (let i = 0; i < entries.length; i++) {
+      if (matched[i] !== undefined) continue;
+      const key = castKey(entries[i]?.anchor.name ?? "");
+      const aKey = entryKeys[i];
+      const pIdx = prior.findIndex(
+        (s, j) => !used.has(j) && s.appearanceKey === aKey && castKey(s.name) === key,
+      );
+      if (pIdx >= 0) {
+        matched[i] = prior[pIdx];
+        used.add(pIdx);
+      }
+    }
+    // 3. Exact appearanceKey (prevents reused names from swapping distinct bodies).
+    for (let i = 0; i < entries.length; i++) {
+      if (matched[i] !== undefined) continue;
+      const aKey = entryKeys[i];
+      const pIdx = prior.findIndex((s, j) => !used.has(j) && s.appearanceKey === aKey);
+      if (pIdx >= 0) {
+        matched[i] = prior[pIdx];
+        used.add(pIdx);
+      }
+    }
+    // 4. Positional slot (guaranteed identical physical anchor by ordered figureAppearanceHash).
+    for (let i = 0; i < entries.length; i++) {
+      if (matched[i] === undefined && !used.has(i)) {
+        matched[i] = prior[i];
+        used.add(i);
+      }
+    }
+    return matched;
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    const id = entries[i]?.id;
+    const pIdx = prior.findIndex((s, j) => !used.has(j) && s.id === id);
+    if (pIdx >= 0) {
+      matched[i] = prior[pIdx];
+      used.add(pIdx);
+    }
+  }
+  for (let i = 0; i < entries.length; i++) {
+    if (matched[i] !== undefined) continue;
+    const key = castKey(entries[i]?.anchor.name ?? "");
+    const pIdx = prior.findIndex((s, j) => !used.has(j) && castKey(s.name) === key);
+    if (pIdx >= 0) {
+      matched[i] = prior[pIdx];
+      used.add(pIdx);
+    }
+  }
+  for (let i = 0; i < entries.length; i++) {
+    if (matched[i] !== undefined) continue;
+    const aKey = entryKeys[i];
+    const pIdx = prior.findIndex((s, j) => !used.has(j) && s.appearanceKey === aKey);
+    if (pIdx >= 0) {
+      matched[i] = prior[pIdx];
+      used.add(pIdx);
+    }
+  }
+  if (entries.length === 1 && prior.length === 1 && matched[0] === undefined && !used.has(0)) {
+    matched[0] = prior[0];
+  }
+  return matched;
+}
+
+/** Rebinds a hash-matching persisted profile's subjects one-to-one onto current cast sheet IDs and names. */
+export function rebindProfileToSheet(
+  profile: FigureProfile,
+  entries: readonly CastSheetEntry[],
+): { profile: FigureProfile; changed: boolean } {
+  const reconciled = reconcilePriorSubjects(entries, profile.subjects, true);
+  if (entries.length !== profile.subjects.length || reconciled.some((s) => s === undefined)) {
+    return { profile, changed: false };
+  }
+  let changed = false;
+  const subjects = entries.map((entry, idx) => {
+    const prior = reconciled[idx];
+    if (prior === undefined) throw new Error("Unreachable reconciled subject");
+    const nextKey = subjectAppearanceKey(entry);
+    if (
+      prior.id === entry.id &&
+      prior.name === entry.anchor.name &&
+      prior.appearanceKey === nextKey
+    ) {
+      return prior;
+    }
+    changed = true;
+    return {
+      ...prior,
+      id: entry.id,
+      name: entry.anchor.name,
+      appearanceKey: nextKey,
+    };
+  });
+  return changed
+    ? { profile: { ...profile, subjects }, changed: true }
+    : { profile, changed: false };
+}
+
+/** Returns duplicate normalized subject names present in an extracted answer. */
+export function duplicateExtractedNames(
+  extracted: readonly FigureExtractSubject[] | undefined,
+): string[] {
+  if (extracted === undefined || extracted.length < 2) return [];
+  const seen = new Set<string>();
+  const dups: string[] = [];
+  const dupKeys = new Set<string>();
+  for (const s of extracted) {
+    const key = castKey(s.name);
+    if (key === "") continue;
+    if (seen.has(key)) {
+      if (!dupKeys.has(key)) {
+        dupKeys.add(key);
+        dups.push(s.name);
+      }
+    } else {
+      seen.add(key);
+    }
+  }
+  return dups;
+}
+
+/**
+ * Matches extracted LLM subjects strictly one-to-one onto cast entries by unique normalized
+ * name (or cast `aka` alias). Rejects surplus or conflicting duplicates (e.g. `[A, A, B]`
+ * for `[A, B]`) by leaving any duplicated entry unmatched.
+ */
+export function matchExtractedSubjects(
+  entries: readonly CastSheetEntry[],
+  extracted: readonly FigureExtractSubject[] | undefined,
+): (FigureExtractSubject | undefined)[] {
+  const matched: (FigureExtractSubject | undefined)[] = Array(entries.length).fill(undefined);
+  if (extracted === undefined || extracted.length === 0 || entries.length === 0) return matched;
+  const nameCounts = new Map<string, number>();
+  for (const s of extracted) {
+    const key = castKey(s.name);
+    if (key !== "") nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  const used = new Set<number>();
+  // 1. Exact normalized canonical name match — require uniqueness (reject conflicting duplicates).
+  for (let i = 0; i < entries.length; i++) {
+    const key = castKey(entries[i]?.anchor.name ?? "");
+    if ((nameCounts.get(key) ?? 0) !== 1) continue;
+    const eIdx = extracted.findIndex((s, j) => !used.has(j) && castKey(s.name) === key);
+    if (eIdx >= 0) {
+      matched[i] = extracted[eIdx];
+      used.add(eIdx);
+    }
+  }
+  // 2. Alias (`aka`) match for any still-unmatched entry (never matching a canonical name or duplicated alias).
+  const allEntryNames = new Set(entries.map((e) => castKey(e.anchor.name)));
+  for (let i = 0; i < entries.length; i++) {
+    if (matched[i] !== undefined) continue;
+    const entryKey = castKey(entries[i]?.anchor.name ?? "");
+    if ((nameCounts.get(entryKey) ?? 0) > 1) continue;
+    const aliases = new Set((entries[i]?.aka ?? []).map((a) => castKey(a)).filter((k) => k !== ""));
+    if (aliases.size === 0) continue;
+    const hits: number[] = [];
+    for (let j = 0; j < extracted.length; j++) {
+      if (used.has(j)) continue;
+      const k = castKey(extracted[j]?.name ?? "");
+      if (aliases.has(k) && !allEntryNames.has(k)) hits.push(j);
+    }
+    if (hits.length === 1 && hits[0] !== undefined) {
+      matched[i] = extracted[hits[0]];
+      used.add(hits[0]);
+    }
+  }
+  // 3. Single-subject cards only: accept the single returned subject when exactly one subject was returned.
+  if (entries.length === 1 && extracted.length === 1 && matched[0] === undefined && !used.has(0)) {
+    matched[0] = extracted[0];
+  }
+  return matched;
+}
+
+/**
+ * Remaps validated per-entry extractions from `jobEntries` onto `nowEntries` after a same-hash
+ * mid-flight cast reread. Matches by `(appearanceKey, id)`, then `(appearanceKey, name)`, then
+ * unique remaining `appearanceKey`; returns `null` if any subject mapping is ambiguous (e.g. two
+ * identical-anchor entries whose names both changed simultaneously) so callers discard rather than swap.
+ */
+export function remapJobExtractions(
+  jobEntries: readonly CastSheetEntry[],
+  nowEntries: readonly CastSheetEntry[],
+  extractedForJob: readonly FigureExtractSubject[],
+): FigureExtractSubject[] | null {
+  if (jobEntries.length !== nowEntries.length || jobEntries.length !== extractedForJob.length) {
+    return null;
+  }
+  const jobKeys = jobEntries.map((e) => subjectAppearanceKey(e));
+  const nowKeys = nowEntries.map((e) => subjectAppearanceKey(e));
+  const remapped: (FigureExtractSubject | undefined)[] = Array(nowEntries.length).fill(undefined);
+  const used = new Set<number>();
+
+  // 1. Exact (appearanceKey, UUID) match.
+  for (let i = 0; i < nowEntries.length; i++) {
+    const id = nowEntries[i]?.id;
+    const aKey = nowKeys[i];
+    const jIdx = jobEntries.findIndex(
+      (je, j) => !used.has(j) && je.id === id && jobKeys[j] === aKey,
+    );
+    if (jIdx >= 0) {
+      remapped[i] = extractedForJob[jIdx];
+      used.add(jIdx);
+    }
+  }
+  // 2. Exact (appearanceKey, normalized name) match — resolves reordered identical-anchor subjects cleanly.
+  for (let i = 0; i < nowEntries.length; i++) {
+    if (remapped[i] !== undefined) continue;
+    const nameKey = castKey(nowEntries[i]?.anchor.name ?? "");
+    const aKey = nowKeys[i];
+    const jIdx = jobEntries.findIndex(
+      (je, j) => !used.has(j) && jobKeys[j] === aKey && castKey(je.anchor.name) === nameKey,
+    );
+    if (jIdx >= 0) {
+      remapped[i] = extractedForJob[jIdx];
+      used.add(jIdx);
+    }
+  }
+  // 3. Unique remaining appearanceKey match — handles a renamed member with a distinct physical anchor.
+  const remainingJobKeyCounts = new Map<string, number>();
+  for (let j = 0; j < jobEntries.length; j++) {
+    if (used.has(j)) continue;
+    const k = jobKeys[j] ?? "";
+    remainingJobKeyCounts.set(k, (remainingJobKeyCounts.get(k) ?? 0) + 1);
+  }
+  const remainingNowKeyCounts = new Map<string, number>();
+  for (let i = 0; i < nowEntries.length; i++) {
+    if (remapped[i] !== undefined) continue;
+    const k = nowKeys[i] ?? "";
+    remainingNowKeyCounts.set(k, (remainingNowKeyCounts.get(k) ?? 0) + 1);
+  }
+  for (let i = 0; i < nowEntries.length; i++) {
+    if (remapped[i] !== undefined) continue;
+    const aKey = nowKeys[i] ?? "";
+    if (remainingJobKeyCounts.get(aKey) !== 1 || remainingNowKeyCounts.get(aKey) !== 1) {
+      return null;
+    }
+    const jIdx = jobEntries.findIndex((_, j) => !used.has(j) && jobKeys[j] === aKey);
+    if (jIdx < 0) return null;
+    remapped[i] = extractedForJob[jIdx];
+    used.add(jIdx);
+  }
+  return remapped.every((item): item is FigureExtractSubject => item !== undefined)
+    ? remapped
+    : null;
+}
+
+/** Matches a cast entry to a prior persisted subject by UUID, normalized name, appearance key, or single-subject slot. */
+export function matchPriorSubject(
+  entry: CastSheetEntry,
+  index: number,
+  total: number,
+  prior: readonly FigureSubjectProfile[] | undefined,
+): FigureSubjectProfile | undefined {
+  if (prior === undefined || prior.length === 0) return undefined;
+  const byId = prior.find((s) => s.id === entry.id);
+  if (byId !== undefined) return byId;
+  const key = castKey(entry.anchor.name);
+  const byName = prior.find((s) => castKey(s.name) === key);
+  if (byName !== undefined) return byName;
+  const aKey = subjectAppearanceKey(entry);
+  const byAppearance = prior.find((s) => s.appearanceKey === aKey);
+  if (byAppearance !== undefined) return byAppearance;
+  if (total === 1 && prior.length === 1 && index === 0) return prior[0];
+  return undefined;
+}
+
+/** Matches an extracted LLM subject to a cast entry by normalized name or single-subject fallback. */
+export function matchExtractedSubject(
+  entry: CastSheetEntry,
+  index: number,
+  total: number,
+  extracted: readonly FigureExtractSubject[] | undefined,
+): FigureExtractSubject | undefined {
+  if (extracted === undefined || extracted.length === 0) return undefined;
+  const key = castKey(entry.anchor.name);
+  const byName = extracted.find((s) => castKey(s.name) === key);
+  if (byName !== undefined) return byName;
+  if (total === 1 && extracted.length === 1 && index === 0) return extracted[0];
+  return undefined;
+}

@@ -71,12 +71,37 @@ function refine(
   })().compute(by.count);
 }
 
-function mesh(count: number, quads: Uint32Array): THREE.BufferGeometry {
+function mesh(count: number, indices: Uint32Array): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * count), 3));
-  geometry.setIndex(new THREE.BufferAttribute(triangles(quads), 1));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 3);
   return geometry;
+}
+
+/** Pure CPU Catmull-Clark topology and template paintings, reusable across Studio instances in tab memory. */
+export interface WeaveTopology {
+  readonly one: Level;
+  readonly two: Level;
+  readonly near: { readonly offset: Uint32Array; readonly face: Uint32Array };
+  readonly fineIndex: Uint32Array;
+  readonly coarseIndex: Uint32Array;
+  readonly rest: Float32Array<ArrayBuffer>;
+  readonly paint: Float32Array<ArrayBuffer>;
+  readonly finger: Float32Array<ArrayBuffer>;
+}
+
+/** Builds the static Catmull-Clark subdivision tables and template paintings once per tab. */
+export function* buildWeaveTopology(model: BodyModel): Work<WeaveTopology> {
+  const one = yield* subdivide(model.skinQuads, model.skinCount);
+  const two = yield* subdivide(one.quads, one.count);
+  yield;
+  const near = around(two.quads, two.count);
+  const fineIndex = triangles(two.quads);
+  const coarseIndex = triangles(one.quads);
+  yield;
+  const { rest, paint, finger } = paintings(model);
+  return { one, two, near, fineIndex, coarseIndex, rest, paint, finger };
 }
 
 /**
@@ -102,14 +127,14 @@ export class Weave {
   /** Work space of the refinement, one body at a time. */
   private readonly middle: THREE.StorageBufferAttribute;
 
-  private constructor(one: Level, two: Level) {
+  private constructor(topology: WeaveTopology) {
+    const { one, two, near, fineIndex, coarseIndex } = topology;
     this.count = two.count;
     this.coarseCount = one.count;
-    this.fine = mesh(two.count, two.quads);
-    this.caster = mesh(one.count, one.quads);
+    this.fine = mesh(two.count, fineIndex);
+    this.caster = mesh(one.count, coarseIndex);
     this.one = matrix(one);
     this.two = matrix(two);
-    const near = around(two.quads, two.count);
     this.quads = storage(new THREE.StorageBufferAttribute(two.quads, 4), "uvec4").toReadOnly();
     this.from = storage(new THREE.StorageBufferAttribute(near.offset, 1), "uint").toReadOnly();
     this.faces = storage(new THREE.StorageBufferAttribute(near.face, 1), "uint").toReadOnly();
@@ -120,23 +145,25 @@ export class Weave {
     this.finger = buffer(two.count);
   }
 
-  static *create(model: BodyModel, renderer: THREE.WebGPURenderer): Work<Weave> {
-    const one = yield* subdivide(model.skinQuads, model.skinCount);
-    const two = yield* subdivide(one.quads, one.count);
-    const weave = new Weave(one, two);
-    yield;
-    const { rest, paint, finger } = paintings(model);
-    yield;
+  /** Uploads cached CPU topology onto a fresh WebGPU renderer and refines template rest/paint buffers. */
+  static fromTopology(topology: WeaveTopology, renderer: THREE.WebGPURenderer): Weave {
+    const weave = new Weave(topology);
     for (const [values, to] of [
-      [rest, weave.rest],
-      [paint, weave.paint],
-      [finger, weave.finger],
+      [topology.rest, weave.rest],
+      [topology.paint, weave.paint],
+      [topology.finger, weave.finger],
     ] as const) {
       const from = new THREE.StorageBufferAttribute(values, 4);
       for (const pass of weave.refined(from, to)) void renderer.compute(pass as never);
     }
     void renderer.compute(weave.normals(weave.rest, weave.restNormal) as never);
     return weave;
+  }
+
+  static *create(model: BodyModel, renderer: THREE.WebGPURenderer): Work<Weave> {
+    const topology = yield* buildWeaveTopology(model);
+    yield;
+    return Weave.fromTopology(topology, renderer);
   }
 
   /** The passes that refine control points to the fine mesh. */

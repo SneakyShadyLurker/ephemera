@@ -2,7 +2,14 @@ import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import type { Lashes } from "../body/brows.ts";
 import { random } from "../body/face.ts";
-import { groom, growBeard, growPubic, type Strands } from "../body/groom.ts";
+import {
+  type GroomedHair,
+  growBeard,
+  growPubic,
+  isLooseHairPlan,
+  prepareHair,
+  type Strands,
+} from "../body/groom.ts";
 import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
@@ -19,7 +26,7 @@ import {
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { type BoundsBox, rayBoxInterval } from "./orbit.ts";
 import { attachedSkinMaterial, type Look, type Scans, skinMaterial } from "./skin.ts";
-import { hairMeshes } from "./strands.ts";
+import { hairMeshes, hairMeshesFromPlan } from "./strands.ts";
 import { Surface, type Weave } from "./surface.ts";
 
 const { storage, uniform, vertexIndex } = tsl;
@@ -34,7 +41,7 @@ export interface Build {
   spec: FigureSpec;
   shape: Shape;
   nippleAnchors: readonly [SurfaceAnchor, SurfaceAnchor];
-  hair: Strands | null;
+  hair: GroomedHair | null;
   beard: Strands | null;
   pubic: Strands | null;
 }
@@ -117,7 +124,7 @@ export function* buildFigure(engine: Engine, spec: FigureSpec): Work<Build> {
     spec,
     shape,
     nippleAnchors,
-    hair: yield* groom(model, shape.skin, spec.hair, spec.seed),
+    hair: yield* prepareHair(model, shape.skin, spec.hair, spec.seed),
     beard: yield* growBeard(model, shape.skin, spec.beard, spec.seed),
     pubic: yield* growPubic(
       model,
@@ -146,6 +153,7 @@ export class Figure {
   private readonly pelvis: PelvisRig;
   private readonly bareOnly: THREE.Mesh[] = [];
   private readonly toppedHide: THREE.Mesh[] = [];
+  private readonly cleanups: (() => void)[] = [];
   private readonly bodyBoxes: readonly BoundsBox[];
   private pelvisBox: BoundsBox;
   private nippleBox: BoundsBox;
@@ -222,6 +230,7 @@ export class Figure {
         ),
       ),
       tone: uniform(spec.skin.tone),
+      undertone: uniform(spec.skin.undertone),
       freckles: uniform(spec.skin.freckles),
       tint: uniform(vector(spec.skin.tint ?? [1, 1, 1])),
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
@@ -302,12 +311,20 @@ export class Figure {
     }
 
     const dye = { root, tip: uniform(vector(spec.hair.tip)) };
-    for (const [strands, colour] of [
-      [hair, dye],
-      [beard, { root, tip: root }],
-    ] as const) {
-      if (strands === null) continue;
-      const { shown, caster } = hairMeshes(strands, colour, pixel);
+    if (hair !== null) {
+      if (isLooseHairPlan(hair)) {
+        const { shown, caster, dispose } = hairMeshesFromPlan(renderer, hair, dye, pixel);
+        this.group.add(shown);
+        casters.push(caster);
+        this.cleanups.push(dispose);
+      } else {
+        const { shown, caster } = hairMeshes(hair, dye, pixel);
+        this.group.add(shown);
+        casters.push(caster);
+      }
+    }
+    if (beard !== null) {
+      const { shown, caster } = hairMeshes(beard, { root, tip: root }, pixel);
       this.group.add(shown);
       casters.push(caster);
     }
@@ -387,6 +404,8 @@ export class Figure {
   }
 
   dispose(shared: Weave): void {
+    for (const cleanup of this.cleanups) cleanup();
+    this.cleanups.length = 0;
     this.group.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
       if (object.geometry !== shared.fine && object.geometry !== shared.caster)

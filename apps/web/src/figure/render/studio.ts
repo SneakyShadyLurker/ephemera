@@ -4,12 +4,13 @@ import { type Lashes, lashes } from "../body/brows.ts";
 import { paced } from "../body/work.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { backdrop, Darkroom } from "./darkroom.ts";
-import { buildFigure, CASTERS, Figure } from "./figure.ts";
+import { type Build, buildFigure, CASTERS, Figure } from "./figure.ts";
 import { SkySampler, StudioLighting, skyFull, skyShare, skyTexture } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { clearRayIntervals, Orbit, type Pose, type View } from "./orbit.ts";
 import { loadScans, type Scans } from "./skin.ts";
-import { Weave } from "./surface.ts";
+import { releaseHairBufferPool } from "./strands.ts";
+import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
 
 const { float, mix, output, positionWorld, smoothstep, uniform, vec3, vec4 } = tsl;
@@ -56,6 +57,16 @@ interface Softbox {
   bases: readonly [number, number];
 }
 
+export interface BuildCache {
+  get(key: string): Build | undefined;
+  set(key: string, build: Build): void;
+}
+
+export interface StudioOptions {
+  topology?: WeaveTopology;
+  cache?: BuildCache;
+}
+
 /** A daylight studio with a camera that walks around whoever stands in it. */
 export class Studio {
   readonly orbit: Orbit;
@@ -65,6 +76,7 @@ export class Studio {
   private readonly weave: Weave;
   private readonly scans: Scans;
   private readonly lashes: Lashes;
+  private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(24, 1, 0.05, 45);
   private readonly darkroom: Darkroom;
@@ -102,12 +114,14 @@ export class Studio {
     engine: Engine,
     weave: Weave,
     scans: Scans,
+    cache?: BuildCache,
   ) {
     this.canvas = canvas;
     this.renderer = renderer;
     this.engine = engine;
     this.weave = weave;
     this.scans = scans;
+    this.cache = cache;
     this.lashes = lashes(engine.model);
     this.darkroom = new Darkroom(renderer);
     const lamp = (size: number) => {
@@ -171,6 +185,7 @@ export class Studio {
     engine: Engine,
     lost: () => void,
     signal: AbortSignal,
+    options?: StudioOptions,
   ): Promise<Studio> {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
     signal.throwIfAborted();
@@ -199,10 +214,12 @@ export class Studio {
     try {
       await renderer.init();
       const [weave, scans] = await Promise.all([
-        paced(Weave.create(engine.model, renderer), signal),
+        options?.topology
+          ? Promise.resolve(Weave.fromTopology(options.topology, renderer))
+          : paced(Weave.create(engine.model, renderer), signal),
         loadScans(signal),
       ]);
-      return new Studio(canvas, renderer, engine, weave, scans);
+      return new Studio(canvas, renderer, engine, weave, scans, options?.cache);
     } catch (error) {
       void renderer.dispose();
       throw error;
@@ -231,15 +248,19 @@ export class Studio {
     (scene as unknown as Record<string, N>).backgroundNode = wall;
   }
 
-  /** Builds someone, once; the page keeps its turns meanwhile. */
+  /** Builds someone, once; reuses tab-cached CPU builds across studio reopens. */
   async invite(id: string, spec: FigureSpec, signal: AbortSignal): Promise<Shape> {
     const known = this.figures.get(id);
     const words = JSON.stringify(spec);
     if (known !== undefined && this.built.get(id) === words) return known.shape;
-    const build = await paced(
-      buildFigure(this.engine, spec),
-      AbortSignal.any([signal, this.life.signal]),
-    );
+    let build = this.cache?.get(words);
+    if (build === undefined) {
+      build = await paced(
+        buildFigure(this.engine, spec),
+        AbortSignal.any([signal, this.life.signal]),
+      );
+      this.cache?.set(words, build);
+    }
     known?.dispose(this.weave);
     const figure = new Figure(build, {
       renderer: this.renderer,
@@ -506,6 +527,7 @@ export class Studio {
     cancelAnimationFrame(this.frame);
     for (const figure of this.figures.values()) figure.dispose(this.weave);
     this.figures.clear();
+    releaseHairBufferPool(this.renderer);
     this.weave.dispose();
     this.darkroom.dispose();
     for (const scan of Object.values(this.scans) as THREE.Texture[]) scan.dispose();

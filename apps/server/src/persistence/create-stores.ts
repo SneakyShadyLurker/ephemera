@@ -3,6 +3,7 @@ import { createCastSheetStore } from "./cast-sheets.ts";
 import { createCharacterStore } from "./characters.ts";
 import type { Db } from "./db.ts";
 import { createEventStore } from "./events.ts";
+import { createFigureProfileStore } from "./figure-profiles.ts";
 import { createLorebookStore } from "./lorebooks.ts";
 import { createMemoryStore } from "./memories.ts";
 import { createCustomPaletteStore } from "./palettes.ts";
@@ -34,6 +35,7 @@ export function createStores(
     memory: createMemoryStore(db),
     album: createAlbumStore(db, files),
     castSheets: createCastSheetStore(db),
+    figureProfiles: createFigureProfileStore(db),
     settings: createSettingsStore(db, defaultWorkflow, defaultModel),
     palettes: createCustomPaletteStore(db),
     workflows: createWorkflowStore(db, defaultWorkflow),

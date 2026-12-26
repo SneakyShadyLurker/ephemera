@@ -100,6 +100,14 @@ function measures(model: BodyModel): Record<FaceTrait, Term[]> {
     mouthWidth: width(25, 1533, 131),
     eyeSize: [...both(32, 1610, 128, 1), ...both(32, 1597, 126, 1, -1)],
     eyeTilt: [...both(44, 1604, 116, 1), ...both(17, 1601, 124, 1, -1)],
+    foreheadHeight: [middle(1668, 118, 1), middle(1620, 138, 1, -1)],
+    browRidge: [...both(28, 1621, 134, 2, 1), ...both(28, 1604, 126, 2, -1)],
+    eyeSpacing: width(17, 1601, 124),
+    eyeDepth: [...both(32, 1618, 132, 2, 1), ...both(32, 1602, 125, 2, -1)],
+    noseBridge: [middle(1590, 145, 2, 1), middle(1606, 137, 2, -1)],
+    chinProjection: [middle(1494, 138, 2, 1), middle(1514, 136, 2, -1)],
+    lipRatio: [middle(1533, 147, 1, 2), middle(1524, 146, 1, -1), middle(1542, 147, 1, -1)],
+    cheekFullness: [...both(42, 1535, 118, 2, 1.2), ...width(48, 1535, 108)],
   };
 }
 

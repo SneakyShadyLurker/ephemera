@@ -1,0 +1,596 @@
+import {
+  BREAST_SHAPES,
+  type BreastShape,
+  FIGURE_RANGE,
+  type FigurePubic,
+  type FigureSpec,
+  type FigureUserOverrides,
+} from "@ephemera/core";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
+import { NumberField } from "@/components/ui/number-field";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
+import { cn } from "@/lib/cn";
+import { COMPACT_LABEL, HELP } from "../sheet/fields.ts";
+import type { FigurePerson } from "./people.ts";
+import { commitFigureProfile, FIGURE_PROFILE_KEY, patchFigureSubject } from "./queries.ts";
+
+interface Draft {
+  age: number;
+  height: number;
+  weight: number;
+  activity: number;
+  shoulders: number;
+  legRatio: number;
+  thighs: number;
+  arms: number;
+  glutes: number;
+  belly: number;
+  breast: number;
+  breastShape: BreastShape;
+  skinTone: number;
+  undertone: number;
+  freckles: number;
+  pubic: FigurePubic;
+}
+
+const BREAST_LABELS: Record<BreastShape, string> = {
+  round: "Round",
+  teardrop: "Teardrop",
+  bell: "Bell",
+  athletic: "Athletic",
+  eastWest: "East-west",
+  sideSet: "Side-set",
+  closeSet: "Close-set",
+  conical: "Conical",
+  relaxed: "Relaxed",
+  slender: "Slender",
+  asymmetric: "Asymmetric",
+};
+
+const PUBIC_STYLES: readonly FigurePubic[] = ["natural", "trimmed", "none"];
+const PUBIC_LABELS: Record<FigurePubic, string> = {
+  natural: "Natural",
+  trimmed: "Trimmed",
+  none: "Bare",
+};
+
+function draftFromSpec(spec: FigureSpec): Draft {
+  return {
+    age: Math.round(spec.age),
+    height: Math.round(spec.height),
+    weight: Math.round(spec.weight),
+    activity: Number(spec.activity.toFixed(2)),
+    shoulders: Number(spec.proportions.shoulders.toFixed(1)),
+    legRatio: Number(spec.proportions.legRatio.toFixed(1)),
+    thighs: Number(spec.proportions.thighs.toFixed(1)),
+    arms: Number(spec.proportions.arms.toFixed(1)),
+    glutes: Number(spec.proportions.glutes.toFixed(1)),
+    belly: Number(spec.proportions.belly.toFixed(1)),
+    breast: Math.round(spec.breast),
+    breastShape: spec.intimate.breasts.shape,
+    skinTone: Number(spec.skin.tone.toFixed(2)),
+    undertone: Number(spec.skin.undertone.toFixed(2)),
+    freckles: Number(spec.skin.freckles.toFixed(2)),
+    pubic: spec.pubic,
+  };
+}
+
+const differs = (a: number, b: number, eps = 0.015) => Math.abs(a - b) > eps;
+
+function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
+  const patch: FigureUserOverrides = {};
+  if (differs(next.age, base.age, 0.5)) patch.age = next.age;
+  if (differs(next.height, base.height, 0.5)) patch.height = next.height;
+  if (differs(next.weight, base.weight, 0.5)) patch.weight = next.weight;
+  if (differs(next.activity, base.activity)) patch.activity = next.activity;
+
+  const propKeys = ["shoulders", "legRatio", "thighs", "arms", "glutes", "belly"] as const;
+  const propPatch: NonNullable<FigureUserOverrides["proportions"]> = {};
+  let hasProp = false;
+  for (const key of propKeys) {
+    if (differs(next[key], base[key], 0.05)) {
+      propPatch[key] = next[key];
+      hasProp = true;
+    }
+  }
+  if (hasProp) patch.proportions = propPatch;
+
+  if (differs(next.breast, base.breast, 1)) {
+    patch.breast = next.breast;
+  }
+  if (next.breastShape !== base.breastShape) {
+    patch.intimate = { breastShape: next.breastShape };
+  }
+
+  const skinPatch: NonNullable<FigureUserOverrides["skin"]> = {};
+  let hasSkin = false;
+  if (differs(next.skinTone, base.skinTone)) {
+    skinPatch.tone = next.skinTone;
+    hasSkin = true;
+  }
+  if (differs(next.undertone, base.undertone)) {
+    skinPatch.undertone = next.undertone;
+    hasSkin = true;
+  }
+  if (differs(next.freckles, base.freckles)) {
+    skinPatch.freckles = next.freckles;
+    hasSkin = true;
+  }
+  if (hasSkin) patch.skin = skinPatch;
+
+  if (next.pubic !== base.pubic) patch.pubic = next.pubic;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+function SliderRow({
+  label,
+  value,
+  min,
+  max,
+  step,
+  centered = false,
+  display,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  centered?: boolean;
+  display: string;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div className="grid gap-0.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className={COMPACT_LABEL}>{label}</span>
+        <span className="text-meta text-reed tabular-nums">{display}</span>
+      </div>
+      <Slider
+        thumbLabel={label}
+        min={min}
+        max={max}
+        step={step}
+        centered={centered}
+        value={value}
+        onValueChange={(v) => onChange(v)}
+      />
+    </div>
+  );
+}
+
+/**
+ * Updates sparse dirty edits and the set of pending-revert keys when a field changes:
+ * - Removes fields reverted to the currently displayed `base` when not part of `pendingFields`.
+ * - Records `key` in `reverted` when reverted to the currently displayed `base` while
+ *   `pendingFields` holds it, and removes `key` from `reverted` on any genuine change away
+ *   from the displayed `base`, so a failed Reset only drops true reverts and preserves real edits.
+ */
+export function nextDirtyStateAfterEdit<T extends object, K extends keyof T>(
+  prev: { dirty: Partial<T>; reverted: ReadonlySet<keyof T> },
+  base: T,
+  key: K,
+  value: T[K],
+  pendingFields: ReadonlySet<keyof T> | null,
+): { dirty: Partial<T>; reverted: ReadonlySet<keyof T> } {
+  const sameAsBase =
+    typeof value === "number" && typeof base[key] === "number"
+      ? !differs(value, base[key])
+      : value === base[key];
+  if (sameAsBase && !(pendingFields?.has(key) ?? false)) {
+    const dirty = key in prev.dirty ? { ...prev.dirty } : prev.dirty;
+    if (key in dirty) delete dirty[key];
+    if (!prev.reverted.has(key)) return { dirty, reverted: prev.reverted };
+    const reverted = new Set(prev.reverted);
+    reverted.delete(key);
+    return { dirty, reverted };
+  }
+  const dirty = { ...prev.dirty, [key]: value };
+  if (sameAsBase) {
+    if (prev.reverted.has(key)) return { dirty, reverted: prev.reverted };
+    const reverted = new Set(prev.reverted);
+    reverted.add(key);
+    return { dirty, reverted };
+  }
+  if (!prev.reverted.has(key)) return { dirty, reverted: prev.reverted };
+  const reverted = new Set(prev.reverted);
+  reverted.delete(key);
+  return { dirty, reverted };
+}
+
+/** Drops only fields marked as reverted-to-displayed-base during a failed Reset, preserving genuine edits. */
+export function pruneRevertedOnFailure<T extends object>(
+  prev: Partial<T>,
+  reverted: ReadonlySet<keyof T>,
+): Partial<T> {
+  if (reverted.size === 0) return prev;
+  const next: Partial<T> = {};
+  for (const key of Object.keys(prev) as (keyof T)[]) {
+    if (!reverted.has(key)) next[key] = prev[key];
+  }
+  return next;
+}
+
+/**
+ * Clears dirty fields whose current value matches the acknowledged submission snapshot,
+ * and (when `resolvedBase` is supplied on Reset) prunes any retained field that equals
+ * the returned subject's resolved base so an unrelated revert during Reset cannot linger.
+ */
+export function pruneDirtyAfterSave<T extends object>(
+  prev: Partial<T>,
+  submitted: Partial<T>,
+  resolvedBase?: T,
+): Partial<T> {
+  const next: Partial<T> = {};
+  for (const key of Object.keys(prev) as (keyof T)[]) {
+    if (key in submitted && prev[key] === submitted[key]) continue;
+    if (resolvedBase !== undefined) {
+      const value = prev[key];
+      const baseVal = resolvedBase[key];
+      const matchesBase =
+        typeof value === "number" && typeof baseVal === "number"
+          ? !differs(value, baseVal)
+          : value === baseVal;
+      if (matchesBase) continue;
+    }
+    next[key] = prev[key];
+  }
+  return next;
+}
+
+/**
+ * Unobtrusive collapsible anatomy adjuster for one person. Keeps only sparse
+ * dirty edits in local state so incoming extraction updates refresh untouched
+ * fields without clearing active edits, and writes only changed fields as
+ * user-locked overrides.
+ */
+export function FigureEditor({
+  characterId,
+  person,
+  revision,
+  appearanceHash,
+}: {
+  characterId: string;
+  person: FigurePerson;
+  revision: number;
+  appearanceHash: string;
+}) {
+  const queryClient = useQueryClient();
+  const base = draftFromSpec(person.spec);
+  const [editState, setEditState] = useState<{
+    dirty: Partial<Draft>;
+    reverted: ReadonlySet<keyof Draft>;
+  }>(() => ({ dirty: {}, reverted: new Set() }));
+  const { dirty } = editState;
+  const [pendingFields, setPendingFields] = useState<ReadonlySet<keyof Draft> | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const breastLabelId = useId();
+  const pubicLabelId = useId();
+
+  const draft: Draft = { ...base, ...dirty };
+  const hasOverrides =
+    person.profileSubject?.overrides !== undefined &&
+    Object.keys(person.profileSubject.overrides).length > 0;
+  const showBust = person.spec.breast > 0 || person.spec.male < 0.75;
+  const hM = draft.height / 100;
+  const minWeight = Math.ceil(FIGURE_RANGE.bmi[0] * hM * hM);
+  const maxWeight = Math.floor(FIGURE_RANGE.bmi[1] * hM * hM);
+  const patch = diffToOverrides(base, draft);
+
+  const save = useMutation({
+    mutationFn: async (mode: "apply" | "reset") => {
+      const submitted = { ...dirty };
+      const submittedHash = appearanceHash;
+      if (mode === "reset") {
+        setPendingFields(new Set(Object.keys(base) as (keyof Draft)[]));
+        const outcome = await patchFigureSubject(characterId, person.id, {
+          revision,
+          patch: {},
+          reset: true,
+        });
+        return { mode, outcome, submitted, submittedHash };
+      }
+      if (patch === null) return null;
+      setPendingFields(new Set(Object.keys(submitted) as (keyof Draft)[]));
+      const outcome = await patchFigureSubject(characterId, person.id, { revision, patch });
+      return { mode, outcome, submitted, submittedHash };
+    },
+    onSettled: () => {
+      setPendingFields(null);
+    },
+    onSuccess: (result) => {
+      if (result === null) return;
+      const { mode, outcome, submitted, submittedHash } = result;
+      if (outcome.ok) {
+        setNotice(null);
+        // Merge into cache first so Reset prunes against the accepted cache state rather than a superseded response.
+        const accepted = commitFigureProfile(
+          queryClient,
+          characterId,
+          outcome.response,
+          submittedHash,
+        );
+        const acceptedSubject =
+          mode === "reset" ? accepted.profile?.subjects.find((s) => s.id === person.id) : undefined;
+        const resolvedBase =
+          acceptedSubject === undefined
+            ? undefined
+            : draftFromSpec({
+                ...acceptedSubject.spec,
+                seed: acceptedSubject.seed,
+                facts: acceptedSubject.facts,
+              });
+        setEditState((prev) => ({
+          dirty: pruneDirtyAfterSave(prev.dirty, submitted, resolvedBase),
+          reverted: new Set(),
+        }));
+        return;
+      }
+      // On failed Reset, drop only fields reverted to whatever base was displayed at edit time,
+      // preserving genuine post-click edits even if an intervening Refresh replaced the displayed base.
+      if (mode === "reset") {
+        setEditState((prev) => ({
+          dirty: pruneRevertedOnFailure(prev.dirty, prev.reverted),
+          reverted: new Set(),
+        }));
+      }
+      if ("conflict" in outcome) {
+        setNotice("Another edit saved first. Reloaded latest anatomy.");
+        void queryClient.invalidateQueries({ queryKey: FIGURE_PROFILE_KEY(characterId) });
+        return;
+      }
+      setNotice("Could not save anatomy adjustments.");
+    },
+  });
+
+  const edit = <K extends keyof Draft>(key: K, value: Draft[K]) => {
+    setEditState((prev) => nextDirtyStateAfterEdit(prev, base, key, value, pendingFields));
+  };
+
+  const formatSigned = (n: number) => `${n > 0 ? "+" : ""}${n.toFixed(1)}`;
+
+  return (
+    <details className="disclosure border-rush border-t pt-1.5">
+      <summary className={SUMMARY_LINE}>
+        <DisclosureChevron />
+        <span>Adjust anatomy</span>
+      </summary>
+      <div className="grid gap-3 pt-3 pb-1">
+        <div className="grid grid-cols-3 gap-2">
+          <div className="grid gap-1">
+            <span className={COMPACT_LABEL}>Age</span>
+            <NumberField
+              label={`${person.name} age`}
+              min={FIGURE_RANGE.age[0]}
+              max={FIGURE_RANGE.age[1]}
+              step={1}
+              value={draft.age}
+              onValueChange={(v) => {
+                if (v !== null) edit("age", v);
+              }}
+            />
+          </div>
+          <div className="grid gap-1">
+            <span className={COMPACT_LABEL}>Height cm</span>
+            <NumberField
+              label={`${person.name} height in cm`}
+              min={FIGURE_RANGE.height[0]}
+              max={FIGURE_RANGE.height[1]}
+              step={1}
+              value={draft.height}
+              onValueChange={(v) => {
+                if (v !== null) edit("height", v);
+              }}
+            />
+          </div>
+          <div className="grid gap-1">
+            <span className={COMPACT_LABEL}>Weight kg</span>
+            <NumberField
+              label={`${person.name} weight in kg`}
+              min={minWeight}
+              max={maxWeight}
+              step={1}
+              value={draft.weight}
+              onValueChange={(v) => {
+                if (v !== null) edit("weight", v);
+              }}
+            />
+          </div>
+        </div>
+
+        <SliderRow
+          label="Muscle & training"
+          value={draft.activity}
+          min={0}
+          max={4}
+          step={0.1}
+          display={draft.activity.toFixed(1)}
+          onChange={(v) => edit("activity", v)}
+        />
+
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+          <SliderRow
+            label="Shoulders"
+            value={draft.shoulders}
+            min={-2}
+            max={2}
+            step={0.1}
+            centered
+            display={formatSigned(draft.shoulders)}
+            onChange={(v) => edit("shoulders", v)}
+          />
+          <SliderRow
+            label="Leg length"
+            value={draft.legRatio}
+            min={-2}
+            max={2}
+            step={0.1}
+            centered
+            display={formatSigned(draft.legRatio)}
+            onChange={(v) => edit("legRatio", v)}
+          />
+          <SliderRow
+            label="Thighs"
+            value={draft.thighs}
+            min={-2}
+            max={2}
+            step={0.1}
+            centered
+            display={formatSigned(draft.thighs)}
+            onChange={(v) => edit("thighs", v)}
+          />
+          <SliderRow
+            label="Arms"
+            value={draft.arms}
+            min={-2}
+            max={2}
+            step={0.1}
+            centered
+            display={formatSigned(draft.arms)}
+            onChange={(v) => edit("arms", v)}
+          />
+          <SliderRow
+            label="Glutes"
+            value={draft.glutes}
+            min={-2}
+            max={2}
+            step={0.1}
+            centered
+            display={formatSigned(draft.glutes)}
+            onChange={(v) => edit("glutes", v)}
+          />
+          <SliderRow
+            label="Belly"
+            value={draft.belly}
+            min={-2}
+            max={2}
+            step={0.1}
+            centered
+            display={formatSigned(draft.belly)}
+            onChange={(v) => edit("belly", v)}
+          />
+        </div>
+
+        {showBust && (
+          <div className="grid grid-cols-2 gap-2">
+            <div className="grid gap-1">
+              <span className={COMPACT_LABEL}>Bust volume ml</span>
+              <NumberField
+                label={`${person.name} bust volume in ml`}
+                min={0}
+                max={FIGURE_RANGE.breast[1]}
+                step={25}
+                value={draft.breast}
+                onValueChange={(v) => {
+                  if (v !== null) edit("breast", v);
+                }}
+              />
+            </div>
+            <div className="grid gap-1">
+              <span id={breastLabelId} className={COMPACT_LABEL}>
+                Breast shape
+              </span>
+              <Select
+                value={draft.breastShape}
+                onValueChange={(value) => {
+                  if (value !== null) edit("breastShape", value);
+                }}
+              >
+                <SelectTrigger aria-labelledby={breastLabelId} placeholder="Shape" />
+                <SelectContent label="Breast shape">
+                  {BREAST_SHAPES.map((shape) => (
+                    <SelectItem key={shape} value={shape}>
+                      {BREAST_LABELS[shape]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+          <SliderRow
+            label="Skin tone"
+            value={draft.skinTone}
+            min={0}
+            max={1}
+            step={0.02}
+            display={`${Math.round(draft.skinTone * 100)}%`}
+            onChange={(v) => edit("skinTone", v)}
+          />
+          <SliderRow
+            label="Undertone"
+            value={draft.undertone}
+            min={-1}
+            max={1}
+            step={0.05}
+            centered
+            display={draft.undertone < -0.15 ? "Cool" : draft.undertone > 0.15 ? "Warm" : "Neutral"}
+            onChange={(v) => edit("undertone", v)}
+          />
+          <SliderRow
+            label="Freckles"
+            value={draft.freckles}
+            min={0}
+            max={1}
+            step={0.05}
+            display={`${Math.round(draft.freckles * 100)}%`}
+            onChange={(v) => edit("freckles", v)}
+          />
+          <div className="grid gap-1">
+            <span id={pubicLabelId} className={COMPACT_LABEL}>
+              Grooming
+            </span>
+            <Select
+              value={draft.pubic}
+              onValueChange={(value) => {
+                if (value !== null) edit("pubic", value);
+              }}
+            >
+              <SelectTrigger aria-labelledby={pubicLabelId} placeholder="Grooming" />
+              <SelectContent label="Grooming">
+                {PUBIC_STYLES.map((style) => (
+                  <SelectItem key={style} value={style}>
+                    {PUBIC_LABELS[style]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button
+            size="inline"
+            variant="outline"
+            disabled={patch === null || save.isPending}
+            onClick={() => save.mutate("apply")}
+          >
+            {save.isPending ? "Saving" : "Apply"}
+          </Button>
+          {hasOverrides && (
+            <Button
+              size="inline"
+              variant="quiet"
+              disabled={save.isPending}
+              onClick={() => save.mutate("reset")}
+            >
+              Reset to card
+            </Button>
+          )}
+        </div>
+        {notice !== null && (
+          <p role="alert" className={cn(HELP, "text-ink")}>
+            {notice}
+          </p>
+        )}
+      </div>
+    </details>
+  );
+}

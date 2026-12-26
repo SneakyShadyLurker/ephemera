@@ -50,6 +50,8 @@ const {
 export interface Look extends Relief {
   /** 0 very fair to 1 very deep. */
   tone: Uniform<number>;
+  /** -1 cool/rosy, 0 neutral, +1 warm/olive/golden skin undertone. */
+  undertone: Uniform<number>;
   freckles: Uniform<number>;
   /** A colour no human skin has, and how much of it. */
   tint: Uniform<THREE.Vector3>;
@@ -92,15 +94,63 @@ export interface Scans {
   iris: THREE.Texture;
 }
 
+/** Static AVIF scan images stay decoded in tab memory so revisiting a figure skips network + decode. */
+const decodedImages = new Map<string, Promise<HTMLImageElement>>();
+
+function loadDecodedImage(url: string): Promise<HTMLImageElement> {
+  const existing = decodedImages.get(url);
+  if (existing !== undefined) return existing;
+  const promise = new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.decoding = "async";
+    img.onload = () => {
+      if (typeof img.decode === "function") {
+        void img.decode().then(
+          () => resolve(img),
+          () => resolve(img),
+        );
+      } else {
+        resolve(img);
+      }
+    };
+    img.onerror = () => {
+      decodedImages.delete(url);
+      reject(new Error(`Failed to load skin scan ${url}`));
+    };
+    img.src = url;
+  });
+  decodedImages.set(url, promise);
+  return promise;
+}
+
+function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export async function loadScans(signal: AbortSignal): Promise<Scans> {
-  const loader = new THREE.TextureLoader();
   const load = async (
     url: string,
     wrapS: THREE.Wrapping,
     wrapT: THREE.Wrapping = wrapS,
     mipmaps = true,
   ) => {
-    const map = await loader.loadAsync(url);
+    const img = await withAbort(loadDecodedImage(url), signal);
+    const map = new THREE.Texture(img);
     map.wrapS = wrapS;
     map.wrapT = wrapT;
     map.anisotropy = mipmaps ? 8 : 1;
@@ -109,6 +159,7 @@ export async function loadScans(signal: AbortSignal): Promise<Scans> {
       map.minFilter = THREE.LinearFilter;
     }
     map.colorSpace = THREE.NoColorSpace;
+    map.needsUpdate = true;
     return map;
   };
   const [detail, pores, tint, cloth, socks, face, faceAge, body, areola, intimate, iris] =
@@ -161,15 +212,20 @@ export async function loadScans(signal: AbortSignal): Promise<Scans> {
 /** WGSL-safe square (avoids pow on negative bases per WGSL §17.5.46). */
 const sq = (v: N): N => v.mul(v);
 
-/** Skin colour from two pigments. Melanin and blood absorb blue and green far more than red. */
-const skinColour = (melanin: N, blood: N): N =>
-  exp(
+/** Skin colour from melanin, blood, and undertone (carotenoid warmth vs vascular rose). */
+const skinColour = (melanin: N, blood: N, undertone: N): N => {
+  const warm = undertone.max(0).mul(0.28);
+  const cool = undertone.negate().max(0).mul(0.22);
+  return exp(
     vec3(0.6, 0.84, 1.07)
       .mul(melanin)
       .add(vec3(0.06, 0.62, 0.5).mul(blood))
+      .add(vec3(0.02, 0.14, 0.42).mul(warm))
+      .add(vec3(0.01, 0.28, 0.14).mul(cool))
       .add(vec3(0.1, 0.24, 0.36))
       .negate(),
   );
+};
 
 type Planes = readonly [N, N, N];
 
@@ -613,7 +669,7 @@ export function skinMaterial(
   const pubRoot = pubArea.mul(follicle.mul(0.55).add(0.2)).mul(0.22);
   const covered = max(max(brow.mul(0.38), pubRoot), max(stubbleDots, rooted.mul(0.92)));
 
-  const human = skinColour(melanin, blood);
+  const human = skinColour(melanin, blood, look.undertone);
   const grey = human.dot(vec3(0.3, 0.55, 0.15));
   const nonHuman = look.tint
     .mul(grey.mul(1.9))
@@ -1014,7 +1070,7 @@ export function attachedSkinMaterial(
       .toVar();
   }
 
-  const human = skinColour(melanin, blood);
+  const human = skinColour(melanin, blood, look.undertone);
   const grey = human.dot(vec3(0.3, 0.55, 0.15));
   const nonHuman = look.tint.mul(grey.mul(1.9)).mul(darkMul.oneMinus().clamp(0.45, 1));
   const bare = mix(human, nonHuman, look.tinted)

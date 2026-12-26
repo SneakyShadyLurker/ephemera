@@ -24,6 +24,7 @@ const PURPOSE: Record<CallPurpose, string> = {
   rework: "Rework",
   "cast.update": "Cast keeper",
   "cast.sheet": "Cast sheet",
+  "figure.extract": "Figure anatomy",
   "memory.remember": "Memory",
   "memory.chapter": "Chapter",
   "memory.opening": "Opening",

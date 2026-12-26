@@ -25,17 +25,27 @@ const LABELS: Record<FigureFact["key"], string> = {
 /** Whether the finished body has the girths the card states, to the centimetre. */
 const meets = (built: Girths, stated: FigureSpec["girths"]): boolean =>
   stated?.exact === true &&
+  stated.waist !== undefined &&
+  stated.hips !== undefined &&
   Math.abs(built.waist - stated.waist) <= 1 &&
   Math.abs(built.hips - stated.hips) <= 1;
 
-/** One value and, where the card does not say it, that it is an estimate. */
-function Fact({ label, value, estimated }: { label: string; value: string; estimated: boolean }) {
+/** One value and whether it is estimated or user-edited. */
+function Fact({
+  label,
+  value,
+  note,
+}: {
+  label: string;
+  value: string;
+  note?: "estimated" | "edited" | undefined;
+}) {
   return (
     <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 border-rush border-t py-1.5 text-note">
       <dt className="text-reed">{label}</dt>
       <dd className="min-w-0 text-ink [overflow-wrap:anywhere] first-letter:uppercase">
         {value}
-        {estimated && <span className="text-meta text-reed"> (estimated)</span>}
+        {note !== undefined && <span className="text-meta text-reed"> ({note})</span>}
       </dd>
     </div>
   );
@@ -58,7 +68,12 @@ export function FigureFacts({
       {heading && <h3 className={cn(GROUP_HEADING, "[overflow-wrap:anywhere]")}>{name}</h3>}
       <dl>
         {spec.facts.map(({ key, value, from }) => (
-          <Fact key={key} label={LABELS[key]} value={value} estimated={from === "estimate"} />
+          <Fact
+            key={key}
+            label={LABELS[key]}
+            value={value}
+            note={from === "estimate" ? "estimated" : from === "user" ? "edited" : undefined}
+          />
         ))}
         <Fact
           label="Girths"
@@ -67,7 +82,7 @@ export function FigureFacts({
               ? "Not measured yet"
               : `Waist ${girths.waist} cm, hips ${girths.hips} cm`
           }
-          estimated={girths !== undefined && !meets(girths, spec.girths)}
+          note={girths !== undefined && !meets(girths, spec.girths) ? "estimated" : undefined}
         />
       </dl>
     </section>

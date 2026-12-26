@@ -34,29 +34,58 @@ socks, and (for female or unspecified body types with a bust) a sports top
 
 ## From words to numbers
 
-`readFigure` (`packages/core/src/figure/read.ts`) parses each cast sheet
-entry's fixed anchor into a `FigureSpec` locally with no AI call. Live chat
-state, discoveries, and chat corrections never enter it: a figure always shows
+Each character's canonical 3D anatomy can be stored in an encrypted per-character
+`figure_profiles` row (~1.5 to 3 KB per subject, never chat content and never
+mesh/hair buffers). Profiles store:
+
+- `appearanceHash`: SHA-256 digest of the cast sheet's appearance-relevant fields,
+  card kind, profile version, and extraction instructions. Editing backstory,
+  personality, greetings, or renaming a subject does not invalidate it.
+- Per-subject stable `seed` (decoupled from mutable names), sparse LLM extraction
+  snapshot (`extracted`), canonical resolved `spec` + `facts`, and user-locked
+  manual `overrides`.
+
+When a figure screen opens with a current cast sheet and a configured cast model,
+`POST /api/figure/:characterId/analyze` runs a single prefix-cacheable structured
+extraction (`figure.extract`) over the saved card and cast anchors, merges it
+with deterministic local fallbacks, and caches the result. Subsequent visits spend
+zero tokens. **Refresh anatomy** re-runs extraction while keeping each subject's
+stable seed and user-locked overrides. The collapsible **Adjust anatomy**
+disclosure lets you tweak core measurements, regional proportions, bust volume
+and silhouette, skin tone/undertone/freckles, and grooming via
+`PATCH /api/figure/:characterId/subjects/:subjectId` with optimistic concurrency
+and **Reset to card** (zero tokens).
+
+When no model is configured, or while a profile has not been extracted yet,
+`readFigure` (`packages/core/src/figure/read.ts`) parses each cast sheet entry's
+fixed anchor into a `FigureSpec` locally with no AI call. Live chat state,
+discoveries, and chat corrections never enter either path: a figure always shows
 who the card describes.
 
 - `age`, `height`, and `weight` take exact metric or imperial values. Decades
   or life-stage words map to a typical age and are marked as estimates.
-- `build` and `ass` set fallback height, BMI, muscle share, and waist/hip
-  offsets. Part-specific phrases apply only to that part, and stated girths
-  override defaults.
-- `breasts` reads cup sizes (adjusted for band size) or descriptive words into
-  millilitres, distinct breast silhouettes (`round`, `teardrop`, `bell`,
-  `athletic`, `eastWest`, `sideSet`, `closeSet`, `slender`, `conical`,
-  `relaxed`, `asymmetric`) with upper/lower fullness, spacing, splay,
-  projection, ptosis, and asymmetry variations, plus nipple and areola shape,
-  size, and tone (`intimate.ts`).
+- `build` and `ass` set fallback height, BMI, muscle share, waist/hip offsets,
+  and six regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
+  `glutes`, `belly`) in text order with negation handling. Part-specific phrases
+  apply only to that part, and stated three-number girths (`90-60-90`) capture
+  bust girth alongside waist and hips.
+- `breasts` reads EU, US, and UK cup sizes (including `DDD`, `EE`, `FF`, `GG`,
+  `HH`, adjusted for band size) or descriptive words into millilitres, distinct
+  breast silhouettes (`round`, `teardrop`, `bell`, `athletic`, `eastWest`,
+  `sideSet`, `closeSet`, `slender`, `conical`, `relaxed`, `asymmetric`) with
+  upper/lower fullness, spacing, splay, projection, ptosis, and asymmetry
+  variations, plus nipple and areola shape, size, and tone (`intimate.ts`).
 - `ethnicity` divides proportions across the four ancestry groups in the face
-  model.
-- `face` and `eyes` extract twelve facial traits in standard deviations
-  (matching each adjective to the nearby noun) plus iris colours.
-- `skin` parses tone, freckles, and non-human colours when stated.
+  model and sets baseline skin tone and undertone.
+- `face` and `eyes` extract twenty facial traits in standard deviations
+  (including forehead height, brow ridge, eye spacing/depth, nose bridge, chin
+  projection, lip ratio, and cheek fullness, matching each adjective to the
+  nearby noun with negation filtering) plus iris colours.
+- `skin` parses tone, warm/cool undertone (`-1..+1`), freckles (respecting
+  negations), and non-human colours when stated.
 - `hair` parses crown and side length, curl, volume, parting, fringe, tie
-  style, and root/tip colours.
+  style (preserving short ponytails/buns instead of forcing loose hair), and
+  root/tip colours.
 - `genitals` parses pubic grooming (`natural`, `trimmed`, `none`), shown in
   Figure facts as Natural, Trimmed, or No pubic hair (marked as an estimate
   when unstated), plus male size, curvature, foreskin, and scrotal hang and
@@ -68,8 +97,9 @@ who the card describes.
 
 The parser vocabulary lives in `packages/core/src/figure/words.ts`. The
 resulting `facts` list shows every value used and whether it came from the
-card or an estimate. Any unstated facial trait is seeded from the character's
-name so they look the same on every visit.
+card, an estimate, or a user edit. Any unstated facial trait is seeded from the
+persisted subject seed (or deterministically from the character's name when
+running locally) so they look the same on every visit.
 
 ## The body
 
@@ -78,29 +108,38 @@ name so they look the same on every visit.
 1. Composition (`compose`) splits weight into fat and lean mass from BMI, age,
    and sex (Deurenberg 1991), shifted by athletic cues, then computes body
    volume (Siri).
-2. Shape (`Fitter`) finds the most typical body matching that height, volume,
-   and girth across the 88 shape directions of
-   [GNM Body](https://github.com/google/GNM), a statistical model learned from
-   3D scans. Fitting the same skeleton again with lean mass alone separates
-   the fat layer.
-3. Face (`Faces`) blends the ancestry group averages, adds the name-seeded
-   variation, and moves toward any stated facial features.
+2. Shape (`Fitter`) finds the most typical body matching height, volume, girths,
+   and regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
+   `glutes`, `belly`, plus explicit chest/bust girth) across the 88 shape
+   directions of [GNM Body](https://github.com/google/GNM), a statistical model
+   learned from 3D scans. Fitting the same skeleton again with lean mass alone
+   separates the fat layer.
+3. Face (`Faces`) blends the ancestry group averages, adds the seeded
+   variation, and moves toward any of the twenty stated facial features.
 4. Tissue solves for the weightless rest body that sags under gravity into the
-   standing scan shape, adds breasts if present, and settles 31,200
-   finite-element cells so gravity sag is simulated rather than baked in.
+   standing scan shape using a pre-allocated zero-allocation conjugate-gradient
+   solver, adds breasts if present, and settles 31,200 finite-element cells so
+   gravity sag is simulated rather than baked in.
 5. Cloth pulls a separate clothing copy across hollows underneath it when
    **Clothed** is selected, leaving bare tissue untouched.
 
 Finished bodies match stated heights within 7 mm and stated girths within
-about 1 cm. `sim/engine.test.ts` tests height, volume, and force balance.
+about 1 cm. `sim/engine.test.ts` tests height, volume, regional proportions,
+facial landmarks, and force balance.
 
 ## Hair
 
-`body/groom.ts` plants up to 90,000 strands along the hairline. Roughly 900
-guide strands are combed from the part and settled onto the head and
-shoulders; the rest cluster into curled locks around them. Tied styles follow
-the scalp to the tie point and continue as a ponytail, braid, or bun. Beards,
-pubic hair, brows, and lashes use strands too.
+`body/groom.ts` plants up to 90,000 strands along the hairline using flat
+per-group spatial grids. Roughly 900 guide strands are combed from the part and
+settled onto the head and shoulders, and ~1,200 lock curves cluster strands
+around them. For loose scalp hair, the CPU builds a compact `LooseHairPlan`
+(guides, lock frames, collider grid, and per-strand descriptors — keeping long
+multi-segment styles such as 44-point wavy hair several times smaller in tab
+cache than expanded per-point buffers) and WebGPU compute (`render/strands.ts`)
+evaluates per-point strand positions on the GPU, reusing pooled output storage
+buffers across rebuilds within a studio session; tied styles follow the scalp to
+the tie point and continue as a ponytail, braid, or bun. Beards, pubic hair,
+brows, and lashes use strands too.
 
 ## The picture
 
@@ -111,18 +150,18 @@ and nail relief. Closed high-poly individual bare toes with overlapping
 interdigital web patches (`render/feet.ts`), bilateral high-poly 3D nipple
 papillae (`render/nipples.ts`), and closed high-poly variable male and female
 external pelvic anatomy (`render/anatomy.ts`) anchor directly to each posed
-body's Catmull-Clark limit surface and share the same two-pigment skin shader
-and screen-space subsurface scattering so junctions disappear. Skin colour
-combines two pigments with photographic micro-detail, pore, chromophore,
-canonical head, trunk, areola, and intimate skin (`face.avif`, `face-age.avif`,
-`body.avif`, `areola.avif`, `intimate.avif`), and macro iris maps, plus
-screen-space subsurface scattering and subtle vellus or textile sheen.
-Switching **State** updates nipple, pelvic, and surface relief buffers in place
-in a few milliseconds; switching to **Clothed** re-runs the surface compute
-pass and swaps to knit training clothes and 2×2 ribbed cotton crew socks with
-elastic bands, flatlock seams, and contact shadows. While nothing moves, the
-renderer averages 160 frames with jittered lights and sky, then stops until
-you move the view.
+body's Catmull-Clark limit surface and share the same two-pigment + undertone
+skin shader and screen-space subsurface scattering so junctions disappear. Skin
+colour combines melanin, blood, and warm/cool undertone with photographic
+micro-detail, pore, chromophore, canonical head, trunk, areola, and intimate
+skin (`face.avif`, `face-age.avif`, `body.avif`, `areola.avif`,
+`intimate.avif`), and macro iris maps, plus screen-space subsurface scattering
+and subtle vellus or textile sheen. Switching **State** updates nipple, pelvic,
+and surface relief buffers in place in a few milliseconds; switching to
+**Clothed** re-runs the surface compute pass and swaps to knit training clothes
+and 2×2 ribbed cotton crew socks with elastic bands, flatlock seams, and
+contact shadows. While nothing moves, the renderer averages 160 frames with
+jittered area lights and sky, then stops until you move the view.
 
 The backdrop reads the page's current theme colours (`render/tone.ts`) so it
 follows every palette. Multiple characters stand side by side at true relative
@@ -130,8 +169,10 @@ heights facing the camera so perspective never skews who is taller.
 
 ## Where it runs
 
-All simulation and rendering run in the browser tab. Nothing is sent to a
-server or saved.
+All simulation and rendering run in the browser tab. Only compact canonical
+anatomical profiles (`figure_profiles`, a few KB per subject) persist in the
+user's encrypted SQLite library; heavy meshes, hair buffers, and textures never
+leave tab memory.
 
 The figure route itself is small. three.js, the simulation engine, the 5.9 MB
 `assets/body.bin` model, and about 2.8 MB of AVIF surface textures
@@ -140,8 +181,11 @@ The figure route itself is small. three.js, the simulation engine, the 5.9 MB
 `assets/areola.avif`, `assets/intimate.avif`, `assets/iris.avif`,
 `assets/cloth.avif`, `assets/socks.avif`) load lazily
 through `loader.ts` only when you open a figure. `app/preload.ts` never
-prefetches them. The decoded model stays in tab memory, and the GPU device is
-released when you leave the page.
+prefetches them. The decoded model, static Catmull-Clark `WeaveTopology`,
+decoded scan `HTMLImageElement`s, and a small LRU of built figures (cleared on
+`pagehide`) stay in tab memory so reopening a figure skips re-fetching,
+re-subdividing, and re-simulating; the GPU device is still released whenever
+you leave the page.
 
 Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
 WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`

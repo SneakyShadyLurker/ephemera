@@ -25,6 +25,7 @@ const callPurposeSchema = z.enum([
   "rework",
   "cast.update",
   "cast.sheet",
+  "figure.extract",
   "memory.remember",
   "memory.chapter",
   "memory.opening",

@@ -30,6 +30,7 @@ export {
   type CharacterStore,
   type CustomPaletteStore,
   type EventStore,
+  type FigureProfileStore,
   type InstanceRegistry,
   type KeptPicture,
   type LorebookStore,

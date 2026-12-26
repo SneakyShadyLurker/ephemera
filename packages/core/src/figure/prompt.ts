@@ -1,0 +1,88 @@
+import type { CharacterCard } from "../card/schema.ts";
+import { castCardKind } from "../cast/prompt.ts";
+import type { CastSheetEntry } from "../cast/register.ts";
+import { canonFields } from "../memory/canon.ts";
+import { tagged } from "../prompt/tagged.ts";
+
+/*
+ * Structured 3D anatomical extraction prompt: static and prefix-cacheable.
+ * Reads the character card description directly (in any language) alongside
+ * the cast sheet's subject list so each subject gets precise physical measures,
+ * body proportions, 20 facial traits, skin tone/undertone, hair, and intimate
+ * parameters without prose-to-regex loss.
+ */
+
+/** First sentence of the figure anatomy extraction instructions, used by mock upstream detection. */
+export const FIGURE_EXTRACT_OPENING =
+  "You extract structured 3D anatomical measurements and physical traits for each subject of a character card.";
+
+const FIGURE_EXTRACT_INSTRUCTIONS = `${FIGURE_EXTRACT_OPENING} Read the card description directly (in any language) and return one compact JSON object with key "subjects": a list containing one entry per listed subject, matched by exact "name".
+
+Rules:
+- Omit any field the card does not state or strongly imply; unstated features are filled deterministically elsewhere. Never invent unmentioned details or emit null/placeholder strings.
+- Honor negations explicitly: "no freckles" -> skin.freckles: 0, "no bangs" -> hair.fringe: false, "not muscular" -> low activity (0.5 to 1.2), "shaved / no pubic hair" -> pubic: "none", "flat chest / no breasts" -> breastMl: 0.
+- Use metric physical units and bounded normalized scales:
+  - "male": 0 female body statistics, 1 male, 0.5 androgynous/unspecified.
+  - "age": apparent physical age in years (18 to 90).
+  - "heightCm": 145 to 205; "weightKg": exact stated weight in kg; "bmi": 15 to 55 (when weight is unstated but build implies it).
+  - "activity": 0 sedentary, 1 light, 2 toned/fit, 3 athletic, 4 heavily muscular/bodybuilder.
+  - "waistCm" (50 to 170), "hipsCm" (70 to 170), "bustCm" (65 to 165): exact stated girths only.
+  - "waistOffsetCm" (-14 to 24), "hipsOffsetCm" (-12 to 18): shape offsets beside typical when girths are unstated.
+  - "breastMl" (80 to 1600, or 0 for flat/male chest) and/or "cupSize" (exact EU/US/UK cup string like "EU 75D" or "34C").
+  - "proportions": optional object of regional SD offsets (-2 to +2, 0 is typical): "shoulders" (-2 narrow to +2 broad), "legRatio" (-2 short legs to +2 long-legged), "thighs" (-2 slender to +2 thick/muscular), "arms" (-2 slender to +2 muscular/thick), "glutes" (-2 flat to +2 prominent/round), "belly" (-2 flat/taut to +2 protruding/potbelly).
+  - "groups": ancestry weights summing to 1 across "middleEastern", "asian", "white", "black".
+  - "face": optional object of traits in SD (-2.2 to +2.2): "faceWidth", "faceLength", "jawWidth", "chinWidth", "cheekbones", "noseWidth", "noseLength", "noseTilt" (+ upturned, - hooked), "lips" (+ full, - thin), "mouthWidth", "eyeSize", "eyeTilt" (+ upturned/almond, - downturned), "foreheadHeight", "browRidge", "eyeSpacing" (+ wide-set, - close-set), "eyeDepth" (+ deep-set, - shallow), "noseBridge" (+ high/aquiline, - flat), "chinProjection" (+ jutting, - receding), "lipRatio" (+ fuller lower lip, - fuller upper), "cheekFullness" (+ plump/round, - hollow/gaunt).
+  - "skin": optional { "tone": 0 (very fair porcelain) to 1 (deep ebony), "undertone": -1 (cool/rosy) to +1 (warm/olive/golden), "freckles": 0 to 1, "tintHex": "#rrggbb" (non-human skin colour only) }.
+  - "eyes": optional { "innerHex": "#rrggbb", "outerHex": "#rrggbb" } in sRGB.
+  - "hair": optional { "lengthM": 0 (bald) to 1.0, "sidesM": 0 to 1.0, "curl": 0 (straight) to 1 (tight coils), "volume": 0 to 1, "mess": 0 to 1, "tie": "loose"|"ponytail"|"bun"|"braid"|"twintails"|"braids", "parting": "middle"|"side"|"back", "fringe": boolean, "locks": boolean, "rootHex": "#rrggbb", "tipHex": "#rrggbb" }.
+  - "beard": "none"|"stubble"|"moustache"|"goatee"|"short"|"full".
+  - "pubic": "natural"|"trimmed"|"none".
+  - "intimate": optional sparse object with:
+    - "anatomy": "male"|"female" (external pelvic rig when explicit or clear from gender).
+    - "breasts": { "shape": "round"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.
+    - "nipples": { "shape": "classic"|"puffy"|"prominent"|"flat"|"inverted", "areolaScale" (0.62..1.62), "papillaScale" (0.65..1.65), "papillaWidth" (0.72..1.45), "pigmentShift" (-1..1), "roseShift" (-0.5..1), "montgomery" (0.15..1) }.
+    - "penis": { "flaccidLength" (6..13.5 cm), "erectLength" (11..24 cm), "flaccidGirth" (7..12 cm), "erectGirth" (10..16.5 cm), "foreskin": "intact"|"partial"|"circumcised", "prepuceDetail" (0.15..1), "erectAngle" (-10..38 deg), "curveUp" (-0.6..1), "curveSide" (-0.7..0.7, +left), "glansFlare" (0.65..1.35), "scrotumHang" (0.65..1.45), "pigmentShift" (-0.6..0.8) }.
+    - "vulva": { "shape": "closed"|"tulip"|"horseshoe"|"curtain"|"butterfly"|"asymmetric"|"puffy"|"open", "majoraFullness" (0.62..1.5), "majoraSpread" (0.55..1.45), "monsFullness" (0.65..1.5), "cleftLength" (0.82..1.18), "minora": "tucked"|"flush"|"prominent", "minoraScale" (0.45..1.75), "minoraThickness" (0.65..1.45), "minoraRuffle" (0.1..1), "minoraPeak" (0.24..0.72), "minoraFlare" (0.05..1), "asymmetry" (-0.55..0.55, +left fuller), "clitorisScale" (0.7..1.45), "hoodCoverage" (0.25..1), "pigmentShift" (-0.6..0.9), "marginDarkening" (0.15..1) }.
+
+Answer with the JSON object alone, with nothing before or after it and no code fence.`;
+
+/** Static system instructions for structured figure anatomy extraction. */
+export const figureExtractInstructions = (): string => FIGURE_EXTRACT_INSTRUCTIONS;
+
+/** Compact appearance fields of a cast entry for grounding the extractor's subject matching. */
+const APPEARANCE_CONTEXT = [
+  "age",
+  "ethnicity",
+  "skin",
+  "face",
+  "height",
+  "weight",
+  "build",
+  "hair",
+  "eyes",
+  "breasts",
+  "genitals",
+  "ass",
+] as const;
+
+/** User message for structured figure anatomy extraction from the card and cast sheet. */
+export function figureExtractMessage(
+  card: Pick<CharacterCard, "name" | "description" | "tags">,
+  entries: readonly CastSheetEntry[],
+): string {
+  const fields = canonFields({ card, names: { char: card.name, user: "{{user}}" } });
+  const subjects = entries.map(({ anchor }) => {
+    const summary: Record<string, string> = { name: anchor.name, gender: anchor.gender };
+    for (const key of APPEARANCE_CONTEXT) {
+      if (anchor[key] !== "") summary[key] = anchor[key];
+    }
+    return summary;
+  });
+  return [
+    `Kind: ${castCardKind(card.tags) ?? "none"}`,
+    `Card: ${card.name}`,
+    tagged("subjects", JSON.stringify(subjects)),
+    tagged("card", fields === "" ? "The card has no description." : fields),
+    "Extract the structured anatomical JSON for every listed subject above.",
+  ].join("\n\n");
+}

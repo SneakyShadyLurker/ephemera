@@ -1081,5 +1081,85 @@ describe("the looks", () => {
     expect(drawn({}).seed).toBe(drawn({}).seed);
     const other = readFigure({ anchor: { ...person({}).anchor, name: "Ilse Brandt" } });
     expect(other.seed).not.toBe(drawn({}).seed);
+    expect(readFigure(person({}), 123456).seed).toBe(123456);
+  });
+
+  it("handles negations on freckles, bangs, build, and face traits", () => {
+    expect(drawn({ skin: "fair skin, no freckles" }).skin.freckles).toBe(0);
+    expect(drawn({ skin: "pale skin without freckles" }).skin.freckles).toBe(0);
+    expect(drawn({ hair: "long brown hair, no bangs" }).hair.fringe).toBe(false);
+    expect(drawn({ hair: "long brown hair without fringe" }).hair.fringe).toBe(false);
+    expect(drawn({ build: "slim, not muscular" }).activity).toBe(drawn({ build: "slim" }).activity);
+    expect(drawn({ build: "slim, not muscular" }).activity).toBeLessThan(
+      drawn({ build: "slim, muscular" }).activity,
+    );
+    expect(drawn({ face: "soft jawline, not a square jaw" }).face.jawWidth).toBeLessThan(0);
+    expect(drawn({ build: "not narrow shoulders, not long legs" }).proportions).toMatchObject({
+      shoulders: 0,
+      legRatio: 0,
+    });
+    expect(drawn({ face: "very upturned nose" }).face.noseTilt).toBeLessThanOrEqual(2.5);
+  });
+
+  it("captures regional body proportions, bust girth from 90-60-90, and ordered UK/US cups", () => {
+    expect(drawn({ build: "broad shoulders, long legs, thick thighs" }).proportions).toMatchObject({
+      shoulders: expect.any(Number),
+      legRatio: expect.any(Number),
+      thighs: expect.any(Number),
+    });
+    const broad = drawn({ build: "broad shoulders, long legs, thick thighs, muscular arms" });
+    expect(broad.proportions.shoulders).toBeGreaterThan(0.5);
+    expect(broad.proportions.legRatio).toBeGreaterThan(0.5);
+    expect(broad.proportions.thighs).toBeGreaterThan(0.5);
+    expect(broad.proportions.arms).toBeGreaterThan(0.4);
+    expect(drawn({ ass: "round, prominent rear" }).proportions.glutes).toBeGreaterThan(0.4);
+    expect(drawn({ build: "beer belly" }, "male").proportions.belly).toBeGreaterThan(0.5);
+    expect(drawn({ build: "90-60-90 cm" }).proportions.bustGirth).toBe(90);
+    expect(drawn({ build: "105-60-90 cm" }).breast).toBeGreaterThan(
+      drawn({ build: "90-60-90 cm" }).breast + 200,
+    );
+
+    // Double-letter UK/US cup sizes step monotonically without collapsing or reversing adjacent sizes.
+    const rawMl = (breasts: string) => drawn({ height: "168cm", weight: "60kg", breasts }).breast;
+    expect(rawMl("32DDD")).toBeGreaterThan(rawMl("32DD"));
+    expect(rawMl("32G")).toBeGreaterThan(rawMl("32FF"));
+    expect(rawMl("UK E cup")).toBeGreaterThan(rawMl("UK DD cup"));
+    expect(rawMl("UK 32E")).toBeGreaterThan(rawMl("UK 32DD"));
+    expect(rawMl("UK 32F")).toBeGreaterThan(rawMl("UK 32E"));
+    expect(rawMl("UK 32FF")).toBeGreaterThan(rawMl("UK 32F"));
+    expect(rawMl("UK 32G")).toBeGreaterThan(rawMl("UK 32FF"));
+    expect(rawMl("UK 32GG")).toBeGreaterThan(rawMl("UK 32G"));
+    expect(rawMl("UK 32H")).toBeGreaterThan(rawMl("UK 32GG"));
+    expect(rawMl("UK 32HH")).toBeGreaterThanOrEqual(rawMl("UK 32H"));
+    expect(rawMl("UK 32J")).toBeGreaterThanOrEqual(rawMl("UK 32HH"));
+
+    // Paired neither/nor regional negations ignore both halves.
+    const neither = drawn({ build: "neither narrow shoulders nor long legs" });
+    expect(neither.proportions.shoulders).toBe(0);
+    expect(neither.proportions.legRatio).toBe(0);
+  });
+
+  it("respects flat/male chests for gender other, keeps short tied styles, and parses undertone and new face traits", () => {
+    expect(drawn({ breasts: "flat chest" }, "other").male).toBe(0.5);
+    expect(drawn({ breasts: "flat chest" }, "other").breast).toBe(0);
+
+    const shortBun = drawn({ hair: "short black hair in a bun" }).hair;
+    expect(shortBun.tie).toBe("bun");
+    expect(shortBun.length).toBeGreaterThanOrEqual(0.22);
+
+    expect(drawn({ skin: "warm golden olive skin" }).skin.undertone).toBeGreaterThan(0.3);
+    expect(drawn({ skin: "cool rosy pale skin" }).skin.undertone).toBeLessThan(-0.3);
+
+    const detailedFace = drawn({
+      face: "high forehead, heavy brow, wide-set deep-set eyes, high nose bridge, prominent chin, hollow cheeks, full lower lip",
+    }).face;
+    expect(detailedFace.foreheadHeight).toBeGreaterThan(0.5);
+    expect(detailedFace.browRidge).toBeGreaterThan(0.5);
+    expect(detailedFace.eyeSpacing).toBeGreaterThan(0.5);
+    expect(detailedFace.eyeDepth).toBeGreaterThan(0.5);
+    expect(detailedFace.noseBridge).toBeGreaterThan(0.5);
+    expect(detailedFace.chinProjection).toBeGreaterThan(0.5);
+    expect(detailedFace.cheekFullness).toBeLessThan(-0.5);
+    expect(detailedFace.lipRatio).toBeGreaterThan(0.3);
   });
 });

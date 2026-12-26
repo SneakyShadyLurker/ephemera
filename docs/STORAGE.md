@@ -16,6 +16,7 @@ the library versus tab memory.
 | `memory_notebooks`, `memories` | One notebook and up to 2,000 episodes or chapters per character. PATCH preserves omitted top-level properties (`enabled`, `notebook`, `opening`), while supplying `notebook` replaces the entire notebook object (`situation`, `relationships`, `facts`, `threads`, and `cast`, which defaults to `[]` if omitted and would erase saved cast lines). `opening` allows up to 600 chars. Stores sequence, title, summary, cues, covered turn count, chapter link, and pin flag; never source turns, chat IDs, or span IDs. |
 | `albums`, `pictures` | An `albums` row is created only after the switch is toggled (missing row means enabled). Each picture stores character ID (cascade), memory ID (`SET NULL` on forget), kind, portrait subject name, caption, dimensions, and two encrypted file IDs. No columns exist for prompts, sources, turns, messages, or chat IDs. Captions check revision; linking a picture to a memory of the same character does not. |
 | `cast_sheets` | One per character storing card fingerprint, up to 8 fixed anchors, revision, and cached greeting openings (cleared whenever the sheet is rewritten). Cascades with the character. |
+| `figure_profiles` | One per character storing appearance hash (card kind + cast sheet appearance fields + prompt version), up to 8 compact subject profiles (stable per-subject seed, sparse extraction snapshot, canonical resolved anatomy, user-locked overrides), and revision. Never stores chat content or mesh/hair buffers. Cascades with the character. |
 | `custom_palettes` | Up to 3 slots (name, base palette, light/dark colours, manual roles). Deleting the active palette atomically falls back to its base or Tokyo Night. |
 | `workflows` | Up to 24 user workflows with ASCII case-insensitive unique names. Stores image family, finalized API graph with `{{prompt}}`, node count, and revision. Deleting the active workflow atomically restores the server default. |
 | Settings | Single row per user. Deleted references clear automatically. `memoryOpening` defaults to true; `castFrequency` defaults to `every` (also `paired`, `off`). Null cast model or effort inherits memory's choice; null image prompt model uses the screen default. |
@@ -23,9 +24,9 @@ the library versus tab memory.
 
 ### Optimistic concurrency and migrations
 
-Characters, personas, presets, lorebooks, events, notebooks, memories, and
-workflows increment `revision` on every update, checked and written in one
-transaction. A stale PATCH with no actual changes succeeds as a no-op; other
+Characters, personas, presets, lorebooks, events, notebooks, memories,
+figure profiles, and workflows increment `revision` on every update, checked
+and written in one transaction. A stale PATCH with no actual changes succeeds as a no-op; other
 conflicts return HTTP 409 with the current revision so the UI can offer Reload
 or Keep mine. After a lost save response, retry that edit alone before new
 edits to recover the revision.

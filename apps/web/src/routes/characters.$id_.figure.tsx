@@ -4,6 +4,7 @@ import { loadFresh } from "@/app/query.ts";
 import { castSheetQuery } from "../cast/queries.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { FigureScreen } from "../figure/FigureScreen.tsx";
+import { figureProfileQuery } from "../figure/queries.ts";
 
 /**
  * A card's people as figures; the open chat survives the visit. `from` says
@@ -19,6 +20,7 @@ export const Route = createFileRoute("/characters/$id_/figure")({
       Promise.all([
         loadFresh(context.queryClient, characterQuery(params.id)),
         loadFresh(context.queryClient, castSheetQuery(params.id)),
+        loadFresh(context.queryClient, figureProfileQuery(params.id)).catch(() => undefined),
       ]),
   },
   component: function FigureRoute() {

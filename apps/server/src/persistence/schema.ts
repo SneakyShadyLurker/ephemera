@@ -10,6 +10,7 @@ import type {
   CustomSlot,
   EpisodeKind,
   EventScope,
+  FigureSubjectProfile,
   Lorebook,
   LorebookCounts,
   PaletteChoice,
@@ -246,6 +247,24 @@ export const castSheets = sqliteTable("cast_sheets", {
     .notNull()
     .default({}),
   /** One more with every write. */
+  revision: integer().notNull().default(0),
+  createdAt: integer().notNull(),
+  updatedAt: integer().notNull(),
+});
+
+/**
+ * A character's persisted 3D anatomical profile: structured physical measures,
+ * regional proportions, facial traits, skin undertone, intimate parameters,
+ * stable per-subject seed, and user-locked overrides. Derived from the card
+ * alone; never carries chat content (PRINCIPLES.md 1).
+ */
+export const figureProfiles = sqliteTable("figure_profiles", {
+  characterId: text()
+    .primaryKey()
+    .references(() => characters.id, { onDelete: "cascade" }),
+  appearanceHash: text().notNull(),
+  subjects: text({ mode: "json" }).$type<FigureSubjectProfile[]>().notNull(),
+  /** One more with every write; checked for optimistic concurrency on user edits. */
   revision: integer().notNull().default(0),
   createdAt: integer().notNull(),
   updatedAt: integer().notNull(),

@@ -1,0 +1,541 @@
+import { describe, expect, it } from "vitest";
+import { emptyCastAnchor } from "../cast/index.ts";
+import {
+  clampFigureExtractAnswer,
+  duplicateExtractedNames,
+  figureAppearanceHash,
+  figureExtractAnswerSchema,
+  figureProfileWriteSchema,
+  matchExtractedSubjects,
+  matchPriorSubject,
+  mergeUserOverrides,
+  profileToFigureSpec,
+  rebindProfileToSheet,
+  reconcilePriorSubjects,
+  remapJobExtractions,
+  resolveFigureSubject,
+  sha256Hex,
+} from "./profile.ts";
+
+const makeEntry = (
+  id: string,
+  name: string,
+  gender: "female" | "male" | "other",
+  anchor: Partial<ReturnType<typeof emptyCastAnchor>> = {},
+) => ({
+  id,
+  role: "principal" as const,
+  anchor: { ...emptyCastAnchor(name, gender), ...anchor },
+  aka: [],
+});
+
+describe("figure profile helpers", () => {
+  it("computes standard SHA-256 digests deterministically in pure TypeScript", () => {
+    expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(sha256Hex("abc")).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+  });
+
+  it("appearance hash ignores personality, backstory, and renames, but changes on appearance edits", () => {
+    const base = makeEntry("11111111-1111-4111-8111-111111111111", "Elin Varga", "female", {
+      height: "168cm",
+      weight: "60kg",
+      hair: "long brown hair",
+      personality: "dry, watchful",
+      relationship: "single",
+    });
+    const renamedAndPersonality = makeEntry(
+      "11111111-1111-4111-8111-111111111111",
+      "Elin Kovács",
+      "female",
+      {
+        height: "168cm",
+        weight: "60kg",
+        hair: "long brown hair",
+        personality: "warm, reckless",
+        relationship: "married",
+      },
+    );
+    const hairChanged = makeEntry("11111111-1111-4111-8111-111111111111", "Elin Varga", "female", {
+      height: "168cm",
+      weight: "60kg",
+      hair: "short silver bob",
+    });
+    expect(figureAppearanceHash([base], ["Subject"])).toBe(
+      figureAppearanceHash([renamedAndPersonality], ["Subject"]),
+    );
+    expect(figureAppearanceHash([base], ["Subject"])).not.toBe(
+      figureAppearanceHash([hairChanged], ["Subject"]),
+    );
+    expect(figureAppearanceHash([base], ["Subject"])).not.toBe(
+      figureAppearanceHash([base], ["Multiple Subjects"]),
+    );
+  });
+
+  it("clamps out-of-range LLM extraction fields safely without dropping valid fields", () => {
+    const raw = {
+      subjects: [
+        {
+          name: "Elin",
+          age: 14,
+          heightCm: 290,
+          weightKg: 60,
+          proportions: { shoulders: 9, legRatio: -5, thighs: 0.7 },
+          skin: { tone: 2.5, undertone: -3, tintHex: "not-a-hex" },
+          face: { jawWidth: 8, noseWidth: -1.1 },
+          extraField: "ignored",
+        },
+      ],
+    };
+    const clamped = figureExtractAnswerSchema.parse(clampFigureExtractAnswer(raw));
+    expect(clamped.subjects).toHaveLength(1);
+    const s = clamped.subjects[0];
+    expect(s).toBeDefined();
+    expect(s?.age).toBe(18);
+    expect(s?.heightCm).toBe(205);
+    expect(s?.weightKg).toBe(60);
+    expect(s?.proportions).toEqual({ shoulders: 2, legRatio: -2, thighs: 0.7 });
+    expect(s?.skin).toEqual({ tone: 1, undertone: -1 });
+    expect(s?.face).toEqual({ jawWidth: 2.5, noseWidth: -1.1 });
+  });
+
+  it("preserves stable seeds across renames, locks user overrides, and resets cleanly to extracted baseline", () => {
+    const id = "22222222-2222-4222-8222-222222222222";
+    const entry = makeEntry(id, "Elin Varga", "female", {
+      age: "29",
+      height: "168cm",
+      weight: "60kg",
+      build: "slim",
+      skin: "fair skin",
+    });
+    const extracted = figureExtractAnswerSchema.parse({
+      subjects: [
+        {
+          name: "Elin Varga",
+          heightCm: 170,
+          proportions: { shoulders: -0.6, legRatio: 1.2 },
+          skin: { tone: 0.16, undertone: -0.35 },
+        },
+      ],
+    }).subjects[0];
+    expect(extracted).toBeDefined();
+
+    const first = resolveFigureSubject({
+      entry,
+      extracted,
+      newSeed: () => 987654321,
+    });
+    expect(first.seed).toBe(987654321);
+    expect(first.spec.height).toBe(170);
+    expect(first.spec.proportions.legRatio).toBe(1.2);
+    expect(first.spec.skin.undertone).toBe(-0.35);
+    expect(first.extracted).toEqual(extracted);
+
+    // User edits height + shoulders; overrides win and facts show `from: "user"`.
+    const overrides = mergeUserOverrides(undefined, {
+      height: 175,
+      proportions: { shoulders: 0.8 },
+    });
+    const edited = resolveFigureSubject({
+      entry,
+      extracted: first.extracted,
+      prior: first,
+      overrides,
+      newSeed: () => 111111,
+    });
+    expect(edited.seed).toBe(987654321);
+    expect(edited.spec.height).toBe(175);
+    expect(edited.spec.proportions.shoulders).toBe(0.8);
+    expect(edited.spec.proportions.legRatio).toBe(1.2);
+    expect(edited.facts.find((f) => f.key === "height")?.from).toBe("user");
+
+    // Renaming + re-extracting preserves both seed and user-locked overrides.
+    const renamed = makeEntry(id, "Elin Holt", "female", {
+      age: "29",
+      height: "168cm",
+      weight: "60kg",
+      build: "slim",
+      skin: "fair skin",
+    });
+    const matchedPrior = matchPriorSubject(renamed, 0, 1, [edited]);
+    const refreshed = resolveFigureSubject({
+      entry: renamed,
+      extracted,
+      prior: matchedPrior,
+      newSeed: () => 555555,
+    });
+    expect(refreshed.seed).toBe(987654321);
+    expect(refreshed.spec.height).toBe(175);
+    expect(refreshed.overrides).toEqual(overrides);
+
+    // Clearing overrides reverts cleanly to `extracted` at zero tokens.
+    const reset = resolveFigureSubject({
+      entry: renamed,
+      extracted: refreshed.extracted,
+      prior: refreshed,
+      overrides: null,
+      newSeed: () => 555555,
+    });
+    expect(reset.seed).toBe(987654321);
+    expect(reset.spec.height).toBe(170);
+    expect(reset.spec.proportions.shoulders).toBe(-0.6);
+    expect(reset.overrides).toBeUndefined();
+
+    // Runtime conversion carries seed and facts cleanly.
+    const spec = profileToFigureSpec(reset);
+    expect(spec.seed).toBe(987654321);
+    expect(spec.height).toBe(170);
+    expect(spec.facts).toEqual(reset.facts);
+  });
+
+  it("clamps local extreme face traits, reconciles height-only BMI, updates shape presets and facts, and supports lone waist/hips", () => {
+    const id = "33333333-3333-4333-8333-333333333333";
+    const entry = makeEntry(id, "Maren", "female", {
+      height: "145cm",
+      weight: "35kg",
+      face: "very upturned nose",
+      skin: "fair freckled skin",
+      breasts: "EU 75C, teardrop",
+    });
+    // Local extreme face trait clamps to <= 2.5 and passes strict persistence validation.
+    const local = resolveFigureSubject({ entry });
+    expect(local.spec.face.noseTilt).toBeLessThanOrEqual(2.5);
+    expect(() =>
+      figureProfileWriteSchema.parse({
+        appearanceHash: figureAppearanceHash([entry], ["Subject"]),
+        subjects: [local],
+      }),
+    ).not.toThrow();
+
+    // Height-only extraction keeps rounded integer BMI strictly within FIGURE_RANGE.bmi (including 158cm/35kg edge).
+    const shortEdge = resolveFigureSubject({
+      entry,
+      extracted: figureExtractAnswerSchema.parse({
+        subjects: [{ name: "Maren", heightCm: 158 }],
+      }).subjects[0],
+    });
+    expect(shortEdge.spec.weight / (shortEdge.spec.height / 100) ** 2).toBeGreaterThanOrEqual(15);
+
+    const tallExtract = resolveFigureSubject({
+      entry,
+      extracted: figureExtractAnswerSchema.parse({
+        subjects: [{ name: "Maren", heightCm: 205, waistCm: 64 }],
+      }).subjects[0],
+    });
+    const bmi = tallExtract.spec.weight / (tallExtract.spec.height / 100) ** 2;
+    expect(bmi).toBeGreaterThanOrEqual(15);
+    expect(bmi).toBeLessThanOrEqual(55);
+    expect(tallExtract.facts.find((f) => f.key === "weight")).toMatchObject({
+      value: `${tallExtract.spec.weight} kg`,
+      from: "estimate",
+    });
+    // Lone waistCm is kept as an exact independent girth target rather than discarded.
+    expect(tallExtract.spec.girths).toEqual({ waist: 64, exact: true });
+
+    // Partial extraction merges into an existing 90-60-90 pair without discarding hips,
+    // and bustCm does not override an explicit local size word ("small breasts").
+    const pairEntry = makeEntry(id, "Maren", "female", {
+      build: "90-60-90 cm",
+      breasts: "small breasts",
+      hair: "long brown hair",
+      skin: "fair skin",
+      eyes: "blue eyes",
+    });
+    const partialMerged = resolveFigureSubject({
+      entry: pairEntry,
+      extracted: figureExtractAnswerSchema.parse({
+        subjects: [
+          {
+            name: "Maren",
+            waistCm: 60,
+            bustCm: 105,
+            hair: { lengthM: 0 },
+            skin: { tone: 0.85 },
+            eyes: { innerHex: "#2a180d" },
+          },
+        ],
+      }).subjects[0],
+    });
+    expect(partialMerged.spec.girths).toEqual({ waist: 60, hips: 90, exact: true });
+    expect(partialMerged.spec.breast).toBe(190);
+    // Conflicting extracted appearance updates displayed facts so labels match the rendered figure.
+    expect(partialMerged.facts.find((f) => f.key === "hair")?.value).toBe("Bald");
+    expect(partialMerged.facts.find((f) => f.key === "skin")?.value.toLowerCase()).not.toContain(
+      "fair",
+    );
+    expect(partialMerged.facts.find((f) => f.key === "eyes")?.value.toLowerCase()).toContain(
+      "brown",
+    );
+
+    // Dark saturated colour changes refresh explicit hair facts and classify pure blue as blue, never black.
+    const blackHairEntry = makeEntry(id, "Maren", "female", { hair: "long black hair" });
+    const greenHair = resolveFigureSubject({
+      entry: blackHairEntry,
+      extracted: figureExtractAnswerSchema.parse({
+        subjects: [{ name: "Maren", hair: { rootHex: "#006600" } }],
+      }).subjects[0],
+    });
+    expect(greenHair.facts.find((f) => f.key === "hair")?.value.toLowerCase()).toContain("green");
+
+    const blondeHairEntry = makeEntry(id, "Maren", "female", { hair: "long blonde hair" });
+    const blueHair = resolveFigureSubject({
+      entry: blondeHairEntry,
+      extracted: figureExtractAnswerSchema.parse({
+        subjects: [{ name: "Maren", hair: { rootHex: "#0000ff" } }],
+      }).subjects[0],
+    });
+    expect(blueHair.facts.find((f) => f.key === "hair")?.value.toLowerCase()).toContain("blue");
+    expect(blueHair.facts.find((f) => f.key === "hair")?.value.toLowerCase()).not.toContain(
+      "black",
+    );
+
+    // Nearby pink/magenta/rose extractions keep explicit "long pink hair" wording, equal-channel pale pink
+    // (#f4c2c2) classifies as pink for both hair and eyes (not blonde/brown), and dark muted auburn
+    // (#5b2c2c, #5b2c32) stays auburn rather than entering the pink branch.
+    const pinkHairEntry = makeEntry(id, "Maren", "female", {
+      hair: "long pink hair",
+      eyes: "pink eyes",
+    });
+    for (const hex of ["#c159a1", "#d97084", "#d9707a"]) {
+      const pinkHair = resolveFigureSubject({
+        entry: pinkHairEntry,
+        extracted: figureExtractAnswerSchema.parse({
+          subjects: [{ name: "Maren", hair: { rootHex: hex } }],
+        }).subjects[0],
+      });
+      expect(pinkHair.facts.find((f) => f.key === "hair")?.value).toBe("long pink hair");
+    }
+    for (const hex of ["#f4c2c2", "#cc9999"]) {
+      const palePinkSubject = resolveFigureSubject({
+        entry: pinkHairEntry,
+        extracted: figureExtractAnswerSchema.parse({
+          subjects: [{ name: "Maren", hair: { rootHex: hex }, eyes: { innerHex: hex } }],
+        }).subjects[0],
+      });
+      expect(palePinkSubject.facts.find((f) => f.key === "hair")?.value.toLowerCase()).toContain(
+        "pink",
+      );
+      expect(palePinkSubject.facts.find((f) => f.key === "eyes")?.value.toLowerCase()).toContain(
+        "pink",
+      );
+    }
+    const auburnHairEntry = makeEntry(id, "Maren", "female", { hair: "long auburn hair" });
+    for (const hex of ["#5b2c2c", "#5b2c32"]) {
+      const auburnHair = resolveFigureSubject({
+        entry: auburnHairEntry,
+        extracted: figureExtractAnswerSchema.parse({
+          subjects: [{ name: "Maren", hair: { rootHex: hex } }],
+        }).subjects[0],
+      });
+      expect(auburnHair.facts.find((f) => f.key === "hair")?.value).toBe("long auburn hair");
+    }
+    const redEntry = makeEntry(id, "Maren", "female", {
+      hair: "long red hair",
+      eyes: "red eyes",
+    });
+    for (const [hex, expectedEyes] of [
+      ["#804040", "Red"],
+      ["#994646", "red eyes"],
+    ] as const) {
+      const redSubject = resolveFigureSubject({
+        entry: redEntry,
+        extracted: figureExtractAnswerSchema.parse({
+          subjects: [{ name: "Maren", hair: { rootHex: hex }, eyes: { innerHex: hex } }],
+        }).subjects[0],
+      });
+      expect(redSubject.facts.find((f) => f.key === "hair")?.value).toBe("long red hair");
+      expect(redSubject.facts.find((f) => f.key === "eyes")?.value).toBe(expectedEyes);
+    }
+
+    // clampFigureExtractAnswer does not truncate past sheetEntries so overlength duplicate answers fail schema validation.
+    const nineRaw = {
+      subjects: [
+        ...Array.from({ length: 8 }, (_, idx) => ({ name: `Person ${idx + 1}`, heightCm: 170 })),
+        { name: "Person 1", heightCm: 195 },
+      ],
+    };
+    const clampedNine = clampFigureExtractAnswer(nineRaw) as { subjects: unknown[] };
+    expect(clampedNine.subjects).toHaveLength(9);
+    expect(figureExtractAnswerSchema.safeParse(clampedNine).success).toBe(false);
+
+    // Changing breastShape updates morph preset parameters (including asymmetric magnitude),
+    // zero bust shows Flat, and skin override updates label.
+    const edited = resolveFigureSubject({
+      entry,
+      prior: local,
+      overrides: mergeUserOverrides(undefined, {
+        breast: 0,
+        intimate: { breastShape: "conical" },
+        skin: { tone: 0.85, undertone: 0.4, freckles: 0 },
+      }),
+    });
+    expect(edited.spec.intimate.breasts.shape).toBe("conical");
+    expect(edited.spec.intimate.breasts.conicality).toBeGreaterThan(1.3);
+    expect(edited.facts.find((f) => f.key === "bust")).toMatchObject({
+      value: "Flat",
+      from: "user",
+    });
+    const skinFact = edited.facts.find((f) => f.key === "skin");
+    expect(skinFact?.from).toBe("user");
+    expect(skinFact?.value.toLowerCase()).not.toContain("fair");
+    expect(skinFact?.value.toLowerCase()).not.toContain("freckle");
+
+    // Selecting asymmetric breast or vulva shape sets realistic asymmetry magnitude.
+    const roundBaseline = resolveFigureSubject({
+      entry,
+      extracted: figureExtractAnswerSchema.parse({
+        subjects: [
+          {
+            name: "Maren",
+            intimate: {
+              breasts: { shape: "round", asymmetry: 0 },
+              vulva: { shape: "closed", asymmetry: 0 },
+            },
+          },
+        ],
+      }).subjects[0],
+    });
+    const asymEdited = resolveFigureSubject({
+      entry,
+      prior: roundBaseline,
+      overrides: { intimate: { breastShape: "asymmetric", vulvaShape: "asymmetric" } },
+    });
+    expect(Math.abs(asymEdited.spec.intimate.breasts.asymmetry)).toBeGreaterThanOrEqual(0.16);
+    expect(Math.abs(asymEdited.spec.intimate.vulva.asymmetry)).toBeGreaterThanOrEqual(0.38);
+
+    // Unspecified gender (male === 0.5) honors explicit bust volume overrides.
+    const otherEntry = makeEntry("44444444-4444-4444-8444-444444444444", "Alex", "other", {});
+    const otherWithBust = resolveFigureSubject({
+      entry: otherEntry,
+      overrides: { breast: 350 },
+    });
+    expect(otherWithBust.spec.male).toBe(0.5);
+    expect(otherWithBust.spec.breast).toBe(350);
+  });
+
+  it("reconciles renamed group members one-to-one across fresh cast UUIDs without losing locks", () => {
+    const a1 = makeEntry("55555555-5555-4555-8555-555555555551", "Elin", "female", {
+      height: "168cm",
+      hair: "long dark brown hair",
+    });
+    const b1 = makeEntry("55555555-5555-4555-8555-555555555552", "Teodor", "male", {
+      height: "185cm",
+      hair: "short black hair",
+    });
+    const pA = resolveFigureSubject({
+      entry: a1,
+      overrides: { height: 174 },
+      newSeed: () => 111,
+    });
+    const pB = resolveFigureSubject({ entry: b1, newSeed: () => 222 });
+
+    // Cast reread assigns fresh UUIDs and renames Elin -> Elena while appearance stays identical.
+    const a2 = makeEntry("66666666-6666-4666-8666-666666666661", "Elena", "female", {
+      height: "168cm",
+      hair: "long dark brown hair",
+    });
+    const b2 = makeEntry("66666666-6666-4666-8666-666666666662", "Teodor", "male", {
+      height: "185cm",
+      hair: "short black hair",
+    });
+    const matched = reconcilePriorSubjects([a2, b2], [pA, pB], true);
+    expect(matched[0]?.seed).toBe(111);
+    expect(matched[0]?.overrides).toEqual({ height: 174 });
+    expect(matched[1]?.seed).toBe(222);
+
+    const hash = figureAppearanceHash([a1, b1], ["Multiple Subjects"]);
+    const rebound = rebindProfileToSheet(
+      {
+        characterId: "77777777-7777-4777-8777-777777777777",
+        appearanceHash: hash,
+        subjects: [pA, pB],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [a2, b2],
+    );
+    expect(rebound.changed).toBe(true);
+    expect(rebound.profile.subjects[0]?.id).toBe(a2.id);
+    expect(rebound.profile.subjects[0]?.name).toBe("Elena");
+    expect(rebound.profile.subjects[0]?.overrides).toEqual({ height: 174 });
+    expect(rebound.profile.subjects[1]?.id).toBe(b2.id);
+
+    // Reusing an existing name on another physical body (same hash) binds by physical appearanceKey, never swapping bodies.
+    const reusedTall = makeEntry("77777777-7777-4777-8777-777777777771", "Teodor", "female", {
+      height: "168cm",
+      hair: "long dark brown hair",
+    });
+    const newNameShort = makeEntry("77777777-7777-4777-8777-777777777772", "Mika", "male", {
+      height: "185cm",
+      hair: "short black hair",
+    });
+    const noSwap = reconcilePriorSubjects([reusedTall, newNameShort], [pA, pB], true);
+    expect(noSwap[0]?.seed).toBe(111);
+    expect(noSwap[1]?.seed).toBe(222);
+
+    // Replacing a removed group member with an unrelated new person on a changed hash never transfers locks or seed.
+    const lockedB = resolveFigureSubject({
+      entry: b1,
+      overrides: { height: 192 },
+      newSeed: () => 222,
+    });
+    const unrelatedC = makeEntry("88888888-8888-4888-8888-888888888883", "Soren", "male", {
+      height: "176cm",
+      hair: "curly red hair",
+    });
+    const replaced = reconcilePriorSubjects([a1, unrelatedC], [pA, lockedB], false);
+    expect(replaced[0]?.seed).toBe(111);
+    expect(replaced[1]).toBeUndefined();
+
+    // Duplicate or surplus conflicting names in a group extraction do not satisfy duplicated members.
+    const dupMatch = matchExtractedSubjects(
+      [a1, b1],
+      [
+        { name: "Elin", heightCm: 168 },
+        { name: "Elin", heightCm: 170 },
+      ],
+    );
+    expect(dupMatch[0]).toBeUndefined();
+    expect(dupMatch[1]).toBeUndefined();
+
+    const surplusDup = [
+      { name: "Elin", heightCm: 145 },
+      { name: "Elin", heightCm: 190 },
+      { name: "Teodor", heightCm: 185 },
+    ];
+    expect(duplicateExtractedNames(surplusDup)).toEqual(["Elin"]);
+    const surplusMatch = matchExtractedSubjects([a1, b1], surplusDup);
+    expect(surplusMatch[0]).toBeUndefined();
+    expect(surplusMatch[1]?.name).toBe("Teodor");
+
+    // Remapping validated extractions across a same-hash reorder of identical sparse anchors keeps each person's data.
+    const sparseA1 = makeEntry("99999999-9999-4999-8999-999999999991", "Aline", "female", {});
+    const sparseB1 = makeEntry("99999999-9999-4999-8999-999999999992", "Beren", "female", {});
+    const sparseB2 = makeEntry("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", "Beren", "female", {});
+    const sparseA2 = makeEntry("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", "Aline", "female", {});
+    const remapped = remapJobExtractions(
+      [sparseA1, sparseB1],
+      [sparseB2, sparseA2],
+      [
+        { name: "Aline", heightCm: 160 },
+        { name: "Beren", heightCm: 182 },
+      ],
+    );
+    expect(remapped?.map((s) => s.heightCm)).toEqual([182, 160]);
+
+    // Ambiguous simultaneous renames of identical-anchor entries return null so callers discard rather than swap.
+    const sparseC2 = makeEntry("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1", "Celine", "female", {});
+    const sparseD2 = makeEntry("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", "Daria", "female", {});
+    expect(
+      remapJobExtractions(
+        [sparseA1, sparseB1],
+        [sparseC2, sparseD2],
+        [
+          { name: "Aline", heightCm: 160 },
+          { name: "Beren", heightCm: 182 },
+        ],
+      ),
+    ).toBeNull();
+  });
+});

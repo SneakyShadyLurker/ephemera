@@ -1,0 +1,882 @@
+import { createHash } from "node:crypto";
+import {
+  blankCard,
+  type CastSheetEntry,
+  type CharacterCard,
+  castFingerprintInput,
+  emptyCastAnchor,
+  figureAppearanceHash,
+  figureExtractAnswerSchema,
+  figureProfileResponseSchema,
+  figureSeed,
+} from "@ephemera/core";
+import { describe, expect, it } from "vitest";
+import type { Stores } from "../src/persistence/index.ts";
+import { type FakeTurn, fakeUpstream } from "./fake-upstream.ts";
+import { ownerHeaders, postJson, TEST_USER, testApp } from "./helpers.ts";
+
+const patchJson = (body: unknown): RequestInit => ({
+  method: "PATCH",
+  headers: ownerHeaders(),
+  body: JSON.stringify(body),
+});
+
+const CANON_CANARY = "figure-canon-canary-8c21";
+const BODY_CANARY = "figure-upstream-canary-4f09";
+
+const card: CharacterCard = {
+  ...blankCard("Elin"),
+  tags: ["Subject"],
+  description: `Elin Varga is a tall harbour keeper with warm olive skin and broad shoulders. ${CANON_CANARY}`,
+};
+
+const fingerprintOf = (of: CharacterCard) =>
+  createHash("sha256").update(castFingerprintInput(of)).digest("hex");
+
+const makeEntry = (id = crypto.randomUUID()): CastSheetEntry => ({
+  id,
+  role: "principal",
+  anchor: {
+    ...emptyCastAnchor("Elin Varga", "female"),
+    age: "29",
+    height: "172cm",
+    weight: "62kg",
+    build: "athletic, broad shoulders",
+    skin: "olive skin",
+    hair: "shoulder-length dark brown hair",
+  },
+  aka: [],
+});
+
+const EXTRACT_ANSWER = figureExtractAnswerSchema.parse({
+  subjects: [
+    {
+      name: "Elin Varga",
+      male: 0,
+      age: 29,
+      heightCm: 172,
+      weightKg: 62,
+      proportions: { shoulders: 1.1, legRatio: 0.8 },
+      skin: { tone: 0.34, undertone: 0.55 },
+    },
+  ],
+});
+
+const answer = (value: unknown): FakeTurn => ({ chunks: [JSON.stringify(value)] });
+
+function setup(turns: FakeTurn[] = [], before?: () => Promise<void>) {
+  const upstream = fakeUpstream({ turns });
+  let calls = 0;
+  const fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.endsWith("/chat/completions")) {
+      calls += 1;
+      await before?.();
+      init?.signal?.throwIfAborted();
+    }
+    return upstream.fetch(input, init);
+  };
+  const { app, lines, instances } = testApp({ fetch });
+  const stores: Stores = instances.instance(TEST_USER).stores;
+  const characterId = stores.characters.create(card);
+  return { app, lines, stores, upstream, characterId, calls: () => calls };
+}
+
+describe("figure profiles store and API", () => {
+  it("returns 409 cast_missing until a current cast sheet exists, then runs local 0-token persistence and cascades on delete", async () => {
+    const { app, stores, characterId, calls } = setup();
+    const initial = await app.request(`/api/figure/${characterId}`, { headers: ownerHeaders() });
+    expect(initial.status).toBe(200);
+    expect(figureProfileResponseSchema.parse(await initial.json())).toEqual({
+      profile: null,
+      current: false,
+      appearanceHash: null,
+    });
+
+    const refused = await app.request(`/api/figure/${characterId}/analyze`, postJson({}));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "cast_missing" });
+
+    const entry = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+    const local = await app.request(`/api/figure/${characterId}/analyze`, postJson({}));
+    expect(local.status).toBe(200);
+    const parsed = figureProfileResponseSchema.parse(await local.json());
+    expect(parsed.current).toBe(true);
+    expect(parsed.profile?.subjects).toHaveLength(1);
+    expect(parsed.profile?.subjects[0]?.id).toBe(entry.id);
+    expect(parsed.profile?.appearanceHash).toBe(figureAppearanceHash([entry], card.tags));
+    expect(calls()).toBe(0);
+
+    // Deleting the owning character cascades and removes its figure profile row.
+    expect(stores.characters.remove(characterId)).toBe(true);
+    expect(stores.figureProfiles.get(characterId)).toBeNull();
+  });
+
+  it("extracts once via LLM, serves subsequent calls at 0 tokens, deduplicates in-flight jobs, and never logs card or upstream prose", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { app, lines, stores, characterId, calls } = setup(
+      [answer({ ...EXTRACT_ANSWER, extra: BODY_CANARY })],
+      () => gate,
+    );
+    const entry = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+
+    // Two concurrent analyze requests coalesce into one upstream call.
+    const reqA = app.request(
+      `/api/figure/${characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    const reqB = app.request(
+      `/api/figure/${characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    release?.();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    const bodyA = figureProfileResponseSchema.parse(await resA.json());
+    const bodyB = figureProfileResponseSchema.parse(await resB.json());
+    expect(calls()).toBe(1);
+    expect(bodyA.current).toBe(true);
+    expect(bodyA.profile?.subjects[0]?.spec.proportions.shoulders).toBe(1.1);
+    expect(bodyA.profile?.subjects[0]?.spec.skin.undertone).toBe(0.55);
+    expect(bodyB.profile?.subjects[0]?.seed).toBe(bodyA.profile?.subjects[0]?.seed);
+
+    // Second visit with same appearance hash hits the encrypted store at 0 tokens.
+    const cached = await app.request(
+      `/api/figure/${characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    expect(cached.status).toBe(200);
+    expect(calls()).toBe(1);
+
+    for (const line of lines) {
+      expect(line).not.toContain(CANON_CANARY);
+      expect(line).not.toContain(BODY_CANARY);
+    }
+  });
+
+  it("supports user overrides with optimistic concurrency, preserves locks across forced refresh, and resets cleanly", async () => {
+    const { app, stores, characterId, calls } = setup([
+      answer(EXTRACT_ANSWER),
+      answer(EXTRACT_ANSWER),
+    ]);
+    const entry = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+
+    const analyzed = figureProfileResponseSchema.parse(
+      await (
+        await app.request(`/api/figure/${characterId}/analyze`, postJson({ model: "fake-model" }))
+      ).json(),
+    );
+    const initialProfile = analyzed.profile;
+    expect(initialProfile).not.toBeNull();
+    const initialRev = initialProfile?.revision ?? -1;
+    const initialSeed = initialProfile?.subjects[0]?.seed;
+
+    // Patch height and shoulders at matching revision.
+    const patchedRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: initialRev, patch: { height: 178, proportions: { shoulders: -0.4 } } }),
+    );
+    expect(patchedRes.status).toBe(200);
+    const patched = figureProfileResponseSchema.parse(await patchedRes.json());
+    expect(patched.profile?.revision).toBe(initialRev + 1);
+    expect(patched.profile?.subjects[0]?.spec.height).toBe(178);
+    expect(patched.profile?.subjects[0]?.spec.proportions.shoulders).toBe(-0.4);
+    expect(patched.profile?.subjects[0]?.seed).toBe(initialSeed);
+
+    // Stale revision returns HTTP 409 conflict with the current revision.
+    const staleRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: initialRev, patch: { height: 160 } }),
+    );
+    expect(staleRes.status).toBe(409);
+    expect(await staleRes.json()).toEqual({ error: "conflict", revision: initialRev + 1 });
+
+    // Forced LLM refresh keeps both the stable seed and the user-locked height/shoulders.
+    const refreshed = figureProfileResponseSchema.parse(
+      await (
+        await app.request(
+          `/api/figure/${characterId}/analyze`,
+          postJson({ model: "fake-model", force: true }),
+        )
+      ).json(),
+    );
+    expect(calls()).toBe(2);
+    expect(refreshed.profile?.subjects[0]?.seed).toBe(initialSeed);
+    expect(refreshed.profile?.subjects[0]?.spec.height).toBe(178);
+    expect(refreshed.profile?.subjects[0]?.spec.proportions.shoulders).toBe(-0.4);
+
+    // Resetting overrides reverts to the LLM-extracted baseline at 0 additional tokens.
+    const resetRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: refreshed.profile?.revision ?? -1, patch: {}, reset: true }),
+    );
+    expect(resetRes.status).toBe(200);
+    const reset = figureProfileResponseSchema.parse(await resetRes.json());
+    expect(calls()).toBe(2);
+    expect(reset.profile?.subjects[0]?.seed).toBe(initialSeed);
+    expect(reset.profile?.subjects[0]?.spec.height).toBe(172);
+    expect(reset.profile?.subjects[0]?.spec.proportions.shoulders).toBe(1.1);
+    expect(reset.profile?.subjects[0]?.overrides).toBeUndefined();
+  });
+
+  it("bootstraps a local profile on first PATCH at revision 0 before any analyze call", async () => {
+    const { app, stores, characterId, calls } = setup();
+    const entry = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+    const badRev = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 2, patch: { age: 35 } }),
+    );
+    expect(badRev.status).toBe(409);
+    expect(await badRev.json()).toEqual({ error: "conflict", revision: 0 });
+
+    const createdRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: { age: 35 } }),
+    );
+    expect(createdRes.status).toBe(200);
+    const created = figureProfileResponseSchema.parse(await createdRes.json());
+    expect(created.current).toBe(true);
+    expect(created.profile?.revision).toBe(1);
+    expect(created.profile?.subjects[0]?.spec.age).toBe(35);
+    expect(calls()).toBe(0);
+
+    // A second conflicting edit at revision 0 conflicts (revision 0 is strictly for absence).
+    const conflictingFirst = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: { age: 42 } }),
+    );
+    expect(conflictingFirst.status).toBe(409);
+    expect(await conflictingFirst.json()).toEqual({ error: "conflict", revision: 1 });
+
+    // An identical retry at revision 0 succeeds as an idempotent no-op.
+    const identicalRetry = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: { age: 35 } }),
+    );
+    expect(identicalRetry.status).toBe(200);
+    expect(figureProfileResponseSchema.parse(await identicalRetry.json()).profile?.revision).toBe(
+      1,
+    );
+  });
+
+  it("layers a first revision-0 edit cleanly onto an unedited background-analysis baseline", async () => {
+    const { app, stores, characterId } = setup([answer(EXTRACT_ANSWER)]);
+    const entry = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+    // Background extraction lands first at revision 1 with no user overrides.
+    const analyzed = figureProfileResponseSchema.parse(
+      await (
+        await app.request(`/api/figure/${characterId}/analyze`, postJson({ model: "fake-model" }))
+      ).json(),
+    );
+    expect(analyzed.profile?.revision).toBe(1);
+    expect(analyzed.profile?.subjects[0]?.extracted?.proportions?.shoulders).toBe(1.1);
+
+    // A first user PATCH sent before seeing the background completion (revision 0) layers onto it.
+    const layeredRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: { height: 175 } }),
+    );
+    expect(layeredRes.status).toBe(200);
+    const layered = figureProfileResponseSchema.parse(await layeredRes.json());
+    expect(layered.profile?.revision).toBe(2);
+    expect(layered.profile?.subjects[0]?.spec.height).toBe(175);
+    expect(layered.profile?.subjects[0]?.extracted?.proportions?.shoulders).toBe(1.1);
+
+    // A second stale revision-0 edit now conflicts with the saved user edit.
+    const secondStale = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: { height: 180 } }),
+    );
+    expect(secondStale.status).toBe(409);
+    expect(await secondStale.json()).toEqual({ error: "conflict", revision: 2 });
+  });
+
+  it("rebinds cached subjects across cast rereads with fresh UUIDs and preserves untouched group seeds", async () => {
+    const { app, stores, characterId, calls } = setup([answer(EXTRACT_ANSWER)]);
+    const elin1 = makeEntry();
+    const teodor1: CastSheetEntry = {
+      id: crypto.randomUUID(),
+      role: "principal",
+      anchor: { ...emptyCastAnchor("Teodor Varga", "male"), height: "185cm", weight: "88kg" },
+      aka: [],
+    };
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [elin1, teodor1],
+    });
+    // First local PATCH on Elin keeps Teodor's deterministic local seed intact.
+    const firstEdit = figureProfileResponseSchema.parse(
+      await (
+        await app.request(
+          `/api/figure/${characterId}/subjects/${elin1.id}`,
+          patchJson({ revision: 0, patch: { height: 176 } }),
+        )
+      ).json(),
+    );
+    expect(firstEdit.profile?.subjects[1]?.seed).toBe(figureSeed("Teodor Varga"));
+
+    // Cast reread assigns brand-new UUIDs and renames Elin -> Elena while appearance stays identical.
+    const elin2: CastSheetEntry = {
+      ...elin1,
+      id: crypto.randomUUID(),
+      anchor: { ...elin1.anchor, name: "Elena Varga" },
+    };
+    const teodor2: CastSheetEntry = { ...teodor1, id: crypto.randomUUID() };
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [elin2, teodor2],
+    });
+
+    const got = figureProfileResponseSchema.parse(
+      await (await app.request(`/api/figure/${characterId}`, { headers: ownerHeaders() })).json(),
+    );
+    expect(got.current).toBe(true);
+    expect(got.profile?.subjects[0]?.id).toBe(elin2.id);
+    expect(got.profile?.subjects[0]?.spec.height).toBe(176);
+
+    // PATCH with the new UUID succeeds and preserves prior locks without an LLM call.
+    const patched = await app.request(
+      `/api/figure/${characterId}/subjects/${elin2.id}`,
+      patchJson({ revision: got.profile?.revision ?? -1, patch: { age: 31 } }),
+    );
+    expect(patched.status).toBe(200);
+    const parsedPatch = figureProfileResponseSchema.parse(await patched.json());
+    expect(parsedPatch.profile?.subjects[0]?.spec.height).toBe(176);
+    expect(parsedPatch.profile?.subjects[0]?.spec.age).toBe(31);
+    expect(calls()).toBe(0);
+  });
+
+  it("discards stale extraction jobs and refuses incomplete or duplicate-name answers without overwriting valid rows", async () => {
+    let releaseStale: (() => void) | undefined;
+    let enteredStale: (() => void) | undefined;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    const staleEntered = new Promise<void>((resolve) => {
+      enteredStale = resolve;
+    });
+    const { app, stores, characterId } = setup([answer(EXTRACT_ANSWER)], () => {
+      enteredStale?.();
+      return staleGate;
+    });
+    const entryA = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entryA],
+    });
+
+    // Start extraction on entryA, wait until upstream call has actually entered, then change card + sheet without creating a newer row.
+    const staleReq = app.request(
+      `/api/figure/${characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    await staleEntered;
+
+    const updatedCard: CharacterCard = {
+      ...card,
+      description: "Elin has short silver hair now.",
+    };
+    const storedChar = stores.characters.get(characterId);
+    stores.characters.update(
+      characterId,
+      { description: updatedCard.description },
+      storedChar?.revision ?? 0,
+    );
+    const entryB: CastSheetEntry = {
+      ...entryA,
+      id: crypto.randomUUID(),
+      anchor: { ...entryA.anchor, hair: "short silver hair" },
+    };
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(updatedCard),
+      entries: [entryB],
+    });
+
+    releaseStale?.();
+    const staleRes = await staleReq;
+    expect(staleRes.status).toBe(200);
+    // Consume the full streamed JSON body so the server extraction job has completely settled before checking SQLite.
+    const staleBody = figureProfileResponseSchema.parse(await staleRes.json());
+    expect(staleBody.profile).toBeNull();
+    expect(stores.figureProfiles.get(characterId)).toBeNull();
+
+    // Surplus conflicting duplicate answer [A, A, B] on a 2-person sheet fails after correction retry without overwriting an existing valid row.
+    const dupAnswer = figureExtractAnswerSchema.parse({
+      subjects: [
+        { name: "Elin Varga", heightCm: 145 },
+        { name: "Elin Varga", heightCm: 190 },
+        { name: "Teodor Varga", heightCm: 185 },
+      ],
+    });
+    const twoEntrySetup = setup([answer(dupAnswer), answer(dupAnswer)]);
+    const e1 = makeEntry();
+    const e2: CastSheetEntry = {
+      id: crypto.randomUUID(),
+      role: "principal",
+      anchor: { ...emptyCastAnchor("Teodor Varga", "male"), height: "185cm" },
+      aka: [],
+    };
+    twoEntrySetup.stores.castSheets.put(twoEntrySetup.characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [e1, e2],
+    });
+    const baseline = await twoEntrySetup.app.request(
+      `/api/figure/${twoEntrySetup.characterId}/analyze`,
+      postJson({}),
+    );
+    expect(baseline.status).toBe(200);
+    const beforeRow = twoEntrySetup.stores.figureProfiles.get(twoEntrySetup.characterId);
+    const partialRes = await twoEntrySetup.app.request(
+      `/api/figure/${twoEntrySetup.characterId}/analyze`,
+      postJson({ model: "fake-model", force: true }),
+    );
+    expect(partialRes.status).toBe(200);
+    expect(await partialRes.json()).toMatchObject({ error: "figure_failed" });
+    expect(twoEntrySetup.stores.figureProfiles.get(twoEntrySetup.characterId)).toEqual(beforeRow);
+  });
+
+  it("remaps in-flight extractions when a same-hash cast reread reorders identical sparse anchors", async () => {
+    let releaseReorder: (() => void) | undefined;
+    let enteredReorder: (() => void) | undefined;
+    const reorderGate = new Promise<void>((resolve) => {
+      releaseReorder = resolve;
+    });
+    const reorderEntered = new Promise<void>((resolve) => {
+      enteredReorder = resolve;
+    });
+    const pairAnswer = figureExtractAnswerSchema.parse({
+      subjects: [
+        { name: "Aline", heightCm: 160 },
+        { name: "Beren", heightCm: 184 },
+      ],
+    });
+    const { app, stores, characterId } = setup([answer(pairAnswer)], () => {
+      enteredReorder?.();
+      return reorderGate;
+    });
+    const a1: CastSheetEntry = {
+      id: crypto.randomUUID(),
+      role: "principal",
+      anchor: emptyCastAnchor("Aline", "female"),
+      aka: [],
+    };
+    const b1: CastSheetEntry = {
+      id: crypto.randomUUID(),
+      role: "principal",
+      anchor: emptyCastAnchor("Beren", "female"),
+      aka: [],
+    };
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [a1, b1],
+    });
+
+    const req = app.request(
+      `/api/figure/${characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    await reorderEntered;
+
+    // Force a cast reread returning [Beren, Aline] with fresh IDs and identical sparse anchors (same hash).
+    const b2: CastSheetEntry = {
+      id: crypto.randomUUID(),
+      role: "principal",
+      anchor: emptyCastAnchor("Beren", "female"),
+      aka: [],
+    };
+    const a2: CastSheetEntry = {
+      id: crypto.randomUUID(),
+      role: "principal",
+      anchor: emptyCastAnchor("Aline", "female"),
+      aka: [],
+    };
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [b2, a2],
+    });
+
+    releaseReorder?.();
+    const res = await req;
+    expect(res.status).toBe(200);
+    const body = figureProfileResponseSchema.parse(await res.json());
+    expect(body.current).toBe(true);
+    expect(body.profile?.subjects.map((s) => [s.name, s.spec.height])).toEqual([
+      ["Beren", 184],
+      ["Aline", 160],
+    ]);
+
+    // Overlapping same-hash jobs after a reorder: if the newer job commits first, the older job does not overwrite it.
+    let releaseFirst: (() => void) | undefined;
+    let enteredFirst: (() => void) | undefined;
+    let callCount = 0;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const firstEntered = new Promise<void>((resolve) => {
+      enteredFirst = resolve;
+    });
+    const olderAnswer = figureExtractAnswerSchema.parse({
+      subjects: [
+        { name: "Aline", heightCm: 155 },
+        { name: "Beren", heightCm: 170 },
+      ],
+    });
+    const newerAnswer = figureExtractAnswerSchema.parse({
+      subjects: [
+        { name: "Beren", heightCm: 188 },
+        { name: "Aline", heightCm: 164 },
+      ],
+    });
+    // Call #1 pauses in `before` prior to hitting fakeUpstream, so call #2 consumes turn 0 (newerAnswer)
+    // and commits first, then call #1 unblocks, consumes turn 1 (olderAnswer), and must not overwrite.
+    const overlapSetup = setup([answer(newerAnswer), answer(olderAnswer)], async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        enteredFirst?.();
+        await firstGate;
+      }
+    });
+    overlapSetup.stores.castSheets.put(overlapSetup.characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Aline", "female"),
+          aka: [],
+        },
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Beren", "female"),
+          aka: [],
+        },
+      ],
+    });
+    const oldReq = overlapSetup.app.request(
+      `/api/figure/${overlapSetup.characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    await firstEntered;
+
+    // Reread reorders to [Beren, Aline] with fresh IDs; second job starts and commits first.
+    overlapSetup.stores.castSheets.put(overlapSetup.characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Beren", "female"),
+          aka: [],
+        },
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Aline", "female"),
+          aka: [],
+        },
+      ],
+    });
+    const newRes = await overlapSetup.app.request(
+      `/api/figure/${overlapSetup.characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    expect(newRes.status).toBe(200);
+    const newBody = figureProfileResponseSchema.parse(await newRes.json());
+    expect(newBody.profile?.subjects.map((s) => [s.name, s.spec.height])).toEqual([
+      ["Beren", 188],
+      ["Aline", 164],
+    ]);
+
+    // Now release the older overlapping job: it must NOT overwrite the newer committed row.
+    releaseFirst?.();
+    const oldRes = await oldReq;
+    expect(oldRes.status).toBe(200);
+    await oldRes.json();
+    const finalSaved = overlapSetup.stores.figureProfiles.get(overlapSetup.characterId);
+    expect(finalSaved?.revision).toBe(newBody.profile?.revision);
+    expect(finalSaved?.subjects.map((s) => [s.name, s.spec.height])).toEqual([
+      ["Beren", 188],
+      ["Aline", 164],
+    ]);
+
+    // Delayed catalog lookup on the first request must not get a higher sequence than a newer request
+    // that commits after an independent /api/models load populates the catalog cache.
+    let releaseCatalog: (() => void) | undefined;
+    let enteredCatalog: (() => void) | undefined;
+    let modelsHits = 0;
+    const catalogGate = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const catalogEntered = new Promise<void>((resolve) => {
+      enteredCatalog = resolve;
+    });
+    const catUpstream = fakeUpstream({ turns: [answer(newerAnswer), answer(olderAnswer)] });
+    let catCompletions = 0;
+    const catApp = testApp({
+      fetch: async (input: string | URL | Request, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes("/models")) {
+          modelsHits += 1;
+          if (modelsHits === 1) {
+            enteredCatalog?.();
+            await catalogGate;
+          }
+        }
+        if (url.endsWith("/chat/completions")) catCompletions += 1;
+        return catUpstream.fetch(input, init);
+      },
+    });
+    const catStores = catApp.instances.instance(TEST_USER).stores;
+    const catCharId = catStores.characters.create(card);
+    catStores.castSheets.put(catCharId, {
+      fingerprint: fingerprintOf(card),
+      entries: [
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Aline", "female"),
+          aka: [],
+        },
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Beren", "female"),
+          aka: [],
+        },
+      ],
+    });
+    const slowCatalogReq = catApp.app.request(
+      `/api/figure/${catCharId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    await catalogEntered;
+
+    // Independent GET /api/models warms the catalog cache, then a reordered analysis commits first.
+    expect((await catApp.app.request("/api/models", { headers: ownerHeaders() })).status).toBe(200);
+    catStores.castSheets.put(catCharId, {
+      fingerprint: fingerprintOf(card),
+      entries: [
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Beren", "female"),
+          aka: [],
+        },
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Aline", "female"),
+          aka: [],
+        },
+      ],
+    });
+    const fastSecondRes = await catApp.app.request(
+      `/api/figure/${catCharId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    expect(fastSecondRes.status).toBe(200);
+    const fastSecondBody = figureProfileResponseSchema.parse(await fastSecondRes.json());
+    expect(fastSecondBody.profile?.subjects.map((s) => [s.name, s.spec.height])).toEqual([
+      ["Beren", 188],
+      ["Aline", 164],
+    ]);
+
+    releaseCatalog?.();
+    const slowCatalogRes = await slowCatalogReq;
+    expect(slowCatalogRes.status).toBe(200);
+    const slowCatalogBody = figureProfileResponseSchema.parse(await slowCatalogRes.json());
+    expect(slowCatalogBody.accounting).toEqual({ calls: [], truncated: false });
+    expect(catCompletions).toBe(1);
+    expect(
+      catStores.figureProfiles.get(catCharId)?.subjects.map((s) => [s.name, s.spec.height]),
+    ).toEqual([
+      ["Beren", 188],
+      ["Aline", 164],
+    ]);
+
+    // A forced local refresh (no model) supersedes an earlier detached model extraction in flight
+    // AND evicts it from coalescing so a subsequent model refresh runs a fresh extraction instead of joining it.
+    let releaseLocalRace: (() => void) | undefined;
+    let enteredLocalRace: (() => void) | undefined;
+    let localRaceCalls = 0;
+    const localRaceGate = new Promise<void>((resolve) => {
+      releaseLocalRace = resolve;
+    });
+    const localRaceEntered = new Promise<void>((resolve) => {
+      enteredLocalRace = resolve;
+    });
+    const freshAfterLocal = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Sera", heightCm: 174 }],
+    });
+    // `before` runs prior to fakeUpstream popping a turn, so thirdModelRes consumes turns[0] first.
+    const localRaceSetup = setup([answer(freshAfterLocal), answer(EXTRACT_ANSWER)], () => {
+      localRaceCalls += 1;
+      if (localRaceCalls === 1) {
+        enteredLocalRace?.();
+        return localRaceGate;
+      }
+      return Promise.resolve();
+    });
+    const localRaceEntry = makeEntry();
+    localRaceSetup.stores.castSheets.put(localRaceSetup.characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [localRaceEntry],
+    });
+    const modelReq = localRaceSetup.app.request(
+      `/api/figure/${localRaceSetup.characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    await localRaceEntered;
+    const forcedLocalRes = await localRaceSetup.app.request(
+      `/api/figure/${localRaceSetup.characterId}/analyze`,
+      postJson({ force: true }),
+    );
+    expect(forcedLocalRes.status).toBe(200);
+    const forcedLocal = figureProfileResponseSchema.parse(await forcedLocalRes.json());
+    expect(forcedLocal.profile?.subjects[0]?.extracted).toBeUndefined();
+
+    // Request a fresh model refresh BEFORE releasing the superseded 1st completion: it must run fresh and save 174.
+    const thirdModelRes = await localRaceSetup.app.request(
+      `/api/figure/${localRaceSetup.characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    expect(thirdModelRes.status).toBe(200);
+    const thirdModel = figureProfileResponseSchema.parse(await thirdModelRes.json());
+    expect(thirdModel.profile?.subjects[0]?.extracted?.heightCm).toBe(174);
+    expect(thirdModel.profile?.subjects[0]?.spec.height).toBe(174);
+
+    releaseLocalRace?.();
+    const modelRes = await modelReq;
+    expect(modelRes.status).toBe(200);
+    await modelRes.json();
+    expect(localRaceCalls).toBe(2);
+    expect(
+      localRaceSetup.stores.figureProfiles.get(localRaceSetup.characterId)?.subjects[0]?.spec
+        .height,
+    ).toBe(174);
+  });
+
+  it("refuses overlength 9-subject duplicate answers and returns figure_failed on ambiguous mid-flight renames", async () => {
+    // 1. Raw 9-subject upstream response (8 cast members + conflicting 9th duplicate of Person 1) fails without overwriting.
+    const eightEntries: CastSheetEntry[] = Array.from({ length: 8 }, (_, i) => ({
+      id: crypto.randomUUID(),
+      role: "principal" as const,
+      anchor: { ...emptyCastAnchor(`Person ${i + 1}`, "female"), height: `${162 + i}cm` },
+      aka: [],
+    }));
+    const rawNine = {
+      subjects: [
+        ...eightEntries.map((e) => ({ name: e.anchor.name, heightCm: 170 })),
+        { name: "Person 1", heightCm: 195 },
+      ],
+    };
+    const nineSetup = setup([answer(rawNine), answer(rawNine)]);
+    nineSetup.stores.castSheets.put(nineSetup.characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: eightEntries,
+    });
+    const baseRes = await nineSetup.app.request(
+      `/api/figure/${nineSetup.characterId}/analyze`,
+      postJson({}),
+    );
+    expect(baseRes.status).toBe(200);
+    const beforeEight = nineSetup.stores.figureProfiles.get(nineSetup.characterId);
+    const nineRes = await nineSetup.app.request(
+      `/api/figure/${nineSetup.characterId}/analyze`,
+      postJson({ model: "fake-model", force: true }),
+    );
+    expect(nineRes.status).toBe(200);
+    expect(await nineRes.json()).toMatchObject({ error: "figure_failed" });
+    expect(nineSetup.stores.figureProfiles.get(nineSetup.characterId)).toEqual(beforeEight);
+
+    // 2. Ambiguous simultaneous rename of two identical sparse anchors returns figure_failed without saving.
+    let releaseAmb: (() => void) | undefined;
+    let enteredAmb: (() => void) | undefined;
+    const ambGate = new Promise<void>((resolve) => {
+      releaseAmb = resolve;
+    });
+    const ambEntered = new Promise<void>((resolve) => {
+      enteredAmb = resolve;
+    });
+    const pairAnswer = figureExtractAnswerSchema.parse({
+      subjects: [
+        { name: "Aline", heightCm: 160 },
+        { name: "Beren", heightCm: 184 },
+      ],
+    });
+    const ambSetup = setup([answer(pairAnswer)], () => {
+      enteredAmb?.();
+      return ambGate;
+    });
+    ambSetup.stores.castSheets.put(ambSetup.characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Aline", "female"),
+          aka: [],
+        },
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Beren", "female"),
+          aka: [],
+        },
+      ],
+    });
+    const ambReq = ambSetup.app.request(
+      `/api/figure/${ambSetup.characterId}/analyze`,
+      postJson({ model: "fake-model" }),
+    );
+    await ambEntered;
+    ambSetup.stores.castSheets.put(ambSetup.characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Celine", "female"),
+          aka: [],
+        },
+        {
+          id: crypto.randomUUID(),
+          role: "principal",
+          anchor: emptyCastAnchor("Daria", "female"),
+          aka: [],
+        },
+      ],
+    });
+    releaseAmb?.();
+    const ambRes = await ambReq;
+    expect(ambRes.status).toBe(200);
+    expect(await ambRes.json()).toMatchObject({ error: "figure_failed" });
+    expect(ambSetup.stores.figureProfiles.get(ambSetup.characterId)).toBeNull();
+  });
+});

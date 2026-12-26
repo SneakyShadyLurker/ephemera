@@ -35,6 +35,7 @@ import type { WorkflowCatalog } from "./comfyui/workflow.ts";
 import type { AppConfig } from "./config.ts";
 import { createCreatorApi } from "./creator.ts";
 import { createEventsApi } from "./events.ts";
+import { createFigureApi } from "./figure.ts";
 import { calibrate, createGeneration, type EntryDigest } from "./generation.ts";
 import { createHeldReplies } from "./held.ts";
 import { DEADLINE_GRACE_MS, KEEPALIVE_INTERVAL_MS, withKeepalive } from "./keepalive.ts";
@@ -154,6 +155,7 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
     .route("/memory", createMemoryApi(models))
     .route("/album", createAlbumApi())
     .route("/cast", createCastApi(models))
+    .route("/figure", createFigureApi(models))
     .route(
       "/presets",
       createPresetsApi((c) => c.var.user.stores.presets, {

@@ -1,11 +1,11 @@
 import { areaNormals, type BodyModel, inRegion } from "./model.ts";
 import type { Work } from "./work.ts";
 
-const CELL = 0.011;
+export const COLLIDER_CELL = 0.011;
 /** Cells around each skin vertex that learn their distance to it. */
 const REACH = 3;
 /** Metres reported where no skin is near. */
-const FAR = 0.06;
+export const COLLIDER_FAR = 0.06;
 
 /**
  * Distance to the skin of the head, the trunk and the arms on a grid, for
@@ -13,9 +13,9 @@ const FAR = 0.06;
  * them, and their folds would tell the inside from the outside wrongly.
  */
 export class Collider {
-  private readonly low: readonly [number, number, number];
-  private readonly size: readonly [number, number, number];
-  private readonly distance: Float32Array;
+  readonly low: readonly [number, number, number];
+  readonly size: readonly [number, number, number];
+  readonly distance: Float32Array<ArrayBuffer>;
   /** The slope of the last distance read, a unit vector away from the skin. */
   readonly away = new Float32Array(3);
 
@@ -24,53 +24,86 @@ export class Collider {
     high: readonly [number, number, number],
   ) {
     this.low = low;
-    this.size = low.map((v, i) => Math.ceil((high[i]! - v) / CELL) + 1) as [number, number, number];
-    this.distance = new Float32Array(this.size[0] * this.size[1] * this.size[2]).fill(FAR);
+    this.size = [
+      Math.ceil((high[0] - low[0]) / COLLIDER_CELL) + 1,
+      Math.ceil((high[1] - low[1]) / COLLIDER_CELL) + 1,
+      Math.ceil((high[2] - low[2]) / COLLIDER_CELL) + 1,
+    ];
+    this.distance = new Float32Array(this.size[0] * this.size[1] * this.size[2]).fill(COLLIDER_FAR);
   }
 
   /** `skin` holds four numbers per vertex; what lies below `bottom` is left out. */
   static *create(model: BodyModel, skin: Float32Array, bottom: number): Work<Collider> {
     const { skinCount, skinQuads } = model;
     const hidden = inRegion(model, "mouth_sock", "eye_sockets", "left_hand", "right_hand");
-    const P = Float32Array.from(
-      { length: 3 * skinCount },
-      (_, i) => skin[4 * Math.floor(i / 3) + (i % 3)]!,
-    );
+    const P = new Float32Array(3 * skinCount);
+    for (let v = 0; v < skinCount; v++) {
+      P[3 * v] = skin[4 * v]!;
+      P[3 * v + 1] = skin[4 * v + 1]!;
+      P[3 * v + 2] = skin[4 * v + 2]!;
+    }
     const N = areaNormals(P, skinQuads, skinCount);
     const { template: T } = model;
     for (let v = 0; v < skinCount; v++) {
-      const [x, y, z] = [T[3 * v]!, T[3 * v + 1]!, T[3 * v + 2]!];
+      const x = T[3 * v]!;
+      const y = T[3 * v + 1]!;
+      const z = T[3 * v + 2]!;
       if (Math.abs(x) < 0.05 || y < 1.525 || y > 1.625 || z < -0.012 || z > 0.066) continue;
       const side = Math.sign(x);
       P[3 * v] = side * Math.min(Math.abs(P[3 * v]!), 0.0765);
-      N.set([side, 0, 0], 3 * v);
+      N[3 * v] = side;
+      N[3 * v + 1] = 0;
+      N[3 * v + 2] = 0;
     }
     yield;
     let top = 0;
-    for (let v = 0; v < skinCount; v++) top = Math.max(top, P[3 * v + 1]!);
+    for (let v = 0; v < skinCount; v++) {
+      const py = P[3 * v + 1]!;
+      if (py > top) top = py;
+    }
     const grid = new Collider([-0.36, bottom, -0.3], [0.36, top + 0.1, 0.34]);
     const { low, size, distance } = grid;
+    const [lowX, lowY, lowZ] = low;
+    const [sizeX, sizeY, sizeZ] = size;
+    const invCell = 1 / COLLIDER_CELL;
+    const reach2Inv = 1 / (COLLIDER_CELL * REACH) ** 2;
     const nearest = new Float32Array(distance.length).fill(Infinity);
     for (let v = 0; v < skinCount; v++) {
       if (v % 1500 === 0) yield;
-      if (P[3 * v + 1]! < bottom - 0.04 || hidden(v)) continue;
-      const at = [0, 1, 2].map((k) => Math.round((P[3 * v + k]! - low[k]!) / CELL));
-      const from = at.map((c) => Math.max(0, c - REACH));
-      const to = at.map((c, k) => Math.min(size[k]! - 1, c + REACH));
-      for (let z = from[2]!; z <= to[2]!; z++) {
-        const dz = low[2] + z * CELL - P[3 * v + 2]!;
-        for (let y = from[1]!; y <= to[1]!; y++) {
-          const dy = low[1] + y * CELL - P[3 * v + 1]!;
-          const row = (z * size[1] + y) * size[0];
-          for (let x = from[0]!; x <= to[0]!; x++) {
-            const dx = low[0] + x * CELL - P[3 * v]!;
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 >= nearest[row + x]!) continue;
-            nearest[row + x] = d2;
-            const out = dx * N[3 * v]! + dy * N[3 * v + 1]! + dz * N[3 * v + 2]!;
+      const py = P[3 * v + 1]!;
+      if (py < bottom - 0.04 || hidden(v)) continue;
+      const px = P[3 * v]!;
+      const pz = P[3 * v + 2]!;
+      const nx = N[3 * v]!;
+      const ny = N[3 * v + 1]!;
+      const nz = N[3 * v + 2]!;
+      const cx = Math.round((px - lowX) * invCell);
+      const cy = Math.round((py - lowY) * invCell);
+      const cz = Math.round((pz - lowZ) * invCell);
+      const x0 = Math.max(0, cx - REACH);
+      const y0 = Math.max(0, cy - REACH);
+      const z0 = Math.max(0, cz - REACH);
+      const x1 = Math.min(sizeX - 1, cx + REACH);
+      const y1 = Math.min(sizeY - 1, cy + REACH);
+      const z1 = Math.min(sizeZ - 1, cz + REACH);
+      for (let z = z0; z <= z1; z++) {
+        const dz = lowZ + z * COLLIDER_CELL - pz;
+        const dz2 = dz * dz;
+        const zOff = z * sizeY;
+        for (let y = y0; y <= y1; y++) {
+          const dy = lowY + y * COLLIDER_CELL - py;
+          const dyz2 = dy * dy + dz2;
+          const row = (zOff + y) * sizeX;
+          for (let x = x0; x <= x1; x++) {
+            const dx = lowX + x * COLLIDER_CELL - px;
+            const d2 = dx * dx + dyz2;
+            const idx = row + x;
+            if (d2 >= nearest[idx]!) continue;
+            nearest[idx] = d2;
+            const out = dx * nx + dy * ny + dz * nz;
             // Level with the skin close by, round further away.
-            const far = Math.min(1, d2 / (CELL * REACH) ** 2);
-            distance[row + x] = out * (1 - far) + Math.sign(out) * Math.sqrt(d2) * far;
+            const far = Math.min(1, d2 * reach2Inv);
+            distance[idx] = out * (1 - far) + Math.sign(out) * Math.sqrt(d2) * far;
           }
         }
       }
@@ -81,15 +114,17 @@ export class Collider {
   /** Metres outside the skin at a point, negative within; sets `away`. */
   read(px: number, py: number, pz: number): number {
     const { low, size, distance, away } = this;
-    const x = (px - low[0]) / CELL;
-    const y = (py - low[1]) / CELL;
-    const z = (pz - low[2]) / CELL;
+    const x = (px - low[0]) / COLLIDER_CELL;
+    const y = (py - low[1]) / COLLIDER_CELL;
+    const z = (pz - low[2]) / COLLIDER_CELL;
     const i = Math.floor(x);
     const j = Math.floor(y);
     const k = Math.floor(z);
     if (i < 0 || j < 0 || k < 0 || i >= size[0] - 1 || j >= size[1] - 1 || k >= size[2] - 1) {
-      away.fill(0);
-      return FAR;
+      away[0] = 0;
+      away[1] = 0;
+      away[2] = 0;
+      return COLLIDER_FAR;
     }
     const u = x - i;
     const v = y - j;

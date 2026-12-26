@@ -47,6 +47,10 @@ import {
   creatorArtCompositionSchema,
   creatorKindSchema,
 } from "../../packages/core/src/creator/schema.ts";
+import {
+  FIGURE_EXTRACT_OPENING,
+  figureExtractAnswerSchema,
+} from "../../packages/core/src/figure/index.ts";
 import { DEFAULT_NOTE_PROMPT } from "../../packages/core/src/preset/defaults.ts";
 import { DEFAULT_PROMPT_ACTIONS } from "../../packages/core/src/preset/prompt.ts";
 import { PHOTO_KINDS } from "../../packages/core/src/scene/photo.ts";
@@ -458,7 +462,12 @@ Bun.serve({
       image: (body as { messages: Message[] }).messages.some(hasImage),
       imageData: imageData((body as { messages: Message[] }).messages),
       answer: null as string | null,
-      call: memoryCall(messages) ?? castCall(messages),
+      call:
+        memoryCall(messages) ??
+        castCall(messages) ??
+        (messages.find((m) => m.role === "system")?.content.startsWith(FIGURE_EXTRACT_OPENING)
+          ? ("figureExtract" as const)
+          : null),
     };
     records.push(record);
     const instruction = messages.at(-1)?.role === "system" ? messages.at(-1)?.content : undefined;
@@ -514,15 +523,40 @@ Bun.serve({
           ? chapterAnswer()
           : record.call === "opening"
             ? openingAnswer()
-            : record.call === "cast"
-              ? cast
-                ? castAnswer(messages)
-                : EMPTY_CAST_ANSWER
-              : record.call === "castSheet"
-                ? cast && !emptySheetRetry
-                  ? castSheetAnswer(messages)
-                  : EMPTY_SHEET_ANSWER
-                : memoryAnswer({ prose: model === "mock-memory-prose" });
+            : record.call === "figureExtract"
+              ? JSON.stringify(
+                  figureExtractAnswerSchema.parse({
+                    subjects: [
+                      {
+                        name: "Elin Varga",
+                        male: 0,
+                        age: 29,
+                        heightCm: 168,
+                        weightKg: 60,
+                        proportions: { legRatio: 1.0, shoulders: -0.2 },
+                        skin: { tone: 0.14, undertone: -0.1, freckles: 0.55 },
+                      },
+                      {
+                        name: "Teodor Varga",
+                        male: 1,
+                        age: 34,
+                        heightCm: 185,
+                        weightKg: 88,
+                        proportions: { shoulders: 1.2, arms: 0.8 },
+                        skin: { tone: 0.36, undertone: 0.5 },
+                      },
+                    ],
+                  }),
+                )
+              : record.call === "cast"
+                ? cast
+                  ? castAnswer(messages)
+                  : EMPTY_CAST_ANSWER
+                : record.call === "castSheet"
+                  ? cast && !emptySheetRetry
+                    ? castSheetAnswer(messages)
+                    : EMPTY_SHEET_ANSWER
+                  : memoryAnswer({ prose: model === "mock-memory-prose" });
       record.answer = answer;
       record.completed = true;
       return completion(answer, messages);

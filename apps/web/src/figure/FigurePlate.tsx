@@ -126,13 +126,18 @@ export function FigurePlate({
     return () => size.disconnect();
   }, [studio]);
 
-  // By what it says, not by which array says it: a body reports its girths as it is built,
-  // which renders this again, and must not start the building over.
-  const wanted = JSON.stringify(sitters);
+  // Stabilized by deterministic spec digests so reporting built girths never restarts building.
+  const wanted = sitters.map((one) => `${one.id}:${one.specKey}`).join("|");
+  const [trackedWanted, setTrackedWanted] = useState(wanted);
+  const [stableSitters, setStableSitters] = useState(sitters);
+  if (trackedWanted !== wanted) {
+    setTrackedWanted(wanted);
+    setStableSitters(sitters);
+  }
   useEffect(() => {
-    if (studio === null) return;
+    if (studio === null || stableSitters.length === 0) return;
     const life = new AbortController();
-    const people = JSON.parse(wanted) as FigurePerson[];
+    const people = stableSitters;
     const build = async () => {
       // Whoever is not asked for any more leaves before anyone new is calculated.
       const ready = new Set(
@@ -159,7 +164,7 @@ export function FigurePlate({
     };
     void build();
     return () => life.abort();
-  }, [studio, wanted, onBuilt]);
+  }, [studio, stableSitters, onBuilt]);
 
   const look = (next: Pose) => studio?.look(next, !still);
   const again = () => setFailure(null);

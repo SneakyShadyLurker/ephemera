@@ -123,6 +123,7 @@ const budgets = {
   "memory.opening": { reserve: MEMORY_LIMITS.openingReserve, cap: 4096 },
   "memory.chapter": { reserve: MEMORY_LIMITS.chapterReserve, cap: 16384 },
   "cast.sheet": { reserve: MEMORY_LIMITS.sheetReserve, cap: 32768 },
+  "figure.extract": { reserve: 2048, cap: 8192 },
 };
 export function roomFor(
   call: ObjectCallTarget,
