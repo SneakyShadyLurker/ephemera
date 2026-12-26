@@ -179,6 +179,8 @@ export class Sieve {
   /** Two indirect draws: pieces kept from the last frame, listed from the front, and new ones, from the back. */
   private readonly draws: THREE.IndirectStorageBufferAttribute;
   private readonly start: Uint32Array<ArrayBuffer>;
+  /** The buffers that are this sieve's own. */
+  private readonly held: readonly THREE.BufferAttribute[];
 
   constructor(
     {
@@ -200,6 +202,7 @@ export class Sieve {
     this.draws = new THREE.IndirectStorageBufferAttribute(this.start.slice(), 1);
     const listed = new THREE.StorageBufferAttribute(new Uint32Array(pieces), 1);
     const shown = new THREE.StorageBufferAttribute(new Uint32Array(2 * count), 2);
+    this.held = [this.draws, listed, shown];
     for (const geometry of [this.early, this.late]) geometry.setDrawRange(0, CORNERS * pieces);
     this.early.setIndirect(this.draws, [0, 16]);
     this.late.setIndirect(this.draws, 16);
@@ -288,5 +291,6 @@ export class Sieve {
     this.pass.dispose();
     this.early.dispose();
     this.late.dispose();
+    for (const one of this.held) one.dispose();
   }
 }

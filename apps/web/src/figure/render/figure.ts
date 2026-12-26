@@ -175,7 +175,6 @@ export class Figure {
   private pelvis!: PelvisRig;
   private readonly bareOnly: THREE.Mesh[] = [];
   private readonly toppedHide: THREE.Mesh[] = [];
-  private readonly cleanups: (() => void)[] = [];
   private bodyBoxes: readonly BoundsBox[] = [];
   private pelvisBox!: BoundsBox;
   private nippleBox!: BoundsBox;
@@ -369,9 +368,7 @@ export class Figure {
     const dye = { root, tip: uniform(vector(spec.hair.tip)) };
     if (hair !== null) {
       if (isLooseHairPlan(hair)) {
-        const { dispose, ...strands } = hairMeshesFromPlan(renderer, hair, dye, pixel, counting);
-        addHair(strands);
-        this.cleanups.push(dispose);
+        addHair(hairMeshesFromPlan(renderer, hair, dye, pixel, counting));
       } else addHair(hairMeshes(hair, dye, pixel, counting));
     }
     if (beard !== null) addHair(hairMeshes(beard, { root, tip: root }, pixel, counting));
@@ -497,9 +494,6 @@ export class Figure {
   }
 
   dispose(shared: Weave): void {
-    for (const cleanup of this.cleanups) cleanup();
-    for (const { sieve } of this.strands) sieve?.dispose();
-    this.cleanups.length = 0;
     for (const group of [this.group, this.counted]) {
       group.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
@@ -509,5 +503,7 @@ export class Figure {
       });
       group.removeFromParent();
     }
+    this.surface.dispose();
+    for (const strands of this.strands.splice(0)) strands.dispose();
   }
 }

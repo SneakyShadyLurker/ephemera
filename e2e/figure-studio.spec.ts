@@ -253,10 +253,7 @@ test("a chip that cannot number triangles draws the same people", async ({
   await watchShaders(page);
   const numbered = await finished(page, id);
   // One of them only tries the feature: with no other, the page would be compared with itself.
-  const able = await page.evaluate(
-    async () => (await navigator.gpu.requestAdapter())?.features.has("primitive-index") === true,
-  );
-  expect((await numbering(page)) > 1).toBe(able);
+  expect(await numbering(page), "this needs a chip that numbers triangles").toBeGreaterThan(1);
   const other = await context.newPage();
   await watchFrames(other);
   await watchShaders(other);
@@ -270,6 +267,91 @@ test("a chip that cannot number triangles draws the same people", async ({
   const drawn = await finished(other, id);
   expect(await numbering(other)).toBe(0);
   expect(await changed(page, numbered, drawn)).toBeLessThan(0.0005);
+});
+
+test("a figure that is edited gives back what the one before held", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  await watchFrames(page);
+  await page.addInitScript(() => {
+    const { createBuffer } = GPUDevice.prototype;
+    const { destroy } = GPUBuffer.prototype;
+    const live = new Set<GPUBuffer>();
+    GPUDevice.prototype.createBuffer = function (description) {
+      const made = createBuffer.call(this, description);
+      live.add(made);
+      return made;
+    };
+    GPUBuffer.prototype.destroy = function () {
+      live.delete(this);
+      return destroy.call(this);
+    };
+    Reflect.set(window, "heldBytes", () => [...live].reduce((sum, { size }) => sum + size, 0));
+  });
+  const held = () => page.evaluate(() => (Reflect.get(window, "heldBytes") as () => number)());
+  await finished(page, await lamplighter(request));
+  const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
+  await editor.locator("summary").click();
+  const facts = factsOf(page, SHEET_WOMAN);
+  const grow = async (height: number) => {
+    await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+    await editor.getByRole("button", { name: "Apply" }).click();
+    await expect(facts).toContainText(`${height} cm`);
+    await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+    await atRest(page);
+  };
+  await grow(169);
+  const once = await held();
+  expect(once).toBeGreaterThan(0);
+  await grow(170);
+  await grow(171);
+  expect((await held()) / once).toBeLessThan(1.05);
+});
+
+test("the skin's shaders are made while the body is calculated", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const id = await lamplighter(request);
+  // Holds a body's calculation between two slices, and the last scan until that is under way.
+  await page.addInitScript(() => {
+    const { createShaderModule } = GPUDevice.prototype;
+    const goOn = Promise.withResolvers<void>();
+    const seen = { held: false, skins: 0, goOn: () => goOn.resolve() };
+    Reflect.set(window, "calculation", seen);
+    GPUDevice.prototype.createShaderModule = function (description) {
+      // Nothing else reads so many pictures.
+      if (description.code.split("texture_2d<f32>").length > 10) seen.skins++;
+      return createShaderModule.call(this, description);
+    };
+    const { postTask } = Scheduler.prototype;
+    Scheduler.prototype.postTask = async function (this: Scheduler, ...task: never) {
+      const status = document.querySelector('[data-figure="building"]')?.textContent;
+      if (status?.includes("Building")) {
+        seen.held = true;
+        await goOn.promise;
+      }
+      return postTask.apply(this, task);
+    } as typeof postTask;
+  });
+  interface Seen {
+    held: boolean;
+    skins: number;
+    goOn: () => void;
+  }
+  const seen = () =>
+    page.evaluate(() => {
+      const { held, skins } = Reflect.get(window, "calculation") as Seen;
+      return { held, skins };
+    });
+  const late = Promise.withResolvers<void>();
+  await page.route("**/assets/pores*.avif", async (route) => {
+    await late.promise;
+    await route.continue();
+  });
+  await openFigure(page, id);
+  await expect.poll(seen, { timeout: 20_000 }).toEqual({ held: true, skins: 0 });
+  late.resolve();
+  await expect.poll(async () => (await seen()).skins).toBeGreaterThan(0);
+  await page.evaluate(() => (Reflect.get(window, "calculation") as Seen).goOn());
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
 });
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {

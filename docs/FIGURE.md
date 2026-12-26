@@ -215,9 +215,10 @@ prefetches them. The decoded model, static Catmull-Clark `WeaveTopology`,
 the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
-you leave the page. Model, scans and device load side by side. Once they are
-there, the first figure's skin is drawn unseen and without a body, so that its
-shaders compile while the body is calculated.
+you leave the page, and a figure's buffers as soon as another takes its place.
+Model, scans and device load side by side. Once they are there, the first
+figure's skin is drawn unseen and without a body, so that its shaders compile
+while the body is calculated.
 
 Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
 WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
@@ -228,7 +229,8 @@ cage (which needs mesh simplification) is precomputed while packing the data.
 On browsers without WebGPU, the page still lists the parsed facts and explains
 what is missing, before the model and the textures load. If the browser reclaims
 the GPU device, Try again opens a new one. `e2e/figure-studio.spec.ts` draws a
-group in full Chromium under the production CSP and needs a machine with a GPU.
+group in full Chromium under the production CSP and needs a machine whose GPU
+offers `primitive-index`.
 
 ## Limits
 

@@ -385,6 +385,17 @@ export class Surface {
     for (const pass of passes) void renderer.compute(pass as never);
   }
 
+  /** Gives back what this surface holds on the graphics chip; the weave stays with the studio. */
+  dispose(): void {
+    for (const pass of [...this.traitPasses, ...this.barePasses, ...this.clothedPasses]) {
+      (pass as unknown as THREE.ComputeNode).dispose();
+    }
+    const { position, normal, traits, coarse, controls } = this;
+    for (const held of [position, normal, traits, coarse, ...Object.values(controls)]) {
+      held.dispose();
+    }
+  }
+
   /** Lays fine anatomical relief on the smooth body: muscles, chest, pelvis, glutes, feet, cloth and nails. */
   private emboss(weave: Weave, smoothBuf: THREE.StorageBufferAttribute, relief: Relief): N {
     const {

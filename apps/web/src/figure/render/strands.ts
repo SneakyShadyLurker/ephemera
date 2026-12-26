@@ -111,7 +111,7 @@ export function releaseHairOutput(
     hairOutputPool.set(renderer, pool);
   }
   if (pool.includes(attr)) return;
-  if (pool.length >= MAX_POOLED_HAIR_OUTPUTS) pool.shift();
+  if (pool.length >= MAX_POOLED_HAIR_OUTPUTS) pool.shift()?.dispose();
   pool.push(attr);
 }
 
@@ -132,13 +132,16 @@ function expandLooseHairGpu(
   const atAttr = acquireHairOutput(renderer, count * points);
   const ownAttr = new THREE.StorageBufferAttribute(own, 4);
 
-  const curvesBuf = storage(new THREE.StorageBufferAttribute(curves, 4), "vec4").toReadOnly();
-  const distBuf = storage(
-    new THREE.StorageBufferAttribute(collider.distance, 1),
-    "float",
-  ).toReadOnly();
-  const idsBuf = storage(new THREE.StorageBufferAttribute(strandIds, 4), "uvec4").toReadOnly();
-  const floatsBuf = storage(new THREE.StorageBufferAttribute(strandFloats, 4), "vec4").toReadOnly();
+  const held = [ownAttr];
+  const given = (array: Float32Array | Uint32Array, size: number, type: string): N => {
+    const attr = new THREE.StorageBufferAttribute(array, size);
+    held.push(attr);
+    return storage(attr, type).toReadOnly();
+  };
+  const curvesBuf = given(curves, 4, "vec4");
+  const distBuf = given(collider.distance, 1, "float");
+  const idsBuf = given(strandIds, 4, "uvec4");
+  const floatsBuf = given(strandFloats, 4, "vec4");
   const ownBuf = storage(ownAttr, "vec4").toReadOnly();
   const outAt = storage(atAttr, "vec4");
 
@@ -294,12 +297,9 @@ function expandLooseHairGpu(
   })().compute(count);
 
   void renderer.compute(pass as never);
-  let disposed = false;
   const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    const disposable = pass as unknown as { dispose?: () => void };
-    disposable.dispose?.();
+    (pass as unknown as THREE.ComputeNode).dispose();
+    for (const attr of held) attr.dispose();
     releaseHairOutput(renderer, atAttr);
   };
   return { at: atAttr, own: ownAttr, dispose };
@@ -310,6 +310,8 @@ export interface HairMeshes extends Seen {
   caster: THREE.Mesh;
   /** Leaves out what does not show, where `counted` is drawn. */
   sieve: Sieve | null;
+  /** Gives back the buffers they are drawn from. */
+  dispose: () => void;
 }
 
 /** The picture of numbers strands are shaded from, and how deep it reaches. */
@@ -359,6 +361,7 @@ function buildHairMeshes(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
+  dispose: () => void,
 ): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
   const own = storage(ownAttr, "vec4").toReadOnly();
@@ -442,7 +445,7 @@ function buildHairMeshes(
     (lit as unknown as Record<string, N>).positionNode = place;
     const shown = make(geometry(count), lit);
     shown.receiveShadow = true;
-    return { shown, counted: [], caster, sieve: null };
+    return { shown, counted: [], caster, sieve: null, dispose };
   }
 
   const sieve = new Sieve({ at: atAttr, own: ownAttr, count, points }, counting.depths, pixel);
@@ -494,7 +497,16 @@ function buildHairMeshes(
   (lit as unknown as Record<string, N>).normalNode = normalize(
     eyeward.sub(run.mul(eyeward.dot(run).div(run.dot(run)))),
   );
-  return { shown: shadingMesh(lit, litAt(seen)), counted, caster, sieve };
+  return {
+    shown: shadingMesh(lit, litAt(seen)),
+    counted,
+    caster,
+    sieve,
+    dispose: () => {
+      sieve.dispose();
+      dispose();
+    },
+  };
 }
 
 /** A ribbon along every strand that turns to the viewer, and a sparser set that casts the shadows. */
@@ -504,15 +516,12 @@ export function hairMeshes(
   pixel: Uniform<number>,
   counting: Counting | null,
 ): HairMeshes {
-  return buildHairMeshes(
-    strands.count,
-    strands.points,
-    new THREE.StorageBufferAttribute(strands.at, 4),
-    new THREE.StorageBufferAttribute(strands.own, 4),
-    dye,
-    pixel,
-    counting,
-  );
+  const at = new THREE.StorageBufferAttribute(strands.at, 4);
+  const own = new THREE.StorageBufferAttribute(strands.own, 4);
+  return buildHairMeshes(strands.count, strands.points, at, own, dye, pixel, counting, () => {
+    at.dispose();
+    own.dispose();
+  });
 }
 
 /** Expands a compact loose-hair blueprint on the GPU and returns its ribbon, shadow-caster meshes, and compute cleanup. */
@@ -522,7 +531,7 @@ export function hairMeshesFromPlan(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
-): HairMeshes & { dispose: () => void } {
+): HairMeshes {
   const { at, own, dispose } = expandLooseHairGpu(renderer, plan);
-  return { ...buildHairMeshes(plan.count, plan.points, at, own, dye, pixel, counting), dispose };
+  return buildHairMeshes(plan.count, plan.points, at, own, dye, pixel, counting, dispose);
 }

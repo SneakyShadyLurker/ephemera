@@ -118,8 +118,6 @@ export class Studio {
   /** What every figure is made from; null until the body model is there. */
   private stock: Stock | null = null;
   private readonly scans: Promise<Scans>;
-  /** The same, once they are there. */
-  private maps: Scans | null = null;
   private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
@@ -167,9 +165,7 @@ export class Studio {
     this.device = device;
     this.renderer = renderer;
     this.scans = scans.then((maps) => {
-      if (this.life.signal.aborted) return maps;
-      uploadScans(renderer, maps);
-      this.maps = maps;
+      if (!this.life.signal.aborted) uploadScans(renderer, maps);
       return maps;
     });
     this.scans.catch(() => undefined);
@@ -325,20 +321,28 @@ export class Studio {
         clothed: this.clothed,
         state: this.state,
       });
-    let figure: Figure | null = null;
+    let figure = null as Figure | null;
+    let calculating = build === undefined;
     try {
       if (build === undefined) {
         // Whoever comes later finds the shaders of the first.
-        if (this.maps !== null && this.figures.size === 0) {
-          figure = describe(this.maps);
-          this.rehearse(figure);
+        if (this.figures.size === 0) {
+          this.scans
+            .then((scans) => {
+              if (!calculating || alive.aborted) return;
+              figure = describe(scans);
+              this.rehearse(figure);
+            })
+            .catch(() => undefined);
         }
         build = await paced(buildFigure(stock.engine, spec), alive);
+        calculating = false;
         this.cache?.set(words, build);
       }
       figure ??= describe(await wanted(this.scans, alive));
       figure.embody(build);
     } catch (error) {
+      calculating = false;
       figure?.dispose(stock.weave);
       throw error;
     }
