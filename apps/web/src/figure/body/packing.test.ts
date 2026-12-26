@@ -49,8 +49,46 @@ describe("the body model's file", () => {
 });
 
 describe("long calculations", () => {
+  it("let what came in meanwhile be heard between two slices", async () => {
+    const order: string[] = [];
+    const queue: (() => void)[] = [];
+    // A page's tasks, one after another: `yield` jumps the queue, `postTask` joins it.
+    const run = () => queue.shift()?.();
+    vi.stubGlobal("scheduler", {
+      yield: () => new Promise<void>((resolve) => queue.unshift(resolve)),
+      postTask: (task: () => void) =>
+        new Promise<void>((resolve) => {
+          queue.push(() => {
+            task();
+            resolve();
+          });
+        }),
+    });
+    const slow = function* () {
+      for (let slice = 0; slice < 3; slice++) {
+        const until = performance.now() + 10;
+        while (performance.now() < until);
+        order.push("slice");
+        if (slice === 0) queue.push(() => order.push("download"));
+        yield;
+      }
+      return undefined;
+    };
+    const done = paced(slow(), new AbortController().signal);
+    let over = false;
+    void done.then(() => {
+      over = true;
+    });
+    while (!over) {
+      await Promise.resolve();
+      run();
+    }
+    expect(order.indexOf("download")).toBe(1);
+    vi.unstubAllGlobals();
+  });
+
   it("stop between two slices once nobody waits for them", async () => {
-    vi.stubGlobal("scheduler", { yield: () => Promise.resolve() });
+    vi.stubGlobal("scheduler", { postTask: async (task: () => void) => task() });
     const life = new AbortController();
     let steps = 0;
     const endless = function* () {

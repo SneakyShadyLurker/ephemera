@@ -173,6 +173,9 @@ export class Sieve {
   readonly late = new THREE.BufferGeometry();
   readonly pass: THREE.ComputeNode;
   private readonly sight = uniform(new THREE.Matrix4());
+  /** How far from the middle of the view a place lies, per unit of the picture, and how depth falls off. */
+  private readonly lens = uniform(new THREE.Vector4());
+  private readonly nearing = uniform(0);
   /** Two indirect draws: pieces kept from the last frame, listed from the front, and new ones, from the back. */
   private readonly draws: THREE.IndirectStorageBufferAttribute;
   private readonly start: Uint32Array<ArrayBuffer>;
@@ -207,27 +210,34 @@ export class Sieve {
     this.end = uint(0b110100).shiftRight(corner).bitAnd(1);
     this.side = uint(0b011010).shiftRight(corner).bitAnd(1).toFloat().mul(2).sub(1);
 
+    const each = uniform(points, "uint");
     const places = storage(at, "vec4").toReadOnly();
     const strands = storage(own, "vec4").toReadOnly();
     const marks = storage(shown, "uvec2");
     const list = storage(listed, "uint");
     const draws = storage(this.draws, "uint").toAtomic();
-    const project = (p: N) => {
+    const project = (p: N, width: N) => {
       const clip = this.sight.mul(vec4(places.element(p).xyz, 1)).toVar();
       const ndc = clip.xyz.div(clip.w).toVar();
-      return vec4(ndc.xy.mul(vec2(0.5, -0.5)).add(0.5).mul(depths.size), ndc.z, clip.w);
+      // A ribbon stands square to the line of sight, not to the camera: away from the middle of the
+      // view one of its edges is nearer than its strand, by no more than this share of half its width.
+      const { lens } = this;
+      const aside = vec2(ndc.x.add(lens.z).mul(lens.x), ndc.y.add(lens.w).mul(lens.y)).length();
+      const half = max(width, clip.w.mul(pixel)).mul(0.5);
+      const edge = this.nearing.mul(aside).mul(half).div(clip.w.mul(clip.w)).mul(1.1);
+      return vec4(ndc.xy.mul(vec2(0.5, -0.5)).add(0.5).mul(depths.size), ndc.z.sub(edge), clip.w);
     };
     const pass = Fn(() => {
       const strand = instanceIndex;
-      const first = strand.mul(points).toVar();
+      const first = strand.mul(each).toVar();
       const width = strands.element(strand).w.toVar();
       const before = marks.element(strand).toVar();
       const after = uvec2(0, 0).toVar();
-      const a = project(first).toVar();
+      const a = project(first, width).toVar();
       Loop(
-        { start: uint(0), end: uint(points - 1), type: "uint", condition: "<" },
+        { start: uint(0), end: each.sub(1), type: "uint", condition: "<" },
         ({ i }: { i: N }) => {
-          const b = project(first.add(i).add(1)).toVar();
+          const b = project(first.add(i).add(1), width).toVar();
           const seen = bool(true).toVar();
           const away = min(a.w, b.w).toVar();
           // What reaches behind the eye has no place in the picture to look at.
@@ -263,7 +273,10 @@ export class Sieve {
   }
 
   /** Readies the pass for a camera and for where the body stands. */
-  aim(camera: THREE.Camera, body: THREE.Matrix4): void {
+  aim(camera: THREE.PerspectiveCamera, body: THREE.Matrix4): void {
+    const e = camera.projectionMatrix.elements;
+    this.lens.value.set(1 / e[0], 1 / e[5], e[8], e[9]);
+    this.nearing.value = -e[14];
     this.sight.value
       .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
       .multiply(body);

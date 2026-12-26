@@ -439,6 +439,21 @@ export class Figure {
     if (!(this.clothed && this.isTopped)) push(this.nippleBox);
   }
 
+  /** Metres from a place in the studio to the figure's body; hair may hang a little nearer. */
+  away({ x, y, z }: THREE.Vector3): number {
+    const beyond = (v: number, low: number, high: number) => Math.max(low - v, 0, v - high);
+    const own = x - this.group.position.x;
+    return Math.min(
+      ...this.bodyBoxes.map((box) =>
+        Math.hypot(
+          beyond(own, box.minX, box.maxX),
+          beyond(y, box.minY, box.maxY),
+          beyond(z, box.minZ, box.maxZ),
+        ),
+      ),
+    );
+  }
+
   /** Half the room the figure takes from side to side, in metres. */
   get half(): number {
     let most = 0;

@@ -121,37 +121,57 @@ export function squeeze(
   return out;
 }
 
-/** The inverse of `squeeze`, in steps, interleaved again. Yields between directions. */
+/** Planes, one coordinate of one direction each, that `unsqueeze` works through side by side; a multiple of three. */
+const ABREAST = 24;
+
+/**
+ * The inverse of `squeeze`, in steps, interleaved again. Yields between sets
+ * of directions. How many neighbours a vertex has cannot be foretold, and
+ * finding out costs a chip more than the sums do: so it is asked once for many
+ * planes.
+ */
 export function* unsqueeze(
   bytes: Uint8Array,
   count: number,
-  before: ReturnType<typeof earlier>,
+  { from, to }: ReturnType<typeof earlier>,
 ): Generator<void, Int16Array<ArrayBuffer>> {
-  const { from, to } = before;
   const total = bytes.length / 2;
+  const low = bytes.subarray(0, total);
+  const high = bytes.subarray(total);
   const out = new Int16Array(total);
-  const plane = new Int32Array(count);
-  let at = 0;
-  for (let d = 0; d < total / (3 * count); d++) {
-    for (let axis = 0; axis < 3; axis++) {
-      let first = 0;
-      for (let v = 0, o = 3 * d * count + axis; v < count; v++, o += 3, at++) {
-        const folded = bytes[at]! | (bytes[total + at]! << 8);
-        // `expected`, spelled out for the one or two neighbours most vertices have.
-        const last = from[v + 1]!;
-        const near = last - first;
-        let mean = 0;
-        if (near === 2) mean = (plane[to[first]!]! + plane[to[first + 1]!]! + 1) >> 1;
-        else if (near === 1) mean = plane[to[first]!]!;
-        else if (near > 2) {
+  const planes = total / count;
+  // What each vertex came to in these planes, and what the next one is expected to be.
+  const rows = new Int32Array(count * ABREAST);
+  const mean = new Int32Array(ABREAST);
+  for (let first = 0; first < planes; first += ABREAST) {
+    const here = Math.min(ABREAST, planes - first);
+    for (let v = 0; v < count; v++) {
+      const start = from[v]!;
+      const near = from[v + 1]! - start;
+      const a = near > 0 ? ABREAST * to[start]! : 0;
+      if (near === 2) {
+        const b = ABREAST * to[start + 1]!;
+        for (let k = 0; k < here; k++) mean[k] = (rows[a + k]! + rows[b + k]! + 1) >> 1;
+      } else if (near === 1) {
+        for (let k = 0; k < here; k++) mean[k] = rows[a + k]!;
+      } else if (near === 0) mean.fill(0);
+      else {
+        for (let k = 0; k < here; k++) {
           let sum = 0;
-          for (let j = first; j < last; j++) sum += plane[to[j]!]!;
-          mean = Math.floor(sum / near + 0.5);
+          for (let j = start; j < start + near; j++) sum += rows[ABREAST * to[j]! + k]!;
+          mean[k] = Math.floor(sum / near + 0.5);
         }
-        first = last;
-        const value = ((folded >>> 1) ^ -(folded & 1)) + mean;
-        plane[v] = value;
-        out[o] = value;
+      }
+      const own = ABREAST * v;
+      let at = first * count + v;
+      let put = first * count + 3 * v;
+      for (let k = 0; k < here; k += 3, put += 3 * count) {
+        for (let axis = 0; axis < 3; axis++, at += count) {
+          const folded = low[at]! | (high[at]! << 8);
+          const value = ((folded >>> 1) ^ -(folded & 1)) + mean[k + axis]!;
+          rows[own + k + axis] = value;
+          out[put + axis] = value;
+        }
       }
     }
     yield;

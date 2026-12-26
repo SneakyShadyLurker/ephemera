@@ -117,9 +117,10 @@ running locally) so they look the same on every visit.
 3. Face (`Faces`) blends the ancestry group averages, adds the seeded
    variation, and moves toward any of the twenty stated facial features.
 4. Tissue solves for the weightless rest body that sags under gravity into the
-   standing scan shape using a pre-allocated zero-allocation conjugate-gradient
-   solver, adds breasts if present, and settles 31,200 finite-element cells so
-   gravity sag is simulated rather than baked in.
+   standing scan shape using Newton's method with a conjugate-gradient solver
+   swept there and back over the moving nodes, adds breasts if present, and
+   settles 31,200 finite-element cells so gravity sag is simulated rather than
+   baked in.
 5. Cloth pulls a separate clothing copy across hollows underneath it when
    **Clothed** is selected, leaving bare tissue untouched.
 
@@ -219,7 +220,8 @@ unpack while the first body is calculated.
 
 Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
 WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
-(`body/work.ts`) in 9 ms slices so the UI stays responsive. The soft-tissue
+(`body/work.ts`) in 9 ms slices that let every waiting task go first, so the UI
+stays responsive and downloads are heard of in between. The soft-tissue
 cage (which needs mesh simplification) is precomputed while packing the data.
 
 On browsers without WebGPU, the page still lists the parsed facts and explains

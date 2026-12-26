@@ -50,20 +50,34 @@ export function lashes(model: BodyModel): Lashes {
   for (let q = 0; q < Q.length; q += 4) {
     if ([0, 1, 2, 3].some((i) => near(Q[q + i]!))) faces.push(q);
   }
+  // The triangles that face forward, six numbers each: a corner and the two edges from it, seen from the front.
+  const corners: (readonly [number, number, number])[] = [];
+  const flat: number[] = [];
+  for (const q of faces) {
+    for (let s = 0; s < 2; s++) {
+      const [a, b, c] = [Q[q]!, Q[q + 1 + s]!, Q[q + 2 + s]!];
+      const [ax, ay] = [T[3 * a]!, T[3 * a + 1]!];
+      const [bx, by] = [T[3 * b]! - ax, T[3 * b + 1]! - ay];
+      const [cx, cy] = [T[3 * c]! - ax, T[3 * c + 1]! - ay];
+      if (bx * cy - cx * by <= 1e-10) continue;
+      corners.push([a, b, c]);
+      flat.push(ax, ay, bx, by, cx, cy);
+    }
+  }
+  const seen = Float64Array.from(flat);
   /** The skin straight behind a point of the face. */
   const behind = (x: number, y: number) => {
-    for (const q of faces) {
-      for (let s = 0; s < 2; s++) {
-        const [a, b, c] = [Q[q]!, Q[q + 1 + s]!, Q[q + 2 + s]!];
-        const [ax, ay] = [T[3 * a]!, T[3 * a + 1]!];
-        const [bx, by] = [T[3 * b]! - ax, T[3 * b + 1]! - ay];
-        const [cx, cy] = [T[3 * c]! - ax, T[3 * c + 1]! - ay];
-        const d = bx * cy - cx * by;
-        if (d <= 1e-10) continue;
-        const u = ((x - ax) * cy - cx * (y - ay)) / d;
-        const v = (bx * (y - ay) - (x - ax) * by) / d;
-        if (u >= 0 && v >= 0 && u + v <= 1) return { v: [a, b, c], w: [1 - u - v, u, v] };
-      }
+    for (let i = 0, o = 0; i < corners.length; i++, o += 6) {
+      const px = x - seen[o]!;
+      const py = y - seen[o + 1]!;
+      const bx = seen[o + 2]!;
+      const by = seen[o + 3]!;
+      const cx = seen[o + 4]!;
+      const cy = seen[o + 5]!;
+      const d = bx * cy - cx * by;
+      const u = (px * cy - cx * py) / d;
+      const v = (bx * py - px * by) / d;
+      if (u >= 0 && v >= 0 && u + v <= 1) return { v: corners[i]!, w: [1 - u - v, u, v] };
     }
     return null;
   };

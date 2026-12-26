@@ -37,6 +37,7 @@ const {
   storage,
   transformNormalToView,
   uint,
+  uniform,
   varying,
   vec2,
   vec3,
@@ -362,11 +363,13 @@ function buildHairMeshes(
   const at = storage(atAttr, "vec4").toReadOnly();
   const own = storage(ownAttr, "vec4").toReadOnly();
   const corner = attribute("position", "vec3");
-  const read = (strand: N, i: N) => at.element(strand.mul(points).add(i));
+  // Read, not written into the shaders: so all heads and beards share the same few pipelines.
+  const each = uniform(points, "uint");
+  const read = (strand: N, i: N) => at.element(strand.mul(int(each)).add(i));
   const line = (strand: N, i: N) => {
     const here = read(strand, i).toVar();
     const before = read(strand, max(i.sub(1), 0)).xyz;
-    const after = read(strand, min(i.add(1), points - 1)).xyz;
+    const after = read(strand, min(i.add(1), int(each).sub(1))).xyz;
     return { here, tangent: normalize(after.sub(before).add(vec3(0, -1e-9, 0))).toVar() };
   };
   /** How wide a strand is, and is drawn: never thinner than most of a pixel, or it would flicker between them. */
@@ -444,8 +447,8 @@ function buildHairMeshes(
 
   const sieve = new Sieve({ at: atAttr, own: ownAttr, count, points }, counting.depths, pixel);
   const { corner: place } = ribbon(
-    sieve.piece.div(points),
-    int(sieve.piece.mod(points).add(sieve.end)),
+    sieve.piece.div(each),
+    int(sieve.piece.mod(each).add(sieve.end)),
     sieve.side,
   );
   const numbered = countedMaterial(
@@ -459,7 +462,7 @@ function buildHairMeshes(
 
   // Every piece between two points of a strand has a number.
   const number = numberAt(counting.numbers);
-  const [s, i] = [int(number.div(points)).toVar(), int(number.mod(points)).toVar()];
+  const [s, i] = [int(number.div(each)).toVar(), int(number.mod(each)).toVar()];
   const [a, b] = [line(s, i), line(s, i.add(1))];
   const from = modelViewMatrix.mul(vec4(a.here.xyz, 1)).xyz.toVar();
   const run = modelViewMatrix.mul(vec4(b.here.xyz, 1)).xyz.sub(from).toVar();

@@ -127,49 +127,124 @@ async function lamplighter(request: APIRequestContext): Promise<string> {
   return id;
 }
 
-test("a finished picture leaves the page at rest", async ({ page, request }) => {
-  test.setTimeout(60_000);
-  const id = await lamplighter(request);
-  await page.addInitScript(() => {
+/** Counts the frames a page asks for, and holds back all after the next `allowed` ones. */
+const watchFrames = (page: Page) =>
+  page.addInitScript(() => {
     const ask = window.requestAnimationFrame.bind(window);
+    const held: FrameRequestCallback[] = [];
+    const frames = { asked: 0, allowed: Number.POSITIVE_INFINITY, held, ask };
+    Reflect.set(window, "pageFrames", frames);
     window.requestAnimationFrame = (heard) => {
-      Reflect.set(window, "asked", (Reflect.get(window, "asked") ?? 0) + 1);
-      return ask(heard);
+      frames.asked++;
+      if (frames.allowed-- > 0) return ask(heard);
+      held.push(heard);
+      return -held.length;
     };
   });
+interface Frames {
+  asked: number;
+  allowed: number;
+  held: FrameRequestCallback[];
+  ask: (heard: FrameRequestCallback) => number;
+}
+
+/** Waits until the picture is finished: nothing asks for a frame any more. */
+const atRest = (page: Page) =>
+  expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const frames = Reflect.get(window, "pageFrames") as Frames;
+        const before = frames.asked;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return frames.asked - before;
+      }),
+    )
+    .toBe(0);
+
+/** The share of a picture's pixels, above the bar at its foot, that differ plainly from another's. */
+async function changed(page: Page, one: Buffer, other: Buffer): Promise<number> {
+  return page.evaluate(
+    async (pictures) => {
+      const [a, b] = await Promise.all(
+        pictures.map(async (base64) => {
+          const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+          const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+          context?.drawImage(bitmap, 0, 0);
+          return context?.getImageData(0, 0, bitmap.width, bitmap.height - 70).data;
+        }),
+      );
+      if (a === undefined || b === undefined || a.length !== b.length) return 1;
+      let off = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if ([0, 1, 2].some((k) => Math.abs((a[i + k] ?? 0) - (b[i + k] ?? 0)) > 40)) off++;
+      }
+      return off / (a.length / 4);
+    },
+    [one.toString("base64"), other.toString("base64")],
+  );
+}
+
+/** Opens a card's people, dressed, and waits for their finished picture. */
+async function finished(page: Page, id: string): Promise<Buffer> {
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
-  await expect.poll(() => covered(page)).toBeGreaterThan(0.05);
-  // It draws itself frame by frame, and once it is done nothing asks for another.
-  expect(await page.evaluate(() => Number(Reflect.get(window, "asked")))).toBeGreaterThan(20);
-  const asked = () =>
-    page.evaluate(async () => {
-      const before = Number(Reflect.get(window, "asked"));
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      return Number(Reflect.get(window, "asked")) - before;
-    });
-  await expect.poll(asked).toBe(0);
+  await page.getByRole("button", { name: "Clothed", exact: true }).click();
+  await atRest(page);
+  return plate(page).screenshot();
+}
+
+test("a finished picture leaves the page at rest", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await watchFrames(page);
+  await finished(page, await lamplighter(request));
+  expect(await covered(page)).toBeGreaterThan(0.05);
+  expect(
+    await page.evaluate(() => (Reflect.get(window, "pageFrames") as Frames).asked),
+  ).toBeGreaterThan(20);
 });
 
-test("a chip that cannot number triangles draws the same people", async ({ page, request }) => {
+test("the first frame of another size is whole", async ({ page, request }) => {
   test.setTimeout(60_000);
+  await watchFrames(page);
+  await finished(page, await lamplighter(request));
+  // What is shown first stands for the next eight frames: hold the page there.
+  await page.evaluate(() => {
+    (Reflect.get(window, "pageFrames") as Frames).allowed = 4;
+  });
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await expect
+    .poll(() => page.evaluate(() => (Reflect.get(window, "pageFrames") as Frames).held.length))
+    .toBeGreaterThan(0);
+  const first = await plate(page).screenshot();
+  await page.evaluate(() => {
+    const frames = Reflect.get(window, "pageFrames") as Frames;
+    frames.allowed = Number.POSITIVE_INFINITY;
+    for (const heard of frames.held.splice(0)) frames.ask(heard);
+  });
+  await atRest(page);
+  expect(await changed(page, first, await plate(page).screenshot())).toBeLessThan(0.01);
+});
+
+test("a chip that cannot number triangles draws the same people", async ({
+  context,
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000);
   const id = await lamplighter(request);
-  await page.addInitScript(() => {
+  await watchFrames(page);
+  const numbered = await finished(page, id);
+  const other = await context.newPage();
+  await watchFrames(other);
+  await other.addInitScript(() => {
     const { has } = GPUSupportedFeatures.prototype;
     GPUSupportedFeatures.prototype.has = function (name) {
       return name !== "primitive-index" && has.call(this, name);
     };
   });
-  await openFigure(page, id);
-  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
-  await expect
-    .poll(async () => {
-      const [woman, man] = await halves(page);
-      return (
-        woman !== undefined && man !== undefined && Math.min(woman.covered, man.covered) > 0.05
-      );
-    })
-    .toBe(true);
+  // Skin, clothes and every strand: only the finest edges may fall otherwise.
+  expect(await changed(page, numbered, await finished(other, id))).toBeLessThan(0.0005);
 });
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {

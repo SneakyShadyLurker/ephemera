@@ -112,6 +112,16 @@ function scanFile(url: string): Promise<Blob> {
   return loading;
 }
 
+/** Waits no longer than somebody wants the answer; what is under way goes on for others. */
+export function wanted<T>(answer: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const leave = () => reject(signal.reason);
+    if (signal.aborted) leave();
+    signal.addEventListener("abort", leave, { once: true });
+    answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", leave));
+  });
+}
+
 interface Wrap {
   s: THREE.Wrapping;
   t?: THREE.Wrapping;
@@ -135,31 +145,51 @@ const SCANS: Record<keyof Scans, readonly [url: string, wrap: Wrap]> = {
   iris: [irisUrl, single],
 };
 
-/** Loads and unpacks the scans beside the page's own work; `uploadScans` hands them to the graphics chip. */
+/**
+ * Loads and unpacks the scans beside the page's own work; `uploadScans` hands
+ * them to the graphics chip. If one fails or nobody waits any more, the
+ * unpacked pictures go at once, those still being unpacked included.
+ */
 export async function loadScans(signal: AbortSignal): Promise<Scans> {
-  const maps = await Promise.all(
-    Object.entries(SCANS).map(async ([name, [url, { s, t = s, mipmaps = true }]]) => {
-      const file = await scanFile(url);
-      signal.throwIfAborted();
-      // The numbers in them are no colours, and stay as they are.
-      const image = await createImageBitmap(file, {
-        colorSpaceConversion: "none",
-        premultiplyAlpha: "none",
-      });
-      const map = new THREE.Texture(image);
-      map.wrapS = s;
-      map.wrapT = t;
-      map.anisotropy = mipmaps ? 8 : 1;
-      if (!mipmaps) {
-        map.generateMipmaps = false;
-        map.minFilter = THREE.LinearFilter;
-      }
-      map.colorSpace = THREE.NoColorSpace;
-      map.needsUpdate = true;
-      return [name, map] as const;
-    }),
-  );
-  return Object.fromEntries(maps) as unknown as Scans;
+  const given = new AbortController();
+  const until = AbortSignal.any([signal, given.signal]);
+  const unpack = async (url: string): Promise<ImageBitmap> => {
+    const file = await wanted(scanFile(url), until);
+    // The numbers in them are no colours, and stay as they are.
+    const image = await createImageBitmap(file, {
+      colorSpaceConversion: "none",
+      premultiplyAlpha: "none",
+    }).catch((error: unknown) => {
+      // Another try fetches the file anew.
+      packed.delete(url);
+      throw error;
+    });
+    if (until.aborted) image.close();
+    else until.addEventListener("abort", () => image.close(), { once: true });
+    until.throwIfAborted();
+    return image;
+  };
+  try {
+    const maps = await Promise.all(
+      Object.entries(SCANS).map(async ([name, [url, { s, t = s, mipmaps = true }]]) => {
+        const map = new THREE.Texture(await unpack(url));
+        map.wrapS = s;
+        map.wrapT = t;
+        map.anisotropy = mipmaps ? 8 : 1;
+        if (!mipmaps) {
+          map.generateMipmaps = false;
+          map.minFilter = THREE.LinearFilter;
+        }
+        map.colorSpace = THREE.NoColorSpace;
+        map.needsUpdate = true;
+        return [name, map] as const;
+      }),
+    );
+    return Object.fromEntries(maps) as unknown as Scans;
+  } catch (error) {
+    given.abort(error);
+    throw error;
+  }
 }
 
 /** Copies the scans to the graphics chip and drops the unpacked pictures, fifty megabytes, at once. */

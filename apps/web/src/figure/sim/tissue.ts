@@ -62,21 +62,21 @@ export class Tissue {
   private readonly gradient: Float64Array;
   private readonly diagonal: Float64Array;
   private readonly contact: Float64Array;
-  private readonly precond: Float64Array;
-  private readonly cgStep: Float64Array;
-  private readonly cgR: Float64Array;
-  private readonly cgP: Float64Array;
-  private readonly cgQ: Float64Array;
-  private readonly cgZ: Float64Array;
   private readonly settleStart: Float64Array;
+  /** Each mover's own block turned into its inverse, and the solver's vectors, three numbers per mover. */
+  private readonly inverses: Float64Array;
+  private readonly work: Readonly<Record<"b" | "r" | "p" | "t" | "u" | "q" | "sum", Float64Array>>;
+  private readonly step: Float64Array;
   private touching: number[] = [];
   /**
    * The energy's second derivative as a sparse matrix of 3 by 3 blocks between
    * the nodes that move: `heads[r]` to `heads[r + 1]` are the blocks of node
-   * `movers[r]`, its own first, and `beside` the nodes they join it to.
+   * `movers[r]`: its own first, then those to nodes before it, and from
+   * `turns[r]` on those to nodes after it. `beside` tells which mover each is to.
    */
   private readonly movers: Uint32Array;
   private readonly heads: Uint32Array;
+  private readonly turns: Uint32Array;
   private readonly beside: Uint32Array;
   private readonly blocks: Float64Array;
   /** Where each cell's sixteen pairs of corners, and each fibre's four of ends, add to that; none where one is held. */
@@ -141,12 +141,6 @@ export class Tissue {
     this.gradient = reals(L);
     this.diagonal = reals(6 * this.n);
     this.contact = reals(6 * nodes);
-    this.precond = reals(6 * this.n);
-    this.cgStep = reals(L);
-    this.cgR = reals(L);
-    this.cgP = reals(L);
-    this.cgQ = reals(L);
-    this.cgZ = reals(L);
     this.settleStart = reals(L);
 
     // Which nodes that move meet in a cell; the fibres run along the cells' edges.
@@ -168,13 +162,32 @@ export class Tissue {
         if (free[other] !== 0 && !near.includes(other)) near.push(other);
       }
     }
+    for (const near of met) {
+      const [own] = near;
+      near.sort((a, b) => (a === own ? -1 : b === own ? 1 : a - b));
+    }
     this.movers = Uint32Array.from(movers);
     this.heads = new Uint32Array(movers.length + 1);
+    this.turns = new Uint32Array(movers.length);
     met.forEach((near, r) => {
+      const before = near.filter((other) => other < near[0]!).length;
+      this.turns[r] = this.heads[r]! + 1 + before;
       this.heads[r + 1] = this.heads[r]! + near.length;
     });
-    this.beside = Uint32Array.from(met.flat());
+    this.beside = Uint32Array.from(met.flat(), (i) => row[i]!);
     this.blocks = reals(9 * this.beside.length);
+    this.inverses = reals(9 * movers.length);
+    const vector = () => reals(3 * movers.length);
+    this.work = {
+      b: vector(),
+      r: vector(),
+      p: vector(),
+      t: vector(),
+      u: vector(),
+      q: vector(),
+      sum: vector(),
+    };
+    this.step = reals(L);
     const place = (a: number, b: number): number => {
       const r = row[a]!;
       return r < 0 || row[b]! < 0 ? -1 : 9 * (this.heads[r]! + met[r]!.indexOf(b));
@@ -655,106 +668,135 @@ export class Tissue {
     }
   }
 
-  /** The assembled second derivative along `p`, which holds nothing for the nodes that are held. */
-  private multiply(p: Float64Array, out: Float64Array): void {
-    const { movers, heads, beside, blocks: K } = this;
-    let o = 0;
-    let j = 0;
-    for (let r = 0; r < movers.length; r++) {
-      let u = 0;
-      let v = 0;
-      let w = 0;
-      for (const last = heads[r + 1]!; j < last; j++, o += 9) {
-        const b = 3 * beside[j]!;
-        const x = p[b]!;
-        const y = p[b + 1]!;
-        const z = p[b + 2]!;
-        u += K[o]! * x + K[o + 1]! * y + K[o + 2]! * z;
-        v += K[o + 3]! * x + K[o + 4]! * y + K[o + 5]! * z;
-        w += K[o + 6]! * x + K[o + 7]! * y + K[o + 8]! * z;
-      }
-      const a = 3 * movers[r]!;
-      out[a] = u;
-      out[a + 1] = v;
-      out[a + 2] = w;
-    }
-  }
-
-  /** The inverse of each node's own block, which steers the inner solver (reuses preallocated buffer). */
-  private preconditioner(): Float64Array {
-    const D = this.diagonal;
-    const out = this.precond;
-    for (let o = 0; o < D.length; o += 6) {
-      const a = D[o]! || 1;
-      const b = D[o + 1]!;
-      const c = D[o + 2]!;
-      const d = D[o + 3]! || 1;
-      const e = D[o + 4]!;
-      const f = D[o + 5]! || 1;
+  /** Turns each mover's own block into its inverse. */
+  private invert(): void {
+    const { blocks: K, heads, inverses: I } = this;
+    for (let r = 0; r < this.movers.length; r++) {
+      const k = 9 * heads[r]!;
+      const a = K[k]! || 1;
+      const b = K[k + 1]!;
+      const c = K[k + 2]!;
+      const d = K[k + 4]! || 1;
+      const e = K[k + 5]!;
+      const f = K[k + 8]! || 1;
       const A = d * f - e * e;
       const C = c * e - b * f;
       const G = b * e - c * d;
       const t = 1 / (a * A + b * C + c * G);
-      out[o] = A * t;
-      out[o + 1] = C * t;
-      out[o + 2] = G * t;
-      out[o + 3] = (a * f - c * c) * t;
-      out[o + 4] = (b * c - a * e) * t;
-      out[o + 5] = (a * d - b * b) * t;
+      const o = 9 * r;
+      I[o] = A * t;
+      I[o + 1] = I[o + 3] = C * t;
+      I[o + 2] = I[o + 6] = G * t;
+      I[o + 4] = (a * f - c * c) * t;
+      I[o + 5] = I[o + 7] = (b * c - a * e) * t;
+      I[o + 8] = (a * d - b * b) * t;
     }
-    return out;
   }
 
-  /** Applies block-diagonal preconditioner `P * src -> dst` without allocations. */
-  private applyPrecond(P: Float64Array, src: Float64Array, dst: Float64Array): void {
-    for (let i = 0; i < this.n; i++) {
-      const o = 6 * i;
+  /**
+   * Solves the lower half of the matrix, own blocks included, for `out`; with
+   * `back` the upper half. `moved`, where given, learns what the other nodes'
+   * share in each row came to.
+   */
+  private sweep(from: Float64Array, out: Float64Array, back: boolean, moved?: Float64Array): void {
+    const { heads, turns, beside, blocks: K, inverses: I } = this;
+    const n = this.movers.length;
+    for (let i = 0; i < n; i++) {
+      const r = back ? n - 1 - i : i;
+      const last = back ? heads[r + 1]! : turns[r]!;
+      let u = 0;
+      let v = 0;
+      let w = 0;
+      for (let j = back ? turns[r]! : heads[r]! + 1; j < last; j++) {
+        const o = 9 * j;
+        const b = 3 * beside[j]!;
+        const x = out[b]!;
+        const y = out[b + 1]!;
+        const z = out[b + 2]!;
+        u += K[o]! * x + K[o + 1]! * y + K[o + 2]! * z;
+        v += K[o + 3]! * x + K[o + 4]! * y + K[o + 5]! * z;
+        w += K[o + 6]! * x + K[o + 7]! * y + K[o + 8]! * z;
+      }
+      const a = 3 * r;
+      if (moved !== undefined) {
+        moved[a] = u;
+        moved[a + 1] = v;
+        moved[a + 2] = w;
+      }
+      u = from[a]! - u;
+      v = from[a + 1]! - v;
+      w = from[a + 2]! - w;
+      const o = 9 * r;
+      out[a] = I[o]! * u + I[o + 1]! * v + I[o + 2]! * w;
+      out[a + 1] = I[o + 3]! * u + I[o + 4]! * v + I[o + 5]! * w;
+      out[a + 2] = I[o + 6]! * u + I[o + 7]! * v + I[o + 8]! * w;
+    }
+  }
+
+  /** `p` becomes each own block times `r`, plus `keep` times what it was; returns `r` times the product. */
+  private turn(r: Float64Array, p: Float64Array, keep: (squared: number) => number): number {
+    const { blocks: K, heads } = this;
+    const { q: z } = this.work;
+    let squared = 0;
+    for (let i = 0; i < heads.length - 1; i++) {
+      const o = 9 * heads[i]!;
       const a = 3 * i;
-      const u = src[a]!;
-      const v = src[a + 1]!;
-      const w = src[a + 2]!;
-      dst[a] = P[o]! * u + P[o + 1]! * v + P[o + 2]! * w;
-      dst[a + 1] = P[o + 1]! * u + P[o + 3]! * v + P[o + 4]! * w;
-      dst[a + 2] = P[o + 2]! * u + P[o + 4]! * v + P[o + 5]! * w;
+      const x = r[a]!;
+      const y = r[a + 1]!;
+      const w = r[a + 2]!;
+      z[a] = K[o]! * x + K[o + 1]! * y + K[o + 2]! * w;
+      z[a + 1] = K[o + 3]! * x + K[o + 4]! * y + K[o + 5]! * w;
+      z[a + 2] = K[o + 6]! * x + K[o + 7]! * y + K[o + 8]! * w;
+      squared += x * z[a]! + y * z[a + 1]! + w * z[a + 2]!;
     }
+    const share = keep(squared);
+    for (let i = 0; i < p.length; i++) p[i] = z[i]! + share * p[i]!;
+    return squared;
   }
 
-  /** The step Newton's method asks for, by conjugate gradients (zero inner-loop allocations). */
+  /**
+   * The step Newton's method asks for, by conjugate gradients steered by a
+   * sweep over the nodes there and back (symmetric Gauss-Seidel). Solved for
+   * the swept unknowns, a step needs one sweep each way and no product with
+   * the matrix beside them (Eisenstat 1981): the way back leaves in `u` what
+   * the way there starts from.
+   */
   private *direction(residual: number): Work<Float64Array> {
-    const L = 3 * this.n;
-    const step = this.cgStep;
-    const r = this.cgR;
-    const p = this.cgP;
-    const q = this.cgQ;
-    const z = this.cgZ;
-    step.fill(0);
-    for (let i = 0; i < L; i++) r[i] = -this.gradient[i]!;
-    const P = this.preconditioner();
     this.assemble(this.x);
     yield;
-    this.applyPrecond(P, r, p);
-    let rz = dot(r, p);
-    const enough = Math.min(0.1, Math.sqrt(residual)) ** 2 * dot(r, r);
+    this.invert();
+    const { movers, gradient, step } = this;
+    const { b, r, p, t, u, q, sum } = this.work;
+    for (let i = 0; i < b.length; i++) b[i] = -gradient[3 * movers[Math.floor(i / 3)]! + (i % 3)]!;
+    sum.fill(0);
+    p.fill(0);
+    this.sweep(b, r, false);
+    let rz = this.turn(r, p, () => 0);
+    const enough = Math.min(0.1, Math.sqrt(residual)) ** 2 * rz;
     for (let k = 0; k < 300; k++) {
       if (k % 4 === 0) yield;
-      this.multiply(p, q);
-      const curvature = dot(p, q);
-      if (curvature <= 0) return k === 0 ? p : step;
-      const a = rz / curvature;
-      let rr = 0;
-      for (let i = 0; i < L; i++) {
-        step[i]! += a * p[i]!;
-        const ri = r[i]! - a * q[i]!;
-        r[i] = ri;
-        rr += ri * ri;
+      this.sweep(p, t, true, u);
+      this.sweep(u, q, false);
+      let curvature = 0;
+      for (let i = 0; i < q.length; i++) {
+        q[i]! += t[i]!;
+        curvature += p[i]! * q[i]!;
       }
-      if (rr < enough) break;
-      this.applyPrecond(P, r, z);
-      const next = dot(r, z);
-      const beta = next / rz;
-      for (let i = 0; i < L; i++) p[i] = z[i]! + beta * p[i]!;
-      rz = next;
+      if (curvature <= 0) {
+        if (k === 0) sum.set(t);
+        break;
+      }
+      const a = rz / curvature;
+      for (let i = 0; i < q.length; i++) {
+        sum[i]! += a * t[i]!;
+        r[i]! -= a * q[i]!;
+      }
+      const last = rz;
+      rz = this.turn(r, p, (squared) => squared / last);
+      if (rz < enough) break;
     }
+    step.fill(0);
+    for (let i = 0; i < sum.length; i++) step[3 * movers[Math.floor(i / 3)]! + (i % 3)] = sum[i]!;
     return step;
   }
 

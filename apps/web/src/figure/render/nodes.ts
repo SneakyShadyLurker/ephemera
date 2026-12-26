@@ -142,6 +142,6 @@ type Library = { readonly [K in Function]: (...args: readonly unknown[]) => N } 
 } & {
   readonly Fn: (body: (...args: never[]) => N | undefined) => (...args: readonly unknown[]) => N;
   readonly If: (condition: N, body: () => void) => { Else(body: () => void): void };
-  readonly uniform: <T>(value: T, type?: "int") => Uniform<T>;
+  readonly uniform: <T>(value: T, type?: "int" | "uint") => Uniform<T>;
 };
 export const tsl = TSL as unknown as Library;

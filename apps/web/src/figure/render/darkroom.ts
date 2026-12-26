@@ -233,6 +233,10 @@ export class Darkroom {
     inputs.depth.value = depthTexture;
     if (this.count !== null) inputs.numbers.value = this.count.texture;
     inputs.half.value = this.across.texture;
+    // three clears a target's depth when it first draws to it, whatever the numbers' pass has left there.
+    this.renderer.setRenderTarget(target);
+    this.renderer.clear();
+    this.renderer.setRenderTarget(null);
     this.texel.value.set(1 / w, 1 / h);
     this.counting?.depths.resize(w, h);
     return true;

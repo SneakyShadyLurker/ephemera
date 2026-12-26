@@ -7,10 +7,10 @@ import { backdrop, Darkroom } from "./darkroom.ts";
 import { type Build, buildFigure, CASTERS, Figure } from "./figure.ts";
 import { SkySampler, StudioLighting, skyFull, skyShare, skyTexture } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
-import { clearRayIntervals, Orbit, type Pose, type View } from "./orbit.ts";
+import { clearRayIntervals, NEAR, Orbit, type Pose, type View } from "./orbit.ts";
 import { spread } from "./samples.ts";
 import { LARGEST } from "./sieve.ts";
-import { loadScans, type Scans, uploadScans } from "./skin.ts";
+import { loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
 import { releaseHairBufferPool } from "./strands.ts";
 import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
@@ -35,6 +35,8 @@ const SKY = 1;
 const KEYS = 2;
 /** CSS pixels at the foot of the canvas that the page's own bar covers. */
 const BAR = 56;
+/** Metres hair may stand off a body. */
+const LOOSE = 0.35;
 /** Metres between two people who stand beside each other. */
 const ROOM = 0.1;
 
@@ -69,6 +71,12 @@ export interface BuildCache {
 export interface Sitting {
   engine: Engine;
   topology: WeaveTopology;
+}
+
+interface Stock {
+  engine: Engine;
+  weave: Weave;
+  lashes: Lashes;
 }
 
 /** A device with what the studio needs; asked for here, since three leaves some of it out. */
@@ -107,13 +115,12 @@ export class Studio {
   private readonly device: GPUDevice;
   private readonly renderer: THREE.WebGPURenderer;
   private readonly canvas: HTMLCanvasElement;
-  private readonly engine: Engine;
-  private readonly weave: Weave;
+  /** What every figure is made from; null until the body model is there. */
+  private stock: Stock | null = null;
   private readonly scans: Promise<Scans>;
-  private readonly lashes: Lashes;
   private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(24, 1, 0.05, 45);
+  private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
   private readonly darkroom: Darkroom;
   private readonly sampler = new SkySampler();
   private readonly boxes: readonly Softbox[];
@@ -151,23 +158,18 @@ export class Studio {
     device: GPUDevice,
     counting: boolean,
     renderer: THREE.WebGPURenderer,
-    engine: Engine,
-    weave: Weave,
     scans: Promise<Scans>,
     cache?: BuildCache,
   ) {
     this.canvas = canvas;
     this.device = device;
     this.renderer = renderer;
-    this.engine = engine;
-    this.weave = weave;
     this.scans = scans.then((maps) => {
       if (!this.life.signal.aborted) uploadScans(renderer, maps);
       return maps;
     });
     this.scans.catch(() => undefined);
     this.cache = cache;
-    this.lashes = lashes(engine.model);
     this.darkroom = new Darkroom(renderer, device, counting);
     const lamp = (size: number) => {
       const light = new THREE.DirectionalLight(0xffffff, 1);
@@ -240,20 +242,9 @@ export class Studio {
     // the scans may take until the first body is calculated (`invite`).
     const scans = loadScans(signal);
     scans.catch(() => undefined);
-    const asked = deviceOf(adapter);
-    const [opened, counts, loaded] = await Promise.allSettled([
-      asked,
-      asked.then(canCount),
-      load(),
-    ]);
-    if (opened.status === "rejected") throw opened.reason;
-    const device = opened.value;
-    if (loaded.status === "rejected" || signal.aborted) {
-      device.destroy();
-      signal.throwIfAborted();
-      throw (loaded as PromiseRejectedResult).reason;
-    }
-    const counting = counts.status === "fulfilled" && counts.value;
+    const loading = load();
+    loading.catch(() => undefined);
+    const device = await deviceOf(adapter);
     const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, device });
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -264,14 +255,24 @@ export class Studio {
     };
     // Frames are counted by `tick`: three's own loop would run on beside a finished picture.
     renderer.frameAutoUpdate = false;
+    let studio: Studio | null = null;
     try {
-      await renderer.init();
+      const [counting] = await Promise.all([canCount(device), renderer.init()]);
       stopLoop(renderer);
-      const { engine, topology } = loaded.value;
-      const weave = Weave.fromTopology(topology, renderer);
-      return new Studio(canvas, device, counting, renderer, engine, weave, scans, cache);
+      signal.throwIfAborted();
+      // The empty room readies its lights, floor and toning while the model is still on its way.
+      studio = new Studio(canvas, device, counting, renderer, scans, cache);
+      studio.wake();
+      const { engine, topology } = await wanted(loading, signal);
+      studio.stock = {
+        engine,
+        weave: Weave.fromTopology(topology, renderer),
+        lashes: lashes(engine.model),
+      };
+      return studio;
     } catch (error) {
-      close(renderer, device);
+      if (studio === null) close(renderer, device);
+      else studio.dispose();
       throw error;
     }
   }
@@ -301,27 +302,27 @@ export class Studio {
 
   /** Builds someone, once; reuses tab-cached CPU builds across studio reopens. */
   async invite(id: string, spec: FigureSpec, signal: AbortSignal): Promise<Shape> {
+    const { stock } = this;
+    if (stock === null) throw new Error("The studio has no body model yet");
     const known = this.figures.get(id);
     const words = JSON.stringify(spec);
     if (known !== undefined && this.built.get(id) === words) return known.shape;
     let build = this.cache?.get(words);
     if (build === undefined) {
       build = await paced(
-        buildFigure(this.engine, spec),
+        buildFigure(stock.engine, spec),
         AbortSignal.any([signal, this.life.signal]),
       );
       this.cache?.set(words, build);
     }
-    const scans = await this.scans;
-    signal.throwIfAborted();
-    this.life.signal.throwIfAborted();
-    known?.dispose(this.weave);
+    const scans = await wanted(this.scans, AbortSignal.any([signal, this.life.signal]));
+    known?.dispose(stock.weave);
     const figure = new Figure(build, {
       renderer: this.renderer,
-      model: this.engine.model,
-      weave: this.weave,
+      model: stock.engine.model,
+      weave: stock.weave,
       scans,
-      lashes: this.lashes,
+      lashes: stock.lashes,
       pixel: this.pixel,
       counting: this.darkroom.counting,
       clothed: this.clothed,
@@ -381,7 +382,7 @@ export class Studio {
     const dy = Math.sin(view.rise);
     const dz = cosRise * Math.cos(view.turn);
     // Near plane (0.05 m) + worst-case near-frustum corner radius (~0.025 m) + surface embossing margin (0.015 m).
-    const margin = this.camera.near + 0.04;
+    const margin = NEAR + 0.04;
     const intervals: (readonly [number, number])[] = [];
     for (const id of this.shown) {
       this.figures
@@ -389,6 +390,18 @@ export class Studio {
         ?.clearanceIntervals(view.x, view.y, view.z, dx, dy, dz, margin, intervals);
     }
     return clearRayIntervals(view.distance, intervals, direction, floor);
+  }
+
+  /**
+   * Where drawing may begin: well before anyone's hair, and before any floor in
+   * the view, whose nearest point is no nearer than the eye is high. Depths are
+   * told apart the finer the further out this lies, by which close strands
+   * keep one order from frame to frame.
+   */
+  private nearest(): number {
+    const { position } = this.camera;
+    const away = this.shown.map((id) => this.figures.get(id)!.away(position) - LOOSE);
+    return Math.max(NEAR, Math.min(0.5 * Math.min(8, ...away), 0.9 * position.y));
   }
 
   private offCentre(figure: Figure): number {
@@ -577,6 +590,7 @@ export class Studio {
     camera.aspect = width / height;
     const needFar = Math.max(45, Math.max(this.orbit.goal.distance, camera.position.length()) + 15);
     if (camera.far !== needFar) camera.far = needFar;
+    camera.near = this.nearest();
     // In motion each frame leans on the one before it, which calms the edges of fine hair.
     const [u, v] = spread(moving ? this.turned++ % 8 : Math.max(0, i - 1), PIXEL);
     // Everything sits above the measured bottom controls, even when touch bars wrap on narrow phones.
@@ -597,16 +611,20 @@ export class Studio {
       }),
     );
     this.samples = i + 1;
-    if (moving || !this.finished) this.frame = requestAnimationFrame((next) => this.tick(next));
+    // An empty room is drawn once, to have it ready; nobody looks at it.
+    if (moving || !(this.finished || this.shown.length === 0))
+      this.frame = requestAnimationFrame((next) => this.tick(next));
   }
 
   dispose(): void {
     this.life.abort();
     cancelAnimationFrame(this.frame);
-    for (const figure of this.figures.values()) figure.dispose(this.weave);
+    if (this.stock !== null) {
+      for (const figure of this.figures.values()) figure.dispose(this.stock.weave);
+    }
     this.figures.clear();
     releaseHairBufferPool(this.renderer);
-    this.weave.dispose();
+    this.stock?.weave.dispose();
     this.darkroom.dispose();
     void this.scans.then(
       (maps) => {

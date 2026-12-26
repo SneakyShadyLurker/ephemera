@@ -114,6 +114,8 @@ export function clearRayIntervals(
 }
 
 const FLOOR_Y = 0.03;
+/** Metres in front of the eye that are never drawn, at the least; `Studio` moves this out where it can. */
+export const NEAR = 0.05;
 const NEAREST = 0.28;
 const FARTHEST = 18;
 
