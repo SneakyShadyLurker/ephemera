@@ -1,4 +1,4 @@
-import type { FaceTrait, FigureGroup, HairTie, Rgb } from "./spec.ts";
+import type { FaceTrait, FigureGroup, FigureProportions, HairTie, Rgb } from "./spec.ts";
 
 /*
  * The words cards use for looks, and what each means to the body model. A list
@@ -15,6 +15,16 @@ export const firstOf = <T>(text: string, words: Words<T>): T | undefined =>
 /** The values of every entry the text holds. */
 export const allOf = <T>(text: string, words: Words<T>): T[] =>
   words.flatMap(([pattern, value]) => (pattern.test(text) ? [value] : []));
+
+/** The values of every entry the text holds, ordered by earliest match position in `text`. */
+export const allInOrder = <T>(text: string, words: Words<T>): T[] =>
+  words
+    .flatMap(([pattern, value], tableIdx) => {
+      const match = pattern.exec(text);
+      return match === null ? [] : [{ index: match.index, tableIdx, value }];
+    })
+    .toSorted((a, b) => a.index - b.index || a.tableIdx - b.tableIdx)
+    .map(({ value }) => value);
 
 /** A time of life in words, as the year the figure is drawn at. */
 export const AGE_WORDS: Words<number> = [
@@ -34,6 +44,7 @@ export interface Build {
   activity?: number;
   waist?: number;
   hips?: number;
+  proportions?: Partial<Omit<FigureProportions, "bustGirth">>;
 }
 
 /** What a build says; every match counts, a later one only where an earlier says nothing. */
@@ -47,37 +58,44 @@ export const BUILD_WORDS: Words<Build> = [
   [/\b(?:thick|thicc|full[- ]figured|rubenesque)\b/i, { bmi: 27, activity: 2, hips: 5 }],
   [
     /\b(?:bodybuilder|massively muscular|hulking|heavily muscled|jacked)\b/i,
-    { bmi: 30, activity: 4, waist: -3 },
+    { bmi: 30, activity: 4, waist: -3, proportions: { shoulders: 1.5, arms: 1.5, thighs: 1.2 } },
   ],
   [
     /\b(?:very muscular|muscular|muscled|brawny|ripped|chiselled|chiseled|powerful(?:ly)?)\b/i,
-    { bmi: 26.5, activity: 4, waist: -2 },
+    { bmi: 26.5, activity: 4, waist: -2, proportions: { shoulders: 0.9, arms: 1.0, thighs: 0.8 } },
   ],
   [
     /\b(?:stocky|burly|barrel[- ]chested|heavy[- ]shouldered|broad|sturdy|solid)\b/i,
-    { bmi: 27, activity: 3 },
+    { bmi: 27, activity: 3, proportions: { shoulders: 1.1 } },
   ],
   [/\b(?:hourglass)\b/i, { bmi: 22.5, waist: -5, hips: 5 }],
-  [/\b(?:pear[- ]shaped)\b/i, { bmi: 24, waist: -2, hips: 7 }],
-  [/\b(?:voluptuous|buxom)\b/i, { bmi: 25.5, waist: -3, hips: 5 }],
-  [/\b(?:curvy|curvaceous|curves|shapely)\b/i, { bmi: 24, waist: -3, hips: 4 }],
+  [
+    /\b(?:pear[- ]shaped)\b/i,
+    { bmi: 24, waist: -2, hips: 7, proportions: { thighs: 0.9, glutes: 0.8 } },
+  ],
+  [/\b(?:voluptuous|buxom)\b/i, { bmi: 25.5, waist: -3, hips: 5, proportions: { glutes: 0.6 } }],
+  [
+    /\b(?:curvy|curvaceous|curves|shapely)\b/i,
+    { bmi: 24, waist: -3, hips: 4, proportions: { glutes: 0.6 } },
+  ],
   [
     /\b(?:athletic|toned|fit|sporty|well[- ]trained|firm|wiry|lithe|sinewy)\b/i,
-    { bmi: 21.5, activity: 3 },
+    { bmi: 21.5, activity: 3, proportions: { belly: -0.6 } },
   ],
   [
     /\b(?:emaciated|gaunt|bony|skinny|scrawny|rail[- ]thin|very thin|waif(?:ish)?)\b/i,
-    { bmi: 17.4, activity: 1 },
+    { bmi: 17.4, activity: 1, proportions: { shoulders: -0.6, arms: -0.8, thighs: -0.8 } },
   ],
   [
     /\b(?:thin|slender|willowy|svelte|slight|lanky|gangly|delicate|dainty)\b/i,
-    { bmi: 18.9, activity: 1.5 },
+    { bmi: 18.9, activity: 1.5, proportions: { shoulders: -0.4 } },
   ],
   [/\b(?:slim|lean|trim|petite|small[- ]framed)\b/i, { bmi: 19.8, activity: 2 }],
-  [/\b(?:soft|cuddly|dad bod)\b/i, { bmi: 25.5, activity: 0.5 }],
+  [/\b(?:soft|cuddly|dad bod)\b/i, { bmi: 25.5, activity: 0.5, proportions: { belly: 0.7 } }],
   [/\b(?:average|medium|normal|ordinary)\b/i, { bmi: 22.8, activity: 1 }],
   [/\b(?:very tall|towering|statuesque)\b/i, { height: 13 }],
-  [/\b(?:tall|long-?legged|leggy|lanky)\b/i, { height: 8 }],
+  [/\b(?:long-?legged|leggy)\b/i, { height: 8, proportions: { legRatio: 1.2 } }],
+  [/\b(?:tall|lanky)\b/i, { height: 8 }],
   [/\b(?:very short|tiny|diminutive)\b/i, { height: -13 }],
   [/\b(?:petite|short|small)\b/i, { height: -8 }],
 ];
@@ -91,7 +109,7 @@ export const BODY_PART = new RegExp(
   `\\b(with (?:(?:a|an|her|his|their) )?)((?:${LOCAL}(?:,| and|, and)? ){0,4}${LOCAL}[- ](?:${PARTS}))\\b|(?<![\\p{L}-])((?:${LOCAL} ){0,3}${LOCAL}[- ](?:${PARTS}))\\b|\\b(?:paunch|(?:pot|beer)[- ]?belly)\\b`,
   "giu",
 );
-/** What such a phrase says of the girths. */
+/** What such a phrase says of the girths and regional proportions. */
 export const PART_WORDS: Words<Build> = [
   [
     /\b(?:wide|broad|full|generous|child-?bearing|curvy|round(?:ed)?)\b.*\bhip(?:s|ped)$/i,
@@ -103,7 +121,35 @@ export const PART_WORDS: Words<Build> = [
     { waist: -5 },
   ],
   [/\b(?:thick|wide|broad)\b.*\bwaist(?:ed)?$/i, { waist: 5 }],
-  [/\b(?:beer|pot)[- ]?belly$|\bpaunch$/i, { waist: 9, activity: 0 }],
+  [/\b(?:beer|pot)[- ]?belly$|\bpaunch$/i, { waist: 9, activity: 0, proportions: { belly: 1.5 } }],
+  [
+    /\b(?:flat|tight|toned|washboard|defined|rock[- ]hard)\b.*\b(?:stomach|belly|abs)$/i,
+    { proportions: { belly: -1.1 } },
+  ],
+  [
+    /\b(?:soft|round(?:ed)?|chubby|protruding|plump)\b.*\b(?:stomach|belly)$/i,
+    { proportions: { belly: 1.0 } },
+  ],
+  [
+    /\b(?:broad|wide|heavy|powerful|square|muscular|strong)\b.*\bshoulder(?:s|ed)$/i,
+    { proportions: { shoulders: 1.35 } },
+  ],
+  [
+    /\b(?:narrow|slim|slender|petite|delicate|small|slight)\b.*\bshoulder(?:s|ed)$/i,
+    { proportions: { shoulders: -1.25 } },
+  ],
+  [/\b(?:long|endless|statuesque|willowy)\b.*\blegs$/i, { proportions: { legRatio: 1.3 } }],
+  [/\b(?:short|stubby|compact)\b.*\blegs$/i, { proportions: { legRatio: -1.1 } }],
+  [
+    /\b(?:thick|thicc|heavy|full|plump|curvy|muscular|powerful|strong|solid)\b.*\bthighs$/i,
+    { proportions: { thighs: 1.3 } },
+  ],
+  [/\b(?:slim|slender|thin|skinny|lean|lithe)\b.*\bthighs$/i, { proportions: { thighs: -1.1 } }],
+  [
+    /\b(?:thick|muscular|strong|heavy|brawny|powerful|bulky|toned|defined)\b.*\barms$/i,
+    { proportions: { arms: 1.2 } },
+  ],
+  [/\b(?:slim|slender|thin|delicate|slight|skinny)\b.*\barms$/i, { proportions: { arms: -1.1 } }],
 ];
 
 /** The seat's size in words, as centimetres on the hips. */
@@ -112,6 +158,15 @@ export const SEAT_WORDS: Words<number> = [
   [/\b(?:big|large|wide|full|thick|plump|generous|heavy)\b/i, 5],
   [/\b(?:round|rounded|curvy|bubble)\b/i, 2],
   [/\b(?:small|flat|narrow|tiny|slim|petite)\b/i, -4],
+];
+
+/** The seat's posterior projection in SD, beside its hip-width contribution. */
+export const SEAT_GLUTE_WORDS: Words<number> = [
+  [/\b(?:huge|massive|enormous|bubble)\b/i, 1.5],
+  [/\b(?:big|large|full|thick|plump|generous|heavy|prominent|perky|heart[- ]shaped)\b/i, 1.0],
+  [/\b(?:round|rounded|curvy|firm|shapely|toned)\b/i, 0.55],
+  [/\b(?:flat|pancake)\b/i, -1.3],
+  [/\b(?:small|narrow|tiny|slim|petite|slight)\b/i, -0.75],
 ];
 
 /** A bust in words, as millilitres on each side. */
@@ -180,6 +235,25 @@ export const TONE_WORDS: Words<number> = [
   [/\b(?:pale|fair|ivory|cream(?:y)?|pallid|white)\b/i, 0.09],
   [/\b(?:light|peach(?:y)?|rosy|beige|pink)\b/i, 0.18],
 ];
+
+/** Skin undertone from -1 (cool/rosy) through 0 (neutral) to +1 (warm/olive/golden). */
+export const UNDERTONE_WORDS: Words<number> = [
+  [/\b(?:olive|yellow(?:ish)?|sallow|ochre)\b/i, 0.72],
+  [
+    /\b(?:warm|golden|honey(?:ed)?|amber|caramel|bronze(?:d)?|sun[- ]kissed|peachy|copper)\b/i,
+    0.55,
+  ],
+  [/\b(?:cool|rosy|pink(?:ish)?|porcelain|alabaster|ruddy|flushed|blush|blue undertone)\b/i, -0.58],
+  [/\bneutral\b/i, 0],
+];
+
+/** The undertone where the card names none, by group. */
+export const GROUP_UNDERTONE: Readonly<Record<FigureGroup, number>> = {
+  middleEastern: 0.32,
+  asian: 0.36,
+  white: -0.08,
+  black: 0.14,
+};
 
 /** The tone where the card names none, by group. */
 export const GROUP_TONE: Readonly<Record<FigureGroup, number>> = {
@@ -347,6 +421,13 @@ export const FACE_WORDS: readonly {
           more("hooked|aquiline|roman|drooping", -1.6),
         ],
       },
+      {
+        trait: "noseBridge",
+        words: [
+          more("high(?:[- ]?bridged)?|prominent|aquiline|roman|strong|ridged", 1.5),
+          more("flat|low(?:[- ]?bridged)?|shallow|button", -1.4),
+        ],
+      },
     ],
   },
   {
@@ -364,6 +445,13 @@ export const FACE_WORDS: readonly {
         words: [
           more("wide|broad|generous", 1.6),
           more("small|narrow|rosebud|bow-shaped|cupid's bow", -1.3),
+        ],
+      },
+      {
+        trait: "lipRatio",
+        words: [
+          more("heavy lower|full lower|pouty lower", 1.4),
+          more("full upper|prominent upper", -1.2),
         ],
       },
     ],
@@ -390,6 +478,13 @@ export const FACE_WORDS: readonly {
           more("wide|square|strong|broad|cleft", 1.4),
         ],
       },
+      {
+        trait: "chinProjection",
+        words: [
+          more("prominent|jutting|strong|protruding|forward", 1.5),
+          more("receding|weak|soft|tucked|small", -1.4),
+        ],
+      },
     ],
   },
   {
@@ -401,6 +496,34 @@ export const FACE_WORDS: readonly {
           more("high|prominent|sharp|pronounced|defined|chiselled|chiseled|wide", 1.7),
           more("round|soft|chubby|full", 0.7),
           more("hollow|flat", -1),
+        ],
+      },
+      {
+        trait: "cheekFullness",
+        words: [
+          more("chubby|plump|full|round|soft|rosy|apple", 1.5),
+          more("hollow|gaunt|sunken|lean|sculpted|gaunt", -1.5),
+        ],
+      },
+    ],
+  },
+  {
+    noun: /\bforehead\b/i,
+    traits: [
+      {
+        trait: "foreheadHeight",
+        words: [more("high|tall|broad|wide", 1.4), more("low|narrow|short", -1.4)],
+      },
+    ],
+  },
+  {
+    noun: /\bbrow(?:s|[- ]?ridge)?\b/i,
+    traits: [
+      {
+        trait: "browRidge",
+        words: [
+          more("heavy|prominent|strong|pronounced|thick|deep", 1.5),
+          more("soft|smooth|delicate|flat|light", -1.3),
         ],
       },
     ],
@@ -430,6 +553,10 @@ export const FACE_WORDS: readonly {
       },
       { trait: "chinWidth", words: [more("heart|triangular", -1.7), more("square", 1.4)] },
       { trait: "cheekbones", words: [more("heart|angular|sharp|diamond|sculpted", 1.2)] },
+      {
+        trait: "cheekFullness",
+        words: [more("chubby|plump|cherubic", 1.3), more("gaunt|hollow", -1.4)],
+      },
     ],
   },
   {
@@ -447,6 +574,20 @@ export const FACE_WORDS: readonly {
         words: [
           more("almond(?:-shaped)?|upturned|cat-?like|slanted|fox|feline", 1.4),
           more("downturned|droopy|sad", -1.6),
+        ],
+      },
+      {
+        trait: "eyeSpacing",
+        words: [
+          more("wide[- ]?set|widely[- ]?spaced|far[- ]?apart", 1.5),
+          more("close[- ]?set|closely[- ]?spaced|narrow[- ]?set", -1.5),
+        ],
+      },
+      {
+        trait: "eyeDepth",
+        words: [
+          more("deep[- ]?set|sunken|recessed|heavy[- ]?lidded", 1.5),
+          more("prominent|protruding|shallow", -1.4),
         ],
       },
     ],

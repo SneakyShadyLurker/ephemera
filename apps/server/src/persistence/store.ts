@@ -13,6 +13,8 @@ import type {
   EmbeddedLorebook,
   EpisodeFields,
   EventFields,
+  FigureProfile,
+  FigureProfileWrite,
   ForgetEpisodeRequest,
   ForgetEpisodeResponse,
   Lorebook,
@@ -389,6 +391,24 @@ export interface CastSheetStore {
   ): boolean;
 }
 
+/** Characters' persisted 3D anatomical profiles; goes with the character (cascade). */
+export interface FigureProfileStore {
+  /** The character's stored figure profile, or null while none was created (revision 0). */
+  get(characterId: string): FigureProfile | null;
+  /** Creates (at revision 1) or replaces the character's figure profile, incrementing `revision`. */
+  put(characterId: string, input: FigureProfileWrite): FigureProfile;
+  /**
+   * Atomically creates (when absent at revision 0 -> revision 1) or updates stored subjects
+   * against `revision` in one transaction, returning conflict if stale.
+   */
+  patch(
+    characterId: string,
+    revision: number,
+    next: (current: FigureProfile | null) => FigureProfileWrite | undefined,
+  ): Updated<FigureProfile>;
+  remove(characterId: string): boolean;
+}
+
 /** Every store, over one database, so references between entities hold. */
 export interface Stores {
   characters: CharacterStore;
@@ -399,6 +419,7 @@ export interface Stores {
   memory: MemoryStore;
   album: AlbumStore;
   castSheets: CastSheetStore;
+  figureProfiles: FigureProfileStore;
   settings: SettingsStore;
   palettes: CustomPaletteStore;
   workflows: WorkflowStore;

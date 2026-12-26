@@ -8,6 +8,7 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 import { queryClient as appQueryClient } from "@/app/query.ts";
 import { modelsQuery } from "../api.ts";
+import { FIGURE_PROFILE_KEY } from "../figure/queries.ts";
 import { currentSettings } from "../settings/settings.ts";
 import { CAST_SHEET_KEY, type CastFailure, ensureCastSheet } from "./queries.ts";
 
@@ -43,6 +44,7 @@ export async function readCastSheet(
   if (!outcome.ok) return outcome.reason;
   const { sheet, current } = outcome;
   queryClient.setQueryData<CastSheetResponse>(CAST_SHEET_KEY(characterId), { sheet, current });
+  await queryClient.invalidateQueries({ queryKey: FIGURE_PROFILE_KEY(characterId) });
   return null;
 }
 

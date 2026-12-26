@@ -62,6 +62,13 @@ export class Tissue {
   private readonly gradient: Float64Array;
   private readonly diagonal: Float64Array;
   private readonly contact: Float64Array;
+  private readonly precond: Float64Array;
+  private readonly cgStep: Float64Array;
+  private readonly cgR: Float64Array;
+  private readonly cgP: Float64Array;
+  private readonly cgQ: Float64Array;
+  private readonly cgZ: Float64Array;
+  private readonly settleStart: Float64Array;
   private touching: number[] = [];
 
   private readonly nodes: number;
@@ -122,61 +129,96 @@ export class Tissue {
     this.gradient = reals(L);
     this.diagonal = reals(6 * this.n);
     this.contact = reals(6 * nodes);
+    this.precond = reals(6 * this.n);
+    this.cgStep = reals(L);
+    this.cgR = reals(L);
+    this.cgP = reals(L);
+    this.cgQ = reals(L);
+    this.cgZ = reals(L);
+    this.settleStart = reals(L);
   }
 
   /** The stress-free shape. Skin fibres keep rest lengths of their own. */
   setRest(X: Float64Array, material: Material): void {
-    const { cells, inverse: B, nodes, tris, mass } = this;
+    const { cells, inverse: B, nodes, tris, mass, size, mu, lambda } = this;
     this.X.set(X);
     mass.fill(0);
     for (let e = 0; e < this.count; e++) {
-      const [ia, ib, ic, id] = [0, 1, 2, 3].map((i) => cells[4 * e + i]!) as [
-        number,
-        number,
-        number,
-        number,
-      ];
+      const ia = cells[4 * e]!;
+      const ib = cells[4 * e + 1]!;
+      const ic = cells[4 * e + 2]!;
+      const id = cells[4 * e + 3]!;
       const a = 3 * ia;
-      const edge = [ib, ic, id].map((i) => [0, 1, 2].map((k) => X[3 * i + k]! - X[a + k]!));
-      const [p, s, v] = edge[0] as [number, number, number];
-      const [q, t, w] = edge[1] as [number, number, number];
-      const [r, u, x] = edge[2] as [number, number, number];
+      const b = 3 * ib;
+      const c = 3 * ic;
+      const d = 3 * id;
+      const ax = X[a]!;
+      const ay = X[a + 1]!;
+      const az = X[a + 2]!;
+      const p = X[b]! - ax;
+      const s = X[b + 1]! - ay;
+      const v = X[b + 2]! - az;
+      const q = X[c]! - ax;
+      const t = X[c + 1]! - ay;
+      const w = X[c + 2]! - az;
+      const r = X[d]! - ax;
+      const u = X[d + 1]! - ay;
+      const x = X[d + 2]! - az;
       const det = p * (t * x - u * w) - q * (s * x - u * v) + r * (s * w - t * v);
+      const o = 9 * e;
       // A crease pinches a cell flat, and a flat cell carries nothing.
       if (det > 2e-11) {
-        this.size[e] = det / 6;
-        B.set(
-          [
-            t * x - u * w,
-            r * w - q * x,
-            q * u - r * t,
-            u * v - s * x,
-            p * x - r * v,
-            r * s - p * u,
-            s * w - t * v,
-            q * v - p * w,
-            p * t - q * s,
-          ].map((value) => value / det),
-          9 * e,
-        );
+        size[e] = det / 6;
+        const inv = 1 / det;
+        B[o] = (t * x - u * w) * inv;
+        B[o + 1] = (r * w - q * x) * inv;
+        B[o + 2] = (q * u - r * t) * inv;
+        B[o + 3] = (u * v - s * x) * inv;
+        B[o + 4] = (p * x - r * v) * inv;
+        B[o + 5] = (r * s - p * u) * inv;
+        B[o + 6] = (s * w - t * v) * inv;
+        B[o + 7] = (q * v - p * w) * inv;
+        B[o + 8] = (p * t - q * s) * inv;
       } else {
-        this.size[e] = 0;
-        B.fill(0, 9 * e, 9 * e + 9);
+        size[e] = 0;
+        B.fill(0, o, o + 9);
       }
-      const corners = [...new Set([ia, ib, ic, id].map((i) => i % nodes))];
-      const young = material.young(corners[0]!, corners[1]!, corners[2]!);
-      this.mu[e] = young / (2 * (1 + POISSON));
-      this.lambda[e] = (young * POISSON) / ((1 + POISSON) * (1 - 2 * POISSON)) + this.mu[e]!;
-      for (const i of [ia, ib, ic, id]) mass[i]! += (DENSITY * this.size[e]!) / 4;
+      const c0 = ia % nodes;
+      const c1 = ib % nodes;
+      const c2 = ic % nodes;
+      const c3 = id % nodes;
+      // Each prism tetrahedron connects 3 distinct base cage nodes across 2 adjacent layers.
+      const n1 = c1 !== c0 ? c1 : c2;
+      const n2 = c2 !== c0 && c2 !== n1 ? c2 : c3;
+      const young = material.young(c0, n1, n2);
+      const m = young / (2 * (1 + POISSON));
+      mu[e] = m;
+      lambda[e] = (young * POISSON) / ((1 + POISSON) * (1 - 2 * POISSON)) + m;
+      const quarter = (DENSITY * size[e]!) / 4;
+      mass[ia]! += quarter;
+      mass[ib]! += quarter;
+      mass[ic]! += quarter;
+      mass[id]! += quarter;
     }
     this.area.fill(0);
     const skin = 3 * LAYERS * nodes;
     for (let t = 0; t < tris.length; t += 3) {
-      const [a, b, c] = [0, 1, 2].map((i) => skin + 3 * tris[t + i]!) as [number, number, number];
-      const [ux, uy, uz] = [0, 1, 2].map((k) => X[b + k]! - X[a + k]!) as [number, number, number];
-      const [vx, vy, vz] = [0, 1, 2].map((k) => X[c + k]! - X[a + k]!) as [number, number, number];
+      const t0 = tris[t]!;
+      const t1 = tris[t + 1]!;
+      const t2 = tris[t + 2]!;
+      const a = skin + 3 * t0;
+      const b = skin + 3 * t1;
+      const c = skin + 3 * t2;
+      const ux = X[b]! - X[a]!;
+      const uy = X[b + 1]! - X[a + 1]!;
+      const uz = X[b + 2]! - X[a + 2]!;
+      const vx = X[c]! - X[a]!;
+      const vy = X[c + 1]! - X[a + 1]!;
+      const vz = X[c + 2]! - X[a + 2]!;
       const third = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 6;
-      for (let i = 0; i < 3; i++) this.area[tris[t + i]!]! += third;
+      this.area[t0]! += third;
+      this.area[t1]! += third;
+      this.area[t2]! += third;
     }
     // The skin's own mass keeps pinched nodes from being weightless.
     for (let i = 0; i < nodes; i++) {
@@ -555,10 +597,10 @@ export class Tissue {
     out[a + 2]! += K[o + 2]! * u + K[o + 4]! * v + K[o + 5]! * w;
   }
 
-  /** The inverse of each node's own block, which steers the inner solver. */
+  /** The inverse of each node's own block, which steers the inner solver (reuses preallocated buffer). */
   private preconditioner(): Float64Array {
     const D = this.diagonal;
-    const out = new Float64Array(D.length);
+    const out = this.precond;
     for (let o = 0; o < D.length; o += 6) {
       const a = D[o]! || 1;
       const b = D[o + 1]!;
@@ -580,19 +622,32 @@ export class Tissue {
     return out;
   }
 
-  /** The step Newton's method asks for, by conjugate gradients. */
+  /** Applies block-diagonal preconditioner `P * src -> dst` without allocations. */
+  private applyPrecond(P: Float64Array, src: Float64Array, dst: Float64Array): void {
+    for (let i = 0; i < this.n; i++) {
+      const o = 6 * i;
+      const a = 3 * i;
+      const u = src[a]!;
+      const v = src[a + 1]!;
+      const w = src[a + 2]!;
+      dst[a] = P[o]! * u + P[o + 1]! * v + P[o + 2]! * w;
+      dst[a + 1] = P[o + 1]! * u + P[o + 3]! * v + P[o + 4]! * w;
+      dst[a + 2] = P[o + 2]! * u + P[o + 4]! * v + P[o + 5]! * w;
+    }
+  }
+
+  /** The step Newton's method asks for, by conjugate gradients (zero inner-loop allocations). */
   private *direction(residual: number): Work<Float64Array> {
     const L = 3 * this.n;
-    const step = new Float64Array(L);
-    const r = this.gradient.map((value) => -value);
+    const step = this.cgStep;
+    const r = this.cgR;
+    const p = this.cgP;
+    const q = this.cgQ;
+    const z = this.cgZ;
+    step.fill(0);
+    for (let i = 0; i < L; i++) r[i] = -this.gradient[i]!;
     const P = this.preconditioner();
-    const conditioned = () => {
-      const out = new Float64Array(L);
-      for (let i = 0; i < this.n; i++) this.block(P, 6 * i, r, 3 * i, out);
-      return out;
-    };
-    const p = conditioned();
-    const q = new Float64Array(L);
+    this.applyPrecond(P, r, p);
     let rz = dot(r, p);
     const enough = Math.min(0.1, Math.sqrt(residual)) ** 2 * dot(r, r);
     for (let k = 0; k < 300; k++) {
@@ -601,14 +656,18 @@ export class Tissue {
       const curvature = dot(p, q);
       if (curvature <= 0) return k === 0 ? p : step;
       const a = rz / curvature;
+      let rr = 0;
       for (let i = 0; i < L; i++) {
         step[i]! += a * p[i]!;
-        r[i]! -= a * q[i]!;
+        const ri = r[i]! - a * q[i]!;
+        r[i] = ri;
+        rr += ri * ri;
       }
-      if (dot(r, r) < enough) break;
-      const z = conditioned();
+      if (rr < enough) break;
+      this.applyPrecond(P, r, z);
       const next = dot(r, z);
-      for (let i = 0; i < L; i++) p[i] = z[i]! + (next / rz) * p[i]!;
+      const beta = next / rz;
+      for (let i = 0; i < L; i++) p[i] = z[i]! + beta * p[i]!;
       rz = next;
     }
     return step;
@@ -624,15 +683,19 @@ export class Tissue {
 
   /** Moves the tissue to rest: every force balances to within `tolerance` of its weight. */
   *settle(tolerance: number, steps = 40): Work<number> {
-    const { x } = this;
+    const { x, settleStart: start } = this;
     for (let n = 0; n < steps; n++) {
       const W0 = this.energy(x, true);
       const residual = this.imbalance();
       if (residual < tolerance) return residual;
       const step = yield* this.direction(residual);
       const slope = dot(this.gradient, step);
-      const largest = step.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
-      const start = x.slice();
+      let largest = 0;
+      for (let i = 0; i < step.length; i++) {
+        const a = Math.abs(step[i]!);
+        if (a > largest) largest = a;
+      }
+      start.set(x);
       let gain = Math.min(1, 0.03 / largest);
       let found = false;
       for (let k = 0; k < 12 && !found; k++, gain /= 2) {

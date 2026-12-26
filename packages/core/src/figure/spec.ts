@@ -6,6 +6,9 @@ import type { CastSheetEntry } from "../cast/register.ts";
  * figure shows who the card describes, not what a chat has made of them.
  */
 
+/** Schema version for persisted anatomical profiles so future defaults never drift existing figures. */
+export const FIGURE_PROFILE_VERSION = 1;
+
 /** What the body model covers; values outside are clamped to the edge and marked as estimates. */
 export const FIGURE_RANGE = {
   age: [18, 90],
@@ -16,6 +19,8 @@ export const FIGURE_RANGE = {
   /** Centimetres, where the card states them. */
   waist: [50, 170],
   hips: [70, 170],
+  /** Centimetres, stated bust/chest circumference. */
+  bustGirth: [65, 165],
   /** Millilitres on each side. */
   breast: [80, 1600],
 } as const;
@@ -38,8 +43,44 @@ export const FACE_TRAITS = [
   "mouthWidth",
   "eyeSize",
   "eyeTilt",
+  "foreheadHeight",
+  "browRidge",
+  "eyeSpacing",
+  "eyeDepth",
+  "noseBridge",
+  "chinProjection",
+  "lipRatio",
+  "cheekFullness",
 ] as const;
 export type FaceTrait = (typeof FACE_TRAITS)[number];
+
+/** Regional body proportion targets in standard deviations (-2 to +2), unlocking GNM's 88D shape basis. */
+export interface FigureProportions {
+  /** Shoulder breadth relative to typical for height/sex/BMI (-2 narrow to +2 broad). */
+  shoulders: number;
+  /** Leg-to-torso length ratio (-2 shorter legs to +2 longer legs). */
+  legRatio: number;
+  /** Upper thigh girth (-2 slender to +2 thick/muscular). */
+  thighs: number;
+  /** Upper arm girth (-2 slender to +2 thick/muscular). */
+  arms: number;
+  /** Posterior gluteal projection (-2 flat to +2 prominent). */
+  glutes: number;
+  /** Anterior abdominal protrusion (-2 flat/taut to +2 protruding). */
+  belly: number;
+  /** Stated bust/chest circumference in cm when explicitly provided (e.g. "90-60-90"), else null. */
+  bustGirth: number | null;
+}
+
+export const DEFAULT_PROPORTIONS: FigureProportions = {
+  shoulders: 0,
+  legRatio: 0,
+  thighs: 0,
+  arms: 0,
+  glutes: 0,
+  belly: 0,
+  bustGirth: null,
+};
 
 /** Linear RGB, 0 to 1. */
 export type Rgb = readonly [red: number, green: number, blue: number];
@@ -223,8 +264,8 @@ export interface FigureFact {
     | "grooming";
   /** What the figure uses, in words. */
   value: string;
-  /** `card`: the card says so. `estimate`: the card is silent or vague, so it is a typical value. */
-  from: "card" | "estimate";
+  /** `card`: from card text. `estimate`: typical fallback. `user`: explicitly adjusted by the user. */
+  from: "card" | "estimate" | "user";
 }
 
 export interface FigureSpec {
@@ -240,15 +281,19 @@ export interface FigureSpec {
   /** Centimetres beside what is typical for the weight. */
   waist: number;
   hips: number;
-  /** Stated girths in centimetres, which hold whatever is typical; null without any. */
-  girths: { waist: number; hips: number; exact: boolean } | null;
+  /** Stated girths in centimetres (waist, hips, or both), which hold whatever is typical; null without any. */
+  girths: { waist?: number; hips?: number; exact: boolean } | null;
   /** Millilitres on each side; 0 for a man's chest. */
   breast: number;
+  /** Regional body proportions beyond global height/weight/waist/hips. */
+  proportions: FigureProportions;
   groups: Readonly<Record<FigureGroup, number>>;
   face: Readonly<Partial<Record<FaceTrait, number>>>;
   skin: {
     /** 0 very fair, 1 very deep. */
     tone: number;
+    /** -1 cool/rosy, 0 neutral, +1 warm/olive/golden. */
+    undertone: number;
     /** 0 none, 1 covered. */
     freckles: number;
     /** A colour no human skin has, for one who is not human. */

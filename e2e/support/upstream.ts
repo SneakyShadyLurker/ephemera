@@ -6,8 +6,8 @@ import type { UpstreamRecord } from "../../apps/server/test/fake-upstream.ts";
 import type { CastCall } from "./cast-fixtures.ts";
 import type { MemoryCall } from "./memory-fixtures.ts";
 
-/** A call the mock upstream answers from fixtures: memory, chapter, opening, cast keeper or cast sheet. */
-export type MockCall = MemoryCall | CastCall;
+/** A call the mock upstream answers from fixtures: memory, chapter, opening, cast keeper, cast sheet or figure extract. */
+export type MockCall = MemoryCall | CastCall | "figureExtract";
 
 /** The models the mock upstream lists, each with behaviour of its own. */
 export const MOCK_MODELS = [

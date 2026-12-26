@@ -1,7 +1,13 @@
-import { cardHasFigures } from "@ephemera/core";
+import {
+  cardHasFigures,
+  castModelOf,
+  castReasoningOf,
+  type FigureProfileResponse,
+  figureAppearanceHash,
+} from "@ephemera/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -10,6 +16,8 @@ import { ReadFailure } from "../cast/CastSection.tsx";
 import { castSheetQuery } from "../cast/queries.ts";
 import { readCastSheet } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
+import { chatStore } from "../chat/session.ts";
+import { boundedTracker } from "../chat/usage.ts";
 import { currentSettings } from "../settings/settings.ts";
 import { HELP } from "../sheet/fields.ts";
 import {
@@ -21,14 +29,16 @@ import {
   useLeavingSheet,
   useSheetState,
 } from "../sheet/SheetFrame.tsx";
+import { FigureEditor } from "./FigureEditor.tsx";
 import { FigureFacts, type Girths } from "./FigureFacts.tsx";
 import { FigurePlate } from "./FigurePlate.tsx";
 import { type FigurePerson, figurePeople } from "./people.ts";
+import { analyzeFigureProfile, commitFigureProfile, figureProfileQuery } from "./queries.ts";
 
 /*
- * A card's people as lifelike figures. Everything comes from the cast sheet
- * the card was read into; the bodies are calculated here in the tab and kept
- * nowhere. The open chat survives the visit.
+ * A card's people as lifelike figures. Anatomical profiles are derived from the
+ * card and its cast sheet, stored encrypted per character, and rendered in the
+ * tab; meshes stay in memory only. The open chat survives the visit.
  */
 
 const FRAME = "mx-auto box-content max-w-[110rem] px-4 tablet:px-6";
@@ -41,7 +51,20 @@ type FigureFrom = "chat" | undefined;
 export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
   const character = useQuery({ ...characterQuery(id), ...SHEET_QUERY_OPTIONS });
   const cast = useQuery({ ...castSheetQuery(id), ...SHEET_QUERY_OPTIONS });
+  const profile = useQuery({ ...figureProfileQuery(id), ...SHEET_QUERY_OPTIONS });
   const state = useSheetState(id, cast);
+  const card = character.data?.card;
+  const entries = cast.data?.sheet?.entries;
+  const clientAppearanceHash = useMemo(
+    () =>
+      card !== undefined && entries !== undefined ? figureAppearanceHash(entries, card.tags) : null,
+    [card, entries],
+  );
+  const people = useMemo(
+    () => figurePeople(cast.data, profile.data, card?.tags),
+    [cast.data, profile.data, card?.tags],
+  );
+
   if ((character.isError && character.data === undefined) || state === "error") {
     const gone = isNotFound(character.error) || isNotFound(cast.error);
     return (
@@ -54,15 +77,19 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
         onRetry={() => {
           void character.refetch();
           void cast.refetch();
+          void profile.refetch();
         }}
       />
     );
   }
-  if (state === "loading" || cast.data === undefined || character.data === undefined) {
+  if (
+    state === "loading" ||
+    cast.data === undefined ||
+    character.data === undefined ||
+    card === undefined
+  ) {
     return <SheetLoading />;
   }
-  const { card } = character.data;
-  const people = figurePeople(cast.data);
   const back: BackTarget =
     from === "chat" ? { to: "/", label: "Chat" } : { to: "/characters/$id", id, label: card.name };
   return (
@@ -87,7 +114,13 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
         />
       ) : (
         // A new reading is another set of people: nothing of the last one stays.
-        <Sitting key={`${id} ${cast.data.sheet.revision}`} people={people} />
+        <Sitting
+          key={`${id} ${cast.data.sheet.revision}`}
+          characterId={id}
+          people={people}
+          profile={profile.data}
+          clientAppearanceHash={clientAppearanceHash}
+        />
       )}
     </main>
   );
@@ -173,10 +206,100 @@ function Unread({ id, name, why }: { id: string; name: string; why: NoRecord }) 
   );
 }
 
-function Sitting({ people }: { people: readonly FigurePerson[] }) {
+function Sitting({
+  characterId,
+  people,
+  profile,
+  clientAppearanceHash,
+}: {
+  characterId: string;
+  people: readonly FigurePerson[];
+  profile: FigureProfileResponse | undefined;
+  clientAppearanceHash: string | null;
+}) {
+  const queryClient = useQueryClient();
   const leaving = useLeavingSheet();
   const [chosen, setChosen] = useState<string>(TOGETHER);
   const [girths, setGirths] = useState<Readonly<Record<string, Girths>>>({});
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  /** Keys for which an automatic extraction has settled, so failures never spin. */
+  const settledRef = useRef<string | null>(null);
+
+  const serverHash = profile?.appearanceHash ?? null;
+  const canPersist = serverHash !== null && clientAppearanceHash === serverHash;
+  const hasExtracted =
+    profile?.profile !== null &&
+    profile?.profile !== undefined &&
+    profile.current &&
+    profile.profile.subjects.length === people.length &&
+    profile.profile.subjects.every((s) => s.extracted !== undefined);
+  const needsExtraction =
+    canPersist &&
+    serverHash !== null &&
+    profile !== undefined &&
+    !(profile.current && hasExtracted);
+
+  // Lazily extract structured anatomy once per appearance hash when a cast model is configured.
+  // Keyed on stable primitives so PATCH cache updates never abort an in-flight extraction listener.
+  useEffect(() => {
+    if (!needsExtraction || serverHash === null) return;
+    const settings = currentSettings();
+    const model = castModelOf(settings);
+    if (model === null) return;
+    const attemptKey = `${characterId}:${serverHash}:${model}`;
+    if (settledRef.current === attemptKey) return;
+    const reasoning = castReasoningOf(settings);
+    const life = new AbortController();
+    const handle = chatStore.getState().trackUsage("figure.extract", model, null);
+    const usage = boundedTracker(handle, life.signal, "figure_failed");
+    void analyzeFigureProfile(
+      characterId,
+      { model, ...(reasoning === null ? {} : { reasoning }) },
+      life.signal,
+      usage.onReceipt,
+    ).then((outcome) => {
+      usage.finish(outcome);
+      if (life.signal.aborted) return;
+      settledRef.current = attemptKey;
+      if (!outcome.ok) return;
+      commitFigureProfile(queryClient, characterId, outcome.response, serverHash);
+    });
+    return () => life.abort();
+  }, [characterId, serverHash, needsExtraction, queryClient]);
+
+  const refresh = useMutation({
+    mutationFn: async () => {
+      const settings = currentSettings();
+      const model = castModelOf(settings);
+      const reasoning = castReasoningOf(settings);
+      const submittedHash = serverHash;
+      const controller = new AbortController();
+      const handle =
+        model === null ? undefined : chatStore.getState().trackUsage("figure.extract", model, null);
+      const usage = boundedTracker(handle, controller.signal, "figure_failed");
+      const outcome = await analyzeFigureProfile(
+        characterId,
+        {
+          ...(model === null ? {} : { model }),
+          ...(model !== null && reasoning !== null ? { reasoning } : {}),
+          force: true,
+        },
+        controller.signal,
+        usage.onReceipt,
+      );
+      usage.finish(outcome);
+      return { outcome, submittedHash };
+    },
+    onSuccess: ({ outcome, submittedHash }) => {
+      if (outcome.ok) {
+        setRefreshError(null);
+        commitFigureProfile(queryClient, characterId, outcome.response, submittedHash);
+      } else {
+        setRefreshError("Could not refresh anatomy from the card right now.");
+      }
+    },
+  });
+
   const onBuilt = useCallback((sitter: string, measured: Girths) => {
     setGirths((known) =>
       known[sitter]?.waist === measured.waist && known[sitter].hips === measured.hips
@@ -190,6 +313,8 @@ function Sitting({ people }: { people: readonly FigurePerson[] }) {
     shown.length === 1
       ? `Figure of ${shown[0]?.name ?? ""}, standing`
       : `Figures of ${new Intl.ListFormat("en-GB").format(shown.map(({ name }) => name))}, standing side by side`;
+  const profileRevision = profile?.profile?.revision ?? 0;
+
   return (
     <div
       inert={leaving}
@@ -225,17 +350,41 @@ function Sitting({ people }: { people: readonly FigurePerson[] }) {
             </ToggleGroup>
           )}
           {shown.map((person) => (
-            <FigureFacts
-              key={person.id}
-              person={person}
-              girths={girths[person.id]}
-              heading={people.length > 1}
-            />
+            <div key={person.id} className="grid gap-1.5">
+              <FigureFacts person={person} girths={girths[person.id]} heading={people.length > 1} />
+              {canPersist && serverHash !== null && (
+                <FigureEditor
+                  characterId={characterId}
+                  person={person}
+                  revision={profileRevision}
+                  appearanceHash={serverHash}
+                />
+              )}
+            </div>
           ))}
-          <p className={HELP}>
-            What the card leaves open is typical for the rest. Tattoos, scars and the card's own
-            clothes are not drawn; switch to Clothed in the studio bar for plain training kit.
-          </p>
+          <div className="grid gap-2">
+            <p className={HELP}>
+              What the card leaves open is typical for the rest. Tattoos, scars and the card's own
+              clothes are not drawn; switch to Clothed in the studio bar for plain training kit.
+            </p>
+            {canPersist && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="inline"
+                  variant="quiet"
+                  disabled={refresh.isPending}
+                  onClick={() => refresh.mutate()}
+                >
+                  {refresh.isPending ? "Refreshing anatomy" : "Refresh anatomy"}
+                </Button>
+                {refreshError !== null && (
+                  <p role="alert" className={HELP}>
+                    {refreshError}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         </aside>
       </div>
     </div>

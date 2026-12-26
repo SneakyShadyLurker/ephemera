@@ -63,6 +63,36 @@ test("a group card leads to its people's figures and says what each rests on", a
   await expect(page).toHaveURL(new RegExp(`/characters/${id}$`));
 });
 
+test("anatomy edits persist across reload and reset cleanly to the card", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Subject");
+  await openFigure(page, id);
+  const woman = factsOf(page, SHEET_WOMAN);
+  await expect(woman).toContainText("168 cm");
+
+  const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
+  await editor.locator("summary").click();
+  await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+  await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+  await editor.getByRole("button", { name: "Apply" }).click();
+
+  await expect(woman.locator("div").filter({ hasText: "170 cm" })).toContainText("edited");
+  await page.reload();
+  const womanAfterReload = factsOf(page, SHEET_WOMAN);
+  await expect(womanAfterReload.locator("div").filter({ hasText: "170 cm" })).toContainText(
+    "edited",
+  );
+
+  const editorAfterReload = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
+  await editorAfterReload.locator("summary").click();
+  await editorAfterReload.getByRole("button", { name: "Reset to card" }).click();
+  await expect(womanAfterReload.locator("div").filter({ hasText: "168 cm" })).not.toContainText(
+    "edited",
+  );
+});
+
 test("a Scenario card has no figure, on its sheet, in its chat or by its address", async ({
   page,
   request,
@@ -104,6 +134,7 @@ test("a card that was never read is read from the figure's page", async ({ page,
   await expect(plate(page)).toHaveCount(0);
   await page.getByRole("button", { name: "Read the card" }).click();
   await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+  await expect(page.locator("details").filter({ hasText: "Adjust anatomy" }).first()).toBeVisible();
 });
 
 test("a card that changed since it was read draws nobody until it is read again", async ({

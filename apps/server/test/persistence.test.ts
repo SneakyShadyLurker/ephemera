@@ -115,6 +115,7 @@ describe("database", () => {
       { name: "characters" },
       { name: "custom_palettes" },
       { name: "events" },
+      { name: "figure_profiles" },
       { name: "lorebooks" },
       { name: "memories" },
       { name: "memory_notebooks" },

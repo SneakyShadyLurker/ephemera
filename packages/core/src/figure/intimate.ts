@@ -283,6 +283,18 @@ const BREAST_PRESETS: Readonly<Record<BreastShape, BreastPreset>> = {
   },
 };
 
+export function breastShapePreset(shape: BreastShape): BreastPreset {
+  return { ...BREAST_PRESETS[shape] };
+}
+
+/** Deterministic bilateral breast asymmetry for a chosen shape preset. */
+export function breastShapeAsymmetry(shape: BreastShape, seed: number): number {
+  const roll = prng((seed ^ 0x51a7b319) >>> 0);
+  const sign = roll() < 0.56 ? 1 : -1;
+  const mag = shape === "asymmetric" ? 0.16 + 0.06 * roll() : 0.015 + 0.035 * roll();
+  return clamp(sign * mag, -0.24, 0.24);
+}
+
 const BREAST_BODY_NOUN = /\b(?:breasts?|bust|chest|boobs?|tits?)\b/i;
 const BREAST_LOCAL_NIPPLE =
   /\b(?:(?:bearing|having|showing|featuring)\s+)?(?:(?!\b(?:breasts?|bust|chest|boobs?|tits?)\b)[a-z-]+\s+){0,4}(?:nipples?|nips?|areolas?|areolae|buds?|tips?)\b/gi;
@@ -1270,6 +1282,18 @@ const VULVA_PRESETS: Readonly<Record<VulvaShape, VulvaPreset>> = {
 };
 
 const VULVA_ASYM_SRC = "asymmetric(?:al)?|uneven|one[- ]?sided|lopsided";
+
+export function vulvaShapePreset(shape: VulvaShape): VulvaPreset {
+  return { ...VULVA_PRESETS[shape] };
+}
+
+/** Deterministic left/right labial asymmetry for a chosen vulva shape preset. */
+export function vulvaShapeAsymmetry(shape: VulvaShape, seed: number): number {
+  const roll = prng((seed ^ 0x62b8c42a) >>> 0);
+  const sign = roll() < 0.52 ? 1 : -1;
+  const raw = shape === "asymmetric" ? sign * (0.38 + 0.14 * roll()) : (roll() - 0.5) * 0.42;
+  return clamp(raw, -0.55, 0.55);
+}
 const VULVA_ASYM_RE = new RegExp(`\\b(?:${VULVA_ASYM_SRC})\\b`, "i");
 
 const VULVA_SHAPE_PATTERNS: readonly (readonly [VulvaShape, RegExp])[] = [

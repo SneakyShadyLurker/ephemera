@@ -8,7 +8,10 @@ import {
 import { z } from "zod";
 import { countText } from "./tokens.ts";
 
-export type ObjectCallEvent = Extract<CallPurpose, `memory.${string}` | `cast.${string}`>;
+export type ObjectCallEvent = Extract<
+  CallPurpose,
+  `memory.${string}` | `cast.${string}` | `figure.${string}`
+>;
 
 type Node =
   | { type: "string" | "integer" }
@@ -80,8 +83,14 @@ export function objectFormat(
     target.structuredOutput ??
     (textModel.test(target.model) && !otherModality.test(target.model) ? "schema" : undefined);
   if (mode === undefined || mode === "text") return text;
-  // Sparse cast deltas have dynamic names and optional fields.
-  if (mode === "json" || event === "cast.update" || event === "cast.sheet") return jsonObject;
+  // Sparse cast deltas and figure extractions have dynamic subjects and optional fields.
+  if (
+    mode === "json" ||
+    event === "cast.update" ||
+    event === "cast.sheet" ||
+    event === "figure.extract"
+  )
+    return jsonObject;
   if (!formats.has(event)) formats.set(event, schemaFormat(event));
   return formats.get(event) ?? jsonObject;
 }

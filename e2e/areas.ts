@@ -174,6 +174,9 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     // The cast keeper's route and the cast sheet job; the sheet persists as character data.
     ["apps/server/src/cast.ts", ["chat", "characters"]],
     ["apps/server/src/persistence/cast-sheets.ts", ["characters"]],
+    // Persisted per-character 3D anatomical profiles.
+    ["apps/server/src/figure.ts", ["figure"]],
+    ["apps/server/src/persistence/figure-profiles.ts", ["figure"]],
     // One structured model call: the cast keeper's and the memory call's.
     ["apps/server/src/object-call.ts", ["chat", "memory"]],
     // Generation rolls the events and injects the one that fires.

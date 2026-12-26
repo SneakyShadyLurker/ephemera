@@ -1,6 +1,6 @@
 import { Anatomy, breasts, type Mound } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
-import { Fitter } from "../body/fit.ts";
+import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
 import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
 import { Poser } from "../body/pose.ts";
@@ -95,20 +95,46 @@ export class Engine {
     const mean = new Float64Array(model.k);
     mean[bones + SEXED] = mix(1.3, -1.2, male);
     const free = new Float64Array(model.k).fill(1);
-    // Girths the card shaped hold tighter than the typical ones.
-    const girth = (cm: number, own: number, loose: number) =>
-      [cm / 100, person.girths !== null ? 0.002 : own === 0 ? loose : 0.005] as const;
-    const body = yield* fitter.fit(
-      {
-        height: [person.height / 100, 0.0005],
-        volume: [bodyVolume(person.weight, c.fatPercent), 0.0002],
-        waist: girth(c.waist, person.waist, 0.014),
-        hips: girth(c.hips, person.hips, 0.018),
-        chest: [c.chest / 100, 0.025],
-      },
-      mean,
-      free,
-    );
+    // Girths the card shaped hold tighter than the typical ones; an individual stated girth holds tight independently.
+    const girth = (cm: number, stated: number | undefined, own: number, loose: number) =>
+      [cm / 100, stated !== undefined ? 0.002 : own === 0 ? loose : 0.005] as const;
+    const props = person.proportions;
+    // For men (or flat-chest figures) with an explicit bust/chest circumference, hold chest tighter.
+    const chestTarget: readonly [number, number] =
+      props?.bustGirth !== null && props?.bustGirth !== undefined && person.breast <= 0
+        ? [props.bustGirth / 100, 0.004]
+        : [c.chest / 100, 0.025];
+    const baseTargets: Targets = {
+      height: [person.height / 100, 0.0005],
+      volume: [bodyVolume(person.weight, c.fatPercent), 0.0002],
+      waist: girth(c.waist, person.girths?.waist, person.waist, 0.014),
+      hips: girth(c.hips, person.girths?.hips, person.hips, 0.018),
+      chest: chestTarget,
+    };
+    let body = yield* fitter.fit(baseTargets, mean, free);
+    // Apply regional body proportion cues relative to this person's MAP baseline so height/volume/girths hold.
+    if (props !== undefined) {
+      const regional: readonly (readonly [ProportionMeasure, number])[] = [
+        ["shoulders", props.shoulders],
+        ["legRatio", props.legRatio],
+        ["thigh", props.thighs],
+        ["arm", props.arms],
+        ["glute", props.glutes],
+        ["belly", props.belly],
+      ];
+      const active = regional.filter(([, sd]) => Math.abs(sd) > 0.05);
+      if (active.length > 0) {
+        const refinedTargets: Targets = { ...baseTargets };
+        for (const [measure, sd] of active) {
+          const scale = fitter.proportionSd[measure];
+          const baseline = fitter.measure(body.P, measure);
+          // Clamp shift magnitude so extreme combinations stay within anatomical manifold bounds.
+          const delta = clamp(sd, -2, 2) * scale * 0.72;
+          refinedTargets[measure] = [baseline + delta, scale * 0.28];
+        }
+        body = yield* fitter.fit(refinedTargets, body.z, free, 4);
+      }
+    }
     // The same skeleton carrying only its lean tissue and essential fat.
     const leanMean = body.z.map((value, i) => (i < bones ? value : 0));
     leanMean[bones + SEXED] = mix(0.35, -1.2, male);

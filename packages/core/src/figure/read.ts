@@ -1,6 +1,7 @@
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { readIntimate, splitClauses } from "./intimate.ts";
 import {
+  DEFAULT_PROPORTIONS,
   FACE_TRAITS,
   type FaceTrait,
   FIGURE_GROUPS,
@@ -9,6 +10,7 @@ import {
   type FigureFact,
   type FigureGroup,
   type FigureHair,
+  type FigureProportions,
   type FigurePubic,
   type FigureSpec,
   type FigureSubject,
@@ -16,6 +18,7 @@ import {
 } from "./spec.ts";
 import {
   AGE_WORDS,
+  allInOrder,
   allOf,
   BODY_PART,
   BUILD_WORDS,
@@ -26,15 +29,18 @@ import {
   FACE_WORDS,
   firstOf,
   GROUP_TONE,
+  GROUP_UNDERTONE,
   GROUP_WORDS,
   HAIR_COLOURS,
   HAIR_LENGTHS,
   PART_WORDS,
+  SEAT_GLUTE_WORDS,
   SEAT_WORDS,
   SIDES_ONLY,
   TIE_WORDS,
   TINT_WORDS,
   TONE_WORDS,
+  UNDERTONE_WORDS,
   type Words,
 } from "./words.ts";
 
@@ -271,8 +277,86 @@ export function readWeight(text: string): number | undefined {
 }
 
 const CUPS = ["AA", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"];
+/** US/UK double-letter cup offsets in EU steps (AA=0 .. K=11). */
+const CUP_INDEX: Readonly<Record<string, number>> = {
+  AA: 0,
+  A: 1,
+  B: 2,
+  C: 3,
+  D: 4,
+  DD: 5,
+  E: 5,
+  DDD: 6,
+  EE: 6,
+  F: 6,
+  FF: 7,
+  G: 7,
+  GG: 8,
+  H: 8,
+  HH: 9,
+  I: 9,
+  J: 10,
+  JJ: 11,
+  K: 12,
+};
+/** Complete ordered UK cup progression: DD < E/DDD/EE < F < FF < G < GG < H < HH/I < J < JJ < K. */
+const UK_CUP_INDEX: Readonly<Record<string, number>> = {
+  AA: 0,
+  A: 1,
+  B: 2,
+  C: 3,
+  D: 4,
+  DD: 5,
+  E: 6,
+  DDD: 6,
+  EE: 6,
+  F: 7,
+  FF: 8,
+  G: 9,
+  GG: 10,
+  H: 11,
+  HH: 12,
+  I: 12,
+  J: 13,
+  JJ: 14,
+  K: 15,
+};
 /** Upper volume of each cup on a 75 band; a wider band holds more under the same letter. */
-const CUP_ML = [100, 150, 215, 300, 400, 520, 660, 820, 1000, 1200, 1430, 1690, 1980];
+const CUP_ML = [
+  100, 150, 215, 300, 400, 520, 660, 820, 1000, 1200, 1430, 1690, 1980, 2280, 2600, 2940, 3300,
+];
+
+/** Clamps weight to an integer kilogram whose BMI stays strictly within `FIGURE_RANGE.bmi`. */
+export function boundWeightForHeight(
+  rawWeight: number,
+  heightCm: number,
+): { weight: number; bmi: number; clamped: boolean } {
+  const squared = (heightCm / 100) ** 2;
+  const minW = Math.ceil(FIGURE_RANGE.bmi[0] * squared);
+  const maxW = Math.floor(FIGURE_RANGE.bmi[1] * squared);
+  const weight = clamp(Math.round(rawWeight), [minW, maxW]);
+  return {
+    weight,
+    bmi: weight / squared,
+    clamped: Math.abs(weight - rawWeight) >= 1,
+  };
+}
+
+/** Estimates breast volume (ml per side) from a stated bust circumference and EU underband. */
+export function breastFromBustGirth(bustGirthCm: number, bandCm: number): number {
+  const cupIdx = clamp(Math.round((bustGirthCm - bandCm - 11) / 2), [0, CUP_ML.length - 2]);
+  const step = clamp(cupIdx + 1 + Math.round((bandCm - 75) / 5), [1, CUP_ML.length - 1]);
+  const low = CUP_ML[step - 1] ?? 100;
+  const high = CUP_ML[step] ?? 1600;
+  return clamp(Math.round((low + high) / 2), FIGURE_RANGE.breast);
+}
+
+/** Whether the card's breast text states an explicit cup size or bust size word. */
+export function hasStatedBustSize(breastsText: string, usualBand: number): boolean {
+  if (readBust(breastsText, usualBand) !== undefined) return true;
+  const bustText = withoutNippleClauses(breastsText).replace(LOCAL_BREAST_POLE_PHRASE, " ");
+  return firstOf(bustText, BUST_WORDS) !== undefined;
+}
 
 /** A stated cup size as the card writes it, with its millilitres on each side; without a band, on the usual one. */
 export function readBust(
@@ -280,60 +364,122 @@ export function readBust(
   usualBand: number,
 ): { ml: number; words: string } | undefined {
   const match =
-    /\b(?:EU )?(\d{2,3}) ?(AA|DD|[A-K])(?:[- ]?cups?)?\b|\b(AA|DD|[A-K])[- ]?cups?\b/.exec(text);
+    /\b(?:(EU|UK|US)\s+)?(?:(\d{2,3}) ?(AA|DDD|DD|EE|FF|GG|HH|JJ|[A-K])(?:[- ]?cups?)?|(AA|DDD|DD|EE|FF|GG|HH|JJ|[A-K])[- ]?cups?)\b/.exec(
+      text,
+    );
   if (match === null) return undefined;
-  const [words, stated, withBand, alone] = match;
-  const letter = withBand ?? alone ?? "";
-  // A band below 60 is counted in inches.
+  const [words, region, stated, withBand, alone] = match;
+  const letter = (withBand ?? alone ?? "").toUpperCase();
+  // A band below 60 is counted in inches (US/UK sizing).
+  const inchBand = stated !== undefined && Number(stated) < 60;
   const band =
-    stated === undefined
-      ? usualBand
-      : Number(stated) < 60
-        ? Number(stated) * 2.54 - 10
-        : Number(stated);
-  const step = CUPS.indexOf(letter === "DD" ? "E" : letter) + 1 + Math.round((band - 75) / 5);
+    stated === undefined ? usualBand : inchBand ? Number(stated) * 2.54 - 10 : Number(stated);
+  // Keep one monotonic progression per regional system; never switch tables mid-sequence by letter.
+  const uk = region === "UK" || (region === undefined && inchBand);
+  const idx = (uk ? UK_CUP_INDEX : CUP_INDEX)[letter] ?? CUPS.indexOf(letter);
+  if (idx < 0) return undefined;
+  const step = idx + 1 + Math.round((band - 75) / 5);
   const at = Math.min(CUP_ML.length - 1, Math.max(1, step));
   return { ml: ((CUP_ML[at - 1] ?? 0) + (CUP_ML[at] ?? 0)) / 2, words };
 }
 
 /**
- * Waist and hips of "90-60-90" as centimetres, in the unit beside them; without
- * one, a waist below 50 is counted in inches. `exact` unless the model has to
- * stop short of them.
+ * Bust, waist and hips of "90-60-90" as centimetres, in the unit beside them;
+ * without one, a waist below 50 is counted in inches. `exact` unless the model
+ * has to stop short of waist/hips.
  */
-function readGirths(text: string): FigureSpec["girths"] {
+function readGirths(text: string): {
+  girths: FigureSpec["girths"];
+  bustGirth: number | null;
+} {
   const match =
-    /\b(\d{2,3})[A-K]{0,2} ?[-–/] ?(\d{2,3}) ?[-–/] ?(\d{2,3})(?: ?(?:in )?(cm\b|centimet)| ?(in\b|inch|"|”|″)|(?!\d))/i.exec(
+    /\b(\d{2,3})[A-K]{0,3} ?[-–/] ?(\d{2,3}) ?[-–/] ?(\d{2,3})(?: ?(?:in )?(cm\b|centimet)| ?(in\b|inch|"|”|″)|(?!\d))/i.exec(
       text,
     );
-  if (match === null) return null;
+  if (match === null) return { girths: null, bustGirth: null };
   const metric = match[4] !== undefined || (match[5] === undefined && Number(match[2]) >= 50);
-  const [waist, hips] = [match[2], match[3]].map((v) => real(v) * (metric ? 1 : 2.54)) as [
+  const scale = metric ? 1 : 2.54;
+  const [bust, waist, hips] = [match[1], match[2], match[3]].map((v) => real(v) * scale) as [
+    number,
     number,
     number,
   ];
   const held = { waist: clamp(waist, FIGURE_RANGE.waist), hips: clamp(hips, FIGURE_RANGE.hips) };
-  return { ...held, exact: held.waist === waist && held.hips === hips };
+  return {
+    girths: { ...held, exact: held.waist === waist && held.hips === hips },
+    bustGirth: clamp(bust, FIGURE_RANGE.bustGirth),
+  };
+}
+
+/** Negated build/appearance descriptor phrase ("not overly muscular", "never fat", "neither plump nor thin"). */
+const NEGATED_BUILD_DESC =
+  /\b(?:not|never|no longer|neither|nor)\s+(?:an?\s+)?(?:(?:very|too|overly|particularly|especially|really|quite)\s+)?(?:[\p{L}-]+(?:\s+(?:or|nor)\s+(?:(?:very|too|overly|particularly|really)\s+)?[\p{L}-]+)*)/giu;
+
+/** Strips negated build words when they directly negate a build adjective rather than introducing a contrast. */
+function stripNegatedBuild(text: string): string {
+  return text.replace(NEGATED_BUILD_DESC, (full) => {
+    const body = full.replace(/^\b(?:not|never|no longer|neither|nor)\s+/i, "");
+    return BUILD_WORDS.some(([re]) => re.test(body)) || PART_WORDS.some(([re]) => re.test(body))
+      ? " "
+      : full;
+  });
 }
 
 /**
- * What a build's words say together: the first to speak of a value sets it.
- * What is said of one part ("a tiny waist", "thick muscular thighs") is taken
- * out first, all its words together, so it never counts for the whole body.
+ * What a build's words say together: the first to speak of a value in the text
+ * sets it. What is said of one part ("a tiny waist", "thick muscular thighs",
+ * "broad shoulders") is taken out first so it never skews global BMI, while
+ * keeping its regional girth and proportion cues.
  */
 function readBuild(text: string): Build {
   const parts: Build[] = [];
-  const whole = text.replace(BODY_PART, (phrase, _with, listed?: string, plain?: string) => {
-    const part = listed ?? plain ?? phrase;
-    const said = firstOf(part, PART_WORDS);
-    if (said !== undefined) parts.push(said);
-    const activity = firstOf(part, BUILD_WORDS)?.activity;
-    if (activity !== undefined && activity > 2) parts.push({ activity });
-    return " ";
-  });
+  const cleaned = stripNegatedBuild(text);
+  const whole = cleaned.replace(
+    BODY_PART,
+    (phrase, _with, listed?: string, plain?: string, offset = 0, source = "") => {
+      const part = listed ?? plain ?? phrase;
+      const before = source.slice(Math.max(0, offset - 28), offset);
+      if (
+        /\b(?:not|never|no|without|neither|nor)\s+(?:an?\s+)?$/i.test(before) ||
+        /\b(?:not|never|no|without|neither|nor)\b/i.test(part)
+      ) {
+        return " ";
+      }
+      const said = firstOf(part, PART_WORDS);
+      if (said !== undefined) parts.push(said);
+      const activity = firstOf(part, BUILD_WORDS)?.activity;
+      if (activity !== undefined && activity > 2) parts.push({ activity });
+      return " ";
+    },
+  );
+  const wholeMatches = allInOrder(whole, BUILD_WORDS);
   const shape = parts.filter((part) => part.waist !== undefined || part.hips !== undefined);
-  const trained = parts.filter((part) => !shape.includes(part));
-  return Object.assign({}, ...[...shape, ...allOf(whole, BUILD_WORDS), ...trained].toReversed());
+  const partProps = parts.filter((part) => part.proportions !== undefined);
+  const trained = parts.filter((part) => !shape.includes(part) && !partProps.includes(part));
+  const merged = Object.assign(
+    {},
+    ...[...shape, ...wholeMatches, ...trained].toReversed(),
+  ) as Build;
+  // Explicit training/muscle cues ("slim, muscular", "petite, athletic") win activity over size words.
+  const maxTrained = wholeMatches.reduce(
+    (best, item) =>
+      item.activity !== undefined && item.activity >= 3 && item.activity > best
+        ? item.activity
+        : best,
+    -1,
+  );
+  if (maxTrained >= 3) merged.activity = maxTrained;
+  const proportions: Partial<Omit<FigureProportions, "bustGirth">> = {};
+  for (const source of [...partProps, ...wholeMatches]) {
+    if (source.proportions === undefined) continue;
+    for (const [k, v] of Object.entries(source.proportions) as [
+      keyof Omit<FigureProportions, "bustGirth">,
+      number | undefined,
+    ][]) {
+      if (v !== undefined) proportions[k] ??= v;
+    }
+  }
+  return Object.keys(proportions).length === 0 ? merged : { ...merged, proportions };
 }
 
 /** Shares of the face model's groups: every group a word names, evenly; the typical European mix without one. */
@@ -378,15 +524,22 @@ const degree = (clause: string): number =>
       ? 1.35
       : 1;
 
+const NEGATED_FACE_ADJ =
+  /\b(?:not|never|no|without|neither)\s+(?:an?\s+)?(?:(?:very|too|overly|particularly|really)\s+)?(?:[\p{L}-]+(?:\s+(?:or|nor)\s+(?:(?:very|too|overly)\s+)?[\p{L}-]+)*)/giu;
+
 function readFace(anchor: FigureSubject["anchor"]): Partial<Record<FaceTrait, number>> {
   const traits: Partial<Record<FaceTrait, number>> = {};
   const read = (text: string, about?: RegExp) => {
-    for (const clause of clauses(text)) {
+    for (const rawClause of clauses(text)) {
       for (const { noun, traits: measured } of FACE_WORDS) {
-        if (!noun.test(about === undefined ? clause : `${clause} ${about.source}`)) continue;
+        if (!noun.test(about === undefined ? rawClause : `${rawClause} ${about.source}`)) continue;
+        // Strip negated trait adjectives ("not a wide nose", "no high cheekbones") before matching.
+        const clause = rawClause.replace(NEGATED_FACE_ADJ, (full) =>
+          measured.some(({ words }) => firstOf(full, words) !== undefined) ? " " : full,
+        );
         for (const { trait, words } of measured) {
           const step = firstOf(clause, words);
-          if (step !== undefined) traits[trait] ??= step * degree(clause);
+          if (step !== undefined) traits[trait] ??= clamp(step * degree(clause), [-2.5, 2.5]);
         }
       }
     }
@@ -434,10 +587,12 @@ function readHair(
   const crown = text.replace(new RegExp(SIDES_ONLY, "gi"), " ");
   const stated = firstOf(crown, HAIR_LENGTHS);
   const cut = SIDES_ONLY.test(text);
-  // An undercut or a fade on loose hair is a short cut; tied hair is long above it.
+  // An undercut or a fade on loose hair is a short cut; tied hair is long enough to tie.
   const usual = tie !== "loose" ? 0.5 : cut ? 0.055 : male > 0.5 ? 0.07 : 0.42;
-  const length = stated ?? usual;
+  const rawLength = stated ?? usual;
+  const length = tie !== "loose" && rawLength > 0 && rawLength < 0.22 ? 0.22 : rawLength;
   const faded = cut || /\b(?:mohawk|crew[- ]?cut)\b/i.test(text);
+  const noFringe = /\b(?:no|without|lacks?|free of)\s+(?:a\s+)?(?:bangs|fringe)\b/i.test(text);
   return {
     length,
     sides: faded
@@ -458,13 +613,13 @@ function readHair(
       : /\b(?:sleek|neat|combed|slick(?:ed)?|polished|tidy)\b/i.test(text)
         ? 0.1
         : 0.4,
-    tie: length < 0.2 ? "loose" : tie,
+    tie: length <= 0 ? "loose" : tie,
     parting: /\b(?:slick(?:ed)?|swept|combed|brushed) back\b/i.test(text)
       ? "back"
       : /\bside[- ](?:part|swept)/i.test(text) || male > 0.5
         ? "side"
         : "middle",
-    fringe: /\b(?:bangs|fringe)\b/i.test(text),
+    fringe: !noFringe && /\b(?:bangs|fringe)\b/i.test(text),
     locks: /\b(?:dreadlocks|dreads|locs|dreadlocked)\b/i.test(text),
     root,
     tip: firstOf(endWords, HAIR_COLOURS) ?? root,
@@ -585,25 +740,35 @@ function withoutNippleClauses(text: string): string {
   return kept.join(", ");
 }
 
-/** The skin's tone, its freckles and, for one who is not human, its colour. */
+const NEGATED_FRECKLES =
+  /\b(?:no|without|lacks?|free of|never|not|un)\s*[- ]?(?:freckle(?:s|d)?)\b|\bfreckle[- ]?free\b/gi;
+
+/** The skin's tone, its undertone, its freckles and, for one who is not human, its colour. */
 function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, number>) {
   const text = withoutNippleClauses(anchor.skin);
   const inherited = FIGURE_GROUPS.reduce(
     (sum, group) => sum + groups[group] * GROUP_TONE[group],
     0,
   );
+  const inheritedUndertone = FIGURE_GROUPS.reduce(
+    (sum, group) => sum + groups[group] * GROUP_UNDERTONE[group],
+    0,
+  );
   const coloured = /^\W*(?:[\p{L}-]+ ){0,2}[\p{L}-]+\W*$/u.test(text)
     ? text
     : (/((?:[\p{L}-]+ ){1,2})(?:skin(?:ned)?|scales|fur|complexion)\b/iu.exec(text)?.[1] ?? "");
   const tone = firstOf(text, TONE_WORDS);
+  const undertone = firstOf(text, UNDERTONE_WORDS);
   const tint = tone === undefined ? firstOf(coloured, TINT_WORDS) : undefined;
-  const freckled = /\bfreckle(?:s|d)?\b/i.test(`${text} ${anchor.face}`);
+  const freckleSource = `${text} ${anchor.face}`.replace(NEGATED_FRECKLES, " ");
+  const freckled = /\bfreckle(?:s|d)?\b/i.test(freckleSource);
   return {
     stated: tone !== undefined || tint !== undefined,
     skin: {
       tone: tint === undefined ? (tone ?? inherited) : 0.2,
+      undertone: clamp(undertone ?? inheritedUndertone, [-1, 1]),
       freckles: freckled
-        ? /\b(?:light|few|faint|dusting|sprinkl)/i.test(`${text} ${anchor.face}`)
+        ? /\b(?:light|few|faint|dusting|sprinkl)/i.test(freckleSource)
           ? 0.55
           : 1
         : 0,
@@ -612,14 +777,20 @@ function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, n
   };
 }
 
+const FLAT_NON_FEMALE_CHEST =
+  /\b(?:flat[- ]?chest(?:ed)?|no breasts?|breastless|masculine chest|male chest|pectorals?|pecs)\b/i;
+
 /** Whose body statistics someone has: `other` also marks a gender the card never states. */
 function readMale({ gender, breasts }: FigureSubject["anchor"]): number {
   if (gender === "male") return 1;
-  return gender === "female" || breasts !== "" ? 0 : 0.5;
+  if (gender === "female") return 0;
+  const b = breasts.trim();
+  if (b === "" || (FLAT_NON_FEMALE_CHEST.test(b) && readBust(b, 75) === undefined)) return 0.5;
+  return 0;
 }
 
-/** What a figure of this person is built from. */
-export function readFigure({ anchor }: FigureSubject): FigureSpec {
+/** What a figure of this person is built from; pass an explicit `seed` to keep identity across renames. */
+export function readFigure({ anchor }: FigureSubject, explicitSeed?: number): FigureSpec {
   const { age, stated: ageStated } = readAge(anchor.age);
   const male = readMale(anchor);
   const { shares: groups, stated: groupStated } = readGroups(anchor);
@@ -640,18 +811,23 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
 
   const squared = (height / 100) ** 2;
   const statedWeight = readWeight(anchor.weight);
-  const bmi = clamp(
-    statedWeight === undefined
-      ? (build.bmi ?? 21.6 + 1.6 * male + 0.045 * (age - 25))
-      : statedWeight / squared,
-    FIGURE_RANGE.bmi,
-  );
-  const weight = Math.round(bmi * squared);
-  fact("weight", `${weight} kg`, statedWeight !== undefined && Math.abs(statedWeight - weight) < 1);
+  const rawWeight = statedWeight ?? (build.bmi ?? 21.6 + 1.6 * male + 0.045 * (age - 25)) * squared;
+  const { weight, bmi, clamped: weightClamped } = boundWeightForHeight(rawWeight, height);
+  fact("weight", `${weight} kg`, statedWeight !== undefined && !weightClamped);
 
-  const girths = readGirths(`${anchor.build} ${anchor.breasts}`);
+  const { girths, bustGirth } = readGirths(`${anchor.build} ${anchor.breasts}`);
   const waist = clamp(build.waist ?? 0, [-14, 24]);
   const hips = clamp((build.hips ?? 0) + 0.6 * (firstOf(anchor.ass, SEAT_WORDS) ?? 0), [-12, 18]);
+  const glutes = clamp(
+    firstOf(anchor.ass, SEAT_GLUTE_WORDS) ?? build.proportions?.glutes ?? 0,
+    [-2, 2],
+  );
+  const proportions: FigureProportions = {
+    ...DEFAULT_PROPORTIONS,
+    ...build.proportions,
+    glutes,
+    bustGirth,
+  };
   const buildWords = anchor.build.trim();
   fact("build", buildWords === "" ? "Typical for the weight" : buildWords, buildWords !== "");
 
@@ -661,7 +837,11 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
     const cup = readBust(anchor.breasts, band);
     const bustText = withoutNippleClauses(anchor.breasts).replace(LOCAL_BREAST_POLE_PHRASE, " ");
     const words = firstOf(bustText, BUST_WORDS);
-    breast = clamp(cup?.ml ?? words ?? 290 + 26 * (bmi - 21), FIGURE_RANGE.breast);
+    const fromGirth =
+      cup === undefined && words === undefined && bustGirth !== null
+        ? breastFromBustGirth(bustGirth, band)
+        : undefined;
+    breast = clamp(cup?.ml ?? words ?? fromGirth ?? 290 + 26 * (bmi - 21), FIGURE_RANGE.breast);
     fact("bust", cup?.words ?? cupOf(breast, band), cup !== undefined);
   }
 
@@ -688,7 +868,7 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
   const { pubic, stated: pubicStated } = readPubic(anchor.genitals);
   fact("grooming", PUBIC_LABEL[pubic], pubicStated);
 
-  const seed = figureSeed(anchor.name);
+  const seed = explicitSeed !== undefined ? explicitSeed >>> 0 : figureSeed(anchor.name);
   const activity = build.activity ?? 1.4;
   const intimate = readIntimate({
     breastsText: anchor.breasts,
@@ -715,6 +895,7 @@ export function readFigure({ anchor }: FigureSubject): FigureSpec {
     hips,
     girths,
     breast,
+    proportions,
     groups,
     face,
     skin,
@@ -739,7 +920,7 @@ export const typicalGirths = (bmi: number, male: number): { waist: number; hips:
 });
 
 /** The EU cup a volume comes to on a band. */
-function cupOf(ml: number, band: number): string {
+export function cupOf(ml: number, band: number): string {
   const step = CUP_ML.findIndex((most) => ml <= most * 1.001);
   const at = (step < 0 ? CUP_ML.length - 1 : step) - 1 - Math.round((band - 75) / 5);
   return `EU ${band}${CUPS[Math.min(CUPS.length - 1, Math.max(0, at))]}`;

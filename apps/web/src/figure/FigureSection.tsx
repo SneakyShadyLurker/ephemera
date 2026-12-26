@@ -40,8 +40,10 @@ function FigureEntry({ id }: { id: string }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p className={`${HELP} min-w-0 max-w-help flex-1 basis-60`}>
-        A lifelike body in 3D, built from the card’s age, height, weight, build and looks. It is
-        calculated in this browser when you open it, and nothing of it is saved.
+        A lifelike body in 3D, built from the card’s age, height, weight, build and looks. When a
+        cast model is configured, its extracted anatomical profile is saved in your encrypted
+        library; without a cast model, local parsing runs in memory until you save edits or refresh.
+        3D simulation and rendering run in this browser.
       </p>
       {locked ? (
         <Button variant="outline" disabled>

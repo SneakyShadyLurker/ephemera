@@ -40,7 +40,7 @@ user signs in, the tab clears its state and reloads for the new user.
 | Memory (on by default per character): notebook, opening, and scene memories (title, summary, cues) | Source turns behind a memory, fold state, and active chat memory list |
 | Albums (on by default per character): finished chat pictures, kind, timestamp, linked memory, and captions | Where pictures sit in the thread, and any picture painted while the album is off |
 | Cast sheets: fixed character details, starting player knowledge, and greeting readings derived from the card alone | Live cast register: who is in the scene, current state, hidden state, corrections, and removals |
-| | [3D figures](#figure): bodies calculated from the cast sheet until you leave the page |
+| [Figure profiles](#figure): canonical anatomical measurements, stable per-subject seeds, and user-locked adjustments derived from the card alone | [3D figures](#figure): meshes, hair, and textures simulated in tab memory (cleared on pagehide) |
 | | Local and global macro variables (scoped to this tab's chat) |
 | | Session Reasoning override (cleared on reload or picking a sampler preset, not on Clear) |
 | | Unkept AI card creation drafts, brainstorms, art directions, image prompts, and candidate portraits |
@@ -301,9 +301,13 @@ buttons. A still view sharpens progressively over a few seconds. Figures stand
 bare by default, with a **Relaxed / Cold / Semi / Aroused** state switch and a
 **Bare / Clothed** toggle in the studio bar for plain training shorts, socks,
 and (where a bust applies) a sports top. Tattoos and scars are not drawn.
-Figures run locally in your browser tab, save nothing, and require WebGPU (such
-as current Chrome or Edge with hardware acceleration enabled). See
-[Figure](FIGURE.md).
+When a cast model is configured, anatomical profiles are extracted once from the
+card and cast sheet and saved in your encrypted library so revisits spend zero
+tokens; without a cast model, Figure uses deterministic local parsing in memory
+and saves to your encrypted library when you apply **Adjust anatomy** edits or
+click **Refresh anatomy**. All 3D simulation and rendering run locally in your
+browser tab and require WebGPU (such as current Chrome or Edge with hardware
+acceleration enabled). See [Figure](FIGURE.md).
 
 ### Cast
 
