@@ -1,10 +1,27 @@
-import { addDirections, type BodyModel, edgesOf, inRegion, movedBy } from "./model.ts";
+import { addDirections, type BodyModel, edgesOf, inRegion, movedBy, volume } from "./model.ts";
 import type { Work } from "./work.ts";
 
 export type ProportionMeasure = "shoulders" | "legRatio" | "thigh" | "arm" | "glute" | "belly";
 export type Measure = "height" | "volume" | "waist" | "hips" | "chest" | ProportionMeasure;
 /** Value in metres or cubic metres, with the tolerance it must be met to. */
 export type Targets = Partial<Record<Measure, readonly [value: number, sigma: number]>>;
+
+/** Pre-evaluated state carried between sequential `Fitter.fit` stages to skip redundant passes. */
+export interface FitSeed {
+  readonly z: Float64Array;
+  readonly P: Float32Array;
+  /** Unscaled volume Jacobian `dV/dz` evaluated over all directions (only when valid within reuse drift). */
+  readonly volGrad?: Float64Array | undefined;
+  /** Cumulative step displacement since `volGrad` was evaluated. */
+  readonly volGradDrift?: number | undefined;
+}
+
+export interface FitResult {
+  z: Float64Array;
+  P: Float32Array;
+  volGrad?: Float64Array | undefined;
+  volGradDrift?: number | undefined;
+}
 
 /** A measure of a shape and how it changes with it, for every coordinate or for those `at` names. */
 interface Reading {
@@ -76,12 +93,14 @@ export class Fitter {
   private readonly sternumFront: number;
   /** Natural 1-SD physical scale of each regional proportion across GNM's unit-variance basis. */
   readonly proportionSd: Readonly<Record<ProportionMeasure, number>>;
+  private readonly denseScratch: Float32Array;
 
   private readonly model: BodyModel;
 
-  constructor(model: BodyModel) {
+  constructor(model: BodyModel, sharedEdges?: Uint32Array) {
     this.model = model;
     const { template: T, skinCount, skinQuads, joints, jointNames } = model;
+    this.denseScratch = new Float32Array(3 * skinCount);
     const hidden = inRegion(model, "left_hand", "right_hand", "mouth_sock", "eye_sockets");
     const reaching = movedBy(model, /arm|elbow|hand/);
     const walking = movedBy(model, /leg/);
@@ -95,7 +114,7 @@ export class Fitter {
     const leftArm = Uint8Array.from({ length: skinCount }, (_, v) =>
       T[3 * v]! > 0.16 && lifting(v) ? 1 : 0,
     );
-    const all = edgesOf(skinQuads, skinCount);
+    const all = sharedEdges ?? edgesOf(skinQuads, skinCount);
     const edges: number[] = [];
     const thighEdges: number[] = [];
     const armEdges: number[] = [];
@@ -351,55 +370,134 @@ export class Fitter {
       };
     }
     if (name !== "volume") return this.girth(P, P[3 * this.marks[name] + 1]!);
-    const { skinCount, skinQuads: Q } = this.model;
-    const dense = new Float32Array(3 * skinCount);
+    const { skinQuads: Q } = this.model;
+    const dense = this.denseScratch;
+    dense.fill(0);
     let six = 0;
     for (let q = 0; q < Q.length; q += 4) {
-      for (let s = 0; s < 2; s++) {
-        const a = 3 * Q[q]!;
-        const b = 3 * Q[q + 1 + s]!;
-        const c = 3 * Q[q + 2 + s]!;
-        for (let i = 0; i < 3; i++) {
-          const j = (i + 1) % 3;
-          const k = (i + 2) % 3;
-          const da = P[b + j]! * P[c + k]! - P[b + k]! * P[c + j]!;
-          six += P[a + i]! * da;
-          dense[a + i]! += da / 6;
-          dense[b + i]! += (P[c + j]! * P[a + k]! - P[c + k]! * P[a + j]!) / 6;
-          dense[c + i]! += (P[a + j]! * P[b + k]! - P[a + k]! * P[b + j]!) / 6;
+      const a = 3 * Q[q]!;
+      const ax = P[a]!;
+      const ay = P[a + 1]!;
+      const az = P[a + 2]!;
+      const q1 = 3 * Q[q + 1]!;
+      const q2 = 3 * Q[q + 2]!;
+      const q3 = 3 * Q[q + 3]!;
+      // Triangle (a, q1, q2)
+      let bx = P[q1]!;
+      let by = P[q1 + 1]!;
+      let bz = P[q1 + 2]!;
+      let cx = P[q2]!;
+      let cy = P[q2 + 1]!;
+      let cz = P[q2 + 2]!;
+      let d0 = by * cz - bz * cy;
+      let d1 = bz * cx - bx * cz;
+      let d2 = bx * cy - by * cx;
+      six += ax * d0 + ay * d1 + az * d2;
+      dense[a]! += d0;
+      dense[a + 1]! += d1;
+      dense[a + 2]! += d2;
+      dense[q1]! += cy * az - cz * ay;
+      dense[q1 + 1]! += cz * ax - cx * az;
+      dense[q1 + 2]! += cx * ay - cy * ax;
+      dense[q2]! += ay * bz - az * by;
+      dense[q2 + 1]! += az * bx - ax * bz;
+      dense[q2 + 2]! += ax * by - ay * bx;
+      // Triangle (a, q2, q3)
+      bx = cx;
+      by = cy;
+      bz = cz;
+      cx = P[q3]!;
+      cy = P[q3 + 1]!;
+      cz = P[q3 + 2]!;
+      d0 = by * cz - bz * cy;
+      d1 = bz * cx - bx * cz;
+      d2 = bx * cy - by * cx;
+      six += ax * d0 + ay * d1 + az * d2;
+      dense[a]! += d0;
+      dense[a + 1]! += d1;
+      dense[a + 2]! += d2;
+      dense[q2]! += cy * az - cz * ay;
+      dense[q2 + 1]! += cz * ax - cx * az;
+      dense[q2 + 2]! += cx * ay - cy * ax;
+      dense[q3]! += ay * bz - az * by;
+      dense[q3 + 1]! += az * bx - ax * bz;
+      dense[q3 + 2]! += ax * by - ay * bx;
+    }
+    const sixth = 1 / 6;
+    for (let i = 0; i < dense.length; i++) dense[i]! *= sixth;
+    return { value: six * sixth, dense, at: [], slope: [] };
+  }
+
+  /** Unscaled gradient `dV/dz` for every direction with non-zero `spread`, cache-blocked four directions at a time. */
+  private volumeGradient(dense: Float32Array, spread: Float64Array): Float64Array {
+    const { k, basis, n } = this.model;
+    const { values, step } = basis;
+    const stride = 3 * n;
+    const skinLen = dense.length;
+    const out = new Float64Array(k);
+    const active: number[] = [];
+    for (let d = 0; d < k; d++) if (spread[d]! !== 0) active.push(d);
+    const count = active.length;
+    const BLOCK = 2048;
+    for (let j0 = 0; j0 < skinLen; j0 += BLOCK) {
+      const j1 = Math.min(skinLen, j0 + BLOCK);
+      let i = 0;
+      for (; i + 3 < count; i += 4) {
+        const d0 = active[i]!;
+        const d1 = active[i + 1]!;
+        const d2 = active[i + 2]!;
+        const d3 = active[i + 3]!;
+        const o0 = d0 * stride;
+        const o1 = d1 * stride;
+        const o2 = d2 * stride;
+        const o3 = d3 * stride;
+        let s0 = 0;
+        let s1 = 0;
+        let s2 = 0;
+        let s3 = 0;
+        for (let j = j0; j < j1; j++) {
+          const dv = dense[j]!;
+          s0 += dv * values[o0 + j]!;
+          s1 += dv * values[o1 + j]!;
+          s2 += dv * values[o2 + j]!;
+          s3 += dv * values[o3 + j]!;
         }
+        out[d0]! += s0;
+        out[d1]! += s1;
+        out[d2]! += s2;
+        out[d3]! += s3;
+      }
+      for (; i < count; i++) {
+        const d0 = active[i]!;
+        const o0 = d0 * stride;
+        let s0 = 0;
+        for (let j = j0; j < j1; j++) s0 += dense[j]! * values[o0 + j]!;
+        out[d0]! += s0;
       }
     }
-    return { value: six / 6, dense, at: [], slope: [] };
+    for (let i = 0; i < count; i++) out[active[i]!]! *= step;
+    return out;
   }
 
   /** How a reading changes with each shape direction, in tolerances. */
   private response(reading: Reading, sigma: number, spread: Float64Array): Float64Array {
     const { k, basis, n } = this.model;
+    if (reading.dense) {
+      const grad = this.volumeGradient(reading.dense, spread);
+      const invSigma = 1 / sigma;
+      for (let d = 0; d < k; d++) grad[d] = grad[d]! * spread[d]! * invSigma;
+      return grad;
+    }
     const out = new Float64Array(k);
+    const { values, step } = basis;
+    const stride = 3 * n;
     for (let d = 0; d < k; d++) {
-      const w = (basis.step * spread[d]!) / sigma;
+      const w = (step * spread[d]!) / sigma;
       if (w === 0) continue;
-      const o = d * 3 * n;
+      const o = d * stride;
       let sum = 0;
-      if (reading.dense) {
-        const { dense } = reading;
-        const { values } = basis;
-        // Four sums side by side, so that no addition waits for the one before it.
-        let [b, c, e] = [0, 0, 0];
-        const whole = dense.length & ~3;
-        for (let j = 0; j < whole; j += 4) {
-          sum += dense[j]! * values[o + j]!;
-          b += dense[j + 1]! * values[o + j + 1]!;
-          c += dense[j + 2]! * values[o + j + 2]!;
-          e += dense[j + 3]! * values[o + j + 3]!;
-        }
-        for (let j = whole; j < dense.length; j++) sum += dense[j]! * values[o + j]!;
-        sum += b + c + e;
-      } else {
-        for (let j = 0; j < reading.slope.length; j++) {
-          sum += reading.slope[j]! * basis.values[o + reading.at[Math.floor(j / 3)]! + (j % 3)]!;
-        }
+      for (let j = 0; j < reading.slope.length; j++) {
+        sum += reading.slope[j]! * values[o + reading.at[Math.floor(j / 3)]! + (j % 3)]!;
       }
       out[d] = sum * w;
     }
@@ -415,18 +513,84 @@ export class Fitter {
     mean: Float64Array,
     spread: Float64Array,
     passes = 6,
-  ): Work<{ z: Float64Array; P: Float32Array }> {
-    const { k } = this.model;
+    seed?: FitSeed,
+  ): Work<FitResult> {
+    const { k, n, skinCount, template, basis, skinQuads } = this.model;
+    const skinLen = 3 * skinCount;
+    const fullLen = 3 * n;
     const measures = Object.entries(targets) as [Measure, readonly [number, number]][];
     const z = mean.slice();
+    const dz = new Float64Array(k);
+
+    let allFree = true;
+    for (let d = 0; d < k; d++) {
+      if (spread[d]! === 0) {
+        allFree = false;
+        break;
+      }
+    }
+
+    // Maintain `P` incrementally over skin vertices during iterations (eyes only added once on return).
+    const P = new Float32Array(fullLen);
+    let volGrad: Float64Array | undefined;
+    let volGradAllFree = false;
+    let volGradDrift = Infinity;
+    if (seed !== undefined) {
+      P.set(seed.P.subarray(0, skinLen));
+      let same = true;
+      for (let d = 0; d < k; d++) {
+        dz[d] = z[d]! - seed.z[d]!;
+        if (Math.abs(dz[d]!) >= 1e-5) same = false;
+      }
+      if (!same) addDirections(P, basis, dz, 0, skinLen);
+      else if (seed.volGrad !== undefined && (seed.volGradDrift ?? Infinity) < 0.18) {
+        volGrad = seed.volGrad;
+        volGradAllFree = true;
+        volGradDrift = seed.volGradDrift ?? 0;
+      }
+    } else {
+      P.set(template.subarray(0, skinLen));
+      addDirections(P, basis, z, 0, skinLen);
+    }
+
+    const step = new Float64Array(k);
+
     for (let pass = 0; ; pass++) {
-      const P = this.surface(z);
-      if (pass === passes) return { z, P };
+      if (pass === passes) {
+        P.set(template.subarray(skinLen, fullLen), skinLen);
+        addDirections(P, basis, z, skinLen, fullLen);
+        const exportGrad = volGrad !== undefined && volGradAllFree && volGradDrift < 0.18;
+        return {
+          z,
+          P,
+          volGrad: exportGrad ? volGrad : undefined,
+          volGradDrift: exportGrad ? volGradDrift : undefined,
+        };
+      }
       yield;
-      const rows = measures.map(([name]) => this.read(P, name));
+      const reuseVol = volGrad !== undefined && volGradDrift < 0.18;
+      const rows = measures.map(([name]) => {
+        if (name === "volume" && reuseVol) {
+          return { value: volume(P, skinQuads), at: [], slope: [] } satisfies Reading;
+        }
+        return this.read(P, name);
+      });
       const J: Float64Array[] = [];
       for (const [i, reading] of rows.entries()) {
-        J.push(this.response(reading, measures[i]![1][1], spread));
+        const [name, [, sigma]] = measures[i]!;
+        if (name === "volume") {
+          if (!reuseVol) {
+            volGrad = this.volumeGradient(reading.dense!, spread);
+            volGradAllFree = allFree;
+            volGradDrift = 0;
+          }
+          const scaled = new Float64Array(k);
+          const invSigma = 1 / sigma;
+          for (let d = 0; d < k; d++) scaled[d] = volGrad![d]! * spread[d]! * invSigma;
+          J.push(scaled);
+        } else {
+          J.push(this.response(reading, sigma, spread));
+        }
         yield;
       }
       const error = rows.map((reading, i) => {
@@ -444,14 +608,21 @@ export class Fitter {
         ]),
       );
       let largest = 0;
-      const step = new Float64Array(k);
       for (let d = 0; d < k; d++) {
-        const pull = lambda.reduce((sum, l, i) => sum + J[i]![d]! * l, 0);
+        let pull = 0;
+        for (let i = 0; i < lambda.length; i++) pull += J[i]![d]! * lambda[i]!;
         step[d] = mean[d]! + pull * spread[d]! - z[d]!;
-        largest = Math.max(largest, Math.abs(step[d]!));
+        const mag = Math.abs(step[d]!);
+        if (mag > largest) largest = mag;
       }
       const gain = Math.min(1, 1.6 / Math.max(largest, 1e-9));
-      for (let d = 0; d < k; d++) z[d]! += gain * step[d]!;
+      for (let d = 0; d < k; d++) {
+        const delta = gain * step[d]!;
+        dz[d] = delta;
+        z[d]! += delta;
+      }
+      volGradDrift += gain * largest;
+      addDirections(P, basis, dz, 0, skinLen);
       if (largest < 0.004) pass = passes - 1;
     }
   }

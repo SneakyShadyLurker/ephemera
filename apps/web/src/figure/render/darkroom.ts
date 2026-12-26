@@ -98,42 +98,53 @@ export class Darkroom {
       perspectiveDepthToViewZ(at("depth", p).level(0).x, this.near, this.far).negate();
 
     // Diffusion through skin as two Gaussians per colour (d'Eon 2007), one axis at a time.
+    // Reuses the center pixel directly (zero redundant fetch) and trims the ±8.5 mm endpoints (weight < 0.0008).
     const reach = 0.0085;
-    const taps = Array.from({ length: 19 }, (_, i) => Math.sign(i - 9) * ((i - 9) / 9) ** 2);
+    const allTaps = Array.from({ length: 19 }, (_, i) => Math.sign(i - 9) * ((i - 9) / 9) ** 2);
     const widths = [
       [0.0009, 0.0028],
       [0.00055, 0.0014],
       [0.0004, 0.0008],
     ] as const;
     const shares = [0.42, 0.62, 0.72] as const;
-    const weights = taps.map((t, i) => {
-      const span = Math.abs((taps[i + 1] ?? t) - (taps[i - 1] ?? t)) * 0.5 + 1e-9;
+    const rawWeights = allTaps.map((t, i) => {
+      const span = Math.abs((allTaps[i + 1] ?? t) - (allTaps[i - 1] ?? t)) * 0.5 + 1e-9;
       return widths.map(([a, b], c) => {
         const bell = (s: number) => Math.exp(-0.5 * ((t * reach) / s) ** 2) / s;
         return span * (shares[c]! * bell(a) + (1 - shares[c]!) * bell(b));
       });
     });
-    const total = [0, 1, 2].map((c) => weights.reduce((sum, w) => sum + w[c]!, 0));
+    const active = allTaps.map((t, i) => ({ t, w: rawWeights[i]! })).slice(1, -1);
+    const total = [0, 1, 2].map((c) => active.reduce((sum, { w }) => sum + w[c]!, 0));
+    const normW = (w: readonly number[]) => vec3(...w.map((v, c) => v / total[c]!));
+    const centerIdx = Math.floor(active.length / 2);
+    const centerW = normW(active[centerIdx]!.w);
+    const sideTaps = active
+      .filter((_, i) => i !== centerIdx)
+      .map(({ t, w }) => ({ t, k: normW(w) }));
+    const invReach = 1 / reach;
     const scatter = (from: Input, axis: N, pigment: N) =>
       Fn(() => {
         const here = at(from).toVar();
-        // Only skin scatters light, and most of the picture is something else.
+        // Only skin scatters light, and skip the 16-tap gather where radius is sub-pixel (e.g. cloth/far views).
         If(here.a.greaterThan(0), () => {
           const z = viewDepth(uv()).toVar();
           const pixels = this.projection.mul(reach).div(z).mul(pigment.a).toVar();
-          const sum = vec3(0).toVar();
-          const seen = vec3(0).toVar();
-          taps.forEach((t, i) => {
-            const k = vec3(...weights[i]!.map((w, c) => w / total[c]!));
-            const p = uv().add(axis.mul(pixels).mul(t).mul(this.texel));
-            const there = at(from, p).level(0).toVar();
-            const step = viewDepth(p).sub(z).div(reach);
-            const keep = exp(step.mul(step).mul(-1.2)).mul(there.a).toVar();
-            sum.addAssign(there.rgb.mul(k).mul(keep));
-            seen.addAssign(k.mul(keep));
+          If(pixels.greaterThan(0.35), () => {
+            const stepUv = axis.mul(pixels).mul(this.texel).toVar();
+            const sum = here.rgb.mul(centerW).mul(here.a).toVar();
+            const seen = centerW.mul(here.a).toVar();
+            for (const { t, k } of sideTaps) {
+              const p = uv().add(stepUv.mul(t)).toVar();
+              const there = at(from, p).level(0).toVar();
+              const step = viewDepth(p).sub(z).mul(invReach);
+              const keep = exp(step.mul(step).mul(-1.2)).mul(there.a).toVar();
+              sum.addAssign(there.rgb.mul(k).mul(keep));
+              seen.addAssign(k.mul(keep));
+            }
+            const wide = smoothstep(0.35, 1.1, pixels);
+            here.assign(vec4(mix(here.rgb, sum.div(seen.max(1e-5)), here.a.mul(wide)), here.a));
           });
-          const wide = smoothstep(0.35, 1.1, pixels);
-          here.assign(vec4(mix(here.rgb, sum.div(seen.max(1e-5)), here.a.mul(wide)), here.a));
         });
         return here;
       })();

@@ -1,7 +1,7 @@
 import { Anatomy, breasts, type Mound } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
 import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
-import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
+import { type BodyModel, clamp, edgesOf, long, mix, smooth } from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
 import { Poser } from "../body/pose.ts";
 import type { Work } from "../body/work.ts";
@@ -77,9 +77,10 @@ export class Engine {
 
   constructor(model: BodyModel) {
     this.model = model;
-    const { cage, skinCount } = model;
-    this.anatomy = new Anatomy(model);
-    this.fitter = new Fitter(model);
+    const { cage, skinCount, skinQuads } = model;
+    const sharedEdges = edgesOf(skinQuads, skinCount);
+    this.anatomy = new Anatomy(model, sharedEdges);
+    this.fitter = new Fitter(model, sharedEdges);
     this.poser = new Poser(model);
     this.faces = new Faces(model);
     this.tissue = new Tissue(cage.nodes.length, cage.tris, cage.border);
@@ -132,7 +133,7 @@ export class Engine {
           const delta = clamp(sd, -2, 2) * scale * 0.72;
           refinedTargets[measure] = [baseline + delta, scale * 0.28];
         }
-        body = yield* fitter.fit(refinedTargets, body.z, free, 4);
+        body = yield* fitter.fit(refinedTargets, body.z, free, 4, body);
       }
     }
     // The same skeleton carrying only its lean tissue and essential fat.
@@ -143,6 +144,7 @@ export class Engine {
       leanMean,
       free.map((value, i) => (i < bones ? 0 : value)),
       5,
+      { z: body.z, P: body.P },
     );
     const joints = poser.joints(body.z);
     const pose = poser.standing(body.P, joints);
@@ -168,30 +170,42 @@ export class Engine {
   private wall(skin: Float32Array, core: Float32Array, c: Composition): Float32Array {
     const { anatomy } = this;
     const { skinCount: n } = this.model;
-    const N = anatomy.normals(skin);
-    const across = (v: number) => {
-      const i = 3 * v;
-      const d = [skin[i]! - core[i]!, skin[i + 1]! - core[i + 1]!, skin[i + 2]! - core[i + 2]!];
-      const out = d[0]! * N[i]! + d[1]! * N[i + 1]! + d[2]! * N[i + 2]!;
-      return { out, aside: d.map((value, k) => value - out * N[i + k]!) };
-    };
+    const { normals: N, areas: area } = anatomy.areaAndNormals(skin);
+    const { soft, trunk, belly: bellyMask } = anatomy;
     // Tissue over the muscle, never thinner than skin itself.
-    const depth = Float32Array.from({ length: n }, (_, v) =>
-      Math.max(across(v).out, 0.003 + anatomy.soft[v]! * (0.0025 + 0.0025 * anatomy.trunk[v]!)),
-    );
+    const depth = new Float32Array(n);
+    const aside = new Float32Array(3 * n);
+    for (let v = 0; v < n; v++) {
+      const i = 3 * v;
+      const dx = skin[i]! - core[i]!;
+      const dy = skin[i + 1]! - core[i + 1]!;
+      const dz = skin[i + 2]! - core[i + 2]!;
+      const nx = N[i]!;
+      const ny = N[i + 1]!;
+      const nz = N[i + 2]!;
+      const out = dx * nx + dy * ny + dz * nz;
+      aside[i] = dx - out * nx;
+      aside[i + 1] = dy - out * ny;
+      aside[i + 2] = dz - out * nz;
+      const minD = 0.003 + soft[v]! * (0.0025 + 0.0025 * trunk[v]!);
+      depth[v] = Math.max(out, minD);
+    }
     anatomy.blur(depth, 1, 4, this.all);
-    const area = anatomy.areas(skin);
     let belly = 0;
-    for (let v = 0; v < n; v++) belly += anatomy.belly[v]! * depth[v]! * area[v]!;
+    for (let v = 0; v < n; v++) belly += bellyMask[v]! * depth[v]! * area[v]!;
     const behind = clamp(c.visceralKg / 920 / Math.max(belly, 1e-6), 0, 0.8);
     const wall = skin.slice();
     for (let v = 0; v < n; v++) {
       const i = 3 * v;
-      const d = Math.max(0.004, depth[v]! * (1 - behind * anatomy.belly[v]!));
-      const { aside } = across(v);
-      const length = Math.max(1e-6, Math.hypot(...aside));
+      const d = Math.max(0.004, depth[v]! * (1 - behind * bellyMask[v]!));
+      const ax = aside[i]!;
+      const ay = aside[i + 1]!;
+      const az = aside[i + 2]!;
+      const length = Math.max(1e-6, long(ax, ay, az));
       const share = Math.min(1, (0.35 * d) / length) * smooth(0.012, 0.045, d);
-      for (let k = 0; k < 3; k++) wall[i + k] = skin[i + k]! - d * N[i + k]! - share * aside[k]!;
+      wall[i] = skin[i]! - d * N[i]! - share * ax;
+      wall[i + 1] = skin[i + 1]! - d * N[i + 1]! - share * ay;
+      wall[i + 2] = skin[i + 2]! - d * N[i + 2]! - share * az;
     }
     return wall;
   }
@@ -199,12 +213,23 @@ export class Engine {
   /** The cage's nodes on three surfaces, layer by layer. */
   private nodes(wall: Float32Array, middle: Float32Array, skin: Float32Array): Float64Array {
     const { nodes } = this.model.cage;
-    const out = new Float64Array(9 * nodes.length);
-    [wall, middle, skin].forEach((surface, layer) => {
-      nodes.forEach((v, i) => {
-        for (let k = 0; k < 3; k++) out[3 * (layer * nodes.length + i) + k] = surface[3 * v + k]!;
-      });
-    });
+    const count = nodes.length;
+    const out = new Float64Array(9 * count);
+    const off1 = 3 * count;
+    const off2 = 6 * count;
+    for (let i = 0; i < count; i++) {
+      const v3 = 3 * nodes[i]!;
+      const i3 = 3 * i;
+      out[i3] = wall[v3]!;
+      out[i3 + 1] = wall[v3 + 1]!;
+      out[i3 + 2] = wall[v3 + 2]!;
+      out[off1 + i3] = middle[v3]!;
+      out[off1 + i3 + 1] = middle[v3 + 1]!;
+      out[off1 + i3 + 2] = middle[v3 + 2]!;
+      out[off2 + i3] = skin[v3]!;
+      out[off2 + i3 + 1] = skin[v3 + 1]!;
+      out[off2 + i3 + 2] = skin[v3 + 2]!;
+    }
     return out;
   }
 
@@ -215,22 +240,28 @@ export class Engine {
    */
   private *unload({ skin, wall }: Standing, young: number): Work<Float64Array> {
     const { tissue } = this;
-    const middle = skin.map((value, i) => 0.5 * (value + wall[i]!));
+    const middle = new Float32Array(skin.length);
+    for (let i = 0; i < skin.length; i++) middle[i] = 0.5 * (skin[i]! + wall[i]!);
     const target = this.nodes(wall, middle, skin);
     const offset = new Float64Array(target.length);
+    const X = new Float64Array(target.length);
     const surface = 3 * LAYERS * this.model.cage.nodes.length;
     tissue.field = null;
     tissue.overhang.fill(0);
     for (let pass = 0; pass < 3; pass++) {
-      const X = target.map((value, i) => value + offset[i]!);
+      for (let i = 0; i < target.length; i++) X[i] = target[i]! + offset[i]!;
       tissue.setRest(X, { young: () => young });
       tissue.setFibres(X, surface, () => 1);
       yield;
       tissue.x.set(target);
       this.hold(X);
       yield* tissue.settle(4e-3);
-      for (let i = 0; i < offset.length; i++) {
-        if (tissue.free[Math.floor(i / 3)] !== 0) offset[i]! += target[i]! - tissue.x[i]!;
+      for (let node = 0; node < tissue.n; node++) {
+        if (tissue.free[node] === 0) continue;
+        const i = 3 * node;
+        offset[i]! += target[i]! - tissue.x[i]!;
+        offset[i + 1]! += target[i + 1]! - tissue.x[i + 1]!;
+        offset[i + 2]! += target[i + 2]! - tissue.x[i + 2]!;
       }
     }
     return offset;
@@ -239,7 +270,13 @@ export class Engine {
   /** Puts the nodes that never move where the shape has them. */
   private hold(X: Float64Array): void {
     const { free, x } = this.tissue;
-    for (let i = 0; i < X.length; i++) if (free[Math.floor(i / 3)] === 0) x[i] = X[i]!;
+    for (let node = 0; node < this.tissue.n; node++) {
+      if (free[node] !== 0) continue;
+      const i = 3 * node;
+      x[i] = X[i]!;
+      x[i + 1] = X[i + 1]!;
+      x[i + 2] = X[i + 2]!;
+    }
   }
 
   *build(person: Person): Work<Shape> {
@@ -400,17 +437,29 @@ export class Engine {
       // Past the shoulder's height, what lies further out than the trunk is an arm.
       if (Math.abs(x) < 0.21 && clothed(x, T[3 * v + 1]!, T[3 * v + 2]!, topped)) list.push(v);
     }
-    const lift = new Float32Array(list.length);
+    const len = list.length;
+    const verts = Uint32Array.from(list);
+    const lift = new Float32Array(len);
+    const avg = new Float32Array(3);
     for (let pull = 0; pull < PULLS; pull++) {
-      list.forEach((v, i) => {
-        let out = 0;
-        for (let k = 0; k < 3; k++)
-          out += (anatomy.mean(P, 3, v, k) - P[3 * v + k]!) * N[3 * v + k]!;
-        lift[i] = Math.max(0, 0.7 * out);
-      });
-      list.forEach((v, i) => {
-        for (let k = 0; k < 3; k++) P[3 * v + k]! += lift[i]! * N[3 * v + k]!;
-      });
+      for (let i = 0; i < len; i++) {
+        const v = verts[i]!;
+        const v3 = 3 * v;
+        anatomy.mean3(P, v, avg, 0);
+        const out =
+          (avg[0]! - P[v3]!) * N[v3]! +
+          (avg[1]! - P[v3 + 1]!) * N[v3 + 1]! +
+          (avg[2]! - P[v3 + 2]!) * N[v3 + 2]!;
+        lift[i] = out > 0 ? 0.7 * out : 0;
+      }
+      for (let i = 0; i < len; i++) {
+        const l = lift[i]!;
+        if (l === 0) continue;
+        const v3 = 3 * verts[i]!;
+        P[v3]! += l * N[v3]!;
+        P[v3 + 1]! += l * N[v3 + 1]!;
+        P[v3 + 2]! += l * N[v3 + 2]!;
+      }
     }
   }
 
@@ -419,37 +468,47 @@ export class Engine {
     const { anatomy } = this;
     const { skinQuads: Q } = this.model;
     const cell = 0.005;
+    const invCell = 1 / cell;
     const w = 97;
     const h = 100;
     const x0 = -0.24;
     const y0 = P[3 * this.fitter.front(0.95) + 1]! - 0.06;
     const z = new Float32Array(w * h).fill(-1);
+    const trunk = anatomy.trunk;
     for (let q = 0; q < Q.length; q += 4) {
-      if (anatomy.trunk[Q[q]!] === 0) continue;
+      const qa = Q[q]!;
+      if (trunk[qa] === 0) continue;
+      const A = 3 * qa;
+      const ax = (P[A]! - x0) * invCell;
+      const ay = (P[A + 1]! - y0) * invCell;
+      const az = P[A + 2]!;
       for (let s = 0; s < 2; s++) {
-        const [A, B, C] = [Q[q]!, Q[q + 1 + s]!, Q[q + 2 + s]!].map((v) => 3 * v) as [
-          number,
-          number,
-          number,
-        ];
-        const [ax, bx, cx] = [A, B, C].map((v) => (P[v]! - x0) / cell) as [number, number, number];
-        const [ay, by, cy] = [A, B, C].map((v) => (P[v + 1]! - y0) / cell) as [
-          number,
-          number,
-          number,
-        ];
+        const B = 3 * Q[q + 1 + s]!;
+        const C = 3 * Q[q + 2 + s]!;
+        const bx = (P[B]! - x0) * invCell;
+        const by = (P[B + 1]! - y0) * invCell;
+        const cx = (P[C]! - x0) * invCell;
+        const cy = (P[C + 1]! - y0) * invCell;
         const d = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
         if (d <= 1e-6) continue; // faces away from the front
+        const invD = 1 / d;
+        const bz = P[B + 2]! - az;
+        const cz = P[C + 2]! - az;
         const top = Math.min(h - 1, Math.floor(Math.max(ay, by, cy)));
         const right = Math.min(w - 1, Math.floor(Math.max(ax, bx, cx)));
-        for (let v = Math.max(0, Math.ceil(Math.min(ay, by, cy))); v <= top; v++) {
-          for (let u = Math.max(0, Math.ceil(Math.min(ax, bx, cx))); u <= right; u++) {
-            const b = ((u - ax) * (cy - ay) - (cx - ax) * (v - ay)) / d;
-            const c = ((bx - ax) * (v - ay) - (u - ax) * (by - ay)) / d;
+        const bot = Math.max(0, Math.ceil(Math.min(ay, by, cy)));
+        const left = Math.max(0, Math.ceil(Math.min(ax, bx, cx)));
+        for (let v = bot; v <= top; v++) {
+          const rowOff = v * w;
+          const vay = v - ay;
+          for (let u = left; u <= right; u++) {
+            const uax = u - ax;
+            const b = (uax * (cy - ay) - (cx - ax) * vay) * invD;
+            const c = ((bx - ax) * vay - uax * (by - ay)) * invD;
             if (b < -1e-6 || c < -1e-6 || b + c > 1 + 1e-6) continue;
-            const at =
-              P[A + 2]! + b * (P[B + 2]! - P[A + 2]!) + c * (P[C + 2]! - P[A + 2]!) - 0.0015;
-            z[v * w + u] = Math.max(z[v * w + u]!, at);
+            const at = az + b * bz + c * cz - 0.0015;
+            const idx = rowOff + u;
+            if (at > z[idx]!) z[idx] = at;
           }
         }
       }

@@ -11,7 +11,7 @@ import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
 type Vec = readonly [number, number, number];
 
 const unit2 = (x: number, z: number): readonly [number, number] => {
-  const l = Math.hypot(x, z) || 1;
+  const l = Math.sqrt(x * x + z * z) || 1;
   return [x / l, z / l];
 };
 
@@ -27,7 +27,7 @@ interface FootFrame {
   dorsumAt: (u: number) => number;
 }
 
-/** Measures one posed foot's exact metatarsal frame, width, reach and dorsal arch. */
+/** Measures one posed foot's exact metatarsal frame, width, reach and dorsal arch in a single pass. */
 function measureFoot(model: BodyModel, skin: Float32Array, side: 1 | -1): FootFrame {
   const { template: T, skinCount } = model;
   let heelX = 0;
@@ -39,15 +39,18 @@ function measureFoot(model: BodyModel, skin: Float32Array, side: 1 | -1): FootFr
   let floorY = Infinity;
   const ballVerts: number[] = [];
   const tipVerts: number[] = [];
+  const dorsumVerts: number[] = [];
 
   for (let v = 0; v < skinCount; v++) {
-    const tx = T[3 * v]!;
-    const ty = T[3 * v + 1]!;
-    const tz = T[3 * v + 2]!;
-    if (tx * side <= 0.1 || ty > 0.085) continue;
-    const px = skin[4 * v]!;
-    const py = skin[4 * v + 1]!;
-    const pz = skin[4 * v + 2]!;
+    const t3 = 3 * v;
+    const ax = T[t3]! * side;
+    const ty = T[t3 + 1]!;
+    if (ax <= 0.1 || ty > 0.085) continue;
+    const tz = T[t3 + 2]!;
+    const s4 = 4 * v;
+    const px = skin[s4]!;
+    const py = skin[s4 + 1]!;
+    const pz = skin[s4 + 2]!;
     if (py < floorY) floorY = py;
     if (tz < -0.075 && ty < 0.055) {
       heelX += px;
@@ -61,6 +64,11 @@ function measureFoot(model: BodyModel, skin: Float32Array, side: 1 | -1): FootFr
       ballVerts.push(v);
     }
     if (tz > 0.135 && ty < 0.045) tipVerts.push(v);
+    if (ty <= 0.065) {
+      const uT = clamp((ax - 0.148) / 0.092, 0, 1);
+      const zWebT = 0.094 + (0.074 - 0.094) * uT;
+      if (Math.abs(tz - (zWebT - 0.008)) <= 0.012) dorsumVerts.push(v);
+    }
   }
   const hx = heelN > 0 ? heelX / heelN : side * 0.17;
   const hz = heelN > 0 ? heelZ / heelN : -0.085;
@@ -75,9 +83,10 @@ function measureFoot(model: BodyModel, skin: Float32Array, side: 1 | -1): FootFr
 
   let latMin = Infinity;
   let latMax = -Infinity;
-  for (const v of ballVerts) {
-    const dx = skin[4 * v]! - origin[0];
-    const dz = skin[4 * v + 2]! - origin[2];
+  for (let i = 0; i < ballVerts.length; i++) {
+    const s4 = 4 * ballVerts[i]!;
+    const dx = skin[s4]! - origin[0];
+    const dz = skin[s4 + 2]! - origin[2];
     const lat = dx * eLat[0] + dz * eLat[2];
     if (lat < latMin) latMin = lat;
     if (lat > latMax) latMax = lat;
@@ -89,9 +98,10 @@ function measureFoot(model: BodyModel, skin: Float32Array, side: 1 | -1): FootFr
   const width = latMax - latMin;
 
   let toeReach = 0.065;
-  for (const v of tipVerts) {
-    const dx = skin[4 * v]! - origin[0];
-    const dz = skin[4 * v + 2]! - origin[2];
+  for (let i = 0; i < tipVerts.length; i++) {
+    const s4 = 4 * tipVerts[i]!;
+    const dx = skin[s4]! - origin[0];
+    const dz = skin[s4 + 2]! - origin[2];
     const fwd = dx * eFwd[0] + dz * eFwd[2];
     if (fwd > toeReach) toeReach = fwd;
   }
@@ -100,18 +110,13 @@ function measureFoot(model: BodyModel, skin: Float32Array, side: 1 | -1): FootFr
   // (matching the sloped dorsum in surface.ts so toe roots emerge tangentially with zero cuff).
   const bins = 6;
   const maxY = new Float32Array(bins);
-  for (let v = 0; v < skinCount; v++) {
-    const ax = T[3 * v]! * side;
-    const ty = T[3 * v + 1]!;
-    const tz = T[3 * v + 2]!;
-    if (ax <= 0.1 || ty > 0.065) continue;
-    const uT = clamp((ax - 0.148) / 0.092, 0, 1);
-    const zWebT = 0.094 + (0.074 - 0.094) * uT;
-    if (Math.abs(tz - (zWebT - 0.008)) > 0.012) continue;
-    const dx = skin[4 * v]! - origin[0];
-    const dy = skin[4 * v + 1]! - safeFloor;
-    const dz = skin[4 * v + 2]! - origin[2];
-    const u = clamp((dx * eLat[0] + dz * eLat[2] - latMin) / width, 0, 0.999);
+  const invWidth = 1 / width;
+  for (let i = 0; i < dorsumVerts.length; i++) {
+    const s4 = 4 * dorsumVerts[i]!;
+    const dx = skin[s4]! - origin[0];
+    const dy = skin[s4 + 1]! - safeFloor;
+    const dz = skin[s4 + 2]! - origin[2];
+    const u = clamp((dx * eLat[0] + dz * eLat[2] - latMin) * invWidth, 0, 0.999);
     const b = Math.floor(u * bins);
     if (dy > maxY[b]!) maxY[b] = dy;
   }
@@ -217,11 +222,30 @@ const TOES: readonly ToeSpec[] = [
   },
 ];
 
+const TOE_RINGS = 28;
+const TOE_SEGS = 28;
+const WEB_U = 8;
+const WEB_V = 12;
+const TOE_COS = Float64Array.from({ length: TOE_SEGS }, (_, k) =>
+  Math.cos((2 * Math.PI * k) / TOE_SEGS),
+);
+const TOE_SIN = Float64Array.from({ length: TOE_SEGS }, (_, k) =>
+  Math.sin((2 * Math.PI * k) / TOE_SEGS),
+);
+const TOE_S = Float64Array.from({ length: TOE_RINGS }, (_, r) => {
+  const tLin = r / (TOE_RINGS - 1);
+  return tLin < 0.7 ? tLin : 0.7 + 0.3 * Math.sin(((tLin - 0.7) / 0.3) * (Math.PI / 2));
+});
+
 interface Builder {
-  pos: number[];
-  rest: number[];
-  anat: number[];
-  idx: number[];
+  pos: Float32Array;
+  rest: Float32Array;
+  anat: Float32Array;
+  idx: Uint32Array;
+  shadowIdx: Uint32Array;
+  vCount: number;
+  iCount: number;
+  sCount: number;
 }
 
 function addPoint(
@@ -230,32 +254,68 @@ function addPoint(
   lat: number,
   y: number,
   fwd: number,
-  anat: readonly [number, number, number, number],
+  a0: number,
+  a1: number,
+  a2: number,
+  a3: number,
 ): number {
-  const index = b.pos.length / 3;
-  const px = frame.origin[0] + lat * frame.eLat[0] + fwd * frame.eFwd[0];
-  const py = frame.floorY + y;
-  const pz = frame.origin[2] + lat * frame.eLat[2] + fwd * frame.eFwd[2];
-  b.pos.push(px, py, pz);
+  const index = b.vCount++;
+  const p3 = 3 * index;
+  const p4 = 4 * index;
+  b.pos[p3] = frame.origin[0] + lat * frame.eLat[0] + fwd * frame.eFwd[0];
+  b.pos[p3 + 1] = frame.floorY + y;
+  b.pos[p3 + 2] = frame.origin[2] + lat * frame.eLat[2] + fwd * frame.eFwd[2];
   // Canonical template mapping so triplanar skin detail & mottling continue seamlessly from the midfoot.
   const u = (lat - frame.latMin) / frame.width;
-  const tx = frame.side * (0.148 + u * 0.092);
-  const ty = Math.max(0.001, y);
-  const tz = 0.078 + (fwd / Math.max(frame.toeReach, 0.04)) * 0.072;
-  b.rest.push(tx, ty, tz, 0);
-  b.anat.push(anat[0], anat[1], anat[2], anat[3]);
+  b.rest[p4] = frame.side * (0.148 + u * 0.092);
+  b.rest[p4 + 1] = Math.max(0.001, y);
+  b.rest[p4 + 2] = 0.078 + (fwd / Math.max(frame.toeReach, 0.04)) * 0.072;
+  b.rest[p4 + 3] = 0;
+  b.anat[p4] = a0;
+  b.anat[p4 + 1] = a1;
+  b.anat[p4 + 2] = a2;
+  b.anat[p4 + 3] = a3;
   return index;
 }
 
-function pushQuad(b: Builder, side: 1 | -1, a: number, c: number, d: number, e: number): void {
-  if (side > 0) b.idx.push(a, c, d, a, d, e);
-  else b.idx.push(a, d, c, a, e, d);
+function pushTri(arr: Uint32Array, at: number, a: number, c: number, d: number): number {
+  arr[at] = a;
+  arr[at + 1] = c;
+  arr[at + 2] = d;
+  return at + 3;
+}
+
+function pushQuad(
+  arr: Uint32Array,
+  at: number,
+  side: 1 | -1,
+  a: number,
+  c: number,
+  d: number,
+  e: number,
+): number {
+  if (side > 0) {
+    arr[at] = a;
+    arr[at + 1] = c;
+    arr[at + 2] = d;
+    arr[at + 3] = a;
+    arr[at + 4] = d;
+    arr[at + 5] = e;
+  } else {
+    arr[at] = a;
+    arr[at + 1] = d;
+    arr[at + 2] = c;
+    arr[at + 3] = a;
+    arr[at + 4] = e;
+    arr[at + 5] = d;
+  }
+  return at + 6;
 }
 
 /** Builds one sculpted toe embedded cleanly inside the posed metatarsal ball. */
 function buildToe(b: Builder, frame: FootFrame, toe: ToeSpec, toeIdx: number): void {
-  const rings = 28;
-  const segs = 28;
+  const rings = TOE_RINGS;
+  const segs = TOE_SEGS;
   const baseLat = frame.latMin + toe.u * frame.width;
   // Extend the dorsal metatarsal transition smoothly back under the instep so there is no step.
   const startFwd = toe.web * frame.toeReach - 0.022;
@@ -269,12 +329,13 @@ function buildToe(b: Builder, frame: FootFrame, toe: ToeSpec, toeIdx: number): v
   const toeH = clamp(webDorsum * (toeIdx === 0 ? 0.86 : 0.74), 0.011, 0.0215);
   const cr = Math.cos(toe.roll);
   const sr = Math.sin(toe.roll);
+  const nailMid = 0.5 * (toe.nailStart + toe.nailEnd);
+  const nailInvHalf = 1 / (0.5 * (toe.nailEnd - toe.nailStart));
+  const invNailCos = 1 / toe.nailCosHalf;
 
-  const grid: number[][] = [];
+  const base = b.vCount;
   for (let r = 0; r < rings; r++) {
-    // Cluster extra rings near the distal nail bed and rounded tip.
-    const tLin = r / (rings - 1);
-    const s = tLin < 0.7 ? tLin : 0.7 + 0.3 * Math.sin(((tLin - 0.7) / 0.3) * (Math.PI / 2));
+    const s = TOE_S[r]!;
     const fwd = mix(startFwd, endFwd, s);
     // Natural medialward drift along the toe.
     const latCenter = baseLat + toe.curve * smooth(0.22, 0.96, s);
@@ -303,38 +364,33 @@ function buildToe(b: Builder, frame: FootFrame, toe: ToeSpec, toeIdx: number): v
     const halfH = Math.max(0.0015, 0.5 * (rawTop - rawBot)) * tipCap;
     // Tip apex sits slightly closer to the floor than mid-shaft (anatomical plantar pad bias).
     const tipCenterY = mix(midY, 0.0004 + toeH * 0.42, smooth(0.75, 1.0, s));
+    const padFlatBase = smooth(0.52, 0.75, s);
+    const trimFade = 1 - smooth(0.0, 0.36, s);
+    const nailV = (s - nailMid) * nailInvHalf;
+    const nailVSign = Math.sign(nailV);
+    const isTopS =
+      smooth(toe.nailStart - 0.1, toe.nailStart - 0.02, s) *
+      smooth(toe.nailEnd + 0.06, toe.nailEnd + 0.01, s);
+    const interdigitalS = 1 - smooth(0.08, 0.65, s);
 
-    const ring: number[] = [];
     for (let k = 0; k < segs; k++) {
-      const phi = (2 * Math.PI * k) / segs;
-      const c = Math.cos(phi);
-      const e = Math.sin(phi);
+      const c = TOE_COS[k]!;
+      const e = TOE_SIN[k]!;
       // Superellipse cross-section: gently flattened plantar weight-bearing pad on the bottom half.
-      const padFlat = e < 0 ? smooth(0.52, 0.75, s) : 0;
+      const padFlat = e < 0 ? padFlatBase : 0;
       const pwr = mix(2.05, 2.75, padFlat);
       const scaleSuper = (Math.abs(c) ** pwr + Math.abs(e) ** pwr) ** (-1 / pwr);
       // Keep the outer foot borders (medial edge of big toe, lateral edge of pinky) flush with the foot edge.
-      const edgeTrim =
-        (toeIdx === 0 && c < 0) || (toeIdx === 4 && c > 0)
-          ? 1 - 0.14 * (1 - smooth(0.0, 0.36, s))
-          : 1;
+      const edgeTrim = (toeIdx === 0 && c < 0) || (toeIdx === 4 && c > 0) ? 1 - 0.14 * trimFade : 1;
       const lx = c * scaleSuper * rx * edgeTrim;
       let ly = e * scaleSuper * halfH;
 
       // Continuous signed dorsal nail coordinates across the entire toe surface (zero sentinel jumps),
       // paired with a smooth dorsal mask so triangle interpolation never creates spurious patches.
-      const nailU = c / toe.nailCosHalf;
-      const nailV =
-        (s - 0.5 * (toe.nailStart + toe.nailEnd)) / (0.5 * (toe.nailEnd - toe.nailStart));
-      const isTop =
-        smooth(0.24, 0.48, e) *
-        smooth(toe.nailStart - 0.1, toe.nailStart - 0.02, s) *
-        smooth(toe.nailEnd + 0.06, toe.nailEnd + 0.01, s);
+      const nailU = c * invNailCos;
+      const isTop = smooth(0.24, 0.48, e) * isTopS;
       if (isTop > 0.01) {
-        const edge = Math.max(
-          Math.abs(nailU),
-          Math.abs(nailV + nailU * nailU * Math.sign(nailV) * 0.24),
-        );
+        const edge = Math.max(Math.abs(nailU), Math.abs(nailV + nailU * nailU * nailVSign * 0.24));
         const plateLift = (1 - smooth(0.95, 1.04, edge)) * 0.00042 * isTop;
         const cuticleDip = Math.exp(-(((edge - 1.07) / 0.09) ** 2)) * 0.00028 * isTop;
         ly += plateLift - cuticleDip;
@@ -348,54 +404,90 @@ function buildToe(b: Builder, frame: FootFrame, toe: ToeSpec, toeIdx: number): v
       // Ambient occlusion: shadowed in interdigital clefts, under the plantar arch, and at the root seam.
       const interdigital =
         (1 - Math.abs(e)) *
-        (1 - smooth(0.08, 0.65, s)) *
+        interdigitalS *
         ((toeIdx === 0 && c < 0) || (toeIdx === 4 && c > 0) ? 0.15 : 0.78);
       const under = e < -0.25 ? (-e - 0.25) * 0.72 : 0;
       const openness = clamp(1 - Math.max(interdigital, under * 0.85), 0.18, 1);
 
-      ring.push(addPoint(b, frame, latCenter + rxRot, y, fwd, [nailU, nailV, isTop, openness]));
+      addPoint(b, frame, latCenter + rxRot, y, fwd, nailU, nailV, isTop, openness);
     }
-    grid.push(ring);
   }
 
   // Close the embedded back cap (s = 0) and distal tip cap (s = 1) watertight with continuous nailV.
-  const backNailV =
-    (0 - 0.5 * (toe.nailStart + toe.nailEnd)) / (0.5 * (toe.nailEnd - toe.nailStart));
-  const tipNailV =
-    (1 - 0.5 * (toe.nailStart + toe.nailEnd)) / (0.5 * (toe.nailEnd - toe.nailStart));
-  const backCap = addPoint(b, frame, baseLat, dorsumH * 0.42, startFwd - 0.002, [
+  const backNailV = (0 - nailMid) * nailInvHalf;
+  const tipNailV = (1 - nailMid) * nailInvHalf;
+  const backCap = addPoint(
+    b,
+    frame,
+    baseLat,
+    dorsumH * 0.42,
+    startFwd - 0.002,
     0,
     backNailV,
     0,
     0.3,
-  ]);
+  );
   const tipCap = addPoint(
     b,
     frame,
     baseLat + toe.curve,
     0.0004 + toeH * 0.42,
     endFwd + length * 0.012,
-    [0, tipNailV, 0, 0.92],
+    0,
+    tipNailV,
+    0,
+    0.92,
   );
 
+  const firstRow = base;
+  const lastRow = base + (rings - 1) * segs;
   for (let k = 0; k < segs; k++) {
     const kn = (k + 1) % segs;
-    const first = grid[0]!;
-    const last = grid[rings - 1]!;
     if (frame.side > 0) {
-      b.idx.push(backCap, first[kn]!, first[k]!);
-      b.idx.push(tipCap, last[k]!, last[kn]!);
+      b.iCount = pushTri(b.idx, b.iCount, backCap, firstRow + kn, firstRow + k);
+      b.iCount = pushTri(b.idx, b.iCount, tipCap, lastRow + k, lastRow + kn);
     } else {
-      b.idx.push(backCap, first[k]!, first[kn]!);
-      b.idx.push(tipCap, last[kn]!, last[k]!);
+      b.iCount = pushTri(b.idx, b.iCount, backCap, firstRow + k, firstRow + kn);
+      b.iCount = pushTri(b.idx, b.iCount, tipCap, lastRow + kn, lastRow + k);
     }
   }
   for (let r = 0; r < rings - 1; r++) {
-    const a = grid[r]!;
-    const c = grid[r + 1]!;
+    const rowA = base + r * segs;
+    const rowC = base + (r + 1) * segs;
     for (let k = 0; k < segs; k++) {
       const kn = (k + 1) % segs;
-      pushQuad(b, frame.side, a[k]!, a[kn]!, c[kn]!, c[k]!);
+      b.iCount = pushQuad(b.idx, b.iCount, frame.side, rowA + k, rowA + kn, rowC + kn, rowC + k);
+    }
+  }
+
+  // Coarse stride-2 shadow mesh on the same vertex buffer (4x fewer shadow triangles).
+  for (let k = 0; k < segs; k += 2) {
+    const kn = (k + 2) % segs;
+    if (frame.side > 0) {
+      b.sCount = pushTri(b.shadowIdx, b.sCount, backCap, firstRow + kn, firstRow + k);
+      b.sCount = pushTri(b.shadowIdx, b.sCount, tipCap, lastRow + k, lastRow + kn);
+    } else {
+      b.sCount = pushTri(b.shadowIdx, b.sCount, backCap, firstRow + k, firstRow + kn);
+      b.sCount = pushTri(b.shadowIdx, b.sCount, tipCap, lastRow + kn, lastRow + k);
+    }
+  }
+  const sRings: number[] = [];
+  for (let r = 0; r < rings - 1; r += 2) sRings.push(r);
+  if (sRings[sRings.length - 1] !== rings - 1) sRings.push(rings - 1);
+  for (let ri = 0; ri < sRings.length - 1; ri++) {
+    const rowA = base + sRings[ri]! * segs;
+    const rowC = base + sRings[ri + 1]! * segs;
+    for (let k = 0; k < segs; k += 2) {
+      const kn = (k + 2) % segs;
+      b.sCount = pushQuad(
+        b.shadowIdx,
+        b.sCount,
+        frame.side,
+        rowA + k,
+        rowA + kn,
+        rowC + kn,
+        rowC + k,
+      );
     }
   }
 }
@@ -407,73 +499,115 @@ function buildWeb(b: Builder, frame: FootFrame, left: ToeSpec, right: ToeSpec): 
   const webFwd = 0.5 * (left.web + right.web) * frame.toeReach;
   const startFwd = webFwd - 0.022;
   const endFwd = webFwd + 0.008;
-  const stepsU = 8;
-  const stepsV = 12;
-  const grid: number[][] = [];
+  const stepsU = WEB_U;
+  const stepsV = WEB_V;
+  const rowStride = stepsU + 1;
+  const base = b.vCount;
 
   for (let iv = 0; iv <= stepsV; iv++) {
     // Wrap from dorsal metatarsal skin -> smoothly over the front web margin -> under to the plantar sole.
     const t = iv / stepsV;
     const angle = t * Math.PI; // 0 = dorsal back, PI/2 = front web crease, PI = plantar back
-    const fwd = mix(startFwd, endFwd, Math.sin(angle));
-    const ring: number[] = [];
+    const sinA = Math.sin(angle);
+    const cosA = Math.cos(angle);
+    const fwd = mix(startFwd, endFwd, sinA);
+    const backTuck = -0.0022 * (1 - sinA) * (angle < Math.PI * 0.5 ? 1 : 0);
+    const yBlend = 0.5 - 0.5 * cosA;
+    const openness = clamp(0.24 + 0.72 * Math.abs(cosA), 0.2, 0.96);
     for (let iu = 0; iu <= stepsU; iu++) {
       const f = iu / stepsU;
+      const sinF = Math.sin(f * Math.PI);
       const u = mix(u0, u1, f);
       const lat = frame.latMin + u * frame.width;
       const dorsum = frame.dorsumAt(u);
       const targetAtWeb = 0.023 - 0.007 * u;
       const webDorsum = dorsum > targetAtWeb ? dorsum + (targetAtWeb - dorsum) * 0.55 : dorsum;
-      const scoop = 1 - 0.22 * Math.sin(f * Math.PI) * Math.sin(angle);
-      const backTuck = -0.0022 * (1 - Math.sin(angle)) * (angle < Math.PI * 0.5 ? 1 : 0);
+      const scoop = 1 - 0.22 * sinF * sinA;
       const topY = Math.max(0.009, webDorsum * 0.92 * scoop + backTuck);
-      const botY = 0.0012;
-      const y = mix(topY, botY, 0.5 - 0.5 * Math.cos(angle));
-      const fwdScoop = fwd - 0.0038 * Math.sin(f * Math.PI) * Math.sin(angle);
-      const openness = clamp(0.24 + 0.72 * Math.abs(Math.cos(angle)), 0.2, 0.96);
-      ring.push(addPoint(b, frame, lat, y, fwdScoop, [0, -5, 0, openness]));
+      const y = mix(topY, 0.0012, yBlend);
+      const fwdScoop = fwd - 0.0038 * sinF * sinA;
+      addPoint(b, frame, lat, y, fwdScoop, 0, -5, 0, openness);
     }
-    grid.push(ring);
   }
   for (let iv = 0; iv < stepsV; iv++) {
+    const rowA = base + iv * rowStride;
+    const rowB = base + (iv + 1) * rowStride;
     for (let iu = 0; iu < stepsU; iu++) {
-      pushQuad(
-        b,
+      b.iCount = pushQuad(
+        b.idx,
+        b.iCount,
         frame.side,
-        grid[iv]![iu]!,
-        grid[iv + 1]![iu]!,
-        grid[iv + 1]![iu + 1]!,
-        grid[iv]![iu + 1]!,
+        rowA + iu,
+        rowB + iu,
+        rowB + iu + 1,
+        rowA + iu + 1,
+      );
+    }
+  }
+  for (let iv = 0; iv < stepsV; iv += 2) {
+    const rowA = base + iv * rowStride;
+    const rowB = base + Math.min(stepsV, iv + 2) * rowStride;
+    for (let iu = 0; iu < stepsU; iu += 2) {
+      const iu2 = Math.min(stepsU, iu + 2);
+      b.sCount = pushQuad(
+        b.shadowIdx,
+        b.sCount,
+        frame.side,
+        rowA + iu,
+        rowB + iu,
+        rowB + iu2,
+        rowA + iu2,
       );
     }
   }
 }
 
-/** Builds both sculpted bare 5-toe forefeet and their matching shadow-caster mesh. */
+/** Builds both sculpted bare 5-toe forefeet and their matching coarse shadow-caster mesh. */
 export function bareFeetMeshes(
   model: BodyModel,
   skin: Float32Array,
   material: THREE.Material,
 ): { shown: THREE.Mesh; caster: THREE.Mesh } {
-  const b: Builder = { pos: [], rest: [], anat: [], idx: [] };
+  const vertsPerToe = TOE_RINGS * TOE_SEGS + 2;
+  const vertsPerWeb = (WEB_U + 1) * (WEB_V + 1);
+  const totalVerts = 2 * (TOES.length * vertsPerToe + (TOES.length - 1) * vertsPerWeb);
+  const trisPerToe = (TOE_RINGS - 1) * TOE_SEGS * 2 + TOE_SEGS * 2;
+  const trisPerWeb = WEB_U * WEB_V * 2;
+  const totalIdx = 2 * (TOES.length * trisPerToe + (TOES.length - 1) * trisPerWeb) * 3;
+  const shadowCap = Math.ceil(totalIdx / 2);
+
+  const b: Builder = {
+    pos: new Float32Array(totalVerts * 3),
+    rest: new Float32Array(totalVerts * 4),
+    anat: new Float32Array(totalVerts * 4),
+    idx: new Uint32Array(totalIdx),
+    shadowIdx: new Uint32Array(shadowCap),
+    vCount: 0,
+    iCount: 0,
+    sCount: 0,
+  };
   for (const side of [1, -1] as const) {
     const frame = measureFoot(model, skin, side);
     for (let i = 0; i < TOES.length; i++) buildToe(b, frame, TOES[i]!, i);
     for (let i = 0; i < TOES.length - 1; i++) buildWeb(b, frame, TOES[i]!, TOES[i + 1]!);
   }
+  const posAttr = new THREE.BufferAttribute(b.pos, 3);
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
-  geometry.setAttribute("rest", new THREE.Float32BufferAttribute(b.rest, 4));
-  geometry.setAttribute("anat", new THREE.Float32BufferAttribute(b.anat, 4));
-  geometry.setIndex(b.idx);
+  geometry.setAttribute("position", posAttr);
+  geometry.setAttribute("rest", new THREE.BufferAttribute(b.rest, 4));
+  geometry.setAttribute("anat", new THREE.BufferAttribute(b.anat, 4));
+  geometry.setIndex(new THREE.BufferAttribute(b.idx, 1));
   geometry.computeVertexNormals();
 
   const shown = new THREE.Mesh(geometry, material);
   shown.receiveShadow = true;
   shown.frustumCulled = false;
 
+  const casterGeo = new THREE.BufferGeometry();
+  casterGeo.setAttribute("position", posAttr);
+  casterGeo.setIndex(new THREE.BufferAttribute(b.shadowIdx.subarray(0, b.sCount), 1));
   const dark = new THREE.MeshBasicNodeMaterial();
-  const caster = new THREE.Mesh(geometry, dark);
+  const caster = new THREE.Mesh(casterGeo, dark);
   caster.castShadow = true;
   caster.frustumCulled = false;
   return { shown, caster };

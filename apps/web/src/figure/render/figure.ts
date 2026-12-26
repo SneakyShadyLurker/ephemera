@@ -8,7 +8,9 @@ import {
   growPubic,
   isLooseHairPlan,
   prepareHair,
+  type SkinSurfaceData,
   type Strands,
+  skinSurfaceData,
 } from "../body/groom.ts";
 import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
@@ -35,8 +37,15 @@ import {
   hairMeshes,
   hairMeshesFromPlan,
 } from "./strands.ts";
-import { Surface, type Weave } from "./surface.ts";
-import { marks, type Seen, skinMeshes } from "./visible.ts";
+import { personal, Surface, type Weave } from "./surface.ts";
+import {
+  type AttachedKind,
+  type AttachedSeen,
+  attachedMeshes,
+  marks,
+  type Seen,
+  skinMeshes,
+} from "./visible.ts";
 
 const { storage, uniform, vertexIndex } = tsl;
 
@@ -129,12 +138,14 @@ export function* buildFigure(engine: Engine, spec: FigureSpec): Work<Build> {
     yield* anchorOnSurfaceWork(model, shape.skin, rx, ry, 0.08, shape.traits),
   ];
   const { vulva } = spec.intimate;
+  let surface: SkinSurfaceData | undefined;
+  const getSurface = () => (surface ??= skinSurfaceData(model, shape.skin));
   return {
     spec,
     shape,
     nippleAnchors,
-    hair: yield* prepareHair(model, shape.skin, spec.hair, spec.seed),
-    beard: yield* growBeard(model, shape.skin, spec.beard, spec.seed),
+    hair: yield* prepareHair(model, shape.skin, spec.hair, spec.seed, getSurface),
+    beard: yield* growBeard(model, shape.skin, spec.beard, spec.seed, getSurface),
     pubic: yield* growPubic(
       model,
       shape.skin,
@@ -147,6 +158,7 @@ export function* buildFigure(engine: Engine, spec: FigureSpec): Work<Build> {
         cleftLength: vulva.cleftLength,
       },
       spec.seed,
+      getSurface,
     ),
   };
 }
@@ -167,6 +179,9 @@ export interface Shared {
 
 /** What each corner of the parts with a finer mesh than the body's carries, and how many numbers. */
 const ATTACHED = { position: 3, normal: 3, uv: 2, rest: 4, anat: 4, anat2: 4, tangent: 4 };
+const ATTACHED_KINDS: readonly AttachedKind[] = ["nipple", "foot", "pelvis"];
+/** Unrendered placeholder material passed into geometry-owning anatomy builders; `attachedMeshes` wraps their geometry. */
+const PLACEHOLDER_MATERIAL = new THREE.MeshBasicMaterial();
 
 /** One colour all along, but as two values: with one for both, three would write another shader. */
 const plain = (colour: THREE.Vector3): Dye => ({ root: uniform(colour), tip: uniform(colour) });
@@ -179,6 +194,11 @@ export class Figure {
   /** What is shaded by its number, and what gives it that. */
   private readonly pairs: Seen[] = [];
   private readonly strands: HairMeshes[] = [];
+  private readonly bareHair: HairMeshes[] = [];
+  private readonly attached: AttachedSeen[] = [];
+  private readonly liveAttached: AttachedSeen[] = [];
+  private readonly understudyStrands: HairMeshes[] = [];
+  private readonly scratchBox = new THREE.Box3();
   /** Null until the body is calculated (`embody`). */
   private body: Shape | null = null;
   readonly spec: FigureSpec;
@@ -186,6 +206,8 @@ export class Figure {
   private readonly surface: Surface;
   private nipples!: NippleRig;
   private pelvis!: PelvisRig;
+  private nippleSeen!: AttachedSeen;
+  private pelvisSeen!: AttachedSeen;
   private readonly bareOnly: THREE.Mesh[] = [];
   private readonly toppedHide: THREE.Mesh[] = [];
   private bodyBoxes: readonly BoundsBox[] = [];
@@ -197,8 +219,6 @@ export class Figure {
 
   private readonly shared: Shared;
   private readonly features: readonly Feature[];
-  /** What the parts finer than the body's own mesh are covered in. */
-  private readonly hides: Readonly<Record<"nipple" | "foot" | "pelvis", THREE.Material>>;
   /** One of everything that is to grow on the body, too small to see (`rehearse`). */
   private readonly understudies: THREE.Object3D[] = [];
 
@@ -287,14 +307,21 @@ export class Figure {
       browMesh(lashes, root),
     ];
     this.group.add(...this.features.map(({ mesh }) => mesh));
-    this.hides = {
-      nipple: attachedSkinMaterial(look, scans, "nipple"),
-      foot: attachedSkinMaterial(look, scans, "foot"),
-      pelvis: attachedSkinMaterial(look, scans, "pelvis"),
-    };
     if (counting === null) return;
     for (const { mesh } of this.features) marks(mesh.material as THREE.Material);
-    for (const hide of Object.values(this.hides)) marks(hide);
+  }
+
+  private wrapAttached(geometry: THREE.BufferGeometry, kind: AttachedKind): AttachedSeen {
+    const { scans, counting } = this.shared;
+    const seen = attachedMeshes(
+      geometry,
+      kind,
+      (r) => personal(r, this.look),
+      counting?.numbers ?? null,
+      (site) => attachedSkinMaterial(this.look, scans, kind, site),
+    );
+    this.attached.push(seen);
+    return seen;
   }
 
   private add(seen: Seen): void {
@@ -324,18 +351,21 @@ export class Figure {
    */
   rehearse(): THREE.ComputeNode[] {
     const { pixel, counting } = this.shared;
-    const speck = new THREE.BufferGeometry();
-    for (const [name, size] of Object.entries(ATTACHED)) {
-      speck.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * size), size));
+    const makeSpeck = () => {
+      const speck = new THREE.BufferGeometry();
+      for (const [name, size] of Object.entries(ATTACHED)) {
+        speck.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * size), size));
+      }
+      speck.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2]), 1));
+      return speck;
+    };
+    for (const kind of ATTACHED_KINDS) {
+      const seen = this.wrapAttached(makeSpeck(), kind);
+      this.group.add(seen.shown);
+      for (const one of seen.counted) this.counted.add(one);
+      this.understudies.push(seen.shown, ...seen.counted);
     }
-    for (const hide of Object.values(this.hides)) {
-      const mesh = new THREE.Mesh(speck, hide);
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      this.understudies.push(mesh);
-      this.group.add(mesh);
-    }
-    const caster = new THREE.Mesh(speck, new THREE.MeshBasicNodeMaterial());
+    const caster = new THREE.Mesh(makeSpeck(), new THREE.MeshBasicNodeMaterial());
     const hair = hairMeshes(
       {
         count: CASTING,
@@ -347,7 +377,7 @@ export class Figure {
       pixel,
       counting,
     );
-    this.strands.push(hair);
+    this.understudyStrands.push(hair);
     this.group.add(hair.shown);
     for (const one of hair.counted) this.counted.add(one);
     for (const one of [caster, hair.caster]) this.cast(one);
@@ -358,8 +388,11 @@ export class Figure {
     ];
   }
 
-  /** Gives the figure its calculated body, with all that grows on it. */
-  embody({ shape, nippleAnchors, hair, beard, pubic }: Build): void {
+  /**
+   * Gives the figure its calculated body, with all that grows on it.
+   * Returns live attachment compute passes to precompile asynchronously before `syncAttached`.
+   */
+  embody({ shape, nippleAnchors, hair, beard, pubic }: Build): THREE.ComputeNode[] {
     const { spec, look, clothed, state } = this;
     const { renderer, model, pixel, counting } = this.shared;
     const isMalePelvis = spec.intimate.anatomy === "male";
@@ -378,12 +411,23 @@ export class Figure {
     this.surface.wear(renderer, shape);
     this.surface.update(renderer, clothed);
     const casters: THREE.Mesh[] = [];
+    const livePasses: THREE.ComputeNode[] = [];
     for (const { wear } of this.features) wear(shape.skin);
 
-    const addBare = (meshes: { shown: THREE.Mesh; caster: THREE.Mesh }) => {
-      this.group.add(meshes.shown);
-      casters.push(meshes.caster);
-      this.bareOnly.push(meshes.shown, meshes.caster);
+    const addAttached = (
+      geometry: THREE.BufferGeometry,
+      caster: THREE.Mesh,
+      kind: AttachedKind,
+      groupList: THREE.Mesh[],
+    ): AttachedSeen => {
+      const seen = this.wrapAttached(geometry, kind);
+      seen.pack();
+      this.liveAttached.push(seen);
+      if (seen.pass !== null) livePasses.push(seen.pass);
+      this.add(seen);
+      casters.push(caster);
+      groupList.push(seen.shown, ...seen.counted, caster);
+      return seen;
     };
     const addHair = (strands: HairMeshes) => {
       this.add(strands);
@@ -392,23 +436,30 @@ export class Figure {
     };
 
     // Bilateral high-poly 3D sculpted nipples (hidden in Clothed mode only when wearing a sports top).
-    this.nipples = createNipples(nippleAnchors, shape, spec, state, this.hides.nipple);
+    this.nipples = createNipples(nippleAnchors, shape, spec, state, PLACEHOLDER_MATERIAL);
+    this.nippleSeen = addAttached(
+      this.nipples.shown.geometry,
+      this.nipples.caster,
+      "nipple",
+      this.toppedHide,
+    );
     const hideNipples = clothed && this.isTopped;
-    this.nipples.shown.visible = !hideNipples;
-    this.nipples.caster.visible = !hideNipples;
-    this.group.add(this.nipples.shown);
-    casters.push(this.nipples.caster);
-    this.toppedHide.push(this.nipples.shown, this.nipples.caster);
+    for (const mesh of this.toppedHide) mesh.visible = !hideNipples;
 
     // High-poly bare 5-toe feet (swaps cleanly to ribbed socks in Clothed mode).
-    addBare(bareFeetMeshes(model, shape.skin, this.hides.foot));
+    const feet = bareFeetMeshes(model, shape.skin, PLACEHOLDER_MATERIAL);
+    addAttached(feet.shown.geometry, feet.caster, "foot", this.bareOnly);
 
     // High-poly variable male or female external pelvic anatomy (visible in Bare mode).
-    const pelvisMat = this.hides.pelvis;
     this.pelvis = isMalePelvis
-      ? createMalePelvis(model, shape.skin, spec, state, pelvisMat)
-      : createFemalePelvis(model, shape.skin, spec, state, pelvisMat);
-    addBare(this.pelvis);
+      ? createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL)
+      : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
+    this.pelvisSeen = addAttached(
+      this.pelvis.shown.geometry,
+      this.pelvis.caster,
+      "pelvis",
+      this.bareOnly,
+    );
     this.nippleBox = geometryBounds(this.nipples.shown.geometry);
     this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
 
@@ -416,7 +467,8 @@ export class Figure {
     if (pubic !== null) {
       const strands = hairMeshes(pubic, plain(pubicTint), pixel, counting);
       addHair(strands);
-      this.bareOnly.push(strands.shown, strands.caster, ...strands.counted);
+      this.bareHair.push(strands);
+      strands.setEnabled(!clothed);
     }
     for (const mesh of this.bareOnly) mesh.visible = !clothed;
 
@@ -428,6 +480,12 @@ export class Figure {
     }
     if (beard !== null) addHair(hairMeshes(beard, plain(root.value), pixel, counting));
     for (const caster of casters) this.cast(caster);
+    return livePasses;
+  }
+
+  /** Dispatches initial GPU mottle compute passes for live attached anatomy after async compilation. */
+  syncAttached(renderer: THREE.WebGPURenderer): void {
+    for (const seen of this.liveAttached) seen.dispatch(renderer);
   }
 
   /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */
@@ -444,11 +502,26 @@ export class Figure {
     return mark + this.pairs.length;
   }
 
-  /** What sifts the strands that are to be seen now. */
-  get sieves(): Sieve[] {
-    return this.strands.flatMap(({ shown, sieve }) =>
-      sieve !== null && shown.visible ? [sieve] : [],
-    );
+  /** What sifts the strands that fall inside `frustum` right now, skipping off-screen hair volumes. */
+  sievesFor(frustum: THREE.Frustum): Sieve[] {
+    const ox = this.group.position.x;
+    const out: Sieve[] = [];
+    for (let i = 0; i < this.strands.length; i++) {
+      const hair = this.strands[i]!;
+      if (!hair.enabled) continue;
+      if (hair.bounds.isEmpty()) {
+        hair.setCulled(false);
+        if (hair.sieve !== null) out.push(hair.sieve);
+        continue;
+      }
+      const box = this.scratchBox;
+      box.min.set(hair.bounds.min.x + ox, hair.bounds.min.y, hair.bounds.min.z);
+      box.max.set(hair.bounds.max.x + ox, hair.bounds.max.y, hair.bounds.max.z);
+      const visible = frustum.intersectsBox(box);
+      hair.setCulled(!visible);
+      if (visible && hair.sieve !== null) out.push(hair.sieve);
+    }
+    return out;
   }
 
   set visible(visible: boolean) {
@@ -475,6 +548,7 @@ export class Figure {
       this.clothed = clothed;
       this.look.clothed.value = clothed ? 1 : 0;
       for (const mesh of this.bareOnly) mesh.visible = !clothed;
+      for (const hair of this.bareHair) hair.setEnabled(!clothed);
       const hideNipples = clothed && this.isTopped;
       for (const mesh of this.toppedHide) mesh.visible = !hideNipples;
     }
@@ -483,6 +557,8 @@ export class Figure {
       this.feel(state);
       this.nipples.update(state);
       this.pelvis.update(state);
+      this.nippleSeen.sync(renderer);
+      this.pelvisSeen.sync(renderer);
       this.nippleBox = geometryBounds(this.nipples.shown.geometry);
       this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
     }
@@ -554,6 +630,9 @@ export class Figure {
       group.removeFromParent();
     }
     this.surface.dispose();
+    for (const one of this.attached.splice(0)) one.dispose();
+    this.liveAttached.length = 0;
     for (const strands of this.strands.splice(0)) strands.dispose();
+    for (const strands of this.understudyStrands.splice(0)) strands.dispose();
   }
 }

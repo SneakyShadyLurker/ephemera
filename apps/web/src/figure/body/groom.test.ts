@@ -2,7 +2,14 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { Engine } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
 import { Faces } from "./face.ts";
-import { groom, growBeard, type Strands } from "./groom.ts";
+import {
+  groom,
+  growBeard,
+  growPubic,
+  prepareHair,
+  type Strands,
+  skinSurfaceData,
+} from "./groom.ts";
 import type { BodyModel } from "./model.ts";
 import { atOnce } from "./work.ts";
 
@@ -68,6 +75,26 @@ describe("hair", () => {
     // Below the eyes and above the throat, all of it.
     expect(tips(beard)[0]).toBeGreaterThan(12);
     expect(tips(beard).at(-1)).toBeLessThan(32);
+  });
+
+  it("defers shared skin surface construction when no strands are planted", () => {
+    let built = 0;
+    const getSurface = () => {
+      built++;
+      return skinSurfaceData(model, skin);
+    };
+    const bald = specOf({ hair: "bald" });
+    expect(atOnce(prepareHair(model, skin, bald.hair, bald.seed, getSurface))).toBeNull();
+    expect(atOnce(growBeard(model, skin, "none", 1, getSurface))).toBeNull();
+    expect(atOnce(growBeard(model, skin, "stubble", 1, getSurface))).toBeNull();
+    const vulva = bald.intimate.vulva;
+    expect(atOnce(growPubic(model, skin, "none", "female", vulva, 1, getSurface))).toBeNull();
+    expect(built).toBe(0);
+
+    // Calling a generator that plants strands evaluates the thunk once.
+    const pubic = atOnce(growPubic(model, skin, "trimmed", "female", vulva, 1, getSurface));
+    expect(pubic).not.toBeNull();
+    expect(built).toBe(1);
   });
 });
 

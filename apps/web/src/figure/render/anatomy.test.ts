@@ -17,7 +17,10 @@ import {
   createNipples,
   nippleStateMetrics,
 } from "./nipples.ts";
+import { tsl } from "./nodes.ts";
 import { clampFloorRise, clearRayIntervals, Orbit, rayBoxExit, rayBoxInterval } from "./orbit.ts";
+import { hairMeshes } from "./strands.ts";
+import { Studio } from "./studio.ts";
 import { type Level, subdivide } from "./subdivide.ts";
 
 let model: BodyModel;
@@ -916,4 +919,88 @@ describe("high-poly intimate anatomy meshes", () => {
     // Puffy mons roots lift measurably further forward (+z) than flat open mons roots, matching surface.ts.
     expect(avgMonsZ(puffyPubic.strands)).toBeGreaterThan(avgMonsZ(openPubic.strands) + 0.001);
   }, 20_000);
+
+  it("keeps HairMeshes.enabled live across setEnabled toggles", () => {
+    const color = new THREE.Vector3(0.05, 0.04, 0.03);
+    const strands = {
+      count: 4,
+      points: 3,
+      at: new Float32Array(4 * 3 * 4),
+      own: new Float32Array(4 * 4),
+    };
+    const hair = hairMeshes(
+      strands,
+      { root: tsl.uniform(color), tip: tsl.uniform(color) },
+      tsl.uniform(1000),
+      null,
+    );
+    expect(hair.enabled).toBe(true);
+    hair.setEnabled(false);
+    expect(hair.enabled).toBe(false);
+    expect(hair.shown.visible).toBe(false);
+    expect(hair.caster.visible).toBe(false);
+    hair.setEnabled(true);
+    expect(hair.enabled).toBe(true);
+    expect(hair.shown.visible).toBe(true);
+    expect(hair.caster.visible).toBe(true);
+    hair.dispose();
+  });
+
+  it("re-wakes Studio when a deferred compilation settles after blocking a selection redraw", async () => {
+    const queued: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (cb) => {
+      queued.push(cb);
+      return queued.length;
+    };
+    try {
+      const studio = Object.create(Studio.prototype) as {
+        compiling: Set<Promise<void>>;
+        blocked: boolean;
+        samples: number;
+        frame: number;
+        last: number;
+        life: AbortController;
+        trackCompile(work: Promise<void>): Promise<void>;
+        wake(): void;
+        tick(time: number): void;
+      };
+      studio.compiling = new Set();
+      studio.blocked = false;
+      studio.samples = 64;
+      studio.frame = 0;
+      studio.last = 0;
+      studio.life = new AbortController();
+
+      // Deferred live-attachment compilation starts; user changes selection and schedules a frame.
+      const deferred = Promise.withResolvers<void>();
+      const tracked = studio.trackCompile(deferred.promise);
+      studio.wake();
+      expect(queued).toHaveLength(1);
+
+      // The scheduled frame fires before compilation finishes and is suppressed by the compile gate.
+      queued.shift()!(16);
+      expect(studio.frame).toBe(0);
+      expect(studio.blocked).toBe(true);
+      expect(queued).toHaveLength(0);
+
+      // Even after the invite was aborted without another show(), settling wakes a fresh redraw.
+      deferred.resolve();
+      await tracked;
+      expect(studio.blocked).toBe(false);
+      expect(studio.frame).toBeGreaterThan(0);
+      expect(queued).toHaveLength(1);
+
+      // Settling a compilation that never blocked a frame leaves an idle studio at rest.
+      queued.length = 0;
+      studio.frame = 0;
+      const idle = Promise.withResolvers<void>();
+      const idleTracked = studio.trackCompile(idle.promise);
+      idle.resolve();
+      await idleTracked;
+      expect(queued).toHaveLength(0);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
 });

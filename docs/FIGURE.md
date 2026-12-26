@@ -112,15 +112,17 @@ running locally) so they look the same on every visit.
    and regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
    `glutes`, `belly`, plus explicit chest/bust girth) across the 88 shape
    directions of [GNM Body](https://github.com/google/GNM), a statistical model
-   learned from 3D scans. Fitting the same skeleton again with lean mass alone
+   learned from 3D scans, reusing incremental surface updates and volume
+   gradients across stages. Fitting the same skeleton again with lean mass alone
    separates the fat layer.
 3. Face (`Faces`) blends the ancestry group averages, adds the seeded
    variation, and moves toward any of the twenty stated facial features.
 4. Tissue solves for the weightless rest body that sags under gravity into the
-   standing scan shape using Newton's method with a conjugate-gradient solver
-   swept there and back over the moving nodes, adds breasts if present, and
-   settles 31,200 finite-element cells so gravity sag is simulated rather than
-   baked in.
+   standing scan shape using Newton's method with a safeguarded
+   Eisenstat-Walker conjugate-gradient solver, float32 block-Jacobi/SGS
+   preconditioning over layer-interleaved active nodes, and register-only
+   line-search energy evaluation; it adds breasts if present and settles
+   31,200 finite-element cells so gravity sag is simulated rather than baked in.
 5. Cloth pulls a separate clothing copy across hollows underneath it when
    **Clothed** is selected, leaving bare tissue untouched.
 
@@ -170,22 +172,31 @@ view.
 A figure has more triangles and strand pieces than the picture has pixels, so
 most of the work is in not shading what nobody sees:
 
-- **Numbers first.** Skin and hair are drawn once for the number of their
+- **Numbers first.** Body skin, attached high-poly anatomy (nipples, bare feet,
+  and external pelvic anatomy), and hair are drawn once for the number of their
   triangle or strand piece alone (`render/visible.ts`, WebGPU's
-  `primitive-index`). A pass over the picture then works out position, normal
-  and texture gradients from that number and shades every pixel once. Stencil
-  marks tell skin, hair and people apart. A device without the feature, or with
-  too few bindings, shades the same materials as it draws them; the studio
+  `primitive-index`). A pass over the picture then works out position, normal,
+  and analytic texture/UV gradients from that number and shades every pixel
+  once, eliminating quad overshading and depth overdraw. Stencil marks tell
+  skin, attached parts, hair, and people apart. A device without the feature, or
+  with too few bindings, shades the same materials as it draws them; the studio
   tries the feature once instead of trusting the device's word.
 - **Hidden strands stay out.** Only a few in a hundred strand pieces are ever in
-  front. `render/sieve.ts` draws the pieces the last frame showed, holds every
-  piece against the farthest depth around it in a compute pass, and draws what
-  has come to light through an indirect draw. A piece is left out only if all
-  the pixels it could touch show something nearer.
-- **Only what shows is worked out.** The skin material (`render/skin.ts`) reads a
-  scan or a noise only where its mask lets any of it through, and lights that
-  face away are never looked up in their shadows. Noises that change over
-  centimetres are computed at the mesh's points (`render/mottle.ts`).
+  front. Off-screen hair volumes are frustum-culled before compute runs; for
+  visible volumes, `render/sieve.ts` draws the pieces the last frame showed,
+  holds every piece against the farthest depth around it in a compute pass, and
+  draws what has come to light through an indirect draw. A piece is left out
+  only if all the pixels it could touch show something nearer.
+- **Only what shows is worked out.** The skin materials (`render/skin.ts`)
+  region-guard anatomical masks, garment SDFs, and hand/face/pelvic features,
+  fuse base triplanar skin fetches into one 3-axis pass, use single-cell
+  jittered procedural spots, exact 2x2x2 Worley follicles, and 3D cold
+  goosebump papules instead of 27-cell Worley loops, and skip shadow lookups
+  for lights facing away. Multi-octave 3D
+  Perlin mottling (`render/mottle.ts`) is computed once per vertex (packed into
+  24-bit float32 channels and preserved across Bare/Clothed and State toggles).
+  Shadow casters use level-1 smoothed base topology for the body and stride-2
+  decimation for attached anatomy and long hair strands.
 - **Even samples.** The 64 frames follow scrambled Sobol points
   (`render/samples.ts`), one independent pair for each lamp, the sky and the
   shift under the pixels, so any power of two of them covers all evenly.

@@ -210,4 +210,40 @@ describe("a body", () => {
     expect(maxDiff).toBeGreaterThan(0.002);
     expect(wideEyes.every(Number.isFinite)).toBe(true);
   });
+
+  it("never reuses a stale or partial volume gradient across seeded fits", () => {
+    const { model } = engine;
+    const fitter = new Fitter(model);
+    const mean = new Float64Array(model.k);
+    mean[model.skeletal + 1] = -1.2;
+    const fixed = new Float64Array(model.k);
+    const free = new Float64Array(model.k).fill(1);
+    const targetVol = 0.06747966138;
+
+    // 1. A fit with fixed directions must not poison a subsequent seeded fit that frees them.
+    const fixedSeed = atOnce(fitter.fit({ volume: [targetVol, 0.0002] }, mean, fixed, 2));
+    expect(fixedSeed.volGrad).toBeUndefined();
+    const unseeded = atOnce(fitter.fit({ volume: [targetVol, 0.0002] }, fixedSeed.z, free, 6));
+    const seeded = atOnce(
+      fitter.fit({ volume: [targetVol, 0.0002] }, fixedSeed.z, free, 6, fixedSeed),
+    );
+    expect(Math.abs(volume(seeded.P, model.skinQuads) - targetVol)).toBeLessThan(0.0005);
+    expect(
+      Math.abs(volume(seeded.P, model.skinQuads) - volume(unseeded.P, model.skinQuads)),
+    ).toBeLessThan(1e-4);
+
+    // 2. A 1-pass fit that takes a large step must invalidate its exported volume gradient.
+    const bigTarget = 0.12;
+    const stage1 = atOnce(fitter.fit({ volume: [bigTarget, 0.0002] }, mean, free, 1));
+    expect(stage1.volGrad).toBeUndefined();
+    const stage2Seeded = atOnce(
+      fitter.fit({ volume: [bigTarget, 0.0002] }, stage1.z, free, 1, stage1),
+    );
+    const stage2Plain = atOnce(
+      fitter.fit({ volume: [bigTarget, 0.0002] }, stage1.z, free, 1, { z: stage1.z, P: stage1.P }),
+    );
+    expect(
+      Math.abs(volume(stage2Seeded.P, model.skinQuads) - volume(stage2Plain.P, model.skinQuads)),
+    ).toBeLessThan(1e-5);
+  });
 });

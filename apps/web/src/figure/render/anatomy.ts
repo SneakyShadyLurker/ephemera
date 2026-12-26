@@ -1,8 +1,8 @@
 import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
-import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
-import { computeMeshTangents, limitVertex, type Vec } from "./nipples.ts";
+import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
+import { computeMeshTangents, limitVertex, type TangentScratch, type Vec } from "./nipples.ts";
 
 /*
  * High-poly sculpted external pelvic anatomy for both male and female bodies,
@@ -12,6 +12,8 @@ import { computeMeshTangents, limitVertex, type Vec } from "./nipples.ts";
  * cold, semi, aroused).
  */
 
+const TWO_PI = Math.PI * 2;
+
 const cross = (a: Vec, b: Vec): Vec => [
   a[1] * b[2] - a[2] * b[1],
   a[2] * b[0] - a[0] * b[2],
@@ -19,32 +21,66 @@ const cross = (a: Vec, b: Vec): Vec => [
 ];
 const dot = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (a: Vec): Vec => {
-  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  const l = long(a[0], a[1], a[2]) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
+
+/** Wraps an angle difference `a - b` (within `[-3pi, 3pi]`) into `[-pi, pi]` without trig. */
+const wrapAng = (a: number, b: number): number => {
+  let d = a - b;
+  if (d > Math.PI) d -= TWO_PI;
+  else if (d < -Math.PI) d += TWO_PI;
+  return d;
+};
+
+interface RingTable {
+  readonly cos: Float64Array;
+  readonly sin: Float64Array;
+  readonly phi: Float64Array;
+  readonly uFrac: Float64Array;
+}
+
+function ringTable(segs: number): RingTable {
+  const cos = new Float64Array(segs + 1);
+  const sin = new Float64Array(segs + 1);
+  const phi = new Float64Array(segs + 1);
+  const uFrac = new Float64Array(segs + 1);
+  for (let k = 0; k <= segs; k++) {
+    const a = (TWO_PI * (k % segs)) / segs;
+    cos[k] = Math.cos(a);
+    sin[k] = Math.sin(a);
+    phi[k] = a;
+    uFrac[k] = k / segs;
+  }
+  return { cos, sin, phi, uFrac };
+}
 
 /** Total vertex count for a closed tube with duplicated UV seam and separate planar-UV cap rims. */
 const tubeVertCount = (rings: number, segs: number): number => rings * (segs + 1) + 2 * segs + 2;
 
 /** Stitches smoothed vertex normals across duplicated UV-seam and cap-rim groups so no crease forms. */
 function stitchNormalGroups(normals: Float32Array, groups: readonly (readonly number[])[]): void {
-  for (const group of groups) {
+  for (let gi = 0; gi < groups.length; gi++) {
+    const group = groups[gi]!;
     let nx = 0;
     let ny = 0;
     let nz = 0;
-    for (const vi of group) {
-      nx += normals[3 * vi]!;
-      ny += normals[3 * vi + 1]!;
-      nz += normals[3 * vi + 2]!;
+    for (let j = 0; j < group.length; j++) {
+      const v3 = 3 * group[j]!;
+      nx += normals[v3]!;
+      ny += normals[v3 + 1]!;
+      nz += normals[v3 + 2]!;
     }
-    const l = Math.hypot(nx, ny, nz) || 1;
-    const ux = nx / l;
-    const uy = ny / l;
-    const uz = nz / l;
-    for (const vi of group) {
-      normals[3 * vi] = ux;
-      normals[3 * vi + 1] = uy;
-      normals[3 * vi + 2] = uz;
+    const l = long(nx, ny, nz) || 1;
+    const inv = 1 / l;
+    const ux = nx * inv;
+    const uy = ny * inv;
+    const uz = nz * inv;
+    for (let j = 0; j < group.length; j++) {
+      const v3 = 3 * group[j]!;
+      normals[v3] = ux;
+      normals[v3 + 1] = uy;
+      normals[v3 + 2] = uz;
     }
   }
 }
@@ -107,6 +143,36 @@ function pushSeamedTube(
   return { base, rings, segs, stride, backRim, backPole, tipRim, tipPole };
 }
 
+/** Appends stride-2 shadow indices for a closed seamed tube (even `segs`), 4x fewer triangles sharing live positions. */
+function pushSeamedTubeShadow(
+  shadowIdx: number[],
+  base: number,
+  rings: number,
+  segs: number,
+): void {
+  const stride = segs + 1;
+  const backRim = base + rings * stride;
+  const backPole = backRim + segs;
+  const tipRim = backPole + 1;
+  const tipPole = tipRim + segs;
+  const ringList: number[] = [];
+  for (let r = 0; r < rings - 1; r += 2) ringList.push(r);
+  if (ringList[ringList.length - 1] !== rings - 1) ringList.push(rings - 1);
+  for (let ri = 0; ri < ringList.length - 1; ri++) {
+    const a = base + ringList[ri]! * stride;
+    const d = base + ringList[ri + 1]! * stride;
+    for (let k = 0; k < segs; k += 2) {
+      const kn = k + 2;
+      shadowIdx.push(a + k, a + kn, d + kn, a + k, d + kn, d + k);
+    }
+  }
+  for (let k = 0; k < segs; k += 2) {
+    const kn = (k + 2) % segs;
+    shadowIdx.push(backPole, backRim + kn, backRim + k);
+    shadowIdx.push(tipPole, tipRim + k, tipRim + kn);
+  }
+}
+
 /** Copies geometric/shading attributes from a tube's terminal ring onto its planar-UV cap rim. */
 function writeCapRim(
   pos: Float32Array,
@@ -117,23 +183,35 @@ function writeCapRim(
   bodyRingStart: number,
   capRimStart: number,
   segs: number,
+  ring: RingTable,
   vSign: 1 | -1,
 ): void {
   const radius = 0.12;
+  const { cos, sin } = ring;
   for (let k = 0; k < segs; k++) {
     const src = bodyRingStart + k;
     const dst = capRimStart + k;
-    pos[3 * dst] = pos[3 * src]!;
-    pos[3 * dst + 1] = pos[3 * src + 1]!;
-    pos[3 * dst + 2] = pos[3 * src + 2]!;
-    for (let j = 0; j < 4; j++) {
-      rest[4 * dst + j] = rest[4 * src + j]!;
-      anat[4 * dst + j] = anat[4 * src + j]!;
-      anat2[4 * dst + j] = anat2[4 * src + j]!;
-    }
-    const phi = (2 * Math.PI * k) / segs;
-    uv[2 * dst] = 0.5 + radius * Math.cos(phi);
-    uv[2 * dst + 1] = 0.5 + vSign * radius * Math.sin(phi);
+    const s3 = 3 * src;
+    const d3 = 3 * dst;
+    pos[d3] = pos[s3]!;
+    pos[d3 + 1] = pos[s3 + 1]!;
+    pos[d3 + 2] = pos[s3 + 2]!;
+    const s4 = 4 * src;
+    const d4 = 4 * dst;
+    rest[d4] = rest[s4]!;
+    rest[d4 + 1] = rest[s4 + 1]!;
+    rest[d4 + 2] = rest[s4 + 2]!;
+    rest[d4 + 3] = rest[s4 + 3]!;
+    anat[d4] = anat[s4]!;
+    anat[d4 + 1] = anat[s4 + 1]!;
+    anat[d4 + 2] = anat[s4 + 2]!;
+    anat[d4 + 3] = anat[s4 + 3]!;
+    anat2[d4] = anat2[s4]!;
+    anat2[d4 + 1] = anat2[s4 + 1]!;
+    anat2[d4 + 2] = anat2[s4 + 2]!;
+    anat2[d4 + 3] = anat2[s4 + 3]!;
+    uv[2 * dst] = 0.5 + radius * cos[k]!;
+    uv[2 * dst + 1] = 0.5 + vSign * radius * sin[k]!;
   }
 }
 
@@ -152,12 +230,16 @@ function nearestLimit(
   tz: number,
 ): Vec {
   const { template: T, skinCount } = model;
-  let bestD = Infinity;
+  let bestD2 = Infinity;
   let bestV = 0;
   for (let v = 0; v < skinCount; v++) {
-    const d = Math.hypot(T[3 * v]! - tx, T[3 * v + 1]! - ty, T[3 * v + 2]! - tz);
-    if (d < bestD) {
-      bestD = d;
+    const v3 = 3 * v;
+    const dx = T[v3]! - tx;
+    const dy = T[v3 + 1]! - ty;
+    const dz = T[v3 + 2]! - tz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestD2) {
+      bestD2 = d2;
       bestV = v;
     }
   }
@@ -240,11 +322,8 @@ const SHAFT_RINGS = 68;
 const SHAFT_SEGS = 56;
 const SCROT_RINGS = 42;
 const SCROT_SEGS = 52;
-
-interface ShaftSample {
-  center: Vec;
-  radius: number;
-}
+const SHAFT_RING = ringTable(SHAFT_SEGS);
+const SCROT_RING = ringTable(SCROT_SEGS);
 
 /**
  * Builds watertight high-poly adult male external pelvic anatomy with full
@@ -274,7 +353,13 @@ export function createMalePelvis(
   const anat = new Float32Array(totalVerts * 4);
   const anat2 = new Float32Array(totalVerts * 4);
   const tangent = new Float32Array(totalVerts * 4);
+  const tangentScratch: TangentScratch = {
+    tanU: new Float32Array(totalVerts * 3),
+    tanV: new Float32Array(totalVerts * 3),
+  };
+  const sampleBuf = new Float32Array(SHAFT_RINGS * 4);
   const idx: number[] = [];
+  const shadowIdx: number[] = [];
   const bodySeams: [number, number][] = [];
   const normalGroups: number[][] = [];
 
@@ -288,6 +373,8 @@ export function createMalePelvis(
     SCROT_RINGS,
     SCROT_SEGS,
   );
+  pushSeamedTubeShadow(shadowIdx, 0, SHAFT_RINGS, SHAFT_SEGS);
+  pushSeamedTubeShadow(shadowIdx, shaftVerts, SCROT_RINGS, SCROT_SEGS);
 
   const geometry = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(pos, 3);
@@ -304,32 +391,50 @@ export function createMalePelvis(
   geometry.setAttribute("tangent", tangentAttr);
   geometry.setIndex(idx);
 
+  const casterGeo = new THREE.BufferGeometry();
+  casterGeo.setAttribute("position", posAttr);
+  casterGeo.setIndex(shadowIdx);
+
+  const invScale = 1 / anchor.bodyScale;
+  const rootX = anchor.pubicRoot[0];
+  const rootY = anchor.pubicRoot[1];
+  const rootZ = anchor.pubicRoot[2];
   const writeVert = (
     vi: number,
-    p: Vec,
+    px: number,
+    py: number,
+    pz: number,
     uCoord: number,
     vCoord: number,
-    a1: readonly [number, number, number, number],
-    a2: readonly [number, number, number, number],
+    a0: number,
+    a1: number,
+    a2: number,
+    a3: number,
+    b0: number,
+    b1: number,
+    b2: number,
+    b3: number,
   ) => {
-    pos[3 * vi] = p[0];
-    pos[3 * vi + 1] = p[1];
-    pos[3 * vi + 2] = p[2];
-    const inv = 1 / anchor.bodyScale;
-    rest[4 * vi] = (p[0] - anchor.pubicRoot[0]) * inv;
-    rest[4 * vi + 1] = 0.806 + (p[1] - anchor.pubicRoot[1]) * inv;
-    rest[4 * vi + 2] = 0.118 + (p[2] - anchor.pubicRoot[2]) * inv;
-    rest[4 * vi + 3] = 0;
-    uv[2 * vi] = uCoord;
-    uv[2 * vi + 1] = vCoord;
-    anat[4 * vi] = a1[0];
-    anat[4 * vi + 1] = a1[1];
-    anat[4 * vi + 2] = a1[2];
-    anat[4 * vi + 3] = a1[3];
-    anat2[4 * vi] = a2[0];
-    anat2[4 * vi + 1] = a2[1];
-    anat2[4 * vi + 2] = a2[2];
-    anat2[4 * vi + 3] = a2[3];
+    const v3 = 3 * vi;
+    pos[v3] = px;
+    pos[v3 + 1] = py;
+    pos[v3 + 2] = pz;
+    const v4 = 4 * vi;
+    rest[v4] = (px - rootX) * invScale;
+    rest[v4 + 1] = 0.806 + (py - rootY) * invScale;
+    rest[v4 + 2] = 0.118 + (pz - rootZ) * invScale;
+    rest[v4 + 3] = 0;
+    const v2 = 2 * vi;
+    uv[v2] = uCoord;
+    uv[v2 + 1] = vCoord;
+    anat[v4] = a0;
+    anat[v4 + 1] = a1;
+    anat[v4 + 2] = a2;
+    anat[v4 + 3] = a3;
+    anat2[v4] = b0;
+    anat2[v4 + 1] = b1;
+    anat2[v4 + 2] = b2;
+    anat2[v4 + 3] = b3;
   };
 
   const update = (state: FigureState): void => {
@@ -426,8 +531,20 @@ export function createMalePelvis(
       frames.push({ T, U, V });
     }
 
-    const samples: ShaftSample[] = [];
     const glansStartS = mix(0.75, 0.78, engorge);
+    const veinStrength = (0.14 + 0.42 * (state === "semi" ? 1 : 0) + 0.88 * engorge) * baseR;
+    const veinToneGain = 0.25 + 0.75 * engorge;
+    const isHooded = coverage > 0.65;
+    const taperStart = mix(0.79, 0.75, pSpec.prepuceDetail);
+    const coronaCenter = glansStartS + 0.045;
+    const hasCuff = !isHooded && coverage > 0.15;
+    const cuffPos = hasCuff
+      ? mix(glansStartS + 0.02, glansStartS + 0.14, (coverage - 0.15) / 0.5)
+      : 0;
+    const vScale = totalLen / 0.055;
+    const { cos: sCos, sin: sSin, phi: sPhi, uFrac: sUFrac } = SHAFT_RING;
+    let sampleMinY = Infinity;
+    let sampleMaxY = -Infinity;
 
     for (let r = 0; r < SHAFT_RINGS; r++) {
       const s = r / (SHAFT_RINGS - 1);
@@ -435,79 +552,93 @@ export function createMalePelvis(
       const { T, U, V } = frames[r]!;
       let maxR = 0;
 
+      const obliqueGain = 0.028 * smooth(0.54, 0.78, s);
+      const rootFillet = 1 + (0.24 - 0.06 * engorge) * (1 - smooth(0, 0.28, s));
+      const spongiosumEnv =
+        baseR *
+        (0.085 + 0.075 * engorge) *
+        smooth(0.14, 0.3, s) *
+        (1 - smooth(glansStartS - 0.04, glansStartS + 0.03, s));
+      const coldEnv = baseR * 0.038 * cold * smooth(0.14, 0.3, s) * (1 - smooth(0.72, 0.86, s));
+      const dorsalVeinPhi = Math.PI * 0.5 + 0.18 * Math.sin(s * 8.2 + veinPhase);
+      const leftVeinPhi = Math.PI * 0.16 + 0.2 * Math.sin(s * 10.5 - veinPhase * 0.7);
+      const rightVeinPhi = Math.PI * 0.84 + 0.19 * Math.cos(s * 9.8 + veinPhase * 1.1);
+      const v2Env = 0.72 * smooth(0.18, 0.38, s) * (1 - smooth(0.62, 0.74, s));
+      const v3Env = 0.68 * smooth(0.22, 0.44, s) * (1 - smooth(0.58, 0.72, s));
+      const veinEnv = smooth(0.14, 0.28, s) * (1 - smooth(glansStartS - 0.06, glansStartS, s));
+      const rugaeBase = (0.16 + 0.24 * cold) * (1 - 0.78 * engorge) * smooth(0.1, 0.22, s);
+      const pigBase = smooth(0.04, 0.18, s);
+      const rootAo = 1 - 0.72 * (1 - smooth(0.05, 0.2, s));
+      const ventralEnv = (0.55 - 0.25 * engorge) * (1 - smooth(0.68, 0.86, s));
+      const vCoord = s * vScale;
+      const taperT = isHooded ? clamp((s - taperStart) / (0.955 - taperStart), 0, 1) : 0;
+      const domeCurve =
+        !isHooded || taperT <= 0 ? 1 : Math.sqrt(Math.max(0.08, 1 - 0.82 * taperT ** 2.15));
+      const spout = mix(1, 0.42, 1 - domeCurve);
+      const pleatEnv = isHooded
+        ? smooth(taperStart + 0.04, 0.945, s) * (1 - smooth(0.96, 1, s))
+        : 0;
+      const invT = isHooded ? smooth(0.955, 1, s) : 0;
+      const orificeR = mix(spout, 0.05, invT);
+      const meatusEnv = !isHooded ? smooth(0.968, 0.996, s) * 0.00085 * bodyScale : 0;
+      const meatusWetEnv = !isHooded ? smooth(0.95, 0.995, s) * (0.25 + 0.45 * engorge) : 0;
+      const rowBase = r * shaftStride;
+
       for (let k = 0; k <= SHAFT_SEGS; k++) {
-        const phi = (2 * Math.PI * (k % SHAFT_SEGS)) / SHAFT_SEGS;
-        const cp = Math.cos(phi);
-        const sp = Math.sin(phi); // +1 dorsal (top/front), -1 ventral (underside)
+        const phi = sPhi[k]!;
+        const cp = sCos[k]!;
+        const sp = sSin[k]!; // +1 dorsal (top/front), -1 ventral (underside)
 
         // Oblique coronal coordinate: corona sits higher dorsally and slopes distally toward ventral frenulum.
-        const sEff = s - 0.028 * sp * smooth(0.54, 0.78, s);
-        const rootFillet = 1 + (0.24 - 0.06 * engorge) * (1 - smooth(0, 0.28, s));
+        const sEff = s - obliqueGain * sp;
 
         // Subtle anatomical cross-section: paired corpora cavernosa dorsolaterally + ventral corpus spongiosum.
         const cavernosa = 1 + 0.042 * (cp * cp - 0.35) * (0.45 + 0.55 * engorge);
-        const spongiosum =
-          baseR *
-          (0.085 + 0.075 * engorge) *
-          Math.exp(-(((sp + 1) / 0.42) ** 2)) *
-          smooth(0.14, 0.3, s) *
-          (1 - smooth(glansStartS - 0.04, glansStartS + 0.03, s));
+        const sp1 = (sp + 1) / 0.42;
+        const spongiosum = spongiosumEnv > 0 ? spongiosumEnv * Math.exp(-(sp1 * sp1)) : 0;
 
         // Cold/retracted transverse shaft compression folds (smooth out completely when erect).
         const coldRipple =
-          baseR *
-          0.038 *
-          cold *
-          (Math.sin(s * 36 + 0.9 * cp) * 0.65 + Math.sin(s * 62 - 0.7 * sp) * 0.35) *
-          smooth(0.14, 0.3, s) *
-          (1 - smooth(0.72, 0.86, s));
+          coldEnv > 0
+            ? coldEnv * (Math.sin(s * 36 + 0.9 * cp) * 0.65 + Math.sin(s * 62 - 0.7 * sp) * 0.35)
+            : 0;
 
         // Branching superficial dorsal & lateral veins (prominent when erect, subtle when flaccid).
-        const veinStrength = (0.14 + 0.42 * (state === "semi" ? 1 : 0) + 0.88 * engorge) * baseR;
-        const dorsalVeinPhi = Math.PI * 0.5 + 0.18 * Math.sin(s * 8.2 + veinPhase);
-        const leftVeinPhi = Math.PI * 0.16 + 0.2 * Math.sin(s * 10.5 - veinPhase * 0.7);
-        const rightVeinPhi = Math.PI * 0.84 + 0.19 * Math.cos(s * 9.8 + veinPhase * 1.1);
-        const wrapAng = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
-        const v1 = Math.exp(-((wrapAng(phi, dorsalVeinPhi) / 0.11) ** 2));
-        const v2 =
-          0.72 *
-          Math.exp(-((wrapAng(phi, leftVeinPhi) / 0.1) ** 2)) *
-          smooth(0.18, 0.38, s) *
-          (1 - smooth(0.62, 0.74, s));
-        const v3 =
-          0.68 *
-          Math.exp(-((wrapAng(phi, rightVeinPhi) / 0.1) ** 2)) *
-          smooth(0.22, 0.44, s) *
-          (1 - smooth(0.58, 0.72, s));
-        const veinMask =
-          clamp(v1 + v2 + v3, 0, 1) *
-          smooth(0.14, 0.28, s) *
-          (1 - smooth(glansStartS - 0.06, glansStartS, s));
+        let veinMask = 0;
+        if (veinEnv > 0) {
+          const w1 = wrapAng(phi, dorsalVeinPhi) / 0.11;
+          let sum = Math.exp(-(w1 * w1));
+          if (v2Env > 0) {
+            const w2 = wrapAng(phi, leftVeinPhi) / 0.1;
+            sum += v2Env * Math.exp(-(w2 * w2));
+          }
+          if (v3Env > 0) {
+            const w3 = wrapAng(phi, rightVeinPhi) / 0.1;
+            sum += v3Env * Math.exp(-(w3 * w3));
+          }
+          veinMask = clamp(sum, 0, 1) * veinEnv;
+        }
         const veinHeight = veinStrength * 0.11 * veinMask;
 
         let rad: number;
         let axialShift: number;
         let glansMask: number;
         let mucosaMask: number;
-        let rugaeMask = (0.16 + 0.24 * cold) * (1 - 0.78 * engorge) * smooth(0.1, 0.22, s);
+        let rugaeMask = rugaeBase;
         let sulcusAo = 1;
         let scarLine = 0;
 
-        if (coverage > 0.65) {
+        if (isHooded) {
           // INTACT HOODED FORESKIN (flaccid / cold): softly rounded sheath wrapping the glans
           // into a blunt, delicately puckered preputial opening (never a pointy cone).
-          const hiddenCorona = Math.exp(-(((sEff - 0.74) / 0.075) ** 2)) * 0.075 * pSpec.glansFlare;
-          const taperStart = mix(0.79, 0.75, pSpec.prepuceDetail);
-          const taperT = clamp((s - taperStart) / (0.955 - taperStart), 0, 1);
-          // Smoothly rounded anatomical dome tapering gently down to ~0.42 radius at the puckered rim.
-          const domeCurve = taperT <= 0 ? 1 : Math.sqrt(Math.max(0.08, 1 - 0.82 * taperT ** 2.15));
-          const spout = mix(1, 0.42, 1 - domeCurve);
-          const pleatEnv = smooth(taperStart + 0.04, 0.945, s) * (1 - smooth(0.96, 1, s));
+          const hc = (sEff - 0.74) / 0.075;
+          const hiddenCorona = Math.exp(-(hc * hc)) * 0.075 * pSpec.glansFlare;
           const pleats =
-            (0.048 * Math.sin(phi * 7 + veinPhase) + 0.03 * Math.cos(phi * 11 - veinPhase * 0.6)) *
-            pleatEnv;
-          const invT = smooth(0.955, 1, s);
-          const orificeR = mix(spout, 0.05, invT);
+            pleatEnv > 0
+              ? (0.048 * Math.sin(phi * 7 + veinPhase) +
+                  0.03 * Math.cos(phi * 11 - veinPhase * 0.6)) *
+                pleatEnv
+              : 0;
           axialShift = -invT * 0.0042 * bodyScale;
           rad =
             baseR * rootFillet * cavernosa * (1 + hiddenCorona) * orificeR * (1 + pleats) +
@@ -523,21 +654,18 @@ export function createMalePelvis(
             0.075 *
               smooth(0.48, glansStartS - 0.02, sEff) *
               (1 - smooth(glansStartS, glansStartS + 0.06, sEff));
-          const sulcus = Math.exp(-(((sEff - glansStartS) / 0.026) ** 2));
+          const sul = (sEff - glansStartS) / 0.026;
+          const sulcus = Math.exp(-(sul * sul));
           const sulcusDip = 1 - (0.115 + 0.035 * engorge) * sulcus * (0.72 + 0.28 * sp);
-          const frenulumNotch = Math.exp(-(((sp + 1) / 0.34) ** 2)) * (1 - Math.abs(cp) * 0.45);
-          const coronaCenter = glansStartS + 0.045;
-          const corona =
-            Math.exp(-(((sEff - coronaCenter) / 0.034) ** 2)) *
-            (0.95 + 0.25 * sp) *
-            (1 - 0.65 * frenulumNotch);
+          const fn = (sp + 1) / 0.34;
+          const frenulumNotch = Math.exp(-(fn * fn)) * (1 - Math.abs(cp) * 0.45);
+          const cor = (sEff - coronaCenter) / 0.034;
+          const corona = Math.exp(-(cor * cor)) * (0.95 + 0.25 * sp) * (1 - 0.65 * frenulumNotch);
           const coronaFlare = 1 + (0.09 + 0.065 * engorge) * pSpec.glansFlare * corona;
           // Distinct ventral frenulum cord bridging inner prepuce/shaft to ventral glans.
+          const fc = (sEff - (glansStartS + 0.02)) / 0.045;
           const frenulumCord =
-            baseR *
-            (isCircumcised ? 0.04 : 0.085) *
-            frenulumNotch *
-            Math.exp(-(((sEff - (glansStartS + 0.02)) / 0.045) ** 2));
+            baseR * (isCircumcised ? 0.04 : 0.085) * frenulumNotch * Math.exp(-(fc * fc));
 
           // Smooth glans dome profile closing cleanly at sEff = 1 with well-conditioned distal cap ring.
           const glansT = clamp((sEff - (coronaCenter - 0.01)) / (1 - (coronaCenter - 0.01)), 0, 1);
@@ -546,15 +674,13 @@ export function createMalePelvis(
           // Partial foreskin rolled cuff covering lower portion of glans (intact semi or partial relaxed).
           let cuffBump = 0;
           let cuffMask = 0;
-          if (coverage > 0.15) {
-            const cuffPos = mix(glansStartS + 0.02, glansStartS + 0.14, (coverage - 0.15) / 0.5);
-            const cuff = Math.exp(-(((sEff - cuffPos) / 0.038) ** 2));
+          if (hasCuff) {
+            const cd = (sEff - cuffPos) / 0.038;
+            const cuff = Math.exp(-(cd * cd));
             cuffBump = baseR * 0.14 * cuff * (0.85 + 0.15 * Math.sin(phi * 5 + veinPhase));
             cuffMask = smooth(cuffPos + 0.03, cuffPos - 0.02, sEff);
-            sulcusAo = Math.min(
-              sulcusAo,
-              1 - 0.42 * Math.exp(-(((sEff - (cuffPos + 0.03)) / 0.018) ** 2)),
-            );
+            const ca = (sEff - (cuffPos + 0.03)) / 0.018;
+            sulcusAo = Math.min(sulcusAo, 1 - 0.42 * Math.exp(-(ca * ca)));
           }
 
           // Retracted intact foreskin bunched in 2-3 soft elastic collar folds behind the sulcus (erect intact).
@@ -563,19 +689,22 @@ export function createMalePelvis(
             const foldZone =
               smooth(glansStartS - 0.22, glansStartS - 0.12, sEff) *
               (1 - smooth(glansStartS - 0.03, glansStartS + 0.005, sEff));
-            const ventralExtra = 1 + 0.35 * smooth(-0.2, -0.95, sp);
-            const waves =
-              0.55 +
-              0.45 * Math.sin((sEff - glansStartS) * 115 + 0.6 * Math.sin(phi * 3 + veinPhase));
-            foldBump =
-              baseR * (0.08 + 0.05 * pSpec.prepuceDetail) * foldZone * ventralExtra * waves;
-            rugaeMask = clamp(rugaeMask + foldZone * 0.65, 0, 1);
-            sulcusAo = Math.min(sulcusAo, 1 - 0.22 * foldZone * (1 - waves));
+            if (foldZone > 0) {
+              const ventralExtra = 1 + 0.35 * smooth(-0.2, -0.95, sp);
+              const waves =
+                0.55 +
+                0.45 * Math.sin((sEff - glansStartS) * 115 + 0.6 * Math.sin(phi * 3 + veinPhase));
+              foldBump =
+                baseR * (0.08 + 0.05 * pSpec.prepuceDetail) * foldZone * ventralExtra * waves;
+              rugaeMask = clamp(rugaeMask + foldZone * 0.65, 0, 1);
+              sulcusAo = Math.min(sulcusAo, 1 - 0.22 * foldZone * (1 - waves));
+            }
           }
 
           // Circumcision scar ring + subtle two-tone inner mucosal cuff (circumcised builds).
           if (isCircumcised) {
-            const scar = Math.exp(-(((sEff - scarS) / 0.014) ** 2));
+            const sd = (sEff - scarS) / 0.014;
+            const scar = Math.exp(-(sd * sd));
             scarLine = scar;
             foldBump -= baseR * 0.012 * scar;
           }
@@ -586,13 +715,13 @@ export function createMalePelvis(
               (glansT < 0.1 ? 1 : glansDome);
 
           // Subtle vertical urethral meatus slit strictly centered at the ventral-distal tip.
-          const meatus =
-            smooth(0.968, 0.996, s) *
-            Math.exp(-((cp / 0.24) ** 2)) *
-            Math.exp(-(((sp + 0.12) / 0.34) ** 2)) *
-            0.00085 *
-            bodyScale;
-          axialShift = -meatus;
+          if (meatusEnv > 0) {
+            const mc = cp / 0.24;
+            const ms = (sp + 0.12) / 0.34;
+            axialShift = -meatusEnv * Math.exp(-(mc * mc + ms * ms));
+          } else {
+            axialShift = 0;
+          }
 
           glansMask = smooth(glansStartS + 0.005, glansStartS + 0.055, sEff) * (1 - cuffMask);
           // Male glans stays natural satin (moderately smoother when intact, drier keratinized when cut);
@@ -600,8 +729,8 @@ export function createMalePelvis(
           const innerRemnant = isCircumcised
             ? smooth(scarS - 0.01, scarS + 0.04, sEff) * (1 - glansMask) * 0.28
             : 0;
-          const meatusWet =
-            smooth(0.95, 0.995, s) * Math.exp(-((cp / 0.35) ** 2)) * (0.25 + 0.45 * engorge);
+          const mw = cp / 0.35;
+          const meatusWet = meatusWetEnv > 0 ? meatusWetEnv * Math.exp(-(mw * mw)) : 0;
           mucosaMask = clamp(
             glansMask * (isCircumcised ? 0.24 + 0.14 * engorge : 0.42 + 0.18 * engorge) +
               innerRemnant +
@@ -622,39 +751,48 @@ export function createMalePelvis(
         // Pigment mask: outer shaft carries phenotype intimate hyperpigmentation;
         // circumcised inner cuff & glans transition smoothly to rosier/plum vascular mucosa.
         const innerLighten = isCircumcised ? smooth(scarS, scarS + 0.05, sEff) * 0.32 : 0;
-        const rapheLine =
-          Math.exp(-(((sp + 1) / 0.14) ** 2)) *
-          Math.exp(-((cp / 0.16) ** 2)) *
-          (1 - glansMask) *
-          0.26;
+        const rs0 = (sp + 1) / 0.14;
+        const rc0 = cp / 0.16;
+        const rapheLine = Math.exp(-(rs0 * rs0 + rc0 * rc0)) * (1 - glansMask) * 0.26;
         const pigment = clamp(
-          mix(0.68 - innerLighten, 0.24, glansMask) * smooth(0.04, 0.18, s) +
-            rapheLine +
-            (1 - sulcusAo) * 0.2,
+          mix(0.68 - innerLighten, 0.24, glansMask) * pigBase + rapheLine + (1 - sulcusAo) * 0.2,
           0,
           1,
         );
 
-        const rootAo = 1 - 0.72 * (1 - smooth(0.05, 0.2, s));
-        const ventralAo =
-          1 - (0.55 - 0.25 * engorge) * smooth(-0.15, -0.85, sp) * (1 - smooth(0.68, 0.86, s));
+        const ventralAo = 1 - ventralEnv * smooth(-0.15, -0.85, sp);
         const openness = clamp(Math.min(rootAo, ventralAo) * sulcusAo, 0.14, 1);
 
         // Seamless UV for intimate.avif: whole repeat count (2) around closed ring with duplicated closure seam.
         writeVert(
-          r * shaftStride + k,
-          [px, py, pz],
-          (k / SHAFT_SEGS) * 2,
-          s * (totalLen / 0.055),
-          [glansMask, pigment, rugaeMask, openness],
-          [veinMask * (0.25 + 0.75 * engorge), mucosaMask, engorge, scarLine],
+          rowBase + k,
+          px,
+          py,
+          pz,
+          sUFrac[k]! * 2,
+          vCoord,
+          glansMask,
+          pigment,
+          rugaeMask,
+          openness,
+          veinMask * veinToneGain,
+          mucosaMask,
+          engorge,
+          scarLine,
         );
       }
-      samples.push({ center: c, radius: maxR });
+      const s4 = r * 4;
+      const minClear = maxR + 0.0014;
+      sampleBuf[s4] = c[0];
+      sampleBuf[s4 + 1] = c[1];
+      sampleBuf[s4 + 2] = c[2];
+      sampleBuf[s4 + 3] = minClear;
+      if (c[1] - minClear < sampleMinY) sampleMinY = c[1] - minClear;
+      if (c[1] + minClear > sampleMaxY) sampleMaxY = c[1] + minClear;
     }
 
     // Shaft embedded root cap & distal tip cap (planar polar UVs centered at 0.5, 0.5).
-    writeCapRim(pos, rest, uv, anat, anat2, 0, shaftTube.backRim, SHAFT_SEGS, -1);
+    writeCapRim(pos, rest, uv, anat, anat2, 0, shaftTube.backRim, SHAFT_SEGS, SHAFT_RING, -1);
     writeCapRim(
       pos,
       rest,
@@ -664,28 +802,45 @@ export function createMalePelvis(
       (SHAFT_RINGS - 1) * shaftStride,
       shaftTube.tipRim,
       SHAFT_SEGS,
+      SHAFT_RING,
       1,
     );
     const c0 = centers[0]!;
     const T0 = frames[0]!.T;
     writeVert(
       shaftTube.backPole,
-      [c0[0] - 0.004 * T0[0], c0[1] - 0.004 * T0[1], c0[2] - 0.004 * T0[2]],
+      c0[0] - 0.004 * T0[0],
+      c0[1] - 0.004 * T0[1],
+      c0[2] - 0.004 * T0[2],
       0.5,
       0.5,
-      [0, 0.2, 0, 0.18],
-      [0, 0, engorge, 0],
+      0,
+      0.2,
+      0,
+      0.18,
+      0,
+      0,
+      engorge,
+      0,
     );
     const cEnd = centers[SHAFT_RINGS - 1]!;
     const TEnd = frames[SHAFT_RINGS - 1]!.T;
-    const tipInset = coverage > 0.65 ? 0.006 * bodyScale : 0.0014 * bodyScale;
+    const tipInset = isHooded ? 0.006 * bodyScale : 0.0014 * bodyScale;
     writeVert(
       shaftTube.tipPole,
-      [cEnd[0] - tipInset * TEnd[0], cEnd[1] - tipInset * TEnd[1], cEnd[2] - tipInset * TEnd[2]],
+      cEnd[0] - tipInset * TEnd[0],
+      cEnd[1] - tipInset * TEnd[1],
+      cEnd[2] - tipInset * TEnd[2],
       0.5,
       0.5,
-      [coverage > 0.65 ? 0 : 1, coverage > 0.65 ? 0.55 : 0.34, 0, coverage > 0.65 ? 0.18 : 0.78],
-      [0, coverage > 0.65 ? 0.8 : 0.9, engorge, 0],
+      isHooded ? 0 : 1,
+      isHooded ? 0.55 : 0.34,
+      0,
+      isHooded ? 0.18 : 0.78,
+      0,
+      isHooded ? 0.8 : 0.9,
+      engorge,
+      0,
     );
 
     // ---- SCROTUM (DARTOS & CREMASTERIC STATE KINEMATICS) ----
@@ -702,6 +857,11 @@ export function createMalePelvis(
     // Unsigned drop magnitude; pSpec.leftLower (+1 left / -1 right) selects solely which side hangs lower.
     const asymDrop = 0.0045 * bodyScale * (1 - 0.45 * dartos);
     const rugaeAmp = (0.00038 + 0.00055 * cold + 0.00018 * engorge) * bodyScale;
+    const { cos: scCos, sin: scSin, phi: scPhi, uFrac: scUFrac } = SCROT_RING;
+    const cradleBaseGain = 1 - smooth(0.55, 0.92, engorge);
+    const thighAoGain = 0.35 * smooth(0.035, 0.014, thighHalf);
+    const scrotVScale = 1.45 + 0.55 * cold;
+    const scrotArousal = engorge * 0.22;
 
     for (let r = 0; r < SCROT_RINGS; r++) {
       const v = r / (SCROT_RINGS - 1);
@@ -716,36 +876,49 @@ export function createMalePelvis(
         Math.max(perineum[2] + 0.02, topZ + 0.008 + 0.004 * engorge),
         smooth(0.15, 0.85, v),
       );
+      const lobeGain = (0.095 + 0.03 * engorge) * smooth(0.24, 0.76, v);
+      const rugaeEnv = rugaeAmp * smooth(0.16, 0.36, v) * (1 - smooth(0.88, 1, v));
+      const rapheEnv = smooth(0.2, 0.45, v);
+      const asymEnv = -asymDrop * smooth(0.32, 0.88, v) * (1 - 0.65 * smooth(0.88, 1, v));
+      const cradleWeight = cradleBaseGain * (1 - smooth(0.58, 0.8, v));
+      const pigEnv = smooth(0.03, 0.2, v);
+      const rugae = clamp((0.62 + 0.48 * cold + 0.12 * engorge) * smooth(0.1, 0.26, v), 0, 1.15);
+      const foldAo = 1 - 0.74 * (1 - smooth(0.04, 0.24, v));
+      const cradleSpEnv = (1 - smooth(0.22, 0.58, v)) * (0.48 - 0.26 * engorge);
+      const vCoord = v * scrotVScale;
+      const baseRx = halfX * fullness;
+      const baseRz = halfZ * fullness;
+      const vFreq1 = v * (42 + 18 * cold);
+      const vFreq2 = v * (76 + 26 * cold);
+      const vPhase3 = v * 9;
+      const rowBase = shaftVerts + r * scrotStride;
 
       for (let k = 0; k <= SCROT_SEGS; k++) {
-        const phi = (2 * Math.PI * (k % SCROT_SEGS)) / SCROT_SEGS;
-        const cp = Math.cos(phi); // +1 left (+x), -1 right (-x)
-        const sp = Math.sin(phi); // +1 anterior (+z), -1 posterior (-z)
+        const phi = scPhi[k]!;
+        const cp = scCos[k]!; // +1 left (+x), -1 right (-x)
+        const sp = scSin[k]!; // +1 anterior (+z), -1 posterior (-z)
 
         // Dual oval testes contour with subtle central septum valley.
-        const lobe = 1 + (0.095 + 0.03 * engorge) * (cp * cp - 0.45) * smooth(0.24, 0.76, v);
+        const lobe = 1 + lobeGain * (cp * cp - 0.45);
         // Organically broken dartos rugae (phase-modulated across phi so they never read as horizontal lathe rings).
-        const phaseWarp =
-          2.6 * Math.sin(phi * 2 + veinPhase) +
-          1.9 * Math.cos(phi * 3 - veinPhase * 0.7) +
-          1.3 * Math.sin(phi * 5 + v * 9);
-        const rugaeWave =
-          (Math.sin(v * (42 + 18 * cold) + phaseWarp) * 0.55 +
-            Math.sin(v * (76 + 26 * cold) - phaseWarp * 1.4) * 0.35) *
-          rugaeAmp *
-          smooth(0.16, 0.36, v) *
-          (1 - smooth(0.88, 1, v));
+        let rugaeWave = 0;
+        if (rugaeEnv > 0) {
+          const phaseWarp =
+            2.6 * Math.sin(phi * 2 + veinPhase) +
+            1.9 * Math.cos(phi * 3 - veinPhase * 0.7) +
+            1.3 * Math.sin(phi * 5 + vPhase3);
+          rugaeWave =
+            (Math.sin(vFreq1 + phaseWarp) * 0.55 + Math.sin(vFreq2 - phaseWarp * 1.4) * 0.35) *
+            rugaeEnv;
+        }
         // Distinct midline median raphe ridge.
-        const raphe = Math.exp(-((cp / 0.1) ** 2)) * smooth(0.2, 0.45, v);
+        const cp10 = cp * 10;
+        const raphe = rapheEnv > 0 ? Math.exp(-(cp10 * cp10)) * rapheEnv : 0;
         const rapheBump = raphe * 0.00055 * bodyScale;
 
-        const rx = halfX * fullness * lobe + rugaeWave;
-        const rz = halfZ * fullness * (sp < 0 ? 0.94 : 1.03) + rugaeWave + rapheBump;
-        const asymY =
-          -asymDrop *
-          smooth(-0.25, 0.55, cp * pSpec.leftLower) *
-          smooth(0.32, 0.88, v) *
-          (1 - 0.65 * smooth(0.88, 1, v));
+        const rx = baseRx * lobe + rugaeWave;
+        const rz = baseRz * (sp < 0 ? 0.94 : 1.03) + rugaeWave + rapheBump;
+        const asymY = asymEnv * smooth(-0.25, 0.55, cp * pSpec.leftLower);
 
         const px = pubicRoot[0] + cp * rx;
         const py = baseY + asymY;
@@ -754,17 +927,20 @@ export function createMalePelvis(
         // Only cradle behind the hanging flaccid/semi shaft (when erect the shaft lifts cleanly above the scrotum).
         // Push solely along -z and fade cleanly above the bottom cap so vertical ring ordering never folds or crosses.
         let shaftContact = 0;
-        const cradleWeight = (1 - smooth(0.55, 0.92, engorge)) * (1 - smooth(0.58, 0.8, v));
-        if (sp > 0.05 && cradleWeight > 0.01) {
+        if (sp > 0.05 && cradleWeight > 0.01 && py >= sampleMinY && py <= sampleMaxY) {
           let maxPush = 0;
-          for (const sample of samples) {
-            const dx = px - sample.center[0];
-            const dy = py - sample.center[1];
-            const dz = pz - sample.center[2];
-            const d = Math.hypot(dx, dy, dz);
-            const minClear = sample.radius + 0.0014;
-            if (d < minClear && d > 1e-5) {
-              maxPush = Math.max(maxPush, (minClear - d) * cradleWeight);
+          for (let sr = 0; sr < SHAFT_RINGS; sr++) {
+            const s4 = sr * 4;
+            const minClear = sampleBuf[s4 + 3]!;
+            const dy = py - sampleBuf[s4 + 1]!;
+            if (dy >= minClear || dy <= -minClear) continue;
+            const dx = px - sampleBuf[s4]!;
+            if (dx >= minClear || dx <= -minClear) continue;
+            const dz = pz - sampleBuf[s4 + 2]!;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < minClear * minClear && d2 > 1e-10) {
+              const push = (minClear - Math.sqrt(d2)) * cradleWeight;
+              if (push > maxPush) maxPush = push;
             }
           }
           const safePush = Math.min(maxPush, Math.max(0, sp * rz * 0.65));
@@ -772,32 +948,43 @@ export function createMalePelvis(
           shaftContact = clamp(safePush / 0.005, 0, 1);
         }
 
-        const pigment = (0.8 + 0.2 * raphe) * smooth(0.03, 0.2, v);
-        const rugae = clamp((0.62 + 0.48 * cold + 0.12 * engorge) * smooth(0.1, 0.26, v), 0, 1.15);
-        const foldAo = 1 - 0.74 * (1 - smooth(0.04, 0.24, v));
-        const cradleAo =
-          1 -
-          0.55 *
-            Math.max(
-              shaftContact,
-              smooth(0.35, 0.95, sp) * (1 - smooth(0.22, 0.58, v)) * (0.48 - 0.26 * engorge),
-            );
-        const thighAo = 1 - 0.35 * (cp * cp) * smooth(0.035, 0.014, thighHalf);
+        const pigment = (0.8 + 0.2 * raphe) * pigEnv;
+        const cradleAo = 1 - 0.55 * Math.max(shaftContact, smooth(0.35, 0.95, sp) * cradleSpEnv);
+        const thighAo = 1 - thighAoGain * (cp * cp);
         const openness = clamp(Math.min(foldAo, cradleAo) * thighAo, 0.14, 0.96);
 
         writeVert(
-          shaftVerts + r * scrotStride + k,
-          [px, py, pz],
-          (k / SCROT_SEGS) * 2,
-          v * (1.45 + 0.55 * cold),
-          [0, pigment, rugae, openness],
-          [0, 0, engorge * 0.22, 0],
+          rowBase + k,
+          px,
+          py,
+          pz,
+          scUFrac[k]! * 2,
+          vCoord,
+          0,
+          pigment,
+          rugae,
+          openness,
+          0,
+          0,
+          scrotArousal,
+          0,
         );
       }
     }
 
     // Scrotum top & bottom watertight pole caps (planar polar UVs).
-    writeCapRim(pos, rest, uv, anat, anat2, shaftVerts, scrotTube.backRim, SCROT_SEGS, -1);
+    writeCapRim(
+      pos,
+      rest,
+      uv,
+      anat,
+      anat2,
+      shaftVerts,
+      scrotTube.backRim,
+      SCROT_SEGS,
+      SCROT_RING,
+      -1,
+    );
     writeCapRim(
       pos,
       rest,
@@ -807,27 +994,40 @@ export function createMalePelvis(
       shaftVerts + (SCROT_RINGS - 1) * scrotStride,
       scrotTube.tipRim,
       SCROT_SEGS,
+      SCROT_RING,
       1,
     );
     writeVert(
       scrotTube.backPole,
-      [pubicRoot[0], topY + 0.003, topZ],
+      pubicRoot[0],
+      topY + 0.003,
+      topZ,
       0.5,
       0.5,
-      [0, 0.28, 0, 0.16],
-      [0, 0, 0, 0],
+      0,
+      0.28,
+      0,
+      0.16,
+      0,
+      0,
+      0,
+      0,
     );
     writeVert(
       scrotTube.tipPole,
-      [
-        pubicRoot[0] + 0.0015 * bodyScale * pSpec.leftLower,
-        topY - drop - 0.4 * asymDrop - 0.0025 * bodyScale,
-        topZ + 0.005,
-      ],
+      pubicRoot[0] + 0.0015 * bodyScale * pSpec.leftLower,
+      topY - drop - 0.4 * asymDrop - 0.0025 * bodyScale,
+      topZ + 0.005,
       0.5,
       0.5,
-      [0, 0.88, 0.85, 0.72],
-      [0, 0, 0, 0],
+      0,
+      0.88,
+      0.85,
+      0.72,
+      0,
+      0,
+      0,
+      0,
     );
 
     posAttr.needsUpdate = true;
@@ -839,7 +1039,7 @@ export function createMalePelvis(
     const normArr = geometry.getAttribute("normal").array as Float32Array;
     stitchNormalGroups(normArr, normalGroups);
     geometry.getAttribute("normal").needsUpdate = true;
-    computeMeshTangents(pos, uv, 2, 0, normArr, idx, tangent, bodySeams);
+    computeMeshTangents(pos, uv, 2, 0, normArr, idx, tangent, bodySeams, tangentScratch);
     tangentAttr.needsUpdate = true;
   };
 
@@ -850,7 +1050,7 @@ export function createMalePelvis(
   shown.frustumCulled = false;
 
   const dark = new THREE.MeshBasicNodeMaterial();
-  const caster = new THREE.Mesh(geometry, dark);
+  const caster = new THREE.Mesh(casterGeo, dark);
   caster.castShadow = true;
   caster.frustumCulled = false;
   return { shown, caster, update };
@@ -894,7 +1094,7 @@ function evalSpine(
   const b = spine[i + 1]!;
   const ta = spineT[i]!;
   const tb = spineT[i + 1]!;
-  const segLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  const segLen = long(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
   const u2 = u * u;
   const u3 = u2 * u;
   const h00 = 2 * u3 - 3 * u2 + 1;
@@ -986,17 +1186,23 @@ const CLIT_RINGS = 18;
 const CLIT_SEGS = 22;
 const VEST_RINGS = 28;
 const VEST_SEGS = 22;
+const MIN_RING = ringTable(MIN_SEGS);
+const HOOD_RING = ringTable(HOOD_SEGS);
+const CLIT_RING = ringTable(CLIT_SEGS);
+const VEST_RING = ringTable(VEST_SEGS);
 
-/** Smooth beta-like envelope in [0, 1] peaking cleanly at `s = peak` (in [0.22, 0.75]). */
-function skewEnv(s: number, peak: number): number {
-  const sc = clamp(s, 0, 1);
-  if (sc <= 0 || sc >= 1) return 0;
+/** Precomputed beta-like envelope peaking at `peak` (in `[0.22, 0.75]`). */
+function makeSkewEnv(peak: number): (s: number) => number {
   const p = clamp(peak, 0.22, 0.75);
   const total = 2.6;
   const a = p * total;
   const b = (1 - p) * total;
-  const peakVal = p ** a * (1 - p) ** b;
-  return (sc ** a * (1 - sc) ** b) / Math.max(peakVal, 1e-6);
+  const invPeak = 1 / Math.max(p ** a * (1 - p) ** b, 1e-6);
+  return (s: number): number => {
+    const sc = clamp(s, 0, 1);
+    if (sc <= 0 || sc >= 1) return 0;
+    return sc ** a * (1 - sc) ** b * invPeak;
+  };
 }
 
 /**
@@ -1038,7 +1244,12 @@ export function createFemalePelvis(
   const anat = new Float32Array(totalVerts * 4);
   const anat2 = new Float32Array(totalVerts * 4);
   const tangent = new Float32Array(totalVerts * 4);
+  const tangentScratch: TangentScratch = {
+    tanU: new Float32Array(totalVerts * 3),
+    tanV: new Float32Array(totalVerts * 3),
+  };
   const idx: number[] = [];
+  const shadowIdx: number[] = [];
   const bodySeams: [number, number][] = [];
   const normalGroups: number[][] = [];
 
@@ -1047,6 +1258,11 @@ export function createFemalePelvis(
   const hoodTube = pushSeamedTube(idx, bodySeams, normalGroups, offHood, HOOD_RINGS, HOOD_SEGS);
   const clitTube = pushSeamedTube(idx, bodySeams, normalGroups, offClit, CLIT_RINGS, CLIT_SEGS);
   const vestTube = pushSeamedTube(idx, bodySeams, normalGroups, offVest, VEST_RINGS, VEST_SEGS);
+  pushSeamedTubeShadow(shadowIdx, offMinL, MIN_RINGS, MIN_SEGS);
+  pushSeamedTubeShadow(shadowIdx, offMinR, MIN_RINGS, MIN_SEGS);
+  pushSeamedTubeShadow(shadowIdx, offHood, HOOD_RINGS, HOOD_SEGS);
+  pushSeamedTubeShadow(shadowIdx, offClit, CLIT_RINGS, CLIT_SEGS);
+  pushSeamedTubeShadow(shadowIdx, offVest, VEST_RINGS, VEST_SEGS);
 
   const geometry = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(pos, 3);
@@ -1063,34 +1279,54 @@ export function createFemalePelvis(
   geometry.setAttribute("tangent", tangentAttr);
   geometry.setIndex(idx);
 
+  const casterGeo = new THREE.BufferGeometry();
+  casterGeo.setAttribute("position", posAttr);
+  casterGeo.setIndex(shadowIdx);
+
   const refOrigin = anchor.spine[0]!;
+  const invScale = 1 / anchor.bodyScale;
+  const midXRef = anchor.midX;
+  const refY = refOrigin[1];
+  const refZ = refOrigin[2];
   const writeVert = (
     vi: number,
-    p: Vec,
+    px: number,
+    py: number,
+    pz: number,
     uCoord: number,
     vCoord: number,
-    a1: readonly [number, number, number, number],
-    a2: readonly [number, number, number, number],
+    a0: number,
+    a1: number,
+    a2: number,
+    a3: number,
+    b0: number,
+    b1: number,
+    b2: number,
+    b3: number,
   ) => {
-    pos[3 * vi] = p[0];
-    pos[3 * vi + 1] = p[1];
-    pos[3 * vi + 2] = p[2];
-    const inv = 1 / anchor.bodyScale;
-    rest[4 * vi] = (p[0] - anchor.midX) * inv;
-    rest[4 * vi + 1] = 0.792 + (p[1] - refOrigin[1]) * inv;
-    rest[4 * vi + 2] = 0.109 + (p[2] - refOrigin[2]) * inv;
-    rest[4 * vi + 3] = 0;
-    uv[2 * vi] = uCoord;
-    uv[2 * vi + 1] = vCoord;
-    anat[4 * vi] = a1[0];
-    anat[4 * vi + 1] = a1[1];
-    anat[4 * vi + 2] = a1[2];
-    anat[4 * vi + 3] = a1[3];
-    anat2[4 * vi] = a2[0];
-    anat2[4 * vi + 1] = a2[1];
-    anat2[4 * vi + 2] = a2[2];
-    anat2[4 * vi + 3] = a2[3];
+    const v3 = 3 * vi;
+    pos[v3] = px;
+    pos[v3 + 1] = py;
+    pos[v3 + 2] = pz;
+    const v4 = 4 * vi;
+    rest[v4] = (px - midXRef) * invScale;
+    rest[v4 + 1] = 0.792 + (py - refY) * invScale;
+    rest[v4 + 2] = 0.109 + (pz - refZ) * invScale;
+    rest[v4 + 3] = 0;
+    const v2 = 2 * vi;
+    uv[v2] = uCoord;
+    uv[v2 + 1] = vCoord;
+    anat[v4] = a0;
+    anat[v4 + 1] = a1;
+    anat[v4 + 2] = a2;
+    anat[v4 + 3] = a3;
+    anat2[v4] = b0;
+    anat2[v4 + 1] = b1;
+    anat2[v4 + 2] = b2;
+    anat2[v4 + 3] = b3;
   };
+
+  const skewEnv = makeSkewEnv(vSpec.minoraPeak);
 
   /** Outward pelvic normal along the spine (anteriorly +z/-y, inferiorly -y). */
   const outwardAt = (T: Vec): Vec => {
@@ -1113,6 +1349,9 @@ export function createFemalePelvis(
     // Tucked barbie/puffy shapes nestle deeper inside the tight outer cushions; prominent
     // butterfly/curtain/asymmetric petals emerge unmistakably past the sculpted cleft.
     const rootDepth = (isTightSlit ? -0.0094 : -0.0074 - 0.0006 * spread01) * bodyScale;
+    const edgeRound = mix(0.46, 0.76, clamp((vSpec.minoraThickness - 0.65) / 0.8, 0, 1));
+    const minArousal = clamp(0.22 + 0.78 * arousal, 0, 1);
+    const { cos: mCos, sin: mSin, uFrac: mUFrac } = MIN_RING;
 
     for (const [side, tube] of [
       [1, minLTube],
@@ -1132,6 +1371,7 @@ export function createFemalePelvis(
         vSpec.minoraThickness *
         bodyScale;
       const ruffleGain = vSpec.minoraRuffle * clamp(asymSide, 0.4, 1.45);
+      const rugaeBaseGain = 0.34 + 0.32 * vSpec.minoraRuffle;
 
       const minCenters: Vec[] = [];
       const minFrames: { T: Vec; U: Vec; V: Vec }[] = [];
@@ -1142,7 +1382,7 @@ export function createFemalePelvis(
         const tSpine = mix(tStart, tEnd, s);
         const { p, T } = evalSpine(spine, spineU, spineT, tSpine);
         const out = outwardAt(T);
-        const arch = skewEnv(s, vSpec.minoraPeak) ** 0.72;
+        const arch = skewEnv(s) ** 0.72;
         const upperSpread = smooth(0.52, 0.08, s) * Math.max(0, vSpec.majoraSpread - 0.98) * 0.003;
         const latBase =
           side *
@@ -1171,7 +1411,7 @@ export function createFemalePelvis(
         const s = r / (MIN_RINGS - 1);
         const c = minCenters[r]!;
         const { U, V } = minFrames[r]!;
-        const env = skewEnv(s, vSpec.minoraPeak);
+        const env = skewEnv(s);
         const endTaper = Math.sin(s * Math.PI);
         // Small positive floor at embedded endpoints guarantees strictly nonzero cap triangle areas.
         const scallop =
@@ -1195,48 +1435,54 @@ export function createFemalePelvis(
           side * vSpec.minoraFlare * clamp(asymSide, 0.35, 1.45) * 0.0072 * env * bodyScale;
         const maxWingRoom = Math.max(0.001, thighHalf * 0.72 - Math.abs(c[0] - midX));
         const clampedFlare = clamp(flareOut, -maxWingRoom, maxWingRoom);
+        const thickBase = petalThick * (0.32 + 0.68 * endTaper);
+        const marginEnv = smooth(0.08, 0.82, env);
+        const marginGain = (0.28 + 0.58 * vSpec.marginDarkening) * marginEnv;
+        const embedScale = 0.003 * bodyScale;
+        const vCoord = s * 3.0;
+        const rowBase = baseOff + r * minStride;
 
         for (let k = 0; k <= MIN_SEGS; k++) {
-          const phi = (2 * Math.PI * (k % MIN_SEGS)) / MIN_SEGS;
-          const cp = Math.cos(phi);
-          const sp = Math.sin(phi); // +1 free scalloped margin, -1 embedded base inside cleft
+          const cp = mCos[k]!;
+          const sp = mSin[k]!; // +1 free scalloped margin, -1 embedded base inside cleft
           const tipFactor = smooth(-0.15, 0.95, sp);
           // Fuller rounded velvet rim on tulip/puffy petals, finer supple wafer taper on curtains/butterflies.
-          const edgeRound = mix(0.46, 0.76, clamp((vSpec.minoraThickness - 0.65) / 0.8, 0, 1));
-          const thick =
-            petalThick * (0.4 + 0.6 * (1 - tipFactor * (1 - edgeRound))) * (0.32 + 0.68 * endTaper);
+          const thick = thickBase * (0.4 + 0.6 * (1 - tipFactor * (1 - edgeRound)));
           const ox = cp * thick + edgeWave * tipFactor + clampedFlare * tipFactor ** 1.3;
-          const oy = sp > 0 ? sp * hPetal : sp * 0.003 * bodyScale;
+          const oy = sp > 0 ? sp * hPetal : sp * embedScale;
 
           const px = c[0] + ox * U[0] + oy * V[0];
           const py = c[1] + ox * U[1] + oy * V[1];
           const pz = c[2] + ox * U[2] + oy * V[2];
 
           const isInner = smooth(-0.2, 0.65, -cp * side);
-          const marginDark = tipFactor * smooth(0.08, 0.82, env);
-          const pigment = clamp(
-            0.18 + (0.28 + 0.58 * vSpec.marginDarkening) * marginDark * (1 - 0.35 * isInner),
-            0,
-            1,
-          );
+          const marginDark = tipFactor * marginEnv;
+          const pigment = clamp(0.18 + tipFactor * marginGain * (1 - 0.35 * isInner), 0, 1);
           const glansLike = clamp(0.32 + 0.52 * isInner + 0.14 * arousal, 0, 1);
           const mucosa = clamp(0.34 + 0.52 * isInner + 0.25 * arousal - 0.22 * marginDark, 0.12, 1);
-          const rugae =
-            (0.34 + 0.32 * vSpec.minoraRuffle) * (1 - 0.5 * isInner) * (0.65 + 0.35 * tipFactor);
+          const rugae = rugaeBaseGain * (1 - 0.5 * isInner) * (0.65 + 0.35 * tipFactor);
           const baseAo = 1 - 0.66 * (1 - smooth(-0.25, 0.48, sp));
           const openness = clamp(baseAo * (0.72 + 0.28 * tipFactor), 0.14, 0.96);
 
           writeVert(
-            baseOff + r * minStride + k,
-            [px, py, pz],
-            k / MIN_SEGS,
-            s * 3.0,
-            [glansLike, pigment, rugae, openness],
-            [0, mucosa, clamp(0.22 + 0.78 * arousal, 0, 1), 0],
+            rowBase + k,
+            px,
+            py,
+            pz,
+            mUFrac[k]!,
+            vCoord,
+            glansLike,
+            pigment,
+            rugae,
+            openness,
+            0,
+            mucosa,
+            minArousal,
+            0,
           );
         }
       }
-      writeCapRim(pos, rest, uv, anat, anat2, baseOff, tube.backRim, MIN_SEGS, -1);
+      writeCapRim(pos, rest, uv, anat, anat2, baseOff, tube.backRim, MIN_SEGS, MIN_RING, -1);
       writeCapRim(
         pos,
         rest,
@@ -1246,6 +1492,7 @@ export function createFemalePelvis(
         baseOff + (MIN_RINGS - 1) * minStride,
         tube.tipRim,
         MIN_SEGS,
+        MIN_RING,
         1,
       );
       const m0 = minCenters[0]!;
@@ -1254,19 +1501,35 @@ export function createFemalePelvis(
       const mTEnd = minFrames[MIN_RINGS - 1]!.T;
       writeVert(
         tube.backPole,
-        [m0[0] - 0.0008 * mT0[0], m0[1] - 0.0008 * mT0[1], m0[2] - 0.0008 * mT0[2]],
+        m0[0] - 0.0008 * mT0[0],
+        m0[1] - 0.0008 * mT0[1],
+        m0[2] - 0.0008 * mT0[2],
         0.5,
         0.5,
-        [0.4, 0.35, 0.2, 0.22],
-        [0, 0.55, arousal, 0],
+        0.4,
+        0.35,
+        0.2,
+        0.22,
+        0,
+        0.55,
+        arousal,
+        0,
       );
       writeVert(
         tube.tipPole,
-        [mEnd[0] + 0.0008 * mTEnd[0], mEnd[1] + 0.0008 * mTEnd[1], mEnd[2] + 0.0008 * mTEnd[2]],
+        mEnd[0] + 0.0008 * mTEnd[0],
+        mEnd[1] + 0.0008 * mTEnd[1],
+        mEnd[2] + 0.0008 * mTEnd[2],
         0.5,
         0.5,
-        [0.4, 0.35, 0.2, 0.22],
-        [0, 0.55, arousal, 0],
+        0.4,
+        0.35,
+        0.2,
+        0.22,
+        0,
+        0.55,
+        arousal,
+        0,
       );
     }
 
@@ -1311,6 +1574,10 @@ export function createFemalePelvis(
       const U = unit(cross(V, T));
       hoodFrames.push({ T, U, V });
     }
+    const hoodPig = clamp(0.32 + 0.4 * vSpec.marginDarkening, 0.22, 0.88);
+    const hoodMucosa = 0.22 + 0.22 * arousal;
+    const hoodArousal = 0.18 + 0.62 * arousal;
+    const { cos: hCos, sin: hSin, uFrac: hUFrac } = HOOD_RING;
     for (let r = 0; r < HOOD_RINGS; r++) {
       const s = r / (HOOD_RINGS - 1);
       const env = Math.sin(s * Math.PI) ** 0.78;
@@ -1331,43 +1598,48 @@ export function createFemalePelvis(
         const d2x = cPt[0] - b[0];
         const d2y = cPt[1] - b[1];
         const d2z = cPt[2] - b[2];
-        const l1 = Math.hypot(d1x, d1y, d1z);
-        const l2 = Math.hypot(d2x, d2y, d2z);
-        const l3 = Math.hypot(cPt[0] - a[0], cPt[1] - a[1], cPt[2] - a[2]);
+        const l1 = long(d1x, d1y, d1z);
+        const l2 = long(d2x, d2y, d2z);
+        const l3 = long(cPt[0] - a[0], cPt[1] - a[1], cPt[2] - a[2]);
         const cx = d1y * d2z - d1z * d2y;
         const cy = d1z * d2x - d1x * d2z;
         const cz = d1x * d2y - d1y * d2x;
-        const twiceArea = Math.hypot(cx, cy, cz);
+        const twiceArea = long(cx, cy, cz);
         if (twiceArea > 1e-12) {
           const bendRadius = (l1 * l2 * l3) / (2 * twiceArea);
           maxSafeR = 0.32 * bendRadius;
         }
       }
       const rr = Math.max(0.00035 * bodyScale, Math.min(desiredR, maxSafeR));
+      const openEnv = 0.52 + 0.48 * env;
+      const vCoord = s * 1.4;
+      const rowBase = offHood + r * hoodStride;
       for (let k = 0; k <= HOOD_SEGS; k++) {
-        const phi = (2 * Math.PI * (k % HOOD_SEGS)) / HOOD_SEGS;
-        const cp = Math.cos(phi);
-        const sp = Math.sin(phi);
+        const cp = hCos[k]!;
+        const sp = hSin[k]!;
         const px = c[0] + rr * (cp * 0.82 * U[0] + sp * 1.02 * V[0]);
         const py = c[1] + rr * (cp * 0.82 * U[1] + sp * 1.02 * V[1]);
         const pz = c[2] + rr * (cp * 0.82 * U[2] + sp * 1.02 * V[2]);
-        const openness = clamp(
-          (0.16 + 0.3 * smooth(-0.4, 0.8, sp)) * (0.52 + 0.48 * env),
-          0.1,
-          0.54,
-        );
-        const hoodPig = clamp(0.32 + 0.4 * vSpec.marginDarkening, 0.22, 0.88);
+        const openness = clamp((0.16 + 0.3 * smooth(-0.4, 0.8, sp)) * openEnv, 0.1, 0.54);
         writeVert(
-          offHood + r * hoodStride + k,
-          [px, py, pz],
-          k / HOOD_SEGS,
-          s * 1.4,
-          [0.18, hoodPig, 0.28, openness],
-          [0, 0.22 + 0.22 * arousal, 0.18 + 0.62 * arousal, 0],
+          rowBase + k,
+          px,
+          py,
+          pz,
+          hUFrac[k]!,
+          vCoord,
+          0.18,
+          hoodPig,
+          0.28,
+          openness,
+          0,
+          hoodMucosa,
+          hoodArousal,
+          0,
         );
       }
     }
-    writeCapRim(pos, rest, uv, anat, anat2, offHood, hoodTube.backRim, HOOD_SEGS, -1);
+    writeCapRim(pos, rest, uv, anat, anat2, offHood, hoodTube.backRim, HOOD_SEGS, HOOD_RING, -1);
     writeCapRim(
       pos,
       rest,
@@ -1377,6 +1649,7 @@ export function createFemalePelvis(
       offHood + (HOOD_RINGS - 1) * hoodStride,
       hoodTube.tipRim,
       HOOD_SEGS,
+      HOOD_RING,
       1,
     );
     const h0 = hoodCenters[0]!;
@@ -1385,19 +1658,35 @@ export function createFemalePelvis(
     const hTEnd = hoodFrames[HOOD_RINGS - 1]!.T;
     writeVert(
       hoodTube.backPole,
-      [h0[0] - 0.0006 * hT0[0], h0[1] - 0.0006 * hT0[1], h0[2] - 0.0006 * hT0[2]],
+      h0[0] - 0.0006 * hT0[0],
+      h0[1] - 0.0006 * hT0[1],
+      h0[2] - 0.0006 * hT0[2],
       0.5,
       0.5,
-      [0.18, 0.4, 0.25, 0.14],
-      [0, 0.22, arousal, 0],
+      0.18,
+      0.4,
+      0.25,
+      0.14,
+      0,
+      0.22,
+      arousal,
+      0,
     );
     writeVert(
       hoodTube.tipPole,
-      [hEnd[0] + 0.0006 * hTEnd[0], hEnd[1] + 0.0006 * hTEnd[1], hEnd[2] + 0.0006 * hTEnd[2]],
+      hEnd[0] + 0.0006 * hTEnd[0],
+      hEnd[1] + 0.0006 * hTEnd[1],
+      hEnd[2] + 0.0006 * hTEnd[2],
       0.5,
       0.5,
-      [0.18, 0.4, 0.25, 0.14],
-      [0, 0.22, arousal, 0],
+      0.18,
+      0.4,
+      0.25,
+      0.14,
+      0,
+      0.22,
+      arousal,
+      0,
     );
 
     // 3. GLANS CLITORIDIS — smooth teardrop bud tucked beneath the hood, emerging with low hoodCoverage & arousal.
@@ -1420,6 +1709,9 @@ export function createFemalePelvis(
       clitBase[1] + clitOut[1] * (-0.0086 + exposeLift + 0.0018 * arousal) * bodyScale,
       clitBase[2] + clitOut[2] * (-0.0086 + exposeLift + 0.0018 * arousal) * bodyScale,
     ];
+    const clitMucosa = 0.78 + 0.22 * arousal;
+    const clitArousal = 0.35 + 0.65 * arousal;
+    const { cos: cCos, sin: cSin, uFrac: cUFrac } = CLIT_RING;
     for (let r = 0; r < CLIT_RINGS; r++) {
       const s = r / (CLIT_RINGS - 1);
       const dome = Math.sin(s * Math.PI * 0.88 + 0.15) ** 0.75;
@@ -1427,29 +1719,37 @@ export function createFemalePelvis(
       const cx = clitRoot[0] + clitTDir[0] * clitLen * s;
       const cy = clitRoot[1] + clitTDir[1] * clitLen * s;
       const cz = clitRoot[2] + clitTDir[2] * clitLen * s;
+      const open = clamp(
+        0.32 + 0.52 * smooth(0.1, 0.7, s) + 0.1 * (1 - vSpec.hoodCoverage),
+        0.18,
+        0.96,
+      );
+      const rowBase = offClit + r * clitStride;
       for (let k = 0; k <= CLIT_SEGS; k++) {
-        const phi = (2 * Math.PI * (k % CLIT_SEGS)) / CLIT_SEGS;
-        const cp = Math.cos(phi);
-        const sp = Math.sin(phi);
+        const cp = cCos[k]!;
+        const sp = cSin[k]!;
         const px = cx + rad * (cp * clitU[0] + sp * 1.1 * clitV[0]);
         const py = cy + rad * (cp * clitU[1] + sp * 1.1 * clitV[1]);
         const pz = cz + rad * (cp * clitU[2] + sp * 1.1 * clitV[2]);
-        const open = clamp(
-          0.32 + 0.52 * smooth(0.1, 0.7, s) + 0.1 * (1 - vSpec.hoodCoverage),
-          0.18,
-          0.96,
-        );
         writeVert(
-          offClit + r * clitStride + k,
-          [px, py, pz],
-          k / CLIT_SEGS,
+          rowBase + k,
+          px,
+          py,
+          pz,
+          cUFrac[k]!,
           s,
-          [1.0, 0.14, 0, open],
-          [0, 0.78 + 0.22 * arousal, 0.35 + 0.65 * arousal, 0],
+          1.0,
+          0.14,
+          0,
+          open,
+          0,
+          clitMucosa,
+          clitArousal,
+          0,
         );
       }
     }
-    writeCapRim(pos, rest, uv, anat, anat2, offClit, clitTube.backRim, CLIT_SEGS, -1);
+    writeCapRim(pos, rest, uv, anat, anat2, offClit, clitTube.backRim, CLIT_SEGS, CLIT_RING, -1);
     writeCapRim(
       pos,
       rest,
@@ -1459,31 +1759,40 @@ export function createFemalePelvis(
       offClit + (CLIT_RINGS - 1) * clitStride,
       clitTube.tipRim,
       CLIT_SEGS,
+      CLIT_RING,
       1,
     );
     writeVert(
       clitTube.backPole,
-      [
-        clitRoot[0] - 0.0005 * clitTDir[0],
-        clitRoot[1] - 0.0005 * clitTDir[1],
-        clitRoot[2] - 0.0005 * clitTDir[2],
-      ],
+      clitRoot[0] - 0.0005 * clitTDir[0],
+      clitRoot[1] - 0.0005 * clitTDir[1],
+      clitRoot[2] - 0.0005 * clitTDir[2],
       0.5,
       0.5,
-      [1, 0.15, 0, 0.22],
-      [0, 0.82, arousal, 0],
+      1,
+      0.15,
+      0,
+      0.22,
+      0,
+      0.82,
+      arousal,
+      0,
     );
     writeVert(
       clitTube.tipPole,
-      [
-        clitRoot[0] + clitTDir[0] * (clitLen + 0.0005),
-        clitRoot[1] + clitTDir[1] * (clitLen + 0.0005),
-        clitRoot[2] + clitTDir[2] * (clitLen + 0.0005),
-      ],
+      clitRoot[0] + clitTDir[0] * (clitLen + 0.0005),
+      clitRoot[1] + clitTDir[1] * (clitLen + 0.0005),
+      clitRoot[2] + clitTDir[2] * (clitLen + 0.0005),
       0.5,
       0.5,
-      [1, 0.14, 0, 0.92],
-      [0, 0.92, 0.4 + 0.6 * arousal, 0],
+      1,
+      0.14,
+      0,
+      0.92,
+      0,
+      0.92,
+      0.4 + 0.6 * arousal,
+      0,
     );
 
     // 4. RECESSED VULVAR VESTIBULE FLOOR — tapered almond mucosal channel + posterior fourchette.
@@ -1509,6 +1818,9 @@ export function createFemalePelvis(
       const U = unit(cross(V, T));
       vestFrames.push({ T, U, V });
     }
+    const vestMucosa = 0.88 + 0.12 * arousal;
+    const vestOpenBase = 0.36 + 0.35 * arousal + 0.12 * spread01;
+    const { cos: vCos, sin: vSin, uFrac: vUFrac } = VEST_RING;
     for (let r = 0; r < VEST_RINGS; r++) {
       const s = r / (VEST_RINGS - 1);
       const env = Math.sin(s * Math.PI) ** 1.12;
@@ -1522,43 +1834,48 @@ export function createFemalePelvis(
       const depth = (0.0012 + 0.0028 * env) * bodyScale;
       const introitus = Math.exp(-(((s - 0.62) / 0.2) ** 2));
       const urethral = Math.exp(-(((s - 0.34) / 0.1) ** 2));
+      const hollowAmp = (0.0014 + 0.0024 * introitus + 0.00055 * urethral) * env * bodyScale;
+      const shadeAmp = 0.42 + 0.58 * introitus + 0.16 * urethral;
+      const vCoord = s * 1.6;
+      const rowBase = offVest + r * vestStride;
 
       for (let k = 0; k <= VEST_SEGS; k++) {
-        const phi = (2 * Math.PI * (k % VEST_SEGS)) / VEST_SEGS;
-        const cp = Math.cos(phi);
-        const sp = Math.sin(phi);
+        const cp = vCos[k]!;
+        const sp = vSin[k]!;
         // Scale hollows with `env` so end rings remain strictly convex around the end caps.
-        const centerHollow =
-          sp > 0
-            ? Math.exp(-((cp / 0.42) ** 2)) *
-              (0.0014 + 0.0024 * introitus + 0.00055 * urethral) *
-              env *
-              bodyScale
-            : 0;
+        let centerHollow = 0;
+        if (sp > 0) {
+          const ch = cp / 0.42;
+          centerHollow = Math.exp(-(ch * ch)) * hollowAmp;
+        }
         const ox = cp * halfW;
         const oy = sp * depth - centerHollow;
         const px = c[0] + ox * U[0] + oy * V[0];
         const py = c[1] + ox * U[1] + oy * V[1];
         const pz = c[2] + ox * U[2] + oy * V[2];
 
-        const centerShade =
-          Math.exp(-((cp / 0.46) ** 2)) * (0.42 + 0.58 * introitus + 0.16 * urethral);
-        const openness = clamp(
-          (1 - 0.74 * centerShade) * (0.36 + 0.35 * arousal + 0.12 * spread01),
-          0.06,
-          0.78,
-        );
+        const cs = cp / 0.46;
+        const centerShade = Math.exp(-(cs * cs)) * shadeAmp;
+        const openness = clamp((1 - 0.74 * centerShade) * vestOpenBase, 0.06, 0.78);
         writeVert(
-          offVest + r * vestStride + k,
-          [px, py, pz],
-          k / VEST_SEGS,
-          s * 1.6,
-          [0.95, 0.12, 0.05, openness],
-          [0, 0.88 + 0.12 * arousal, 0.35 + 0.65 * arousal, 0],
+          rowBase + k,
+          px,
+          py,
+          pz,
+          vUFrac[k]!,
+          vCoord,
+          0.95,
+          0.12,
+          0.05,
+          openness,
+          0,
+          vestMucosa,
+          clitArousal,
+          0,
         );
       }
     }
-    writeCapRim(pos, rest, uv, anat, anat2, offVest, vestTube.backRim, VEST_SEGS, -1);
+    writeCapRim(pos, rest, uv, anat, anat2, offVest, vestTube.backRim, VEST_SEGS, VEST_RING, -1);
     writeCapRim(
       pos,
       rest,
@@ -1568,6 +1885,7 @@ export function createFemalePelvis(
       offVest + (VEST_RINGS - 1) * vestStride,
       vestTube.tipRim,
       VEST_SEGS,
+      VEST_RING,
       1,
     );
     const v0 = vestCenters[0]!;
@@ -1576,19 +1894,35 @@ export function createFemalePelvis(
     const vTEnd = vestFrames[VEST_RINGS - 1]!.T;
     writeVert(
       vestTube.backPole,
-      [v0[0] - 0.0007 * vT0[0], v0[1] - 0.0007 * vT0[1], v0[2] - 0.0007 * vT0[2]],
+      v0[0] - 0.0007 * vT0[0],
+      v0[1] - 0.0007 * vT0[1],
+      v0[2] - 0.0007 * vT0[2],
       0.5,
       0.5,
-      [0.9, 0.15, 0, 0.14],
-      [0, 0.85, arousal, 0],
+      0.9,
+      0.15,
+      0,
+      0.14,
+      0,
+      0.85,
+      arousal,
+      0,
     );
     writeVert(
       vestTube.tipPole,
-      [vEnd[0] + 0.0007 * vTEnd[0], vEnd[1] + 0.0007 * vTEnd[1], vEnd[2] + 0.0007 * vTEnd[2]],
+      vEnd[0] + 0.0007 * vTEnd[0],
+      vEnd[1] + 0.0007 * vTEnd[1],
+      vEnd[2] + 0.0007 * vTEnd[2],
       0.5,
       0.5,
-      [0.9, 0.15, 0, 0.14],
-      [0, 0.85, arousal, 0],
+      0.9,
+      0.15,
+      0,
+      0.14,
+      0,
+      0.85,
+      arousal,
+      0,
     );
 
     posAttr.needsUpdate = true;
@@ -1600,7 +1934,7 @@ export function createFemalePelvis(
     const normArr = geometry.getAttribute("normal").array as Float32Array;
     stitchNormalGroups(normArr, normalGroups);
     geometry.getAttribute("normal").needsUpdate = true;
-    computeMeshTangents(pos, uv, 2, 0, normArr, idx, tangent, bodySeams);
+    computeMeshTangents(pos, uv, 2, 0, normArr, idx, tangent, bodySeams, tangentScratch);
     tangentAttr.needsUpdate = true;
   };
 
@@ -1611,7 +1945,7 @@ export function createFemalePelvis(
   shown.frustumCulled = false;
 
   const dark = new THREE.MeshBasicNodeMaterial();
-  const caster = new THREE.Mesh(geometry, dark);
+  const caster = new THREE.Mesh(casterGeo, dark);
   caster.castShadow = true;
   caster.frustumCulled = false;
   return { shown, caster, update };
