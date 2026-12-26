@@ -230,7 +230,7 @@ export class Studio {
 
   /**
    * Sets the studio up on a canvas; rejects where the browser gives no graphics
-   * device, before anything heavy loads. `load` gets the body model, and says
+   * device, and drops what is on its way. `load` gets the body model, and says
    * when that has arrived.
    */
   static async open(

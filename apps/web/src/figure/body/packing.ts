@@ -1,6 +1,6 @@
 /*
  * The body model's file: a JSON head and typed arrays, gzipped whole so the
- * browser unpacks it itself (`DecompressionStream`). Shape directions are
+ * browser unpacks it itself (`Content-Encoding`). Shape directions are
  * whole steps of a few micrometres, each vertex as the difference from the
  * neighbours before it, with low and high bytes apart: what is left is small
  * numbers, a third of the size. `scripts/figure/pack.ts` writes the file.

@@ -230,7 +230,7 @@ machine ever draws. So a figure is made from its description first, without a
 body, with a stand-in for everything that will grow on it (`Figure.rehearse`).
 `Darkroom.prepare` has all of that compiled at once while the body is
 calculated, and no frame is drawn before it is done. Only a few small ones are
-left to the frames, for shadows and for combing long hair. A material that is added
+left to the frames, for shadows and for combing long hair. A new material
 belongs among the stand-ins; `e2e/figure-studio.spec.ts` fails if a frame has to
 compile a large shader itself.
 
@@ -241,7 +241,7 @@ stays responsive and downloads are heard of in between. The soft-tissue
 cage (which needs mesh simplification) is precomputed while packing the data.
 
 On browsers without WebGPU, the page still lists the parsed facts and explains
-what is missing, before the model and the textures load. If the browser reclaims
+what is missing, and loads neither model nor textures. If the browser reclaims
 the GPU device, Try again opens a new one. `e2e/figure-studio.spec.ts` draws a
 group in full Chromium under the production CSP and needs a machine whose GPU
 offers `primitive-index`.
