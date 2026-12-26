@@ -25,6 +25,8 @@ export interface Cage {
 export interface Directions {
   values: Int16Array;
   step: number;
+  /** Numbers at the start of every direction that are 0 in all: a face moves nothing below the head. */
+  still: number;
 }
 
 export interface BodyModel {
@@ -67,7 +69,14 @@ export function* readModel(buffer: ArrayBuffer): Work<BodyModel> {
   yield;
   const directions = function* (name: string): Work<Directions> {
     const values = yield* unsqueeze(part(name, "Uint8Array"), n, before);
-    return { values, step: head.steps[name] ?? 0 };
+    const length = 3 * n;
+    let still = length;
+    for (let o = 0; o < values.length; o += length) {
+      let j = 0;
+      while (j < still && values[o + j] === 0) j++;
+      still = j;
+    }
+    return { values, step: head.steps[name] ?? 0, still };
   };
   const basis = yield* directions("basis");
   const face = yield* directions("face");
@@ -198,7 +207,7 @@ export function volume(P: Float32Array, quads: Uint32Array): number {
 /** Adds directions, each times its weight, to a shape: four at a time, which spares most of the reading and writing of `out`. */
 export function addDirections(
   out: Float32Array,
-  { values, step }: Directions,
+  { values, step, still }: Directions,
   weights: ArrayLike<number>,
 ): void {
   const length = out.length;
@@ -214,7 +223,7 @@ export function addDirections(
       number,
     ];
     const [oa, ob, oc, od] = [a * length, b * length, c * length, d * length];
-    for (let j = 0; j < length; j++) {
+    for (let j = still; j < length; j++) {
       out[j]! +=
         wa * values[oa + j]! + wb * values[ob + j]! + wc * values[oc + j]! + wd * values[od + j]!;
     }
@@ -222,6 +231,6 @@ export function addDirections(
   for (; i < used.length; i++) {
     const w = weights[used[i]!]! * step;
     const o = used[i]! * length;
-    for (let j = 0; j < length; j++) out[j]! += w * values[o + j]!;
+    for (let j = still; j < length; j++) out[j]! += w * values[o + j]!;
   }
 }

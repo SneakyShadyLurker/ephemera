@@ -226,6 +226,22 @@ test("the first frame of another size is whole", async ({ page, request }) => {
   expect(await changed(page, first, await plate(page).screenshot())).toBeLessThan(0.01);
 });
 
+/** Counts the shaders a page makes that read the number of a triangle. */
+const watchShaders = (page: Page) =>
+  page.addInitScript(() => {
+    const { createShaderModule } = GPUDevice.prototype;
+    Reflect.set(window, "numberingShaders", 0);
+    GPUDevice.prototype.createShaderModule = function (description) {
+      if (description.code.includes("primitive_index")) {
+        const before = Reflect.get(window, "numberingShaders") as number;
+        Reflect.set(window, "numberingShaders", before + 1);
+      }
+      return createShaderModule.call(this, description);
+    };
+  });
+const numbering = (page: Page) =>
+  page.evaluate(() => Reflect.get(window, "numberingShaders") as number);
+
 test("a chip that cannot number triangles draws the same people", async ({
   context,
   page,
@@ -234,9 +250,16 @@ test("a chip that cannot number triangles draws the same people", async ({
   test.setTimeout(90_000);
   const id = await lamplighter(request);
   await watchFrames(page);
+  await watchShaders(page);
   const numbered = await finished(page, id);
+  // One of them only tries the feature: with no other, the page would be compared with itself.
+  const able = await page.evaluate(
+    async () => (await navigator.gpu.requestAdapter())?.features.has("primitive-index") === true,
+  );
+  expect((await numbering(page)) > 1).toBe(able);
   const other = await context.newPage();
   await watchFrames(other);
+  await watchShaders(other);
   await other.addInitScript(() => {
     const { has } = GPUSupportedFeatures.prototype;
     GPUSupportedFeatures.prototype.has = function (name) {
@@ -244,7 +267,9 @@ test("a chip that cannot number triangles draws the same people", async ({
     };
   });
   // Skin, clothes and every strand: only the finest edges may fall otherwise.
-  expect(await changed(page, numbered, await finished(other, id))).toBeLessThan(0.0005);
+  const drawn = await finished(other, id);
+  expect(await numbering(other)).toBe(0);
+  expect(await changed(page, numbered, drawn)).toBeLessThan(0.0005);
 });
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {

@@ -144,6 +144,20 @@ export function* buildFigure(engine: Engine, spec: FigureSpec): Work<Build> {
   };
 }
 
+/** What every figure in a studio is made with. */
+export interface Shared {
+  renderer: THREE.WebGPURenderer;
+  model: BodyModel;
+  weave: Weave;
+  scans: Scans;
+  lashes: Lashes;
+  pixel: Uniform<number>;
+  /** The picture of numbers skin and hair are shaded from; null to shade them as they are drawn. */
+  counting: Counting | null;
+  clothed: boolean;
+  state: FigureState;
+}
+
 /** Someone standing in the studio. */
 export class Figure {
   readonly group = new THREE.Group();
@@ -152,52 +166,38 @@ export class Figure {
   /** What is shaded by its number, and what gives it that. */
   private readonly pairs: Seen[] = [];
   private readonly strands: HairMeshes[] = [];
-  readonly shape: Shape;
+  /** Null until the body is calculated (`embody`). */
+  private body: Shape | null = null;
   readonly spec: FigureSpec;
   private readonly look: Look;
   private readonly surface: Surface;
-  private readonly nipples: NippleRig;
-  private readonly pelvis: PelvisRig;
+  private nipples!: NippleRig;
+  private pelvis!: PelvisRig;
   private readonly bareOnly: THREE.Mesh[] = [];
   private readonly toppedHide: THREE.Mesh[] = [];
   private readonly cleanups: (() => void)[] = [];
-  private readonly bodyBoxes: readonly BoundsBox[];
-  private pelvisBox: BoundsBox;
-  private nippleBox: BoundsBox;
+  private bodyBoxes: readonly BoundsBox[] = [];
+  private pelvisBox!: BoundsBox;
+  private nippleBox!: BoundsBox;
   private readonly isTopped: boolean;
   private clothed: boolean;
   private state: FigureState;
 
-  constructor(
-    { spec, shape, nippleAnchors, hair, beard, pubic }: Build,
-    shared: {
-      renderer: THREE.WebGPURenderer;
-      model: BodyModel;
-      weave: Weave;
-      scans: Scans;
-      lashes: Lashes;
-      pixel: Uniform<number>;
-      /** The picture of numbers skin and hair are shaded from; null to shade them as they are drawn. */
-      counting: Counting | null;
-      clothed: boolean;
-      state: FigureState;
-    },
-  ) {
-    const { renderer, model, weave, scans, lashes, pixel, counting, clothed, state } = shared;
-    this.shape = shape;
+  private readonly shared: Shared;
+
+  /** Someone as described: skin that can be drawn for practice, and no body in it yet. */
+  constructor(spec: FigureSpec, shared: Shared) {
+    const { model, weave, scans, counting, clothed, state } = shared;
+    this.shared = shared;
     this.spec = spec;
     this.clothed = clothed;
     this.state = state;
     this.isTopped = spec.male <= 0.75;
-    this.bodyBoxes = bodyBoundsBoxes(shape.skin);
     const isMalePelvis = spec.intimate.anatomy === "male";
     const root = uniform(vector(spec.hair.root));
-    // Body/pubic hair is naturally darker and greys much later than scalp hair.
-    const pubicTint = uniform(vector(spec.hair.root).multiplyScalar(0.52).clampScalar(0.004, 0.14));
     const next = random(spec.seed);
     const seed = uniform(new THREE.Vector3(next() * 23, next() * 23, next() * 23));
     const nippleAngle = next() * Math.PI * 2;
-    const metrics = nippleStateMetrics(spec, shape.bust, state);
     const {
       breasts: breastSpec,
       nipples: nipSpec,
@@ -214,22 +214,16 @@ export class Figure {
       age: uniform(Math.min(1, Math.max(0, (spec.age - 20) / 60))),
       topped: uniform(this.isTopped ? 1 : 0),
       clothed: uniform(clothed ? 1 : 0),
-      nipples: uniform(
-        new THREE.Vector4(
-          shape.nippleLeft[0],
-          shape.nippleLeft[1],
-          -shape.nippleRight[0],
-          shape.nippleRight[1],
-        ),
-      ),
-      areolaRadius: uniform(shape.areolaRadius * nipSpec.areolaScale),
-      bust: uniform(shape.bust),
+      // Those that depend on the body are set by `embody`.
+      nipples: uniform(new THREE.Vector4()),
+      areolaRadius: uniform(0),
+      bust: uniform(0),
       breastFold: uniform(breastFold),
-      areolaDome: uniform(metrics.areolaDomeLift),
-      nippleInvert: uniform(metrics.invertDip),
-      areolaContract: uniform(metrics.areolaContract),
-      cold: uniform(metrics.cold),
-      arousal: uniform(metrics.arousal),
+      areolaDome: uniform(0),
+      nippleInvert: uniform(0),
+      areolaContract: uniform(0),
+      cold: uniform(0),
+      arousal: uniform(0),
       vulvaOuter: uniform(
         new THREE.Vector4(
           vulvSpec.majoraFullness,
@@ -244,7 +238,7 @@ export class Figure {
       tint: uniform(vector(spec.skin.tint ?? [1, 1, 1])),
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
       hair: root,
-      scalp: uniform(hair === null ? 0 : 1),
+      scalp: uniform(0),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
       pubicDensity: uniform(spec.pubic === "none" ? 0 : spec.pubic === "trimmed" ? 0.55 : 1),
       nipplePigment: uniform(nipSpec.pigmentShift),
@@ -255,15 +249,9 @@ export class Figure {
       seed,
     };
     this.look = look;
-    const surface = new Surface(renderer, weave, model, shape, look, clothed);
+    const surface = new Surface(weave, model, look);
     this.surface = surface;
-    const add = (seen: Seen) => {
-      this.group.add(seen.shown);
-      if (seen.counted.length === 0) return;
-      this.pairs.push(seen);
-      this.counted.add(...seen.counted);
-    };
-    add(
+    this.add(
       skinMeshes(weave, surface, counting?.numbers ?? null, (site) =>
         skinMaterial(look, scans, site),
       ),
@@ -272,7 +260,53 @@ export class Figure {
     (dark as unknown as Record<string, N>).positionNode = storage(surface.coarse, "vec4")
       .toReadOnly()
       .element(vertexIndex).xyz;
-    const casters: THREE.Mesh[] = [new THREE.Mesh(weave.caster, dark)];
+    this.cast(new THREE.Mesh(weave.caster, dark));
+  }
+
+  private add(seen: Seen): void {
+    this.group.add(seen.shown);
+    if (seen.counted.length === 0) return;
+    this.pairs.push(seen);
+    this.counted.add(...seen.counted);
+  }
+
+  private cast(caster: THREE.Mesh): void {
+    caster.castShadow = true;
+    caster.frustumCulled = false;
+    caster.layers.set(CASTERS);
+    this.group.add(caster);
+  }
+
+  /** What was calculated of the body; asking before that is a mistake. */
+  get shape(): Shape {
+    if (this.body === null) throw new Error("This figure has no body yet");
+    return this.body;
+  }
+
+  /** Runs what will refine the body, before there is one, to have it compiled. */
+  rehearse(): void {
+    this.surface.update(this.shared.renderer, this.clothed);
+  }
+
+  /** Gives the figure its calculated body, with all that grows on it. */
+  embody({ shape, nippleAnchors, hair, beard, pubic }: Build): void {
+    const { spec, look, clothed, state } = this;
+    const { renderer, model, scans, lashes, pixel, counting } = this.shared;
+    const isMalePelvis = spec.intimate.anatomy === "male";
+    const root = look.hair;
+    // Body/pubic hair is naturally darker and greys much later than scalp hair.
+    const pubicTint = uniform(vector(spec.hair.root).multiplyScalar(0.52).clampScalar(0.004, 0.14));
+    this.body = shape;
+    this.bodyBoxes = bodyBoundsBoxes(shape.skin);
+    const [left, right] = [shape.nippleLeft, shape.nippleRight];
+    look.nipples.value.set(left[0], left[1], -right[0], right[1]);
+    look.areolaRadius.value = shape.areolaRadius * spec.intimate.nipples.areolaScale;
+    look.bust.value = shape.bust;
+    look.scalp.value = hair === null ? 0 : 1;
+    this.feel(state);
+    this.surface.wear(renderer, shape);
+    this.surface.update(renderer, clothed);
+    const casters: THREE.Mesh[] = [];
     this.group.add(
       eyeMesh(
         model,
@@ -292,7 +326,7 @@ export class Figure {
       this.bareOnly.push(meshes.shown, meshes.caster);
     };
     const addHair = (strands: HairMeshes) => {
-      add(strands);
+      this.add(strands);
       casters.push(strands.caster);
       this.strands.push(strands);
     };
@@ -341,16 +375,11 @@ export class Figure {
       } else addHair(hairMeshes(hair, dye, pixel, counting));
     }
     if (beard !== null) addHair(hairMeshes(beard, { root, tip: root }, pixel, counting));
-    for (const caster of casters) {
-      caster.castShadow = true;
-      caster.frustumCulled = false;
-      caster.layers.set(CASTERS);
-      this.group.add(caster);
-    }
+    for (const caster of casters) this.cast(caster);
     if (counting === null) return;
     const counted = new Set(this.pairs.map(({ shown }) => shown));
     for (const mesh of this.group.children as THREE.Mesh[]) {
-      if (!counted.has(mesh) && !casters.includes(mesh)) marks(mesh.material as THREE.Material);
+      if (!counted.has(mesh) && !mesh.castShadow) marks(mesh.material as THREE.Material);
     }
   }
 
@@ -404,18 +433,23 @@ export class Figure {
     }
     if (stateChanged) {
       this.state = state;
-      const metrics = nippleStateMetrics(this.spec, this.shape.bust, state);
-      this.look.areolaDome.value = metrics.areolaDomeLift;
-      this.look.nippleInvert.value = metrics.invertDip;
-      this.look.areolaContract.value = metrics.areolaContract;
-      this.look.cold.value = metrics.cold;
-      this.look.arousal.value = metrics.arousal;
+      this.feel(state);
       this.nipples.update(state);
       this.pelvis.update(state);
       this.nippleBox = geometryBounds(this.nipples.shown.geometry);
       this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
     }
     this.surface.update(renderer, this.clothed);
+  }
+
+  /** Sets what the skin shows of a physiological state. */
+  private feel(state: FigureState): void {
+    const metrics = nippleStateMetrics(this.spec, this.shape.bust, state);
+    this.look.areolaDome.value = metrics.areolaDomeLift;
+    this.look.nippleInvert.value = metrics.invertDip;
+    this.look.areolaContract.value = metrics.areolaContract;
+    this.look.cold.value = metrics.cold;
+    this.look.arousal.value = metrics.arousal;
   }
 
   /** Appends all ray intervals `[tMin, tMax]` along `(ox,oy,oz)+t*(dx,dy,dz)` intersecting this figure expanded by `margin`. */

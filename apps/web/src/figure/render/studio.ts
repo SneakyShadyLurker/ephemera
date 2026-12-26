@@ -118,6 +118,8 @@ export class Studio {
   /** What every figure is made from; null until the body model is there. */
   private stock: Stock | null = null;
   private readonly scans: Promise<Scans>;
+  /** The same, once they are there. */
+  private maps: Scans | null = null;
   private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
@@ -165,7 +167,9 @@ export class Studio {
     this.device = device;
     this.renderer = renderer;
     this.scans = scans.then((maps) => {
-      if (!this.life.signal.aborted) uploadScans(renderer, maps);
+      if (this.life.signal.aborted) return maps;
+      uploadScans(renderer, maps);
+      this.maps = maps;
       return maps;
     });
     this.scans.catch(() => undefined);
@@ -307,33 +311,61 @@ export class Studio {
     const known = this.figures.get(id);
     const words = JSON.stringify(spec);
     if (known !== undefined && this.built.get(id) === words) return known.shape;
+    const alive = AbortSignal.any([signal, this.life.signal]);
     let build = this.cache?.get(words);
-    if (build === undefined) {
-      build = await paced(
-        buildFigure(stock.engine, spec),
-        AbortSignal.any([signal, this.life.signal]),
-      );
-      this.cache?.set(words, build);
+    const describe = (scans: Scans) =>
+      new Figure(spec, {
+        renderer: this.renderer,
+        model: stock.engine.model,
+        weave: stock.weave,
+        scans,
+        lashes: stock.lashes,
+        pixel: this.pixel,
+        counting: this.darkroom.counting,
+        clothed: this.clothed,
+        state: this.state,
+      });
+    let figure: Figure | null = null;
+    try {
+      if (build === undefined) {
+        // Whoever comes later finds the shaders of the first.
+        if (this.maps !== null && this.figures.size === 0) {
+          figure = describe(this.maps);
+          this.rehearse(figure);
+        }
+        build = await paced(buildFigure(stock.engine, spec), alive);
+        this.cache?.set(words, build);
+      }
+      figure ??= describe(await wanted(this.scans, alive));
+      figure.embody(build);
+    } catch (error) {
+      figure?.dispose(stock.weave);
+      throw error;
     }
-    const scans = await wanted(this.scans, AbortSignal.any([signal, this.life.signal]));
     known?.dispose(stock.weave);
-    const figure = new Figure(build, {
-      renderer: this.renderer,
-      model: stock.engine.model,
-      weave: stock.weave,
-      scans,
-      lashes: stock.lashes,
-      pixel: this.pixel,
-      counting: this.darkroom.counting,
-      clothed: this.clothed,
-      state: this.state,
-    });
     figure.visible = false;
-    this.scene.add(figure.group);
-    this.darkroom.counted?.add(figure.counted);
+    this.admit(figure);
     this.figures.set(id, figure);
     this.built.set(id, words);
     return figure.shape;
+  }
+
+  private admit(figure: Figure): void {
+    this.scene.add(figure.group);
+    this.darkroom.counted?.add(figure.counted);
+  }
+
+  /**
+   * Draws a figure that has no body yet, in the empty room, where it shows
+   * nothing: its shaders, the largest there are, are then compiled beside the
+   * calculation of the body, and not after it.
+   */
+  private rehearse(figure: Figure): void {
+    this.admit(figure);
+    figure.rehearse();
+    figure.stand(0, 1);
+    this.stale = true;
+    this.wake();
   }
 
   /**

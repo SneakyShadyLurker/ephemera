@@ -145,7 +145,16 @@ export function* unsqueeze(
   const mean = new Int32Array(ABREAST);
   for (let first = 0; first < planes; first += ABREAST) {
     const here = Math.min(ABREAST, planes - first);
-    for (let v = 0; v < count; v++) {
+    // Where no plane has moved a vertex yet, neither bytes nor neighbours say anything but 0.
+    let begin = count;
+    for (let k = 0; k < here; k++) {
+      const plane = (first + k) * count;
+      let v = 0;
+      while (v < begin && low[plane + v] === 0 && high[plane + v] === 0) v++;
+      begin = v;
+    }
+    rows.fill(0, 0, ABREAST * begin);
+    for (let v = begin; v < count; v++) {
       const start = from[v]!;
       const near = from[v + 1]! - start;
       const a = near > 0 ? ABREAST * to[start]! : 0;

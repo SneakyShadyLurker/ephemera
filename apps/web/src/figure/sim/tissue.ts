@@ -60,7 +60,6 @@ export class Tissue {
   private readonly C: Float64Array;
   private readonly J: Float64Array;
   private readonly gradient: Float64Array;
-  private readonly diagonal: Float64Array;
   private readonly contact: Float64Array;
   private readonly settleStart: Float64Array;
   /** Each mover's own block turned into its inverse, and the solver's vectors, three numbers per mover. */
@@ -139,7 +138,6 @@ export class Tissue {
     this.C = reals(9 * m);
     this.J = reals(m);
     this.gradient = reals(L);
-    this.diagonal = reals(6 * this.n);
     this.contact = reals(6 * nodes);
     this.settleStart = reals(L);
 
@@ -363,20 +361,9 @@ export class Tissue {
     return energy;
   }
 
-  /** Potential energy of the cells; with `full`, their gradient and block diagonal too. */
+  /** Potential energy of the cells; with `full`, their gradient too. */
   private cellEnergy(x: Float64Array, full: boolean): number {
-    const {
-      cells: T,
-      inverse: B,
-      size,
-      mu,
-      lambda,
-      F: f,
-      C: k,
-      J: volumes,
-      gradient: g,
-      diagonal: D,
-    } = this;
+    const { cells: T, inverse: B, size, mu, lambda, F: f, C: k, J: volumes, gradient: g } = this;
     let W = 0;
     for (let e = 0; e < this.count; e++) {
       const V = size[e]!;
@@ -445,31 +432,13 @@ export class Tissue {
         g[d + r]! += w;
         g[a + r]! -= u + v + w;
       }
-      for (let q = 0; q < 4; q++) {
-        const o = i + 3 * (q - 1);
-        const x0 = q === 0 ? -(b0 + b3 + b6) : B[o]!;
-        const x1 = q === 0 ? -(b1 + b4 + b7) : B[o + 1]!;
-        const x2 = q === 0 ? -(b2 + b5 + b8) : B[o + 2]!;
-        const c0 = k[i]! * x0 + k[i + 1]! * x1 + k[i + 2]! * x2;
-        const c1 = k[i + 3]! * x0 + k[i + 4]! * x1 + k[i + 5]! * x2;
-        const c2 = k[i + 6]! * x0 + k[i + 7]! * x1 + k[i + 8]! * x2;
-        const l = M * (x0 * x0 + x1 * x1 + x2 * x2) * V;
-        const z = L * V;
-        const y = 6 * T[4 * e + q]!;
-        D[y]! += l + z * c0 * c0;
-        D[y + 1]! += z * c0 * c1;
-        D[y + 2]! += z * c0 * c2;
-        D[y + 3]! += l + z * c1 * c1;
-        D[y + 4]! += z * c1 * c2;
-        D[y + 5]! += l + z * c2 * c2;
-      }
     }
     return W;
   }
 
   /** Energy of the stretched fibres; slack skin wrinkles instead of pushing back. */
   private fibreEnergy(x: Float64Array, full: boolean): number {
-    const { fibres, rest, gradient: g, diagonal: D } = this;
+    const { fibres, rest, gradient: g } = this;
     const skin = 3 * LAYERS * this.nodes;
     let W = 0;
     for (let e = 0; e < rest.length; e++) {
@@ -484,30 +453,20 @@ export class Tissue {
       W += 0.5 * FIBRE * s * s;
       if (!full) continue;
       const q = (FIBRE * s) / l;
-      const h = (FIBRE - q) / (l * l);
       g[a]! -= q * u;
       g[a + 1]! -= q * v;
       g[a + 2]! -= q * w;
       g[b]! += q * u;
       g[b + 1]! += q * v;
       g[b + 2]! += q * w;
-      for (const y of [2 * a, 2 * b]) {
-        D[y]! += h * u * u + q;
-        D[y + 1]! += h * u * v;
-        D[y + 2]! += h * u * w;
-        D[y + 3]! += h * v * v + q;
-        D[y + 4]! += h * v * w;
-        D[y + 5]! += h * w * w + q;
-      }
     }
     return W;
   }
 
   private energy(x: Float64Array, full: boolean): number {
-    const { gradient: g, diagonal: D, free, mass } = this;
+    const { gradient: g, free, mass } = this;
     if (full) {
       g.fill(0);
-      D.fill(0);
       this.contact.fill(0);
       this.touching = [];
     }
@@ -520,12 +479,6 @@ export class Tissue {
       }
       W += mass[i]! * GRAVITY * x[a + 1]!;
       if (full) g[a + 1]! += mass[i]! * GRAVITY;
-    }
-    if (full) {
-      for (const i of this.touching) {
-        const y = 6 * (LAYERS * this.nodes + i);
-        for (let j = 0; j < 6; j++) D[y + j]! += this.contact[6 * i + j]!;
-      }
     }
     return W;
   }

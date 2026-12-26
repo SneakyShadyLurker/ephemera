@@ -215,8 +215,9 @@ prefetches them. The decoded model, static Catmull-Clark `WeaveTopology`,
 the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
-you leave the page. Model, scans and device load side by side, and the scans
-unpack while the first body is calculated.
+you leave the page. Model, scans and device load side by side. Once they are
+there, the first figure's skin is drawn unseen and without a body, so that its
+shaders compile while the body is calculated.
 
 Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
 WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`

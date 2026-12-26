@@ -325,47 +325,58 @@ export class Surface {
   readonly traits: THREE.StorageBufferAttribute;
   /** The half-refined mesh, which casts the shadows. */
   readonly coarse: THREE.StorageBufferAttribute;
+  private readonly controls: Readonly<
+    Record<"bare" | "clothed" | "traits", THREE.StorageBufferAttribute>
+  >;
+  private readonly traitPasses: readonly N[];
   private readonly barePasses: readonly N[];
   private readonly clothedPasses: readonly N[];
+  private readonly model: BodyModel;
 
-  constructor(
-    renderer: THREE.WebGPURenderer,
-    weave: Weave,
-    model: BodyModel,
-    shape: {
-      skin: Float32Array;
-      clothedSkin: Float32Array;
-      traits: Float32Array<ArrayBuffer>;
-    },
-    relief: Relief,
-    clothed = false,
-  ) {
+  /** A surface with no shape yet: `wear` gives it one. */
+  constructor(weave: Weave, model: BodyModel, relief: Relief) {
     const { count } = weave;
+    this.model = model;
     this.position = buffer(count);
     this.normal = buffer(count);
     this.traits = buffer(count);
     this.coarse = buffer(weave.coarseCount);
-    const smoothBuf = weave.smooth;
-    const bareSkin = shape.skin.slice(0, shape.traits.length);
-    retractBareFeet(model, bareSkin);
-    const bareControl = new THREE.StorageBufferAttribute(bareSkin, 4);
-    const clothedControl = new THREE.StorageBufferAttribute(
-      shape.clothedSkin.slice(0, shape.traits.length),
-      4,
-    );
-    const traits = new THREE.StorageBufferAttribute(shape.traits, 4);
-    for (const pass of weave.refined(traits, this.traits)) void renderer.compute(pass as never);
+    this.controls = {
+      bare: buffer(model.skinCount),
+      clothed: buffer(model.skinCount),
+      traits: buffer(model.skinCount),
+    };
+    this.traitPasses = weave.refined(this.controls.traits, this.traits);
     const build = (control: THREE.StorageBufferAttribute): readonly N[] => [
-      ...weave.refined(control, smoothBuf, this.coarse),
-      weave.normals(smoothBuf, this.normal),
-      this.emboss(weave, smoothBuf, relief),
+      ...weave.refined(control, weave.smooth, this.coarse),
+      weave.normals(weave.smooth, this.normal),
+      this.emboss(weave, weave.smooth, relief),
       weave.normals(this.position, this.normal, () =>
         specked(personal(four(weave.rest).element(instanceIndex).xyz, relief)),
       ),
     ];
-    this.barePasses = build(bareControl);
-    this.clothedPasses = build(clothedControl);
-    this.update(renderer, clothed);
+    this.barePasses = build(this.controls.bare);
+    this.clothedPasses = build(this.controls.clothed);
+  }
+
+  /** Puts on a body; `update` then refines it. */
+  wear(
+    renderer: THREE.WebGPURenderer,
+    {
+      skin,
+      clothedSkin,
+      traits,
+    }: Readonly<Record<"skin" | "clothedSkin" | "traits", Float32Array>>,
+  ): void {
+    const { controls } = this;
+    // The eyes come after the skin and have a mesh of their own.
+    const bare = skin.slice(0, traits.length);
+    retractBareFeet(this.model, bare);
+    controls.bare.array.set(bare);
+    controls.clothed.array.set(clothedSkin.subarray(0, traits.length));
+    controls.traits.array.set(traits);
+    for (const control of Object.values(controls)) control.needsUpdate = true;
+    for (const pass of this.traitPasses) void renderer.compute(pass as never);
   }
 
   /** Recomputes bare or clothed subdivided geometry and normals on the GPU (~4 ms). */
