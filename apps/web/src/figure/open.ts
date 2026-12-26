@@ -50,12 +50,17 @@ function recallBuild(key: string): Build | undefined {
   return hit;
 }
 
-async function loadShared(signal: AbortSignal): Promise<Sitting> {
-  if (kept !== null) return kept;
+/** `arrived` is told once nothing of it is on its way any more. */
+async function loadShared(signal: AbortSignal, arrived: () => void): Promise<Sitting> {
+  if (kept !== null) {
+    arrived();
+    return kept;
+  }
   const response = await apiFetch(bodyUrl, { signal });
   if (!response.ok || response.body === null) throw new Error("The body model did not load");
   // The browser unzips it on its way here. The mesh comes first, and is refined while the rest arrives.
   const { file, rest } = await receive(response.body, "skinQuads");
+  rest.then(arrived, () => undefined);
   const quads = file.part("skinQuads", "Uint32Array");
   const mesh = await paced(buildMeshTopology(quads, file.head.counts.skinCount ?? 0), signal);
   await rest;

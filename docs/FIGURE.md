@@ -219,9 +219,10 @@ the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
 you leave the page, and a figure's buffers as soon as another takes its place.
-Model, scans and device load side by side. The model is stored gzipped and sent
-that way, so the browser unzips it beside the page; its mesh comes first and is
-refined while the rest arrives.
+Device and model load side by side, and the scans once the model has arrived:
+the calculation waits for the model alone, so it has the line to itself. It is
+stored gzipped and sent that way, so the browser unzips it beside the page; its
+mesh comes first and is refined while the rest arrives.
 
 Shaders are the slowest part of a first visit: a graphics driver compiles what a
 frame meets one after another, which takes seconds for the first figure a
