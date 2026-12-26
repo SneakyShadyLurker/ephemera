@@ -337,7 +337,7 @@ describe("POST /api/scene", () => {
       kind: "scenario",
       upstream: { catalog: [{ ...catalogEntry("fake-model"), context_window: 8192 }] },
     });
-    const source = "scene ".repeat(4770) + SOURCE;
+    const source = "scene ".repeat(5300) + SOURCE;
     const events = await sceneEvents(
       await app.request("/api/scene", postJson(request(characterId, { source }))),
     );
@@ -348,6 +348,112 @@ describe("POST /api/scene", () => {
     expect(system?.content).toBe(sceneMetaprompt("h3", "scenario", { compact: true }));
     expect(user).toBe(source);
     expect(maxTokens).toBeGreaterThanOrEqual(1024);
+  });
+
+  it("keeps the card portrait off a user-only selfie via NO_PORTRAIT while keeping anatomical realism", async () => {
+    const { app, comfy, characterId, lines } = await setup({
+      detect: true,
+      upstream: { chunks: ["NO_PORTRAIT\nA smartphone selfie of a man in his kitchen."] },
+      comfy: { mode: "private", sam3: true },
+    });
+    const events = await sceneEvents(
+      await app.request(
+        "/api/scene",
+        postJson(
+          request(characterId, {
+            photo: "selfie",
+            source: "I snap a selfie of myself in the kitchen and send it to her.",
+          }),
+        ),
+      ),
+    );
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(comfy.state.uploads).toEqual([]);
+    const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+    expect(graph?.["4"]?.inputs.text).toBe(
+      "A smartphone selfie of a man in his kitchen. Highly realistic anatomy and anatomical details. Realistic skin details including subtle natural imperfections.",
+    );
+    expect(logged(lines, "scene.end")).toMatchObject({ reference: true, referenceGraph: false });
+    await until(() => comfy.clean());
+  });
+
+  it("binds Ideogram's reference only to the card subject in a couple selfie and skips it for noPortrait", async () => {
+    const workflows = ideogramWorkflows();
+    const couple = JSON.stringify({
+      high_level_description: "A smartphone selfie of two people in a bathroom mirror.",
+      style_description: {
+        aesthetics: "candid",
+        lighting: "overhead lamp",
+        photo: "mirror selfie",
+      },
+      compositional_deconstruction: {
+        background: "A tiled bathroom.",
+        elements: [
+          { type: "obj", person: true, desc: "A tall woman on the left smiling." },
+          { type: "obj", desc: "A man on the right holding a phone." },
+        ],
+      },
+    });
+    const { app, comfy, characterId, stores } = await setup({
+      upstream: { chunks: [couple] },
+      comfy: { mode: "private", workflows },
+    });
+    stores.characters.setPortrait(characterId, await toPortrait(fakePng(512, 768)));
+    const events = await sceneEvents(
+      await app.request(
+        "/api/scene",
+        postJson(
+          request(characterId, {
+            workflow: workflows.defaultWorkflow,
+            photo: "selfie",
+            source: "We take a mirror selfie together.",
+          }),
+        ),
+      ),
+    );
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(comfy.state.uploads).toHaveLength(1);
+    const [graph] = [...comfy.state.prompts.values()] as WorkflowGraph[];
+    const edit = JSON.parse(String(graph?.["8"]?.inputs.prompt)).instruction_caption;
+    expect(edit.content_change_instructions.map((e: { type: string }) => e.type)).toEqual([
+      "background_variation",
+      "character_reference:character_modify",
+      "object_add",
+    ]);
+    await until(() => comfy.clean());
+
+    const soloUser = JSON.stringify({
+      noPortrait: true,
+      high_level_description: "A smartphone selfie of a man.",
+      style_description: { aesthetics: "candid", lighting: "window light", photo: "selfie" },
+      compositional_deconstruction: {
+        background: "A bedroom.",
+        elements: [{ type: "obj", desc: "A man holding the camera at arm's length." }],
+      },
+    });
+    const solo = await setup({
+      upstream: { chunks: [soloUser] },
+      comfy: { mode: "private", workflows },
+    });
+    solo.stores.characters.setPortrait(solo.characterId, await toPortrait(fakePng(512, 768)));
+    const soloEvents = await sceneEvents(
+      await solo.app.request(
+        "/api/scene",
+        postJson(
+          request(solo.characterId, {
+            workflow: workflows.defaultWorkflow,
+            photo: "selfie",
+            source: "I send her a selfie of myself.",
+          }),
+        ),
+      ),
+    );
+    expect(soloEvents.at(-1)).toEqual({ type: "done" });
+    expect(solo.comfy.state.uploads).toEqual([]);
+    const [soloGraph] = [...solo.comfy.state.prompts.values()] as WorkflowGraph[];
+    expect(String(soloGraph?.["4"]?.inputs.text)).not.toMatch(/noPortrait|instruction_caption/);
+    expect(String(soloGraph?.["4"]?.inputs.text)).toContain("Highly realistic anatomy");
+    await until(() => solo.comfy.clean());
   });
 
   it("keeps the portrait out of a view from behind a closed door", async () => {

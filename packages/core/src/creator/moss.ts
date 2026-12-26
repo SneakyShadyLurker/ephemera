@@ -4,6 +4,7 @@ import {
   changedFields,
   changesRule,
   IDENTITY,
+  malformedNoPortraitKey,
   malformedViewKey,
   matchesPicture,
   type PictureRequirements,
@@ -79,20 +80,20 @@ ${poster ? `${TITLE_SENTENCE}\n` : ""}A slot is always one of these words, and t
  */
 export const mossSceneFormat = (
   pov: boolean,
-): string => `Return only one JSON object, with exactly these keys in this order and without Markdown:
+): string => `Return only one JSON object, with these keys in order and no Markdown:
 {"summary":"...","contact":false,"items":[{"slot":"centre","framing":"waist","depth":"near","caption":"..."}${pov ? ',{"viewer":true,"slot":"right","reach":"middle","caption":"..."}' : ""}]}
 
 ${COUNTED}
 ${SUMMARY_SENTENCE}
-- items holds one entry for each person, from the viewer's left to right. Each caption describes ${WHOLE_PERSON}
-- "slot" is the person's side of the frame from the viewer's side, "left", "centre" or "right", with "left" and "right" for two people and each word once for three. Where people stand on the same side, such as one behind the other, leave "slot" out for everyone and say it in their captions. "framing" is how much of them the frame shows, "full" for head to feet, "seated" for a whole body that sits, kneels or lies, "waist" for the waist up, "close" for the face and shoulders. "depth" is how far away they are, "near", "middle" or "far".
-- "contact" is true when people in items touch or overlap each other, otherwise false.
+- items holds one entry per person, left to right from the viewer's side (empty if no people appear). Each caption describes ${WHOLE_PERSON}
+- "slot": "left", "centre" or "right" ("left" and "right" for two, each once for three; omit "slot" for everyone if people share a side, e.g. one behind another, and state it in captions). "framing": "full" (head to feet), "seated" (whole body sitting, kneeling or lying), "waist" (waist up), "close" (face and shoulders). "depth": "near", "middle" or "far".
+- "contact": true when people touch or overlap, else false.
 ${
   pov
-    ? `- Only where a part of the viewer's own body shows, add a last entry with "viewer":true for it, or one for each of two arms. Its caption describes that part alone, as in "The viewer's own right forearm, entering from the bottom right edge, the hand resting on her left shoulder." Its "slot" is the side of the bottom edge it enters from, and "reach" is how high in the frame it comes, "low", "middle" or "high". The viewer is never one of the people.
+    ? `- Only for visible parts of the viewer's own body (hands, arms, legs, or bare cock), add up to three trailing entries with "viewer":true, one per part. Each caption describes that part alone from first-person POV (e.g. "The viewer's own right forearm entering from the bottom right edge, hand on her left shoulder" or "The viewer's bare erect cock entering from the bottom centre edge"). Set "slot" ("left", "centre", "right") for the bottom edge side it enters from and "reach" ("low", "middle", "high") for how high it extends. The viewer is never one of the people.
 `
     : ""
-}These words are the only places you write, and the app turns them into boxes, so write no coordinates.`;
+}Use only these placement words; write no coordinates.`;
 
 const detail = z.string().trim().min(1);
 /*
@@ -250,6 +251,7 @@ const viewerPart = z.object({
 });
 const sceneAnswer = z.object({
   viewOnly: z.boolean().optional(),
+  noPortrait: z.boolean().optional(),
   summary: detail,
   contact: z.boolean().optional().catch(undefined),
   items: z.array(z.union([viewerPart, scenePerson])),
@@ -264,7 +266,7 @@ const sceneAnswer = z.object({
 export function mossScenePrompts(
   raw: string,
   size: { readonly width: number; readonly height: number },
-  { people: expected, pov = false }: PictureRequirements,
+  { people: expected, pov = false, photo = false }: PictureRequirements,
   trigger = "",
 ): { prompt: string; prose?: string } | null {
   // Prose about one person is a whole prompt on its own, and holds nothing to place.
@@ -274,9 +276,10 @@ export function mossScenePrompts(
   }
   const input = readJsonAnswer(raw);
   if (pov && malformedViewKey(input)) return null;
+  if (photo && malformedNoPortraitKey(input)) return null;
   const parsed = sceneAnswer.safeParse(input);
   if (!parsed.success) return null;
-  const { items, contact = false } = parsed.data;
+  const { items, contact = false, noPortrait = false } = parsed.data;
   const summary = pov ? withPov(parsed.data.summary) : parsed.data.summary;
   const people: z.infer<typeof scenePerson>[] = [];
   const parts: z.infer<typeof viewerPart>[] = [];
@@ -284,12 +287,17 @@ export function mossScenePrompts(
     if (item.viewer === true) parts.push(item);
     else people.push(item);
   }
-  // Only a POV shot has a viewer in it, with two arms at most.
-  if (parts.length > (pov ? 2 : 0)) return null;
+  // Only a POV shot has a viewer in it, with up to three visible foreground parts (e.g. hands and cock).
+  if (parts.length > (pov ? 3 : 0)) return null;
   const description = [summary, ...[...people, ...parts].map((e) => e.caption)].join(" ");
   if (parsed.data.viewOnly)
-    return pov && people.length === 0 ? { prompt: prefixed(description, trigger, pov) } : null;
-  if (people.length === 0 || (expected !== undefined && people.length !== expected)) return null;
+    return pov && !noPortrait && people.length === 0
+      ? { prompt: prefixed(description, trigger, pov) }
+      : null;
+  if (noPortrait && (!photo || pov)) return null;
+  if (people.length === 0)
+    return photo && !pov ? { prompt: prefixed(summary, trigger, false) } : null;
+  if (expected !== undefined && people.length !== expected) return null;
   const prose = withRealism(description);
 
   const places = people.flatMap(({ slot, framing = "full", depth = "middle" }): ScenePlace[] =>
@@ -298,7 +306,8 @@ export function mossScenePrompts(
   // Boxes keep people apart: of two who touch, one is given the viewer's hand for their own.
   const placed = places.length === people.length && items.length > 1 && !contact;
   const boxes = placed ? sceneBoxes(places) : null;
-  if (boxes === null) return { prompt: prefixed(prose, trigger, pov), prose };
+  if (boxes === null)
+    return { prompt: prefixed(prose, trigger, pov), ...(noPortrait ? {} : { prose }) };
   const regions = [
     ...people
       .flatMap(({ caption }, index) => {
@@ -324,6 +333,6 @@ export function mossScenePrompts(
       bbox_coord_space: "abs_centralized",
       bbox_format: "yxyx",
     }),
-    prose,
+    ...(noPortrait ? {} : { prose }),
   };
 }

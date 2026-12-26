@@ -8,15 +8,27 @@ export interface PictureRequirements {
   diptych?: boolean;
   /** A scene's moment, which is always a POV shot. */
   pov?: boolean;
+  /** A selfie or photo developed from the chat. */
+  photo?: boolean;
 }
 
 // Check the writer's top-level signal before a schema strips unknown keys.
-// Treating a misspelling as an absent flag could attach a portrait to an empty view.
+// Treating a misspelling as an absent flag could attach a portrait to an empty view or non-card photo.
 export function malformedViewKey(answer: unknown): boolean {
   return (
     answer !== null &&
     typeof answer === "object" &&
     Object.keys(answer).some((key) => key !== "viewOnly" && /^view[\\_ -]*only$/i.test(key.trim()))
+  );
+}
+
+export function malformedNoPortraitKey(answer: unknown): boolean {
+  return (
+    answer !== null &&
+    typeof answer === "object" &&
+    Object.keys(answer).some(
+      (key) => key !== "noPortrait" && /^no[\\_ -]*portrait$/i.test(key.trim()),
+    )
   );
 }
 

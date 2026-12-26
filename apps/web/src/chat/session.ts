@@ -251,7 +251,13 @@ async function sceneSubject(
     load(() => fetchCurrent(characterQuery(characterId))),
     personaId === null ? null : load(() => fetchCurrent(personaQuery(personaId))),
   ]);
-  return character === null ? null : { card: character.card, persona: persona?.name ?? null };
+  return character === null
+    ? null
+    : {
+        card: character.card,
+        persona: persona?.name ?? null,
+        personaDescription: persona?.description ?? null,
+      };
 }
 
 /** What a send, a generation or a preview reads: never without the model's window. */

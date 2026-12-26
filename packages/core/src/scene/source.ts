@@ -59,12 +59,21 @@ export function sceneExcerpt(
   return lines.join(SEPARATOR);
 }
 
+/** Compact visual excerpt of a persona: `<appearance>` alone when structured, else bounded prose. */
+function scenePersona(description: string): string {
+  const trimmed = description.trim();
+  if (trimmed === "") return "";
+  const appearance = /<appearance>([\s\S]*?)<\/appearance>/i.exec(trimmed)?.[1]?.trim();
+  return clipText(appearance || trimmed, SCENE_LIMITS.personaLength);
+}
+
 /**
  * The user message's source for a scene: the card's notes as its new art
  * reads them, the people present as the chat's cast register has them
- * (`castPeopleNotes`), who speaks in the excerpt, and the excerpt. Over
- * `SCENE_LIMITS.sourceLength`, the notes are cut first, then the people;
- * the excerpt holds the moment, and a chosen `passage` which one.
+ * (`castPeopleNotes`), the active persona's bounded visual notes, who speaks
+ * in the excerpt, and the excerpt. Over `SCENE_LIMITS.sourceLength`, the notes
+ * are cut first, then the people, then the persona; the excerpt holds the
+ * moment, and a chosen `passage` which one.
  */
 export function sceneSource(input: {
   kind: CreatorKind;
@@ -73,6 +82,8 @@ export function sceneSource(input: {
   names: SpeakerNames;
   /** The present people's notes; "" or absent leaves the block out. */
   people?: string;
+  /** The active persona's description for {{user}}'s visible traits; "" or absent leaves the block out. */
+  persona?: string;
   /** The passage of the excerpt to picture instead of its end; its room comes before the notes'. */
   passage?: string;
 }): string {
@@ -83,7 +94,7 @@ export function sceneSource(input: {
       ? `"${char}" is the scenario's title, under which the narrator speaks.`
       : `The character is "${char}".`;
   const rest = [
-    `${speaker} "${user}" is {{user}}, the other voice in the excerpt, never shown as a person in the picture.`,
+    `${speaker} "${user}" is {{user}}, the other voice in the excerpt.`,
     "",
     tagged("excerpt", input.excerpt),
     ...(input.passage === undefined
@@ -91,12 +102,13 @@ export function sceneSource(input: {
       : ["", tagged("passage", clipText(input.passage.trim(), SCENE_LIMITS.passageLength))]),
   ].join("\n");
   const block = (tag: string, text: string) => (text === "" ? "" : `${tagged(tag, text)}\n\n`);
-  const assemble = (notes: string, people: string) =>
-    `${block("notes", notes)}${block("people", people)}${rest}`;
+  const assemble = (notes: string, people: string, persona: string) =>
+    `${block("notes", notes)}${block("people", people)}${block("persona", persona)}${rest}`;
   /** Room for one block's text beside the others, as the whole's limit leaves it. */
   const room = (whole: string) => Math.max(0, SCENE_LIMITS.sourceLength - (textLength(whole) - 1));
   const notesWhole = savedCardArtSource(input.kind, input.card);
-  const people = clipText(input.people ?? "", room(assemble("", "x")));
-  const notes = clipText(notesWhole, room(assemble("x", people)));
-  return clipText(assemble(notes, people), SCENE_LIMITS.sourceLength);
+  const persona = clipText(scenePersona(input.persona ?? ""), room(assemble("", "", "x")));
+  const people = clipText(input.people ?? "", room(assemble("", "x", persona)));
+  const notes = clipText(notesWhole, room(assemble("x", people, persona)));
+  return clipText(assemble(notes, people, persona), SCENE_LIMITS.sourceLength);
 }

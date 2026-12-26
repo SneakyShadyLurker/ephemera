@@ -488,9 +488,10 @@ With a character and a ComfyUI server saved in Settings > Pictures:
 - Selecting text inside any reply offers Picture this passage to paint that
   specific moment instead of the end of the story.
 - When the latest exchange mentions someone taking, sending, or showing a
-  selfie or photo, a Develop button appears under the reply to render it below
-  the turn (falling back to the current POV scene if the photo would show only
-  `{{user}}` or excluded subjects). Detection runs locally in the tab.
+  selfie or photo, a Develop button appears under the reply to render the
+  described selfie or photo below the turn (including `{{user}}` or others when
+  depicted, falling back to the current POV scene only if no actual photo is
+  described). Detection runs locally in the tab.
 - Click any picture to open the full-screen viewer and step through all
   pictures from the chat (followed by cast portraits).
 

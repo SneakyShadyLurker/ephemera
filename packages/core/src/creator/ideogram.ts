@@ -3,6 +3,7 @@ import {
   changedFields,
   changesRule,
   IDENTITY,
+  malformedNoPortraitKey,
   malformedViewKey,
   matchesPicture,
   type PictureRequirements,
@@ -51,6 +52,7 @@ const title = z.object({ type: z.literal("text"), text: z.string().regex(/\S/), 
 // Rebuild in the trained key order, stripping any other fields.
 const caption = z.object({
   viewOnly: z.boolean().optional(),
+  noPortrait: z.boolean().optional(),
   high_level_description: detail,
   identity: detail.optional(),
   changed: changedFields,
@@ -159,11 +161,18 @@ export function ideogramPrompts(
 ) {
   const input = readJsonAnswer(raw);
   if (requirements.pov && malformedViewKey(input)) return null;
+  if (requirements.photo && malformedNoPortraitKey(input)) return null;
   const parsed = caption.safeParse(input);
   if (!parsed.success) return null;
   const target = parsed.data;
   const { elements } = target.compositional_deconstruction;
-  if (!target.viewOnly && !elements.some((entry) => entry.type === "obj")) return null;
+  if (
+    !target.viewOnly &&
+    !target.noPortrait &&
+    !requirements.photo &&
+    !elements.some((entry) => entry.type === "obj")
+  )
+    return null;
   const titles = elements.filter((entry) => entry.type === "text");
   if (titles.length > (mode === "poster" ? 1 : 0)) return null;
   const { identity, changed } = target;
@@ -172,6 +181,7 @@ export function ideogramPrompts(
   if (target.viewOnly) {
     if (
       !requirements.pov ||
+      target.noPortrait ||
       persons.length ||
       identity ||
       changed?.length ||
@@ -179,6 +189,24 @@ export function ideogramPrompts(
     )
       return null;
     target.high_level_description = withPov(target.high_level_description);
+    return { prompt: JSON.stringify(trained(target)) };
+  }
+  if (target.noPortrait) {
+    if (
+      !requirements.photo ||
+      requirements.pov ||
+      mode === "poster" ||
+      identity ||
+      changed?.length ||
+      elements.some((e) => e.type !== "obj" || e.view)
+    )
+      return null;
+    if (elements.length > 0)
+      target.high_level_description = withRealism(target.high_level_description);
+    return { prompt: JSON.stringify(trained(target)) };
+  }
+  if (requirements.photo && !requirements.pov && elements.length === 0) {
+    if (identity || changed?.length) return null;
     return { prompt: JSON.stringify(trained(target)) };
   }
   // One unmarked entry is unambiguous. Never bind a list of unmarked objects as people.
