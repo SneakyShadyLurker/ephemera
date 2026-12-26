@@ -60,6 +60,10 @@ export const BROWSER_RULES: SourceRule[] = [
     problem: "creates a downloadable file, which would write content to disk",
   },
   {
+    pattern: /\bnavigator\s*\??\.\s*share\b/,
+    problem: "hands content to the system's share sheet, which passes it to other apps",
+  },
+  {
     pattern: /scrollRestoration\s*:\s*true/,
     problem: "enables router scroll restoration (sessionStorage)",
   },
@@ -132,7 +136,7 @@ export const PERSISTENCE_RULES: SourceRule[] = [
  * Reviewed exceptions, each for one file and one rule. Card, lorebook and
  * preset exports download that item, never chat content: a same-origin link
  * to the export route with the `download` attribute, so the page does not
- * navigate. The lorebook routes keep only an entry's index in its book in
+ * navigate, or the same file through the share sheet on iPhone and iPad. The lorebook routes keep only an entry's index in its book in
  * their URL, and an inspector link names one the same way. The API
  * client owns the network and the sign-in owner the renewal window. The
  * persistence module writes its users' databases and portrait files through
@@ -150,6 +154,12 @@ export const EXEMPTIONS: { file: string; problem: string; reason: string }[] = [
     problem: "creates a downloadable file, which would write content to disk",
     reason:
       "Downloads what an export link names (a card, a preset, a lorebook or an album picture), after confirming the session; no chat content is in reach.",
+  },
+  {
+    file: "apps/web/src/signin/download.ts",
+    problem: "hands content to the system's share sheet, which passes it to other apps",
+    reason:
+      "The same exports on iPhone and iPad, where a download leaves the installed app for good; the file is the export route's own answer, and no chat content is in reach.",
   },
   {
     file: "apps/web/src/api.ts",

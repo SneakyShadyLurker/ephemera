@@ -67,6 +67,9 @@ const passesDown = (inner: Element) =>
 
 const atEnd = (scroller: HTMLElement) => below(scroller) <= slack();
 
+/** After the reader's last wheel step or drag, momentum may still be moving the story. */
+const READER_MOVING_MS = 500;
+
 /**
  * While the story is locked to the bottom, a scroller that gets shorter keeps the bottom in
  * view. The lock is the library's live `state.isAtBottom`: any scroll up by the owner clears it,
@@ -104,6 +107,33 @@ function KeepTail({
       down = true;
       return false;
     };
+    // Typing under the story. Safari first measures a field that grows with its text at one line,
+    // and in that moment the taller story above it takes its view back, up from where it stood.
+    // The view keeps the end it follows, or the place it was left at, unless the reader moves it.
+    let typed = 0;
+    let typedAt = 0;
+    let movedAt = Number.NEGATIVE_INFINITY;
+    const holdPlace = () => {
+      if (!escaped.current && state.isAtBottom) restoreScrollTop(scroller.scrollHeight);
+      else if (scroller.scrollTop < typedAt) restoreScrollTop(typedAt);
+    };
+    const onInput = (event: Event) => {
+      if (event.target instanceof Node && scroller.contains(event.target)) return;
+      // Away from the end the story may still be gliding from the reader's hand; at it, it follows.
+      if (escaped.current && performance.now() - movedAt < READER_MOVING_MS) return;
+      typedAt = seen.top;
+      cancelAnimationFrame(typed);
+      typed = requestAnimationFrame(() => {
+        typed = 0;
+        holdPlace();
+      });
+    };
+    /** The reader's own scroll, wherever it leads: whatever a keystroke was about to put back is theirs now. */
+    const readerMoves = () => {
+      movedAt = performance.now();
+      cancelAnimationFrame(typed);
+      typed = 0;
+    };
     const onPointerDown = (event: PointerEvent) => {
       // A native scrollbar drag is owner input; layout clamping is not.
       scrollbar =
@@ -119,6 +149,11 @@ function KeepTail({
     // a pending follow frame or a simultaneous viewport shrink can overwrite an upward scroll.
     const onScroll = (event: Event) => {
       if (event.target !== scroller) return;
+      // Before the library hears of it: a move up would be the reader's turning away to it.
+      if (typed !== 0) {
+        holdPlace();
+        return;
+      }
       restoredTop.current = undefined;
       const top = scroller.scrollTop;
       const now = look();
@@ -145,6 +180,20 @@ function KeepTail({
         return;
       }
       const previous = Math.max(state.lastScrollTop ?? top, state.ignoreScrollToTop ?? top);
+      // Back up, yet still at the very end: the view grew (the phone's keyboard closing) and took
+      // the end with it. Safari says so before any resize observer runs, and the library would hear
+      // a reader leaving, so the new end is taken as our own. Past the end it is bouncing: hands off.
+      if (
+        !escaped.current &&
+        state.isAtBottom &&
+        !scrollbar &&
+        top < previous &&
+        top !== state.ignoreScrollToTop &&
+        Math.abs(remaining) <= slack()
+      ) {
+        restoreScrollTop(top);
+        return;
+      }
       if (
         top < previous &&
         top !== state.ignoreScrollToTop &&
@@ -165,6 +214,7 @@ function KeepTail({
       if (returning.current && escaped.current) rejoin();
     };
     const onWheel = (event: WheelEvent) => {
+      readerMoves();
       if (event.deltaY === 0 || state.animation?.ignoreEscapes) return;
       // With Ctrl held, or pinched on a trackpad, the wheel zooms the page.
       if (event.deltaY > 0 && event.ctrlKey) return;
@@ -197,6 +247,7 @@ function KeepTail({
       )
         return;
       if (scroller.scrollHeight <= scroller.clientHeight) return;
+      readerMoves();
       if (
         ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
         (event.key === " " && event.shiftKey)
@@ -232,6 +283,7 @@ function KeepTail({
       }
     };
     const onTouchMove = (event: TouchEvent) => {
+      readerMoves();
       const next = event.touches[0]?.clientY;
       if (
         next !== undefined &&
@@ -280,6 +332,7 @@ function KeepTail({
       stopScroll();
       scroller.scrollTop += turn.getBoundingClientRect().top - top - clearance;
     };
+    document.addEventListener("input", onInput);
     scroller.addEventListener("scroll", onScroll, { capture: true, passive: true });
     scroller.addEventListener("scrollend", onScrollEnd);
     scroller.addEventListener("wheel", onWheel, { passive: true });
@@ -329,18 +382,31 @@ function KeepTail({
     // clamps our last write to that smaller physical end. Adopt that measured
     // clamp while it is still observable, so the later event does not compare
     // against a stale write and mistake the layout change for upward input.
-    const clamped = new MutationObserver(() => {
+    const clamped = new MutationObserver((changes) => {
       if (escaped.current || !state.isAtBottom) return;
       const previous = Math.max(state.lastScrollTop ?? 0, state.ignoreScrollToTop ?? 0);
       if (previous <= 0) return;
       const top = scroller.scrollTop;
-      if (top < previous && atEnd(scroller)) restoreScrollTop(top);
+      if (top >= previous) return;
+      if (atEnd(scroller)) restoreScrollTop(top);
+      // Safari lays the story out inside one update, after a finished reply's blocks leave and
+      // before their final render arrives. The story is long again by now, its size unchanged, so
+      // nothing else would take the clamped view back down to the end.
+      // A turn opening for editing also swaps its blocks, and its field scrolls to itself: that stays.
+      else if (
+        !scrollbar &&
+        scroller.querySelector("textarea:focus") === null &&
+        changes.some((change) => change.removedNodes.length > 0)
+      )
+        restoreScrollTop(scroller.scrollHeight);
     });
     if (contentRef.current)
       clamped.observe(contentRef.current, { childList: true, characterData: true, subtree: true });
     return () => {
       observer.disconnect();
       clamped.disconnect();
+      cancelAnimationFrame(typed);
+      document.removeEventListener("input", onInput);
       scroller.removeEventListener("scroll", onScroll, true);
       scroller.removeEventListener("scrollend", onScrollEnd);
       scroller.removeEventListener("wheel", onWheel);
@@ -553,7 +619,7 @@ export const ConversationScrollButton = ({
         inert={ended}
         className={cn(
           // Above the turns' sticky nameplates, which pass behind it while the story scrolls.
-          "relative grid h-11 place-items-center arrive tablet:absolute tablet:bottom-3 tablet:left-1/2 tablet:-translate-x-1/2 tablet:z-(--z-raised)",
+          "relative grid h-11 place-items-center sliver:hidden [[data-soft-keyboard]_main[data-editing]_&]:hidden arrive tablet:absolute tablet:bottom-3 tablet:left-1/2 tablet:-translate-x-1/2 tablet:z-(--z-raised)",
           overlay && "absolute bottom-3 left-1/2 z-(--z-raised) -translate-x-1/2",
           className,
         )}

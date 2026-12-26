@@ -129,7 +129,7 @@ export function SheetActions({
         <Drawer open={sheetOpen} onOpenChange={setSheetOpen} showSwipeHandle>
           <DrawerContent>
             <DrawerTitle className="sr-only">Actions for {name}</DrawerTitle>
-            <ul className="grid gap-0.5 px-3 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+            <ul className="grid gap-0.5 px-3 pt-2 pb-[calc(1rem+var(--safe-bottom))]">
               {phoneLead && (
                 <li>
                   <button

@@ -891,7 +891,8 @@ function OpenBlock({
   const templateValid =
     block.kind !== "source" || sourceTemplateSchema.validate(block.template ?? "");
   return (
-    <div className="grid gap-3">
+    // The one column keeps the row's width, whatever the block's name asks for.
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <div className="flex items-center gap-2 tablet:gap-3">
         {toggle}
         {movingBefore ? (

@@ -138,7 +138,7 @@ export function SessionPanel({ toggle }: { toggle: RefObject<HTMLButtonElement |
 function SessionFields() {
   return (
     // One shrinkable column: a long name truncates in its trigger instead of widening the panel.
-    <div className="grid grow grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto bg-canvas px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+    <div className="grid grow grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto bg-canvas px-5 pt-5 pb-[calc(1.25rem+var(--safe-bottom))]">
       <CharacterField />
       <PersonaField />
       <hr className="border-rush" />

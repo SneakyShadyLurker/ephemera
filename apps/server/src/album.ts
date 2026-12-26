@@ -9,6 +9,7 @@ import {
 import { zValidator } from "@hono/zod-validator";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
+import { CONTENT_TAG_HEADER } from "./content-tag.ts";
 import { createGate } from "./gate.ts";
 import { toKeptPicture } from "./images.ts";
 import { errorClass, type Logger } from "./log.ts";
@@ -171,15 +172,16 @@ export function createAlbumApi() {
       },
     )
     .get("/pictures/:id/image", idParam, zValidator("query", imageQuery, invalid), async (c) => {
-      const image = await c.var.user.stores.album.image(
-        c.req.valid("param").id,
-        c.req.valid("query").size,
-      );
+      const { id } = c.req.valid("param");
+      const { size } = c.req.valid("query");
+      const image = await c.var.user.stores.album.image(id, size);
       if (image === undefined) return notFound(c);
       return c.body(new Uint8Array(image), 200, {
         "Content-Type": "image/webp",
         "X-Content-Type-Options": "nosniff",
         "Content-Disposition": "inline",
+        // A kept picture never changes.
+        [CONTENT_TAG_HEADER]: `${id}-${size}`,
       });
     });
 }

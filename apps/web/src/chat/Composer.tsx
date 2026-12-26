@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
+import { isSoftKeyboardOpen } from "@/app/soft-keyboard.ts";
 import { uiStore, useUi } from "@/app/ui.ts";
 import { InspectIcon, SendIcon, StopIcon, WriteForMeIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import { useSignedIn } from "../signin/hooks.ts";
 import { signIn } from "../signin/signin.ts";
 import { ChatChoices } from "./ChatChoices.tsx";
 import { useChatCharacter, useChatPersona } from "./character.ts";
+import { focusComposer } from "./composer-focus.ts";
 import { SCRIPT_FRAME } from "./frame.ts";
 import { retryGreeting } from "./greetings.ts";
 import { focusModelNotice, MODEL_NOTICE_BODY, useModelBlocker } from "./ModelNotice.tsx";
@@ -69,6 +71,8 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
   const describedBy = blocked ? MODEL_NOTICE_BODY : undefined;
   const characterId = useSetting((current) => current.characterId);
   const { send } = chatStore.getState();
+  /** Whether focus last left the field for Send, whose tap ends the typing. Never the element: it may be an edited turn. */
+  const sendTookFocus = useRef(false);
 
   useLayoutEffect(
     () =>
@@ -112,19 +116,31 @@ export function Composer({ field }: { field: RefObject<HTMLTextAreaElement | nul
     <form
       className={cn(
         SCRIPT_FRAME,
-        "shrink-0 pb-[calc(0.75rem+env(safe-area-inset-bottom))] tablet:pb-[calc(1.25rem+env(safe-area-inset-bottom))]",
+        "shrink-0 pb-[calc(0.75rem+var(--safe-bottom))] tablet:pb-[calc(1.25rem+var(--safe-bottom))] short:pb-[max(0.5rem,var(--safe-bottom))] sliver:pb-0",
       )}
       onSubmit={(event) => {
         event.preventDefault();
+        const typing = document.activeElement === field.current || sendTookFocus.current;
+        sendTookFocus.current = false;
         void send();
-        field.current?.focus();
+        // An on-screen keyboard leaves, so the reply has the screen to be read on, and Send never
+        // raises one: on touch the field takes focus back only if it had it.
+        if (isSoftKeyboardOpen()) field.current?.blur();
+        else if (typing) field.current?.focus({ preventScroll: true });
+        else focusComposer(field.current);
+      }}
+      onBlur={({ target, relatedTarget }) => {
+        sendTookFocus.current =
+          (target as EventTarget) === field.current &&
+          relatedTarget instanceof HTMLButtonElement &&
+          relatedTarget.type === "submit";
       }}
     >
       <div className="grid gap-1.5">
         <ComposerNotices />
         {/* An inset outline leaves the message row aligned with the story. */}
-        <div className="writing-desk grid min-w-0 rounded-xl bg-surface shadow-leaf outline-1 -outline-offset-1 outline-control-edge transition-[outline-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:shadow-focus focus-within:outline-dusk-line">
-          <div className="flex min-w-0 items-end gap-1 p-2">
+        <div className="writing-desk grid min-w-0 short:grid-cols-[fit-content(45%)_minmax(0,1fr)] rounded-xl bg-surface shadow-leaf outline-1 -outline-offset-1 outline-control-edge transition-[outline-color,box-shadow] duration-(--duration-tint-quick) ease-fade focus-within:shadow-focus focus-within:outline-dusk-line">
+          <div className="flex min-w-0 items-end gap-1 p-2 sliver:py-0">
             <ComposerField field={field} blocked={blocked} describedBy={describedBy} />
             <ComposerActions field={field} sendable={sendable} describedBy={describedBy} />
           </div>
@@ -234,8 +250,7 @@ function ComposerField({
   useEffect(() => {
     if (wasImpersonating.current && !impersonating) {
       const node = field.current;
-      node?.focus();
-      node?.setSelectionRange(node.value.length, node.value.length);
+      if (focusComposer(node)) node?.setSelectionRange(node.value.length, node.value.length);
     }
     wasImpersonating.current = impersonating;
   }, [impersonating, field]);
@@ -245,6 +260,8 @@ function ComposerField({
     // Ctrl, Cmd and Alt with Enter are the chat's shortcuts (regenerate, continue), not Send.
     const modified = event.ctrlKey || event.metaKey || event.altKey;
     if (event.key === "Enter" && !event.shiftKey && !modified && !composing) {
+      // An on-screen keyboard has no Shift+Enter: its Return writes the new line, and Send sends.
+      if (isSoftKeyboardOpen()) return;
       event.preventDefault();
       // Nothing can go out yet: Enter goes to the notice's way out instead of doing nothing.
       if (blocked && focusModelNotice()) return;
@@ -332,7 +349,7 @@ function ComposerActions({
   const slotHadFocus = useRef(false);
   useEffect(() => {
     if (!generating && slotHadFocus.current && document.activeElement === document.body) {
-      field.current?.focus();
+      focusComposer(field.current);
     }
   }, [generating, field]);
 

@@ -20,6 +20,7 @@
     "./boundary": "./src/boundary.ts",
     "./build": "./src/build.ts",
     "./config": "./src/config.ts",
+    "./content-tag": "./src/content-tag.ts",
     "./identity": "./src/identity.ts",
     "./runtime": "./src/runtime.ts"
   },

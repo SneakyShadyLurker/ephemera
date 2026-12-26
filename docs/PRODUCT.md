@@ -497,6 +497,7 @@ With a character and a ComfyUI server saved in Settings > Pictures:
 | `Left` / `Right` | Swipe the latest reply (when the composer draft is empty and no other control owns arrow keys) |
 | `Ctrl+Enter` / `Cmd+Enter` | Replace the current reply (or save while editing a message) |
 | `Alt+Enter` | Continue the latest reply |
+| Return on an on-screen keyboard | Start a new line (Send sends) |
 | `Up` | Edit the last message (when the composer is empty) |
 | `Ctrl+Up` / `Cmd+Up` | Edit your last message (when the composer is empty) |
 | `Ctrl+.` / `Cmd+.` | Toggle the Session panel |
@@ -628,7 +629,7 @@ and sends nothing.
 - Text Completion backends, TTS, STT, or image generation beyond character
   portraits and chat pictures.
 - Uploading external pictures to albums or sharing albums between users.
-- Browsers outside [current Chromium on desktop and Android](ARCHITECTURE.md#browser-baseline).
+- Browsers outside [current Chromium on desktop and Android, and Safari on iPhone](ARCHITECTURE.md#browser-baseline).
 
 ## Done means
 

@@ -13,12 +13,14 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import { cardToPng, readCardFile } from "./cards.ts";
+import { CONTENT_TAG_HEADER } from "./content-tag.ts";
 import type { Logger } from "./log.ts";
 import { IMPORT_PATH } from "./paths.ts";
 import type { CharacterStore } from "./persistence/store.ts";
 import {
   answerUpdate,
   attachment,
+  contentTag,
   created,
   createPortraitApi,
   duplicated,
@@ -129,6 +131,7 @@ export function createCharactersApi(store: FromUser<CharacterStore>, log: Logger
         "Content-Type": "image/png",
         "X-Content-Type-Options": "nosniff",
         "Content-Disposition": attachment(character.card.name, "png"),
+        [CONTENT_TAG_HEADER]: contentTag(png),
       });
     });
 }

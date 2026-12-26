@@ -413,7 +413,7 @@ function ChatSettings() {
             <SelectTrigger
               aria-labelledby={personaLabel}
               placeholder="No default persona"
-              className={cn(ROW_SELECT, "h-11 pl-1.5 touch:h-12")}
+              className={cn(ROW_SELECT, "h-11 touch:h-12", defaultPersona && "pl-1.5")}
             >
               <span className="flex min-w-0 flex-1 items-center gap-2.5">
                 {defaultPersona && (

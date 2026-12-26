@@ -51,7 +51,8 @@ with her or click the pencil button to edit her card.
 
 You need Windows 10 or 11, macOS, or Linux, a current Chromium-based browser
 (Chrome, Edge, or Brave on desktop or Android), and an OpenAI-compatible AI
-provider (such as OpenRouter, DeepSeek, Groq, Ollama, or LM Studio). Setup
+provider (such as OpenRouter, DeepSeek, Groq, Ollama, or LM Studio). An
+installation you reach over HTTPS also works in Safari on iPhone, from iOS 27. Setup
 installs Bun automatically if it is missing; if Bun is already installed, use
 version 1.5 or newer.
 

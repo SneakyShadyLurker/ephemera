@@ -59,6 +59,7 @@ describe("persistence audit", () => {
     "document.title += draft",
     "a.setAttribute('download', name)",
     "const handle = await showSaveFilePicker()",
+    "await navigator.share({ text: draft })",
     "self.name = draft",
     "navigator['storage'].persist()",
   ])("flags browser persistence: %s", (code) => {

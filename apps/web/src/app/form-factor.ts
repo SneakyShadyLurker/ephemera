@@ -127,6 +127,9 @@ export function useCanDock(): boolean {
 /** Whether the primary pointer is touch, read now. */
 export const isCoarsePointer = (): boolean => coarse().matches;
 
+/** iPhone and iPad browsers, all of them WebKit: the one engine with this property. */
+export const isAppleTouch = (): boolean => CSS.supports("-webkit-touch-callout", "none");
+
 export function useCoarsePointer(): boolean {
   return useSyncExternalStore(subscribeCoarse, isCoarsePointer);
 }

@@ -76,7 +76,7 @@ export function HeaderFrame({
   return (
     <header
       className={cn(
-        "header-hairline sticky top-0 box-content flex shrink-0 border-b pt-[env(safe-area-inset-top)]",
+        "header-hairline sliver:hidden sticky top-0 box-content flex shrink-0 border-b pt-[env(safe-area-inset-top)]",
         toolbar ? "flex-col" : "h-14",
       )}
     >

@@ -1,6 +1,8 @@
 import { type ReactElement, type RefObject, useState } from "react";
+import { isCoarsePointer } from "@/app/form-factor.ts";
 import { currentSettings } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
+import { focusComposer } from "./composer-focus.ts";
 import { DiscardChatDialog } from "./RememberEnding.tsx";
 import { useClearChat } from "./StartChat.tsx";
 import { chatStore } from "./session.ts";
@@ -30,7 +32,7 @@ export function useClearChatDialog({
     // Nothing written yet, at most the untouched greeting: nothing to lose or remember.
     if (next && !hasChatContent(chatStore.getState())) {
       clear();
-      composer.current?.focus();
+      focusComposer(composer.current);
       return;
     }
     setOpen(next);
@@ -66,7 +68,8 @@ export function useClearChatDialog({
       finalFocus={() =>
         hasChatContent(chatStore.getState()) || currentSettings().characterId !== null
           ? (returnTo.current ?? true)
-          : (document.querySelector<HTMLElement>("[data-continue-story]") ?? composer.current)
+          : (document.querySelector<HTMLElement>("[data-continue-story]") ??
+            (isCoarsePointer() ? (returnTo.current ?? true) : composer.current))
       }
     />
   );

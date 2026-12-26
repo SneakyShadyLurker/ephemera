@@ -586,10 +586,13 @@ shortcuts, and runs `setup` (or `update` on reruns).
 
 ## Browser baseline
 
-Ephemera targets current Chromium-based browsers on desktop and Android. iOS
-is unsupported because all iOS browsers use WebKit, which is not tested here
-(held replies still help preserve in-flight chat replies when mobile browsers
-background tabs). Playwright tests run against bundled desktop Chromium.
+Ephemera targets current Chromium-based browsers on desktop and Android, and
+Safari on iPhone from iOS 27, in the browser and as a Home Screen app.
+Playwright tests run against bundled desktop Chromium, where
+`touch-keyboard` plays the order in which Safari lays out, scrolls and
+observes; what only Safari paints (its bars, its share sheet) is checked by
+hand on an iPhone or its simulator. The simulator offers no WebGPU, so
+[3D figures](FIGURE.md) need a real one.
 Modern CSS and platform APIs (same-document View Transitions, `@starting-style`,
 Popover API, `field-sizing`, anchor positioning, scroll-driven animations) are
 supported by this baseline.

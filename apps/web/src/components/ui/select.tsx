@@ -67,7 +67,10 @@ function SelectTrigger({
         {caption && (
           <span
             id={captionId}
-            className={cn(COMPACT_LABEL, look === "inline" && "shrink-0 max-tablet:sr-only")}
+            className={cn(
+              COMPACT_LABEL,
+              look === "inline" && "shrink-0 max-tablet:sr-only short:sr-only",
+            )}
           >
             {caption}
           </span>

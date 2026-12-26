@@ -364,7 +364,7 @@ function FilterSheet({ list }: { list: CharacterSummary[] }) {
             <DrawerTitle>Filter and order</DrawerTitle>
             <DrawerCloseIcon label="Close filter and order" />
           </DrawerHeader>
-          <div className="flex min-h-0 flex-col pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+          <div className="flex min-h-0 flex-col pb-[calc(0.75rem+var(--safe-bottom))]">
             <div className="grid gap-2 px-5 pt-4 pb-3">
               <span id={orderId} className="font-medium text-ink text-ui">
                 Order

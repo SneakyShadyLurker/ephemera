@@ -194,13 +194,18 @@ describe("the plan for a change", () => {
     expect(graphed("apps/web/src/chat/Markdown.tsx")).toContain("hostile-entities.spec.ts");
   });
 
-  it("gives the shell, the shared components and the stylesheet to the design and motion specs", () => {
+  it("gives the shell, the shared components and the stylesheet to the design, motion and touch keyboard specs", () => {
     for (const path of [
       "apps/web/src/app/Screen.tsx",
       "apps/web/src/components/ui/popover.tsx",
       "apps/web/src/styles.css",
     ]) {
-      expect(plan(path), path).toEqual(["csp.spec.ts", "design.spec.ts", "motion.spec.ts"]);
+      expect(plan(path), path).toEqual([
+        "csp.spec.ts",
+        "design.spec.ts",
+        "motion.spec.ts",
+        "touch-keyboard.spec.ts",
+      ]);
     }
   });
 

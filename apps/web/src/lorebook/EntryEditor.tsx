@@ -162,7 +162,7 @@ export function EntryEditor(props: EntryEditorProps) {
         "@container mx-auto grid w-full max-w-column grid-cols-[minmax(0,1fr)] gap-6 pt-4 pb-16 desktop:mx-0 arrive tablet:pt-8",
       )}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
         <input
           id={titleId}
           aria-label="Title"

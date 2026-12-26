@@ -111,7 +111,7 @@ function PhoneNavFallback() {
         </div>
         <nav
           aria-label="Main"
-          className="min-h-0 overflow-y-auto px-3 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+          className="min-h-0 overflow-y-auto px-3 pt-3 pb-[calc(1rem+var(--safe-bottom))]"
         >
           <Destinations layout="sheet" onNavigate={() => setNavOpen(false)} />
           <div className="mt-3 grid gap-2 border-rush border-t px-4 pt-3">
@@ -141,6 +141,7 @@ function AppShell() {
         <TooltipProvider>
           <div className="flex h-dvh overflow-clip pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
             <SkipToContent />
+            <div aria-hidden="true" className="status-edge" />
             {formFactor === "phone" ? <PhoneNavHost /> : <Rail compact={formFactor === "tablet"} />}
             <div className="relative flex min-w-0 flex-1">
               <Outlet />
@@ -150,7 +151,7 @@ function AppShell() {
                 <SettingsSaveFloat />
               </div>
               {/* Over the bottom, clear of the headings: the update, then sign-in. The chat docks both above its composer. */}
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-(--z-float) flex flex-col items-center gap-2 px-5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] tablet:px-6 tablet:pb-6">
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-(--z-float) flex flex-col items-center gap-2 px-5 pb-[calc(0.75rem+var(--safe-bottom))] tablet:px-6 tablet:pb-6">
                 <UpdateFloat />
                 <SignInFloat />
               </div>

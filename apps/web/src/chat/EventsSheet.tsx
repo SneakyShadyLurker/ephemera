@@ -79,7 +79,7 @@ export function EventsSheet({
           }
           close={<DrawerCloseIcon label="Close Events" />}
         />
-        <EditorBody ref={body} className="pb-[calc(1rem+env(safe-area-inset-bottom))]">
+        <EditorBody ref={body} className="pb-[calc(1rem+var(--safe-bottom))]">
           <EventsSection
             inSheet
             newEventRequested={open && newEvent}

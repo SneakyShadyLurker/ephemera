@@ -28,6 +28,12 @@
 /* Coarse pointers (touch) get 44px targets; fine pointers keep compact controls. */
 @custom-variant touch (@media (pointer: coarse));
 
+/* A phone on its side, or a tablet's landscape page over its keyboard: wide, with no height to spare. */
+@custom-variant short (@media (width >= 45rem) and (height < 30rem));
+
+/* What a sideways phone's keyboard leaves of the page: one line, which belongs to the field typed in. */
+@custom-variant sliver (@media (height < 8rem));
+
 /*
  * Palettes: every colour token, defined once per palette as a light-dark()
  * pair, so the theme picks the scheme and the palette only the colours.
@@ -237,6 +243,13 @@
   /* The palette's surfaces as the app uses them (`data-atmosphere` tints them). */
   --canvas: var(--canvas-base);
   --surface: var(--surface-base);
+  /* Room for the home bar. Under a keyboard there is none, though an installed iPhone app still reports it. */
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  &[data-soft-keyboard] {
+    --safe-bottom: 0px;
+  }
+  /* The header's ground, opaque; iPhone Safari carries it into its status bar (`status-edge`). */
+  --header-ground: color-mix(in oklab, var(--surface) 36%, var(--canvas));
   --surface-hover: var(--surface-hover-base);
   --surface-pressed: var(--surface-pressed-base);
   --surface-selected: var(--surface-selected-base);
@@ -721,6 +734,13 @@
   font-weight: 400;
   font-feature-settings: "onum" 0;
   text-wrap: pretty;
+  /*
+   * Safari weighs the whole paragraph: on a phone that leaves a fifth of each line empty,
+   * and moves the lines above as words stream in.
+   */
+  @supports (-webkit-touch-callout: none) {
+    text-wrap: wrap;
+  }
   @variant dark {
     font-weight: var(--font-weight-story-night);
   }
@@ -839,7 +859,7 @@
 
 /*
  * A colour input drawn as a round swatch of its colour, ringed so a colour
- * near the ground still shows its edge (Chromium only, as the app is).
+ * near the ground still shows its edge.
  */
 @utility colour-swatch {
   appearance: none;
@@ -947,6 +967,16 @@
 
 @utility nameplate {
   position: sticky;
+  /* On a page of one line it would cover the turn being edited. */
+  @variant sliver {
+    position: static;
+  }
+  /* Two lines of a long name would cover most of what a sideways keyboard leaves of a turn being edited. */
+  @media (height < 16rem) {
+    [data-soft-keyboard] main[data-editing] & {
+      position: static;
+    }
+  }
   top: 0.75rem;
   z-index: var(--z-raised);
   container-type: scroll-state;
@@ -1022,6 +1052,19 @@
     &::after {
       opacity: 1;
     }
+  }
+  /* Without that query (Safari) the fade comes in as the turn's own start leaves the view. */
+  @supports not (container-type: scroll-state) {
+    &::after {
+      animation: appear linear both;
+      animation-timeline: --turn;
+      animation-range: exit-crossing -0.75rem exit-crossing 0.5rem;
+    }
+  }
+}
+@supports not (container-type: scroll-state) {
+  [data-message] {
+    view-timeline: --turn block;
   }
 }
 
@@ -1430,9 +1473,51 @@ details[open] > summary .disclosure-gist {
   }
 }
 
+/*
+ * iPhone Safari paints its status bar in the colour of the header at the
+ * page's top edge and goes on doing so under a scrim, a bright band over a
+ * dimmed page. It does follow an opaque box fixed to that edge, 6px tall at
+ * the least. So while a layer covers the page this one (routes/__root.tsx)
+ * lies on the edge in the colour the header has there. It takes that colour
+ * at once: Safari keeps the first one it reads, also one halfway through a
+ * fade. It leaves with the layer, and Safari reads the header again.
+ */
+@utility status-edge {
+  display: none;
+  @supports (-webkit-touch-callout: none) {
+    --scrim-share: 30%;
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: calc(var(--z-overlay) + 1);
+    height: 6px;
+    background-color: var(--header-ground);
+    pointer-events: none;
+    @variant dark {
+      --scrim-share: 55%;
+    }
+    body:has([data-slot$="scrim"]) & {
+      display: block;
+    }
+    body:has([data-slot="scrim"]:not([data-ending-style])) & {
+      background-color: color-mix(
+        in srgb,
+        rgb(from var(--scrim) r g b / 1) var(--scrim-share),
+        var(--header-ground)
+      );
+    }
+    body:has([data-slot="viewer-scrim"]:not([data-ending-style])) & {
+      background-color: var(--canvas);
+    }
+    /* Dragged away, a sheet's scrim lightens under the finger: the band would stand out against it. */
+    body:has([data-slot="scrim"][data-swiping]) & {
+      display: none;
+    }
+  }
+}
+
 @utility header-hairline {
   border-bottom-color: color-mix(in oklab, var(--rush) 65%, transparent);
-  background-color: color-mix(in oklab, var(--surface) 36%, var(--canvas));
+  background-color: var(--header-ground);
   &::before {
     content: "";
     position: absolute;
@@ -1626,6 +1711,18 @@ details[open] > summary .disclosure-gist {
   }
 }
 
+/* The line under that title, a phone's save status: until the title comes it waits level with the controls beside it. */
+@utility title-wait {
+  translate: 0 -0.75rem;
+  transition: translate var(--duration-arrive) var(--ease-spring);
+  [data-sheet-title] & {
+    translate: 0 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
 /*
  * The phone header's portrait: hidden while the band's portrait is in view,
  * fading in as it scrolls out. Without the band (no timeline) it stays hidden.
@@ -1634,7 +1731,8 @@ details[open] > summary .disclosure-gist {
   opacity: 0;
   animation: title-in linear both;
   animation-timeline: --presence;
-  animation-range: exit 0% exit 100%;
+  /* The nameplate stuck above hides the last of the portrait: whole by then, never resting half there. */
+  animation-range: exit 0% exit 70%;
 }
 
 /*
@@ -2284,6 +2382,14 @@ details[open] > summary .disclosure-gist {
       border-end-start-radius: inherit;
       border-end-end-radius: inherit;
       background: color-mix(in oklab, var(--canvas) 46%, transparent);
+      /* Beside the message there, not under it (chat/ChatChoices.tsx). */
+      @variant short {
+        border-start-start-radius: inherit;
+        border-end-end-radius: 0;
+        &::before {
+          display: none;
+        }
+      }
       &::before {
         content: "";
         pointer-events: none;

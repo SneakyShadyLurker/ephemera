@@ -235,7 +235,7 @@ export function ChoicePicker({
                 <DrawerClose render={<Button variant="outline" />}>Done</DrawerClose>
               )}
             </DrawerHeader>
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pb-[calc(0.75rem+var(--safe-bottom))]">
               <ChoiceList {...list} scrollParent />
             </div>
           </DrawerContent>

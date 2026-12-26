@@ -87,7 +87,8 @@ export function EditField({
           const end = event.target.value.length;
           event.target.setSelectionRange(end, end);
         }}
-        className={cn(EDIT_FIELD, story && "voice-story")}
+        // Save and Cancel come into view with the field's end.
+        className={cn(EDIT_FIELD, "scroll-mb-13 sliver:scroll-mb-0", story && "voice-story")}
       />
       <div className="flex flex-wrap items-center gap-2">
         <p aria-live="polite" className="flex-1 text-meta text-reed">

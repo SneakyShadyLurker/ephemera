@@ -544,7 +544,7 @@ function GreetingSheet({ message, label }: { message: AssistantMessage; label: s
         </DrawerHeader>
         <ol
           aria-label="Greetings"
-          className="grid overflow-y-auto px-2 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+          className="grid overflow-y-auto px-2 pt-2 pb-[calc(1rem+var(--safe-bottom))]"
         >
           {message.replies.map((reply, index) => (
             <li key={reply.id}>

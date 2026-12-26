@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { preloadChunks } from "./app/preload.ts";
 import { queryClient } from "./app/query.ts";
 import { ScreenError } from "./app/Screen.tsx";
+import { installSoftKeyboard } from "./app/soft-keyboard.ts";
 import { settleSkippedViewTransitions } from "./app/view-transition.ts";
 import { installPageLifecycle } from "./chat/session.ts";
 import { routeTree } from "./routeTree.gen.ts";
@@ -33,6 +34,7 @@ declare module "@tanstack/react-router" {
 }
 
 installPageLifecycle();
+installSoftKeyboard();
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("Missing #root element");
