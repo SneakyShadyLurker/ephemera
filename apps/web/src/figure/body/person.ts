@@ -60,7 +60,8 @@ export function compose(person: Person): Composition {
   const woman = 0.045 + 0.0015 * (age - 20) + 0.025 * smooth(46, 58, age);
   const share = clamp(mix(woman, 0.09 + 0.0024 * (age - 20), male), 0.03, 0.3);
   const extra = fatPercent - typical;
-  const girths = typicalGirths(bmi, male);
+  const girths = typicalGirths(bmi, male, person.height);
+  const dH = person.height - mix(163, 175, male);
   return {
     bmi,
     fatPercent,
@@ -73,11 +74,14 @@ export function compose(person: Person): Composition {
       person.girths?.waist ??
       girths.waist +
         0.55 * extra +
-        0.12 * (age - 45) +
-        28 * (share - mix(0.08, 0.14, male)) +
+        mix(0.11, 0.18, male) * (age - 30) +
+        24 * (share - mix(0.08, 0.14, male)) +
         person.waist,
     hips: person.girths?.hips ?? girths.hips + 0.12 * extra + person.hips,
-    chest: mix(1.75 * bmi + 45, 1.95 * bmi + 52, male) + mix(-0.15, -0.35, male) * extra,
+    chest:
+      mix(47.2 + 1.87 * bmi, 53.6 + 1.88 * bmi, male) +
+      mix(0.28, 0.315, male) * dH +
+      mix(-0.15, -0.35, male) * extra,
   };
 }
 

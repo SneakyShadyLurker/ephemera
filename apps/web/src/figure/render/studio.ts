@@ -1,9 +1,11 @@
 import type { FigureSpec, FigureState, Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { type Lashes, lashes } from "../body/brows.ts";
+import type { FigureMotion } from "../body/motion.ts";
 import { paced } from "../body/work.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { backdrop, Darkroom } from "./darkroom.ts";
+import { DynamicTopology } from "./dynamics.ts";
 import { type Build, buildFigure, CASTERS, Figure } from "./figure.ts";
 import { SkySampler, StudioLighting, skyFull, skyShare, skyTexture } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
@@ -76,6 +78,7 @@ export interface Sitting {
 interface Stock {
   engine: Engine;
   weave: Weave;
+  dynamics: DynamicTopology;
   lashes: Lashes;
 }
 
@@ -143,6 +146,10 @@ export class Studio {
   private shown: readonly string[] = [];
   private clothed = false;
   private state: FigureState = "relaxed";
+  private motion: FigureMotion = "still";
+  private motionTime = 0;
+  private motionAccum = 0;
+  private motionPrimed = false;
   private bar = BAR;
   /** True after a discrete scene/clothing change so the next moving frame drops stale history. */
   private stale = false;
@@ -287,6 +294,7 @@ export class Studio {
       studio.stock = {
         engine,
         weave: Weave.fromTopology(topology, renderer),
+        dynamics: new DynamicTopology(engine.model),
         lashes: lashes(engine.model),
       };
       return studio;
@@ -338,6 +346,7 @@ export class Studio {
         renderer: this.renderer,
         model: stock.engine.model,
         weave: stock.weave,
+        dynamics: stock.dynamics,
         scans,
         lashes: stock.lashes,
         pixel: this.pixel,
@@ -443,6 +452,7 @@ export class Studio {
     let mark = 1;
     row.forEach((figure, i) => {
       figure.sync(this.renderer, this.clothed, this.state);
+      if (this.motion === "still" || this.clothed) figure.resetMotion(this.renderer);
       mark = figure.stand(x + halves[i]!, mark);
       x += 2 * halves[i]! + ROOM;
     });
@@ -522,11 +532,12 @@ export class Studio {
     const turn = alone || pose === "side" || pose === "back" ? turns[pose] : 0;
     const view: View = { turn, rise: 0.035, distance: 0, x: 0, y: tallest * 0.485, z: 0 };
     if (pose === "face") {
-      // From the shortest one's chin to the tallest one's crown.
+      // From the shortest one's chin to the tallest one's crown, using the exact same `free` inset
+      // as `Studio.tick`'s `setViewOffset` so wrapped touch controls never clip the crown.
       const span = ((tallest - shortest) * 0.925) / 2;
       view.y = shortest * 0.925 + span;
       view.distance = Math.max(
-        (0.19 + span) / (tangent * free),
+        (0.18 + span) / (tangent * free),
         (alone ? 0.15 : this.half) / (tangent * aspect),
       );
     } else {
@@ -541,8 +552,14 @@ export class Studio {
   setClothed(clothed: boolean): void {
     if (this.clothed === clothed) return;
     this.clothed = clothed;
+    this.motionAccum = 0;
+    this.motionPrimed = false;
     for (const id of this.shown) this.figures.get(id)?.setClothed(this.renderer, clothed);
-    this.orbit.clampDistance();
+    if (clothed && this.motion !== "still" && this.pose === "face" && this.orbit.framed) {
+      this.look("face", false);
+    } else {
+      this.orbit.clampDistance();
+    }
     this.stale = true;
     this.wake();
   }
@@ -553,6 +570,21 @@ export class Studio {
     this.state = state;
     for (const id of this.shown) this.figures.get(id)?.setState(this.renderer, state);
     this.orbit.clampDistance();
+    this.stale = true;
+    this.wake();
+  }
+
+  /** Switches live bare-body motion & physics simulation (`still`, `idle`, `turn`, `walk`, `bend`). */
+  setMotion(motion: FigureMotion): void {
+    if (this.motion === motion) return;
+    this.motion = motion;
+    this.motionTime = 0;
+    this.motionAccum = 0;
+    this.motionPrimed = false;
+    if (motion === "still") {
+      for (const figure of this.figures.values()) figure.resetMotion(this.renderer);
+      if (this.pose === "face" && this.orbit.framed) this.look("face", true);
+    }
     this.stale = true;
     this.wake();
   }
@@ -672,7 +704,61 @@ export class Studio {
     if (this.life.signal.aborted || document.hidden || this.canvas.clientWidth === 0) return;
     const seconds = Math.min(0.1, Math.max(0, time - this.last) / 1000);
     this.last = time;
-    const moving = this.orbit.update(seconds);
+    const animating = this.motion !== "still" && !this.clothed && this.shown.length > 0;
+    if (animating) {
+      // Unified bounded accumulator clock: pose and physics advance by the exact same `stepDt ∈ [1/240, 1/45]`
+      // across all refresh rates (15..360+ Hz), priming frame 0 once and skipping zero-elapsed integration.
+      const MIN_STEP = 1 / 240;
+      const MAX_STEP = 1 / 45;
+      this.motionAccum = Math.min(1 / 15, this.motionAccum + Math.max(0, seconds));
+      if (!this.motionPrimed) {
+        this.motionPrimed = true;
+        for (const id of this.shown) {
+          this.figures.get(id)?.stepMotion(this.renderer, this.motion, this.motionTime, 1 / 60);
+        }
+      } else if (this.motionAccum < MIN_STEP) {
+        // Rebase newly visible/rejoining figures at the current `motionTime` before tracking or drawing,
+        // without stepping continuously visible figures off the accumulator.
+        for (const id of this.shown) {
+          const fig = this.figures.get(id);
+          if (fig?.needsMotionSync(this.motion)) {
+            fig.stepMotion(this.renderer, this.motion, this.motionTime, 1 / 60);
+          }
+        }
+      }
+      if (this.motionAccum >= MIN_STEP) {
+        const span = this.motionAccum;
+        this.motionAccum = 0;
+        const steps = Math.max(1, Math.ceil(span / MAX_STEP));
+        const stepDt = span / steps;
+        for (let s = 0; s < steps; s++) {
+          this.motionTime += stepDt;
+          for (const id of this.shown) {
+            this.figures.get(id)?.stepMotion(this.renderer, this.motion, this.motionTime, stepDt);
+          }
+        }
+      }
+      // Keep the Face preset framed on live heads during Bend/Walk without overriding manual user orbit/pan.
+      if (this.pose === "face" && this.orbit.framed) {
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        let n = 0;
+        for (const id of this.shown) {
+          const fig = this.figures.get(id);
+          if (fig === undefined) continue;
+          const p = fig.liveHeadPoint();
+          sx += p.x;
+          sy += p.y;
+          sz += p.z;
+          n++;
+        }
+        if (n > 0) this.orbit.trackTarget(sx / n, sy / n, sz / n);
+      }
+      this.stale = true;
+    }
+    const orbiting = this.orbit.update(seconds);
+    const moving = orbiting || animating;
     // Full sharpness at rest; in motion, pixels make way for smoothness if the machine needs it.
     this.slow = moving ? this.slow * 0.9 + seconds * 0.1 : 0;
     this.pace = moving ? (this.slow > 0.024 ? 0.6 : this.pace) : 1;
@@ -691,7 +777,7 @@ export class Studio {
     const needFar = Math.max(45, Math.max(this.orbit.goal.distance, camera.position.length()) + 15);
     if (camera.far !== needFar) camera.far = needFar;
     camera.near = this.nearest();
-    // In motion each frame leans on the one before it, which calms the edges of fine hair.
+    // In motion each frame leans on the one before it (when only camera orbits), or draws crisp when body animates.
     const [u, v] = spread(moving ? this.turned++ % 8 : Math.max(0, i - 1), PIXEL);
     // Everything sits above the measured bottom controls, even when touch bars wrap on narrow phones.
     const reserved = Math.min(this.bar, Math.max(0, clientHeight - 96));
@@ -705,14 +791,9 @@ export class Studio {
     this.darkroom.expose(
       this.scene,
       camera,
-      moving && !fresh ? 0.55 : 1 / Math.max(1, i),
+      animating ? 1 : moving && !fresh ? 0.55 : 1 / Math.max(1, i),
       i === 0 || i >= ENOUGH,
-      this.shown.flatMap((id) => {
-        const figure = this.figures.get(id)!;
-        return figure
-          .sievesFor(this.frustum)
-          .map((sieve) => [sieve, figure.group.matrixWorld] as const);
-      }),
+      this.shown.flatMap((id) => this.figures.get(id)!.sievesFor(this.frustum)),
     );
     this.samples = i + 1;
     // An empty room is drawn once, to have it ready; nobody looks at it.
@@ -729,6 +810,7 @@ export class Studio {
       for (const guest of this.guests) if (stock !== null) guest.dispose(stock.weave);
       this.guests.clear();
       releaseHairBufferPool(renderer);
+      stock?.dynamics.dispose();
       stock?.weave.dispose();
       this.darkroom.dispose();
       void this.scans.then(

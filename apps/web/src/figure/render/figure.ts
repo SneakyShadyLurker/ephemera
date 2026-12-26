@@ -12,12 +12,16 @@ import {
   type Strands,
   skinSurfaceData,
 } from "../body/groom.ts";
-import type { BodyModel } from "../body/model.ts";
+import { type BodyModel, clamp } from "../body/model.ts";
+import { type FigureMotion, sampleMotion } from "../body/motion.ts";
+import { type EvaluatedPose, Poser } from "../body/pose.ts";
 import type { Work } from "../body/work.ts";
+import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
+import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
 import { browMesh, eyeMesh, type Feature } from "./face.ts";
-import { bareFeetMeshes } from "./feet.ts";
+import { bareFootMesh } from "./feet.ts";
 import {
   anchorOnSurfaceWork,
   createNipples,
@@ -40,6 +44,7 @@ import {
 import { personal, Surface, type Weave } from "./surface.ts";
 import {
   type AttachedKind,
+  type AttachedLiveTransform,
   type AttachedSeen,
   attachedMeshes,
   marks,
@@ -53,6 +58,36 @@ const { storage, uniform, vertexIndex } = tsl;
 export const CASTERS = 1;
 
 const vector = (rgb: readonly [number, number, number]) => new THREE.Vector3(...rgb);
+
+/** Paired scene & visibility-buffer transform group driven in lockstep by a skeletal joint delta. */
+interface RigMount {
+  readonly shown: THREE.Group;
+  readonly counted: THREE.Group;
+}
+
+function createMount(rootShown: THREE.Group, rootCounted: THREE.Group): RigMount {
+  const shown = new THREE.Group();
+  const counted = new THREE.Group();
+  shown.matrixAutoUpdate = false;
+  counted.matrixAutoUpdate = false;
+  rootShown.add(shown);
+  rootCounted.add(counted);
+  return { shown, counted };
+}
+
+function setMountMatrix(mount: RigMount, mat: THREE.Matrix4): void {
+  mount.shown.matrix.copy(mat);
+  mount.counted.matrix.copy(mat);
+  mount.shown.matrixWorldNeedsUpdate = true;
+  mount.counted.matrixWorldNeedsUpdate = true;
+}
+
+function resetMount(mount: RigMount): void {
+  mount.shown.matrix.identity();
+  mount.counted.matrix.identity();
+  mount.shown.matrixWorldNeedsUpdate = true;
+  mount.counted.matrixWorldNeedsUpdate = true;
+}
 
 /** A person as calculated, before anything reaches the graphics chip. */
 export interface Build {
@@ -168,6 +203,7 @@ export interface Shared {
   renderer: THREE.WebGPURenderer;
   model: BodyModel;
   weave: Weave;
+  dynamics: DynamicTopology;
   scans: Scans;
   lashes: Lashes;
   pixel: Uniform<number>;
@@ -186,6 +222,78 @@ const PLACEHOLDER_MATERIAL = new THREE.MeshBasicMaterial();
 /** One colour all along, but as two values: with one for both, three would write another shader. */
 const plain = (colour: THREE.Vector3): Dye => ({ root: uniform(colour), tip: uniform(colour) });
 
+/** Damped 3D harmonic oscillator for secondary hair-tip and pendulous pelvic inertia. */
+export interface Spring3 {
+  p: THREE.Vector3;
+  v: THREE.Vector3;
+  prevAnchor: THREE.Vector3;
+  prevVel: THREE.Vector3;
+  primed: boolean;
+}
+export const createSpring = (): Spring3 => ({
+  p: new THREE.Vector3(),
+  v: new THREE.Vector3(),
+  prevAnchor: new THREE.Vector3(),
+  prevVel: new THREE.Vector3(),
+  primed: false,
+});
+
+/** Steps a damped 3D spring driven by anchor acceleration without mutating `anchor` (alias-safe). */
+export function stepSpring3(
+  spring: Spring3,
+  anchor: THREE.Vector3,
+  dt: number,
+  omega: number,
+  zeta: number,
+  gain: number,
+  maxDisp: number,
+): THREE.Vector3 {
+  const ax = anchor.x;
+  const ay = anchor.y;
+  const az = anchor.z;
+  if (!spring.primed || dt <= 1e-5) {
+    spring.prevAnchor.set(ax, ay, az);
+    spring.prevVel.set(0, 0, 0);
+    spring.p.set(0, 0, 0);
+    spring.v.set(0, 0, 0);
+    spring.primed = true;
+    return spring.p;
+  }
+  const vx = (ax - spring.prevAnchor.x) / dt;
+  const vy = (ay - spring.prevAnchor.y) / dt;
+  const vz = (az - spring.prevAnchor.z) / dt;
+  let accX = (vx - spring.prevVel.x) / dt;
+  let accY = (vy - spring.prevVel.y) / dt;
+  let accZ = (vz - spring.prevVel.z) / dt;
+  // Clamp acceleration spikes across pose switches.
+  const accLen = Math.hypot(accX, accY, accZ);
+  if (accLen > 22) {
+    const sc = 22 / accLen;
+    accX *= sc;
+    accY *= sc;
+    accZ *= sc;
+  }
+  spring.prevAnchor.set(ax, ay, az);
+  spring.prevVel.set(vx, vy, vz);
+
+  // Semi-implicit Euler harmonic oscillator: a_p = -gain * acc - omega^2 * p - 2*zeta*omega * v
+  const k = omega * omega;
+  const c = 2 * zeta * omega;
+  const damp = Math.exp(-c * dt);
+  spring.v.x = (spring.v.x + (-gain * accX - k * spring.p.x) * dt) * damp;
+  spring.v.y = (spring.v.y + (-gain * accY - k * spring.p.y) * dt) * damp;
+  spring.v.z = (spring.v.z + (-gain * accZ - k * spring.p.z) * dt) * damp;
+  spring.p.x += spring.v.x * dt;
+  spring.p.y += spring.v.y * dt;
+  spring.p.z += spring.v.z * dt;
+  const len = spring.p.length();
+  if (len > maxDisp) {
+    spring.p.multiplyScalar(maxDisp / len);
+    spring.v.multiplyScalar(0.5);
+  }
+  return spring.p;
+}
+
 /** Someone standing in the studio. */
 export class Figure {
   readonly group = new THREE.Group();
@@ -199,23 +307,69 @@ export class Figure {
   private readonly liveAttached: AttachedSeen[] = [];
   private readonly understudyStrands: HairMeshes[] = [];
   private readonly scratchBox = new THREE.Box3();
+  private readonly scratchMatA = new THREE.Matrix4();
+  private readonly scratchMatB = new THREE.Matrix4();
+  private readonly scratchMatC = new THREE.Matrix4();
+  private readonly scratchMatHips = new THREE.Matrix4();
+  private readonly scratchMat3 = new THREE.Matrix3();
+  private readonly scratchVecA = new THREE.Vector3();
+  private readonly scratchVecC = new THREE.Vector3();
   /** Null until the body is calculated (`embody`). */
   private body: Shape | null = null;
   readonly spec: FigureSpec;
   private readonly look: Look;
   private readonly surface: Surface;
-  private nipples!: NippleRig;
+  private readonly blinkUniform: Uniform<number> = uniform(0.13);
+  private readonly hairSway: Uniform<THREE.Vector3> = uniform(new THREE.Vector3());
+  private readonly leftToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
+  private readonly rightToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
+  private readonly leftToePivotZ: Uniform<number> = uniform(0.088);
+  private readonly rightToePivotZ: Uniform<number> = uniform(0.088);
+  private readonly leftNippleOffset: Uniform<number> = uniform(0);
+  private readonly rightNippleOffset: Uniform<number> = uniform(4);
+  private readonly nippleXformStub = identityNippleXform();
+  private readonly headMount: RigMount;
+  private readonly leftEyeMount: RigMount;
+  private readonly rightEyeMount: RigMount;
+  private readonly hipsMount: RigMount;
+  private readonly pelvisMount: RigMount;
+  private readonly leftFootMount: RigMount;
+  private readonly rightFootMount: RigMount;
+  private readonly allMounts: readonly RigMount[];
+
+  private leftNipple!: NippleRig;
+  private rightNipple!: NippleRig;
   private pelvis!: PelvisRig;
-  private nippleSeen!: AttachedSeen;
+  private leftNippleSeen!: AttachedSeen;
+  private rightNippleSeen!: AttachedSeen;
   private pelvisSeen!: AttachedSeen;
   private readonly bareOnly: THREE.Mesh[] = [];
   private readonly toppedHide: THREE.Mesh[] = [];
   private bodyBoxes: readonly BoundsBox[] = [];
+  private liveBoxes: readonly BoundsBox[] = [];
   private pelvisBox!: BoundsBox;
+  private livePelvisBox!: BoundsBox;
   private nippleBox!: BoundsBox;
+  private liveNippleBox!: BoundsBox;
   private readonly isTopped: boolean;
   private clothed: boolean;
   private state: FigureState;
+
+  // Live motion & GPU soft-tissue state
+  private readonly poser: Poser;
+  private gpuDynamics: GpuDynamics | null = null;
+  private standEval: EvaluatedPose | null = null;
+  private readonly standMats = new Map<number, THREE.Matrix4>();
+  private readonly standInvMats = new Map<number, THREE.Matrix4>();
+  private readonly seedPhase: number;
+  private readonly jointIdx: Readonly<Record<string, number>>;
+  private readonly hairSpring = createSpring();
+  private readonly pelvisSpring = createSpring();
+  private pelvisPivot = new THREE.Vector3(0, 0.8, 0.08);
+  private liveHead = new THREE.Vector3(0, 1.6, 0);
+  private motionActive = false;
+  private activeMotion: FigureMotion = "still";
+  private lastMotionTime = -1;
 
   private readonly shared: Shared;
   private readonly features: readonly Feature[];
@@ -230,11 +384,46 @@ export class Figure {
     this.clothed = clothed;
     this.state = state;
     this.isTopped = spec.male <= 0.75;
+    this.poser = new Poser(model);
     const isMalePelvis = spec.intimate.anatomy === "male";
     const root = uniform(vector(spec.hair.root));
     const next = random(spec.seed);
+    // Preserve exact RNG draw order for existing Still skin mottle/freckles/areola rotation; draw motion phase after.
     const seed = uniform(new THREE.Vector3(next() * 23, next() * 23, next() * 23));
     const nippleAngle = next() * Math.PI * 2;
+    this.seedPhase = next() * Math.PI * 2;
+    const j = (name: string) => model.jointNames.indexOf(name);
+    this.jointIdx = {
+      hips: j("hips"),
+      spine3: j("spine_3"),
+      head: j("head"),
+      leftEye: j("left_eye"),
+      rightEye: j("right_eye"),
+      leftFoot: j("left_foot"),
+      rightFoot: j("right_foot"),
+      leftToe: j("left_toe_base"),
+      rightToe: j("right_toe_base"),
+    };
+
+    // Skeletal rig mounts for zero-rebuild dynamic posing of eyes, brows, hair, feet, and pelvis.
+    // Bilateral nipples ride directly on the GPU-simulated XPBD breast skin via `gpuDynamics.nippleXform`.
+    this.headMount = createMount(this.group, this.counted);
+    this.leftEyeMount = createMount(this.group, this.counted);
+    this.rightEyeMount = createMount(this.group, this.counted);
+    this.hipsMount = createMount(this.group, this.counted);
+    this.pelvisMount = createMount(this.group, this.counted);
+    this.leftFootMount = createMount(this.group, this.counted);
+    this.rightFootMount = createMount(this.group, this.counted);
+    this.allMounts = [
+      this.headMount,
+      this.leftEyeMount,
+      this.rightEyeMount,
+      this.hipsMount,
+      this.pelvisMount,
+      this.leftFootMount,
+      this.rightFootMount,
+    ];
+
     const {
       breasts: breastSpec,
       nipples: nipSpec,
@@ -298,20 +487,27 @@ export class Figure {
       .toReadOnly()
       .element(vertexIndex).xyz;
     this.cast(new THREE.Mesh(weave.caster, dark));
-    this.features = [
-      eyeMesh(
-        model,
-        { inner: uniform(vector(spec.eyes.inner)), outer: uniform(vector(spec.eyes.outer)) },
-        scans.iris,
-      ),
-      browMesh(lashes, root),
-    ];
-    this.group.add(...this.features.map(({ mesh }) => mesh));
+
+    const iris = {
+      inner: uniform(vector(spec.eyes.inner)),
+      outer: uniform(vector(spec.eyes.outer)),
+    };
+    const leftEye = eyeMesh(model, iris, scans.iris, "left");
+    const rightEye = eyeMesh(model, iris, scans.iris, "right");
+    const brows = browMesh(lashes, root, this.blinkUniform, model.closed);
+    this.features = [leftEye, rightEye, brows];
+    this.leftEyeMount.shown.add(leftEye.mesh);
+    this.rightEyeMount.shown.add(rightEye.mesh);
+    this.headMount.shown.add(brows.mesh);
     if (counting === null) return;
     for (const { mesh } of this.features) marks(mesh.material as THREE.Material);
   }
 
-  private wrapAttached(geometry: THREE.BufferGeometry, kind: AttachedKind): AttachedSeen {
+  private wrapAttached(
+    geometry: THREE.BufferGeometry,
+    kind: AttachedKind,
+    liveTransform?: AttachedLiveTransform,
+  ): AttachedSeen {
     const { scans, counting } = this.shared;
     const seen = attachedMeshes(
       geometry,
@@ -319,23 +515,24 @@ export class Figure {
       (r) => personal(r, this.look),
       counting?.numbers ?? null,
       (site) => attachedSkinMaterial(this.look, scans, kind, site),
+      liveTransform,
     );
     this.attached.push(seen);
     return seen;
   }
 
-  private add(seen: Seen): void {
-    this.group.add(seen.shown);
+  private add(seen: Seen, mount?: RigMount): void {
+    (mount ? mount.shown : this.group).add(seen.shown);
     if (seen.counted.length === 0) return;
     this.pairs.push(seen);
-    this.counted.add(...seen.counted);
+    (mount ? mount.counted : this.counted).add(...seen.counted);
   }
 
-  private cast(caster: THREE.Mesh): void {
+  private cast(caster: THREE.Mesh, mount?: RigMount): void {
     caster.castShadow = true;
     caster.frustumCulled = false;
     caster.layers.set(CASTERS);
-    this.group.add(caster);
+    (mount ? mount.shown : this.group).add(caster);
   }
 
   /** What was calculated of the body; asking before that is a mistake. */
@@ -360,10 +557,23 @@ export class Figure {
       return speck;
     };
     for (const kind of ATTACHED_KINDS) {
-      const seen = this.wrapAttached(makeSpeck(), kind);
+      const liveTransform: AttachedLiveTransform | undefined =
+        kind === "nipple"
+          ? { kind: "matrix", buf: this.nippleXformStub, offset: this.leftNippleOffset }
+          : kind === "foot"
+            ? { kind: "toe", mat: this.leftToeDelta, pivotZ: this.leftToePivotZ }
+            : undefined;
+      const seen = this.wrapAttached(makeSpeck(), kind, liveTransform);
       this.group.add(seen.shown);
       for (const one of seen.counted) this.counted.add(one);
       this.understudies.push(seen.shown, ...seen.counted);
+      if (seen.casterPosNode !== null) {
+        const dark = new THREE.MeshBasicNodeMaterial();
+        (dark as unknown as Record<string, N>).positionNode = seen.casterPosNode;
+        const underCaster = new THREE.Mesh(makeSpeck(), dark);
+        this.cast(underCaster);
+        this.understudies.push(underCaster);
+      }
     }
     const caster = new THREE.Mesh(makeSpeck(), new THREE.MeshBasicNodeMaterial());
     const hair = hairMeshes(
@@ -376,6 +586,7 @@ export class Figure {
       plain(this.look.hair.value),
       pixel,
       counting,
+      this.hairSway,
     );
     this.understudyStrands.push(hair);
     this.group.add(hair.shown);
@@ -390,18 +601,19 @@ export class Figure {
 
   /**
    * Gives the figure its calculated body, with all that grows on it.
-   * Returns live attachment compute passes to precompile asynchronously before `syncAttached`.
+   * Returns live attachment + dynamic physics compute passes to precompile asynchronously before `syncAttached`.
    */
   embody({ shape, nippleAnchors, hair, beard, pubic }: Build): THREE.ComputeNode[] {
     const { spec, look, clothed, state } = this;
-    const { renderer, model, pixel, counting } = this.shared;
+    const { renderer, model, dynamics, pixel, counting } = this.shared;
     const isMalePelvis = spec.intimate.anatomy === "male";
     const root = look.hair;
-    // Body/pubic hair is naturally darker and greys much later than scalp hair.
-    const pubicTint = vector(spec.hair.root).multiplyScalar(0.52).clampScalar(0.004, 0.14);
+    // Natural body/pubic hair pigment matched to scalp melanin without crushing into flat pitch black.
+    const pubicTint = vector(spec.hair.root).multiplyScalar(0.95).clampScalar(0.014, 0.3);
     for (const one of this.understudies) one.visible = false;
     this.body = shape;
     this.bodyBoxes = bodyBoundsBoxes(shape.skin);
+    this.liveBoxes = this.bodyBoxes;
     const [left, right] = [shape.nippleLeft, shape.nippleRight];
     look.nipples.value.set(left[0], left[1], -right[0], right[1]);
     look.areolaRadius.value = shape.areolaRadius * spec.intimate.nipples.areolaScale;
@@ -410,47 +622,122 @@ export class Figure {
     this.feel(state);
     this.surface.wear(renderer, shape);
     this.surface.update(renderer, clothed);
-    const casters: THREE.Mesh[] = [];
     const livePasses: THREE.ComputeNode[] = [];
     for (const { wear } of this.features) wear(shape.skin);
+
+    // Precompute standing bone transforms, inverses, and real-time WebGPU XPBD soft-tissue dynamics engine.
+    this.standEval = this.poser.evaluate(
+      shape.rig.joints,
+      shape.rig.standingQuats,
+      null,
+      shape.rig.floorY,
+      undefined,
+      shape.rig.soleLandmarks,
+    );
+    this.standMats.clear();
+    this.standInvMats.clear();
+    for (const idx of Object.values(this.jointIdx)) {
+      if (idx < 0) continue;
+      this.standMats.set(idx, new THREE.Matrix4().fromArray(this.standEval.boneMatrices, 16 * idx));
+      const inv = invertRigidMat4(this.standEval.boneMatrices, idx);
+      this.standInvMats.set(idx, new THREE.Matrix4().fromArray(inv));
+    }
+    const headIdx = this.jointIdx.head!;
+    if (headIdx >= 0) {
+      this.liveHead.set(
+        this.standEval.worldJoints[3 * headIdx]!,
+        this.standEval.worldJoints[3 * headIdx + 1]!,
+        this.standEval.worldJoints[3 * headIdx + 2]!,
+      );
+    }
+    this.gpuDynamics = new GpuDynamics(
+      dynamics,
+      shape.rig,
+      this.standEval,
+      shape.skin,
+      nippleAnchors,
+      this.surface.bareControl,
+      this.surface.strainControl,
+      this.surface.strainDirControl,
+    );
+    livePasses.push(...this.gpuDynamics.allPasses);
 
     const addAttached = (
       geometry: THREE.BufferGeometry,
       caster: THREE.Mesh,
       kind: AttachedKind,
       groupList: THREE.Mesh[],
+      mount?: RigMount,
+      liveTransform?: AttachedLiveTransform,
     ): AttachedSeen => {
-      const seen = this.wrapAttached(geometry, kind);
+      const seen = this.wrapAttached(geometry, kind, liveTransform);
       seen.pack();
       this.liveAttached.push(seen);
       if (seen.pass !== null) livePasses.push(seen.pass);
-      this.add(seen);
-      casters.push(caster);
+      this.add(seen, mount);
+      if (seen.casterPosNode !== null) {
+        const dark = new THREE.MeshBasicNodeMaterial();
+        (dark as unknown as Record<string, N>).positionNode = seen.casterPosNode;
+        (caster.material as THREE.Material).dispose();
+        caster.material = dark;
+      }
+      this.cast(caster, mount);
       groupList.push(seen.shown, ...seen.counted, caster);
       return seen;
     };
-    const addHair = (strands: HairMeshes) => {
-      this.add(strands);
-      casters.push(strands.caster);
+    const addHair = (strands: HairMeshes, mount: RigMount) => {
+      this.add(strands, mount);
+      this.cast(strands.caster, mount);
       this.strands.push(strands);
     };
 
-    // Bilateral high-poly 3D sculpted nipples (hidden in Clothed mode only when wearing a sports top).
-    this.nipples = createNipples(nippleAnchors, shape, spec, state, PLACEHOLDER_MATERIAL);
-    this.nippleSeen = addAttached(
-      this.nipples.shown.geometry,
-      this.nipples.caster,
+    // Independent left & right high-poly 3D nipples tracked directly on GPU XPBD breast skin triangles (zero drift).
+    this.leftNipple = createNipples(nippleAnchors, shape, spec, state, PLACEHOLDER_MATERIAL, 1);
+    this.rightNipple = createNipples(nippleAnchors, shape, spec, state, PLACEHOLDER_MATERIAL, -1);
+    this.leftNippleSeen = addAttached(
+      this.leftNipple.shown.geometry,
+      this.leftNipple.caster,
       "nipple",
       this.toppedHide,
+      undefined,
+      { kind: "matrix", buf: this.gpuDynamics.nippleXform, offset: this.leftNippleOffset },
+    );
+    this.rightNippleSeen = addAttached(
+      this.rightNipple.shown.geometry,
+      this.rightNipple.caster,
+      "nipple",
+      this.toppedHide,
+      undefined,
+      { kind: "matrix", buf: this.gpuDynamics.nippleXform, offset: this.rightNippleOffset },
     );
     const hideNipples = clothed && this.isTopped;
     for (const mesh of this.toppedHide) mesh.visible = !hideNipples;
 
-    // High-poly bare 5-toe feet (swaps cleanly to ribbed socks in Clothed mode).
-    const feet = bareFeetMeshes(model, shape.skin, PLACEHOLDER_MATERIAL);
-    addAttached(feet.shown.geometry, feet.caster, "foot", this.bareOnly);
+    // Independent left & right high-poly bare 5-toe feet bound to `left_foot`/`right_foot` with live `toe_base` articulation.
+    const leftFoot = bareFootMesh(model, shape.skin, 1, PLACEHOLDER_MATERIAL);
+    const rightFoot = bareFootMesh(model, shape.skin, -1, PLACEHOLDER_MATERIAL);
+    const lToe = this.jointIdx.leftToe!;
+    const rToe = this.jointIdx.rightToe!;
+    if (lToe >= 0) this.leftToePivotZ.value = this.standEval.worldJoints[3 * lToe + 2]!;
+    if (rToe >= 0) this.rightToePivotZ.value = this.standEval.worldJoints[3 * rToe + 2]!;
+    addAttached(
+      leftFoot.shown.geometry,
+      leftFoot.caster,
+      "foot",
+      this.bareOnly,
+      this.leftFootMount,
+      { kind: "toe", mat: this.leftToeDelta, pivotZ: this.leftToePivotZ },
+    );
+    addAttached(
+      rightFoot.shown.geometry,
+      rightFoot.caster,
+      "foot",
+      this.bareOnly,
+      this.rightFootMount,
+      { kind: "toe", mat: this.rightToeDelta, pivotZ: this.rightToePivotZ },
+    );
 
-    // High-poly variable male or female external pelvic anatomy (visible in Bare mode).
+    // High-poly variable male or female external pelvic anatomy bound to `hips` (+ pendulum inertia for male).
     this.pelvis = isMalePelvis
       ? createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL)
       : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
@@ -459,14 +746,31 @@ export class Figure {
       this.pelvis.caster,
       "pelvis",
       this.bareOnly,
+      this.pelvisMount,
     );
-    this.nippleBox = geometryBounds(this.nipples.shown.geometry);
+    const lBox = geometryBounds(this.leftNipple.shown.geometry);
+    const rBox = geometryBounds(this.rightNipple.shown.geometry);
+    this.nippleBox = {
+      minX: Math.min(lBox.minX, rBox.minX),
+      maxX: Math.max(lBox.maxX, rBox.maxX),
+      minY: Math.min(lBox.minY, rBox.minY),
+      maxY: Math.max(lBox.maxY, rBox.maxY),
+      minZ: Math.min(lBox.minZ, rBox.minZ),
+      maxZ: Math.max(lBox.maxZ, rBox.maxZ),
+    };
+    this.liveNippleBox = this.nippleBox;
     this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
+    this.livePelvisBox = this.pelvisBox;
+    this.pelvisPivot.set(
+      0.5 * (this.pelvisBox.minX + this.pelvisBox.maxX),
+      this.pelvisBox.maxY - 0.012,
+      0.5 * (this.pelvisBox.minZ + this.pelvisBox.maxZ),
+    );
 
-    // Marschner strand-based pubic hair (visible in Bare mode).
+    // Marschner strand-based pubic hair bound to `hips`.
     if (pubic !== null) {
       const strands = hairMeshes(pubic, plain(pubicTint), pixel, counting);
-      addHair(strands);
+      addHair(strands, this.hipsMount);
       this.bareHair.push(strands);
       strands.setEnabled(!clothed);
     }
@@ -475,17 +779,292 @@ export class Figure {
     const dye: Dye = { root, tip: uniform(vector(spec.hair.tip)) };
     if (hair !== null) {
       if (isLooseHairPlan(hair)) {
-        addHair(hairMeshesFromPlan(renderer, hair, dye, pixel, counting));
-      } else addHair(hairMeshes(hair, dye, pixel, counting));
+        addHair(
+          hairMeshesFromPlan(renderer, hair, dye, pixel, counting, this.hairSway),
+          this.headMount,
+        );
+      } else addHair(hairMeshes(hair, dye, pixel, counting, this.hairSway), this.headMount);
     }
-    if (beard !== null) addHair(hairMeshes(beard, plain(root.value), pixel, counting));
-    for (const caster of casters) this.cast(caster);
+    if (beard !== null)
+      addHair(hairMeshes(beard, plain(root.value), pixel, counting), this.headMount);
     return livePasses;
   }
 
   /** Dispatches initial GPU mottle compute passes for live attached anatomy after async compilation. */
   syncAttached(renderer: THREE.WebGPURenderer): void {
     for (const seen of this.liveAttached) seen.dispatch(renderer);
+  }
+
+  /** Computes `ΔM_joint = M_live * M_stand⁻¹` into `out`. */
+  private deltaBone(pose: EvaluatedPose, joint: number, out: THREE.Matrix4): THREE.Matrix4 {
+    const inv = this.standInvMats.get(joint);
+    if (inv === undefined || joint < 0) return out.identity();
+    this.scratchMatB.fromArray(pose.boneMatrices, 16 * joint);
+    return out.multiplyMatrices(this.scratchMatB, inv);
+  }
+
+  /** Transforms an axis-aligned `BoundsBox` conservatively by rigid matrix `mat`. */
+  private transformBounds(box: BoundsBox, mat: THREE.Matrix4): BoundsBox {
+    this.scratchBox.min.set(box.minX, box.minY, box.minZ);
+    this.scratchBox.max.set(box.maxX, box.maxY, box.maxZ);
+    this.scratchBox.applyMatrix4(mat);
+    return {
+      minX: this.scratchBox.min.x,
+      maxX: this.scratchBox.max.x,
+      minY: this.scratchBox.min.y,
+      maxY: this.scratchBox.max.y,
+      minZ: this.scratchBox.min.z,
+      maxZ: this.scratchBox.max.z,
+    };
+  }
+
+  /** Computes conservative posed bounds from live joints so camera clearance & near-plane track reaching limbs. */
+  private refreshLiveBounds(pose: EvaluatedPose): void {
+    const wj = pose.worldJoints;
+    const count = this.shared.model.jointNames.length;
+    const bands: readonly (readonly [number, number])[] = [
+      [-0.1, 0.35],
+      [0.35, 0.72],
+      [0.72, 1.08],
+      [1.08, 1.45],
+      [1.45, 2.5],
+    ];
+    const boxes = bands.map(() => ({
+      minX: Infinity,
+      maxX: -Infinity,
+      minY: Infinity,
+      maxY: -Infinity,
+      minZ: Infinity,
+      maxZ: -Infinity,
+    }));
+    for (let j = 0; j < count; j++) {
+      const x = wj[3 * j]!;
+      const y = wj[3 * j + 1]!;
+      const z = wj[3 * j + 2]!;
+      const name = this.shared.model.jointNames[j]!;
+      const pad =
+        name === "hips" || name.startsWith("spine_")
+          ? 0.21
+          : name === "head"
+            ? 0.14
+            : name.includes("leg") || name.includes("knee")
+              ? 0.13
+              : name.includes("foot") || name.includes("toe")
+                ? 0.11
+                : 0.09;
+      for (let b = 0; b < bands.length; b++) {
+        const [lo, hi] = bands[b]!;
+        if (y + pad >= lo && y - pad <= hi) {
+          const box = boxes[b]!;
+          if (x - pad < box.minX) box.minX = x - pad;
+          if (x + pad > box.maxX) box.maxX = x + pad;
+          if (y - pad < box.minY) box.minY = y - pad;
+          if (y + pad > box.maxY) box.maxY = y + pad;
+          if (z - pad < box.minZ) box.minZ = z - pad;
+          if (z + pad > box.maxZ) box.maxZ = z + pad;
+        }
+      }
+    }
+    this.liveBoxes = boxes.filter((b) => Number.isFinite(b.minX));
+    this.livePelvisBox = this.transformBounds(this.pelvisBox, this.pelvisMount.shown.matrix);
+    const dSpine3 = this.deltaBone(pose, this.jointIdx.spine3!, this.scratchMatA);
+    this.liveNippleBox = this.transformBounds(this.nippleBox, dSpine3);
+  }
+
+  /** Live world-space face target (`x` includes figure X placement) for Face preset camera tracking during motion. */
+  liveHeadPoint(): THREE.Vector3 {
+    return this.scratchVecA.set(
+      this.group.position.x + this.liveHead.x,
+      this.liveHead.y,
+      this.liveHead.z,
+    );
+  }
+
+  /** Computes relative toe-base transform inside a foot mount's local space: `M_foot_stand * M_foot_live⁻¹ * M_toe_live * M_toe_stand⁻¹`. */
+  private computeLocalToeDelta(
+    pose: EvaluatedPose,
+    footJoint: number,
+    toeJoint: number,
+    out: THREE.Matrix4,
+  ): void {
+    const footStand = this.standMats.get(footJoint);
+    const toeStandInv = this.standInvMats.get(toeJoint);
+    if (footStand === undefined || toeStandInv === undefined || footJoint < 0 || toeJoint < 0) {
+      out.identity();
+      return;
+    }
+    const footLiveInv = invertRigidMat4(pose.boneMatrices, footJoint);
+    this.scratchMatA.fromArray(footLiveInv);
+    this.scratchMatB.fromArray(pose.boneMatrices, 16 * toeJoint);
+    this.scratchMatC.multiplyMatrices(footStand, this.scratchMatA);
+    this.scratchMatA.multiplyMatrices(this.scratchMatB, toeStandInv);
+    out.multiplyMatrices(this.scratchMatC, this.scratchMatA);
+  }
+
+  /**
+   * Advances real-time GPU volumetric soft-tissue dynamics, skeletal articulation,
+   * skin strain, eyelid blinking, eye micro-saccades, hair sway, and attached anatomy.
+   */
+  stepMotion(renderer: THREE.WebGPURenderer, motion: FigureMotion, time: number, dt: number): void {
+    const { body, gpuDynamics } = this;
+    if (body === null || gpuDynamics === null || this.clothed) return;
+    if (motion === "still") {
+      if (this.motionActive) this.resetMotion(renderer);
+      return;
+    }
+    const clampedDt = Math.min(1 / 30, Math.max(1 / 240, dt));
+    const discontinuous =
+      !this.motionActive ||
+      this.activeMotion !== motion ||
+      this.lastMotionTime < 0 ||
+      time < this.lastMotionTime ||
+      Math.abs(time - this.lastMotionTime - clampedDt) > 0.015;
+    this.motionActive = true;
+    this.activeMotion = motion;
+    this.lastMotionTime = time;
+
+    const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength);
+    const pose = this.poser.evaluate(
+      body.rig.joints,
+      body.rig.standingQuats,
+      frame,
+      body.rig.floorY,
+      undefined,
+      body.rig.soleLandmarks,
+    );
+
+    // 1. Run GPU DQS + correctives + 4-substep XPBD soft tissue + strain + GPU nipple frames (rebasing cleanly on discontinuities).
+    if (discontinuous) {
+      for (const spring of [this.hairSpring, this.pelvisSpring]) {
+        spring.primed = false;
+        spring.p.set(0, 0, 0);
+        spring.v.set(0, 0, 0);
+      }
+      gpuDynamics.rebase(renderer, pose, clampedDt);
+    } else {
+      gpuDynamics.step(renderer, pose, clampedDt);
+    }
+    this.surface.update(renderer, false);
+
+    // 2. Drive live eyelid blink on upper & lower lashes.
+    this.blinkUniform.value = frame.blink;
+
+    // 3. Transform rigid skeletal mounts (`ΔM = M_live * M_stand⁻¹`) and distal bare toe articulation.
+    const { hips, head, leftEye, rightEye, leftFoot, rightFoot, leftToe, rightToe } = this.jointIdx;
+    const dHead = this.deltaBone(pose, head!, this.scratchMatA);
+    setMountMatrix(this.headMount, dHead);
+    setMountMatrix(this.leftEyeMount, this.deltaBone(pose, leftEye!, this.scratchMatA));
+    setMountMatrix(this.rightEyeMount, this.deltaBone(pose, rightEye!, this.scratchMatA));
+    const dHips = this.deltaBone(pose, hips!, this.scratchMatHips);
+    setMountMatrix(this.hipsMount, dHips);
+    setMountMatrix(this.leftFootMount, this.deltaBone(pose, leftFoot!, this.scratchMatA));
+    setMountMatrix(this.rightFootMount, this.deltaBone(pose, rightFoot!, this.scratchMatA));
+    this.computeLocalToeDelta(pose, leftFoot!, leftToe!, this.leftToeDelta.value);
+    this.computeLocalToeDelta(pose, rightFoot!, rightToe!, this.rightToeDelta.value);
+
+    // Track live head center (slightly forward of head joint toward face) for Face preset camera tracking.
+    if (head! >= 0) {
+      this.liveHead.set(
+        pose.worldJoints[3 * head!]!,
+        pose.worldJoints[3 * head! + 1]! + 0.045,
+        pose.worldJoints[3 * head! + 2]!,
+      );
+    }
+
+    // 4. Male pendulous pelvic secondary inertia (subtle authentic sway on relaxed/cold male anatomy).
+    if (
+      this.spec.intimate.anatomy === "male" &&
+      (this.state === "relaxed" || this.state === "cold")
+    ) {
+      const hPos = this.scratchVecC.set(
+        pose.worldJoints[3 * hips!]!,
+        pose.worldJoints[3 * hips! + 1]!,
+        pose.worldJoints[3 * hips! + 2]!,
+      );
+      const sway = stepSpring3(this.pelvisSpring, hPos, clampedDt, 16, 0.34, 0.08, 0.018);
+      const roll = clamp(sway.x * 11, -0.22, 0.22);
+      const pitch = clamp(-sway.z * 9, -0.18, 0.18);
+      const pMat = this.scratchMatB
+        .makeTranslation(this.pelvisPivot.x, this.pelvisPivot.y, this.pelvisPivot.z)
+        .multiply(this.scratchMatC.makeRotationFromEuler(new THREE.Euler(pitch, 0, roll)))
+        .multiply(
+          this.scratchMatA.makeTranslation(
+            -this.pelvisPivot.x,
+            -this.pelvisPivot.y,
+            -this.pelvisPivot.z,
+          ),
+        );
+      this.scratchMatA.multiplyMatrices(dHips, pMat);
+      setMountMatrix(this.pelvisMount, this.scratchMatA);
+    } else {
+      setMountMatrix(this.pelvisMount, dHips);
+    }
+
+    // 5. Loose/long scalp hair secondary inertia sway rotated cleanly into head-local space via pure 3×3 R^T.
+    const hairLen = this.spec.hair.length;
+    if (hairLen > 0.08) {
+      const headPos = this.scratchVecC.set(
+        pose.worldJoints[3 * head!]!,
+        pose.worldJoints[3 * head! + 1]!,
+        pose.worldJoints[3 * head! + 2]!,
+      );
+      const swayWorld = stepSpring3(
+        this.hairSpring,
+        headPos,
+        clampedDt,
+        13.5,
+        0.38,
+        Math.min(0.28, hairLen * 0.45),
+        Math.min(0.055, hairLen * 0.11),
+      );
+      this.scratchMat3.setFromMatrix4(this.headMount.shown.matrix).transpose();
+      this.hairSway.value.copy(swayWorld).applyMatrix3(this.scratchMat3);
+    } else {
+      this.hairSway.value.set(0, 0, 0);
+    }
+
+    this.refreshLiveBounds(pose);
+    this.group.updateMatrixWorld(true);
+    this.counted.updateMatrixWorld(true);
+  }
+
+  /** Restores the exact Newton-FEM standing equilibrium, zero strain, and identity transforms for `Still` mode. */
+  resetMotion(renderer: THREE.WebGPURenderer): void {
+    if (!this.motionActive) return;
+    this.motionActive = false;
+    this.activeMotion = "still";
+    this.lastMotionTime = -1;
+    this.blinkUniform.value = 0.13;
+    this.hairSway.value.set(0, 0, 0);
+    this.leftToeDelta.value.identity();
+    this.rightToeDelta.value.identity();
+    for (const spring of [this.hairSpring, this.pelvisSpring]) {
+      spring.primed = false;
+      spring.p.set(0, 0, 0);
+      spring.v.set(0, 0, 0);
+    }
+    for (const mount of this.allMounts) resetMount(mount);
+    this.liveBoxes = this.bodyBoxes;
+    this.livePelvisBox = this.pelvisBox;
+    this.liveNippleBox = this.nippleBox;
+    if (this.standEval !== null) {
+      const headIdx = this.jointIdx.head!;
+      if (headIdx >= 0) {
+        this.liveHead.set(
+          this.standEval.worldJoints[3 * headIdx]!,
+          this.standEval.worldJoints[3 * headIdx + 1]! + 0.045,
+          this.standEval.worldJoints[3 * headIdx + 2]!,
+        );
+      }
+    }
+    this.group.updateMatrixWorld(true);
+    this.counted.updateMatrixWorld(true);
+    if (this.body !== null && this.standEval !== null) {
+      this.gpuDynamics?.reset(renderer, this.standEval);
+      if (!this.clothed) {
+        this.surface.restoreStill(renderer, this.body.skin, this.body.traits.length);
+      }
+    }
   }
 
   /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */
@@ -502,31 +1081,39 @@ export class Figure {
     return mark + this.pairs.length;
   }
 
-  /** What sifts the strands that fall inside `frustum` right now, skipping off-screen hair volumes. */
-  sievesFor(frustum: THREE.Frustum): Sieve[] {
-    const ox = this.group.position.x;
-    const out: Sieve[] = [];
+  /** What sifts the strands that fall inside `frustum` right now, with each volume's live transform matrix. */
+  sievesFor(frustum: THREE.Frustum): (readonly [Sieve, THREE.Matrix4])[] {
+    const out: (readonly [Sieve, THREE.Matrix4])[] = [];
     for (let i = 0; i < this.strands.length; i++) {
       const hair = this.strands[i]!;
       if (!hair.enabled) continue;
+      const worldMat = hair.shown.matrixWorld;
       if (hair.bounds.isEmpty()) {
         hair.setCulled(false);
-        if (hair.sieve !== null) out.push(hair.sieve);
+        if (hair.sieve !== null) out.push([hair.sieve, worldMat]);
         continue;
       }
-      const box = this.scratchBox;
-      box.min.set(hair.bounds.min.x + ox, hair.bounds.min.y, hair.bounds.min.z);
-      box.max.set(hair.bounds.max.x + ox, hair.bounds.max.y, hair.bounds.max.z);
+      const box = this.scratchBox.copy(hair.bounds).applyMatrix4(worldMat);
+      // Generous pad for dynamic hair tip sway during motion.
+      if (this.motionActive) box.expandByScalar(0.08);
       const visible = frustum.intersectsBox(box);
       hair.setCulled(!visible);
-      if (visible && hair.sieve !== null) out.push(hair.sieve);
+      if (visible && hair.sieve !== null) out.push([hair.sieve, worldMat]);
     }
     return out;
+  }
+
+  /** True when this figure must rebase/sync immediately before drawing at the studio's active motion. */
+  needsMotionSync(motion: FigureMotion): boolean {
+    if (this.clothed) return false;
+    if (motion === "still") return this.motionActive;
+    return !this.motionActive || this.activeMotion !== motion || this.lastMotionTime < 0;
   }
 
   set visible(visible: boolean) {
     this.group.visible = visible;
     this.counted.visible = visible;
+    if (!visible) this.lastMotionTime = -1;
   }
 
   /** Switches immediately between bare anatomy and plain training clothes. */
@@ -545,6 +1132,7 @@ export class Figure {
     const stateChanged = this.state !== state;
     if (!clothedChanged && !stateChanged) return;
     if (clothedChanged) {
+      if (clothed && this.motionActive) this.resetMotion(renderer);
       this.clothed = clothed;
       this.look.clothed.value = clothed ? 1 : 0;
       for (const mesh of this.bareOnly) mesh.visible = !clothed;
@@ -555,11 +1143,22 @@ export class Figure {
     if (stateChanged) {
       this.state = state;
       this.feel(state);
-      this.nipples.update(state);
+      this.leftNipple.update(state);
+      this.rightNipple.update(state);
       this.pelvis.update(state);
-      this.nippleSeen.sync(renderer);
+      this.leftNippleSeen.sync(renderer);
+      this.rightNippleSeen.sync(renderer);
       this.pelvisSeen.sync(renderer);
-      this.nippleBox = geometryBounds(this.nipples.shown.geometry);
+      const lBox = geometryBounds(this.leftNipple.shown.geometry);
+      const rBox = geometryBounds(this.rightNipple.shown.geometry);
+      this.nippleBox = {
+        minX: Math.min(lBox.minX, rBox.minX),
+        maxX: Math.max(lBox.maxX, rBox.maxX),
+        minY: Math.min(lBox.minY, rBox.minY),
+        maxY: Math.max(lBox.maxY, rBox.maxY),
+        minZ: Math.min(lBox.minZ, rBox.minZ),
+        maxZ: Math.max(lBox.maxZ, rBox.maxZ),
+      };
       this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
     }
     this.surface.update(renderer, this.clothed);
@@ -591,17 +1190,20 @@ export class Figure {
       const iv = rayBoxInterval(lx, oy, oz, dx, dy, dz, box, margin);
       if (iv !== null) out.push(iv);
     };
-    for (const box of this.bodyBoxes) push(box);
-    if (!this.clothed) push(this.pelvisBox);
-    if (!(this.clothed && this.isTopped)) push(this.nippleBox);
+    const boxes = this.motionActive ? this.liveBoxes : this.bodyBoxes;
+    for (const box of boxes) push(box);
+    if (!this.clothed) push(this.motionActive ? this.livePelvisBox : this.pelvisBox);
+    if (!(this.clothed && this.isTopped))
+      push(this.motionActive ? this.liveNippleBox : this.nippleBox);
   }
 
   /** Metres from a place in the studio to the figure's body; hair may hang a little nearer. */
   away({ x, y, z }: THREE.Vector3): number {
     const beyond = (v: number, low: number, high: number) => Math.max(low - v, 0, v - high);
     const own = x - this.group.position.x;
+    const boxes = this.motionActive ? this.liveBoxes : this.bodyBoxes;
     return Math.min(
-      ...this.bodyBoxes.map((box) =>
+      ...boxes.map((box) =>
         Math.hypot(
           beyond(own, box.minX, box.maxX),
           beyond(y, box.minY, box.maxY),
@@ -629,6 +1231,9 @@ export class Figure {
       });
       group.removeFromParent();
     }
+    this.gpuDynamics?.dispose();
+    this.gpuDynamics = null;
+    this.nippleXformStub.dispose();
     this.surface.dispose();
     for (const one of this.attached.splice(0)) one.dispose();
     this.liveAttached.length = 0;

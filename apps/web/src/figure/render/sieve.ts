@@ -200,6 +200,7 @@ export class Sieve {
     },
     depths: Depths,
     pixel: Uniform<number>,
+    sway: Uniform<THREE.Vector3> = uniform(new THREE.Vector3()),
   ) {
     const pieces = count * (points - 1);
     this.start = new Uint32Array([0, 1, 0, 0, 0, 1, CORNERS * pieces, 0]);
@@ -224,7 +225,9 @@ export class Sieve {
     const list = storage(listed, "uint");
     const draws = storage(this.draws, "uint").toAtomic();
     const project = (p: N, width: N) => {
-      const clip = this.sight.mul(vec4(places.element(p).xyz, 1)).toVar();
+      const pt = places.element(p).toVar();
+      const swayed = pt.xyz.add(sway.mul(pt.w.mul(pt.w)));
+      const clip = this.sight.mul(vec4(swayed, 1)).toVar();
       const ndc = clip.xyz.div(clip.w).toVar();
       // A ribbon stands square to the line of sight, not to the camera: away from the middle of the
       // view one of its edges is nearer than its strand, by no more than this share of half its width.

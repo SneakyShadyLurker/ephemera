@@ -3,8 +3,9 @@ import { Faces } from "../body/face.ts";
 import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
 import { type BodyModel, clamp, edgesOf, long, mix, smooth } from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
-import { Poser } from "../body/pose.ts";
+import { Poser, type Quat } from "../body/pose.ts";
 import type { Work } from "../body/work.ts";
+import { buildDynamicRigData, type DynamicRigData } from "./dynamic.ts";
 import { type HeightField, LAYERS, Tissue } from "./tissue.ts";
 
 /** Where along the direction to closed eyes a relaxed look rests. */
@@ -50,6 +51,8 @@ export interface Shape {
   hips: number;
   /** What is left unbalanced of the tissue, as a share of its weight. */
   residual: number;
+  /** Per-body skeletal & volumetric soft-tissue rest data for live GPU motion/physics. */
+  rig: DynamicRigData;
 }
 
 interface Standing {
@@ -57,6 +60,10 @@ interface Standing {
   /** Skin (and eyes) as posed, with a flat chest under breasts, and the muscle wall inside it. */
   skin: Float32Array;
   wall: Float32Array;
+  joints: Float64Array;
+  standingQuats: readonly Quat[];
+  floorY: number;
+  radii: DynamicRigData["radii"];
 }
 
 /**
@@ -147,6 +154,7 @@ export class Engine {
       { z: body.z, P: body.P },
     );
     const joints = poser.joints(body.z);
+    const standingQuats = poser.standingQuats(body.P, joints);
     const pose = poser.standing(body.P, joints);
     const skin = pose(body.P);
     yield;
@@ -163,7 +171,25 @@ export class Engine {
       yield* anatomy.flattenChest(skin);
       yield* anatomy.flattenChest(core);
     }
-    return { composition: c, skin, wall: this.wall(skin, core, c) };
+    const armR = clamp((fitter.measure(body.P, "arm") / (2 * Math.PI)) * 0.92, 0.036, 0.072);
+    const thighR = clamp((fitter.measure(body.P, "thigh") / (2 * Math.PI)) * 0.95, 0.068, 0.125);
+    const waistR = c.waist / (100 * 2 * Math.PI);
+    const radii: DynamicRigData["radii"] = {
+      arm: armR,
+      thigh: thighR,
+      shin: clamp(thighR * 0.64, 0.045, 0.08),
+      trunkHalfX: clamp(waistR * 1.15, 0.12, 0.26),
+      trunkHalfZ: clamp(waistR * 0.85, 0.09, 0.22),
+    };
+    return {
+      composition: c,
+      skin,
+      wall: this.wall(skin, core, c),
+      joints,
+      standingQuats,
+      floorY: floor,
+      radii,
+    };
   }
 
   /** The rigid surface inside the skin: the lean core, pushed out by what lies behind it. */
@@ -321,18 +347,18 @@ export class Engine {
     const middle = rest.map((value, i) => 0.5 * (value + wall[i]!));
     const X = this.nodes(wall, middle, rest);
     const raised = (node: number) => mound?.height[cage.nodes[node]!] ?? 0;
-    tissue.setRest(X, {
-      young: (x, y, z) => {
-        const share = smooth(0.004, 0.02, (raised(x) + raised(y) + raised(z)) / 3);
-        return mix(fat, gland, share);
-      },
-    });
+    const youngOf = (x: number, y: number, z: number) => {
+      const share = smooth(0.004, 0.02, (raised(x) + raised(y) + raised(z)) / 3);
+      return mix(fat, gland, share);
+    };
+    tissue.setRest(X, { young: youngOf });
     const skinNodes = this.nodes(wall, middle, envelope).subarray(surface);
     const fibreSlack = 0.045 * clamp(old, 0, 1.2) + 0.065 * clamp(ptosis - 0.3, -0.25, 0.7);
     tissue.setFibres(skinNodes, 0, (i) => 1 + fibreSlack * smooth(0.003, 0.015, raised(i)));
     yield;
     for (let i = 0; i < tissue.overhang.length; i++) tissue.overhang[i] = raised(i) > 0.005 ? 1 : 0;
-    tissue.field = mound ? this.trunkField(skin) : null;
+    const trunkField = mound ? this.trunkField(skin) : null;
+    tissue.field = trunkField;
     // Start near rest: where this body's own tissue already hangs.
     for (let i = 0; i < X.length; i++) tissue.x[i] = X[i]! - offset[i]!;
     this.hold(X);
@@ -388,16 +414,38 @@ export class Engine {
       person.breast > 0 ? 0.0185 + 0.009 * smooth(120, 900, person.breast) : 0.0116;
 
     const lean = clamp(1 - (c.fatPercent - mix(16, 8, male)) / 16, 0, 1);
+    const fatDepthMm = new Float32Array(n);
     const traits = new Float32Array(4 * n);
     for (let v = 0; v < n; v++) {
       const mh = mound?.height[v] ?? 0;
-      traits[4 * v] = 1000 * depth[v]!;
+      fatDepthMm[v] = 1000 * depth[v]!;
+      traits[4 * v] = fatDepthMm[v]!;
       // Ribs and muscle do not print through a breast.
       const covered = smooth(0.0005, 0.006, mh);
       traits[4 * v + 1] = lean * (0.25 + 0.95 * c.muscle) * anatomy.soft[v]! * (1 - covered);
       traits[4 * v + 2] = mh;
       traits[4 * v + 3] = model.open[v]! / 255;
     }
+    const rig = buildDynamicRigData({
+      model,
+      poser: this.poser,
+      anatomy,
+      joints: standing.joints,
+      standingQuats: standing.standingQuats,
+      floorY: standing.floorY,
+      standingRestSkin: rest,
+      standingWallSkin: wall,
+      standingSettledSkin: P,
+      restCageX: X,
+      settledCageX: tissue.x,
+      fibreRestOrig: tissue.rest,
+      overhang: tissue.overhang,
+      trunkField,
+      fatDepthMm,
+      youngOf,
+      radii: standing.radii,
+    });
+    yield;
     const pack = (source: Float32Array): Float32Array<ArrayBuffer> => {
       const out = new Float32Array(4 * model.n);
       for (let v = 0; v < model.n; v++) {
@@ -422,6 +470,7 @@ export class Engine {
       waist,
       hips,
       residual,
+      rig,
     };
   }
 

@@ -533,3 +533,55 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
     "false",
   );
 });
+
+test("bare motion animates live soft tissue and returns cleanly to rest", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await watchFrames(page);
+  const id = await lamplighter(request);
+  await openFigure(page, id);
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await atRest(page);
+
+  const still = page.getByRole("button", { name: "Still", exact: true });
+  const walk = page.getByRole("button", { name: "Walk", exact: true });
+  const bend = page.getByRole("button", { name: "Bend", exact: true });
+  await expect(still).toHaveAttribute("aria-pressed", "true");
+  const restShot = await plate(page).screenshot();
+
+  // Walk pumps live WebGPU frames and visibly animates the figure across time.
+  await walk.click();
+  await expect(walk).toHaveAttribute("aria-pressed", "true");
+  let walkStart: Buffer | null = null;
+  await expect
+    .poll(async () => {
+      const shot = await plate(page).screenshot();
+      if (walkStart === null) {
+        if ((await changed(page, restShot, shot)) > 0.005) walkStart = shot;
+        return 0;
+      }
+      return changed(page, walkStart, shot);
+    })
+    .toBeGreaterThan(0.005);
+
+  // Deep bend visibly articulates hips/knees/elbows and soft tissue away from standing rest.
+  await bend.click();
+  await expect(bend).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => changed(page, restShot, await plate(page).screenshot()))
+    .toBeGreaterThan(0.015);
+
+  // Returning to Still restores resting equilibrium and stops asking for animation frames.
+  await still.click();
+  await expect(still).toHaveAttribute("aria-pressed", "true");
+  await atRest(page);
+  const restoredShot = await plate(page).screenshot();
+  expect(await changed(page, restShot, restoredShot)).toBeLessThan(0.005);
+
+  // Switching to Clothed hides bare motion controls and stays at rest.
+  await page.getByRole("button", { name: "Clothed", exact: true }).click();
+  await expect(still).toBeHidden();
+  await atRest(page);
+});

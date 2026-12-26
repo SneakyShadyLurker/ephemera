@@ -82,7 +82,8 @@ export class Fitter {
   private readonly shoulderRight: number;
   private readonly crotch: number;
   private readonly thighMark: number;
-  private readonly armMid: readonly [number, number, number];
+  private readonly armAnchorA: number;
+  private readonly armAnchorB: number;
   private readonly armAxis: readonly [number, number, number];
   private readonly armU: readonly [number, number, number];
   private readonly armV: readonly [number, number, number];
@@ -170,7 +171,12 @@ export class Fitter {
     const ay = ady / alen;
     const az = adz / alen;
     this.armAxis = [ax, ay, az];
-    this.armMid = [0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1]), 0.5 * (a0[2] + a1[2])];
+    const midX = 0.5 * (a0[0] + a1[0]);
+    const midY = 0.5 * (a0[1] + a1[1]);
+    const midZ = 0.5 * (a0[2] + a1[2]);
+    // Pair of opposing skin vertices at mid-humerus so the slice tracks each body's actual arm length.
+    this.armAnchorA = nearest(midX, midY + 0.05, midZ, (v) => leftArm[v] !== 0);
+    this.armAnchorB = nearest(midX, midY - 0.05, midZ, (v) => leftArm[v] !== 0);
     // Orthonormal cross-section basis (armU, armV) perpendicular to armAxis.
     const ux0 = 0;
     const uy0 = -az;
@@ -268,10 +274,14 @@ export class Fitter {
     return { value, at, slope };
   }
 
-  /** Cross-sectional tape girth around the upper arm, perpendicular to its scan axis. */
+  /** Cross-sectional tape girth around the upper arm, perpendicular to its scan axis at this body's mid-humerus. */
   private armGirth(P: Float32Array): Reading {
     const [ax, ay, az] = this.armAxis;
-    const [mx, my, mz] = this.armMid;
+    const ia = 3 * this.armAnchorA;
+    const ib = 3 * this.armAnchorB;
+    const mx = 0.5 * (P[ia]! + P[ib]!);
+    const my = 0.5 * (P[ia + 1]! + P[ib + 1]!);
+    const mz = 0.5 * (P[ia + 2]! + P[ib + 2]!);
     const [ux, uy, uz] = this.armU;
     const [vx, vy, vz] = this.armV;
     const plane = mx * ax + my * ay + mz * az;

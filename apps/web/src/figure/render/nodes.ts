@@ -145,3 +145,33 @@ type Library = { readonly [K in Function]: (...args: readonly unknown[]) => N } 
   readonly uniform: <T>(value: T, type?: "int" | "uint") => Uniform<T>;
 };
 export const tsl = TSL as unknown as Library;
+
+/** Deterministic orthonormal rest-surface tangent frame `(tU, tV)` for unit normal `n`. */
+export function tangentBasis(n: N): { tU: N; tV: N } {
+  const refAxis = tsl
+    .abs(n.y)
+    .lessThan(0.92)
+    .select(tsl.vec3(0, 1, 0), tsl.vec3(1, 0, 0));
+  const tU = tsl.normalize(tsl.cross(refAxis, n)).toVar();
+  const tV = tsl.cross(n, tU).toVar();
+  return { tU, tV };
+}
+
+/**
+ * Projects a frame-independent 3D symmetric nematic tensor `(diag = (mxx,myy,mzz), off = (mxy,myz,mzx))`
+ * into orthonormal tangent frame `(tU, tV)` and returns the principal axis angle in `[0, π)`.
+ */
+export function projectNematicTensor(diag: N, off: N, tU: N, tV: N): N {
+  const mulM = (v: N) =>
+    tsl.vec3(
+      diag.x.mul(v.x).add(off.x.mul(v.y)).add(off.z.mul(v.z)),
+      off.x.mul(v.x).add(diag.y.mul(v.y)).add(off.y.mul(v.z)),
+      off.z.mul(v.x).add(off.y.mul(v.y)).add(diag.z.mul(v.z)),
+    );
+  const a = tsl.dot(tU, mulM(tU));
+  const mV = mulM(tV).toVar();
+  const c = tsl.dot(tV, mV);
+  const b = tsl.dot(tU, mV);
+  const half = tsl.atan(b.mul(2), a.sub(c)).mul(0.5).toVar();
+  return half.lessThan(0).select(half.add(Math.PI), half);
+}

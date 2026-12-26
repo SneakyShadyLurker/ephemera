@@ -828,11 +828,12 @@ class Groomer {
       group === 0 || !steered
         ? 0
         : Math.max(0, 0.075 - Math.abs(x - (this.cut.part ?? 0))) * smooth(0, 0.08, z);
-    // Hair from the crown lies over what grows below it.
-    const layer = body * mix(0.3, 1, smooth(1.56, 1.69, root.t[1]));
+    // Broad, even rear-crown dome lift (avoids flat top or double-hump beside the front center part).
+    const crownDome = 0.0045 * smooth(1.64, 1.705, root.t[1]) * smooth(0.07, -0.02, z);
+    const layer = body * mix(0.32, 1, smooth(1.56, 1.69, root.t[1])) + crownDome;
     const settle = (p: Vec, i: number) => {
       const s = i * step;
-      this.clear(p, 0.0015 + layer * smooth(0, 0.07, s));
+      this.clear(p, 0.0015 + layer * smooth(0, 0.065, s));
       if (steered) this.steer(p, side, z > 0.052, smooth(0, 0.05 + 0.5 * crossing, s));
     };
     const falls = steered ? Math.ceil((0.06 + crossing) / step) : points;
@@ -1570,7 +1571,13 @@ export function* prepareHair(
     model,
     skin,
     cutOf(hair).count,
-    (t) => smooth(-0.0015, 0.007, insideHair(...t)),
+    (t) => {
+      const d = insideHair(...t);
+      // Soft feathered hairline transition (delicate baby hairs right along the forehead/temple margin).
+      return (
+        0.18 * smooth(-0.0045, 0.001, d) * (1 - smooth(0.002, 0.009, d)) + smooth(-0.001, 0.0085, d)
+      );
+    },
     next,
     1.45,
     Infinity,
@@ -1622,18 +1629,40 @@ export function* growBeard(
   if (cut === undefined) return null;
   const next = random(seed ^ 0x51f15e);
   const lips = (x: number, y: number) => x < 0.027 && y > 1.5235 && y < 1.5435;
+  const beardDensityAt = ([x0, y, z]: Vec): number => {
+    const x = Math.abs(x0);
+    if (z < 0.02 || lips(x, y)) return 0;
+    // Anatomically sculpted cheek line: dips gracefully from sideburn/zygoma down toward mouth corner
+    // then rises cleanly over a continuous upper-lip mustache, with tight feathered cheek & neck fade.
+    const mouthCornerDip = 0.022 * Math.exp(-(((x - 0.045) / 0.024) ** 2));
+    const mustachePeak = 0.009 * Math.exp(-((x / 0.022) ** 2));
+    const cheekLine =
+      1.552 +
+      mustachePeak -
+      mouthCornerDip +
+      0.24 * Math.max(0, x - 0.045) +
+      0.48 * Math.max(0, 0.05 - z);
+    // Natural chin-to-neck contour fading softly under the mandibular edge.
+    const jaw = 1.474 + 0.52 * Math.max(0, 0.1 - z) - 0.008 * Math.exp(-((x / 0.032) ** 2));
+    const underLipGap =
+      1 -
+      0.72 *
+        smooth(0.024, 0.009, x) *
+        smooth(1.524, 1.515, y) *
+        smooth(1.503, 1.512, y) *
+        (1 - Math.exp(-((x / 0.007) ** 2)));
+    return (
+      cut.area(x, y) *
+      underLipGap *
+      smooth(cheekLine + 0.008, cheekLine - 0.014, y) *
+      smooth(jaw - 0.006, jaw + 0.024, y)
+    );
+  };
   const roots = yield* plant(
     model,
     skin,
-    beard === "full" ? 26_000 : beard === "short" ? 22_000 : 7000,
-    ([x0, y, z]) => {
-      const x = Math.abs(x0);
-      if (z < 0.022 || lips(x, y)) return 0;
-      const cheek = 1.549 + 0.1 * Math.max(0, x - 0.03) + 0.5 * Math.max(0, 0.045 - z);
-      // Along the jaw, and only a little way down the throat.
-      const jaw = 1.47 + 0.6 * Math.max(0, 0.1 - z);
-      return cut.area(x, y) * smooth(cheek + 0.006, cheek - 0.012, y) * smooth(jaw, jaw + 0.02, y);
-    },
+    beard === "full" ? 24_000 : beard === "short" ? 18_000 : 7000,
+    beardDensityAt,
     next,
     1.44,
     1.58,
@@ -1642,23 +1671,26 @@ export function* growBeard(
   const points = 8;
   const invPts = 1 / (points - 1);
   const swirlFreq = 6 + 20 * cut.length * 10;
-  const out = empty(roots.length, points, 1.15);
+  const out = empty(roots.length, points, 0.96);
   const outAt = out.at;
   const outOwn = out.own;
   for (let i = 0; i < roots.length; i++) {
     if (i % 500 === 0) yield;
     const { p, n, t } = roots[i]!;
-    const length = cut.length * (0.65 + 0.45 * next()) * (t[1] > 1.543 ? 0.55 : 1);
+    // Taper hair length smoothly along the feathered cheek & neck margins so beard blends organically into skin.
+    const borderWeight = beardDensityAt(t);
+    const edgeTaper = 0.22 + 0.78 * clamp(borderWeight, 0, 1);
+    const length = cut.length * edgeTaper * (0.65 + 0.45 * next()) * (t[1] > 1.54 ? 0.58 : 1);
     const own = next();
     const step = length * invPts;
-    const sideBias = 0.25 * Math.sign(t[0]) * (t[1] > 1.543 ? 1 : 0);
+    const sideBias = 0.25 * Math.sign(t[0]) * (t[1] > 1.54 ? 1 : 0);
     const baseAt = 4 * i * points;
     let ax = p[0];
     let ay = p[1];
     let az = p[2];
-    const nx = n[0] * 0.5;
-    const ny = n[1] * 0.6 - 0.75;
-    const nz = n[2] * 0.5;
+    const nx = n[0] * 0.42;
+    const ny = n[1] * 0.55 - 0.8;
+    const nz = n[2] * 0.42;
     for (let s = 0; s < points; s++) {
       const f = s * invPts;
       const o = baseAt + 4 * s;
@@ -1677,7 +1709,7 @@ export function* growBeard(
     }
     const o4 = 4 * i;
     outOwn[o4] = own;
-    outOwn[o4 + 1] = 0.6 + 0.4 * own;
+    outOwn[o4 + 1] = 0.55 + 0.45 * own;
     outOwn[o4 + 2] = next();
   }
   return out;
@@ -1705,48 +1737,46 @@ export function* growPubic(
   const trimmed = pubic === "trimmed";
   const next = random(seed ^ 0x7a31c9);
   const isMale = anatomy === "male";
-  const count = trimmed ? 1450 : 2250;
+  const count = trimmed ? 950 : 1450;
   const spread01 = clamp((vulvaOuter.majoraSpread - 0.55) / 0.9, 0, 1);
   const cleftClearInner = 0.0125 + 0.0055 * spread01;
   const cleftClearOuter = cleftClearInner + 0.01;
   const pubicDensityAt = ([x0, y, z]: Vec): number => {
     const x = Math.abs(x0);
     if (z < 0.04 || y < 0.76 || y > 0.92) return 0;
-    // Gently domed organic upper hairline (never a ruler-straight horizontal cut).
-    const arch = 0.01 * Math.cos(clamp(x / 0.055, 0, 1) * Math.PI * 0.5) - 0.006 * (x / 0.06) ** 2;
+    // Gently domed organic upper hairline with wide feathered perimeter fade so hair blends into skin.
+    const arch = 0.011 * Math.cos(clamp(x / 0.056, 0, 1) * Math.PI * 0.5) - 0.006 * (x / 0.06) ** 2;
     const top = (isMale ? (trimmed ? 0.854 : 0.868) : trimmed ? 0.842 : 0.852) + arch;
     const bot = isMale ? 0.785 : 0.768;
     const tY = smooth(bot, top - 0.008, y);
-    // Softly rounded shield/teardrop outline instead of sharp triangle corners.
-    const roundTop = 1 - 0.22 * smooth(top - 0.022, top + 0.006, y);
-    const halfW = mix(trimmed ? 0.02 : 0.025, trimmed ? 0.045 : 0.06, tY) * roundTop;
+    const roundTop = 1 - 0.24 * smooth(top - 0.024, top + 0.008, y);
+    const halfW = mix(trimmed ? 0.019 : 0.024, trimmed ? 0.044 : 0.058, tY) * roundTop;
     const tri =
-      smooth(halfW + 0.022, halfW - 0.02, x) *
-      smooth(bot - 0.008, bot + 0.016, y) *
-      smooth(top + 0.024, top - 0.024, y) *
+      smooth(halfW + 0.026, halfW - 0.024, x) *
+      smooth(bot - 0.008, bot + 0.02, y) *
+      smooth(top + 0.028, top - 0.028, y) *
       smooth(0.045, 0.095, z);
     // Subtle sparse lower-belly midline trail on natural male builds.
     const trail =
       isMale && !trimmed
-        ? 0.26 *
-          smooth(0.017, 0.002, x) *
+        ? 0.2 *
+          smooth(0.016, 0.002, x) *
           smooth(0.94, 0.855, y) *
           smooth(0.84, 0.875, y) *
           smooth(0.11, 0.135, z)
         : 0;
-    // Keep roots cleanly off the penile root emergence socket (male) and hairless inner pudendal cleft (female).
     const dy0 = y - 0.802;
     const clear = isMale
       ? smooth(0.021, 0.032, Math.sqrt(x * x + dy0 * dy0))
       : 1 - (1 - smooth(cleftClearInner, cleftClearOuter, x)) * smooth(0.812, 0.798, y);
-    return clamp((tri + trail) * clear, 0, 1);
+    return clamp((tri ** 1.25 + trail) * clear, 0, 1);
   };
   const roots = yield* plant(model, skin, count, pubicDensityAt, next, 0.72, 0.96, surface);
   if (roots.length === 0) return null;
   const points = trimmed ? 5 : 7;
   const invPts = 1 / (points - 1);
-  const baseLen = trimmed ? 0.0088 : 0.019;
-  const out = empty(roots.length, points, 1.18);
+  const baseLen = trimmed ? 0.0076 : 0.0155;
+  const out = empty(roots.length, points, 0.78);
   const outAt = out.at;
   const outOwn = out.own;
   const femalePelvis = isMale ? 0 : 1;
@@ -1755,14 +1785,14 @@ export function* growPubic(
   const majWidth = 0.0108 + clamp(vulvaOuter.majoraFullness - 0.75, 0, 0.8) * 0.0038;
   const cleftDepth = 0.0064 + spread01 * 0.0048;
   const curlRate = trimmed ? 3.2 : 7.5;
-  const liftBase = trimmed ? 0.46 : 0.32;
+  const liftBase = trimmed ? 0.44 : 0.3;
   const sweepBase = trimmed ? 0.45 : 0.78;
   for (let i = 0; i < roots.length; i++) {
     if (i % 400 === 0) yield;
     const { p, n, t } = roots[i]!;
     const own = next();
     const curlPhase = 2 * Math.PI * next();
-    const edgeFade = 0.42 + 0.58 * pubicDensityAt(t);
+    const edgeFade = 0.25 + 0.75 * pubicDensityAt(t);
     const len = baseLen * edgeFade * (0.65 + 0.52 * next());
     // Tangent frame on the pelvic skin so tightly curled strands hug the mons without poking through it.
     const nx = n[0];
@@ -1829,7 +1859,7 @@ export function* growPubic(
     }
     const o4 = 4 * i;
     outOwn[o4] = own;
-    outOwn[o4 + 1] = 0.48 + 0.52 * own;
+    outOwn[o4 + 1] = 0.72 + 0.28 * own;
     outOwn[o4 + 2] = next();
   }
   return out;

@@ -298,9 +298,11 @@ beside the 3D view, with inferred traits marked as estimates.
 
 Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
 buttons. A still view sharpens progressively over a few seconds. Figures stand
-bare by default, with a **Relaxed / Cold / Semi / Aroused** state switch and a
-**Bare / Clothed** toggle in the studio bar for plain training shorts, socks,
-and (where a bust applies) a sports top. Tattoos and scars are not drawn.
+bare by default, with a **Relaxed / Cold / Semi / Aroused** state switch, a
+**Still / Idle / Turn / Walk / Bend** motion switch (in bare mode) for live
+skeletal articulation and GPU soft-tissue physics, and a **Bare / Clothed**
+toggle in the studio bar for plain training shorts, socks, and (where a bust
+applies) a sports top. Tattoos and scars are not drawn.
 When a cast model is configured, anatomical profiles are extracted once from the
 card and cast sheet and saved in your encrypted library so revisits spend zero
 tokens; without a cast model, Figure uses deterministic local parsing in memory

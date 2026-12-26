@@ -302,6 +302,14 @@ export class Orbit {
     this.now.x += dx;
   }
 
+  /** Smoothly tracks a moving look-at target (e.g. Face preset following head during Bend) only while still framed. */
+  trackTarget(x: number, y: number, z: number): void {
+    if (!this.framed) return;
+    this.goal.x = x;
+    this.goal.y = y;
+    this.goal.z = z;
+  }
+
   /** Moves the camera along; true while it still travels. */
   update(seconds: number): boolean {
     const { now, goal, camera } = this;
