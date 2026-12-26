@@ -230,24 +230,26 @@ export class Studio {
 
   /**
    * Sets the studio up on a canvas; rejects where the browser gives no graphics
-   * device, before anything heavy loads. `load` gets the body model.
+   * device, before anything heavy loads. `load` gets the body model, and says
+   * when that has arrived.
    */
   static async open(
     canvas: HTMLCanvasElement,
-    load: (signal: AbortSignal) => Promise<Sitting>,
+    load: (signal: AbortSignal, arrived: () => void) => Promise<Sitting>,
     lost: () => void,
     signal: AbortSignal,
     cache?: BuildCache,
   ): Promise<Studio> {
     if (!("gpu" in navigator)) throw new NoGraphics();
-    // All at once: the page works on the model while the rest is on its way, and
-    // the scans may take until the first body is calculated (`invite`).
+    // The page can work on the model while the rest is on its way, so that comes first and has the
+    // line to itself; the scans may take until the first body is calculated (`invite`).
     const given = new AbortController();
     const until = AbortSignal.any([signal, given.signal]);
-    const scans = loadScans(until);
+    const arrived = Promise.withResolvers<void>();
+    const loading = load(until, arrived.resolve);
+    loading.catch(arrived.reject);
+    const scans = arrived.promise.then(() => loadScans(until));
     scans.catch(() => undefined);
-    const loading = load(until);
-    loading.catch(() => undefined);
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     signal.throwIfAborted();
     if (!adapter) {

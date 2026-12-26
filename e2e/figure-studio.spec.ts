@@ -422,6 +422,17 @@ test("no large shader is left for a frame to compile", async ({ page, request })
   expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
   // The browser unzips the model beside the page's own work, not on its thread.
   expect(sent).toEqual(["gzip"]);
+  // The calculation waits for the model alone, so the scans do not share the line with it.
+  const early = await page.evaluate(() => {
+    const loaded = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+    const model = loaded.find(({ name }) => name.endsWith(".gnm"));
+    const scans = loaded.filter(({ name }) => name.endsWith(".avif"));
+    return {
+      scans: scans.length,
+      early: scans.filter((s) => s.startTime < (model?.responseEnd ?? Infinity)).length,
+    };
+  });
+  expect(early).toEqual({ scans: 11, early: 0 });
 });
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
