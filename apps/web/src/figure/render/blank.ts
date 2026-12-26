@@ -25,8 +25,7 @@ export function blank(
   const { backend } = renderer as unknown as {
     backend: { device: GPUDevice; get(of: object): { buffer?: GPUBuffer } };
   };
-  // Where three finds a buffer, it neither makes nor fills one.
-  backend.get(made).buffer = backend.device.createBuffer({
+  const buffer = backend.device.createBuffer({
     size: bytes,
     usage:
       GPUBufferUsage.STORAGE |
@@ -34,5 +33,9 @@ export function blank(
       GPUBufferUsage.COPY_SRC |
       GPUBufferUsage.COPY_DST,
   });
+  // Where three finds a buffer, it neither makes nor fills one.
+  backend.get(made).buffer = buffer;
+  // It gives back only what it has used once, and somebody may leave before that.
+  made.addEventListener("dispose", () => buffer.destroy());
   return made;
 }

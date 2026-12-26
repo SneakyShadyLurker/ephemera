@@ -188,15 +188,16 @@ function KeepTail({
       // Back up, yet still at the very end: the view grew (the phone's keyboard closing) and took
       // the end with it. Safari says so before any resize observer runs, and the library would hear
       // a reader leaving, so the new end is taken as our own. A reply being written may have moved
-      // that end on in the same moment: then the view went up by no more than it grew, and goes
-      // after it. Past the end it is bouncing: hands off.
+      // that end on in the same moment: then the view went up by no more than it grew, give or take
+      // the rounding of both its heights, and goes after it. Past the end it is bouncing: hands off.
       if (
         !escaped.current &&
         state.isAtBottom &&
         !scrollbar &&
         top < previous &&
         top !== state.ignoreScrollToTop &&
-        (Math.abs(remaining) <= slack() || (remaining > 0 && previous - top <= taller))
+        (Math.abs(remaining) <= slack() ||
+          (remaining > 0 && taller > 0 && previous - top <= taller + 2 * slack()))
       ) {
         restoreScrollTop(remaining > slack() ? scroller.scrollHeight : top);
         return;

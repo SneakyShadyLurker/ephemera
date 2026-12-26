@@ -242,11 +242,7 @@ const watchShaders = (page: Page) =>
 const numbering = (page: Page) =>
   page.evaluate(() => Reflect.get(window, "numberingShaders") as number);
 
-test("a chip that cannot number triangles draws the same people", async ({
-  context,
-  page,
-  request,
-}) => {
+test("a chip with none of the extras draws the same people", async ({ context, page, request }) => {
   test.setTimeout(90_000);
   const id = await lamplighter(request);
   await watchFrames(page);
@@ -259,8 +255,10 @@ test("a chip that cannot number triangles draws the same people", async ({
   await watchShaders(other);
   await other.addInitScript(() => {
     const { has } = GPUSupportedFeatures.prototype;
+    // Numbering triangles, and filtering and blending the finest pictures: phones often lack them.
+    const extras = ["primitive-index", "float32-filterable", "float32-blendable"];
     GPUSupportedFeatures.prototype.has = function (name) {
-      return name !== "primitive-index" && has.call(this, name);
+      return !extras.includes(name) && has.call(this, name);
     };
   });
   // Skin, clothes and every strand: only the finest edges may fall otherwise.
@@ -304,6 +302,13 @@ test("a figure that is edited gives back what the one before held", async ({ pag
   expect(once).toBeGreaterThan(0);
   await grow(170);
   await grow(171);
+  // Someone who is changed again before they are calculated leaves nothing either.
+  for (const height of [172, 173]) {
+    await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+    await editor.getByRole("button", { name: "Apply" }).click();
+    await expect(facts).toContainText(`${height} cm`);
+  }
+  await grow(174);
   expect((await held()) / once).toBeLessThan(1.05);
 });
 
@@ -357,6 +362,7 @@ test("the skin's shaders are made while the body is calculated", async ({ page, 
 test("no large shader is left for a frame to compile", async ({ page, request }) => {
   test.setTimeout(60_000);
   const id = await lamplighter(request);
+  await watchFrames(page);
   const sent: (string | undefined)[] = [];
   page.on("response", (response) => {
     if (response.url().includes(".gnm")) sent.push(response.headers()["content-encoding"]);
@@ -412,9 +418,7 @@ test("no large shader is left for a frame to compile", async ({ page, request })
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
   await page.getByRole("button", { name: "Clothed", exact: true }).click();
-  await expect
-    .poll(() => page.evaluate(() => document.querySelector("[data-figure] canvas") !== null))
-    .toBe(true);
+  await atRest(page);
   expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
   // The browser unzips the model beside the page's own work, not on its thread.
   expect(sent).toEqual(["gzip"]);

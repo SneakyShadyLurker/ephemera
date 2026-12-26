@@ -237,6 +237,10 @@ export class Darkroom {
     inputs.depth.value = depthTexture;
     if (this.count !== null) inputs.numbers.value = this.count.texture;
     inputs.half.value = this.across.texture;
+    // The kinds of picture a step reads are part of what is compiled for it (`prepare`).
+    const [before, after = before] = this.sums as [THREE.RenderTarget, THREE.RenderTarget?];
+    inputs.before.value = before.texture;
+    inputs.sum.value = after.texture;
     // three clears a target's depth when it first draws to it, whatever the numbers' pass has left there.
     this.renderer.setRenderTarget(target);
     this.renderer.clear();
@@ -269,7 +273,7 @@ export class Darkroom {
       compiled.push(renderer.compileAsync(what, by));
     };
     into(across, steps.across, steps.across.camera);
-    into(this.sums[0]!, steps.sum, steps.sum.camera);
+    into(this.sums.at(-1)!, steps.sum, steps.sum.camera);
     into(null, steps.show, steps.show.camera);
     if (counted !== null) into(count, counted, camera);
     renderer.setMRT(this.outputs as never);

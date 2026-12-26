@@ -64,102 +64,129 @@ test("with a hardware keyboard Return still sends", async ({ page }) => {
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
 });
 
-test("the story is followed through typing, the keyboard closing and the reply's final render", async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    // Safari tells a view moved by the page growing before any resize observer hears of the size;
-    // `late` holds the observers back for the moment the keyboard closes.
-    const Observer = window.ResizeObserver;
-    window.ResizeObserver = class extends Observer {
-      constructor(callback: ResizeObserverCallback) {
-        super((entries, observer) => {
-          if (!document.documentElement.hasAttribute("data-test-late")) callback(entries, observer);
-          else setTimeout(() => callback(entries, observer), 60);
+/** On a zoomed page a view's place has fractions, and its height is read without them. */
+for (const scale of [1, 1.35]) {
+  test.describe(`on a page at zoom ${scale}`, () => {
+    test.use({ deviceScaleFactor: scale });
+    test("the story is followed through typing, the keyboard closing and the reply's final render", async ({
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        // Safari tells a view moved by the page growing before any resize observer hears of the size;
+        // `late` holds the observers back for the moment the keyboard closes.
+        const Observer = window.ResizeObserver;
+        window.ResizeObserver = class extends Observer {
+          constructor(callback: ResizeObserverCallback) {
+            super((entries, observer) => {
+              if (!document.documentElement.hasAttribute("data-test-late"))
+                callback(entries, observer);
+              else setTimeout(() => callback(entries, observer), 60);
+            });
+          }
+        };
+        // It lays the story out between a finished reply's blocks leaving and their render arriving.
+        const remove = Node.prototype.removeChild;
+        Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T {
+          const removed = remove.call(this, child) as T;
+          if (this instanceof Element)
+            void this.closest('[role="log"]')?.firstElementChild?.scrollTop;
+          return removed;
+        };
+        // And it measures a field that grows with its text at one line first, on every keystroke.
+        document.addEventListener("input", ({ target }) => {
+          if (!(target instanceof HTMLTextAreaElement)) return;
+          target.style.setProperty("height", "44px", "important");
+          void document.querySelector('[role="log"] > div')?.scrollTop;
+          target.style.removeProperty("height");
         });
+      });
+      await openChat(page, "mock-long");
+      await page.evaluate((zoom) => {
+        document.documentElement.style.zoom = String(zoom);
+      }, scale);
+      const first = `follow-${crypto.randomUUID().slice(0, 8)}`;
+      await send(page, `${canary("in")} [e2e-gate:${first}]`);
+      await expect
+        .poll(() => story(page).evaluate((node) => node.scrollHeight))
+        .toBeGreaterThan(1_500);
+      await releaseGate(first);
+      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+      await expect.poll(() => gap(page)).toBeLessThan(4);
+
+      await message(page).tap();
+      await raiseKeyboard(page);
+      await expect.poll(() => gap(page)).toBeLessThan(4);
+      for (const key of ["a", "Enter", "b", "Enter", "c", "d"]) {
+        await message(page).press(key);
+        await expect.poll(() => gap(page)).toBeLessThan(4);
       }
-    };
-    // It lays the story out between a finished reply's blocks leaving and their render arriving.
-    const remove = Node.prototype.removeChild;
-    Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T {
-      const removed = remove.call(this, child) as T;
-      if (this instanceof Element) void this.closest('[role="log"]')?.firstElementChild?.scrollTop;
-      return removed;
-    };
-    // And it measures a field that grows with its text at one line first, on every keystroke.
-    document.addEventListener("input", ({ target }) => {
-      if (!(target instanceof HTMLTextAreaElement)) return;
-      target.style.setProperty("height", "44px", "important");
-      void document.querySelector('[role="log"] > div')?.scrollTop;
-      target.style.removeProperty("height");
+      await expect(latest(page)).toHaveCount(0);
+      // A finger that has just pushed the story down to its end, and the next key at once.
+      await story(page).evaluate((node) => {
+        const touch = (type: string, y: number) => {
+          const finger = new Touch({ identifier: 1, target: node, clientX: 200, clientY: y });
+          const touches = type === "touchend" ? [] : [finger];
+          node.dispatchEvent(
+            new TouchEvent(type, { bubbles: true, touches, changedTouches: [finger] }),
+          );
+        };
+        touch("touchstart", 200);
+        touch("touchmove", 150);
+        touch("touchend", 150);
+      });
+      await message(page).press("e");
+      await expect.poll(() => gap(page)).toBeLessThan(4);
+      await expect(latest(page)).toHaveCount(0);
+
+      const second = `follow-${crypto.randomUUID().slice(0, 8)}`;
+      await message(page).pressSequentially(`${canary("in")} [e2e-gate:${second}]`);
+      try {
+        await page.getByRole("button", { name: "Send" }).tap();
+        await expect(lastReply(page).locator("p").nth(5)).toBeAttached();
+        // The keyboard goes while the reply is being written.
+        const late = (on: boolean) =>
+          page.evaluate(
+            (held) => document.documentElement.toggleAttribute("data-test-late", held),
+            on,
+          );
+        // The reply rests at its gate, with the view at its very end.
+        await expect
+          .poll(() =>
+            story(page).evaluate(async (node) => {
+              const before = node.scrollHeight;
+              await new Promise((resolve) => setTimeout(resolve, 150));
+              return node.scrollHeight - before;
+            }),
+          )
+          .toBe(0);
+        await expect.poll(() => gap(page)).toBeLessThan(4);
+        await late(true);
+        // More of it arrives in the very moment the view grows, before the page hears of either.
+        await story(page).evaluate((node) => {
+          addEventListener(
+            "resize",
+            () => {
+              void node.scrollTop;
+              const more = document.createElement("div");
+              more.style.height = "135px";
+              node.firstElementChild?.append(more);
+            },
+            { once: true },
+          );
+        });
+        await page.setViewportSize(FULL);
+        await expect(page.locator("html[data-soft-keyboard]")).toHaveCount(0);
+        await expect.poll(() => gap(page)).toBeLessThan(4);
+        await late(false);
+      } finally {
+        await releaseGate(second);
+      }
+      await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+      await expect.poll(() => gap(page)).toBeLessThan(4);
+      await expect(latest(page)).toHaveCount(0);
     });
   });
-  await openChat(page, "mock-long");
-  const first = `follow-${crypto.randomUUID().slice(0, 8)}`;
-  await send(page, `${canary("in")} [e2e-gate:${first}]`);
-  await expect.poll(() => story(page).evaluate((node) => node.scrollHeight)).toBeGreaterThan(1_500);
-  await releaseGate(first);
-  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  await expect.poll(() => gap(page)).toBeLessThan(4);
-
-  await message(page).tap();
-  await raiseKeyboard(page);
-  await expect.poll(() => gap(page)).toBeLessThan(4);
-  for (const key of ["a", "Enter", "b", "Enter", "c", "d"]) {
-    await message(page).press(key);
-    await expect.poll(() => gap(page)).toBeLessThan(4);
-  }
-  await expect(latest(page)).toHaveCount(0);
-  // A finger that has just pushed the story down to its end, and the next key at once.
-  await story(page).evaluate((node) => {
-    const touch = (type: string, y: number) => {
-      const finger = new Touch({ identifier: 1, target: node, clientX: 200, clientY: y });
-      const touches = type === "touchend" ? [] : [finger];
-      node.dispatchEvent(
-        new TouchEvent(type, { bubbles: true, touches, changedTouches: [finger] }),
-      );
-    };
-    touch("touchstart", 200);
-    touch("touchmove", 150);
-    touch("touchend", 150);
-  });
-  await message(page).press("e");
-  await expect.poll(() => gap(page)).toBeLessThan(4);
-  await expect(latest(page)).toHaveCount(0);
-
-  const second = `follow-${crypto.randomUUID().slice(0, 8)}`;
-  await message(page).pressSequentially(`${canary("in")} [e2e-gate:${second}]`);
-  try {
-    await page.getByRole("button", { name: "Send" }).tap();
-    await expect(lastReply(page).locator("p").nth(5)).toBeAttached();
-    // The keyboard goes while the reply is being written.
-    const late = (on: boolean) =>
-      page.evaluate((held) => document.documentElement.toggleAttribute("data-test-late", held), on);
-    await late(true);
-    // More of it arrives in the very moment the view grows, before the page hears of either.
-    await story(page).evaluate((node) => {
-      addEventListener(
-        "resize",
-        () => {
-          void node.scrollTop;
-          const more = document.createElement("div");
-          more.style.height = "135px";
-          node.firstElementChild?.append(more);
-        },
-        { once: true },
-      );
-    });
-    await page.setViewportSize(FULL);
-    await expect(page.locator("html[data-soft-keyboard]")).toHaveCount(0);
-    await expect.poll(() => gap(page)).toBeLessThan(4);
-    await late(false);
-  } finally {
-    await releaseGate(second);
-  }
-  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  await expect.poll(() => gap(page)).toBeLessThan(4);
-  await expect(latest(page)).toHaveCount(0);
-});
+}
 
 test("a tapped line of a long field clears the keyboard, and the window never stays scrolled", async ({
   page,
