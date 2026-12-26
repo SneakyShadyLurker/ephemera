@@ -136,6 +136,19 @@ test("the story is followed through typing, the keyboard closing and the reply's
     const late = (on: boolean) =>
       page.evaluate((held) => document.documentElement.toggleAttribute("data-test-late", held), on);
     await late(true);
+    // More of it arrives in the very moment the view grows, before the page hears of either.
+    await story(page).evaluate((node) => {
+      addEventListener(
+        "resize",
+        () => {
+          void node.scrollTop;
+          const more = document.createElement("div");
+          more.style.height = "135px";
+          node.firstElementChild?.append(more);
+        },
+        { once: true },
+      );
+    });
     await page.setViewportSize(FULL);
     await expect(page.locator("html[data-soft-keyboard]")).toHaveCount(0);
     await expect.poll(() => gap(page)).toBeLessThan(4);
@@ -205,11 +218,19 @@ test("a phone on its side keeps the choices in the message's row, and its last l
 }) => {
   await openChat(page, "mock-fast");
   await page.setViewportSize({ width: 874, height: 338 });
-  const field = await message(page).boundingBox();
-  const choices = await page.locator(".chat-choices").boundingBox();
-  if (!field || !choices) throw new Error("the composer has no box");
-  expect(choices.x + choices.width).toBeLessThanOrEqual(field.x + 1);
-  expect(Math.abs(choices.y + choices.height / 2 - (field.y + field.height / 2))).toBeLessThan(4);
+  // Both at once: the choices grow as their names arrive, and push the field along.
+  await expect
+    .poll(() =>
+      message(page).evaluate((node) => {
+        const field = node.getBoundingClientRect();
+        const choices = document.querySelector(".chat-choices")?.getBoundingClientRect();
+        if (choices === undefined) return "no choices";
+        const middle = (box: DOMRect) => box.top + box.height / 2;
+        if (choices.right > field.left + 1) return "the choices reach into the field";
+        return Math.abs(middle(choices) - middle(field)) < 4 ? "one row" : "two rows";
+      }),
+    )
+    .toBe("one row");
 
   await page.setViewportSize({ width: 874, height: 46 });
   await expect(page.locator("header")).toBeHidden();
