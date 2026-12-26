@@ -123,6 +123,8 @@ export function smooth(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 export const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
+/** `Math.hypot` guards against overflow, which costs it half its speed: this is for inner loops. */
+export const long = (x: number, y: number, z: number): number => Math.sqrt(x * x + y * y + z * z);
 
 /** Vertex normals, each quad counting by its area. */
 export function areaNormals(P: Float32Array, quads: Uint32Array, count: number): Float32Array {
@@ -148,7 +150,7 @@ export function areaNormals(P: Float32Array, quads: Uint32Array, count: number):
     }
   }
   for (let i = 0; i < 3 * count; i += 3) {
-    const l = Math.hypot(out[i]!, out[i + 1]!, out[i + 2]!) || 1;
+    const l = long(out[i]!, out[i + 1]!, out[i + 2]!) || 1;
     out[i]! /= l;
     out[i + 1]! /= l;
     out[i + 2]! /= l;
@@ -170,7 +172,7 @@ export function areas(P: Float32Array, quads: Uint32Array, count: number): Float
     const vx = P[d]! - P[b]!;
     const vy = P[d + 1]! - P[b + 1]!;
     const vz = P[d + 2]! - P[b + 2]!;
-    const share = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 8;
+    const share = long(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 8;
     for (let i = 0; i < 4; i++) out[quads[q + i]!]! += share;
   }
   return out;
@@ -193,17 +195,33 @@ export function volume(P: Float32Array, quads: Uint32Array): number {
   return Math.abs(v / 6);
 }
 
-/** Adds directions, each times its weight, to a shape. */
+/** Adds directions, each times its weight, to a shape: four at a time, which spares most of the reading and writing of `out`. */
 export function addDirections(
   out: Float32Array,
   { values, step }: Directions,
   weights: ArrayLike<number>,
 ): void {
   const length = out.length;
-  for (let i = 0; i < weights.length; i++) {
-    const w = weights[i]! * step;
-    if (Math.abs(weights[i]!) < 1e-5) continue;
-    const o = i * length;
+  const used: number[] = [];
+  for (let i = 0; i < weights.length; i++) if (Math.abs(weights[i]!) >= 1e-5) used.push(i);
+  let i = 0;
+  for (; i + 3 < used.length; i += 4) {
+    const [a, b, c, d] = [used[i]!, used[i + 1]!, used[i + 2]!, used[i + 3]!];
+    const [wa, wb, wc, wd] = [a, b, c, d].map((k) => weights[k]! * step) as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    const [oa, ob, oc, od] = [a * length, b * length, c * length, d * length];
+    for (let j = 0; j < length; j++) {
+      out[j]! +=
+        wa * values[oa + j]! + wb * values[ob + j]! + wc * values[oc + j]! + wd * values[od + j]!;
+    }
+  }
+  for (; i < used.length; i++) {
+    const w = weights[used[i]!]! * step;
+    const o = used[i]! * length;
     for (let j = 0; j < length; j++) out[j]! += w * values[o + j]!;
   }
 }

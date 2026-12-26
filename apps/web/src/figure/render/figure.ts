@@ -25,9 +25,11 @@ import {
 } from "./nipples.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { type BoundsBox, rayBoxInterval } from "./orbit.ts";
+import type { Sieve } from "./sieve.ts";
 import { attachedSkinMaterial, type Look, type Scans, skinMaterial } from "./skin.ts";
-import { hairMeshes, hairMeshesFromPlan } from "./strands.ts";
+import { type Counting, type HairMeshes, hairMeshes, hairMeshesFromPlan } from "./strands.ts";
 import { Surface, type Weave } from "./surface.ts";
+import { marks, type Seen, skinMeshes } from "./visible.ts";
 
 const { storage, uniform, vertexIndex } = tsl;
 
@@ -145,6 +147,11 @@ export function* buildFigure(engine: Engine, spec: FigureSpec): Work<Build> {
 /** Someone standing in the studio. */
 export class Figure {
   readonly group = new THREE.Group();
+  /** Skin and hair drawn for their numbers, in a scene of their own; empty when they are shaded as drawn. */
+  readonly counted = new THREE.Group();
+  /** What is shaded by its number, and what gives it that. */
+  private readonly pairs: Seen[] = [];
+  private readonly strands: HairMeshes[] = [];
   readonly shape: Shape;
   readonly spec: FigureSpec;
   private readonly look: Look;
@@ -170,11 +177,13 @@ export class Figure {
       scans: Scans;
       lashes: Lashes;
       pixel: Uniform<number>;
+      /** The picture of numbers skin and hair are shaded from; null to shade them as they are drawn. */
+      counting: Counting | null;
       clothed: boolean;
       state: FigureState;
     },
   ) {
-    const { renderer, model, weave, scans, lashes, pixel, clothed, state } = shared;
+    const { renderer, model, weave, scans, lashes, pixel, counting, clothed, state } = shared;
     this.shape = shape;
     this.spec = spec;
     this.clothed = clothed;
@@ -248,16 +257,23 @@ export class Figure {
     this.look = look;
     const surface = new Surface(renderer, weave, model, shape, look, clothed);
     this.surface = surface;
-    const skin = new THREE.Mesh(weave.fine, skinMaterial(weave, surface, look, scans));
-    skin.receiveShadow = true;
-    skin.frustumCulled = false;
+    const add = (seen: Seen) => {
+      this.group.add(seen.shown);
+      if (seen.counted.length === 0) return;
+      this.pairs.push(seen);
+      this.counted.add(...seen.counted);
+    };
+    add(
+      skinMeshes(weave, surface, counting?.numbers ?? null, (site) =>
+        skinMaterial(look, scans, site),
+      ),
+    );
     const dark = new THREE.MeshBasicNodeMaterial();
     (dark as unknown as Record<string, N>).positionNode = storage(surface.coarse, "vec4")
       .toReadOnly()
       .element(vertexIndex).xyz;
     const casters: THREE.Mesh[] = [new THREE.Mesh(weave.caster, dark)];
     this.group.add(
-      skin,
       eyeMesh(
         model,
         shape.skin,
@@ -270,12 +286,15 @@ export class Figure {
       browMesh(lashes, shape.skin, root),
     );
 
-    const addBare = (pair: { shown: THREE.Mesh; caster: THREE.Mesh }) => {
-      pair.shown.visible = !clothed;
-      pair.caster.visible = !clothed;
-      this.group.add(pair.shown);
-      casters.push(pair.caster);
-      this.bareOnly.push(pair.shown, pair.caster);
+    const addBare = (meshes: { shown: THREE.Mesh; caster: THREE.Mesh }) => {
+      this.group.add(meshes.shown);
+      casters.push(meshes.caster);
+      this.bareOnly.push(meshes.shown, meshes.caster);
+    };
+    const addHair = (strands: HairMeshes) => {
+      add(strands);
+      casters.push(strands.caster);
+      this.strands.push(strands);
     };
 
     // Bilateral high-poly 3D sculpted nipples (hidden in Clothed mode only when wearing a sports top).
@@ -307,33 +326,58 @@ export class Figure {
 
     // Marschner strand-based pubic hair (visible in Bare mode).
     if (pubic !== null) {
-      addBare(hairMeshes(pubic, { root: pubicTint, tip: pubicTint }, pixel));
+      const strands = hairMeshes(pubic, { root: pubicTint, tip: pubicTint }, pixel, counting);
+      addHair(strands);
+      this.bareOnly.push(strands.shown, strands.caster, ...strands.counted);
     }
+    for (const mesh of this.bareOnly) mesh.visible = !clothed;
 
     const dye = { root, tip: uniform(vector(spec.hair.tip)) };
     if (hair !== null) {
       if (isLooseHairPlan(hair)) {
-        const { shown, caster, dispose } = hairMeshesFromPlan(renderer, hair, dye, pixel);
-        this.group.add(shown);
-        casters.push(caster);
+        const { dispose, ...strands } = hairMeshesFromPlan(renderer, hair, dye, pixel, counting);
+        addHair(strands);
         this.cleanups.push(dispose);
-      } else {
-        const { shown, caster } = hairMeshes(hair, dye, pixel);
-        this.group.add(shown);
-        casters.push(caster);
-      }
+      } else addHair(hairMeshes(hair, dye, pixel, counting));
     }
-    if (beard !== null) {
-      const { shown, caster } = hairMeshes(beard, { root, tip: root }, pixel);
-      this.group.add(shown);
-      casters.push(caster);
-    }
+    if (beard !== null) addHair(hairMeshes(beard, { root, tip: root }, pixel, counting));
     for (const caster of casters) {
       caster.castShadow = true;
       caster.frustumCulled = false;
       caster.layers.set(CASTERS);
       this.group.add(caster);
     }
+    if (counting === null) return;
+    const counted = new Set(this.pairs.map(({ shown }) => shown));
+    for (const mesh of this.group.children as THREE.Mesh[]) {
+      if (!counted.has(mesh) && !casters.includes(mesh)) marks(mesh.material as THREE.Material);
+    }
+  }
+
+  /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */
+  stand(x: number, mark: number): number {
+    for (const group of [this.group, this.counted]) {
+      group.position.x = x;
+      group.updateMatrixWorld(true);
+    }
+    this.pairs.forEach(({ shown, counted }, i) => {
+      for (const mesh of [shown, ...counted]) {
+        (mesh.material as THREE.Material).stencilRef = mark + i;
+      }
+    });
+    return mark + this.pairs.length;
+  }
+
+  /** What sifts the strands that are to be seen now. */
+  get sieves(): Sieve[] {
+    return this.strands.flatMap(({ shown, sieve }) =>
+      sieve !== null && shown.visible ? [sieve] : [],
+    );
+  }
+
+  set visible(visible: boolean) {
+    this.group.visible = visible;
+    this.counted.visible = visible;
   }
 
   /** Switches immediately between bare anatomy and plain training clothes. */
@@ -405,13 +449,16 @@ export class Figure {
 
   dispose(shared: Weave): void {
     for (const cleanup of this.cleanups) cleanup();
+    for (const { sieve } of this.strands) sieve?.dispose();
     this.cleanups.length = 0;
-    this.group.traverse((object) => {
-      if (!(object instanceof THREE.Mesh)) return;
-      if (object.geometry !== shared.fine && object.geometry !== shared.caster)
-        object.geometry.dispose();
-      (object.material as THREE.Material).dispose();
-    });
-    this.group.removeFromParent();
+    for (const group of [this.group, this.counted]) {
+      group.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return;
+        if (object.geometry !== shared.fine && object.geometry !== shared.caster)
+          object.geometry.dispose();
+        (object.material as THREE.Material).dispose();
+      });
+      group.removeFromParent();
+    }
   }
 }

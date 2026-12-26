@@ -8,6 +8,7 @@ const {
   diffuseContribution,
   exp,
   float,
+  If,
   max,
   normalView,
   positionViewDirection,
@@ -36,7 +37,10 @@ interface Lit {
   reflectedLight: { directDiffuse: N; directSpecular: N };
 }
 interface Builder {
-  context: { radiance: N; reflectedLight: { directDiffuse: N; indirectDiffuse: N } };
+  context: {
+    radiance: N;
+    reflectedLight: { directDiffuse: N; directSpecular: N; indirectDiffuse: N };
+  };
 }
 /** The base class with the hooks its own types leave out. */
 const Physical = THREE.PhysicalLightingModel as unknown as new (
@@ -79,21 +83,31 @@ export class StudioLighting extends Physical {
 
   override direct(data: Lit, builder: Builder): void {
     const sky = skyOf(data);
-    if (sky === undefined) {
+    if (sky === undefined && this.tint === null) {
       super.direct(data, builder);
       return;
     }
-    const facing = normalView.dot(data.lightDirection);
-    const light = facing.clamp().mul(data.lightColor);
-    data.reflectedLight.directDiffuse.addAssign(
-      light.mul(BRDF_Lambert({ diffuseColor: diffuseContribution })),
-    );
-    const arrived = data.lightColor.y.div(skyFull[sky - 1]!).clamp();
-    open.addAssign(arrived.mul(smoothstep(-0.1, 0.25, facing)).mul(0.5));
+    const facing = normalView.dot(data.lightDirection).toVar();
+    // Looking a light up in its shadows is dear, and skin that faces away has nothing of it.
+    if (sky === undefined) {
+      If(facing.greaterThan(0), () => super.direct(data, builder));
+      return;
+    }
+    If(facing.greaterThan(-0.1), () => {
+      const light = facing.clamp().mul(data.lightColor);
+      data.reflectedLight.directDiffuse.addAssign(
+        light.mul(BRDF_Lambert({ diffuseColor: diffuseContribution })),
+      );
+      const arrived = data.lightColor.y.div(skyFull[sky - 1]!).clamp();
+      open.addAssign(arrived.mul(smoothstep(-0.1, 0.25, facing)).mul(0.5));
+    });
   }
 
   override start(builder: Builder): void {
     open.assign(0.1);
+    // Named before the first light: a sum that began inside one light's branch would begin anew in the next.
+    const { directDiffuse, directSpecular } = builder.context.reflectedLight;
+    for (const sum of [directDiffuse, directSpecular]) sum.assign(vec3(0));
     super.start(builder);
   }
 
@@ -216,53 +230,78 @@ export function skyTexture(w = 256, h = 128): THREE.DataTexture {
   return map;
 }
 
-/** Picks sky directions in proportion to brightness, evenly spread over time. */
+/** Running sums of `values`, and what they come to. */
+function sums(values: readonly number[]): Float64Array {
+  let total = 0;
+  return Float64Array.from(values, (value) => (total += value));
+}
+
+/** Where `share` of the way through some running sums lies: which entry, and how far into it. */
+function through(sum: Float64Array, share: number): readonly [index: number, within: number] {
+  const want = share * sum[sum.length - 1]!;
+  let a = 0;
+  let b = sum.length - 1;
+  while (a < b) {
+    const middle = (a + b) >> 1;
+    if (sum[middle]! <= want) a = middle + 1;
+    else b = middle;
+  }
+  const from = a === 0 ? 0 : sum[a - 1]!;
+  return [a, Math.min(1, Math.max(0, (want - from) / (sum[a]! - from)))];
+}
+
+const ROWS = 48;
+const COLUMNS = 96;
+
+/**
+ * Picks sky directions in proportion to brightness: first how high, then which
+ * way around, so that points spread evenly over a square come out spread as
+ * evenly over the sky.
+ */
 export class SkySampler {
   /** Irradiance on an open, level floor. */
   readonly floor: number;
-  private readonly rows = 48;
-  private readonly columns = 96;
-  private readonly sums: Float64Array;
-  private readonly directions: Vec[] = [];
+  private readonly colours: readonly Vec[];
+  private readonly heights: Float64Array;
+  private readonly around: readonly Float64Array[];
 
   constructor() {
-    const cells = this.rows * this.columns;
-    this.sums = new Float64Array(cells);
-    let total = 0;
-    let floor = 0;
-    for (let c = 0; c < cells; c++) {
-      const phi = (((c % this.columns) + 0.5) / this.columns) * 2 * Math.PI;
-      const y = 1 - (2 * (Math.floor(c / this.columns) + 0.5)) / this.rows;
+    const colour = (row: number, column: number): Vec => {
+      const phi = ((column + 0.5) / COLUMNS) * 2 * Math.PI;
+      const y = 1 - (2 * (row + 0.5)) / ROWS;
       const flat = Math.sqrt(1 - y * y);
-      const d: Vec = [Math.cos(phi) * flat, y, Math.sin(phi) * flat];
-      const s = sky(...d);
-      this.directions.push(d);
-      total += (s[0] + s[1] + s[2]) / 3;
-      this.sums[c] = total;
-      floor += (Math.max(0, y) * s[1] * 4 * Math.PI) / cells;
-    }
-    this.floor = floor;
+      return sky(Math.cos(phi) * flat, y, Math.sin(phi) * flat);
+    };
+    this.colours = Array.from({ length: ROWS * COLUMNS }, (_, c) =>
+      colour(Math.floor(c / COLUMNS), c % COLUMNS),
+    );
+    const rows = Array.from({ length: ROWS }, (_, row) =>
+      this.colours.slice(row * COLUMNS, (row + 1) * COLUMNS),
+    );
+    this.around = rows.map((row) => sums(row.map(brightness)));
+    this.heights = sums(this.around.map((row) => row[COLUMNS - 1]!));
+    this.floor = rows.reduce((floor, row, j) => {
+      const y = Math.max(0, 1 - (2 * (j + 0.5)) / ROWS);
+      return floor + row.reduce((sum, c) => sum + c[1], 0) * y * CELL;
+    }, 0);
   }
 
-  sample(u: number, jitter: readonly [number, number]) {
-    const cells = this.sums.length;
-    const total = this.sums[cells - 1]!;
-    let a = 0;
-    let b = cells - 1;
-    while (a < b) {
-      const middle = (a + b) >> 1;
-      if (this.sums[middle]! < u * total) a = middle + 1;
-      else b = middle;
-    }
-    const phi = (((a % this.columns) + jitter[0]) / this.columns) * 2 * Math.PI;
-    const y = 1 - (2 * (Math.floor(a / this.columns) + jitter[1])) / this.rows;
+  sample([u, v]: readonly [number, number]): { direction: THREE.Vector3; colour: Vec } {
+    const [row, down] = through(this.heights, u);
+    const [column, on] = through(this.around[row]!, v);
+    const phi = ((column + on) / COLUMNS) * 2 * Math.PI;
+    const y = 1 - (2 * (row + down)) / ROWS;
     const flat = Math.sqrt(Math.max(0, 1 - y * y));
-    const s = sky(...this.directions[a]!);
+    const c = this.colours[row * COLUMNS + column]!;
     // Radiance over probability density.
-    const k = ((4 * Math.PI) / cells) * (total / ((s[0] + s[1] + s[2]) / 3));
+    const k = (CELL * this.heights[ROWS - 1]!) / brightness(c);
     return {
       direction: new THREE.Vector3(Math.cos(phi) * flat, y, Math.sin(phi) * flat),
-      colour: [s[0] * k, s[1] * k, s[2] * k] as Vec,
+      colour: [c[0] * k, c[1] * k, c[2] * k],
     };
   }
 }
+
+const brightness = ([r, g, b]: Vec): number => (r + g + b) / 3;
+/** The part of the sphere one cell of the sampler covers, in steradians. */
+const CELL = (4 * Math.PI) / (ROWS * COLUMNS);

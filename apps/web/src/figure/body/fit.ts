@@ -389,7 +389,18 @@ export class Fitter {
       let sum = 0;
       if (reading.dense) {
         const { dense } = reading;
-        for (let j = 0; j < dense.length; j++) sum += dense[j]! * basis.values[o + j]!;
+        const { values } = basis;
+        // Four sums side by side, so that no addition waits for the one before it.
+        let [b, c, e] = [0, 0, 0];
+        const whole = dense.length & ~3;
+        for (let j = 0; j < whole; j += 4) {
+          sum += dense[j]! * values[o + j]!;
+          b += dense[j + 1]! * values[o + j + 1]!;
+          c += dense[j + 2]! * values[o + j + 2]!;
+          e += dense[j + 3]! * values[o + j + 3]!;
+        }
+        for (let j = whole; j < dense.length; j++) sum += dense[j]! * values[o + j]!;
+        sum += b + c + e;
       } else {
         for (let j = 0; j < reading.slope.length; j++) {
           sum += reading.slope[j]! * basis.values[o + reading.at[Math.floor(j / 3)]! + (j % 3)]!;

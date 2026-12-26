@@ -70,6 +70,18 @@ export class Tissue {
   private readonly cgZ: Float64Array;
   private readonly settleStart: Float64Array;
   private touching: number[] = [];
+  /**
+   * The energy's second derivative as a sparse matrix of 3 by 3 blocks between
+   * the nodes that move: `heads[r]` to `heads[r + 1]` are the blocks of node
+   * `movers[r]`, its own first, and `beside` the nodes they join it to.
+   */
+  private readonly movers: Uint32Array;
+  private readonly heads: Uint32Array;
+  private readonly beside: Uint32Array;
+  private readonly blocks: Float64Array;
+  /** Where each cell's sixteen pairs of corners, and each fibre's four of ends, add to that; none where one is held. */
+  private readonly cellAt: Int32Array;
+  private readonly fibreAt: Int32Array;
 
   private readonly nodes: number;
   private readonly tris: Uint32Array;
@@ -136,6 +148,52 @@ export class Tissue {
     this.cgQ = reals(L);
     this.cgZ = reals(L);
     this.settleStart = reals(L);
+
+    // Which nodes that move meet in a cell; the fibres run along the cells' edges.
+    const { free } = this;
+    const row = new Int32Array(this.n).fill(-1);
+    const movers: number[] = [];
+    const met: number[][] = [];
+    for (let i = 0; i < this.n; i++) {
+      if (free[i] === 0) continue;
+      row[i] = movers.length;
+      movers.push(i);
+      met.push([i]);
+    }
+    for (let i = 0; i < this.cells.length; i++) {
+      const near = met[row[this.cells[i]!]!];
+      if (near === undefined) continue;
+      for (let k = 0; k < 4; k++) {
+        const other = this.cells[(i & ~3) + k]!;
+        if (free[other] !== 0 && !near.includes(other)) near.push(other);
+      }
+    }
+    this.movers = Uint32Array.from(movers);
+    this.heads = new Uint32Array(movers.length + 1);
+    met.forEach((near, r) => {
+      this.heads[r + 1] = this.heads[r]! + near.length;
+    });
+    this.beside = Uint32Array.from(met.flat());
+    this.blocks = reals(9 * this.beside.length);
+    const place = (a: number, b: number): number => {
+      const r = row[a]!;
+      return r < 0 || row[b]! < 0 ? -1 : 9 * (this.heads[r]! + met[r]!.indexOf(b));
+    };
+    this.cellAt = new Int32Array(16 * m);
+    for (let e = 0; e < m; e++) {
+      for (let k = 0; k < 16; k++) {
+        this.cellAt[16 * e + k] = place(
+          this.cells[4 * e + (k >> 2)]!,
+          this.cells[4 * e + (k & 3)]!,
+        );
+      }
+    }
+    const skin = LAYERS * nodes;
+    this.fibreAt = new Int32Array(2 * this.fibres.length);
+    for (let e = 0; e < this.rest.length; e++) {
+      const [a, b] = [skin + this.fibres[2 * e]!, skin + this.fibres[2 * e + 1]!];
+      this.fibreAt.set([place(a, a), place(b, b), place(a, b), place(b, a)], 4 * e);
+    }
   }
 
   /** The stress-free shape. Skin fibres keep rest lengths of their own. */
@@ -459,102 +517,91 @@ export class Tissue {
     return W;
   }
 
-  /** The energy's second derivative at `x` along `p`. */
-  private multiply(x: Float64Array, p: Float64Array, out: Float64Array): void {
-    out.fill(0);
-    const { cells: T, inverse: B, size, mu, lambda, F: f, C: k, J } = this;
+  /** Works out the energy's second derivative at `x`, from what `energy` left there. */
+  private assemble(x: Float64Array): void {
+    const { blocks: K, cellAt, fibreAt, inverse: B, size, mu, lambda, F: f, C: k, J } = this;
+    K.fill(0);
+    // Of each corner: its slope on the shape at rest, and what it does to the cell's volume.
+    const g = new Float64Array(12);
+    const c = new Float64Array(12);
     for (let e = 0; e < this.count; e++) {
       const V = size[e]!;
       if (V === 0) continue;
-      const a = 3 * T[4 * e]!;
-      const b = 3 * T[4 * e + 1]!;
-      const c = 3 * T[4 * e + 2]!;
-      const h = 3 * T[4 * e + 3]!;
       const i = 9 * e;
-      const b0 = B[i]!,
-        b1 = B[i + 1]!,
-        b2 = B[i + 2]!;
-      const b3 = B[i + 3]!,
-        b4 = B[i + 4]!,
-        b5 = B[i + 5]!;
-      const b6 = B[i + 6]!,
-        b7 = B[i + 7]!,
-        b8 = B[i + 8]!;
-      const ax = p[a]!,
-        ay = p[a + 1]!,
-        az = p[a + 2]!;
-      const ux = p[b]! - ax,
-        vx = p[c]! - ax,
-        wx = p[h]! - ax;
-      const uy = p[b + 1]! - ay,
-        vy = p[c + 1]! - ay,
-        wy = p[h + 1]! - ay;
-      const uz = p[b + 2]! - az,
-        vz = p[c + 2]! - az,
-        wz = p[h + 2]! - az;
-      const d0 = ux * b0 + vx * b3 + wx * b6,
-        d1 = ux * b1 + vx * b4 + wx * b7,
-        d2 = ux * b2 + vx * b5 + wx * b8;
-      const d3 = uy * b0 + vy * b3 + wy * b6,
-        d4 = uy * b1 + vy * b4 + wy * b7,
-        d5 = uy * b2 + vy * b5 + wy * b8;
-      const d6 = uz * b0 + vz * b3 + wz * b6,
-        d7 = uz * b1 + vz * b4 + wz * b7,
-        d8 = uz * b2 + vz * b5 + wz * b8;
-      const f0 = f[i]!,
-        f1 = f[i + 1]!,
-        f2 = f[i + 2]!;
-      const f3 = f[i + 3]!,
-        f4 = f[i + 4]!,
-        f5 = f[i + 5]!;
-      const f6 = f[i + 6]!,
-        f7 = f[i + 7]!,
-        f8 = f[i + 8]!;
-      const k0 = k[i]!,
-        k1 = k[i + 1]!,
-        k2 = k[i + 2]!;
-      const k3 = k[i + 3]!,
-        k4 = k[i + 4]!,
-        k5 = k[i + 5]!;
-      const k6 = k[i + 6]!,
-        k7 = k[i + 7]!,
-        k8 = k[i + 8]!;
+      for (let r = 0; r < 3; r++) {
+        g[3 + r] = B[i + r]!;
+        g[6 + r] = B[i + 3 + r]!;
+        g[9 + r] = B[i + 6 + r]!;
+        g[r] = -(g[3 + r]! + g[6 + r]! + g[9 + r]!);
+      }
+      for (let q = 0; q < 12; q += 3) {
+        const x0 = g[q]!;
+        const x1 = g[q + 1]!;
+        const x2 = g[q + 2]!;
+        c[q] = k[i]! * x0 + k[i + 1]! * x1 + k[i + 2]! * x2;
+        c[q + 1] = k[i + 3]! * x0 + k[i + 4]! * x1 + k[i + 5]! * x2;
+        c[q + 2] = k[i + 6]! * x0 + k[i + 7]! * x1 + k[i + 8]! * x2;
+      }
       const M = mu[e]! * V;
-      const z =
-        lambda[e]! *
-        V *
-        (k0 * d0 + k1 * d1 + k2 * d2 + k3 * d3 + k4 * d4 + k5 * d5 + k6 * d6 + k7 * d7 + k8 * d8);
+      const L = lambda[e]! * V;
       const s = V * (lambda[e]! * (J[e]! - 1) - mu[e]!);
-      const p0 = M * d0 + z * k0 + s * (d4 * f8 - d5 * f7 + f4 * d8 - f5 * d7);
-      const p1 = M * d1 + z * k1 + s * (d5 * f6 - d3 * f8 + f5 * d6 - f3 * d8);
-      const p2 = M * d2 + z * k2 + s * (d3 * f7 - d4 * f6 + f3 * d7 - f4 * d6);
-      const p3 = M * d3 + z * k3 + s * (d7 * f2 - d8 * f1 + f7 * d2 - f8 * d1);
-      const p4 = M * d4 + z * k4 + s * (d8 * f0 - d6 * f2 + f8 * d0 - f6 * d2);
-      const p5 = M * d5 + z * k5 + s * (d6 * f1 - d7 * f0 + f6 * d1 - f7 * d0);
-      const p6 = M * d6 + z * k6 + s * (d1 * f5 - d2 * f4 + f1 * d5 - f2 * d4);
-      const p7 = M * d7 + z * k7 + s * (d2 * f3 - d0 * f5 + f2 * d3 - f0 * d5);
-      const p8 = M * d8 + z * k8 + s * (d0 * f4 - d1 * f3 + f0 * d4 - f1 * d3);
-      let u = p0 * b0 + p1 * b1 + p2 * b2;
-      let v = p0 * b3 + p1 * b4 + p2 * b5;
-      let w = p0 * b6 + p1 * b7 + p2 * b8;
-      out[b]! += u;
-      out[c]! += v;
-      out[h]! += w;
-      out[a]! -= u + v + w;
-      u = p3 * b0 + p4 * b1 + p5 * b2;
-      v = p3 * b3 + p4 * b4 + p5 * b5;
-      w = p3 * b6 + p4 * b7 + p5 * b8;
-      out[b + 1]! += u;
-      out[c + 1]! += v;
-      out[h + 1]! += w;
-      out[a + 1]! -= u + v + w;
-      u = p6 * b0 + p7 * b1 + p8 * b2;
-      v = p6 * b3 + p7 * b4 + p8 * b5;
-      w = p6 * b6 + p7 * b7 + p8 * b8;
-      out[b + 2]! += u;
-      out[c + 2]! += v;
-      out[h + 2]! += w;
-      out[a + 2]! -= u + v + w;
+      for (let a = 0; a < 4; a++) {
+        for (let b = a; b < 4; b++) {
+          const o = cellAt[16 * e + 4 * a + b]!;
+          if (o < 0) continue;
+          const p = 3 * a;
+          const q = 3 * b;
+          const a0 = g[p]!;
+          const a1 = g[p + 1]!;
+          const a2 = g[p + 2]!;
+          const b0 = g[q]!;
+          const b1 = g[q + 1]!;
+          const b2 = g[q + 2]!;
+          const stretch = M * (a0 * b0 + a1 * b1 + a2 * b2);
+          const c0 = L * c[p]!;
+          const c1 = L * c[p + 1]!;
+          const c2 = L * c[p + 2]!;
+          const d0 = c[q]!;
+          const d1 = c[q + 1]!;
+          const d2 = c[q + 2]!;
+          // Two corners turn each other's share of the volume about this axis.
+          const n0 = a1 * b2 - a2 * b1;
+          const n1 = a2 * b0 - a0 * b2;
+          const n2 = a0 * b1 - a1 * b0;
+          const w0 = s * (f[i]! * n0 + f[i + 1]! * n1 + f[i + 2]! * n2);
+          const w1 = s * (f[i + 3]! * n0 + f[i + 4]! * n1 + f[i + 5]! * n2);
+          const w2 = s * (f[i + 6]! * n0 + f[i + 7]! * n1 + f[i + 8]! * n2);
+          const xx = stretch + c0 * d0;
+          const xy = c0 * d1 + w2;
+          const xz = c0 * d2 - w1;
+          const yx = c1 * d0 - w2;
+          const yy = stretch + c1 * d1;
+          const yz = c1 * d2 + w0;
+          const zx = c2 * d0 + w1;
+          const zy = c2 * d1 - w0;
+          const zz = stretch + c2 * d2;
+          K[o]! += xx;
+          K[o + 1]! += xy;
+          K[o + 2]! += xz;
+          K[o + 3]! += yx;
+          K[o + 4]! += yy;
+          K[o + 5]! += yz;
+          K[o + 6]! += zx;
+          K[o + 7]! += zy;
+          K[o + 8]! += zz;
+          if (a === b) continue;
+          const t = cellAt[16 * e + 4 * b + a]!;
+          K[t]! += xx;
+          K[t + 1]! += yx;
+          K[t + 2]! += zx;
+          K[t + 3]! += xy;
+          K[t + 4]! += yy;
+          K[t + 5]! += zy;
+          K[t + 6]! += xz;
+          K[t + 7]! += yz;
+          K[t + 8]! += zz;
+        }
+      }
     }
     const { fibres, rest } = this;
     const skin = 3 * LAYERS * this.nodes;
@@ -569,32 +616,68 @@ export class Tissue {
       const s = l - rest[e]!;
       if (s <= 0) continue;
       const q = (FIBRE * s) / l;
-      const du = p[b]! - p[a]!;
-      const dv = p[b + 1]! - p[a + 1]!;
-      const dw = p[b + 2]! - p[a + 2]!;
-      const h = ((u * du + v * dv + w * dw) * (FIBRE - q)) / l2;
-      const r0 = h * u + q * du;
-      const r1 = h * v + q * dv;
-      const r2 = h * w + q * dw;
-      out[a]! -= r0;
-      out[a + 1]! -= r1;
-      out[a + 2]! -= r2;
-      out[b]! += r0;
-      out[b + 1]! += r1;
-      out[b + 2]! += r2;
+      const h = (FIBRE - q) / l2;
+      for (let j = 0; j < 4; j++) {
+        const o = fibreAt[4 * e + j]!;
+        if (o < 0) continue;
+        const sign = j < 2 ? 1 : -1;
+        const hu = sign * h * u;
+        const hv = sign * h * v;
+        const hw = sign * h * w;
+        K[o]! += hu * u + sign * q;
+        K[o + 1]! += hu * v;
+        K[o + 2]! += hu * w;
+        K[o + 3]! += hv * u;
+        K[o + 4]! += hv * v + sign * q;
+        K[o + 5]! += hv * w;
+        K[o + 6]! += hw * u;
+        K[o + 7]! += hw * v;
+        K[o + 8]! += hw * w + sign * q;
+      }
     }
-    for (const i of this.touching) this.block(this.contact, 6 * i, p, skin + 3 * i, out);
-    for (let i = 0; i < this.n; i++) if (this.free[i] === 0) out.fill(0, 3 * i, 3 * i + 3);
+    for (const i of this.touching) {
+      const at = this.movers.indexOf(LAYERS * this.nodes + i);
+      if (at < 0) continue;
+      // A node's own block comes first in its row.
+      const o = 9 * this.heads[at]!;
+      const S = this.contact;
+      const [xx, xy, xz, yy, yz, zz] = [0, 1, 2, 3, 4, 5].map((j) => S[6 * i + j]!) as [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+      [xx, xy, xz, xy, yy, yz, xz, yz, zz].forEach((v, j) => {
+        K[o + j]! += v;
+      });
+    }
   }
 
-  /** Adds a symmetric 3 by 3 block times three entries of `p` to `out`. */
-  private block(K: Float64Array, o: number, p: Float64Array, a: number, out: Float64Array): void {
-    const u = p[a]!;
-    const v = p[a + 1]!;
-    const w = p[a + 2]!;
-    out[a]! += K[o]! * u + K[o + 1]! * v + K[o + 2]! * w;
-    out[a + 1]! += K[o + 1]! * u + K[o + 3]! * v + K[o + 4]! * w;
-    out[a + 2]! += K[o + 2]! * u + K[o + 4]! * v + K[o + 5]! * w;
+  /** The assembled second derivative along `p`, which holds nothing for the nodes that are held. */
+  private multiply(p: Float64Array, out: Float64Array): void {
+    const { movers, heads, beside, blocks: K } = this;
+    let o = 0;
+    let j = 0;
+    for (let r = 0; r < movers.length; r++) {
+      let u = 0;
+      let v = 0;
+      let w = 0;
+      for (const last = heads[r + 1]!; j < last; j++, o += 9) {
+        const b = 3 * beside[j]!;
+        const x = p[b]!;
+        const y = p[b + 1]!;
+        const z = p[b + 2]!;
+        u += K[o]! * x + K[o + 1]! * y + K[o + 2]! * z;
+        v += K[o + 3]! * x + K[o + 4]! * y + K[o + 5]! * z;
+        w += K[o + 6]! * x + K[o + 7]! * y + K[o + 8]! * z;
+      }
+      const a = 3 * movers[r]!;
+      out[a] = u;
+      out[a + 1] = v;
+      out[a + 2] = w;
+    }
   }
 
   /** The inverse of each node's own block, which steers the inner solver (reuses preallocated buffer). */
@@ -647,12 +730,14 @@ export class Tissue {
     step.fill(0);
     for (let i = 0; i < L; i++) r[i] = -this.gradient[i]!;
     const P = this.preconditioner();
+    this.assemble(this.x);
+    yield;
     this.applyPrecond(P, r, p);
     let rz = dot(r, p);
     const enough = Math.min(0.1, Math.sqrt(residual)) ** 2 * dot(r, r);
     for (let k = 0; k < 300; k++) {
-      yield;
-      this.multiply(this.x, p, q);
+      if (k % 4 === 0) yield;
+      this.multiply(p, q);
       const curvature = dot(p, q);
       if (curvature <= 0) return k === 0 ? p : step;
       const a = rz / curvature;

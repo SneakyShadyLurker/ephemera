@@ -41,22 +41,40 @@ export function earlier(
   quads: readonly Uint32Array[],
   count: number,
 ): { from: Uint32Array; to: Uint32Array } {
-  const near: Set<number>[] = Array.from({ length: count }, () => new Set());
-  for (const list of quads) {
-    for (let i = 0; i < list.length; i++) {
-      const a = list[i] ?? 0;
-      const b = list[(i & ~3) + ((i + 1) & 3)] ?? 0;
-      near[Math.max(a, b)]?.add(Math.min(a, b));
-    }
-  }
+  // Room for every edge twice, as most are met from both of their quads.
   const from = new Uint32Array(count + 1);
-  const to: number[] = [];
-  near.forEach((set, v) => {
-    if (set.size === 0 && v > 0) set.add(v - 1);
-    to.push(...[...set].sort((a, b) => a - b));
-    from[v + 1] = to.length;
+  const meet = (heard: (low: number, high: number) => void) => {
+    for (const list of quads) {
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i]!;
+        const b = list[(i & ~3) + ((i + 1) & 3)]!;
+        if (a < b) heard(a, b);
+        else heard(b, a);
+      }
+    }
+  };
+  meet((_, high) => {
+    from[high + 1]!++;
   });
-  return { from, to: Uint32Array.from(to) };
+  for (let v = 0; v < count; v++) from[v + 1]! += from[v]!;
+  const all = new Uint32Array(from[count]!);
+  const at = from.slice(0, count);
+  meet((low, high) => {
+    all[at[high]!++] = low;
+  });
+  // Each vertex's list in order and without its doubles.
+  const to = new Uint32Array(all.length + count);
+  let size = 0;
+  let first = 0;
+  for (let v = 0; v < count; v++) {
+    const own = all.subarray(first, from[v + 1]!).sort();
+    first = from[v + 1]!;
+    from[v] = size;
+    for (let i = 0; i < own.length; i++) if (i === 0 || own[i] !== own[i - 1]) to[size++] = own[i]!;
+    if (own.length === 0 && v > 0) to[size++] = v - 1;
+  }
+  from[count] = size;
+  return { from, to: to.slice(0, size) };
 }
 
 /** What a vertex's coordinate is expected to be: the mean of the neighbours before it. */
@@ -109,17 +127,31 @@ export function* unsqueeze(
   count: number,
   before: ReturnType<typeof earlier>,
 ): Generator<void, Int16Array<ArrayBuffer>> {
+  const { from, to } = before;
   const total = bytes.length / 2;
   const out = new Int16Array(total);
-  const plane = new Int16Array(count);
+  const plane = new Int32Array(count);
   let at = 0;
   for (let d = 0; d < total / (3 * count); d++) {
     for (let axis = 0; axis < 3; axis++) {
-      for (let v = 0; v < count; v++, at++) {
-        const folded = (bytes[at] ?? 0) | ((bytes[total + at] ?? 0) << 8);
-        const value = ((folded >>> 1) ^ -(folded & 1)) + expected(plane, before, 0, v);
+      let first = 0;
+      for (let v = 0, o = 3 * d * count + axis; v < count; v++, o += 3, at++) {
+        const folded = bytes[at]! | (bytes[total + at]! << 8);
+        // `expected`, spelled out for the one or two neighbours most vertices have.
+        const last = from[v + 1]!;
+        const near = last - first;
+        let mean = 0;
+        if (near === 2) mean = (plane[to[first]!]! + plane[to[first + 1]!]! + 1) >> 1;
+        else if (near === 1) mean = plane[to[first]!]!;
+        else if (near > 2) {
+          let sum = 0;
+          for (let j = first; j < last; j++) sum += plane[to[j]!]!;
+          mean = Math.floor(sum / near + 0.5);
+        }
+        first = last;
+        const value = ((folded >>> 1) ^ -(folded & 1)) + mean;
         plane[v] = value;
-        out[3 * (d * count + v) + axis] = value;
+        out[o] = value;
       }
     }
     yield;

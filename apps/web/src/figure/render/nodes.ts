@@ -5,22 +5,32 @@ import * as TSL from "three/tsl";
  * and the graph is checked when it compiles, so one shape stands for all.
  */
 
-type Member = "x" | "y" | "z" | "w" | "a" | "xy" | "xz" | "yz" | "zy" | "xyz" | "rgb";
+type Member = "x" | "y" | "z" | "w" | "a" | "r" | "xy" | "xz" | "yz" | "zy" | "xyz" | "rgb";
 type Method =
   | "abs"
   | "add"
   | "addAssign"
   | "assign"
+  | "bitAnd"
+  | "bitOr"
+  | "ceil"
   | "clamp"
   | "compute"
+  | "computeKernel"
   | "div"
+  | "divAssign"
   | "dot"
   | "element"
   | "equal"
+  | "floor"
   | "greaterThan"
+  | "grad"
   | "greaterThanEqual"
   | "length"
   | "lessThan"
+  | "lessThanEqual"
+  | "level"
+  | "load"
   | "and"
   | "max"
   | "min"
@@ -35,13 +45,18 @@ type Method =
   | "pow"
   | "sample"
   | "select"
+  | "setInterpolation"
+  | "shiftLeft"
+  | "shiftRight"
   | "sign"
   | "sqrt"
   | "sub"
   | "subAssign"
+  | "toAtomic"
   | "toFloat"
   | "toInt"
   | "toReadOnly"
+  | "toStack"
   | "toUint"
   | "toVar"
   | "transformDirection"
@@ -54,21 +69,28 @@ export type Uniform<T> = N & { value: T };
 
 type Function =
   | "BRDF_Lambert"
+  | "Break"
   | "Loop"
   | "abs"
   | "agxToneMapping"
   | "asin"
   | "atan"
+  | "atomicAdd"
+  | "atomicSub"
   | "attribute"
+  | "bool"
   | "clamp"
   | "cos"
   | "cross"
+  | "dFdx"
+  | "dFdy"
   | "dot"
   | "exp"
   | "float"
   | "floor"
   | "fract"
   | "int"
+  | "ivec2"
   | "max"
   | "min"
   | "mix"
@@ -76,7 +98,9 @@ type Function =
   | "mx_fractal_noise_float"
   | "mx_noise_float"
   | "mx_worley_noise_vec2"
+  | "nodeObject"
   | "normalize"
+  | "overrideNodes"
   | "perspectiveDepthToViewZ"
   | "property"
   | "sin"
@@ -88,28 +112,36 @@ type Function =
   | "transformNormalToView"
   | "uint"
   | "uv"
+  | "uvec2"
   | "varying"
   | "vec2"
   | "vec3"
   | "vec4";
 type Value =
   | "cameraPosition"
+  | "cameraProjectionMatrix"
+  | "cameraWorldMatrix"
   | "diffuseContribution"
+  | "globalId"
   | "instanceIndex"
+  | "modelViewMatrix"
   | "modelWorldMatrix"
   | "modelWorldMatrixInverse"
   | "normalView"
   | "output"
   | "positionLocal"
+  | "positionView"
   | "positionViewDirection"
   | "positionWorld"
+  | "screenCoordinate"
+  | "screenSize"
   | "screenUV"
   | "vertexIndex";
 type Library = { readonly [K in Function]: (...args: readonly unknown[]) => N } & {
   readonly [K in Value]: N;
 } & {
   readonly Fn: (body: (...args: never[]) => N | undefined) => (...args: readonly unknown[]) => N;
-  readonly If: (condition: N, body: () => void) => void;
-  readonly uniform: <T>(value: T) => Uniform<T>;
+  readonly If: (condition: N, body: () => void) => { Else(body: () => void): void };
+  readonly uniform: <T>(value: T, type?: "int") => Uniform<T>;
 };
 export const tsl = TSL as unknown as Library;

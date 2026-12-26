@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { createCharacterViaApi, patchSettings } from "./support/entities.ts";
@@ -110,6 +110,67 @@ async function pelvicSpanPx(page: Page): Promise<number> {
     return maxX >= minX ? maxX - minX : 0;
   }, picture.toString("base64"));
 }
+
+/** A card with one woman, whose cast was read. */
+async function lamplighter(request: APIRequestContext): Promise<string> {
+  await patchSettings(request, { castModel: "mock-cast" });
+  const id = await createCharacterViaApi(request, uniqueName("Lamplighter"), {
+    description: "Someone who keeps a harbour light.",
+    tags: ["Multiple Subjects"],
+  });
+  const read = await request.post(`/api/cast/sheets/${id}`, {
+    headers: unsafe(),
+    data: { model: "mock-cast" },
+  });
+  expect(read.status()).toBe(200);
+  await read.body();
+  return id;
+}
+
+test("a finished picture leaves the page at rest", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const id = await lamplighter(request);
+  await page.addInitScript(() => {
+    const ask = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (heard) => {
+      Reflect.set(window, "asked", (Reflect.get(window, "asked") ?? 0) + 1);
+      return ask(heard);
+    };
+  });
+  await openFigure(page, id);
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await expect.poll(() => covered(page)).toBeGreaterThan(0.05);
+  // It draws itself frame by frame, and once it is done nothing asks for another.
+  expect(await page.evaluate(() => Number(Reflect.get(window, "asked")))).toBeGreaterThan(20);
+  const asked = () =>
+    page.evaluate(async () => {
+      const before = Number(Reflect.get(window, "asked"));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return Number(Reflect.get(window, "asked")) - before;
+    });
+  await expect.poll(asked).toBe(0);
+});
+
+test("a chip that cannot number triangles draws the same people", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const id = await lamplighter(request);
+  await page.addInitScript(() => {
+    const { has } = GPUSupportedFeatures.prototype;
+    GPUSupportedFeatures.prototype.has = function (name) {
+      return name !== "primitive-index" && has.call(this, name);
+    };
+  });
+  await openFigure(page, id);
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await expect
+    .poll(async () => {
+      const [woman, man] = await halves(page);
+      return (
+        woman !== undefined && man !== undefined && Math.min(woman.covered, man.covered) > 0.05
+      );
+    })
+    .toBe(true);
+});
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
   test.setTimeout(60_000);

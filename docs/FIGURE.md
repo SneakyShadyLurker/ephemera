@@ -160,8 +160,37 @@ and subtle vellus or textile sheen. Switching **State** updates nipple, pelvic,
 and surface relief buffers in place in a few milliseconds; switching to
 **Clothed** re-runs the surface compute pass and swaps to knit training clothes
 and 2×2 ribbed cotton crew socks with elastic bands, flatlock seams, and
-contact shadows. While nothing moves, the renderer averages 160 frames with
-jittered area lights and sky, then stops until you move the view.
+contact shadows. While nothing moves, the renderer averages 64 frames, each lit
+from other points of the area lights and the sky, then stops until you move the
+view.
+
+### How a frame is drawn
+
+A figure has more triangles and strand pieces than the picture has pixels, so
+most of the work is in not shading what nobody sees:
+
+- **Numbers first.** Skin and hair are drawn once for the number of their
+  triangle or strand piece alone (`render/visible.ts`, WebGPU's
+  `primitive-index`). A pass over the picture then works out position, normal
+  and texture gradients from that number and shades every pixel once. Stencil
+  marks tell skin, hair and people apart. A device without the feature, or with
+  too few bindings, shades the same materials as it draws them; the studio
+  tries the feature once instead of trusting the device's word.
+- **Hidden strands stay out.** Only a few in a hundred strand pieces are ever in
+  front. `render/sieve.ts` draws the pieces the last frame showed, holds every
+  piece against the farthest depth around it in a compute pass, and draws what
+  has come to light through an indirect draw. A piece is left out only if all
+  the pixels it could touch show something nearer.
+- **Only what shows is worked out.** The skin material (`render/skin.ts`) reads a
+  scan or a noise only where its mask lets any of it through, and lights that
+  face away are never looked up in their shadows. Noises that change over
+  centimetres are computed at the mesh's points (`render/mottle.ts`).
+- **Even samples.** The 64 frames follow scrambled Sobol points
+  (`render/samples.ts`), one independent pair for each lamp, the sky and the
+  shift under the pixels, so any power of two of them covers all evenly.
+- **Nothing twice.** Shadow maps are drawn again only when a light or a figure
+  changes, so turning the view reuses them, and a finished picture asks the
+  browser for no further frames.
 
 The backdrop reads the page's current theme colours (`render/tone.ts`) so it
 follows every palette. Multiple characters stand side by side at true relative
@@ -182,10 +211,11 @@ The figure route itself is small. three.js, the simulation engine, the 5.9 MB
 `assets/cloth.avif`, `assets/socks.avif`) load lazily
 through `loader.ts` only when you open a figure. `app/preload.ts` never
 prefetches them. The decoded model, static Catmull-Clark `WeaveTopology`,
-decoded scan `HTMLImageElement`s, and a small LRU of built figures (cleared on
+the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
-you leave the page.
+you leave the page. Model, scans and device load side by side, and the scans
+unpack while the first body is calculated.
 
 Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
 WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
@@ -193,9 +223,9 @@ WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
 cage (which needs mesh simplification) is precomputed while packing the data.
 
 On browsers without WebGPU, the page still lists the parsed facts and explains
-what is missing. If the browser reclaims the GPU device, Try again opens a new
-one. `e2e/figure-studio.spec.ts` draws a group in full Chromium under the
-production CSP and needs a machine with a GPU.
+what is missing, before the model and the textures load. If the browser reclaims
+the GPU device, Try again opens a new one. `e2e/figure-studio.spec.ts` draws a
+group in full Chromium under the production CSP and needs a machine with a GPU.
 
 ## Limits
 

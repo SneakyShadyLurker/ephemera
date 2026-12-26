@@ -4,7 +4,7 @@ import { readModel } from "./body/model.ts";
 import { paced } from "./body/work.ts";
 import type { Build } from "./render/figure.ts";
 import { clearSharedHairBacking } from "./render/strands.ts";
-import { Studio } from "./render/studio.ts";
+import { type Sitting, Studio } from "./render/studio.ts";
 import { buildWeaveTopology, type WeaveTopology } from "./render/surface.ts";
 import { Engine } from "./sim/engine.ts";
 
@@ -49,9 +49,7 @@ function recallBuild(key: string): Build | undefined {
   return hit;
 }
 
-async function loadShared(
-  signal: AbortSignal,
-): Promise<{ engine: Engine; topology: WeaveTopology }> {
+async function loadShared(signal: AbortSignal): Promise<Sitting> {
   if (keptEngine === null) {
     const response = await apiFetch(bodyUrl, { signal });
     if (!response.ok || response.body === null) throw new Error("The body model did not load");
@@ -66,14 +64,12 @@ async function loadShared(
 }
 
 /** Sets a studio up on a canvas; `lost` when the browser takes the graphics device back. */
-export const openStudio = async (
+export const openStudio = (
   canvas: HTMLCanvasElement,
   lost: () => void,
   signal: AbortSignal,
-): Promise<Studio> => {
-  const { engine, topology } = await loadShared(signal);
-  return Studio.open(canvas, engine, lost, signal, {
-    topology,
-    cache: { get: recallBuild, set: rememberBuild },
+): Promise<Studio> =>
+  Studio.open(canvas, () => loadShared(signal), lost, signal, {
+    get: recallBuild,
+    set: rememberBuild,
   });
-};

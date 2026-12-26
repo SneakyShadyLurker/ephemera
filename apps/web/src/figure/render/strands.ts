@@ -3,6 +3,16 @@ import { COLLIDER_CELL } from "../body/collider.ts";
 import { type LooseHairPlan, NO_HAIR_LOCK, type Strands } from "../body/groom.ts";
 import { HairLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
+import { type Depths, LATE, Sieve } from "./sieve.ts";
+import {
+  Counted,
+  countedMaterial,
+  litAt,
+  numberAt,
+  type Seen,
+  shadingMesh,
+  sightline,
+} from "./visible.ts";
 
 const {
   attribute,
@@ -19,6 +29,7 @@ const {
   max,
   min,
   mix,
+  modelViewMatrix,
   modelWorldMatrixInverse,
   normalize,
   sin,
@@ -27,6 +38,7 @@ const {
   transformNormalToView,
   uint,
   varying,
+  vec2,
   vec3,
   vec4,
 } = tsl;
@@ -292,6 +304,52 @@ function expandLooseHairGpu(
   return { at: atAttr, own: ownAttr, dispose };
 }
 
+export interface HairMeshes extends Seen {
+  /** A sparser set of strands, which casts the shadows of all. */
+  caster: THREE.Mesh;
+  /** Leaves out what does not show, where `counted` is drawn. */
+  sieve: Sieve | null;
+}
+
+/** The picture of numbers strands are shaded from, and how deep it reaches. */
+export interface Counting {
+  numbers: N;
+  depths: Depths;
+}
+
+/** What the light on a pixel of hair depends on. */
+interface HairSite {
+  /** The way the strand runs, in the body's space. */
+  tangent: N;
+  /** Its four numbers (`Strands.own`). */
+  own: N;
+  /** How far along the strand, from 0 to 1. */
+  along: N;
+  /** Its width as a share of what was drawn. */
+  thinned: N;
+}
+
+function hairMaterial({ tangent, own, along, thinned }: HairSite, dye: Dye): THREE.NodeMaterial {
+  const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
+  const tone = own.x.sub(0.5).mul(0.42).add(own.z.sub(0.5).mul(0.38)).add(1);
+  const colour = mix(dye.root, dye.tip, smoothstep(0.3, 0.92, along))
+    .mul(tone)
+    .mul(mix(0.82, 1.08, smoothstep(0, 0.6, along)))
+    .toVar();
+  const shade = own.y
+    .pow(1.6)
+    .mul(smoothstep(-0.06, 0.16, along).mul(0.55).add(0.45))
+    .mul(thinned.mul(0.25).add(0.75))
+    .toVar();
+  const set = lit as unknown as Record<string, N>;
+  set.colorNode = vec4(colour, 1);
+  set.roughnessNode = float(1);
+  set.specularIntensityNode = float(0);
+  const view = transformNormalToView(tangent).normalize().toVar();
+  lit.setupLightingModel = () => new HairLighting(view, colour, shade) as never;
+  return lit;
+}
+
 function buildHairMeshes(
   count: number,
   points: number,
@@ -299,52 +357,40 @@ function buildHairMeshes(
   ownAttr: THREE.StorageBufferAttribute,
   dye: Dye,
   pixel: Uniform<number>,
-): { shown: THREE.Mesh; caster: THREE.Mesh } {
+  counting: Counting | null,
+): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
   const own = storage(ownAttr, "vec4").toReadOnly();
   const corner = attribute("position", "vec3");
-  const segment = int(corner.y);
   const read = (strand: N, i: N) => at.element(strand.mul(points).add(i));
-  const line = (strand: N) => {
-    const here = read(strand, segment).toVar();
-    const before = read(strand, max(segment.sub(1), 0)).xyz;
-    const after = read(strand, min(segment.add(1), points - 1)).xyz;
+  const line = (strand: N, i: N) => {
+    const here = read(strand, i).toVar();
+    const before = read(strand, max(i.sub(1), 0)).xyz;
+    const after = read(strand, min(i.add(1), points - 1)).xyz;
     return { here, tangent: normalize(after.sub(before).add(vec3(0, -1e-9, 0))).toVar() };
   };
+  /** How wide a strand is, and is drawn: never thinner than most of a pixel, or it would flicker between them. */
+  const widths = (width: N, along: N, away: N) => {
+    const wide = width.mul(smoothstep(1.02, 0.55, along).mul(0.8).add(0.2));
+    return { wide, drawn: max(wide, away.mul(pixel).mul(0.72)) };
+  };
 
-  const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
-  const strand = own.element(instanceIndex);
-  const { here, tangent } = line(int(instanceIndex));
-  const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
-  const toEye = eye.sub(here.xyz).toVar();
-  const side = normalize(cross(tangent, toEye));
-  const taper = smoothstep(1.02, 0.55, here.w).mul(0.8).add(0.2);
-  const wide = strand.w.mul(taper);
-  // Never thinner than most of a pixel: finer strands would flicker between them.
-  const drawn = max(wide, toEye.length().mul(pixel).mul(0.72));
-  const set = lit as unknown as Record<string, N>;
-  set.positionNode = here.xyz.add(side.mul(corner.x).mul(drawn).mul(0.5));
-  const t = varying(tangent, "vTangent");
-  const own4 = varying(strand, "vStrand");
-  const along = varying(here.w, "vAlong");
-  const thinned = varying(wide.div(drawn), "vThinned");
-  const tone = own4.x.sub(0.5).mul(0.42).add(own4.z.sub(0.5).mul(0.38)).add(1);
-  const colour = mix(dye.root, dye.tip, smoothstep(0.3, 0.92, along))
-    .mul(tone)
-    .mul(mix(0.82, 1.08, smoothstep(0, 0.6, along)))
-    .toVar();
-  const shade = own4.y
-    .pow(1.6)
-    .mul(smoothstep(-0.06, 0.16, along).mul(0.55).add(0.45))
-    .mul(thinned.mul(0.25).add(0.75));
-  set.colorNode = vec4(colour, 1);
-  set.roughnessNode = float(1);
-  set.specularIntensityNode = float(0);
-  const view = transformNormalToView(t).normalize().toVar();
-  lit.setupLightingModel = () => new HairLighting(view, colour, shade) as never;
+  /** A corner of the ribbon that faces the eye, on one `side` of a strand's point. */
+  const ribbon = (strand: N, i: N, side: N) => {
+    const { here, tangent } = line(int(strand), i);
+    const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
+    const toEye = eye.sub(here.xyz).toVar();
+    const mine = own.element(strand);
+    const { wide, drawn } = widths(mine.w, here.w, toEye.length());
+    const across = normalize(cross(tangent, toEye));
+    return {
+      corner: here.xyz.add(across.mul(side).mul(drawn).mul(0.5)),
+      site: { tangent, own: mine, along: here.w, thinned: wide.div(drawn) },
+    };
+  };
 
   const dark = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
-  const cast = line(int(instanceIndex).mul(CASTING));
+  const cast = line(int(instanceIndex).mul(CASTING), int(corner.y));
   const turned = normalize(
     cross(
       cast.tangent,
@@ -377,11 +423,75 @@ function buildHairMeshes(
     mesh.frustumCulled = false;
     return mesh;
   };
-  const front = make(geometry(count), lit);
-  front.receiveShadow = true;
   const caster = make(geometry(Math.floor(count / CASTING)), dark);
   caster.castShadow = true;
-  return { shown: front, caster };
+  if (counting === null) {
+    const { corner: place, site } = ribbon(instanceIndex, int(corner.y), corner.x);
+    const lit = hairMaterial(
+      {
+        tangent: varying(site.tangent, "vTangent"),
+        own: varying(site.own, "vStrand"),
+        along: varying(site.along, "vAlong"),
+        thinned: varying(site.thinned, "vThinned"),
+      },
+      dye,
+    );
+    (lit as unknown as Record<string, N>).positionNode = place;
+    const shown = make(geometry(count), lit);
+    shown.receiveShadow = true;
+    return { shown, counted: [], caster, sieve: null };
+  }
+
+  const sieve = new Sieve({ at: atAttr, own: ownAttr, count, points }, counting.depths, pixel);
+  const { corner: place } = ribbon(
+    sieve.piece.div(points),
+    int(sieve.piece.mod(points).add(sieve.end)),
+    sieve.side,
+  );
+  const numbered = countedMaterial(
+    place,
+    varying(sieve.piece, "vPiece").setInterpolation("flat", "first"),
+  );
+  numbered.side = THREE.DoubleSide;
+  const late = new Counted(sieve.late, numbered);
+  late.layers.set(LATE);
+  const counted = [new Counted(sieve.early, numbered), late];
+
+  // Every piece between two points of a strand has a number.
+  const number = numberAt(counting.numbers);
+  const [s, i] = [int(number.div(points)).toVar(), int(number.mod(points)).toVar()];
+  const [a, b] = [line(s, i), line(s, i.add(1))];
+  const from = modelViewMatrix.mul(vec4(a.here.xyz, 1)).xyz.toVar();
+  const run = modelViewMatrix.mul(vec4(b.here.xyz, 1)).xyz.sub(from).toVar();
+  // Where the pixel's line of sight passes closest to the piece: `t` along it, `deep` along the sight.
+  const way = sightline(vec2(0, 0)).toVar();
+  const [ww, wr, rr] = [way.dot(way).toVar(), way.dot(run).toVar(), run.dot(run)];
+  const [wf, rf] = [way.dot(from).toVar(), run.dot(from)];
+  const t = wr
+    .mul(wf)
+    .sub(ww.mul(rf))
+    .div(max(ww.mul(rr).sub(wr.mul(wr)), 1e-14))
+    .clamp(0, 1)
+    .toVar();
+  const seen = way.mul(wr.mul(t).add(wf).div(ww)).toVar();
+  const along = mix(a.here.w, b.here.w, t).toVar();
+  const mine = own.element(s).toVar();
+  const width = widths(mine.w, along, seen.length());
+  const lit = hairMaterial(
+    {
+      tangent: mix(a.tangent, b.tangent, t),
+      own: mine,
+      along,
+      thinned: width.wide.div(width.drawn),
+    },
+    dye,
+  );
+  // The ribbon faces the eye as squarely as it can.
+  const eyeward = seen.negate();
+  (lit as unknown as Record<string, N>).normalNode = normalize(
+    eyeward.sub(run.mul(eyeward.dot(run).div(run.dot(run)))),
+  );
+  return { shown: shadingMesh(lit, litAt(seen)), counted, caster, sieve };
 }
 
 /** A ribbon along every strand that turns to the viewer, and a sparser set that casts the shadows. */
@@ -389,7 +499,8 @@ export function hairMeshes(
   strands: Strands,
   dye: Dye,
   pixel: Uniform<number>,
-): { shown: THREE.Mesh; caster: THREE.Mesh } {
+  counting: Counting | null,
+): HairMeshes {
   return buildHairMeshes(
     strands.count,
     strands.points,
@@ -397,6 +508,7 @@ export function hairMeshes(
     new THREE.StorageBufferAttribute(strands.own, 4),
     dye,
     pixel,
+    counting,
   );
 }
 
@@ -406,7 +518,8 @@ export function hairMeshesFromPlan(
   plan: LooseHairPlan,
   dye: Dye,
   pixel: Uniform<number>,
-): { shown: THREE.Mesh; caster: THREE.Mesh; dispose: () => void } {
+  counting: Counting | null,
+): HairMeshes & { dispose: () => void } {
   const { at, own, dispose } = expandLooseHairGpu(renderer, plan);
-  return { ...buildHairMeshes(plan.count, plan.points, at, own, dye, pixel), dispose };
+  return { ...buildHairMeshes(plan.count, plan.points, at, own, dye, pixel, counting), dispose };
 }

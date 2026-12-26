@@ -8,15 +8,31 @@ import { type Build, buildFigure, CASTERS, Figure } from "./figure.ts";
 import { SkySampler, StudioLighting, skyFull, skyShare, skyTexture } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { clearRayIntervals, Orbit, type Pose, type View } from "./orbit.ts";
-import { loadScans, type Scans } from "./skin.ts";
+import { spread } from "./samples.ts";
+import { LARGEST } from "./sieve.ts";
+import { loadScans, type Scans, uploadScans } from "./skin.ts";
 import { releaseHairBufferPool } from "./strands.ts";
 import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
+import { canCount, marks } from "./visible.ts";
 
 const { float, mix, output, positionWorld, smoothstep, uniform, vec3, vec4 } = tsl;
 
-/** Differently lit frames a still view gathers. */
-const SAMPLES = 160;
+/** What the studio asks of a graphics device beyond the basics, where there is any. */
+const FEATURES = [
+  "core-features-and-limits",
+  "float32-filterable",
+  "float32-blendable",
+  "primitive-index",
+] as const;
+/** Differently lit frames a still view gathers: a power of two, which `spread` covers evenly. */
+const SAMPLES = 64;
+/** Lit frames it takes before their mean is shown: fewer would still show each lamp's own hard shadow. */
+const ENOUGH = 8;
+/** What each pair of a frame's `spread` numbers moves: the picture under its pixels, the sky's lights, each softbox's. */
+const PIXEL = 0;
+const SKY = 1;
+const KEYS = 2;
 /** CSS pixels at the foot of the canvas that the page's own bar covers. */
 const BAR = 56;
 /** Metres between two people who stand beside each other. */
@@ -36,25 +52,12 @@ export interface Backdrop {
   edge: Rgb;
 }
 
-/** The van der Corput sequence: evenly spread numbers from 0 to 1. */
-function halton(i: number, base: number): number {
-  let share = 1;
-  let out = 0;
-  for (let n = i + 1; n > 0; n = Math.floor(n / base)) {
-    share /= base;
-    out += share * (n % base);
-  }
-  return out;
-}
-
 interface Softbox {
   light: THREE.DirectionalLight;
   at: readonly [number, number, number];
   wide: number;
   tall: number;
   colour: Rgb;
-  /** Which sequences move it over its area. */
-  bases: readonly [number, number];
 }
 
 export interface BuildCache {
@@ -62,19 +65,51 @@ export interface BuildCache {
   set(key: string, build: Build): void;
 }
 
-export interface StudioOptions {
-  topology?: WeaveTopology;
-  cache?: BuildCache;
+/** What every figure is built from. */
+export interface Sitting {
+  engine: Engine;
+  topology: WeaveTopology;
+}
+
+/** A device with what the studio needs; asked for here, since three leaves some of it out. */
+function deviceOf(adapter: GPUAdapter): Promise<GPUDevice> {
+  const { features, limits } = adapter;
+  const most = 512 * 1024 * 1024;
+  return adapter.requestDevice({
+    requiredFeatures: FEATURES.filter((name) => features.has(name)),
+    requiredLimits: {
+      maxStorageBufferBindingSize: Math.min(most, limits.maxStorageBufferBindingSize),
+      maxBufferSize: Math.min(most, limits.maxBufferSize),
+      maxColorAttachmentBytesPerSample: Math.min(64, limits.maxColorAttachmentBytesPerSample),
+      maxSampledTexturesPerShaderStage: Math.min(24, limits.maxSampledTexturesPerShaderStage),
+      maxSamplersPerShaderStage: Math.min(24, limits.maxSamplersPerShaderStage),
+    },
+  });
+}
+
+/** Ends the animation loop three starts for itself, and again with every frame drawn: it has no public switch. */
+function stopLoop(renderer: THREE.WebGPURenderer): void {
+  const { _animation: loop } = renderer as unknown as {
+    _animation: { start(): void; stop(): void };
+  };
+  loop.stop();
+  loop.start = () => undefined;
+}
+
+/** Gives back a renderer and its device, which is the studio's own to close. */
+function close(renderer: THREE.WebGPURenderer, device: GPUDevice): void {
+  void Promise.resolve(renderer.dispose()).finally(() => device.destroy());
 }
 
 /** A daylight studio with a camera that walks around whoever stands in it. */
 export class Studio {
   readonly orbit: Orbit;
+  private readonly device: GPUDevice;
   private readonly renderer: THREE.WebGPURenderer;
   private readonly canvas: HTMLCanvasElement;
   private readonly engine: Engine;
   private readonly weave: Weave;
-  private readonly scans: Scans;
+  private readonly scans: Promise<Scans>;
   private readonly lashes: Lashes;
   private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
@@ -99,6 +134,9 @@ export class Studio {
   private pose: Pose = "turned";
   /** Told of every fixed view taken. */
   posed: (pose: Pose) => void = () => undefined;
+  /** The frame the lights stand as in, and the shadows were drawn for; -1 once a figure changed. */
+  private lit = -1;
+  /** Frames this still view has: a first one lit as in motion, then the lit ones that replace it. */
   private samples = 0;
   /** Frames drawn in motion, which picks how each is shifted. */
   private turned = 0;
@@ -110,23 +148,31 @@ export class Studio {
 
   private constructor(
     canvas: HTMLCanvasElement,
+    device: GPUDevice,
+    counting: boolean,
     renderer: THREE.WebGPURenderer,
     engine: Engine,
     weave: Weave,
-    scans: Scans,
+    scans: Promise<Scans>,
     cache?: BuildCache,
   ) {
     this.canvas = canvas;
+    this.device = device;
     this.renderer = renderer;
     this.engine = engine;
     this.weave = weave;
-    this.scans = scans;
+    this.scans = scans.then((maps) => {
+      if (!this.life.signal.aborted) uploadScans(renderer, maps);
+      return maps;
+    });
+    this.scans.catch(() => undefined);
     this.cache = cache;
     this.lashes = lashes(engine.model);
-    this.darkroom = new Darkroom(renderer);
+    this.darkroom = new Darkroom(renderer, device, counting);
     const lamp = (size: number) => {
       const light = new THREE.DirectionalLight(0xffffff, 1);
       light.castShadow = true;
+      light.shadow.autoUpdate = false;
       light.shadow.mapSize.set(size, size);
       light.shadow.camera.near = 0.5;
       light.shadow.camera.far = 9;
@@ -144,7 +190,6 @@ export class Studio {
         wide: 1.7,
         tall: 1.7,
         colour: [2.9, 2.74, 2.56],
-        bases: [2, 3],
       },
       {
         light: lamp(2048),
@@ -152,7 +197,6 @@ export class Studio {
         wide: 0.9,
         tall: 2,
         colour: [1.85, 1.97, 2.14],
-        bases: [5, 2],
       },
       {
         light: lamp(1024),
@@ -160,7 +204,6 @@ export class Studio {
         wide: 2.4,
         tall: 2.2,
         colour: [0.36, 0.38, 0.41],
-        bases: [3, 5],
       },
     ];
     this.skies = [lamp(1024), lamp(1024)];
@@ -179,31 +222,39 @@ export class Studio {
     this.life.signal.addEventListener("abort", () => size.disconnect());
   }
 
-  /** Sets the studio up on a canvas; rejects where the browser gives no graphics device. */
+  /**
+   * Sets the studio up on a canvas; rejects where the browser gives no graphics
+   * device, before anything heavy loads. `load` gets the body model.
+   */
   static async open(
     canvas: HTMLCanvasElement,
-    engine: Engine,
+    load: () => Promise<Sitting>,
     lost: () => void,
     signal: AbortSignal,
-    options?: StudioOptions,
+    cache?: BuildCache,
   ): Promise<Studio> {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
     signal.throwIfAborted();
     if (!adapter) throw new NoGraphics();
-    const most = 512 * 1024 * 1024;
-    const { limits } = adapter;
-    const renderer = new THREE.WebGPURenderer({
-      canvas,
-      antialias: false,
-      powerPreference: "high-performance",
-      requiredLimits: {
-        maxStorageBufferBindingSize: Math.min(most, limits.maxStorageBufferBindingSize),
-        maxBufferSize: Math.min(most, limits.maxBufferSize),
-        maxColorAttachmentBytesPerSample: Math.min(64, limits.maxColorAttachmentBytesPerSample),
-        maxSampledTexturesPerShaderStage: Math.min(24, limits.maxSampledTexturesPerShaderStage),
-        maxSamplersPerShaderStage: Math.min(24, limits.maxSamplersPerShaderStage),
-      },
-    });
+    // All at once: the page unpacks the model while the rest is on its way, and
+    // the scans may take until the first body is calculated (`invite`).
+    const scans = loadScans(signal);
+    scans.catch(() => undefined);
+    const asked = deviceOf(adapter);
+    const [opened, counts, loaded] = await Promise.allSettled([
+      asked,
+      asked.then(canCount),
+      load(),
+    ]);
+    if (opened.status === "rejected") throw opened.reason;
+    const device = opened.value;
+    if (loaded.status === "rejected" || signal.aborted) {
+      device.destroy();
+      signal.throwIfAborted();
+      throw (loaded as PromiseRejectedResult).reason;
+    }
+    const counting = counts.status === "fulfilled" && counts.value;
+    const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, device });
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     renderer.shadowMap.enabled = true;
@@ -211,17 +262,16 @@ export class Studio {
     renderer.onDeviceLost = () => {
       if (!signal.aborted) lost();
     };
+    // Frames are counted by `tick`: three's own loop would run on beside a finished picture.
+    renderer.frameAutoUpdate = false;
     try {
       await renderer.init();
-      const [weave, scans] = await Promise.all([
-        options?.topology
-          ? Promise.resolve(Weave.fromTopology(options.topology, renderer))
-          : paced(Weave.create(engine.model, renderer), signal),
-        loadScans(signal),
-      ]);
-      return new Studio(canvas, renderer, engine, weave, scans, options?.cache);
+      stopLoop(renderer);
+      const { engine, topology } = loaded.value;
+      const weave = Weave.fromTopology(topology, renderer);
+      return new Studio(canvas, device, counting, renderer, engine, weave, scans, cache);
     } catch (error) {
-      void renderer.dispose();
+      close(renderer, device);
       throw error;
     }
   }
@@ -244,6 +294,7 @@ export class Studio {
     material.setupLightingModel = () => new StudioLighting(null, false) as never;
     const ground = new THREE.Mesh(new THREE.CircleGeometry(7, 64).rotateX(-Math.PI / 2), material);
     ground.receiveShadow = true;
+    marks(material);
     scene.add(ground);
     (scene as unknown as Record<string, N>).backgroundNode = wall;
   }
@@ -261,19 +312,24 @@ export class Studio {
       );
       this.cache?.set(words, build);
     }
+    const scans = await this.scans;
+    signal.throwIfAborted();
+    this.life.signal.throwIfAborted();
     known?.dispose(this.weave);
     const figure = new Figure(build, {
       renderer: this.renderer,
       model: this.engine.model,
       weave: this.weave,
-      scans: this.scans,
+      scans,
       lashes: this.lashes,
       pixel: this.pixel,
+      counting: this.darkroom.counting,
       clothed: this.clothed,
       state: this.state,
     });
-    figure.group.visible = false;
+    figure.visible = false;
     this.scene.add(figure.group);
+    this.darkroom.counted?.add(figure.counted);
     this.figures.set(id, figure);
     this.built.set(id, words);
     return figure.shape;
@@ -294,15 +350,15 @@ export class Studio {
     const row = this.shown.map((id) => this.figures.get(id)!);
     const halves = row.map((figure) => figure.half);
     let x = -halves.reduce((sum, half) => sum + 2 * half, ROOM * (row.length - 1)) / 2;
-    for (const [id, figure] of this.figures) figure.group.visible = this.shown.includes(id);
+    for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
+    let mark = 1;
     row.forEach((figure, i) => {
       figure.sync(this.renderer, this.clothed, this.state);
-      figure.group.position.x = x + halves[i]!;
-      figure.group.updateMatrixWorld(true);
+      mark = figure.stand(x + halves[i]!, mark);
       x += 2 * halves[i]! + ROOM;
     });
     const reach = Math.max(1.25, this.half + 0.35);
-    for (const light of [...this.boxes.map((box) => box.light), ...this.skies]) {
+    for (const light of this.lamps) {
       const { camera } = light.shadow;
       camera.left = camera.bottom = -reach;
       camera.right = camera.top = reach;
@@ -424,7 +480,11 @@ export class Studio {
 
   /** Whether the still view has gathered all its light. */
   get finished(): boolean {
-    return this.samples >= SAMPLES;
+    return this.samples > SAMPLES;
+  }
+
+  private get lamps(): THREE.DirectionalLight[] {
+    return [...this.boxes.map((box) => box.light), ...this.skies];
   }
 
   private aim(light: THREE.DirectionalLight, direction: THREE.Vector3, colour: Rgb): void {
@@ -434,28 +494,33 @@ export class Studio {
     light.target.updateMatrixWorld();
   }
 
-  /** Large softboxes: each still frame is lit from one point on each, and from two of the sky. */
+  /**
+   * Large softboxes: each still frame is lit from one point on each, and from two of the sky.
+   * Lights that stay where they were keep the shadows they cast.
+   */
   private light(i: number): void {
+    if (i === this.lit) return;
+    this.lit = i;
+    for (const light of this.lamps) light.shadow.needsUpdate = true;
     const still = i > 0;
     let floor = 0;
-    for (const { light, at, wide, tall, colour, bases } of this.boxes) {
+    for (const [k, { light, at, wide, tall, colour }] of this.boxes.entries()) {
       const d = new THREE.Vector3(...at);
       floor += (colour[1] * d.y) / d.length();
       if (still) {
         const x = new THREE.Vector3(0, 1, 0).cross(d).normalize();
         const y = d.clone().cross(x).normalize();
-        d.addScaledVector(x, (halton(i, bases[0]) - 0.5) * wide);
-        d.addScaledVector(y, (halton(i, bases[1]) - 0.5) * tall);
+        const [u, v] = spread(i - 1, KEYS + k);
+        d.addScaledVector(x, (u - 0.5) * wide);
+        d.addScaledVector(y, (v - 0.5) * tall);
       }
       this.aim(light, d, colour);
     }
     if (still) {
       skyShare.value = 0;
       this.skies.forEach((light, k) => {
-        const s = this.sampler.sample((halton(i, 2) * 0.5 + 0.5 * k + 0.13) % 1, [
-          halton(i, 3),
-          halton(i, 5),
-        ]);
+        // Both of a frame's sky lights come from one sequence, twice as long.
+        const s = this.sampler.sample(spread(2 * (i - 1) + k, SKY));
         this.aim(light, s.direction, [s.colour[0] / 2, s.colour[1] / 2, s.colour[2] / 2]);
       });
       floor += this.sampler.floor;
@@ -494,12 +559,17 @@ export class Studio {
     // Full sharpness at rest; in motion, pixels make way for smoothness if the machine needs it.
     this.slow = moving ? this.slow * 0.9 + seconds * 0.1 : 0;
     this.pace = moving ? (this.slow > 0.024 ? 0.6 : this.pace) : 1;
-    const ratio = Math.min(2, devicePixelRatio) * this.pace;
     const { clientWidth, clientHeight } = this.canvas;
+    const ratio = Math.min(
+      Math.min(2, devicePixelRatio) * this.pace,
+      Math.sqrt(LARGEST / (clientWidth * clientHeight)),
+    );
     const resized = this.darkroom.resize(clientWidth * ratio, clientHeight * ratio);
     const fresh = resized || this.stale;
+    if (this.stale) this.lit = -1;
     this.stale = false;
     if (fresh) this.samples = 0;
+    this.renderer.updateFrame();
     const { width, height } = this.darkroom;
     const i = moving ? 0 : this.samples;
     this.light(i);
@@ -508,17 +578,25 @@ export class Studio {
     const needFar = Math.max(45, Math.max(this.orbit.goal.distance, camera.position.length()) + 15);
     if (camera.far !== needFar) camera.far = needFar;
     // In motion each frame leans on the one before it, which calms the edges of fine hair.
-    const step = moving ? this.turned++ % 8 : i;
-    const jitter = (base: number) => halton(step, base) - 0.5;
+    const [u, v] = spread(moving ? this.turned++ % 8 : Math.max(0, i - 1), PIXEL);
     // Everything sits above the measured bottom controls, even when touch bars wrap on narrow phones.
     const reserved = Math.min(this.bar, Math.max(0, clientHeight - 96));
     const lift = (reserved * ratio) / 2;
-    camera.setViewOffset(width, height, jitter(2), lift + jitter(3), width, height);
+    camera.setViewOffset(width, height, u - 0.5, lift + v - 0.5, width, height);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     this.pixel.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height;
-    this.darkroom.expose(this.scene, camera, moving && !fresh ? 0.55 : 1 / (i + 1));
-    this.samples = moving ? 0 : i + 1;
+    this.darkroom.expose(
+      this.scene,
+      camera,
+      moving && !fresh ? 0.55 : 1 / Math.max(1, i),
+      i === 0 || i >= ENOUGH,
+      this.shown.flatMap((id) => {
+        const { sieves, group } = this.figures.get(id)!;
+        return sieves.map((sieve) => [sieve, group.matrixWorld] as const);
+      }),
+    );
+    this.samples = i + 1;
     if (moving || !this.finished) this.frame = requestAnimationFrame((next) => this.tick(next));
   }
 
@@ -530,8 +608,13 @@ export class Studio {
     releaseHairBufferPool(this.renderer);
     this.weave.dispose();
     this.darkroom.dispose();
-    for (const scan of Object.values(this.scans) as THREE.Texture[]) scan.dispose();
+    void this.scans.then(
+      (maps) => {
+        for (const scan of Object.values(maps) as THREE.Texture[]) scan.dispose();
+      },
+      () => undefined,
+    );
     this.scene.environment?.dispose();
-    void this.renderer.dispose();
+    close(this.renderer, this.device);
   }
 }

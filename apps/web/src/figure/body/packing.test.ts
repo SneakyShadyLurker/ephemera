@@ -6,6 +6,14 @@ describe("the body model's file", () => {
   // Two quads that share an edge, and a vertex no quad touches.
   const before = earlier([Uint32Array.from([0, 1, 2, 3, 1, 4, 5, 2])], 7);
 
+  it("knows each vertex's neighbours before it, once and in order", () => {
+    const lists = [...before.from.subarray(1)].map((end, v) => [
+      ...before.to.subarray(before.from[v], end),
+    ]);
+    // The untouched vertex takes the one before it instead.
+    expect(lists).toEqual([[], [0], [1], [0, 2], [1], [2, 4], [5]]);
+  });
+
   it("keeps every direction within half a step", () => {
     const step = 4e-6;
     const directions = Float32Array.from({ length: 2 * 7 * 3 }, (_, i) => 0.05 * Math.sin(i * 1.7));
