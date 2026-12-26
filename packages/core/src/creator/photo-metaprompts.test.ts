@@ -31,9 +31,9 @@ describe("the metaprompt for a photo the chat talks about", () => {
       for (const kind of KINDS) {
         for (const photo of PHOTO_KINDS) {
           const prompt = sceneMetaprompt(family, kind, { photo });
-          expect(prompt).toContain(`which is the ${photo} the excerpt talks about`);
+          expect(prompt).toContain(`which is the exact ${photo} the excerpt describes`);
           expect(prompt).not.toContain("as they are at the end of the excerpt");
-          expect(step(prompt, 2)).toContain(`how they hold themselves in the ${photo}`);
+          expect(step(prompt, 2)).toContain(`as they look in the ${photo}`);
           expect(step(prompt, 2)).not.toMatch(/\bnow\b|latest turns/);
           expect(step(prompt, 3)).toContain(`the excerpt gives the ${photo}`);
           expect(step(prompt, 4)).toBe(step(SCENE_METAPROMPTS[family][kind], 4));
@@ -42,15 +42,29 @@ describe("the metaprompt for a photo the chat talks about", () => {
     }
   });
 
-  it("falls back to the current moment when a photo shows only {{user}} or someone excluded from the frame", () => {
+  it("shows whoever and whatever the photo describes (including {{user}}) and falls back only when no photo is described", () => {
     for (const family of ART_FAMILIES) {
       for (const kind of KINDS) {
         for (const photo of PHOTO_KINDS) {
           const prompt = sceneMetaprompt(family, kind, { photo });
           expect(prompt).toContain(
-            `Where it would show only {{user}} or someone the frame below leaves out, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON.`,
+            `Show exactly who and what the excerpt puts in the ${photo}, including {{user}} or anyone else depicted, and omit anyone not in it.`,
           );
-          expect(prompt).toContain("This exception overrides every answer format below.");
+          expect(prompt).toContain(
+            `For {{user}}, use the excerpt and <persona> (only visible traits relevant to the ${photo})`,
+          );
+          expect(prompt).not.toMatch(/\bnever shown\b|not shown/);
+          expect(prompt).not.toContain("Where it would show only {{user}}");
+          expect(prompt).toContain(
+            `Only if the excerpt describes no actual ${photo} to depict, return solely ${PHOTO_FALLBACK} instead of any prompt or JSON`,
+          );
+          if (kind === "scenario") {
+            expect(prompt).not.toMatch(/NO_PORTRAIT|noPortrait/);
+          } else {
+            expect(prompt).toContain(family === "ideogram" ? '"noPortrait":true' : "NO_PORTRAIT");
+            if (family === "ideogram")
+              expect(prompt).toContain('"person":true marks only entries matching');
+          }
         }
       }
     }
@@ -73,37 +87,39 @@ describe("the metaprompt for a photo the chat talks about", () => {
     for (const family of ART_FAMILIES) {
       for (const kind of KINDS) {
         const prompt = sceneMetaprompt(family, kind, { photo: "selfie" });
-        expect(step(prompt, 1)).toContain("one arm reaches toward a lower corner");
+        expect(step(prompt, 1)).toContain("one arm of the taker reaches toward a lower corner");
         expect(step(prompt, 1)).toContain("In a mirror the reflection fills the frame");
+        expect(step(prompt, 1)).toContain("With multiple people, anchor each");
         expect(step(prompt, 5)).toContain("take the selfie unless another plainly fits");
         expect(prompt).toContain(selfie?.wording[family]);
         expect(prompt).not.toContain(selfie?.framing?.scene);
-        // A photo someone else may have taken keeps the scene's framing and the whole choice of looks.
+        // A photo keeps its exact described viewpoint and supports multiple people on any card kind.
         const photo = sceneMetaprompt(family, kind, { photo: "photo" });
-        expect(step(photo, 1)).toMatch(/^1\. The (subjects and )?framing: /);
+        expect(step(photo, 1)).toMatch(/^1\. Framing: /);
         expect(step(photo, 1)).not.toContain("POV");
-        expect(step(photo, 1)).toContain(
-          "When a subject takes their own picture, keep them in view",
-        );
+        expect(step(photo, 1)).toContain("When someone takes their own picture, keep them in view");
         expect(step(photo, 1)).toContain("the phone visible in a mirror");
-        expect(step(photo, 1)).not.toContain("whoever took it is out of sight");
+        expect(step(photo, 1)).toContain("a separate person taking it stays out of sight");
         expect(photo).toContain(selfie?.framing?.scene);
         expect(photo).toContain("which may be another era than the story's");
       }
     }
   });
 
-  it("words a selfie as each family reads one, and keeps the family's length, light and answer", () => {
+  it("words a selfie as each family reads one, and keeps the family's light, answer and multi-person word budget", () => {
     const moss = sceneMetaprompt("moss", "subject", { photo: "selfie" });
     expect(moss).toContain('"A candid smartphone selfie of one person in daylight from a window"');
     expect(moss).toContain("say in plain words where the reaching arm goes");
     expect(moss.match(/photograph/g)).toHaveLength(1);
+    expect(
+      sceneMetaprompt("moss", "subject", { photo: "photo" }).match(/photograph/g),
+    ).toHaveLength(1);
     const h3 = sceneMetaprompt("h3", "subject", { photo: "selfie" });
     expect(h3).toContain('"A smartphone selfie of one person"');
     expect(h3).toContain("give every left and right once");
     const ideogram = sceneMetaprompt("ideogram", "subject", { photo: "selfie" });
     expect(ideogram).toContain("Name the smartphone selfie in high_level_description");
-    expect(ideogram).toContain("never a second entry for the reflection");
+    expect(ideogram).toContain("never a second entry");
     // Only a selfie takes the selfie's words.
     for (const family of ART_FAMILIES)
       expect(sceneMetaprompt(family, "subject", { photo: "photo" })).not.toMatch(
@@ -117,7 +133,8 @@ describe("the metaprompt for a photo the chat talks about", () => {
         for (const photo of PHOTO_KINDS) {
           const prompt = sceneMetaprompt(family, kind, { photo });
           expect(answer(prompt)).toBe(answer(SCENE_METAPROMPTS[family][kind]));
-          expect(limit(prompt)).toBe(limit(SCENE_METAPROMPTS[family][kind]));
+          expect(limit(prompt)).toContain("for one person");
+          expect(limit(prompt)).toContain("for two and");
         }
       }
     }
@@ -134,6 +151,7 @@ describe("the metaprompt for a photo the chat talks about", () => {
     const layout = sceneMetaprompt("moss", "group", { layout: true, photo: "selfie" });
     expect(layout.endsWith(mossSceneFormat(false))).toBe(true);
     expect(layout).not.toContain('"viewer":true');
+    expect(layout).toContain('"noPortrait":true');
     expect(MOSS_SCENE_LAYOUTS.group.endsWith(mossSceneFormat(true))).toBe(true);
   });
 });

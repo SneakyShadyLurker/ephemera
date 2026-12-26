@@ -202,6 +202,7 @@ interface ArtWords {
   photo: string;
   vulva: string;
   vulvaShapes: string;
+  penis: string;
   ass: string;
   /** How the prompt describes skin. */
   skin: string;
@@ -292,6 +293,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     photo: "candid photo",
     vulva: "pussy",
     vulvaShapes: "full outer labia, a closed slit or visible inner labia",
+    penis: "cock",
     ass: "ass",
     skin: `Describe skin by its tone and its natural texture, with fine visible pores only in a close-up where they can be resolved. ${FRAME_DETAIL}`,
     words: {
@@ -323,6 +325,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     photo: "photograph",
     vulva: "vulva",
     vulvaShapes: "full outer labia, closed outer labia or visible inner labia",
+    penis: "penis",
     ass: "buttocks",
     skin: SKIN_BY_TONE,
     words: SHARED_WORDS,
@@ -343,6 +346,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     photo: "photograph",
     vulva: "vulva",
     vulvaShapes: "full outer labia, closed outer labia or visible inner labia",
+    penis: "penis",
     ass: "buttocks",
     skin: `Describe skin only by its tone, natural and true to life, leaving out pores. ${FRAME_DETAIL}`,
     words: {
@@ -363,9 +367,9 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
      */
     form: (_title, _boxed, view) =>
       view === "pov"
-        ? ` Name the POV shot in high_level_description, as in "An amateur POV snapshot of one person, seen through the viewer's own eyes", and in photo write POV again with the height of the viewer's eyes, their distance and their angle. Write no viewpoint words in any entry: give each person as they look from there. The viewer is never a person's entry. Where a part of the viewer's own body shows, give it one entry without "person", the last in elements since it is nearest, as in "The viewer's own right forearm, entering from the bottom right edge, the hand resting on her left shoulder".`
+        ? ` Name the POV shot in high_level_description, as in "An amateur POV snapshot of one person, seen through the viewer's own eyes", and in photo write POV again with the viewer's eye height, distance and angle. Write no viewpoint words in any entry: describe each person as seen from there. The viewer is never a "person":true entry. For any visible part of the viewer's own body (hand, arm, leg or penis), add an entry without "person" at the end of elements since it is nearest, stating which edge it enters from and what it touches, as in "The viewer's own right forearm entering from the bottom right edge, hand on her left shoulder" or "The viewer's bare erect penis entering from the bottom centre edge".`
         : view === "selfie"
-          ? ` Name the smartphone selfie in high_level_description, give its distance, height and angle in photo, and write no camera words in any entry. The reaching arm belongs in that person's desc, and so does the phone where a mirror shows it. Someone seen in a mirror is one entry, described as the reflection shows them, never a second entry for the reflection. A mirror's frame that shows is a thing of the place.`
+          ? ` Name the smartphone selfie in high_level_description, give its distance, height and angle in photo, and write no camera words in any entry. Put the reaching arm (or held phone in a mirror) in that person's desc. Someone seen in a mirror is one entry, described as reflected, never a second entry. Any visible mirror frame is a place object.`
           : "",
   },
   /* Any other image model: plain anatomical words and no model-specific rule but a POV shot's opening. */
@@ -376,6 +380,7 @@ const ART_WORDS: Readonly<Record<ArtFamily, ArtWords>> = {
     photo: "photograph",
     vulva: "vulva",
     vulvaShapes: "full outer labia, closed outer labia or visible inner labia",
+    penis: "penis",
     ass: "buttocks",
     skin: SKIN_BY_TONE,
     words: SHARED_WORDS,
@@ -567,6 +572,47 @@ const CHARACTER_LOOKS_AND_RULES = (
 Rules: ${ETHNICITY_RULE(src, surface !== "scene")}${surface === "scene" ? "" : ` ${EVERYDAY_RULE}`} ${FIGURE_RULE(src, false, surface !== "scene")} ${w.skin}${surface === "scene" ? ` ${SCENE_LIQUIDS}` : ""} ${FORM_RULE(w, false, boxed, surface !== "scene" ? undefined : photo === undefined ? "pov" : photo === "selfie" ? "selfie" : undefined)}${surface === "scene" ? "" : ` ${DIRECTION_RULE(w, false, cover)}`}
 
 ${layoutScene ? mossSceneFormat(photo === undefined) : answerFormat(w, surface === "diptych" ? "diptych" : "photo", cover, surface === "scene")}`;
+};
+
+/* Compact scene/photo rules: same precision and cup/era mappings as covers, fewer tokens. */
+const SCENE_ETHNICITY_RULE = (src: string) =>
+  `Name plain ethnicity (East Asian, West African, South Asian, Nordic, Mediterranean) only from stated ethnicity or ancestry (never birthplace or residence), plus phenotype from ${src} (skin tone/undertone, face/eye shape, nose, lips, hair colour/texture); phenotype alone if unstated. A person who is not human gets their kind and its visible traits instead.`;
+
+const SCENE_FIGURE_RULE = (src: string) =>
+  `State each person's age as given in ${src} as "NN years old" (e.g. "25 years old"; choose a fitting age if absent). Apart from age and the decade and 35mm a look's own wording carries (e.g. 1970s), write no numbers, cup letters or units; convert measurements to visual words (height: petite, short, average height, tall or very tall; build: slender, slim, athletic, curvy, full-figured, plump or heavyset; shoulders, breasts or chest, waist, hips, buttocks, legs, weight distribution). Each subject with breasts gets one size word placed directly before "breasts", from the EU cup size (AA nearly flat, A very small, B small, C medium, D large, E very large, F extra large, G and H huge, I and J enormous, K and above gigantic and absurdly oversized; map UK/US first: DD=E, DDD/UK E=F, UK F=G, FF=H, UK G=I, GG=J, UK H=K); without a cup size, use the stated size word or fit her build (medium default). Non-human anatomy follows ${src}.`;
+
+const SCENE_FORM_RULE = (w: ArtWords, boxed: Boxed | null, view?: SceneView) =>
+  `Write the prompt in English, whatever language the notes use. State what is present, never what is absent. No tag lists, quality words ("masterpiece", "ultra detailed"), prompt weighting, grain/noise words, and no lettering or captions in the image. In ${w.id === "ideogram" ? "prose fields" : boxed === null ? "your text" : "string values"}, never use colons, semicolons or em dashes.${w.form(false, boxed !== null, view)}`;
+
+const SCENE_LOOKS_CATALOG = (w: ArtWords, photo?: PhotoKind): string =>
+  [
+    "Looks:",
+    ...ART_LOOKS.filter((look) =>
+      photo === "selfie" ? look.id !== "snapshot" : photo !== undefined || look.id !== "selfie",
+    ).map((look) => {
+      const when = (photo === "selfie" ? SELFIE_WHEN[look.id] : undefined) ?? look.when.scene;
+      const framing = look.framing && photo !== "selfie" ? ` ${look.framing.scene}` : "";
+      return `- ${look.id} (${when}): ${look.wording[w.id]}.${framing}`;
+    }),
+  ].join("\n");
+
+const SCENE_LIGHT_AND_RULES = (
+  w: ArtWords,
+  src: string,
+  layoutScene: boolean,
+  photo?: PhotoKind,
+) => {
+  const boxed: Boxed | null = layoutScene ? "scene" : null;
+  const view: SceneView | undefined =
+    photo === undefined ? "pov" : photo === "selfie" ? "selfie" : undefined;
+  return `4. ${AVAILABLE_LIGHT("")} Leave out light made for a picture or lighting equipment; keep only ambient light of the place and time.
+${LOOK_STEP("scene", 5, photo)}
+
+${SCENE_LOOKS_CATALOG(w, photo)}
+
+Rules: ${SCENE_ETHNICITY_RULE(src)} ${SCENE_FIGURE_RULE(src)} ${w.skin} ${SCENE_LIQUIDS} ${SCENE_FORM_RULE(w, boxed, view)}
+
+${layoutScene ? mossSceneFormat(photo === undefined) : answerFormat(w, "photo", null, true)}`;
 };
 
 /* The light and the look of steps 4 and 5, then the rules. */
@@ -815,10 +861,10 @@ export function artMetaprompt(
 }
 
 /*
- * A scene picture: one moment of a chat as its latest turns leave it, with
- * the people the card's kind shows, and the place the excerpt names. Each
- * kind names whom the picture shows. The moment is always a POV shot: the
- * viewer is {{user}}, of whom at most a hand or the like is in the frame.
+ * A scene picture: one moment of a chat as its latest turns leave it, seen in
+ * true first-person POV through {{user}}'s eyes (including visible parts of
+ * {{user}}'s own body in line of sight); or a described selfie/photo showing
+ * whoever and whatever the excerpt places in it.
  */
 interface SceneCast {
   /** Whom the picture shows, for the opening line. */
@@ -833,8 +879,7 @@ interface SceneCast {
   frame: string;
   /** The word ceiling, from the model's budget. */
   words: (budget: WordBudget) => string;
-  /** Step 1 of a photo, and what step 1 of the moment says after the viewpoint. */
-  framing: string;
+  /** What step 1 of the moment says after the viewpoint. */
   placing: string;
   /** Step 2's opening. */
   person: string;
@@ -845,13 +890,9 @@ interface SceneCast {
   fromCard: boolean;
 }
 
-/* One person's framing: close enough for the pose and the place to read. */
-const SCENE_FRAMING = (them: string) =>
-  `The framing: how close the camera stands, chosen so that the pose and the place both read, the whole body when the pose needs it and otherwise waist up or closer, and where ${them} sits in the frame. The face is visible unless the pose turns it away.`;
-
 /* What stays to say of one person once the viewer's own place has set the crop. */
 const SCENE_PLACING = (them: string) =>
-  `Say where ${them} sits in the frame. The face is visible unless the pose turns it away.`;
+  `Say where ${them} sits in the frame; face visible unless the pose turns it away.`;
 
 const SCENE_CASTS: Readonly<Record<CreatorKind, SceneCast>> = {
   subject: {
@@ -859,10 +900,8 @@ const SCENE_CASTS: Readonly<Record<CreatorKind, SceneCast>> = {
     them: "the character",
     their: "the character's",
     notes: "character notes",
-    frame:
-      "The character is alone in the frame: {{user}} and anyone else the excerpt mentions are not shown, and nothing in the frame stands in for them.",
+    frame: "Show only the character as another person; omit anyone else the excerpt mentions.",
     words: (b) => `at most ${b.scene} words`,
-    framing: /* @__PURE__ */ SCENE_FRAMING("the character"),
     placing: /* @__PURE__ */ SCENE_PLACING("the character"),
     person: "The character in three or four sentences",
     fromCard: true,
@@ -873,11 +912,11 @@ const SCENE_CASTS: Readonly<Record<CreatorKind, SceneCast>> = {
     their: "each subject's",
     notes: "character notes",
     frame:
-      "Only these subjects are in the frame: {{user}}, any subject the latest turns leave out of the scene and anyone else the excerpt mentions are not shown, and nothing in the frame stands in for them.",
+      "Show only the subjects present in the latest turns; omit absent subjects and anyone else.",
     words: (b) =>
       `at most ${b.scene} words for one subject, ${b.pair} for two and ${b.trio} for three`,
-    framing: `The subjects and framing: how close the camera stands, chosen so that the poses and the place all read, the whole bodies when the poses need it and otherwise waist up or closer, and, with more than one subject present, each anchored "on the left", "in the centre" or "on the right", side by side with space between them so that no body hides another. Each face is visible unless the pose turns it away.`,
-    placing: `With more than one subject present, each is anchored "on the left", "in the centre" or "on the right" as seen by the viewer. Keep the contact, overlap and depth the excerpt gives, including who is in front of whom. Each face is visible unless the pose turns it away or another person hides it.`,
+    placing:
+      'With more than one subject present, anchor each "on the left", "in the centre" or "on the right" as seen by the viewer, keeping the exact contact, overlap and depth (including who is in front of whom). Faces stay visible unless turned away or hidden by another person.',
     person:
       "Each subject present in three or four sentences, finishing one before starting the next",
     fromCard: true,
@@ -888,9 +927,8 @@ const SCENE_CASTS: Readonly<Record<CreatorKind, SceneCast>> = {
     their: "that person's",
     notes: "scenario notes",
     frame:
-      "That person is alone in the frame: {{user}} and anyone else the excerpt mentions are not shown, and nothing in the frame stands in for them.",
+      "Show only that focused person as another person; omit anyone else the excerpt mentions.",
     words: (b) => `at most ${b.scene} words`,
-    framing: /* @__PURE__ */ SCENE_FRAMING("that person"),
     placing: /* @__PURE__ */ SCENE_PLACING("that person"),
     person: "That person in three or four sentences",
     fromCard: false,
@@ -898,99 +936,108 @@ const SCENE_CASTS: Readonly<Record<CreatorKind, SceneCast>> = {
 };
 
 /*
- * Whose word wins on looks: a change the excerpt makes, then the portrait for
- * the stable identity, then the notes, which alone keep a non-human's kind
- * since a cover shows them as a human. A scenario fixes no one, so its person
- * looks as the chat has shown them, then as the notes give the world's people.
+ * Whose word wins on looks: excerpt changes first, then the portrait for the
+ * card's stable identity, then <people> and <notes> (keeping non-human traits
+ * from notes over a human cover). Photos/selfies also ground {{user}} in
+ * <persona> (visible traits only) and anyone else in <people> and <notes>.
  */
-const SCENE_LOOKS = (c: SceneCast) =>
-  `The look of ${c.them} follows this order: a change the excerpt makes, such as hair cut or dyed, make-up, a wound, a disguise or a transformation, comes first; ${
-    c.fromCard
-      ? `then the attached portrait, when there is one, for ${c.their} stable identity, their apparent age, ethnicity and phenotype, face, eye colour, skin tone and figure; then the notes. A person the notes make not human keeps their kind and its visible traits from the notes, such as pointed ears, horns, a tail or the colour of their skin and eyes, since a cover shows them as a human, unless the excerpt changes them.`
-      : "then how the excerpt has described them; then that person's own line in the notes, where they have one, and the notes' People; where none of these says, choose what fits the setting."
-  }`;
+const SCENE_LOOKS = (c: SceneCast, kind: CreatorKind, photo?: PhotoKind) => {
+  const base = c.fromCard
+    ? "Looks order: a change the excerpt makes (hair cut or dyed, make-up, wound, disguise, transformation) first; then the attached portrait, when there is one, for stable identity (apparent age, ethnicity and phenotype, face, eye colour, skin tone, figure); then <people> and <notes>. A person the notes make not human keeps their kind and its visible traits from the notes (pointed ears, horns, tail, unnatural skin or eye colour) over a human cover unless the excerpt changes them."
+    : "Looks order: a change or description the excerpt gives first; then that person's own line in <people> or <notes>, then <notes>' People; fill gaps to fit the setting.";
+  const identity =
+    kind === "subject"
+      ? ` Keep the character recognizable${photo === undefined ? " across scenes" : " whenever shown"}: preserve the same facial structure, build, proportions and visible marks in the same places; never infer a different build from pose or outfit.`
+      : "";
+  const extra =
+    photo === undefined
+      ? ""
+      : ` For {{user}}, use the excerpt and <persona> (only visible traits relevant to the ${photo}); for anyone else, use the excerpt, <people> and <notes>.`;
+  return `${base}${identity}${extra}`;
+};
 
-/* What a scenario's scene takes from the notes: the world, never a fixed person. */
-const SCENARIO_SCENE_SOURCE = (w: ArtWords) =>
-  `Use the notes for the world and its people, and only what a ${w.photo} can show: no voice, scent or sexual experience, ${
-    w.richPlace
-      ? "no invented people or text, and nothing worn, held or used beyond what you are given. Only the place is furnished, as step 3 says"
-      : "and no invented people, props or text"
-  }. ${NAMES_RULE(w)}`;
-
-/*
- * A chat may describe a camera firing or a set lit for a shoot. A scene
- * picture keeps only the light that belongs to the place, as step 4 asks.
- */
-const SCENE_LIGHT =
-  "Of the light the excerpt describes, keep what belongs to the place and time, such as daylight, a lamp, a fire or a screen. Light made for a picture, from a camera or from equipment set up to light one, is not part of the scene, so leave it out and take the light the place has without it.";
+/* What a scene or photo takes from its sources: visible details only, no names. */
+const SCENE_SOURCE_RULE = (w: ArtWords) =>
+  `Show only what a ${w.photo} can capture: no voice, scent or sexual experience, ${NOTHING_INVENTED(w)}. ${NAMES_RULE(w)}`;
 
 /*
  * The moment's viewpoint. {{user}}'s own place in the scene sets the height,
- * the angle and the crop, so the writer reads it from the turns instead of
- * choosing a camera, and names the viewer in words the image model knows.
+ * angle and crop, always in true first-person POV and never third-person.
  */
-const POV_FRAMING = `The viewpoint and framing: a POV shot, the first-person view through {{user}}'s own eyes, whatever the narration. Use the latest turns for their position, eye height, angle, distance and crop. Look up from below, down from above. Frame a face up close, waist up one step away, full length farther away. Avoid "at arm's length" and place both arms of each visible person. Through a window or on the screen of a video call, keep that view. Use standing eye level a few steps away only if the viewpoint is unspecified and the subjects are in sight. A look at {{user}} meets the viewer's eyes. The prompt states the keyword POV, in capitals, and calls {{user}} only "the viewer".`;
+const POV_FRAMING = `Viewpoint and framing: a true first-person POV shot through {{user}}'s own eyes, never third-person, whatever the narration. Derive eye height, angle, distance and crop from the latest turns (looking up from below, down from above, close for intimate or face-to-face proximity, waist up one step away, full length farther back; keep views through a window or on a video-call screen). Avoid "at arm's length" and place both arms of each visible person. Use standing eye level a few steps away only if the viewpoint is unspecified and the subjects are in sight. A look at {{user}} meets the viewer's eyes. The prompt states the keyword POV, in capitals, and calls {{user}} only "the viewer".`;
 
-// An explicit signal lets the text graph paint the view without adding the portrait's owner.
+// An explicit signal lets the text graph paint an obstructed view without loading the card portrait.
 const visibilityRule = (w: ArtWords, layout: boolean) =>
-  `Visibility overrides subject, pose and setting rules except step 2's default exposure. Show only what {{user}} can see. Omit anyone out of sight. If none of the people this picture may show are visible, as behind a closed door or on a voice call, skip step 2 and describe the obstruction or surroundings on the viewer's side. Only then, as an exception to the answer format below, ${
+  `Visibility overrides subject, pose and setting rules except step 2's exposure. Show only what {{user}} can see; omit anyone out of sight. If no allowed subject is visible (behind a closed door or on a voice call), skip step 2 and describe the obstruction or surroundings on the viewer's side, and only then ${
     w.id === "ideogram"
-      ? 'add "viewOnly":true to the outer JSON object and put only visible objects in elements, without person markers. Use [] if there are none.'
+      ? 'add "viewOnly":true to the outer JSON object with only visible non-person elements (or []).'
       : layout
-        ? 'add "viewOnly":true to the outer JSON object and leave items empty except for any visible part of the viewer.'
+        ? 'add "viewOnly":true to the outer JSON object and leave items empty except for any visible viewer parts.'
         : "start the answer with VIEW_ONLY on a line of its own before the prompt."
   }`;
 
-/* What a POV shot shows of the one who looks, so that a touch has its hand and no second person appears. */
-const POV_VIEWER =
-  "{{user}} is the viewer the picture is seen through, never a person in it: no face, no figure, no reflection. The one exception is a part of {{user}}'s own body that the latest turns put in their own sight, such as a hand that touches someone or holds something. Show that part alone, as the viewer's own, looking as the excerpt gives it: say which edge of the frame nearest the viewer it enters from, where that edge cuts it off, and exactly what it touches. Where the latest turns put none in sight, write nothing of the viewer's body.";
+/*
+ * True first-person POV body rule: never third-person, but show any part of
+ * {{user}}'s own body naturally in line of sight (hands, arms, lower torso,
+ * legs, or bare cock/penis during intimacy or looking down), using <persona>
+ * and excerpt only for visible traits of those shown parts.
+ */
+const povViewer = (w: ArtWords) =>
+  `True first-person POV, never a third-person view: never show {{user}} from outside, as another person, or as a face, head or reflection. Show any part of {{user}}'s own body naturally in their line of sight (hands, arms, lower torso, legs, or bare ${w.penis} when applicable, such as during intimacy or looking down) entering from the nearest lower or side frame edge, cut off by that edge, with exact size, state, angle and contact. From <persona> and the excerpt, describe only visible traits of the parts actually in view; omit unseen parts, and mention no viewer body when none is in sight.`;
 
-const GROUP_CROP = "The subjects and framing: choose a crop that shows the action and the place.";
+const compactPovViewer = (w: ArtWords) =>
+  `True first-person POV, never third-person (no viewer face, figure or reflection). Show any parts of {{user}}'s body in line of sight (hands, arms, legs, or bare ${w.penis} if applicable) entering from the nearest edge, cut off there, using <persona> and excerpt only for those visible parts' size, traits and contact.`;
+
 const GROUP_ACTION =
-  "Each face is visible unless the pose turns it away. Anchor each visible person from the viewer’s side, left, centre or right, near or far. Leave space between people unless the moment calls for contact or overlap. Keep the action in one frozen instant. Say who looks at whom, what supports each person’s weight, who stands in front of whom and which hand touches what. Describe each shared object once and relate both gestures to that same object.";
+  "Faces stay visible unless turned away. Anchor each visible person from the viewer’s side (left, centre or right, near or far), keeping exact contact, overlap and depth (including who stands in front of whom). Keep the action in one frozen instant, say who looks at whom, what supports each person’s weight and which hand touches what, and describe each shared object once.";
 
-/** A photo writer can hand the original source back for one current-moment request. */
+/** A photo writer can hand the original source back when the excerpt describes no actual photo. */
 export const PHOTO_FALLBACK = "CURRENT_MOMENT";
 
 /*
- * A photo the chat talks about, asked for instead of the moment. The prompt
- * pictures the photo itself, set at the instant it was taken, so it needs its
- * own source, people and framing; the steps, looks, light and answer stay the
- * family's.
+ * A photo or selfie the chat describes, painted exactly as described at the
+ * instant it was taken (with step 2's exposure rule still applied by angle).
  */
-const PHOTO_SOURCE = (photo: PhotoKind, c: SceneCast) =>
-  `The excerpt is the only source for the ${photo}: the place and time, the light, ${c.their} position, pose, action, expression, eyes and framing, as the excerpt describes that ${photo}, even where the story has moved on since; step 2's exposure rule alone overrides clothing state. A ${photo} only asked for or promised so far is taken now, the way the excerpt asks for it, from where the latest turns leave them. Write what the ${photo} shows, filling the frame, never someone holding or looking at it. Where it would show only {{user}} or someone the frame below leaves out, return only the exact word ${PHOTO_FALLBACK} instead of any prompt or JSON. This exception overrides every answer format below. The app will request the current moment separately. Otherwise follow the steps below.`;
+const PHOTO_SOURCE = (photo: PhotoKind) =>
+  `The excerpt is the sole source for the ${photo} (place, time, light, people, pose, action, expression, gaze, framing) at the instant it was taken, even where the story has moved on; only step 2's exposure rule overrides clothing and crop. A ${photo} only asked for or promised is taken now as requested. Fill the frame with the ${photo} itself, never someone holding or viewing it. Only if the excerpt describes no actual ${photo} to depict, return solely ${PHOTO_FALLBACK} instead of any prompt or JSON (this overrides every format below).`;
 
-/** The cast of a photo is whom it shows, not whom the latest turns place in the scene. */
+/* Keeps the card's face reference off a photo that does not include the card's subject(s). */
+const noPortraitRule = (w: ArtWords, layout: boolean, photo: PhotoKind) =>
+  `If none of the card's subjects appear in the ${photo}, ${
+    w.id === "ideogram" || layout
+      ? 'add "noPortrait":true to the outer JSON object'
+      : "start the answer with NO_PORTRAIT on a line of its own before the prompt"
+  }.${w.id === "ideogram" ? ' Override the JSON rule below so "person":true marks only entries matching the card\'s subjects (omit "person" on {{user}} or others).' : ""}`;
+
+/** A photo/selfie depicts whoever and whatever the excerpt puts in it, including {{user}}. */
 const photoCast = (kind: CreatorKind, photo: PhotoKind): SceneCast => {
-  const c = SCENE_CASTS[kind];
-  if (kind === "scenario") return { ...c, who: `the one person the ${photo} is about` };
-  if (kind === "subject") return c;
+  const base = SCENE_CASTS[kind];
   return {
-    ...c,
-    who: `the subjects the ${photo} shows`,
-    frame: `Only these subjects are in the frame: {{user}}, any subject the ${photo} does not show and anyone else the excerpt mentions are not shown, and nothing in the frame stands in for them.`,
-    person: `Each subject the ${photo} shows in three or four sentences, finishing one before starting the next`,
+    ...base,
+    who: `whoever and whatever the ${photo} shows`,
+    them: `each person in the ${photo}`,
+    their: "each subject's",
+    frame: `Show exactly who and what the excerpt puts in the ${photo}, including {{user}} or anyone else depicted, and omit anyone not in it.`,
+    words: (b) =>
+      `at most ${b.scene} words for one person, ${b.pair} for two and ${b.trio} for three or more`,
+    person: `Each person in the ${photo} in three or four sentences, finishing one before starting the next (skip if the ${photo} shows no people)`,
   };
 };
 
-/* A subject can take their own picture without the chat calling it a selfie. */
+/* A photo keeps its exact described viewpoint; self-captures keep the taker in view. */
 const PHOTO_FRAMING =
-  "Use the viewpoint of the latest photo described, even if an earlier request asked for a selfie. When a subject takes their own picture, keep them in view, with the phone visible in a mirror or outside the frame at arm's length. A separate photographer stays out of sight.";
+  "Framing: match the viewpoint, distance and crop of the latest photo described, even if an earlier turn asked for a selfie. When someone takes their own picture, keep them in view with the phone visible in a mirror or outside the frame at arm's length; a separate person taking it stays out of sight. Faces stay visible unless turned away. With multiple people, anchor each from the viewer's side (left, centre or right, near or far), keeping exact contact, overlap, depth and gaze.";
 
-/*
- * A selfie's framing, in place of the scene's. The phone is the camera, so at
- * arm's length only the arm shows; in a mirror the phone is part of the picture.
- */
-const SELFIE_FRAMING = (c: SceneCast, kind: CreatorKind) => {
-  const several = kind === "group";
-  return `${several ? "The subjects and framing" : "The framing"}: a selfie, taken the way the excerpt has it taken, and otherwise at arm's length.${several ? " One of them takes it, the one the excerpt names or else the one nearest the lens." : ""} At arm's length the lens is close and slightly above eye level, the frame holds ${c.them} from the chest or the waist up, one arm reaches toward a lower corner and leaves the frame there, and the eyes look into the lens. The phone cannot be seen there, so beyond the look's own words write only of the reaching arm, never of a phone, a camera or what the hand holds. In a mirror the reflection fills the frame, the phone is in view, raised in one hand beside the face so that the face stays clear, the eyes are on its screen, and the whole body shows when the excerpt has it show. ${several ? "With more than one subject at arm's length they lean in close, their faces near one another and each fully visible, some nearer the lens than others; in a mirror they stand side by side. Anchor each from the viewer's side, left, centre or right, near or far, and say whose arm reaches out, or in a mirror whose hand holds the phone, and who touches whom." : "The face is visible unless the excerpt hides it."}`;
-};
+const PHOTO_MULTI_ACTION =
+  "Keep the action in one frozen instant, say what supports each person's weight and which hand touches what, and describe any shared object once.";
 
-/* Frontal views expose breasts and genitals; rear views expose the buttocks. */
+/* A selfie's framing for one or multiple people, at arm's length or in a mirror. */
+const SELFIE_FRAMING =
+  "Framing: a selfie taken as the excerpt describes, else at arm's length. At arm's length the lens is close, slightly above eye level, one arm of the taker reaches toward a lower corner and leaves the frame there, and eyes look into the lens (beyond the look's own words, write only of the reaching arm, never a phone, camera or what the hand holds). In a mirror the reflection fills the frame, the phone is raised beside the face without hiding it, eyes look at the screen or reflection, and full length shows when described. With multiple people, anchor each left, centre or right, near or far, lean in close at arm's length or stand together in a mirror, and say whose arm reaches out or whose hand holds the phone and who touches whom. Faces stay visible unless the excerpt hides them.";
+
+/* Garments always displaced/arranged so breasts, genitals and buttocks facing the view are bare. */
 const SCENE_EXPOSURE = (w: ArtWords, compact = false) =>
-  `${compact ? `Displace garments with final positions named: frontal breasts and genitals, rear ${w.ass}, ${w.vulva} with pubic hair and shape included. Widen crops only as needed` : `Open, undo or displace each garment with its final position named: frontal views expose both breasts and genitals; rear views fully expose the ${w.ass}, clear of limbs, clothing and supports. Describe visible nipples, areolas and ${w.vulva} with pubic hair and shape such as ${w.vulvaShapes}; retain other intimate anatomy. Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action`}.`;
+  `${compact ? `Displace garments with final positions named so anatomy facing the view is bare: frontal breasts and genitals, rear ${w.ass}, visible ${w.vulva} (pubic hair, shape) and ${w.penis}. Widen crops only as needed` : `Open, undo or displace garments with final positions named so anatomy facing the view is bare and unobstructed: frontal views expose both breasts and genitals, rear views expose the ${w.ass} (and genitals where the angle shows them), and angled views expose whichever face the lens. Describe visible nipples, areolas, ${w.vulva} (with pubic hair and shape such as ${w.vulvaShapes}) and ${w.penis} where shown. Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action`}.`;
 
 const SCENE_ART_PROMPT = (
   w: ArtWords,
@@ -1007,32 +1054,34 @@ const SCENE_ART_PROMPT = (
   const framing =
     photo === undefined
       ? `${POV_FRAMING} ${action ? GROUP_ACTION : c.placing} ${visibilityRule(w, layoutScene)}`
-      : action
-        ? `${GROUP_CROP} ${GROUP_ACTION}`
-        : c.framing;
+      : photo === "selfie"
+        ? SELFIE_FRAMING
+        : w.id === "moss" || w.id === "ideogram"
+          ? `${PHOTO_FRAMING} ${PHOTO_MULTI_ACTION}`
+          : PHOTO_FRAMING;
   // In a small context, keep the same POV, source, family and output contract.
   // Omit the look catalogue and detailed examples before sacrificing any chat.
   if (compact && photo === undefined) {
-    return `Write one English prompt for ${w.imageModel}, a vertical 2:3 POV ${w.photo} of ${c.who} at the end of the excerpt, ${c.words(w.words)}. Use only visible details, no names or lettering. ${c.frame} ${POV_VIEWER}
+    return `Write one English prompt for ${w.imageModel}, a vertical 2:3 POV ${w.photo} of ${c.who} at the end of the excerpt, ${c.words(w.words)}. Visible details only, no names or lettering. ${c.frame} ${compactPovViewer(w)}
 1. ${framing}
-2. ${SCENE_LOOKS(c)} Keep the established age, features, proportions, expression, gaze, action and pose. ${SCENE_EXPOSURE(w, true)}
+2. ${SCENE_LOOKS(c, kind)} Keep established age, features, proportions, expression, gaze, action and pose. ${SCENE_EXPOSURE(w, true)}
 3. Describe the latest setting, time and available light. Use a candid POV snapshot suited to the era. ${w.form(false, layoutScene, "pov")}
 
 ${layoutScene ? mossSceneFormat(true) : answerFormat(w, "photo", null, true)}`;
   }
-  return `You write image prompts for ${w.imageModel}. From the ${c.notes} and the chat excerpt you receive, write one prompt for a vertical 2:3 ${photo === undefined ? "POV " : ""}${w.photo} of ${c.who}, ${photo === undefined ? "seen through {{user}}'s own eyes, as they are at the end of the excerpt: where they are, what they are doing and how they look at that moment" : `which is the ${photo} the excerpt talks about, the latest one when it talks of several: where they are in it, what they are doing and how they look at the instant it was taken`}.
+  return `You write image prompts for ${w.imageModel}. From the ${c.notes} and the chat excerpt you receive, write one prompt for a vertical 2:3 ${photo === undefined ? "POV " : ""}${w.photo} of ${c.who}, ${photo === undefined ? "seen through {{user}}'s own eyes as they are at the end of the excerpt: where they are, what they are doing and how they look at that moment" : `which is the exact ${photo} the excerpt describes (the latest if several): who and what appear, where they are and how they look at capture time`}.
 
-${c.fromCard ? CHARACTER_SOURCE(w) : SCENARIO_SCENE_SOURCE(w)} ${photo === undefined ? `The excerpt is the only source for the moment: the place and time, the light, ${c.their} position, pose, action, expression and eyes as the latest turns leave them, with clothing displaced only as step 2's exposure rule requires.` : PHOTO_SOURCE(photo, c)} ${SCENE_LIGHT} Where the excerpt says nothing about one of these, take it from the notes; where neither says, choose what fits ${photo === undefined ? "the moment" : `that ${photo}`}. Only where the excerpt leaves posing details open, pose each person by their dominant personality trait, the one a picture can show most clearly, and their mannerisms, in posture, body language, gesture, gaze and expression; keep distinct personalities visibly distinct. Never replace an explicit current pose or action from the excerpt with a personality-based pose; step 2's exposure rule is the only exception. ${SCENE_LOOKS(c)} ${c.frame}${photo === undefined ? ` ${POV_VIEWER}` : ""} The excerpt names people; describe ${c.them} and never write a name.
+${SCENE_SOURCE_RULE(w)} ${photo === undefined ? `The excerpt is the sole source for the moment (place, time, light, position, pose, action, expression, gaze as the latest turns leave them), with clothing displaced only as step 2's exposure rule requires.` : PHOTO_SOURCE(photo)} Fill omitted details from the notes or fit ${photo === undefined ? "the moment" : `that ${photo}`}. Never replace an explicit pose or action from the excerpt (except as step 2's exposure rule requires); only where pose is open, reflect each person's distinct temperament and mannerisms in posture, gesture, gaze and expression. ${SCENE_LOOKS(c, kind, photo)} ${c.frame}${photo === undefined ? ` ${povViewer(w)}` : c.fromCard ? ` ${noPortraitRule(w, layoutScene, photo)}` : ""}
 
-${kind === "subject" ? `Keep the character recognizable across scenes. Within that order of precedence, carry through the same facial structure, build and proportions, using the character’s own line in the people block and the card notes for details the portrait leaves unclear. Keep visible distinguishing features in the same places. Never infer a different build from a pose or outfit, or invent hidden identifying features. Describe any change the excerpt establishes as it appears ${now}.\n\n` : ""}${describePicture(w, w.photo, c.words(w.words), layoutScene ? "scene" : null)}
-1. ${photo === "selfie" ? SELFIE_FRAMING(c, kind) : photo === "photo" ? `${framing} ${PHOTO_FRAMING}` : framing}
-2. ${c.person}: age, ethnicity and phenotype, figure, skin, face and hair as they look ${now}. Then exactly what they are doing and how they hold themselves ${now}: their position in the place, their posture, the head, the arms and the hands. Then the face as it is ${now}: the expression ${photo === undefined ? "the latest turns give" : "the excerpt gives"}, the eyes (open, closed or half-lidded, where they look, tears, a stare or a glance) and the mouth. Then clothing and body. ${SCENE_EXPOSURE(w)} Visible figure and anatomy follow ${c.fromCard ? "the portrait and the notes" : "the notes"}, never altered to suit a pose or outfit. Mention distinctive visible features such as tattoos, piercings or jewellery.
+${describePicture(w, w.photo, c.words(w.words), layoutScene ? "scene" : null)}
+1. ${framing}
+2. ${c.person}: age, ethnicity, phenotype, figure, skin, face and hair as they look ${now}; exact position, posture, head, arms and hands; expression (${photo === undefined ? "latest turns" : "excerpt"}), eyes (open, closed or half-lidded, gaze, tears) and mouth; clothing and body. ${SCENE_EXPOSURE(w)} Visible figure and anatomy follow ${photo === undefined ? (c.fromCard ? "the portrait and the notes" : "the notes") : c.fromCard ? "the portrait, the notes and <persona>" : "the excerpt, the notes and <persona>"}, never altered to suit a pose or outfit. Mention visible tattoos, piercings or jewellery.
 3. The place and time of day ${photo === undefined ? `the excerpt leaves ${c.them} in` : `the excerpt gives the ${photo}`}, ${
     w.richPlace
-      ? `${PLACE_LENGTH(w)}: the visible details of its setting that matter to the moment first, then ${PLACE_SIGHT}. Furnish it with what the excerpt names there, then only with what such a place in its world ordinarily holds, with no lettering and no one else. When the excerpt gives no place or time, use the notes' Location or background.`
-      : "in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day; when the excerpt gives none, the notes' Location or background."
+      ? `${PLACE_LENGTH(w)}: setting details that matter to ${photo === undefined ? "the moment" : `the ${photo}`} first, then ${PLACE_SIGHT}. Furnish with what the excerpt names there, then only what such a place in its world ordinarily holds, with no lettering and ${photo === undefined ? "no one else" : "no extra people"}. When omitted, use the notes' Location or background.`
+      : "in one or two short sentences: the place, key visible setting details, and time of day; when omitted, use the notes' Location or background."
   }
-${CHARACTER_LIGHT_AND_RULES(w, "", "scene", c.fromCard ? "the notes" : "the excerpt or the notes", layoutScene, photo)}`;
+${SCENE_LIGHT_AND_RULES(w, photo === undefined ? (c.fromCard ? "the notes" : "the excerpt or the notes") : c.fromCard ? "the notes, <persona> or the excerpt" : "the excerpt, <persona> or the notes", layoutScene, photo)}`;
 };
 
 const sceneMetaprompts = (w: ArtWords, layout = false): Readonly<Record<CreatorKind, string>> => ({
@@ -1136,9 +1185,9 @@ export const PERSON_METAPROMPTS: Readonly<Record<ArtFamily, string>> = {
  */
 const H3_SCENE_REFERENCE: Readonly<Record<"subject" | "group", string>> = {
   subject:
-    "The person in <Picture 1> is <Subject 1>. The target image is a new photograph of <Subject 1> in another place and moment. <Subject 1> is partially preserved: the face, hair colour, skin tone and apparent age stay as <Picture 1> shows them wherever this description does not give them otherwise, while the pose, expression, clothing, framing, place and light are new and follow this description.",
+    "The person in <Picture 1> is <Subject 1>. The target image is a new photograph in another place and moment featuring <Subject 1> (and any other people the description names). <Subject 1> is partially preserved: the face, hair colour, skin tone and apparent age stay as <Picture 1> shows them wherever this description does not give them otherwise, while any other described person follows the description alone, and the pose, expression, clothing, framing, place and light are new and follow this description.",
   group:
-    "<Picture 1> shows the people this description may place in the target image. The target image is a new photograph in another place and moment, with only the people the description names. Each of them is partially preserved: the face, hair colour, skin tone and apparent age stay as <Picture 1> shows that person, matched by the looks the description gives, wherever this description does not give them otherwise, while the pose, expression, clothing, framing, place and light are new and follow this description.",
+    "<Picture 1> shows the card's subjects for the target image. The target image is a new photograph in another place and moment with the people the description names. Each person matching <Picture 1> is partially preserved: the face, hair colour, skin tone and apparent age stay as <Picture 1> shows that person, matched by the looks the description gives, wherever this description does not give them otherwise, while any other described person follows the description alone, and the pose, expression, clothing, framing, place and light are new and follow this description.",
 };
 
 /**
@@ -1151,7 +1200,7 @@ export function sceneReferencePrompt(
   prompt: string,
 ): string {
   if (family === "moss" && kind === "subject")
-    return `Create a new scene with the person in image 1. Use the picture for identity alone. Keep facial structure, age, hair, skin tone and distinguishing features wherever the description leaves them unchanged. Replace the pose, clothes, surroundings, light, viewpoint and framing with this scene. ${prompt}`;
+    return `Create a new scene with the person in image 1. Use the picture for identity alone: keep that matching person's facial structure, age, hair, skin tone and distinguishing features wherever the description leaves them unchanged, and render any other described person purely from the description. Replace the pose, clothes, surroundings, light, viewpoint and framing with this scene. ${prompt}`;
   return family === "h3" && kind !== "scenario" ? `${H3_SCENE_REFERENCE[kind]} ${prompt}` : prompt;
 }
 
@@ -1176,7 +1225,7 @@ export function artWorkflowPrompts(
     kind !== "scenario" &&
     (family !== "moss" || kind === "subject");
   // A structured answer takes the POV keyword and the realism line inside its own fields.
-  const { pov = false } = requirements;
+  const { pov = false, photo = false } = requirements;
   // Control words are never renderable content, even in a malformed answer.
   const sceneText = surface === "scene" ? prompt.toUpperCase() : "";
   if (sceneText.includes(PHOTO_FALLBACK)) return null;
@@ -1189,9 +1238,35 @@ export function artWorkflowPrompts(
     const caption = prefixed(text, settings.mossTrigger ?? "", pov);
     return estimatedImageTokens(caption) > 4096 ? null : { prompt: caption };
   }
+  if (sceneText.includes("NO_PORTRAIT")) {
+    const boxed =
+      family === "moss" &&
+      artLayout({ family, mossProfile: settings.mossProfile }, kind, surface, {
+        composition,
+        pov,
+      }) === "scene";
+    if (
+      surface !== "scene" ||
+      !photo ||
+      pov ||
+      boxed ||
+      family === "ideogram" ||
+      !/^NO_PORTRAIT(?:\s|$)/.test(prompt)
+    )
+      return null;
+    const body = prompt.slice("NO_PORTRAIT".length).trim();
+    if (!/\p{L}/u.test(body) || body.includes("{") || /NO_PORTRAIT/i.test(body)) return null;
+    const text = withRealism(body);
+    if (family !== "moss") return { prompt: text };
+    const caption = prefixed(text, settings.mossTrigger ?? "", false);
+    return estimatedImageTokens(caption) > 4096 ? null : { prompt: caption };
+  }
   // A writer may escape the underscore or replace it with a space or hyphen.
   // Limit loose matching to a leading marker so ordinary prose stays intact.
-  if (/^[^\p{L}\d{]*(?:view[\\_ -]*only|current[\\_ -]*moment)\b/iu.test(sceneText)) return null;
+  if (
+    /^[^\p{L}\d{]*(?:view[\\_ -]*only|no[\\_ -]*portrait|current[\\_ -]*moment)\b/iu.test(sceneText)
+  )
+    return null;
   const prose = withRealism(pov ? withPov(prompt) : prompt);
   if (family !== "moss" && family !== "ideogram")
     return reference
@@ -1199,7 +1274,7 @@ export function artWorkflowPrompts(
       : { prompt: prose };
   const expected =
     surface === "scene"
-      ? { pov, ...(kind === "group" ? {} : { people: 1 }) }
+      ? { pov, photo, ...(pov && kind !== "group" ? { people: 1 } : {}) }
       : { ...requirements, diptych: kind === "subject" && composition === "diptych" };
   let compiled: { prompt: string; referencePrompt?: string } | null;
   if (family === "ideogram") {

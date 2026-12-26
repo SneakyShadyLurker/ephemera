@@ -109,7 +109,7 @@ export function createSceneApi(deps: CreatorDeps) {
               return {
                 instructions: instructions(),
                 ...(pov ? { compactInstructions: () => instructions(true) } : {}),
-                requirements: { pov },
+                requirements: { pov, ...(pov ? {} : { photo: true }) },
                 text: (portrait: boolean) => scenePrompt(source, portrait, workflow.family, layout),
               };
             };

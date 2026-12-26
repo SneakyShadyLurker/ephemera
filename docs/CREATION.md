@@ -94,23 +94,29 @@ metadata is stripped later when re-encoding on save (Keep, Use as portrait, or
 album).
 
 `POST /api/scene` (`apps/server/src/scene.ts`) paints one 2:3 picture from
-`sceneSource` (card notes, present cast via `castPeopleNotes`, and up to 40
-turns or 6,000 tokens). For Subject and Multiple Subjects cards with a stored
-portrait, Ephemera sends a vision JPEG of that portrait to the upstream
-image-prompt model unless the catalog explicitly marks that model text-only
-(this runs before `viewOnly` is decided and even when using plain ComfyUI;
+`sceneSource` (card notes, present cast via `castPeopleNotes`, bounded visible
+persona notes up to 1,000 chars in `<persona>`, and up to 40 turns or 6,000
+tokens). For Subject and Multiple Subjects cards with a stored portrait,
+Ephemera sends a vision JPEG of that portrait to the upstream image-prompt
+model unless the catalog explicitly marks that model text-only (this runs
+before `viewOnly`/`noPortrait` is decided and even when using plain ComfyUI;
 Scenarios and `focus: "person"` send no card portrait). By default it paints a
-first-person POV view through `{{user}}`'s eyes (if no subject is visible, the
-writer returns `viewOnly`/`VIEW_ONLY` and Ephemera runs the text graph without
-a portrait reference or face detection; it switches to a shorter metaprompt if
-full instructions leave under 1,024 tokens). Setting `focus: "passage"`
-focuses on a user-selected reply excerpt (up to 2,000 chars in `<passage>`);
-`focus: "person"` paints a chest-up portrait of one cast member from
-`castPersonNotes` alone (`PERSON_METAPROMPTS`), never sending a card portrait.
-Setting `photo: "selfie" | "photo"` develops a photo or selfie mentioned in
-the latest exchange, falling back once to the current POV scene if the writer
-returns `CURRENT_MOMENT` (for photos showing only `{{user}}` or excluded
-subjects).
+true first-person POV view through `{{user}}`'s eyes (never third-person,
+showing any visible foreground parts of `{{user}}`'s own body in line of sight,
+including hands, arms, legs, or bare genitals when applicable; if no allowed
+subject is visible, the writer returns `viewOnly`/`VIEW_ONLY` and Ephemera runs
+the text graph without a portrait reference or face detection; it switches to a
+shorter metaprompt if full instructions leave under 1,024 tokens). Setting
+`focus: "passage"` focuses on a user-selected reply excerpt (up to 2,000 chars
+in `<passage>`); `focus: "person"` paints a chest-up portrait of one cast
+member from `castPersonNotes` alone (`PERSON_METAPROMPTS`), never sending a
+card portrait. Setting `photo: "selfie" | "photo"` develops the exact photo or
+selfie described in the latest exchange (including `{{user}}`, others, or
+subjectless views, still applying angle-based garment exposure to visible
+people; when no card subject appears in the photo, the writer emits
+`noPortrait`/`NO_PORTRAIT` so the card portrait is not uploaded to ComfyUI, and
+falls back once to the current POV scene via `CURRENT_MOMENT` only if the
+excerpt describes no actual photo to depict).
 
 If the character's album is enabled when the image frame is sent, `pictureDue`
 (`album.ts`) encodes full and preview WebPs and saves under the request's

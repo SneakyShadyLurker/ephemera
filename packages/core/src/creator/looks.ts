@@ -69,7 +69,7 @@ export const ART_LOOKS: readonly ArtLook[] = [
     when: {
       cover:
         "the story is set in the present day and the background line, appearance or temperament make posting herself her life, as for an influencer, content creator, model or camgirl",
-      scene: "the excerpt itself has her taking a picture of herself with her phone, and only then",
+      scene: "the excerpt itself has someone taking a selfie with a phone, and only then",
     },
     wording: {
       moss: "a candid smartphone selfie, sharp, raw and true to life",
@@ -84,8 +84,7 @@ export const ART_LOOKS: readonly ArtLook[] = [
         "Both panels are her reflection in a large mirror, head to feet inside the glass, her phone raised in one hand at about head height. In the left panel she faces the mirror, her face clearly visible in the glass, her eyes on the phone's screen. In the right panel she has turned her back to the mirror and looks over her shoulder at the phone's screen, her face clearly visible in profile. She is the only person in both panels.",
       group:
         "One subject holds her phone raised at about head height before a large mirror, and every subject stands full length in the glass, head to feet, side by side with space between them, every face clearly visible in the reflection. The reflection fills the frame and these subjects are the only people in it.",
-      scene:
-        "The capture the excerpt gives, her own phone held at arm's length or raised to a mirror.",
+      scene: "The capture the excerpt gives, a phone held at arm's length or raised to a mirror.",
     },
   },
   {

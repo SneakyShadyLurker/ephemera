@@ -8,6 +8,8 @@ export const SCENE_LIMITS = {
   excerptTurns: 40,
   /** A passage of the story chosen to be pictured, in characters; a longer one keeps its start. */
   passageLength: 2_000,
+  /** Bounded visible-appearance notes for {{user}}'s active persona, in characters. */
+  personaLength: 1_000,
   /** The whole scene source the browser sends: the notes, the names and the excerpt. */
   sourceLength: CREATOR_LIMITS.artSourceLength,
 } as const;

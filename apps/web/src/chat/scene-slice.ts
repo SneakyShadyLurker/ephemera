@@ -38,11 +38,13 @@ export type StreamScene = (
   onAccounting?: (accounting: CallAccounting) => void,
 ) => Promise<AsyncIterable<ArtStreamEvent>>;
 
-/** What a scene is written from besides the turns: the chat character's card and the persona's name. */
+/** What a scene is written from besides the turns: the chat character's card and the persona. */
 export interface SceneSubject {
   card: CharacterCard;
   /** The persona the chat is with; null for none, which the excerpt calls "You". */
   persona: string | null;
+  /** Optional persona description for {{user}}'s visible traits. */
+  personaDescription?: string | null;
 }
 
 export interface SceneDeps {
@@ -301,6 +303,7 @@ export function createSceneSlice(
           card,
           excerpt: sceneExcerpt(request.turns, names),
           names,
+          ...(subject.personaDescription ? { persona: subject.personaDescription } : {}),
           ...(request.passage === undefined ? {} : { passage: request.passage }),
         };
         written = {

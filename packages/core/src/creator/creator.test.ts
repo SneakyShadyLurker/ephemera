@@ -579,8 +579,8 @@ describe("creator requests and events", () => {
       for (const prompt of scenes) {
         expect(prompt).toContain(
           rich
-            ? "Furnish it with what the excerpt names there, then only with what such a place in its world ordinarily holds, with no lettering and no one else."
-            : "in one or two short sentences: the place, the visible details of its setting that matter to the moment, and the time of day",
+            ? "Furnish with what the excerpt names there, then only what such a place in its world ordinarily holds, with no lettering and no one else."
+            : "in one or two short sentences: the place, key visible setting details, and time of day",
         );
       }
     }
@@ -627,7 +627,7 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("asks for every scene's moment as a POV shot through {{user}}'s eyes, in each family's own form, and for no cover", () => {
+  it("asks for every scene's moment as a true first-person POV shot through {{user}}'s eyes (including visible viewer body/cock), in each family's own form, and for no cover", () => {
     const form = {
       moss: 'as in "A candid amateur POV snapshot of one person in daylight from a window, seen through the viewer\'s own eyes"',
       h3: 'as in "An amateur POV snapshot of one person, seen through the viewer\'s own eyes"',
@@ -635,26 +635,28 @@ describe("creator requests and events", () => {
       general: "Open the paragraph by naming the POV shot and its subject",
     };
     for (const model of ART_FAMILIES) {
+      const penis = model === "moss" ? "cock" : "penis";
       for (const prompt of [
         ...Object.values(SCENE_METAPROMPTS[model]),
         ...(model === "moss" ? Object.values(MOSS_SCENE_LAYOUTS) : []),
       ]) {
         expect(prompt).toContain("vertical 2:3 POV ");
-        expect(prompt).toContain("1. The viewpoint and framing: a POV shot");
+        expect(prompt).toContain("1. Viewpoint and framing: a true first-person POV shot");
         expect(prompt).toContain("The prompt states the keyword POV, in capitals");
         expect(prompt).toContain("put the word POV into the look's name");
-        expect(prompt).toContain("never a person in it");
+        expect(prompt).toContain("True first-person POV, never a third-person view");
+        expect(prompt).toContain(`bare ${penis} when applicable`);
+        expect(prompt).toContain("From <persona> and the excerpt, describe only visible traits");
         // Someone who watches from elsewhere keeps their own view of it.
-        expect(prompt).toContain("on the screen of a video call, keep that view");
+        expect(prompt).toContain("on a video-call screen");
         expect(prompt).toContain(
           "only if the viewpoint is unspecified and the subjects are in sight",
         );
-        expect(prompt).toContain("behind a closed door or on a voice call, skip step 2");
+        expect(prompt).toContain("behind a closed door or on a voice call), skip step 2");
         expect(prompt).toContain("frontal views expose both breasts and genitals");
-        expect(prompt).toContain(
-          `rear views fully expose the ${model === "moss" ? "ass" : "buttocks"}`,
-        );
-        expect(prompt).toContain("with its final position named");
+        expect(prompt).toContain(`rear views expose the ${model === "moss" ? "ass" : "buttocks"}`);
+        expect(prompt).toContain("angled views expose whichever face the lens");
+        expect(prompt).toContain("with final positions named");
         expect(prompt).toContain(form[model]);
         expect(prompt).not.toContain("how close the camera stands");
       }
@@ -665,12 +667,14 @@ describe("creator requests and events", () => {
         expect(prompt).not.toMatch(/POV|the viewer's own/);
       }
     }
-    // What shows of the viewer never counts as a person.
-    expect(SCENE_METAPROMPTS.ideogram.subject).toContain('give it one entry without "person"');
+    // What shows of the viewer never counts as a person, including bare penis/cock.
+    expect(SCENE_METAPROMPTS.ideogram.subject).toContain('add an entry without "person"');
+    expect(SCENE_METAPROMPTS.ideogram.subject).toContain("bare erect penis");
     expect(MOSS_SCENE_LAYOUTS.subject).toContain("The viewer is never one of the people.");
+    expect(MOSS_SCENE_LAYOUTS.subject).toContain("bare erect cock");
   });
 
-  it("retains the viewpoint and family answer in the compact scene instructions", () => {
+  it("retains the viewpoint, viewer body/cock rule, and family answer in the compact scene instructions", () => {
     for (const family of ART_FAMILIES)
       for (const kind of KINDS)
         for (const layout of family === "moss" ? [true, false] : [false]) {
@@ -678,6 +682,8 @@ describe("creator requests and events", () => {
           const compact = sceneMetaprompt(family, kind, { layout, compact: true });
           expect(compact.length).toBeLessThan(full.length);
           expect(compact).toContain("through {{user}}'s own eyes");
+          expect(compact).toContain("True first-person POV, never third-person");
+          expect(compact).toContain(`bare ${family === "moss" ? "cock" : "penis"} if applicable`);
           expect(compact).toContain("behind a closed door or on a voice call");
           expect(compact).toContain(
             layout || family === "ideogram" ? '"viewOnly":true' : "VIEW_ONLY",
@@ -686,20 +692,22 @@ describe("creator requests and events", () => {
         }
   });
 
-  it("applies required exposure to explicit photos and compact scenes", () => {
+  it("applies required angle-based exposure to explicit photos and compact scenes", () => {
     for (const model of ART_FAMILIES) {
       const ass = model === "moss" ? "ass" : "buttocks";
+      const vulva = model === "moss" ? "pussy" : "vulva";
+      const penis = model === "moss" ? "cock" : "penis";
       for (const kind of KINDS) {
         for (const photo of PHOTO_KINDS)
           expect(sceneMetaprompt(model, kind, { photo })).toContain(
-            `frontal views expose both breasts and genitals; rear views fully expose the ${ass}`,
+            `frontal views expose both breasts and genitals, rear views expose the ${ass}`,
           );
         for (const layout of model === "moss" ? [false, true] : [false]) {
           expect(sceneMetaprompt(model, kind, { layout })).toContain(
-            `frontal views expose both breasts and genitals; rear views fully expose the ${ass}`,
+            `frontal views expose both breasts and genitals, rear views expose the ${ass}`,
           );
           expect(sceneMetaprompt(model, kind, { layout, compact: true })).toContain(
-            `rear ${ass}, ${model === "moss" ? "pussy" : "vulva"} with pubic hair and shape included`,
+            `rear ${ass}, visible ${vulva} (pubic hair, shape) and ${penis}.`,
           );
         }
       }
@@ -712,16 +720,16 @@ describe("creator requests and events", () => {
       for (const kind of KINDS) {
         const full = SCENE_METAPROMPTS[model][kind];
         expect(full).toContain(
-          "Open, undo or displace each garment with its final position named: frontal views expose both breasts and genitals;",
+          "Open, undo or displace garments with final positions named so anatomy facing the view is bare and unobstructed: frontal views expose both breasts and genitals,",
         );
         expect(full).toContain(
           "Widen a crop only enough to expose these areas; otherwise keep the requested view, pose and action",
         );
-        expect(full).toContain(`rear views fully expose the ${ass}`);
+        expect(full).toContain(`rear views expose the ${ass}`);
         for (const layout of model === "moss" ? ([false, true] as const) : ([false] as const)) {
           const compact = sceneMetaprompt(model, kind, { layout, compact: true });
           expect(compact).toContain(
-            "Displace garments with final positions named: frontal breasts and genitals,",
+            "Displace garments with final positions named so anatomy facing the view is bare: frontal breasts and genitals,",
           );
           expect(compact).toContain("Widen crops only as needed.");
         }
@@ -729,16 +737,16 @@ describe("creator requests and events", () => {
     }
   });
 
-  it("keeps contact and overlap in group moments even with compact instructions", () => {
+  it("keeps contact and overlap in group moments and photos even with compact instructions", () => {
     for (const family of ART_FAMILIES)
       for (const compact of [false, true]) {
         const moment = sceneMetaprompt(family, "group", { compact });
-        expect(moment).toMatch(/contact, overlap and depth|contact or overlap/);
+        expect(moment).toContain("contact, overlap and depth");
         expect(moment).not.toContain("side by side with space between them");
       }
-    for (const family of ["general", "h3"] as const)
+    for (const family of ART_FAMILIES)
       expect(sceneMetaprompt(family, "group", { photo: "photo" })).toContain(
-        "side by side with space between them",
+        "contact, overlap, depth and gaze",
       );
   });
 
@@ -823,14 +831,16 @@ describe("creator requests and events", () => {
       const moss = SCENE_METAPROMPTS.moss[kind];
       expect(moss).toContain("the MOSS image model");
       expect(moss).toContain("vertical 2:3 POV candid photo");
-      expect(moss).toContain("nipples, areolas and pussy with pubic hair and shape");
+      expect(moss).toContain("nipples, areolas, pussy (with pubic hair and shape");
       expect(moss).not.toContain("vulva");
       expect(moss.match(/photograph/g)).toHaveLength(1);
       for (const prompt of [general, moss]) {
         expect(prompt).toContain("at the end of the excerpt");
         expect(prompt).toContain("with clothing displaced only as step 2's exposure rule requires");
-        expect(prompt).toContain("unless the pose turns it away");
-        expect(prompt).toContain("a change the excerpt makes");
+        expect(prompt).toMatch(/unless the pose turns it away|unless turned away/);
+        expect(prompt).toMatch(
+          /a change the excerpt makes|a change or description the excerpt gives/,
+        );
         expect(prompt).toContain("{{user}}");
         expect(prompt).not.toContain("diptych");
         expect(prompt).not.toContain("pulled down");
@@ -839,10 +849,12 @@ describe("creator requests and events", () => {
       }
     }
     expect(SCENE_METAPROMPTS.general.subject).toContain("at most 220 words");
-    expect(SCENE_METAPROMPTS.general.subject).toContain("The character is alone in the frame");
+    expect(SCENE_METAPROMPTS.general.subject).toContain(
+      "Show only the character as another person",
+    );
     expect(SCENE_METAPROMPTS.general.subject).toContain("then the attached portrait");
     expect(SCENE_METAPROMPTS.general.group).toContain("290 for two and 370 for three");
-    expect(SCENE_METAPROMPTS.general.group).toContain('anchored "on the left"');
+    expect(SCENE_METAPROMPTS.general.group).toContain('anchor each "on the left"');
     expect(SCENE_METAPROMPTS.general.scenario).toContain(
       "the one person the latest turns focus on",
     );
@@ -850,14 +862,14 @@ describe("creator requests and events", () => {
     // A Scenario sends no portrait and fixes no one: its person looks as the chat showed them.
     expect(SCENE_METAPROMPTS.general.scenario).not.toContain("portrait");
     expect(SCENE_METAPROMPTS.general.scenario).not.toContain("cast");
-    expect(SCENE_METAPROMPTS.general.scenario).toContain("then how the excerpt has described them");
+    expect(SCENE_METAPROMPTS.general.scenario).toContain(
+      "a change or description the excerpt gives first",
+    );
     // Its person exists only in the chat, so the rules take age and ethnicity from the excerpt first.
     expect(SCENE_METAPROMPTS.general.scenario).toContain(
       "age as given in the excerpt or the notes",
     );
-    expect(SCENE_METAPROMPTS.general.scenario).toContain(
-      "the phenotype the excerpt or the notes give",
-    );
+    expect(SCENE_METAPROMPTS.general.scenario).toContain("phenotype from the excerpt or the notes");
     expect(SCENE_METAPROMPTS.general.subject).toContain("age as given in the notes");
     // Exposure makes the breasts visible, so the shared sizing rule applies to scene pictures too.
     for (const kind of ["subject", "group", "scenario"] as const) {
@@ -981,7 +993,7 @@ describe("creator requests and events", () => {
     for (const family of ART_FAMILIES) {
       for (const prompt of Object.values(SCENE_METAPROMPTS[family])) {
         expect(prompt).toContain(
-          "Of the light the excerpt describes, keep what belongs to the place and time, such as daylight, a lamp, a fire or a screen. Light made for a picture, from a camera or from equipment set up to light one, is not part of the scene, so leave it out and take the light the place has without it.",
+          "Leave out light made for a picture or lighting equipment; keep only ambient light of the place and time.",
         );
         expect(prompt).not.toMatch(/flash|studio|professional/i);
       }
@@ -989,7 +1001,7 @@ describe("creator requests and events", () => {
         ...Object.values(ART_METAPROMPTS[family]),
         SUBJECT_DIPTYCH_METAPROMPTS[family],
       ]) {
-        expect(prompt).not.toContain("Of the light the excerpt describes");
+        expect(prompt).not.toContain("Leave out light made for a picture");
       }
     }
   });
@@ -1077,10 +1089,10 @@ describe("creator requests and events", () => {
       );
       for (const kind of KINDS) {
         expect(SCENE_METAPROMPTS[model][kind]).toContain(
-          "Only where the excerpt leaves posing details open, pose each person by their dominant personality trait",
+          "only where pose is open, reflect each person's distinct temperament and mannerisms",
         );
         expect(SCENE_METAPROMPTS[model][kind]).toContain(
-          "Never replace an explicit current pose or action",
+          "Never replace an explicit pose or action",
         );
       }
     }
@@ -1089,8 +1101,8 @@ describe("creator requests and events", () => {
   it("anchors one subject’s face and proportions without overriding scene changes", () => {
     for (const model of ART_FAMILIES) {
       const { subject, group, scenario } = SCENE_METAPROMPTS[model];
-      expect(subject).toContain("same facial structure, build and proportions");
-      expect(subject).toContain("Never infer a different build from a pose or outfit");
+      expect(subject).toContain("same facial structure, build, proportions");
+      expect(subject).toContain("never infer a different build from pose or outfit");
       expect(subject).toContain("a change the excerpt makes");
       for (const other of [group, scenario]) expect(other).not.toContain("same facial structure");
     }
@@ -1234,7 +1246,7 @@ describe("creator requests and events", () => {
       }
       // A scenario's person the player asked for keeps the looks the notes give them.
       expect(SCENE_METAPROMPTS[model].scenario).toContain(
-        "then that person's own line in the notes, where they have one, and the notes' People",
+        "then that person's own line in <people> or <notes>, then <notes>' People",
       );
     }
     // A name in a script without lowercase becomes a tag the parser reads.

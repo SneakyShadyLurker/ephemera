@@ -160,12 +160,100 @@ describe("shared composition and dispatch", () => {
       settings.mossTrigger +
         withRealism("A POV snapshot of her. She smiles. She smiles. The viewer's own hand."),
     );
-    // The viewer is no second person, takes two arms at most and is in no photo.
+    // The viewer is no second person, takes up to three visible foreground parts (e.g. two hands and cock), and is in no photo.
+    const cock = {
+      viewer: true,
+      slot: "centre",
+      reach: "low",
+      caption: "The viewer's bare erect cock.",
+    };
+    const threeParts = run([her, hand, { ...hand, slot: "left" }, cock]);
+    expect(JSON.parse(threeParts?.prompt ?? "{}").items).toHaveLength(4);
     expect(run([her, her])).toBeNull();
     expect(run([hand])).toBeNull();
-    expect(run([her, hand, hand, hand])).toBeNull();
+    expect(run([her, hand, hand, hand, hand])).toBeNull();
     expect(run([her, her, hand], "group", false)).toBeNull();
     expect(run([{ ...her, bbox: [0, 0, 1, 1] }])).toBeNull();
+  });
+
+  it("keeps the card portrait off photos without card subjects and supports multi-person photos with {{user}}", () => {
+    const run = (
+      family: "moss" | "ideogram" | "h3" | "general",
+      raw: string,
+      kind: "subject" | "group" = "subject",
+      req = { photo: true },
+    ) => artWorkflowPrompts(family, kind, "scene", raw, true, "regular", settings, req);
+
+    // Plain-text NO_PORTRAIT omits referencePrompt, preserves realism, and adds no POV.
+    for (const family of ["h3", "general", "moss"] as const) {
+      const res = run(family, "NO_PORTRAIT\nA mirror selfie of a man.");
+      expect(res?.prompt).toContain("A mirror selfie of a man.");
+      expect(res?.prompt).toContain("Highly realistic anatomy");
+      expect(res?.prompt).not.toMatch(/\bPOV\b|NO_PORTRAIT/);
+      expect(res?.referencePrompt).toBeUndefined();
+      // Rejected on POV scenes or malformed variants.
+      expect(
+        run(family, "NO_PORTRAIT\nA mirror selfie.", "subject", { pov: true } as never),
+      ).toBeNull();
+      expect(run(family, "NO-PORTRAIT\nA mirror selfie.")).toBeNull();
+      expect(run(family, "NO_PORTRAIT:\nA mirror selfie.")).toBeNull();
+    }
+
+    // Profiled MOSS group photo accepts noPortrait JSON (with people or subjectless) without referencePrompt.
+    const mossUserOnly = run(
+      "moss",
+      JSON.stringify({
+        noPortrait: true,
+        summary: "A mirror selfie of a man.",
+        items: [{ slot: "centre", caption: "A tall man in a bathroom mirror." }],
+      }),
+      "group",
+    );
+    expect(mossUserOnly?.prompt).toContain("A mirror selfie of a man.");
+    expect(mossUserOnly?.prompt).toContain("Highly realistic anatomy");
+    expect(mossUserOnly?.referencePrompt).toBeUndefined();
+
+    const mossEmpty = run(
+      "moss",
+      JSON.stringify({ noPortrait: true, summary: "A quiet beach at dusk.", items: [] }),
+      "group",
+    );
+    expect(mossEmpty?.prompt).toBe(`${settings.mossTrigger}A quiet beach at dusk.`);
+    expect(mossEmpty?.referencePrompt).toBeUndefined();
+    expect(
+      run(
+        "moss",
+        JSON.stringify({ NoPortrait: true, summary: "A man.", items: [{ caption: "A man." }] }),
+        "group",
+      ),
+    ).toBeNull();
+
+    // Ideogram noPortrait omits referencePrompt; couple photo binds reference ONLY to card subject.
+    const ideoUserOnly = run(
+      "ideogram",
+      caption([{ type: "obj", desc: "A tall man taking a mirror selfie." }], { noPortrait: true }),
+    );
+    expect(ideoUserOnly?.prompt).toContain("Highly realistic anatomy");
+    expect(ideoUserOnly?.prompt).not.toContain("noPortrait");
+    expect(ideoUserOnly?.referencePrompt).toBeUndefined();
+    expect(
+      run("ideogram", caption([{ type: "obj", desc: "A man." }], { NoPortrait: true })),
+    ).toBeNull();
+
+    const ideoCouple = run(
+      "ideogram",
+      caption([
+        { type: "obj", person: true, desc: "The card subject smiling on the left." },
+        { type: "obj", desc: "A tall man on the right holding the phone." },
+      ]),
+    );
+    expect(ideoCouple?.prompt).toContain("A tall man on the right");
+    const edit = JSON.parse(ideoCouple?.referencePrompt ?? "{}").instruction_caption;
+    expect(edit.content_change_instructions.map((e: { type: string }) => e.type)).toEqual([
+      "background_variation",
+      "character_reference:character_modify",
+      "object_add",
+    ]);
   });
 
   it("states the POV keyword once in every family's scene prompt, after a MOSS trigger", () => {

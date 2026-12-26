@@ -96,8 +96,48 @@ describe("sceneSource", () => {
     const source = sceneSource({ kind: "subject", card, excerpt: "Ava: Hello.", names: NAMES });
     expect(source).toContain("<notes>\n");
     expect(source).toContain("short copper hair");
-    expect(source).toContain('The character is "Ava". "Rowan" is {{user}}');
+    expect(source).toContain(
+      'The character is "Ava". "Rowan" is {{user}}, the other voice in the excerpt.',
+    );
+    expect(source).not.toContain("never shown");
     expect(source.endsWith("<excerpt>\nAva: Hello.\n</excerpt>")).toBe(true);
+  });
+
+  it("includes minimal visible persona notes when given, taking only <appearance> from structured personas", () => {
+    const plain = sceneSource({
+      kind: "subject",
+      card,
+      excerpt: "Ava: Hello.",
+      names: NAMES,
+      persona: "Tall, olive skin, dark hair, large cock.",
+    });
+    expect(plain).toContain("<persona>\nTall, olive skin, dark hair, large cock.\n</persona>");
+
+    const structured = sceneSource({
+      kind: "subject",
+      card,
+      excerpt: "Ava: Hello.",
+      names: NAMES,
+      persona:
+        "<backgroundstory>Born in Oslo.</backgroundstory>\n<appearance>Broad shoulders, fair skin.</appearance>\n<personality>Quiet.</personality>",
+    });
+    expect(structured).toContain("<persona>\nBroad shoulders, fair skin.\n</persona>");
+    expect(structured).not.toContain("Born in Oslo");
+    expect(structured).not.toContain("Quiet.");
+
+    const clipped = sceneSource({
+      kind: "subject",
+      card,
+      excerpt: "Ava: Hello.",
+      names: NAMES,
+      persona: "x".repeat(SCENE_LIMITS.personaLength + 200),
+    });
+    const personaBody = /<persona>\n([\s\S]*?)\n<\/persona>/.exec(clipped)?.[1] ?? "";
+    expect(textLength(personaBody)).toBe(SCENE_LIMITS.personaLength);
+
+    expect(
+      sceneSource({ kind: "subject", card, excerpt: "Ava: Hello.", names: NAMES, persona: "   " }),
+    ).not.toContain("<persona>");
   });
 
   it("names a Scenario's card name as its title, never as a character, and letters no title", () => {
