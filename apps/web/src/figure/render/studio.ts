@@ -248,7 +248,10 @@ export class Studio {
     const arrived = Promise.withResolvers<void>();
     const loading = load(until, arrived.resolve);
     loading.catch(arrived.reject);
-    const scans = arrived.promise.then(() => loadScans(until));
+    const scans = arrived.promise.then(() => {
+      until.throwIfAborted();
+      return loadScans(until);
+    });
     scans.catch(() => undefined);
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     signal.throwIfAborted();
