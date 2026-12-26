@@ -1,8 +1,19 @@
 import * as THREE from "three/webgpu";
 import { COLLIDER_CELL } from "../body/collider.ts";
 import { type LooseHairPlan, NO_HAIR_LOCK, type Strands } from "../body/groom.ts";
+import { blank } from "./blank.ts";
 import { HairLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
+import { type Depths, LATE, Sieve } from "./sieve.ts";
+import {
+  Counted,
+  countedMaterial,
+  litAt,
+  numberAt,
+  type Seen,
+  shadingMesh,
+  sightline,
+} from "./visible.ts";
 
 const {
   attribute,
@@ -19,6 +30,7 @@ const {
   max,
   min,
   mix,
+  modelViewMatrix,
   modelWorldMatrixInverse,
   normalize,
   sin,
@@ -26,7 +38,9 @@ const {
   storage,
   transformNormalToView,
   uint,
+  uniform,
   varying,
+  vec2,
   vec3,
   vec4,
 } = tsl;
@@ -37,32 +51,13 @@ export interface Dye {
 }
 
 /** Every which strand casts a shadow, and how much thicker, so the few block the light of all. */
-const CASTING = 7;
+export const CASTING = 7;
 
 /** Bounded per-renderer free-list of loose-hair GPU output buffers so rebuilds reuse GPUBuffers with zero CPU reallocation or zero-upload. */
 const MAX_POOLED_HAIR_OUTPUTS = 4;
 const hairOutputPool = new WeakMap<THREE.WebGPURenderer, THREE.StorageBufferAttribute[]>();
 
-/**
- * Shared grow-on-demand zeroed CPU backing for GPU-only loose-hair output storage attributes.
- * Compute writes GPU storage directly and never mutates CPU bytes, so distinct attributes on
- * fresh renderers or simultaneous sitters safely share read-only zeroed views without reallocating.
- */
-let sharedZeroBacking: Float32Array<ArrayBuffer> | null = null;
-
-function zeroHairView(floats: number): Float32Array<ArrayBuffer> {
-  if (sharedZeroBacking === null || sharedZeroBacking.length < floats) {
-    sharedZeroBacking = new Float32Array(floats);
-  }
-  return sharedZeroBacking.subarray(0, floats);
-}
-
-/** Releases the shared zeroed CPU backing on tab pagehide. */
-export function clearSharedHairBacking(): void {
-  sharedZeroBacking = null;
-}
-
-/** Acquires a pooled output storage attribute for this renderer when a compatible buffer is free, else binds a shared zeroed view. */
+/** Acquires a pooled output storage attribute for this renderer when a compatible buffer is free, else a new one. */
 export function acquireHairOutput(
   renderer: THREE.WebGPURenderer,
   needed: number,
@@ -84,7 +79,7 @@ export function acquireHairOutput(
       if (reused !== undefined) return reused;
     }
   }
-  return new THREE.StorageBufferAttribute(zeroHairView(4 * needed), 4);
+  return blank(renderer, needed);
 }
 
 /** Returns a loose-hair output storage attribute to the renderer's bounded free-list for reuse across rebuilds. */
@@ -98,7 +93,7 @@ export function releaseHairOutput(
     hairOutputPool.set(renderer, pool);
   }
   if (pool.includes(attr)) return;
-  if (pool.length >= MAX_POOLED_HAIR_OUTPUTS) pool.shift();
+  if (pool.length >= MAX_POOLED_HAIR_OUTPUTS) pool.shift()?.dispose();
   pool.push(attr);
 }
 
@@ -119,13 +114,16 @@ function expandLooseHairGpu(
   const atAttr = acquireHairOutput(renderer, count * points);
   const ownAttr = new THREE.StorageBufferAttribute(own, 4);
 
-  const curvesBuf = storage(new THREE.StorageBufferAttribute(curves, 4), "vec4").toReadOnly();
-  const distBuf = storage(
-    new THREE.StorageBufferAttribute(collider.distance, 1),
-    "float",
-  ).toReadOnly();
-  const idsBuf = storage(new THREE.StorageBufferAttribute(strandIds, 4), "uvec4").toReadOnly();
-  const floatsBuf = storage(new THREE.StorageBufferAttribute(strandFloats, 4), "vec4").toReadOnly();
+  const held = [ownAttr];
+  const given = (array: Float32Array | Uint32Array, size: number, type: string): N => {
+    const attr = new THREE.StorageBufferAttribute(array, size);
+    held.push(attr);
+    return storage(attr, type).toReadOnly();
+  };
+  const curvesBuf = given(curves, 4, "vec4");
+  const distBuf = given(collider.distance, 1, "float");
+  const idsBuf = given(strandIds, 4, "uvec4");
+  const floatsBuf = given(strandFloats, 4, "vec4");
   const ownBuf = storage(ownAttr, "vec4").toReadOnly();
   const outAt = storage(atAttr, "vec4");
 
@@ -281,15 +279,60 @@ function expandLooseHairGpu(
   })().compute(count);
 
   void renderer.compute(pass as never);
-  let disposed = false;
   const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    const disposable = pass as unknown as { dispose?: () => void };
-    disposable.dispose?.();
+    (pass as unknown as THREE.ComputeNode).dispose();
+    for (const attr of held) attr.dispose();
     releaseHairOutput(renderer, atAttr);
   };
   return { at: atAttr, own: ownAttr, dispose };
+}
+
+export interface HairMeshes extends Seen {
+  /** A sparser set of strands, which casts the shadows of all. */
+  caster: THREE.Mesh;
+  /** Leaves out what does not show, where `counted` is drawn. */
+  sieve: Sieve | null;
+  /** Gives back the buffers they are drawn from. */
+  dispose: () => void;
+}
+
+/** The picture of numbers strands are shaded from, and how deep it reaches. */
+export interface Counting {
+  numbers: N;
+  depths: Depths;
+}
+
+/** What the light on a pixel of hair depends on. */
+interface HairSite {
+  /** The way the strand runs, in the body's space. */
+  tangent: N;
+  /** Its four numbers (`Strands.own`). */
+  own: N;
+  /** How far along the strand, from 0 to 1. */
+  along: N;
+  /** Its width as a share of what was drawn. */
+  thinned: N;
+}
+
+function hairMaterial({ tangent, own, along, thinned }: HairSite, dye: Dye): THREE.NodeMaterial {
+  const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
+  const tone = own.x.sub(0.5).mul(0.42).add(own.z.sub(0.5).mul(0.38)).add(1);
+  const colour = mix(dye.root, dye.tip, smoothstep(0.3, 0.92, along))
+    .mul(tone)
+    .mul(mix(0.82, 1.08, smoothstep(0, 0.6, along)))
+    .toVar();
+  const shade = own.y
+    .pow(1.6)
+    .mul(smoothstep(-0.06, 0.16, along).mul(0.55).add(0.45))
+    .mul(thinned.mul(0.25).add(0.75))
+    .toVar();
+  const set = lit as unknown as Record<string, N>;
+  set.colorNode = vec4(colour, 1);
+  set.roughnessNode = float(1);
+  set.specularIntensityNode = float(0);
+  const view = transformNormalToView(tangent).normalize().toVar();
+  lit.setupLightingModel = () => new HairLighting(view, colour, shade) as never;
+  return lit;
 }
 
 function buildHairMeshes(
@@ -299,52 +342,43 @@ function buildHairMeshes(
   ownAttr: THREE.StorageBufferAttribute,
   dye: Dye,
   pixel: Uniform<number>,
-): { shown: THREE.Mesh; caster: THREE.Mesh } {
+  counting: Counting | null,
+  dispose: () => void,
+): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
   const own = storage(ownAttr, "vec4").toReadOnly();
   const corner = attribute("position", "vec3");
-  const segment = int(corner.y);
-  const read = (strand: N, i: N) => at.element(strand.mul(points).add(i));
-  const line = (strand: N) => {
-    const here = read(strand, segment).toVar();
-    const before = read(strand, max(segment.sub(1), 0)).xyz;
-    const after = read(strand, min(segment.add(1), points - 1)).xyz;
+  // Read, not written into the shaders: so all heads and beards share the same few pipelines.
+  const each = uniform(points, "uint");
+  const read = (strand: N, i: N) => at.element(strand.mul(int(each)).add(i));
+  const line = (strand: N, i: N) => {
+    const here = read(strand, i).toVar();
+    const before = read(strand, max(i.sub(1), 0)).xyz;
+    const after = read(strand, min(i.add(1), int(each).sub(1))).xyz;
     return { here, tangent: normalize(after.sub(before).add(vec3(0, -1e-9, 0))).toVar() };
   };
+  /** How wide a strand is, and is drawn: never thinner than most of a pixel, or it would flicker between them. */
+  const widths = (width: N, along: N, away: N) => {
+    const wide = width.mul(smoothstep(1.02, 0.55, along).mul(0.8).add(0.2));
+    return { wide, drawn: max(wide, away.mul(pixel).mul(0.72)) };
+  };
 
-  const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
-  const strand = own.element(instanceIndex);
-  const { here, tangent } = line(int(instanceIndex));
-  const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
-  const toEye = eye.sub(here.xyz).toVar();
-  const side = normalize(cross(tangent, toEye));
-  const taper = smoothstep(1.02, 0.55, here.w).mul(0.8).add(0.2);
-  const wide = strand.w.mul(taper);
-  // Never thinner than most of a pixel: finer strands would flicker between them.
-  const drawn = max(wide, toEye.length().mul(pixel).mul(0.72));
-  const set = lit as unknown as Record<string, N>;
-  set.positionNode = here.xyz.add(side.mul(corner.x).mul(drawn).mul(0.5));
-  const t = varying(tangent, "vTangent");
-  const own4 = varying(strand, "vStrand");
-  const along = varying(here.w, "vAlong");
-  const thinned = varying(wide.div(drawn), "vThinned");
-  const tone = own4.x.sub(0.5).mul(0.42).add(own4.z.sub(0.5).mul(0.38)).add(1);
-  const colour = mix(dye.root, dye.tip, smoothstep(0.3, 0.92, along))
-    .mul(tone)
-    .mul(mix(0.82, 1.08, smoothstep(0, 0.6, along)))
-    .toVar();
-  const shade = own4.y
-    .pow(1.6)
-    .mul(smoothstep(-0.06, 0.16, along).mul(0.55).add(0.45))
-    .mul(thinned.mul(0.25).add(0.75));
-  set.colorNode = vec4(colour, 1);
-  set.roughnessNode = float(1);
-  set.specularIntensityNode = float(0);
-  const view = transformNormalToView(t).normalize().toVar();
-  lit.setupLightingModel = () => new HairLighting(view, colour, shade) as never;
+  /** A corner of the ribbon that faces the eye, on one `side` of a strand's point. */
+  const ribbon = (strand: N, i: N, side: N) => {
+    const { here, tangent } = line(int(strand), i);
+    const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
+    const toEye = eye.sub(here.xyz).toVar();
+    const mine = own.element(strand);
+    const { wide, drawn } = widths(mine.w, here.w, toEye.length());
+    const across = normalize(cross(tangent, toEye));
+    return {
+      corner: here.xyz.add(across.mul(side).mul(drawn).mul(0.5)),
+      site: { tangent, own: mine, along: here.w, thinned: wide.div(drawn) },
+    };
+  };
 
   const dark = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
-  const cast = line(int(instanceIndex).mul(CASTING));
+  const cast = line(int(instanceIndex).mul(CASTING), int(corner.y));
   const turned = normalize(
     cross(
       cast.tangent,
@@ -377,11 +411,84 @@ function buildHairMeshes(
     mesh.frustumCulled = false;
     return mesh;
   };
-  const front = make(geometry(count), lit);
-  front.receiveShadow = true;
   const caster = make(geometry(Math.floor(count / CASTING)), dark);
   caster.castShadow = true;
-  return { shown: front, caster };
+  if (counting === null) {
+    const { corner: place, site } = ribbon(instanceIndex, int(corner.y), corner.x);
+    const lit = hairMaterial(
+      {
+        tangent: varying(site.tangent, "vTangent"),
+        own: varying(site.own, "vStrand"),
+        along: varying(site.along, "vAlong"),
+        thinned: varying(site.thinned, "vThinned"),
+      },
+      dye,
+    );
+    (lit as unknown as Record<string, N>).positionNode = place;
+    const shown = make(geometry(count), lit);
+    shown.receiveShadow = true;
+    return { shown, counted: [], caster, sieve: null, dispose };
+  }
+
+  const sieve = new Sieve({ at: atAttr, own: ownAttr, count, points }, counting.depths, pixel);
+  const { corner: place } = ribbon(
+    sieve.piece.div(each),
+    int(sieve.piece.mod(each).add(sieve.end)),
+    sieve.side,
+  );
+  const numbered = countedMaterial(
+    place,
+    varying(sieve.piece, "vPiece").setInterpolation("flat", "first"),
+  );
+  numbered.side = THREE.DoubleSide;
+  const late = new Counted(sieve.late, numbered);
+  late.layers.set(LATE);
+  const counted = [new Counted(sieve.early, numbered), late];
+
+  // Every piece between two points of a strand has a number.
+  const number = numberAt(counting.numbers);
+  const [s, i] = [int(number.div(each)).toVar(), int(number.mod(each)).toVar()];
+  const [a, b] = [line(s, i), line(s, i.add(1))];
+  const from = modelViewMatrix.mul(vec4(a.here.xyz, 1)).xyz.toVar();
+  const run = modelViewMatrix.mul(vec4(b.here.xyz, 1)).xyz.sub(from).toVar();
+  // Where the pixel's line of sight passes closest to the piece: `t` along it, `deep` along the sight.
+  const way = sightline(vec2(0, 0)).toVar();
+  const [ww, wr, rr] = [way.dot(way).toVar(), way.dot(run).toVar(), run.dot(run)];
+  const [wf, rf] = [way.dot(from).toVar(), run.dot(from)];
+  const t = wr
+    .mul(wf)
+    .sub(ww.mul(rf))
+    .div(max(ww.mul(rr).sub(wr.mul(wr)), 1e-14))
+    .clamp(0, 1)
+    .toVar();
+  const seen = way.mul(wr.mul(t).add(wf).div(ww)).toVar();
+  const along = mix(a.here.w, b.here.w, t).toVar();
+  const mine = own.element(s).toVar();
+  const width = widths(mine.w, along, seen.length());
+  const lit = hairMaterial(
+    {
+      tangent: mix(a.tangent, b.tangent, t),
+      own: mine,
+      along,
+      thinned: width.wide.div(width.drawn),
+    },
+    dye,
+  );
+  // The ribbon faces the eye as squarely as it can.
+  const eyeward = seen.negate();
+  (lit as unknown as Record<string, N>).normalNode = normalize(
+    eyeward.sub(run.mul(eyeward.dot(run).div(run.dot(run)))),
+  );
+  return {
+    shown: shadingMesh(lit, litAt(seen)),
+    counted,
+    caster,
+    sieve,
+    dispose: () => {
+      sieve.dispose();
+      dispose();
+    },
+  };
 }
 
 /** A ribbon along every strand that turns to the viewer, and a sparser set that casts the shadows. */
@@ -389,15 +496,14 @@ export function hairMeshes(
   strands: Strands,
   dye: Dye,
   pixel: Uniform<number>,
-): { shown: THREE.Mesh; caster: THREE.Mesh } {
-  return buildHairMeshes(
-    strands.count,
-    strands.points,
-    new THREE.StorageBufferAttribute(strands.at, 4),
-    new THREE.StorageBufferAttribute(strands.own, 4),
-    dye,
-    pixel,
-  );
+  counting: Counting | null,
+): HairMeshes {
+  const at = new THREE.StorageBufferAttribute(strands.at, 4);
+  const own = new THREE.StorageBufferAttribute(strands.own, 4);
+  return buildHairMeshes(strands.count, strands.points, at, own, dye, pixel, counting, () => {
+    at.dispose();
+    own.dispose();
+  });
 }
 
 /** Expands a compact loose-hair blueprint on the GPU and returns its ribbon, shadow-caster meshes, and compute cleanup. */
@@ -406,7 +512,8 @@ export function hairMeshesFromPlan(
   plan: LooseHairPlan,
   dye: Dye,
   pixel: Uniform<number>,
-): { shown: THREE.Mesh; caster: THREE.Mesh; dispose: () => void } {
+  counting: Counting | null,
+): HairMeshes {
   const { at, own, dispose } = expandLooseHairGpu(renderer, plan);
-  return { ...buildHairMeshes(plan.count, plan.points, at, own, dye, pixel), dispose };
+  return buildHairMeshes(plan.count, plan.points, at, own, dye, pixel, counting, dispose);
 }

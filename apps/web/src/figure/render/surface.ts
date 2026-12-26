@@ -1,9 +1,10 @@
 import * as THREE from "three/webgpu";
 import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
+import { blank } from "./blank.ts";
 import { garment } from "./garment.ts";
+import { mottled, specked } from "./mottle.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
-import { paintings } from "./paint.ts";
 import { around, type Level, subdivide, triangles } from "./subdivide.ts";
 
 const {
@@ -79,29 +80,30 @@ function mesh(count: number, indices: Uint32Array): THREE.BufferGeometry {
   return geometry;
 }
 
-/** Pure CPU Catmull-Clark topology and template paintings, reusable across Studio instances in tab memory. */
-export interface WeaveTopology {
+/** Pure CPU Catmull-Clark topology, reusable across Studio instances in tab memory. */
+interface MeshTopology {
   readonly one: Level;
   readonly two: Level;
   readonly near: { readonly offset: Uint32Array; readonly face: Uint32Array };
   readonly fineIndex: Uint32Array;
   readonly coarseIndex: Uint32Array;
+}
+/** The same with what is painted on the template. */
+export interface WeaveTopology extends MeshTopology {
   readonly rest: Float32Array<ArrayBuffer>;
   readonly paint: Float32Array<ArrayBuffer>;
   readonly finger: Float32Array<ArrayBuffer>;
 }
 
-/** Builds the static Catmull-Clark subdivision tables and template paintings once per tab. */
-export function* buildWeaveTopology(model: BodyModel): Work<WeaveTopology> {
-  const one = yield* subdivide(model.skinQuads, model.skinCount);
+/** Builds the static Catmull-Clark subdivision tables once per tab, for which the mesh alone will do. */
+export function* buildMeshTopology(quads: Uint32Array, count: number): Work<MeshTopology> {
+  const one = yield* subdivide(quads, count);
   const two = yield* subdivide(one.quads, one.count);
   yield;
   const near = around(two.quads, two.count);
   const fineIndex = triangles(two.quads);
   const coarseIndex = triangles(one.quads);
-  yield;
-  const { rest, paint, finger } = paintings(model);
-  return { one, two, near, fineIndex, coarseIndex, rest, paint, finger };
+  return { one, two, near, fineIndex, coarseIndex };
 }
 
 /**
@@ -121,13 +123,15 @@ export class Weave {
   readonly finger: THREE.StorageBufferAttribute;
   private readonly one: Matrix;
   private readonly two: Matrix;
-  private readonly quads: N;
+  /** The fine mesh's quads: `fine` splits number q into its triangles 2q and 2q + 1. */
+  readonly quads: THREE.StorageBufferAttribute;
   private readonly from: N;
   private readonly faces: N;
-  /** Work space of the refinement, one body at a time. */
+  /** Work space of the refinement, one body at a time: half and fully refined, before any relief. */
   private readonly middle: THREE.StorageBufferAttribute;
+  readonly smooth: THREE.StorageBufferAttribute;
 
-  private constructor(topology: WeaveTopology) {
+  private constructor(topology: WeaveTopology, renderer: THREE.WebGPURenderer) {
     const { one, two, near, fineIndex, coarseIndex } = topology;
     this.count = two.count;
     this.coarseCount = one.count;
@@ -135,19 +139,20 @@ export class Weave {
     this.caster = mesh(one.count, coarseIndex);
     this.one = matrix(one);
     this.two = matrix(two);
-    this.quads = storage(new THREE.StorageBufferAttribute(two.quads, 4), "uvec4").toReadOnly();
+    this.quads = new THREE.StorageBufferAttribute(two.quads, 4);
     this.from = storage(new THREE.StorageBufferAttribute(near.offset, 1), "uint").toReadOnly();
     this.faces = storage(new THREE.StorageBufferAttribute(near.face, 1), "uint").toReadOnly();
-    this.middle = buffer(one.count);
-    this.rest = buffer(two.count);
-    this.restNormal = buffer(two.count);
-    this.paint = buffer(two.count);
-    this.finger = buffer(two.count);
+    this.middle = blank(renderer, one.count);
+    this.smooth = blank(renderer, two.count);
+    this.rest = blank(renderer, two.count);
+    this.restNormal = blank(renderer, two.count);
+    this.paint = blank(renderer, two.count);
+    this.finger = blank(renderer, two.count);
   }
 
   /** Uploads cached CPU topology onto a fresh WebGPU renderer and refines template rest/paint buffers. */
   static fromTopology(topology: WeaveTopology, renderer: THREE.WebGPURenderer): Weave {
-    const weave = new Weave(topology);
+    const weave = new Weave(topology, renderer);
     for (const [values, to] of [
       [topology.rest, weave.rest],
       [topology.paint, weave.paint],
@@ -160,12 +165,6 @@ export class Weave {
     return weave;
   }
 
-  static *create(model: BodyModel, renderer: THREE.WebGPURenderer): Work<Weave> {
-    const topology = yield* buildWeaveTopology(model);
-    yield;
-    return Weave.fromTopology(topology, renderer);
-  }
-
   /** The passes that refine control points to the fine mesh. */
   refined(
     from: THREE.StorageBufferAttribute,
@@ -175,11 +174,16 @@ export class Weave {
     return [refine(this.one, from, coarse), refine(this.two, coarse, to)];
   }
 
-  /** The pass that finds the fine mesh's normals. */
-  normals(of: THREE.StorageBufferAttribute, to: THREE.StorageBufferAttribute): N {
+  /** The pass that finds the fine mesh's normals, and writes `beside` them what it is given. */
+  normals(
+    of: THREE.StorageBufferAttribute,
+    to: THREE.StorageBufferAttribute,
+    beside: () => N = () => float(0),
+  ): N {
     const P = four(of);
     const out = four(to);
-    const { from, faces, quads } = this;
+    const { from, faces } = this;
+    const quads = storage(this.quads, "uvec4").toReadOnly();
     return Fn(() => {
       const sum = vec3(0).toVar();
       Loop(
@@ -195,7 +199,7 @@ export class Weave {
           sum.addAssign(across.cross(P.element(q.w).xyz.sub(P.element(q.y).xyz)));
         },
       );
-      out.element(instanceIndex).assign(vec4(normalize(sum.add(vec3(0, 1e-12, 0))), 0));
+      out.element(instanceIndex).assign(vec4(normalize(sum.add(vec3(0, 1e-12, 0))), beside()));
       return undefined;
     })().compute(this.count);
   }
@@ -237,7 +241,12 @@ export interface Relief {
   arousal: Uniform<number>;
   /** Female outer vulva sculpture: (majoraFullness, majoraSpread, monsFullness, cleftLength). */
   vulvaOuter: Uniform<THREE.Vector4>;
+  /** Stable per-person offset so freckles, moles, veins and mottling are unique to each person. */
+  seed: Uniform<THREE.Vector3>;
 }
+
+/** The place on the template a person's own noises are read at. */
+export const personal = (rest: N, { seed }: Pick<Relief, "seed">): N => rest.add(seed.mul(0.11));
 
 /**
  * Smoothly tapers GNM's coarse toe-mitten into the metatarsal-toe web line in
@@ -310,56 +319,88 @@ export function retractBareFeet(model: BodyModel, bareSkin: Float32Array): void 
 
 /** One person's skin on the GPU: control points in, a million shaded triangles out. */
 export class Surface {
+  /** With `mottled` in w. */
   readonly position: THREE.StorageBufferAttribute;
+  /** With `specked` in w. */
   readonly normal: THREE.StorageBufferAttribute;
   readonly traits: THREE.StorageBufferAttribute;
   /** The half-refined mesh, which casts the shadows. */
   readonly coarse: THREE.StorageBufferAttribute;
+  private readonly controls: Readonly<
+    Record<"bare" | "clothed" | "traits", THREE.StorageBufferAttribute>
+  >;
+  private readonly traitPasses: readonly N[];
   private readonly barePasses: readonly N[];
   private readonly clothedPasses: readonly N[];
+  private readonly model: BodyModel;
 
-  constructor(
-    renderer: THREE.WebGPURenderer,
-    weave: Weave,
-    model: BodyModel,
-    shape: {
-      skin: Float32Array;
-      clothedSkin: Float32Array;
-      traits: Float32Array<ArrayBuffer>;
-    },
-    relief: Relief,
-    clothed = false,
-  ) {
+  /** A surface with no shape yet: `wear` gives it one. */
+  constructor(renderer: THREE.WebGPURenderer, weave: Weave, model: BodyModel, relief: Relief) {
     const { count } = weave;
-    this.position = buffer(count);
-    this.normal = buffer(count);
-    this.traits = buffer(count);
-    this.coarse = buffer(weave.coarseCount);
-    const smoothBuf = buffer(count);
-    const bareSkin = shape.skin.slice(0, shape.traits.length);
-    retractBareFeet(model, bareSkin);
-    const bareControl = new THREE.StorageBufferAttribute(bareSkin, 4);
-    const clothedControl = new THREE.StorageBufferAttribute(
-      shape.clothedSkin.slice(0, shape.traits.length),
-      4,
-    );
-    const traits = new THREE.StorageBufferAttribute(shape.traits, 4);
-    for (const pass of weave.refined(traits, this.traits)) void renderer.compute(pass as never);
+    this.model = model;
+    this.position = blank(renderer, count);
+    this.normal = blank(renderer, count);
+    this.traits = blank(renderer, count);
+    this.coarse = blank(renderer, weave.coarseCount);
+    this.controls = {
+      bare: buffer(model.skinCount),
+      clothed: buffer(model.skinCount),
+      traits: buffer(model.skinCount),
+    };
+    this.traitPasses = weave.refined(this.controls.traits, this.traits);
     const build = (control: THREE.StorageBufferAttribute): readonly N[] => [
-      ...weave.refined(control, smoothBuf, this.coarse),
-      weave.normals(smoothBuf, this.normal),
-      this.emboss(weave, smoothBuf, relief),
-      weave.normals(this.position, this.normal),
+      ...weave.refined(control, weave.smooth, this.coarse),
+      weave.normals(weave.smooth, this.normal),
+      this.emboss(weave, weave.smooth, relief),
+      weave.normals(this.position, this.normal, () =>
+        specked(personal(four(weave.rest).element(instanceIndex).xyz, relief)),
+      ),
     ];
-    this.barePasses = build(bareControl);
-    this.clothedPasses = build(clothedControl);
-    this.update(renderer, clothed);
+    this.barePasses = build(this.controls.bare);
+    this.clothedPasses = build(this.controls.clothed);
+  }
+
+  /** Puts on a body; `update` then refines it. */
+  wear(
+    renderer: THREE.WebGPURenderer,
+    {
+      skin,
+      clothedSkin,
+      traits,
+    }: Readonly<Record<"skin" | "clothedSkin" | "traits", Float32Array>>,
+  ): void {
+    const { controls } = this;
+    // The eyes come after the skin and have a mesh of their own.
+    const bare = skin.slice(0, traits.length);
+    retractBareFeet(this.model, bare);
+    controls.bare.array.set(bare);
+    controls.clothed.array.set(clothedSkin.subarray(0, traits.length));
+    controls.traits.array.set(traits);
+    for (const control of Object.values(controls)) control.needsUpdate = true;
+    for (const pass of this.traitPasses) void renderer.compute(pass as never);
+  }
+
+  /** All that is computed to dress a body so, for `Darkroom.prepare`. */
+  passes(clothed: boolean): THREE.ComputeNode[] {
+    const passes = [...this.traitPasses, ...(clothed ? this.clothedPasses : this.barePasses)];
+    return passes as unknown as THREE.ComputeNode[];
   }
 
   /** Recomputes bare or clothed subdivided geometry and normals on the GPU (~4 ms). */
   update(renderer: THREE.WebGPURenderer, clothed: boolean): void {
     const passes = clothed ? this.clothedPasses : this.barePasses;
     for (const pass of passes) void renderer.compute(pass as never);
+  }
+
+  /** Gives back what this surface holds on the graphics chip; the weave stays with the studio. */
+  dispose(): void {
+    for (const pass of [...this.traitPasses, ...this.barePasses, ...this.clothedPasses]) {
+      (pass as unknown as THREE.ComputeNode).dispose();
+    }
+    const { position, normal, traits, coarse, controls } = this;
+    for (const held of [position, normal, traits, coarse, ...Object.values(controls)]) {
+      held.dispose();
+    }
   }
 
   /** Lays fine anatomical relief on the smooth body: muscles, chest, pelvis, glutes, feet, cloth and nails. */
@@ -558,7 +599,7 @@ export class Surface {
 
       four(this.position)
         .element(instanceIndex)
-        .assign(vec4(p.xyz.add(normal.mul(h)), 1));
+        .assign(vec4(p.xyz.add(normal.mul(h)), mottled(personal(r, relief))));
       return undefined;
     })().compute(weave.count);
   }

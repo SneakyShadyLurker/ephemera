@@ -9,9 +9,14 @@ export type Work<T> = Generator<void, T>;
 /** Milliseconds a calculation may hold the thread, well within a frame. */
 const SLICE = 9;
 
+/**
+ * Lets whatever waits have its turn first. `scheduler.yield` would not: it goes
+ * on ahead of other tasks, and a download or an unpacked picture would be heard
+ * of only once the whole calculation is over.
+ */
 const turn = (): Promise<void> =>
-  "scheduler" in globalThis && "yield" in scheduler
-    ? scheduler.yield()
+  "scheduler" in globalThis && "postTask" in scheduler
+    ? scheduler.postTask(() => undefined)
     : new Promise((resolve) => {
         setTimeout(resolve, 0);
       });

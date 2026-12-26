@@ -7,18 +7,36 @@ import { backdrop, Darkroom } from "./darkroom.ts";
 import { type Build, buildFigure, CASTERS, Figure } from "./figure.ts";
 import { SkySampler, StudioLighting, skyFull, skyShare, skyTexture } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
-import { clearRayIntervals, Orbit, type Pose, type View } from "./orbit.ts";
-import { loadScans, type Scans } from "./skin.ts";
+import { clearRayIntervals, NEAR, Orbit, type Pose, type View } from "./orbit.ts";
+import { spread } from "./samples.ts";
+import { LARGEST } from "./sieve.ts";
+import { loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
 import { releaseHairBufferPool } from "./strands.ts";
 import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
+import { canCount, marks } from "./visible.ts";
 
 const { float, mix, output, positionWorld, smoothstep, uniform, vec3, vec4 } = tsl;
 
-/** Differently lit frames a still view gathers. */
-const SAMPLES = 160;
+/** What the studio asks of a graphics device beyond the basics, where there is any. */
+const FEATURES = [
+  "core-features-and-limits",
+  "float32-filterable",
+  "float32-blendable",
+  "primitive-index",
+] as const;
+/** Differently lit frames a still view gathers: a power of two, which `spread` covers evenly. */
+const SAMPLES = 64;
+/** Lit frames it takes before their mean is shown: fewer would still show each lamp's own hard shadow. */
+const ENOUGH = 8;
+/** What each pair of a frame's `spread` numbers moves: the picture under its pixels, the sky's lights, each softbox's. */
+const PIXEL = 0;
+const SKY = 1;
+const KEYS = 2;
 /** CSS pixels at the foot of the canvas that the page's own bar covers. */
 const BAR = 56;
+/** Metres hair may stand off a body. */
+const LOOSE = 0.35;
 /** Metres between two people who stand beside each other. */
 const ROOM = 0.1;
 
@@ -36,25 +54,12 @@ export interface Backdrop {
   edge: Rgb;
 }
 
-/** The van der Corput sequence: evenly spread numbers from 0 to 1. */
-function halton(i: number, base: number): number {
-  let share = 1;
-  let out = 0;
-  for (let n = i + 1; n > 0; n = Math.floor(n / base)) {
-    share /= base;
-    out += share * (n % base);
-  }
-  return out;
-}
-
 interface Softbox {
   light: THREE.DirectionalLight;
   at: readonly [number, number, number];
   wide: number;
   tall: number;
   colour: Rgb;
-  /** Which sequences move it over its area. */
-  bases: readonly [number, number];
 }
 
 export interface BuildCache {
@@ -62,23 +67,60 @@ export interface BuildCache {
   set(key: string, build: Build): void;
 }
 
-export interface StudioOptions {
-  topology?: WeaveTopology;
-  cache?: BuildCache;
+/** What every figure is built from. */
+export interface Sitting {
+  engine: Engine;
+  topology: WeaveTopology;
+}
+
+interface Stock {
+  engine: Engine;
+  weave: Weave;
+  lashes: Lashes;
+}
+
+/** A device with what the studio needs; asked for here, since three leaves some of it out. */
+function deviceOf(adapter: GPUAdapter): Promise<GPUDevice> {
+  const { features, limits } = adapter;
+  const most = 512 * 1024 * 1024;
+  return adapter.requestDevice({
+    requiredFeatures: FEATURES.filter((name) => features.has(name)),
+    requiredLimits: {
+      maxStorageBufferBindingSize: Math.min(most, limits.maxStorageBufferBindingSize),
+      maxBufferSize: Math.min(most, limits.maxBufferSize),
+      maxColorAttachmentBytesPerSample: Math.min(64, limits.maxColorAttachmentBytesPerSample),
+      maxSampledTexturesPerShaderStage: Math.min(24, limits.maxSampledTexturesPerShaderStage),
+      maxSamplersPerShaderStage: Math.min(24, limits.maxSamplersPerShaderStage),
+    },
+  });
+}
+
+/** Ends the animation loop three starts for itself, and again with every frame drawn: it has no public switch. */
+function stopLoop(renderer: THREE.WebGPURenderer): void {
+  const { _animation: loop } = renderer as unknown as {
+    _animation: { start(): void; stop(): void };
+  };
+  loop.stop();
+  loop.start = () => undefined;
+}
+
+/** Gives back a renderer and its device, which is the studio's own to close. */
+function close(renderer: THREE.WebGPURenderer, device: GPUDevice): void {
+  void Promise.resolve(renderer.dispose()).finally(() => device.destroy());
 }
 
 /** A daylight studio with a camera that walks around whoever stands in it. */
 export class Studio {
   readonly orbit: Orbit;
+  private readonly device: GPUDevice;
   private readonly renderer: THREE.WebGPURenderer;
   private readonly canvas: HTMLCanvasElement;
-  private readonly engine: Engine;
-  private readonly weave: Weave;
-  private readonly scans: Scans;
-  private readonly lashes: Lashes;
+  /** What every figure is made from; null until the body model is there. */
+  private stock: Stock | null = null;
+  private readonly scans: Promise<Scans>;
   private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(24, 1, 0.05, 45);
+  private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
   private readonly darkroom: Darkroom;
   private readonly sampler = new SkySampler();
   private readonly boxes: readonly Softbox[];
@@ -88,6 +130,10 @@ export class Studio {
   private readonly centre = uniform(new THREE.Vector3(0.27, 0.27, 0.275));
   private readonly edge = uniform(new THREE.Vector3(0.075, 0.077, 0.084));
   private readonly figures = new Map<string, Figure>();
+  /** Everyone who holds anything on the graphics chip, those still being calculated included. */
+  private readonly guests = new Set<Figure>();
+  /** What the driver is compiling; no frame is drawn before it is done. */
+  private readonly compiling = new Set<Promise<void>>();
   /** What each figure was built from, as text: the same words need no second body. */
   private readonly built = new Map<string, string>();
   private shown: readonly string[] = [];
@@ -99,6 +145,9 @@ export class Studio {
   private pose: Pose = "turned";
   /** Told of every fixed view taken. */
   posed: (pose: Pose) => void = () => undefined;
+  /** The frame the lights stand as in, and the shadows were drawn for; -1 once a figure changed. */
+  private lit = -1;
+  /** Frames this still view has: a first one lit as in motion, then the lit ones that replace it. */
   private samples = 0;
   /** Frames drawn in motion, which picks how each is shifted. */
   private turned = 0;
@@ -110,23 +159,26 @@ export class Studio {
 
   private constructor(
     canvas: HTMLCanvasElement,
+    device: GPUDevice,
+    counting: boolean,
     renderer: THREE.WebGPURenderer,
-    engine: Engine,
-    weave: Weave,
-    scans: Scans,
+    scans: Promise<Scans>,
     cache?: BuildCache,
   ) {
     this.canvas = canvas;
+    this.device = device;
     this.renderer = renderer;
-    this.engine = engine;
-    this.weave = weave;
-    this.scans = scans;
+    this.scans = scans.then((maps) => {
+      if (!this.life.signal.aborted) uploadScans(renderer, maps);
+      return maps;
+    });
+    this.scans.catch(() => undefined);
     this.cache = cache;
-    this.lashes = lashes(engine.model);
-    this.darkroom = new Darkroom(renderer);
+    this.darkroom = new Darkroom(renderer, device, counting);
     const lamp = (size: number) => {
       const light = new THREE.DirectionalLight(0xffffff, 1);
       light.castShadow = true;
+      light.shadow.autoUpdate = false;
       light.shadow.mapSize.set(size, size);
       light.shadow.camera.near = 0.5;
       light.shadow.camera.far = 9;
@@ -144,7 +196,6 @@ export class Studio {
         wide: 1.7,
         tall: 1.7,
         colour: [2.9, 2.74, 2.56],
-        bases: [2, 3],
       },
       {
         light: lamp(2048),
@@ -152,7 +203,6 @@ export class Studio {
         wide: 0.9,
         tall: 2,
         colour: [1.85, 1.97, 2.14],
-        bases: [5, 2],
       },
       {
         light: lamp(1024),
@@ -160,7 +210,6 @@ export class Studio {
         wide: 2.4,
         tall: 2.2,
         colour: [0.36, 0.38, 0.41],
-        bases: [3, 5],
       },
     ];
     this.skies = [lamp(1024), lamp(1024)];
@@ -179,31 +228,35 @@ export class Studio {
     this.life.signal.addEventListener("abort", () => size.disconnect());
   }
 
-  /** Sets the studio up on a canvas; rejects where the browser gives no graphics device. */
+  /**
+   * Sets the studio up on a canvas; rejects where the browser gives no graphics
+   * device, before anything heavy loads. `load` gets the body model.
+   */
   static async open(
     canvas: HTMLCanvasElement,
-    engine: Engine,
+    load: (signal: AbortSignal) => Promise<Sitting>,
     lost: () => void,
     signal: AbortSignal,
-    options?: StudioOptions,
+    cache?: BuildCache,
   ): Promise<Studio> {
-    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+    if (!("gpu" in navigator)) throw new NoGraphics();
+    // All at once: the page works on the model while the rest is on its way, and
+    // the scans may take until the first body is calculated (`invite`).
+    const given = new AbortController();
+    const until = AbortSignal.any([signal, given.signal]);
+    const scans = loadScans(until);
+    scans.catch(() => undefined);
+    const loading = load(until);
+    loading.catch(() => undefined);
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     signal.throwIfAborted();
-    if (!adapter) throw new NoGraphics();
-    const most = 512 * 1024 * 1024;
-    const { limits } = adapter;
-    const renderer = new THREE.WebGPURenderer({
-      canvas,
-      antialias: false,
-      powerPreference: "high-performance",
-      requiredLimits: {
-        maxStorageBufferBindingSize: Math.min(most, limits.maxStorageBufferBindingSize),
-        maxBufferSize: Math.min(most, limits.maxBufferSize),
-        maxColorAttachmentBytesPerSample: Math.min(64, limits.maxColorAttachmentBytesPerSample),
-        maxSampledTexturesPerShaderStage: Math.min(24, limits.maxSampledTexturesPerShaderStage),
-        maxSamplersPerShaderStage: Math.min(24, limits.maxSamplersPerShaderStage),
-      },
-    });
+    if (!adapter) {
+      given.abort();
+      throw new NoGraphics();
+    }
+    const device = await deviceOf(adapter);
+    // Whatever needs a depth is drawn to a target of its own; the canvas gets the toned picture.
+    const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, depth: false, device });
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     renderer.shadowMap.enabled = true;
@@ -211,17 +264,26 @@ export class Studio {
     renderer.onDeviceLost = () => {
       if (!signal.aborted) lost();
     };
+    // Frames are counted by `tick`: three's own loop would run on beside a finished picture.
+    renderer.frameAutoUpdate = false;
+    let studio: Studio | null = null;
     try {
-      await renderer.init();
-      const [weave, scans] = await Promise.all([
-        options?.topology
-          ? Promise.resolve(Weave.fromTopology(options.topology, renderer))
-          : paced(Weave.create(engine.model, renderer), signal),
-        loadScans(signal),
-      ]);
-      return new Studio(canvas, renderer, engine, weave, scans, options?.cache);
+      const [counting] = await Promise.all([canCount(device), renderer.init()]);
+      stopLoop(renderer);
+      signal.throwIfAborted();
+      // The empty room readies its lights, floor and toning while the model is still on its way.
+      studio = new Studio(canvas, device, counting, renderer, scans, cache);
+      void studio.prepare([]);
+      const { engine, topology } = await wanted(loading, signal);
+      studio.stock = {
+        engine,
+        weave: Weave.fromTopology(topology, renderer),
+        lashes: lashes(engine.model),
+      };
+      return studio;
     } catch (error) {
-      void renderer.dispose();
+      if (studio === null) close(renderer, device);
+      else studio.dispose();
       throw error;
     }
   }
@@ -244,39 +306,97 @@ export class Studio {
     material.setupLightingModel = () => new StudioLighting(null, false) as never;
     const ground = new THREE.Mesh(new THREE.CircleGeometry(7, 64).rotateX(-Math.PI / 2), material);
     ground.receiveShadow = true;
+    marks(material);
     scene.add(ground);
     (scene as unknown as Record<string, N>).backgroundNode = wall;
   }
 
   /** Builds someone, once; reuses tab-cached CPU builds across studio reopens. */
   async invite(id: string, spec: FigureSpec, signal: AbortSignal): Promise<Shape> {
+    const { stock } = this;
+    if (stock === null) throw new Error("The studio has no body model yet");
     const known = this.figures.get(id);
     const words = JSON.stringify(spec);
     if (known !== undefined && this.built.get(id) === words) return known.shape;
+    const alive = AbortSignal.any([signal, this.life.signal]);
     let build = this.cache?.get(words);
-    if (build === undefined) {
-      build = await paced(
-        buildFigure(this.engine, spec),
-        AbortSignal.any([signal, this.life.signal]),
-      );
-      this.cache?.set(words, build);
+    // Whoever comes later finds the shaders of the first.
+    const first = build === undefined && this.figures.size === 0;
+    let figure = null as Figure | null;
+    const describe = async () => {
+      const scans = await wanted(this.scans, alive);
+      figure = new Figure(spec, {
+        renderer: this.renderer,
+        model: stock.engine.model,
+        weave: stock.weave,
+        scans,
+        lashes: stock.lashes,
+        pixel: this.pixel,
+        counting: this.darkroom.counting,
+        clothed: this.clothed,
+        state: this.state,
+      });
+      this.guests.add(figure);
+      if (!first) return figure;
+      this.admit(figure);
+      await this.prepare(figure.rehearse());
+      return figure;
+    };
+    try {
+      const described = describe();
+      described.catch(() => undefined);
+      if (build === undefined) {
+        build = await paced(buildFigure(stock.engine, spec), alive);
+        this.cache?.set(words, build);
+      }
+      figure = await wanted(described, alive);
+      figure.embody(build);
+    } catch (error) {
+      if (figure !== null) this.dismiss(figure);
+      throw error;
     }
-    known?.dispose(this.weave);
-    const figure = new Figure(build, {
-      renderer: this.renderer,
-      model: this.engine.model,
-      weave: this.weave,
-      scans: this.scans,
-      lashes: this.lashes,
-      pixel: this.pixel,
-      clothed: this.clothed,
-      state: this.state,
-    });
-    figure.group.visible = false;
-    this.scene.add(figure.group);
+    if (known !== undefined) this.dismiss(known);
+    figure.visible = false;
+    if (!first) this.admit(figure);
     this.figures.set(id, figure);
     this.built.set(id, words);
     return figure.shape;
+  }
+
+  private admit(figure: Figure): void {
+    this.scene.add(figure.group);
+    this.darkroom.counted?.add(figure.counted);
+  }
+
+  /** Sees somebody out for good. While three compiles it still needs all there is; `dispose` then does this. */
+  private dismiss(figure: Figure): void {
+    figure.visible = false;
+    void this.compiled().then(() => {
+      if (this.guests.delete(figure) && this.stock !== null) figure.dispose(this.stock.weave);
+    });
+  }
+
+  private compiled(): Promise<unknown> {
+    return Promise.all(this.compiling);
+  }
+
+  /**
+   * Compiles all that stands in the room, and the `passes` it is computed by,
+   * then draws it once. Beside the calculation of a body this costs no time.
+   */
+  private async prepare(passes: readonly THREE.ComputeNode[]): Promise<void> {
+    this.measure(1);
+    const { width, height } = this.darkroom;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    const compiled = this.darkroom
+      .prepare(this.scene, this.camera, passes)
+      .catch(() => undefined)
+      .finally(() => this.compiling.delete(compiled));
+    this.compiling.add(compiled);
+    await compiled;
+    this.stale = true;
+    this.wake();
   }
 
   /**
@@ -294,15 +414,15 @@ export class Studio {
     const row = this.shown.map((id) => this.figures.get(id)!);
     const halves = row.map((figure) => figure.half);
     let x = -halves.reduce((sum, half) => sum + 2 * half, ROOM * (row.length - 1)) / 2;
-    for (const [id, figure] of this.figures) figure.group.visible = this.shown.includes(id);
+    for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
+    let mark = 1;
     row.forEach((figure, i) => {
       figure.sync(this.renderer, this.clothed, this.state);
-      figure.group.position.x = x + halves[i]!;
-      figure.group.updateMatrixWorld(true);
+      mark = figure.stand(x + halves[i]!, mark);
       x += 2 * halves[i]! + ROOM;
     });
     const reach = Math.max(1.25, this.half + 0.35);
-    for (const light of [...this.boxes.map((box) => box.light), ...this.skies]) {
+    for (const light of this.lamps) {
       const { camera } = light.shadow;
       camera.left = camera.bottom = -reach;
       camera.right = camera.top = reach;
@@ -325,7 +445,7 @@ export class Studio {
     const dy = Math.sin(view.rise);
     const dz = cosRise * Math.cos(view.turn);
     // Near plane (0.05 m) + worst-case near-frustum corner radius (~0.025 m) + surface embossing margin (0.015 m).
-    const margin = this.camera.near + 0.04;
+    const margin = NEAR + 0.04;
     const intervals: (readonly [number, number])[] = [];
     for (const id of this.shown) {
       this.figures
@@ -333,6 +453,18 @@ export class Studio {
         ?.clearanceIntervals(view.x, view.y, view.z, dx, dy, dz, margin, intervals);
     }
     return clearRayIntervals(view.distance, intervals, direction, floor);
+  }
+
+  /**
+   * Where drawing may begin: well before anyone's hair, and before any floor in
+   * the view, whose nearest point is no nearer than the eye is high. Depths are
+   * told apart the finer the further out this lies, by which close strands
+   * keep one order from frame to frame.
+   */
+  private nearest(): number {
+    const { position } = this.camera;
+    const away = this.shown.map((id) => this.figures.get(id)!.away(position) - LOOSE);
+    return Math.max(NEAR, Math.min(0.5 * Math.min(8, ...away), 0.9 * position.y));
   }
 
   private offCentre(figure: Figure): number {
@@ -424,7 +556,11 @@ export class Studio {
 
   /** Whether the still view has gathered all its light. */
   get finished(): boolean {
-    return this.samples >= SAMPLES;
+    return this.samples > SAMPLES;
+  }
+
+  private get lamps(): THREE.DirectionalLight[] {
+    return [...this.boxes.map((box) => box.light), ...this.skies];
   }
 
   private aim(light: THREE.DirectionalLight, direction: THREE.Vector3, colour: Rgb): void {
@@ -434,28 +570,33 @@ export class Studio {
     light.target.updateMatrixWorld();
   }
 
-  /** Large softboxes: each still frame is lit from one point on each, and from two of the sky. */
+  /**
+   * Large softboxes: each still frame is lit from one point on each, and from two of the sky.
+   * Lights that stay where they were keep the shadows they cast.
+   */
   private light(i: number): void {
+    if (i === this.lit) return;
+    this.lit = i;
+    for (const light of this.lamps) light.shadow.needsUpdate = true;
     const still = i > 0;
     let floor = 0;
-    for (const { light, at, wide, tall, colour, bases } of this.boxes) {
+    for (const [k, { light, at, wide, tall, colour }] of this.boxes.entries()) {
       const d = new THREE.Vector3(...at);
       floor += (colour[1] * d.y) / d.length();
       if (still) {
         const x = new THREE.Vector3(0, 1, 0).cross(d).normalize();
         const y = d.clone().cross(x).normalize();
-        d.addScaledVector(x, (halton(i, bases[0]) - 0.5) * wide);
-        d.addScaledVector(y, (halton(i, bases[1]) - 0.5) * tall);
+        const [u, v] = spread(i - 1, KEYS + k);
+        d.addScaledVector(x, (u - 0.5) * wide);
+        d.addScaledVector(y, (v - 0.5) * tall);
       }
       this.aim(light, d, colour);
     }
     if (still) {
       skyShare.value = 0;
       this.skies.forEach((light, k) => {
-        const s = this.sampler.sample((halton(i, 2) * 0.5 + 0.5 * k + 0.13) % 1, [
-          halton(i, 3),
-          halton(i, 5),
-        ]);
+        // Both of a frame's sky lights come from one sequence, twice as long.
+        const s = this.sampler.sample(spread(2 * (i - 1) + k, SKY));
         this.aim(light, s.direction, [s.colour[0] / 2, s.colour[1] / 2, s.colour[2] / 2]);
       });
       floor += this.sampler.floor;
@@ -485,8 +626,20 @@ export class Studio {
     }
   }
 
+  /** Fits the pictures to the canvas; `pace` is the share of the screen's pixels each way that are drawn. */
+  private measure(pace: number): { ratio: number; resized: boolean } {
+    const { clientWidth, clientHeight } = this.canvas;
+    const ratio = Math.min(
+      Math.min(2, devicePixelRatio) * pace,
+      Math.sqrt(LARGEST / Math.max(1, clientWidth * clientHeight)),
+    );
+    return { ratio, resized: this.darkroom.resize(clientWidth * ratio, clientHeight * ratio) };
+  }
+
   private tick(time: number): void {
     this.frame = 0;
+    // `prepare` asks for a frame again once all is compiled.
+    if (this.compiling.size > 0) return;
     if (this.life.signal.aborted || document.hidden || this.canvas.clientWidth === 0) return;
     const seconds = Math.min(0.1, Math.max(0, time - this.last) / 1000);
     this.last = time;
@@ -494,12 +647,13 @@ export class Studio {
     // Full sharpness at rest; in motion, pixels make way for smoothness if the machine needs it.
     this.slow = moving ? this.slow * 0.9 + seconds * 0.1 : 0;
     this.pace = moving ? (this.slow > 0.024 ? 0.6 : this.pace) : 1;
-    const ratio = Math.min(2, devicePixelRatio) * this.pace;
-    const { clientWidth, clientHeight } = this.canvas;
-    const resized = this.darkroom.resize(clientWidth * ratio, clientHeight * ratio);
+    const { clientHeight } = this.canvas;
+    const { ratio, resized } = this.measure(this.pace);
     const fresh = resized || this.stale;
+    if (this.stale) this.lit = -1;
     this.stale = false;
     if (fresh) this.samples = 0;
+    this.renderer.updateFrame();
     const { width, height } = this.darkroom;
     const i = moving ? 0 : this.samples;
     this.light(i);
@@ -507,31 +661,51 @@ export class Studio {
     camera.aspect = width / height;
     const needFar = Math.max(45, Math.max(this.orbit.goal.distance, camera.position.length()) + 15);
     if (camera.far !== needFar) camera.far = needFar;
+    camera.near = this.nearest();
     // In motion each frame leans on the one before it, which calms the edges of fine hair.
-    const step = moving ? this.turned++ % 8 : i;
-    const jitter = (base: number) => halton(step, base) - 0.5;
+    const [u, v] = spread(moving ? this.turned++ % 8 : Math.max(0, i - 1), PIXEL);
     // Everything sits above the measured bottom controls, even when touch bars wrap on narrow phones.
     const reserved = Math.min(this.bar, Math.max(0, clientHeight - 96));
     const lift = (reserved * ratio) / 2;
-    camera.setViewOffset(width, height, jitter(2), lift + jitter(3), width, height);
+    camera.setViewOffset(width, height, u - 0.5, lift + v - 0.5, width, height);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     this.pixel.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height;
-    this.darkroom.expose(this.scene, camera, moving && !fresh ? 0.55 : 1 / (i + 1));
-    this.samples = moving ? 0 : i + 1;
-    if (moving || !this.finished) this.frame = requestAnimationFrame((next) => this.tick(next));
+    this.darkroom.expose(
+      this.scene,
+      camera,
+      moving && !fresh ? 0.55 : 1 / Math.max(1, i),
+      i === 0 || i >= ENOUGH,
+      this.shown.flatMap((id) => {
+        const { sieves, group } = this.figures.get(id)!;
+        return sieves.map((sieve) => [sieve, group.matrixWorld] as const);
+      }),
+    );
+    this.samples = i + 1;
+    // An empty room is drawn once, to have it ready; nobody looks at it.
+    if (moving || !(this.finished || this.shown.length === 0))
+      this.frame = requestAnimationFrame((next) => this.tick(next));
   }
 
   dispose(): void {
     this.life.abort();
     cancelAnimationFrame(this.frame);
-    for (const figure of this.figures.values()) figure.dispose(this.weave);
     this.figures.clear();
-    releaseHairBufferPool(this.renderer);
-    this.weave.dispose();
-    this.darkroom.dispose();
-    for (const scan of Object.values(this.scans) as THREE.Texture[]) scan.dispose();
-    this.scene.environment?.dispose();
-    void this.renderer.dispose();
+    void this.compiled().then(() => {
+      const { stock, renderer } = this;
+      for (const guest of this.guests) if (stock !== null) guest.dispose(stock.weave);
+      this.guests.clear();
+      releaseHairBufferPool(renderer);
+      stock?.weave.dispose();
+      this.darkroom.dispose();
+      void this.scans.then(
+        (maps) => {
+          for (const scan of Object.values(maps) as THREE.Texture[]) scan.dispose();
+        },
+        () => undefined,
+      );
+      this.scene.environment?.dispose();
+      close(renderer, this.device);
+    });
   }
 }

@@ -1,4 +1,4 @@
-import { addDirections, type BodyModel, boneOf, inRegion } from "./model.ts";
+import { addDirections, type BodyModel, edgesOf, inRegion, movedBy } from "./model.ts";
 import type { Work } from "./work.ts";
 
 export type ProportionMeasure = "shoulders" | "legRatio" | "thigh" | "arm" | "glute" | "belly";
@@ -81,32 +81,27 @@ export class Fitter {
 
   constructor(model: BodyModel) {
     this.model = model;
-    const { template: T, skinCount, skinQuads, n, joints, jointNames } = model;
+    const { template: T, skinCount, skinQuads, joints, jointNames } = model;
     const hidden = inRegion(model, "left_hand", "right_hand", "mouth_sock", "eye_sockets");
+    const reaching = movedBy(model, /arm|elbow|hand/);
+    const walking = movedBy(model, /leg/);
+    const lifting = movedBy(model, /left_arm/);
     const torso = Uint8Array.from({ length: skinCount }, (_, v) =>
-      /arm|elbow|hand/.test(boneOf(model, v)) || hidden(v) ? 0 : 1,
+      reaching(v) || hidden(v) ? 0 : 1,
     );
     const leftThigh = Uint8Array.from({ length: skinCount }, (_, v) =>
-      T[3 * v]! > 0.015 &&
-      T[3 * v + 1]! > 0.56 &&
-      T[3 * v + 1]! < 0.78 &&
-      /leg/.test(boneOf(model, v))
-        ? 1
-        : 0,
+      T[3 * v]! > 0.015 && T[3 * v + 1]! > 0.56 && T[3 * v + 1]! < 0.78 && walking(v) ? 1 : 0,
     );
     const leftArm = Uint8Array.from({ length: skinCount }, (_, v) =>
-      T[3 * v]! > 0.16 && /left_arm/.test(boneOf(model, v)) ? 1 : 0,
+      T[3 * v]! > 0.16 && lifting(v) ? 1 : 0,
     );
-    const seen = new Set<number>();
+    const all = edgesOf(skinQuads, skinCount);
     const edges: number[] = [];
     const thighEdges: number[] = [];
     const armEdges: number[] = [];
-    for (let i = 0; i < skinQuads.length; i++) {
-      const a = skinQuads[i]!;
-      const b = skinQuads[(i & ~3) + ((i + 1) & 3)]!;
-      const key = Math.min(a, b) * n + Math.max(a, b);
-      if (seen.has(key)) continue;
-      seen.add(key);
+    for (let e = 0; e < all.length; e += 2) {
+      const a = all[e]!;
+      const b = all[e + 1]!;
       if (torso[a] !== 0 && torso[b] !== 0) edges.push(a, b);
       if (leftThigh[a] !== 0 && leftThigh[b] !== 0) thighEdges.push(a, b);
       if (leftArm[a] !== 0 && leftArm[b] !== 0) armEdges.push(a, b);
@@ -389,7 +384,18 @@ export class Fitter {
       let sum = 0;
       if (reading.dense) {
         const { dense } = reading;
-        for (let j = 0; j < dense.length; j++) sum += dense[j]! * basis.values[o + j]!;
+        const { values } = basis;
+        // Four sums side by side, so that no addition waits for the one before it.
+        let [b, c, e] = [0, 0, 0];
+        const whole = dense.length & ~3;
+        for (let j = 0; j < whole; j += 4) {
+          sum += dense[j]! * values[o + j]!;
+          b += dense[j + 1]! * values[o + j + 1]!;
+          c += dense[j + 2]! * values[o + j + 2]!;
+          e += dense[j + 3]! * values[o + j + 3]!;
+        }
+        for (let j = whole; j < dense.length; j++) sum += dense[j]! * values[o + j]!;
+        sum += b + c + e;
       } else {
         for (let j = 0; j < reading.slope.length; j++) {
           sum += reading.slope[j]! * basis.values[o + reading.at[Math.floor(j / 3)]! + (j % 3)]!;

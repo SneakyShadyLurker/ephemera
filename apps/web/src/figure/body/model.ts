@@ -1,4 +1,4 @@
-import { earlier, readFile, unsqueeze } from "./packing.ts";
+import { earlier, type ModelFile, unsqueeze } from "./packing.ts";
 import type { Work } from "./work.ts";
 
 /*
@@ -25,6 +25,8 @@ export interface Cage {
 export interface Directions {
   values: Int16Array;
   step: number;
+  /** Numbers at the start of every direction that are 0 in all: a face moves nothing below the head. */
+  still: number;
 }
 
 export interface BodyModel {
@@ -58,8 +60,7 @@ export interface BodyModel {
 }
 
 /** Reads the unzipped file; the packed directions take long enough to pause between. */
-export function* readModel(buffer: ArrayBuffer): Work<BodyModel> {
-  const { head, part } = readFile(buffer);
+export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
   const { skinCount = 0, n = 0, skeletal = 0 } = head.counts;
   const skinQuads = part("skinQuads", "Uint32Array");
   const eyeQuads = part("eyeQuads", "Uint32Array");
@@ -67,7 +68,14 @@ export function* readModel(buffer: ArrayBuffer): Work<BodyModel> {
   yield;
   const directions = function* (name: string): Work<Directions> {
     const values = yield* unsqueeze(part(name, "Uint8Array"), n, before);
-    return { values, step: head.steps[name] ?? 0 };
+    const length = 3 * n;
+    let still = length;
+    for (let o = 0; o < values.length; o += length) {
+      let j = 0;
+      while (j < still && values[o + j] === 0) j++;
+      still = j;
+    }
+    return { values, step: head.steps[name] ?? 0, still };
   };
   const basis = yield* directions("basis");
   const face = yield* directions("face");
@@ -112,9 +120,43 @@ export function inRegion(model: Regions, ...names: string[]): (v: number) => boo
   return (v) => (model.regions[v]! & bits) !== 0;
 }
 
-/** The joint that moves a vertex most. */
-export const boneOf = (model: Pick<BodyModel, "boneIndex" | "jointNames">, v: number): string =>
-  model.jointNames[model.boneIndex[4 * v]!]!;
+/** Whether the joint that moves a vertex most has a name like that. */
+export function movedBy(
+  { boneIndex, jointNames }: Pick<BodyModel, "boneIndex" | "jointNames">,
+  name: RegExp,
+): (v: number) => boolean {
+  const like = jointNames.map((joint) => name.test(joint));
+  return (v) => like[boneIndex[4 * v]!]!;
+}
+
+/** Every edge of a mesh once, as its two ends, in the order the faces first name them. */
+export function edgesOf(
+  faces: Uint32Array,
+  count: number,
+  corners: 3 | 4 = 4,
+): Uint32Array<ArrayBuffer> {
+  // Each vertex starts a chain of the edges it is the lower end of.
+  const chain = new Int32Array(count).fill(-1);
+  const after = new Int32Array(faces.length);
+  const out = new Uint32Array(2 * faces.length);
+  let size = 0;
+  for (let f = 0; f < faces.length; f += corners) {
+    for (let i = 0; i < corners; i++) {
+      const a = faces[f + i]!;
+      const b = faces[f + ((i + 1) % corners)]!;
+      const low = Math.min(a, b);
+      let e = chain[low]!;
+      while (e >= 0 && out[2 * e]! + out[2 * e + 1]! !== a + b) e = after[e]!;
+      if (e >= 0) continue;
+      after[size] = chain[low]!;
+      chain[low] = size;
+      out[2 * size] = a;
+      out[2 * size + 1] = b;
+      size++;
+    }
+  }
+  return out.slice(0, 2 * size);
+}
 
 export const clamp = (x: number, low: number, high: number): number =>
   Math.min(high, Math.max(low, x));
@@ -123,6 +165,8 @@ export function smooth(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 export const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
+/** `Math.hypot` guards against overflow, which costs it half its speed: this is for inner loops. */
+export const long = (x: number, y: number, z: number): number => Math.sqrt(x * x + y * y + z * z);
 
 /** Vertex normals, each quad counting by its area. */
 export function areaNormals(P: Float32Array, quads: Uint32Array, count: number): Float32Array {
@@ -148,7 +192,7 @@ export function areaNormals(P: Float32Array, quads: Uint32Array, count: number):
     }
   }
   for (let i = 0; i < 3 * count; i += 3) {
-    const l = Math.hypot(out[i]!, out[i + 1]!, out[i + 2]!) || 1;
+    const l = long(out[i]!, out[i + 1]!, out[i + 2]!) || 1;
     out[i]! /= l;
     out[i + 1]! /= l;
     out[i + 2]! /= l;
@@ -170,7 +214,7 @@ export function areas(P: Float32Array, quads: Uint32Array, count: number): Float
     const vx = P[d]! - P[b]!;
     const vy = P[d + 1]! - P[b + 1]!;
     const vz = P[d + 2]! - P[b + 2]!;
-    const share = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 8;
+    const share = long(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 8;
     for (let i = 0; i < 4; i++) out[quads[q + i]!]! += share;
   }
   return out;
@@ -193,17 +237,33 @@ export function volume(P: Float32Array, quads: Uint32Array): number {
   return Math.abs(v / 6);
 }
 
-/** Adds directions, each times its weight, to a shape. */
+/** Adds directions, each times its weight, to a shape: four at a time, which spares most of the reading and writing of `out`. */
 export function addDirections(
   out: Float32Array,
-  { values, step }: Directions,
+  { values, step, still }: Directions,
   weights: ArrayLike<number>,
 ): void {
   const length = out.length;
-  for (let i = 0; i < weights.length; i++) {
-    const w = weights[i]! * step;
-    if (Math.abs(weights[i]!) < 1e-5) continue;
-    const o = i * length;
-    for (let j = 0; j < length; j++) out[j]! += w * values[o + j]!;
+  const used: number[] = [];
+  for (let i = 0; i < weights.length; i++) if (Math.abs(weights[i]!) >= 1e-5) used.push(i);
+  let i = 0;
+  for (; i + 3 < used.length; i += 4) {
+    const [a, b, c, d] = [used[i]!, used[i + 1]!, used[i + 2]!, used[i + 3]!];
+    const [wa, wb, wc, wd] = [a, b, c, d].map((k) => weights[k]! * step) as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    const [oa, ob, oc, od] = [a * length, b * length, c * length, d * length];
+    for (let j = still; j < length; j++) {
+      out[j]! +=
+        wa * values[oa + j]! + wb * values[ob + j]! + wc * values[oc + j]! + wd * values[od + j]!;
+    }
+  }
+  for (; i < used.length; i++) {
+    const w = weights[used[i]!]! * step;
+    const o = used[i]! * length;
+    for (let j = still; j < length; j++) out[j]! += w * values[o + j]!;
   }
 }

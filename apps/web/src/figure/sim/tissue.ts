@@ -1,4 +1,6 @@
+import { edgesOf } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
+import { around } from "../render/subdivide.ts";
 
 /*
  * Finite-element soft tissue at rest. Tetrahedra of nearly incompressible fat
@@ -60,16 +62,27 @@ export class Tissue {
   private readonly C: Float64Array;
   private readonly J: Float64Array;
   private readonly gradient: Float64Array;
-  private readonly diagonal: Float64Array;
   private readonly contact: Float64Array;
-  private readonly precond: Float64Array;
-  private readonly cgStep: Float64Array;
-  private readonly cgR: Float64Array;
-  private readonly cgP: Float64Array;
-  private readonly cgQ: Float64Array;
-  private readonly cgZ: Float64Array;
   private readonly settleStart: Float64Array;
+  /** Each mover's own block turned into its inverse, and the solver's vectors, three numbers per mover. */
+  private readonly inverses: Float64Array;
+  private readonly work: Readonly<Record<"b" | "r" | "p" | "t" | "u" | "q" | "sum", Float64Array>>;
+  private readonly step: Float64Array;
   private touching: number[] = [];
+  /**
+   * The energy's second derivative as a sparse matrix of 3 by 3 blocks between
+   * the nodes that move: `heads[r]` to `heads[r + 1]` are the blocks of node
+   * `movers[r]`: its own first, then those to nodes before it, and from
+   * `turns[r]` on those to nodes after it. `beside` tells which mover each is to.
+   */
+  private readonly movers: Uint32Array;
+  private readonly heads: Uint32Array;
+  private readonly turns: Uint32Array;
+  private readonly beside: Uint32Array;
+  private readonly blocks: Float64Array;
+  /** Where each cell's sixteen pairs of corners, and each fibre's four of ends, add to that; none where one is held. */
+  private readonly cellAt: Int32Array;
+  private readonly fibreAt: Int32Array;
 
   private readonly nodes: number;
   private readonly tris: Uint32Array;
@@ -77,40 +90,41 @@ export class Tissue {
   constructor(nodes: number, tris: Uint32Array, border: Uint8Array) {
     this.nodes = nodes;
     this.tris = tris;
-    const cells: number[] = [];
+    this.count = tris.length * LAYERS;
+    const cells = new Uint32Array(4 * this.count);
+    let size = 0;
     for (let t = 0; t < tris.length; t += 3) {
-      const o = [tris[t]!, tris[t + 1]!, tris[t + 2]!];
+      const [i, j, k] = [tris[t]!, tris[t + 1]!, tris[t + 2]!];
       // One order for shared faces, so neighbouring prisms split alike.
-      const s = o.toSorted((a, b) => a - b);
-      const turned = o.indexOf(s[0]!);
-      const even = o[(turned + 1) % 3] === s[1];
+      const least = Math.min(i, j, k);
+      const most = Math.max(i, j, k);
+      const middle = i + j + k - least - most;
+      const even = (i === least ? j : j === least ? k : i) === middle;
       for (let layer = 0; layer < LAYERS; layer++) {
-        const [a, b, c] = s.map((v) => v + layer * nodes) as [number, number, number];
+        const a = least + layer * nodes;
+        const b = middle + layer * nodes;
+        const c = most + layer * nodes;
         const [A, B, D] = [a + nodes, b + nodes, c + nodes];
-        for (const q of [
-          [a, b, c, D],
-          [a, B, b, D],
-          [a, A, B, D],
-        ] as const) {
-          cells.push(...(even ? q : ([q[0], q[2], q[1], q[3]] as const)));
-        }
+        cells.set(
+          even ? [a, b, c, D, a, B, b, D, a, A, B, D] : [a, c, b, D, a, b, B, D, a, B, A, D],
+          size,
+        );
+        size += 12;
       }
     }
-    this.cells = Uint32Array.from(cells);
+    this.cells = cells;
     this.n = nodes * (LAYERS + 1);
-    this.count = cells.length / 4;
     this.free = new Uint8Array(this.n).fill(1, nodes);
     border.forEach((held, i) => {
       if (held) for (let l = 1; l <= LAYERS; l++) this.free[l * nodes + i] = 0;
     });
-    const edges = new Set<number>();
-    for (let i = 0; i < tris.length; i++) {
-      const a = tris[i]!;
-      const b = tris[i - (i % 3) + ((i + 1) % 3)]!;
-      edges.add(Math.min(a, b) * nodes + Math.max(a, b));
+    this.fibres = edgesOf(tris, nodes, 3);
+    for (let e = 0; e < this.fibres.length; e += 2) {
+      const [a, b] = [this.fibres[e]!, this.fibres[e + 1]!];
+      this.fibres[e] = Math.min(a, b);
+      this.fibres[e + 1] = Math.max(a, b);
     }
-    this.fibres = Uint32Array.from([...edges].flatMap((e) => [Math.floor(e / nodes), e % nodes]));
-    this.rest = new Float64Array(edges.size);
+    this.rest = new Float64Array(this.fibres.length / 2);
     const reals = (size: number) => new Float64Array(size);
     const L = 3 * this.n;
     const m = this.count;
@@ -127,15 +141,82 @@ export class Tissue {
     this.C = reals(9 * m);
     this.J = reals(m);
     this.gradient = reals(L);
-    this.diagonal = reals(6 * this.n);
     this.contact = reals(6 * nodes);
-    this.precond = reals(6 * this.n);
-    this.cgStep = reals(L);
-    this.cgR = reals(L);
-    this.cgP = reals(L);
-    this.cgQ = reals(L);
-    this.cgZ = reals(L);
     this.settleStart = reals(L);
+
+    // Which nodes that move meet in a cell; the fibres run along the cells' edges.
+    const { free } = this;
+    const row = new Int32Array(this.n).fill(-1);
+    const movers = new Uint32Array(this.n);
+    let moving = 0;
+    for (let i = 0; i < this.n; i++) {
+      if (free[i] === 0) continue;
+      row[i] = moving;
+      movers[moving++] = i;
+    }
+    this.movers = movers.slice(0, moving);
+    this.heads = new Uint32Array(moving + 1);
+    this.turns = new Uint32Array(moving);
+    this.cellAt = new Int32Array(16 * m).fill(-1);
+    const { offset, face } = around(cells, this.n);
+    const beside: number[] = [];
+    /** For the node at hand, where each node beside it stands in `beside`; what is lower is of an earlier one. */
+    const place = new Int32Array(moving).fill(-1);
+    const near = new Uint32Array(moving);
+    for (let r = 0; r < moving; r++) {
+      const own = this.movers[r]!;
+      const start = this.heads[r]!;
+      let found = 0;
+      place[r] = start;
+      for (let j = offset[own]!; j < offset[own + 1]!; j++) {
+        for (let k = 4 * face[j]!; k < 4 * face[j]! + 4; k++) {
+          const other = row[cells[k]!]!;
+          if (other < 0 || place[other]! >= start) continue;
+          place[other] = start;
+          near[found++] = other;
+        }
+      }
+      const beyond = near.subarray(0, found).sort();
+      beside.push(r, ...beyond);
+      let before = 0;
+      for (let i = 0; i < found; i++) {
+        place[beyond[i]!] = start + 1 + i;
+        if (beyond[i]! < r) before++;
+      }
+      this.turns[r] = start + 1 + before;
+      this.heads[r + 1] = start + 1 + found;
+      for (let j = offset[own]!; j < offset[own + 1]!; j++) {
+        const cell = 4 * face[j]!;
+        const mine = cells.indexOf(own, cell) - cell;
+        for (let k = 0; k < 4; k++) {
+          const other = row[cells[cell + k]!]!;
+          if (other >= 0) this.cellAt[4 * cell + 4 * mine + k] = 9 * place[other]!;
+        }
+      }
+    }
+    this.beside = Uint32Array.from(beside);
+    this.blocks = reals(9 * this.beside.length);
+    this.inverses = reals(9 * moving);
+    const vector = () => reals(3 * moving);
+    this.work = {
+      b: vector(),
+      r: vector(),
+      p: vector(),
+      t: vector(),
+      u: vector(),
+      q: vector(),
+      sum: vector(),
+    };
+    this.step = reals(L);
+    const block = (a: number, b: number): number =>
+      a < 0 || b < 0 ? -1 : 9 * this.beside.indexOf(b, this.heads[a]!);
+    const skin = LAYERS * nodes;
+    this.fibreAt = new Int32Array(2 * this.fibres.length);
+    for (let e = 0; e < this.rest.length; e++) {
+      const a = row[skin + this.fibres[2 * e]!]!;
+      const b = row[skin + this.fibres[2 * e + 1]!]!;
+      this.fibreAt.set([block(a, a), block(b, b), block(a, b), block(b, a)], 4 * e);
+    }
   }
 
   /** The stress-free shape. Skin fibres keep rest lengths of their own. */
@@ -292,20 +373,9 @@ export class Tissue {
     return energy;
   }
 
-  /** Potential energy of the cells; with `full`, their gradient and block diagonal too. */
+  /** Potential energy of the cells; with `full`, their gradient too. */
   private cellEnergy(x: Float64Array, full: boolean): number {
-    const {
-      cells: T,
-      inverse: B,
-      size,
-      mu,
-      lambda,
-      F: f,
-      C: k,
-      J: volumes,
-      gradient: g,
-      diagonal: D,
-    } = this;
+    const { cells: T, inverse: B, size, mu, lambda, F: f, C: k, J: volumes, gradient: g } = this;
     let W = 0;
     for (let e = 0; e < this.count; e++) {
       const V = size[e]!;
@@ -374,31 +444,13 @@ export class Tissue {
         g[d + r]! += w;
         g[a + r]! -= u + v + w;
       }
-      for (let q = 0; q < 4; q++) {
-        const o = i + 3 * (q - 1);
-        const x0 = q === 0 ? -(b0 + b3 + b6) : B[o]!;
-        const x1 = q === 0 ? -(b1 + b4 + b7) : B[o + 1]!;
-        const x2 = q === 0 ? -(b2 + b5 + b8) : B[o + 2]!;
-        const c0 = k[i]! * x0 + k[i + 1]! * x1 + k[i + 2]! * x2;
-        const c1 = k[i + 3]! * x0 + k[i + 4]! * x1 + k[i + 5]! * x2;
-        const c2 = k[i + 6]! * x0 + k[i + 7]! * x1 + k[i + 8]! * x2;
-        const l = M * (x0 * x0 + x1 * x1 + x2 * x2) * V;
-        const z = L * V;
-        const y = 6 * T[4 * e + q]!;
-        D[y]! += l + z * c0 * c0;
-        D[y + 1]! += z * c0 * c1;
-        D[y + 2]! += z * c0 * c2;
-        D[y + 3]! += l + z * c1 * c1;
-        D[y + 4]! += z * c1 * c2;
-        D[y + 5]! += l + z * c2 * c2;
-      }
     }
     return W;
   }
 
   /** Energy of the stretched fibres; slack skin wrinkles instead of pushing back. */
   private fibreEnergy(x: Float64Array, full: boolean): number {
-    const { fibres, rest, gradient: g, diagonal: D } = this;
+    const { fibres, rest, gradient: g } = this;
     const skin = 3 * LAYERS * this.nodes;
     let W = 0;
     for (let e = 0; e < rest.length; e++) {
@@ -413,30 +465,20 @@ export class Tissue {
       W += 0.5 * FIBRE * s * s;
       if (!full) continue;
       const q = (FIBRE * s) / l;
-      const h = (FIBRE - q) / (l * l);
       g[a]! -= q * u;
       g[a + 1]! -= q * v;
       g[a + 2]! -= q * w;
       g[b]! += q * u;
       g[b + 1]! += q * v;
       g[b + 2]! += q * w;
-      for (const y of [2 * a, 2 * b]) {
-        D[y]! += h * u * u + q;
-        D[y + 1]! += h * u * v;
-        D[y + 2]! += h * u * w;
-        D[y + 3]! += h * v * v + q;
-        D[y + 4]! += h * v * w;
-        D[y + 5]! += h * w * w + q;
-      }
     }
     return W;
   }
 
   private energy(x: Float64Array, full: boolean): number {
-    const { gradient: g, diagonal: D, free, mass } = this;
+    const { gradient: g, free, mass } = this;
     if (full) {
       g.fill(0);
-      D.fill(0);
       this.contact.fill(0);
       this.touching = [];
     }
@@ -450,111 +492,94 @@ export class Tissue {
       W += mass[i]! * GRAVITY * x[a + 1]!;
       if (full) g[a + 1]! += mass[i]! * GRAVITY;
     }
-    if (full) {
-      for (const i of this.touching) {
-        const y = 6 * (LAYERS * this.nodes + i);
-        for (let j = 0; j < 6; j++) D[y + j]! += this.contact[6 * i + j]!;
-      }
-    }
     return W;
   }
 
-  /** The energy's second derivative at `x` along `p`. */
-  private multiply(x: Float64Array, p: Float64Array, out: Float64Array): void {
-    out.fill(0);
-    const { cells: T, inverse: B, size, mu, lambda, F: f, C: k, J } = this;
+  /** Works out the energy's second derivative at `x`, from what `energy` left there. */
+  private assemble(x: Float64Array): void {
+    const { blocks: K, cellAt, fibreAt, inverse: B, size, mu, lambda, F: f, C: k, J } = this;
+    K.fill(0);
+    // Of each corner: its slope on the shape at rest, and what it does to the cell's volume.
+    const g = new Float64Array(12);
+    const c = new Float64Array(12);
     for (let e = 0; e < this.count; e++) {
       const V = size[e]!;
       if (V === 0) continue;
-      const a = 3 * T[4 * e]!;
-      const b = 3 * T[4 * e + 1]!;
-      const c = 3 * T[4 * e + 2]!;
-      const h = 3 * T[4 * e + 3]!;
       const i = 9 * e;
-      const b0 = B[i]!,
-        b1 = B[i + 1]!,
-        b2 = B[i + 2]!;
-      const b3 = B[i + 3]!,
-        b4 = B[i + 4]!,
-        b5 = B[i + 5]!;
-      const b6 = B[i + 6]!,
-        b7 = B[i + 7]!,
-        b8 = B[i + 8]!;
-      const ax = p[a]!,
-        ay = p[a + 1]!,
-        az = p[a + 2]!;
-      const ux = p[b]! - ax,
-        vx = p[c]! - ax,
-        wx = p[h]! - ax;
-      const uy = p[b + 1]! - ay,
-        vy = p[c + 1]! - ay,
-        wy = p[h + 1]! - ay;
-      const uz = p[b + 2]! - az,
-        vz = p[c + 2]! - az,
-        wz = p[h + 2]! - az;
-      const d0 = ux * b0 + vx * b3 + wx * b6,
-        d1 = ux * b1 + vx * b4 + wx * b7,
-        d2 = ux * b2 + vx * b5 + wx * b8;
-      const d3 = uy * b0 + vy * b3 + wy * b6,
-        d4 = uy * b1 + vy * b4 + wy * b7,
-        d5 = uy * b2 + vy * b5 + wy * b8;
-      const d6 = uz * b0 + vz * b3 + wz * b6,
-        d7 = uz * b1 + vz * b4 + wz * b7,
-        d8 = uz * b2 + vz * b5 + wz * b8;
-      const f0 = f[i]!,
-        f1 = f[i + 1]!,
-        f2 = f[i + 2]!;
-      const f3 = f[i + 3]!,
-        f4 = f[i + 4]!,
-        f5 = f[i + 5]!;
-      const f6 = f[i + 6]!,
-        f7 = f[i + 7]!,
-        f8 = f[i + 8]!;
-      const k0 = k[i]!,
-        k1 = k[i + 1]!,
-        k2 = k[i + 2]!;
-      const k3 = k[i + 3]!,
-        k4 = k[i + 4]!,
-        k5 = k[i + 5]!;
-      const k6 = k[i + 6]!,
-        k7 = k[i + 7]!,
-        k8 = k[i + 8]!;
+      for (let r = 0; r < 3; r++) {
+        g[3 + r] = B[i + r]!;
+        g[6 + r] = B[i + 3 + r]!;
+        g[9 + r] = B[i + 6 + r]!;
+        g[r] = -(g[3 + r]! + g[6 + r]! + g[9 + r]!);
+      }
+      for (let q = 0; q < 12; q += 3) {
+        const x0 = g[q]!;
+        const x1 = g[q + 1]!;
+        const x2 = g[q + 2]!;
+        c[q] = k[i]! * x0 + k[i + 1]! * x1 + k[i + 2]! * x2;
+        c[q + 1] = k[i + 3]! * x0 + k[i + 4]! * x1 + k[i + 5]! * x2;
+        c[q + 2] = k[i + 6]! * x0 + k[i + 7]! * x1 + k[i + 8]! * x2;
+      }
       const M = mu[e]! * V;
-      const z =
-        lambda[e]! *
-        V *
-        (k0 * d0 + k1 * d1 + k2 * d2 + k3 * d3 + k4 * d4 + k5 * d5 + k6 * d6 + k7 * d7 + k8 * d8);
+      const L = lambda[e]! * V;
       const s = V * (lambda[e]! * (J[e]! - 1) - mu[e]!);
-      const p0 = M * d0 + z * k0 + s * (d4 * f8 - d5 * f7 + f4 * d8 - f5 * d7);
-      const p1 = M * d1 + z * k1 + s * (d5 * f6 - d3 * f8 + f5 * d6 - f3 * d8);
-      const p2 = M * d2 + z * k2 + s * (d3 * f7 - d4 * f6 + f3 * d7 - f4 * d6);
-      const p3 = M * d3 + z * k3 + s * (d7 * f2 - d8 * f1 + f7 * d2 - f8 * d1);
-      const p4 = M * d4 + z * k4 + s * (d8 * f0 - d6 * f2 + f8 * d0 - f6 * d2);
-      const p5 = M * d5 + z * k5 + s * (d6 * f1 - d7 * f0 + f6 * d1 - f7 * d0);
-      const p6 = M * d6 + z * k6 + s * (d1 * f5 - d2 * f4 + f1 * d5 - f2 * d4);
-      const p7 = M * d7 + z * k7 + s * (d2 * f3 - d0 * f5 + f2 * d3 - f0 * d5);
-      const p8 = M * d8 + z * k8 + s * (d0 * f4 - d1 * f3 + f0 * d4 - f1 * d3);
-      let u = p0 * b0 + p1 * b1 + p2 * b2;
-      let v = p0 * b3 + p1 * b4 + p2 * b5;
-      let w = p0 * b6 + p1 * b7 + p2 * b8;
-      out[b]! += u;
-      out[c]! += v;
-      out[h]! += w;
-      out[a]! -= u + v + w;
-      u = p3 * b0 + p4 * b1 + p5 * b2;
-      v = p3 * b3 + p4 * b4 + p5 * b5;
-      w = p3 * b6 + p4 * b7 + p5 * b8;
-      out[b + 1]! += u;
-      out[c + 1]! += v;
-      out[h + 1]! += w;
-      out[a + 1]! -= u + v + w;
-      u = p6 * b0 + p7 * b1 + p8 * b2;
-      v = p6 * b3 + p7 * b4 + p8 * b5;
-      w = p6 * b6 + p7 * b7 + p8 * b8;
-      out[b + 2]! += u;
-      out[c + 2]! += v;
-      out[h + 2]! += w;
-      out[a + 2]! -= u + v + w;
+      for (let a = 0; a < 4; a++) {
+        for (let b = a; b < 4; b++) {
+          const o = cellAt[16 * e + 4 * a + b]!;
+          if (o < 0) continue;
+          const p = 3 * a;
+          const q = 3 * b;
+          const a0 = g[p]!;
+          const a1 = g[p + 1]!;
+          const a2 = g[p + 2]!;
+          const b0 = g[q]!;
+          const b1 = g[q + 1]!;
+          const b2 = g[q + 2]!;
+          const stretch = M * (a0 * b0 + a1 * b1 + a2 * b2);
+          const c0 = L * c[p]!;
+          const c1 = L * c[p + 1]!;
+          const c2 = L * c[p + 2]!;
+          const d0 = c[q]!;
+          const d1 = c[q + 1]!;
+          const d2 = c[q + 2]!;
+          // Two corners turn each other's share of the volume about this axis.
+          const n0 = a1 * b2 - a2 * b1;
+          const n1 = a2 * b0 - a0 * b2;
+          const n2 = a0 * b1 - a1 * b0;
+          const w0 = s * (f[i]! * n0 + f[i + 1]! * n1 + f[i + 2]! * n2);
+          const w1 = s * (f[i + 3]! * n0 + f[i + 4]! * n1 + f[i + 5]! * n2);
+          const w2 = s * (f[i + 6]! * n0 + f[i + 7]! * n1 + f[i + 8]! * n2);
+          const xx = stretch + c0 * d0;
+          const xy = c0 * d1 + w2;
+          const xz = c0 * d2 - w1;
+          const yx = c1 * d0 - w2;
+          const yy = stretch + c1 * d1;
+          const yz = c1 * d2 + w0;
+          const zx = c2 * d0 + w1;
+          const zy = c2 * d1 - w0;
+          const zz = stretch + c2 * d2;
+          K[o]! += xx;
+          K[o + 1]! += xy;
+          K[o + 2]! += xz;
+          K[o + 3]! += yx;
+          K[o + 4]! += yy;
+          K[o + 5]! += yz;
+          K[o + 6]! += zx;
+          K[o + 7]! += zy;
+          K[o + 8]! += zz;
+          if (a === b) continue;
+          const t = cellAt[16 * e + 4 * b + a]!;
+          K[t]! += xx;
+          K[t + 1]! += yx;
+          K[t + 2]! += zx;
+          K[t + 3]! += xy;
+          K[t + 4]! += yy;
+          K[t + 5]! += zy;
+          K[t + 6]! += xz;
+          K[t + 7]! += yz;
+          K[t + 8]! += zz;
+        }
+      }
     }
     const { fibres, rest } = this;
     const skin = 3 * LAYERS * this.nodes;
@@ -569,107 +594,174 @@ export class Tissue {
       const s = l - rest[e]!;
       if (s <= 0) continue;
       const q = (FIBRE * s) / l;
-      const du = p[b]! - p[a]!;
-      const dv = p[b + 1]! - p[a + 1]!;
-      const dw = p[b + 2]! - p[a + 2]!;
-      const h = ((u * du + v * dv + w * dw) * (FIBRE - q)) / l2;
-      const r0 = h * u + q * du;
-      const r1 = h * v + q * dv;
-      const r2 = h * w + q * dw;
-      out[a]! -= r0;
-      out[a + 1]! -= r1;
-      out[a + 2]! -= r2;
-      out[b]! += r0;
-      out[b + 1]! += r1;
-      out[b + 2]! += r2;
+      const h = (FIBRE - q) / l2;
+      for (let j = 0; j < 4; j++) {
+        const o = fibreAt[4 * e + j]!;
+        if (o < 0) continue;
+        const sign = j < 2 ? 1 : -1;
+        const hu = sign * h * u;
+        const hv = sign * h * v;
+        const hw = sign * h * w;
+        K[o]! += hu * u + sign * q;
+        K[o + 1]! += hu * v;
+        K[o + 2]! += hu * w;
+        K[o + 3]! += hv * u;
+        K[o + 4]! += hv * v + sign * q;
+        K[o + 5]! += hv * w;
+        K[o + 6]! += hw * u;
+        K[o + 7]! += hw * v;
+        K[o + 8]! += hw * w + sign * q;
+      }
     }
-    for (const i of this.touching) this.block(this.contact, 6 * i, p, skin + 3 * i, out);
-    for (let i = 0; i < this.n; i++) if (this.free[i] === 0) out.fill(0, 3 * i, 3 * i + 3);
+    for (const i of this.touching) {
+      const at = this.movers.indexOf(LAYERS * this.nodes + i);
+      if (at < 0) continue;
+      // A node's own block comes first in its row.
+      const o = 9 * this.heads[at]!;
+      const S = this.contact;
+      const [xx, xy, xz, yy, yz, zz] = [0, 1, 2, 3, 4, 5].map((j) => S[6 * i + j]!) as [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+      [xx, xy, xz, xy, yy, yz, xz, yz, zz].forEach((v, j) => {
+        K[o + j]! += v;
+      });
+    }
   }
 
-  /** Adds a symmetric 3 by 3 block times three entries of `p` to `out`. */
-  private block(K: Float64Array, o: number, p: Float64Array, a: number, out: Float64Array): void {
-    const u = p[a]!;
-    const v = p[a + 1]!;
-    const w = p[a + 2]!;
-    out[a]! += K[o]! * u + K[o + 1]! * v + K[o + 2]! * w;
-    out[a + 1]! += K[o + 1]! * u + K[o + 3]! * v + K[o + 4]! * w;
-    out[a + 2]! += K[o + 2]! * u + K[o + 4]! * v + K[o + 5]! * w;
-  }
-
-  /** The inverse of each node's own block, which steers the inner solver (reuses preallocated buffer). */
-  private preconditioner(): Float64Array {
-    const D = this.diagonal;
-    const out = this.precond;
-    for (let o = 0; o < D.length; o += 6) {
-      const a = D[o]! || 1;
-      const b = D[o + 1]!;
-      const c = D[o + 2]!;
-      const d = D[o + 3]! || 1;
-      const e = D[o + 4]!;
-      const f = D[o + 5]! || 1;
+  /** Turns each mover's own block into its inverse. */
+  private invert(): void {
+    const { blocks: K, heads, inverses: I } = this;
+    for (let r = 0; r < this.movers.length; r++) {
+      const k = 9 * heads[r]!;
+      const a = K[k]! || 1;
+      const b = K[k + 1]!;
+      const c = K[k + 2]!;
+      const d = K[k + 4]! || 1;
+      const e = K[k + 5]!;
+      const f = K[k + 8]! || 1;
       const A = d * f - e * e;
       const C = c * e - b * f;
       const G = b * e - c * d;
       const t = 1 / (a * A + b * C + c * G);
-      out[o] = A * t;
-      out[o + 1] = C * t;
-      out[o + 2] = G * t;
-      out[o + 3] = (a * f - c * c) * t;
-      out[o + 4] = (b * c - a * e) * t;
-      out[o + 5] = (a * d - b * b) * t;
-    }
-    return out;
-  }
-
-  /** Applies block-diagonal preconditioner `P * src -> dst` without allocations. */
-  private applyPrecond(P: Float64Array, src: Float64Array, dst: Float64Array): void {
-    for (let i = 0; i < this.n; i++) {
-      const o = 6 * i;
-      const a = 3 * i;
-      const u = src[a]!;
-      const v = src[a + 1]!;
-      const w = src[a + 2]!;
-      dst[a] = P[o]! * u + P[o + 1]! * v + P[o + 2]! * w;
-      dst[a + 1] = P[o + 1]! * u + P[o + 3]! * v + P[o + 4]! * w;
-      dst[a + 2] = P[o + 2]! * u + P[o + 4]! * v + P[o + 5]! * w;
+      const o = 9 * r;
+      I[o] = A * t;
+      I[o + 1] = I[o + 3] = C * t;
+      I[o + 2] = I[o + 6] = G * t;
+      I[o + 4] = (a * f - c * c) * t;
+      I[o + 5] = I[o + 7] = (b * c - a * e) * t;
+      I[o + 8] = (a * d - b * b) * t;
     }
   }
 
-  /** The step Newton's method asks for, by conjugate gradients (zero inner-loop allocations). */
-  private *direction(residual: number): Work<Float64Array> {
-    const L = 3 * this.n;
-    const step = this.cgStep;
-    const r = this.cgR;
-    const p = this.cgP;
-    const q = this.cgQ;
-    const z = this.cgZ;
-    step.fill(0);
-    for (let i = 0; i < L; i++) r[i] = -this.gradient[i]!;
-    const P = this.preconditioner();
-    this.applyPrecond(P, r, p);
-    let rz = dot(r, p);
-    const enough = Math.min(0.1, Math.sqrt(residual)) ** 2 * dot(r, r);
-    for (let k = 0; k < 300; k++) {
-      yield;
-      this.multiply(this.x, p, q);
-      const curvature = dot(p, q);
-      if (curvature <= 0) return k === 0 ? p : step;
-      const a = rz / curvature;
-      let rr = 0;
-      for (let i = 0; i < L; i++) {
-        step[i]! += a * p[i]!;
-        const ri = r[i]! - a * q[i]!;
-        r[i] = ri;
-        rr += ri * ri;
+  /**
+   * Solves the lower half of the matrix, own blocks included, for `out`; with
+   * `back` the upper half. `moved`, where given, learns what the other nodes'
+   * share in each row came to.
+   */
+  private sweep(from: Float64Array, out: Float64Array, back: boolean, moved?: Float64Array): void {
+    const { heads, turns, beside, blocks: K, inverses: I } = this;
+    const n = this.movers.length;
+    for (let i = 0; i < n; i++) {
+      const r = back ? n - 1 - i : i;
+      const last = back ? heads[r + 1]! : turns[r]!;
+      let u = 0;
+      let v = 0;
+      let w = 0;
+      for (let j = back ? turns[r]! : heads[r]! + 1; j < last; j++) {
+        const o = 9 * j;
+        const b = 3 * beside[j]!;
+        const x = out[b]!;
+        const y = out[b + 1]!;
+        const z = out[b + 2]!;
+        u += K[o]! * x + K[o + 1]! * y + K[o + 2]! * z;
+        v += K[o + 3]! * x + K[o + 4]! * y + K[o + 5]! * z;
+        w += K[o + 6]! * x + K[o + 7]! * y + K[o + 8]! * z;
       }
-      if (rr < enough) break;
-      this.applyPrecond(P, r, z);
-      const next = dot(r, z);
-      const beta = next / rz;
-      for (let i = 0; i < L; i++) p[i] = z[i]! + beta * p[i]!;
-      rz = next;
+      const a = 3 * r;
+      if (moved !== undefined) {
+        moved[a] = u;
+        moved[a + 1] = v;
+        moved[a + 2] = w;
+      }
+      u = from[a]! - u;
+      v = from[a + 1]! - v;
+      w = from[a + 2]! - w;
+      const o = 9 * r;
+      out[a] = I[o]! * u + I[o + 1]! * v + I[o + 2]! * w;
+      out[a + 1] = I[o + 3]! * u + I[o + 4]! * v + I[o + 5]! * w;
+      out[a + 2] = I[o + 6]! * u + I[o + 7]! * v + I[o + 8]! * w;
     }
+  }
+
+  /** `p` becomes each own block times `r`, plus `keep` times what it was; returns `r` times the product. */
+  private turn(r: Float64Array, p: Float64Array, keep: (squared: number) => number): number {
+    const { blocks: K, heads } = this;
+    const { q: z } = this.work;
+    let squared = 0;
+    for (let i = 0; i < heads.length - 1; i++) {
+      const o = 9 * heads[i]!;
+      const a = 3 * i;
+      const x = r[a]!;
+      const y = r[a + 1]!;
+      const w = r[a + 2]!;
+      z[a] = K[o]! * x + K[o + 1]! * y + K[o + 2]! * w;
+      z[a + 1] = K[o + 3]! * x + K[o + 4]! * y + K[o + 5]! * w;
+      z[a + 2] = K[o + 6]! * x + K[o + 7]! * y + K[o + 8]! * w;
+      squared += x * z[a]! + y * z[a + 1]! + w * z[a + 2]!;
+    }
+    const share = keep(squared);
+    for (let i = 0; i < p.length; i++) p[i] = z[i]! + share * p[i]!;
+    return squared;
+  }
+
+  /**
+   * The step Newton's method asks for, by conjugate gradients steered by a
+   * sweep over the nodes there and back (symmetric Gauss-Seidel). Solved for
+   * the swept unknowns, a step needs one sweep each way and no product with
+   * the matrix beside them (Eisenstat 1981): the way back leaves in `u` what
+   * the way there starts from.
+   */
+  private *direction(residual: number): Work<Float64Array> {
+    this.assemble(this.x);
+    yield;
+    this.invert();
+    const { movers, gradient, step } = this;
+    const { b, r, p, t, u, q, sum } = this.work;
+    for (let i = 0; i < b.length; i++) b[i] = -gradient[3 * movers[Math.floor(i / 3)]! + (i % 3)]!;
+    sum.fill(0);
+    p.fill(0);
+    this.sweep(b, r, false);
+    let rz = this.turn(r, p, () => 0);
+    const enough = Math.min(0.1, Math.sqrt(residual)) ** 2 * rz;
+    for (let k = 0; k < 300; k++) {
+      if (k % 4 === 0) yield;
+      this.sweep(p, t, true, u);
+      this.sweep(u, q, false);
+      let curvature = 0;
+      for (let i = 0; i < q.length; i++) {
+        q[i]! += t[i]!;
+        curvature += p[i]! * q[i]!;
+      }
+      if (curvature <= 0) {
+        if (k === 0) sum.set(t);
+        break;
+      }
+      const a = rz / curvature;
+      for (let i = 0; i < q.length; i++) {
+        sum[i]! += a * t[i]!;
+        r[i]! -= a * q[i]!;
+      }
+      const last = rz;
+      rz = this.turn(r, p, (squared) => squared / last);
+      if (rz < enough) break;
+    }
+    step.fill(0);
+    for (let i = 0; i < sum.length; i++) step[3 * movers[Math.floor(i / 3)]! + (i % 3)] = sum[i]!;
     return step;
   }
 

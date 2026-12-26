@@ -41,22 +41,40 @@ export function earlier(
   quads: readonly Uint32Array[],
   count: number,
 ): { from: Uint32Array; to: Uint32Array } {
-  const near: Set<number>[] = Array.from({ length: count }, () => new Set());
-  for (const list of quads) {
-    for (let i = 0; i < list.length; i++) {
-      const a = list[i] ?? 0;
-      const b = list[(i & ~3) + ((i + 1) & 3)] ?? 0;
-      near[Math.max(a, b)]?.add(Math.min(a, b));
-    }
-  }
+  // Room for every edge twice, as most are met from both of their quads.
   const from = new Uint32Array(count + 1);
-  const to: number[] = [];
-  near.forEach((set, v) => {
-    if (set.size === 0 && v > 0) set.add(v - 1);
-    to.push(...[...set].sort((a, b) => a - b));
-    from[v + 1] = to.length;
+  const meet = (heard: (low: number, high: number) => void) => {
+    for (const list of quads) {
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i]!;
+        const b = list[(i & ~3) + ((i + 1) & 3)]!;
+        if (a < b) heard(a, b);
+        else heard(b, a);
+      }
+    }
+  };
+  meet((_, high) => {
+    from[high + 1]!++;
   });
-  return { from, to: Uint32Array.from(to) };
+  for (let v = 0; v < count; v++) from[v + 1]! += from[v]!;
+  const all = new Uint32Array(from[count]!);
+  const at = from.slice(0, count);
+  meet((low, high) => {
+    all[at[high]!++] = low;
+  });
+  // Each vertex's list in order and without its doubles.
+  const to = new Uint32Array(all.length + count);
+  let size = 0;
+  let first = 0;
+  for (let v = 0; v < count; v++) {
+    const own = all.subarray(first, from[v + 1]!).sort();
+    first = from[v + 1]!;
+    from[v] = size;
+    for (let i = 0; i < own.length; i++) if (i === 0 || own[i] !== own[i - 1]) to[size++] = own[i]!;
+    if (own.length === 0 && v > 0) to[size++] = v - 1;
+  }
+  from[count] = size;
+  return { from, to: to.slice(0, size) };
 }
 
 /** What a vertex's coordinate is expected to be: the mean of the neighbours before it. */
@@ -103,23 +121,66 @@ export function squeeze(
   return out;
 }
 
-/** The inverse of `squeeze`, in steps, interleaved again. Yields between directions. */
+/** Planes, one coordinate of one direction each, that `unsqueeze` works through side by side; a multiple of three. */
+const ABREAST = 24;
+
+/**
+ * The inverse of `squeeze`, in steps, interleaved again. Yields between sets
+ * of directions. How many neighbours a vertex has cannot be foretold, and
+ * finding out costs a chip more than the sums do: so it is asked once for many
+ * planes.
+ */
 export function* unsqueeze(
   bytes: Uint8Array,
   count: number,
-  before: ReturnType<typeof earlier>,
+  { from, to }: ReturnType<typeof earlier>,
 ): Generator<void, Int16Array<ArrayBuffer>> {
   const total = bytes.length / 2;
+  const low = bytes.subarray(0, total);
+  const high = bytes.subarray(total);
   const out = new Int16Array(total);
-  const plane = new Int16Array(count);
-  let at = 0;
-  for (let d = 0; d < total / (3 * count); d++) {
-    for (let axis = 0; axis < 3; axis++) {
-      for (let v = 0; v < count; v++, at++) {
-        const folded = (bytes[at] ?? 0) | ((bytes[total + at] ?? 0) << 8);
-        const value = ((folded >>> 1) ^ -(folded & 1)) + expected(plane, before, 0, v);
-        plane[v] = value;
-        out[3 * (d * count + v) + axis] = value;
+  const planes = total / count;
+  // What each vertex came to in these planes, and what the next one is expected to be.
+  const rows = new Int32Array(count * ABREAST);
+  const mean = new Int32Array(ABREAST);
+  for (let first = 0; first < planes; first += ABREAST) {
+    const here = Math.min(ABREAST, planes - first);
+    // Where no plane has moved a vertex yet, neither bytes nor neighbours say anything but 0.
+    let begin = count;
+    for (let k = 0; k < here; k++) {
+      const plane = (first + k) * count;
+      let v = 0;
+      while (v < begin && low[plane + v] === 0 && high[plane + v] === 0) v++;
+      begin = v;
+    }
+    rows.fill(0, 0, ABREAST * begin);
+    for (let v = begin; v < count; v++) {
+      const start = from[v]!;
+      const near = from[v + 1]! - start;
+      const a = near > 0 ? ABREAST * to[start]! : 0;
+      if (near === 2) {
+        const b = ABREAST * to[start + 1]!;
+        for (let k = 0; k < here; k++) mean[k] = (rows[a + k]! + rows[b + k]! + 1) >> 1;
+      } else if (near === 1) {
+        for (let k = 0; k < here; k++) mean[k] = rows[a + k]!;
+      } else if (near === 0) mean.fill(0);
+      else {
+        for (let k = 0; k < here; k++) {
+          let sum = 0;
+          for (let j = start; j < start + near; j++) sum += rows[ABREAST * to[j]! + k]!;
+          mean[k] = Math.floor(sum / near + 0.5);
+        }
+      }
+      const own = ABREAST * v;
+      let at = first * count + v;
+      let put = first * count + 3 * v;
+      for (let k = 0; k < here; k += 3, put += 3 * count) {
+        for (let axis = 0; axis < 3; axis++, at += count) {
+          const folded = low[at]! | (high[at]! << 8);
+          const value = ((folded >>> 1) ^ -(folded & 1)) + mean[k + axis]!;
+          rows[own + k + axis] = value;
+          out[put + axis] = value;
+        }
       }
     }
     yield;
@@ -149,6 +210,51 @@ export function writeFile(
     );
   }
   return file;
+}
+
+export type ModelFile = ReturnType<typeof readFile>;
+
+/**
+ * Reads a file from a stream while the rest of it is still on its way: gives it
+ * out once the part named `first` is there, and says when the others are.
+ */
+export async function receive(
+  stream: ReadableStream<Uint8Array>,
+  first: string,
+): Promise<{ file: ModelFile; rest: Promise<void> }> {
+  const reader = stream.getReader();
+  let bytes = new Uint8Array(1 << 16);
+  let size = 0;
+  const room = (needed: number) => {
+    if (needed <= bytes.length) return;
+    const more = new Uint8Array(needed);
+    more.set(bytes.subarray(0, size));
+    bytes = more;
+  };
+  const upTo = async (end: number) => {
+    while (size < end) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("The body model ends too soon");
+      room(size + value.length);
+      bytes.set(value, size);
+      size += value.length;
+    }
+  };
+  await upTo(4);
+  const start = 4 + (new Uint32Array(bytes.buffer, 0, 1)[0] ?? 0);
+  await upTo(start);
+  const { parts } = JSON.parse(new TextDecoder().decode(bytes.subarray(4, start))) as Head;
+  const ends = ({ offset, length, kind }: Part) =>
+    start + offset + 4 * Math.ceil((length * KINDS[kind].BYTES_PER_ELEMENT) / 4);
+  const total = Math.max(...Object.values(parts).map(ends));
+  room(total);
+  const file = readFile(bytes.buffer);
+  const mark = parts[first];
+  if (mark === undefined) throw new Error(`The body model has no "${first}"`);
+  await upTo(ends(mark));
+  const rest = upTo(total);
+  rest.catch(() => undefined);
+  return { file, rest };
 }
 
 export function readFile(buffer: ArrayBuffer) {

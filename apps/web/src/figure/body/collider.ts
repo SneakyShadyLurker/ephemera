@@ -1,4 +1,4 @@
-import { areaNormals, type BodyModel, inRegion } from "./model.ts";
+import { areaNormals, type BodyModel, inRegion, long } from "./model.ts";
 import type { Work } from "./work.ts";
 
 export const COLLIDER_CELL = 0.011;
@@ -111,8 +111,8 @@ export class Collider {
     return grid;
   }
 
-  /** Metres outside the skin at a point, negative within; sets `away`. */
-  read(px: number, py: number, pz: number): number {
+  /** Metres outside the skin at a point, negative within; sets `away` where that is less than `near`. */
+  read(px: number, py: number, pz: number, near = Infinity): number {
     const { low, size, distance, away } = this;
     const x = (px - low[0]) / COLLIDER_CELL;
     const y = (py - low[1]) / COLLIDER_CELL;
@@ -146,15 +146,17 @@ export class Collider {
     const x11 = g + (h - g) * u;
     const y0 = x00 + (x10 - x00) * v;
     const y1 = x01 + (x11 - x01) * v;
+    const outside = y0 + (y1 - y0) * w;
+    if (outside >= near) return outside;
     const gx = ((b - a) * (1 - v) + (d - c) * v) * (1 - w) + ((f - e) * (1 - v) + (h - g) * v) * w;
     const gy = (x10 - x00) * (1 - w) + (x11 - x01) * w;
     const gz = y1 - y0;
-    const l = Math.hypot(gx, gy, gz);
+    const l = long(gx, gy, gz);
     if (l > 1e-9) {
       away[0] = gx / l;
       away[1] = gy / l;
       away[2] = gz / l;
     } else away.fill(0);
-    return y0 + (y1 - y0) * w;
+    return outside;
   }
 }

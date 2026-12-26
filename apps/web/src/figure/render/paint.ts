@@ -1,4 +1,4 @@
-import { areaNormals, type BodyModel, boneOf, inRegion, smooth } from "../body/model.ts";
+import { areaNormals, type BodyModel, inRegion, movedBy, smooth } from "../body/model.ts";
 
 type Vec = readonly [number, number, number];
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -17,9 +17,10 @@ function unit(a: Vec): Vec {
 export function paintings(model: BodyModel) {
   const { template: T, skinCount } = model;
   const rest = new Float32Array(4 * skinCount);
+  const reaching = movedBy(model, /arm|elbow|hand/);
   for (let v = 0; v < skinCount; v++) {
     rest.set(T.subarray(3 * v, 3 * v + 3), 4 * v);
-    rest[4 * v + 3] = /arm|elbow|hand/.test(boneOf(model, v)) ? 1 : 0;
+    rest[4 * v + 3] = reaching(v) ? 1 : 0;
   }
   return { rest, paint: colouring(model), finger: fingers(model) };
 }
@@ -36,13 +37,14 @@ function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
   const hands = inRegion(model, "left_hand", "right_hand");
   const forearm = inRegion(model, "left_forearm", "right_forearm");
   const inner = inRegion(model, "mouth_sock", "eye_sockets");
+  const above = movedBy(model, /head|neck/);
   const bell = (d: number, width: number) => Math.exp(-((d / width) ** 2));
   for (let v = 0; v < skinCount; v++) {
     const x = Math.abs(T[3 * v]!);
     const y = T[3 * v + 1]!;
     const z = T[3 * v + 2]!;
     const down = -N[3 * v + 1]!;
-    const face = y > 1.44 && /head|neck/.test(boneOf(model, v));
+    const face = y > 1.44 && above(v);
     const elbow = bell(Math.hypot(x - 0.356, y - 1.187), 0.032) * (z < -0.02 ? 1 : 0.2);
     const knee = bell(y - 0.475, 0.03) * smooth(0, 0.05, z) * (x > 0.08 ? 1 : 0);
     const flush = Math.max(

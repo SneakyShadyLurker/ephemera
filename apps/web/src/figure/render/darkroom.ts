@@ -1,15 +1,19 @@
 import * as THREE from "three/webgpu";
 import { pigment, scattered } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
+import { Depths, LATE, type Sieve } from "./sieve.ts";
+import type { Counting } from "./strands.ts";
 
 const {
   agxToneMapping,
+  attribute,
   clamp,
   dot,
   exp,
   float,
   Fn,
   fract,
+  If,
   max,
   mix,
   mrt,
@@ -32,9 +36,9 @@ const INPUTS = [
   "pigment",
   "depth",
   "half",
-  "soft",
   "before",
   "sum",
+  "numbers",
 ] as const;
 type Input = (typeof INPUTS)[number];
 
@@ -44,12 +48,19 @@ type Input = (typeof INPUTS)[number];
  */
 export class Darkroom {
   private readonly renderer: THREE.WebGPURenderer;
+  /** What is drawn for its numbers alone, which the picture's own pass shades it from. */
+  readonly counted: THREE.Scene | null;
+  /** What materials read of that; null where there is none. */
+  readonly counting: Counting | null;
+  private count: THREE.RenderTarget | null = null;
   private target: THREE.RenderTarget | null = null;
   private across: THREE.RenderTarget | null = null;
-  private down: THREE.RenderTarget | null = null;
-  private sums: [THREE.RenderTarget, THREE.RenderTarget] | null = null;
+  /** The running average; two that take turns where a chip cannot blend into numbers this fine. */
+  private sums: THREE.RenderTarget[] = [];
   private readonly inputs: Record<Input, N & { value: unknown }>;
-  private readonly steps: Record<"across" | "down" | "sum" | "show", THREE.QuadMesh>;
+  private readonly steps: Record<"across" | "sum" | "show", THREE.QuadMesh>;
+  /** What each pixel of the scene writes; three builds every shader anew for a node it has not seen. */
+  private readonly outputs = mrt({ output, scattered, pigment });
   private readonly share = uniform(1);
   private readonly projection = uniform(1);
   private readonly near = uniform(0.1);
@@ -58,22 +69,33 @@ export class Darkroom {
   width = 0;
   height = 0;
 
-  constructor(renderer: THREE.WebGPURenderer) {
+  private readonly blends: boolean;
+
+  /** `counting` where the chip can number triangles (`canCount`). */
+  constructor(renderer: THREE.WebGPURenderer, device: GPUDevice, counting: boolean) {
     this.renderer = renderer;
+    this.blends = device.features.has("float32-blendable");
+    this.counted = counting ? new THREE.Scene() : null;
     const blank = new THREE.DataTexture(new Uint8Array(4), 1, 1);
     this.inputs = Object.fromEntries(
       INPUTS.map((name) => [name, texture(blank, uv())]),
     ) as unknown as Record<Input, N & { value: unknown }>;
+    this.counting = counting
+      ? { numbers: this.inputs.numbers, depths: new Depths(renderer, this.inputs.depth) }
+      : null;
     const at = (name: Input, p: N = uv()) => this.inputs[name].sample(p);
     const step = (fragment: N) => {
       const material = new THREE.NodeMaterial();
-      (material as unknown as Record<string, N>).fragmentNode = fragment;
+      const set = material as unknown as Record<string, N>;
+      set.fragmentNode = fragment;
+      // three's own for a quad is there only while that draws itself, and not while it is compiled.
+      set.vertexNode = vec4(attribute("position", "vec3"), 1);
       material.depthTest = false;
       material.depthWrite = false;
       return new THREE.QuadMesh(material);
     };
     const viewDepth = (p: N) =>
-      perspectiveDepthToViewZ(at("depth", p).x, this.near, this.far).negate();
+      perspectiveDepthToViewZ(at("depth", p).level(0).x, this.near, this.far).negate();
 
     // Diffusion through skin as two Gaussians per colour (d'Eon 2007), one axis at a time.
     const reach = 0.0085;
@@ -92,31 +114,36 @@ export class Darkroom {
       });
     });
     const total = [0, 1, 2].map((c) => weights.reduce((sum, w) => sum + w[c]!, 0));
-    const scatter = (from: Input, axis: N) =>
+    const scatter = (from: Input, axis: N, pigment: N) =>
       Fn(() => {
         const here = at(from).toVar();
-        const z = viewDepth(uv()).toVar();
-        const pixels = this.projection.mul(reach).div(z).mul(at("pigment").a).toVar();
-        const sum = vec3(0).toVar();
-        const seen = vec3(0).toVar();
-        taps.forEach((t, i) => {
-          const k = vec3(...weights[i]!.map((w, c) => w / total[c]!));
-          const p = uv().add(axis.mul(pixels).mul(t).mul(this.texel));
-          const there = at(from, p);
-          const step = viewDepth(p).sub(z).div(reach);
-          const keep = exp(step.mul(step).mul(-1.2)).mul(there.a);
-          sum.addAssign(there.rgb.mul(k).mul(keep));
-          seen.addAssign(k.mul(keep));
+        // Only skin scatters light, and most of the picture is something else.
+        If(here.a.greaterThan(0), () => {
+          const z = viewDepth(uv()).toVar();
+          const pixels = this.projection.mul(reach).div(z).mul(pigment.a).toVar();
+          const sum = vec3(0).toVar();
+          const seen = vec3(0).toVar();
+          taps.forEach((t, i) => {
+            const k = vec3(...weights[i]!.map((w, c) => w / total[c]!));
+            const p = uv().add(axis.mul(pixels).mul(t).mul(this.texel));
+            const there = at(from, p).level(0).toVar();
+            const step = viewDepth(p).sub(z).div(reach);
+            const keep = exp(step.mul(step).mul(-1.2)).mul(there.a).toVar();
+            sum.addAssign(there.rgb.mul(k).mul(keep));
+            seen.addAssign(k.mul(keep));
+          });
+          const wide = smoothstep(0.35, 1.1, pixels);
+          here.assign(vec4(mix(here.rgb, sum.div(seen.max(1e-5)), here.a.mul(wide)), here.a));
         });
-        const wide = smoothstep(0.35, 1.1, pixels);
-        return vec4(mix(here.rgb, sum.div(seen.max(1e-5)), here.a.mul(wide)), here.a);
+        return here;
       })();
 
     // The scattered light goes back under the highlights, then into the running average.
     const now = Fn(() => {
-      const tint = at("pigment").rgb;
+      const pigment = at("pigment").toVar();
+      const tint = pigment.rgb;
       const sharp = at("colour").rgb.sub(at("scattered").rgb.mul(tint)).max(0);
-      return sharp.add(at("soft").rgb.mul(tint));
+      return sharp.add(scatter("half", vec2(0, 1), pigment).rgb.mul(tint));
     })();
     const show = Fn(() => {
       const c = at("sum").rgb.mul(1.12).toVar();
@@ -144,11 +171,19 @@ export class Darkroom {
       return vec4(clamp(screen.add(grain), 0, 1), 1);
     })();
     this.steps = {
-      across: step(scatter("scattered", vec2(1, 0))),
-      down: step(scatter("half", vec2(0, 1))),
-      sum: step(vec4(mix(at("before").rgb, now.min(vec3(24)), this.share), 1)),
+      across: step(scatter("scattered", vec2(1, 0), at("pigment"))),
+      sum: step(
+        this.blends
+          ? vec4(now.min(vec3(24)), this.share)
+          : vec4(mix(at("before").rgb, now.min(vec3(24)), this.share), 1),
+      ),
       show: step(show),
     };
+    if (this.blends) {
+      const material = this.steps.sum.material as THREE.NodeMaterial;
+      material.transparent = true;
+      material.blending = THREE.NormalBlending;
+    }
   }
 
   resize(width: number, height: number): boolean {
@@ -166,12 +201,18 @@ export class Darkroom {
       minFilter: THREE.LinearFilter,
     };
     const soft = { ...flat, type: THREE.HalfFloatType };
-    const target = new THREE.RenderTarget(w, h, {
-      ...soft,
-      depthBuffer: true,
-      count: 3,
-      depthTexture: new THREE.DepthTexture(w, h, THREE.FloatType),
-    });
+    const depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedInt248Type);
+    depthTexture.format = THREE.DepthStencilFormat;
+    const deep = { depthBuffer: true, stencilBuffer: true, depthTexture };
+    const target = new THREE.RenderTarget(w, h, { ...soft, ...deep, count: 3 });
+    if (this.counted !== null) {
+      // Both passes share one depth, so what is counted hides the rest and is hidden by it.
+      this.count = new THREE.RenderTarget(w, h, {
+        ...deep,
+        magFilter: THREE.NearestFilter,
+        minFilter: THREE.NearestFilter,
+      });
+    }
     const [colour, light, tint] = target.textures as [THREE.Texture, THREE.Texture, THREE.Texture];
     colour.name = "output";
     light.name = "scattered";
@@ -179,55 +220,133 @@ export class Darkroom {
     tint.type = THREE.UnsignedByteType;
     this.target = target;
     this.across = new THREE.RenderTarget(w, h, soft);
-    this.down = new THREE.RenderTarget(w, h, soft);
     const exact = {
       ...flat,
       type: THREE.FloatType,
       magFilter: THREE.NearestFilter,
       minFilter: THREE.NearestFilter,
     };
-    this.sums = [new THREE.RenderTarget(w, h, exact), new THREE.RenderTarget(w, h, exact)];
+    this.sums = Array.from(
+      { length: this.blends ? 1 : 2 },
+      () => new THREE.RenderTarget(w, h, exact),
+    );
     const { inputs } = this;
     inputs.colour.value = colour;
     inputs.scattered.value = light;
     inputs.pigment.value = tint;
-    inputs.depth.value = target.depthTexture;
+    inputs.depth.value = depthTexture;
+    if (this.count !== null) inputs.numbers.value = this.count.texture;
     inputs.half.value = this.across.texture;
-    inputs.soft.value = this.down.texture;
+    // The kinds of picture a step reads are part of what is compiled for it (`prepare`).
+    const [before, after = before] = this.sums as [THREE.RenderTarget, THREE.RenderTarget?];
+    inputs.before.value = before.texture;
+    inputs.sum.value = after.texture;
+    // three clears a target's depth when it first draws to it, whatever the numbers' pass has left there.
+    this.renderer.setRenderTarget(target);
+    this.renderer.clear();
+    this.renderer.setRenderTarget(null);
     this.texel.value.set(1 / w, 1 / h);
+    this.counting?.depths.resize(w, h);
     return true;
   }
 
-  /** Renders one frame into the running average, `share` of the new one, and shows it. */
-  expose(scene: THREE.Scene, camera: THREE.PerspectiveCamera, share: number): void {
-    const { renderer, target, across, down, sums, inputs } = this;
-    if (target === null || across === null || down === null || sums === null) return;
+  /**
+   * Has the driver compile what a frame of this scene needs, and `more` passes,
+   * all at once and beside the page's own work. Whatever a frame meets first is
+   * compiled there and then, one thing after another, which on a chip that has
+   * never seen it takes seconds.
+   */
+  async prepare(
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    more: readonly THREE.ComputeNode[],
+  ): Promise<void> {
+    const { renderer, target, across, count, counted, counting, steps } = this;
+    if (target === null || across === null) return;
+    const compiled: Promise<void>[] = [];
+    const { depth, stencil } = renderer;
+    const into = (to: THREE.RenderTarget | null, what: THREE.Object3D, by: THREE.Camera) => {
+      renderer.setRenderTarget(to);
+      // Drawing asks the target for these, compiling only the renderer.
+      renderer.depth = to?.depthBuffer ?? depth;
+      renderer.stencil = to?.stencilBuffer ?? stencil;
+      compiled.push(renderer.compileAsync(what, by));
+    };
+    into(across, steps.across, steps.across.camera);
+    into(this.sums.at(-1)!, steps.sum, steps.sum.camera);
+    into(null, steps.show, steps.show.camera);
+    if (counted !== null) into(count, counted, camera);
+    renderer.setMRT(this.outputs as never);
+    into(target, scene, camera);
+    renderer.setMRT(null);
+    renderer.setRenderTarget(null);
+    Object.assign(renderer, { depth, stencil });
+    const passes = [...(counting?.depths.passes ?? []), ...more];
+    if (passes.length > 0) compiled.push(renderer.compileComputeAsync(passes));
+    await Promise.all(compiled);
+  }
+
+  /** Renders one frame into the running average, `share` of the new one, and shows that if it may. */
+  expose(
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    share: number,
+    show: boolean,
+    sieves: readonly (readonly [sieve: Sieve, body: THREE.Matrix4])[],
+  ): void {
+    const { renderer, target, across, inputs } = this;
+    if (target === null || across === null) return;
     this.projection.value = this.height / (2 * Math.tan((camera.fov * Math.PI) / 360));
     this.near.value = camera.near;
     this.far.value = camera.far;
-    renderer.setMRT(mrt({ output, scattered, pigment }) as never);
+    if (this.count !== null && this.counted !== null) {
+      renderer.setRenderTarget(this.count);
+      renderer.render(this.counted, camera);
+      if (sieves.length > 0) this.sift(this.counted, camera, sieves);
+      renderer.autoClearDepth = renderer.autoClearStencil = false;
+    }
+    renderer.setMRT(this.outputs as never);
     renderer.setRenderTarget(target);
     renderer.render(scene, camera);
     renderer.setMRT(null);
+    renderer.autoClearDepth = renderer.autoClearStencil = true;
     const draw = (step: keyof Darkroom["steps"], to: THREE.RenderTarget | null) => {
       renderer.setRenderTarget(to);
-      this.steps[step].render(renderer);
+      renderer.render(this.steps[step], this.steps[step].camera);
     };
     draw("across", across);
-    draw("down", down);
-    const [before, after] = sums;
-    inputs.before.value = before.texture;
     this.share.value = share;
+    const [before, after = before] = this.sums as [THREE.RenderTarget, THREE.RenderTarget?];
+    this.sums.reverse();
+    if (this.blends) renderer.autoClear = share === 1;
+    else inputs.before.value = before.texture;
     draw("sum", after);
+    renderer.autoClear = true;
     inputs.sum.value = after.texture;
-    this.sums = [after, before];
-    draw("show", null);
+    if (show) draw("show", null);
+  }
+
+  /** Adds the strands that show now and did not in the last frame. */
+  private sift(
+    counted: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    sieves: readonly (readonly [sieve: Sieve, body: THREE.Matrix4])[],
+  ): void {
+    const { renderer, counting } = this;
+    if (counting === null) return;
+    for (const [sieve, body] of sieves) sieve.aim(camera, body);
+    void renderer.compute([...counting.depths.passes, ...sieves.map(([sieve]) => sieve.pass)]);
+    renderer.autoClear = false;
+    camera.layers.set(LATE);
+    renderer.render(counted, camera);
+    camera.layers.set(0);
+    renderer.autoClear = true;
   }
 
   private free(): void {
     this.target?.depthTexture?.dispose();
-    for (const target of [this.target, this.across, this.down, ...(this.sums ?? [])])
-      target?.dispose();
+    const { target, count, across, sums } = this;
+    for (const one of [target, count, across, ...sums]) one?.dispose();
   }
 
   dispose(): void {

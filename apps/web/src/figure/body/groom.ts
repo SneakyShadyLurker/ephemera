@@ -1,7 +1,7 @@
 import type { FigureBeard, FigureHair, FigurePubic } from "@ephemera/core";
 import { COLLIDER_CELL, COLLIDER_FAR, Collider } from "./collider.ts";
 import { random } from "./face.ts";
-import { areaNormals, type BodyModel, clamp, inRegion, mix, smooth } from "./model.ts";
+import { areaNormals, type BodyModel, clamp, inRegion, long, mix, smooth } from "./model.ts";
 import type { Work } from "./work.ts";
 
 /*
@@ -216,7 +216,7 @@ function* plant(
     const cx = uy * wz - uz * wy;
     const cy = uz * wx - ux * wz;
     const cz = ux * wy - uy * wx;
-    total += Math.hypot(cx, cy, cz) * 0.5;
+    total += long(cx, cy, cz) * 0.5;
     patches.push(q);
     sums.push(total);
   }
@@ -258,7 +258,7 @@ function* plant(
     const nx = s0 * N[a]! + s1 * N[b]! + s2 * N[c]! + s3 * N[d]!;
     const ny = s0 * N[a + 1]! + s1 * N[b + 1]! + s2 * N[c + 1]! + s3 * N[d + 1]!;
     const nz = s0 * N[a + 2]! + s1 * N[b + 2]! + s2 * N[c + 2]! + s3 * N[d + 2]!;
-    const nl = Math.hypot(nx, ny, nz) || 1;
+    const nl = long(nx, ny, nz) || 1;
     roots.push({
       p: [px, py, pz],
       t: [tx, ty, tz],
@@ -276,7 +276,7 @@ const cross = (a: Vec, b: Vec): Vec => [
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 function unit(a: Vec): Vec {
-  const l = Math.hypot(...a) || 1;
+  const l = long(a[0], a[1], a[2]) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 }
 const along = (a: Vec, b: Vec, t: number): Vec => [
@@ -744,7 +744,7 @@ class Groomer {
 
   /** Keeps a point off the skin by `gap`. */
   private clear(p: Vec, gap: number): void {
-    const d = this.skin.read(p[0], p[1], p[2]);
+    const d = this.skin.read(p[0], p[1], p[2], gap);
     if (d >= gap) return;
     const push = Math.min(0.03, gap - d);
     for (let k = 0; k < 3; k++) p[k]! += push * this.skin.away[k]!;
@@ -859,7 +859,7 @@ class Groomer {
       let wx = c[3]! - c[0]!;
       let wy = c[4]! - c[1]!;
       let wz = c[5]! - c[2]!;
-      const wl = Math.hypot(wx, wy, wz) || 1;
+      const wl = long(wx, wy, wz) || 1;
       wx /= wl;
       wy /= wl;
       wz /= wl;
@@ -877,7 +877,7 @@ class Groomer {
         let nx = p[0] - ax;
         let ny = p[1] - ay;
         let nz = p[2] - az;
-        let nl = Math.hypot(nx, ny, nz) || 1;
+        let nl = long(nx, ny, nz) || 1;
         nx /= nl;
         ny /= nl;
         nz /= nl;
@@ -887,14 +887,14 @@ class Groomer {
           nx = nx + (wx - nx) * blend;
           ny = ny + (wy - ny) * blend;
           nz = nz + (wz - nz) * blend;
-          nl = Math.hypot(nx, ny, nz) || 1;
+          nl = long(nx, ny, nz) || 1;
           nx /= nl;
           ny /= nl;
           nz /= nl;
         }
         if (i >= falls && ny >= -0.12) {
-          ny = -0.12 - 0.5 * Math.hypot(nx, nz);
-          nl = Math.hypot(nx, ny, nz) || 1;
+          ny = -0.12 - 0.5 * Math.sqrt(nx * nx + nz * nz);
+          nl = long(nx, ny, nz) || 1;
           nx /= nl;
           ny /= nl;
           nz /= nl;
@@ -1011,7 +1011,7 @@ class Groomer {
       let pz = centre[2] + r * (s * sz + e * ez);
       if (i > 0 && u < 1) {
         const gap = 0.0012 + (0.003 + 0.0085 * depth) * smooth(0, 0.35, u);
-        const d = skin.read(px, py, pz);
+        const d = skin.read(px, py, pz, gap);
         if (d < gap) {
           const push = Math.min(0.03, gap - d);
           px += push * away[0]!;

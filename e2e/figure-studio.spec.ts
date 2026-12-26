@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { createCharacterViaApi, patchSettings } from "./support/entities.ts";
@@ -110,6 +110,319 @@ async function pelvicSpanPx(page: Page): Promise<number> {
     return maxX >= minX ? maxX - minX : 0;
   }, picture.toString("base64"));
 }
+
+/** A card with one woman, whose cast was read. */
+async function lamplighter(request: APIRequestContext): Promise<string> {
+  await patchSettings(request, { castModel: "mock-cast" });
+  const id = await createCharacterViaApi(request, uniqueName("Lamplighter"), {
+    description: "Someone who keeps a harbour light.",
+    tags: ["Multiple Subjects"],
+  });
+  const read = await request.post(`/api/cast/sheets/${id}`, {
+    headers: unsafe(),
+    data: { model: "mock-cast" },
+  });
+  expect(read.status()).toBe(200);
+  await read.body();
+  return id;
+}
+
+/** Counts the frames a page asks for, and holds back all after the next `allowed` ones. */
+const watchFrames = (page: Page) =>
+  page.addInitScript(() => {
+    const ask = window.requestAnimationFrame.bind(window);
+    const held: FrameRequestCallback[] = [];
+    const frames = { asked: 0, allowed: Number.POSITIVE_INFINITY, held, ask };
+    Reflect.set(window, "pageFrames", frames);
+    window.requestAnimationFrame = (heard) => {
+      frames.asked++;
+      if (frames.allowed-- > 0) return ask(heard);
+      held.push(heard);
+      return -held.length;
+    };
+  });
+interface Frames {
+  asked: number;
+  allowed: number;
+  held: FrameRequestCallback[];
+  ask: (heard: FrameRequestCallback) => number;
+}
+
+/** Waits until the picture is finished: nothing asks for a frame any more. */
+const atRest = (page: Page) =>
+  expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const frames = Reflect.get(window, "pageFrames") as Frames;
+        const before = frames.asked;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return frames.asked - before;
+      }),
+    )
+    .toBe(0);
+
+/** The share of a picture's pixels, above the bar at its foot, that differ plainly from another's. */
+async function changed(page: Page, one: Buffer, other: Buffer): Promise<number> {
+  return page.evaluate(
+    async (pictures) => {
+      const [a, b] = await Promise.all(
+        pictures.map(async (base64) => {
+          const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+          const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+          context?.drawImage(bitmap, 0, 0);
+          return context?.getImageData(0, 0, bitmap.width, bitmap.height - 70).data;
+        }),
+      );
+      if (a === undefined || b === undefined || a.length !== b.length) return 1;
+      let off = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if ([0, 1, 2].some((k) => Math.abs((a[i + k] ?? 0) - (b[i + k] ?? 0)) > 40)) off++;
+      }
+      return off / (a.length / 4);
+    },
+    [one.toString("base64"), other.toString("base64")],
+  );
+}
+
+/** Opens a card's people, dressed, and waits for their finished picture. */
+async function finished(page: Page, id: string): Promise<Buffer> {
+  await openFigure(page, id);
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await page.getByRole("button", { name: "Clothed", exact: true }).click();
+  await atRest(page);
+  return plate(page).screenshot();
+}
+
+test("a finished picture leaves the page at rest", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await watchFrames(page);
+  await finished(page, await lamplighter(request));
+  expect(await covered(page)).toBeGreaterThan(0.05);
+  expect(
+    await page.evaluate(() => (Reflect.get(window, "pageFrames") as Frames).asked),
+  ).toBeGreaterThan(20);
+});
+
+test("the first frame of another size is whole", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await watchFrames(page);
+  await finished(page, await lamplighter(request));
+  // What is shown first stands for the next eight frames: hold the page there.
+  await page.evaluate(() => {
+    (Reflect.get(window, "pageFrames") as Frames).allowed = 4;
+  });
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await expect
+    .poll(() => page.evaluate(() => (Reflect.get(window, "pageFrames") as Frames).held.length))
+    .toBeGreaterThan(0);
+  const first = await plate(page).screenshot();
+  await page.evaluate(() => {
+    const frames = Reflect.get(window, "pageFrames") as Frames;
+    frames.allowed = Number.POSITIVE_INFINITY;
+    for (const heard of frames.held.splice(0)) frames.ask(heard);
+  });
+  await atRest(page);
+  expect(await changed(page, first, await plate(page).screenshot())).toBeLessThan(0.01);
+});
+
+/** Counts the shaders a page makes that read the number of a triangle. */
+const watchShaders = (page: Page) =>
+  page.addInitScript(() => {
+    const { createShaderModule } = GPUDevice.prototype;
+    Reflect.set(window, "numberingShaders", 0);
+    GPUDevice.prototype.createShaderModule = function (description) {
+      if (description.code.includes("primitive_index")) {
+        const before = Reflect.get(window, "numberingShaders") as number;
+        Reflect.set(window, "numberingShaders", before + 1);
+      }
+      return createShaderModule.call(this, description);
+    };
+  });
+const numbering = (page: Page) =>
+  page.evaluate(() => Reflect.get(window, "numberingShaders") as number);
+
+test("a chip with none of the extras draws the same people", async ({ context, page, request }) => {
+  test.setTimeout(90_000);
+  const id = await lamplighter(request);
+  await watchFrames(page);
+  await watchShaders(page);
+  const numbered = await finished(page, id);
+  // One of them only tries the feature: with no other, the page would be compared with itself.
+  expect(await numbering(page), "this needs a chip that numbers triangles").toBeGreaterThan(1);
+  const other = await context.newPage();
+  await watchFrames(other);
+  await watchShaders(other);
+  await other.addInitScript(() => {
+    const { has } = GPUSupportedFeatures.prototype;
+    // Numbering triangles, and filtering and blending the finest pictures: phones often lack them.
+    const extras = ["primitive-index", "float32-filterable", "float32-blendable"];
+    GPUSupportedFeatures.prototype.has = function (name) {
+      return !extras.includes(name) && has.call(this, name);
+    };
+  });
+  // Skin, clothes and every strand: only the finest edges may fall otherwise.
+  const drawn = await finished(other, id);
+  expect(await numbering(other)).toBe(0);
+  expect(await changed(page, numbered, drawn)).toBeLessThan(0.0005);
+});
+
+test("a figure that is edited gives back what the one before held", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  await watchFrames(page);
+  await page.addInitScript(() => {
+    const { createBuffer } = GPUDevice.prototype;
+    const { destroy } = GPUBuffer.prototype;
+    const live = new Set<GPUBuffer>();
+    GPUDevice.prototype.createBuffer = function (description) {
+      const made = createBuffer.call(this, description);
+      live.add(made);
+      return made;
+    };
+    GPUBuffer.prototype.destroy = function () {
+      live.delete(this);
+      return destroy.call(this);
+    };
+    Reflect.set(window, "heldBytes", () => [...live].reduce((sum, { size }) => sum + size, 0));
+  });
+  const held = () => page.evaluate(() => (Reflect.get(window, "heldBytes") as () => number)());
+  await finished(page, await lamplighter(request));
+  const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
+  await editor.locator("summary").click();
+  const facts = factsOf(page, SHEET_WOMAN);
+  const grow = async (height: number) => {
+    await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+    await editor.getByRole("button", { name: "Apply" }).click();
+    await expect(facts).toContainText(`${height} cm`);
+    await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+    await atRest(page);
+  };
+  await grow(169);
+  const once = await held();
+  expect(once).toBeGreaterThan(0);
+  await grow(170);
+  await grow(171);
+  // Someone who is changed again before they are calculated leaves nothing either.
+  for (const height of [172, 173]) {
+    await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+    await editor.getByRole("button", { name: "Apply" }).click();
+    await expect(facts).toContainText(`${height} cm`);
+  }
+  await grow(174);
+  expect((await held()) / once).toBeLessThan(1.05);
+});
+
+test("the skin's shaders are made while the body is calculated", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const id = await lamplighter(request);
+  // Holds a body's calculation between two slices, and the last scan until that is under way.
+  await page.addInitScript(() => {
+    const { createShaderModule } = GPUDevice.prototype;
+    const goOn = Promise.withResolvers<void>();
+    const seen = { held: false, skins: 0, goOn: () => goOn.resolve() };
+    Reflect.set(window, "calculation", seen);
+    GPUDevice.prototype.createShaderModule = function (description) {
+      // Nothing else reads so many pictures.
+      if (description.code.split("texture_2d<f32>").length > 10) seen.skins++;
+      return createShaderModule.call(this, description);
+    };
+    const { postTask } = Scheduler.prototype;
+    Scheduler.prototype.postTask = async function (this: Scheduler, ...task: never) {
+      const status = document.querySelector('[data-figure="building"]')?.textContent;
+      if (status?.includes("Building")) {
+        seen.held = true;
+        await goOn.promise;
+      }
+      return postTask.apply(this, task);
+    } as typeof postTask;
+  });
+  interface Seen {
+    held: boolean;
+    skins: number;
+    goOn: () => void;
+  }
+  const seen = () =>
+    page.evaluate(() => {
+      const { held, skins } = Reflect.get(window, "calculation") as Seen;
+      return { held, skins };
+    });
+  const late = Promise.withResolvers<void>();
+  await page.route("**/assets/pores*.avif", async (route) => {
+    await late.promise;
+    await route.continue();
+  });
+  await openFigure(page, id);
+  await expect.poll(seen, { timeout: 20_000 }).toEqual({ held: true, skins: 0 });
+  late.resolve();
+  await expect.poll(async () => (await seen()).skins).toBeGreaterThan(0);
+  await page.evaluate(() => (Reflect.get(window, "calculation") as Seen).goOn());
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+});
+
+test("no large shader is left for a frame to compile", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const id = await lamplighter(request);
+  await watchFrames(page);
+  const sent: (string | undefined)[] = [];
+  page.on("response", (response) => {
+    if (response.url().includes(".gnm")) sent.push(response.headers()["content-encoding"]);
+  });
+  // A driver compiles what is asked for the plain way one after another, and takes seconds to.
+  await page.addInitScript(() => {
+    const { createShaderModule } = GPUDevice.prototype;
+    const code = new WeakMap<GPUShaderModule, string>();
+    GPUDevice.prototype.createShaderModule = function (description) {
+      const made = createShaderModule.call(this, description);
+      code.set(made, description.code);
+      return made;
+    };
+    const ahead = new Set<string>();
+    const late: string[] = [];
+    Reflect.set(window, "lateShaders", late);
+    const note = (
+      kind: "early" | "late",
+      stages: (GPUProgrammableStage | undefined)[],
+      state = "",
+    ) => {
+      const text = stages.map((stage) => (stage && code.get(stage.module)) ?? "");
+      const key = text.join("\n") + state;
+      if (kind === "early") ahead.add(key);
+      else if (!ahead.has(key) && Math.max(...text.map(({ length }) => length)) > 10_000) {
+        late.push(text.at(-1)?.slice(0, 200) ?? "");
+      }
+    };
+    const stateOf = (d: GPURenderPipelineDescriptor) =>
+      JSON.stringify([d.vertex.buffers, d.fragment?.targets, d.primitive, d.depthStencil]);
+    const { prototype } = GPUDevice;
+    const plain = prototype.createRenderPipeline;
+    prototype.createRenderPipeline = function (d) {
+      note("late", [d.vertex, d.fragment], stateOf(d));
+      return plain.call(this, d);
+    };
+    const beside = prototype.createRenderPipelineAsync;
+    prototype.createRenderPipelineAsync = function (d) {
+      note("early", [d.vertex, d.fragment], stateOf(d));
+      return beside.call(this, d);
+    };
+    const compute = prototype.createComputePipeline;
+    prototype.createComputePipeline = function (d) {
+      note("late", [d.compute]);
+      return compute.call(this, d);
+    };
+    const computeBeside = prototype.createComputePipelineAsync;
+    prototype.createComputePipelineAsync = function (d) {
+      note("early", [d.compute]);
+      return computeBeside.call(this, d);
+    };
+  });
+  await openFigure(page, id);
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await page.getByRole("button", { name: "Clothed", exact: true }).click();
+  await atRest(page);
+  expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
+  // The browser unzips the model beside the page's own work, not on its thread.
+  expect(sent).toEqual(["gzip"]);
+});
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
   test.setTimeout(60_000);

@@ -117,9 +117,10 @@ running locally) so they look the same on every visit.
 3. Face (`Faces`) blends the ancestry group averages, adds the seeded
    variation, and moves toward any of the twenty stated facial features.
 4. Tissue solves for the weightless rest body that sags under gravity into the
-   standing scan shape using a pre-allocated zero-allocation conjugate-gradient
-   solver, adds breasts if present, and settles 31,200 finite-element cells so
-   gravity sag is simulated rather than baked in.
+   standing scan shape using Newton's method with a conjugate-gradient solver
+   swept there and back over the moving nodes, adds breasts if present, and
+   settles 31,200 finite-element cells so gravity sag is simulated rather than
+   baked in.
 5. Cloth pulls a separate clothing copy across hollows underneath it when
    **Clothed** is selected, leaving bare tissue untouched.
 
@@ -160,8 +161,40 @@ and subtle vellus or textile sheen. Switching **State** updates nipple, pelvic,
 and surface relief buffers in place in a few milliseconds; switching to
 **Clothed** re-runs the surface compute pass and swaps to knit training clothes
 and 2×2 ribbed cotton crew socks with elastic bands, flatlock seams, and
-contact shadows. While nothing moves, the renderer averages 160 frames with
-jittered area lights and sky, then stops until you move the view.
+contact shadows. While nothing moves, the renderer averages 64 frames, each lit
+from other points of the area lights and the sky, then stops until you move the
+view.
+
+### How a frame is drawn
+
+A figure has more triangles and strand pieces than the picture has pixels, so
+most of the work is in not shading what nobody sees:
+
+- **Numbers first.** Skin and hair are drawn once for the number of their
+  triangle or strand piece alone (`render/visible.ts`, WebGPU's
+  `primitive-index`). A pass over the picture then works out position, normal
+  and texture gradients from that number and shades every pixel once. Stencil
+  marks tell skin, hair and people apart. A device without the feature, or with
+  too few bindings, shades the same materials as it draws them; the studio
+  tries the feature once instead of trusting the device's word.
+- **Hidden strands stay out.** Only a few in a hundred strand pieces are ever in
+  front. `render/sieve.ts` draws the pieces the last frame showed, holds every
+  piece against the farthest depth around it in a compute pass, and draws what
+  has come to light through an indirect draw. A piece is left out only if all
+  the pixels it could touch show something nearer.
+- **Only what shows is worked out.** The skin material (`render/skin.ts`) reads a
+  scan or a noise only where its mask lets any of it through, and lights that
+  face away are never looked up in their shadows. Noises that change over
+  centimetres are computed at the mesh's points (`render/mottle.ts`).
+- **Even samples.** The 64 frames follow scrambled Sobol points
+  (`render/samples.ts`), one independent pair for each lamp, the sky and the
+  shift under the pixels, so any power of two of them covers all evenly.
+- **Nothing for nothing.** Buffers that only shaders write are made by the
+  graphics chip itself (`render/blank.ts`), and not filled with zeros from the
+  page.
+- **Nothing twice.** Shadow maps are drawn again only when a light or a figure
+  changes, so turning the view reuses them, and a finished picture asks the
+  browser for no further frames.
 
 The backdrop reads the page's current theme colours (`render/tone.ts`) so it
 follows every palette. Multiple characters stand side by side at true relative
@@ -175,27 +208,42 @@ user's encrypted SQLite library; heavy meshes, hair buffers, and textures never
 leave tab memory.
 
 The figure route itself is small. three.js, the simulation engine, the 5.9 MB
-`assets/body.bin` model, and about 2.8 MB of AVIF surface textures
+`assets/body.gnm` model, and about 2.8 MB of AVIF surface textures
 (`assets/detail.avif`, `assets/pores.avif`, `assets/tint.avif`,
 `assets/face.avif`, `assets/face-age.avif`, `assets/body.avif`,
 `assets/areola.avif`, `assets/intimate.avif`, `assets/iris.avif`,
 `assets/cloth.avif`, `assets/socks.avif`) load lazily
 through `loader.ts` only when you open a figure. `app/preload.ts` never
 prefetches them. The decoded model, static Catmull-Clark `WeaveTopology`,
-decoded scan `HTMLImageElement`s, and a small LRU of built figures (cleared on
+the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
-you leave the page.
+you leave the page, and a figure's buffers as soon as another takes its place.
+Model, scans and device load side by side. The model is stored gzipped and sent
+that way, so the browser unzips it beside the page; its mesh comes first and is
+refined while the rest arrives.
+
+Shaders are the slowest part of a first visit: a graphics driver compiles what a
+frame meets one after another, which takes seconds for the first figure a
+machine ever draws. So a figure is made from its description first, without a
+body, with a stand-in for everything that will grow on it (`Figure.rehearse`).
+`Darkroom.prepare` has all of that compiled at once while the body is
+calculated, and no frame is drawn before it is done. Only a few small ones are
+left to the frames, for shadows and for combing long hair. A material that is added
+belongs among the stand-ins; `e2e/figure-studio.spec.ts` fails if a frame has to
+compile a large shader itself.
 
 Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
 WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
-(`body/work.ts`) in 9 ms slices so the UI stays responsive. The soft-tissue
+(`body/work.ts`) in 9 ms slices that let every waiting task go first, so the UI
+stays responsive and downloads are heard of in between. The soft-tissue
 cage (which needs mesh simplification) is precomputed while packing the data.
 
 On browsers without WebGPU, the page still lists the parsed facts and explains
-what is missing. If the browser reclaims the GPU device, Try again opens a new
-one. `e2e/figure-studio.spec.ts` draws a group in full Chromium under the
-production CSP and needs a machine with a GPU.
+what is missing, before the model and the textures load. If the browser reclaims
+the GPU device, Try again opens a new one. `e2e/figure-studio.spec.ts` draws a
+group in full Chromium under the production CSP and needs a machine whose GPU
+offers `primitive-index`.
 
 ## Limits
 
@@ -213,7 +261,7 @@ production CSP and needs a machine with a GPU.
 
 ## Rebuilding the data
 
-`apps/web/src/figure/assets/body.bin` is derived from GNM Body and GNM Head
+`apps/web/src/figure/assets/body.gnm` is derived from GNM Body and GNM Head
 (Apache-2.0; see `apps/web/src/figure/assets/NOTICE`). Rebuilding requires a
 checkout of <https://github.com/google/GNM>, [uv](https://docs.astral.sh/uv/),
 and Blender. The first command downloads the model weights.
@@ -222,7 +270,7 @@ and Blender. The first command downloads the model weights.
 uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz
 blender -b --factory-startup -P scripts/figure/openness.py -- raw.npz openness.npy
 uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz openness.npy
-bun scripts/figure/pack.ts raw.npz apps/web/src/figure/assets/body.bin
+bun scripts/figure/pack.ts raw.npz apps/web/src/figure/assets/body.gnm
 ```
 
 `body/packing.ts` owns the binary format: shape directions quantize to 2 or 4

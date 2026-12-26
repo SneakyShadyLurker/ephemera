@@ -96,7 +96,11 @@ function KeepTail({
     // Where the one finger went down, and whether on a scroll area inside the story that is at its end.
     let touch = { x: 0, y: 0, inner: false };
     // The view as last seen, by a scroll or by a change of size: both from the same moment.
-    const look = () => ({ top: scroller.scrollTop, below: below(scroller) });
+    const look = () => ({
+      top: scroller.scrollTop,
+      below: below(scroller),
+      view: scroller.clientHeight,
+    });
     let seen = look();
     const rejoin = () => void scrollToBottom(scrollBehavior());
     // The reader's own input is taking the story down, until that scroll rests.
@@ -159,6 +163,7 @@ function KeepTail({
       const now = look();
       const remaining = now.below;
       const further = remaining > seen.below;
+      const taller = now.view - seen.view;
       // The view also moves down by native anchoring, a deletion or focus going to a control, so
       // only the reader's input makes it their return, and the library's near-end margin decides
       // whether they are back.
@@ -182,16 +187,19 @@ function KeepTail({
       const previous = Math.max(state.lastScrollTop ?? top, state.ignoreScrollToTop ?? top);
       // Back up, yet still at the very end: the view grew (the phone's keyboard closing) and took
       // the end with it. Safari says so before any resize observer runs, and the library would hear
-      // a reader leaving, so the new end is taken as our own. Past the end it is bouncing: hands off.
+      // a reader leaving, so the new end is taken as our own. A reply being written may have moved
+      // that end on in the same moment: then the view went up by no more than it grew, give or take
+      // the rounding of both its heights, and goes after it. Past the end it is bouncing: hands off.
       if (
         !escaped.current &&
         state.isAtBottom &&
         !scrollbar &&
         top < previous &&
         top !== state.ignoreScrollToTop &&
-        Math.abs(remaining) <= slack()
+        (Math.abs(remaining) <= slack() ||
+          (remaining > 0 && taller > 0 && previous - top <= taller + 2 * slack()))
       ) {
-        restoreScrollTop(top);
+        restoreScrollTop(remaining > slack() ? scroller.scrollHeight : top);
         return;
       }
       if (

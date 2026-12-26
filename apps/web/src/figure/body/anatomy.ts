@@ -3,11 +3,12 @@ import {
   areaNormals,
   areas,
   type BodyModel,
-  boneOf,
   type Cage,
   clamp,
+  edgesOf,
   inRegion,
   mix,
+  movedBy,
   smooth,
 } from "./model.ts";
 import type { Work } from "./work.ts";
@@ -51,18 +52,24 @@ export class Anatomy {
     this.trunk = new Float32Array(n);
     const hidden = inRegion(model, "mouth_sock", "eye_sockets");
     const N = areaNormals(T, Q, n);
+    const [still, limbs, shoulders, necks, legs] = [
+      movedBy(model, /head|eye|hand|foot|toe/),
+      movedBy(model, /arm|elbow/),
+      movedBy(model, /shoulder/),
+      movedBy(model, /neck/),
+      movedBy(model, /leg|knee/),
+    ];
     for (let v = 0; v < n; v++) {
       const x = Math.abs(T[3 * v]!);
       const y = T[3 * v + 1]!;
       const z = T[3 * v + 2]!;
-      const bone = boneOf(model, v);
-      if (hidden(v) || /head|eye|hand|foot|toe/.test(bone)) continue;
-      const limb = /arm|elbow/.test(bone);
-      const leg = /leg|knee/.test(bone);
+      if (hidden(v) || still(v)) continue;
+      const limb = limbs(v);
+      const leg = legs(v);
       let s = 1 - smooth(1.365, 1.41, y);
       if (limb) s = 1 - smooth(0.37, 0.43, x);
-      if (/shoulder/.test(bone)) s = 1 - smooth(1.4, 1.43, y);
-      if (/neck/.test(bone)) s = 0;
+      if (shoulders(v)) s = 1 - smooth(1.4, 1.43, y);
+      if (necks(v)) s = 0;
       if (leg) s = smooth(0.15, 0.25, y);
       // The pelvis holds the pelvic floor, and a fascia the top of the armpit.
       s *= 1 - (1 - smooth(0.022, 0.05, x)) * (1 - smooth(0.8, 0.83, y)) * smooth(0.6, 0.7, y);
@@ -78,18 +85,13 @@ export class Anatomy {
         this.breast[v] = 1 - smooth(0.82, 1, r);
       }
     }
-    const next: Set<number>[] = Array.from({ length: n }, () => new Set());
-    for (let i = 0; i < Q.length; i++) {
-      const a = Q[i]!;
-      const b = Q[(i & ~3) + ((i + 1) & 3)]!;
-      next[a]!.add(b);
-      next[b]!.add(a);
-    }
+    const edges = edgesOf(Q, n);
     this.from = new Uint32Array(n + 1);
-    next.forEach((set, v) => {
-      this.from[v + 1] = this.from[v]! + set.size;
-    });
-    this.to = Uint32Array.from(next.flatMap((set) => [...set]));
+    for (const v of edges) this.from[v + 1]!++;
+    for (let v = 0; v < n; v++) this.from[v + 1]! += this.from[v]!;
+    const at = this.from.slice(0, n);
+    this.to = new Uint32Array(edges.length);
+    for (let e = 0; e < edges.length; e++) this.to[at[edges[e]!]!++] = edges[e ^ 1]!;
     // Closer neighbours count for more, so uneven mesh spacing does not dent the skin.
     this.near = new Float32Array(this.to.length);
     for (let v = 0; v < n; v++) {

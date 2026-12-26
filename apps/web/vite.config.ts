@@ -1,7 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import { brotliCompressSync, constants, gunzipSync, gzipSync } from "node:zlib";
 import { PROXY_KEY_HEADER } from "@ephemera/server/boundary";
 import { BUILD_REVISION } from "@ephemera/server/build";
 import { DEFAULT_PORT } from "@ephemera/server/config";
@@ -112,12 +112,15 @@ const compiledCn: Plugin = {
 
 const COMPRESSIBLE = /\.(js|css|svg)$/;
 const MIN_COMPRESS_BYTES = 1_024;
+/** Kept zipped in the repository, and sent so that the browser unzips them beside the page's own work. */
+const ZIPPED = /\.gnm$/;
 
 /**
  * Emits `.br` and `.gz` sidecars for built assets so the server serves
  * precompressed bytes (`serveStatic({ precompressed: true })`) with zero
  * runtime compression cost. HTML entries stay uncompressed because `userShell`
- * rewrites them per request.
+ * rewrites them per request. Assets that are kept zipped get the reverse:
+ * their plain bytes, for a browser that asks for no compression.
  */
 const precompressAssets: Plugin = {
   name: "ephemera:precompress-assets",
@@ -125,6 +128,15 @@ const precompressAssets: Plugin = {
   async closeBundle() {
     const assetsDir = fileURLToPath(new URL("./dist/assets", import.meta.url));
     const entries = await readdir(assetsDir, { withFileTypes: true }).catch(() => []);
+    await Promise.all(
+      entries
+        .filter((entry) => ZIPPED.test(entry.name))
+        .map(async (entry) => {
+          const full = join(assetsDir, entry.name);
+          const zipped = await readFile(full);
+          await Promise.all([writeFile(`${full}.gz`, zipped), writeFile(full, gunzipSync(zipped))]);
+        }),
+    );
     await Promise.all(
       entries
         .filter((entry) => entry.isFile() && COMPRESSIBLE.test(entry.name))
@@ -145,6 +157,21 @@ const precompressAssets: Plugin = {
           ]);
         }),
     );
+  },
+};
+
+/** Has the development server send zipped assets as the built one's sidecars are sent. */
+const sendZipped: Plugin = {
+  name: "ephemera:send-zipped",
+  configureServer(server) {
+    server.middlewares.use((request, response, next) => {
+      const { pathname, searchParams } = new URL(request.url ?? "/", "http://localhost");
+      // With `?url` or `?import` it is asked for its address, as a module.
+      if (ZIPPED.test(pathname) && searchParams.size === 0) {
+        response.setHeader("Content-Encoding", "gzip");
+      }
+      next();
+    });
   },
 };
 
@@ -183,6 +210,7 @@ export default defineConfig(({ command, mode }) => ({
     }),
     tailwindcss(),
     precompressAssets,
+    sendZipped,
   ],
   resolve: {
     tsconfigPaths: true,
