@@ -5,10 +5,12 @@ import { createCharacterViaApi, patchSettings } from "./support/entities.ts";
 import {
   atRest,
   changed,
+  copies,
   type Frames,
   factsOf,
   openFigure,
   plate,
+  watchDetail,
   watchFrames,
 } from "./support/figure.ts";
 import { expect, test, unsafe } from "./support/test.ts";
@@ -547,20 +549,6 @@ test("bare motion animates live soft tissue and returns cleanly to rest", async 
 });
 
 const portraitUrl = "**/assets/face-hd-*.avif";
-const watchDetail = (page: Page) =>
-  page.addInitScript(() => {
-    let copies = 0;
-    const { copyExternalImageToTexture } = GPUQueue.prototype;
-    GPUQueue.prototype.copyExternalImageToTexture = function (source, destination, size) {
-      const bitmap = source.source;
-      if (bitmap instanceof ImageBitmap && bitmap.width === 4096 && bitmap.height === 4096)
-        copies++;
-      return Reflect.apply(copyExternalImageToTexture, this, [source, destination, size]);
-    };
-    Reflect.set(window, "portraitCopies", () => copies);
-  });
-const copies = (page: Page) =>
-  page.evaluate(() => (Reflect.get(window, "portraitCopies") as () => number)());
 
 async function frameFace(page: Page) {
   const button = page.getByRole("button", { name: "Face", exact: true });

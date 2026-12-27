@@ -30,6 +30,24 @@ export async function withCast(page: Page, change: (cast: CastSheetResponse) => 
   });
 }
 
+/** Watch for the optional 4K face map reaching the GPU, even if the frame loop is idle. */
+export const watchDetail = (page: Page) =>
+  page.addInitScript(() => {
+    let copies = 0;
+    const { copyExternalImageToTexture } = GPUQueue.prototype;
+    GPUQueue.prototype.copyExternalImageToTexture = function (source, destination, size) {
+      const bitmap = source.source;
+      if (bitmap instanceof ImageBitmap && bitmap.width === 4096 && bitmap.height === 4096) {
+        copies++;
+        Reflect.set(window, "portraitQueue", this);
+      }
+      return Reflect.apply(copyExternalImageToTexture, this, [source, destination, size]);
+    };
+    Reflect.set(window, "portraitCopies", () => copies);
+  });
+export const copies = (page: Page) =>
+  page.evaluate(() => (Reflect.get(window, "portraitCopies") as () => number)());
+
 /** Counts the frames a page asks for, and holds back all after the next `allowed` ones. */
 export const watchFrames = (page: Page) =>
   page.addInitScript(() => {

@@ -1,10 +1,9 @@
 /*
- * Where the frames of a still view are lit from, and how each is shifted under
- * the pixels. Every pair of numbers comes from the same well-spread sequence
+ * How each frame of a still view is shifted under the pixels.
+ * Every pair of numbers comes from the same well-spread sequence
  * (Sobol's first two dimensions), scrambled and shuffled anew for each use
  * (Burley 2020, "Practical Hash-based Owen Scrambling"): any power of two of
- * frames covers each lamp, the sky and the pixel evenly, and no two of them
- * move in step.
+ * frames covers the pixel evenly.
  */
 
 const reversed = (x: number): number => {
@@ -53,4 +52,34 @@ export function spread(i: number, use: number): readonly [number, number] {
     scrambled(reversed(at), hashed(use, 1)) / 2 ** 32,
     scrambled(second(at), hashed(use, 2)) / 2 ** 32,
   ];
+}
+
+/** Spend spare time on subpixel coverage during a camera turn. */
+export class OrbitSamples {
+  private next = 1;
+  private pending = false;
+
+  get count(): number {
+    return this.pending ? 1 : this.next;
+  }
+
+  /** Never block a frame on the GPU or add another probe while it is behind. */
+  async submitted(queue: Pick<GPUQueue, "onSubmittedWorkDone">, started: number): Promise<void> {
+    if (this.pending) {
+      this.next = 1;
+      return;
+    }
+    this.pending = true;
+    try {
+      await queue.onSubmittedWorkDone();
+      const elapsed = performance.now() - started;
+      // Double only with room for twice the work within a 60 Hz frame.
+      if (elapsed > 16) this.next = 1;
+      else if (elapsed < 7) this.next = Math.min(4, this.next * 2);
+    } catch {
+      this.next = 1;
+    } finally {
+      this.pending = false;
+    }
+  }
 }

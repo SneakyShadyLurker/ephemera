@@ -1,10 +1,40 @@
-import { describe, expect, it } from "vitest";
-import { SkySampler } from "./light.ts";
-import { spread } from "./samples.ts";
+import { describe, expect, it, vi } from "vitest";
+import { sky, skyTexture } from "./light.ts";
+import { OrbitSamples, spread } from "./samples.ts";
 
 /** Every way to cut the unit square into `count` equal boxes, a power of two to a side. */
 const cuts = (count: number): (readonly [number, number])[] =>
   Array.from({ length: Math.log2(count) + 1 }, (_, k) => [2 ** k, count / 2 ** k]);
+
+it("adds orbit samples only with spare time and backs off on a busy GPU", async () => {
+  const budget = new OrbitSamples();
+  const idle = { onSubmittedWorkDone: async () => undefined };
+  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+  try {
+    expect(budget.count).toBe(1);
+    await budget.submitted(idle, 72);
+    expect(budget.count).toBe(1);
+    await budget.submitted(idle, 96);
+    expect(budget.count).toBe(2);
+    await budget.submitted(idle, 90);
+    expect(budget.count).toBe(2);
+    await budget.submitted(idle, 95);
+    await budget.submitted(idle, 95);
+    expect(budget.count).toBe(4);
+    const work = Promise.withResolvers<undefined>();
+    const busy = { onSubmittedWorkDone: vi.fn(() => work.promise) };
+    const pending = budget.submitted(busy, 96);
+    expect(budget.count).toBe(1);
+    await budget.submitted(busy, 99);
+    expect(busy.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(121);
+    work.resolve(undefined);
+    await pending;
+    expect(budget.count).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 describe("the frames of a still view", () => {
   it.each([4, 16, 64, 128])("put exactly one of %i points in every box of any cut", (count) => {
@@ -29,16 +59,20 @@ describe("the frames of a still view", () => {
     }
   });
 
-  it("bring the light of the whole sky", () => {
-    const sampler = new SkySampler();
-    // Two sky lights a frame: what they lay on a level floor, on average, is what the sky does.
+  it("measure the same light on an open floor as the environment map", () => {
+    const { map, floor } = skyTexture();
+    // Independent cosine-weighted directions over the upper hemisphere.
     const count = 128;
-    let floor = 0;
+    let measured = 0;
     for (let i = 0; i < count; i++) {
-      const { direction, colour } = sampler.sample(spread(i, 1));
-      expect(direction.length()).toBeCloseTo(1, 6);
-      floor += (Math.max(0, direction.y) * colour[1]) / count;
+      const [u, v] = spread(i, 1);
+      const x = Math.sqrt(u) * Math.cos(2 * Math.PI * v);
+      const z = Math.sqrt(u) * Math.sin(2 * Math.PI * v);
+      const y = Math.sqrt(1 - u);
+      expect(Math.hypot(x, y, z)).toBeCloseTo(1, 6);
+      measured += (sky(x, y, z)[1] * Math.PI) / count;
     }
-    expect(Math.abs(floor / sampler.floor - 1)).toBeLessThan(0.01);
+    map.dispose();
+    expect(Math.abs(measured / floor - 1)).toBeLessThan(0.01);
   });
 });
