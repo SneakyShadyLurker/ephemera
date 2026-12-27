@@ -2,7 +2,7 @@ import type { FigureSpec } from "@ephemera/core";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Anatomy, breasts } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
-import { Fitter } from "../body/fit.ts";
+import { type BodyOutline, Fitter } from "../body/fit.ts";
 import { volume } from "../body/model.ts";
 import { atOnce } from "../body/work.ts";
 import { anchorOnSurface } from "../render/nipples.ts";
@@ -10,7 +10,7 @@ import { applyLevel3 } from "../render/subdivide.ts";
 import { buildMeshTopology } from "../render/surface.ts";
 import { shippedModel, specOf } from "../testing.ts";
 import { coloredCageOf, DynamicTissueCpu } from "./dynamic.ts";
-import { Engine, type Shape } from "./engine.ts";
+import { Engine, positions, type Shape } from "./engine.ts";
 
 let engine: Engine;
 beforeAll(() => {
@@ -56,9 +56,7 @@ function hipContour(shape: Shape) {
 }
 
 function litres({ skin }: Shape): number {
-  const { n, skinQuads } = engine.model;
-  const P = Float32Array.from({ length: 3 * n }, (_, i) => skin[4 * Math.floor(i / 3) + (i % 3)]!);
-  return 1000 * volume(P, skinQuads);
+  return 1000 * volume(positions(skin), engine.model.skinQuads);
 }
 
 describe("a body", () => {
@@ -86,12 +84,42 @@ describe("a body", () => {
     expect(hourglass.hips).toBeGreaterThan(plain.hips + 2);
   });
 
-  it("meets girths the card states, beside training and age that would move them", () => {
+  it.each([90, 105])("holds a stated %i cm chest alongside cup size, age and training", (chest) => {
     const shape = build(
-      specOf({ age: "25", height: "170cm", weight: "65kg", build: "athletic, 90-70-95" }),
+      specOf({
+        age: "25",
+        height: "170cm",
+        weight: "65kg",
+        build: `athletic, ${chest}-70-95`,
+        breasts: "EU 75D, round breasts",
+      }),
     );
+    expect(Math.abs(shape.chest - chest)).toBeLessThan(1.5);
     expect(Math.abs(shape.waist - 70)).toBeLessThan(1.5);
     expect(Math.abs(shape.hips - 95)).toBeLessThan(1.5);
+    expect(shape.residual).toBeLessThan(3e-3);
+  });
+
+  it("reduces held-out silhouette errors on the settled clothing envelope", () => {
+    // Independent crops of the round rear and side plates. Hold out alternate rows.
+    const rows = (y: number[], widths: number[]) => y.map((at, i) => [at, widths[i]!] as const);
+    const rear = { yaw: Math.PI, waistY: 235, hipY: 751, hipWidth: 952 };
+    const side = { yaw: Math.PI / 2, waistY: 255, hipY: 765, hipWidth: 596 };
+    const views: BodyOutline[] = [
+      { ...rear, samples: rows([235, 493, 1009, 1267], [645, 826, 1005, 969]) },
+      { ...side, samples: rows([255, 510, 1020, 1275], [429, 553, 518, 455]) },
+    ];
+    const heldOut: BodyOutline[] = [
+      { ...rear, samples: rows([364, 622, 880, 1138], [717, 911, 980, 1011]) },
+      { ...side, samples: rows([383, 638, 893, 1148], [488, 581, 597, 476]) },
+    ];
+    const spec = specOf({ height: "168cm", weight: "60kg", build: "90-70-95", ass: "round butt" });
+    const error = (shape: Shape) =>
+      engine.outlineErrors(shape, heldOut).reduce((sum, px) => sum + Math.abs(px), 0);
+    const baseline = error(build(spec));
+    const fitted = atOnce(engine.build(spec, undefined, views));
+    expect(error(fitted)).toBeLessThan(0.9 * baseline);
+    expect(Math.abs(fitted.hips - 95)).toBeLessThan(1.5);
   });
 
   it("comes out the same every time, whoever was built before", () => {
@@ -595,11 +623,6 @@ describe("a body", () => {
 
   it("moves regional body proportions while keeping stated height, weight, and convergence", () => {
     const fitter = new Fitter(engine.model);
-    const toPositions = ({ skin }: Shape) =>
-      Float32Array.from(
-        { length: 3 * engine.model.n },
-        (_, i) => skin[4 * Math.floor(i / 3) + (i % 3)]!,
-      );
     const baseSpec = specOf({ age: "28", height: "174cm", weight: "70kg" }, "male");
     const broad = build({
       ...baseSpec,
@@ -613,11 +636,11 @@ describe("a body", () => {
     expect(narrow.residual).toBeLessThan(3e-3);
     expect(Math.abs(broad.height - 174)).toBeLessThan(0.8);
     expect(Math.abs(narrow.height - 174)).toBeLessThan(0.8);
-    expect(fitter.measure(toPositions(broad), "shoulders")).toBeGreaterThan(
-      fitter.measure(toPositions(narrow), "shoulders") + 0.025,
+    expect(fitter.measure(positions(broad.skin), "shoulders")).toBeGreaterThan(
+      fitter.measure(positions(narrow.skin), "shoulders") + 0.025,
     );
-    expect(fitter.measure(toPositions(broad), "arm")).toBeGreaterThan(
-      fitter.measure(toPositions(narrow), "arm") + 0.015,
+    expect(fitter.measure(positions(broad.skin), "arm")).toBeGreaterThan(
+      fitter.measure(positions(narrow.skin), "arm") + 0.015,
     );
 
     const longLegged = build({
@@ -628,11 +651,11 @@ describe("a body", () => {
       ...baseSpec,
       proportions: { ...baseSpec.proportions, legRatio: -1.5, glutes: -1.4 },
     });
-    expect(fitter.measure(toPositions(longLegged), "legRatio")).toBeGreaterThan(
-      fitter.measure(toPositions(shortLegged), "legRatio") + 0.015,
+    expect(fitter.measure(positions(longLegged.skin), "legRatio")).toBeGreaterThan(
+      fitter.measure(positions(shortLegged.skin), "legRatio") + 0.015,
     );
-    expect(fitter.measure(toPositions(longLegged), "glute")).toBeGreaterThan(
-      fitter.measure(toPositions(shortLegged), "glute") + 0.005,
+    expect(fitter.measure(positions(longLegged.skin), "glute")).toBeGreaterThan(
+      fitter.measure(positions(shortLegged.skin), "glute") + 0.005,
     );
   });
 
@@ -687,11 +710,6 @@ describe("a body", () => {
 
   it("matches ANSUR II height-allometric hip, chest, and arm proportions across stature and sex", () => {
     const fitter = new Fitter(engine.model);
-    const toP = ({ skin }: Shape) =>
-      Float32Array.from(
-        { length: 3 * engine.model.n },
-        (_, i) => skin[4 * Math.floor(i / 3) + (i % 3)]!,
-      );
     // Short vs tall women at identical BMI (~24.1): ANSUR II hip means 95.9 cm (153cm) vs 103.1 cm (172cm).
     const shortWoman = build(specOf({ age: "28", height: "153cm", weight: "57kg" }));
     const tallWoman = build(specOf({ age: "28", height: "172cm", weight: "71kg" }));
@@ -704,10 +722,10 @@ describe("a body", () => {
     const avgMan = build(specOf({ age: "30", height: "176cm", weight: "76kg" }, "male"));
     const avgWoman = build(specOf({ age: "29", height: "163cm", weight: "65kg" }));
     expect(Math.abs(avgMan.hips - 96.9)).toBeLessThan(2.0);
-    expect(Math.abs(fitter.tape(toP(avgMan), "chest") - 99.9)).toBeLessThan(2.0);
+    expect(Math.abs(fitter.tape(positions(avgMan.skin), "chest") - 99.9)).toBeLessThan(2.0);
     // Live mid-humerus slice ensures average male upper arm is never narrower than smaller female arm.
-    expect(fitter.measure(toP(avgMan), "arm")).toBeGreaterThan(
-      fitter.measure(toP(avgWoman), "arm"),
+    expect(fitter.measure(positions(avgMan.skin), "arm")).toBeGreaterThan(
+      fitter.measure(positions(avgWoman.skin), "arm"),
     );
   });
 });

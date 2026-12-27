@@ -1,7 +1,14 @@
-import { DEFAULT_BUTT } from "@ephemera/core";
+import { DEFAULT_BUTT, DEFAULT_PROPORTIONS } from "@ephemera/core";
 import { Anatomy, breastLandmark, breasts, type Mound, sculptButtocks } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
-import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
+import {
+  type BodyOutline,
+  Fitter,
+  type OutlineRow,
+  outlineRows,
+  type ProportionMeasure,
+  type Targets,
+} from "../body/fit.ts";
 import { type BodyModel, clamp, edgesOf, LIDS, long, mix, smooth } from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
 import {
@@ -40,6 +47,9 @@ function clothed(x: number, y: number, z: number, topped: boolean): boolean {
 /** The skeletal direction, after the bones, along which women's and men's bodies differ most. */
 const SEXED = 1;
 
+/** Tolerance of a stated chest measurement in metres. */
+const CHEST_SIGMA = 0.004;
+
 /** A person's body, standing and at rest. */
 export interface Shape {
   /** Render-only metres along the head normals. Never enters the identity or physics solve. */
@@ -63,6 +73,7 @@ export interface Shape {
   composition: Composition;
   /** Measured on the finished body. */
   height: number;
+  chest: number;
   waist: number;
   hips: number;
   /** What is left unbalanced of the tissue, as a share of its weight. */
@@ -71,8 +82,18 @@ export interface Shape {
   rig: DynamicRigData;
 }
 
+/** Convert a packed surface to the three coordinates per vertex used by the fitter. */
+export function positions(skin: Float32Array): Float32Array {
+  const out = new Float32Array((skin.length / 4) * 3);
+  for (let i = 0, j = 0; i < skin.length; i += 4, j += 3) {
+    out[j] = skin[i]!;
+    out[j + 1] = skin[i + 1]!;
+    out[j + 2] = skin[i + 2]!;
+  }
+  return out;
+}
+
 interface Standing {
-  composition: Composition;
   /** Skin (and eyes) as posed, with a flat chest under breasts, and the muscle wall inside it. */
   skin: Float32Array;
   wall: Float32Array;
@@ -114,10 +135,15 @@ export class Engine {
   }
 
   /** The posed body and its lean core, before any tissue moves. */
-  private *stand(person: Person, portrait?: PreparedPortrait): Work<Standing> {
+  private *stand(
+    person: Person,
+    c: Composition,
+    portrait: PreparedPortrait | undefined,
+    outlines: readonly OutlineRow[],
+    chestTarget: number | null,
+  ): Work<Standing> {
     const { model, anatomy, fitter, poser } = this;
     const { male } = person;
-    const c = compose(person);
     const bones = model.skeletal;
     const mean = new Float64Array(model.k);
     mean[bones + SEXED] = mix(1.3, -1.2, male);
@@ -125,22 +151,17 @@ export class Engine {
     // Girths the card shaped hold tighter than the typical ones; an individual stated girth holds tight independently.
     const girth = (cm: number, stated: number | undefined, own: number, loose: number) =>
       [cm / 100, stated !== undefined ? 0.002 : own === 0 ? loose : 0.005] as const;
-    const props = person.proportions;
-    // For men (or flat-chest figures) with an explicit bust/chest circumference, hold chest tighter.
-    const chestTarget: readonly [number, number] =
-      props?.bustGirth !== null && props?.bustGirth !== undefined && person.breast <= 0
-        ? [props.bustGirth / 100, 0.004]
-        : [c.chest / 100, 0.025];
+    const props = person.proportions ?? DEFAULT_PROPORTIONS;
     const baseTargets: Targets = {
       height: [person.height / 100, 0.0005],
       volume: [bodyVolume(person.weight, c.fatPercent), 0.0002],
       waist: girth(c.waist, person.girths?.waist, person.waist, 0.014),
       hips: girth(c.hips, person.girths?.hips, person.hips, 0.018),
-      chest: chestTarget,
+      chest: [(chestTarget ?? c.chest) / 100, chestTarget === null ? 0.025 : CHEST_SIGMA],
     };
     let body = yield* fitter.fit(baseTargets, mean, free);
     // Apply regional body proportion cues relative to this person's MAP baseline so height/volume/girths hold.
-    if (props !== undefined) {
+    if (person.proportions !== undefined || outlines.length) {
       const regional: readonly (readonly [ProportionMeasure, number])[] = [
         ["shoulders", props.shoulders],
         ["legRatio", props.legRatio],
@@ -150,7 +171,7 @@ export class Engine {
         ["belly", props.belly],
       ];
       const active = regional.filter(([, sd]) => Math.abs(sd) > 0.05);
-      if (active.length > 0) {
+      if (active.length > 0 || outlines.length) {
         const refinedTargets: Targets = { ...baseTargets };
         for (const [measure, sd] of active) {
           const scale = fitter.proportionSd[measure];
@@ -159,7 +180,7 @@ export class Engine {
           const delta = clamp(sd, -2, 2) * scale * 0.72;
           refinedTargets[measure] = [baseline + delta, scale * 0.28];
         }
-        body = yield* fitter.fit(refinedTargets, body.z, free, 4, body);
+        body = yield* fitter.fit(refinedTargets, body.z, free, 4, body, outlines);
       }
     }
     // The same skeleton carrying only its lean tissue and essential fat.
@@ -225,7 +246,6 @@ export class Engine {
       trunkHalfZ: clamp(waistR * 0.85, 0.09, 0.22),
     };
     return {
-      composition: c,
       skin,
       wall: this.wall(skin, core, c, 1 - male),
       joints,
@@ -367,21 +387,44 @@ export class Engine {
   }
 
   /** Validate and detach the caller's coordinates before the first work slice. */
-  build(person: Person, portrait?: PortraitLandmarks): Work<Shape> {
+  build(
+    person: Person,
+    portrait?: PortraitLandmarks,
+    views: readonly BodyOutline[] = [],
+  ): Work<Shape> {
     return this.assemble(
       person,
       portrait === undefined ? undefined : preparePortrait(this.model, portrait),
+      outlineRows(views),
     );
   }
 
-  private *assemble(person: Person, portrait?: PreparedPortrait): Work<Shape> {
+  /** Signed pixel errors on the settled clothing envelope, including views withheld from the fit. */
+  outlineErrors(shape: Shape, views: readonly BodyOutline[]): number[] {
+    return this.fitter.outlineErrors(positions(shape.clothedSkin), outlineRows(views));
+  }
+
+  private *assemble(
+    person: Person,
+    portrait: PreparedPortrait | undefined,
+    outlines: readonly OutlineRow[],
+    corrected?: number,
+  ): Work<Shape> {
     const { model, anatomy, tissue } = this;
     const { skinCount: n, cage } = model;
     const { male, age } = person;
     const female = male < 0.75;
-    const standing = yield* this.stand(person, portrait);
+    const c = compose(person);
+    const stated = person.proportions?.bustGirth ?? null;
+    // Keep incompatible measurements within 2.5 GNM standard deviations of the weight prior.
+    const bound = (cm: number) => {
+      const radius = 2.5 * 100 * this.fitter.proportionSd.chest;
+      return clamp(cm, c.chest - radius, c.chest + radius);
+    };
+    const target = corrected ?? (stated === null || person.breast <= 0 ? stated : bound(stated));
+    const standing = yield* this.stand(person, c, portrait, outlines, target);
     yield;
-    const { composition: c, skin, wall } = standing;
+    const { skin, wall } = standing;
     const old = (age - 25) / 55;
     const bMorph = person.intimate?.breasts;
     const buttMorph = person.intimate?.butt ?? DEFAULT_BUTT;
@@ -858,6 +901,17 @@ export class Engine {
       resolveArmSkin(P, axes, standing.radii.arm, coloredCageOf(model).softMap);
     }
     yield;
+    const chest = this.fitter.chest(P);
+    // The fitted scan and the settled envelope respond differently to a tape.
+    // At fixed volume the settled tape moves about half as far as the scan.
+    // Ease in one bounded correction before building the rig.
+    if (corrected === undefined && target !== null && stated !== null && person.breast > 0) {
+      const error = stated - chest;
+      const next = bound(target + clamp(2 * error, -8, 8) * smooth(1, 2.5, Math.abs(error)));
+      if (Math.abs(next - target) >= 100 * CHEST_SIGMA) {
+        return yield* this.assemble(person, portrait, outlines, next);
+      }
+    }
     // Keep bare anatomy untouched in P; bridge hollows on a separate copy for Clothed mode.
     const clothedP = P.slice();
     this.stretchCloth(clothedP, female);
@@ -941,6 +995,7 @@ export class Engine {
       bust,
       composition: c,
       height,
+      chest,
       waist,
       hips,
       residual,
