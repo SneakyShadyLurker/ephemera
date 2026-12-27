@@ -12,7 +12,7 @@ Paths below are relative to `apps/web/src/figure/` unless noted.
 </p>
 
 - [Who has one](#who-has-one) · [From words to numbers](#from-words-to-numbers) · [The body](#the-body) · [Portrait fitting](#local-portrait-fitting) · [Hair](#hair) · [The picture](#the-picture)
-- [Where it runs](#where-it-runs) · [Limits](#limits) · [Rebuilding the data](#rebuilding-the-data)
+- [Where it runs](#where-it-runs) · [Limits](#limits) · [Rebuilding the data](#rebuilding-the-data) · [Anatomical shape references](#anatomical-shape-references)
 
 ## Who has one
 
@@ -533,3 +533,28 @@ range and identity matrix coefficients so the three data channels stay separate.
 uv run --no-project scripts/figure/complexion.py face.y4m
 avifenc --cicp 2/2/0 -r full -s 6 -q 70 -j 4 face.y4m apps/web/src/figure/assets/face-hd.avif
 ```
+
+## Anatomical shape references
+
+Local orthographic studio reference plates for sculpting and calibrating 3D
+anatomy shapes live in `docs/figure-references/` (gitignored and excluded from
+Docker builds; optional and never read by the app at runtime). Each shape has
+paired neutral-pose PNG views (`<shape>_front.png` or `<shape>_rear.png` plus
+`<shape>_side.png`) aligned to the canonical enums in
+`packages/core/src/figure/spec.ts` (`BREAST_SHAPES`, `NippleShape`,
+`BUTT_SHAPES`) and the sculpting logic in `body/anatomy.ts` and
+`render/nipples.ts`:
+
+- `docs/figure-references/breasts/`: all 14 `BREAST_SHAPES` (`round`, `perky`,
+  `augmented`, `full`, `teardrop`, `bell`, `athletic`, `eastWest`, `sideSet`,
+  `closeSet`, `slender`, `conical`, `relaxed`, `asymmetric`), front and
+  90-degree right-side profile (`28` PNGs).
+- `docs/figure-references/nipples/`: 4 macro `NippleShape` plates (`classic`,
+  `puffy`, `prominent`, `flat`), front and 90-degree right-side profile (`8`
+  PNGs; `inverted` omitted).
+- `docs/figure-references/butt/`: all 9 `BUTT_SHAPES` (`round`, `bubble`,
+  `heart`, `pear`, `square`, `vShape`, `athletic`, `saggy`, `flat`), rear and
+  90-degree right-side profile (`18` PNGs).
+- `docs/figure-references/manifest.json` and `docs/figure-references/gallery.html`:
+  per-shape index (dimensions, views, summaries) and an offline HTML contact
+  sheet using relative paths.
