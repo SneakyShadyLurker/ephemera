@@ -1,5 +1,6 @@
 import {
   type CreatorKind,
+  type PortraitOrigin,
   type SheetFields,
   savedCardArtSource,
   savedCardKind,
@@ -83,11 +84,11 @@ interface SheetArtDeps
   extends Omit<ArtSliceDeps, "subject" | "reference" | "locked" | "register" | "onArtPending"> {
   /** The model the image prompt defaults to without Settings' image prompt model: the saved one. */
   savedModel: () => string | null;
-  /** Uploads the PNG as the character's portrait, with the workflow that painted it, ended by `signal`. */
+  /** Uploads the PNG as the character's portrait, with what painted it, ended by `signal`. */
   savePortrait: (
     id: string,
     png: ArtImage,
-    workflow: string | null,
+    origin: PortraitOrigin | null,
     signal: AbortSignal,
   ) => Promise<PortraitResult>;
   /** While an AI Rework works or is under review, the portrait waits. */

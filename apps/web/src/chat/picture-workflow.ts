@@ -1,73 +1,97 @@
-import { type SceneWorkflow, sceneWorkflowSchema } from "@ephemera/core";
+import { type CharacterSummary, type SceneWorkflow, sceneWorkflowSchema } from "@ephemera/core";
 import { queryOptions } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { queryClient } from "@/app/query.ts";
 import { api } from "../api.ts";
-import { ART_STATUS_KEY, artStatusQuery, artWorkflowsQuery } from "../creator/queries.ts";
+import { charactersQuery } from "../characters/queries.ts";
+import { prepare } from "../creator/art-session-deps.ts";
+import { ART_STATUS_KEY } from "../creator/queries.ts";
 import { CreatorStreamError } from "../creator/stream.ts";
 import { currentSettings } from "../settings/settings.ts";
 import { retryable } from "../signin/signin.ts";
 import type { PictureWorkflow } from "./scene-slice.ts";
 
+/** The character a choice is for, and the portrait it stands in for. */
+type Portrayed = Pick<CharacterSummary, "id" | "portrait">;
+
 /**
  * The workflows Session chose in place of the portraits' own, by character.
- * In this tab only and never saved, so a reload follows the portraits again.
+ * Each holds for the portrait it was chosen beside. In this tab only and
+ * never saved, so a reload follows the portraits again.
  */
-const overrides = createStore<{ byCharacter: Readonly<Record<string, string>> }>()(() => ({
-  byCharacter: {},
-}));
+interface Overrides {
+  byCharacter: Readonly<Record<string, { portrait: number | null; workflow: string }>>;
+}
+const overrides = createStore<Overrides>()(() => ({ byCharacter: {} }));
 
-export function useWorkflowOverride(characterId: string | undefined): string | undefined {
-  return useStore(overrides, ({ byCharacter }) =>
-    characterId === undefined ? undefined : byCharacter[characterId],
-  );
+const overrideIn = ({ byCharacter }: Overrides, character: Portrayed | undefined) => {
+  const own = character === undefined ? undefined : byCharacter[character.id];
+  return own !== undefined && own.portrait === character?.portrait ? own.workflow : undefined;
+};
+
+export function useWorkflowOverride(character: Portrayed | undefined): string | undefined {
+  return useStore(overrides, (state) => overrideIn(state, character));
 }
 
 /** Paints the character's pictures with `workflow`; null follows its portrait. */
-export function setWorkflowOverride(characterId: string, workflow: string | null): void {
+export function setWorkflowOverride({ id, portrait }: Portrayed, workflow: string | null): void {
   overrides.setState(({ byCharacter }) => {
-    const { [characterId]: _before, ...others } = byCharacter;
-    return { byCharacter: workflow === null ? others : { ...others, [characterId]: workflow } };
+    const { [id]: _before, ...others } = byCharacter;
+    return {
+      byCharacter: workflow === null ? others : { ...others, [id]: { portrait, workflow } },
+    };
   });
 }
 
+/** What the character's pictures are painted with, as the server settles it now. */
+async function fetchSceneWorkflow(
+  characterId: string,
+  query: PictureWorkflow,
+  signal: AbortSignal,
+): Promise<SceneWorkflow> {
+  const response = await api.scene.workflow[":characterId"].$get(
+    { param: { characterId }, query },
+    { init: { signal } },
+  );
+  if (!response.ok) throw new CreatorStreamError("http");
+  return sceneWorkflowSchema.parse(await response.json());
+}
+
 /**
- * What the character's pictures are painted with, resolved by the server from
- * its portrait's record; `fallback` is the workflow Settings chose. Asked
- * again as a workflow's status is (`artStatusQuery`), under the same key.
+ * The same for Session's picker. A new portrait is a new question, and it is
+ * asked again as every workflow's status is, under the same key.
  */
-export const sceneWorkflowQuery = (characterId: string, fallback: string) =>
+export const sceneWorkflowQuery = ({ id, portrait }: Portrayed, query: PictureWorkflow) =>
   queryOptions({
-    queryKey: [...ART_STATUS_KEY, "portrait", characterId, fallback],
-    queryFn: async ({ signal }): Promise<SceneWorkflow> => {
-      const response = await api.scene.workflow[":characterId"].$get(
-        { param: { characterId }, query: { fallback } },
-        { init: { signal } },
-      );
-      if (!response.ok) throw new CreatorStreamError("http");
-      return sceneWorkflowSchema.parse(await response.json());
-    },
+    queryKey: [...ART_STATUS_KEY, "portrait", id, portrait, query],
+    queryFn: ({ signal }) => fetchSceneWorkflow(id, query, signal),
     staleTime: 0,
     refetchOnWindowFocus: false,
     retry: (count, error) => retryable(error) && count < 1,
   });
 
-/** What a picture asked for now is painted with. A chosen workflow deleted since no longer counts. */
+/** The query of a choice; without one the portrait decides. */
+export const pictureQuery = (chosen: string | undefined, fallback: string): PictureWorkflow => ({
+  ...(chosen === undefined ? {} : { chosen }),
+  fallback,
+});
+
+/** What a picture of the character asked for now is painted with, as far as the tab knows. */
 export function pictureWorkflow(characterId: string): PictureWorkflow {
-  const chosen = overrides.getState().byCharacter[characterId];
-  const listed = queryClient.getQueryData(artWorkflowsQuery.queryKey);
-  return chosen !== undefined && listed?.some(({ id }) => id === chosen) !== false
-    ? { id: chosen, chosen: true }
-    : { id: currentSettings().comfyuiWorkflow, chosen: false };
+  const character = queryClient
+    .getQueryData(charactersQuery.queryKey)
+    ?.find(({ id }) => id === characterId);
+  return pictureQuery(
+    overrideIn(overrides.getState(), character),
+    currentSettings().comfyuiWorkflow,
+  );
 }
 
-/** The workflow that paints and whether it can, asked as the picture starts. */
-export async function preparedWorkflow(
+/** Asked by the picture itself, never through the picker's query: closing Session would cancel it. */
+export const preparedWorkflow = (
   characterId: string,
-  { id, chosen }: PictureWorkflow,
-): Promise<Pick<SceneWorkflow, "workflow" | "status">> {
-  return chosen
-    ? { workflow: id, status: await queryClient.query(artStatusQuery(id)) }
-    : queryClient.query(sceneWorkflowQuery(characterId, id));
-}
+  query: PictureWorkflow,
+  signal: AbortSignal,
+): Promise<SceneWorkflow> =>
+  prepare(() => fetchSceneWorkflow(characterId, query, signal), signal, 1);

@@ -244,7 +244,7 @@ describe("Picture this scene", () => {
         characterId: "ava",
         personaId: null,
         model: "model-a",
-        workflow: { id: "w", chosen: false },
+        workflow: { fallback: "w" },
         turns: [],
       },
     };
@@ -295,7 +295,7 @@ describe("the offer to develop a photo", () => {
         characterId: "ava",
         personaId: null,
         model: "model-a",
-        workflow: { id: "w", chosen: false },
+        workflow: { fallback: "w" },
         turns: [],
       },
     };
@@ -352,7 +352,7 @@ describe("the thread's pictures", () => {
       characterId: "ava",
       personaId: null,
       model: "model-a",
-      workflow: { id: "w", chosen: false },
+      workflow: { fallback: "w" },
       turns: [],
     },
     ...(run.status === "complete" ? { png: new Uint8Array([1]) } : {}),

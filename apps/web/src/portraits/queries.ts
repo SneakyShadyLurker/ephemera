@@ -1,4 +1,4 @@
-import { portraitResponseSchema } from "@ephemera/core";
+import { type PortraitOrigin, portraitResponseSchema } from "@ephemera/core";
 import type { PortraitKind, PortraitSize } from "@ephemera/server/api";
 import { sentence } from "@/lib/text";
 import { api, apiHref } from "../api.ts";
@@ -36,17 +36,20 @@ export type PortraitResult =
 
 /**
  * Uploads a portrait through the server's one image pipeline; `signal` ends it early.
- * `workflow` painted it, for a candidate of Ephemera's own.
+ * `origin` is what painted a candidate of Ephemera's own.
  */
 export async function setPortrait(
   owner: PortraitOwner,
   id: string,
   file: File,
-  { signal, workflow }: { signal?: AbortSignal; workflow?: string } = {},
+  { signal, origin }: { signal?: AbortSignal; origin?: PortraitOrigin } = {},
 ): Promise<PortraitResult> {
   try {
     const response = await routes(owner)[":id"].portrait.$put(
-      { param: { id }, form: { file, ...(workflow === undefined ? {} : { workflow }) } },
+      {
+        param: { id },
+        form: { file, ...(origin === undefined ? {} : { origin: JSON.stringify(origin) }) },
+      },
       signal === undefined ? undefined : { init: { signal } },
     );
     const saved = portraitResponseSchema.safeParse(await response.json().catch(() => undefined));

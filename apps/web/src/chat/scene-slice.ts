@@ -49,9 +49,10 @@ export interface SceneSubject {
 
 /** A picture's workflow as the tab knows it when asked for. */
 export interface PictureWorkflow {
-  id: string;
-  /** The owner chose it for this character; otherwise the portrait's own goes before it. */
-  chosen: boolean;
+  /** The owner's choice for this character; without one its portrait's own goes first. */
+  chosen?: string;
+  /** The workflow Settings chose, when nothing close to the portrait's can paint. */
+  fallback: string;
 }
 
 export interface SceneDeps {
@@ -60,6 +61,7 @@ export interface SceneDeps {
   prepare: (
     characterId: string,
     workflow: PictureWorkflow,
+    signal: AbortSignal,
   ) => Promise<Pick<SceneWorkflow, "workflow" | "status">>;
   /** Whether the browser can draw a picture; asked before a portrait takes the one before it away. */
   readable: (png: ArtImage) => Promise<boolean>;
@@ -328,7 +330,7 @@ export function createSceneSlice(
       }
       // An unknown status skips the picture; a sign-in refusal waits for the renewal below.
       const ready = await deps
-        .prepare(request.characterId, request.workflow)
+        .prepare(request.characterId, request.workflow, controller.signal)
         .catch((error: unknown) => {
           if (error instanceof SignedOut) throw error;
           return undefined;

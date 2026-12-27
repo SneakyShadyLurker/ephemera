@@ -6,6 +6,7 @@ import {
   type CreatorCardEvent,
   type CreatorCardRequest,
   type CreatorKind,
+  type PortraitOrigin,
   parseCardAnswer,
   type ReasoningEffort,
   type SheetFields,
@@ -92,8 +93,8 @@ interface KeepSnapshot {
   name: string;
   fields: SheetFields;
   image: ArtImage | null;
-  /** The workflow that painted `image`. */
-  painted: string | null;
+  /** What painted `image`. */
+  painted: PortraitOrigin | null;
 }
 
 /** A portrait upload's answer as Keep reads it. */
@@ -178,11 +179,11 @@ export interface CreatorDeps
   streamBrainstorm: StreamBrainstorm;
   /** Creates the character under the given id (the existing create call). */
   saveCard: (id: string, fields: SheetFields) => Promise<CreateResult>;
-  /** Uploads the chosen PNG as the character's portrait, with the workflow that painted it, ended by `signal`. */
+  /** Uploads the chosen PNG as the character's portrait, with what painted it, ended by `signal`. */
   savePortrait: (
     id: string,
     png: ArtImage,
-    workflow: string | null,
+    origin: PortraitOrigin | null,
     signal: AbortSignal,
   ) => Promise<PortraitAnswer>;
   /** How long Keep waits for the portrait upload; a minute without this. */
@@ -398,7 +399,7 @@ export function createCreatorStore(deps: CreatorDeps) {
     const uploadPortrait = async (
       id: string,
       image: ArtImage,
-      painted: string | null,
+      painted: PortraitOrigin | null,
     ): Promise<PortraitAnswer> => {
       const controller = new AbortController();
       inFlight.add(controller);

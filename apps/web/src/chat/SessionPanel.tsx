@@ -54,6 +54,7 @@ import { EXPLANATION, FIELD_LABEL } from "../sheet/fields.ts";
 import { useNotReached } from "../signin/hooks.ts";
 import { useChatCharacter, useChatPersona } from "./character.ts";
 import {
+  pictureQuery,
   sceneWorkflowQuery,
   setWorkflowOverride,
   useWorkflowOverride,
@@ -646,8 +647,9 @@ function ModelField() {
   );
 }
 
-/** Why pictures are painted with a workflow that is not the portrait's own. */
+/** Why pictures are painted with the workflow shown. */
 const MATCH_NOTES: Record<NonNullable<SceneWorkflow["match"]>, string> = {
+  chosen: "Chosen for this character in this tab.",
   workflow: "The portrait was painted with this workflow.",
   model: "The portrait's own workflow isn't available. This one paints with the same image model.",
   family: "The portrait's own workflow isn't available. This one is of the same model family.",
@@ -664,44 +666,46 @@ function ImageModelField() {
   const backend = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
   const saved = useSetting((settings) => settings.comfyuiWorkflow);
   const character = useChatCharacter();
-  const id = character?.id;
-  const override = useWorkflowOverride(id);
   // Only a portrait can say what it was painted with.
-  const asks = backend && id !== undefined && character?.portrait != null;
-  const own = useQuery({
-    ...sceneWorkflowQuery(id ?? "", saved),
-    ...(asks ? {} : { queryFn: skipToken }),
-  });
+  const portrayed = backend && character?.portrait != null ? character : undefined;
+  const override = useWorkflowOverride(portrayed);
+  const own = useQuery(
+    portrayed === undefined
+      ? { queryKey: ["scene-workflow", "none"], queryFn: skipToken }
+      : sceneWorkflowQuery(portrayed, pictureQuery(override, saved)),
+  );
   if (!backend) return null;
-  const match = own.data?.match ?? null;
-  const pending = asks && own.isPending;
-  if (id !== undefined && (match !== null || override !== undefined || pending)) {
+  const { data } = own;
+  // Until the portrait's record is known, a choice could land in Settings by mistake.
+  if (portrayed !== undefined && data?.match !== null) {
+    const following = data === undefined ? override === undefined : data.match !== "chosen";
+    const held = data === undefined && following;
     return (
       <Field
         label="Image model"
         note="Paints this character's pictures. A choice here holds in this tab; a reload returns to the portrait's."
         summary="Applies to this character"
         status={
-          override !== undefined
-            ? "Chosen for this character in this tab."
-            : match === null
-              ? undefined
-              : MATCH_NOTES[match]
+          data !== undefined
+            ? MATCH_NOTES[data.match]
+            : own.isError
+              ? "Couldn't check what painted the portrait. Open Session again to retry."
+              : undefined
         }
       >
         {(labelId) => (
           <WorkflowPicker
             labelId={labelId}
-            value={override ?? own.data?.workflow ?? saved}
-            onChoose={(workflow) => setWorkflowOverride(id, workflow)}
+            value={data?.workflow ?? override ?? saved}
+            onChoose={(workflow) => setWorkflowOverride(portrayed, workflow)}
             follow={{
               label: "Same as the portrait",
-              chosen: override === undefined,
-              onChoose: () => setWorkflowOverride(id, null),
+              chosen: following,
+              onChoose: () => setWorkflowOverride(portrayed, null),
             }}
-            disabled={pending}
-            {...(pending && override === undefined
-              ? { actionLabel: "Checking the portrait…" }
+            disabled={held}
+            {...(held
+              ? { actionLabel: own.isError ? "Not checked" : "Checking the portrait…" }
               : {})}
             className="max-w-none tablet:w-full"
           />

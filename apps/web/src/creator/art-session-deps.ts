@@ -1,3 +1,4 @@
+import type { PortraitOrigin } from "@ephemera/core";
 import { queryClient } from "@/app/query.ts";
 import { trackedStream } from "@/tracked-stream";
 import { fetchModels, modelsQuery } from "../api.ts";
@@ -15,7 +16,7 @@ import { fetchArtStatus, streamArt } from "./stream.ts";
  */
 
 /** Only the preparation GETs retry here. A picker query may pause its retries until the tab returns. */
-async function prepare<T>(
+export async function prepare<T>(
   read: () => Promise<T>,
   signal: AbortSignal,
   retries: number,
@@ -71,9 +72,9 @@ export const artSessionDeps = {
   modelInfo,
   signedIn: signIn.signedIn,
   // A candidate kept goes through the server's one portrait pipeline, with what painted it.
-  savePortrait: (id: string, png: ArtImage, workflow: string | null, signal: AbortSignal) =>
+  savePortrait: (id: string, png: ArtImage, origin: PortraitOrigin | null, signal: AbortSignal) =>
     setPortrait("characters", id, new File([png], "portrait.png", { type: "image/png" }), {
       signal,
-      ...(workflow === null ? {} : { workflow }),
+      ...(origin === null ? {} : { origin }),
     }),
 } satisfies Partial<ArtSliceDeps> & Record<string, unknown>;

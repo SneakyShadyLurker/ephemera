@@ -118,16 +118,19 @@ people; when no card subject appears in the photo, the writer emits
 falls back once to the current POV scene via `CURRENT_MOMENT` only if the
 excerpt describes no actual photo to depict).
 
-The tab asks `GET /api/scene/workflow/:characterId?fallback=<id>` right before
-each scene and sends the answer as `workflow`. Uploading a candidate names the
-workflow that painted its batch (`workflow` in the portrait form), and the
-server stores that workflow's ID, family, and `unet_name`/`ckpt_name` files as
-the portrait's `origin`. `workflowLike` (`comfyui/origin.ts`) ranks the catalog
-against it with core's `closestWorkflows` (same workflow, same image model
-files, same family except General), skips workflows with classes the allowlist
-refuses, and returns the first one ready in a single `/object_info` read, else
-`fallback`. A replaced graph ranks by what it loads now. A workflow picked in
-Session (`chat/picture-workflow.ts`, tab memory) skips the lookup.
+Right before each scene, the tab asks `GET /api/scene/workflow/:characterId`
+(`fallback`: its Settings workflow; `chosen`: a workflow picked in Session for
+that portrait, tab memory in `chat/picture-workflow.ts`) and sends the answer as
+`workflow`. The art stream names what paints a cover batch in one `origin` event
+before its first image: the admitted workflow's ID, family, and the image model
+files (`unet_name`, `ckpt_name`, or a `DiffusersLoader`'s `model_path`) upstream
+of its save node. The tab returns that `origin` in the portrait form, so
+replacing or deleting the workflow before Keep changes nothing. `workflowLike`
+(`comfyui/origin.ts`) reads the catalog after one `/object_info` read and
+answers with `chosen` if it still exists, else the first ready match in the
+order of core's `closestWorkflows` (same workflow, same image model files, same
+family except General; classes the allowlist refuses are skipped), else
+`fallback`. A replaced graph ranks by what it loads now.
 
 If the character's album is enabled when the image frame is sent, `pictureDue`
 (`album.ts`) encodes full and preview WebPs and saves under the request's

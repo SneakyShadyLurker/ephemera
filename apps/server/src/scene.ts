@@ -2,7 +2,6 @@ import {
   artLayout,
   PERSON_METAPROMPTS,
   type PictureSubject,
-  type SceneWorkflow,
   savedCardKind,
   sceneMetaprompt,
   scenePrompt,
@@ -49,16 +48,22 @@ export function createSceneApi(deps: CreatorDeps) {
       zValidator("query", sceneWorkflowQuerySchema, invalid),
       async (c) => {
         const { stores } = c.var.user;
-        const saved = stores.settings.get();
-        const catalog = deps.catalogFor(c);
-        const fallback = catalog.requested(c.req.valid("query").fallback, saved.comfyuiWorkflow);
-        if (fallback === undefined) return invalidRequest(c);
-        // An unknown character has no record either; the picture's own request says it is gone.
-        const answer: SceneWorkflow = await workflowLike(deps.comfyui, {
-          origin: stores.characters.portraitOrigin(c.req.valid("param").characterId),
-          catalog,
-          fallback,
-          baseUrl: saved.comfyuiBaseUrl,
+        const { characterId } = c.req.valid("param");
+        const { chosen, fallback } = c.req.valid("query");
+        const answer = await workflowLike(deps.comfyui, {
+          chosen,
+          // An unknown character has no record either; the picture's own request says it is gone.
+          current: () => {
+            const catalog = deps.catalogFor(c);
+            const saved = stores.settings.get().comfyuiWorkflow;
+            return {
+              origin: stores.characters.portraitOrigin(characterId),
+              catalog,
+              // The tab's default may be deleted since: the saved one then follows.
+              fallback: catalog.requested(fallback, saved) ?? catalog.known(saved),
+            };
+          },
+          baseUrl: stores.settings.get().comfyuiBaseUrl,
           signal: c.req.raw.signal,
         });
         if (answer.status.state === "unavailable")

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { comfyuiWorkflowIdSchema } from "../settings.ts";
 import { artFamilySchema } from "./family.ts";
-import { WORKFLOW_LIMITS, type WorkflowGraph } from "./graph.ts";
+import { WORKFLOW_LIMITS, type WorkflowGraph, type WorkflowNode } from "./graph.ts";
+import { upstreamOf } from "./links.ts";
 
 /*
  * What a card's portrait was painted with, kept with the portrait so chat
@@ -13,26 +14,33 @@ import { WORKFLOW_LIMITS, type WorkflowGraph } from "./graph.ts";
 const ORIGIN_MODELS = 8;
 
 /** The loader inputs that name an image model, unlike a text encoder, VAE or LoRA. */
-const IMAGE_MODEL_INPUTS = ["unet_name", "ckpt_name"] as const;
+const imageModelInputs = ({ class_type }: WorkflowNode) =>
+  class_type === "DiffusersLoader" ? ["model_path"] : ["unet_name", "ckpt_name"];
 
 export const portraitOriginSchema = z.strictObject({
   workflow: comfyuiWorkflowIdSchema,
   family: artFamilySchema,
-  /** The image model files the graph loaded then, sorted; empty when it names none. */
+  /** The image model files that painted it, sorted; empty when the graph names none. */
   models: z.array(z.string().min(1).max(WORKFLOW_LIMITS.missingNameLength)).max(ORIGIN_MODELS),
 });
 export type PortraitOrigin = z.infer<typeof portraitOriginSchema>;
 
-/** The image model files a graph loads, sorted and distinct, as an origin records them. */
-export function imageModelsOf(graph: WorkflowGraph): string[] {
-  const files = Object.values(graph).flatMap(({ inputs }) =>
-    IMAGE_MODEL_INPUTS.flatMap((name) => {
-      const file = Object.hasOwn(inputs, name) ? inputs[name] : undefined;
+/**
+ * The image model files behind the picture `output` saves, sorted and
+ * distinct. A loader nothing on that branch uses painted nothing.
+ */
+export function imageModelsOf(graph: WorkflowGraph, output: string): string[] {
+  const nodes = new Map(Object.entries(graph));
+  const files = [...upstreamOf(nodes, [output])].flatMap((id) => {
+    const node = nodes.get(id);
+    if (node === undefined) return [];
+    return imageModelInputs(node).flatMap((name) => {
+      const file = Object.hasOwn(node.inputs, name) ? node.inputs[name] : undefined;
       return typeof file === "string" && file !== ""
         ? [file.slice(0, WORKFLOW_LIMITS.missingNameLength)]
         : [];
-    }),
-  );
+    });
+  });
   return [...new Set(files)].sort().slice(0, ORIGIN_MODELS);
 }
 

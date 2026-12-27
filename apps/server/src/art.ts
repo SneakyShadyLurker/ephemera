@@ -26,7 +26,12 @@ import {
 import { generateText, type ModelMessage } from "ai";
 import type { Comfyui, ComfyuiStatus } from "./comfyui/client.ts";
 import { ComfyuiError, type ComfyuiFailure } from "./comfyui/failure.ts";
-import type { RunWorkflow, WorkflowCatalog, WorkflowId } from "./comfyui/workflow.ts";
+import {
+  originOf,
+  type RunWorkflow,
+  type WorkflowCatalog,
+  type WorkflowId,
+} from "./comfyui/workflow.ts";
 import { creatorRoom } from "./creator-budget.ts";
 import { toSceneReference, toVisionImage } from "./images.ts";
 import { timedOut } from "./lifetime.ts";
@@ -292,6 +297,8 @@ export async function paint(
         continue;
       }
       referenceGraph = painted.referenceGraph;
+      if (event === "creator.art" && index === 0)
+        send({ type: "origin", origin: originOf(workflow) });
       for (const png of painted.pngs) {
         send({ type: "image", index: index++, png: new Uint8Array(png) });
         keeping = options.keep?.(png);

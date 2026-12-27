@@ -3500,9 +3500,9 @@ describe("memory", () => {
           yield { type: "done" };
         })();
       },
-      prepare: async (_, { id }) => ({ workflow: id, status: { state: "ready" } }),
+      prepare: async (_, { fallback }) => ({ workflow: fallback, status: { state: "ready" } }),
       readable: async () => true,
-      workflow: () => ({ id: "w", chosen: false }),
+      workflow: () => ({ fallback: "w" }),
       imagePromptModel: () => null,
       subject: async () => ({ card: blankCard("Mira"), persona: null }),
       painted: () => {},
@@ -5725,7 +5725,7 @@ describe("scenes", () => {
           return { workflow: painter.now, status: await status.now };
         },
         readable: async () => session.readable,
-        workflow: () => ({ id: "settings-choice", chosen: false }),
+        workflow: () => ({ fallback: "settings-choice" }),
         imagePromptModel: () => settings.imagePromptModel,
         subject: async (characterId): Promise<SceneSubject | null> => {
           subjects.push(characterId);
@@ -5856,7 +5856,7 @@ describe("scenes", () => {
     chat.store.getState().retryScene(chat.item()?.id ?? "");
     await tick();
     expect(chat.calls.map(({ request }) => request.workflow)).toEqual(["moss-own"]);
-    const asked = [CHARACTER_ID, { id: "settings-choice", chosen: false }];
+    const asked = [CHARACTER_ID, { fallback: "settings-choice" }];
     expect(chat.prepared).toEqual([asked, asked]);
   });
 

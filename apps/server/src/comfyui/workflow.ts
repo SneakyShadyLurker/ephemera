@@ -7,9 +7,11 @@ import {
   DEFAULT_SETTINGS,
   type EphemeraMeta,
   fileFamilyOf,
+  imageModelsOf,
   MODEL_INPUT_EXCEPTIONS,
   type NodeMetaMap,
   own,
+  type PortraitOrigin,
   stripEphemeraKey,
   USER_WORKFLOW_PREFIX,
   WORKFLOW_LIMITS,
@@ -183,6 +185,13 @@ export interface RunWorkflow extends Workflow {
    */
   blocked: readonly string[];
 }
+
+/** What a portrait painted with `workflow` is recorded with. */
+export const originOf = ({ id, family, graph, output }: RunWorkflow): PortraitOrigin => ({
+  workflow: id,
+  family,
+  models: imageModelsOf(graph, output),
+});
 
 type WorkflowList = z.infer<typeof creatorArtWorkflowsSchema>;
 

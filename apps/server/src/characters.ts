@@ -32,7 +32,6 @@ import {
   jsonLimit,
   nativeExport,
   notFound,
-  type OriginFor,
   payloadTooLarge,
   removed,
   uploadLimit,
@@ -42,13 +41,9 @@ import {
 import type { FromUser, UserEnv } from "./user.ts";
 
 /** Characters: list, sheet, import, portraits and export, all of the requester's store. */
-export function createCharactersApi(
-  store: FromUser<CharacterStore>,
-  log: Logger,
-  originFor: OriginFor,
-) {
+export function createCharactersApi(store: FromUser<CharacterStore>, log: Logger) {
   return new Hono<UserEnv>()
-    .route("/", createPortraitApi(store, log, "characters", originFor))
+    .route("/", createPortraitApi(store, log, "characters"))
     .get("/", (c) =>
       c.json(
         { characters: store(c).list() } satisfies z.input<typeof charactersResponseSchema>,

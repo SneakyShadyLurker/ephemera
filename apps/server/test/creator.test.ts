@@ -40,7 +40,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ART_TIMEOUT_MS, shownNames } from "../src/art.ts";
 import type { CleanupTiming } from "../src/comfyui/timing.ts";
-import type { WorkflowGraph } from "../src/comfyui/workflow.ts";
+import { originOf, type WorkflowGraph } from "../src/comfyui/workflow.ts";
 import { MAX_REWORK_BODY_BYTES } from "../src/creator.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { IMAGE_LIMITS, toPortrait } from "../src/images.ts";
@@ -64,7 +64,7 @@ import {
   testApp,
 } from "./helpers.ts";
 import { html, imageMetadata, plainJpeg, plainPng, pngWithNoise } from "./image-fixtures.ts";
-import { storeUserWorkflow, TEST_WORKFLOWS, userGraph } from "./test-workflows.ts";
+import { serverRun, storeUserWorkflow, TEST_WORKFLOWS, userGraph } from "./test-workflows.ts";
 import { muteConsole, until } from "./vitest-helpers.ts";
 
 const COMFY = "https://comfy.test:8188";
@@ -1184,6 +1184,11 @@ describe("POST /api/creator/art", () => {
     expect(all.some((event) => event.type === "progress" && event.phase === "decoding")).toBe(true);
     expect(all).toContainEqual({ type: "progress", phase: "sending", value: 3, max: 4 });
     expect(all.filter((event) => event.type === "image")).toHaveLength(4);
+    // What paints the batch is said once, before any image could be chosen from it.
+    const said = all.findIndex((event) => event.type === "origin");
+    expect(all[said]).toEqual({ type: "origin", origin: originOf(serverRun()) });
+    expect(all[said + 1]?.type).toBe("image");
+    expect(all.filter((event) => event.type === "origin")).toHaveLength(1);
     expect(all.at(-1)).toEqual({ type: "done" });
     // Plain cleanup polls retirement every second, beyond expect.poll's default deadline.
     await until(() => comfy.clean());

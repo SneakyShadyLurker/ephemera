@@ -43,7 +43,7 @@ user signs in, the tab clears its state and reloads for the new user.
 | [Figure profiles](#figure): canonical anatomical measurements, stable per-subject seeds, and user-locked adjustments derived from the card alone | [3D figures](#figure): meshes, hair, and textures simulated in tab memory (cleared on pagehide) |
 | | Local and global macro variables (scoped to this tab's chat) |
 | | Session Reasoning override (cleared on reload or picking a sampler preset, not on Clear) |
-| | Session Image model choice for a character whose portrait Ephemera painted (cleared on reload) |
+| | Session Image model choice for a character whose portrait Ephemera painted (cleared on reload or with a new portrait) |
 | | Unkept AI card creation drafts, brainstorms, art directions, image prompts, and candidate portraits |
 | | Unapplied AI Rework requests, diffs, and review state |
 | | Unapplied New art directions, image prompts, and candidate portraits |
@@ -494,9 +494,10 @@ With a character and a ComfyUI server saved in Settings > Pictures:
   else one of the same model family (General counts as no family), else your
   default workflow. While ComfyUI is unreachable the closest listed match stays
   selected. Session's Image model shows which one applies and why, and lets you
-  pick another for that character in this tab. Uploaded and imported portraits,
-  and portraits painted before this was recorded, use your default workflow;
-  there Image model changes the default itself.
+  pick another for that character in this tab, until its portrait changes.
+  Uploaded and imported portraits, and portraits painted before this was
+  recorded, use your default workflow; there Image model changes the default
+  itself.
 - Selecting text inside any reply offers Picture this passage to paint that
   specific moment instead of the end of the story.
 - When the latest exchange mentions someone taking, sending, or showing a

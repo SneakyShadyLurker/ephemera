@@ -59,8 +59,12 @@ export const sceneRequestSchema = z
   });
 export type SceneRequest = z.infer<typeof sceneRequestSchema>;
 
-/** `GET /api/scene/workflow/:characterId`: `fallback` is the tab's Settings choice; absent, the saved one. */
+/**
+ * `GET /api/scene/workflow/:characterId`: `chosen` is Session's choice for the character, and
+ * `fallback` the tab's Settings choice. One deleted meanwhile counts as absent.
+ */
 export const sceneWorkflowQuerySchema = z.strictObject({
+  chosen: comfyuiWorkflowIdSchema.optional(),
   fallback: comfyuiWorkflowIdSchema.optional(),
 });
 
@@ -68,10 +72,10 @@ export const sceneWorkflowQuerySchema = z.strictObject({
 export const sceneWorkflowSchema = z.strictObject({
   workflow: comfyuiWorkflowIdSchema,
   /**
-   * How it follows from what the card's portrait was painted with (`closestWorkflows`);
-   * `default` when nothing close can paint, null for a portrait without a record.
+   * `chosen`, or how it follows from what the card's portrait was painted with
+   * (`closestWorkflows`); `default` when nothing close can paint, null without a record.
    */
-  match: z.enum([...ORIGIN_MATCHES, "default"]).nullable(),
+  match: z.enum(["chosen", ...ORIGIN_MATCHES, "default"]).nullable(),
   status: creatorArtStatusSchema,
 });
 export type SceneWorkflow = z.infer<typeof sceneWorkflowSchema>;

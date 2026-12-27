@@ -10,17 +10,32 @@ const origin = (
 const PAINTED = origin("moss-a", "moss", "moss.safetensors");
 
 describe("imageModelsOf", () => {
+  const node = (class_type: string, inputs: Record<string, unknown>) => ({ class_type, inputs });
+  const save = node("SaveImageWebsocket", { images: ["8", 0] });
+
   it("reads the image models alone, sorted and once each, and no linked input", () => {
-    expect(
-      imageModelsOf({
-        "1": { class_type: "UNETLoader", inputs: { unet_name: "b.safetensors" } },
-        "2": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: "a.safetensors" } },
-        "3": { class_type: "UNETLoader", inputs: { unet_name: "b.safetensors" } },
-        "4": { class_type: "UNETLoader", inputs: { unet_name: ["9", 0] } },
-        "5": { class_type: "CLIPLoader", inputs: { clip_name: "clip.safetensors" } },
-        "6": { class_type: "LoraLoaderModelOnly", inputs: { lora_name: "style.safetensors" } },
-      }),
-    ).toEqual(["a.safetensors", "b.safetensors"]);
+    const graph = {
+      "1": node("UNETLoader", { unet_name: "b.safetensors" }),
+      "2": node("CheckpointLoaderSimple", { ckpt_name: "a.safetensors" }),
+      "3": node("UNETLoader", { unet_name: "b.safetensors" }),
+      "4": node("UNETLoader", { unet_name: ["6", 0] }),
+      "5": node("CLIPLoader", { clip_name: "clip.safetensors" }),
+      "6": node("LoraLoaderModelOnly", { lora_name: "style.safetensors", model: ["1", 0] }),
+      "7": node("DiffusersLoader", { model_path: "folder-model" }),
+      "8": node("Mix", { a: ["2", 0], b: ["3", 0], c: ["4", 0], d: ["5", 0], e: ["7", 0] }),
+      "9": save,
+    };
+    expect(imageModelsOf(graph, "9")).toEqual(["a.safetensors", "b.safetensors", "folder-model"]);
+  });
+
+  it("leaves out a loader the saved picture does not come from", () => {
+    const graph = {
+      "1": node("CheckpointLoaderSimple", { ckpt_name: "used.safetensors" }),
+      "2": node("CheckpointLoaderSimple", { ckpt_name: "spare.safetensors" }),
+      "8": node("KSampler", { model: ["1", 0] }),
+      "9": save,
+    };
+    expect(imageModelsOf(graph, "9")).toEqual(["used.safetensors"]);
   });
 });
 
