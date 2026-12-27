@@ -29,6 +29,7 @@ import type {
   PersonaSummary,
   Picture,
   PictureSubject,
+  PortraitOrigin,
   PromptPreset,
   SamplerPreset,
   Settings,
@@ -100,11 +101,16 @@ export type Updated<T> =
 
 /** The portrait of one kind of owner (a character or a persona), by the owner's id. */
 export interface PortraitStore {
-  /** Stores or replaces the portrait; returns its new version, or undefined for an unknown owner. */
-  setPortrait(id: string, portrait: Portrait): number | undefined;
+  /**
+   * Stores or replaces the portrait and what it was painted with (none for an image from
+   * elsewhere); returns its new version, or undefined for an unknown owner.
+   */
+  setPortrait(id: string, portrait: Portrait, origin?: PortraitOrigin): number | undefined;
   removePortrait(id: string): boolean;
   /** The current portrait's version, without its bytes; undefined when there is none. */
   portraitVersion(id: string): number | undefined;
+  /** What the current portrait was painted with; undefined without a portrait or a record. */
+  portraitOrigin(id: string): PortraitOrigin | undefined;
   portrait(
     id: string,
     size: PortraitSize,

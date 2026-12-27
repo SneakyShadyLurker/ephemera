@@ -2,10 +2,12 @@ import {
   artLayout,
   PERSON_METAPROMPTS,
   type PictureSubject,
+  type SceneWorkflow,
   savedCardKind,
   sceneMetaprompt,
   scenePrompt,
   sceneRequestSchema,
+  sceneWorkflowQuerySchema,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
@@ -17,9 +19,10 @@ import {
   MAX_CREATOR_BODY_BYTES,
   paint,
 } from "./art.ts";
+import { workflowLike } from "./comfyui/origin.ts";
 import type { CreatorDeps } from "./creator.ts";
 import { boundedBody, requestLifetime } from "./lifetime.ts";
-import { invalid, invalidRequest } from "./routes.ts";
+import { characterParam, invalid, invalidRequest } from "./routes.ts";
 import type { UserEnv } from "./user.ts";
 
 /*
@@ -39,106 +42,131 @@ const SCENE_ERROR = "scene.error";
 
 export function createSceneApi(deps: CreatorDeps) {
   const { log } = deps;
-  return new Hono<UserEnv>().post(
-    "/",
-    requestLifetime(ART_TIMEOUT_MS, deps.onStreamingRequest),
-    boundedBody(MAX_CREATOR_BODY_BYTES),
-    zValidator("json", sceneRequestSchema, invalid),
-    (c) => {
-      const {
-        model,
-        reasoning,
-        source,
-        characterId,
-        photo,
-        focus,
-        person,
-        picture,
-        memoryId,
-        ...body
-      } = c.req.valid("json");
-      // The run reads the requester's own stores after the handler returned.
-      const { user } = c.var;
-      const { characters } = user.stores;
-      const saved = user.stores.settings.get();
-      let subject: PictureSubject =
-        person === undefined
-          ? { kind: photo ?? "scene", person: null }
-          : { kind: "portrait", person };
-      const workflow = admittedWorkflow(deps.catalogFor(c), body.workflow, saved.comfyuiWorkflow);
-      if (workflow === undefined) return invalidRequest(c);
-      return artEventStream(c, deps.stopping, { log, event: SCENE_ERROR }, (send, signal) => {
-        const due = pictureDue(user, log, { id: picture, characterId, memoryId });
-        return paint(deps, {
-          event: "scene",
+  return new Hono<UserEnv>()
+    .get(
+      "/workflow/:characterId",
+      characterParam,
+      zValidator("query", sceneWorkflowQuerySchema, invalid),
+      async (c) => {
+        const { stores } = c.var.user;
+        const saved = stores.settings.get();
+        const catalog = deps.catalogFor(c);
+        const fallback = catalog.requested(c.req.valid("query").fallback, saved.comfyuiWorkflow);
+        if (fallback === undefined) return invalidRequest(c);
+        // An unknown character has no record either; the picture's own request says it is gone.
+        const answer: SceneWorkflow = await workflowLike(deps.comfyui, {
+          origin: stores.characters.portraitOrigin(c.req.valid("param").characterId),
+          catalog,
+          fallback,
+          baseUrl: saved.comfyuiBaseUrl,
+          signal: c.req.raw.signal,
+        });
+        if (answer.status.state === "unavailable")
+          log.warn({ event: "scene.workflow", errorClass: answer.status.reason });
+        return c.json(answer, 200);
+      },
+    )
+    .post(
+      "/",
+      requestLifetime(ART_TIMEOUT_MS, deps.onStreamingRequest),
+      boundedBody(MAX_CREATOR_BODY_BYTES),
+      zValidator("json", sceneRequestSchema, invalid),
+      (c) => {
+        const {
           model,
           reasoning,
-          settings: saved,
-          workflow,
-          count: 1,
-          /*
-           * The character comes from the requester's own instance, so another
-           * user's id finds nothing. Its kind is the stored card's, whatever
-           * the tab sent.
-           */
-          source: () => {
-            const character = characters.get(characterId);
-            if (character === undefined) return "not_found";
-            // Someone of the cast, from their own notes alone: never with the card's portrait.
-            if (focus === "person") {
-              return {
-                kind: "subject",
-                instructions: PERSON_METAPROMPTS[workflow.family],
-                requirements: { people: 1 },
-                text: () => source,
+          source,
+          characterId,
+          photo,
+          focus,
+          person,
+          picture,
+          memoryId,
+          ...body
+        } = c.req.valid("json");
+        // The run reads the requester's own stores after the handler returned.
+        const { user } = c.var;
+        const { characters } = user.stores;
+        const saved = user.stores.settings.get();
+        let subject: PictureSubject =
+          person === undefined
+            ? { kind: photo ?? "scene", person: null }
+            : { kind: "portrait", person };
+        const workflow = admittedWorkflow(deps.catalogFor(c), body.workflow, saved.comfyuiWorkflow);
+        if (workflow === undefined) return invalidRequest(c);
+        return artEventStream(c, deps.stopping, { log, event: SCENE_ERROR }, (send, signal) => {
+          const due = pictureDue(user, log, { id: picture, characterId, memoryId });
+          return paint(deps, {
+            event: "scene",
+            model,
+            reasoning,
+            settings: saved,
+            workflow,
+            count: 1,
+            /*
+             * The character comes from the requester's own instance, so another
+             * user's id finds nothing. Its kind is the stored card's, whatever
+             * the tab sent.
+             */
+            source: () => {
+              const character = characters.get(characterId);
+              if (character === undefined) return "not_found";
+              // Someone of the cast, from their own notes alone: never with the card's portrait.
+              if (focus === "person") {
+                return {
+                  kind: "subject",
+                  instructions: PERSON_METAPROMPTS[workflow.family],
+                  requirements: { people: 1 },
+                  text: () => source,
+                };
+              }
+              const kind = savedCardKind(character.card.tags);
+              // The moment is seen through the owner's eyes; a photo keeps its own capture.
+              const writing = (capture?: typeof photo) => {
+                const pov = capture === undefined;
+                const layout = artLayout(workflow, kind, "scene", { pov }) !== null;
+                const instructions = (compact = false) =>
+                  sceneMetaprompt(workflow.family, kind, {
+                    layout,
+                    photo: capture,
+                    compact,
+                    fallback: pov && photo !== undefined,
+                    passage: focus === "passage",
+                  });
+                return {
+                  instructions: instructions(),
+                  ...(pov ? { compactInstructions: () => instructions(true) } : {}),
+                  requirements: { pov, ...(pov ? {} : { photo: true }) },
+                  text: (portrait: boolean) =>
+                    scenePrompt(source, portrait, workflow.family, layout),
+                };
               };
-            }
-            const kind = savedCardKind(character.card.tags);
-            // The moment is seen through the owner's eyes; a photo keeps its own capture.
-            const writing = (capture?: typeof photo) => {
-              const pov = capture === undefined;
-              const layout = artLayout(workflow, kind, "scene", { pov }) !== null;
-              const instructions = (compact = false) =>
-                sceneMetaprompt(workflow.family, kind, {
-                  layout,
-                  photo: capture,
-                  compact,
-                  fallback: pov && photo !== undefined,
-                  passage: focus === "passage",
-                });
               return {
-                instructions: instructions(),
-                ...(pov ? { compactInstructions: () => instructions(true) } : {}),
-                requirements: { pov, ...(pov ? {} : { photo: true }) },
-                text: (portrait: boolean) => scenePrompt(source, portrait, workflow.family, layout),
+                kind,
+                ...(kind === "scenario"
+                  ? {}
+                  : {
+                      portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
+                    }),
+                ...writing(photo),
+                ...(photo === undefined
+                  ? {}
+                  : {
+                      // The chat held no such photo after all: the album says what was painted.
+                      moment: () => {
+                        subject = { kind: "scene", person: null };
+                        return writing();
+                      },
+                    }),
               };
-            };
-            return {
-              kind,
-              ...(kind === "scenario"
-                ? {}
-                : {
-                    portrait: async () => (await characters.portrait(characterId, "full"))?.bytes,
-                  }),
-              ...writing(photo),
-              ...(photo === undefined
-                ? {}
-                : {
-                    // The chat held no such photo after all: the album says what was painted.
-                    moment: () => {
-                      subject = { kind: "scene", person: null };
-                      return writing();
-                    },
-                  }),
-            };
-          },
-          cacheKey: body.cacheKey,
-          ratio: user.calibration.get(model) ?? 1,
-          keep: (png) => due.keep(subject, png),
-          send,
-          signal,
-        }).finally(due.release);
-      });
-    },
-  );
+            },
+            cacheKey: body.cacheKey,
+            ratio: user.calibration.get(model) ?? 1,
+            keep: (png) => due.keep(subject, png),
+            send,
+            signal,
+          }).finally(due.release);
+        });
+      },
+    );
 }

@@ -34,16 +34,19 @@ const routes = (owner: PortraitOwner) => (owner === "characters" ? api.character
 export type PortraitResult =
   { ok: true; version: number } | { ok: false; reason: string; signedOut: boolean };
 
-/** Uploads a portrait through the server's one image pipeline; `signal` ends it early. */
+/**
+ * Uploads a portrait through the server's one image pipeline; `signal` ends it early.
+ * `workflow` painted it, for a candidate of Ephemera's own.
+ */
 export async function setPortrait(
   owner: PortraitOwner,
   id: string,
   file: File,
-  signal?: AbortSignal,
+  { signal, workflow }: { signal?: AbortSignal; workflow?: string } = {},
 ): Promise<PortraitResult> {
   try {
     const response = await routes(owner)[":id"].portrait.$put(
-      { param: { id }, form: { file } },
+      { param: { id }, form: { file, ...(workflow === undefined ? {} : { workflow }) } },
       signal === undefined ? undefined : { init: { signal } },
     );
     const saved = portraitResponseSchema.safeParse(await response.json().catch(() => undefined));

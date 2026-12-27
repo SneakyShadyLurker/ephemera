@@ -1,9 +1,14 @@
 import { z } from "zod";
 import { CAST_LIMITS } from "../cast/limits.ts";
 import { modelIdSchema } from "../chat.ts";
-import { creatorKindSchema, creatorReasoningSchema } from "../creator/schema.ts";
+import {
+  creatorArtStatusSchema,
+  creatorKindSchema,
+  creatorReasoningSchema,
+} from "../creator/schema.ts";
 import { isOneLine } from "../lines.ts";
 import { comfyuiWorkflowIdSchema } from "../settings.ts";
+import { ORIGIN_MATCHES } from "../workflow/origin.ts";
 import { SCENE_LIMITS } from "./limits.ts";
 import { PHOTO_KINDS } from "./photo.ts";
 
@@ -21,7 +26,7 @@ export const sceneRequestSchema = z
     cacheKey: z.uuid().exactOptional(),
     /** How long the model thinks before writing; absent, its default. */
     reasoning: creatorReasoningSchema,
-    /** The workflow Settings chose, refused without a graph on the server; absent, the saved one. */
+    /** The workflow to paint with, refused without a graph on the server; absent, the saved one. */
     workflow: comfyuiWorkflowIdSchema.optional(),
     /** The chat's character, whose portrait the server loads from the requester's own store. */
     characterId: z.uuid(),
@@ -53,3 +58,20 @@ export const sceneRequestSchema = z
     message: "a portrait, and nothing else, names its person",
   });
 export type SceneRequest = z.infer<typeof sceneRequestSchema>;
+
+/** `GET /api/scene/workflow/:characterId`: `fallback` is the tab's Settings choice; absent, the saved one. */
+export const sceneWorkflowQuerySchema = z.strictObject({
+  fallback: comfyuiWorkflowIdSchema.optional(),
+});
+
+/** The workflow a character's chat pictures are painted with, and whether it can paint now. */
+export const sceneWorkflowSchema = z.strictObject({
+  workflow: comfyuiWorkflowIdSchema,
+  /**
+   * How it follows from what the card's portrait was painted with (`closestWorkflows`);
+   * `default` when nothing close can paint, null for a portrait without a record.
+   */
+  match: z.enum([...ORIGIN_MATCHES, "default"]).nullable(),
+  status: creatorArtStatusSchema,
+});
+export type SceneWorkflow = z.infer<typeof sceneWorkflowSchema>;

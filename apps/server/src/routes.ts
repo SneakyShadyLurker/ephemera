@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import {
+  comfyuiWorkflowIdSchema,
   type createdResponseSchema,
   exportFileName,
   MAX_JSON_BYTES,
   MAX_REQUEST_BYTES,
+  type PortraitOrigin,
   type PreCallRefusalStatus,
   type portraitResponseSchema,
   REQUEST_TIMEOUT,
@@ -78,6 +80,13 @@ export const invalid = (result: { success: boolean }, c: Context) => {
 
 /** One uploaded file, parsed by Hono's form validator after the size limit. */
 export const fileForm = zValidator("form", z.object({ file: z.instanceof(File) }), invalid);
+
+/** A portrait, with the workflow that painted it when Ephemera did. */
+const portraitForm = zValidator(
+  "form",
+  z.object({ file: z.instanceof(File), workflow: comfyuiWorkflowIdSchema.optional() }),
+  invalid,
+);
 
 /**
  * An imported file with the id its record takes. The client chooses the id,
@@ -251,6 +260,12 @@ const portraitQuery = z.object({
   v: z.string().optional(),
 });
 
+/** What a portrait painted with `workflow` is recorded with; undefined for an unknown workflow. */
+export type OriginFor = (
+  c: Parameters<FromUser<unknown>>[0],
+  workflow: string,
+) => PortraitOrigin | undefined;
+
 /** Whose portraits a route serves: the API collection of their owner. */
 export type PortraitKind = "characters" | "personas";
 
@@ -281,18 +296,26 @@ const matches = (header: string | undefined, tag: string) =>
  * the one image pipeline. Only the current version may be stored, and the
  * browser asks again on every use (PRINCIPLES.md 1); the image sits under its
  * own path, so no URL of the earlier long-lived policy is ever asked for again.
+ * `originFor` gives what an upload's workflow is recorded as; without it none is.
  */
-export function createPortraitApi(store: FromUser<PortraitStore>, log: Logger, kind: PortraitKind) {
+export function createPortraitApi(
+  store: FromUser<PortraitStore>,
+  log: Logger,
+  kind: PortraitKind,
+  originFor?: OriginFor,
+) {
   const event = `${kind}.portrait`;
   return new Hono<UserEnv>()
-    .put(PORTRAIT_PATH, idParam, uploadTurn, uploadLimit, fileForm, async (c) => {
+    .put(PORTRAIT_PATH, idParam, uploadTurn, uploadLimit, portraitForm, async (c) => {
+      const { file, workflow } = c.req.valid("form");
       let portrait: Awaited<ReturnType<typeof toPortrait>>;
       try {
-        portrait = await toPortrait(await fileBytes(c.req.valid("form").file));
+        portrait = await toPortrait(await fileBytes(file));
       } catch (error) {
         return imageRefused(c, log, event, error);
       }
-      const version = store(c).setPortrait(c.req.valid("param").id, portrait);
+      const origin = workflow === undefined ? undefined : originFor?.(c, workflow);
+      const version = store(c).setPortrait(c.req.valid("param").id, portrait, origin);
       if (version === undefined) return notFound(c);
       return c.json({ portrait: version } satisfies z.input<typeof portraitResponseSchema>, 200);
     })

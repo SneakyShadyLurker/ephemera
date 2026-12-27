@@ -29,7 +29,7 @@ user signs in, the tab clears its state and reloads for the new user.
 
 | Saved on the server (per user, encrypted) | Kept in your open tab between requests (transient) |
 |---|---|
-| Characters, their portraits, and embedded lorebooks | Messages, swipes, and edits |
+| Characters, their portraits (with the workflow, image model files, and model family that painted them), and embedded lorebooks | Messages, swipes, and edits |
 | Personas | Unsent composer draft |
 | Prompt presets (including Author's Note) and sampler presets | Assembled prompts and prompt inspector views |
 | Library lorebooks and their character links | Model output, including reasoning |
@@ -43,6 +43,7 @@ user signs in, the tab clears its state and reloads for the new user.
 | [Figure profiles](#figure): canonical anatomical measurements, stable per-subject seeds, and user-locked adjustments derived from the card alone | [3D figures](#figure): meshes, hair, and textures simulated in tab memory (cleared on pagehide) |
 | | Local and global macro variables (scoped to this tab's chat) |
 | | Session Reasoning override (cleared on reload or picking a sampler preset, not on Clear) |
+| | Session Image model choice for a character whose portrait Ephemera painted (cleared on reload) |
 | | Unkept AI card creation drafts, brainstorms, art directions, image prompts, and candidate portraits |
 | | Unapplied AI Rework requests, diffs, and review state |
 | | Unapplied New art directions, image prompts, and candidate portraits |
@@ -487,6 +488,15 @@ With a character and a ComfyUI server saved in Settings > Pictures:
   beside its reply when you continue; on phones and tablets it renders below
   the turn. Pictures attach to their reply alternate and are never sent to the
   text model.
+- A portrait painted in Ephemera remembers its workflow, image model files, and
+  model family, and every chat picture of that character uses the closest match
+  that can paint now: the same workflow, else one with the same image model,
+  else one of the same model family (General counts as no family), else your
+  default workflow. While ComfyUI is unreachable the closest listed match stays
+  selected. Session's Image model shows which one applies and why, and lets you
+  pick another for that character in this tab. Uploaded and imported portraits,
+  and portraits painted before this was recorded, use your default workflow;
+  there Image model changes the default itself.
 - Selecting text inside any reply offers Picture this passage to paint that
   specific moment instead of the end of the story.
 - When the latest exchange mentions someone taking, sending, or showing a

@@ -174,9 +174,9 @@ function castChat(
         if (sceneStream !== undefined) return sceneStream(request, signal);
         throw new Error("comfyui");
       },
-      artStatus: async () => ({ state: "ready" }),
+      prepare: async (_, { id }) => ({ workflow: id, status: { state: "ready" } }),
       readable: async () => true,
-      workflow: () => "w",
+      workflow: () => ({ id: "w", chosen: false }),
       imagePromptModel: () => null,
       subject: async () => ({ card: blankCard("Ava"), persona: "Rowan" }),
       painted: () => {},

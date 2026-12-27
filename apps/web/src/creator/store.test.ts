@@ -46,20 +46,23 @@ const PORTRAIT = (index: number) =>
 function saves() {
   const cards: { id: string; name: string; tags: string[] }[] = [];
   const portraits: { id: string; bytes: number }[] = [];
+  /** The workflow each upload said painted it. */
+  const painted: (string | null)[] = [];
   const answers = { card: [] as boolean[], portrait: [] as boolean[] };
   const deps: Pick<CreatorDeps, "saveCard" | "savePortrait"> = {
     saveCard: async (id, fields) => {
       cards.push({ id, name: fields.name, tags: fields.tags });
       return answers.card.shift() === false ? { ok: false, reason: "unreachable" } : { ok: true };
     },
-    savePortrait: async (id, png) => {
+    savePortrait: async (id, png, workflow) => {
+      painted.push(workflow);
       portraits.push({ id, bytes: png.length });
       return answers.portrait.shift() === false
         ? { ok: false, reason: "That image could not be read." }
         : { ok: true, version: 1 };
     },
   };
-  return { cards, portraits, answers, deps };
+  return { cards, portraits, painted, answers, deps };
 }
 
 function setup(
@@ -749,6 +752,7 @@ describe("creator store", () => {
     expect(second?.id).toBe(first?.id);
     expect(context.saved.cards).toHaveLength(2);
     expect(context.saved.portraits).toEqual([{ id: first?.id, bytes: 11 }]);
+    expect(context.saved.painted).toEqual(["moss-second"]);
     expect(context.store.getState().keepRun).toMatchObject({ status: "kept", portrait: 1 });
   });
 
@@ -778,7 +782,7 @@ describe("creator store", () => {
     const context = setup({ state: "ready" }, () => true, {
       portraitTimeoutMs: 20,
       // The first upload ignores its signal and never answers; the second is saved.
-      savePortrait: (id, png, signal) => {
+      savePortrait: (id, png, _workflow, signal) => {
         uploads.push({ id, bytes: png.length, signal });
         return uploads.length === 1
           ? new Promise<never>(() => {})

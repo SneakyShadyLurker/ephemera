@@ -240,7 +240,13 @@ describe("Picture this scene", () => {
       anchorId: "m1",
       replyId: "r1",
       run: RUNNING,
-      request: { characterId: "ava", personaId: null, model: "model-a", workflow: "w", turns: [] },
+      request: {
+        characterId: "ava",
+        personaId: null,
+        model: "model-a",
+        workflow: { id: "w", chosen: false },
+        turns: [],
+      },
     };
     chatStore.setState({ messages: [reply], scenes: [running], memory: NO_MEMORY });
     const out = withQueries(<SceneButton className="" />);
@@ -289,7 +295,7 @@ describe("the offer to develop a photo", () => {
         characterId: "ava",
         personaId: null,
         model: "model-a",
-        workflow: "w",
+        workflow: { id: "w", chosen: false },
         turns: [],
       },
     };
@@ -342,7 +348,13 @@ describe("the thread's pictures", () => {
     anchorId,
     replyId,
     run,
-    request: { characterId: "ava", personaId: null, model: "model-a", workflow: "w", turns: [] },
+    request: {
+      characterId: "ava",
+      personaId: null,
+      model: "model-a",
+      workflow: { id: "w", chosen: false },
+      turns: [],
+    },
     ...(run.status === "complete" ? { png: new Uint8Array([1]) } : {}),
   });
   const thread = () => withQueries(<Thread composer={{ current: null }} />);

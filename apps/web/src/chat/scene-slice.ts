@@ -4,11 +4,11 @@ import {
   type CallAccounting,
   type CharacterCard,
   type ChatTurn,
-  type CreatorArtStatus,
   type CreatorErrorCode,
   type CreatorKind,
   imagePromptModelOf,
   type SceneRequest,
+  type SceneWorkflow,
   savedCardKind,
   sceneExcerpt,
   sceneSource,
@@ -47,14 +47,24 @@ export interface SceneSubject {
   personaDescription?: string | null;
 }
 
+/** A picture's workflow as the tab knows it when asked for. */
+export interface PictureWorkflow {
+  id: string;
+  /** The owner chose it for this character; otherwise the portrait's own goes before it. */
+  chosen: boolean;
+}
+
 export interface SceneDeps {
   streamScene: StreamScene;
-  /** The portrait status when a picture starts; it is asked for only when ready. */
-  artStatus: (workflow: string) => Promise<CreatorArtStatus>;
+  /** The workflow that paints and its status when a picture starts; painted only when ready. */
+  prepare: (
+    characterId: string,
+    workflow: PictureWorkflow,
+  ) => Promise<Pick<SceneWorkflow, "workflow" | "status">>;
   /** Whether the browser can draw a picture; asked before a portrait takes the one before it away. */
   readable: (png: ArtImage) => Promise<boolean>;
-  /** The workflow Settings chose, read when the button is pressed. */
-  workflow: () => string;
+  /** What the character's pictures are painted with, read when the button is pressed. */
+  workflow: (characterId: string) => PictureWorkflow;
   /** Settings' image prompt model, read when the button is pressed; null uses the chat's. */
   imagePromptModel: () => string | null;
   /** The card and persona, loaded when a picture first starts; null when the character is gone. */
@@ -78,7 +88,7 @@ interface SceneSnapshot {
   characterId: string;
   personaId: string | null;
   model: string;
-  workflow: string;
+  workflow: PictureWorkflow;
   turns: ChatTurn[];
   /** The people present then, as the cast register had them (`castPeopleNotes`); "" for none. */
   people?: string;
@@ -317,13 +327,15 @@ export function createSceneSlice(
         update(id, { request });
       }
       // An unknown status skips the picture; a sign-in refusal waits for the renewal below.
-      const status = await deps.artStatus(request.workflow).catch((error: unknown) => {
-        if (error instanceof SignedOut) throw error;
-        return undefined;
-      });
+      const ready = await deps
+        .prepare(request.characterId, request.workflow)
+        .catch((error: unknown) => {
+          if (error instanceof SignedOut) throw error;
+          return undefined;
+        });
       if (!current()) return;
-      if (status?.state !== "ready") {
-        update(id, { run: { status: "skipped", reason: status?.state ?? "unknown" } });
+      if (ready?.status.state !== "ready") {
+        update(id, { run: { status: "skipped", reason: ready?.status.state ?? "unknown" } });
         return;
       }
       // The cast was switched off meanwhile: what it knows of someone goes nowhere.
@@ -352,7 +364,7 @@ export function createSceneSlice(
       const events = await deps.streamScene(
         {
           model: request.model,
-          workflow: request.workflow,
+          workflow: ready.workflow,
           characterId: request.characterId,
           picture,
           ...(memoryId === undefined ? {} : { memoryId }),
@@ -494,7 +506,7 @@ export function createSceneSlice(
       id: crypto.randomUUID(),
       ...place,
       run: { status: "running", phase: "status", value: 0, max: 1, started: now, heard: now },
-      request: { characterId, personaId, model, workflow: deps.workflow(), ...of },
+      request: { characterId, personaId, model, workflow: deps.workflow(characterId), ...of },
     };
     // Asking again takes the place of a try that brought no picture there.
     const spent = (scene: SceneItem) =>

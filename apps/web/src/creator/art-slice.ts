@@ -122,6 +122,8 @@ export interface ArtSliceState {
   images: readonly (ArtImage | null)[];
   /** Counts the batches shown in this tab, so one keeps its identity as its images arrive. */
   batch: number;
+  /** The workflow the batch on show was painted with; null while there is none. */
+  painted: string | null;
   /** The chosen portrait's place in the batch. */
   selected: number;
   /** A run the sign-in refused before it answered; one renewal resends it. */
@@ -176,6 +178,7 @@ export const ART_EMPTY: Pick<
   | "art"
   | "images"
   | "batch"
+  | "painted"
   | "selected"
   | "artPending"
 > = {
@@ -187,6 +190,7 @@ export const ART_EMPTY: Pick<
   art: null,
   images: [],
   batch: 0,
+  painted: null,
   selected: 0,
   artPending: false,
 };
@@ -200,6 +204,7 @@ export const ART_DROPPED: Pick<
   | "artLook"
   | "images"
   | "batch"
+  | "painted"
   | "selected"
   | "artPending"
 > = {
@@ -209,6 +214,7 @@ export const ART_DROPPED: Pick<
   artLook: "auto",
   images: [],
   batch: 0,
+  painted: null,
   selected: 0,
   artPending: false,
 };
@@ -275,6 +281,7 @@ export function createArtSlice(
     const started = performance.now();
     const first = get().images.length === 0 ? ({ first: true } as const) : {};
     const indices = new Set<number>();
+    const workflow = deps.workflow?.() ?? DEFAULT_SETTINGS.comfyuiWorkflow;
     const arrived = () => (indices.size === 0 ? {} : { arrived: indices.size });
     const running = (
       phase: ArtPhase,
@@ -309,13 +316,12 @@ export function createArtSlice(
       set({
         art: running("receiving", indices.size, CREATOR_ART.count),
         images,
-        ...(opens ? { batch: ++batches, selected: index } : {}),
+        ...(opens ? { batch: ++batches, painted: workflow, selected: index } : {}),
       });
     };
     progress("status", 0, 1);
     try {
       // An unknown status skips the art; a sign-in refusal waits for the renewal below.
-      const workflow = deps.workflow?.() ?? DEFAULT_SETTINGS.comfyuiWorkflow;
       const chosen = get().artReasoning ?? subject.reasoning;
       const direction = get().artDirection.trim();
       const composition = get().artComposition;

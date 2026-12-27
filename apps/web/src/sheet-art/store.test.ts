@@ -88,18 +88,23 @@ function setup({
   status?: () => Promise<{ state: "ready" }>;
 } = {}) {
   const art = controlled<ArtStreamEvent>();
-  const uploads: { id: string; bytes: number; signal: AbortSignal }[] = [];
+  const uploads: {
+    id: string;
+    bytes: number;
+    workflow: string | null;
+    signal: AbortSignal;
+  }[] = [];
   const answers: (PortraitResult | Promise<PortraitResult>)[] = [];
-  const context = { saved, imagePrompt, locked };
+  const context = { saved, imagePrompt, locked, workflow: "moss-second" };
   const store = createSheetArtStore({
     streamArt: art.open as StreamArt,
     artStatus: status,
-    workflow: () => "moss-second",
+    workflow: () => context.workflow,
     savedModel: () => context.saved,
     imagePromptModel: () => context.imagePrompt,
     modelInfo: async (model) => MODELS[model],
-    savePortrait: async (id, png, signal) => {
-      uploads.push({ id, bytes: png.length, signal });
+    savePortrait: async (id, png, workflow, signal) => {
+      uploads.push({ id, bytes: png.length, workflow, signal });
       return answers.shift() ?? { ok: true, version: 7 };
     },
     reworkLocked: () => context.locked,
@@ -473,8 +478,12 @@ describe("the sheet-art store", () => {
     context.store.getState().open(binding);
     await paint(context);
     context.store.getState().select(2);
+    context.context.workflow = "h3-image";
     expect(await context.store.getState().use()).toBe(true);
-    expect(context.uploads).toEqual([{ id: ID, bytes: 10, signal: expect.any(AbortSignal) }]);
+    // What painted the batch goes with it, whatever Settings chose since.
+    expect(context.uploads).toEqual([
+      { id: ID, bytes: 10, workflow: "moss-second", signal: expect.any(AbortSignal) },
+    ]);
     expect(portraits).toEqual([7]);
     expect(context.store.getState()).toMatchObject({
       characterId: null,

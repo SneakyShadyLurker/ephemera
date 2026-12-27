@@ -20,7 +20,7 @@ the library versus tab memory.
 | `custom_palettes` | Up to 3 slots (name, base palette, light/dark colours, manual roles). Deleting the active palette atomically falls back to its base or Tokyo Night. |
 | `workflows` | Up to 24 user workflows with ASCII case-insensitive unique names. Stores image family, finalized API graph with `{{prompt}}`, node count, and revision. Deleting the active workflow atomically restores the server default. |
 | Settings | Single row per user. Deleted references clear automatically. `memoryOpening` defaults to true; `castFrequency` defaults to `every` (also `paired`, `off`). Null cast model or effort inherits memory's choice; null image prompt model uses the screen default. |
-| Portraits | One owner per row. Dimensions, version, thumbnail, and encrypted PNG and medium WebP file references update transactionally with the owner. Encrypted files flush to disk before any database snapshot referencing them. |
+| Portraits | One owner per row. A character portrait painted by Ephemera carries `origin` (workflow ID, model family, image model files; never a prompt); every replacement rewrites it, an image from elsewhere clears it, and duplicating a character copies it. The ID is a plain string, so deleting the workflow keeps the record. Dimensions, version, thumbnail, and encrypted PNG and medium WebP file references update transactionally with the owner. Encrypted files flush to disk before any database snapshot referencing them. |
 
 ### Optimistic concurrency and migrations
 

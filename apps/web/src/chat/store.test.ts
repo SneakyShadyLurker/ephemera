@@ -30,7 +30,12 @@ import type { RememberOutcome } from "../memory/queries.ts";
 import { SignedOut } from "../signin/signin.ts";
 import { tick } from "../testing.ts";
 import { photoOffer } from "./photo-offer.ts";
-import { FILING_RETRY_MS, type SceneDeps, type SceneSubject } from "./scene-slice.ts";
+import {
+  FILING_RETRY_MS,
+  type PictureWorkflow,
+  type SceneDeps,
+  type SceneSubject,
+} from "./scene-slice.ts";
 import {
   type ChatMessage,
   type ChatState,
@@ -3495,9 +3500,9 @@ describe("memory", () => {
           yield { type: "done" };
         })();
       },
-      artStatus: async () => ({ state: "ready" }),
+      prepare: async (_, { id }) => ({ workflow: id, status: { state: "ready" } }),
       readable: async () => true,
-      workflow: () => "w",
+      workflow: () => ({ id: "w", chosen: false }),
       imagePromptModel: () => null,
       subject: async () => ({ card: blankCard("Mira"), persona: null }),
       painted: () => {},
@@ -5656,6 +5661,9 @@ describe("scenes", () => {
       now: { state: "ready" },
     };
     const settings: { imagePromptModel: string | null } = { imagePromptModel: null };
+    /** The workflow the server settles on, and what it was asked with. */
+    const painter = { now: "moss-second" };
+    const prepared: [string, PictureWorkflow][] = [];
     const subjects: string[] = [];
     /** Whose album may hold a picture more, once per run that brought one. */
     const painted: string[] = [];
@@ -5711,12 +5719,13 @@ describe("scenes", () => {
       signedIn: () => session.signedIn,
       scene: {
         streamScene,
-        artStatus: async () => {
+        prepare: async (characterId, workflow) => {
+          prepared.push([characterId, workflow]);
           if (status.now instanceof Error) throw status.now;
-          return status.now;
+          return { workflow: painter.now, status: await status.now };
         },
         readable: async () => session.readable,
-        workflow: () => "moss-second",
+        workflow: () => ({ id: "settings-choice", chosen: false }),
         imagePromptModel: () => settings.imagePromptModel,
         subject: async (characterId): Promise<SceneSubject | null> => {
           subjects.push(characterId);
@@ -5752,6 +5761,8 @@ describe("scenes", () => {
       selection,
       session,
       status,
+      painter,
+      prepared,
       settings,
       subjects,
       painted,
@@ -5828,6 +5839,25 @@ describe("scenes", () => {
     expect(request?.source).toContain("Ash: We walk to the lake.");
     expect(request?.source).toContain("Ava: Ava kneels by the water.");
     expect(chat.store.getState().messages).toHaveLength(2);
+  });
+
+  it("paint with the workflow the server settles on, asked anew when painted again", async () => {
+    const chat = sceneChat();
+    await chat.exchange("We walk to the lake.", "Ava kneels by the water.");
+    chat.painter.now = "h3-image";
+    chat.status.now = { state: "missing", nodes: [], models: ["gone.safetensors"] };
+    await chat.press();
+    expect(chat.calls).toHaveLength(0);
+    expect(chat.item()?.run).toEqual({ status: "skipped", reason: "missing" });
+
+    // The portrait's own workflow can paint by now.
+    chat.painter.now = "moss-own";
+    chat.status.now = { state: "ready" };
+    chat.store.getState().retryScene(chat.item()?.id ?? "");
+    await tick();
+    expect(chat.calls.map(({ request }) => request.workflow)).toEqual(["moss-own"]);
+    const asked = [CHARACTER_ID, { id: "settings-choice", chosen: false }];
+    expect(chat.prepared).toEqual([asked, asked]);
   });
 
   it("picture a passage of an earlier reply from the story up to it, and stand with that reply", async () => {

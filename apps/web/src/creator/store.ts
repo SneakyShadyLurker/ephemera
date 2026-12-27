@@ -92,6 +92,8 @@ interface KeepSnapshot {
   name: string;
   fields: SheetFields;
   image: ArtImage | null;
+  /** The workflow that painted `image`. */
+  painted: string | null;
 }
 
 /** A portrait upload's answer as Keep reads it. */
@@ -176,8 +178,13 @@ export interface CreatorDeps
   streamBrainstorm: StreamBrainstorm;
   /** Creates the character under the given id (the existing create call). */
   saveCard: (id: string, fields: SheetFields) => Promise<CreateResult>;
-  /** Uploads the chosen PNG as the character's portrait (the existing upload), ended by `signal`. */
-  savePortrait: (id: string, png: ArtImage, signal: AbortSignal) => Promise<PortraitAnswer>;
+  /** Uploads the chosen PNG as the character's portrait, with the workflow that painted it, ended by `signal`. */
+  savePortrait: (
+    id: string,
+    png: ArtImage,
+    workflow: string | null,
+    signal: AbortSignal,
+  ) => Promise<PortraitAnswer>;
   /** How long Keep waits for the portrait upload; a minute without this. */
   portraitTimeoutMs?: number;
 }
@@ -212,6 +219,7 @@ type Session = Pick<
   | "art"
   | "images"
   | "batch"
+  | "painted"
   | "selected"
   | "artPending"
   | "pending"
@@ -241,6 +249,7 @@ const DROPPED: Pick<
   | "artLook"
   | "images"
   | "batch"
+  | "painted"
   | "selected"
   | "artPending"
   | "pending"
@@ -386,7 +395,11 @@ export function createCreatorStore(deps: CreatorDeps) {
      * upload heeds its signal; a drop aborts it too. It never throws, so the
      * card stays kept and the candidate stays for the retry.
      */
-    const uploadPortrait = async (id: string, image: ArtImage): Promise<PortraitAnswer> => {
+    const uploadPortrait = async (
+      id: string,
+      image: ArtImage,
+      painted: string | null,
+    ): Promise<PortraitAnswer> => {
       const controller = new AbortController();
       inFlight.add(controller);
       const signal = AbortSignal.any([
@@ -402,7 +415,7 @@ export function createCreatorStore(deps: CreatorDeps) {
       });
       try {
         const answer = await Promise.race([
-          deps.savePortrait(id, image, signal).catch(() => thrown),
+          deps.savePortrait(id, image, painted, signal).catch(() => thrown),
           ended,
         ]);
         return !answer.ok && signal.aborted ? tooLong : answer;
@@ -526,11 +539,11 @@ export function createCreatorStore(deps: CreatorDeps) {
       },
 
       keep: async () => {
-        const { card: run, keepRun: keep, images, selected } = get();
+        const { card: run, keepRun: keep, images, painted, selected } = get();
         if (keep?.status === "saving") return false;
         if (keep?.status === "kept") return true;
         const image = images[selected] ?? null;
-        let snapshot = keep === null ? undefined : { ...keep.snapshot, image };
+        let snapshot = keep === null ? undefined : { ...keep.snapshot, image, painted };
         if (snapshot === undefined) {
           if (run?.status !== "complete") return false;
           const result = validateCardAnswer(run.kind, run.answer);
@@ -540,6 +553,7 @@ export function createCreatorStore(deps: CreatorDeps) {
             name: result.card.name,
             fields: toSheetFields(run.kind, result.card),
             image,
+            painted,
           };
         }
         // The screen keeps its layout while it saves: a run ended here reads stopped only if Keep fails.
@@ -567,7 +581,7 @@ export function createCreatorStore(deps: CreatorDeps) {
           patchKeep({ saved: true });
         }
         if (snapshot.image !== null) {
-          const portrait = await uploadPortrait(snapshot.id, snapshot.image);
+          const portrait = await uploadPortrait(snapshot.id, snapshot.image, snapshot.painted);
           if (!current()) return false;
           if (!portrait.ok) {
             failKeep({ step: "portrait", reason: portrait.reason });

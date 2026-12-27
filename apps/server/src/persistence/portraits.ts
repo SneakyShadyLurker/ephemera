@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { type PortraitOrigin, portraitOriginSchema } from "@ephemera/core";
 import { and, eq } from "drizzle-orm";
 import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
 import { createGate } from "../gate.ts";
@@ -72,7 +73,7 @@ export function createPortraitRows(
     db.select({ version: portraits.version }).from(portraits).where(eq(column, id)).get()?.version;
 
   /** Inserts or replaces a parsed portrait; call inside a transaction that checked the owner exists. */
-  const put = (id: string, portrait: Checked, next: number) => {
+  const put = (id: string, portrait: Checked, next: number, origin: PortraitOrigin | null) => {
     const file = files.put(portrait.png);
     const mediumFile = portrait.medium === undefined ? null : files.put(portrait.medium);
     const image = {
@@ -82,6 +83,8 @@ export function createPortraitRows(
       version: next,
       file,
       mediumFile,
+      // Always written: a replacement never keeps the record of the image before it.
+      origin,
     };
     db.insert(portraits)
       .values({ [owner]: id, ...image })
@@ -133,12 +136,13 @@ export function createPortraitRows(
   };
 
   const store: PortraitStore = {
-    setPortrait(id, input) {
+    setPortrait(id, input, painted) {
       const portrait = portraitSchema.parse(input);
+      const origin = painted === undefined ? null : portraitOriginSchema.parse(painted);
       return db.transaction(() => {
         if (!exists(id)) return undefined;
         const next = nextVersion(version(id));
-        put(id, portrait, next);
+        put(id, portrait, next, origin);
         touch(id);
         return next;
       });
@@ -153,6 +157,10 @@ export function createPortraitRows(
     },
 
     portraitVersion: version,
+
+    portraitOrigin: (id) =>
+      db.select({ origin: portraits.origin }).from(portraits).where(eq(column, id)).get()?.origin ??
+      undefined,
 
     async portrait(id, size) {
       const row = db
@@ -186,7 +194,8 @@ export function createPortraitRows(
     /** Whether the owner exists, without reading its row. */
     exists,
     /** Stores a new owner's first portrait; inside the owner's create transaction. */
-    insertFirst: (id: string, portrait: Portrait) => put(id, portrait, nextVersion(undefined)),
+    insertFirst: (id: string, portrait: Portrait) =>
+      put(id, portrait, nextVersion(undefined), null),
     /**
      * Copies one owner's portrait into a new file for another (duplicate);
      * inside its transaction. The bytes passed the schema when first written
@@ -202,6 +211,7 @@ export function createPortraitRows(
           thumb: portraits.thumb,
           width: portraits.width,
           height: portraits.height,
+          origin: portraits.origin,
         })
         .from(portraits)
         .where(eq(column, from))
@@ -210,11 +220,12 @@ export function createPortraitRows(
       const png = files.read(image.file);
       if (png === undefined) return;
       const medium = image.mediumFile === null ? undefined : files.read(image.mediumFile);
-      const { thumb, width, height } = image;
+      const { thumb, width, height, origin } = image;
       put(
         to,
         { png, ...(medium !== undefined && { medium }), thumb, width, height },
         nextVersion(undefined),
+        origin,
       );
     },
   };

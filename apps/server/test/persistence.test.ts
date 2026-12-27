@@ -1070,6 +1070,18 @@ describe("character store", () => {
     expect(store.setPortrait("missing", portrait)).toBeUndefined();
   });
 
+  it("keeps what a portrait was painted with, through a copy, until another image replaces it", () => {
+    const origin = { workflow: "moss-own", family: "moss" as const, models: ["moss.safetensors"] };
+    const id = store.create(card({ name: "Bryn" }), portrait);
+    expect(store.portraitOrigin(id)).toBeUndefined();
+    store.setPortrait(id, portrait, origin);
+    expect(store.portraitOrigin(id)).toEqual(origin);
+    expect(store.portraitOrigin(store.duplicate(id) ?? "")).toEqual(origin);
+    expect(() => store.setPortrait(id, portrait, { ...origin, prompt: "x" } as never)).toThrow();
+    store.setPortrait(id, portrait);
+    expect(store.portraitOrigin(id)).toBeUndefined();
+  });
+
   it("stores the card and the image apart", async () => {
     const id = store.create(card({ name: "Ines" }), portrait);
     expect(JSON.stringify(store.get(id)?.card)).not.toContain("PNG");

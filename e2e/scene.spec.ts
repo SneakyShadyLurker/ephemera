@@ -8,10 +8,13 @@ import {
   openChat,
   send,
 } from "./support/chat.ts";
-import { ART_TIMEOUT } from "./support/creator.ts";
+import { ART_TIMEOUT, expectBatch, portraits } from "./support/creator.ts";
 import { keptBase, mark, portraitPng } from "./support/creator-fixtures.ts";
 import {
+  choose,
+  closeSession,
   createCharacterViaApi,
+  openSession,
   patchSettings,
   seriousAxeViolations,
   setPortraitViaApi,
@@ -27,7 +30,13 @@ import {
   sceneItems,
   scenePicture,
 } from "./support/scene.ts";
-import { artName, createArtCharacter } from "./support/sheet-art.ts";
+import {
+  artName,
+  createArtCharacter,
+  newArt,
+  openStudio,
+  useAsPortrait,
+} from "./support/sheet-art.ts";
 import { expect, test } from "./support/test.ts";
 import { letPass } from "./support/waits.ts";
 
@@ -131,6 +140,53 @@ test("Picture this scene paints one picture of the moment, which no reply carrie
   await clearChat(page);
   await expect(sceneItems(page)).toHaveCount(0);
   await expect(page.locator("canvas")).toHaveCount(0);
+});
+
+test("pictures are painted with the workflow that painted the portrait, unless Session chooses another", async ({
+  comfy,
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000);
+  await comfy({ mode: "plain" });
+  const base = keptBase();
+  const id = await createArtCharacter(request, base);
+  await patchSettings(request, { model: "mock-fast" });
+  await openStudio(page, id);
+  await newArt(page).click();
+  await expectBatch(page);
+  await expect(portraits(page).getByRole("radio").first()).toBeChecked({ timeout: ART_TIMEOUT });
+  await useAsPortrait(page);
+
+  // The default moves on, to one the mock ComfyUI lacks; the pictures stay with the portrait.
+  await patchSettings(request, { comfyuiWorkflow: "studio-second" });
+  await openChat(page, "mock-fast");
+  await chooseCharacter(page, artName(base));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  const asked = () =>
+    page.waitForRequest(
+      (sent) => new URL(sent.url()).pathname === "/api/scene" && sent.method() === "POST",
+    );
+  const first = asked();
+  await sceneButton(page).click();
+  expect((await first).postDataJSON()).toMatchObject({ workflow: "h3-image" });
+  await expect(scenePicture(page, artName(base))).toBeVisible({ timeout: ART_TIMEOUT });
+
+  await openSession(page);
+  const picker = page.getByRole("combobox", { name: "Image model", exact: true });
+  await expect(picker).toContainText("MiniMax H3 Image");
+  await expect(page.getByText("The portrait was painted with this workflow.")).toBeVisible();
+  expect(await seriousAxeViolations(page)).toEqual([]);
+  // A choice here goes before the portrait's, even one that cannot paint now.
+  await choose(page, "Image model", "Studio Second");
+  await expect(page.getByText("Chosen for this character in this tab.")).toBeVisible();
+  await closeSession(page);
+  await sceneButton(page).click();
+  await expect(sceneItems(page).last()).toHaveAttribute("data-status", "skipped", {
+    timeout: ART_TIMEOUT,
+  });
+  await openSession(page);
+  await choose(page, "Image model", "Same as the portrait", "MiniMax H3 Image");
 });
 
 test("on a phone a picture takes one row until it is there, then fits the visible story", async ({

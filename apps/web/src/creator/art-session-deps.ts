@@ -70,7 +70,10 @@ export const artSessionDeps = {
   imagePromptModel: () => currentSettings().imagePromptModel,
   modelInfo,
   signedIn: signIn.signedIn,
-  // A candidate kept goes through the server's one portrait pipeline.
-  savePortrait: (id: string, png: ArtImage, signal: AbortSignal) =>
-    setPortrait("characters", id, new File([png], "portrait.png", { type: "image/png" }), signal),
+  // A candidate kept goes through the server's one portrait pipeline, with what painted it.
+  savePortrait: (id: string, png: ArtImage, workflow: string | null, signal: AbortSignal) =>
+    setPortrait("characters", id, new File([png], "portrait.png", { type: "image/png" }), {
+      signal,
+      ...(workflow === null ? {} : { workflow }),
+    }),
 } satisfies Partial<ArtSliceDeps> & Record<string, unknown>;

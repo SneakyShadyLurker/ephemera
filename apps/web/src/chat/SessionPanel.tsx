@@ -1,6 +1,6 @@
 import { Collapsible } from "@base-ui/react/collapsible";
-import { offeredEfforts, type StoredSamplerPreset } from "@ephemera/core";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { offeredEfforts, type SceneWorkflow, type StoredSamplerPreset } from "@ephemera/core";
+import { skipToken, type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, type RefObject, useId, useState } from "react";
 import { canDock, useCanDock, useFocusAcrossLayout, useFormFactor } from "@/app/form-factor.ts";
@@ -32,7 +32,7 @@ import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/text";
 import { useContextWindow, useModelInfo, useModelOptions } from "../api.ts";
 import { charactersQuery } from "../characters/queries.ts";
-import { WorkflowSelect } from "../creator/WorkflowSelect.tsx";
+import { WorkflowPicker, WorkflowSelect } from "../creator/WorkflowSelect.tsx";
 import { PersonaSelect } from "../personas/PersonaSelect.tsx";
 import {
   bindCharacter,
@@ -53,6 +53,11 @@ import { WindowLink } from "../settings/window-link.tsx";
 import { EXPLANATION, FIELD_LABEL } from "../sheet/fields.ts";
 import { useNotReached } from "../signin/hooks.ts";
 import { useChatCharacter, useChatPersona } from "./character.ts";
+import {
+  sceneWorkflowQuery,
+  setWorkflowOverride,
+  useWorkflowOverride,
+} from "./picture-workflow.ts";
 import { setReasoningOverride, useReasoningOverride } from "./reasoning-override.ts";
 import { useStartChat } from "./StartChat.tsx";
 
@@ -641,13 +646,69 @@ function ModelField() {
   );
 }
 
+/** Why pictures are painted with a workflow that is not the portrait's own. */
+const MATCH_NOTES: Record<NonNullable<SceneWorkflow["match"]>, string> = {
+  workflow: "The portrait was painted with this workflow.",
+  model: "The portrait's own workflow isn't available. This one paints with the same image model.",
+  family: "The portrait's own workflow isn't available. This one is of the same model family.",
+  default: "Nothing close to the portrait's workflow is available, so this is your default.",
+};
+
 /**
- * The workflow pictures are painted with, the setting Describe's Workflow
- * saves; shown only with an image backend set.
+ * The workflow pictures are painted with; shown only with an image backend
+ * set. A character whose portrait Ephemera painted follows that portrait, and
+ * a choice here holds for it in this tab. Otherwise this is the setting
+ * Describe's Workflow saves.
  */
 function ImageModelField() {
   const backend = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
+  const saved = useSetting((settings) => settings.comfyuiWorkflow);
+  const character = useChatCharacter();
+  const id = character?.id;
+  const override = useWorkflowOverride(id);
+  // Only a portrait can say what it was painted with.
+  const asks = backend && id !== undefined && character?.portrait != null;
+  const own = useQuery({
+    ...sceneWorkflowQuery(id ?? "", saved),
+    ...(asks ? {} : { queryFn: skipToken }),
+  });
   if (!backend) return null;
+  const match = own.data?.match ?? null;
+  const pending = asks && own.isPending;
+  if (id !== undefined && (match !== null || override !== undefined || pending)) {
+    return (
+      <Field
+        label="Image model"
+        note="Paints this character's pictures. A choice here holds in this tab; a reload returns to the portrait's."
+        summary="Applies to this character"
+        status={
+          override !== undefined
+            ? "Chosen for this character in this tab."
+            : match === null
+              ? undefined
+              : MATCH_NOTES[match]
+        }
+      >
+        {(labelId) => (
+          <WorkflowPicker
+            labelId={labelId}
+            value={override ?? own.data?.workflow ?? saved}
+            onChoose={(workflow) => setWorkflowOverride(id, workflow)}
+            follow={{
+              label: "Same as the portrait",
+              chosen: override === undefined,
+              onChoose: () => setWorkflowOverride(id, null),
+            }}
+            disabled={pending}
+            {...(pending && override === undefined
+              ? { actionLabel: "Checking the portrait…" }
+              : {})}
+            className="max-w-none tablet:w-full"
+          />
+        )}
+      </Field>
+    );
+  }
   return (
     <Field
       label="Image model"

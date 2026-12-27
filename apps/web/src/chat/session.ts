@@ -28,7 +28,6 @@ import { ensureCastSheet, updateCast } from "../cast/queries.ts";
 import { castWindowKnown } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { decodePng } from "../creator/art.ts";
-import { artStatusQuery } from "../creator/queries.ts";
 import {
   dropEpisode,
   forgetEpisode,
@@ -44,6 +43,7 @@ import { SETTINGS_MUTATION_KEY } from "../settings/save-history.ts";
 import { currentSettings } from "../settings/settings.ts";
 import { identity } from "../signin/identity.ts";
 import { SignedOut, signIn } from "../signin/signin.ts";
+import { pictureWorkflow, preparedWorkflow } from "./picture-workflow.ts";
 import { reasoningOverrideStore } from "./reasoning-override.ts";
 import { sameSubject } from "./request.ts";
 import type { SceneSubject } from "./scene-slice.ts";
@@ -346,7 +346,7 @@ export const chatStore = createChatStore(
       streamScene: (request, signal, onAccounting) =>
         streamScene({ ...request, cacheKey: chatStore.getState().cacheKey }, signal, onAccounting),
       // Asked when the button is pressed, so a status changed in Settings meanwhile counts.
-      artStatus: (workflow) => queryClient.query(artStatusQuery(workflow)),
+      prepare: preparedWorkflow,
       readable: async (png) => {
         try {
           (await decodePng(png)).close();
@@ -355,7 +355,7 @@ export const chatStore = createChatStore(
           return false;
         }
       },
-      workflow: () => currentSettings().comfyuiWorkflow,
+      workflow: pictureWorkflow,
       imagePromptModel: () => currentSettings().imagePromptModel,
       subject: sceneSubject,
       painted: (characterId) => void refreshAlbum(queryClient, characterId),

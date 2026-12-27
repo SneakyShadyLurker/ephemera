@@ -29,6 +29,7 @@ import { createCharactersApi } from "./characters.ts";
 import type { NodeAllowlist } from "./comfyui/allowlist.ts";
 import { type CatalogFor, createWorkflowCatalog } from "./comfyui/catalog.ts";
 import { createComfyui } from "./comfyui/client.ts";
+import { originOf } from "./comfyui/origin.ts";
 import type { ComfySocketFactory } from "./comfyui/socket.ts";
 import type { CleanupTiming, RecoveryTiming } from "./comfyui/timing.ts";
 import type { WorkflowCatalog } from "./comfyui/workflow.ts";
@@ -138,7 +139,14 @@ export function createApi(config: AppConfig, deps: ApiDeps) {
   return new Hono<UserEnv>()
     .route(
       MOUNTS.characters,
-      createCharactersApi((c) => c.var.user.stores.characters, log),
+      createCharactersApi(
+        (c) => c.var.user.stores.characters,
+        log,
+        (c, id) => {
+          const workflows = catalogFor(c);
+          return workflows.has(id) ? originOf(workflows.get(id)) : undefined;
+        },
+      ),
     )
     .route(
       MOUNTS.personas,

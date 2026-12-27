@@ -83,8 +83,13 @@ interface SheetArtDeps
   extends Omit<ArtSliceDeps, "subject" | "reference" | "locked" | "register" | "onArtPending"> {
   /** The model the image prompt defaults to without Settings' image prompt model: the saved one. */
   savedModel: () => string | null;
-  /** Uploads the PNG as the character's portrait (the existing upload), ended by `signal`. */
-  savePortrait: (id: string, png: ArtImage, signal: AbortSignal) => Promise<PortraitResult>;
+  /** Uploads the PNG as the character's portrait, with the workflow that painted it, ended by `signal`. */
+  savePortrait: (
+    id: string,
+    png: ArtImage,
+    workflow: string | null,
+    signal: AbortSignal,
+  ) => Promise<PortraitResult>;
   /** While an AI Rework works or is under review, the portrait waits. */
   reworkLocked: () => boolean;
   /** Told whether portraits are on their way, for the navigation lamp's pace. */
@@ -193,7 +198,7 @@ export function createSheetArtStore(deps: SheetArtDeps) {
 
       use: async () => {
         const bound = binding;
-        const { images, selected } = get();
+        const { images, painted, selected } = get();
         const image = images[selected] ?? null;
         // A save waiting for the sign-in is this one's to send again; one uploading is not.
         const held = deps.reworkLocked() || get().useRun?.status === "saving";
@@ -203,7 +208,7 @@ export function createSheetArtStore(deps: SheetArtDeps) {
         get().stopArt();
         set({ useRun: { status: "saving" }, usePending: false });
         const signal = AbortSignal.timeout(PORTRAIT_UPLOAD_TIMEOUT_MS);
-        const result = await deps.savePortrait(bound.characterId, image, signal);
+        const result = await deps.savePortrait(bound.characterId, image, painted, signal);
         if (uses !== attempt) return false;
         if (result.ok) {
           bound.onPortrait(result.version);
