@@ -44,7 +44,7 @@ type Input = (typeof INPUTS)[number];
 
 /**
  * Develops the picture: light scatters through the skin in screen space, a
- * still view gathers many differently lit frames, and the sum is toned.
+ * still view gathers subpixel samples under fixed lights, and the sum is toned.
  */
 export class Darkroom {
   private readonly renderer: THREE.WebGPURenderer;

@@ -319,9 +319,12 @@ and subtle vellus or textile sheen. Switching **State** updates nipple, pelvic,
 and surface relief buffers in place in a few milliseconds; switching to
 **Clothed** re-runs the surface compute pass and swaps to knit training clothes
 and 2×2 ribbed cotton crew socks with elastic bands, flatlock seams, and
-contact shadows. While nothing moves, the renderer averages 64 frames, each lit
-from other points of the area lights and the sky, then stops until you move the
-view.
+contact shadows. The studio keeps the same five lights, sky fill and full
+render resolution during turns, animation and still views. Each frame starts
+with one sample of the current pose and camera angle. During a camera turn,
+the studio adds up to three more samples for smoother edges if the GPU
+finishes early. Once the pose and camera stop moving, the renderer refines
+the view to 64 samples, one per frame, then stops drawing.
 
 ### How a frame is drawn
 
@@ -353,9 +356,8 @@ most of the work is in not shading what nobody sees:
   24-bit float32 channels and preserved across Bare/Clothed and State toggles).
   Shadow casters use level-1 smoothed base topology for the body and stride-2
   decimation for attached anatomy and long hair strands.
-- **Even samples.** The 64 frames follow scrambled Sobol points
-  (`render/samples.ts`), one independent pair for each lamp, the sky and the
-  shift under the pixels, so any power of two of them covers all evenly.
+- **Even samples.** Scrambled Sobol points (`render/samples.ts`) spread the
+  samples evenly across each pixel while the lights and shadows stay fixed.
 - **Nothing for nothing.** Buffers that only shaders write are made by the
   graphics chip itself (`render/blank.ts`), and not filled with zeros from the
   page.

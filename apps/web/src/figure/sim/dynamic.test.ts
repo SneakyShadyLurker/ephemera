@@ -1092,6 +1092,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       away: () => 2,
     });
     const fakeStudio = Object.create(Studio.prototype) as Record<string, unknown>;
+    const shadow = { needsUpdate: false };
     Object.assign(fakeStudio, {
       compiling: new Set(),
       blocked: false,
@@ -1139,13 +1140,8 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       viewProj: new THREE.Matrix4(),
       frustum: { setFromProjectionMatrix: () => undefined },
       bar: 0,
-      slow: 0,
-      pace: 1,
-      stale: false,
-      lit: 0,
+      lamps: [{ shadow }],
       samples: 0,
-      turned: 0,
-      light: () => undefined,
       nearest: () => 0.05,
       wake: () => undefined,
     });
@@ -1173,6 +1169,8 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       });
     }
     expect(stepCalls).toEqual(["rejoin@2.40"]);
+    expect(shadow.needsUpdate).toBe(true);
+    expect(readOrder.filter((step) => step === "expose")).toHaveLength(1);
     expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("head:rejoin"));
     expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("expose"));
 

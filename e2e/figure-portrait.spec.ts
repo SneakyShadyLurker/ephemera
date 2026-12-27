@@ -12,9 +12,12 @@ import {
 import {
   atRest,
   changed,
+  copies,
+  type Frames,
   factsOf,
   openFigure,
   plate,
+  watchDetail,
   watchFrames,
   withCast,
 } from "./support/figure.ts";
@@ -39,6 +42,75 @@ async function card(request: APIRequestContext, portrait: Buffer) {
   await setPortraitViaApi(request, id, portrait);
   return id;
 }
+
+test("turning a face keeps its resolution and shadows when the camera stops", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000);
+  await watchFrames(page);
+  await watchDetail(page);
+  await openFigure(page, await card(request, await plainPng(832, 1024)));
+  await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 35_000 });
+  await page.getByRole("button", { name: "Face", exact: true }).click();
+  await expect.poll(() => copies(page)).toBe(1);
+  await atRest(page);
+  const canvas = plate(page).locator("canvas");
+  const size = () => canvas.evaluate((el: HTMLCanvasElement) => [el.width, el.height]);
+  const full = await size();
+  const before = await plate(page).screenshot();
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("Missing portrait canvas");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.evaluate(() => {
+    (Reflect.get(window, "pageFrames") as Frames).allowed = 0;
+  });
+  await page.mouse.down();
+  await page.mouse.move(x - 80, y);
+  await page.mouse.up();
+  // Seven 100 ms steps bring the camera within a fraction of a pixel of its goal.
+  // Run the real GPU work on a controlled clock so the edge comparison always
+  // has the same sampling budget, regardless of other tests on this machine.
+  await page.evaluate(async () => {
+    const frames = Reflect.get(window, "pageFrames") as Frames;
+    const queue = Reflect.get(window, "portraitQueue") as GPUQueue;
+    const now = performance.now;
+    let time = performance.now();
+    try {
+      performance.now = () => time;
+      for (let i = 0; i < 7; i++) {
+        await new Promise<void>((resolve) => frames.ask(() => resolve()));
+        time += 96;
+        for (const draw of frames.held.splice(0)) draw(time);
+        time += 4;
+        await queue.onSubmittedWorkDone();
+      }
+    } finally {
+      performance.now = now;
+    }
+  });
+  const turning = await size();
+  const last = await plate(page).screenshot();
+  const asked = await page.evaluate(() => {
+    const frames = Reflect.get(window, "pageFrames") as Frames;
+    frames.allowed = Number.POSITIVE_INFINITY;
+    for (const draw of frames.held.splice(0)) frames.ask(draw);
+    return frames.asked;
+  });
+  await atRest(page);
+  const still = await plate(page).screenshot();
+  // The turn was visible, and the renderer actually refined the settled view.
+  expect(
+    (await page.evaluate(() => (Reflect.get(window, "pageFrames") as Frames).asked)) - asked,
+  ).toBeGreaterThan(50);
+  expect(await changed(page, before, last)).toBeGreaterThan(0.03);
+  expect(turning).toEqual(full);
+  expect(await size()).toEqual(full);
+  expect(await changed(page, last, still, 20)).toBeLessThan(0.01);
+});
 
 test("finds two small faces, fits only the chosen sitter and resets without uploading", async ({
   page,
