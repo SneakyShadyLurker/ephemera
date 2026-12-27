@@ -469,10 +469,30 @@ export const figureProfileWriteSchema = figureProfileSchema.pick({
 });
 export type FigureProfileWrite = z.infer<typeof figureProfileWriteSchema>;
 
+/** A volume edit releases an inherited tape. A separately entered tape still wins. */
+function volumeAdjustedProportions(
+  proportions: FigureProportions,
+  male: number,
+  overrides?: FigureUserOverrides,
+): FigureProportions {
+  return male < 0.75 &&
+    overrides?.breast !== undefined &&
+    overrides.proportions?.bustGirth === undefined &&
+    proportions.bustGirth !== null
+    ? { ...proportions, bustGirth: null }
+    : proportions;
+}
+
 /** Converts a stored subject profile directly into the runtime `FigureSpec` the 3D engine consumes. */
 export function profileToFigureSpec(subject: FigureSubjectProfile): FigureSpec {
   return {
     ...subject.spec,
+    // Older saved profiles can still carry the original girth alongside a volume edit.
+    proportions: volumeAdjustedProportions(
+      subject.spec.proportions,
+      subject.spec.male,
+      subject.overrides,
+    ),
     seed: subject.seed,
     facts: subject.facts,
   };
@@ -1038,10 +1058,11 @@ export function applyUserOverrides(
   }
   // Match FigureEditor & Figure top-wear eligibility (< 0.75) so unspecified-gender bust edits take effect.
   const breast = male >= 0.75 ? 0 : (overrides.breast ?? spec.breast);
-  const proportions: FigureProportions = {
-    ...spec.proportions,
-    ...overrides.proportions,
-  };
+  const proportions = volumeAdjustedProportions(
+    { ...spec.proportions, ...overrides.proportions },
+    male,
+    overrides,
+  );
   const skin = {
     ...spec.skin,
     ...overrides.skin,

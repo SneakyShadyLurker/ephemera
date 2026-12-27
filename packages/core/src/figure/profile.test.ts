@@ -263,6 +263,24 @@ describe("figure profile helpers", () => {
     });
     expect(partialMerged.spec.girths).toEqual({ waist: 60, hips: 90, exact: true });
     expect(partialMerged.spec.breast).toBe(190);
+    // An editor volume change supersedes the extracted tape, including on legacy saved profiles.
+    const volumeEdit = { breast: 350 };
+    const changed = resolveFigureSubject({
+      entry: pairEntry,
+      extracted: partialMerged.extracted,
+      overrides: volumeEdit,
+    });
+    expect(changed.spec.proportions.bustGirth).toBeNull();
+    expect(changed.spec.girths).toEqual(partialMerged.spec.girths);
+    expect(
+      profileToFigureSpec({ ...partialMerged, overrides: volumeEdit }).proportions.bustGirth,
+    ).toBeNull();
+    expect(partialMerged.spec.proportions.bustGirth).toBe(105);
+    const measured = resolveFigureSubject({
+      entry: pairEntry,
+      overrides: { ...volumeEdit, proportions: { bustGirth: 96 } },
+    });
+    expect(profileToFigureSpec(measured).proportions.bustGirth).toBe(96);
     // Conflicting extracted appearance updates displayed facts so labels match the rendered figure.
     expect(partialMerged.facts.find((f) => f.key === "hair")?.value).toBe("Bald");
     expect(partialMerged.facts.find((f) => f.key === "skin")?.value.toLowerCase()).not.toContain(

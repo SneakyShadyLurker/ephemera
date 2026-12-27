@@ -126,7 +126,14 @@ running locally) so they look the same on every visit.
    directions of [GNM Body](https://github.com/google/GNM), a statistical model
    learned from 3D scans, reusing incremental surface updates and volume
    gradients across stages. Fitting the same skeleton again with lean mass alone
-   separates the fat layer.
+   separates the fat layer. An explicit chest measurement constrains the scan
+   even when the card also gives a cup size. A manual volume edit releases
+   the inherited chest measurement unless the user also specifies a girth.
+   The engine measures the fullest horizontal tape in the chest band after
+   gravity and contact. It can repeat the fit once if the corrected target
+   moves by at least the 4 mm fitting tolerance. The reported `Shape.chest`
+   is the measured result in cm. Incompatible measurements can still
+   miss their targets.
 3. Face (`Faces`) blends the ancestry group averages, adds the seeded
    variation, and moves toward any of the twenty stated facial features.
    The original 48 directions, random sequence and fitted anchors stay
@@ -143,6 +150,34 @@ running locally) so they look the same on every visit.
    (`sim/dynamic.ts`).
 5. Cloth pulls a separate clothing copy across hollows underneath it when
    **Clothed** is selected, leaving bare tissue untouched.
+
+### Checking body outlines
+
+The CPU engine accepts optional `BodyOutline` measurements as the third
+argument to `Engine.build`. Each upright view supplies the waist and hip
+rows, hip width and sparse pairs of row and width in pixels, excluding arms.
+Rows run downwards from the waist to one waist-to-hip span below the hips.
+Use at most 24 samples total. Give yaw in radians from the front and, if
+known, camera distance in metres for horizontal perspective. The default
+projection is orthographic. Correct for tilt and pose before sampling and
+omit obscured rows. Each crop has its own scale. The fitter uses width
+relative to the hip in that view alongside the other GNM constraints.
+
+Use `Engine.outlineErrors(shape, views)` to check separate rows on the
+settled clothing envelope. Positive errors mean excess width in pixels.
+This measures projected cross sections. It does not estimate a pose or
+camera from a general photo, or score a rendered image. The interactive
+viewer continues to use the card alone for body measurements.
+
+Run `bun scripts/figure/outlines.ts [path-to-figure-references]` for the
+optional local comparison. The default directory is `docs/figure-references`.
+The script reads the nine neutral rear and side pairs from `butt/`, estimates
+waist and hip rows on the grey backgrounds and omits known arm occlusions.
+For each full shape preset, it compares a fixed 168 cm, 60 kg, 90-70-95
+profile with and without the outline fit. It reports mean absolute width
+errors on intervening rows withheld from fitting. The pairs are independently
+generated, so these errors describe contour agreement only. No images are
+saved or uploaded.
 
 ### Shape and load
 

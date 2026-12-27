@@ -1,10 +1,61 @@
-import { addDirections, type BodyModel, edgesOf, inRegion, movedBy, volume } from "./model.ts";
+import {
+  addDirections,
+  type BodyModel,
+  clamp,
+  edgesOf,
+  inRegion,
+  movedBy,
+  volume,
+} from "./model.ts";
 import type { Work } from "./work.ts";
 
 export type ProportionMeasure = "shoulders" | "legRatio" | "thigh" | "arm" | "glute" | "belly";
 export type Measure = "height" | "volume" | "waist" | "hips" | "chest" | ProportionMeasure;
 /** Value in metres or cubic metres, with the tolerance it must be met to. */
 export type Targets = Partial<Record<Measure, readonly [value: number, sigma: number]>>;
+
+/** Level, upright view. Widths exclude the arms. Each crop supplies its own pixel scale. */
+export interface BodyOutline {
+  /** Radians from front toward profile. Omit distance (metres) for an orthographic view. */
+  yaw: number;
+  distance?: number;
+  waistY: number;
+  hipY: number;
+  hipWidth: number;
+  samples: readonly (readonly [y: number, width: number])[];
+}
+
+/** Detach sparse observations before yielding. The solve is cubic in the number of constraints. */
+export function outlineRows(views: readonly BodyOutline[]) {
+  const rows = [];
+  for (const { yaw, distance, waistY, hipY, hipWidth, samples } of views) {
+    if (
+      ![yaw, waistY, hipY, hipWidth].every(Number.isFinite) ||
+      hipY <= waistY ||
+      hipWidth <= 0 ||
+      (distance !== undefined && (!Number.isFinite(distance) || distance < 1))
+    )
+      throw new RangeError("Invalid body outline calibration");
+    for (const [y, width] of samples) {
+      const level = (y - waistY) / (hipY - waistY);
+      const ratio = width / hipWidth;
+      if (!(level >= 0 && level <= 2 && ratio >= 0.25 && ratio <= 2) || rows.length >= 24) {
+        throw new RangeError("Expected at most 24 outline samples between waist and upper thighs");
+      }
+      rows.push({
+        level,
+        ratio,
+        hipWidth,
+        cos: Math.cos(yaw),
+        sin: Math.sin(yaw),
+        invD: distance ? 1 / distance : 0,
+      });
+    }
+  }
+  return rows;
+}
+
+export type OutlineRow = ReturnType<typeof outlineRows>[number];
 
 /** Pre-evaluated state carried between sequential `Fitter.fit` stages to skip redundant passes. */
 export interface FitSeed {
@@ -93,7 +144,7 @@ export class Fitter {
   private readonly bellyFront: number;
   private readonly sternumFront: number;
   /** Natural 1-SD physical scale of each regional proportion across GNM's unit-variance basis. */
-  readonly proportionSd: Readonly<Record<ProportionMeasure, number>>;
+  readonly proportionSd: Readonly<Record<ProportionMeasure | "chest", number>>;
   private readonly denseScratch: Float32Array;
 
   private readonly model: BodyModel;
@@ -199,13 +250,14 @@ export class Fitter {
 
     // Precompute natural 1-SD physical scale of each regional measure on GNM's unit-variance basis.
     const unit = new Float64Array(model.k).fill(1);
-    const sdOf = (name: ProportionMeasure): number => {
+    const sdOf = (name: ProportionMeasure | "chest"): number => {
       const r = this.response(this.read(T, name), 1, unit);
       let s = 0;
       for (let d = 0; d < r.length; d++) s += r[d]! * r[d]!;
       return Math.max(0.004, Math.sqrt(s));
     };
     this.proportionSd = {
+      chest: sdOf("chest"),
       shoulders: sdOf("shoulders"),
       legRatio: sdOf("legRatio"),
       thigh: sdOf("thigh"),
@@ -242,8 +294,7 @@ export class Fitter {
     return this.soles.reduce((sum, v) => sum + P[3 * v + 1]!, 0) / this.soles.length;
   }
 
-  /** A tape around a subset of mesh edges at height `y`, bridging hollows like a tailor's tape. */
-  girth(P: Float32Array, y: number, edgeList: Uint32Array = this.edges): Reading {
+  private section(P: Float32Array, y: number, edgeList: Uint32Array): TapePoint[] {
     const points: TapePoint[] = [];
     for (let e = 0; e < edgeList.length; e += 2) {
       const a = 3 * edgeList[e]!;
@@ -254,6 +305,12 @@ export class Fitter {
       const t = (y - ya) / (yb - ya);
       points.push([P[a]! + t * (P[b]! - P[a]!), P[a + 2]! + t * (P[b + 2]! - P[a + 2]!), a, b, t]);
     }
+    return points;
+  }
+
+  /** A tape around a subset of mesh edges at height `y`, bridging hollows like a tailor's tape. */
+  girth(P: Float32Array, y: number, edgeList: Uint32Array = this.edges): Reading {
+    const points = this.section(P, y, edgeList);
     points.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
     const hull = [...chain(points), ...chain(points.toReversed())];
     const at: number[] = [];
@@ -272,6 +329,77 @@ export class Fitter {
       slope.push(gx * (1 - t), 0, gz * (1 - t), gx * t, 0, gz * t);
     });
     return { value, at, slope };
+  }
+
+  /** Width of a horizontal section in camera space, including foreshortening. */
+  private width(P: Float32Array, level: number, { cos, sin, invD }: OutlineRow): Reading {
+    const waist = 3 * this.marks.waist;
+    const hip = 3 * this.marks.hips;
+    const y = P[waist + 1]! * (1 - level) + P[hip + 1]! * level;
+    const project = ([x, z]: TapePoint) => (x * cos + z * sin) / (1 - (z * cos - x * sin) * invD);
+    let lo = Infinity,
+      hi = -Infinity;
+    let left: TapePoint | undefined, right: TapePoint | undefined;
+    for (const p of this.section(P, y, this.edges)) {
+      const u = project(p);
+      if (u < lo) {
+        lo = u;
+        left = p;
+      }
+      if (u > hi) {
+        hi = u;
+        right = p;
+      }
+    }
+    if (!left || !right || hi <= lo) throw new RangeError("Empty body section");
+    const at: number[] = [];
+    const slope: number[] = [];
+    const edge = ([x, z, a, b, t]: TapePoint, u: number, sign: number) => {
+      const w = sign / (1 - (z * cos - x * sin) * invD);
+      const dx = w * (cos - u * sin * invD);
+      const dz = w * (sin + u * cos * invD);
+      // The cut follows the landmarks as both endpoints of the crossing edge move.
+      // Limit the projected slope to 2:1 so a nearly horizontal edge cannot dominate the fit.
+      const du = dx * (P[b]! - P[a]!) + dz * (P[b + 2]! - P[a + 2]!);
+      const dy = clamp(du / (P[b + 1]! - P[a + 1]!), -2, 2);
+      at.push(a, b, waist, hip);
+      slope.push(
+        dx * (1 - t),
+        -dy * (1 - t),
+        dz * (1 - t),
+        dx * t,
+        -dy * t,
+        dz * t,
+        0,
+        dy * (1 - level),
+        0,
+        0,
+        dy * level,
+        0,
+      );
+    };
+    edge(left, lo, -1);
+    edge(right, hi, 1);
+    return { value: hi - lo, at, slope };
+  }
+
+  /** Width relative to the hip in the same view. Different crops need no common focal length. */
+  private outline(P: Float32Array, row: OutlineRow): Reading {
+    const span = this.width(P, row.level, row);
+    const hip = this.width(P, 1, row);
+    const value = span.value / hip.value;
+    return {
+      value,
+      at: [...span.at, ...hip.at],
+      slope: [
+        ...span.slope.map((d) => d / hip.value),
+        ...hip.slope.map((d) => (-value * d) / hip.value),
+      ],
+    };
+  }
+
+  outlineErrors(P: Float32Array, rows: readonly OutlineRow[]): number[] {
+    return rows.map((row) => (this.outline(P, row).value - row.ratio) * row.hipWidth);
   }
 
   /** Cross-sectional tape girth around the upper arm, perpendicular to its scan axis at this body's mid-humerus. */
@@ -329,6 +457,15 @@ export class Fitter {
   /** A tape at one of the body's own marks, in centimetres. */
   tape(P: Float32Array, name: "waist" | "hips" | "chest"): number {
     return 100 * this.girth(P, P[3 * this.marks[name] + 1]!).value;
+  }
+
+  /** Fullest horizontal tape in the chest band, in centimetres, after settling. */
+  chest(P: Float32Array): number {
+    const y = P[3 * this.marks.chest + 1]!;
+    const step = (y - P[3 * this.marks.waist + 1]!) / 16;
+    let peak = 0;
+    for (let i = -6; i <= 4; i++) peak = Math.max(peak, this.girth(P, y + i * step).value);
+    return 100 * peak;
   }
 
   height(P: Float32Array): number {
@@ -524,11 +661,14 @@ export class Fitter {
     spread: Float64Array,
     passes = 6,
     seed?: FitSeed,
+    outlines: readonly OutlineRow[] = [],
   ): Work<FitResult> {
     const { k, n, skinCount, template, basis, skinQuads } = this.model;
     const skinLen = 3 * skinCount;
     const fullLen = 3 * n;
-    const measures = Object.entries(targets) as [Measure, readonly [number, number]][];
+    const measures = Object.entries(targets) as [Measure | OutlineRow, readonly [number, number]][];
+    // Keep silhouettes softer than stated tapes. Independent views can disagree.
+    for (const row of outlines) measures.push([row, [row.ratio, 0.035]]);
     const z = mean.slice();
     const dz = new Float64Array(k);
 
@@ -579,15 +719,16 @@ export class Fitter {
       }
       yield;
       const reuseVol = volGrad !== undefined && volGradDrift < 0.18;
-      const rows = measures.map(([name]) => {
-        if (name === "volume" && reuseVol) {
-          return { value: volume(P, skinQuads), at: [], slope: [] } satisfies Reading;
-        }
-        return this.read(P, name);
-      });
+      const rows: Reading[] = [];
       const J: Float64Array[] = [];
-      for (const [i, reading] of rows.entries()) {
-        const [name, [, sigma]] = measures[i]!;
+      for (const [name, [, sigma]] of measures) {
+        const reading =
+          typeof name !== "string"
+            ? this.outline(P, name)
+            : name === "volume" && reuseVol
+              ? { value: volume(P, skinQuads), at: [], slope: [] }
+              : this.read(P, name);
+        rows.push(reading);
         if (name === "volume") {
           if (!reuseVol) {
             volGrad = this.volumeGradient(reading.dense!, spread);
