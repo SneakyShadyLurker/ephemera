@@ -1,0 +1,158 @@
+import type { ButtMorph, Mound } from "../body/anatomy.ts";
+import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
+import type { Composition, Person } from "../body/person.ts";
+import type { Tissue } from "./tissue.ts";
+
+/**
+ * Two strata per cage column. Volume comes from the corrected tetrahedra,
+ * not the label, cup, age or a second animation mass. The mixture, moduli,
+ * directional support and loss rates are estimates, not patient measurements.
+ */
+export function regionalMaterial(
+  model: BodyModel,
+  person: Person,
+  c: Composition,
+  depth: Float32Array,
+  mound: Mound | null,
+  butt: ButtMorph,
+  fat: number,
+  tissue: Tissue,
+) {
+  const {
+    template: T,
+    cage: { nodes },
+  } = model;
+  const n = nodes.length;
+  const b = person.intimate?.breasts;
+  const implanted = b?.shape === "augmented";
+  const ptosis = b?.ptosis ?? 0.34;
+  const firmness = b?.firmness ?? 0.54;
+  const age = clamp((person.age - 25) / 55, 0, 1);
+  const female = 1 - person.male;
+  const adiposity = smooth(16, 50, c.fatPercent);
+  const load = smooth(120, 1450, person.breast);
+  const tone = clamp(0.55 * c.muscle + 0.45 * (butt.lift + 0.5), 0, 1);
+  const support = implanted ? 3.8 : 0.72 + 1.85 * firmness ** 2;
+  const gland = clamp(
+    2200 * (1 - 0.38 * age * (1 - 0.7 * firmness)) * (1.42 - 0.9 * ptosis) * support,
+    850,
+    14000,
+  );
+  const glandFraction = clamp(0.44 - 0.16 * age - 0.18 * adiposity - 0.075 * load, 0.08, 0.5);
+  const slack = implanted
+    ? -0.015
+    : 0.032 * age * (1 - 0.65 * firmness) + 0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
+  const stiffness = new Float64Array(2 * n);
+  const density = new Float64Array(2 * n);
+  const damping = new Float32Array(n);
+  const axillaryTether = new Float32Array(n);
+  const fibreLength = new Float64Array(n);
+  const dermis = new Float64Array(n);
+  const vertical = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = nodes[i]!;
+    const tx = T[3 * v]!;
+    const ax = Math.abs(tx);
+    const y = T[3 * v + 1]!;
+    const z = T[3 * v + 2]!;
+    const h = mound?.height[v] ?? 0;
+    const glute =
+      smooth(-0.035, -0.085, z) *
+      smooth(0.71, 0.8, y) *
+      smooth(0.985, 0.91, y) *
+      smooth(0.18, 0.12, ax);
+    const upper = smooth(0.75, 0.9, y);
+    const chest = smooth(0.003, 0.023, h);
+    const suspension = smooth(1.195, 1.31, y);
+    const thick = smooth(0.005, 0.045, depth[v]!);
+    const sternum = smooth(1.08, 1.13, y) * smooth(1.37, 1.32, y) * smooth(0.04, 0.08, z);
+    const sacrum = smooth(0.71, 0.77, y) * smooth(0.975, 0.93, y) * smooth(-0.02, -0.065, z);
+    const lock = smooth(0.04, 0.012, ax) * Math.max(sternum, sacrum);
+    const gluteE = fat * (0.78 + 0.72 * tone + 0.38 * upper);
+    const breastE = gland * (1 + 0.32 * firmness * suspension);
+    const coverage = h / (h + Math.max(0.004, depth[v]!));
+    for (let layer = 0; layer < 2; layer++) {
+      const deep = layer === 0;
+      // Preserve the fitted lean core. Only the mobile volume over it is
+      // mixed here. Dense tissue is concentrated nearer the chest wall.
+      const contractile = female * (deep ? 0.4 : 0.06) * (0.35 + 0.65 * tone) * (1 - 0.65 * thick);
+      const gluteLayer = gluteE * (1 + female * (deep ? 0.32 * tone : -0.23 * thick));
+      const breastLayer =
+        breastE *
+        (implanted
+          ? deep
+            ? 1.15
+            : 0.74
+          : deep
+            ? 1.08 + 0.46 * glandFraction
+            : 0.86 - 0.1 * thick);
+      const bulk = mix(mix(fat, gluteLayer, glute), breastLayer, chest);
+      const at = layer * n + i;
+      stiffness[at] = mix(bulk, 18000, lock);
+      // Nominal breast adipose and glandular densities, kg/m³.
+      const fraction = glandFraction * (deep ? 1.36 : 0.64);
+      const breastRho = implanted && deep ? 970 : mix(930, 1040, fraction);
+      density[at] = mix(920 + 135 * glute * contractile, breastRho, coverage);
+    }
+    const mobile = female * glute;
+    const loose = 0.52 * age + 0.48 * thick;
+    // Relaxation is relative to the moving wall. Thick mobile tissue has a
+    // longer time scale than a firm or closely tethered attachment.
+    const gluteLoss = 12.5 + 2.5 * tone - 3.8 * loose;
+    const breastLoss = 8.4 + 5.4 * firmness - 1.7 * load - 1.2 * ptosis + 1.1 * adiposity;
+    damping[i] = mix(mix(9.5, gluteLoss, mobile), breastLoss, chest);
+    fibreLength[i] =
+      1 + slack * smooth(0.003, 0.015, h) + 0.017 * mobile * (loose - 0.4) * (1 - upper);
+    dermis[i] =
+      1 +
+      mobile * (0.16 * tone - 0.25 * loose) +
+      chest * (0.22 * firmness - 0.27 * age - 0.14 * ptosis);
+    vertical[i] =
+      mobile * (0.12 + 0.55 * upper * tone) +
+      chest * (0.16 + 0.94 * suspension * firmness) * (1 - 0.4 * age);
+
+    // The fold ties into fascia between the moving arm and breast.
+    // Fade out before either mobile surface. The 4 ms attachment response
+    // is an estimate, shared by the weight-bearing and moving solvers.
+    if (person.male < 0.75 && !model.cage.border[i]) {
+      axillaryTether[i] =
+        250 ** 2 *
+        smooth(0.135, 0.186, ax) *
+        smooth(0.225, 0.202, ax) *
+        smooth(1.215, 1.3, y) *
+        smooth(1.42, 1.35, y) *
+        smooth(0.104, 0.05, z) *
+        smooth(0.005, 0.001, h);
+    }
+    tissue.overhang[i] = h > 0.005 ? 1 : 0;
+    tissue.medial[i] = 0;
+    if (tissue.overhang[i]) tissue.medial[i] = Math.sign(tx) * 0.002;
+    else if (glute > 0 && ax > 0.004 && ax < 0.09) {
+      // Preserve the thigh separation where the lower fold overlaps its contact band.
+      const gap = y < 0.8 && ax > 0.015 ? 0.0025 : 0.0015 + 0.001 * glute;
+      tissue.medial[i] = Math.sign(tx) * gap;
+    }
+  }
+  const average = (field: Float64Array) => (a: number, b: number, c: number, layer: number) => {
+    const start = layer * n;
+    return (field[start + a]! + field[start + b]! + field[start + c]!) / 3;
+  };
+  return {
+    young: average(stiffness),
+    density: average(density),
+    damping,
+    axillaryTether,
+    compression: 192 * female,
+    slack: (i: number) => fibreLength[i]!,
+    // The squared direction cosine increases resistance along the meridian
+    // without making circumferential stretch equally stiff.
+    reinforcement(a: number, b: number) {
+      const i = 3 * nodes[a]!,
+        j = 3 * nodes[b]!;
+      const dy2 = (T[j + 1]! - T[i + 1]!) ** 2;
+      const length2 = dy2 + (T[j]! - T[i]!) ** 2 + (T[j + 2]! - T[i + 2]!) ** 2;
+      const alignment = dy2 / Math.max(1e-12, length2);
+      return 0.5 * (dermis[a]! + dermis[b]! + (vertical[a]! + vertical[b]!) * alignment);
+    },
+  };
+}

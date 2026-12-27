@@ -30,6 +30,8 @@ import {
 import { bodyBoundsBoxes, geometryBounds } from "./figure.ts";
 import {
   anchorOnSurface,
+  areolaMetric,
+  attachmentFrame,
   chestMuscleOffset,
   createNipples,
   limitVertex,
@@ -286,21 +288,16 @@ function trianglesIntersect(
   const b0 = pt(t2[0]);
   const b1 = pt(t2[1]);
   const b2 = pt(t2[2]);
-  for (const [e0, e1] of [
-    [a0, a1],
-    [a1, a2],
-    [a2, a0],
-  ] as const) {
-    if (segmentHitsTriangle(e0, e1, b0, b1, b2)) return true;
-  }
-  for (const [e0, e1] of [
-    [b0, b1],
-    [b1, b2],
-    [b2, b0],
-  ] as const) {
-    if (segmentHitsTriangle(e0, e1, a0, a1, a2)) return true;
-  }
-  return false;
+  // This runs for hundreds of thousands of candidate pairs on a refined
+  // fold. Test all six edges without allocating a list per triangle.
+  return (
+    segmentHitsTriangle(a0, a1, b0, b1, b2) ||
+    segmentHitsTriangle(a1, a2, b0, b1, b2) ||
+    segmentHitsTriangle(a2, a0, b0, b1, b2) ||
+    segmentHitsTriangle(b0, b1, a0, a1, a2) ||
+    segmentHitsTriangle(b1, b2, a0, a1, a2) ||
+    segmentHitsTriangle(b2, b0, a0, a1, a2)
+  );
 }
 
 /** Checks that nonadjacent ring strips of a tube component never self-intersect (exact Möller-Trumbore with X sweep-and-prune). */
@@ -505,6 +502,98 @@ beforeAll(() => {
 });
 
 describe("high-poly intimate anatomy meshes", () => {
+  it.each([
+    ["lower folds", 90, 145, 32, 1600, "relaxed pendulous breasts", "square butt"],
+    ["lower folds", 31, 149, 121, 1587, "conical breasts", "round butt"],
+    ["axillary fold", 90, 145, 32, 1600, "athletic breasts", "saggy drooping butt"],
+    ["axillary fold", 90, 155, 95, 1600, "side-set breasts", "athletic butt"],
+    ["axillary fold", 90, 165, 145, 80, "east-west breasts", "pear-shaped butt"],
+  ] as const)(
+    "keeps the refined %s separated at age %i, %i cm, %i kg",
+    (region, age, height, weight, breast, breasts, ass) => {
+      const engine = new Engine(model);
+      const idx = topology.fineIndex;
+      const spec = specOf({ breasts, ass });
+      spec.intimate.breasts.asymmetry = 0.018;
+      const shape = atOnce(engine.build({ ...spec, age, height, weight, breast }));
+      let skin = applyLevel3(topology.one, shape.skin, 4);
+      for (const level of topology.extra) skin = applyLevel3(level, skin, 3);
+
+      // An upright volume cage can still fold the finer skin back through
+      // itself. Compare non-neighbouring triangles in overlapping 2 mm bins.
+      const bins = new Map<number, number[]>();
+      const bounds: number[] = [];
+      let lower = 0;
+      let medial = 0;
+      let axillary = 0;
+      for (let t = 0; t < idx.length; t += 3) {
+        const a = idx[t]!,
+          b = idx[t + 1]!,
+          c = idx[t + 2]!;
+        const x = Math.abs(refinedTemplate[3 * a]!);
+        const y = refinedTemplate[3 * a + 1]!;
+        const z = refinedTemplate[3 * a + 2]!;
+        if (region === "axillary fold") {
+          if (x < 0.145 || x > 0.235 || y < 1.235 || y > 1.38 || z <= 0 || z > 0.09) continue;
+          axillary++;
+        } else if (x < 0.16 && y > 1.05 && y < 1.15 && z > 0.04) lower++;
+        else if (x < 0.04 && y > 0.68 && y < 0.795 && z < -0.02) medial++;
+        else continue;
+        const range = (d: number) => {
+          const u = skin[3 * a + d]!,
+            v = skin[3 * b + d]!,
+            w = skin[3 * c + d]!;
+          return [Math.min(u, v, w), Math.max(u, v, w)] as const;
+        };
+        const [x0, x1] = range(0);
+        const [y0, y1] = range(1);
+        const [z0, z1] = range(2);
+        const face = [a, b, c] as const;
+        const entry = bounds.length;
+        bounds.push(t, x0, x1, y0, y1, z0, z1, -1);
+        for (let i = Math.floor(x0 * 500); i <= x1 * 500; i++)
+          for (let j = Math.floor(y0 * 500); j <= y1 * 500; j++)
+            for (let k = Math.floor(z0 * 500); k <= z1 * 500; k++) {
+              const key = (i * 2048 + j) * 2048 + k;
+              const bucket = bins.get(key);
+              if (!bucket) {
+                bins.set(key, [entry]);
+                continue;
+              }
+              for (const p of bucket) {
+                // A triangle pair can share many bins. Test it once even
+                // when a heavy fold stretches across several of them.
+                if (bounds[p + 7] === t) continue;
+                bounds[p + 7] = t;
+                if (
+                  bounds[p + 1]! > x1 ||
+                  bounds[p + 2]! < x0 ||
+                  bounds[p + 3]! > y1 ||
+                  bounds[p + 4]! < y0 ||
+                  bounds[p + 5]! > z1 ||
+                  bounds[p + 6]! < z0
+                )
+                  continue;
+                const u = bounds[p]!;
+                const d = idx[u]!,
+                  e = idx[u + 1]!,
+                  f = idx[u + 2]!;
+                if (face.includes(d) || face.includes(e) || face.includes(f)) continue;
+                if (trianglesIntersect(skin, face, [d, e, f])) {
+                  throw new Error(`Skin intersection at ${t / 3} and ${u / 3} for ${weight} kg`);
+                }
+              }
+              bucket.push(entry);
+            }
+      }
+      if (region === "axillary fold") expect(axillary).toBeGreaterThan(1000);
+      else {
+        expect(lower).toBeGreaterThan(1000);
+        expect(medial).toBeGreaterThan(1000);
+      }
+    },
+  );
+
   it("anchors chest nipples to the exact 2x refined surface with valid tangents and zero back-cap self-intersections", () => {
     const mat = new THREE.MeshBasicMaterial();
     const spec = specOf({
@@ -656,6 +745,137 @@ describe("high-poly intimate anatomy meshes", () => {
       nippleStateMetrics(muscSpec, muscShape.bust, "relaxed").areolaDomeLift;
     expect(leftAnchor.muscle).toBeGreaterThan(0.4);
     expect(tipDist).toBeGreaterThan(embossedSurfaceH + 0.0012);
+  });
+
+  it("keeps the moving attachment on the refined skin through local shear and bending", () => {
+    const moved = femaleSkin.slice();
+    for (let i = 0; i < moved.length; i += 4) {
+      const x = femaleSkin[i]!,
+        y = femaleSkin[i + 1]! - 1.24;
+      moved[i]! += 0.09 * y;
+      moved[i + 1]! += 0.011 * Math.sin(22 * x);
+      moved[i + 2]! += 0.015 * Math.cos(32 * y + 7 * x);
+    }
+    for (const side of [1, -1] as const) {
+      const x = side * 0.105,
+        y = 1.24;
+      const anchor = anchorOnSurface(model, femaleSkin, x, y);
+      const frame = attachmentFrame(moved, anchor.stencil);
+      const exact = exactRefinedSurfacePoint(moved, x, y);
+      expect(
+        Math.hypot(frame[12]! - exact[0], frame[13]! - exact[1], frame[14]! - exact[2]),
+      ).toBeLessThan(1e-6);
+      // The two derivative columns must represent one metre along each
+      // tangent at rest. The GPU uses their live lengths to measure strain.
+      const basis = (skin: Float32Array) => {
+        const u = new THREE.Vector3(),
+          v = new THREE.Vector3();
+        const { stencil } = anchor;
+        const origin = new THREE.Vector3().fromArray(skin, 4 * stencil[0]!);
+        for (let i = 0; i < stencil.length; i += 4) {
+          const d = new THREE.Vector3().fromArray(skin, 4 * stencil[i]!).sub(origin);
+          u.addScaledVector(d, stencil[i + 2]!);
+          v.addScaledVector(d, stencil[i + 3]!);
+        }
+        return [u, v] as const;
+      };
+      const [u, v] = basis(femaleSkin);
+      expect(u.length()).toBeCloseTo(1, 5);
+      expect(v.length()).toBeCloseTo(1, 5);
+      expect(u.dot(v)).toBeCloseTo(0, 5);
+      const [a, b] = basis(moved);
+      expect(
+        Math.abs(a.dot(b)) + Math.abs(a.length() - 1) + Math.abs(b.length() - 1),
+      ).toBeGreaterThan(0.03);
+    }
+  });
+
+  it("keeps papilla projection separate from areolar breadth, relief and inversion across states", () => {
+    const original = specOf({ height: "168cm", weight: "60kg", breasts: "EU 75C" });
+    const shape = { nipple: [0.105, 1.24] as const, areolaRadius: 0.021, bust: 0.85 };
+    const anchors = [
+      anchorOnSurface(model, femaleSkin, 0.105, 1.24),
+      anchorOnSurface(model, femaleSkin, -0.105, 1.24),
+    ] as const;
+    const mat = new THREE.MeshBasicMaterial();
+    for (const [kind, scale, min, max] of [
+      ["classic", 1, 4.8, 5.6],
+      ["prominent", 1.38, 9, 10.3],
+      ["puffy", 1, 2.2, 2.7],
+      ["flat", 0.76, 0.5, 1],
+      ["inverted", 1, 0, 0.2],
+    ] as const) {
+      const spec: FigureSpec = {
+        ...original,
+        intimate: {
+          ...original.intimate,
+          breasts: { ...original.intimate.breasts, asymmetry: 0.2 },
+          nipples: {
+            ...original.intimate.nipples,
+            shape: kind,
+            papillaScale: scale,
+            papillaWidth: 1,
+            areolaScale: 1,
+          },
+        },
+      };
+      const rig = createNipples(anchors, shape, spec, "relaxed", mat);
+      const tip = NIPPLE_RINGS * NIPPLE_SEGS + 1;
+      const measure = (state: FigureState) => {
+        rig.update(state);
+        const geo = rig.shown.geometry;
+        expect(allFinite(geo)).toBe(true);
+        expect(signedVolume(geo)).toBeGreaterThan(0);
+        expect(minTriangleArea(geo)).toBeGreaterThan(1e-12);
+        // Each side begins with two cap fans, then its ring strips.
+        for (let side = 0; side < anchors.length; side++) {
+          const firstStrip = 2 * NIPPLE_SEGS * (1 + side * NIPPLE_RINGS);
+          assertNoNonadjacentStripIntersections(geo, firstStrip, NIPPLE_RINGS, NIPPLE_SEGS);
+        }
+        const { areolaDomeLift, invertDip } = nippleStateMetrics(spec, shape.bust, state);
+        const offsets = anchors.map(({ pos, N }, i) => {
+          const p = new THREE.Vector3().fromBufferAttribute(
+            geo.getAttribute("position"),
+            i * (tip + 1) + tip,
+          );
+          const projection = p.sub(new THREE.Vector3(...pos)).dot(new THREE.Vector3(...N));
+          if (kind === "inverted" && state === "relaxed") expect(projection).toBeLessThan(0);
+          return 1000 * (projection - areolaDomeLift + invertDip);
+        });
+        return offsets;
+      };
+      const relaxed = measure("relaxed");
+      for (const d of relaxed) {
+        expect(d).toBeGreaterThan(min);
+        expect(d).toBeLessThan(max);
+      }
+      for (const state of ["cold", "semi", "aroused"] as const) {
+        const contracted = measure(state);
+        for (const [i, d] of contracted.entries()) expect(d).toBeGreaterThan(relaxed[i]!);
+      }
+      // Map a transverse one-millimetre physical displacement back through
+      // each fitted chart. It should traverse less of the larger areola.
+      const widths = anchors.map((a, i) => {
+        const side = i === 0 ? 1 : -1;
+        const [u, v, w, h] = a.metric;
+        const [p, q, r, s] = areolaMetric(a, spec, side);
+        const det = u * h - v * w;
+        const x = (side * h) / det,
+          y = -w / det;
+        expect(r * x + s * y).toBeCloseTo(0, 5);
+        return shape.areolaRadius / Math.abs(p * x + q * y);
+      });
+      expect(widths[0]!).toBeGreaterThan(widths[1]! + 0.001);
+      if (kind === "puffy") {
+        expect(widths[0]!).toBeGreaterThan(0.024);
+        expect(nippleStateMetrics(spec, shape.bust, "relaxed").areolaDomeLift).toBeGreaterThan(
+          0.004,
+        );
+      }
+      rig.shown.geometry.dispose();
+      rig.caster.geometry.dispose();
+    }
+    mat.dispose();
   });
 
   it("morphs male pelvic anatomy cleanly with continuous UVs, zero strip intersections, accurate tangents, right-lower support and camera clearance", () => {

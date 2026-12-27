@@ -1,0 +1,329 @@
+import type { BreastShape, ButtShape, FigureIntimate, NippleShape } from "@ephemera/core";
+import { clamp } from "./model.ts";
+
+/**
+ * Monotone cubic Hermite interpolation on equal intervals. Zero slope at the
+ * ends joins the peak and the surrounding skin without a crease. Each knot
+ * shares its derivative with both neighbours, including across a plateau.
+ */
+export function section(values: readonly number[], t: number): number {
+  const end = values.length - 1;
+  const u = clamp(t, 0, 1) * end;
+  const i = Math.min(end - 1, Math.floor(u));
+  const s = u - i;
+  const a = values[i]!;
+  const b = values[i + 1]!;
+  const slope = (x: number, y: number) => (x * y <= 0 ? 0 : (2 * x * y) / (x + y));
+  const m0 = i === 0 ? 0 : slope(a - values[i - 1]!, b - a);
+  const m1 = i + 1 === end ? 0 : slope(b - a, values[i + 2]! - b);
+  return a + s * (m0 + s * (3 * (b - a) - 2 * m0 - m1 + s * (m0 + m1 - 2 * (b - a))));
+}
+
+type Pole = readonly [1, number, number, number, 0];
+
+interface ChestSection {
+  /** Fraction of projection at 0, 25, 50, 75 and 100% of each pole's span. */
+  upper: Pole;
+  lower: Pole;
+  across: Pole;
+  /** Breadth, length and narrowing toward the axilla. */
+  width: number;
+  length: number;
+  taper: number;
+  /** Superior shift of the peak, as a fraction of the root radius. */
+  offset: number;
+  /** Neutral pitch of the areolar surface in radians, positive up. */
+  pitch: number;
+}
+
+/**
+ * Adult reference pairs. The front view sets footprint, convergence and the
+ * landmark relative to the fold. The nearer side contour sets the two pole
+ * curves, excluding the papilla. These are smoothed, unloaded approximations:
+ * the plates have different crops, rotations and sizes, not a common scale.
+ */
+export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
+  round: {
+    upper: [1, 0.92, 0.68, 0.3, 0],
+    lower: [1, 0.94, 0.74, 0.41, 0],
+    across: [1, 0.92, 0.66, 0.29, 0],
+    width: 1.02,
+    length: 1.01,
+    taper: 0.025,
+    offset: 0.015,
+    pitch: 0.055,
+  },
+  perky: {
+    upper: [1, 0.89, 0.57, 0.21, 0],
+    lower: [1, 0.96, 0.79, 0.44, 0],
+    across: [1, 0.91, 0.63, 0.28, 0],
+    width: 1.03,
+    length: 0.99,
+    taper: 0.09,
+    offset: 0.095,
+    pitch: 0.165,
+  },
+  augmented: {
+    upper: [1, 0.96, 0.8, 0.45, 0],
+    lower: [1, 0.96, 0.8, 0.46, 0],
+    across: [1, 0.945, 0.75, 0.39, 0],
+    width: 0.985,
+    length: 1.005,
+    taper: 0,
+    offset: 0.015,
+    pitch: 0.035,
+  },
+  full: {
+    upper: [1, 0.92, 0.67, 0.27, 0],
+    lower: [1, 0.97, 0.82, 0.5, 0],
+    across: [1, 0.94, 0.72, 0.36, 0],
+    width: 1.075,
+    length: 1.025,
+    taper: 0.105,
+    offset: -0.075,
+    pitch: -0.045,
+  },
+  teardrop: {
+    upper: [1, 0.84, 0.48, 0.16, 0],
+    lower: [1, 0.95, 0.76, 0.415, 0],
+    across: [1, 0.91, 0.64, 0.29, 0],
+    width: 1.055,
+    length: 1.06,
+    taper: 0.19,
+    offset: -0.09,
+    pitch: 0.005,
+  },
+  bell: {
+    upper: [1, 0.78, 0.36, 0.105, 0],
+    lower: [1, 0.96, 0.81, 0.48, 0],
+    across: [1, 0.935, 0.7, 0.33, 0],
+    width: 1.055,
+    length: 1.13,
+    taper: 0.36,
+    offset: -0.175,
+    pitch: -0.115,
+  },
+  athletic: {
+    upper: [1, 0.875, 0.57, 0.22, 0],
+    lower: [1, 0.91, 0.64, 0.29, 0],
+    across: [1, 0.91, 0.64, 0.245, 0],
+    width: 1.15,
+    length: 0.945,
+    taper: 0.02,
+    offset: 0.02,
+    pitch: 0.065,
+  },
+  eastWest: {
+    upper: [1, 0.85, 0.5, 0.17, 0],
+    lower: [1, 0.92, 0.67, 0.335, 0],
+    across: [1, 0.86, 0.54, 0.215, 0],
+    width: 1.03,
+    length: 1.01,
+    taper: 0.1,
+    offset: -0.035,
+    pitch: 0.015,
+  },
+  sideSet: {
+    upper: [1, 0.89, 0.595, 0.23, 0],
+    lower: [1, 0.935, 0.715, 0.38, 0],
+    across: [1, 0.905, 0.63, 0.29, 0],
+    width: 1.02,
+    length: 1.02,
+    taper: 0.105,
+    offset: -0.025,
+    pitch: 0.035,
+  },
+  closeSet: {
+    upper: [1, 0.915, 0.655, 0.28, 0],
+    lower: [1, 0.95, 0.745, 0.39, 0],
+    across: [1, 0.935, 0.71, 0.35, 0],
+    width: 1.075,
+    length: 1.03,
+    taper: 0.045,
+    offset: 0.015,
+    pitch: 0.045,
+  },
+  slender: {
+    upper: [1, 0.82, 0.45, 0.135, 0],
+    lower: [1, 0.91, 0.65, 0.29, 0],
+    across: [1, 0.88, 0.575, 0.22, 0],
+    width: 0.925,
+    length: 1.25,
+    taper: 0.16,
+    offset: -0.11,
+    pitch: -0.05,
+  },
+  conical: {
+    upper: [1, 0.805, 0.48, 0.185, 0],
+    lower: [1, 0.855, 0.595, 0.28, 0],
+    across: [1, 0.824, 0.51, 0.21, 0],
+    width: 1.09,
+    length: 1.025,
+    taper: 0.035,
+    offset: 0.015,
+    pitch: 0.07,
+  },
+  relaxed: {
+    upper: [1, 0.725, 0.315, 0.085, 0],
+    lower: [1, 0.945, 0.78, 0.445, 0],
+    across: [1, 0.915, 0.675, 0.31, 0],
+    width: 1.01,
+    length: 1.225,
+    taper: 0.295,
+    offset: -0.24,
+    pitch: -0.285,
+  },
+  asymmetric: {
+    upper: [1, 0.875, 0.545, 0.19, 0],
+    lower: [1, 0.94, 0.725, 0.375, 0],
+    across: [1, 0.91, 0.635, 0.28, 0],
+    width: 1.035,
+    length: 1.055,
+    taper: 0.135,
+    offset: -0.075,
+    pitch: -0.01,
+  },
+};
+
+/** Fade the intergluteal recess into the pelvic floor before the surface
+ * turns under the pelvis. Both the bulk displacement and fine relief use
+ * the same support in template coordinates (metres). */
+export const CLEFT = { low: 0.765, high: 0.818, shallow: 0.033, deep: 0.085 } as const;
+
+/** Same material line on the cage and the refined surface. */
+export function foldLevel(butt: FigureIntimate["butt"], male: number): number {
+  const offset =
+    butt.shape === "saggy" ? -0.012 : butt.shape === "heart" || butt.shape === "pear" ? -0.005 : 0;
+  return 0.75 + butt.lift * 0.024 + (1 - male) * offset;
+}
+
+type HipTrace = readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+/**
+ * Ten equal intervals from the waist to the lower fold. Rear half-width
+ * divided by its maximum, and side relief above the line joining the two
+ * endpoints divided by peak relief. Interpolate through occluded arms.
+ * Keep negative lumbar offsets. Only the proportions travel into the fit.
+ */
+export const HIP: Readonly<Record<ButtShape, { rear: HipTrace; side: HipTrace }>> = {
+  round: {
+    rear: [0.63, 0.68, 0.78, 0.83, 0.9, 0.93, 0.95, 0.97, 0.99, 1, 0.98],
+    side: [0, 0.03, 0.19, 0.48, 0.72, 0.93, 1, 0.95, 0.79, 0.47, 0],
+  },
+  bubble: {
+    rear: [0.62, 0.67, 0.76, 0.84, 0.88, 0.91, 0.95, 0.975, 1, 1, 0.98],
+    side: [0, -0.01, 0.12, 0.41, 0.75, 0.94, 1, 0.95, 0.78, 0.49, 0],
+  },
+  heart: {
+    rear: [0.61, 0.65, 0.74, 0.8, 0.87, 0.91, 0.94, 0.97, 0.99, 1, 0.98],
+    side: [0, -0.02, 0.16, 0.42, 0.74, 0.94, 1, 0.97, 0.82, 0.52, 0],
+  },
+  pear: {
+    rear: [0.57, 0.6, 0.71, 0.79, 0.86, 0.89, 0.93, 0.97, 1, 1, 0.97],
+    side: [0, 0.06, 0.24, 0.49, 0.76, 0.91, 1, 0.97, 0.84, 0.53, 0],
+  },
+  square: {
+    rear: [0.62, 0.67, 0.76, 0.82, 0.88, 0.92, 0.95, 0.98, 1, 1, 0.98],
+    side: [0, -0.06, 0.02, 0.29, 0.6, 0.85, 0.99, 1, 0.87, 0.58, 0],
+  },
+  vShape: {
+    rear: [0.67, 0.74, 0.81, 0.86, 0.9, 0.92, 0.95, 0.97, 1, 1, 0.98],
+    side: [0, -0.11, -0.03, 0.26, 0.6, 0.87, 1, 1, 0.86, 0.55, 0],
+  },
+  athletic: {
+    rear: [0.65, 0.72, 0.78, 0.85, 0.89, 0.92, 0.95, 0.97, 0.99, 1, 0.99],
+    side: [0, -0.07, 0.04, 0.34, 0.69, 0.91, 1, 0.97, 0.8, 0.47, 0],
+  },
+  saggy: {
+    rear: [0.63, 0.71, 0.8, 0.83, 0.89, 0.91, 0.94, 0.96, 1, 1, 0.97],
+    side: [0, -0.12, -0.02, 0.27, 0.58, 0.85, 0.97, 1, 0.88, 0.6, 0],
+  },
+  flat: {
+    rear: [0.65, 0.71, 0.77, 0.84, 0.89, 0.91, 0.95, 0.97, 1, 1, 0.98],
+    side: [0, 0.02, 0.13, 0.43, 0.74, 0.94, 1, 0.96, 0.78, 0.5, 0],
+  },
+};
+
+interface PapillaSection {
+  /** Areola scale relative to classic, and height / width in its tangent plane. */
+  scale: number;
+  aspect: number;
+  /** Dome height, papilla radius, relaxed and contracted projections, in mm. */
+  dome: number;
+  radius: number;
+  rest: number;
+  contracted: number;
+  /** Fractions along the meridian, from the buried root to the crown. */
+  radial: readonly [number, number, number, number, number, number, number, number, number];
+  axial: readonly [0, 0, number, number, number, number, number, number, 1];
+}
+
+/**
+ * The four close-ups constrain relative papilla / areola breadth and the
+ * transition from cushion to tip. Depth and the inverted variant are model
+ * estimates. Keep areolar relief separate from papilla projection.
+ */
+export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
+  classic: {
+    scale: 1,
+    aspect: 1.055,
+    dome: 1.1,
+    radius: 6.35,
+    rest: 5.2,
+    contracted: 8.8,
+    radial: [1.32, 1.055, 0.948, 0.91, 0.877, 0.791, 0.633, 0.359, 0.055],
+    axial: [0, 0, 0.145, 0.383, 0.615, 0.806, 0.918, 0.98, 1],
+  },
+  puffy: {
+    scale: 1.18,
+    aspect: 1.105,
+    dome: 4.65,
+    radius: 5.9,
+    rest: 2.45,
+    contracted: 7.55,
+    radial: [1.38, 1.105, 0.962, 0.839, 0.734, 0.614, 0.463, 0.263, 0.045],
+    axial: [0, 0, 0.162, 0.372, 0.571, 0.763, 0.901, 0.974, 1],
+  },
+  prominent: {
+    scale: 1.07,
+    aspect: 1.075,
+    dome: 1.35,
+    radius: 7.15,
+    rest: 9.65,
+    contracted: 12.35,
+    radial: [1.26, 1.03, 0.932, 0.896, 0.919, 0.92, 0.789, 0.47, 0.07],
+    axial: [0, 0, 0.14, 0.37, 0.625, 0.817, 0.927, 0.986, 1],
+  },
+  flat: {
+    scale: 0.935,
+    aspect: 1.035,
+    dome: 0.38,
+    radius: 4.65,
+    rest: 0.72,
+    contracted: 4.65,
+    radial: [1.27, 1.035, 0.896, 0.775, 0.644, 0.49, 0.332, 0.186, 0.034],
+    axial: [0, 0, 0.095, 0.284, 0.506, 0.718, 0.88, 0.968, 1],
+  },
+  inverted: {
+    scale: 1,
+    aspect: 1.055,
+    dome: 1.28,
+    radius: 5.55,
+    rest: 0.25,
+    contracted: 6.65,
+    radial: [1.35, 1.06, 0.928, 0.804, 0.682, 0.554, 0.418, 0.24, 0.056],
+    axial: [0, 0, 0.147, 0.379, 0.616, 0.786, 0.907, 0.977, 1],
+  },
+};

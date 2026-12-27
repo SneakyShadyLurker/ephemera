@@ -16,6 +16,7 @@ import { type BodyModel, clamp } from "../body/model.ts";
 import { expressionAt, type FigureMotion, sampleMotion } from "../body/motion.ts";
 import type { PortraitLandmarks } from "../body/portrait.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
+import { foldLevel } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
@@ -25,6 +26,7 @@ import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh } from "./face.ts"
 import { bareFootMesh } from "./feet.ts";
 import {
   anchorOnSurfaceWork,
+  areolaMetric,
   createNipples,
   type NippleRig,
   nippleStateMetrics,
@@ -465,6 +467,8 @@ export class Figure {
       clothed: uniform(clothed ? 1 : 0),
       // Those that depend on the body are set by `embody`.
       nipples: uniform(new THREE.Vector4()),
+      areolaLeft: uniform(new THREE.Vector4(1, 0, 0, 1)),
+      areolaRight: uniform(new THREE.Vector4(1, 0, 0, 1)),
       areolaRadius: uniform(0),
       bust: uniform(0),
       breastFold: uniform(breastFold),
@@ -485,7 +489,12 @@ export class Figure {
         ),
       ),
       buttB: uniform(
-        new THREE.Vector4(buttSpec.width, buttSpec.hipDip, buttSpec.lift, buttSpec.dimples),
+        new THREE.Vector4(
+          buttSpec.width,
+          buttSpec.hipDip,
+          foldLevel(buttSpec, spec.male),
+          buttSpec.dimples,
+        ),
       ),
       areolaDome: uniform(0),
       nippleInvert: uniform(0),
@@ -691,6 +700,8 @@ export class Figure {
     this.liveBoxes = this.bodyBoxes;
     const [left, right] = [shape.nippleLeft, shape.nippleRight];
     look.nipples.value.set(left[0], left[1], -right[0], right[1]);
+    look.areolaLeft.value.set(...areolaMetric(nippleAnchors[0], spec, 1));
+    look.areolaRight.value.set(...areolaMetric(nippleAnchors[1], spec, -1));
     look.areolaRadius.value = shape.areolaRadius * spec.intimate.nipples.areolaScale;
     look.bust.value = shape.bust;
     look.scalp.value = hair === null ? 0 : 1;
@@ -743,6 +754,7 @@ export class Figure {
       this.pelvis.tissue !== undefined,
       this.look.expression,
       closure,
+      this.look.areolaDome.sub(this.look.nippleInvert),
     );
     livePasses.push(...this.gpuDynamics.allPasses);
 
@@ -1033,7 +1045,7 @@ export class Figure {
       body.rig.soleLandmarks,
     );
 
-    // 1. Run GPU DQS + correctives + 4-substep XPBD soft tissue + strain + GPU nipple frames (rebasing cleanly on discontinuities).
+    // 1. Run GPU DQS + correctives + adaptive XPBD soft tissue + strain + GPU nipple frames (rebasing cleanly on discontinuities).
     if (discontinuous) {
       for (const spring of [this.hairSpring, this.pelvisSpring]) {
         spring.primed = false;

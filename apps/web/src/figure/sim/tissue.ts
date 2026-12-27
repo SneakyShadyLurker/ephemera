@@ -1,6 +1,15 @@
 import { edgesOf, long } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
 import { around } from "../render/subdivide.ts";
+import {
+  ARM_PATCH,
+  armNormal,
+  CONTACT_MODULUS,
+  type HeightField,
+  MAX_CONTACT_STEP,
+  type standingArms,
+  trunkContact,
+} from "./contact.ts";
 
 /*
  * Finite-element soft tissue at rest. Tetrahedra of nearly incompressible fat
@@ -10,19 +19,15 @@ import { around } from "../render/subdivide.ts";
  * shape. Metres, kilograms, seconds.
  */
 
-/** The front of the trunk as a height map, for a breast to rest on. */
-export interface HeightField {
-  x0: number;
-  y0: number;
-  cell: number;
-  w: number;
-  h: number;
-  z: Float32Array;
-}
-
 export interface Material {
   /** Stiffness in pascals of the cell over three cage nodes. */
-  young: (a: number, b: number, c: number) => number;
+  young: (a: number, b: number, c: number, layer: number) => number;
+  /** Dimensionless resistance to severe local volume loss. */
+  compression?: number;
+  /** Fascial attachment stiffness per unit mass, s⁻². */
+  axillaryTether?: Float32Array;
+  /** Effective mass per unit rest volume, kg/m³. Unloading the scan uses fat. */
+  density?: (a: number, b: number, c: number, layer: number) => number;
 }
 
 /** Layers of cells between the wall and the skin. */
@@ -32,7 +37,47 @@ const POISSON = 0.46;
 const DENSITY = 920;
 /** Skin of 1.8 mm at 22 kPa, as fibres along the mesh's edges. */
 const FIBRE = 0.866 * 22000 * 0.0018;
-const GRAVITY = 9.81;
+export const GRAVITY = 9.81;
+/** Below this volume ratio the energy gains a cubic compression penalty.
+ * Its first two derivatives vanish at the join. */
+export const COMPRESSION_START = 0.48;
+
+/** The FEM and XPBD permutation must start from the same prism split. */
+export function cageCells(tris: Uint32Array, nodes: number) {
+  const cells = new Uint32Array(4 * tris.length * LAYERS);
+  let size = 0;
+  for (let t = 0; t < tris.length; t += 3) {
+    const [i, j, k] = [tris[t]!, tris[t + 1]!, tris[t + 2]!];
+    // One order for shared faces, so neighbouring prisms split alike.
+    const least = Math.min(i, j, k);
+    const most = Math.max(i, j, k);
+    const middle = i + j + k - least - most;
+    const even = (i === least ? j : j === least ? k : i) === middle;
+    for (let layer = 0; layer < LAYERS; layer++) {
+      const a = least + layer * nodes;
+      const b = middle + layer * nodes;
+      const c = most + layer * nodes;
+      const [A, B, D] = [a + nodes, b + nodes, c + nodes];
+      cells.set(
+        even ? [a, b, c, D, a, B, b, D, a, A, B, D] : [a, c, b, D, a, b, B, D, a, B, A, D],
+        size,
+      );
+      size += 12;
+    }
+  }
+  return cells;
+}
+
+export function skinEdges(tris: Uint32Array, nodes: number) {
+  const fibres = edgesOf(tris, nodes, 3);
+  for (let e = 0; e < fibres.length; e += 2) {
+    const a = fibres[e]!;
+    const b = fibres[e + 1]!;
+    fibres[e] = Math.min(a, b);
+    fibres[e + 1] = Math.max(a, b);
+  }
+  return fibres;
+}
 
 export class Tissue {
   /** Nodes, layer by layer: the wall first, the skin last. */
@@ -44,6 +89,8 @@ export class Tissue {
   /** Pairs of cage nodes that a skin fibre joins, and the fibres' rest lengths. */
   readonly fibres: Uint32Array;
   readonly rest: Float64Array;
+  /** Axial tension stiffness for each skin edge, N/m. */
+  private readonly tension: Float64Array;
   /** Skin nodes that may touch the trunk below them. */
   readonly overhang: Uint8Array;
   /** Signed sagittal contact limit in metres. Zero leaves the node unconstrained. */
@@ -58,8 +105,15 @@ export class Tissue {
   private readonly cellFreeCount: Uint8Array;
   private readonly cellFreeSlots: Uint8Array;
   readonly count: number;
-  private readonly area: Float64Array;
-  private readonly mass: Float64Array;
+  /** Tributary rest area of each outer skin node, in square metres. */
+  readonly area: Float64Array;
+  private readonly contactNormal = new Float64Array(3);
+  // One row of [a, b, normal.xyz, gap, stiffness] per local contact.
+  private readonly armPlanes: number[] = [];
+  private readonly armTangent: number[] = [];
+  /** Lumped kg at each node, shared with the motion solver before constraints. */
+  readonly mass: Float64Array;
+  compression = 0;
   private weightNorm = 1;
   private readonly inverse: Float64Array;
   private readonly size: Float64Array;
@@ -79,6 +133,7 @@ export class Tissue {
   private readonly work: Readonly<Record<"b" | "r" | "p" | "t" | "u" | "q" | "sum", Float64Array>>;
   private readonly step: Float64Array;
   private touching: number[] = [];
+  private readonly attachments: { node: number; stiffness: number }[] = [];
   /**
    * The energy's second derivative as a sparse matrix of 3 by 3 blocks between
    * the nodes that move: `heads[r]` to `heads[r + 1]` are the blocks of node
@@ -104,27 +159,7 @@ export class Tissue {
     this.nodes = nodes;
     this.tris = tris;
     this.count = tris.length * LAYERS;
-    const cells = new Uint32Array(4 * this.count);
-    let size = 0;
-    for (let t = 0; t < tris.length; t += 3) {
-      const [i, j, k] = [tris[t]!, tris[t + 1]!, tris[t + 2]!];
-      // One order for shared faces, so neighbouring prisms split alike.
-      const least = Math.min(i, j, k);
-      const most = Math.max(i, j, k);
-      const middle = i + j + k - least - most;
-      const even = (i === least ? j : j === least ? k : i) === middle;
-      for (let layer = 0; layer < LAYERS; layer++) {
-        const a = least + layer * nodes;
-        const b = middle + layer * nodes;
-        const c = most + layer * nodes;
-        const [A, B, D] = [a + nodes, b + nodes, c + nodes];
-        cells.set(
-          even ? [a, b, c, D, a, B, b, D, a, A, B, D] : [a, c, b, D, a, b, B, D, a, B, A, D],
-          size,
-        );
-        size += 12;
-      }
-    }
+    const cells = cageCells(tris, nodes);
     this.cells = cells;
     this.cells3 = new Uint32Array(cells.length);
     for (let i = 0; i < cells.length; i++) this.cells3[i] = 3 * cells[i]!;
@@ -133,14 +168,9 @@ export class Tissue {
     for (let i = 0; i < border.length; i++) {
       if (border[i]) for (let l = 1; l <= LAYERS; l++) this.free[l * nodes + i] = 0;
     }
-    this.fibres = edgesOf(tris, nodes, 3);
-    for (let e = 0; e < this.fibres.length; e += 2) {
-      const a = this.fibres[e]!;
-      const b = this.fibres[e + 1]!;
-      this.fibres[e] = Math.min(a, b);
-      this.fibres[e + 1] = Math.max(a, b);
-    }
+    this.fibres = skinEdges(tris, nodes);
     this.rest = new Float64Array(this.fibres.length / 2);
+    this.tension = new Float64Array(this.rest.length);
     const reals = (size: number) => new Float64Array(size);
     const L = 3 * this.n;
     const m = this.count;
@@ -310,6 +340,7 @@ export class Tissue {
   /** The stress-free shape. Skin fibres keep rest lengths of their own. */
   setRest(X: Float64Array, material: Material): void {
     const { cells, inverse: B, nodes, tris, mass, size, mu, lambda } = this;
+    this.compression = material.compression ?? 0;
     this.X.set(X);
     mass.fill(0);
     for (let e = 0; e < this.count; e++) {
@@ -359,11 +390,14 @@ export class Tissue {
       // Each prism tetrahedron connects 3 distinct base cage nodes across 2 adjacent layers.
       const n1 = c1 !== c0 ? c1 : c2;
       const n2 = c2 !== c0 && c2 !== n1 ? c2 : c3;
-      const young = material.young(c0, n1, n2);
+      // The first corner of every tet is on the lower face of its prism.
+      const layer = Math.floor(ia / nodes);
+      const young = material.young(c0, n1, n2, layer);
+      const density = material.density?.(c0, n1, n2, layer) ?? DENSITY;
       const m = young / (2 * (1 + POISSON));
       mu[e] = m;
       lambda[e] = (young * POISSON) / ((1 + POISSON) * (1 - 2 * POISSON)) + m;
-      const quarter = (DENSITY * size[e]!) / 4;
+      const quarter = (density * size[e]!) / 4;
       mass[ia]! += quarter;
       mass[ib]! += quarter;
       mass[ic]! += quarter;
@@ -391,19 +425,30 @@ export class Tissue {
     }
     // The skin's own mass keeps pinched nodes from being weightless.
     for (let i = 0; i < nodes; i++) {
+      // Only the moving solver releases the wall tangentially.
+      mass[i]! += this.area[i]! * 1.4;
       for (let l = 1; l <= LAYERS; l++)
         mass[l * nodes + i]! += this.area[i]! * (l === LAYERS ? 1.8 : 0.2);
     }
+    this.attachments.length = 0;
     let weight = 0;
     for (let r = 0; r < this.movers.length; r++) {
-      const mg = mass[this.movers[r]!]! * GRAVITY;
+      const node = this.movers[r]!;
+      const tether = material.axillaryTether?.[node % nodes];
+      if (tether) this.attachments.push({ node, stiffness: mass[node]! * tether });
+      const mg = mass[node]! * GRAVITY;
       weight += mg * mg;
     }
     this.weightNorm = weight || 1;
   }
 
   /** Rest lengths of the skin's fibres from a surface, scaled for each node. */
-  setFibres(surface: Float64Array, offset: number, scale: (node: number) => number): void {
+  setFibres(
+    surface: Float64Array,
+    offset: number,
+    scale: (node: number) => number,
+    reinforcement?: (a: number, b: number) => number,
+  ): void {
     for (let e = 0; e < this.rest.length; e++) {
       const a = this.fibres[2 * e]!;
       const b = this.fibres[2 * e + 1]!;
@@ -415,7 +460,30 @@ export class Tissue {
         surface[i + 2]! - surface[j + 2]!,
       );
       this.rest[e] = Math.max(1e-4, length * 0.5 * (scale(a) + scale(b)));
+      this.tension[e] = FIBRE * (reinforcement?.(a, b) ?? 1);
     }
+  }
+
+  /** Permute the actual FEM elements once for conflict-free XPBD batches.
+   * Each rig owns its copy. The engine can immediately start the next fit. */
+  pack(tetOrder: Uint32Array, fibreOrder: Uint32Array) {
+    const tetInvRest = new Float32Array(tetOrder.length * 9);
+    const tetMat = new Float32Array(tetOrder.length * 4);
+    for (let i = 0; i < tetOrder.length; i++) {
+      const e = tetOrder[i]!;
+      for (let j = 0; j < 9; j++) tetInvRest[9 * i + j] = this.inverse[9 * e + j]!;
+      tetMat[4 * i] = this.size[e]!;
+      tetMat[4 * i + 1] = this.mu[e]!;
+      tetMat[4 * i + 2] = this.lambda[e]!;
+      tetMat[4 * i + 3] = 1 + this.mu[e]! / this.lambda[e]!;
+    }
+    const fibreMaterial = new Float32Array(fibreOrder.length * 2);
+    for (let i = 0; i < fibreOrder.length; i++) {
+      const e = fibreOrder[i]!;
+      fibreMaterial[2 * i] = this.rest[e]!;
+      fibreMaterial[2 * i + 1] = 1 / this.tension[e]!;
+    }
+    return { tetInvRest, tetMat, fibreMaterial };
   }
 
   private touch(
@@ -426,7 +494,7 @@ export class Tissue {
     nz: number,
     full: boolean,
   ): number {
-    const stiffness = 1.6e6 * this.area[i]!;
+    const stiffness = CONTACT_MODULUS * this.area[i]!;
     if (full) {
       const a = 3 * (LAYERS * this.nodes + i);
       const sd = stiffness * depth;
@@ -447,7 +515,43 @@ export class Tissue {
     return 0.5 * stiffness * depth * depth;
   }
 
-  /** Unilateral contact at the midline and on the chest wall. */
+  /** Freeze the contact tangent planes and integration weights for one
+   * Newton line search. Refresh them whenever the surface moves. */
+  private sampleArms(arms?: ReturnType<typeof standingArms>): void {
+    const { x, contactNormal: n, armPlanes: planes } = this;
+    planes.length = 0;
+    this.armTangent.length = 0;
+    if (!arms) return;
+    const { pairs, axes } = arms;
+    for (let k = 0; k < pairs.length; k += 5) {
+      const a = pairs[k]!,
+        b = pairs[k + 1]!,
+        gap = pairs[k + 3]!;
+      const dx = x[a]! - x[b]!,
+        dy = x[a + 1]! - x[b + 1]!,
+        dz = x[a + 2]! - x[b + 2]!;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= 0.12 ** 2) continue;
+      armNormal(x, a, axes, pairs[k + 2]!, n);
+      const signed = dx * n[0]! + dy * n[1]! + dz * n[2]!;
+      const support = 1 - (d2 - signed * signed) / (ARM_PATCH * ARM_PATCH);
+      if (support <= 0) continue;
+      const stiffness = pairs[k + 4]! * support * support;
+      planes.push(a, b, n[0]!, n[1]!, n[2]!, gap, stiffness);
+      if (signed < gap && signed > gap - MAX_CONTACT_STEP) {
+        this.armTangent.push(
+          3 * this.row[a / 3]!,
+          3 * this.row[b / 3]!,
+          n[0]!,
+          n[1]!,
+          n[2]!,
+          stiffness,
+        );
+      }
+    }
+  }
+
+  /** Unilateral contact at the midline, on the chest wall and against the arm. */
   private resting(x: Float64Array, full: boolean): number {
     const field = this.field;
 
@@ -460,31 +564,38 @@ export class Tissue {
       const gap = side * (x[3 * (skinNodeBase + i)]! - limit);
       if (gap < 0) energy += this.touch(i, -gap, side, 0, 0, full);
     }
+    const p = this.armPlanes;
+    for (let k = 0; k < p.length; k += 7) {
+      const a = p[k]!,
+        b = p[k + 1]!;
+      let depth = p[k + 5]!;
+      for (let d = 0; d < 3; d++) depth -= (x[a + d]! - x[b + d]!) * p[k + 2 + d]!;
+      if (depth <= 0) continue;
+      const compression = Math.min(depth, MAX_CONTACT_STEP);
+      const force = p[k + 6]! * compression;
+      energy += force * (depth - 0.5 * compression);
+      if (full) {
+        for (let d = 0; d < 3; d++) {
+          const reaction = force * p[k + 2 + d]!;
+          this.gradient[a + d]! -= reaction;
+          this.gradient[b + d]! += reaction;
+        }
+      }
+    }
+    for (const { node, stiffness } of this.attachments) {
+      for (let a = 3 * node; a < 3 * node + 3; a++) {
+        const delta = x[a]! - this.X[a]!;
+        energy += 0.5 * stiffness * delta * delta;
+        if (full) this.gradient[a]! += stiffness * delta;
+      }
+    }
     if (field === null) return energy;
-    const { cell, w, h, z: heights } = field;
-    const invCell = 1 / cell;
+    const normal = this.contactNormal;
     for (let i = 0; i < this.nodes; i++) {
-      if (this.overhang[i] === 0) continue;
+      if (!this.overhang[i]) continue;
       const a = 3 * (skinNodeBase + i);
-      const u = (x[a]! - field.x0) * invCell;
-      const v = (x[a + 1]! - field.y0) * invCell;
-      const iu = Math.floor(u);
-      const iv = Math.floor(v);
-      if (iu < 0 || iv < 0 || iu >= w - 1 || iv >= h - 1) continue;
-      const fu = u - iu;
-      const fv = v - iv;
-      const o = iv * w + iu;
-      const z0 = heights[o]!;
-      const z1 = heights[o + 1]!;
-      const z2 = heights[o + w]!;
-      const z3 = heights[o + w + 1]!;
-      const top = z0 * (1 - fu) * (1 - fv) + z1 * fu * (1 - fv) + z2 * (1 - fu) * fv + z3 * fu * fv;
-      const depth = top - x[a + 2]!;
-      if (depth <= 0 || depth > 0.05) continue;
-      const gx = ((z1 - z0) * (1 - fv) + (z3 - z2) * fv) * invCell;
-      const gy = ((z2 - z0) * (1 - fu) + (z3 - z1) * fu) * invCell;
-      const invL = 1 / long(gx, gy, 1);
-      energy += this.touch(i, depth * invL, -gx * invL, -gy * invL, invL, full);
+      const depth = trunkContact(field, x[a]!, x[a + 1]!, x[a + 2]!, normal, true);
+      if (depth > 0) energy += this.touch(i, depth, normal[0]!, normal[1]!, normal[2]!, full);
     }
     return energy;
   }
@@ -557,7 +668,9 @@ export class Tissue {
       const jm1 = J - 1;
       const squares =
         f0 * f0 + f1 * f1 + f2 * f2 + f3 * f3 + f4 * f4 + f5 * f5 + f6 * f6 + f7 * f7 + f8 * f8;
-      W += V * (0.5 * M * (squares - 3) - M * jm1 + 0.5 * L * jm1 * jm1);
+      const loss = Math.max(0, COMPRESSION_START - J);
+      const barrier = this.compression * loss * loss;
+      W += V * (0.5 * M * (squares - 3) - M * jm1 + L * (0.5 * jm1 * jm1 + (barrier * loss) / 3));
       if (!full) continue;
 
       const k3 = f2 * f7 - f1 * f8;
@@ -587,7 +700,7 @@ export class Tissue {
       k[i + 8] = k8;
       volumes[e] = J;
 
-      const s = L * jm1 - M;
+      const s = L * (jm1 - barrier) - M;
       // Row 0 (x)
       let p0 = V * (M * f0 + s * k0);
       let p1 = V * (M * f1 + s * k1);
@@ -639,9 +752,10 @@ export class Tissue {
       const l = Math.sqrt(u * u + v * v + w * w);
       const s = l - rest[e]!;
       if (s <= 0) continue;
-      W += 0.5 * FIBRE * s * s;
+      const stiffness = this.tension[e]!;
+      W += 0.5 * stiffness * s * s;
       if (!full) continue;
-      const q = (FIBRE * s) / l;
+      const q = (stiffness * s) / l;
       g[a]! -= q * u;
       g[a + 1]! -= q * v;
       g[a + 2]! -= q * w;
@@ -741,8 +855,9 @@ export class Tissue {
       }
 
       const M = mu[e]! * V;
-      const L = lambda[e]! * V;
-      const s = V * (lambda[e]! * (J[e]! - 1) - mu[e]!);
+      const loss = Math.max(0, COMPRESSION_START - J[e]!);
+      const L = lambda[e]! * V * (1 + 2 * this.compression * loss);
+      const s = V * (lambda[e]! * (J[e]! - 1 - this.compression * loss * loss) - mu[e]!);
       const e16 = 16 * e;
       const f0 = f[i]!;
       const f1 = f[i + 1]!;
@@ -843,8 +958,9 @@ export class Tissue {
       const l = Math.sqrt(l2);
       const s = l - rest[e]!;
       if (s <= 0) continue;
-      const q = (FIBRE * s) / l;
-      const h = (FIBRE - q) / l2;
+      const stiffness = this.tension[e]!;
+      const q = (stiffness * s) / l;
+      const h = (stiffness - q) / l2;
       const e4 = 4 * e;
       for (let j = 0; j < 4; j++) {
         const o = fibreAt[e4 + j]!;
@@ -866,6 +982,12 @@ export class Tissue {
       }
     }
     const skinBase = LAYERS * this.nodes;
+    for (const { node, stiffness } of this.attachments) {
+      const o = 9 * this.heads[this.row[node]!]!;
+      K[o]! += stiffness;
+      K[o + 4]! += stiffness;
+      K[o + 8]! += stiffness;
+    }
     const S = this.contact;
     for (let ti = 0; ti < this.touching.length; ti++) {
       const i = this.touching[ti]!;
@@ -1040,6 +1162,22 @@ export class Tissue {
     for (let k = 0; k < 300; k++) {
       if (k % 4 === 0) yield;
       this.sweepBackward(p, t, u);
+      // Contact neighbours change with pose and do not share a mesh
+      // edge. Add their symmetric rank-one products to the swept system
+      // without changing the sparse tissue graph or its preconditioner.
+      const contacts = this.armTangent;
+      for (let j = 0; j < contacts.length; j += 6) {
+        const a = contacts[j]!,
+          b = contacts[j + 1]!;
+        let stretch = 0;
+        for (let d = 0; d < 3; d++) stretch += (t[a + d]! - t[b + d]!) * contacts[j + 2 + d]!;
+        const load = stretch * contacts[j + 5]!;
+        for (let d = 0; d < 3; d++) {
+          const delta = load * contacts[j + 2 + d]!;
+          u[a + d]! += delta;
+          u[b + d]! -= delta;
+        }
+      }
       this.sweepForward(u, q);
       let curvature = 0;
       for (let i = 0; i < q.length; i++) {
@@ -1076,9 +1214,10 @@ export class Tissue {
   }
 
   /** Moves the tissue to rest: every force balances to within `tolerance` of its weight. */
-  *settle(tolerance: number, steps = 40): Work<number> {
+  *settle(tolerance: number, steps = 40, arms?: ReturnType<typeof standingArms>): Work<number> {
     const { x, settleStart: start } = this;
     for (let n = 0; n < steps; n++) {
+      this.sampleArms(arms);
       const W0 = this.energy(x, true);
       const residual = this.imbalance();
       if (residual < tolerance) return residual;
@@ -1102,6 +1241,7 @@ export class Tissue {
         break;
       }
     }
+    this.sampleArms(arms);
     this.energy(x, true);
     return this.imbalance();
   }

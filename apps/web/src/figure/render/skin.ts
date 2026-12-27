@@ -16,7 +16,7 @@ import { HAIRLINE } from "../body/groom.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
 import { type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
-import { personal, type Relief } from "./surface.ts";
+import { areolaPlane, cleftSupport, lowerBreastFold, personal, type Relief } from "./surface.ts";
 import type { AttachedKind, AttachedSite, Site } from "./visible.ts";
 
 const {
@@ -620,10 +620,11 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .mul(smoothstep(0.692, 0.728, r.y))
             .mul(smoothstep(0.935, 0.884, r.y))
             .mul(cleftScale.mul(0.55).add(0.45))
+            .mul(cleftSupport(r, look.female))
             .mul(backOcc),
         );
         const foldCurve = sq(abs(r.x).sub(0.052).div(0.072)).mul(0.012);
-        const foldY = float(0.75).add(look.buttB.z.mul(0.024)).add(foldCurve);
+        const foldY = look.buttB.z.add(foldCurve);
         infraglutealOcc.assign(
           exp(sq(r.y.sub(foldY).div(0.0095)).negate())
             .mul(smoothstep(0.014, 0.038, abs(r.x)))
@@ -713,13 +714,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .mul(chestFront),
         );
         If(traits.z.greaterThan(0.0025), () => {
-          inframammary.assign(
-            smoothstep(0.0025, 0.01, traits.z)
-              .mul(smoothstep(0.02, 0.0085, traits.z))
-              .mul(smoothstep(nipY.sub(0.026), nipY.sub(0.064), r.y))
-              .mul(smoothstep(0.014, 0.036, abs(r.x)))
-              .mul(chestFront),
-          );
+          inframammary.assign(lowerBreastFold(look, r, nipY, traits.z).mul(chestFront));
         });
       },
     );
@@ -959,10 +954,11 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .and(abs(nipDx).lessThan(0.14))
           .and(abs(nipDy).lessThan(0.14)),
         () => {
-          const arRx = look.areolaRadius.mul(look.areolaContract).max(0.0085);
-          const arRy = arRx.mul(0.94);
-          const nxNorm = nipDx.div(arRx.mul(3.1));
-          const nyNorm = nipDy.div(arRy.mul(3.1));
+          const arRx = look.areolaRadius.mul(look.areolaContract).max(0.008);
+          const arRy = arRx.mul(mix(0.94, 1, look.female));
+          const plane = areolaPlane(look, isLeftBreast, nipDx, nipDy);
+          const nxNorm = plane.x.div(arRx.mul(3.1));
+          const nyNorm = plane.y.div(arRy.mul(3.1));
           const arCos = cos(look.nippleAngle).toVar();
           const arSin = sin(look.nippleAngle).toVar();
           const rotU = nxNorm.mul(arCos).sub(nyNorm.mul(arSin)).toVar();

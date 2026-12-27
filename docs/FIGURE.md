@@ -132,30 +132,56 @@ running locally) so they look the same on every visit.
    The original 48 directions, random sequence and fitted anchors stay
    fixed. The remaining 52 GNM face directions use a separate seeded stream
    for up to 0.18 mm of normal relief away from the anchors, lips and eyes.
-4. Tissue solves for the weightless rest body that sags under gravity into the
-   standing scan shape using Newton's method with a safeguarded
-   Eisenstat-Walker conjugate-gradient solver, float32 block-Jacobi/SGS
-   preconditioning over layer-interleaved active nodes, and register-only
-   line-search energy evaluation; it sculpts separated bilateral butt cheeks
-   (preserving explicit hip girths when stated), adds separated bilateral
-   breasts if present with continuous analytic rest-cell positivity projection,
-   and settles 31,200 finite-element cells under gravity. Breast and gluteal
-   stiffness vary across the tissue. Both the standing and motion solvers
-   constrain medial contact at the chest and gluteal cleft.
-   It also prepares `DynamicRigData` (`sim/dynamic.ts`): unskinned muscle wall,
-   per-tetrahedron inverse rest frames, graph-colored conflict-free XPBD
-   batches, fat-depth-scaled fascial mobility, limb contact capsules, exact
-   per-half-edge rest lengths, and lower-hull sole grounding landmarks for
-   real-time GPU motion.
+4. Tissue estimates the unloaded shape that would settle into the standing
+   scan under gravity. The engine adds the breast and gluteal contours,
+   adjusts the inner wall and skin to keep the tissue cells open, then
+   solves for equilibrium again. Each Newton step updates the arm contact
+   planes and balances pressure on both surfaces. A line search and
+   preconditioned conjugate gradients solve for the displacement. The
+   motion solver receives the same rest geometry, node masses, elastic
+   constants, attachments and skin fibres in `DynamicRigData`
+   (`sim/dynamic.ts`).
 5. Cloth pulls a separate clothing copy across hollows underneath it when
    **Clothed** is selected, leaving bare tissue untouched.
 
-Finished bodies match stated heights within 7 mm and stated girths within
-about 1 cm. `sim/engine.test.ts` tests height, volume, ANSUR II cohort
-proportions, regional targets, facial landmarks, and force balance;
-`sim/dynamic.test.ts` verifies conflict-free coloring, XPBD convergence against
-the Newton-FEM equilibrium, deep-squat volume preservation, fascial sliding,
-and walk-cycle soft-tissue momentum.
+### Shape and load
+
+`body/sections.ts` records relative contours from the adult references.
+The front and side views differ in scale and angle. For each of the 14
+breast profiles, `body/anatomy.ts` fits upper, lower and transverse curves
+to the ribcage. Spacing sets the footprint. Splay sets the direction of
+projection. The fitter splits the requested volume between sides before
+scaling each mound to its displaced volume. This preserves asymmetry even
+at the ends of the size range.
+
+For the nine gluteal profiles, the rear view supplies relative width and
+the side view supplies projection between waist and fold. The engine applies
+the difference from a neutral contour to the fitted pelvis. It compensates
+for changes in circumference when the card specifies a hip measurement.
+
+The four nipple close-ups inform the proportions of the papilla and areola.
+The inverted profile is an estimate. A study of 600 adult breasts
+(PMID 18626683) gives a scale check for the diameters. Each side uses
+the central relief of its own dome to place the attachment after gravity
+and contact. It follows that point on the subdivided skin. The local scale sets
+the areola's outline and relief and seats the papilla on the curved
+surface. In motion, the base stretches and shears with the skin. The
+attachment adjusts its height to preserve volume.
+
+`sim/material.ts` estimates density, stiffness and damping in two layers
+between the muscle wall and the skin. The breast mixture uses nominal
+densities of 930 kg/m³ for fat and 1,040 kg/m³ for glandular tissue,
+within the ranges in PMCID PMC9143271. Each cell distributes its mass
+(rest volume times density) among its four corners. Age, fat depth,
+muscle tone and local support affect how far tissue settles and how
+it moves. Skin fibres resist stretch more strongly along the directions
+of support.
+
+`sim/engine.test.ts` checks height, girths, displaced volume, landmark
+direction and equilibrium. `sim/contact.test.ts` and `sim/dynamic.test.ts`
+check the transfer of material properties, contact, motion and convergence.
+`render/anatomy.test.ts` checks attachment geometry through deformation
+and state changes.
 
 ### Local portrait fitting
 
@@ -251,21 +277,43 @@ step needs the full Catmull-Clark surface pass.
   deltoid/pec/axilla, biceps/olecranon/cubital anti-bulge, gluteal
   preservation/inguinal anti-bulge, patella/calf/popliteal anti-bulge, and
   lumbar/oblique waist volume).
-- **GPU volumetric XPBD soft tissue.** Four substeps per frame solve all 31,200
-  Stable Neo-Hookean tetrahedra (deviatoric + volume-preserving hydrostatic
-  constraints) and ~7,800 tension-only skin dermis fibres in conflict-free
-  graph-colored compute batches (zero atomics, `<= 8` storage buffers per pass),
-  with momentum, kinematic-relative visco-elastic damping, and vertex-colored
-  star-guarded convex anti-inversion recovery that unfolds kinematic crease
-  targets separately from live recovery while keeping locked wall/border nodes
-  fixed, preserving fascial glide limits, and guaranteeing zero newly flipped
-  neighbors.
-- **Fascial sliding and multi-region skin-to-skin contact.** Inner Layer-0 wall
-  nodes glide tangentially over the contracting muscle surface (clamped by
-  anatomical retaining ligaments and local fat depth), while Layer-2 skin
-  resolves dynamic breast-to-chest heightfield, medial cleavage, inner
-  thigh-to-thigh, belly-to-thigh, calf-to-hamstring, and arm-to-trunk contacts
-  plus unilateral core non-penetration.
+- **GPU volumetric XPBD soft tissue.** The studio advances the solver
+  in 1/240 s ticks and carries fractional ticks to the next frame. It
+  samples the skeleton at most five ticks apart. At 60 Hz each frame
+  takes four ticks. Long stalls advance at most 1/15 s per frame.
+  When a motion starts or changes, the two mobile layers of the female
+  cage carry their standing displacement into the new pose. This preserves
+  sag and indentation through the switch. The solver clears the old
+  velocity and lets gravity and contact adjust the load to the new pose.
+  The solver updates the active cells of the 31,200-tetrahedron cage and about
+  7,800 tension-only fibres in conflict-free batches. Each pass uses
+  at most eight storage buffers. The solver couples shear and volume
+  constraints and increases resistance to severe compression. It damps
+  velocity relative to the moving wall. The shoulder attachment tapers
+  to zero before the mobile breast and arm. Its springs act before contact.
+  During deep flexion the back of the hip uses a larger linear skinning
+  contribution. The solver relaxes compressed and overstretched cells in
+  each pose before the moving tissue responds. At the front of the hip,
+  the correction tapers over 3.6 mm to reduce sudden shifts in a deep bend.
+- **Sliding and contact.** The inner layer slides along the muscle wall
+  within limits set by local thickness, attachment spacing and anatomy.
+  The skin follows the ribcage surface through a height field. Opposing
+  breasts, the gluteal cleft and each lower fold against the thigh use
+  pairs of skin patches. The solver tests their travel over the substep,
+  shares the correction by inverse mass and limits friction by the normal
+  reaction. Limb capsules handle deeper arm, thigh and calf contacts.
+  After smoothing, the lower breast stays supported by the ribs and
+  the two sides of the gluteal cleft stay on their sides of the pelvis.
+- **Upper-arm pressure.** Standing and moving contact use the same
+  skin patches. The upper arm bone sets the direction of compression.
+  The solver measures separation along that direction, with a 5 mm
+  contact envelope. Patch area and distance across the surface weight
+  the pressure. During motion both sides can slide, indent and rebound
+  without changing the arm pose. The armpit fold scales with stature
+  and arm girth. Its skin follows each joint, with a correction capped
+  at 35% of the upper-arm radius. Two passes correct overlap from
+  smoothing on the control mesh and a local estimate of the subdivided
+  surface. They leave the simulated masses and velocities alone.
 - **Pelvic motion.** During a bend, `sim/pelvic.ts` fits a shared position and
   pitch to the central skin controls so the vulva, vaginal lining and skin
   opening move together. Four elastic modes approximate the response to
@@ -425,6 +473,13 @@ pair of synthetic characters in Chromium.
 
 ## Limits
 
+- The reference views constrain surface shape. They provide no measured
+  tissue composition, stiffness, contact forces or motion trajectories.
+  The model has no clinical validation. The solver excludes degenerate
+  or inverted rest cells. Sparse patches can miss contact between samples.
+  Tight bends can still invert cells around the armpit or abdomen, and
+  the smoothed skin can overlap in a fold. The papilla follows the skin and
+  has no independent contact solver. Contact is within one body.
 - Supported ranges are ages 18 to 90, heights 145 to 205 cm, and BMI 15 to 55.
   Out-of-range heights, BMIs, and recognized ages under 18 or between 91 and
   120 clamp to the nearest edge and show as estimates. Unparsed ages, or

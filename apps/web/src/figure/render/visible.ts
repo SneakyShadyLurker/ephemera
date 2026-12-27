@@ -196,7 +196,7 @@ export interface AttachedSeen extends Seen {
 /**
  * Prepares a single-binding live transform closure so multi-corner fragment passes
  * bind `xform.buf` only once (keeping deferred nipples strictly at 8 storage buffers)
- * and rotate position, normal, and UV tangent identically.
+ * and apply the same deformation to positions, normals and UV tangents.
  */
 function prepareAttachedTransform(
   xform: AttachedLiveTransform | undefined,
@@ -212,7 +212,18 @@ function prepareAttachedTransform(
     const rot = (v: N) => normalize(c0.mul(v.x).add(c1.mul(v.y)).add(c2.mul(v.z)));
     return (pos, norm, tan = null) => ({
       pos: c0.mul(pos.x).add(c1.mul(pos.y)).add(c2.mul(pos.z)).add(c3),
-      norm: norm === null ? null : rot(norm),
+      // Normals transform by inverse transpose. The positive determinant
+      // cancels on normalization, so only the three cofactors are needed.
+      norm:
+        norm === null
+          ? null
+          : normalize(
+              tsl
+                .cross(c1, c2)
+                .mul(norm.x)
+                .add(tsl.cross(c2, c0).mul(norm.y))
+                .add(tsl.cross(c0, c1).mul(norm.z)),
+            ),
       tan: tan === null ? null : vec4(rot(tan.xyz), tan.w),
     });
   }

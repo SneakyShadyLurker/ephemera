@@ -1,3 +1,4 @@
+import { applyUserOverrides, figureSpecDataSchema } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Anatomy } from "../body/anatomy.ts";
@@ -10,10 +11,12 @@ import { createSpring, stepSpring3 } from "../render/figure.ts";
 import { Studio } from "../render/studio.ts";
 import { retractBareFeet } from "../render/surface.ts";
 import { shippedModel, specOf } from "../testing.ts";
+import { resolvePatches } from "./contact.ts";
 import {
   coloredCageOf,
   DynamicTissueCpu,
   invertRigidMat4,
+  motionSubsteps,
   unskinStandingPoints,
 } from "./dynamic.ts";
 import { Engine, type Shape } from "./engine.ts";
@@ -40,6 +43,56 @@ beforeAll(() => {
     engine.build(specOf({ gender: "male", age: "30", height: "176cm", weight: "76kg" })),
   );
 }, 30_000);
+
+function standingArmAxes(rig: Shape["rig"]) {
+  const { model } = engine;
+  const pose = new Poser(model).evaluate(rig.joints, rig.standingQuats, null, rig.floorY);
+  const axes = new Float32Array(12);
+  for (const [i, name] of ["left_arm", "left_elbow", "right_arm", "right_elbow"].entries()) {
+    const k = 3 * model.jointNames.indexOf(name);
+    axes.set(pose.worldJoints.subarray(k, k + 3), 3 * i);
+  }
+  return axes;
+}
+
+const tetJOf = (d: DynamicTissueCpu, e: number): number => {
+  const { tetNodes } = d.colored;
+  const { tetInvRest } = d.rig;
+  const o4 = 4 * e;
+  const a = 3 * tetNodes[o4]!;
+  const b = 3 * tetNodes[o4 + 1]!;
+  const c = 3 * tetNodes[o4 + 2]!;
+  const dd = 3 * tetNodes[o4 + 3]!;
+  const o9 = 9 * e;
+  const b0 = tetInvRest[o9]!;
+  const b1 = tetInvRest[o9 + 1]!;
+  const b2 = tetInvRest[o9 + 2]!;
+  const b3m = tetInvRest[o9 + 3]!;
+  const b4 = tetInvRest[o9 + 4]!;
+  const b5 = tetInvRest[o9 + 5]!;
+  const b6 = tetInvRest[o9 + 6]!;
+  const b7 = tetInvRest[o9 + 7]!;
+  const b8 = tetInvRest[o9 + 8]!;
+  const ux = d.x[b]! - d.x[a]!;
+  const uy = d.x[b + 1]! - d.x[a + 1]!;
+  const uz = d.x[b + 2]! - d.x[a + 2]!;
+  const vx = d.x[c]! - d.x[a]!;
+  const vy = d.x[c + 1]! - d.x[a + 1]!;
+  const vz = d.x[c + 2]! - d.x[a + 2]!;
+  const wx = d.x[dd]! - d.x[a]!;
+  const wy = d.x[dd + 1]! - d.x[a + 1]!;
+  const wz = d.x[dd + 2]! - d.x[a + 2]!;
+  const f0 = ux * b0 + vx * b3m + wx * b6;
+  const f1 = ux * b1 + vx * b4 + wx * b7;
+  const f2 = ux * b2 + vx * b5 + wx * b8;
+  const f3 = uy * b0 + vy * b3m + wy * b6;
+  const f4 = uy * b1 + vy * b4 + wy * b7;
+  const f5 = uy * b2 + vy * b5 + wy * b8;
+  const f6 = uz * b0 + vz * b3m + wz * b6;
+  const f7 = uz * b1 + vz * b4 + wz * b7;
+  const f8 = uz * b2 + vz * b5 + wz * b8;
+  return f0 * (f4 * f8 - f5 * f7) + f1 * (f5 * f6 - f3 * f8) + f2 * (f3 * f7 - f4 * f6);
+};
 
 describe("dynamic volumetric soft tissue and volume-preserving articulation", () => {
   it("colors all 31,200 cage tetrahedra and skin fibres as complete conflict-free permutations", () => {
@@ -285,6 +338,273 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(tissue.local.elements.every((v, i) => v === rest.elements[i])).toBe(true);
   });
 
+  it("pairs opposing skin and lower folds symmetrically without repelling adjacent or resting tissue", () => {
+    const { rig } = sharedCurvyShape;
+    const { patches, settledCage, overhang } = rig;
+    const { model } = engine;
+    const { baseNodes: n, fibreNodes } = coloredCageOf(model);
+    const skin = LAYERS * n;
+    const edges = new Set<number>();
+    for (let i = 0; i < fibreNodes.length; i += 2) {
+      edges.add((fibreNodes[i]! - skin) * n + fibreNodes[i + 1]! - skin);
+    }
+    let chest = 0,
+      arm = 0,
+      cleft = 0,
+      fold = 0,
+      bad = 0;
+    for (let i = 0; i < n; i++) {
+      for (let k = 4 * patches[4 * i]!; k < 4 * patches[4 * i + 1]!; k += 4) {
+        const j = patches[k]!;
+        const oriented = k >= 4 * patches[4 * i + 2]!;
+        if (oriented && (!patches[4 * i + 3] || patches[4 * i + 3] !== -patches[4 * j + 3]!)) bad++;
+        if (i === j || edges.has(Math.min(i, j) * n + Math.max(i, j))) bad++;
+        const a = 3 * (skin + i),
+          b = 3 * (skin + j);
+        const d = Math.hypot(
+          settledCage[a]! - settledCage[b]!,
+          settledCage[a + 1]! - settledCage[b + 1]!,
+          settledCage[a + 2]! - settledCage[b + 2]!,
+        );
+        if (!(patches[k + 1]! > 0 && patches[k + 1]! < d)) bad++;
+        let match = 0;
+        for (let l = 4 * patches[4 * j]!; l < 4 * patches[4 * j + 1]!; l += 4) {
+          if (patches[l] !== i) continue;
+          const weight = patches[k + 2]! + patches[l + 2]!;
+          const wi = rig.nodeInvMass[skin + i]!,
+            wj = rig.nodeInvMass[skin + j]!;
+          if (
+            oriented === l >= 4 * patches[4 * j + 2]! &&
+            patches[k + 1] === patches[l + 1] &&
+            patches[k + 3] === patches[l + 3] &&
+            Math.abs(patches[k + 2]! / weight - wi / (wi + wj)) < 1e-6 &&
+            (oriented ? weight > 0 && weight <= 1 + 1e-6 : Math.abs(weight - 1) < 1e-6)
+          )
+            match++;
+        }
+        if (match !== 1) bad++;
+        if (oriented) arm++;
+        else if (overhang[i] && overhang[j]) chest++;
+        else if (
+          model.template[3 * model.cage.nodes[i]!]! * model.template[3 * model.cage.nodes[j]!]! <
+          0
+        )
+          cleft++;
+        else fold++;
+      }
+    }
+    expect(bad).toBe(0);
+    expect(chest).toBeGreaterThan(0);
+    expect(arm).toBeGreaterThan(0);
+    expect(cleft).toBeGreaterThan(0);
+    expect(fold).toBeGreaterThan(0);
+    const current = settledCage.slice();
+    const axes = standingArmAxes(rig);
+    resolvePatches(patches, current, settledCage, new Float32Array(3 * n), 240 ** 2, axes);
+    expect(current).toEqual(settledCage);
+  });
+
+  it("carries standing arm pressure into motion without pinning the two contact surfaces", () => {
+    const { model } = engine;
+    const { rig, residual } = atOnce(
+      engine.build({
+        ...specOf({ breasts: "EU 75K, round breasts" }),
+        age: 90,
+        height: 155,
+        weight: 95,
+        breast: 1600,
+      }),
+    );
+    expect(residual).toBeLessThan(0.0015);
+    const { patches, settledCage, axillaryTether } = rig;
+    const n = model.cage.nodes.length;
+    const current = settledCage.slice();
+    resolvePatches(
+      patches,
+      current,
+      settledCage,
+      new Float32Array(3 * n),
+      240 ** 2,
+      standingArmAxes(rig),
+    );
+    const live = new DynamicTissueCpu(model, rig);
+    live.step(null, 1 / 240);
+    let chest = 0,
+      arm = 0,
+      step = 0,
+      fixed = 0,
+      supported = 0;
+    for (let i = 0; i < n; i++) {
+      const limb = patches[4 * i + 3]!;
+      if (axillaryTether[i]) {
+        supported++;
+        if (limb < 0 || rig.overhang[i]) fixed++;
+      }
+      if (!limb) continue;
+      const a = 3 * (LAYERS * n + i);
+      const shift = (x: Float32Array) =>
+        Math.hypot(
+          x[a]! - settledCage[a]!,
+          x[a + 1]! - settledCage[a + 1]!,
+          x[a + 2]! - settledCage[a + 2]!,
+        );
+      const reaction = shift(current);
+      if (limb > 0) chest = Math.max(chest, reaction);
+      else arm = Math.max(arm, reaction);
+      if (reaction > 1e-6) step = Math.max(step, shift(live.x));
+    }
+    // A real, compliant contact still opposes gravity on both sides.
+    // Enabling motion must not undo the static indentation in one tick.
+    expect(arm).toBeGreaterThan(1e-6);
+    expect(chest).toBeGreaterThan(1e-6);
+    expect(Math.max(arm, chest)).toBeLessThan(0.0001);
+    expect(step).toBeLessThan(0.0003);
+    expect(supported).toBeGreaterThan(0);
+    expect(fixed).toBe(0);
+  });
+
+  it("carries standing load into a new clip without injecting velocity or rotating gravity", () => {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const live = new DynamicTissueCpu(model, rig);
+    const n = live.colored.baseNodes;
+    const { nodes } = model.cage;
+    const T = model.template;
+    // A turn around the vertical axis should carry the full loaded shape
+    // through the same rotation, including the inward component of pressure.
+    const turned = { ...sampleMotion("still", 0), rootYaw: Math.PI };
+    live.step(sampleMotion("walk", 0.1), 1 / 60);
+    for (const pose of [turned, null]) {
+      live.rebase(pose);
+      expect(live.v.every((v) => v === 0)).toBe(true);
+      expect(live.x.every((v, k) => v === live.xPrev[k])).toBe(true);
+      for (const layer of [1, 2]) {
+        const mass = [0, 0];
+        const squared = [0, 0];
+        for (let i = 0; i < n; i++) {
+          const k = 3 * nodes[i]!;
+          const glute =
+            Math.abs(T[k]!) < 0.18 && T[k + 1]! > 0.72 && T[k + 1]! < 0.975 && T[k + 2]! < -0.035;
+          const j = layer * n + i;
+          if (!(rig.overhang[i] || glute) || !rig.nodeInvMass[j]) continue;
+          const region = glute ? 1 : 0;
+          const m = 1 / rig.nodeInvMass[j]!;
+          mass[region]! += m;
+          for (let axis = 0; axis < 3; axis++) {
+            const a = 3 * j + axis;
+            const sign = pose && axis !== 1 ? -1 : 1;
+            const expected = sign * (rig.settledCage[a]! - rig.standingCageX[a]!);
+            const error = live.x[a]! - live.borderTarget[a]! - expected;
+            squared[region]! += m * error * error;
+          }
+        }
+        for (const region of [0, 1]) {
+          expect(mass[region]).toBeGreaterThan(0);
+          expect(Math.sqrt(squared[region]! / mass[region]!)).toBeLessThan(0.0001);
+        }
+      }
+    }
+  });
+
+  it("transmits a one-sided arm press into the breast, then rebounds and damps on release", () => {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const live = new DynamicTissueCpu(model, rig);
+    const n = live.colored.baseNodes;
+    // Same skeleton, gravity, capsules, tissue and motion. Remove only
+    // the paired upper-arm reaction from the comparison run.
+    const patches = rig.patches.slice();
+    for (let i = 0; i < n; i++) patches[4 * i + 1] = patches[4 * i + 2]!;
+    const control = new DynamicTissueCpu(model, { ...rig, patches });
+    const trace: number[] = [];
+    let indentation = 0,
+      arm = 0;
+    for (let f = 0; f <= 94; f++) {
+      const t = f / 60;
+      const press = smooth(0.08, 0.38, t) * smooth(0.81, 0.55, t);
+      const frame: PoseFrame = {
+        ...sampleMotion("still", 0),
+        rotations: new Map([["left_arm", [-0.52 * press, -0.08 * press, -0.105 * press] as const]]),
+      };
+      live.step(frame, 1 / 60);
+      control.step(frame, 1 / 60);
+      let moment = 0,
+        mass = 0;
+      for (let i = 0; i < n; i++) {
+        const j = 2 * n + i;
+        if (model.template[3 * model.cage.nodes[i]!]! <= 0 || !rig.nodeInvMass[j]) continue;
+        const inward = control.x[3 * j]! - live.x[3 * j]!;
+        if (rig.patches[4 * i + 3]! < 0 && f === 30) arm = Math.max(arm, -inward);
+        if (!rig.overhang[i]) continue;
+        const m = 1 / rig.nodeInvMass[j]!;
+        moment += inward * m;
+        mass += m;
+        if (f === 30) indentation = Math.max(indentation, inward);
+      }
+      trace.push(moment / mass);
+    }
+    expect(trace[0]).toBeCloseTo(0, 6);
+    expect(trace[30]).toBeGreaterThan(0.001);
+    // The local contact is deeper than the bulk motion, with the
+    // opposed skin yielding in the other direction.
+    expect(indentation).toBeGreaterThan(1.2 * trace[30]!);
+    expect(arm).toBeGreaterThan(0.0002);
+    const rebound = Math.min(...trace.slice(49, 55));
+    expect(rebound).toBeLessThan(-0.00015);
+    expect(Math.max(...trace.slice(55, 66))).toBeGreaterThan(0.00005);
+    expect(Math.max(...trace.slice(-6).map(Math.abs))).toBeLessThan(-0.2 * rebound);
+  }, 60_000);
+
+  it("carries a local gluteal impulse into the deeper layer and dissipates the rebound", () => {
+    const { rig } = sharedCurvyShape;
+    const { model } = engine;
+    const live = new DynamicTissueCpu(model, rig);
+    const control = new DynamicTissueCpu(model, rig);
+    const n = live.colored.baseNodes;
+    const patch: { i: number; weight: number }[] = [];
+    let area = 0;
+    for (let i = 0; i < n; i++) {
+      const k = 3 * model.cage.nodes[i]!;
+      const u = (model.template[k]! - 0.091) / 0.064;
+      const v = (model.template[k + 1]! - 0.835) / 0.067;
+      const radius2 = u * u + v * v;
+      if (radius2 >= 1 || model.template[k + 2]! >= -0.07 || !rig.nodeInvMass[2 * n + i]) continue;
+      const weight = (1 - radius2) ** 2;
+      patch.push({ i, weight });
+      area += weight;
+    }
+    expect(patch.length).toBeGreaterThan(10);
+    // Distribute 0.026 N·s across the outer layer. The deeper layer
+    // receives no impulse. Its response must come through the elements.
+    for (const { i, weight } of patch) {
+      const j = 2 * n + i;
+      live.v[3 * j + 2]! += 0.026 * (weight / area) * rig.nodeInvMass[j]!;
+    }
+    const offset = (layer: number) => {
+      let sum = 0;
+      for (const { i, weight } of patch) {
+        const k = 3 * (layer * n + i) + 2;
+        sum += weight * (live.x[k]! - control.x[k]!);
+      }
+      return sum / area;
+    };
+    const surface = [],
+      inner = [];
+    for (let f = 0; f < 25; f++) {
+      live.step(null, 1 / 60);
+      control.step(null, 1 / 60);
+      surface.push(offset(2));
+      inner.push(offset(1));
+    }
+    expect(surface[0]).toBeGreaterThan(0.0004);
+    expect(inner[0]).toBeGreaterThan(0.0001);
+    expect(inner[0]).toBeLessThan(surface[0]!);
+    for (const displacement of [surface, inner]) {
+      expect(Math.min(...displacement.slice(1, 8))).toBeLessThan(-0.00002);
+      expect(Math.max(...displacement.slice(-5).map(Math.abs))).toBeLessThan(0.00001);
+    }
+  }, 30_000);
+
   it("opposes forced medial penetration on both gluteal and breast surfaces", () => {
     const { rig } = sharedCurvyShape;
     const medial = rig.medial.slice();
@@ -492,6 +812,89 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(maxSlideMm).toBeGreaterThan(0.4);
   }, 60_000);
 
+  it("limits the integration interval on long display frames", () => {
+    expect([240, 120, 90, 60, 45, 30].map((hz) => motionSubsteps(1 / hz))).toEqual([
+      1, 2, 3, 4, 5, 8,
+    ]);
+    for (let hz = 30; hz <= 240; hz++)
+      expect(1 / (hz * motionSubsteps(1 / hz))).toBeLessThanOrEqual(0.0045);
+  });
+
+  it.each([
+    [31, 149, 121, 1587, "conical", "round"],
+    [90, 145, 32, 1600, "relaxed", "square"],
+    [18, 145, 32, 80, "teardrop", "flat"],
+    [18, 205, 225, 80, "round", "bubble"],
+    [30, 145, 115, 1500, "athletic", "saggy"],
+    [30, 145, 115, 1500, "closeSet", "bubble"],
+    [90, 145, 32, 1600, "sideSet", "athletic"],
+    [90, 155, 95, 1600, "athletic", "saggy"],
+    [90, 155, 95, 1600, "round", "bubble"],
+    [90, 155, 95, 1600, "conical", "round"],
+    [90, 155, 95, 1600, "sideSet", "athletic"],
+  ] as const)(
+    "keeps breast and gluteal cells oriented through seeks and walking at age %i, %i cm, %i kg, %i ml (%s, %s)",
+    (age, height, weight, breast, breastShape, buttShape) => {
+      const { model } = engine;
+      const {
+        seed,
+        facts: _facts,
+        ...initial
+      } = specOf({
+        height: "168cm",
+        weight: "74kg",
+        breasts: "EU 75E, teardrop",
+        ass: "pear-shaped butt",
+      });
+      const base = figureSpecDataSchema.parse(initial);
+      const { tetNodes, tetCount, baseNodes } = coloredCageOf(model);
+      const { spec } = applyUserOverrides(base, [], { intimate: { breastShape, buttShape } });
+      spec.intimate.breasts.asymmetry = 0.018;
+      const shape = atOnce(engine.build({ ...spec, seed, age, height, weight, breast }));
+      const dyn = new DynamicTissueCpu(model, shape.rig);
+      const region = model.cage.nodes.map((v) => {
+        const i = 3 * v;
+        const x = Math.abs(model.template[i]!),
+          y = model.template[i + 1]!,
+          z = model.template[i + 2]!;
+        if (shape.traits[4 * v + 2]! > 0) return 1;
+        return y > 0.72 && y < 0.975 && x < 0.18 && z < -0.035 ? 2 : 0;
+      });
+      const cells: number[] = [];
+      let covered = 0;
+      for (let e = 0; e < tetCount; e++) {
+        if (dyn.rig.tetMat[e * 4]! <= 0) continue;
+        let mask = 0;
+        for (let k = 0; k < 4; k++) mask |= region[tetNodes[4 * e + k]! % baseNodes]!;
+        if (mask) cells.push(e);
+        covered |= mask;
+      }
+      expect(covered).toBe(3);
+      const check = () => {
+        let min = Infinity;
+        for (const e of cells) min = Math.min(min, tetJOf(dyn, e));
+        expect(min).toBeGreaterThan(0);
+      };
+      for (const [motion, start, count, hz] of [
+        ["bend", 1.33, 6, 60],
+        ["bend", 2.3, 6, 60],
+        ["bend", 2.3, 6, 45],
+        ["bend", 2.3, 6, 30],
+        ["walk", 0, 72, 60],
+      ] as const) {
+        const pose = (step: number) =>
+          sampleMotion(motion, start + step / hz, 0, shape.rig.legLength);
+        dyn.rebase(pose(0));
+        check();
+        for (let step = 1; step <= count; step++) {
+          dyn.step(pose(step), 1 / hz);
+          check();
+        }
+      }
+    },
+    30_000,
+  );
+
   it("keeps peak-Bend rebase and 60 Hz playback valid without locked-node drift, fascial limit violations, or newly flipped neighbors", () => {
     const curvyShape = sharedCurvyShape;
     const plumpShape = atOnce(
@@ -505,45 +908,6 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         }),
       ),
     );
-
-    const tetJOf = (d: DynamicTissueCpu, e: number): number => {
-      const { tetNodes } = d.colored;
-      const { tetInvRest } = d.rig;
-      const o4 = 4 * e;
-      const a = 3 * tetNodes[o4]!;
-      const b = 3 * tetNodes[o4 + 1]!;
-      const c = 3 * tetNodes[o4 + 2]!;
-      const dd = 3 * tetNodes[o4 + 3]!;
-      const o9 = 9 * e;
-      const b0 = tetInvRest[o9]!;
-      const b1 = tetInvRest[o9 + 1]!;
-      const b2 = tetInvRest[o9 + 2]!;
-      const b3m = tetInvRest[o9 + 3]!;
-      const b4 = tetInvRest[o9 + 4]!;
-      const b5 = tetInvRest[o9 + 5]!;
-      const b6 = tetInvRest[o9 + 6]!;
-      const b7 = tetInvRest[o9 + 7]!;
-      const b8 = tetInvRest[o9 + 8]!;
-      const ux = d.x[b]! - d.x[a]!;
-      const uy = d.x[b + 1]! - d.x[a + 1]!;
-      const uz = d.x[b + 2]! - d.x[a + 2]!;
-      const vx = d.x[c]! - d.x[a]!;
-      const vy = d.x[c + 1]! - d.x[a + 1]!;
-      const vz = d.x[c + 2]! - d.x[a + 2]!;
-      const wx = d.x[dd]! - d.x[a]!;
-      const wy = d.x[dd + 1]! - d.x[a + 1]!;
-      const wz = d.x[dd + 2]! - d.x[a + 2]!;
-      const f0 = ux * b0 + vx * b3m + wx * b6;
-      const f1 = ux * b1 + vx * b4 + wx * b7;
-      const f2 = ux * b2 + vx * b5 + wx * b8;
-      const f3 = uy * b0 + vy * b3m + wy * b6;
-      const f4 = uy * b1 + vy * b4 + wy * b7;
-      const f5 = uy * b2 + vy * b5 + wy * b8;
-      const f6 = uz * b0 + vz * b3m + wz * b6;
-      const f7 = uz * b1 + vz * b4 + wz * b7;
-      const f8 = uz * b2 + vz * b5 + wz * b8;
-      return f0 * (f4 * f8 - f5 * f7) + f1 * (f5 * f6 - f3 * f8) + f2 * (f3 * f7 - f4 * f6);
-    };
 
     const countAllPinnedInv = (d: DynamicTissueCpu): number => {
       const { tetCount, tetNodes, baseNodes } = d.colored;
@@ -1158,8 +1522,38 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       configurable: true,
     });
     try {
-      // 2 ms elapsed (< MIN_STEP = 1/240 s): only "rejoin" steps, BEFORE liveHeadPoint and expose.
-      (fakeStudio as { tick(t: number): void }).tick(102);
+      // 2 ms elapsed (< 1/240 s): only "rejoin" steps, BEFORE liveHeadPoint and expose.
+      const studio = fakeStudio as { tick(t: number): void };
+      studio.tick(102);
+      expect(stepCalls).toEqual(["rejoin@2.40"]);
+      expect(shadow.needsUpdate).toBe(true);
+      expect(readOrder.filter((step) => step === "expose")).toHaveLength(1);
+      expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("head:rejoin"));
+      expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("expose"));
+
+      // Every display cadence gets the same 240 solver ticks per second,
+      // including refresh rates with non-integral or sub-tick intervals.
+      const durations: number[] = [];
+      const clockFigure = {
+        ...makeMockFig("clock", false),
+        stepMotion: (_r: unknown, _m: unknown, _t: number, dt: number) => durations.push(dt),
+      };
+      Object.assign(fakeStudio, {
+        shown: ["clock"],
+        figures: new Map([["clock", clockFigure]]),
+        pose: "front",
+      });
+      for (const hz of [15, 30, 45, 59.94, 60, 90, 120, 144, 165, 240, 360]) {
+        Object.assign(fakeStudio, { last: 0, motionTime: 0, motionAccum: 0 });
+        durations.length = 0;
+        const frames = Math.ceil(hz);
+        for (let frame = 1; frame <= frames; frame++)
+          studio.tick(Math.min(1000, (1000 * frame) / hz));
+        expect(durations.reduce((n, dt) => n + motionSubsteps(dt), 0)).toBe(240);
+        expect(durations.every((dt) => dt === motionSubsteps(dt) / 240 && dt <= 1 / 45)).toBe(true);
+        expect(fakeStudio.motionTime).toBeCloseTo(1, 9);
+        expect(fakeStudio.motionAccum).toBeCloseTo(0, 9);
+      }
     } finally {
       Object.defineProperty(globalThis, "document", { value: prevDoc, configurable: true });
       Object.defineProperty(globalThis, "devicePixelRatio", { value: prevDpr, configurable: true });
@@ -1168,12 +1562,6 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         configurable: true,
       });
     }
-    expect(stepCalls).toEqual(["rejoin@2.40"]);
-    expect(shadow.needsUpdate).toBe(true);
-    expect(readOrder.filter((step) => step === "expose")).toHaveLength(1);
-    expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("head:rejoin"));
-    expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("expose"));
-
     // Verify Studio.look("face") uses the exact same `free` inset as `setViewOffset` so wrapped touch bars never clip the crown.
     const cam = new THREE.PerspectiveCamera(32, 375 / 384, 0.05, 50);
     let capturedView: { turn: number; rise: number; distance: number; y: number } | null = null;

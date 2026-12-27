@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { retractBareFeet } from "../body/feet.ts";
 import type { BodyModel } from "../body/model.ts";
+import { CLEFT } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { blank } from "./blank.ts";
 import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
@@ -356,6 +357,32 @@ export class Weave {
   }
 }
 
+/** Keep the crease on the posterior surface, clear of the pelvic floor. */
+export function cleftSupport(r: N, female: N): N {
+  const support = smoothstep(CLEFT.shallow, CLEFT.deep, r.z.negate()).mul(
+    smoothstep(CLEFT.low, CLEFT.high, r.y),
+  );
+  return mix(1, support, female);
+}
+
+/** Same fitted coordinates for surface displacement and its material. */
+export function areolaPlane(relief: Relief, left: N, dx: N, dy: N): N {
+  const m = left.select(relief.areolaLeft, relief.areolaRight).toVar();
+  return tsl.vec2(m.x.mul(dx).add(m.y.mul(dy)), m.z.mul(dx).add(m.w.mul(dy))).toVar();
+}
+
+/** The same lower attachment on the displaced skin and in the fold mask.
+ * The material height follows the footprint of each fitted side. */
+export function lowerBreastFold(relief: Relief, r: N, nipY: N, height: N): N {
+  const edge = nipY.add(relief.breastSculpt.w.mul(0.012));
+  const below = smoothstep(edge.sub(0.026), edge.sub(0.068), r.y);
+  const roll = mix(0.024, 0.016, relief.breastSculpt.y);
+  return smoothstep(0.0025, 0.0085, height)
+    .mul(smoothstep(roll, 0.0075, height))
+    .mul(below)
+    .mul(smoothstep(0.015, 0.038, abs(r.x)));
+}
+
 export interface Relief {
   /** Shared smile, brow lift and jaw opening for skin and its attachments. */
   expression: Uniform<THREE.Vector3>;
@@ -371,7 +398,10 @@ export interface Relief {
   clothed: Uniform<number>;
   /** Canonical template bilateral nipple apexes: (leftX > 0, leftY, -rightX > 0, rightY). */
   nipples: Uniform<THREE.Vector4>;
-  /** Canonical template areola radius in metres (before physiological contraction). */
+  /** Map chart displacements to the fitted areola plane on each side. */
+  areolaLeft: Uniform<THREE.Vector4>;
+  areolaRight: Uniform<THREE.Vector4>;
+  /** Physical radius in metres (before physiological contraction). */
   areolaRadius: Uniform<number>;
   /** 0 flat chest, 1 full female breast. */
   bust: Uniform<number>;
@@ -381,7 +411,7 @@ export interface Relief {
   breastSculpt: Uniform<THREE.Vector4>;
   /** Buttock sculpting parameters A: (upperFullness, lowerFullness, projection, cleftDepth). */
   buttA: Uniform<THREE.Vector4>;
-  /** Buttock sculpting parameters B: (width, hipDip, lift, dimples). */
+  /** Buttock sculpting parameters B: (width, hipDip, fold height, dimples). */
   buttB: Uniform<THREE.Vector4>;
   /** Prominence of Montgomery's tubercles (0.15 to 1.0). */
   montgomery: Uniform<number>;
@@ -660,7 +690,8 @@ export class Surface {
           const nipDx = abs(r.x).sub(nipX);
           const nipDy = r.y.sub(nipY);
           const nipFront = smoothstep(0.08, 0.12, r.z).mul(trunk);
-          const nipR2 = sq(nipDx).add(sq(nipDy));
+          const uv = areolaPlane(relief, isLeft, nipDx, nipDy);
+          const nipR2 = sq(uv.x).add(sq(uv.y));
           const effAreolaR = max(areolaRadius.mul(areolaContract), float(0.008));
           const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
           const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
@@ -707,22 +738,8 @@ export class Surface {
             const closeBoost = spacing.negate().max(0).mul(0.0014).add(augmented.mul(0.0011));
             h.subAssign(sternalTrough.mul(float(0.0024).add(closeBoost)).mul(bust).mul(bare));
 
-            // Tight inframammary fold (IMF) contact crease directly inside the lower-pole attachment
-            // (no lower-ribcage ghost groove or artificial lip below the overhang).
             If(t.z.greaterThan(0.0025), () => {
-              const medFade = smoothstep(0.015, 0.038, abs(r.x));
-              const drop = breastSculpt.w.mul(0.012);
-              const belowApex = smoothstep(
-                nipY.sub(0.026).add(drop),
-                nipY.sub(0.068).add(drop),
-                r.y,
-              );
-              const roll = mix(0.024, 0.016, breastSculpt.y);
-              const imfCrease = smoothstep(0.0025, 0.0085, t.z)
-                .mul(smoothstep(roll, 0.0075, t.z))
-                .mul(belowApex)
-                .mul(medFade)
-                .mul(frontChest);
+              const imfCrease = lowerBreastFold(relief, r, nipY, t.z).mul(frontChest);
               h.subAssign(imfCrease.mul(0.0012).mul(bust).mul(breastFold).mul(bare));
             });
           },
@@ -734,8 +751,8 @@ export class Surface {
             const backPelvis = smoothstep(-0.012, -0.052, r.z).mul(trunk);
             const buttLower = buttA.y;
             const buttProj = buttA.z;
-            const cleftScale = buttA.w;
-            const buttLift = buttB.z;
+            const cleftScale = buttA.w.mul(cleftSupport(r, female));
+            const foldBase = buttB.z;
             const dimpleAmt = buttB.w;
 
             // Tight two-scale V-shaped intergluteal crease running continuously down between the thighs
@@ -755,7 +772,7 @@ export class Surface {
 
             // Individual left & right medial-cheek hemispheres swelling closely toward the tight V-cleft.
             const cheekGate = smoothstep(0.004, 0.018, abs(r.x));
-            const cheekCenterY = float(0.832).add(buttLift.mul(0.026));
+            const cheekCenterY = foldBase.add(0.082);
             const pole = smoothstep(cheekCenterY.sub(0.04), cheekCenterY.add(0.04), r.y);
             const span = mix(buttLower, buttA.x, pole).mul(0.018).add(0.048);
             const gluteCheek = exp(
@@ -774,10 +791,7 @@ export class Surface {
             );
 
             // Natural curved crescent infragluteal fold (smooth under-cheek crease, no pinched lip).
-            const foldY = float(0.75)
-              .add(buttLift.mul(0.024))
-              .add(sq(abs(r.x).sub(0.052).div(0.072)).mul(0.012))
-              .toVar();
+            const foldY = foldBase.add(sq(abs(r.x).sub(0.052).div(0.072)).mul(0.012)).toVar();
             const foldMask = smoothstep(0.012, 0.034, abs(r.x))
               .mul(smoothstep(0.136, 0.095, abs(r.x)))
               .mul(smoothstep(-0.026, -0.068, r.z))

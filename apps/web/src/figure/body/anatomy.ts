@@ -14,6 +14,7 @@ import {
   smooth,
   volume,
 } from "./model.ts";
+import { CHEST, CLEFT, foldLevel, HIP, section } from "./sections.ts";
 import type { Work } from "./work.ts";
 
 type Point = readonly [number, number];
@@ -432,313 +433,158 @@ const DEFAULT_BREAST: BreastMorph = {
   heightOffset: 0,
 };
 
-/** Distance from the apex raised to a power, rounded off so the apex itself stays smooth. */
-function dome(u: number, y: number, power: number, eps = 0.14): number {
-  const f = (r2: number) => (r2 + eps) ** (power / 2);
-  return Math.min(1, (f(u * u + y * y) - f(0)) / (f(1) - f(0)));
+/**
+ * Continuous ribcage frame. Weighting by surface area avoids both sampling
+ * bias near the centre and a jump when a landmark moves across a mesh edge.
+ */
+function chestFrame(
+  list: number[],
+  P: Float32Array,
+  T: Float32Array,
+  N: Float32Array,
+  area: Float32Array,
+  side: number,
+  cx: number,
+  cy: number,
+) {
+  let total = 0;
+  let ox = 0,
+    oy = 0,
+    oz = 0;
+  let fx = 0,
+    fy = 0,
+    fz = 0;
+  for (const v of list) {
+    const i = 3 * v;
+    const d2 = (T[i]! * side - cx) ** 2 + (T[i + 1]! - cy) ** 2;
+    const w = area[v]! * Math.exp(-d2 / 0.00036);
+    total += w;
+    ox += w * P[i]!;
+    oy += w * P[i + 1]!;
+    oz += w * P[i + 2]!;
+    const far = area[v]! * Math.exp(-d2 / 0.0018);
+    fx += far * N[i]!;
+    fy += far * N[i + 1]!;
+    fz += far * N[i + 2]!;
+  }
+  const size = long(fx, fy, fz) || 1;
+  return {
+    ox: ox / total,
+    oy: oy / total,
+    oz: oz / total,
+    nx: fx / size,
+    ny: fy / size,
+    nz: fz / size,
+  };
 }
 
-/**
- * Weightless breast tissue laid individually on each side of the chest across all 14
- * distinct anatomical silhouettes (round, perky, silicone augmented, full, teardrop,
- * bell, athletic, east-west, side-set, close-set, slender, conical, saggy/relaxed,
- * and asymmetric). Enforces a strict sternal fascia tether (`0 mm` lift across the
- * sternum midline) so left and right breasts ALWAYS remain cleanly separated while
- * preserving exact bilateral volume and realistic anthropometric projection.
- */
+/** Fit one unloaded surface per side. All distances are in metres, volume in ml per side. */
 export function breasts(
   anatomy: Anatomy,
   P: Float32Array,
   ml: number,
   morph: BreastMorph = DEFAULT_BREAST,
 ): Mound {
-  const { model } = anatomy;
-  const { skinCount: n, template: T } = model;
+  const { skinCount: n, template: T } = anatomy.model;
   const height = new Float32Array(n);
   const direction = new Float32Array(3 * n);
+  if (ml <= 0) return { height, direction };
   const { normals: N, areas: area } = anatomy.areaAndNormals(P);
-
-  const isAugmented = morph.shape === "augmented";
-  const isPerky = morph.shape === "perky";
-  const isBell = morph.shape === "bell";
-  const isRelaxed = morph.shape === "relaxed";
-  const isConical = morph.shape === "conical";
-  const isFull = morph.shape === "full";
-  const isRound = morph.shape === "round";
-  const isTeardrop = morph.shape === "teardrop";
-
-  // Anthropometrically faithful breast base width (broad realistic bases prevent narrow bolted-on spheres or long cones).
-  const widthScale =
-    (1 / Math.sqrt(clamp(morph.projection, 0.74, 1.24))) *
-    (isAugmented
-      ? 1.06
-      : isConical
-        ? 1.06
-        : isPerky
-          ? 1.04
-          : morph.shape === "slender"
-            ? 0.94
-            : isFull
-              ? 1.06
-              : morph.shape === "athletic"
-                ? 1.12
-                : 1.02);
-  const vertScale =
-    morph.shape === "slender"
-      ? 1.1
-      : isRelaxed
-        ? 1.15
-        : isBell
-          ? 1.08
-          : morph.shape === "athletic"
-            ? 0.92
-            : isAugmented
-              ? 1.06
-              : isPerky
-                ? 1.05
-                : isConical
-                  ? 1.03
-                  : isRound
-                    ? 1.02
-                    : 1.03;
-
-  const conT = clamp((morph.conicality - 0.65) / 0.8, 0, 1);
-  // Strictly C1-smooth raised-cosine radial profile `cos(pi/2 * rSmooth)^(2 * localExp)`:
-  // guarantees `dh/dr = 0` at `r = 1` for EVERY `localExp > 0.5`, calibrated for true mid-body fill factor
-  // (0.68..1.24 on cosEnv matches natural 3D breast projection without volume-conservation elongation).
-  const domePower = isAugmented
-    ? 2.02
-    : isRound || isFull || isPerky
-      ? 2.02
-      : isConical
-        ? 1.84
-        : mix(2.02, 1.88, conT);
-  const upperExp = isAugmented
-    ? 0.68
-    : isRound
-      ? 0.88
-      : isFull
-        ? 0.96
-        : isPerky
-          ? 0.96
-          : isConical
-            ? 0.84
-            : isTeardrop
-              ? 0.98
-              : isBell
-                ? 1.12
-                : isRelaxed
-                  ? 1.24
-                  : mix(0.88, 1.06, clamp(morph.ptosis, 0, 1));
-  const lowerExp = isAugmented
-    ? 0.56
-    : isRound || isFull || isPerky
-      ? 0.56
-      : isConical
-        ? 0.68
-        : isTeardrop || isBell || isRelaxed
-          ? 0.56
-          : 0.58;
-  const domeEps = isAugmented ? 0.16 : isConical ? 0.14 : mix(0.16, 0.14, conT);
-  const flareGain = isAugmented
-    ? 0.22
-    : isRound || isFull
-      ? 0.21
-      : isConical
-        ? 0.06
-        : mix(0.19, 0.12, conT);
-
-  // Strict sternal midline tether half-width: sternum bone NEVER lifts into a uniboob bridge.
-  const sternalHalf = clamp(
-    0.015 + morph.spacing * 0.022 - (isAugmented ? 0.003 : isFull ? 0.002 : 0),
-    0.0075,
-    0.034,
-  );
-  const sternalRamp = isAugmented || morph.shape === "closeSet" ? 0.014 : 0.02;
-
-  // Bound the shared asymmetry delta to available headroom so left + right preserves 2 * ml exactly.
-  const maxDelta = Math.min(Math.max(0, 1800 - ml), Math.max(0, ml - 50));
-  const deltaMl = clamp(ml * morph.asymmetry, -maxDelta, maxDelta);
-
+  const { shape, projection, splay, spacing, ptosis, upperFullness, lowerFullness, conicality } =
+    morph;
+  const profile = CHEST[shape];
+  const implant = shape === "augmented";
+  const widthScale = profile.width / Math.sqrt(projection);
+  const taper = clamp((conicality - 0.65) / 0.8, 0, 1);
+  const flareGain = mix(0.24, 0.085, taper);
+  const sternalHalf = clamp(0.0125 + spacing * 0.026 - (implant ? 0.002 : 0), 0.0075, 0.033);
+  const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.02;
   const bQuads = anatomy.breastQuads;
   const baseVol = volume(P, bQuads);
   const scratchP = P.slice();
 
   for (const side of [1, -1] as const) {
-    const sideMl = ml + side * deltaMl;
+    // Split around the requested mean. Clipping each side independently would erase
+    // the asymmetry at the upper and lower ends of the volume range.
+    const sideMl = ml * (1 + side * morph.asymmetry);
     const targetSideVol = sideMl / 1e6;
-    const baseRadius = clamp(0.0074 * Math.cbrt(sideMl) + 0.011, 0.044, 0.106);
+    const baseRadius = clamp(0.0074 * Math.cbrt(sideMl) + 0.011, 0.04, 0.111);
+    // With increasing load the apex descends in the gravity solve. Keep the
+    // unloaded pole inside the thoracic attachment, clear of the lower tether.
+    const load = smooth(340, 1500, sideMl);
+    const suspension = load * ptosis;
     const radX = baseRadius * widthScale;
-    const radY = baseRadius * widthScale * vertScale;
-    const cx = clamp(0.102 + morph.spacing * 0.028, 0.082, 0.128);
-    const cy = clamp(
-      1.23 + morph.heightOffset * 0.024 - morph.ptosis * 0.022 - side * morph.asymmetry * 0.018,
-      1.192,
-      1.244,
-    );
-
+    const radY = baseRadius * profile.length * Math.sqrt(widthScale);
+    const cx = 0.101 + spacing * 0.035;
+    const cy =
+      1.231 +
+      morph.heightOffset * 0.033 -
+      ptosis * (0.018 - 0.009 * suspension) -
+      side * morph.asymmetry * 0.025;
     const list: number[] = [];
-    let centre = 0;
-    let distance = Infinity;
     for (let v = 0; v < n; v++) {
-      const txSide = T[3 * v]! * side;
-      if (txSide <= sternalHalf * 0.5 || anatomy.breast[v] === 0) continue;
-      list.push(v);
-      const d = (txSide - cx) ** 2 + (T[3 * v + 1]! - cy) ** 2;
-      if (d < distance) {
-        distance = d;
-        centre = v;
-      }
+      if (T[3 * v]! * side > sternalHalf && anatomy.breast[v]! > 0) list.push(v);
     }
-    const ox = P[3 * centre]!;
-    const oy = P[3 * centre + 1]!;
-    const oz = P[3 * centre + 2]!;
-    // Outward: ribcage normal already leans ~18 deg laterally, so counterbalance slightly forward for natural
-    // forward-facing shapes while preserving authentic lateral divergence for east-west / side-set.
-    let fx = 0;
-    let fy = 0;
-    let fz = 0;
-    for (let li = 0; li < list.length; li++) {
-      const v3 = 3 * list[li]!;
-      const dx = P[v3]! - ox;
-      const dy = P[v3 + 1]! - oy;
-      if (dx * dx + dy * dy >= 0.0036) continue;
-      fx += N[v3]!;
-      fy += N[v3 + 1]!;
-      fz += N[v3 + 2]!;
-    }
-    const size = long(fx, fy, fz) || 1;
-    const splayTilt = morph.splay * 0.26 - 0.13;
-    // Perky tilts gently upward (Mallucci-Branford ideal); augmented aims cleanly forward; saggy pitches downward.
-    const pitchTilt =
-      (isPerky ? 0.1 : isAugmented ? 0.03 : 0.04 * (morph.upperFullness - 1)) -
-      (isRelaxed ? 0.22 : 0.14) * morph.ptosis;
-    const rawX = fx / size + side * splayTilt;
-    const rawY = (0.25 * fy) / size + pitchTilt;
-    const rawZ = fz / size;
-    const l = long(rawX, rawY, rawZ) || 1;
-    const outX = rawX / l;
-    const outY = rawY / l;
-    const outZ = rawZ / l;
-    const flat = Math.sqrt(outZ * outZ + outX * outX) * side;
-    const latX = outZ / flat;
-    const latZ = -outX / flat;
-    const up0 = outY * latZ;
-    const up1 = outZ * latX - outX * latZ;
-    const up2 = -outY * latX;
-    const upSign = Math.sign(up1 || 1);
-    const upX = up0 * upSign;
-    const upY = up1 * upSign;
-    const upZ = up2 * upSign;
+    const { ox, oy, oz, nx, ny, nz } = chestFrame(list, P, T, N, area, side, cx, cy);
+    // Keep the ribcage tangent independent of the direction of projection.
+    // In particular a lateral footprint need not face outwards.
+    const latX = (side * nz) / Math.hypot(nz, nx);
+    const latZ = (-side * nx) / Math.hypot(nz, nx);
+    const upX = side * ny * latZ;
+    const upY = Math.hypot(nz, nx);
+    const upZ = -side * ny * latX;
+    const yaw = 0.62 * Math.atan2(nx, nz) + side * (0.4 * splay - 0.062);
+    const pitch = (profile.pitch * 0.64 - 0.095 * ptosis) * (1 - 0.5 * suspension) + 0.12 * ny;
+    const outX = Math.sin(yaw) * Math.cos(pitch);
+    const outY = Math.sin(pitch);
+    const outZ = Math.cos(yaw) * Math.cos(pitch);
 
-    // Medial footprint stops strictly outside the sternal fascia tether (zero bridge across sternum).
-    const middle = Math.max(0.036, Math.abs(ox) - sternalHalf);
     const innerReach = Math.min(
-      radX * (isAugmented ? 0.98 : 1 - 0.05 * Math.max(0, morph.splay)),
-      middle,
+      radX * (1 - 0.06 * splay),
+      Math.max(0.035, Math.abs(ox) - sternalHalf),
     );
-    const outerReach =
-      radX *
-      (1.02 +
-        0.13 * Math.max(0, morph.splay) +
-        (morph.shape === "sideSet" ? 0.12 : isFull ? 0.08 : 0));
-    const upperSpan = isAugmented
-      ? 1.18
-      : isPerky
-        ? 1.14
-        : isConical
-          ? 1.02
-          : 0.98 + 0.2 * morph.upperFullness;
-    const lowerSpan = isAugmented
-      ? 0.96
-      : isPerky
-        ? 0.86
-        : isRelaxed
-          ? 1.12
-          : isBell
-            ? 1.04
-            : 0.78 + 0.18 * morph.lowerFullness;
-    const apexShiftU = morph.splay * 0.22 * radX;
-    const apexShiftY =
-      (isPerky
-        ? 0.05
-        : isAugmented
-          ? 0.0
-          : -0.16 * (morph.lowerFullness - morph.upperFullness) - 0.16 * morph.ptosis) * radY;
-
+    const outerReach = radX * (1.025 + 0.1 * splay + 0.06 * Math.max(0, spacing));
+    const upperSpan = 1.13 + 0.15 * (upperFullness - 1);
+    const lowerSpan = 0.945 + 0.17 * (lowerFullness - 1);
+    const apexShiftU = splay * 0.18 * radX;
+    const apexShiftY = (profile.offset - 0.035 * ptosis) * radY * (1 - 0.55 * suspension);
     let linVol = 0;
     const heights = new Float32Array(list.length);
     for (let li = 0; li < list.length; li++) {
       const v = list[li]!;
       const v3 = 3 * v;
-      const absX = Math.abs(T[v3]!);
-      const sternalGate = smooth(sternalHalf, sternalHalf + sternalRamp, absX);
-      if (sternalGate <= 0) continue;
-
       const dx = P[v3]! - ox;
       const dy = P[v3 + 1]! - oy;
       const dz = P[v3 + 2]! - oz;
       const u = dx * latX + dz * latZ;
       const yRaw = dx * upX + dy * upY + dz * upZ;
       const y = yRaw / radY;
-
-      // Bell & relaxed shapes narrow distinctly in the upper pole and widen in the heavy lower bowl.
-      const bellWidthMod =
-        isBell || isRelaxed
-          ? 1 - (isBell ? 0.34 : 0.3) * smooth(0.05, 0.85, y) + 0.16 * smooth(-0.1, -0.75, y)
-          : isTeardrop
-            ? 1 - 0.16 * smooth(0.1, 0.85, y) + 0.06 * smooth(-0.1, -0.75, y)
-            : 1;
-      const reach =
-        (innerReach + (outerReach - innerReach) * smooth(-0.55, 0.55, u / radX)) * bellWidthMod;
-      const ySpan = lowerSpan + (upperSpan - lowerSpan) * smooth(-0.5, 0.5, y);
-
-      const ur = u / reach;
-      const yr = y / ySpan;
-      const rBase = Math.sqrt(ur * ur + yr * yr);
-      const wApex = Math.max(0, 1 - rBase * rBase);
-      const uEff = (u - apexShiftU * wApex) / reach;
-      const yEff = (yRaw - apexShiftY * wApex) / (radY * ySpan);
-
-      // Smooth monotonic upper-pole & lower-pole fullness (zero two-hump shelf or concave dent).
-      const upperConcave =
-        isTeardrop || isPerky || isBell || isRelaxed
-          ? (isRelaxed ? 0.28 : isBell ? 0.22 : isTeardrop ? 0.14 : 0.08) *
-            smooth(0.1, 0.92, y) *
-            smooth(0.18, 0.8, rBase)
-          : 0;
-      const upperSlope = isAugmented
-        ? 1 + 0.16 * smooth(-0.2, 0.72, y)
-        : 1 +
-          0.18 * (morph.upperFullness - 1) * smooth(-0.12, 0.82, y) -
-          0.22 * morph.ptosis * smooth(0.04, 0.92, y) -
-          upperConcave;
-      const lowerBell =
-        1 +
-        0.28 * (morph.lowerFullness - 1) * smooth(0.14, -0.82, y) +
-        (isPerky ? 0.1 * smooth(0.05, -0.68, y) * (1 - smooth(0.68, 1, rBase)) : 0);
-      const medialWall =
-        1 +
-        (Math.max(0, -morph.spacing) * 0.32 + (isAugmented ? 0.18 : isFull ? 0.12 : 0)) *
-          smooth(0.12, -0.75, u / radX) *
-          (1 - smooth(0.74, 1, rBase));
-      const lateralBoost =
-        1 +
-        Math.max(0, morph.spacing) *
-          0.22 *
-          smooth(-0.1, 0.85, u / radX) *
-          (1 - smooth(0.68, 1, rBase));
-      const profile = Math.max(0.14, upperSlope * lowerBell * medialWall * lateralBoost);
-
-      const localExp = mix(lowerExp, upperExp, smooth(-0.22, 0.35, y));
-      const rSmooth = Math.sqrt(dome(uEff, yEff, domePower, domeEps));
-      const cosEnv = 0.5 * (1 + Math.cos(Math.PI * rSmooth));
-      const h = cosEnv ** localExp * profile * sternalGate * smooth(0, 0.22, anatomy.breast[v]!);
+      const width = 1 + profile.taper * (0.46 * smooth(0.06, -0.74, y) - smooth(-0.06, 0.82, y));
+      const reach = mix(innerReach, outerReach, smooth(-0.6, 0.6, u / radX)) * width;
+      const span = radY * mix(lowerSpan, upperSpan, smooth(-0.38, 0.38, y));
+      const wApex = Math.max(0, 1 - (u / reach) ** 2 - (yRaw / span) ** 2);
+      const xNorm = (u - apexShiftU * wApex) / reach;
+      const yNorm = (yRaw - apexShiftY * wApex) / span;
+      const r2 = xNorm * xNorm + yNorm * yNorm;
+      if (r2 >= 1) continue;
+      const r = Math.sqrt(r2);
+      // Interpolate meridians, with zero radial slope at the common apex and
+      // attachment. Upper and lower fullness remain independent of root width.
+      const vertical = section(yNorm > 0 ? profile.upper : profile.lower, r);
+      const lateral = section(profile.across, r);
+      const diagonal = (yNorm * yNorm) / Math.max(r2, 1e-12);
+      const pole = mix(lowerFullness, upperFullness, smooth(-0.22, 0.22, yNorm));
+      const relief = mix(lateral, vertical, diagonal) ** (1 + 0.21 * (conicality - 0.94));
+      const fullness = 1 + 0.24 * (pole - 1) * smooth(0, 0.66, Math.abs(yNorm));
+      const tether = smooth(sternalHalf, sternalHalf + sternalRamp, Math.abs(T[v3]!));
+      // Thin the lateral tail as it meets the anterior axillary fold.
+      // A wide root must not project the full lobe onto the arm anchors.
+      const axillary = smooth(0.02, 0.09, T[v3 + 2]!);
+      const h = relief * fullness * tether * anatomy.breast[v]! * axillary;
       const facing = N[v3]! * outX + N[v3 + 1]! * outY + N[v3 + 2]! * outZ;
       linVol += h * area[v]! * Math.max(0.08, facing);
       heights[li] = h;
     }
-
     // Calibrate `scale` against exact 3D displaced breast volume (handles large-amplitude flare & curvature exactly).
     let scale = targetSideVol / Math.max(linVol, 1e-9);
     const applySide = (sVal: number): void => {
@@ -779,15 +625,23 @@ export function breasts(
         scratchP[v3 + 2] = P[v3 + 2]! + h * dirZ;
       }
     };
-    for (let iter = 0; iter < 3; iter++) {
+    // Safeguarded secant for the actual displaced volume. Direction changes
+    // with relief, so a linear area estimate alone overfills broader roots.
+    let last = 0;
+    let lastVol = 0;
+    for (let iter = 0; iter < 8; iter++) {
       applySide(scale);
-      const actualVol = volume(scratchP, bQuads) - baseVol;
-      if (actualVol <= 1e-9) break;
-      const ratio = targetSideVol / actualVol;
-      if (Math.abs(ratio - 1) < 2e-3) break;
-      scale *= clamp(ratio ** 0.78, 0.55, 1.65);
+      const actual = volume(scratchP, bQuads) - baseVol;
+      if (Math.abs(actual - targetSideVol) < 1e-9) break;
+      const slope = (actual - lastVol) / (scale - last);
+      last = scale;
+      lastVol = actual;
+      scale = clamp(
+        scale + (targetSideVol - actual) / Math.max(slope, 1e-8),
+        0.5 * scale,
+        1.75 * scale,
+      );
     }
-    applySide(scale);
     // Restore scratchP vertices for this side before calibrating the opposite side independently.
     for (let li = 0; li < list.length; li++) {
       const v3 = 3 * list[li]!;
@@ -800,22 +654,78 @@ export function breasts(
 }
 
 /**
- * Sculpts distinct individual left and right buttock cheeks directly onto the weightless
- * body surface, removing the compression-underwear unibutt bridge from the GNM scan while
- * modeling all 9 anatomical gluteal archetypes (round, bubble, heart, pear, square, V-shape,
- * athletic, saggy, and flat) with genuine intergluteal cheek separation, hip-dip contour,
- * upper gluteal shelf, and infragluteal under-cheek curve.
+ * Locate an areolar landmark on the settled surface, then carry it in material
+ * coordinates. Seeking the unloaded height maximum puts every style at almost
+ * the ribcage angle and makes a downturned landmark point straight ahead.
+ * A soft support point averages over adjacent faces instead of snapping to
+ * whichever coarse vertex happens to win.
  */
+export function breastLandmark(
+  anatomy: Anatomy,
+  surface: Float32Array,
+  area: Float32Array,
+  mound: Mound,
+  side: 1 | -1,
+  morph: BreastMorph = DEFAULT_BREAST,
+): Point | null {
+  const { template: T, skinCount } = anatomy.model;
+  const yaw = side * (0.285 + 0.76 * morph.splay + 0.06 * morph.spacing);
+  const pitch = CHEST[morph.shape].pitch - 0.09 * (morph.ptosis - 0.25);
+  const nx = Math.sin(yaw) * Math.cos(pitch);
+  const ny = Math.sin(pitch);
+  const nz = Math.cos(yaw) * Math.cos(pitch);
+  const projection = (i: number) => surface[i]! * nx + surface[i + 1]! * ny + surface[i + 2]! * nz;
+  let peak = 0;
+  for (let v = 0; v < skinCount; v++) {
+    if (T[3 * v]! * side > 0) peak = Math.max(peak, mound.height[v]!);
+  }
+  if (peak < 0.0001) return null;
+  // A tilted axis can project the ribcage beyond a shallow dome. Limit
+  // the search to that side's relief, with a smooth edge so the landmark
+  // cannot jump as the footprint changes.
+  const floor = 0.45 * peak;
+  let best = -Infinity;
+  for (let v = 0; v < skinCount; v++) {
+    if (T[3 * v]! * side > 0 && mound.height[v]! > floor) best = Math.max(best, projection(3 * v));
+  }
+  let x = 0,
+    y = 0,
+    sum = 0;
+  const width = 0.0014 + 0.031 * peak;
+  for (let v = 0; v < skinCount; v++) {
+    const i = 3 * v;
+    const h = mound.height[v]!;
+    if (T[i]! * side <= 0 || h <= floor) continue;
+    const w =
+      area[v]! *
+      smooth(floor, 0.7 * peak, h) *
+      (h / peak) ** 2 *
+      Math.exp((projection(i) - best) / width);
+    x += T[i]! * w;
+    y += T[i + 1]! * w;
+    sum += w;
+  }
+  return sum > 0 ? [x / sum, y / sum] : null;
+}
+
+/** Transfer rear breadth and sagittal relief relative to the fitted pelvis. */
 export function sculptButtocks(
   anatomy: Anatomy,
   P: Float32Array,
   morph: ButtMorph,
   male: number,
   constrainHips: boolean,
+  hipCm: number,
 ): void {
   const { template: T, skinCount: n } = anatomy.model;
   const female = 1 - male;
   const hipScale = constrainHips ? 0.55 : 1.0;
+  const trace = HIP[morph.shape];
+  // Retain the fitted pelvis and grade only the added volume by frame size.
+  const scale = clamp(hipCm / 96, 0.8, 1.35);
+  const fold = foldLevel(morph, male);
+  const crest = 1.04 + 0.028 * morph.lift;
+  const relief = 0.034 + (morph.projection - 1) * 0.043;
 
   const isBubble = morph.shape === "bubble";
   const isHeart = morph.shape === "heart";
@@ -846,17 +756,19 @@ export function sculptButtocks(
     // Fade the Gaussian tails before the support ends, including on wide hips.
     const support = smooth(0.64, 0.7, ty) * smooth(0.995, 0.95, ty) * smooth(0.24, 0.2, ax);
 
-    // 1. Tight narrow V-shaped intergluteal midline recession (+z anterior) running cleanly all the way down
-    // through the perineum + medial cheek convergence closing both hemispheres into a crisp standing `( | )` crease.
+    const level = (crest - ty) / (crest - fold);
+    // Retaining tissue along the sacrum and cleft.
     if (tz < -0.01) {
-      const backMask = smooth(-0.01, -0.055, tz);
+      const cleftSupport =
+        smooth(CLEFT.shallow, CLEFT.deep, -tz) * smooth(CLEFT.low, CLEFT.high, ty);
+      const backMask = smooth(-0.01, -0.055, tz) * mix(1, cleftSupport, female);
       const cleftBand = smooth(0.692, 0.732, ty) * smooth(0.942, 0.892, ty);
-      const cleftW = 0.0085;
+      const cleftW =
+        0.0085 + female * (0.004 * smooth(0.795, 0.945, ty) - 0.0015 * smooth(0.81, 0.75, ty));
       const cleftBell = Math.exp(-((ax / cleftW) ** 2)) * cleftBand * backMask;
       P[v3 + 2]! += cleftBell * cleftRecess;
 
-      // Smooth inward medial cheek closure: brings protruding medial cheek cushions close together across x = 0
-      // without ever crossing or folding (eliminates wide flat vertical canyon & hides perineum in standing view).
+      // Bound the medial shift by the available space on this side.
       const medialBand =
         smooth(0.003, 0.012, ax) *
         smooth(0.078, 0.024, ax) *
@@ -868,61 +780,77 @@ export function sculptButtocks(
         (0.78 + 0.22 * female) *
         medialBand;
       // Rounded minimum keeps the displacement and its derivative continuous at the limit.
-      const limit = ax * 0.56;
+      const limit = 0.56 * mix(ax, Math.min(ax, Math.abs(P[v3]!)), female);
       const medialPull = (pull * limit) / Math.max(1e-12, (pull ** 4 + limit ** 4) ** 0.25);
       P[v3]! -= side * medialPull;
 
-      // 2. Individual left & right buttock cheek mounds curving smoothly right up to the tight vertical crease.
+      // The fitted scan already supplies the underlying gluteal mass.
       const cleftGate = smooth(0.002, 0.013, ax);
       const cheekBack = smooth(-0.022, -0.08, tz) * support;
       const dy = ty - cheekY;
-      const upperT = smooth(-0.01, 0.085, dy);
       const lowerT = smooth(0.015, -0.075, dy);
-      const spanUp = 0.07 + 0.018 * (morph.upperFullness - 1);
-      const spanDn = 0.068 + 0.018 * (morph.lowerFullness - 1);
-      const ry = dy >= 0 ? dy / spanUp : dy / spanDn;
-      const rx = (ax - cheekCx) / (0.064 * (0.9 + 0.18 * morph.width));
-      const r2 = rx * rx + ry * ry;
-      const mound = Math.exp(-r2 * 1.08) * cleftGate * cheekBack;
+      let scan = 0,
+        scanLift = 0;
+      if (male > 0) {
+        // Preserve the existing correction for the other end of the body blend.
+        const upperT = smooth(-0.01, 0.085, dy);
+        const spanUp = 0.07 + 0.018 * (morph.upperFullness - 1);
+        const spanDn = 0.068 + 0.018 * (morph.lowerFullness - 1);
+        const ry = dy >= 0 ? dy / spanUp : dy / spanDn;
+        const rx = (ax - cheekCx) / (0.064 * (0.9 + 0.18 * morph.width));
+        const r2 = rx * rx + ry * ry;
+        const mound = Math.exp(-r2 * 1.08) * cleftGate * cheekBack;
 
-      const poleDelta =
-        0.014 * (morph.upperFullness - 1) * upperT + 0.014 * (morph.lowerFullness - 1) * lowerT;
-      // Bubble / shelf upper posterior curve right beneath the lumbosacral lordosis.
-      const shelfBoost = isBubble
-        ? 0.011 *
-          Math.exp(-(((ax - 0.066) / 0.056) ** 2 + ((ty - 0.878) / 0.038) ** 2)) *
-          cleftGate *
-          cheekBack
-        : isAthletic
-          ? 0.007 *
-            Math.exp(-(((ax - 0.074) / 0.056) ** 2 + ((ty - 0.872) / 0.04) ** 2)) *
+        const poleDelta =
+          0.014 * (morph.upperFullness - 1) * upperT + 0.014 * (morph.lowerFullness - 1) * lowerT;
+        const shelfBoost = isBubble
+          ? 0.011 *
+            Math.exp(-(((ax - 0.066) / 0.056) ** 2 + ((ty - 0.878) / 0.038) ** 2)) *
             cleftGate *
             cheekBack
-          : 0;
-      // Smooth teardrop / heart / saggy lower fullness (wide Gaussian -> smooth drape, zero beak/hook).
-      const lowerDrop =
-        (isSaggy ? 0.006 : isPear || isHeart ? 0.007 : isFlat ? -0.005 : 0) *
-        Math.exp(-(((ax - 0.068) / 0.058) ** 2 + ((ty - (foldBaseY + 0.038)) / 0.042) ** 2)) *
-        cleftGate *
-        cheekBack;
-
-      // Volume-neutral cheek rounding (+4.2 mm) restores medial cheek pillowing next to the tight cleft.
-      const postShift =
-        (mound * (0.0042 + poleDelta + projGain) + shelfBoost + lowerDrop) * hipScale;
-      P[v3 + 2]! -= postShift;
-      if (isBubble || isAthletic) {
-        P[v3 + 1]! += mound * 0.006 * upperT;
-      } else if (isSaggy) {
-        P[v3 + 1]! -= mound * 0.006 * lowerT;
+          : isAthletic
+            ? 0.007 *
+              Math.exp(-(((ax - 0.074) / 0.056) ** 2 + ((ty - 0.872) / 0.04) ** 2)) *
+              cleftGate *
+              cheekBack
+            : 0;
+        const lowerDrop =
+          (isSaggy ? 0.006 : isPear || isHeart ? 0.007 : isFlat ? -0.005 : 0) *
+          Math.exp(-(((ax - 0.068) / 0.058) ** 2 + ((ty - (foldBaseY + 0.038)) / 0.042) ** 2)) *
+          cleftGate *
+          cheekBack;
+        scan = (mound * (0.0042 + poleDelta + projGain) + shelfBoost + lowerDrop) * hipScale;
+        scanLift =
+          isBubble || isAthletic ? mound * 0.006 * upperT : isSaggy ? -mound * 0.006 * lowerT : 0;
       }
+      // Subtract the nominal rear contour from the measured profile so
+      // the fitted pelvis supplies the baseline shape and circumference.
+      const residual =
+        relief * section(trace.side, level) - 0.03 * section(HIP.round.side, (1.04 - ty) / 0.29);
+      const width = (0.059 + 0.017 * morph.width) * (1 + 0.21 * (morph.lowerFullness - 1) * lowerT);
+      const centre = cheekCx + 0.014 * (morph.width - 1) * lowerT;
+      const cross = Math.exp(-(((ax - centre) / width) ** 2)) * cleftGate * cheekBack;
+      const inferior = Math.exp(-(((ty - fold - 0.046) / 0.043) ** 2));
+      const superior = Math.exp(-(((ty - 0.889) / 0.06) ** 2));
+      const shape =
+        residual +
+        0.017 * (morph.lowerFullness - 1) * inferior +
+        0.015 * (morph.upperFullness - 1) * superior;
+      // Keep the medial cushion when reducing posterior projection.
+      const shift = shape < 0 ? shape / (1 - shape / 0.028) : shape;
+      P[v3 + 2]! -= mix(scan, shift * scale * cross * (constrainHips ? 0.76 : 1), female);
+      P[v3 + 1]! += mix(
+        scanLift,
+        cross * 0.018 * morph.lift * (0.45 * superior + inferior),
+        female,
+      );
 
-      // 3. Natural curved crescent infragluteal recess (+z anterior) directly beneath each individual cheek,
-      // lowest around mid-cheek (x = 5.2 cm) and curving softly up laterally while fading out before the outer thigh.
+      // The inferior fold curves upwards laterally and fades into the thigh.
       const foldCurve = ((ax - 0.052) / 0.072) ** 2 * 0.012;
-      const foldY = foldBaseY + foldCurve;
+      const foldY = mix(foldBaseY - 0.008, fold, female) + foldCurve;
       const foldSigma = isSaggy ? 0.03 : 0.022;
       const foldBand =
-        Math.exp(-(((ty - (foldY - 0.008)) / foldSigma) ** 2)) *
+        Math.exp(-(((ty - foldY) / foldSigma) ** 2)) *
         smooth(0.014, 0.036, ax) *
         smooth(0.138, 0.092, ax) *
         smooth(-0.025, -0.072, tz);
@@ -934,7 +862,7 @@ export function sculptButtocks(
       P[v3 + 2]! += foldBand * foldAmp;
     }
 
-    // 4. Broad, silky-smooth lateral pelvic/thigh silhouette (continuous from waist to mid-thigh -> zero outer hip horns).
+    // Preserve the waist and proximal thigh as boundary conditions.
     const latZone = smooth(0.085, 0.138, ax) * smooth(0.09, -0.01, tz) * support;
     if (latZone > 0) {
       const upperHip = Math.exp(-(((ty - 0.91) / 0.075) ** 2));
@@ -942,18 +870,25 @@ export function sculptButtocks(
       const lowerHip = Math.exp(-(((ty - 0.785) / 0.09) ** 2));
 
       let latDelta = 0;
-      latDelta += (morph.width - 1) * 0.012 * (0.45 * upperHip + 0.8 * lowerHip);
-      if (isHeart || isPear) {
-        latDelta += (isPear ? 0.0075 : 0.0055) * lowerHip - 0.0025 * upperHip;
-      } else if (isSquare) {
-        latDelta += 0.0065 * upperHip - 0.0025 * lowerHip;
-      } else if (isV) {
-        latDelta += 0.006 * upperHip - 0.0085 * lowerHip;
-      } else if (isAthletic) {
-        latDelta += 0.005 * upperHip - 0.0025 * lowerHip;
+      if (male > 0) {
+        latDelta += (morph.width - 1) * 0.012 * (0.45 * upperHip + 0.8 * lowerHip);
+        if (isHeart || isPear) {
+          latDelta += (isPear ? 0.0075 : 0.0055) * lowerHip - 0.0025 * upperHip;
+        } else if (isSquare) {
+          latDelta += 0.0065 * upperHip - 0.0025 * lowerHip;
+        } else if (isV) {
+          latDelta += 0.006 * upperHip - 0.0085 * lowerHip;
+        } else if (isAthletic) {
+          latDelta += 0.005 * upperHip - 0.0025 * lowerHip;
+        }
+        latDelta -= (morph.hipDip - 0.22) * 0.009 * trochanter;
       }
-      latDelta -= (morph.hipDip - 0.22) * 0.009 * trochanter;
-      P[v3]! += side * latDelta * latZone * hipScale;
+      const outline = section(trace.rear, level) - section(HIP.round.rear, level);
+      const breadth = (morph.width - 1) * (0.009 * upperHip + 0.025 * lowerHip);
+      const slope = 0.015 * (morph.upperFullness - morph.lowerFullness) * (upperHip - lowerHip);
+      const dip = (morph.hipDip - 0.22) * 0.011 * trochanter;
+      const lateral = scale * (0.106 * outline + breadth + slope - dip);
+      P[v3]! += side * mix(latDelta, lateral, female) * latZone * hipScale;
     }
   }
 }

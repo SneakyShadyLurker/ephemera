@@ -1,5 +1,5 @@
 import { DEFAULT_BUTT } from "@ephemera/core";
-import { Anatomy, breasts, type Mound, sculptButtocks } from "../body/anatomy.ts";
+import { Anatomy, breastLandmark, breasts, type Mound, sculptButtocks } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
 import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
 import { type BodyModel, clamp, edgesOf, LIDS, long, mix, smooth } from "../body/model.ts";
@@ -12,8 +12,17 @@ import {
 } from "../body/portrait.ts";
 import { Poser, type Quat } from "../body/pose.ts";
 import type { Work } from "../body/work.ts";
-import { buildDynamicRigData, type DynamicRigData } from "./dynamic.ts";
-import { type HeightField, LAYERS, Tissue } from "./tissue.ts";
+import {
+  contactField,
+  EMPTY_HEIGHT,
+  type HeightField,
+  resolveArmSkin,
+  settleSkin,
+  standingArms,
+} from "./contact.ts";
+import { buildDynamicRigData, coloredCageOf, type DynamicRigData } from "./dynamic.ts";
+import { regionalMaterial } from "./material.ts";
+import { LAYERS, Tissue } from "./tissue.ts";
 
 /** How often cloth is pulled straight, each time as far as its neighbours reach. */
 const PULLS = 36;
@@ -47,7 +56,7 @@ export interface Shape {
   nippleLeft: readonly [x: number, y: number];
   /** Canonical template (x < 0, y) of the anatomical right nipple apex. */
   nippleRight: readonly [x: number, y: number];
-  /** Canonical template areola radius in metres. */
+  /** Physical areola radius before scale and shape adjustments, in metres. */
   areolaRadius: number;
   /** 0 flat chest to 1 full female breast. */
   bust: number;
@@ -218,7 +227,7 @@ export class Engine {
     return {
       composition: c,
       skin,
-      wall: this.wall(skin, core, c),
+      wall: this.wall(skin, core, c, 1 - male),
       joints,
       standingQuats,
       floorY: floor,
@@ -227,7 +236,12 @@ export class Engine {
   }
 
   /** The rigid surface inside the skin: the lean core, pushed out by what lies behind it. */
-  private wall(skin: Float32Array, core: Float32Array, c: Composition): Float32Array {
+  private wall(
+    skin: Float32Array,
+    core: Float32Array,
+    c: Composition,
+    female: number,
+  ): Float32Array {
     const { anatomy } = this;
     const { skinCount: n } = this.model;
     const { normals: N, areas: area } = anatomy.areaAndNormals(skin);
@@ -266,6 +280,18 @@ export class Engine {
       wall[i] = skin[i]! - d * N[i]! - share * ax;
       wall[i + 1] = skin[i + 1]! - d * N[i + 1]! - share * ay;
       wall[i + 2] = skin[i + 2]! - d * N[i + 2]! - share * az;
+      // A long offset along converging normals can cross the adjacent
+      // ribcage column. Blend the displacement toward the local sagittal
+      // axis over the sternum as the fat layer thickens. Keep its depth.
+      const T = this.model.template;
+      const front =
+        smooth(0.15, 0.06, Math.abs(T[i]!)) *
+        smooth(0.05, 0.115, T[i + 2]!) *
+        smooth(1.05, 1.16, T[i + 1]!) *
+        smooth(1.42, 1.31, T[i + 1]!);
+      const blend = female * front * smooth(0.028, 0.075, d);
+      if (blend > 0)
+        for (let j = 0; j < 2; j++) wall[i + j] = mix(wall[i + j]!, skin[i + j]!, blend);
     }
     return wall;
   }
@@ -352,24 +378,15 @@ export class Engine {
     const { model, anatomy, tissue } = this;
     const { skinCount: n, cage } = model;
     const { male, age } = person;
+    const female = male < 0.75;
     const standing = yield* this.stand(person, portrait);
     yield;
     const { composition: c, skin, wall } = standing;
     const old = (age - 25) / 55;
     const bMorph = person.intimate?.breasts;
     const buttMorph = person.intimate?.butt ?? DEFAULT_BUTT;
-    const ptosis = bMorph?.ptosis ?? 0.34;
     const firmness = bMorph?.firmness ?? 0.54;
     const fat = 2600 * (1 - 0.35 * clamp(old, 0, 1));
-    // Calibrate breast gland & suspensory stiffness cleanly from firmness & ptosis:
-    // cohesive silicone augmented & youthful perky breasts hold high projection; saggy/relaxed drape naturally under gravity.
-    const ptosisFactor = clamp(1.42 - 0.9 * ptosis, 0.42, 1.42);
-    const firmBoost = bMorph?.shape === "augmented" ? 3.8 : 0.72 + 1.85 * firmness * firmness;
-    const gland = clamp(
-      2200 * (1 - 0.38 * clamp(old, 0, 1) * (1 - 0.7 * firmness)) * ptosisFactor * firmBoost,
-      850,
-      14000,
-    );
     const offset = yield* this.unload(standing, fat);
 
     // The weightless body, with individual separated buttocks and breasts laid on it.
@@ -415,7 +432,7 @@ export class Engine {
     // Sculpt individual butt cheeks & deep intergluteal cleft onto weightless rest surface.
     const explicitHips = person.girths?.hips !== undefined;
     const preHipsTape = explicitHips ? this.fitter.tape(preRest, "hips") : 0;
-    sculptButtocks(anatomy, rest, buttMorph, male, explicitHips);
+    sculptButtocks(anatomy, rest, buttMorph, male, explicitHips, c.hips);
 
     // When the card states an explicit hip circumference, compensate the sculpted pelvic envelope radially
     // so pronounced silhouettes (bubble/pear/heart) keep their distinct shape while staying on the fitted girth.
@@ -499,7 +516,7 @@ export class Engine {
     }
     yield;
     const mound: Mound | null =
-      person.breast > 0 ? breasts(anatomy, skin, person.breast, bMorph) : null;
+      person.breast > 0 ? breasts(anatomy, rest, person.breast, bMorph) : null;
     const envelope = rest.slice();
     // Preserve true breast projection without crushing it via a half-size skin binder:
     // firm/augmented shapes hold taut near 96-100%, natural shapes relax gently at 88-96%.
@@ -519,6 +536,77 @@ export class Engine {
     // continuous (zero binary flags, zero active-count discontinuities, zero snap-to-preRest jumps),
     // so tiny parameter edits (e.g. 1 ml breast volume) produce smooth sub-millimetre surface motion.
     const cageN = cage.nodes.length;
+    // A positive but almost flat tetrahedron still amplifies rounding and
+    // contact impulses. Ask for a minimum altitude in the fitted regions.
+    // 6V = (twice the opposite face area) * altitude. Freeze this target
+    // before relaxation so the projection cannot chase its own displacement.
+    const twiceArea = (a: number, b: number, c: number) => {
+      const ux = X[b]! - X[a]!,
+        uy = X[b + 1]! - X[a + 1]!,
+        uz = X[b + 2]! - X[a + 2]!;
+      const vx = X[c]! - X[a]!,
+        vy = X[c + 1]! - X[a + 1]!,
+        vz = X[c + 2]! - X[a + 2]!;
+      return long(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    };
+    const minDet = new Float64Array(tissue.count);
+    const marginal: number[] = [];
+    for (let e = 0; e < tissue.count; e++) {
+      const d0 = preDet[e]!;
+      if (wasValid[e]) minDet[e] = Math.max(Math.min(d0, 8e-11), Math.min(d0 * 0.14, 1.2e-7));
+      if (!female) continue;
+      const a = 3 * tissue.cells[4 * e]!;
+      const v = 3 * cage.nodes[(a / 3) % cageN]!;
+      const ax = Math.abs(T[v]!),
+        y = T[v + 1]!,
+        z = T[v + 2]!;
+      const chest =
+        smooth(1.075, 1.14, y) *
+        smooth(1.39, 1.33, y) *
+        smooth(0.015, 0.075, z) *
+        smooth(0.21, 0.17, ax);
+      const pelvis =
+        smooth(0.67, 0.75, y) *
+        smooth(1, 0.93, y) *
+        smooth(-0.01, -0.05, z) *
+        smooth(0.205, 0.165, ax);
+      // The lateral attachment continues into the arm crease. Retain
+      // its thin layers, but keep the skin from leaving a film only a
+      // few micrometres thick that amplifies arm contact during a bend.
+      const axilla =
+        smooth(1.2, 1.27, y) *
+        smooth(1.41, 1.355, y) *
+        smooth(0.14, 0.175, ax) *
+        smooth(0.28, 0.225, ax);
+      // Leave space for neighbouring attachments to glide when the upper
+      // arm passes the outer breast or the inner pole meets the sternum.
+      const root = (0.0018 + 0.0012 * smooth(0.06, 0.03, ax)) * chest;
+      const crease = (0.0002 + 0.0021 * smooth(0, 0.04, z)) * axilla;
+      // The sculpt can reopen a previously flat cell at either end of
+      // the breast. Give it a usable thickness before it takes any load.
+      const support = wasValid[e] ? 1 : smooth(0.05, 0.18, chest);
+      const upper = Math.max(root, crease) * support;
+      // A hip cell straddling a concave wall can also reopen as the
+      // cheek gains volume. Leave it enough depth to carry shear.
+      const floor =
+        (1 - male) * Math.max(0.00035 * axilla * smooth(-0.015, 0.02, z), 0.0014 * pelvis);
+      // Include the sides of the hip and front of the thigh. Slivers on
+      // either boundary amplify forces from the adjacent fold in a bend.
+      const ring = 0.00035 * smooth(0.65, 0.72, y) * smooth(1.03, 0.96, y);
+      const height = (1 - male) * (upper + Math.max(0.0023 * pelvis, ring) * support);
+      if (height <= 0 && floor <= 0) continue;
+      const b = 3 * tissue.cells[4 * e + 1]!,
+        c = 3 * tissue.cells[4 * e + 2]!,
+        d = 3 * tissue.cells[4 * e + 3]!;
+      const face = Math.max(
+        twiceArea(a, b, c),
+        twiceArea(a, b, d),
+        twiceArea(a, c, d),
+        twiceArea(b, c, d),
+      );
+      minDet[e] = Math.max(minDet[e]!, height * face);
+      if (floor > height) marginal.push(e, floor * face);
+    }
     const cNode = new Int32Array(4);
     const cLayer = new Int32Array(4);
     const gx = new Float64Array(4);
@@ -531,13 +619,28 @@ export class Engine {
     const uWx = new Float64Array(4);
     const uWy = new Float64Array(4);
     const uWz = new Float64Array(4);
+    const mobilityR = new Float64Array(4),
+      mobilityW = new Float64Array(4);
 
-    for (let pass = 0; pass < 48; pass++) {
+    const passes = marginal.length ? 64 : 48;
+    for (let pass = 0; pass < passes; pass++) {
+      // The scan folds back at the arm and hip. Forcing every folded
+      // cell open can crush a healthy neighbour. After the main fit, add
+      // thickness only to cells that opened or came within half a gap.
+      // Recheck after the first correction. The two layers share an
+      // interface so opening a deep cell can flatten the one above it.
+      if (pass === 32 || pass === 48) {
+        for (let k = 0; k < marginal.length; k += 2) {
+          const e = marginal[k]!;
+          const target = marginal[k + 1]!;
+          const near = smooth(-0.5 * target, 0, cellDet(X, e));
+          minDet[e] = Math.max(minDet[e]!, near * target);
+        }
+      }
       let active = 0;
       for (let e = 0; e < tissue.count; e++) {
-        if (wasValid[e] === 0) continue;
-        const det0 = preDet[e]!;
-        const target = Math.max(Math.min(det0, 8e-11), Math.min(det0 * 0.14, 1.2e-7));
+        if (minDet[e] === 0) continue;
+        const target = minDet[e]!;
         const det = cellDet(X, e);
         if (det >= target) continue;
         active++;
@@ -617,6 +720,8 @@ export class Engine {
           const wShare = layer === 0 ? 1 : layer === 1 ? 0.5 : 0;
           const allowR = mix(baseAllowR, 1, breastBlend);
           const allowW = mix(1, 0.05, breastBlend);
+          mobilityR[slot] = allowR;
+          mobilityW[slot] = allowW;
           uRx[slot]! += allowR * rShare * gx[k]!;
           uRy[slot]! += allowR * rShare * gy[k]!;
           uRz[slot]! += allowR * rShare * gz[k]!;
@@ -627,13 +732,10 @@ export class Engine {
 
         let norm2 = 0;
         for (let j = 0; j < uCount; j++) {
+          // gᵀ M g for the weighted displacement M g, counting mobility once.
           norm2 +=
-            uRx[j]! * uRx[j]! +
-            uRy[j]! * uRy[j]! +
-            uRz[j]! * uRz[j]! +
-            uWx[j]! * uWx[j]! +
-            uWy[j]! * uWy[j]! +
-            uWz[j]! * uWz[j]!;
+            (uRx[j]! ** 2 + uRy[j]! ** 2 + uRz[j]! ** 2) / mobilityR[j]! +
+            (uWx[j]! ** 2 + uWy[j]! ** 2 + uWz[j]! ** 2) / mobilityW[j]!;
         }
         if (norm2 <= 1e-22) continue;
         // Exact damped Newton step toward det = target (smoothly 0 at det = target).
@@ -691,7 +793,11 @@ export class Engine {
           X[x2 + 2] = rest[v3 + 2]!;
         }
       }
-      if (active === 0) break;
+      if (active === 0) {
+        if (!marginal.length || pass >= 48) break;
+        // No changes until the next marginal check. Skip only idle sweeps.
+        pass = pass < 32 ? 31 : 47;
+      }
     }
 
     // Refresh wall-to-skin depth after all wall corrections so skin fat relief and fascial slip stay exact,
@@ -704,107 +810,82 @@ export class Engine {
       const sz = rest[v3 + 2]! - (mound ? mh * mound.direction[v3 + 2]! : 0);
       depth[v] = Math.hypot(sx - restWall[v3]!, sy - restWall[v3 + 1]!, sz - restWall[v3 + 2]!);
     }
-    const raised = (node: number) => mound?.height[cage.nodes[node]!] ?? 0;
-    // Per-column effective moduli (Pa). Blend the load-bearing core into the
-    // softer lower pole, then average the three columns of each prism. The
-    // standing FEM and live XPBD material packing share this field.
-    const modulus = new Float64Array(cageN);
-    const gluteTone = clamp(0.55 * c.muscle + 0.45 * (buttMorph.lift + 0.5), 0, 1);
-    for (let i = 0; i < cageN; i++) {
-      const v3 = 3 * cage.nodes[i]!;
-      const tx = T[v3]!;
-      const ax = Math.abs(tx);
-      const y = T[v3 + 1]!;
-      const z = T[v3 + 2]!;
-      const h = raised(i);
-      const glute =
-        smooth(-0.035, -0.085, z) *
-        smooth(0.71, 0.8, y) *
-        smooth(0.985, 0.91, y) *
-        smooth(0.18, 0.12, ax);
-      const support = smooth(0.75, 0.9, y);
-      const gluteE = fat * (0.78 + 0.72 * gluteTone + 0.38 * support);
-      const suspensory = 1 + 0.32 * firmness * smooth(1.2, 1.32, y);
-      const bulk = mix(mix(fat, gluteE, glute), gland * suspensory, smooth(0.003, 0.023, h));
-      const sternum = smooth(1.08, 1.13, y) * smooth(1.37, 1.32, y) * smooth(0.04, 0.08, z);
-      const sacrum = smooth(0.71, 0.77, y) * smooth(0.975, 0.93, y) * smooth(-0.02, -0.065, z);
-      modulus[i] = mix(bulk, 18000, smooth(0.04, 0.012, ax) * Math.max(sternum, sacrum));
-
-      tissue.overhang[i] = h > 0.005 ? 1 : 0;
-      // Preserve the anchored centreline. Use the same signed limits in both solvers.
-      if (tissue.overhang[i]) tissue.medial[i] = Math.sign(tx) * 0.002;
-      else if (glute > 0 && ax > 0.004 && ax < 0.09) {
-        // Preserve the thigh separation where the lower fold overlaps its contact band.
-        const gap = y < 0.8 && ax > 0.015 ? 0.0025 : 0.0015 + 0.001 * glute;
-        tissue.medial[i] = Math.sign(tx) * gap;
-      }
-    }
-    const youngOf = (a: number, b: number, c: number) =>
-      (modulus[a]! + modulus[b]! + modulus[c]!) / 3;
-    tissue.setRest(X, { young: youngOf });
+    const material = regionalMaterial(model, person, c, depth, mound, buttMorph, fat, tissue);
+    tissue.setRest(X, material);
     const skinNodes = this.nodes(restWall, middle, envelope).subarray(surface);
-    const fibreSlack =
-      bMorph?.shape === "augmented"
-        ? -0.015
-        : 0.032 * clamp(old, 0, 1.2) * (1 - 0.65 * firmness) +
-          0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
-    tissue.setFibres(skinNodes, 0, (i) => 1 + fibreSlack * smooth(0.003, 0.015, raised(i)));
+    tissue.setFibres(skinNodes, 0, material.slack, material.reinforcement);
     yield;
     const trunkField = mound ? this.trunkField(skin) : null;
     tissue.field = trunkField;
-    // Start near rest: where this body's own tissue already hangs.
-    for (let i = 0; i < X.length; i++) tissue.x[i] = X[i]! - offset[i]!;
-    this.hold(X);
-    const residual = yield* tissue.settle(1.5e-3);
+    // The scan's hanging offset precedes the column corrections. Applying
+    // it to the new wall can put slender elements inside out before the
+    // first Newton step. Start this solve on the corrected unloaded cage.
+    tissue.x.set(X);
+    if (!female) {
+      for (let i = 0; i < X.length; i++) tissue.x[i]! -= offset[i]!;
+      this.hold(X);
+    }
+    const standEval = this.poser.evaluate(
+      standing.joints,
+      standing.standingQuats,
+      null,
+      standing.floorY,
+    );
+    const axes = female ? new Float32Array(12) : null;
+    if (axes) {
+      for (const [i, name] of ["left_arm", "left_elbow", "right_arm", "right_elbow"].entries()) {
+        const k = 3 * model.jointNames.indexOf(name);
+        axes.set(standEval.worldJoints.subarray(k, k + 3), 3 * i);
+      }
+    }
+    const arms = axes ? standingArms(model, tissue, axes) : undefined;
+    // Thin cells beside a thick chest wall can need more Newton steps.
+    // The usual case still exits as soon as the force residual converges.
+    const residual = yield* tissue.settle(1.5e-3, 80, arms);
 
     const sag = anatomy.spread(tissue.x.map((value, i) => value - X[i]!).subarray(surface));
-    const P = rest.slice();
-    for (let i = 0; i < 3 * n; i++) P[i]! += sag[i]!;
+    const { skin: P, bindings } = settleSkin(
+      model,
+      rest,
+      lift,
+      sag,
+      mound?.height,
+      female,
+      person.height,
+      standing.radii.arm,
+    );
+    if (axes) {
+      resolveArmSkin(P, axes, standing.radii.arm, coloredCageOf(model).softMap);
+    }
     yield;
     // Keep bare anatomy untouched in P; bridge hollows on a separate copy for Clothed mode.
     const clothedP = P.slice();
-    this.stretchCloth(clothedP, male <= 0.75);
+    this.stretchCloth(clothedP, female);
     // Measure hips on the smooth outer envelope (matching a tailor's tape bridging the intergluteal cleft).
     const waist = this.fitter.tape(P, "waist");
     const hips = this.fitter.tape(P, "hips");
     const height = 100 * this.fitter.height(P);
 
-    // Find exact canonical template coordinates of BOTH left (+x) and right (-x) breast apexes
-    // so bilateral nipples and areola maps remain dead-centered even on asymmetric/east-west/bell shapes.
-    let nippleLeft: readonly [number, number] = [0.1202, 1.2633];
-    let nippleRight: readonly [number, number] = [-0.1202, 1.2633];
-    if (mound !== null) {
-      const findSide = (side: 1 | -1): readonly [number, number] | null => {
-        let maxH = 0;
-        for (let v = 0; v < n; v++) {
-          if (T[3 * v]! * side > 0.022 && mound.height[v]! > maxH) maxH = mound.height[v]!;
-        }
-        if (maxH <= 0.002) return null;
-        let wx = 0;
-        let wy = 0;
-        let wSum = 0;
-        const cut = 0.88 * maxH;
-        for (let v = 0; v < n; v++) {
-          const h = mound.height[v]!;
-          if (T[3 * v]! * side > 0.022 && h > cut) {
-            const w = h - cut;
-            wx += T[3 * v]! * w;
-            wy += T[3 * v + 1]! * w;
-            wSum += w;
-          }
-        }
-        return wSum > 0 ? [wx / wSum, wy / wSum] : null;
-      };
-      nippleLeft = findSide(1) ?? nippleLeft;
-      nippleRight = findSide(-1) ?? nippleRight;
-    }
+    const area = mound ? anatomy.areas(P) : null;
+    const landmark = (side: 1 | -1): readonly [number, number] =>
+      (mound && area && breastLandmark(anatomy, P, area, mound, side, bMorph)) ?? [
+        side * 0.1202,
+        1.2633,
+      ];
+    const nippleLeft = landmark(1);
+    const nippleRight = landmark(-1);
     const nipple: readonly [number, number] = [
       0.5 * (nippleLeft[0] - nippleRight[0]),
       0.5 * (nippleLeft[1] + nippleRight[1]),
     ];
     const bust = person.breast > 0 ? smooth(60, 260, person.breast) : 0;
-    const areolaRadius =
-      person.breast > 0 ? 0.0185 + 0.009 * smooth(120, 900, person.breast) : 0.0116;
+    // Preserve a small breast's own geometry independently of the fold mask.
+    // The per-person areola scale already includes variation with breast size.
+    const areolaRadius = mix(
+      0.0175 + 0.0055 * smooth(50, 1200, person.breast),
+      person.breast > 0 ? 0.0185 + 0.009 * smooth(120, 900, person.breast) : 0.0116,
+      male,
+    );
 
     const lean = clamp(1 - (c.fatPercent - mix(16, 8, male)) / 16, 0, 1);
     const fatDepthMm = new Float32Array(n);
@@ -822,21 +903,19 @@ export class Engine {
     const rig = buildDynamicRigData({
       model,
       poser: this.poser,
-      anatomy,
+      female,
       joints: standing.joints,
       standingQuats: standing.standingQuats,
+      standEval,
       floorY: standing.floorY,
       standingRestSkin: rest,
       standingWallSkin: restWall,
       standingSettledSkin: P,
-      restCageX: X,
-      settledCageX: tissue.x,
-      fibreRestOrig: tissue.rest,
-      overhang: tissue.overhang,
-      medial: tissue.medial,
-      trunkField,
+      skinBindings: bindings,
+      tissue,
+      damping: material.damping,
+      axillaryTether: material.axillaryTether,
       fatDepthMm,
-      youngOf,
       radii: standing.radii,
     });
     yield;
@@ -917,7 +996,7 @@ export class Engine {
     const h = 100;
     const x0 = -0.24;
     const y0 = P[3 * this.fitter.front(0.95) + 1]! - 0.06;
-    const z = new Float32Array(w * h).fill(-1);
+    const z = new Float32Array(w * h).fill(EMPTY_HEIGHT);
     const trunk = anatomy.trunk;
     for (let q = 0; q < Q.length; q += 4) {
       const qa = Q[q]!;
@@ -957,6 +1036,21 @@ export class Engine {
         }
       }
     }
-    return { x0, y0, cell, w, h, z };
+    // The last rasterized point can still sit several centimetres forward
+    // of the flank. Turn the contact wall around the side over two cells
+    // instead of dropping a finite reaction to zero at the last column.
+    for (let j = 0; j < h; j++) {
+      const row = w * j;
+      let first = 0,
+        last = w - 1;
+      while (first < w && z[row + first] === EMPTY_HEIGHT) first++;
+      while (last >= 0 && z[row + last] === EMPTY_HEIGHT) last--;
+      if (first >= last) continue;
+      for (let i = 1; i <= 2; i++) {
+        if (first >= i) z[row + first - i] = z[row + first]! - i * cell * 4;
+        if (last + i < w) z[row + last + i] = z[row + last]! - i * cell * 4;
+      }
+    }
+    return contactField(x0, y0, cell, w, h, z);
   }
 }
