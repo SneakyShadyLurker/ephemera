@@ -17,6 +17,7 @@ import {
   unskinStandingPoints,
 } from "./dynamic.ts";
 import { Engine, type Shape } from "./engine.ts";
+import { PelvicTissue, pelvicAnchors } from "./pelvic.ts";
 import { LAYERS } from "./tissue.ts";
 
 let engine: Engine;
@@ -155,6 +156,176 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(spineN).toBeGreaterThan(0);
     expect(gluteN).toBeGreaterThan(0);
     expect(spineSum / spineN).toBeLessThan(gluteSum / gluteN);
+  });
+
+  it("binds the cleft to the standing hip without moving its rest shape", () => {
+    const { rig, skin } = sharedCurvyShape;
+    const { model } = engine;
+    const pose = new Poser(model).evaluate(
+      rig.joints,
+      rig.standingQuats,
+      null,
+      rig.floorY,
+      undefined,
+      rig.soleLandmarks,
+    );
+    const hip = model.jointNames.indexOf("hips");
+    const matrix = new THREE.Matrix4().fromArray(pose.boneMatrices, 16 * hip);
+    const bind = new THREE.Matrix4().fromArray(invertRigidMat4(pose.boneMatrices, hip));
+    const anchors = pelvicAnchors(model.template, skin.subarray(0, 4 * model.skinCount), bind);
+    let pinned = 0;
+    let taper = 0;
+    for (let i = 0; i < model.skinCount; i++) {
+      const w = anchors[4 * i + 3]!;
+      if (!w) continue;
+      const p = new THREE.Vector3().fromArray(anchors, 4 * i).applyMatrix4(matrix);
+      expect(p.distanceTo(new THREE.Vector3().fromArray(skin, 4 * i))).toBeLessThan(1e-6);
+      const [x, y, z] = new THREE.Vector3().fromArray(model.template, 3 * i).toArray();
+      expect(Math.abs(x)).toBeLessThan(0.036);
+      expect(y).toBeGreaterThan(0.735);
+      expect(y).toBeLessThan(0.798);
+      expect(z).toBeGreaterThan(0.012);
+      expect(z).toBeLessThan(0.13);
+      if (w === 1) pinned++;
+      else if (w > 0 && w < 1) taper++;
+    }
+    expect(pinned).toBeGreaterThan(0);
+    expect(taper).toBeGreaterThan(0);
+  });
+
+  it("filters grounded walk impulses while keeping pelvic motion inside the root depth", () => {
+    const { rig } = sharedCurvyShape;
+    const poser = new Poser(engine.model);
+    const pose = (frame: PoseFrame | null) =>
+      poser.evaluate(rig.joints, rig.standingQuats, frame, rig.floorY, undefined, rig.soleLandmarks)
+        .boneMatrices;
+    const standing = pose(null);
+    const delta = (name: string) => {
+      const index = engine.model.jointNames.indexOf(name);
+      const inverse = new THREE.Matrix4().fromArray(invertRigidMat4(standing, index));
+      return (bones: Float32Array) =>
+        new THREE.Matrix4().fromArray(bones, 16 * index).multiply(inverse);
+    };
+    const hips = delta("hips");
+    const left = delta("left_leg");
+    const right = delta("right_leg");
+    const origin = new THREE.Vector3(0, 0.78, 0.06);
+    const tissue = new PelvicTissue(origin, [0.02, 0.02], 1, 1, 1);
+    for (const fps of [30, 60, 120]) {
+      let peak = 0;
+      let speed = 0;
+      let previous = 0;
+      for (let f = 0; f < fps * 3; f++) {
+        const bones = pose(sampleMotion("walk", f / fps, 0, rig.legLength));
+        tissue.step(hips(bones), left(bones), right(bones), 1 / fps, f === 0, 0);
+        const y = origin.clone().applyMatrix4(tissue.local).y - origin.y;
+        peak = Math.max(peak, Math.abs(y));
+        speed = Math.max(speed, Math.abs(y - previous) * fps);
+        previous = y;
+      }
+      expect(peak).toBeGreaterThan(0.0005);
+      expect(peak).toBeLessThanOrEqual(0.002000001);
+      expect(speed).toBeLessThan(0.1);
+    }
+  });
+
+  it("preserves pelvic tissue volume under gravity and thigh pressure and clears inertia on seeks", () => {
+    const origin = new THREE.Vector3(0, 0.78, 0.06);
+    const tissue = new PelvicTissue(origin, [0.02, 0.02], 1, 1, 1);
+    const rest = new THREE.Matrix4();
+    const bent = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(Math.PI / 2, 0, 0));
+    const settle = (pose: THREE.Matrix4, tone: number, fps: number) => {
+      for (let f = 0; f < fps; f++) {
+        tissue.step(pose, pose, pose, 1 / fps, f === 0, tone);
+        expect(tissue.local.determinant()).toBeCloseTo(1, 10);
+      }
+      const local = origin.clone().applyMatrix4(tissue.local).applyMatrix4(pose);
+      const world = origin.clone().applyMatrix4(pose).applyMatrix4(tissue.world);
+      expect(world.distanceTo(local)).toBeLessThan(1e-10);
+      return origin.clone().applyMatrix4(tissue.local).z - origin.z;
+    };
+    expect(settle(rest, 0, 60)).toBe(0);
+    const soft = settle(bent, 0, 30);
+    expect(soft).toBeGreaterThan(0.001);
+    expect(settle(bent, 0, 120)).toBeCloseTo(soft, 6);
+    expect(settle(bent, 1, 60)).toBeLessThan(soft);
+    const press = new THREE.Matrix4().makeTranslation(-0.004, 0, 0);
+    for (let i = 0; i < 30; i++) tissue.step(rest, press, rest, 1 / 60, i === 0, 0);
+    expect(origin.clone().applyMatrix4(tissue.local).x).toBeLessThan(-0.0005);
+    expect(tissue.local.elements[0]).toBeLessThan(0.99);
+    expect(tissue.local.elements[5]).toBeGreaterThan(1);
+    expect(tissue.local.elements[10]).toBeCloseTo(tissue.local.elements[5], 8);
+    expect(tissue.local.determinant()).toBeCloseTo(1, 10);
+    // Maximal bilateral compression must not lever the exposed surface
+    // through the 3 mm attachment depth. Also check the combined load limit.
+    const left = new THREE.Matrix4().makeTranslation(-0.012, 0, 0);
+    const right = new THREE.Matrix4().makeTranslation(0.012, 0, 0);
+    for (let i = 0; i < 30; i++) tissue.step(rest, left, right, 1 / 60, i === 0, 0);
+    expect(tissue.local.elements[0]).toBeCloseTo(0.86, 6);
+    expect(origin.y - origin.clone().applyMatrix4(tissue.local).y).toBeLessThan(0.002);
+    for (let i = 0; i < 60; i++) {
+      const accelerating = new THREE.Matrix4().makeTranslation(0, 12 * (i / 60) ** 2, 0);
+      tissue.step(
+        accelerating,
+        accelerating.clone().multiply(left),
+        accelerating.clone().multiply(right),
+        1 / 60,
+        i === 0,
+        0,
+      );
+      expect(Math.abs(origin.clone().applyMatrix4(tissue.local).y - origin.y)).toBeLessThanOrEqual(
+        0.002000001,
+      );
+      expect(tissue.local.determinant()).toBeCloseTo(1, 10);
+    }
+    for (let i = 0; i < 60; i++) tissue.step(rest, rest, rest, 1 / 60, false, 0);
+    expect(origin.clone().applyMatrix4(tissue.local).distanceTo(origin)).toBeLessThan(1e-7);
+    tissue.step(rest, press, rest, 1 / 60, false, 0);
+    tissue.step(rest, rest, rest, 1 / 60, true, 0);
+    expect(tissue.local.elements.every((v, i) => v === rest.elements[i])).toBe(true);
+  });
+
+  it("opposes forced medial penetration on both gluteal and breast surfaces", () => {
+    const { rig } = sharedCurvyShape;
+    const medial = rig.medial.slice();
+    const dyn = new DynamicTissueCpu(engine.model, { ...rig, medial });
+    const n = dyn.colored.baseNodes;
+    const base = LAYERS * n;
+    for (const breast of [false, true]) {
+      for (const side of [-1, 1]) {
+        let node = -1;
+        let nearest = Infinity;
+        for (let i = 0; i < n; i++) {
+          if (
+            engine.model.cage.border[i] ||
+            !!rig.overhang[i] !== breast ||
+            rig.medial[i]! * side <= 0
+          )
+            continue;
+          const distance = rig.settledCage[3 * (base + i)]! * side;
+          if (distance < nearest) {
+            nearest = distance;
+            node = i;
+          }
+        }
+        expect(node).toBeGreaterThanOrEqual(0);
+        const at = 3 * (base + node);
+        // Move the obstacle 1 mm into a settled column. Teleporting a single
+        // vertex through the midline instead inverts its incident cells and
+        // tests the recovery solver before the contact pass can run.
+        medial.set(rig.medial);
+        medial[node] = side * (nearest + 0.001);
+        const probe = (allowContact: boolean) => {
+          dyn.reset();
+          dyn.step(null, 1 / 240, { allowContact, substeps: 1, allowSlide: false });
+          return side * dyn.x[at]!;
+        };
+        const free = probe(false);
+        const pressed = probe(true);
+        expect(pressed - free).toBeGreaterThan(0.0005);
+        expect(pressed).toBeCloseTo(nearest + 0.001, 5);
+      }
+    }
   });
 
   it("settles the XPBD Stable Neo-Hookean solver to the exact Newton-FEM resting shape", () => {

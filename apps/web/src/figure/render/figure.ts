@@ -47,6 +47,7 @@ import {
   type AttachedLiveTransform,
   type AttachedSeen,
   attachedMeshes,
+  insideOpening,
   marks,
   type Seen,
   skinMeshes,
@@ -395,6 +396,8 @@ export class Figure {
     const j = (name: string) => model.jointNames.indexOf(name);
     this.jointIdx = {
       hips: j("hips"),
+      leftLeg: j("left_leg"),
+      rightLeg: j("right_leg"),
       spine3: j("spine_3"),
       head: j("head"),
       leftEye: j("left_eye"),
@@ -476,6 +479,9 @@ export class Figure {
       areolaContract: uniform(0),
       cold: uniform(0),
       arousal: uniform(0),
+      pelvicWarp: uniform(new THREE.Matrix4()),
+      openingProjection: uniform(new THREE.Matrix4()),
+      openingAxis: uniform(new THREE.Vector3()),
       vulvaOuter: uniform(
         new THREE.Vector4(
           vulvSpec.majoraFullness,
@@ -503,15 +509,29 @@ export class Figure {
     this.look = look;
     const surface = new Surface(renderer, weave, model, look);
     this.surface = surface;
+    const opening = isMalePelvis
+      ? undefined
+      : { projection: look.openingProjection, clothed: look.clothed };
     this.add(
-      skinMeshes(weave, surface, counting?.numbers ?? null, (site) =>
-        skinMaterial(look, scans, site),
+      skinMeshes(
+        weave,
+        surface,
+        counting?.numbers ?? null,
+        (site) => skinMaterial(look, scans, site),
+        opening,
       ),
     );
     const dark = new THREE.MeshBasicNodeMaterial();
-    (dark as unknown as Record<string, N>).positionNode = storage(surface.coarse, "vec4")
-      .toReadOnly()
-      .element(vertexIndex).xyz;
+    const caster = dark as unknown as Record<string, N>;
+    caster.positionNode = storage(surface.coarse, "vec4").toReadOnly().element(vertexIndex).xyz;
+    if (opening) {
+      // Subdivision retains the original vertex IDs at the start of each level.
+      const tx = tsl.varying(
+        storage(weave.rest, "vec4").toReadOnly().element(vertexIndex).x,
+        "vOpeningX",
+      );
+      caster.maskNode = insideOpening(caster.positionNode, tx, opening).equal(false);
+    }
     this.cast(new THREE.Mesh(weave.caster, dark));
 
     const iris = {
@@ -646,6 +666,11 @@ export class Figure {
     look.bust.value = shape.bust;
     look.scalp.value = hair === null ? 0 : 1;
     this.feel(state);
+    // High-poly variable male or female external pelvic anatomy bound to `hips` (+ pendulum inertia for male).
+    this.pelvis = isMalePelvis
+      ? createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL)
+      : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
+    this.syncOpening();
     this.surface.wear(renderer, shape);
     this.surface.update(renderer, clothed);
     const livePasses: THREE.ComputeNode[] = [];
@@ -685,6 +710,7 @@ export class Figure {
       this.surface.bareControl,
       this.surface.strainControl,
       this.surface.strainDirControl,
+      this.pelvis.tissue !== undefined,
     );
     livePasses.push(...this.gpuDynamics.allPasses);
 
@@ -763,10 +789,6 @@ export class Figure {
       { kind: "toe", mat: this.rightToeDelta, pivotZ: this.rightToePivotZ },
     );
 
-    // High-poly variable male or female external pelvic anatomy bound to `hips` (+ pendulum inertia for male).
-    this.pelvis = isMalePelvis
-      ? createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL)
-      : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
     this.pelvisSeen = addAttached(
       this.pelvis.shown.geometry,
       this.pelvis.caster,
@@ -821,6 +843,14 @@ export class Figure {
     for (const seen of this.liveAttached) seen.dispatch(renderer);
   }
 
+  private syncOpening(): void {
+    const { opening } = this.pelvis;
+    if (!opening) return;
+    const inverse = this.scratchMatC.copy(this.pelvisMount.shown.matrix).invert();
+    const projection = this.look.openingProjection.value.multiplyMatrices(opening, inverse);
+    this.look.openingAxis.value.setFromMatrixColumn(inverse.copy(projection).invert(), 1);
+  }
+
   /** Computes `ΔM_joint = M_live * M_stand⁻¹` into `out`. */
   private deltaBone(pose: EvaluatedPose, joint: number, out: THREE.Matrix4): THREE.Matrix4 {
     const inv = this.standInvMats.get(joint);
@@ -829,7 +859,7 @@ export class Figure {
     return out.multiplyMatrices(this.scratchMatB, inv);
   }
 
-  /** Transforms an axis-aligned `BoundsBox` conservatively by rigid matrix `mat`. */
+  /** Transforms an axis-aligned `BoundsBox` conservatively by affine matrix `mat`. */
   private transformBounds(box: BoundsBox, mat: THREE.Matrix4): BoundsBox {
     this.scratchBox.min.set(box.minX, box.minY, box.minZ);
     this.scratchBox.max.set(box.maxX, box.maxY, box.maxZ);
@@ -970,6 +1000,25 @@ export class Figure {
     } else {
       gpuDynamics.step(renderer, pose, clampedDt);
     }
+    const dHips = this.deltaBone(pose, this.jointIdx.hips!, this.scratchMatHips);
+    const tissue = this.pelvis.tissue;
+    if (tissue) {
+      const left = this.deltaBone(pose, this.jointIdx.leftLeg!, this.scratchMatA);
+      const right = this.deltaBone(pose, this.jointIdx.rightLeg!, this.scratchMatC);
+      // Use the same fitted base that was submitted with the skin pass.
+      const base = gpuDynamics.pelvicFrame!.delta;
+      tissue.step(
+        base,
+        left,
+        right,
+        clampedDt,
+        discontinuous,
+        this.look.cold.value + this.look.arousal.value,
+      );
+      this.look.pelvicWarp.value.copy(tissue.world);
+      setMountMatrix(this.pelvisMount, this.scratchMatA.multiplyMatrices(base, tissue.local));
+      this.syncOpening();
+    }
     this.surface.update(renderer, false);
 
     // 2. Drive live eyelid blink on upper & lower lashes.
@@ -981,7 +1030,6 @@ export class Figure {
     setMountMatrix(this.headMount, dHead);
     setMountMatrix(this.leftEyeMount, this.deltaBone(pose, leftEye!, this.scratchMatA));
     setMountMatrix(this.rightEyeMount, this.deltaBone(pose, rightEye!, this.scratchMatA));
-    const dHips = this.deltaBone(pose, hips!, this.scratchMatHips);
     setMountMatrix(this.hipsMount, dHips);
     setMountMatrix(this.leftFootMount, this.deltaBone(pose, leftFoot!, this.scratchMatA));
     setMountMatrix(this.rightFootMount, this.deltaBone(pose, rightFoot!, this.scratchMatA));
@@ -1022,7 +1070,7 @@ export class Figure {
         );
       this.scratchMatA.multiplyMatrices(dHips, pMat);
       setMountMatrix(this.pelvisMount, this.scratchMatA);
-    } else {
+    } else if (!tissue) {
       setMountMatrix(this.pelvisMount, dHips);
     }
 
@@ -1069,7 +1117,10 @@ export class Figure {
       spring.p.set(0, 0, 0);
       spring.v.set(0, 0, 0);
     }
+    this.pelvis.tissue?.reset();
+    this.look.pelvicWarp.value.identity();
     for (const mount of this.allMounts) resetMount(mount);
+    this.syncOpening();
     this.liveBoxes = this.bodyBoxes;
     this.livePelvisBox = this.pelvisBox;
     this.liveNippleBox = this.nippleBox;
@@ -1172,6 +1223,7 @@ export class Figure {
       this.leftNipple.update(state);
       this.rightNipple.update(state);
       this.pelvis.update(state);
+      this.syncOpening();
       this.leftNippleSeen.sync(renderer);
       this.rightNippleSeen.sync(renderer);
       this.pelvisSeen.sync(renderer);
@@ -1186,6 +1238,9 @@ export class Figure {
         maxZ: Math.max(lBox.maxZ, rBox.maxZ),
       };
       this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
+      if (this.motionActive && this.pelvis.tissue) {
+        this.livePelvisBox = this.transformBounds(this.pelvisBox, this.pelvisMount.shown.matrix);
+      }
     }
     this.surface.update(renderer, this.clothed);
   }

@@ -1437,7 +1437,9 @@ export function attachedSkinMaterial(
     const { skinBase } = laying(n0, { rest, across, down }, false);
     const { bodyMicro: micro, bodyCavity, macroTone, wideTone } = skinBase(scans, rs);
     const cavity = bodyCavity.clamp(0.12, 0.92).toVar();
-    const openness = anat.w.clamp(0.05, 1).toVar();
+    // Preserve the lining's depth attenuation below the albedo ramp.
+    const floor = kind === "pelvis" ? mix(0.05, 0.005, look.femalePelvis) : 0.05;
+    const openness = anat.w.clamp(floor, 1).toVar();
 
     // Matches `skinMaterial`: slow, patch and flake precomputed once per vertex (zero per-pixel 3D Perlin).
     const slow = attachMottle.x;

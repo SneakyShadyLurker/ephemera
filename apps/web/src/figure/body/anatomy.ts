@@ -762,7 +762,8 @@ export function breasts(
           (flareGain * smooth(0, 0.045, h) * (0.25 + 0.75 * medClamp)) /
           Math.sqrt(dx * dx + dy * dy + dz * dz + 0.035 * 0.035);
         // Never flare medially across the sternum plane.
-        const flaredDx = dx * side < 0 ? dx * medClamp * 0.35 : dx;
+        // Blend the two slopes across the apex instead of putting a ridge on its meridian.
+        const flaredDx = dx * mix(medClamp * 0.35, 1, smooth(-0.2, 0.2, (dx * side) / radX));
         const ex = outX + flare * flaredDx;
         const ey = outY + flare * dy;
         const ez = outZ + flare * dz;
@@ -842,6 +843,8 @@ export function sculptButtocks(
     const tz = T[v3 + 2]!;
     if (ty < 0.64 || ty > 0.995 || ax > 0.24) continue;
     const side = tx >= 0 ? 1 : -1;
+    // Fade the Gaussian tails before the support ends, including on wide hips.
+    const support = smooth(0.64, 0.7, ty) * smooth(0.995, 0.95, ty) * smooth(0.24, 0.2, ax);
 
     // 1. Tight narrow V-shaped intergluteal midline recession (+z anterior) running cleanly all the way down
     // through the perineum + medial cheek convergence closing both hemispheres into a crisp standing `( | )` crease.
@@ -860,17 +863,18 @@ export function sculptButtocks(
         smooth(0.735, 0.768, ty) *
         smooth(0.925, 0.875, ty) *
         smooth(-0.02, -0.068, tz);
-      const medialPull = Math.min(
-        ax * 0.56,
+      const pull =
         (0.0085 + 0.0045 * clamp(morph.projection, 0.65, 1.35)) *
-          (0.78 + 0.22 * female) *
-          medialBand,
-      );
+        (0.78 + 0.22 * female) *
+        medialBand;
+      // Rounded minimum keeps the displacement and its derivative continuous at the limit.
+      const limit = ax * 0.56;
+      const medialPull = (pull * limit) / Math.max(1e-12, (pull ** 4 + limit ** 4) ** 0.25);
       P[v3]! -= side * medialPull;
 
       // 2. Individual left & right buttock cheek mounds curving smoothly right up to the tight vertical crease.
       const cleftGate = smooth(0.002, 0.013, ax);
-      const cheekBack = smooth(-0.022, -0.08, tz);
+      const cheekBack = smooth(-0.022, -0.08, tz) * support;
       const dy = ty - cheekY;
       const upperT = smooth(-0.01, 0.085, dy);
       const lowerT = smooth(0.015, -0.075, dy);
@@ -931,7 +935,7 @@ export function sculptButtocks(
     }
 
     // 4. Broad, silky-smooth lateral pelvic/thigh silhouette (continuous from waist to mid-thigh -> zero outer hip horns).
-    const latZone = smooth(0.085, 0.138, ax) * smooth(0.09, -0.01, tz);
+    const latZone = smooth(0.085, 0.138, ax) * smooth(0.09, -0.01, tz) * support;
     if (latZone > 0) {
       const upperHip = Math.exp(-(((ty - 0.91) / 0.075) ** 2));
       const trochanter = Math.exp(-(((ty - 0.855) / 0.038) ** 2));

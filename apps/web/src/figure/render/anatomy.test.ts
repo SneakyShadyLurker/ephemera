@@ -3,11 +3,13 @@ import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Fitter } from "../body/fit.ts";
 import { growPubic } from "../body/groom.ts";
-import { type BodyModel, mix } from "../body/model.ts";
+import { areaNormals, type BodyModel, mix } from "../body/model.ts";
+import { sampleMotion } from "../body/motion.ts";
 import { bodyVolume, compose } from "../body/person.ts";
-import { Poser } from "../body/pose.ts";
+import { correctiveOffset, Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { Engine } from "../sim/engine.ts";
+import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import { shippedModel, specOf } from "../testing.ts";
 import {
   CLIT_RINGS,
@@ -30,6 +32,7 @@ import {
   anchorOnSurface,
   chestMuscleOffset,
   createNipples,
+  limitVertex,
   NIPPLE_RINGS,
   NIPPLE_SEGS,
   nippleStateMetrics,
@@ -211,6 +214,35 @@ function segmentHitsTriangle(
   if (v < -1e-6 || u + v > 1 + 1e-6) return false;
   const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
   return t > 1e-5 && t < 1 - 1e-5;
+}
+
+/** At the canal axis, check the depth and template guards on each
+ * intersected triangle of the unembossed body or its shadow caster. */
+function assertOpeningClearsSkin(pos: Float32Array, idx: Uint32Array, m: THREE.Matrix4): void {
+  const scratch = new THREE.Vector3();
+  const point = (i: number) =>
+    scratch
+      .fromArray(pos, 3 * i)
+      .applyMatrix4(m)
+      .toArray();
+  let hits = 0;
+  for (let t = 0; t < idx.length; t += 3) {
+    const i = idx[t]!;
+    if (
+      Math.abs(refinedTemplate[3 * i]!) > 0.04 ||
+      Math.abs(refinedTemplate[3 * i + 1]! - 0.77) > 0.055
+    )
+      continue;
+    const j = idx[t + 1]!,
+      k = idx[t + 2]!;
+    const a = point(i),
+      b = point(j),
+      c = point(k);
+    if (!segmentHitsTriangle([0, -1, 0], [0, 1, 0], a, b, c)) continue;
+    for (const v of [i, j, k]) expect(Math.abs(refinedTemplate[3 * v]!)).toBeLessThan(0.022);
+    hits++;
+  }
+  expect(hits).toBeGreaterThan(0);
 }
 
 /** Verifies every triangle (body and caps) has continuous UVs and strictly positive UV area. */
@@ -859,6 +891,143 @@ describe("high-poly intimate anatomy meshes", () => {
     expect(rightDown.rightY).toBeLessThan(rightDown.leftY - 0.001);
   });
 
+  it("clears the skin and shadow caster along the canal axis under compression", () => {
+    const spec = specOf({
+      gender: "female",
+      genitals: "open vulva",
+      height: "168cm",
+      weight: "60kg",
+    });
+    const rig = createFemalePelvis(
+      model,
+      femaleSkin,
+      spec,
+      "relaxed",
+      new THREE.MeshBasicMaterial(),
+    );
+    const coarse = applyLevel3(topology.one, femaleSkin, 4);
+    let fine = coarse;
+    for (const level of topology.extra) fine = applyLevel3(level, fine, 3);
+    const hips = new THREE.Matrix4().makeRotationX(0.7);
+    const leg = hips.clone().multiply(new THREE.Matrix4().makeTranslation(-0.02, 0, 0));
+    const tissue = rig.tissue!;
+    for (let i = 0; i < 30; i++) tissue.step(hips, leg, hips, 1 / 60, i === 0, 0);
+    const mount = hips.clone().multiply(tissue.local);
+    const projection = rig.opening!.clone().multiply(mount.clone().invert());
+    for (const [pos, idx, transform] of [
+      [coarse, topology.coarseIndex, hips],
+      [fine, topology.fineIndex, mount],
+    ] as const) {
+      // The unembossed body has triangles crossing the axis. The depth
+      // and lateral guards must still include those triangles on both meshes.
+      const m = projection.clone().multiply(transform);
+      assertOpeningClearsSkin(pos, idx, m);
+    }
+  });
+
+  it("keeps the opening and both skin meshes registered through bilateral hip flexion", () => {
+    const spec = specOf({
+      gender: "female",
+      height: "168cm",
+      weight: "95kg",
+      build: "plump",
+      genitals: "open vulva",
+    });
+    const { rig, skin } = atOnce(new Engine(model).build(spec));
+    const pelvis = createFemalePelvis(model, skin, spec, "relaxed", new THREE.MeshBasicMaterial());
+    const poser = new Poser(model);
+    const evaluate = (time: number | null) =>
+      poser.evaluate(
+        rig.joints,
+        rig.standingQuats,
+        time === null ? null : sampleMotion("bend", time, 0, rig.legLength),
+        rig.floorY,
+        undefined,
+        rig.soleLandmarks,
+      );
+    const stand = evaluate(null);
+    const hip = 16 * model.jointNames.indexOf("hips");
+    const bind = new THREE.Matrix4().fromArray(stand.boneMatrices, hip).invert();
+    const tpl = model.template;
+    const anchors = pelvicAnchors(tpl, skin.subarray(0, 4 * model.skinCount), bind);
+    const normals = areaNormals(tpl, model.skinQuads, model.skinCount);
+    const packed = new Float32Array(anchors.length);
+    const core: number[] = [];
+    for (let i = 0; i < model.skinCount; i++) {
+      packed.set(normals.subarray(3 * i, 3 * i + 3), 4 * i);
+      if (anchors[4 * i + 3] === 1) core.push(i);
+    }
+    expect(core.length).toBeGreaterThan(0);
+    const base = new PelvicFrame(model, stand, anchors, rig.unposedRestSkin, packed);
+    const correction = new Float32Array(3);
+    const controls = new Float32Array(anchors.length);
+    // Compare the sparse fit against independent full skinning. Include a
+    // partial bend, peak flexion and return to check time-independent seeks.
+    for (const time of [0.8, 1.2, 2.4, 3.6, 4.8]) {
+      const pose = evaluate(time);
+      base.update(pose);
+      const points = rig.unposedRestSkin.slice();
+      for (let v = 0; v < model.skinCount; v++) {
+        const j = 3 * v;
+        if (Math.abs(tpl[j]!) > 0.065 || Math.abs(tpl[j + 1]! - 0.77) > 0.08) continue;
+        correctiveOffset(
+          tpl[j]!,
+          tpl[j + 1]!,
+          tpl[j + 2]!,
+          normals[j]!,
+          normals[j + 1]!,
+          normals[j + 2]!,
+          pose.drivers,
+          correction,
+          0,
+        );
+        for (let k = 0; k < 3; k++) points[j + k]! += correction[k]!;
+      }
+      const posed = poser.skinPoints(points, pose.dualQuats);
+      const centre = new THREE.Vector3(),
+        target = new THREE.Vector3();
+      const p = new THREE.Vector3(),
+        q = new THREE.Vector3();
+      for (let v = 0; v < model.skinCount; v++) {
+        const weight = anchors[4 * v + 3]!;
+        p.fromArray(posed, 3 * v);
+        if (weight > 0) {
+          q.fromArray(anchors, 4 * v).applyMatrix4(base.live);
+          if (weight === 1) {
+            centre.add(p);
+            target.add(q);
+          }
+          p.lerp(q, weight);
+        }
+        p.toArray(controls, 4 * v);
+      }
+      if (time === 2.4) expect(centre.distanceTo(target) / core.length).toBeLessThan(1e-6);
+      expect(base.delta.determinant()).toBeCloseTo(1, 5);
+      for (const v of core) {
+        const reference = p.set(...limitVertex(model, skin, v)).applyMatrix4(base.delta);
+        const live = q.set(...limitVertex(model, controls, v));
+        expect(live.distanceTo(reference)).toBeLessThan(0.003);
+      }
+      // Trace the opening through actual subdivided positions, including
+      // the leg-weighted neighbours of the fully supported control vertices.
+      const leg = (name: string) => {
+        const offset = 16 * model.jointNames.indexOf(name);
+        return new THREE.Matrix4()
+          .fromArray(pose.boneMatrices, offset)
+          .multiply(new THREE.Matrix4().fromArray(stand.boneMatrices, offset).invert());
+      };
+      const tissue = pelvis.tissue!;
+      tissue.step(base.delta, leg("left_leg"), leg("right_leg"), 1 / 60, true, 0);
+      const mount = base.delta.clone().multiply(tissue.local);
+      const projection = pelvis.opening!.clone().multiply(mount.invert());
+      const coarse = applyLevel3(topology.one, controls, 4);
+      let fine = coarse;
+      for (const level of topology.extra) fine = applyLevel3(level, fine, 3);
+      assertOpeningClearsSkin(coarse, topology.coarseIndex, projection);
+      assertOpeningClearsSkin(fine, topology.fineIndex, projection.clone().multiply(tissue.world));
+    }
+  }, 30000);
+
   it("morphs all 8 distinct female vulva/labia shapes across all states with valid topology, continuous UVs, and zero self-intersections", () => {
     const mat = new THREE.MeshBasicMaterial();
     const shapeSpecs = [
@@ -927,6 +1096,62 @@ describe("high-poly intimate anatomy meshes", () => {
           CLIT_RINGS,
           CLIT_SEGS,
         );
+        // The canal is continuous with the vestibule. Its inner surface
+        // recedes relative to the rim but never meets the outer envelope.
+        const geo = rig.shown.geometry;
+        const pos = geo.getAttribute("position").array;
+        const first = pos.length / 3 - (VEST_RINGS * (VEST_SEGS + 1) + 2 * VEST_SEGS + 2);
+        const row = first + Math.round(0.63 * (VEST_RINGS - 1)) * (VEST_SEGS + 1);
+        const height = (k: number) => pos[3 * (row + k) + 1]!;
+        expect(height(VEST_SEGS / 4) - height(0)).toBeGreaterThan(0.055);
+        const bottom = row + VEST_SEGS / 4;
+        const lip = bottom - Math.round(0.15 * (VEST_RINGS - 1)) * (VEST_SEGS + 1);
+        expect(geo.getAttribute("anat").getW(bottom)).toBeLessThan(0.02);
+        const uv = geo.getAttribute("uv");
+        expect(uv.getY(bottom) - uv.getY(lip)).toBeGreaterThan(1.6);
+        // Columns must resynchronize after the return from the canal.
+        let shear = 0;
+        let maxVStep = 0;
+        for (let r = 0; r < VEST_RINGS; r++) {
+          const start = first + r * (VEST_SEGS + 1);
+          for (let k = 0; k <= VEST_SEGS; k++) {
+            const i = start + k;
+            const v = uv.getY(i);
+            if (k) shear = Math.max(shear, Math.abs(v - uv.getY(i - 1)));
+            if (r) maxVStep = Math.max(maxVStep, Math.abs(v - uv.getY(i - VEST_SEGS - 1)));
+          }
+        }
+        expect(shear).toBeLessThan(1 / VEST_SEGS);
+        expect(maxVStep).toBeLessThan(0.25);
+        // Trace the centre and 16 points on the cut perimeter back into the vestibule.
+        // Work in the same dimensionless chart as the fragment mask.
+        const projected = new THREE.Vector3();
+        const point = (i: number) =>
+          projected
+            .fromArray(pos, i * 3)
+            .applyMatrix4(rig.opening!)
+            .toArray();
+        const rays = Array.from({ length: 17 }, (_, i) => {
+          const a = (i * Math.PI) / 8;
+          const x = i ? Math.cos(a) : 0;
+          const z = i ? Math.sin(a) : 0;
+          return { start: [x, -1, z] as const, end: [x, i ? 0.16 : 4, z] as const, hit: false };
+        });
+        const idx = geo.getIndex()!.array;
+        for (let t = offVestTris * 3; t < idx.length; t += 3) {
+          const a = point(idx[t]!);
+          if (Math.abs(a[0]) > 1.5 || Math.abs(a[2]) > 1.5) continue;
+          const b = point(idx[t + 1]!);
+          const c = point(idx[t + 2]!);
+          for (const ray of rays) ray.hit ||= segmentHitsTriangle(ray.start, ray.end, a, b, c);
+        }
+        expect(rays.every((ray) => ray.hit)).toBe(true);
+        let wall = Infinity;
+        for (let k = 1; k < VEST_SEGS / 2; k++) {
+          wall = Math.min(wall, height(VEST_SEGS - k) - height(k));
+        }
+        expect(wall).toBeGreaterThan(0);
+        expect(rig.tissue).toBeDefined();
         assertNoNonadjacentStripIntersections(
           rig.shown.geometry,
           offVestTris,

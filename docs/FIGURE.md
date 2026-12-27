@@ -27,7 +27,7 @@ to reread the card first so the figure matches the current text.
 Figures stand bare by default with sculpted chest, nipple, pelvic, gluteal,
 and five-toe foot anatomy plus strand-based pubic hair. In bare mode, the
 studio bar's **State** switch (**Relaxed / Cold / Semi / Aroused**) morphs
-physiological state live across nipples, areolae, and external pelvic anatomy,
+physiological state live across nipples, areolae, and pelvic anatomy,
 and the **Motion** switch (**Still / Idle / Turn / Walk / Bend**) drives
 real-time 88-joint skeletal articulation, blinking, ocular micro-saccades,
 breathing, and GPU volumetric soft-tissue dynamics.
@@ -134,8 +134,9 @@ running locally) so they look the same on every visit.
    line-search energy evaluation; it sculpts separated bilateral butt cheeks
    (preserving explicit hip girths when stated), adds separated bilateral
    breasts if present with continuous analytic rest-cell positivity projection,
-   and settles 31,200 finite-element cells with midline tethering so gravity
-   sag is simulated rather than baked in.
+   and settles 31,200 finite-element cells under gravity. Breast and gluteal
+   stiffness vary across the tissue. Both the standing and motion solvers
+   constrain medial contact at the chest and gluteal cleft.
    It also prepares `DynamicRigData` (`sim/dynamic.ts`): unskinned muscle wall,
    per-tetrahedron inverse rest frames, graph-colored conflict-free XPBD
    batches, fat-depth-scaled fascial mobility, limb contact capsules, exact
@@ -181,6 +182,11 @@ native WebGPU compute pipeline (`render/dynamics.ts`, `body/pose.ts`,
   resolves dynamic breast-to-chest heightfield, medial cleavage, inner
   thigh-to-thigh, belly-to-thigh, calf-to-hamstring, and arm-to-trunk contacts
   plus unilateral core non-penetration.
+- **Pelvic motion.** During a bend, `sim/pelvic.ts` fits a shared position and
+  pitch to the central skin controls so the vulva, vaginal lining and skin
+  opening move together. Four elastic modes approximate the response to
+  changes in gravity, inertia and thigh pressure. The material parameters
+  are estimates.
 - **Dynamic skin strain shading.** Per-half-edge rest length comparison
   (`strainPass`) refines stretch, compression, and a frame-independent 3D
   symmetric nematic stretch tensor across Catmull-Clark levels and packs
@@ -208,16 +214,16 @@ brows, and lashes use strands too.
 ## The picture
 
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
-subdivide each skin mesh globally twice and regionally up to five levels across
-breasts, buttocks, and groin to 1,274,728 vertices (2,549,452 watertight
-triangles) and add muscle, areola, mons, labia majora, gluteal, perianal,
+subdivide each skin mesh twice globally and up to five levels around the
+breast and gluteal folds, midline and groin. They add muscle, areola, mons,
+labia majora, gluteal, perianal,
 cloth, seam, and nail relief. Closed high-poly individual bare toes with
 overlapping interdigital web patches (`render/feet.ts`), bilateral high-poly 3D
 nipple papillae anchored to the refined chest limit surface
-(`render/nipples.ts`), and closed high-poly variable male and female external
-pelvic anatomy (`render/anatomy.ts`) anchor directly to each posed body's
-Catmull-Clark limit surface and share the same two-pigment + undertone skin
-shader and screen-space subsurface scattering so junctions disappear. Skin
+(`render/nipples.ts`), and pelvic anatomy (`render/anatomy.ts`) share the
+body's skin shader and screen-space subsurface scattering. The vestibule
+continues into a folded vaginal lining. The surface and shadow passes use
+the same opening projection so the body mesh leaves the entrance clear. Skin
 colour combines melanin, blood, and warm/cool undertone with photographic
 micro-detail, pore, chromophore, canonical head, trunk, areola, and intimate
 skin (`face.avif`, `face-age.avif`, `body.avif`, `areola.avif`,
@@ -237,7 +243,7 @@ A figure has more triangles and strand pieces than the picture has pixels, so
 most of the work is in not shading what nobody sees:
 
 - **Numbers first.** Body skin, attached high-poly anatomy (nipples, bare feet,
-  and external pelvic anatomy), and hair are drawn once for the number of their
+  and pelvic anatomy), and hair are drawn once for the number of their
   triangle or strand piece alone (`render/visible.ts`, WebGPU's
   `primitive-index`). A pass over the picture then works out position, normal,
   and analytic texture/UV gradients from that number and shades every pixel

@@ -187,7 +187,12 @@ export function* buildMeshTopology(
       const buttCleft = z < -0.015 && y > 0.715 && y < 0.96 && ax < 0.068;
       const groinCore = y > 0.725 && y < 0.86 && ax < 0.072 && z > -0.015;
       const sternumCore = z > 0.045 && y > 1.095 && y < 1.315 && ax < 0.052;
-      return buttCleft || groinCore || sternumCore;
+      // Follow the curved lower attachments without refining the entire trunk a fifth time.
+      const gluteFold =
+        z < -0.035 && ax < 0.132 && Math.abs(y - 0.75 - 2.3 * (ax - 0.052) ** 2) < 0.024;
+      const breastFold =
+        z > 0.06 && ax < 0.166 && Math.abs(y - 1.157 - 3.5 * (ax - 0.098) ** 2) < 0.023;
+      return buttCleft || groinCore || sternumCore || gluteFold || breastFold;
     });
     const five = yield* subdivideRegion(four.quads, four.count, mask5, four.interiorChild);
     yield;
@@ -382,6 +387,9 @@ export interface Relief {
   arousal: Uniform<number>;
   /** Female outer vulva sculpture: (majoraFullness, majoraSpread, monsFullness, cleftLength). */
   vulvaOuter: Uniform<THREE.Vector4>;
+  pelvicWarp: Uniform<THREE.Matrix4>;
+  openingProjection: Uniform<THREE.Matrix4>;
+  openingAxis: Uniform<THREE.Vector3>;
   /** Stable per-person offset so freckles, moles, veins and mottling are unique to each person. */
   seed: Uniform<THREE.Vector3>;
 }
@@ -679,9 +687,15 @@ export class Surface {
             // (no lower-ribcage ghost groove or artificial lip below the overhang).
             If(t.z.greaterThan(0.0025), () => {
               const medFade = smoothstep(0.015, 0.038, abs(r.x));
-              const belowApex = smoothstep(nipY.sub(0.026), nipY.sub(0.068), r.y);
+              const drop = breastSculpt.w.mul(0.012);
+              const belowApex = smoothstep(
+                nipY.sub(0.026).add(drop),
+                nipY.sub(0.068).add(drop),
+                r.y,
+              );
+              const roll = mix(0.024, 0.016, breastSculpt.y);
               const imfCrease = smoothstep(0.0025, 0.0085, t.z)
-                .mul(smoothstep(0.02, 0.0075, t.z))
+                .mul(smoothstep(roll, 0.0075, t.z))
                 .mul(belowApex)
                 .mul(medFade)
                 .mul(frontChest);
@@ -718,9 +732,11 @@ export class Surface {
             // Individual left & right medial-cheek hemispheres swelling closely toward the tight V-cleft.
             const cheekGate = smoothstep(0.004, 0.018, abs(r.x));
             const cheekCenterY = float(0.832).add(buttLift.mul(0.026));
+            const pole = smoothstep(cheekCenterY.sub(0.04), cheekCenterY.add(0.04), r.y);
+            const span = mix(buttLower, buttA.x, pole).mul(0.018).add(0.048);
             const gluteCheek = exp(
-              sq(abs(r.x).sub(0.056).div(0.048))
-                .add(sq(r.y.sub(cheekCenterY).div(0.066)))
+              sq(abs(r.x).sub(0.056).div(buttB.x.mul(0.014).add(0.034)))
+                .add(sq(r.y.sub(cheekCenterY).div(span)))
                 .negate(),
             )
               .mul(cheekGate)
@@ -839,14 +855,14 @@ export class Surface {
               );
               const majCenterX = float(0.0114).add(spread01.mul(0.0086)).add(upperPart.mul(0.0044));
               const majWidth = float(0.0106).add(majFull.sub(0.75).clamp(0, 0.8).mul(0.0038));
-              const labiaMajora = exp(sq(abs(r.x).sub(majCenterX).div(majWidth)).negate()).mul(
+              // Even, differentiable distance through the centre of the paired cushions.
+              const lateral = sqrt(sq(r.x).add(0.00000225));
+              const labiaMajora = exp(sq(lateral.sub(majCenterX).div(majWidth)).negate()).mul(
                 vulvaZone,
               );
               // Lateral labiocrural (genitofemoral) sulcus framing the outer boundary of each labium majus.
               const sulcusX = majCenterX.add(majWidth.mul(1.48));
-              const labioSulcus = exp(sq(abs(r.x).sub(sulcusX).div(0.0065)).negate()).mul(
-                vulvaZone,
-              );
+              const labioSulcus = exp(sq(lateral.sub(sulcusX).div(0.0065)).negate()).mul(vulvaZone);
               const sulcusDepth = float(0.0024).add(majFull.sub(0.65).clamp(0, 1).mul(0.0014));
               // Two-scale recessed pudendal cleft: crisp inner edge on L5 0.57 mm triangles.
               const cleftBroadW = float(0.0046).add(spread01.mul(0.0058)).add(upperPart.mul(0.003));
@@ -900,7 +916,42 @@ export class Surface {
       });
 
       const keepMottle = posBuf.element(instanceIndex).w;
-      posBuf.element(instanceIndex).assign(vec4(p.xyz.add(normal.mul(h)), keepMottle));
+      const displaced = p.xyz.add(normal.mul(h)).toVar();
+      // Deform only the hairless cleft. The support vanishes before the
+      // lower mons and inside growPubic's density exclusion on both sides.
+      If(
+        femalePelvis
+          .mul(bare)
+          .greaterThan(0)
+          .and(r.y.lessThan(0.798))
+          .and(abs(r.x).lessThan(0.019))
+          .and(r.z.greaterThan(0.006))
+          .and(r.z.lessThan(0.13)),
+        () => {
+          const spread = vulvaOuter.y.sub(0.55).div(0.9).clamp(0, 1);
+          const edge = spread.mul(0.0055).add(0.0132);
+          // Carry the anterior roots with the mount before tapering to zero
+          // at the hairline. Keep the same lateral and superior exclusion.
+          const blend = smoothstep(edge, edge.mul(0.48), abs(r.x))
+            .mul(smoothstep(0.798, 0.788, r.y))
+            .mul(smoothstep(0.006, 0.034, r.z))
+            .mul(smoothstep(0.13, 0.11, r.z))
+            .mul(smoothstep(0.72, 0.76, r.y))
+            .mul(trunk);
+          displaced.assign(mix(displaced, relief.pelvicWarp.mul(vec4(displaced, 1)).xyz, blend));
+          // Roll the fine skin inward before its masked edge. Slide along
+          // the canal axis so the projected radius stays fixed. Finish
+          // behind the lining and recompute normals on the rounded rim.
+          const local = relief.openingProjection.mul(vec4(displaced, 1)).xyz.toVar();
+          const collar = smoothstep(1.9, 1, local.xz.length())
+            .mul(smoothstep(1, 0.75, abs(local.y)))
+            .mul(blend);
+          const dy = float(0.16).sub(local.y);
+          const tuck = dy.add(sqrt(sq(dy).add(0.0004))).mul(0.5);
+          displaced.addAssign(relief.openingAxis.mul(tuck.mul(collar)));
+        },
+      );
+      posBuf.element(instanceIndex).assign(vec4(displaced, keepMottle));
       return undefined;
     })().compute(weave.count);
   }

@@ -278,6 +278,7 @@ export class Engine {
     const surface = 3 * LAYERS * this.model.cage.nodes.length;
     tissue.field = null;
     tissue.overhang.fill(0);
+    tissue.medial.fill(0);
     for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < target.length; i++) X[i] = target[i]! + offset[i]!;
       tissue.setRest(X, { young: () => young });
@@ -666,22 +667,42 @@ export class Engine {
       depth[v] = Math.hypot(sx - restWall[v3]!, sy - restWall[v3 + 1]!, sz - restWall[v3 + 2]!);
     }
     const raised = (node: number) => mound?.height[cage.nodes[node]!] ?? 0;
-    const isMidlineTether = (node: number): boolean => {
-      const v3 = 3 * cage.nodes[node]!;
-      const ax = Math.abs(T[v3]!);
-      const ty = T[v3 + 1]!;
-      const tz = T[v3 + 2]!;
-      const sternal = ax < 0.016 && ty > 1.1 && ty < 1.35 && tz > 0.05;
-      const sacral = ax < 0.018 && ty > 0.73 && ty < 0.95 && tz < -0.02;
-      return sternal || sacral;
-    };
-    const youngOf = (x: number, y: number, z: number) => {
-      if (isMidlineTether(x) || isMidlineTether(y) || isMidlineTether(z)) {
-        return 18_000;
+    // Per-column effective moduli (Pa). Blend the load-bearing core into the
+    // softer lower pole, then average the three columns of each prism. The
+    // standing FEM and live XPBD material packing share this field.
+    const modulus = new Float64Array(cageN);
+    const gluteTone = clamp(0.55 * c.muscle + 0.45 * (buttMorph.lift + 0.5), 0, 1);
+    for (let i = 0; i < cageN; i++) {
+      const v3 = 3 * cage.nodes[i]!;
+      const tx = T[v3]!;
+      const ax = Math.abs(tx);
+      const y = T[v3 + 1]!;
+      const z = T[v3 + 2]!;
+      const h = raised(i);
+      const glute =
+        smooth(-0.035, -0.085, z) *
+        smooth(0.71, 0.8, y) *
+        smooth(0.985, 0.91, y) *
+        smooth(0.18, 0.12, ax);
+      const support = smooth(0.75, 0.9, y);
+      const gluteE = fat * (0.78 + 0.72 * gluteTone + 0.38 * support);
+      const suspensory = 1 + 0.32 * firmness * smooth(1.2, 1.32, y);
+      const bulk = mix(mix(fat, gluteE, glute), gland * suspensory, smooth(0.003, 0.023, h));
+      const sternum = smooth(1.08, 1.13, y) * smooth(1.37, 1.32, y) * smooth(0.04, 0.08, z);
+      const sacrum = smooth(0.71, 0.77, y) * smooth(0.975, 0.93, y) * smooth(-0.02, -0.065, z);
+      modulus[i] = mix(bulk, 18000, smooth(0.04, 0.012, ax) * Math.max(sternum, sacrum));
+
+      tissue.overhang[i] = h > 0.005 ? 1 : 0;
+      // Preserve the anchored centreline. Use the same signed limits in both solvers.
+      if (tissue.overhang[i]) tissue.medial[i] = Math.sign(tx) * 0.002;
+      else if (glute > 0 && ax > 0.004 && ax < 0.09) {
+        // Preserve the thigh separation where the lower fold overlaps its contact band.
+        const gap = y < 0.8 && ax > 0.015 ? 0.0025 : 0.0015 + 0.001 * glute;
+        tissue.medial[i] = Math.sign(tx) * gap;
       }
-      const share = smooth(0.004, 0.02, (raised(x) + raised(y) + raised(z)) / 3);
-      return mix(fat, gland, share);
-    };
+    }
+    const youngOf = (a: number, b: number, c: number) =>
+      (modulus[a]! + modulus[b]! + modulus[c]!) / 3;
     tissue.setRest(X, { young: youngOf });
     const skinNodes = this.nodes(restWall, middle, envelope).subarray(surface);
     const fibreSlack =
@@ -691,7 +712,6 @@ export class Engine {
           0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
     tissue.setFibres(skinNodes, 0, (i) => 1 + fibreSlack * smooth(0.003, 0.015, raised(i)));
     yield;
-    for (let i = 0; i < tissue.overhang.length; i++) tissue.overhang[i] = raised(i) > 0.005 ? 1 : 0;
     const trunkField = mound ? this.trunkField(skin) : null;
     tissue.field = trunkField;
     // Start near rest: where this body's own tissue already hangs.
@@ -775,6 +795,7 @@ export class Engine {
       settledCageX: tissue.x,
       fibreRestOrig: tissue.rest,
       overhang: tissue.overhang,
+      medial: tissue.medial,
       trunkField,
       fatDepthMm,
       youngOf,

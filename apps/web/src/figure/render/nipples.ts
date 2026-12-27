@@ -785,8 +785,8 @@ export interface NippleRig {
   update(state: FigureState): void;
 }
 
-export const NIPPLE_SEGS = 72;
-export const NIPPLE_RINGS = 44;
+export const NIPPLE_SEGS = 96;
+export const NIPPLE_RINGS = 60;
 const SEGS = NIPPLE_SEGS;
 const RINGS = NIPPLE_RINGS;
 const NIPPLE_COS = Float64Array.from({ length: SEGS }, (_, k) =>
