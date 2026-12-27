@@ -1,13 +1,15 @@
 import type { FigureSpec } from "@ephemera/core";
 import { beforeAll, describe, expect, it } from "vitest";
+import { Anatomy, breasts } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
 import { Fitter } from "../body/fit.ts";
 import { volume } from "../body/model.ts";
 import { atOnce } from "../body/work.ts";
+import { anchorOnSurface } from "../render/nipples.ts";
 import { applyLevel3 } from "../render/subdivide.ts";
 import { buildMeshTopology } from "../render/surface.ts";
 import { shippedModel, specOf } from "../testing.ts";
-import { coloredCageOf } from "./dynamic.ts";
+import { coloredCageOf, DynamicTissueCpu } from "./dynamic.ts";
 import { Engine, type Shape } from "./engine.ts";
 
 let engine: Engine;
@@ -16,6 +18,43 @@ beforeAll(() => {
 });
 const build = (spec: FigureSpec): Shape => atOnce(engine.build(spec));
 /** Litres inside the skin. */
+const axis = (shape: Shape, side: 1 | -1) => {
+  const [x, y] = side === 1 ? shape.nippleLeft : shape.nippleRight;
+  return anchorOnSurface(engine.model, shape.skin, x, y, 0.08, shape.traits).N;
+};
+
+function hipContour(shape: Shape) {
+  const T = engine.model.template;
+  let cleftZ = -Infinity;
+  let cheekZ = Infinity;
+  let upperSum = 0;
+  let upperN = 0;
+  let lowerMaxX = 0;
+  for (let v = 0; v < engine.model.skinCount; v++) {
+    const tx = T[3 * v]!;
+    const ty = T[3 * v + 1]!;
+    const tz = T[3 * v + 2]!;
+    if (tz > -0.02) continue;
+    const x = shape.skin[4 * v]!;
+    const z = shape.skin[4 * v + 2]!;
+    if (Math.abs(ty - 0.83) < 0.015) {
+      if (Math.abs(tx) < 0.012 && z > cleftZ) cleftZ = z;
+      if (tx > 0.05 && tx < 0.11 && z < cheekZ) cheekZ = z;
+    }
+    if (tx > 0.05 && tx < 0.11 && ty > 0.865 && ty < 0.92) {
+      upperSum += -z;
+      upperN++;
+    }
+    if (tx > 0.11 && ty > 0.77 && ty < 0.83 && x > lowerMaxX) lowerMaxX = x;
+  }
+  const cleftDepth = cleftZ - cheekZ;
+  return {
+    cleftDepth,
+    upperProj: upperSum / Math.max(1, upperN),
+    lowerWidth: lowerMaxX,
+  };
+}
+
 function litres({ skin }: Shape): number {
   const { n, skinQuads } = engine.model;
   const P = Float32Array.from({ length: 3 * n }, (_, i) => skin[4 * Math.floor(i / 3) + (i % 3)]!);
@@ -126,6 +165,14 @@ describe("a body", () => {
     const relaxed = built.get("relaxed")!;
     const asym = built.get("asymmetric")!;
 
+    // A wide footprint and a divergent axis are distinct reference features.
+    // Check both sides on the actual refined, gravity-loaded skin.
+    for (const side of [1, -1] as const) {
+      expect(axis(eastWest, side)[0] * side).toBeGreaterThan(axis(sideSet, side)[0] * side + 0.07);
+      expect(axis(perky, side)[1]).toBeGreaterThan(0.04);
+      expect(axis(relaxed, side)[1]).toBeLessThan(-0.12);
+    }
+
     // Close-set breasts place apexes closer to midline than side-set and east-west.
     expect(closeSet.nipple[0]).toBeLessThan(sideSet.nipple[0] - 0.008);
     expect(closeSet.nipple[0]).toBeLessThan(eastWest.nipple[0] - 0.008);
@@ -168,6 +215,176 @@ describe("a body", () => {
     expect(asym.nippleLeft[1]).toBeLessThan(asym.nippleRight[1] - 0.001);
   }, 45_000);
 
+  it.each([
+    [18, 165, 44, 80],
+    [90, 155, 95, 1600],
+  ] as const)(
+    "preserves spacing, projection and fold identity at age %i, %i cm, %i kg, %i ml",
+    (age, height, weight, breast) => {
+      const pair = (breasts: string, ass: string) =>
+        build({
+          ...specOf({ breasts, ass }),
+          age,
+          height,
+          weight,
+          breast,
+        });
+      const lifted = pair("perky breasts", "high bubble butt");
+      const low = pair("relaxed pendulous breasts", "saggy drooping butt");
+      const wide = pair("side-set breasts", "pear-shaped butt");
+      const narrow = pair("close-set breasts", "V-shaped butt");
+      const outward = pair("east-west breasts", "flat pancake butt");
+      expect(lifted.nipple[1]).toBeGreaterThan(low.nipple[1] + 0.015);
+      expect(wide.nipple[0]).toBeGreaterThan(narrow.nipple[0] + 0.008);
+      for (const side of [1, -1] as const) {
+        expect(side * axis(outward, side)[0]).toBeGreaterThan(side * axis(wide, side)[0] + 0.07);
+      }
+      const top = hipContour(lifted).upperProj;
+      expect(top).toBeGreaterThan(hipContour(low).upperProj + 0.008);
+      expect(top).toBeGreaterThan(hipContour(outward).upperProj + 0.01);
+      expect(hipContour(wide).lowerWidth).toBeGreaterThan(hipContour(narrow).lowerWidth + 0.004);
+    },
+    30_000,
+  );
+
+  it("keeps a shallow outward-facing landmark on each dome at high body weight", () => {
+    const spec = specOf({ breasts: "east-west breasts" });
+    spec.intimate.breasts.splay = 0.85;
+    const shape = build({ ...spec, age: 60, height: 165, weight: 145, breast: 80 });
+    const { model } = engine;
+    for (const [x, y] of [shape.nippleLeft, shape.nippleRight]) {
+      const { stencil, tpl } = anchorOnSurface(model, shape.skin, x, y, 0.08, shape.traits);
+      let peak = 0,
+        h = 0;
+      for (let v = 0; v < model.skinCount; v++) {
+        if (x * model.template[3 * v]! > 0) peak = Math.max(peak, shape.traits[4 * v + 2]!);
+      }
+      for (let i = 0; i < stencil.length; i += 4)
+        h += stencil[i + 1]! * shape.traits[4 * stencil[i]! + 2]!;
+      expect(peak).toBeGreaterThan(0.005);
+      expect(h).toBeGreaterThan(0.7 * peak);
+      expect(tpl[2]).toBeGreaterThan(0.08);
+    }
+  });
+
+  it("uses the same body boundary for the rest mesh and motion constraints", () => {
+    const { rig } = build({ ...specOf({}, "male"), male: 0.75 });
+    expect(rig.female).toBe(false);
+    expect(rig.skinBindings.length).toBe(4 * engine.model.skinCount);
+    expect(rig.axillaryTether.some(Boolean)).toBe(false);
+    expect(
+      rig.patches.some(
+        (limb, k) => k < 4 * engine.model.cage.nodes.length && k % 4 === 3 && limb !== 0,
+      ),
+    ).toBe(false);
+  });
+
+  it("allocates measured displaced volume to each side before gravity and contact", () => {
+    const { template, skinQuads, skinCount } = engine.model;
+    const anatomy = new Anatomy(engine.model);
+    const chest = template.slice();
+    atOnce(anatomy.flattenChest(chest));
+    const base = volume(chest, skinQuads);
+    const preset = specOf({ breasts: "EU 75D, asymmetric breasts" }).intimate.breasts;
+    for (const size of [80, 460, 1600]) {
+      for (const asymmetry of [-0.21, 0.21]) {
+        const { height, direction } = breasts(anatomy, chest, size, { ...preset, asymmetry });
+        for (const side of [-1, 1]) {
+          const skin = chest.slice();
+          for (let v = 0; v < skinCount; v++) {
+            if (template[3 * v]! * side <= 0) continue;
+            for (let k = 3 * v; k < 3 * v + 3; k++) skin[k]! += height[v]! * direction[k]!;
+          }
+          const ml = 1e6 * (volume(skin, skinQuads) - base);
+          expect(Math.abs(ml - size * (1 + side * asymmetry))).toBeLessThan(0.02);
+        }
+      }
+    }
+  });
+
+  it("changes load and settlement continuously with size, age and body composition on the same saved profile", () => {
+    const spec = specOf({
+      height: "168cm",
+      weight: "60kg",
+      breasts: "EU 75D, round breasts",
+      ass: "round butt",
+    });
+    const sample = (age: number, weight: number, breast: number) => {
+      const { rig, residual } = build({ ...spec, age, weight, breast });
+      expect(residual).toBeLessThan(3e-3);
+      const {
+        cage: { nodes },
+        template: T,
+      } = engine.model;
+      const n = nodes.length;
+      let chest = 0,
+        hips = 0,
+        drop = 0,
+        seatDrop = 0;
+      for (let i = 0; i < n; i++) {
+        const a = 3 * nodes[i]!;
+        if (!rig.nodeInvMass[n + i] || !rig.nodeInvMass[2 * n + i]) continue;
+        const mass = 1 / rig.nodeInvMass[n + i]! + 1 / rig.nodeInvMass[2 * n + i]!;
+        const y = 3 * (2 * n + i) + 1;
+        const sag = rig.standingCageX[y]! - rig.settledCage[y]!;
+        if (rig.overhang[i]) {
+          chest += mass;
+          drop += sag * mass;
+        } else if (
+          Math.abs(T[a]!) < 0.16 &&
+          T[a + 1]! > 0.75 &&
+          T[a + 1]! < 0.94 &&
+          T[a + 2]! < -0.065
+        ) {
+          hips += mass;
+          seatDrop += sag * mass;
+        }
+      }
+      return { chest, hips, drop: drop / chest, seatDrop: seatDrop / hips };
+    };
+    const young = sample(28, 60, 460);
+    const older = sample(80, 60, 460);
+    const larger = sample(28, 60, 1500);
+    const heavier = sample(28, 95, 460);
+    expect(young.drop).toBeGreaterThan(0.002);
+    expect(larger.chest).toBeGreaterThan(2 * young.chest);
+    expect(larger.drop).toBeGreaterThan(young.drop + 0.005);
+    expect(older.drop).toBeGreaterThan(young.drop + 0.002);
+    expect(older.seatDrop).toBeGreaterThan(young.seatDrop + 0.001);
+    expect(heavier.hips).toBeGreaterThan(1.5 * young.hips);
+    expect(heavier.seatDrop).toBeGreaterThan(young.seatDrop + 0.002);
+  }, 30_000);
+
+  it("retains positive active cell volumes at the sternum, flank and lower pole under heavy loads", () => {
+    const colored = coloredCageOf(engine.model);
+    for (const [age, height, weight, breast, kind, ass, asymmetry] of [
+      [90, 145, 32, 1600, "relaxed pendulous"],
+      [90, 145, 32, 1600, "athletic"],
+      [90, 155, 95, 1600, "augmented"],
+      [31, 149, 121, 1587, "conical"],
+      [84, 147, 95, 1563, "side-set", "square butt", 0.0538],
+      [88, 149, 98, 578, "augmented", "athletic muscular glutes", 0.04672],
+      [64, 155, 113, 552, "close-set", "athletic muscular glutes", -0.02982],
+    ] as const) {
+      const spec = specOf({
+        height: "168cm",
+        weight: "60kg",
+        breasts: `EU 75D, ${kind} breasts`,
+        ...(ass ? { ass } : {}),
+      });
+      if (asymmetry !== undefined) spec.intimate.breasts.asymmetry = asymmetry;
+      const { rig, residual } = build({ ...spec, age, height, weight, breast });
+      expect(residual).toBeLessThan(3e-3);
+      let lost = 0;
+      for (let e = 0; e < colored.tetCount; e++) {
+        if (engine.preSculptValid[colored.tetOrder[e]!] && !rig.tetMat[e * 4]) lost++;
+      }
+      expect(lost).toBe(0);
+      const stats = new DynamicTissueCpu(engine.model, rig).volumeStats();
+      expect(stats.minJ).toBeGreaterThan(0);
+    }
+  }, 30_000);
+
   it("sculpts all 9 distinct butt shapes with genuine bilateral cheek separation and distinct silhouettes", () => {
     const T = engine.model.template;
     const buttDescs = [
@@ -194,36 +411,11 @@ describe("a body", () => {
       const shape = build(spec);
       expect(shape.skin.every(Number.isFinite)).toBe(true);
       expect(shape.residual).toBeLessThan(3e-3);
-      let cleftZ = -Infinity;
-      let cheekZ = Infinity;
-      let upperSum = 0;
-      let upperN = 0;
-      let lowerMaxX = 0;
-      for (let v = 0; v < engine.model.skinCount; v++) {
-        const tx = T[3 * v]!;
-        const ty = T[3 * v + 1]!;
-        const tz = T[3 * v + 2]!;
-        if (tz > -0.02) continue;
-        const x = shape.skin[4 * v]!;
-        const z = shape.skin[4 * v + 2]!;
-        if (Math.abs(ty - 0.83) < 0.015) {
-          if (Math.abs(tx) < 0.012 && z > cleftZ) cleftZ = z;
-          if (tx > 0.05 && tx < 0.11 && z < cheekZ) cheekZ = z;
-        }
-        if (tx > 0.05 && tx < 0.11 && ty > 0.865 && ty < 0.92) {
-          upperSum += -z;
-          upperN++;
-        }
-        if (tx > 0.11 && ty > 0.77 && ty < 0.83 && x > lowerMaxX) lowerMaxX = x;
-      }
-      const cleftDepth = cleftZ - cheekZ;
+      const contour = hipContour(shape);
+      const { cleftDepth } = contour;
       // Every shape separates left & right butt cheeks cleanly across the midline (no unibutt fusion).
       expect(cleftDepth).toBeGreaterThan(key === "flat" ? 0.01 : 0.022);
-      metrics.set(key, {
-        cleftDepth,
-        upperProj: upperSum / Math.max(1, upperN),
-        lowerWidth: lowerMaxX,
-      });
+      metrics.set(key, contour);
     }
 
     expect(resolvedButts.size).toBe(9);

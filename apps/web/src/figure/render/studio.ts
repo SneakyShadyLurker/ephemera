@@ -4,6 +4,7 @@ import { type Lashes, lashes } from "../body/brows.ts";
 import type { FigureMotion } from "../body/motion.ts";
 import { isDensePortrait, type PortraitLandmarks } from "../body/portrait.ts";
 import { paced } from "../body/work.ts";
+import { MOTION_HZ } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { backdrop, Darkroom } from "./darkroom.ts";
 import { DynamicTopology } from "./dynamics.ts";
@@ -653,25 +654,18 @@ export class Studio {
     this.last = time;
     const animating = this.motion !== "still" && !this.clothed && this.shown.length > 0;
     if (animating) {
-      // Unified bounded accumulator clock: pose and physics advance by the exact same `stepDt ∈ [1/240, 1/45]`
-      // across all refresh rates (15..360+ Hz), priming frame 0 once and skipping zero-elapsed integration.
-      const MIN_STEP = 1 / 240;
-      const MAX_STEP = 1 / 45;
-      this.motionAccum = Math.min(1 / 15, this.motionAccum + Math.max(0, seconds));
+      // Keep pressure, damping and recoil independent of display refresh. Bank
+      // fractional ticks so the skeleton and tissue advance by the same time.
+      this.motionAccum += Math.min(1 / 15, seconds);
+      const due = Math.floor(this.motionAccum * MOTION_HZ + 1e-7);
       if (!this.motionPrimed) {
         this.motionPrimed = true;
         for (const id of this.shown) {
           this.figures
             .get(id)
-            ?.stepMotion(
-              this.renderer,
-              this.motion,
-              this.motionTime,
-              1 / 60,
-              this.motionAccum < MIN_STEP,
-            );
+            ?.stepMotion(this.renderer, this.motion, this.motionTime, 1 / 60, due === 0);
         }
-      } else if (this.motionAccum < MIN_STEP) {
+      } else if (due === 0) {
         // Rebase newly visible/rejoining figures at the current `motionTime` before tracking or drawing,
         // without stepping continuously visible figures off the accumulator.
         for (const id of this.shown) {
@@ -681,12 +675,16 @@ export class Studio {
           }
         }
       }
-      if (this.motionAccum >= MIN_STEP) {
-        const span = this.motionAccum;
-        this.motionAccum = 0;
-        const steps = Math.max(1, Math.ceil(span / MAX_STEP));
-        const stepDt = span / steps;
+      if (due > 0) {
+        this.motionAccum = Math.max(0, this.motionAccum - due / MOTION_HZ);
+        // Space pose samples evenly, at most 1/45 s apart. Submit the skin
+        // for drawing only on the last batch of a long display frame.
+        const steps = Math.ceil(due / Math.floor(MOTION_HZ / 45));
+        let done = 0;
         for (let s = 0; s < steps; s++) {
+          const end = Math.round(((s + 1) * due) / steps);
+          const stepDt = (end - done) / MOTION_HZ;
+          done = end;
           this.motionTime += stepDt;
           for (const id of this.shown) {
             this.figures
