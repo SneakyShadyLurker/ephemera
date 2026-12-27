@@ -22,7 +22,18 @@ export function paintings(model: BodyModel) {
     rest.set(T.subarray(3 * v, 3 * v + 3), 4 * v);
     rest[4 * v + 3] = reaching(v) ? 1 : 0;
   }
-  return { rest, paint: colouring(model), finger: fingers(model) };
+  // Head and hand skin are disjoint. Share the existing attribute (and the
+  // eighth WebGPU binding) rather than allocate a new array across the body.
+  const finger = fingers(model);
+  const { vertices, chart, lining } = model.facial;
+  for (let i = 0; i < chart.length / 3; i++) {
+    const v = vertices[i]!;
+    finger[4 * v] = chart[3 * i]!;
+    finger[4 * v + 1] = chart[3 * i + 1]!;
+    finger[4 * v + 2] = chart[3 * i + 2]!;
+    finger[4 * v + 3] = lining[i]! / 255;
+  }
+  return { rest, paint: colouring(model), finger };
 }
 
 /** Lips, where blood shows, palms and soles, and where the sun reaches. */

@@ -6,6 +6,7 @@ import clothUrl from "../assets/cloth.avif";
 import detailUrl from "../assets/detail.avif";
 import faceUrl from "../assets/face.avif";
 import faceAgeUrl from "../assets/face-age.avif";
+import faceHdUrl from "../assets/face-hd.avif";
 import intimateUrl from "../assets/intimate.avif";
 import irisUrl from "../assets/iris.avif";
 import poresUrl from "../assets/pores.avif";
@@ -48,6 +49,7 @@ const {
 
 /** How one person's skin looks. */
 export interface Look extends Relief {
+  atlas: FaceAtlas;
   /** 0 very fair to 1 very deep. */
   tone: Uniform<number>;
   /** -1 cool/rosy, 0 neutral, +1 warm/olive/golden skin undertone. */
@@ -103,6 +105,61 @@ function scanFile(url: string): Promise<Blob> {
   packed.set(url, loading);
   loading.catch(() => packed.delete(url));
   return loading;
+}
+
+/** One texture slot and one high-resolution upload per studio, shared by every person. */
+export class FaceAtlas {
+  readonly active = tsl.uniform(0);
+  readonly map: Uniform<THREE.Texture>;
+  private readonly base: THREE.Texture;
+  private fine?: THREE.Texture;
+  private requested = false;
+
+  constructor(pores: THREE.Texture) {
+    this.base = pores;
+    this.map = texture(pores) as Uniform<THREE.Texture>;
+  }
+
+  select(close: boolean): boolean {
+    const selected = close && this.fine ? this.fine : this.base;
+    if (selected !== this.map.value) this.map.value = selected;
+    this.active.value = selected === this.base ? 0 : 1;
+    return close && !this.requested;
+  }
+
+  async load(renderer: THREE.WebGPURenderer, signal: AbortSignal): Promise<boolean> {
+    this.requested = true;
+    let image: ImageBitmap | undefined;
+    let map: THREE.Texture | undefined;
+    try {
+      const file = await wanted(scanFile(faceHdUrl), signal);
+      image = await createImageBitmap(file, {
+        colorSpaceConversion: "none",
+        premultiplyAlpha: "none",
+      });
+      signal.throwIfAborted();
+      map = new THREE.Texture(image);
+      // The baker writes row zero at the bottom of the GNM chart.
+      map.flipY = false;
+      map.anisotropy = 4;
+      map.colorSpace = THREE.NoColorSpace;
+      map.needsUpdate = true;
+      renderer.initTexture(map);
+      this.fine = map;
+      return true;
+    } catch {
+      map?.dispose();
+      // The base map remains usable even with a failed optional download.
+      if (!signal.aborted) packed.delete(faceHdUrl);
+      return false;
+    } finally {
+      image?.close();
+    }
+  }
+
+  dispose(): void {
+    this.fine?.dispose();
+  }
 }
 
 /** Waits no longer than somebody wants the answer; what is under way goes on for others. */
@@ -309,7 +366,7 @@ function laying(
     (q: N) => vec3(q.x, q.y, 0),
   ] as const;
   const lay = (
-    map: THREE.Texture,
+    map: THREE.Texture | N,
     scale: number,
     turn = 0,
     at: N = rest.xyz,
@@ -526,6 +583,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     // Canonical cylindrical head projection matching 2-panel face.avif + face-age.avif (head band only).
     const headTheta = float(0).toVar();
     const faceMask = float(0).toVar();
+    const vellus = float(0).toVar();
     If(r.y.greaterThan(1.375).and(rest.w.lessThan(0.5)), () => {
       headTheta.assign(atan(r.x, r.z.sub(0.03)));
       faceMask.assign(
@@ -696,6 +754,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const faceWrinkleSlope = vec3(0).toVar();
       const featCavity = float(0).toVar();
       const ageCavity = float(0).toVar();
+      const lining = float(0).toVar();
+      const fineTone = float(0).toVar();
 
       If(faceMask.greaterThan(0), () => {
         const face = charted((at) =>
@@ -717,11 +777,16 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         frontFace.assign(
           faceMask.mul(smoothstep(1.05, 0.45, abs(headTheta))).mul(smoothstep(1.48, 1.53, r.y)),
         );
+        // The aligned atlas supplies its own pores. Share the base pore
+        // binding to stay within the same sampler budget on mobile GPUs.
         poreZone.assign(
-          frontFace.mul(faceSebum.mul(1.9).add(0.6).clamp(0.2, 1)).mul(lips.oneMinus()),
+          frontFace
+            .mul(faceSebum.mul(1.9).add(0.6).clamp(0.2, 1))
+            .mul(lips.oneMinus())
+            .mul(look.atlas.active.oneMinus()),
         );
         If(poreZone.greaterThan(0), () => {
-          const pores = lay(scans.pores, 20);
+          const pores = lay(look.atlas.map, 20);
           poreSlope.assign(pores.slope);
           poreCavity.assign(pores.tone.z);
         });
@@ -731,6 +796,47 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         faceWrinkleSlope.assign(faceSlope(faceAge).mul(faceMask).mul(ageWeight).mul(0.95));
         featCavity.assign(faceFeat.z.sub(0.5).mul(faceMask).mul(0.82));
         ageCavity.assign(faceAge.z.sub(0.5).mul(faceMask).mul(ageWeight).mul(0.76));
+
+        const { at, right, below } = site.headChart();
+        lining.assign(at.w);
+        If(look.atlas.active.greaterThan(0), () => {
+          // Use the rest-space Jacobian, including at the sides of the nose.
+          // The atlas encodes slopes along increasing U and decreasing V.
+          const shift = sin(look.seed.xy.mul(43)).mul(0.003);
+          const signed = look.atlas.map
+            .sample(at.xy.add(shift))
+            .grad(right, below)
+            .xyz.sub(0.5)
+            .toVar();
+          const orientation = right.x.mul(below.y).sub(right.y.mul(below.x)).sign();
+          const axis = (dx: N, dy: N, fallback: N) =>
+            normalize(across.mul(dy).sub(down.mul(dx)).mul(orientation).add(fallback.mul(1e-14)));
+          const du = axis(right.y, below.y, headTanU);
+          const dv = axis(right.x, below.x, headTanV);
+          const brow = smoothstep(1.619, 1.64, r.y);
+          const canthus = smoothstep(0.035, 0.048, abs(r.x)).mul(
+            smoothstep(0.021, 0.005, abs(r.y.sub(1.603))),
+          );
+          const crease = brow.mul(look.expression.y).add(canthus.mul(look.expression.x));
+          const weight = at.z
+            .mul(faceMask)
+            .mul(
+              mix(1, ageWeight.mul(0.94).add(0.19), max(brow, canthus))
+                .add(lips.mul(0.65))
+                .add(crease.mul(0.58)),
+            )
+            .toVar();
+          faceAnatSlope.addAssign(du.mul(signed.x).add(dv.mul(signed.y)).mul(weight).mul(5.1));
+          fineTone.assign(signed.z.mul(weight).clamp(-0.25, 0.2));
+          featCavity.addAssign(fineTone.mul(1.6));
+          vellus.assign(
+            at.z
+              .mul(frontFace)
+              .mul(smoothstep(0.026, 0.053, abs(r.x)))
+              .mul(smoothstep(1.61, 1.58, r.y))
+              .mul(smoothstep(1.49, 1.51, r.y)),
+          );
+        });
       });
 
       // Canonical cylindrical torso & pelvis physiology map (body.avif, seamless wrap across back midline).
@@ -994,7 +1100,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .add(paint.y.mul(mix(0.34, 0.14, faceMask)))
         .add(faceBlood.mul(mix(1.35, 0.85, look.tone)))
         .add(bodyBlood.mul(mix(1.1, 0.65, look.tone)))
-        .add(lips.mul(mix(0.3, 0.08, look.tone)))
+        .add(lips.mul(mix(0.42, 0.14, look.tone)))
         .add(areolaVasc.mul(areolaBloodGain))
         .add(arousalFlush)
         .add(cleftMucosa.mul(mix(0.48, 0.18, look.tone)))
@@ -1092,12 +1198,19 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .mul(lips.mul(0.25).oneMinus())
         .mul(areola.mul(0.24).oneMinus())
         .mul(faceMel.mul(0.55).oneMinus().clamp(0.5, 1.2));
-      // Soft lashline tightlining occlusion, orbital lid crease depth, medial caruncle warmth, and wet lower lid margin.
+      // The template's exterior cut separates the nasal vestibules and mouth
+      // interior from the wet margins of the eye sockets, even in profile.
+      const wetRim = float(0).toVar();
       const lashTightline = float(0).toVar();
       const lidWetMargin = float(0).toVar();
       const lipSeam = float(0).toVar();
       If(frontFace.greaterThan(0), () => {
         const ex = abs(r.x);
+        const orbital = smoothstep(1.582, 1.592, r.y);
+        wetRim.assign(smoothstep(0.005, 0.41, lining).mul(orbital));
+        openness.mulAssign(
+          smoothstep(0.02, 0.7, lining).mul(orbital.oneMinus()).mul(0.895).oneMinus(),
+        );
         const upperLidArc = float(1.6085).add(
           sin(ex.sub(0.016).div(0.032).clamp(0, 1).mul(Math.PI)).mul(0.0032),
         );
@@ -1119,8 +1232,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         );
         // Subtle crisp mouth parting crease shadow & inner lip wetness.
         lipSeam.assign(
-          exp(sq(r.y.sub(1.5335).div(0.0022)).negate())
-            .mul(smoothstep(0.029, 0.018, ex))
+          exp(sq(r.y.sub(1.53355).add(sq(ex).mul(2.7)).div(0.0011)).negate())
+            .mul(smoothstep(0.027, 0.021, ex))
             .mul(lips)
             .mul(frontFace),
         );
@@ -1128,6 +1241,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
 
       const bare = mix(human, nonHuman, look.tinted)
         .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, openness)))
+        .mul(mix(vec3(1), vec3(0.81, 0.39, 0.37), wetRim))
         .mul(mix(vec3(1), photo, mix(0.76, 0.52, frontFace)))
         .mul(mix(vec3(1), vec3(0.84, 0.93, 1.0), veins.mul(thin).mul(mix(0.28, 0.42, look.age))))
         .mul(
@@ -1135,10 +1249,12 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .sub(0.5)
             .mul(0.46)
             .add(arCav.mul(0.62))
+            .add(fineTone.mul(0.44))
             .add(paTex.z.sub(0.5).mul(paZone).mul(0.55))
-            .sub(lashTightline.mul(0.26))
-            .sub(lipSeam.mul(0.32))
-            .add(1),
+            .sub(lashTightline.mul(0.36))
+            .sub(lipSeam.mul(0.58))
+            .add(1)
+            .max(0.05),
         )
         .mul(mix(vec3(1), vec3(0.78, 0.8, 0.84), subDermalShadow))
         .mul(clothShadow.mul(-0.18).add(1))
@@ -1300,6 +1416,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .add(montMask.mul(0.08))
           .add(lipCoat)
           .add(lidWetMargin.mul(0.38))
+          .add(wetRim.mul(0.56))
           .add(cleftMucosa.mul(0.1))
           .add(skinStretch.mul(0.032))
           .mul(look.tone.mul(0.35).oneMinus()),
@@ -1393,12 +1510,24 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .mul(rooted.oneMinus()),
     );
     settled.coatRoughness.assign(mix(float(0.3), float(0.14), nail));
-    const skinSheen = vec3(0.045).mul(look.tone.mul(0.35).oneMinus()).mul(nail.oneMinus());
+    const skinSheen = vec3(0.045)
+      .add(vec3(0.09, 0.076, 0.064).mul(vellus))
+      .mul(look.tone.mul(0.35).oneMinus())
+      .mul(nail.oneMinus());
     const clothSheen = mix(vec3(0.08, 0.085, 0.095), vec3(0.18, 0.18, 0.175), wornSocks);
     settled.sheen.assign(mix(skinSheen, clothSheen, cover).mul(smoothstep(0.08, 0.45, openness)));
     settled.sheenRoughness.assign(mix(float(0.64), mix(0.7, 0.82, wornSocks), cover));
     settled.spread.assign(
-      mix(float(1).mul(nail.mul(0.75).oneMinus()).mul(rooted.mul(0.7).oneMinus()), 0.08, cover),
+      mix(
+        faceMask
+          .mul(smoothstep(1.46, 1.51, r.y))
+          .mul(0.45)
+          .oneMinus()
+          .mul(nail.mul(0.75).oneMinus())
+          .mul(rooted.mul(0.7).oneMinus()),
+        0.08,
+        cover,
+      ),
     );
     settled.cavity.assign(openness.pow(1.5));
     return colour;

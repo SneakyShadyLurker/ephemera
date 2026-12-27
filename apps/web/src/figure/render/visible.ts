@@ -109,8 +109,9 @@ export interface Site {
   /** On the template, with 1 for an arm in w. */
   rest: N;
   paint: N;
-  /** Lazily read finger-nail coordinates so non-hand pixels skip the 8 MB finger buffer. */
+  /** Head atlas and finger nails share one region-specific buffer. */
   finger: () => N;
+  headChart: () => { at: N; right: N; below: N };
   /** The way the template's skin faces there. */
   flat: N;
   traits: N;
@@ -611,10 +612,14 @@ function drawnSite(weave: Weave, surface: Surface, place: N): Site {
   const nemOff = varying(vTen.off, "vNemOff").toVar();
   const fragBasis = tangentBasis(normalize(flat).toVar());
   const finger = at(weave.finger, "vFinger");
+  // Derivatives must be taken before entering the non-uniform skin regions.
+  const right = dFdx(finger.xy).toVar();
+  const below = dFdy(finger.xy).toVar();
   return {
     rest,
     paint: at(weave.paint, "vPaint"),
     finger: () => finger,
+    headChart: () => ({ at: finger, right, below }),
     flat,
     traits: varying(vec4(rawTraits.xyz, unpacked.x), "vTraits"),
     strain: vec3(
@@ -705,6 +710,12 @@ function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; 
           fingers.element(corners[1]),
           fingers.element(corners[2]),
         ]).toVar(),
+      headChart: () => {
+        const chart = corners.map((v) => fingers.element(v).toVar()) as [N, N, N];
+        const at = blend(chart).toVar();
+        const delta = (offset: N) => blend(chart, shares(offset)).xy.sub(at.xy);
+        return { at, right: delta(vec2(1, 0)), below: delta(vec2(0, 1)) };
+      },
       flat,
       traits: vec4(blend(each(rawTraits, (t) => t.xyz)), blendedExtra.x).toVar(),
       strain: vec3(

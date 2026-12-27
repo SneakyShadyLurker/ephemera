@@ -1,0 +1,233 @@
+import { createHash } from "node:crypto";
+import { beforeAll, describe, expect, it } from "vitest";
+import { Engine, type Shape } from "../sim/engine.ts";
+import { shippedModel, specOf } from "../testing.ts";
+import { Faces } from "./face.ts";
+import { inRegion } from "./model.ts";
+import { expressionAt } from "./motion.ts";
+import {
+  type PortraitLandmarks,
+  type PortraitPoint,
+  projectPortrait,
+  projectPortrait68,
+} from "./portrait.ts";
+import { atOnce } from "./work.ts";
+
+const original = specOf({});
+const other = specOf({
+  name: "Alma River",
+  age: "66",
+  face: "high forehead, round cheeks, full lips",
+});
+let engine: Engine;
+let face: Faces;
+let standing: Shape;
+beforeAll(() => {
+  const model = shippedModel();
+  engine = new Engine(model);
+  face = new Faces(model);
+  standing = atOnce(engine.build(original));
+});
+
+describe("GNM face detail", () => {
+  it("preserves the neutral facial offsets from the rebased model byte for byte", () => {
+    // Recorded before extending the pack. Include two descriptions of the same seed.
+    const portrait = (spec: typeof original) =>
+      createHash("sha256").update(face.shape(spec)).digest("hex");
+    expect(portrait(original)).toBe(
+      "2b288dbafeda087b984e61e7166fc499056ffa2bbc1e404a3c0e735108c701ac",
+    );
+    expect(
+      portrait(
+        specOf(
+          {
+            face: "high cheekbones, thin lips, a square jaw and a prominent chin",
+            eyes: "deep set eyes",
+          },
+          "male",
+        ),
+      ),
+    ).toBe("6c6074e8234c9fb555ddbd29e23f09c5273e401830c794c6f323cce2c782ddc0");
+    expect(portrait(other)).toBe(
+      "25a6c35c50d31bf8c8235b20c8a31176f1ddd8b7d0de3987068beb85e65de727",
+    );
+  });
+
+  it("keeps all 100 modes, with deterministic fine relief off the lids and lips", () => {
+    const { model } = engine;
+    const { vertices, residual, chart, lining } = model.facial;
+    expect(model.faces + residual.length / (3 * vertices.length)).toBe(100);
+    const relief = face.detail(original.seed);
+    expect(relief).toEqual(standing.facialRelief);
+    expect(relief).not.toEqual(face.detail(other.seed));
+    const fixed = inRegion(model, "eye_sockets", "upper_lip", "lower_lip", "mouth_sock");
+    expect(relief.every((h, i) => (fixed(vertices[i]!) ? h === 0 : Math.abs(h) <= 0.000181))).toBe(
+      true,
+    );
+    expect(relief.filter((h) => Math.abs(h) > 0.00001).length).toBeGreaterThan(1000);
+    expect(chart.every((value) => value >= 0 && value <= 1)).toBe(true);
+    expect(lining.filter((w) => w > 0).length).toBe(1006);
+    expect(lining.filter((w) => w > 0 && w < 255).length).toBeGreaterThan(100);
+  });
+
+  it("moves the cheeks, brows and jaw in the right direction, and resets exactly", () => {
+    const { model } = engine;
+    const [smile, brow, jaw] = model.facial.actions;
+    const peak = (values: Float32Array, region: string) => {
+      const inside = inRegion(model, region);
+      return values.reduce(
+        (y, v, i) => (i % 3 === 1 && inside(Math.floor(i / 3)) ? Math.max(v, y) : y),
+        0,
+      );
+    };
+    expect(peak(smile, "left_cheek_region")).toBeGreaterThan(0.001);
+    expect(peak(brow, "right_brow_region")).toBeGreaterThan(0.001);
+    expect(
+      peak(
+        jaw.map((v) => -v),
+        "lower_lip",
+      ),
+    ).toBeGreaterThan(0.003);
+    expect(peak(jaw, "upper_lip")).toBeGreaterThan(0);
+    expect(expressionAt("still", 3.7, 1.3, 1, 0.6)).toEqual([0, 0, 0]);
+    expect(expressionAt("idle", 3.7, 1.3, 1, 1)[1]).toBe(0);
+    expect(expressionAt("walk", 1, 0, 1, 0.13)[2]).toBeGreaterThan(0.5);
+    expect(model.facial.oralQuads.every((v) => v * 6 < model.facial.oral.length)).toBe(true);
+  });
+});
+
+type Projection = ReturnType<typeof projectPortrait>;
+const project = (shape: Shape) => projectPortrait(engine.model, shape.skin);
+const error = (a: Projection, b: Projection) => {
+  const names = Object.keys(b) as PortraitPoint[];
+  return Math.sqrt(
+    names.reduce((sum, k) => sum + (a[k][0] - b[k][0]) ** 2 + (a[k][1] - b[k][1]) ** 2, 0) /
+      names.length,
+  );
+};
+function framed(p: Projection): Projection {
+  const image = { ...p };
+  for (const name of Object.keys(p) as PortraitPoint[]) {
+    const [x, y] = p[name];
+    image[name] = [5 * x - 2 * y - 2700, 2 * x + 5 * y + 7900];
+  }
+  return image;
+}
+
+function anotherFace() {
+  const target = standing.skin.slice();
+  const a = face.shape(original);
+  const b = face.shape(other);
+  for (let i = 0; i < engine.model.n; i++)
+    for (let k = 0; k < 3; k++) target[4 * i + k]! += b[3 * i + k]! - a[3 * i + k]!;
+  return target;
+}
+
+type Contour = ReturnType<typeof projectPortrait68>;
+function deviation(a: Contour, b: Contour, include: (i: number) => boolean = () => true) {
+  const errors = a.flatMap(([x, y], i) =>
+    include(i) ? [(x - b[i]![0]) ** 2 + (y - b[i]![1]) ** 2] : [],
+  );
+  return Math.sqrt(errors.reduce((sum, value) => sum + value, 0) / errors.length);
+}
+
+describe("local portrait fitting", () => {
+  it("fits a known second face through scale, translation and roll without changing the body or the next build", () => {
+    const { model } = engine;
+    const marks = projectPortrait(model, anotherFace());
+    const fit = atOnce(engine.build(original, framed(marks)));
+    expect(error(project(fit), marks)).toBeLessThan(error(project(standing), marks) * 0.55);
+    const head = new Set(model.facial.vertices);
+    let peak = 0;
+    for (let i = 0; i < model.n; i++) {
+      const dist = Math.hypot(
+        ...[0, 1, 2].map((j) => fit.skin[4 * i + j]! - standing.skin[4 * i + j]!),
+      );
+      peak = Math.max(peak, dist);
+      if (!head.has(i) && dist !== 0) throw new Error(`Moved body vertex ${i}`);
+      if (head.has(i) && fit.skin[4 * i] !== fit.clothedSkin[4 * i])
+        throw new Error("Clothing displaced the face");
+    }
+    expect(peak).toBeGreaterThan(0.001);
+    expect(peak).toBeLessThanOrEqual(0.005001);
+    expect(fit.rig.joints).not.toEqual(standing.rig.joints);
+    expect(atOnce(engine.build(original)).skin).toEqual(standing.skin);
+  }, 15000);
+
+  it("recognises its own projection and disregards a zero confidence point", () => {
+    const p = project(standing);
+    const marks = { ...p, chin: [99999, 0, 0] as const };
+    const work = engine.build(original, marks);
+    // The caller can reuse its coordinates while the solve is yielding.
+    marks.leftEye = marks.rightEye;
+    const same = atOnce(work);
+    expect(same.skin).toEqual(standing.skin);
+  });
+
+  it("reconstructs withheld GNM landmarks despite a low-confidence outlier", () => {
+    const { model } = engine;
+    const target = projectPortrait68(model, anotherFace());
+    const withheld = (index: number) => index % 5 === 1;
+    const marks = target.map(([x, y], i) => {
+      if (withheld(i)) return null;
+      const u = x * 2 - y * 3 - 4100,
+        v = x * 3 + y * 2 + 3400;
+      return i === 55 ? ([u + 100, v - 200, 0.01] as const) : ([u, v] as const);
+    });
+    const fit = atOnce(engine.build(original, marks));
+    const actual = projectPortrait68(model, fit.skin);
+    expect(deviation(actual, target, withheld)).toBeLessThan(1);
+    expect(deviation(actual, target)).toBeLessThan(
+      0.5 * deviation(projectPortrait68(model, standing.skin), target),
+    );
+  });
+
+  it("does not bake a portrait's smile and open jaw into the resting face", () => {
+    const { model } = engine;
+    const [smile, , jaw] = model.facial.actions;
+    const posing = standing.skin.slice();
+    for (let i = 0; i < model.skinCount; i++)
+      for (let k = 0; k < 3; k++)
+        posing[4 * i + k]! += 0.8 * smile[3 * i + k]! + 0.4 * jaw[3 * i + k]!;
+    const marks = projectPortrait68(model, posing).map((mark, i) => (i % 5 === 1 ? null : mark));
+    const fit = atOnce(engine.build(original, marks));
+    expect(
+      deviation(projectPortrait68(model, fit.skin), projectPortrait68(model, standing.skin)),
+    ).toBeLessThan(0.2);
+  });
+
+  it("absorbs small camera rotations even with one unreliable eyelid point", () => {
+    const { model } = engine;
+    const camera = standing.skin.slice();
+    const yaw = 0.14,
+      pitch = -0.11;
+    for (let i = 0; i < camera.length; i += 4) {
+      const x = camera[i]!,
+        y = camera[i + 1]!,
+        z = camera[i + 2]!;
+      camera[i] = x * Math.cos(yaw) + z * Math.sin(yaw);
+      camera[i + 1] =
+        y * Math.cos(pitch) - (z * Math.cos(yaw) - x * Math.sin(yaw)) * Math.sin(pitch);
+    }
+    const marks = projectPortrait68(model, camera).map(([x, y], i) =>
+      i === 43 ? ([x + 120, y - 120, 0.01] as const) : ([x, y] as const),
+    );
+    const fitted = atOnce(engine.build(original, marks));
+    expect(
+      deviation(projectPortrait68(model, fitted.skin), projectPortrait68(model, standing.skin)),
+    ).toBeLessThan(0.2);
+  });
+
+  it("rejects malformed, mirrored and insufficient observations before scheduling body work", () => {
+    const p = project(standing);
+    const tryFit = (marks: PortraitLandmarks) => engine.build(original, marks);
+    expect(() => tryFit({ leftEye: p.leftEye, rightEye: p.rightEye })).toThrow(RangeError);
+    expect(() => tryFit({ ...p, chin: [NaN, 2] })).toThrow(RangeError);
+    expect(() => tryFit({ ...p, chin: [1, 2, 1.5] })).toThrow(RangeError);
+    expect(() => tryFit({ ...p, noseTip: [1e9, 2] })).toThrow(RangeError);
+    expect(() => tryFit({ ...p, leftEye: p.rightEye })).toThrow(RangeError);
+    expect(() => tryFit({ ...p, leftEye: p.rightEye, rightEye: p.leftEye })).toThrow(RangeError);
+    expect(() => tryFit([])).toThrow(RangeError);
+    expect(() => tryFit(Array(68).fill(null))).toThrow(RangeError);
+  });
+});

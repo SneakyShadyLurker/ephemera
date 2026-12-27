@@ -446,6 +446,7 @@ function buildHairMeshes(
   bounds: THREE.Box3,
   dispose: () => void,
   sway: Uniform<THREE.Vector3> = uniform(new THREE.Vector3()),
+  displace?: (strand: N) => N,
 ): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
   const own = storage(ownAttr, "vec4").toReadOnly();
@@ -457,7 +458,8 @@ function buildHairMeshes(
     return vec4(raw.xyz.add(sway.mul(raw.w.mul(raw.w))), raw.w);
   };
   const line = (strand: N, i: N) => {
-    const here = read(strand, i).toVar();
+    const raw = read(strand, i).toVar();
+    const here = displace ? vec4(raw.xyz.add(displace(strand)), raw.w).toVar() : raw;
     const before = read(strand, max(i.sub(1), 0)).xyz;
     const after = read(strand, min(i.add(1), int(each).sub(1))).xyz;
     return { here, tangent: normalize(after.sub(before).add(vec3(0, -1e-9, 0))).toVar() };
@@ -500,7 +502,8 @@ function buildHairMeshes(
         .select(vec3(1, 0.2, 0.1), vec3(0.1, 0.2, 1)),
     ).add(vec3(1e-6)),
   );
-  (dark as unknown as Record<string, N>).positionNode = castHere.add(
+  const castOrigin = displace ? castHere.add(displace(castStrand)) : castHere;
+  (dark as unknown as Record<string, N>).positionNode = castOrigin.add(
     turned.mul(corner.x).mul(own.element(castStrand).w.mul(CASTING * 0.9)),
   );
 
@@ -587,6 +590,7 @@ function buildHairMeshes(
     counting.depths,
     pixel,
     sway,
+    displace,
   );
   const { corner: place } = ribbon(
     sieve.piece.div(each),
@@ -649,9 +653,26 @@ export function hairMeshes(
   pixel: Uniform<number>,
   counting: Counting | null,
   sway?: Uniform<THREE.Vector3>,
+  expression?: Uniform<THREE.Vector3>,
 ): HairMeshes {
   const at = new THREE.StorageBufferAttribute(strands.at, 4);
   const own = new THREE.StorageBufferAttribute(strands.own, 4);
+  const bounds = strandsBounds(strands.at);
+  let motion: THREE.StorageBufferAttribute | undefined;
+  let displace: ((strand: N) => N) | undefined;
+  if (strands.facialMotion && expression) {
+    motion = new THREE.StorageBufferAttribute(strands.facialMotion, 4);
+    const offsets = storage(motion, "vec4").toReadOnly();
+    bounds.expandByScalar(0.012);
+    displace = (strand: N) => {
+      const base = int(strand).mul(3);
+      return offsets
+        .element(base)
+        .xyz.mul(expression.x)
+        .add(offsets.element(base.add(1)).xyz.mul(expression.y))
+        .add(offsets.element(base.add(2)).xyz.mul(expression.z));
+    };
+  }
   return buildHairMeshes(
     strands.count,
     strands.points,
@@ -660,12 +681,14 @@ export function hairMeshes(
     dye,
     pixel,
     counting,
-    strandsBounds(strands.at),
+    bounds,
     () => {
       at.dispose();
       own.dispose();
+      motion?.dispose();
     },
     sway,
+    displace,
   );
 }
 

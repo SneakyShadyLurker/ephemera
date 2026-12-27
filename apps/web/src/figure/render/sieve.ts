@@ -201,6 +201,7 @@ export class Sieve {
     depths: Depths,
     pixel: Uniform<number>,
     sway: Uniform<THREE.Vector3> = uniform(new THREE.Vector3()),
+    displace?: (strand: N) => N,
   ) {
     const pieces = count * (points - 1);
     this.start = new Uint32Array([0, 1, 0, 0, 0, 1, CORNERS * pieces, 0]);
@@ -224,10 +225,10 @@ export class Sieve {
     const marks = storage(shown, "uvec2");
     const list = storage(listed, "uint");
     const draws = storage(this.draws, "uint").toAtomic();
-    const project = (p: N, width: N) => {
+    const project = (p: N, width: N, shift?: N) => {
       const pt = places.element(p).toVar();
       const swayed = pt.xyz.add(sway.mul(pt.w.mul(pt.w)));
-      const clip = this.sight.mul(vec4(swayed, 1)).toVar();
+      const clip = this.sight.mul(vec4(shift ? swayed.add(shift) : swayed, 1)).toVar();
       const ndc = clip.xyz.div(clip.w).toVar();
       // A ribbon stands square to the line of sight, not to the camera: away from the middle of the
       // view one of its edges is nearer than its strand, by no more than this share of half its width.
@@ -243,11 +244,12 @@ export class Sieve {
       const width = strands.element(strand).w.toVar();
       const before = marks.element(strand).toVar();
       const after = uvec2(0, 0).toVar();
-      const a = project(first, width).toVar();
+      const shift = displace?.(strand).toVar();
+      const a = project(first, width, shift).toVar();
       Loop(
         { start: uint(0), end: each.sub(1), type: "uint", condition: "<" },
         ({ i }: { i: N }) => {
-          const b = project(first.add(i).add(1), width).toVar();
+          const b = project(first.add(i).add(1), width, shift).toVar();
           const seen = bool(true).toVar();
           const away = min(a.w, b.w).toVar();
           // What reaches behind the eye has no place in the picture to look at.

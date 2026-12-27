@@ -29,6 +29,96 @@ export interface Directions {
   still: number;
 }
 
+/** The original solver uses 48 modes. The face-only payload packs the rest
+ * as signed bytes in metres at the scale chosen by scripts/figure/facial.py. */
+export const EXTRA_FACE_MODES = 52;
+export const EXTRA_FACE_STEP = 4e-6;
+
+/** Face channels aligned to the original GNM Body skin and eye indices. */
+export interface FacialData {
+  /** Head skin followed by eyeballs, in packed vertex order. */
+  vertices: Uint32Array;
+  /** The other 52 identity directions in signed 4 micrometre steps, direction first. */
+  residual: Int8Array;
+  /** GNM Head UV and blend weight per head skin vertex. */
+  chart: Float32Array;
+  /** 0 exterior to 255 interior, graded by depth inside the nostrils. */
+  lining: Uint8Array;
+  /** Three head-local skin indices and barycentric weights per GNM Shape landmark. */
+  landmarkIndices: Uint32Array;
+  landmarkWeights: Float32Array;
+  /** Smile, brow lift, and jaw opening in metres, indexed by skin vertex. */
+  actions: readonly [Float32Array, Float32Array, Float32Array];
+  /** Internal mesh, xyz followed by enamel, lower-jaw and tongue masks. */
+  oral: Float32Array;
+  oralQuads: Uint32Array;
+}
+
+function facialData(part: ModelFile["part"], skinCount: number, n: number): FacialData {
+  const vertices = part("faceVertices", "Uint32Array");
+  const chart = part("faceChart", "Float32Array");
+  const lining = part("lining", "Uint8Array");
+  const landmarkIndices = part("landmarkIndices", "Uint32Array");
+  const landmarkWeights = part("landmarkWeights", "Float32Array");
+  if (
+    landmarkIndices.length !== 68 * 3 ||
+    landmarkWeights.length !== landmarkIndices.length ||
+    landmarkIndices.some((i) => i >= lining.length) ||
+    !landmarkWeights.every(
+      (w, i) =>
+        w >= 0 &&
+        w <= 1 &&
+        (i % 3 !== 0 || Math.abs(w + landmarkWeights[i + 1]! + landmarkWeights[i + 2]! - 1) < 1e-5),
+    )
+  ) {
+    throw new Error("Invalid facial landmarks");
+  }
+  const packed = part("expressions", "Uint8Array");
+  const tail = part("facialResidual", "Uint8Array");
+  if (
+    vertices.length !== lining.length + n - skinCount ||
+    vertices.some((v, i) => v >= n || (i > 0 && v <= vertices[i - 1]!)) ||
+    !chart.every((value) => value >= 0 && value <= 1) ||
+    tail.length !== EXTRA_FACE_MODES * 3 * vertices.length ||
+    packed.length !== 6 * chart.length ||
+    lining.length * 3 !== chart.length ||
+    chart.length !== 3 * vertices.findIndex((v) => v >= skinCount)
+  ) {
+    throw new Error("Facial channels do not match the body");
+  }
+  const oral = part("oral", "Float32Array");
+  const oralQuads = part("oralQuads", "Uint32Array");
+  if (
+    !oral.length ||
+    oral.length % 6 ||
+    !oral.every(Number.isFinite) ||
+    !oralQuads.length ||
+    oralQuads.length % 4 ||
+    oralQuads.some((v) => 6 * v >= oral.length)
+  )
+    throw new Error("Invalid oral surface");
+  const action = (channel: number) => {
+    const out = new Float32Array(3 * skinCount);
+    for (let i = 0; i < chart.length; i++) {
+      const k = channel * chart.length + i;
+      const value = ((packed[k]! | (packed[k + packed.length / 2]! << 8)) << 16) >> 16;
+      out[3 * vertices[Math.floor(i / 3)]! + (i % 3)] = value * 2e-6;
+    }
+    return out;
+  };
+  return {
+    vertices,
+    residual: new Int8Array(tail.buffer, tail.byteOffset, tail.length),
+    chart,
+    lining,
+    landmarkIndices,
+    landmarkWeights,
+    actions: [action(0), action(1), action(2)],
+    oral,
+    oralQuads,
+  };
+}
+
 export interface BodyModel {
   n: number;
   skinCount: number;
@@ -42,6 +132,7 @@ export interface BodyModel {
   /** The same for the face alone. */
   faces: number;
   face: Directions;
+  facial: FacialData;
   /** The average face of each group, women's four then men's, beside the average of all. */
   groups: Directions;
   /** From open to closed eyes. */
@@ -79,6 +170,8 @@ export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
   };
   const basis = yield* directions("basis");
   const face = yield* directions("face");
+  if (face.values.length !== (100 - EXTRA_FACE_MODES) * 3 * n)
+    throw new Error("Expected the original GNM face directions");
   return {
     n,
     skinCount,
@@ -90,6 +183,7 @@ export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
     basis,
     faces: face.values.length / (3 * n),
     face,
+    facial: facialData(part, skinCount, n),
     groups: yield* directions("groups"),
     closed: yield* directions("closed"),
     joints: part("joints", "Float32Array"),

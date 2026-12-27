@@ -2,6 +2,7 @@ import type { FigureSpec, FigureState, Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { type Lashes, lashes } from "../body/brows.ts";
 import type { FigureMotion } from "../body/motion.ts";
+import type { PortraitLandmarks } from "../body/portrait.ts";
 import { paced } from "../body/work.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { backdrop, Darkroom } from "./darkroom.ts";
@@ -12,7 +13,7 @@ import { type N, tsl, type Uniform } from "./nodes.ts";
 import { clearRayIntervals, NEAR, Orbit, type Pose, type View } from "./orbit.ts";
 import { spread } from "./samples.ts";
 import { LARGEST } from "./sieve.ts";
-import { loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
+import { FaceAtlas, loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
 import { releaseHairBufferPool } from "./strands.ts";
 import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
@@ -121,6 +122,7 @@ export class Studio {
   /** What every figure is made from; null until the body model is there. */
   private stock: Stock | null = null;
   private readonly scans: Promise<Scans>;
+  private atlas?: FaceAtlas;
   private readonly cache: BuildCache | undefined;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
@@ -328,26 +330,39 @@ export class Studio {
     (scene as unknown as Record<string, N>).backgroundNode = wall;
   }
 
-  /** Builds someone, once; reuses tab-cached CPU builds across studio reopens. */
-  async invite(id: string, spec: FigureSpec, signal: AbortSignal): Promise<Shape> {
+  /** Supplied coordinates and the resulting fitted build stay out of the tab cache. */
+  async invite(
+    id: string,
+    spec: FigureSpec,
+    signal: AbortSignal,
+    portrait?: PortraitLandmarks,
+  ): Promise<Shape> {
     const { stock } = this;
     if (stock === null) throw new Error("The studio has no body model yet");
     const known = this.figures.get(id);
-    const words = JSON.stringify(spec);
-    if (known !== undefined && this.built.get(id) === words) return known.shape;
-    const alive = AbortSignal.any([signal, this.life.signal]);
-    let build = this.cache?.get(words);
+    const words = portrait === undefined ? JSON.stringify(spec) : undefined;
+    if (known !== undefined && words !== undefined && this.built.get(id) === words)
+      return known.shape;
+    // Validate any portrait before starting parallel work on the materials.
+    const cached = words === undefined ? undefined : this.cache?.get(words);
+    const plan = cached ?? buildFigure(stock.engine, spec, portrait);
+    // If the calculation fails before the scans arrive, cancel the other branch too.
+    const pending = new AbortController();
+    const alive = AbortSignal.any([signal, this.life.signal, pending.signal]);
     // Whoever comes later finds the shaders of the first.
-    const first = build === undefined && this.figures.size === 0;
+    const first = cached === undefined && this.figures.size === 0;
     let figure = null as Figure | null;
     const describe = async () => {
       const scans = await wanted(this.scans, alive);
+      alive.throwIfAborted();
+      this.atlas ??= new FaceAtlas(scans.pores);
       figure = new Figure(spec, {
         renderer: this.renderer,
         model: stock.engine.model,
         weave: stock.weave,
         dynamics: stock.dynamics,
         scans,
+        atlas: this.atlas,
         lashes: stock.lashes,
         pixel: this.pixel,
         counting: this.darkroom.counting,
@@ -360,12 +375,14 @@ export class Studio {
       await this.prepare(figure.rehearse());
       return figure;
     };
+    let build: Build;
     try {
       const described = describe();
       described.catch(() => undefined);
-      if (build === undefined) {
-        build = await paced(buildFigure(stock.engine, spec), alive);
-        this.cache?.set(words, build);
+      if ("shape" in plan) build = plan;
+      else {
+        build = await paced(plan, alive);
+        if (words !== undefined) this.cache?.set(words, build);
       }
       figure = await wanted(described, alive);
       const livePasses = figure.embody(build);
@@ -375,6 +392,7 @@ export class Studio {
       }
       figure.syncAttached(this.renderer);
     } catch (error) {
+      pending.abort();
       if (figure !== null) this.dismiss(figure);
       throw error;
     }
@@ -382,7 +400,8 @@ export class Studio {
     figure.visible = false;
     if (!first) this.admit(figure);
     this.figures.set(id, figure);
-    this.built.set(id, words);
+    if (words === undefined) this.built.delete(id);
+    else this.built.set(id, words);
     return figure.shape;
   }
 
@@ -714,7 +733,15 @@ export class Studio {
       if (!this.motionPrimed) {
         this.motionPrimed = true;
         for (const id of this.shown) {
-          this.figures.get(id)?.stepMotion(this.renderer, this.motion, this.motionTime, 1 / 60);
+          this.figures
+            .get(id)
+            ?.stepMotion(
+              this.renderer,
+              this.motion,
+              this.motionTime,
+              1 / 60,
+              this.motionAccum < MIN_STEP,
+            );
         }
       } else if (this.motionAccum < MIN_STEP) {
         // Rebase newly visible/rejoining figures at the current `motionTime` before tracking or drawing,
@@ -734,7 +761,9 @@ export class Studio {
         for (let s = 0; s < steps; s++) {
           this.motionTime += stepDt;
           for (const id of this.shown) {
-            this.figures.get(id)?.stepMotion(this.renderer, this.motion, this.motionTime, stepDt);
+            this.figures
+              .get(id)
+              ?.stepMotion(this.renderer, this.motion, this.motionTime, stepDt, s === steps - 1);
           }
         }
       }
@@ -759,9 +788,19 @@ export class Studio {
     }
     const orbiting = this.orbit.update(seconds);
     const moving = orbiting || animating;
+    const close =
+      this.shown.length > 0 &&
+      (this.orbit.goal.distance < 1.65 || (this.pose === "face" && this.orbit.framed));
     // Full sharpness at rest; in motion, pixels make way for smoothness if the machine needs it.
     this.slow = moving ? this.slow * 0.9 + seconds * 0.1 : 0;
-    this.pace = moving ? (this.slow > 0.024 ? 0.6 : this.pace) : 1;
+    // At portrait distances a jump straight to 60% loses the lash and hair
+    // edges. Keep an intermediate step, with separate down/up thresholds.
+    if (!moving) this.pace = 1;
+    else if (!close) {
+      if (this.slow > 0.024) this.pace = 0.6;
+    } else if (this.slow > 0.044) this.pace = 0.6;
+    else if ((this.pace === 1 && this.slow > 0.024) || (this.pace === 0.6 && this.slow < 0.029))
+      this.pace = 0.85;
     const { clientHeight } = this.canvas;
     const { ratio, resized } = this.measure(this.pace);
     const fresh = resized || this.stale;
@@ -786,6 +825,14 @@ export class Studio {
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     this.pixel.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height;
+    if (this.atlas?.select(close)) {
+      void this.atlas.load(this.renderer, this.life.signal).then((loaded) => {
+        if (loaded && !this.life.signal.aborted) {
+          this.stale = true;
+          this.wake();
+        }
+      });
+    }
     this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProj, camera.coordinateSystem);
     this.darkroom.expose(
@@ -813,6 +860,7 @@ export class Studio {
       stock?.dynamics.dispose();
       stock?.weave.dispose();
       this.darkroom.dispose();
+      this.atlas?.dispose();
       void this.scans.then(
         (maps) => {
           for (const scan of Object.values(maps) as THREE.Texture[]) scan.dispose();

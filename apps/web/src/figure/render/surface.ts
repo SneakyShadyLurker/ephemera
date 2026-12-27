@@ -3,6 +3,7 @@ import { retractBareFeet } from "../body/feet.ts";
 import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
 import { blank } from "./blank.ts";
+import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { mottled, specked } from "./mottle.ts";
 import { type N, projectNematicTensor, tangentBasis, tsl, type Uniform } from "./nodes.ts";
@@ -136,7 +137,7 @@ function maskQuads(
  * Builds the static Catmull-Clark subdivision tables once per tab:
  * - Global L0 -> L1 -> L2 across the full body (~508k vertices).
  * - When `template` is provided, 3 conforming regional Catmull-Clark passes (L3 -> L4 -> L5)
- *   refine breasts, sternum, buttocks, intergluteal cleft, infragluteal fold, and pelvic/vulvar
+ *   refine facial features, breasts, sternum, buttocks, intergluteal cleft, infragluteal fold, and pelvic/vulvar
  *   anatomy up to 64x denser (sub-millimeter triangles) with zero T-junctions or cracks.
  */
 export function* buildMeshTopology(
@@ -163,7 +164,7 @@ export function* buildMeshTopology(
       const chest = z > -0.015 && y > 1.03 && y < 1.375 && ax < 0.21;
       const butt = z < 0.03 && y > 0.63 && y < 1.03 && ax < 0.225;
       const groin = y > 0.67 && y < 0.915 && ax < 0.14;
-      return chest || butt || groin;
+      return chest || butt || groin || facialLevel(x, y, z) >= 3;
     });
     const three = yield* subdivideRegion(two.quads, two.count, mask3);
     const t3 = applyLevel3(three, t2);
@@ -175,7 +176,7 @@ export function* buildMeshTopology(
       const chest = z > 0.015 && y > 1.065 && y < 1.35 && ax < 0.19;
       const butt = z < 0.0 && y > 0.67 && y < 0.99 && ax < 0.2;
       const groin = y > 0.705 && y < 0.885 && ax < 0.11;
-      return chest || butt || groin;
+      return chest || butt || groin || facialLevel(x, y, z) >= 4;
     });
     const four = yield* subdivideRegion(three.quads, three.count, mask4, three.interiorChild);
     const t4 = applyLevel3(four, t3);
@@ -192,7 +193,14 @@ export function* buildMeshTopology(
         z < -0.035 && ax < 0.132 && Math.abs(y - 0.75 - 2.3 * (ax - 0.052) ** 2) < 0.024;
       const breastFold =
         z > 0.06 && ax < 0.166 && Math.abs(y - 1.157 - 3.5 * (ax - 0.098) ** 2) < 0.023;
-      return buttCleft || groinCore || sternumCore || gluteFold || breastFold;
+      return (
+        buttCleft ||
+        groinCore ||
+        sternumCore ||
+        gluteFold ||
+        breastFold ||
+        facialLevel(x, y, z) >= 5
+      );
     });
     const five = yield* subdivideRegion(four.quads, four.count, mask5, four.interiorChild);
     yield;
@@ -349,6 +357,8 @@ export class Weave {
 }
 
 export interface Relief {
+  /** Shared smile, brow lift and jaw opening for skin and its attachments. */
+  expression: Uniform<THREE.Vector3>;
   /** 0 a man's muscle outline, 1 a woman's. */
   female: Uniform<number>;
   /** 0 male pelvic anatomy, 1 female pelvic anatomy (follows explicit anatomy independently of body proportions). */
@@ -438,14 +448,15 @@ export class Surface {
     this.bareControl = this.controls.bare;
     this.strainControl = this.controls.strain;
     this.strainDirControl = this.controls.strainDir;
-    this.traitPasses = weave.refined(this.controls.traits, this.traits);
+    this.traitPasses = [
+      ...weave.refined(this.controls.traits, this.traits),
+      this.heights(weave, relief),
+    ];
     this.strainPasses = [
       ...weave.refined(this.controls.strain, weave.strain),
       ...weave.refined(this.controls.strainDir, weave.strainDir),
     ];
-    // Static per-person template mottle/speck noise + lossless 8-bit openness packing into `traits.w`
-    // (low 8 bits = openness, mid 6 bits = stretch, next 6 bits = compress, top 4 bits = principal stretch bin).
-    const traitsRW = four(this.traits);
+    // Static per-person template mottle/speck noise.
     this.mottlePass = Fn(() => {
       const p = personal(four(weave.rest).element(instanceIndex).xyz, relief).toVar();
       four(this.position)
@@ -454,9 +465,6 @@ export class Surface {
       four(this.normal)
         .element(instanceIndex)
         .assign(vec4(0, 0, 0, specked(p)));
-      const t = traitsRW.element(instanceIndex).toVar();
-      const openByte = t.w.clamp(0, 1).mul(255).add(0.5).toUint().toFloat();
-      traitsRW.element(instanceIndex).assign(vec4(t.xyz, openByte));
       return undefined;
     })().compute(count);
     const packStrain = this.packStrain(weave, relief);
@@ -478,7 +486,8 @@ export class Surface {
       skin,
       clothedSkin,
       traits,
-    }: Readonly<Record<"skin" | "clothedSkin" | "traits", Float32Array>>,
+      facialRelief,
+    }: Readonly<Record<"skin" | "clothedSkin" | "traits" | "facialRelief", Float32Array>>,
   ): void {
     const { controls } = this;
     // The eyes come after the skin and have a mesh of their own.
@@ -487,6 +496,10 @@ export class Surface {
     controls.bare.array.set(bare);
     controls.clothed.array.set(clothedSkin.subarray(0, traits.length));
     controls.traits.array.set(traits);
+    // The third channel is regional. Above the neck it stores fine GNM relief.
+    for (let i = 0; i < facialRelief.length; i++) {
+      controls.traits.array[4 * this.model.facial.vertices[i]! + 2] = facialRelief[i]!;
+    }
     (controls.strain.array as Float32Array).fill(0);
     (controls.strainDir.array as Float32Array).fill(0);
     for (const control of Object.values(controls)) control.needsUpdate = true;
@@ -525,6 +538,12 @@ export class Surface {
     void renderer.compute(passes as never);
   }
 
+  /** Clothing and physiological state change the fixed displacement field. */
+  redress(renderer: THREE.WebGPURenderer, clothed: boolean): void {
+    void renderer.compute(this.traitPasses as never);
+    this.update(renderer, clothed);
+  }
+
   /** Gives back what this surface holds on the graphics chip; the weave stays with the studio. */
   dispose(): void {
     for (const pass of [
@@ -542,8 +561,9 @@ export class Surface {
     }
   }
 
-  /** Lays fine anatomical relief on the smooth body: muscles, chest, pelvis, glutes, feet, cloth and nails. */
-  private emboss(weave: Weave, smoothBuf: THREE.StorageBufferAttribute, relief: Relief): N {
+  /** Cache scalar rest-space relief in traits.y once muscle definition has
+   * been consumed. No additional buffer, and no repeated noise during motion. */
+  private heights(weave: Weave, relief: Relief): N {
     const {
       female,
       femalePelvis,
@@ -565,17 +585,21 @@ export class Surface {
       seed,
     } = relief;
     const sq = (v: N) => v.mul(v);
-    const posBuf = four(this.position);
-    const traitsBuf = four(this.traits).toReadOnly();
+    const traitsBuf = four(this.traits);
     return Fn(() => {
-      const p = four(smoothBuf).element(instanceIndex).toVar();
-      const normal = four(this.normal).element(instanceIndex).xyz;
       const rest = four(weave.rest).element(instanceIndex).toVar();
       const r = rest.xyz;
       const t = traitsBuf.element(instanceIndex).toVar();
       const bare = clothed.oneMinus();
       const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
       const h = muscles(r, female).mul(t.y).mul(0.001).toVar();
+
+      If(r.y.greaterThan(1.46).and(rest.w.lessThan(0.5)), () => {
+        h.addAssign(t.z);
+        If(r.z.greaterThan(0.008).and(r.y.lessThan(1.67)), () => {
+          h.addAssign(facialHeight(r, age, seed));
+        });
+      });
 
       // Fat lobules press through only where the fat layer is thick below r.y = 1.15.
       const thick = smoothstep(14, 45, t.x).toVar();
@@ -915,6 +939,35 @@ export class Surface {
         h.addAssign(smoothstep(1.08, 0.95, max(abs(tip.x), abs(tip.y))).mul(0.00025));
       });
 
+      const openByte = t.w.clamp(0, 1).mul(255).add(0.5).toUint().toFloat();
+      traitsBuf.element(instanceIndex).assign(vec4(t.x, h, t.z, openByte));
+      return undefined;
+    })().compute(weave.count);
+  }
+
+  /** The normal, animated folds and the opening's live frame follow every displayed pose. */
+  private emboss(weave: Weave, smoothBuf: THREE.StorageBufferAttribute, relief: Relief): N {
+    const { femalePelvis, vulvaOuter, clothed, expression } = relief;
+    const posBuf = four(this.position);
+    const sq = (a: N) => a.mul(a);
+    return Fn(() => {
+      const p = four(smoothBuf).element(instanceIndex).toVar();
+      const normal = four(this.normal).element(instanceIndex).xyz;
+      const rest = four(weave.rest).element(instanceIndex).toVar();
+      const r = rest.xyz;
+      const bare = clothed.oneMinus();
+      const trunk = smoothstep(0.55, 0.45, rest.w);
+      const h = four(this.traits).toReadOnly().element(instanceIndex).y.toVar();
+      If(
+        r.y
+          .greaterThan(1.49)
+          .and(r.y.lessThan(1.66))
+          .and(r.z.greaterThan(0.106))
+          .and(rest.w.lessThan(0.5)),
+        () => {
+          h.addAssign(expressionHeight(r, expression));
+        },
+      );
       const keepMottle = posBuf.element(instanceIndex).w;
       const displaced = p.xyz.add(normal.mul(h)).toVar();
       // Deform only the hairless cleft. The support vanishes before the
