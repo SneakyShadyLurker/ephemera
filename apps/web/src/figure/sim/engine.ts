@@ -4,6 +4,12 @@ import { Faces } from "../body/face.ts";
 import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
 import { type BodyModel, clamp, edgesOf, long, mix, smooth } from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
+import {
+  fitPortrait,
+  type PortraitLandmarks,
+  type PreparedPortrait,
+  preparePortrait,
+} from "../body/portrait.ts";
 import { Poser, type Quat } from "../body/pose.ts";
 import type { Work } from "../body/work.ts";
 import { buildDynamicRigData, type DynamicRigData } from "./dynamic.ts";
@@ -29,6 +35,8 @@ const SEXED = 1;
 
 /** A person's body, standing and at rest. */
 export interface Shape {
+  /** Render-only metres along the head normals. Never enters the identity or physics solve. */
+  facialRelief: Float32Array;
   /** Four numbers per vertex, eyes included: bare anatomy in metres and a free one. */
   skin: Float32Array<ArrayBuffer>;
   /** The same standing body with training clothes pulled across the hollows under them. */
@@ -99,7 +107,7 @@ export class Engine {
   }
 
   /** The posed body and its lean core, before any tissue moves. */
-  private *stand(person: Person): Work<Standing> {
+  private *stand(person: Person, portrait?: PreparedPortrait): Work<Standing> {
     const { model, anatomy, fitter, poser } = this;
     const { male } = person;
     const c = compose(person);
@@ -169,6 +177,30 @@ export class Engine {
     const face = this.faces.shape(person);
     for (const P of [skin, core]) {
       for (let i = 0; i < P.length; i++) P[i]! += face[i]! - (i % 3 === 1 ? floor : 0);
+    }
+    if (portrait !== undefined) {
+      const delta = yield* fitPortrait(model, skin, portrait, LIDS);
+      // Apply the same change to the wall and skin before building any rest
+      // data. Move each eye pivot with its globe for animated gaze.
+      for (let i = 0; i < model.facial.vertices.length; i++) {
+        const v = model.facial.vertices[i]!;
+        for (let k = 0; k < 3; k++) {
+          skin[3 * v + k]! += delta[3 * i + k]!;
+          core[3 * v + k]! += delta[3 * i + k]!;
+        }
+      }
+      for (const name of ["left_eye", "right_eye"]) {
+        const joint = model.jointNames.indexOf(name);
+        const shift = [0, 0, 0];
+        let count = 0;
+        for (let i = model.facial.lining.length; i < model.facial.vertices.length; i++) {
+          const v = model.facial.vertices[i]!;
+          if (model.boneIndex[4 * v] !== joint) continue;
+          count++;
+          for (let k = 0; k < 3; k++) shift[k]! += delta[3 * i + k]!;
+        }
+        if (count) for (let k = 0; k < 3; k++) joints[3 * joint + k]! += shift[k]! / count;
+      }
     }
     yield;
     if (person.breast > 0) {
@@ -310,11 +342,19 @@ export class Engine {
     }
   }
 
-  *build(person: Person): Work<Shape> {
+  /** Validate and detach the caller's coordinates before the first work slice. */
+  build(person: Person, portrait?: PortraitLandmarks): Work<Shape> {
+    return this.assemble(
+      person,
+      portrait === undefined ? undefined : preparePortrait(this.model, portrait),
+    );
+  }
+
+  private *assemble(person: Person, portrait?: PreparedPortrait): Work<Shape> {
     const { model, anatomy, tissue } = this;
     const { skinCount: n, cage } = model;
     const { male, age } = person;
-    const standing = yield* this.stand(person);
+    const standing = yield* this.stand(person, portrait);
     yield;
     const { composition: c, skin, wall } = standing;
     const old = (age - 25) / 55;
@@ -813,6 +853,7 @@ export class Engine {
       return out;
     };
     return {
+      facialRelief: this.faces.detail(person.seed),
       skin: pack(P),
       clothedSkin: pack(clothedP),
       traits,
