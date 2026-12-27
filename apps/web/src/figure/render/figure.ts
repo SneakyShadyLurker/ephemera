@@ -426,13 +426,20 @@ export class Figure {
 
     const {
       breasts: breastSpec,
+      butt: buttSpec,
       nipples: nipSpec,
       penis: penSpec,
       vulva: vulvSpec,
     } = spec.intimate;
     const breastFold = Math.min(
-      1.6,
-      Math.max(0.6, 0.72 + 0.58 * breastSpec.ptosis + 0.32 * (breastSpec.lowerFullness - 0.8)),
+      1.65,
+      Math.max(
+        0.6,
+        0.72 +
+          0.58 * breastSpec.ptosis +
+          0.32 * (breastSpec.lowerFullness - 0.8) +
+          (breastSpec.shape === "augmented" ? 0.22 : 0),
+      ),
     );
     const look: Look = {
       female: uniform(1 - spec.male),
@@ -445,6 +452,25 @@ export class Figure {
       areolaRadius: uniform(0),
       bust: uniform(0),
       breastFold: uniform(breastFold),
+      breastSculpt: uniform(
+        new THREE.Vector4(
+          breastSpec.spacing,
+          breastSpec.firmness,
+          breastSpec.shape === "augmented" ? 1 : 0,
+          breastSpec.ptosis,
+        ),
+      ),
+      buttA: uniform(
+        new THREE.Vector4(
+          buttSpec.upperFullness,
+          buttSpec.lowerFullness,
+          buttSpec.projection,
+          buttSpec.cleftDepth,
+        ),
+      ),
+      buttB: uniform(
+        new THREE.Vector4(buttSpec.width, buttSpec.hipDip, buttSpec.lift, buttSpec.dimples),
+      ),
       areolaDome: uniform(0),
       nippleInvert: uniform(0),
       areolaContract: uniform(0),

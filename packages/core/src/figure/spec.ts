@@ -7,7 +7,7 @@ import type { CastSheetEntry } from "../cast/register.ts";
  */
 
 /** Schema version for persisted anatomical profiles so future defaults never drift existing figures. */
-export const FIGURE_PROFILE_VERSION = 1;
+export const FIGURE_PROFILE_VERSION = 2;
 
 /** What the body model covers; values outside are clamped to the edge and marked as estimates. */
 export const FIGURE_RANGE = {
@@ -121,6 +121,9 @@ export type LabiaMinoraKind = "tucked" | "flush" | "prominent";
 
 export const BREAST_SHAPES = [
   "round",
+  "perky",
+  "augmented",
+  "full",
   "teardrop",
   "bell",
   "athletic",
@@ -133,6 +136,19 @@ export const BREAST_SHAPES = [
   "asymmetric",
 ] as const;
 export type BreastShape = (typeof BREAST_SHAPES)[number];
+
+export const BUTT_SHAPES = [
+  "round",
+  "bubble",
+  "heart",
+  "pear",
+  "square",
+  "vShape",
+  "athletic",
+  "saggy",
+  "flat",
+] as const;
+export type ButtShape = (typeof BUTT_SHAPES)[number];
 
 export const VULVA_SHAPES = [
   "closed",
@@ -167,10 +183,32 @@ export interface FigureIntimate {
     conicality: number;
     /** Tissue softness & natural gravity ptosis (0.08 firm/perky to 1.0 soft/relaxed pendulous). */
     ptosis: number;
+    /** Structural tissue cohesiveness & implant firmness (0.10 very soft natural to 1.0 cohesive silicone dome). */
+    firmness: number;
     /** Bilateral size & height asymmetry (-0.24 anatomical right fuller to +0.24 anatomical left fuller). */
     asymmetry: number;
     /** Vertical placement along chest wall (-0.35 low-set to +0.35 high-set). */
     heightOffset: number;
+  };
+  butt: {
+    /** Distinct anatomical gluteal silhouette archetype. */
+    shape: ButtShape;
+    /** Upper gluteal shelf & supragluteal fullness (0.45 gently sloped to 1.48 full high shelf). */
+    upperFullness: number;
+    /** Lower gluteal cheek fullness & inferior drape (0.55 trim/taut to 1.50 lush heavy lower pole). */
+    lowerFullness: number;
+    /** Posterior cheek projection depth (0.55 flat to 1.55 prominent bubble). */
+    projection: number;
+    /** Lateral gluteal breadth & hip flare (0.72 narrow/V to 1.38 broad pear/heart). */
+    width: number;
+    /** Lateral trochanteric depression / hip dip prominence (0.0 smooth round to 1.0 pronounced hip dip). */
+    hipDip: number;
+    /** Intergluteal cleft depth & bilateral cheek separation (0.55 subtle to 1.50 deep crisp separation). */
+    cleftDepth: number;
+    /** Vertical cheek & infragluteal fold elevation (-0.45 low/saggy to +0.45 high-set perky). */
+    lift: number;
+    /** Sacral dimples (Venus fossettes) prominence (0.10 subtle to 1.0 pronounced). */
+    dimples: number;
   };
   nipples: {
     /** Areola diameter multiplier relative to typical for bust/sex (0.62 small to 1.62 broad). */

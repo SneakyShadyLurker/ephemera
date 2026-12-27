@@ -1,6 +1,8 @@
 import {
   BREAST_SHAPES,
   type BreastShape,
+  BUTT_SHAPES,
+  type ButtShape,
   FIGURE_RANGE,
   type FigurePubic,
   type FigureSpec,
@@ -31,6 +33,7 @@ interface Draft {
   belly: number;
   breast: number;
   breastShape: BreastShape;
+  buttShape: ButtShape;
   skinTone: number;
   undertone: number;
   freckles: number;
@@ -39,6 +42,9 @@ interface Draft {
 
 const BREAST_LABELS: Record<BreastShape, string> = {
   round: "Round",
+  perky: "Perky",
+  augmented: "Augmented",
+  full: "Full",
   teardrop: "Teardrop",
   bell: "Bell",
   athletic: "Athletic",
@@ -46,9 +52,21 @@ const BREAST_LABELS: Record<BreastShape, string> = {
   sideSet: "Side-set",
   closeSet: "Close-set",
   conical: "Conical",
-  relaxed: "Relaxed",
+  relaxed: "Saggy / Relaxed",
   slender: "Slender",
   asymmetric: "Asymmetric",
+};
+
+const BUTT_LABELS: Record<ButtShape, string> = {
+  round: "Round",
+  bubble: "Bubble",
+  heart: "Heart",
+  pear: "Pear",
+  square: "Square",
+  vShape: "V-shape",
+  athletic: "Athletic",
+  saggy: "Saggy / Relaxed",
+  flat: "Flat",
 };
 
 const PUBIC_STYLES: readonly FigurePubic[] = ["natural", "trimmed", "none"];
@@ -72,6 +90,7 @@ function draftFromSpec(spec: FigureSpec): Draft {
     belly: Number(spec.proportions.belly.toFixed(1)),
     breast: Math.round(spec.breast),
     breastShape: spec.intimate.breasts.shape,
+    buttShape: spec.intimate.butt.shape,
     skinTone: Number(spec.skin.tone.toFixed(2)),
     undertone: Number(spec.skin.undertone.toFixed(2)),
     freckles: Number(spec.skin.freckles.toFixed(2)),
@@ -102,9 +121,17 @@ function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
   if (differs(next.breast, base.breast, 1)) {
     patch.breast = next.breast;
   }
+  const intPatch: NonNullable<FigureUserOverrides["intimate"]> = {};
+  let hasInt = false;
   if (next.breastShape !== base.breastShape) {
-    patch.intimate = { breastShape: next.breastShape };
+    intPatch.breastShape = next.breastShape;
+    hasInt = true;
   }
+  if (next.buttShape !== base.buttShape) {
+    intPatch.buttShape = next.buttShape;
+    hasInt = true;
+  }
+  if (hasInt) patch.intimate = intPatch;
 
   const skinPatch: NonNullable<FigureUserOverrides["skin"]> = {};
   let hasSkin = false;
@@ -270,6 +297,7 @@ export function FigureEditor({
   const [pendingFields, setPendingFields] = useState<ReadonlySet<keyof Draft> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const breastLabelId = useId();
+  const buttLabelId = useId();
   const pubicLabelId = useId();
 
   const draft: Draft = { ...base, ...dirty };
@@ -514,6 +542,49 @@ export function FigureEditor({
           </div>
         )}
 
+        <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-1">
+            <span id={buttLabelId} className={COMPACT_LABEL}>
+              Butt shape
+            </span>
+            <Select
+              value={draft.buttShape}
+              onValueChange={(value) => {
+                if (value !== null) edit("buttShape", value);
+              }}
+            >
+              <SelectTrigger aria-labelledby={buttLabelId} placeholder="Shape" />
+              <SelectContent label="Butt shape">
+                {BUTT_SHAPES.map((shape) => (
+                  <SelectItem key={shape} value={shape}>
+                    {BUTT_LABELS[shape]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-1">
+            <span id={pubicLabelId} className={COMPACT_LABEL}>
+              Grooming
+            </span>
+            <Select
+              value={draft.pubic}
+              onValueChange={(value) => {
+                if (value !== null) edit("pubic", value);
+              }}
+            >
+              <SelectTrigger aria-labelledby={pubicLabelId} placeholder="Grooming" />
+              <SelectContent label="Grooming">
+                {PUBIC_STYLES.map((style) => (
+                  <SelectItem key={style} value={style}>
+                    {PUBIC_LABELS[style]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
         <div className="grid grid-cols-2 gap-x-3 gap-y-2">
           <SliderRow
             label="Skin tone"
@@ -543,26 +614,6 @@ export function FigureEditor({
             display={`${Math.round(draft.freckles * 100)}%`}
             onChange={(v) => edit("freckles", v)}
           />
-          <div className="grid gap-1">
-            <span id={pubicLabelId} className={COMPACT_LABEL}>
-              Grooming
-            </span>
-            <Select
-              value={draft.pubic}
-              onValueChange={(value) => {
-                if (value !== null) edit("pubic", value);
-              }}
-            >
-              <SelectTrigger aria-labelledby={pubicLabelId} placeholder="Grooming" />
-              <SelectContent label="Grooming">
-                {PUBIC_STYLES.map((style) => (
-                  <SelectItem key={style} value={style}>
-                    {PUBIC_LABELS[style]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">

@@ -5,6 +5,7 @@ import {
   type FigureSubjectProfile,
   figureAppearanceHash,
   figureSeed,
+  matchesFigureAppearanceHash,
   profileToFigureSpec,
   readFigure,
   rebindProfileToSheet,
@@ -44,11 +45,15 @@ export function figurePeople(
     cardTags !== undefined ? figureAppearanceHash(entries, cardTags) : undefined;
   const profileMatches =
     profile !== null &&
-    (appearanceHash === undefined
+    (cardTags === undefined
       ? profileResponse?.current === true
-      : profile.appearanceHash === appearanceHash);
+      : matchesFigureAppearanceHash(profile.appearanceHash, entries, cardTags));
   if (profileMatches && profile !== null) {
-    const bound = rebindProfileToSheet(profile, entries).profile;
+    const bound = rebindProfileToSheet(
+      profile,
+      entries,
+      appearanceHash ?? profileResponse?.appearanceHash ?? undefined,
+    ).profile;
     const byId = new Map(bound.subjects.map((subject) => [subject.id, subject]));
     return entries.map((entry) => {
       const matched = byId.get(entry.id);

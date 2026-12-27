@@ -55,7 +55,7 @@ with deterministic local fallbacks, and caches the result. Subsequent visits spe
 zero tokens. **Refresh anatomy** re-runs extraction while keeping each subject's
 stable seed and user-locked overrides. The collapsible **Adjust anatomy**
 disclosure lets you tweak core measurements, regional proportions, bust volume
-and silhouette, skin tone/undertone/freckles, and grooming via
+and silhouette, butt silhouette, skin tone/undertone/freckles, and grooming via
 `PATCH /api/figure/:characterId/subjects/:subjectId` with optimistic concurrency
 and **Reset to card** (zero tokens).
 
@@ -69,15 +69,19 @@ who the card describes.
   or life-stage words map to a typical age and are marked as estimates.
 - `build` and `ass` set fallback height, BMI, muscle share, waist/hip offsets,
   and six regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
-  `glutes`, `belly`) in text order with negation handling. Part-specific phrases
-  apply only to that part, and stated three-number girths (`90-60-90`) capture
-  bust girth alongside waist and hips.
+  `glutes`, `belly`) in text order with negation handling, plus nine distinct
+  gluteal silhouettes (`round`, `bubble`, `heart`, `pear`, `square`, `vShape`,
+  `athletic`, `saggy`, `flat`) selected by explicit pattern priority with upper
+  and lower fullness, projection, width, hip dip, cleft depth, lift, and dimple
+  variations. Part-specific phrases apply only to that part, and stated
+  three-number girths (`90-60-90`) capture bust girth alongside waist and hips.
 - `breasts` reads EU, US, and UK cup sizes (including `DDD`, `EE`, `FF`, `GG`,
-  `HH`, adjusted for band size) or descriptive words into millilitres, distinct
-  breast silhouettes (`round`, `teardrop`, `bell`, `athletic`, `eastWest`,
-  `sideSet`, `closeSet`, `slender`, `conical`, `relaxed`, `asymmetric`) with
-  upper/lower fullness, spacing, splay, projection, ptosis, and asymmetry
-  variations, plus nipple and areola shape, size, and tone (`intimate.ts`).
+  `HH`, adjusted for band size) or descriptive words into millilitres, fourteen
+  distinct breast silhouettes (`round`, `perky`, `augmented`, `full`,
+  `teardrop`, `bell`, `athletic`, `eastWest`, `sideSet`, `closeSet`, `slender`,
+  `conical`, `relaxed`, `asymmetric`) with upper/lower fullness, spacing,
+  splay, projection, conicality, ptosis, firmness, and asymmetry variations,
+  plus nipple and areola shape, size, and tone (`intimate.ts`).
 - `ethnicity` divides proportions across the four ancestry groups in the face
   model and sets baseline skin tone and undertone.
 - `face` and `eyes` extract twenty facial traits in standard deviations
@@ -127,8 +131,11 @@ running locally) so they look the same on every visit.
    standing scan shape using Newton's method with a safeguarded
    Eisenstat-Walker conjugate-gradient solver, float32 block-Jacobi/SGS
    preconditioning over layer-interleaved active nodes, and register-only
-   line-search energy evaluation; it adds breasts if present and settles
-   31,200 finite-element cells so gravity sag is simulated rather than baked in.
+   line-search energy evaluation; it sculpts separated bilateral butt cheeks
+   (preserving explicit hip girths when stated), adds separated bilateral
+   breasts if present with continuous analytic rest-cell positivity projection,
+   and settles 31,200 finite-element cells with midline tethering so gravity
+   sag is simulated rather than baked in.
    It also prepares `DynamicRigData` (`sim/dynamic.ts`): unskinned muscle wall,
    per-tetrahedron inverse rest frames, graph-colored conflict-free XPBD
    batches, fat-depth-scaled fascial mobility, limb contact capsules, exact
@@ -200,15 +207,17 @@ brows, and lashes use strands too.
 
 ## The picture
 
-`Studio` (`render/studio.ts`) renders with three.js on WebGPU. A compute pass
-subdivides each skin mesh to 507,970 vertices (just over a million triangles)
-and adds muscle, areola, mons, labia majora, gluteal, perianal, cloth, seam,
-and nail relief. Closed high-poly individual bare toes with overlapping
-interdigital web patches (`render/feet.ts`), bilateral high-poly 3D nipple
-papillae (`render/nipples.ts`), and closed high-poly variable male and female
-external pelvic anatomy (`render/anatomy.ts`) anchor directly to each posed
-body's Catmull-Clark limit surface and share the same two-pigment + undertone
-skin shader and screen-space subsurface scattering so junctions disappear. Skin
+`Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
+subdivide each skin mesh globally twice and regionally up to five levels across
+breasts, buttocks, and groin to 1,274,728 vertices (2,549,452 watertight
+triangles) and add muscle, areola, mons, labia majora, gluteal, perianal,
+cloth, seam, and nail relief. Closed high-poly individual bare toes with
+overlapping interdigital web patches (`render/feet.ts`), bilateral high-poly 3D
+nipple papillae anchored to the refined chest limit surface
+(`render/nipples.ts`), and closed high-poly variable male and female external
+pelvic anatomy (`render/anatomy.ts`) anchor directly to each posed body's
+Catmull-Clark limit surface and share the same two-pigment + undertone skin
+shader and screen-space subsurface scattering so junctions disappear. Skin
 colour combines melanin, blood, and warm/cool undertone with photographic
 micro-detail, pore, chromophore, canonical head, trunk, areola, and intimate
 skin (`face.avif`, `face-age.avif`, `body.avif`, `areola.avif`,

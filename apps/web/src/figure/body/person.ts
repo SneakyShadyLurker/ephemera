@@ -23,7 +23,8 @@ export type Person = Pick<
   | "seed"
 > & {
   proportions?: FigureSpec["proportions"];
-  intimate?: Pick<FigureSpec["intimate"], "breasts">;
+  intimate?: Pick<FigureSpec["intimate"], "breasts"> &
+    Partial<Pick<FigureSpec["intimate"], "butt">>;
 };
 
 export interface Composition {

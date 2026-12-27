@@ -7,10 +7,12 @@ import { taggedCardKind } from "../creator/saved-art-source.ts";
 import {
   breastShapeAsymmetry,
   breastShapePreset,
+  buttShapePreset,
+  DEFAULT_BUTT,
   vulvaShapeAsymmetry,
   vulvaShapePreset,
 } from "./intimate.ts";
-import { figureExtractInstructions } from "./prompt.ts";
+import { figureExtractInstructions, figureExtractInstructionsV1 } from "./prompt.ts";
 import {
   boundWeightForHeight,
   breastFromBustGirth,
@@ -22,6 +24,7 @@ import {
 } from "./read.ts";
 import {
   BREAST_SHAPES,
+  BUTT_SHAPES,
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
   type FaceTrait,
@@ -197,6 +200,29 @@ export const figureAppearanceHash = (
   instructions?: string,
 ): string => sha256Hex(figureAppearanceInput(entries, tags, instructions));
 
+/** Legacy v1 appearance digest so unchanged v1 persisted profiles migrate without losing saved extractions. */
+export function figureAppearanceHashV1(
+  entries: readonly Pick<CastSheetEntry, "anchor">[],
+  tags: readonly string[],
+): string {
+  const subjects = entries.map(({ anchor }) => [
+    anchor.gender,
+    ...FIGURE_APPEARANCE_FIELDS.map((field) => anchor[field]),
+  ]);
+  return sha256Hex(
+    JSON.stringify([1, taggedCardKind(tags), subjects, figureExtractInstructionsV1()]),
+  );
+}
+
+/** True when a stored profile's appearance hash matches the current v2 sheet or an unchanged legacy v1 sheet. */
+export const matchesFigureAppearanceHash = (
+  storedHash: string,
+  entries: readonly Pick<CastSheetEntry, "anchor">[],
+  tags: readonly string[],
+): boolean =>
+  storedHash === figureAppearanceHash(entries, tags) ||
+  storedHash === figureAppearanceHashV1(entries, tags);
+
 /* ---------- Stored Figure Profile Schemas ---------- */
 
 export const figureProportionsSchema = z.strictObject({
@@ -237,6 +263,18 @@ const hairSchema = z.strictObject({
   tip: rgbSchema,
 });
 
+const buttIntimateSchema = z.strictObject({
+  shape: z.enum(BUTT_SHAPES),
+  upperFullness: finite(0.45, 1.48),
+  lowerFullness: finite(0.55, 1.5),
+  projection: finite(0.55, 1.55),
+  width: finite(0.72, 1.38),
+  hipDip: finite(0, 1),
+  cleftDepth: finite(0.55, 1.5),
+  lift: finite(-0.45, 0.45),
+  dimples: finite(0.1, 1),
+});
+
 const intimateSchema = z.strictObject({
   anatomy: z.enum(["male", "female"]),
   breasts: z.strictObject({
@@ -248,9 +286,11 @@ const intimateSchema = z.strictObject({
     projection: finite(0.72, 1.42),
     conicality: finite(0.65, 1.45),
     ptosis: finite(0.08, 1.0),
+    firmness: finite(0.1, 1.0).default(0.55),
     asymmetry: finite(-0.24, 0.24),
     heightOffset: finite(-0.35, 0.35),
   }),
+  butt: buttIntimateSchema.default(() => ({ ...DEFAULT_BUTT })),
   nipples: z.strictObject({
     areolaScale: finite(0.62, 1.62),
     papillaScale: finite(0.65, 1.65),
@@ -385,6 +425,7 @@ export const figureUserOverridesSchema = z.strictObject({
       anatomy: z.enum(["male", "female"]).exactOptional(),
       breastShape: z.enum(BREAST_SHAPES).exactOptional(),
       breastPtosis: finite(0.08, 1.0).exactOptional(),
+      buttShape: z.enum(BUTT_SHAPES).exactOptional(),
       nippleShape: z.enum(["classic", "puffy", "prominent", "flat", "inverted"]).exactOptional(),
       vulvaShape: z.enum(VULVA_SHAPES).exactOptional(),
       penisErectLength: finite(11, 24).exactOptional(),
@@ -493,8 +534,22 @@ const extractedIntimateSchema = z.strictObject({
       projection: finite(0.72, 1.42).exactOptional(),
       conicality: finite(0.65, 1.45).exactOptional(),
       ptosis: finite(0.08, 1.0).exactOptional(),
+      firmness: finite(0.1, 1.0).exactOptional(),
       asymmetry: finite(-0.24, 0.24).exactOptional(),
       heightOffset: finite(-0.35, 0.35).exactOptional(),
+    })
+    .exactOptional(),
+  butt: z
+    .strictObject({
+      shape: z.enum(BUTT_SHAPES).exactOptional(),
+      upperFullness: finite(0.45, 1.48).exactOptional(),
+      lowerFullness: finite(0.55, 1.5).exactOptional(),
+      projection: finite(0.55, 1.55).exactOptional(),
+      width: finite(0.72, 1.38).exactOptional(),
+      hipDip: finite(0, 1).exactOptional(),
+      cleftDepth: finite(0.55, 1.5).exactOptional(),
+      lift: finite(-0.45, 0.45).exactOptional(),
+      dimples: finite(0.1, 1).exactOptional(),
     })
     .exactOptional(),
   nipples: z
@@ -672,8 +727,22 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
                 projection: clampNum(intRaw.breasts.projection, 0.72, 1.42),
                 conicality: clampNum(intRaw.breasts.conicality, 0.65, 1.45),
                 ptosis: clampNum(intRaw.breasts.ptosis, 0.08, 1.0),
+                firmness: clampNum(intRaw.breasts.firmness, 0.1, 1.0),
                 asymmetry: clampNum(intRaw.breasts.asymmetry, -0.24, 0.24),
                 heightOffset: clampNum(intRaw.breasts.heightOffset, -0.35, 0.35),
+              })
+            : undefined,
+          butt: isRecord(intRaw.butt)
+            ? cleanObj({
+                shape: clampEnum(intRaw.butt.shape, BUTT_SHAPES),
+                upperFullness: clampNum(intRaw.butt.upperFullness, 0.45, 1.48),
+                lowerFullness: clampNum(intRaw.butt.lowerFullness, 0.55, 1.5),
+                projection: clampNum(intRaw.butt.projection, 0.55, 1.55),
+                width: clampNum(intRaw.butt.width, 0.72, 1.38),
+                hipDip: clampNum(intRaw.butt.hipDip, 0, 1),
+                cleftDepth: clampNum(intRaw.butt.cleftDepth, 0.55, 1.5),
+                lift: clampNum(intRaw.butt.lift, -0.45, 0.45),
+                dimples: clampNum(intRaw.butt.dimples, 0.1, 1),
               })
             : undefined,
           nipples: isRecord(intRaw.nipples)
@@ -989,6 +1058,15 @@ export function applyUserOverrides(
           shape: nextBreastShape,
         }
       : spec.intimate.breasts;
+  const nextButtShape = overrides.intimate?.buttShape;
+  const buttBase =
+    nextButtShape !== undefined && nextButtShape !== spec.intimate.butt.shape
+      ? {
+          ...spec.intimate.butt,
+          ...buttShapePreset(nextButtShape),
+          shape: nextButtShape,
+        }
+      : spec.intimate.butt;
   const nextVulvaShape = overrides.intimate?.vulvaShape;
   const vulvaBase =
     nextVulvaShape !== undefined && nextVulvaShape !== spec.intimate.vulva.shape
@@ -1008,6 +1086,7 @@ export function applyUserOverrides(
         ? {}
         : { ptosis: overrides.intimate.breastPtosis }),
     },
+    butt: buttBase,
     nipples: {
       ...spec.intimate.nipples,
       ...(overrides.intimate?.nippleShape === undefined
@@ -1116,6 +1195,7 @@ export function resolveFigureSubject(input: {
     intimate: {
       anatomy: baseData.intimate.anatomy,
       breasts: { ...baseData.intimate.breasts },
+      butt: { ...baseData.intimate.butt },
       nipples: { ...baseData.intimate.nipples },
       penis: { ...baseData.intimate.penis },
       vulva: { ...baseData.intimate.vulva },
@@ -1295,6 +1375,14 @@ export function resolveFigureSubject(input: {
             asymmetry: breastShapeAsymmetry(extractedBreastShape, seed),
           }
         : spec.intimate.breasts;
+    const extractedButtShape = extracted.intimate?.butt?.shape;
+    const buttPresetBase =
+      extractedButtShape !== undefined && extractedButtShape !== spec.intimate.butt.shape
+        ? {
+            ...spec.intimate.butt,
+            ...buttShapePreset(extractedButtShape),
+          }
+        : spec.intimate.butt;
     const extractedVulvaShape = extracted.intimate?.vulva?.shape;
     const vulvaPresetBase =
       extractedVulvaShape !== undefined && extractedVulvaShape !== spec.intimate.vulva.shape
@@ -1307,6 +1395,7 @@ export function resolveFigureSubject(input: {
     const intimate: FigureIntimate = {
       anatomy: extracted.intimate?.anatomy ?? spec.intimate.anatomy,
       breasts: { ...breastPresetBase, ...extracted.intimate?.breasts },
+      butt: { ...buttPresetBase, ...extracted.intimate?.butt },
       nipples: { ...spec.intimate.nipples, ...extracted.intimate?.nipples },
       penis: {
         ...spec.intimate.penis,
@@ -1473,20 +1562,39 @@ export function reconcilePriorSubjects(
   return matched;
 }
 
-/** Rebinds a hash-matching persisted profile's subjects one-to-one onto current cast sheet IDs and names. */
+/**
+ * Rebinds a hash-matching persisted profile's subjects one-to-one onto current cast sheet IDs and
+ * names, upgrading any legacy pre-current-version subjects (or rows under a legacy appearance hash)
+ * once from their matched entry, saved seed, saved extraction, and user overrides so newly added
+ * anatomical fields (such as butt shape and breast firmness) match the sheet immediately and stay
+ * consistent across later unrelated edits.
+ */
 export function rebindProfileToSheet(
   profile: FigureProfile,
   entries: readonly CastSheetEntry[],
+  currentAppearanceHash?: string,
 ): { profile: FigureProfile; changed: boolean } {
   const reconciled = reconcilePriorSubjects(entries, profile.subjects, true);
   if (entries.length !== profile.subjects.length || reconciled.some((s) => s === undefined)) {
     return { profile, changed: false };
   }
-  let changed = false;
+  const legacyHash =
+    currentAppearanceHash !== undefined && profile.appearanceHash !== currentAppearanceHash;
+  let changed = legacyHash;
   const subjects = entries.map((entry, idx) => {
     const prior = reconciled[idx];
     if (prior === undefined) throw new Error("Unreachable reconciled subject");
     const nextKey = subjectAppearanceKey(entry);
+    if (legacyHash || prior.version < FIGURE_PROFILE_VERSION) {
+      changed = true;
+      return resolveFigureSubject({
+        entry,
+        extracted: prior.extracted,
+        prior,
+        overrides: prior.overrides,
+        newSeed: () => prior.seed,
+      });
+    }
     if (
       prior.id === entry.id &&
       prior.name === entry.anchor.name &&
@@ -1503,7 +1611,14 @@ export function rebindProfileToSheet(
     };
   });
   return changed
-    ? { profile: { ...profile, subjects }, changed: true }
+    ? {
+        profile: {
+          ...profile,
+          ...(currentAppearanceHash === undefined ? {} : { appearanceHash: currentAppearanceHash }),
+          subjects,
+        },
+        changed: true,
+      }
     : { profile, changed: false };
 }
 

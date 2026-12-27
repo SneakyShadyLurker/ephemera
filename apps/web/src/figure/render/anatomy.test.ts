@@ -9,26 +9,43 @@ import { Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { Engine } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
-import { createFemalePelvis, createMalePelvis } from "./anatomy.ts";
+import {
+  CLIT_RINGS,
+  CLIT_SEGS,
+  createFemalePelvis,
+  createMalePelvis,
+  HOOD_RINGS,
+  HOOD_SEGS,
+  MIN_RINGS,
+  MIN_SEGS,
+  SCROT_RINGS,
+  SCROT_SEGS,
+  SHAFT_RINGS,
+  SHAFT_SEGS,
+  VEST_RINGS,
+  VEST_SEGS,
+} from "./anatomy.ts";
 import { bodyBoundsBoxes, geometryBounds } from "./figure.ts";
 import {
   anchorOnSurface,
   chestMuscleOffset,
   createNipples,
+  NIPPLE_RINGS,
+  NIPPLE_SEGS,
   nippleStateMetrics,
 } from "./nipples.ts";
 import { tsl } from "./nodes.ts";
 import { clampFloorRise, clearRayIntervals, Orbit, rayBoxExit, rayBoxInterval } from "./orbit.ts";
 import { hairMeshes } from "./strands.ts";
 import { Studio } from "./studio.ts";
-import { type Level, subdivide } from "./subdivide.ts";
+import type { Level } from "./subdivide.ts";
+import { buildMeshTopology, type MeshTopology } from "./surface.ts";
 
 let model: BodyModel;
 let femaleSkin: Float32Array;
 let maleSkin: Float32Array;
 let plumpFemaleSkin: Float32Array;
-let level1: Level;
-let level2: Level;
+let topology: MeshTopology;
 let refinedTemplate: Float32Array;
 
 function applyLevel3(level: Level, src: Float32Array, stride: number): Float32Array {
@@ -200,6 +217,8 @@ function segmentHitsTriangle(
 function assertContinuousUVs(geo: THREE.BufferGeometry): void {
   const uv = geo.getAttribute("uv").array as Float32Array;
   const idx = geo.getIndex()!.array;
+  let maxStep = 0;
+  let minDet = Infinity;
   for (let i = 0; i < idx.length; i += 3) {
     const a = idx[i]!;
     const b = idx[i + 1]!;
@@ -210,12 +229,16 @@ function assertContinuousUVs(geo: THREE.BufferGeometry): void {
     const vb = uv[2 * b + 1]!;
     const uc = uv[2 * c]!;
     const vc = uv[2 * c + 1]!;
-    expect(Math.abs(ua - ub)).toBeLessThan(0.25);
-    expect(Math.abs(ub - uc)).toBeLessThan(0.25);
-    expect(Math.abs(uc - ua)).toBeLessThan(0.25);
-    const det = (ub - ua) * (vc - va) - (uc - ua) * (vb - va);
-    expect(Math.abs(det)).toBeGreaterThan(1e-6);
+    const step = Math.max(Math.abs(ua - ub), Math.abs(ub - uc), Math.abs(uc - ua));
+    const det = Math.abs((ub - ua) * (vc - va) - (uc - ua) * (vb - va));
+    if (!Number.isFinite(step) || !Number.isFinite(det)) {
+      throw new Error(`Non-finite UV metric on triangle ${i / 3}`);
+    }
+    if (step > maxStep) maxStep = step;
+    if (det < minDet) minDet = det;
   }
+  expect(maxStep).toBeLessThan(0.25);
+  expect(minDet).toBeGreaterThan(1e-6);
 }
 
 /** Tests whether two 3D triangles share no vertices and intersect along any edge. */
@@ -248,7 +271,7 @@ function trianglesIntersect(
   return false;
 }
 
-/** Checks that nonadjacent ring strips of a tube component never self-intersect. */
+/** Checks that nonadjacent ring strips of a tube component never self-intersect (exact Möller-Trumbore with X sweep-and-prune). */
 function assertNoNonadjacentStripIntersections(
   geo: THREE.BufferGeometry,
   triOffset: number,
@@ -259,140 +282,177 @@ function assertNoNonadjacentStripIntersections(
   const idx = geo.getIndex()!.array;
   const stripTris = segs * 2;
   const strips = rings - 1;
-  const bounds: {
-    minX: number;
-    maxX: number;
-    minY: number;
-    maxY: number;
-    minZ: number;
-    maxZ: number;
-  }[] = [];
+  const totalTris = strips * stripTris;
+
+  const tMinX = new Float32Array(totalTris);
+  const tMaxX = new Float32Array(totalTris);
+  const tMinY = new Float32Array(totalTris);
+  const tMaxY = new Float32Array(totalTris);
+  const tMinZ = new Float32Array(totalTris);
+  const tMaxZ = new Float32Array(totalTris);
+  const tOrder = new Uint32Array(totalTris);
+
+  const sMinX = new Float32Array(strips);
+  const sMaxX = new Float32Array(strips);
+  const sMinY = new Float32Array(strips);
+  const sMaxY = new Float32Array(strips);
+  const sMinZ = new Float32Array(strips);
+  const sMaxZ = new Float32Array(strips);
+
   for (let r = 0; r < strips; r++) {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    const start = (triOffset + r * stripTris) * 3;
-    const end = start + stripTris * 3;
-    for (let i = start; i < end; i++) {
-      const vi = idx[i]!;
-      const x = p[3 * vi]!;
-      const y = p[3 * vi + 1]!;
-      const z = p[3 * vi + 2]!;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      if (z < minZ) minZ = z;
-      if (z > maxZ) maxZ = z;
+    let bx0 = Infinity;
+    let bx1 = -Infinity;
+    let by0 = Infinity;
+    let by1 = -Infinity;
+    let bz0 = Infinity;
+    let bz1 = -Infinity;
+    const baseLocal = r * stripTris;
+    for (let t = 0; t < stripTris; t++) {
+      const local = baseLocal + t;
+      const i3 = (triOffset + local) * 3;
+      const a = 3 * idx[i3]!;
+      const b = 3 * idx[i3 + 1]!;
+      const c = 3 * idx[i3 + 2]!;
+      const x0 = Math.min(p[a]!, p[b]!, p[c]!);
+      const x1 = Math.max(p[a]!, p[b]!, p[c]!);
+      const y0 = Math.min(p[a + 1]!, p[b + 1]!, p[c + 1]!);
+      const y1 = Math.max(p[a + 1]!, p[b + 1]!, p[c + 1]!);
+      const z0 = Math.min(p[a + 2]!, p[b + 2]!, p[c + 2]!);
+      const z1 = Math.max(p[a + 2]!, p[b + 2]!, p[c + 2]!);
+      tMinX[local] = x0;
+      tMaxX[local] = x1;
+      tMinY[local] = y0;
+      tMaxY[local] = y1;
+      tMinZ[local] = z0;
+      tMaxZ[local] = z1;
+      tOrder[local] = local;
+      if (x0 < bx0) bx0 = x0;
+      if (x1 > bx1) bx1 = x1;
+      if (y0 < by0) by0 = y0;
+      if (y1 > by1) by1 = y1;
+      if (z0 < bz0) bz0 = z0;
+      if (z1 > bz1) bz1 = z1;
     }
-    bounds.push({ minX, maxX, minY, maxY, minZ, maxZ });
+    sMinX[r] = bx0;
+    sMaxX[r] = bx1;
+    sMinY[r] = by0;
+    sMaxY[r] = by1;
+    sMinZ[r] = bz0;
+    sMaxZ[r] = bz1;
+    // Insertion sort strip triangles by tMinX (nearly sorted around ring, O(stripTris) typical).
+    for (let t = 1; t < stripTris; t++) {
+      const key = tOrder[baseLocal + t]!;
+      const keyX = tMinX[key]!;
+      let j = t - 1;
+      while (j >= 0 && tMinX[tOrder[baseLocal + j]!]! > keyX) {
+        tOrder[baseLocal + j + 1] = tOrder[baseLocal + j]!;
+        j--;
+      }
+      tOrder[baseLocal + j + 1] = key;
+    }
   }
+
   for (let r1 = 0; r1 < strips; r1++) {
-    const b1 = bounds[r1]!;
+    const r1x0 = sMinX[r1]!;
+    const r1x1 = sMaxX[r1]!;
+    const r1y0 = sMinY[r1]!;
+    const r1y1 = sMaxY[r1]!;
+    const r1z0 = sMinZ[r1]!;
+    const r1z1 = sMaxZ[r1]!;
+    const base1 = r1 * stripTris;
     for (let r2 = r1 + 2; r2 < strips; r2++) {
-      const b2 = bounds[r2]!;
       if (
-        b1.maxX < b2.minX ||
-        b2.maxX < b1.minX ||
-        b1.maxY < b2.minY ||
-        b2.maxY < b1.minY ||
-        b1.maxZ < b2.minZ ||
-        b2.maxZ < b1.minZ
-      )
+        r1x1 < sMinX[r2]! ||
+        sMaxX[r2]! < r1x0 ||
+        r1y1 < sMinY[r2]! ||
+        sMaxY[r2]! < r1y0 ||
+        r1z1 < sMinZ[r2]! ||
+        sMaxZ[r2]! < r1z0
+      ) {
         continue;
+      }
+      const base2 = r2 * stripTris;
+      const r2y0 = sMinY[r2]!;
+      const r2y1 = sMaxY[r2]!;
+      const r2z0 = sMinZ[r2]!;
+      const r2z1 = sMaxZ[r2]!;
+      let jStart = 0;
       for (let t1 = 0; t1 < stripTris; t1++) {
-        const i1 = (triOffset + r1 * stripTris + t1) * 3;
-        const a0 = idx[i1]!;
-        const a1 = idx[i1 + 1]!;
-        const a2 = idx[i1 + 2]!;
-        const aMinX = Math.min(p[3 * a0]!, p[3 * a1]!, p[3 * a2]!);
-        const aMaxX = Math.max(p[3 * a0]!, p[3 * a1]!, p[3 * a2]!);
-        const aMinY = Math.min(p[3 * a0 + 1]!, p[3 * a1 + 1]!, p[3 * a2 + 1]!);
-        const aMaxY = Math.max(p[3 * a0 + 1]!, p[3 * a1 + 1]!, p[3 * a2 + 1]!);
-        const aMinZ = Math.min(p[3 * a0 + 2]!, p[3 * a1 + 2]!, p[3 * a2 + 2]!);
-        const aMaxZ = Math.max(p[3 * a0 + 2]!, p[3 * a1 + 2]!, p[3 * a2 + 2]!);
-        if (
-          aMaxX < b2.minX ||
-          b2.maxX < aMinX ||
-          aMaxY < b2.minY ||
-          b2.maxY < aMinY ||
-          aMaxZ < b2.minZ ||
-          b2.maxZ < aMinZ
-        )
-          continue;
-        const tri1: [number, number, number] = [a0, a1, a2];
-        for (let t2 = 0; t2 < stripTris; t2++) {
-          const i2 = (triOffset + r2 * stripTris + t2) * 3;
-          const b0 = idx[i2]!;
-          const b1 = idx[i2 + 1]!;
-          const b2v = idx[i2 + 2]!;
+        const l1 = tOrder[base1 + t1]!;
+        const aMinX = tMinX[l1]!;
+        const aMaxX = tMaxX[l1]!;
+        const aMinY = tMinY[l1]!;
+        const aMaxY = tMaxY[l1]!;
+        const aMinZ = tMinZ[l1]!;
+        const aMaxZ = tMaxZ[l1]!;
+        while (jStart < stripTris && tMaxX[tOrder[base2 + jStart]!]! < aMinX) jStart++;
+        if (aMaxY < r2y0 || r2y1 < aMinY || aMaxZ < r2z0 || r2z1 < aMinZ) continue;
+        const i1 = (triOffset + l1) * 3;
+        const tri1: [number, number, number] = [idx[i1]!, idx[i1 + 1]!, idx[i1 + 2]!];
+        for (let t2 = jStart; t2 < stripTris; t2++) {
+          const l2 = tOrder[base2 + t2]!;
+          if (tMinX[l2]! > aMaxX) break;
           if (
-            aMaxX < Math.min(p[3 * b0]!, p[3 * b1]!, p[3 * b2v]!) ||
-            Math.max(p[3 * b0]!, p[3 * b1]!, p[3 * b2v]!) < aMinX ||
-            aMaxY < Math.min(p[3 * b0 + 1]!, p[3 * b1 + 1]!, p[3 * b2v + 1]!) ||
-            Math.max(p[3 * b0 + 1]!, p[3 * b1 + 1]!, p[3 * b2v + 1]!) < aMinY ||
-            aMaxZ < Math.min(p[3 * b0 + 2]!, p[3 * b1 + 2]!, p[3 * b2v + 2]!) ||
-            Math.max(p[3 * b0 + 2]!, p[3 * b1 + 2]!, p[3 * b2v + 2]!) < aMinZ
-          )
+            tMaxX[l2]! < aMinX ||
+            aMaxY < tMinY[l2]! ||
+            tMaxY[l2]! < aMinY ||
+            aMaxZ < tMinZ[l2]! ||
+            tMaxZ[l2]! < aMinZ
+          ) {
             continue;
-          expect(trianglesIntersect(p, tri1, [b0, b1, b2v])).toBe(false);
+          }
+          const i2 = (triOffset + l2) * 3;
+          if (trianglesIntersect(p, tri1, [idx[i2]!, idx[i2 + 1]!, idx[i2 + 2]!])) {
+            expect(true).toBe(false);
+          }
         }
       }
     }
   }
 }
 
-/** Finds the exact 2x full-mesh subdivided skin position matching template `(tx, ty)` with `z >= 0.08`. */
+/** Finds the exact production adaptive fineIndex skin position matching template `(tx, ty)` with `z >= 0.08`. */
 function exactRefinedSurfacePoint(
   skin: Float32Array,
   tx: number,
   ty: number,
 ): [number, number, number] {
-  const refinedSkin = applyLevel3(level2, applyLevel3(level1, skin, 4), 3);
-  const Q = level2.quads;
+  let refinedSkin = applyLevel3(topology.one, skin, 4);
+  for (const lvl of topology.extra) refinedSkin = applyLevel3(lvl, refinedSkin, 3);
+  const idx = topology.fineIndex;
   let bestZ = -Infinity;
   let bestPos: [number, number, number] = [0, 0, 0];
-  for (let q = 0; q < Q.length; q += 4) {
-    const a = Q[q]!;
-    const b = Q[q + 1]!;
-    const c = Q[q + 2]!;
-    const d = Q[q + 3]!;
-    for (const [i0, i1, i2] of [
-      [a, b, c],
-      [a, c, d],
-    ] as const) {
-      const zAvg =
-        (refinedTemplate[3 * i0 + 2]! +
-          refinedTemplate[3 * i1 + 2]! +
-          refinedTemplate[3 * i2 + 2]!) /
-        3;
-      if (zAvg < 0.08) continue;
-      const ax = refinedTemplate[3 * i0]!;
-      const ay = refinedTemplate[3 * i0 + 1]!;
-      const bx = refinedTemplate[3 * i1]!;
-      const by = refinedTemplate[3 * i1 + 1]!;
-      const cx = refinedTemplate[3 * i2]!;
-      const cy = refinedTemplate[3 * i2 + 1]!;
-      const den = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
-      if (Math.abs(den) < 1e-16) continue;
-      const w1 = ((tx - ax) * (cy - ay) - (cx - ax) * (ty - ay)) / den;
-      const w2 = ((bx - ax) * (ty - ay) - (tx - ax) * (by - ay)) / den;
-      const w0 = 1 - w1 - w2;
-      if (w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6 && zAvg > bestZ) {
-        bestZ = zAvg;
-        bestPos = [
-          w0 * refinedSkin[3 * i0]! + w1 * refinedSkin[3 * i1]! + w2 * refinedSkin[3 * i2]!,
-          w0 * refinedSkin[3 * i0 + 1]! +
-            w1 * refinedSkin[3 * i1 + 1]! +
-            w2 * refinedSkin[3 * i2 + 1]!,
-          w0 * refinedSkin[3 * i0 + 2]! +
-            w1 * refinedSkin[3 * i1 + 2]! +
-            w2 * refinedSkin[3 * i2 + 2]!,
-        ];
-      }
+  for (let t = 0; t < idx.length; t += 3) {
+    const i0 = idx[t]!;
+    const i1 = idx[t + 1]!;
+    const i2 = idx[t + 2]!;
+    const zAvg =
+      (refinedTemplate[3 * i0 + 2]! + refinedTemplate[3 * i1 + 2]! + refinedTemplate[3 * i2 + 2]!) /
+      3;
+    if (zAvg < 0.08) continue;
+    const ax = refinedTemplate[3 * i0]!;
+    const ay = refinedTemplate[3 * i0 + 1]!;
+    if (Math.abs(ax - tx) > 0.03 || Math.abs(ay - ty) > 0.03) continue;
+    const bx = refinedTemplate[3 * i1]!;
+    const by = refinedTemplate[3 * i1 + 1]!;
+    const cx = refinedTemplate[3 * i2]!;
+    const cy = refinedTemplate[3 * i2 + 1]!;
+    const den = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    if (Math.abs(den) < 1e-16) continue;
+    const w1 = ((tx - ax) * (cy - ay) - (cx - ax) * (ty - ay)) / den;
+    const w2 = ((bx - ax) * (ty - ay) - (tx - ax) * (by - ay)) / den;
+    const w0 = 1 - w1 - w2;
+    if (w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6 && zAvg > bestZ) {
+      bestZ = zAvg;
+      bestPos = [
+        w0 * refinedSkin[3 * i0]! + w1 * refinedSkin[3 * i1]! + w2 * refinedSkin[3 * i2]!,
+        w0 * refinedSkin[3 * i0 + 1]! +
+          w1 * refinedSkin[3 * i1 + 1]! +
+          w2 * refinedSkin[3 * i2 + 1]!,
+        w0 * refinedSkin[3 * i0 + 2]! +
+          w1 * refinedSkin[3 * i1 + 2]! +
+          w2 * refinedSkin[3 * i2 + 2]!,
+      ];
     }
   }
   return bestPos;
@@ -406,9 +466,10 @@ beforeAll(() => {
     specOf({ gender: "female", age: "45", height: "160cm", weight: "95kg", build: "plump" }),
   );
   maleSkin = posedSkin(model, specOf({ gender: "male", height: "184cm", weight: "84kg" }));
-  level1 = atOnce(subdivide(model.skinQuads, model.skinCount));
-  level2 = atOnce(subdivide(level1.quads, level1.count));
-  refinedTemplate = applyLevel3(level2, applyLevel3(level1, model.template, 3), 3);
+  topology = atOnce(buildMeshTopology(model.skinQuads, model.skinCount, model.template));
+  let tpl = applyLevel3(topology.one, model.template, 3);
+  for (const lvl of topology.extra) tpl = applyLevel3(lvl, tpl, 3);
+  refinedTemplate = tpl;
 });
 
 describe("high-poly intimate anatomy meshes", () => {
@@ -456,7 +517,7 @@ describe("high-poly intimate anatomy meshes", () => {
     const pos = rig.shown.geometry.getAttribute("position").array as Float32Array;
     const tang = rig.shown.geometry.getAttribute("tangent").array as Float32Array;
     const norm = rig.shown.geometry.getAttribute("normal").array as Float32Array;
-    const perNipple = 22 * 44 + 2;
+    const perNipple = NIPPLE_RINGS * NIPPLE_SEGS + 2;
     const pt = (vi: number): [number, number, number] => [
       pos[3 * vi]!,
       pos[3 * vi + 1]!,
@@ -464,23 +525,23 @@ describe("high-poly intimate anatomy meshes", () => {
     ];
     for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
       const base = sideIdx * perNipple;
-      const backCap = base + 22 * 44;
+      const backCap = base + NIPPLE_RINGS * NIPPLE_SEGS;
       const tipCap = backCap + 1;
-      const lastRing = base + 21 * 44;
+      const lastRing = base + (NIPPLE_RINGS - 1) * NIPPLE_SEGS;
       const tipP = pt(tipCap);
       const backP = pt(backCap);
-      for (let k = 0; k < 44; k++) {
+      for (let k = 0; k < NIPPLE_SEGS; k++) {
         const ringP = pt(lastRing + k);
-        for (let j = 0; j < 44; j++) {
-          const jn = (j + 1) % 44;
+        for (let j = 0; j < NIPPLE_SEGS; j++) {
+          const jn = (j + 1) % NIPPLE_SEGS;
           expect(segmentHitsTriangle(ringP, tipP, backP, pt(base + jn), pt(base + j))).toBe(false);
         }
       }
     }
 
     // Left and right nipples carry orthonormal tangents with opposite mirror handedness.
-    const leftSample = 12 * 44;
-    const rightSample = perNipple + 12 * 44;
+    const leftSample = Math.floor(NIPPLE_RINGS * 0.55) * NIPPLE_SEGS;
+    const rightSample = perNipple + Math.floor(NIPPLE_RINGS * 0.55) * NIPPLE_SEGS;
     expect(Math.abs(tang[4 * leftSample + 3]! + tang[4 * rightSample + 3]!)).toBe(0);
     for (const vi of [leftSample, rightSample]) {
       const tx = tang[4 * vi]!;
@@ -508,15 +569,21 @@ describe("high-poly intimate anatomy meshes", () => {
       smallArRig.update(st);
       const anatArr = smallArRig.shown.geometry.getAttribute("anat").array as Float32Array;
       const nipIdx = smallArRig.shown.geometry.getIndex()!.array;
+      let minDet = Infinity;
       for (let i = 0; i < nipIdx.length; i += 3) {
         const a = nipIdx[i]!;
         const b = nipIdx[i + 1]!;
         const c = nipIdx[i + 2]!;
-        const det =
+        const det = Math.abs(
           (anatArr[4 * b]! - anatArr[4 * a]!) * (anatArr[4 * c + 1]! - anatArr[4 * a + 1]!) -
-          (anatArr[4 * c]! - anatArr[4 * a]!) * (anatArr[4 * b + 1]! - anatArr[4 * a + 1]!);
-        expect(Math.abs(det)).toBeGreaterThan(1e-7);
+            (anatArr[4 * c]! - anatArr[4 * a]!) * (anatArr[4 * b + 1]! - anatArr[4 * a + 1]!),
+        );
+        if (!Number.isFinite(det)) {
+          throw new Error(`Non-finite nipple anat metric on triangle ${i / 3}`);
+        }
+        if (det < minDet) minDet = det;
       }
+      expect(minDet).toBeGreaterThan(1e-7);
     }
 
     // Muscular male nipple attachment accounts for GPU chest muscle displacement so relaxed tips clear embossed skin.
@@ -547,7 +614,7 @@ describe("high-poly intimate anatomy meshes", () => {
     const muscRig = createNipples(muscAnchors, muscShape, muscSpec, "relaxed", mat);
     const mPos = muscRig.shown.geometry.getAttribute("position").array as Float32Array;
     const leftAnchor = muscAnchors[0];
-    const leftTipIdx = 22 * 44 + 1;
+    const leftTipIdx = NIPPLE_RINGS * NIPPLE_SEGS + 1;
     const tipDist =
       (mPos[3 * leftTipIdx]! - leftAnchor.pos[0]) * leftAnchor.N[0] +
       (mPos[3 * leftTipIdx + 1]! - leftAnchor.pos[1]) * leftAnchor.N[1] +
@@ -563,7 +630,7 @@ describe("high-poly intimate anatomy meshes", () => {
     const mat = new THREE.MeshBasicMaterial();
     const maleTubeTris = (rings: number, segs: number) => (rings - 1) * segs * 2 + segs * 2;
     const offShaftTris = 0;
-    const offScrotTris = maleTubeTris(68, 56);
+    const offScrotTris = maleTubeTris(SHAFT_RINGS, SHAFT_SEGS);
     for (const genitals of [
       "uncut, 7.5 inches, curved up",
       "circumcised, 8 inches, thick",
@@ -576,31 +643,71 @@ describe("high-poly intimate anatomy meshes", () => {
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offShaftTris, 68, 56);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offScrotTris, 42, 52);
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offShaftTris,
+        SHAFT_RINGS,
+        SHAFT_SEGS,
+      );
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offScrotTris,
+        SCROT_RINGS,
+        SCROT_SEGS,
+      );
       const coldZ = zSpan(rig.shown.geometry);
 
       rig.update("relaxed");
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offShaftTris, 68, 56);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offScrotTris, 42, 52);
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offShaftTris,
+        SHAFT_RINGS,
+        SHAFT_SEGS,
+      );
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offScrotTris,
+        SCROT_RINGS,
+        SCROT_SEGS,
+      );
 
       rig.update("semi");
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offShaftTris, 68, 56);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offScrotTris, 42, 52);
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offShaftTris,
+        SHAFT_RINGS,
+        SHAFT_SEGS,
+      );
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offScrotTris,
+        SCROT_RINGS,
+        SCROT_SEGS,
+      );
       const semiZ = zSpan(rig.shown.geometry);
 
       rig.update("aroused");
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offShaftTris, 68, 56);
-      assertNoNonadjacentStripIntersections(rig.shown.geometry, offScrotTris, 42, 52);
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offShaftTris,
+        SHAFT_RINGS,
+        SHAFT_SEGS,
+      );
+      assertNoNonadjacentStripIntersections(
+        rig.shown.geometry,
+        offScrotTris,
+        SCROT_RINGS,
+        SCROT_SEGS,
+      );
       const erectZ = zSpan(rig.shown.geometry);
 
       expect(semiZ).toBeGreaterThan(coldZ + 0.02);
@@ -618,6 +725,24 @@ describe("high-poly intimate anatomy meshes", () => {
       weight: "84kg",
     });
     const arousedRig = createMalePelvis(model, maleSkin, arousedSpec, "aroused", mat);
+    // Verify sculpted urethral meatus slit indentation & paired raised lateral meatal lips peak on the sampled tip rings.
+    {
+      const pArr = arousedRig.shown.geometry.getAttribute("position").array as Float32Array;
+      const aArr = arousedRig.shown.geometry.getAttribute("anat").array as Float32Array;
+      const stride = SHAFT_SEGS + 1;
+      const ringTip = SHAFT_RINGS - 5; // s = 0.972: distal dome ring crossing both slit & flanking meatal lips
+      const kVentral = Math.round(SHAFT_SEGS * 0.75);
+      const kRightLip = Math.round(SHAFT_SEGS * 0.6);
+      const kLeftLip = Math.round(SHAFT_SEGS * 0.9);
+      const vSlit = ringTip * stride + kVentral;
+      const vRight = ringTip * stride + kRightLip;
+      const vLeft = ringTip * stride + kLeftLip;
+      // Central meatus slit carries depressed AO relative to flanking lips and indents axially below both lip peaks.
+      expect(aArr[4 * vSlit + 3]!).toBeLessThan(aArr[4 * vRight + 3]! - 0.25);
+      expect(aArr[4 * vSlit + 3]!).toBeLessThan(aArr[4 * vLeft + 3]! - 0.25);
+      expect(pArr[3 * vSlit + 2]!).toBeLessThan(pArr[3 * vRight + 2]! - 0.0004);
+      expect(pArr[3 * vSlit + 2]!).toBeLessThan(pArr[3 * vLeft + 2]! - 0.0004);
+    }
     const box = geometryBounds(arousedRig.shown.geometry);
     const frontClearance = rayBoxExit(0, 0.86, 0, 0, 0, 1, box, 0.09);
     expect(frontClearance - 0.05).toBeGreaterThan(box.maxZ + 0.02);
@@ -695,8 +820,9 @@ describe("high-poly intimate anatomy meshes", () => {
     ac.abort();
 
     // Verify tangent on +x side of scrotum aligns with +z (+dP/du) and bitangent aligns with -y (+dP/dv).
-    const scrotBase = 68 * 57 + 2 * 56 + 2;
-    const scrotMidPosX = scrotBase + 20 * 53 + 0;
+    const scrotBase = SHAFT_RINGS * (SHAFT_SEGS + 1) + 2 * SHAFT_SEGS + 2;
+    const scrotStride = SCROT_SEGS + 1;
+    const scrotMidPosX = scrotBase + Math.floor(SCROT_RINGS * 0.48) * scrotStride + 0;
     const tang = arousedRig.shown.geometry.getAttribute("tangent").array as Float32Array;
     const norm = arousedRig.shown.geometry.getAttribute("normal").array as Float32Array;
     const tx = tang[4 * scrotMidPosX]!;
@@ -722,8 +848,9 @@ describe("high-poly intimate anatomy meshes", () => {
       };
       const r = createMalePelvis(model, maleSkin, s, "aroused", mat);
       const p = r.shown.geometry.getAttribute("position").array as Float32Array;
-      const leftIdx = scrotBase + 28 * 53 + 0; // phi = 0 (+x, anatomical left)
-      const rightIdx = scrotBase + 28 * 53 + 26; // phi = pi (-x, anatomical right)
+      const scrotRow = Math.floor(SCROT_RINGS * 0.67);
+      const leftIdx = scrotBase + scrotRow * scrotStride + 0; // phi = 0 (+x, anatomical left)
+      const rightIdx = scrotBase + scrotRow * scrotStride + SCROT_SEGS / 2; // phi = pi (-x, anatomical right)
       return { leftY: p[3 * leftIdx + 1]!, rightY: p[3 * rightIdx + 1]! };
     };
     const leftDown = makeAsym(1);
@@ -774,10 +901,10 @@ describe("high-poly intimate anatomy meshes", () => {
 
     const tubeTris = (rings: number, segs: number) => (rings - 1) * segs * 2 + segs * 2;
     const offMinLTris = 0;
-    const offMinRTris = offMinLTris + tubeTris(48, 26);
-    const offHoodTris = offMinRTris + tubeTris(48, 26);
-    const offClitTris = offHoodTris + tubeTris(28, 24);
-    const offVestTris = offClitTris + tubeTris(18, 22);
+    const offMinRTris = offMinLTris + tubeTris(MIN_RINGS, MIN_SEGS);
+    const offHoodTris = offMinRTris + tubeTris(MIN_RINGS, MIN_SEGS);
+    const offClitTris = offHoodTris + tubeTris(HOOD_RINGS, HOOD_SEGS);
+    const offVestTris = offClitTris + tubeTris(CLIT_RINGS, CLIT_SEGS);
 
     for (const st of ["relaxed", "cold", "semi", "aroused"] as const) {
       for (const rig of [...rigs.values(), smallClit, plumpButterfly]) {
@@ -786,11 +913,26 @@ describe("high-poly intimate anatomy meshes", () => {
         expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
         expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
         assertContinuousUVs(rig.shown.geometry);
-        assertNoNonadjacentStripIntersections(rig.shown.geometry, offMinLTris, 48, 26);
-        assertNoNonadjacentStripIntersections(rig.shown.geometry, offMinRTris, 48, 26);
-        assertNoNonadjacentStripIntersections(rig.shown.geometry, offHoodTris, 28, 24);
-        assertNoNonadjacentStripIntersections(rig.shown.geometry, offClitTris, 18, 22);
-        assertNoNonadjacentStripIntersections(rig.shown.geometry, offVestTris, 28, 22);
+        assertNoNonadjacentStripIntersections(rig.shown.geometry, offMinLTris, MIN_RINGS, MIN_SEGS);
+        assertNoNonadjacentStripIntersections(rig.shown.geometry, offMinRTris, MIN_RINGS, MIN_SEGS);
+        assertNoNonadjacentStripIntersections(
+          rig.shown.geometry,
+          offHoodTris,
+          HOOD_RINGS,
+          HOOD_SEGS,
+        );
+        assertNoNonadjacentStripIntersections(
+          rig.shown.geometry,
+          offClitTris,
+          CLIT_RINGS,
+          CLIT_SEGS,
+        );
+        assertNoNonadjacentStripIntersections(
+          rig.shown.geometry,
+          offVestTris,
+          VEST_RINGS,
+          VEST_SEGS,
+        );
       }
     }
 
@@ -820,7 +962,7 @@ describe("high-poly intimate anatomy meshes", () => {
     expect(xSpan(butterfly.shown.geometry)).toBeGreaterThan(xSpan(curtain.shown.geometry) + 0.003);
 
     // Asymmetric (left lip longer) drops markedly lower on the left petal (component 0) than the right petal (component 1).
-    const minVertCount = 48 * 27 + 2 * 26 + 2;
+    const minVertCount = MIN_RINGS * (MIN_SEGS + 1) + 2 * MIN_SEGS + 2;
     const compYMin = (geo: THREE.BufferGeometry, vStart: number, vCount: number) => {
       const p = geo.getAttribute("position").array as Float32Array;
       let lo = Infinity;
@@ -833,10 +975,10 @@ describe("high-poly intimate anatomy meshes", () => {
       compYMin(asymmetric.shown.geometry, minVertCount, minVertCount) - 0.005,
     );
 
-    // Horseshoe peaks anteriorly (upper rings s~0.25-0.38) while curtain drapes posteriorly (s~0.55-0.75).
+    // Horseshoe peaks anteriorly (upper rings s~0.17-0.36) while curtain drapes posteriorly (s~0.57-0.76).
     const ringExtent = (geo: THREE.BufferGeometry, ringStart: number, ringEnd: number) => {
       const p = geo.getAttribute("position").array as Float32Array;
-      const stride = 27;
+      const stride = MIN_SEGS + 1;
       let sum = 0;
       let count = 0;
       for (let r = ringStart; r <= ringEnd; r++) {
@@ -844,7 +986,7 @@ describe("high-poly intimate anatomy meshes", () => {
         let maxY = -Infinity;
         let minZ = Infinity;
         let maxZ = -Infinity;
-        for (let k = 0; k < 26; k++) {
+        for (let k = 0; k < MIN_SEGS; k++) {
           const vi = r * stride + k;
           const y = p[3 * vi + 1]!;
           const z = p[3 * vi + 2]!;
@@ -858,10 +1000,14 @@ describe("high-poly intimate anatomy meshes", () => {
       }
       return sum / count;
     };
-    const hsAnterior = ringExtent(horseshoe.shown.geometry, 8, 17);
-    const hsPosterior = ringExtent(horseshoe.shown.geometry, 27, 36);
-    const ctAnterior = ringExtent(curtain.shown.geometry, 8, 17);
-    const ctPosterior = ringExtent(curtain.shown.geometry, 27, 36);
+    const rAnt0 = Math.round(0.17 * (MIN_RINGS - 1));
+    const rAnt1 = Math.round(0.36 * (MIN_RINGS - 1));
+    const rPost0 = Math.round(0.57 * (MIN_RINGS - 1));
+    const rPost1 = Math.round(0.76 * (MIN_RINGS - 1));
+    const hsAnterior = ringExtent(horseshoe.shown.geometry, rAnt0, rAnt1);
+    const hsPosterior = ringExtent(horseshoe.shown.geometry, rPost0, rPost1);
+    const ctAnterior = ringExtent(curtain.shown.geometry, rAnt0, rAnt1);
+    const ctPosterior = ringExtent(curtain.shown.geometry, rPost0, rPost1);
     expect(hsAnterior).toBeGreaterThan(hsPosterior * 1.15);
     expect(ctPosterior).toBeGreaterThan(ctAnterior * 1.15);
 

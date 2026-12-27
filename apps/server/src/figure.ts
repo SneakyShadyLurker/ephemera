@@ -8,6 +8,7 @@ import {
   castKey,
   clampFigureExtractAnswer,
   duplicateExtractedNames,
+  FIGURE_PROFILE_VERSION,
   type FigureAnalyzeRequest,
   type FigureExtractSubject,
   type FigureProfile,
@@ -20,6 +21,7 @@ import {
   figureSeed,
   figureSubjectPatchRequestSchema,
   matchExtractedSubjects,
+  matchesFigureAppearanceHash,
   mergeUserOverrides,
   rebindProfileToSheet,
   reconcilePriorSubjects,
@@ -112,29 +114,37 @@ export function createFigureApi(deps: ModelRouteDeps) {
     user: UserInstance,
     characterId: string,
     card: CharacterCard,
-  ): { sheet: CastSheet; appearanceHash: string } | null => {
+  ): { sheet: CastSheet; appearanceHash: string; tags: readonly string[] } | null => {
     if (!cardHasFigures(card.tags)) return null;
     const sheet = user.stores.castSheets.get(characterId);
     if (sheet === null || !isCurrentSheet(sheet, card)) return null;
-    return { sheet, appearanceHash: figureAppearanceHash(sheet.entries, card.tags) };
+    return {
+      sheet,
+      appearanceHash: figureAppearanceHash(sheet.entries, card.tags),
+      tags: card.tags,
+    };
   };
 
   /**
    * Builds the public profile view; when `profile` matches the current sheet's
-   * appearance hash, rebinds subject UUIDs/names one-to-one so cast rereads
-   * keep saved seeds, extractions, and user locks intact without another LLM call.
+   * appearance hash (including unchanged legacy v1 rows), rebinds subject UUIDs/names
+   * one-to-one so cast rereads keep saved seeds, extractions, and user locks intact without another LLM call.
    */
   const profileView = (
     profile: FigureProfile | null,
-    appearance: { sheet: CastSheet; appearanceHash: string } | null,
+    appearance: { sheet: CastSheet; appearanceHash: string; tags: readonly string[] } | null,
   ) => {
     const current =
       profile !== null &&
       appearance !== null &&
-      profile.appearanceHash === appearance.appearanceHash;
+      matchesFigureAppearanceHash(
+        profile.appearanceHash,
+        appearance.sheet.entries,
+        appearance.tags,
+      );
     const bound =
       current && profile !== null && appearance !== null
-        ? rebindProfileToSheet(profile, appearance.sheet.entries).profile
+        ? rebindProfileToSheet(profile, appearance.sheet.entries, appearance.appearanceHash).profile
         : profile;
     return {
       profile: bound,
@@ -270,7 +280,9 @@ export function createFigureApi(deps: ModelRouteDeps) {
       if (seq < seqState.committed) {
         return { ok: true, profile: latest };
       }
-      const sameHash = latest !== null && latest.appearanceHash === nowAppearance.appearanceHash;
+      const sameHash =
+        latest !== null &&
+        matchesFigureAppearanceHash(latest.appearanceHash, entries, nowAppearance.tags);
       const reconciledPrior = reconcilePriorSubjects(entries, latest?.subjects, sameHash);
       const subjects = entries.map((entry, idx) =>
         resolveFigureSubject({
@@ -394,25 +406,29 @@ export function createFigureApi(deps: ModelRouteDeps) {
         if (appearance === null) {
           return c.json({ error: "cast_missing" as const }, 409);
         }
-        const { sheet, appearanceHash } = appearance;
+        const { sheet, appearanceHash, tags } = appearance;
         const stored = user.stores.figureProfiles.get(characterId);
+        const storedMatches =
+          stored !== null &&
+          matchesFigureAppearanceHash(stored.appearanceHash, sheet.entries, tags);
         const hasExtracted =
           stored !== null &&
           stored.subjects.length === sheet.entries.length &&
           stored.subjects.every((s) => s.extracted !== undefined);
         if (
           stored !== null &&
-          stored.appearanceHash === appearanceHash &&
+          storedMatches &&
           !request.force &&
           (request.model === undefined || hasExtracted || sheet.entries.length === 0)
         ) {
-          const rebound = rebindProfileToSheet(stored, sheet.entries);
-          const profile = rebound.changed
-            ? user.stores.figureProfiles.put(characterId, {
-                appearanceHash,
-                subjects: rebound.profile.subjects,
-              })
-            : stored;
+          const rebound = rebindProfileToSheet(stored, sheet.entries, appearanceHash);
+          const profile =
+            rebound.changed || stored.appearanceHash !== appearanceHash
+              ? user.stores.figureProfiles.put(characterId, {
+                  appearanceHash,
+                  subjects: rebound.profile.subjects,
+                })
+              : stored;
           return c.json(
             {
               profile,
@@ -429,11 +445,12 @@ export function createFigureApi(deps: ModelRouteDeps) {
           sheet.entries.length === 0 ||
           card.description.trim() === ""
         ) {
-          const sameHash = stored !== null && stored.appearanceHash === appearanceHash;
+          const sameHash = storedMatches;
           const reconciled = reconcilePriorSubjects(sheet.entries, stored?.subjects, sameHash);
           const subjects = sheet.entries.map((entry, idx) =>
             resolveFigureSubject({
               entry,
+              extracted: sameHash && !request.force ? reconciled[idx]?.extracted : undefined,
               prior: reconciled[idx],
               newSeed: () => figureSeed(entry.anchor.name),
             }),
@@ -507,7 +524,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
         if (card === undefined) return notFound(c);
         const appearance = currentAppearance(user, characterId, card);
         if (appearance === null) return c.json({ error: "cast_missing" as const }, 409);
-        const { sheet, appearanceHash } = appearance;
+        const { sheet, appearanceHash, tags } = appearance;
         const targetIndex = sheet.entries.findIndex((e) => e.id === subjectId);
         if (targetIndex < 0) return notFound(c);
 
@@ -515,7 +532,11 @@ export function createFigureApi(deps: ModelRouteDeps) {
           characterId,
           request.revision,
           (existing) => {
-            const sameHash = existing !== null && existing.appearanceHash === appearanceHash;
+            const sameHash =
+              existing !== null &&
+              matchesFigureAppearanceHash(existing.appearanceHash, sheet.entries, tags);
+            const isLegacyHash =
+              existing !== null && sameHash && existing.appearanceHash !== appearanceHash;
             const reconciled = reconcilePriorSubjects(sheet.entries, existing?.subjects, sameHash);
             const subjects = sheet.entries.map((entry, idx) => {
               const prior = reconciled[idx];
@@ -532,6 +553,15 @@ export function createFigureApi(deps: ModelRouteDeps) {
                 });
               }
               if (sameHash && prior !== undefined) {
+                if (isLegacyHash || prior.version < FIGURE_PROFILE_VERSION) {
+                  return resolveFigureSubject({
+                    entry,
+                    extracted: prior.extracted,
+                    prior,
+                    overrides: prior.overrides,
+                    newSeed: () => prior.seed,
+                  });
+                }
                 return {
                   ...prior,
                   id: entry.id,

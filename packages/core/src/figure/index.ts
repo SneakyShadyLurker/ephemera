@@ -9,6 +9,10 @@ export {
   figureSubjectPatchRequestSchema,
 } from "./api.ts";
 export {
+  buttShapePreset,
+  DEFAULT_BUTT,
+} from "./intimate.ts";
+export {
   applyUserOverrides,
   clampFigureExtractAnswer,
   duplicateExtractedNames,
@@ -21,6 +25,7 @@ export {
   type FigureSubjectProfile,
   type FigureUserOverrides,
   figureAppearanceHash,
+  figureAppearanceHashV1,
   figureAppearanceInput,
   figureExtractAnswerSchema,
   figureExtractSubjectSchema,
@@ -34,6 +39,7 @@ export {
   hexToLinearRgb,
   matchExtractedSubject,
   matchExtractedSubjects,
+  matchesFigureAppearanceHash,
   matchPriorSubject,
   mergeUserOverrides,
   profileToFigureSpec,
@@ -47,6 +53,7 @@ export {
 export {
   FIGURE_EXTRACT_OPENING,
   figureExtractInstructions,
+  figureExtractInstructionsV1,
   figureExtractMessage,
 } from "./prompt.ts";
 export {
@@ -61,6 +68,8 @@ export {
 export {
   BREAST_SHAPES,
   type BreastShape,
+  BUTT_SHAPES,
+  type ButtShape,
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
   type FaceTrait,

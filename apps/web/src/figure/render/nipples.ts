@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import { atOnce, type Work } from "../body/work.ts";
-import { around, type Level, subdivide } from "./subdivide.ts";
+import { around, aroundTris, type Level, subdivide, triangles } from "./subdivide.ts";
 
 /*
  * Exact Catmull-Clark limit-surface anchoring and bilateral high-poly 3D
@@ -494,38 +494,121 @@ export function* anchorOnSurfaceWork(
   const skin2 = applyLevel(l2, applyLevel(l1, localSkin));
   const muscle2 = localMuscle ? applyLevel1(l2, applyLevel1(l1, localMuscle)) : null;
 
-  // Smooth vertex normals identical to `Weave.normals`.
-  const near = around(l2.quads, l2.count);
-  const norm2 = new Float32Array(l2.count * 3);
-  for (let v = 0; v < l2.count; v++) {
+  // Match the production adaptive L4 chest refinement (`surface.ts` mask4) whenever the anchor sits in the chest zone.
+  let finalQuads = l2.quads;
+  let finalCount = l2.count;
+  let finalTpl = tpl2;
+  let finalSkin = skin2;
+  let finalMuscle = muscle2;
+  let checkQuads = s1.size * 16;
+
+  if (Math.abs(tx) < 0.19 && ty > 1.065 && ty < 1.35) {
+    let bestL2 = 0;
+    let bestL2D2 = Infinity;
+    for (let rq = 0; rq < checkQuads; rq++) {
+      const q = 4 * rq;
+      const a = l2.quads[q]!;
+      const b = l2.quads[q + 1]!;
+      const c = l2.quads[q + 2]!;
+      const d = l2.quads[q + 3]!;
+      const qz = 0.25 * (tpl2[3 * a + 2]! + tpl2[3 * b + 2]! + tpl2[3 * c + 2]! + tpl2[3 * d + 2]!);
+      if (qz < zMin) continue;
+      const qx = 0.25 * (tpl2[3 * a]! + tpl2[3 * b]! + tpl2[3 * c]! + tpl2[3 * d]!);
+      const qy = 0.25 * (tpl2[3 * a + 1]! + tpl2[3 * b + 1]! + tpl2[3 * c + 1]! + tpl2[3 * d + 1]!);
+      const d2 = (qx - tx) ** 2 + (qy - ty) ** 2;
+      if (d2 < bestL2D2) {
+        bestL2D2 = d2;
+        bestL2 = rq;
+      }
+    }
+    const near2 = around(l2.quads, l2.count);
+    const expand2 = (faces: Set<number>): Set<number> => {
+      const next = new Set<number>(faces);
+      for (const f of faces) {
+        const q = 4 * f;
+        for (let k = 0; k < 4; k++) {
+          const v = l2.quads[q + k]!;
+          for (let i = near2.offset[v]!; i < near2.offset[v + 1]!; i++) next.add(near2.face[i]!);
+        }
+      }
+      return next;
+    };
+    const l2s1 = expand2(new Set([bestL2]));
+    const l2s3 = expand2(expand2(l2s1));
+    const ordered2 = [...l2s1, ...[...l2s3].filter((f) => !l2s1.has(f))];
+    const vMap2 = new Map<number, number>();
+    const subVerts2: number[] = [];
+    const subQuads2 = new Uint32Array(ordered2.length * 4);
+    for (let i = 0; i < ordered2.length; i++) {
+      const f = ordered2[i]!;
+      for (let k = 0; k < 4; k++) {
+        const gv = l2.quads[4 * f + k]!;
+        let lv = vMap2.get(gv);
+        if (lv === undefined) {
+          lv = subVerts2.length;
+          vMap2.set(gv, lv);
+          subVerts2.push(gv);
+        }
+        subQuads2[4 * i + k] = lv;
+      }
+    }
+    const subN2 = subVerts2.length;
+    const subTpl2 = new Float32Array(subN2 * 3);
+    const subSkin2 = new Float32Array(subN2 * 3);
+    const subMuscle2 = muscle2 ? new Float32Array(subN2) : null;
+    for (let i = 0; i < subN2; i++) {
+      const gv = subVerts2[i]!;
+      subTpl2[3 * i] = tpl2[3 * gv]!;
+      subTpl2[3 * i + 1] = tpl2[3 * gv + 1]!;
+      subTpl2[3 * i + 2] = tpl2[3 * gv + 2]!;
+      subSkin2[3 * i] = skin2[3 * gv]!;
+      subSkin2[3 * i + 1] = skin2[3 * gv + 1]!;
+      subSkin2[3 * i + 2] = skin2[3 * gv + 2]!;
+      if (subMuscle2 && muscle2) subMuscle2[i] = muscle2[gv]!;
+    }
+    yield;
+    const l3 = yield* subdivide(subQuads2, subN2);
+    yield;
+    const l4 = yield* subdivide(l3.quads, l3.count);
+    finalQuads = l4.quads;
+    finalCount = l4.count;
+    finalTpl = applyLevel(l4, applyLevel(l3, subTpl2));
+    finalSkin = applyLevel(l4, applyLevel(l3, subSkin2));
+    finalMuscle = subMuscle2 ? applyLevel1(l4, applyLevel1(l3, subMuscle2)) : null;
+    checkQuads = l2s1.size * 16;
+  }
+
+  // Smooth triangle vertex normals matching `Weave.normals` bit-for-bit on the final fine index.
+  const finalTris = triangles(finalQuads);
+  const near = aroundTris(finalTris, finalCount);
+  const normF = new Float32Array(finalCount * 3);
+  for (let v = 0; v < finalCount; v++) {
     let sx = 0;
     let sy = 0;
     let sz = 0;
     for (let i = near.offset[v]!; i < near.offset[v + 1]!; i++) {
-      const fq = 4 * near.face[i]!;
-      const qa = l2.quads[fq]!;
-      const qb = l2.quads[fq + 1]!;
-      const qc = l2.quads[fq + 2]!;
-      const qd = l2.quads[fq + 3]!;
-      const ax = skin2[3 * qc]! - skin2[3 * qa]!;
-      const ay = skin2[3 * qc + 1]! - skin2[3 * qa + 1]!;
-      const az = skin2[3 * qc + 2]! - skin2[3 * qa + 2]!;
-      const bx = skin2[3 * qd]! - skin2[3 * qb]!;
-      const by = skin2[3 * qd + 1]! - skin2[3 * qb + 1]!;
-      const bz = skin2[3 * qd + 2]! - skin2[3 * qb + 2]!;
-      sx += ay * bz - az * by;
-      sy += az * bx - ax * bz;
-      sz += ax * by - ay * bx;
+      const ft = 3 * near.face[i]!;
+      const ta = finalTris[ft]!;
+      const tb = finalTris[ft + 1]!;
+      const tc = finalTris[ft + 2]!;
+      const abx = finalSkin[3 * tb]! - finalSkin[3 * ta]!;
+      const aby = finalSkin[3 * tb + 1]! - finalSkin[3 * ta + 1]!;
+      const abz = finalSkin[3 * tb + 2]! - finalSkin[3 * ta + 2]!;
+      const acx = finalSkin[3 * tc]! - finalSkin[3 * ta]!;
+      const acy = finalSkin[3 * tc + 1]! - finalSkin[3 * ta + 1]!;
+      const acz = finalSkin[3 * tc + 2]! - finalSkin[3 * ta + 2]!;
+      sx += aby * acz - abz * acy;
+      sy += abz * acx - abx * acz;
+      sz += abx * acy - aby * acx;
     }
     const l = Math.hypot(sx, sy, sz) || 1;
-    norm2[3 * v] = sx / l;
-    norm2[3 * v + 1] = sy / l;
-    norm2[3 * v + 2] = sz / l;
+    normF[3 * v] = sx / l;
+    normF[3 * v + 1] = sy / l;
+    normF[3 * v + 2] = sz / l;
   }
 
-  // Search the 16 * s1.size refined quads (triangulated as [0,1,2] and [0,2,3], matching Weave.fine).
-  const checkQuads = s1.size * 16;
-  let bestTri: readonly [number, number, number] = [l2.quads[0]!, l2.quads[1]!, l2.quads[2]!];
+  // Search the refined core quads (triangulated as [0,1,2] and [0,2,3], matching Weave.fine).
+  let bestTri: readonly [number, number, number] = [finalQuads[0]!, finalQuads[1]!, finalQuads[2]!];
   let bestBary: readonly [number, number, number] = [1, 0, 0];
   let bestMetric = Infinity;
   let bestFrontZ = -Infinity;
@@ -533,25 +616,25 @@ export function* anchorOnSurfaceWork(
 
   for (let rq = 0; rq < checkQuads; rq++) {
     const q = 4 * rq;
-    const qa = l2.quads[q]!;
-    const qb = l2.quads[q + 1]!;
-    const qc = l2.quads[q + 2]!;
-    const qd = l2.quads[q + 3]!;
+    const qa = finalQuads[q]!;
+    const qb = finalQuads[q + 1]!;
+    const qc = finalQuads[q + 2]!;
+    const qd = finalQuads[q + 3]!;
     for (const tri of [[qa, qb, qc] as const, [qa, qc, qd] as const]) {
       const [i0, i1, i2] = tri;
-      const z0 = tpl2[3 * i0 + 2]!;
-      const z1 = tpl2[3 * i1 + 2]!;
-      const z2 = tpl2[3 * i2 + 2]!;
+      const z0 = finalTpl[3 * i0 + 2]!;
+      const z1 = finalTpl[3 * i1 + 2]!;
+      const z2 = finalTpl[3 * i2 + 2]!;
       if ((z0 + z1 + z2) / 3 < zMin) continue;
       const res = closestBary2D(
         tx,
         ty,
-        tpl2[3 * i0]!,
-        tpl2[3 * i0 + 1]!,
-        tpl2[3 * i1]!,
-        tpl2[3 * i1 + 1]!,
-        tpl2[3 * i2]!,
-        tpl2[3 * i2 + 1]!,
+        finalTpl[3 * i0]!,
+        finalTpl[3 * i0 + 1]!,
+        finalTpl[3 * i1]!,
+        finalTpl[3 * i1 + 1]!,
+        finalTpl[3 * i2]!,
+        finalTpl[3 * i2 + 1]!,
       );
       const triZ = res.w0 * z0 + res.w1 * z1 + res.w2 * z2;
       if (res.inside) {
@@ -573,20 +656,22 @@ export function* anchorOnSurfaceWork(
   const [i0, i1, i2] = bestTri;
   const [w0, w1, w2] = bestBary;
   const pos: Vec = [
-    w0 * skin2[3 * i0]! + w1 * skin2[3 * i1]! + w2 * skin2[3 * i2]!,
-    w0 * skin2[3 * i0 + 1]! + w1 * skin2[3 * i1 + 1]! + w2 * skin2[3 * i2 + 1]!,
-    w0 * skin2[3 * i0 + 2]! + w1 * skin2[3 * i1 + 2]! + w2 * skin2[3 * i2 + 2]!,
+    w0 * finalSkin[3 * i0]! + w1 * finalSkin[3 * i1]! + w2 * finalSkin[3 * i2]!,
+    w0 * finalSkin[3 * i0 + 1]! + w1 * finalSkin[3 * i1 + 1]! + w2 * finalSkin[3 * i2 + 1]!,
+    w0 * finalSkin[3 * i0 + 2]! + w1 * finalSkin[3 * i1 + 2]! + w2 * finalSkin[3 * i2 + 2]!,
   ];
   const tpl: Vec = [
-    w0 * tpl2[3 * i0]! + w1 * tpl2[3 * i1]! + w2 * tpl2[3 * i2]!,
-    w0 * tpl2[3 * i0 + 1]! + w1 * tpl2[3 * i1 + 1]! + w2 * tpl2[3 * i2 + 1]!,
-    w0 * tpl2[3 * i0 + 2]! + w1 * tpl2[3 * i1 + 2]! + w2 * tpl2[3 * i2 + 2]!,
+    w0 * finalTpl[3 * i0]! + w1 * finalTpl[3 * i1]! + w2 * finalTpl[3 * i2]!,
+    w0 * finalTpl[3 * i0 + 1]! + w1 * finalTpl[3 * i1 + 1]! + w2 * finalTpl[3 * i2 + 1]!,
+    w0 * finalTpl[3 * i0 + 2]! + w1 * finalTpl[3 * i1 + 2]! + w2 * finalTpl[3 * i2 + 2]!,
   ];
-  const muscle = muscle2 ? w0 * muscle2[i0]! + w1 * muscle2[i1]! + w2 * muscle2[i2]! : 0;
+  const muscle = finalMuscle
+    ? w0 * finalMuscle[i0]! + w1 * finalMuscle[i1]! + w2 * finalMuscle[i2]!
+    : 0;
   const N = unit([
-    w0 * norm2[3 * i0]! + w1 * norm2[3 * i1]! + w2 * norm2[3 * i2]!,
-    w0 * norm2[3 * i0 + 1]! + w1 * norm2[3 * i1 + 1]! + w2 * norm2[3 * i2 + 1]!,
-    w0 * norm2[3 * i0 + 2]! + w1 * norm2[3 * i1 + 2]! + w2 * norm2[3 * i2 + 2]!,
+    w0 * normF[3 * i0]! + w1 * normF[3 * i1]! + w2 * normF[3 * i2]!,
+    w0 * normF[3 * i0 + 1]! + w1 * normF[3 * i1 + 1]! + w2 * normF[3 * i2 + 1]!,
+    w0 * normF[3 * i0 + 2]! + w1 * normF[3 * i1 + 2]! + w2 * normF[3 * i2 + 2]!,
   ]);
   // Also record exact coarse-mesh control triangle & barycentric weights on `bestFace` for live GPU XPBD tracking.
   const qBest = 4 * bestFace;
@@ -700,8 +785,10 @@ export interface NippleRig {
   update(state: FigureState): void;
 }
 
-const SEGS = 44;
-const RINGS = 22;
+export const NIPPLE_SEGS = 72;
+export const NIPPLE_RINGS = 44;
+const SEGS = NIPPLE_SEGS;
+const RINGS = NIPPLE_RINGS;
 const NIPPLE_COS = Float64Array.from({ length: SEGS }, (_, k) =>
   Math.cos((2 * Math.PI * k) / SEGS),
 );
@@ -955,12 +1042,13 @@ export function createNipples(
           papF = smooth(0.18, 0.6, s);
           open = mix(0.68, 0.28, dive) * mix(0.55, 1, smooth(0, 0.25, s));
         } else if (s < 0.18) {
-          // Embedded transition collar tucked cleanly 1.2 mm under the breast skin into the papilla base sulcus.
+          // Embedded transition collar tucked cleanly 1.3 mm under the breast skin with a crisp basal areolar sulcus.
           const t = s / 0.18;
-          radN = mix(1.28, 1.0 - neckPinch * 0.65, smooth(0, 1, t));
-          zLocal = mix(-0.0013, 0.00025, t ** 0.85);
+          const sulcusDip = Math.exp(-(((t - 0.78) / 0.24) ** 2)) * (0.00024 + 0.00018 * erect);
+          radN = mix(1.3, 1.0 - neckPinch * 0.65, smooth(0, 1, t));
+          zLocal = mix(-0.0013, 0.00025, t ** 0.85) - sulcusDip;
           papF = smooth(0.25, 1.0, t) * 0.55;
-          open = mix(0.45, 0.72, t);
+          open = mix(0.45, 0.72, t) * (1 - 0.14 * Math.exp(-(((t - 0.78) / 0.22) ** 2)));
         } else if (s < 0.72) {
           // Papilla cylindrical/conical stalk wall with optional neck pinch & soft tip flare.
           const t = (s - 0.18) / 0.54;
@@ -984,7 +1072,9 @@ export function createNipples(
 
         const radius = radScale * radN;
         const lobuleEnv = smooth(0.18, 0.75, s);
-        const tipLobuleEnv = smooth(0.7, 0.98, s) * (isInvertedRest ? 0.35 : 0.7 + 0.5 * erect);
+        const tipLobuleEnv = smooth(0.68, 0.98, s) * (isInvertedRest ? 0.35 : 0.75 + 0.55 * erect);
+        const stalkFissureEnv =
+          smooth(0.24, 0.55, s) * (1 - smooth(0.84, 0.98, s)) * (0.45 + 0.55 * (erect + cold));
         const outerUvR = isInvertedRest
           ? 0.2
           : clamp(0.24 * (radScale / Math.max(0.0032, effAreolaR * 0.24)), 0.1, 0.28);
@@ -999,16 +1089,26 @@ export function createNipples(
           const cp = NIPPLE_COS[k]!;
           const sp = NIPPLE_SIN[k]!;
 
-          // Subtle organic lobular contour & micro-asymmetry so the papilla is never a lathe-turned peg.
+          // Multi-harmonic organic lobular contour & delicate lactiferous duct crown micro-fissures.
           const lobule =
             1 +
             (0.045 * Math.cos(phi * 3 + rot) +
               0.03 * Math.sin(phi * 5 - rot * 1.3) +
-              0.018 * Math.cos(phi * 7 + rot * 0.7)) *
-              lobuleEnv;
+              0.02 * Math.cos(phi * 7 + rot * 0.7) +
+              0.011 * Math.sin(phi * 11 - rot * 0.5)) *
+              lobuleEnv -
+            0.018 * Math.abs(Math.sin(phi * 4 + rot * 0.8 + s * 3.2)) * stalkFissureEnv;
           const localR = radius * lobule;
+          const ductCrevice =
+            -0.00014 *
+            Math.exp(-(((s - 0.86) / 0.085) ** 2)) *
+            (0.5 + 0.5 * Math.cos(phi * 5 + rot * 1.4));
           const tipLobuleZ =
-            tipLobuleEnv * (0.00022 * Math.sin(phi * 4 + rot) + 0.00014 * Math.cos(phi * 6 - rot));
+            tipLobuleEnv *
+              (0.00024 * Math.sin(phi * 4 + rot) +
+                0.00016 * Math.cos(phi * 6 - rot) +
+                0.00009 * Math.sin(phi * 9 + rot * 0.6)) +
+            ductCrevice;
 
           const offU = localR * cp + tiltOffU;
           const offV = localR * sp + tiltOffV;
@@ -1021,6 +1121,7 @@ export function createNipples(
           const ru = uvR * (cp * cosR - sp * sinR);
           const rv = uvR * (cp * sinR + sp * cosR);
 
+          const creviceOpen = open * (1 - 0.1 * Math.max(0, -ductCrevice / 0.00014));
           writeVert(
             rowBase + k,
             px,
@@ -1029,7 +1130,7 @@ export function createNipples(
             0.5 + ru * side,
             0.5 + rv,
             papF,
-            open,
+            creviceOpen,
             arousal,
             crinkleVal,
           );

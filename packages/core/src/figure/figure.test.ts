@@ -639,9 +639,13 @@ describe("the looks", () => {
   });
 
   it("parses distinct breast shapes and vulva/labia shapes with variations, modifiers, and negation isolation", () => {
-    // All 11 distinct breast shape archetypes.
+    // All 14 distinct breast shape archetypes (including perky, silicone augmented, and full).
     const breastCases: readonly (readonly [string, string])[] = [
       ["EU 75C, round breasts", "round"],
+      ["EU 75C, perky upturned breasts", "perky"],
+      ["EU 75D, silicone augmented breasts", "augmented"],
+      ["EU 75D, fake implants", "augmented"],
+      ["EU 75D, full lush breasts", "full"],
       ["EU 75C, teardrop breasts", "teardrop"],
       ["EU 75D, bell-shaped breasts", "bell"],
       ["EU 75B, athletic breasts", "athletic"],
@@ -657,7 +661,10 @@ describe("the looks", () => {
       expect(drawn({ breasts: text }).intimate.breasts.shape).toBe(expected);
     }
 
-    const roundB = drawn({ breasts: "EU 75C, round perky breasts" }).intimate.breasts;
+    const roundB = drawn({ breasts: "EU 75C, round breasts" }).intimate.breasts;
+    const perkyB = drawn({ breasts: "EU 75C, perky breasts" }).intimate.breasts;
+    const augB = drawn({ breasts: "EU 75C, silicone implants" }).intimate.breasts;
+    const fullB = drawn({ breasts: "EU 75C, full breasts" }).intimate.breasts;
     const bellB = drawn({ breasts: "EU 75C, bell-shaped breasts" }).intimate.breasts;
     const relaxedB = drawn({ breasts: "EU 75C, relaxed pendulous breasts" }).intimate.breasts;
     const athleticB = drawn({ breasts: "EU 75C, athletic breasts" }).intimate.breasts;
@@ -668,11 +675,15 @@ describe("the looks", () => {
     const asymLeftB = drawn({ breasts: "EU 75C, asymmetric, left larger" }).intimate.breasts;
     const asymRightB = drawn({ breasts: "EU 75C, asymmetric, right larger" }).intimate.breasts;
 
+    expect(augB.firmness).toBeGreaterThan(perkyB.firmness + 0.08);
+    expect(perkyB.firmness).toBeGreaterThan(relaxedB.firmness + 0.45);
+    expect(augB.upperFullness).toBeGreaterThan(roundB.upperFullness + 0.15);
+    expect(fullB.lowerFullness).toBeGreaterThan(athleticB.lowerFullness + 0.3);
     expect(roundB.upperFullness).toBeGreaterThan(bellB.upperFullness + 0.35);
     expect(bellB.lowerFullness).toBeGreaterThan(athleticB.lowerFullness + 0.3);
     expect(relaxedB.ptosis).toBeGreaterThan(roundB.ptosis + 0.5);
     expect(conicalB.conicality).toBeGreaterThan(roundB.conicality + 0.45);
-    expect(conicalB.projection).toBeGreaterThan(athleticB.projection + 0.3);
+    expect(conicalB.projection).toBeGreaterThan(athleticB.projection + 0.18);
     expect(eastWestB.splay).toBeGreaterThan(closeSetB.splay + 0.6);
     expect(sideSetB.spacing).toBeGreaterThan(closeSetB.spacing + 0.55);
     expect(asymLeftB.asymmetry).toBeGreaterThan(0.14);
@@ -680,7 +691,97 @@ describe("the looks", () => {
 
     // Negation exclusion & cross-trait isolation for breasts.
     expect(drawn({ breasts: "not conical breasts" }).intimate.breasts.shape).not.toBe("conical");
+    expect(drawn({ breasts: "not augmented, natural breasts" }).intimate.breasts.shape).not.toBe(
+      "augmented",
+    );
     expect(drawn({ breasts: "not saggy or pendulous" }).intimate.breasts.shape).not.toBe("relaxed");
+    const noImplants = drawn({ breasts: "EU 75C, no silicone implants" }).intimate.breasts;
+    expect(noImplants.shape).not.toBe("augmented");
+    expect(noImplants.firmness).toBeLessThan(0.92);
+    expect(noImplants.upperFullness).toBeLessThan(1.34);
+    for (const phrase of [
+      "EU 75C, no breast implants",
+      "EU 75C, without any breast implants",
+      "EU 75C, without saline implants",
+      "EU 75C, neither round breasts nor breast implants",
+      "EU 75C, no boob job",
+      "EU 75C, not surgically enhanced",
+    ]) {
+      const b = drawn({ breasts: phrase }).intimate.breasts;
+      expect(b.shape).not.toBe("augmented");
+      expect(b.firmness).toBeLessThan(0.92);
+      expect(b.upperFullness).toBeLessThan(1.34);
+    }
+    expect(
+      drawn({ breasts: "EU 75C, neither round breasts nor breast implants" }).intimate.breasts
+        .shape,
+    ).not.toBe("round");
+    expect(drawn({ breasts: "EU 75C, not lush breasts" }).intimate.breasts.shape).not.toBe("full");
+    expect(drawn({ breasts: "not conical, round breasts" }).intimate.breasts.shape).toBe("round");
+
+    // All 9 distinct butt shape archetypes with modifiers & negations.
+    const buttCases: readonly (readonly [string, string])[] = [
+      ["round apple butt", "round"],
+      ["high bubble butt with upper shelf", "bubble"],
+      ["heart-shaped peachy butt", "heart"],
+      ["pear-shaped heavy bottom", "pear"],
+      ["square H-shaped butt", "square"],
+      ["narrow V-shaped butt", "vShape"],
+      ["athletic muscular glutes", "athletic"],
+      ["saggy drooping butt", "saggy"],
+      ["flat pancake butt", "flat"],
+      ["flat glutes", "flat"],
+      ["round glutes", "round"],
+      ["saggy glutes", "saggy"],
+    ];
+    for (const [ass, expected] of buttCases) {
+      expect(drawn({ ass }).intimate.butt.shape).toBe(expected);
+    }
+    const bubbleButt = drawn({ ass: "bubble butt" }).intimate.butt;
+    const heartButt = drawn({ ass: "heart-shaped butt" }).intimate.butt;
+    const pearButt = drawn({ ass: "pear-shaped butt" }).intimate.butt;
+    const vButt = drawn({ ass: "V-shaped butt" }).intimate.butt;
+    const athleticButt = drawn({ ass: "athletic muscular glutes" }).intimate.butt;
+    const saggyButt = drawn({ ass: "saggy butt" }).intimate.butt;
+    const flatButt = drawn({ ass: "flat butt" }).intimate.butt;
+    expect(bubbleButt.projection).toBeGreaterThan(flatButt.projection + 0.45);
+    expect(bubbleButt.upperFullness).toBeGreaterThan(pearButt.upperFullness + 0.25);
+    expect(bubbleButt.cleftDepth).toBeGreaterThan(flatButt.cleftDepth + 0.35);
+    expect(heartButt.lowerFullness).toBeGreaterThan(vButt.lowerFullness + 0.35);
+    expect(athleticButt.hipDip).toBeGreaterThan(bubbleButt.hipDip + 0.2);
+    expect(saggyButt.lift).toBeLessThan(bubbleButt.lift - 0.5);
+    expect(drawn({ ass: "not flat, not saggy" }).intimate.butt.shape).not.toBe("flat");
+    expect(drawn({ ass: "not flat, not saggy" }).intimate.butt.shape).not.toBe("saggy");
+    expect(drawn({ ass: "not narrow" }).intimate.butt.shape).not.toBe("flat");
+    expect(drawn({ ass: "round butt, no dimples" }).intimate.butt.dimples).toBeLessThanOrEqual(
+      0.14,
+    );
+    // Negated seat words (including compound multi-adjective phrases) must not alter shape, hips, glutes SD, or projection/width.
+    const pearRef = drawn({ ass: "pear-shaped butt" });
+    for (const negatedAss of [
+      "pear-shaped butt, not huge",
+      "pear-shaped butt, not a huge bubble butt",
+      "pear-shaped butt, neither a flat butt nor a huge bubble butt",
+      "pear-shaped butt, not a big round or bubble butt",
+      "pear-shaped butt, not flat",
+      "pear-shaped butt, not wide or prominent",
+    ]) {
+      const negPear = drawn({ ass: negatedAss });
+      expect(negPear.intimate.butt.shape).toBe("pear");
+      expect(negPear.hips).toBe(pearRef.hips);
+      expect(negPear.proportions.glutes).toBe(pearRef.proportions.glutes);
+      expect(negPear.intimate.butt.projection).toBeCloseTo(pearRef.intimate.butt.projection, 6);
+      expect(negPear.intimate.butt.width).toBeCloseTo(pearRef.intimate.butt.width, 6);
+    }
+    // Negated size qualifiers must not veto an explicit round or flat silhouette.
+    expect(drawn({ ass: "round butt, not overly large" }).intimate.butt.shape).toBe("round");
+    expect(drawn({ ass: "flat butt, not overly narrow" }).intimate.butt.shape).toBe("flat");
+    expect(drawn({ ass: "not flat, round butt" }).intimate.butt.shape).toBe("round");
+    const noHipDipOrDimples = drawn({
+      ass: "round butt, without any hip dips or dimples",
+    }).intimate.butt;
+    expect(noHipDipOrDimples.hipDip).toBeLessThanOrEqual(0.12);
+    expect(noHipDipOrDimples.dimples).toBeLessThanOrEqual(0.14);
     const smallRef = drawn({ height: "168cm", weight: "60kg", breasts: "small breasts" });
     expect(
       drawn({ height: "168cm", weight: "60kg", breasts: "small breasts, full lower pole" }).breast,

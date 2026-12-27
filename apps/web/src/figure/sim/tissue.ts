@@ -48,14 +48,14 @@ export class Tissue {
   readonly overhang: Uint8Array;
   field: HeightField | null = null;
 
-  private readonly cells: Uint32Array;
+  readonly cells: Uint32Array;
   private readonly cells3: Uint32Array;
   /** Indices of cells that have at least one moving corner (all-held cells carry zero strain). */
   private readonly activeCells: Uint32Array;
   /** Number of free corners (0..4) per cell, and their local corner slots (0..3) packed 4 per cell. */
   private readonly cellFreeCount: Uint8Array;
   private readonly cellFreeSlots: Uint8Array;
-  private readonly count: number;
+  readonly count: number;
   private readonly area: Float64Array;
   private readonly mass: Float64Array;
   private weightNorm = 1;

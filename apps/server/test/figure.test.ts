@@ -6,9 +6,12 @@ import {
   castFingerprintInput,
   emptyCastAnchor,
   figureAppearanceHash,
+  figureAppearanceHashV1,
   figureExtractAnswerSchema,
   figureProfileResponseSchema,
   figureSeed,
+  figureSubjectProfileSchema,
+  resolveFigureSubject,
 } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
 import type { Stores } from "../src/persistence/index.ts";
@@ -878,5 +881,147 @@ describe("figure profiles store and API", () => {
     expect(ambRes.status).toBe(200);
     expect(await ambRes.json()).toMatchObject({ error: "figure_failed" });
     expect(ambSetup.stores.figureProfiles.get(ambSetup.characterId)).toBeNull();
+  });
+
+  it("upgrades genuine v1 group payloads (missing butt and firmness) consistently across GET, POST analyze, and unrelated PATCH", async () => {
+    const { app, stores } = setup();
+    const stripToGenuineV1 = (subject: ReturnType<typeof resolveFigureSubject>) => {
+      const { butt: _omitButt, breasts, ...restIntimate } = subject.spec.intimate;
+      const { firmness: _omitFirmness, ...v1Breasts } = breasts;
+      return figureSubjectProfileSchema.parse({
+        ...subject,
+        version: 1,
+        spec: {
+          ...subject.spec,
+          intimate: {
+            ...restIntimate,
+            breasts: v1Breasts,
+          },
+        },
+      });
+    };
+
+    const groupCard: CharacterCard = {
+      ...blankCard("Duo"),
+      tags: ["Multiple Subjects"],
+      description: "Clara and Mina are roommates.",
+    };
+    const groupId = stores.characters.create(groupCard);
+    const clara = {
+      id: crypto.randomUUID(),
+      role: "principal" as const,
+      anchor: {
+        ...emptyCastAnchor("Clara", "female"),
+        height: "165cm",
+        weight: "58kg",
+        ass: "flat glutes",
+      },
+      aka: [],
+    };
+    const mina = {
+      id: crypto.randomUUID(),
+      role: "principal" as const,
+      anchor: {
+        ...emptyCastAnchor("Mina", "female"),
+        height: "168cm",
+        weight: "60kg",
+        breasts: "EU 75D, perky",
+        ass: "saggy butt",
+      },
+      aka: [],
+    };
+    stores.castSheets.put(groupId, {
+      fingerprint: fingerprintOf(groupCard),
+      entries: [clara, mina],
+    });
+    const legacyHash = figureAppearanceHashV1([clara, mina], groupCard.tags);
+    const currentHash = figureAppearanceHash([clara, mina], groupCard.tags);
+    expect(legacyHash).not.toBe(currentHash);
+
+    const [extractedClara] = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Clara", heightCm: 182, intimate: { breasts: { shape: "bell" } } }],
+    }).subjects;
+    const [extractedMina] = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Mina", heightCm: 179 }],
+    }).subjects;
+    const v1Clara = stripToGenuineV1(
+      resolveFigureSubject({ entry: clara, extracted: extractedClara }),
+    );
+    const v1Mina = stripToGenuineV1(
+      resolveFigureSubject({ entry: mina, extracted: extractedMina }),
+    );
+    // Confirm the stored v1 payload itself carries only schema defaults (`round` / `0.55`) before migration.
+    expect(v1Clara.version).toBe(1);
+    expect(v1Clara.spec.intimate.butt.shape).toBe("round");
+    expect(v1Mina.spec.intimate.butt.shape).toBe("round");
+    expect(v1Mina.spec.intimate.breasts.firmness).toBe(0.55);
+
+    const seeded = stores.figureProfiles.put(groupId, {
+      appearanceHash: legacyHash,
+      subjects: [v1Clara, v1Mina],
+    });
+
+    // GET resolves genuine v1 subjects from their anchors + saved extractions immediately (no default `round` shape).
+    const getRes = await app.request(`/api/figure/${groupId}`, { headers: ownerHeaders() });
+    expect(getRes.status).toBe(200);
+    const view = figureProfileResponseSchema.parse(await getRes.json());
+    expect(view.current).toBe(true);
+    expect(view.profile?.subjects[0]?.version).toBe(2);
+    expect(view.profile?.subjects[0]?.spec.height).toBe(182);
+    expect(view.profile?.subjects[0]?.spec.intimate.breasts.shape).toBe("bell");
+    expect(view.profile?.subjects[0]?.spec.intimate.butt.shape).toBe("flat");
+    expect(view.profile?.subjects[0]?.spec.intimate.butt.projection).toBeLessThan(0.75);
+    expect(view.profile?.subjects[1]?.version).toBe(2);
+    expect(view.profile?.subjects[1]?.spec.height).toBe(179);
+    expect(view.profile?.subjects[1]?.spec.intimate.butt.shape).toBe("saggy");
+    expect(view.profile?.subjects[1]?.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
+
+    // Unrelated pubic PATCH on Clara keeps her upgraded shape identical to GET and upgrades untouched peer Mina too.
+    const patchRes = await app.request(
+      `/api/figure/${groupId}/subjects/${clara.id}`,
+      patchJson({ revision: seeded.revision, patch: { pubic: "none" } }),
+    );
+    expect(patchRes.status).toBe(200);
+    const patched = figureProfileResponseSchema.parse(await patchRes.json());
+    expect(patched.current).toBe(true);
+    expect(patched.profile?.appearanceHash).toBe(currentHash);
+    expect(patched.profile?.subjects[0]?.spec.pubic).toBe("none");
+    expect(patched.profile?.subjects[0]?.spec.height).toBe(182);
+    expect(patched.profile?.subjects[0]?.spec.intimate.breasts).toEqual(
+      view.profile?.subjects[0]?.spec.intimate.breasts,
+    );
+    expect(patched.profile?.subjects[0]?.spec.intimate.butt).toEqual(
+      view.profile?.subjects[0]?.spec.intimate.butt,
+    );
+    expect(patched.profile?.subjects[0]?.extracted?.heightCm).toBe(182);
+    expect(patched.profile?.subjects[1]?.version).toBe(2);
+    expect(patched.profile?.subjects[1]?.spec.height).toBe(179);
+    expect(patched.profile?.subjects[1]?.spec.intimate.butt).toEqual(
+      view.profile?.subjects[1]?.spec.intimate.butt,
+    );
+    expect(patched.profile?.subjects[1]?.spec.intimate.breasts).toEqual(
+      view.profile?.subjects[1]?.spec.intimate.breasts,
+    );
+    expect(patched.profile?.subjects[1]?.extracted?.heightCm).toBe(179);
+
+    // POST /analyze cache hit on a fresh genuine v1 row promotes BOTH subjects cleanly without saving v1 defaults.
+    const secondId = stores.characters.create(groupCard);
+    stores.castSheets.put(secondId, {
+      fingerprint: fingerprintOf(groupCard),
+      entries: [clara, mina],
+    });
+    stores.figureProfiles.put(secondId, {
+      appearanceHash: legacyHash,
+      subjects: [v1Clara, v1Mina],
+    });
+    const analyzeRes = await app.request(`/api/figure/${secondId}/analyze`, postJson({}));
+    expect(analyzeRes.status).toBe(200);
+    const analyzed = figureProfileResponseSchema.parse(await analyzeRes.json());
+    expect(analyzed.profile?.appearanceHash).toBe(currentHash);
+    expect(analyzed.profile?.subjects[0]?.spec.intimate.butt.shape).toBe("flat");
+    expect(analyzed.profile?.subjects[0]?.spec.height).toBe(182);
+    expect(analyzed.profile?.subjects[1]?.spec.intimate.butt.shape).toBe("saggy");
+    expect(analyzed.profile?.subjects[1]?.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
+    expect(analyzed.profile?.subjects[1]?.spec.height).toBe(179);
   });
 });

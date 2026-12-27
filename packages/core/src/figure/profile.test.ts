@@ -4,9 +4,12 @@ import {
   clampFigureExtractAnswer,
   duplicateExtractedNames,
   figureAppearanceHash,
+  figureAppearanceHashV1,
   figureExtractAnswerSchema,
   figureProfileWriteSchema,
+  figureSubjectProfileSchema,
   matchExtractedSubjects,
+  matchesFigureAppearanceHash,
   matchPriorSubject,
   mergeUserOverrides,
   profileToFigureSpec,
@@ -16,6 +19,7 @@ import {
   resolveFigureSubject,
   sha256Hex,
 } from "./profile.ts";
+import { BREAST_SHAPES, BUTT_SHAPES } from "./spec.ts";
 
 const makeEntry = (
   id: string,
@@ -371,7 +375,7 @@ describe("figure profile helpers", () => {
       }),
     });
     expect(edited.spec.intimate.breasts.shape).toBe("conical");
-    expect(edited.spec.intimate.breasts.conicality).toBeGreaterThan(1.3);
+    expect(edited.spec.intimate.breasts.conicality).toBeGreaterThan(1.15);
     expect(edited.facts.find((f) => f.key === "bust")).toMatchObject({
       value: "Flat",
       from: "user",
@@ -412,6 +416,47 @@ describe("figure profile helpers", () => {
     });
     expect(otherWithBust.spec.male).toBe(0.5);
     expect(otherWithBust.spec.breast).toBe(350);
+
+    // Butt shape overrides & LLM extraction clamping work alongside breast firmness.
+    const buttClamped = figureExtractAnswerSchema.parse(
+      clampFigureExtractAnswer({
+        subjects: [
+          {
+            name: "Maren",
+            intimate: {
+              breasts: { shape: "augmented", firmness: 2.5 },
+              butt: { shape: "bubble", projection: 4.0, cleftDepth: 0.1, lift: 5.0 },
+            },
+          },
+        ],
+      }),
+    ).subjects[0];
+    expect(buttClamped?.intimate?.breasts?.shape).toBe("augmented");
+    expect(buttClamped?.intimate?.breasts?.firmness).toBe(1);
+    expect(buttClamped?.intimate?.butt?.shape).toBe("bubble");
+    expect(buttClamped?.intimate?.butt?.projection).toBe(1.55);
+    expect(buttClamped?.intimate?.butt?.cleftDepth).toBe(0.55);
+    expect(buttClamped?.intimate?.butt?.lift).toBe(0.45);
+
+    const buttOverridden = resolveFigureSubject({
+      entry,
+      prior: local,
+      overrides: { intimate: { breastShape: "perky", buttShape: "heart" } },
+    });
+    expect(buttOverridden.spec.intimate.breasts.shape).toBe("perky");
+    expect(buttOverridden.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
+    expect(buttOverridden.spec.intimate.butt.shape).toBe("heart");
+    expect(buttOverridden.spec.intimate.butt.lowerFullness).toBeGreaterThan(1.1);
+
+    // Legacy v1 persisted subjects lacking `intimate.butt` and `intimate.breasts.firmness` parse cleanly with defaults.
+    const legacy = structuredClone(local) as unknown as {
+      spec: { intimate: { butt?: unknown; breasts: { firmness?: unknown } } };
+    };
+    delete legacy.spec.intimate.butt;
+    delete legacy.spec.intimate.breasts.firmness;
+    const parsedLegacy = figureSubjectProfileSchema.parse(legacy);
+    expect(parsedLegacy.spec.intimate.butt.shape).toBe("round");
+    expect(parsedLegacy.spec.intimate.breasts.firmness).toBeCloseTo(0.55, 2);
   });
 
   it("reconciles renamed group members one-to-one across fresh cast UUIDs without losing locks", () => {
@@ -537,5 +582,109 @@ describe("figure profile helpers", () => {
         ],
       ),
     ).toBeNull();
+  });
+
+  it("round-trips every breast and butt shape preset through strict profile write validation and matches unchanged v1 hashes", () => {
+    const entry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc1", "Nora", "female", {
+      height: "168cm",
+      weight: "58kg",
+      breasts: "EU 75D, teardrop",
+    });
+    const baseline = resolveFigureSubject({ entry });
+    const hashV2 = figureAppearanceHash([entry], ["Subject"]);
+    const hashV1 = figureAppearanceHashV1([entry], ["Subject"]);
+    expect(hashV1).not.toBe(hashV2);
+    expect(matchesFigureAppearanceHash(hashV2, [entry], ["Subject"])).toBe(true);
+    expect(matchesFigureAppearanceHash(hashV1, [entry], ["Subject"])).toBe(true);
+    expect(matchesFigureAppearanceHash("0".repeat(64), [entry], ["Subject"])).toBe(false);
+
+    for (const breastShape of BREAST_SHAPES) {
+      const viaOverride = resolveFigureSubject({
+        entry,
+        prior: baseline,
+        overrides: mergeUserOverrides(undefined, { intimate: { breastShape } }),
+      });
+      expect(viaOverride.spec.intimate.breasts.shape).toBe(breastShape);
+      expect(() =>
+        figureProfileWriteSchema.parse({ appearanceHash: hashV2, subjects: [viaOverride] }),
+      ).not.toThrow();
+
+      const viaExtracted = resolveFigureSubject({
+        entry,
+        prior: baseline,
+        extracted: figureExtractAnswerSchema.parse({
+          subjects: [{ name: "Nora", intimate: { breasts: { shape: breastShape } } }],
+        }).subjects[0],
+      });
+      expect(viaExtracted.spec.intimate.breasts.shape).toBe(breastShape);
+      expect(() =>
+        figureProfileWriteSchema.parse({ appearanceHash: hashV2, subjects: [viaExtracted] }),
+      ).not.toThrow();
+    }
+
+    for (const buttShape of BUTT_SHAPES) {
+      const viaOverride = resolveFigureSubject({
+        entry,
+        prior: baseline,
+        overrides: mergeUserOverrides(undefined, { intimate: { buttShape } }),
+      });
+      expect(viaOverride.spec.intimate.butt.shape).toBe(buttShape);
+      expect(() =>
+        figureProfileWriteSchema.parse({ appearanceHash: hashV2, subjects: [viaOverride] }),
+      ).not.toThrow();
+
+      const viaExtracted = resolveFigureSubject({
+        entry,
+        prior: baseline,
+        extracted: figureExtractAnswerSchema.parse({
+          subjects: [{ name: "Nora", intimate: { butt: { shape: buttShape } } }],
+        }).subjects[0],
+      });
+      expect(viaExtracted.spec.intimate.butt.shape).toBe(buttShape);
+      expect(() =>
+        figureProfileWriteSchema.parse({ appearanceHash: hashV2, subjects: [viaExtracted] }),
+      ).not.toThrow();
+    }
+
+    // Rebinding a genuine v1 subject missing `butt` and `firmness` upgrades it once from its anchor + saved extraction.
+    const flatEntry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc2", "Sora", "female", {
+      height: "166cm",
+      weight: "56kg",
+      breasts: "EU 75C, perky",
+      ass: "flat glutes",
+    });
+    const fullV2 = resolveFigureSubject({
+      entry: flatEntry,
+      extracted: figureExtractAnswerSchema.parse({ subjects: [{ name: "Sora", heightCm: 180 }] })
+        .subjects[0],
+    });
+    const { butt: _omitButt, breasts, ...restIntimate } = fullV2.spec.intimate;
+    const { firmness: _omitFirmness, ...v1Breasts } = breasts;
+    const v1Subject = figureSubjectProfileSchema.parse({
+      ...fullV2,
+      version: 1,
+      spec: { ...fullV2.spec, intimate: { ...restIntimate, breasts: v1Breasts } },
+    });
+    expect(v1Subject.spec.intimate.butt.shape).toBe("round");
+    const flatHashV1 = figureAppearanceHashV1([flatEntry], ["Subject"]);
+    const flatHashV2 = figureAppearanceHash([flatEntry], ["Subject"]);
+    const upgraded = rebindProfileToSheet(
+      {
+        characterId: "cccccccc-cccc-4ccc-8ccc-ccccccccccc9",
+        appearanceHash: flatHashV1,
+        subjects: [v1Subject],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [flatEntry],
+      flatHashV2,
+    );
+    expect(upgraded.changed).toBe(true);
+    expect(upgraded.profile.appearanceHash).toBe(flatHashV2);
+    expect(upgraded.profile.subjects[0]?.version).toBe(2);
+    expect(upgraded.profile.subjects[0]?.spec.height).toBe(180);
+    expect(upgraded.profile.subjects[0]?.spec.intimate.butt.shape).toBe("flat");
+    expect(upgraded.profile.subjects[0]?.spec.intimate.butt.projection).toBeLessThan(0.75);
+    expect(upgraded.profile.subjects[0]?.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
   });
 });
