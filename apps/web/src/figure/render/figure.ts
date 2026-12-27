@@ -1,6 +1,6 @@
 import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
-import type { Lashes } from "../body/brows.ts";
+import { fitBlink, type Lashes } from "../body/brows.ts";
 import { random } from "../body/face.ts";
 import {
   type GroomedHair,
@@ -13,14 +13,15 @@ import {
   skinSurfaceData,
 } from "../body/groom.ts";
 import { type BodyModel, clamp } from "../body/model.ts";
-import { type FigureMotion, sampleMotion } from "../body/motion.ts";
+import { expressionAt, type FigureMotion, sampleMotion } from "../body/motion.ts";
+import type { PortraitLandmarks } from "../body/portrait.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
 import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
-import { browMesh, eyeMesh, type Feature } from "./face.ts";
+import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
 import {
   anchorOnSurfaceWork,
@@ -164,9 +165,16 @@ export function geometryBounds(geometry: THREE.BufferGeometry): BoundsBox {
   return box;
 }
 
-export function* buildFigure(engine: Engine, spec: FigureSpec): Work<Build> {
-  const shape = yield* engine.build(spec);
-  const { model } = engine;
+export function buildFigure(
+  engine: Engine,
+  spec: FigureSpec,
+  portrait?: PortraitLandmarks,
+): Work<Build> {
+  return groomFigure(engine.model, spec, engine.build(spec, portrait));
+}
+
+function* groomFigure(model: BodyModel, spec: FigureSpec, body: Work<Shape>): Work<Build> {
+  const shape = yield* body;
   const [lx, ly] = shape.nippleLeft;
   const [rx, ry] = shape.nippleRight;
   const nippleAnchors: readonly [SurfaceAnchor, SurfaceAnchor] = [
@@ -206,6 +214,7 @@ export interface Shared {
   weave: Weave;
   dynamics: DynamicTopology;
   scans: Scans;
+  atlas: Look["atlas"];
   lashes: Lashes;
   pixel: Uniform<number>;
   /** The picture of numbers skin and hair are shaded from; null to shade them as they are drawn. */
@@ -332,6 +341,8 @@ export class Figure {
   private readonly headMount: RigMount;
   private readonly leftEyeMount: RigMount;
   private readonly rightEyeMount: RigMount;
+  private readonly leftEyeToHead = uniform(new THREE.Matrix4());
+  private readonly rightEyeToHead = uniform(new THREE.Matrix4());
   private readonly hipsMount: RigMount;
   private readonly pelvisMount: RigMount;
   private readonly leftFootMount: RigMount;
@@ -445,6 +456,8 @@ export class Figure {
       ),
     );
     const look: Look = {
+      atlas: shared.atlas,
+      expression: uniform(new THREE.Vector3()),
       female: uniform(1 - spec.male),
       femalePelvis: uniform(isMalePelvis ? 0 : 1),
       age: uniform(Math.min(1, Math.max(0, (spec.age - 20) / 60))),
@@ -538,13 +551,22 @@ export class Figure {
       inner: uniform(vector(spec.eyes.inner)),
       outer: uniform(vector(spec.eyes.outer)),
     };
-    const leftEye = eyeMesh(model, iris, scans.iris, "left");
-    const rightEye = eyeMesh(model, iris, scans.iris, "right");
-    const brows = browMesh(lashes, root, this.blinkUniform, model.closed);
-    this.features = [leftEye, rightEye, brows];
+    const socket = { blink: this.blinkUniform, expression: look.expression };
+    const leftEye = eyeMesh(model, iris, scans.iris, "left", lashes.lids[0]!, {
+      ...socket,
+      eyeToHead: this.leftEyeToHead,
+    });
+    const rightEye = eyeMesh(model, iris, scans.iris, "right", lashes.lids[1]!, {
+      ...socket,
+      eyeToHead: this.rightEyeToHead,
+    });
+    const brows = browMesh(lashes, root, this.blinkUniform, model, look.expression);
+    const mouth = mouthMesh(model, look.expression);
+    const rims = tearMesh(model, lashes.lids, this.blinkUniform, look.expression, look.tone);
+    this.features = [leftEye, rightEye, brows, mouth, rims];
     this.leftEyeMount.shown.add(leftEye.mesh);
     this.rightEyeMount.shown.add(rightEye.mesh);
-    this.headMount.shown.add(brows.mesh);
+    this.headMount.shown.add(brows.mesh, mouth.mesh, rims.mesh);
     if (counting === null) return;
     for (const { mesh } of this.features) marks(mesh.material as THREE.Material);
   }
@@ -622,27 +644,34 @@ export class Figure {
       }
     }
     const caster = new THREE.Mesh(makeSpeck(), new THREE.MeshBasicNodeMaterial());
-    const hair = hairMeshes(
-      {
+    this.cast(caster);
+    this.understudies.push(caster);
+    const passes = [...this.surface.passes(this.clothed)];
+    // The next guest can have a beard even when the first one doesn't.
+    for (const beard of [false, true]) {
+      const sample: Strands = {
         count: CASTING,
         points: 2,
         at: new Float32Array(8 * CASTING),
         own: new Float32Array(4 * CASTING),
-      },
-      plain(this.look.hair.value),
-      pixel,
-      counting,
-      this.hairSway,
-    );
-    this.understudyStrands.push(hair);
-    this.group.add(hair.shown);
-    for (const one of hair.counted) this.counted.add(one);
-    for (const one of [caster, hair.caster]) this.cast(one);
-    this.understudies.push(caster, hair.caster, hair.shown, ...hair.counted);
-    return [
-      ...this.surface.passes(this.clothed),
-      ...(hair.sieve === null ? [] : [hair.sieve.pass]),
-    ];
+      };
+      if (beard) sample.facialMotion = new Float32Array(12 * CASTING);
+      const hair = hairMeshes(
+        sample,
+        plain(this.look.hair.value),
+        pixel,
+        counting,
+        beard ? undefined : this.hairSway,
+        this.look.expression,
+      );
+      this.understudyStrands.push(hair);
+      this.group.add(hair.shown);
+      for (const one of hair.counted) this.counted.add(one);
+      this.cast(hair.caster);
+      this.understudies.push(hair.caster, hair.shown, ...hair.counted);
+      if (hair.sieve) passes.push(hair.sieve.pass);
+    }
+    return passes;
   }
 
   /**
@@ -674,7 +703,8 @@ export class Figure {
     this.surface.wear(renderer, shape);
     this.surface.update(renderer, clothed);
     const livePasses: THREE.ComputeNode[] = [];
-    for (const { wear } of this.features) wear(shape.skin);
+    const closure = fitBlink(model, shape.skin, this.shared.lashes);
+    for (const { wear } of this.features) wear(shape.skin, closure);
 
     // Precompute standing bone transforms, inverses, and real-time WebGPU XPBD soft-tissue dynamics engine.
     this.standEval = this.poser.evaluate(
@@ -711,6 +741,8 @@ export class Figure {
       this.surface.strainControl,
       this.surface.strainDirControl,
       this.pelvis.tissue !== undefined,
+      this.look.expression,
+      closure,
     );
     livePasses.push(...this.gpuDynamics.allPasses);
 
@@ -834,7 +866,10 @@ export class Figure {
       } else addHair(hairMeshes(hair, dye, pixel, counting, this.hairSway), this.headMount);
     }
     if (beard !== null)
-      addHair(hairMeshes(beard, plain(root.value), pixel, counting), this.headMount);
+      addHair(
+        hairMeshes(beard, plain(root.value), pixel, counting, undefined, this.look.expression),
+        this.headMount,
+      );
     return livePasses;
   }
 
@@ -961,7 +996,13 @@ export class Figure {
    * Advances real-time GPU volumetric soft-tissue dynamics, skeletal articulation,
    * skin strain, eyelid blinking, eye micro-saccades, hair sway, and attached anatomy.
    */
-  stepMotion(renderer: THREE.WebGPURenderer, motion: FigureMotion, time: number, dt: number): void {
+  stepMotion(
+    renderer: THREE.WebGPURenderer,
+    motion: FigureMotion,
+    time: number,
+    dt: number,
+    display = true,
+  ): void {
     const { body, gpuDynamics } = this;
     if (body === null || gpuDynamics === null || this.clothed) return;
     if (motion === "still") {
@@ -980,6 +1021,9 @@ export class Figure {
     this.lastMotionTime = time;
 
     const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength);
+    this.look.expression.value.set(
+      ...expressionAt(motion, time, this.seedPhase, frame.breath, frame.blink),
+    );
     const pose = this.poser.evaluate(
       body.rig.joints,
       body.rig.standingQuats,
@@ -1019,7 +1063,8 @@ export class Figure {
       setMountMatrix(this.pelvisMount, this.scratchMatA.multiplyMatrices(base, tissue.local));
       this.syncOpening();
     }
-    this.surface.update(renderer, false);
+    // Dynamics consumes the control cage. Only the displayed substep needs its fine surface.
+    if (display) this.surface.update(renderer, false);
 
     // 2. Drive live eyelid blink on upper & lower lashes.
     this.blinkUniform.value = frame.blink;
@@ -1030,6 +1075,9 @@ export class Figure {
     setMountMatrix(this.headMount, dHead);
     setMountMatrix(this.leftEyeMount, this.deltaBone(pose, leftEye!, this.scratchMatA));
     setMountMatrix(this.rightEyeMount, this.deltaBone(pose, rightEye!, this.scratchMatA));
+    const headInverse = this.scratchMatC.copy(this.headMount.shown.matrix).invert();
+    this.leftEyeToHead.value.multiplyMatrices(headInverse, this.leftEyeMount.shown.matrix);
+    this.rightEyeToHead.value.multiplyMatrices(headInverse, this.rightEyeMount.shown.matrix);
     setMountMatrix(this.hipsMount, dHips);
     setMountMatrix(this.leftFootMount, this.deltaBone(pose, leftFoot!, this.scratchMatA));
     setMountMatrix(this.rightFootMount, this.deltaBone(pose, rightFoot!, this.scratchMatA));
@@ -1109,6 +1157,9 @@ export class Figure {
     this.activeMotion = "still";
     this.lastMotionTime = -1;
     this.blinkUniform.value = 0.13;
+    this.leftEyeToHead.value.identity();
+    this.rightEyeToHead.value.identity();
+    this.look.expression.value.set(0, 0, 0);
     this.hairSway.value.set(0, 0, 0);
     this.leftToeDelta.value.identity();
     this.rightToeDelta.value.identity();
@@ -1242,7 +1293,7 @@ export class Figure {
         this.livePelvisBox = this.transformBounds(this.pelvisBox, this.pelvisMount.shown.matrix);
       }
     }
-    this.surface.update(renderer, this.clothed);
+    this.surface.redress(renderer, this.clothed);
   }
 
   /** Sets what the skin shows of a physiological state. */

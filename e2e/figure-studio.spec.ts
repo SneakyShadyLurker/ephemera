@@ -162,9 +162,9 @@ const atRest = (page: Page) =>
     .toBe(0);
 
 /** The share of a picture's pixels, above the bar at its foot, that differ plainly from another's. */
-async function changed(page: Page, one: Buffer, other: Buffer): Promise<number> {
+async function changed(page: Page, one: Buffer, other: Buffer, threshold = 40): Promise<number> {
   return page.evaluate(
-    async (pictures) => {
+    async ({ pictures, limit }) => {
       const [a, b] = await Promise.all(
         pictures.map(async (base64) => {
           const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
@@ -177,11 +177,11 @@ async function changed(page: Page, one: Buffer, other: Buffer): Promise<number> 
       if (a === undefined || b === undefined || a.length !== b.length) return 1;
       let off = 0;
       for (let i = 0; i < a.length; i += 4) {
-        if ([0, 1, 2].some((k) => Math.abs((a[i + k] ?? 0) - (b[i + k] ?? 0)) > 40)) off++;
+        if ([0, 1, 2].some((k) => Math.abs((a[i + k] ?? 0) - (b[i + k] ?? 0)) > limit)) off++;
       }
       return off / (a.length / 4);
     },
-    [one.toString("base64"), other.toString("base64")],
+    { pictures: [one.toString("base64"), other.toString("base64")], limit: threshold },
   );
 }
 
@@ -247,12 +247,14 @@ test("a chip with none of the extras draws the same people", async ({ context, p
   const id = await lamplighter(request);
   await watchFrames(page);
   await watchShaders(page);
+  await watchDetail(page);
   const numbered = await finished(page, id);
   // One of them only tries the feature: with no other, the page would be compared with itself.
   expect(await numbering(page), "this needs a chip that numbers triangles").toBeGreaterThan(1);
   const other = await context.newPage();
   await watchFrames(other);
   await watchShaders(other);
+  await watchDetail(other);
   await other.addInitScript(() => {
     const { has } = GPUSupportedFeatures.prototype;
     // Numbering triangles, and filtering and blending the finest pictures: phones often lack them.
@@ -265,6 +267,14 @@ test("a chip with none of the extras draws the same people", async ({ context, p
   const drawn = await finished(other, id);
   expect(await numbering(other)).toBe(0);
   expect(await changed(page, numbered, drawn)).toBeLessThan(0.0005);
+  for (const view of [page, other]) {
+    await frameFace(view);
+    await expect.poll(() => copies(view), { timeout: 15000 }).toBe(1);
+    await atRest(view);
+  }
+  expect(
+    await changed(page, await plate(page).screenshot(), await plate(other).screenshot()),
+  ).toBeLessThan(0.0005);
 });
 
 test("a figure that is edited gives back what the one before held", async ({ page, request }) => {
@@ -584,4 +594,113 @@ test("bare motion animates live soft tissue and returns cleanly to rest", async 
   await page.getByRole("button", { name: "Clothed", exact: true }).click();
   await expect(still).toBeHidden();
   await atRest(page);
+});
+
+const portraitUrl = "**/assets/face-hd-*.avif";
+const watchDetail = (page: Page) =>
+  page.addInitScript(() => {
+    let copies = 0;
+    const { copyExternalImageToTexture } = GPUQueue.prototype;
+    GPUQueue.prototype.copyExternalImageToTexture = function (source, destination, size) {
+      const bitmap = source.source;
+      if (bitmap instanceof ImageBitmap && bitmap.width === 4096 && bitmap.height === 4096)
+        copies++;
+      return Reflect.apply(copyExternalImageToTexture, this, [source, destination, size]);
+    };
+    Reflect.set(window, "portraitCopies", () => copies);
+  });
+const copies = (page: Page) =>
+  page.evaluate(() => (Reflect.get(window, "portraitCopies") as () => number)());
+
+async function frameFace(page: Page) {
+  const button = page.getByRole("button", { name: "Face", exact: true });
+  await button.click();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await atRest(page);
+}
+
+test("a moving face returns to its neutral pose and stops drawing", async ({ page, request }) => {
+  test.setTimeout(90000);
+  await watchFrames(page);
+  await watchDetail(page);
+  await openFigure(page, await lamplighter(request));
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40000 });
+  await frameFace(page);
+  await expect.poll(() => copies(page), { timeout: 15000 }).toBe(1);
+  await atRest(page);
+  const still = await plate(page).screenshot();
+  const idle = page.getByRole("button", { name: "Idle", exact: true });
+  await idle.click();
+  await expect(idle).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => changed(page, still, await plate(page).screenshot()))
+    .toBeGreaterThan(0.01);
+  await page.getByRole("button", { name: "Still", exact: true }).click();
+  await atRest(page);
+  expect(await changed(page, still, await plate(page).screenshot())).toBeLessThan(0.005);
+});
+
+test("a close-up adds fine detail when the shared 4K map arrives", async ({ page, request }) => {
+  test.setTimeout(100000);
+  await watchFrames(page);
+  await watchDetail(page);
+  let asked = 0;
+  const gate = Promise.withResolvers<void>();
+  await page.route(portraitUrl, async (route) => {
+    asked++;
+    await gate.promise;
+    await route.continue();
+  });
+  await page.setViewportSize({ width: 1550, height: 1200 });
+  let waiting: Buffer;
+  try {
+    await finished(page, await lamplighter(request));
+    await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
+    await atRest(page);
+    expect(asked).toBe(0);
+    await frameFace(page);
+    expect(asked).toBe(1);
+    const box = await plate(page).boundingBox();
+    if (!box) throw new Error("Missing portrait canvas");
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.42);
+    await page.mouse.wheel(0, -340);
+    await atRest(page);
+    waiting = await plate(page).screenshot();
+    expect(await copies(page)).toBe(0);
+  } finally {
+    gate.resolve();
+  }
+  await expect.poll(() => copies(page), { timeout: 15000 }).toBe(1);
+  await atRest(page);
+  const detailed = await plate(page).screenshot();
+  // Fine shading changes many pixels slightly, without shifting the face.
+  expect(await changed(page, waiting, detailed, 5)).toBeGreaterThan(0.01);
+  expect(await changed(page, waiting, detailed)).toBeLessThan(0.002);
+  await page.getByRole("button", { name: "Front", exact: true }).click();
+  await atRest(page);
+  await page.getByRole("button", { name: SHEET_MAN, exact: true }).click();
+  await atRest(page);
+  await frameFace(page);
+  expect(asked).toBe(1);
+  expect(await copies(page)).toBe(1);
+});
+
+test("an undecodable optional face map leaves the base face usable", async ({ page, request }) => {
+  test.setTimeout(80000);
+  await watchFrames(page);
+  let asked = 0;
+  await page.route(portraitUrl, async (route) => {
+    asked++;
+    await route.fulfill({ contentType: "image/avif", body: "truncated" });
+  });
+  await finished(page, await lamplighter(request));
+  await frameFace(page);
+  expect(asked).toBe(1);
+  expect(await covered(page)).toBeGreaterThan(0.05);
+  const first = await plate(page).screenshot();
+  await page.getByRole("button", { name: "Front", exact: true }).click();
+  await atRest(page);
+  await frameFace(page);
+  expect(await changed(page, first, await plate(page).screenshot())).toBeLessThan(0.005);
+  expect(asked).toBe(1);
 });

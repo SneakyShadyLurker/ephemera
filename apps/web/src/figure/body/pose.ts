@@ -620,13 +620,13 @@ export class Poser {
         }
       }
       if (Math.abs(frame.gazeYaw) > 1e-5 || Math.abs(frame.gazePitch) > 1e-5) {
-        const gaze = quatMul(
-          quatAxisAngle([0, 1, 0], frame.gazeYaw),
-          quatAxisAngle([1, 0, 0], frame.gazePitch),
-        );
+        // Bring the two optical axes to the same fixation, roughly two metres ahead.
+        const pitch = quatAxisAngle([1, 0, 0], frame.gazePitch);
         for (const eyeName of ["left_eye", "right_eye"] as const) {
           const idx = this.jointMap.get(eyeName);
-          if (idx !== undefined) localQ[idx] = quatMul(gaze, localQ[idx]!);
+          if (idx === undefined) continue;
+          const yaw = frame.gazeYaw - Math.atan2(J[3 * idx]!, 2);
+          localQ[idx] = quatMul(quatMul(quatAxisAngle([0, 1, 0], yaw), pitch), localQ[idx]!);
         }
       }
     }

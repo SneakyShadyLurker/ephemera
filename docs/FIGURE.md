@@ -127,6 +127,9 @@ running locally) so they look the same on every visit.
    separates the fat layer.
 3. Face (`Faces`) blends the ancestry group averages, adds the seeded
    variation, and moves toward any of the twenty stated facial features.
+   The original 48 directions, random sequence and fitted anchors stay
+   fixed. The remaining 52 GNM face directions use a separate seeded stream
+   for up to 0.18 mm of normal relief away from the anchors, lips and eyes.
 4. Tissue solves for the weightless rest body that sags under gravity into the
    standing scan shape using Newton's method with a safeguarded
    Eisenstat-Walker conjugate-gradient solver, float32 block-Jacobi/SGS
@@ -152,11 +155,48 @@ proportions, regional targets, facial landmarks, and force balance;
 the Newton-FEM equilibrium, deep-squat volume preservation, fascial sliding,
 and walk-cycle soft-tissue momentum.
 
+### Local portrait fitting
+
+The optional fourth argument to `Studio.invite(id, spec, signal, landmarks)`
+accepts supplied `PortraitLandmarks`. Offline callers can pass the same
+argument to `Engine.build(spec, landmarks)`. Omit it for the ordinary seeded
+character. The fitter uses coordinates and GNM Shape data only. It has no
+photo reader, Head Prediction dependency or UI. The fit bypasses the tab's
+build cache. Neither the points nor the fit go to a card, profile or server.
+
+Use an upright, unmirrored, near-frontal view. Coordinates are in any common
+unit, with x increasing rightward and y downward. Left and right refer to the
+subject. Each mark is `[x, y]` or `[x, y, confidence]` with confidence from
+0 (ignore) to 1. Supply at least five usable marks including both eyes and
+a point below them. The two accepted forms are
+
+- An object with `leftEye` and `rightEye` at the centres of the eye openings.
+  Other names, such as `noseTip`, `leftMouth`, `rightMouth` and `chin`, are
+  listed in [portrait.ts](../apps/web/src/figure/body/portrait.ts).
+- An array in [GNM Shape's 68-point order](https://github.com/google/GNM/blob/69a73d4e70c0daacdb2af9e71cc8e52260868781/gnm/shape/data/landmarks/head_sparse_68.txt)
+  with `null` for missing points. Keep at least two points on each eye contour.
+
+The fitter aligns the eyes and robustly estimates changes to all 100 face
+directions around the person's existing head. Camera and expression terms
+absorb scale, roll, small off-axis rotations, lid closure and expression.
+Only identity changes reach the head and eye pivots. A single scale limits
+the largest movement to 5 mm. Invalid or insufficient marks raise `RangeError`.
+`projectPortrait` and `projectPortrait68` return frontal measurements in mm
+for tests. One view does not determine depth, texture or a unique likeness.
+
 ### Motion and live soft-tissue physics
 
 In bare mode, selecting **Idle**, **Turn**, **Walk**, or **Bend** steps a
 native WebGPU compute pipeline (`render/dynamics.ts`, `body/pose.ts`,
-`body/motion.ts`) at 60 fps alongside the Catmull-Clark surface pass:
+`body/motion.ts`). Physics advances in bounded time steps. Only the displayed
+step needs the full Catmull-Clark surface pass.
+
+- **Face.** The offline bake fits cheek and lip-corner lift, brow lift and
+  jaw opening to GNM expression directions. Existing motion drives these
+  actions and binocular gaze. Lids meet on each fitted head, with the same
+  movement applied to lashes and tear rims. Beard roots follow the skin.
+  The teeth, gums and tongue sit inside the fitted arch, where lip separation
+  controls illumination. Returning to Still restores the relaxed face.
 
 - **88-joint hybrid DQS-LBS + swing-twist + correctives.** Twenty-four
   procedural limb twist helper joints (`0.25 / 0.50 / 0.75` along upper arms,
@@ -215,9 +255,11 @@ brows, and lashes use strands too.
 
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
 subdivide each skin mesh twice globally and up to five levels around the
-breast and gluteal folds, midline and groin. They add muscle, areola, mons,
-labia majora, gluteal, perianal,
-cloth, seam, and nail relief. Closed high-poly individual bare toes with
+eyes, nose, lips, breast and gluteal folds, midline and groin. Local refinement
+also covers the ear and jaw. The renderer caches fixed facial relief in
+template space and updates expression folds with the pose. The passes add
+muscle, areola, mons, labia majora, gluteal, perianal, cloth, seam, and nail
+relief. Closed high-poly individual bare toes with
 overlapping interdigital web patches (`render/feet.ts`), bilateral high-poly 3D
 nipple papillae anchored to the refined chest limit surface
 (`render/nipples.ts`), and pelvic anatomy (`render/anatomy.ts`) share the
@@ -288,14 +330,17 @@ anatomical profiles (`figure_profiles`, a few KB per subject) persist in the
 user's encrypted SQLite library; heavy meshes, hair buffers, and textures never
 leave tab memory.
 
-The figure route itself is small. three.js, the simulation engine, the 5.9 MB
-`assets/body.gnm` model, and about 2.8 MB of AVIF surface textures
-(`assets/detail.avif`, `assets/pores.avif`, `assets/tint.avif`,
-`assets/face.avif`, `assets/face-age.avif`, `assets/body.avif`,
-`assets/areola.avif`, `assets/intimate.avif`, `assets/iris.avif`,
-`assets/cloth.avif`, `assets/socks.avif`) load lazily
-through `loader.ts` only when you open a figure. `app/preload.ts` never
-prefetches them. The decoded model, static Catmull-Clark `WeaveTopology`,
+Opening a figure loads three.js, the simulation engine, the 7.24 MB
+`assets/body.gnm` model and 2.93 MB of AVIF surface textures through
+`loader.ts`. `app/preload.ts` never prefetches them.
+
+The first close-up requests `assets/face-hd.avif` (3.73 MB). Its 4096 × 4096
+GNM Head chart encodes two slopes and a cavity channel for synthesized pores,
+lip furrows and fine lines. The studio shares one GPU upload across people
+and switches the existing pore sampler between near and distant views.
+The base material remains available while loading or if decoding fails.
+
+The decoded model, static Catmull-Clark `WeaveTopology`,
 the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
@@ -346,15 +391,29 @@ offers `primitive-index`.
 `apps/web/src/figure/assets/body.gnm` is derived from GNM Body and GNM Head
 (Apache-2.0; see `apps/web/src/figure/assets/NOTICE`). Rebuilding requires a
 checkout of <https://github.com/google/GNM>, [uv](https://docs.astral.sh/uv/),
-and Blender. The first command downloads the model weights.
+and Blender. Set `GNM` to the checkout directory. The first bake downloads
+the Body v4.0 and Head v3.0 weights into the selected cache if absent.
 
 ```sh
-uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz
+export GNM_CACHE_DIR="${GNM_CACHE_DIR:-.gnm}"
+uv run --no-project scripts/figure/pack.py "$GNM" raw.npz
 blender -b --factory-startup -P scripts/figure/openness.py -- raw.npz openness.npy
-uv run --no-project scripts/figure/pack.py <GNM checkout> raw.npz openness.npy
-bun scripts/figure/pack.ts raw.npz apps/web/src/figure/assets/body.gnm
+uv run --no-project scripts/figure/pack.py "$GNM" raw.npz openness.npy
+uv run --no-project scripts/figure/facial.py "$GNM_CACHE_DIR" "$GNM/gnm/shape/data/landmarks/head_sparse_68.txt" facial.npz
+bun scripts/figure/pack.ts raw.npz facial.npz apps/web/src/figure/assets/body.gnm
 ```
 
 `body/packing.ts` owns the binary format: shape directions quantize to 2 or 4
 micrometre steps, vertices store neighbour deltas, and the file is gzipped for
 native browser decompression.
+
+For a face-only rebuild, run `facial.py` against the cached models, then
+pass the existing `body.gnm` in place of `raw.npz` to preserve the original
+body arrays, rig, eyelid basis and simulation cage. Rebuild the optional
+detail map with the existing Python environment and `avifenc` using full
+range and identity matrix coefficients so the three data channels stay separate.
+
+```sh
+uv run --no-project scripts/figure/complexion.py face.y4m
+avifenc --cicp 2/2/0 -r full -s 6 -q 70 -j 4 face.y4m apps/web/src/figure/assets/face-hd.avif
+```

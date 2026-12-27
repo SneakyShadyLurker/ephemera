@@ -27,7 +27,7 @@ import {
 } from "../sim/dynamic.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import type { SurfaceAnchor } from "./nipples.ts";
-import { type N, tsl } from "./nodes.ts";
+import { type N, tsl, type Uniform } from "./nodes.ts";
 import { retractBareFeet } from "./surface.ts";
 
 /*
@@ -171,7 +171,8 @@ export class DynamicTopology {
     const bWt = new Float32Array(4 * skinCount);
     const tRest = new Float32Array(4 * skinCount);
     const tNorm = new Float32Array(4 * skinCount);
-    const cDelta = new Float32Array(4 * skinCount);
+    // Keep all four actions behind one binding, including on eight-buffer devices.
+    const cDelta = new Float32Array(4 * skinCount * 4);
     const rawN = areaNormals(T, skinQuads, skinCount);
     const step = closed.step;
     const cVals = closed.values;
@@ -195,6 +196,13 @@ export class DynamicTopology {
       cDelta[v4] = cVals[v3]! * step;
       cDelta[v4 + 1] = cVals[v3 + 1]! * step;
       cDelta[v4 + 2] = cVals[v3 + 2]! * step;
+      for (let i = 0; i < model.facial.actions.length; i++) {
+        const values = model.facial.actions[i]!;
+        const at = v4 + 4 * skinCount * (i + 1);
+        cDelta[at] = values[v3]!;
+        cDelta[at + 1] = values[v3 + 1]!;
+        cDelta[at + 2] = values[v3 + 2]!;
+      }
     }
 
     const baseNodes = cage.nodes.length;
@@ -694,6 +702,8 @@ export class GpuDynamics {
     targetStrain: THREE.StorageBufferAttribute,
     targetStrainDir: THREE.StorageBufferAttribute,
     hasPelvicTissue: boolean,
+    expression: Uniform<THREE.Vector3>,
+    closure: Float32Array,
   ) {
     this.topology = topology;
     this.rig = rig;
@@ -733,6 +743,8 @@ export class GpuDynamics {
       unposedSkin4[4 * v] = rig.unposedRestSkin[3 * v]!;
       unposedSkin4[4 * v + 1] = rig.unposedRestSkin[3 * v + 1]!;
       unposedSkin4[4 * v + 2] = rig.unposedRestSkin[3 * v + 2]!;
+      // Fitted vertical lid travel, only applied beyond the relaxed pose.
+      unposedSkin4[4 * v + 3] = closure[v]!;
       if (
         Math.abs(standBare4[4 * v]! - standingSkin4[4 * v]!) > 1e-7 ||
         Math.abs(standBare4[4 * v + 1]! - standingSkin4[4 * v + 1]!) > 1e-7 ||
@@ -1010,7 +1022,14 @@ export class GpuDynamics {
       const n = tplNormRO.element(v).xyz;
       const blink = frameRO.element(OFF_DRIVERS + 3).w;
       const corr = tslCorrectiveOffset(r, n, frameRO, false);
-      const baseP = unposedSkinRO.element(v).xyz.add(corr).add(closedRO.element(v).xyz.mul(blink));
+      const source = unposedSkinRO.element(v).toVar();
+      const baseP = source.xyz.add(corr).add(closedRO.element(v).xyz.mul(blink)).toVar();
+      baseP.y.addAssign(source.w.mul(blink.sub(0.13)));
+      If(r.y.greaterThan(1.42), () => {
+        baseP.addAssign(closedRO.element(v.add(skinCount)).xyz.mul(expression.x));
+        baseP.addAssign(closedRO.element(v.add(2 * skinCount)).xyz.mul(expression.y));
+        baseP.addAssign(closedRO.element(v.add(3 * skinCount)).xyz.mul(expression.z));
+      });
       const { pos } = tslSkinHybrid(baseP, bIdxRO.element(v), bWtRO.element(v), frameRO, r.y);
       kinSkinRW.element(v).assign(vec4(pos, 0));
       return undefined;

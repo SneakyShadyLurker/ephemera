@@ -8,7 +8,7 @@ usage: uv run --no-project scripts/figure/pack.py <checkout of github.com/google
 
 The model weights are read from GNM_CACHE_DIR and downloaded there when missing.
 `openness.npy` comes from scripts/figure/openness.py, which needs a first raw.npz.
-Step 2 is scripts/figure/pack.ts.
+Run scripts/figure/facial.py on the cached archives before scripts/figure/pack.ts.
 """
 import os, sys
 import numpy as np
@@ -18,7 +18,7 @@ os.environ.setdefault("GNM_CACHE_DIR", ".gnm")
 sys.path.insert(0, sys.argv[1])
 from gnm.shape import gnm_numpy, semantic_sampler as ss  # noqa: E402
 
-FACES = 48  # face directions kept, the strongest first
+FACES = 48  # original solver directions; facial.py packs the remaining 52
 
 g = gnm_numpy.GNM.from_remote(version=gnm_numpy.GNMMajorVersion.V4, variant=gnm_numpy.GNMVariant.BODY)
 T = np.asarray(g.template_vertex_positions, float)
@@ -31,7 +31,7 @@ Q = np.asarray(g.quads)
 mask = lambda n: np.asarray(g.vertex_group_mask(n)).astype(bool)
 skin, eyes = mask("skin"), mask("eyes")
 
-# Skin first, then eyes. Teeth and tongue sit behind closed lips.
+# Skin first, then eyes. The oral surfaces have their own mesh in facial.py.
 keep = np.r_[np.where(skin)[0], np.where(eyes)[0]]
 new = np.full(len(T), -1)
 new[keep] = np.arange(len(keep))

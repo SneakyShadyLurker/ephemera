@@ -1,6 +1,14 @@
 import { FACE_TRAITS, type FaceTrait, FIGURE_GROUPS } from "@ephemera/core";
 import { solve } from "./fit.ts";
-import { addDirections, type BodyModel, inRegion } from "./model.ts";
+import {
+  addDirections,
+  areaNormals,
+  type BodyModel,
+  EXTRA_FACE_MODES,
+  EXTRA_FACE_STEP,
+  inRegion,
+  smooth,
+} from "./model.ts";
 import type { Person } from "./person.ts";
 
 /*
@@ -115,11 +123,17 @@ export class Faces {
   private readonly rows: Readonly<Record<FaceTrait, Float64Array>>;
 
   private readonly model: BodyModel;
+  private readonly normals: Float32Array;
+  private readonly anchors = new Set<number>();
 
   constructor(model: BodyModel) {
     this.model = model;
+    this.normals = areaNormals(model.template, model.skinQuads, model.skinCount);
     const { faces, face, n } = model;
     const terms = measures(model);
+    for (const list of Object.values(terms)) {
+      for (const [coordinate] of list) this.anchors.add(Math.floor(coordinate / 3));
+    }
     // Each trait as a unit vector over the face directions, so a step is one standard deviation.
     this.rows = Object.fromEntries(
       FACE_TRAITS.map((trait) => {
@@ -161,5 +175,38 @@ export class Faces {
     );
     addDirections(out, this.model.groups, shares);
     return out;
+  }
+
+  /**
+   * Version 1 identities keep their exact seed stream, trait solve, anchors and
+   * fitted cage. The independent fine modes affect only surface relief, bounded
+   * to 0.18 mm. Tangential motion would slide features off the saved landmarks.
+   */
+  detail(seed: number): Float32Array {
+    const {
+      facial: { vertices, residual, chart },
+      template,
+    } = this.model;
+    const next = random(seed ^ 0x7d231a85);
+    const n = chart.length / 3;
+    const delta = new Float32Array(3 * n);
+    for (let d = 0; d < EXTRA_FACE_MODES; d++) {
+      const scale = EXTRA_FACE_STEP * normal(next);
+      const start = d * 3 * vertices.length;
+      for (let i = 0; i < delta.length; i++) delta[i]! += residual[start + i]! * scale;
+    }
+    const relief = new Float32Array(n);
+    const fixed = inRegion(this.model, "eye_sockets", "mouth_sock", "upper_lip", "lower_lip");
+    for (let i = 0; i < n; i++) {
+      const v = vertices[i]!;
+      if (fixed(v) || this.anchors.has(v)) continue;
+      const t = 3 * v;
+      const along =
+        delta[3 * i]! * this.normals[t]! +
+        delta[3 * i + 1]! * this.normals[t + 1]! +
+        delta[3 * i + 2]! * this.normals[t + 2]!;
+      relief[i] = 0.00018 * Math.tanh(along / 0.00052) * smooth(1.46, 1.5, template[t + 1]!);
+    }
+    return relief;
   }
 }

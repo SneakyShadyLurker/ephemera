@@ -68,6 +68,23 @@ function breathCycle(t: number, rateHz = 0.235, phase = 0): number {
   return 0;
 }
 
+/** GNM actions in smile, brow, jaw order. No independent clock or frames at rest. */
+export function expressionAt(
+  motion: FigureMotion,
+  time: number,
+  phase: number,
+  breath: number,
+  blink: number,
+): Vec {
+  if (motion === "still") return [0, 0, 0];
+  const pulse = (period: number, shift: number) =>
+    smooth01((Math.cos((time * TAU) / period + phase + shift) - 0.38) / 0.62);
+  const smile = pulse(12.7, 0.7) * (motion === "idle" || motion === "turn" ? 0.68 : 0.18);
+  const brow = pulse(6.7, 1.8) * (1 - blink) * 0.63;
+  const jaw = Math.max(0, breath) * (motion === "walk" || motion === "bend" ? 0.54 : 0.2);
+  return [smile, brow, jaw + 0.32 * smile];
+}
+
 /** Evaluates a biomechanical `PoseFrame` for `motion` at elapsed `time` (seconds) and per-person `seedPhase`. */
 export function sampleMotion(
   motion: FigureMotion,

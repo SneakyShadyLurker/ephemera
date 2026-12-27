@@ -3,9 +3,9 @@
  * `pack.py` makes. Lays the soft tissue's coarse cage on the skin, squeezes
  * the shape directions and zips the file.
  *
- *     bun scripts/figure/pack.ts <raw.npz> apps/web/src/figure/assets/body.gnm
+ *     bun scripts/figure/pack.ts <raw.npz or body.gnm> <facial.npz> <output.gnm>
  */
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { MeshoptSimplifier } from "meshoptimizer";
 import { Anatomy } from "../../apps/web/src/figure/body/anatomy.ts";
 import { type BodyModel, type Cage, readModel } from "../../apps/web/src/figure/body/model.ts";
@@ -19,7 +19,42 @@ import {
 import { atOnce } from "../../apps/web/src/figure/body/work.ts";
 import { readNpz } from "./npz.ts";
 
-const [source = "", target = ""] = process.argv.slice(2);
+const [source = "", facial = "", target = ""] = process.argv.slice(2);
+const channels = readNpz(await Bun.file(facial).bytes());
+const keys = [
+  "faceVertices",
+  "facialResidual",
+  "lining",
+  "landmarkIndices",
+  "landmarkWeights",
+  "faceChart",
+  "expressions",
+  "oral",
+  "oralQuads",
+];
+const faceData = Object.fromEntries(
+  keys.map((key) => {
+    const data = channels.get(key);
+    if (!ArrayBuffer.isView(data)) throw new Error(`Missing facial channel ${key}`);
+    return [key, data];
+  }),
+);
+// For face-only iterations preserve the exact fitted body, directions and
+// simulation cage. Both routes use the same array order and runtime decoder.
+if (source.endsWith(".gnm")) {
+  const bytes = gunzipSync(await Bun.file(source).bytes());
+  const { head, part } = readFile(Uint8Array.from(bytes).buffer);
+  const { parts, ...meta } = head;
+  const base = Object.fromEntries(
+    Object.entries(parts)
+      .filter(([key]) => !keys.includes(key))
+      .map(([key, entry]) => [key, part(key, entry.kind)]),
+  );
+  const updated = writeFile(meta, { ...base, ...faceData });
+  atOnce(readModel(readFile(updated.buffer)));
+  await Bun.write(target, gzipSync(updated, { level: 9 }));
+  process.exit(0);
+}
 const raw = readNpz(await Bun.file(source).bytes());
 const get = <T extends Typed>(name: string) => raw.get(name) as T;
 const names = (name: string) => raw.get(name) as string[];
@@ -69,6 +104,7 @@ function pack(cage: Cage): Uint8Array<ArrayBuffer> {
       cageSoft: Uint32Array.from(cage.soft),
       cageCorner: Uint32Array.from(cage.corner),
       cageBary: Float32Array.from(cage.bary),
+      ...faceData,
     },
   );
 }
