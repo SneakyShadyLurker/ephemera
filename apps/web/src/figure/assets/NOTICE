@@ -5,6 +5,26 @@ Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The data was
 reduced, quantised and combined. See docs/FIGURE.md for the geometry,
 expression, landmark and UV transformations.
 
+prediction.gnm includes Google's GNM Head Prediction v4 small landmark
+regressor, Head v4 identity directions, facial landmark data and the MediaPipe BlazeFace short-range
+detector (Apache License 2.0). PhotoHuman converted the networks to ONNX
+and quantised the regressor. Ephemera requantised the identity directions,
+mapped them to the shared body.gnm vertices and derived a seam mask and
+expression samples. See https://github.com/google/GNM/tree/main/gnm/prediction
+and https://github.com/google-ai-edge/mediapipe
+
+The weight decoder, face search, multi-view measurements and colour sampling
+in body/prediction adapt work by Shawn Wilkinson, PhotoHuman (MIT).
+https://github.com/super3/photohuman/tree/fdcc34f76512f52f04f68a2f833ccf0905864f4a
+
+parts.gnm is a gzipped ONNX conversion by senty-au of Google's MediaPipe
+Selfie Multiclass Segmentation 256x256 model (Apache License 2.0).
+https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/tree/6db8421a7150ac20558f2c24675078eb3a1a04d0
+
+These models run in ONNX Runtime Web 1.31.1 by Microsoft (MIT).
+The distribution includes GNM.txt (Apache License 2.0), PhotoHuman.txt,
+ONNX-Runtime.txt and ONNX-ThirdPartyNotices.txt under /licences/.
+
 detail.avif, pores.avif, tint.avif, cloth.avif, socks.avif, face.avif,
 face-age.avif, face-hd.avif, body.avif, areola.avif, intimate.avif and
 iris.avif were generated for this project.

@@ -7,20 +7,22 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
 import { LEAF_EDGE } from "../portraits/Portrait.tsx";
+import type { DensePortrait } from "./body/dense.ts";
 import { FIGURE_MOTIONS, type FigureMotion } from "./body/motion.ts";
 import type { Girths } from "./FigureFacts.tsx";
 import { loadStudio } from "./loader.ts";
+import type { Sitter } from "./match.ts";
 import type { Studio } from "./open.ts";
-import type { FigurePerson } from "./people.ts";
 import type { Pose } from "./render/orbit.ts";
 
 /** Why there is no picture: the browser cannot draw it, it did not load, or the device was taken back. */
-type Failure = "graphics" | "load" | "lost";
+type Failure = "graphics" | "load" | "lost" | "fit";
 const FAILURES: Record<Failure, string> = {
   graphics:
     "This browser gives no WebGPU, which figures are drawn with. A current Chrome or Edge with graphics acceleration on can show them.",
   load: "The figure could not be loaded.",
   lost: "The browser stopped the graphics device.",
+  fit: "Could not build the matched face. Try again or remove the match.",
 };
 
 const VIEWS: readonly (readonly [Exclude<Pose, "turned">, string])[] = [
@@ -61,11 +63,15 @@ const TURN = Math.PI / 6;
  */
 export function FigurePlate({
   sitters,
+  startClothed,
+  onAvailable,
   label,
   onBuilt,
   className,
 }: {
-  sitters: readonly FigurePerson[];
+  sitters: readonly Sitter[];
+  startClothed: boolean;
+  onAvailable: (available: boolean) => void;
   /** What the picture shows, for whoever does not see it. */
   label: string;
   onBuilt: (id: string, girths: Girths) => void;
@@ -73,19 +79,26 @@ export function FigurePlate({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const controls = useRef<HTMLDivElement>(null);
+  const lastPortrait = useRef<DensePortrait | undefined>(undefined);
   const [studio, setStudio] = useState<Studio | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   /** Whose body is being calculated; null once everyone stands. */
   const [building, setBuilding] = useState<string | null>(null);
   const [standing, setStanding] = useState(false);
   const [pose, setPose] = useState<Pose | null>("turned");
-  const [clothed, setClothed] = useState(false);
+  const [requestedClothes, setClothed] = useState(startClothed);
+  const matched = sitters.some(({ fit }) => !!fit);
+  const clothed = matched || requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const [motion, setMotion] = useState<FigureMotion>("still");
   const still = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
   const failed = failure !== null;
+  useEffect(() => {
+    onAvailable(studio !== null && !failed);
+    if (failure === "fit" && !matched) setFailure(null);
+  }, [studio, failed, failure, matched, onAvailable]);
   useEffect(() => {
     const element = canvas.current;
     if (failed || element === null) return;
@@ -112,6 +125,7 @@ export function FigurePlate({
     return () => {
       life.abort();
       opened?.dispose();
+      lastPortrait.current = undefined;
       setStudio(null);
       setStanding(false);
       setBuilding(null);
@@ -155,27 +169,35 @@ export function FigurePlate({
     const life = new AbortController();
     const people = stableSitters;
     const build = async () => {
+      // Reframe a new crop once. Rebuilding the same person for a profile
+      // or colour edit should preserve their chosen preset or manual orbit.
+      const portrait = people.length === 1 ? people[0]?.fit?.portrait : undefined;
+      const keepView = portrait !== undefined && lastPortrait.current === portrait;
       // Whoever is not asked for any more leaves before anyone new is calculated.
       const ready = new Set(
-        people.filter((one) => studio.knows(one.id, one.spec)).map(({ id }) => id),
+        people
+          .filter((one) => studio.knows(one.id, one.spec, one.fit?.portrait))
+          .map(({ id }) => id),
       );
       const row = () => people.flatMap(({ id }) => (ready.has(id) ? [id] : []));
-      studio.show(row(), true);
+      studio.show(row(), !keepView);
       setStanding(ready.size > 0);
       try {
-        for (const { id, name, spec } of people) {
+        for (const { id, name, spec, fit } of people) {
           if (!ready.has(id)) setBuilding(name);
-          const { waist, hips } = await studio.invite(id, spec, life.signal);
+          const { waist, hips } = await studio.invite(id, spec, life.signal, fit?.portrait);
           life.signal.throwIfAborted();
           onBuilt(id, { waist: Math.round(waist), hips: Math.round(hips) });
           if (ready.has(id)) continue;
           ready.add(id);
-          studio.show(row(), ready.size === 1);
+          studio.show(row(), !keepView && ready.size === 1);
           setStanding(true);
         }
+        if (portrait && !keepView) studio.look("face", false);
+        lastPortrait.current = portrait;
         setBuilding(null);
       } catch {
-        if (!life.signal.aborted) setFailure("load");
+        if (!life.signal.aborted) setFailure(people.some(({ fit }) => !!fit) ? "fit" : "load");
       }
     };
     void build();
@@ -242,22 +264,24 @@ export function FigurePlate({
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
-            <ToggleGroup
-              aria-label="Clothing"
-              disabled={!standing}
-              value={[clothed ? "clothed" : "bare"]}
-              onValueChange={(value) => {
-                const next = value[0];
-                if (next === "bare" || next === "clothed") setClothed(next === "clothed");
-              }}
-            >
-              <ToggleGroupItem value="bare" labelled>
-                Bare
-              </ToggleGroupItem>
-              <ToggleGroupItem value="clothed" labelled>
-                Clothed
-              </ToggleGroupItem>
-            </ToggleGroup>
+            {!matched && (
+              <ToggleGroup
+                aria-label="Clothing"
+                disabled={!standing}
+                value={[clothed ? "clothed" : "bare"]}
+                onValueChange={(value) => {
+                  const next = value[0];
+                  if (next === "bare" || next === "clothed") setClothed(next === "clothed");
+                }}
+              >
+                <ToggleGroupItem value="bare" labelled>
+                  Bare
+                </ToggleGroupItem>
+                <ToggleGroupItem value="clothed" labelled>
+                  Clothed
+                </ToggleGroupItem>
+              </ToggleGroup>
+            )}
             {!clothed && (
               <>
                 <ToggleGroup

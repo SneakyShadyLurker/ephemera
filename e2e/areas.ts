@@ -46,6 +46,7 @@ export const SPEC_AREAS: Record<string, readonly Area[]> = {
   "events.spec.ts": ["events"],
   "figure.spec.ts": ["figure"],
   "figure-studio.spec.ts": ["figure"],
+  "figure-portrait.spec.ts": ["figure"],
   "follow-ups.spec.ts": ["chat"],
   "hostile-cards.spec.ts": ["characters", "chat", "lorebook"],
   "hostile-entities.spec.ts": ["personas", "presets", "chat"],

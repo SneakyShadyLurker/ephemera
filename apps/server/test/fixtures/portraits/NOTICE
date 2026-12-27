@@ -1,0 +1,9 @@
+Ingrid and Samuel are invented characters from PhotoHuman by Shawn Wilkinson.
+These unmodified, clothed thumbnails are used only as local test inputs.
+https://github.com/super3/photohuman/tree/fdcc34f76512f52f04f68a2f833ccf0905864f4a/assets/people
+Source files are ingrid/thumb.jpg and samuel/thumb.jpg.
+
+The upstream project credits its generated portraits and GNM heads under
+Apache 2.0. PhotoHuman is MIT licensed. See the accompanying licences in
+apps/web/public/licences/GNM.txt and apps/web/public/licences/PhotoHuman.txt.
+https://github.com/super3/photohuman/blob/fdcc34f76512f52f04f68a2f833ccf0905864f4a/docs/CREDITS.md

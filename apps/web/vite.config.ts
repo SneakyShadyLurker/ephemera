@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gunzipSync, gzipSync } from "node:zlib";
@@ -110,7 +110,7 @@ const compiledCn: Plugin = {
   },
 };
 
-const COMPRESSIBLE = /\.(js|css|svg)$/;
+const COMPRESSIBLE = /\.(js|css|svg|wasm)$/;
 const MIN_COMPRESS_BYTES = 1_024;
 /** Kept zipped in the repository, and sent so that the browser unzips them beside the page's own work. */
 const ZIPPED = /\.gnm$/;
@@ -127,6 +127,11 @@ const precompressAssets: Plugin = {
   apply: "build",
   async closeBundle() {
     const assetsDir = fileURLToPath(new URL("./dist/assets", import.meta.url));
+    // Ship the asset provenance alongside the public third-party licences.
+    await copyFile(
+      new URL("./src/figure/assets/NOTICE", import.meta.url),
+      new URL("./dist/licences/Figure.txt", import.meta.url),
+    );
     const entries = await readdir(assetsDir, { withFileTypes: true }).catch(() => []);
     await Promise.all(
       entries
@@ -146,7 +151,7 @@ const precompressAssets: Plugin = {
           if (raw.byteLength < MIN_COMPRESS_BYTES) return;
           const br = brotliCompressSync(raw, {
             params: {
-              [constants.BROTLI_PARAM_QUALITY]: 11,
+              [constants.BROTLI_PARAM_QUALITY]: entry.name.endsWith(".wasm") ? 6 : 11,
               [constants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
             },
           });
@@ -194,6 +199,12 @@ export default defineConfig(({ command, mode }) => ({
   // The client gets no environment variables; secrets stay in the root .env.
   // The build revision is the one value defined into it.
   envDir: false,
+  // The app shell may start just this file. Like all scripts it is served
+  // no-store. Only its own response allows WebAssembly compilation.
+  worker: {
+    format: "es",
+    rolldownOptions: { output: { entryFileNames: "assets/[name].js" } },
+  },
   define: { "import.meta.env.EPHEMERA_BUILD": JSON.stringify(buildRevision(mode)) },
   // Router plugin before React, so it can split routes before JSX is compiled.
   plugins: [

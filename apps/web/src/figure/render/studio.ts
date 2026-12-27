@@ -2,7 +2,7 @@ import type { FigureSpec, FigureState, Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { type Lashes, lashes } from "../body/brows.ts";
 import type { FigureMotion } from "../body/motion.ts";
-import type { PortraitLandmarks } from "../body/portrait.ts";
+import { isDensePortrait, type PortraitLandmarks } from "../body/portrait.ts";
 import { paced } from "../body/work.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { backdrop, Darkroom } from "./darkroom.ts";
@@ -145,6 +145,9 @@ export class Studio {
   private blocked = false;
   /** What each figure was built from, as text: the same words need no second body. */
   private readonly built = new Map<string, string>();
+  /** Only the live figure may reuse a dense fit, never the tab's build cache.
+   * Bind the clothing restriction to the figure, including during transitions. */
+  private readonly fitted = new WeakMap<Figure, { portrait: PortraitLandmarks; words: string }>();
   private shown: readonly string[] = [];
   private clothed = false;
   private state: FigureState = "relaxed";
@@ -340,9 +343,8 @@ export class Studio {
     const { stock } = this;
     if (stock === null) throw new Error("The studio has no body model yet");
     const known = this.figures.get(id);
+    if (known !== undefined && this.knows(id, spec, portrait)) return known.shape;
     const words = portrait === undefined ? JSON.stringify(spec) : undefined;
-    if (known !== undefined && words !== undefined && this.built.get(id) === words)
-      return known.shape;
     // Validate any portrait before starting parallel work on the materials.
     const cached = words === undefined ? undefined : this.cache?.get(words);
     const plan = cached ?? buildFigure(stock.engine, spec, portrait);
@@ -366,10 +368,12 @@ export class Studio {
         lashes: stock.lashes,
         pixel: this.pixel,
         counting: this.darkroom.counting,
-        clothed: this.clothed,
+        clothed: this.clothed || isDensePortrait(portrait),
         state: this.state,
       });
       this.guests.add(figure);
+      if (isDensePortrait(portrait))
+        this.fitted.set(figure, { portrait, words: JSON.stringify(spec) });
       if (!first) return figure;
       this.admit(figure);
       await this.prepare(figure.rehearse());
@@ -470,8 +474,9 @@ export class Studio {
     for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
     let mark = 1;
     row.forEach((figure, i) => {
-      figure.sync(this.renderer, this.clothed, this.state);
-      if (this.motion === "still" || this.clothed) figure.resetMotion(this.renderer);
+      const dressed = this.clothed || this.fitted.has(figure);
+      figure.sync(this.renderer, dressed, this.state);
+      if (this.motion === "still" || dressed) figure.resetMotion(this.renderer);
       mark = figure.stand(x + halves[i]!, mark);
       x += 2 * halves[i]! + ROOM;
     });
@@ -573,7 +578,10 @@ export class Studio {
     this.clothed = clothed;
     this.motionAccum = 0;
     this.motionPrimed = false;
-    for (const id of this.shown) this.figures.get(id)?.setClothed(this.renderer, clothed);
+    for (const id of this.shown) {
+      const figure = this.figures.get(id)!;
+      figure.setClothed(this.renderer, clothed || this.fitted.has(figure));
+    }
     if (clothed && this.motion !== "still" && this.pose === "face" && this.orbit.framed) {
       this.look("face", false);
     } else {
@@ -626,8 +634,14 @@ export class Studio {
   }
 
   /** Whether someone stands ready as these words describe them. */
-  knows(id: string, spec: FigureSpec): boolean {
-    return this.built.get(id) === JSON.stringify(spec);
+  knows(id: string, spec: FigureSpec, portrait?: PortraitLandmarks): boolean {
+    if (portrait === undefined) return this.built.get(id) === JSON.stringify(spec);
+    // Supplied sparse coordinates may change between calls. Always validate
+    // and build those anew. Only a selected worker crop has a stable identity.
+    if (!isDensePortrait(portrait)) return false;
+    const figure = this.figures.get(id);
+    const match = figure && this.fitted.get(figure);
+    return match?.portrait === portrait && match.words === JSON.stringify(spec);
   }
 
   /** Whether the still view has gathered all its light. */

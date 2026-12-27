@@ -11,6 +11,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { EmptyState } from "@/app/EmptyState.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { clearOnPageHide } from "@/lib/pagehide.ts";
 import { isNotFound } from "../api.ts";
 import { ReadFailure } from "../cast/CastSection.tsx";
 import { castSheetQuery } from "../cast/queries.ts";
@@ -32,6 +33,8 @@ import {
 import { FigureEditor } from "./FigureEditor.tsx";
 import { FigureFacts, type Girths } from "./FigureFacts.tsx";
 import { FigurePlate } from "./FigurePlate.tsx";
+import { type Match, matchSitter } from "./match.ts";
+import { PortraitPanel } from "./PortraitPanel.tsx";
 import { type FigurePerson, figurePeople } from "./people.ts";
 import { analyzeFigureProfile, commitFigureProfile, figureProfileQuery } from "./queries.ts";
 
@@ -117,6 +120,7 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
         <Sitting
           key={`${id} ${cast.data.sheet.revision}`}
           characterId={id}
+          portrait={character.data.portrait}
           people={people}
           profile={profile.data}
           clientAppearanceHash={clientAppearanceHash}
@@ -208,11 +212,13 @@ function Unread({ id, name, why }: { id: string; name: string; why: NoRecord }) 
 
 function Sitting({
   characterId,
+  portrait,
   people,
   profile,
   clientAppearanceHash,
 }: {
   characterId: string;
+  portrait: number | null;
   people: readonly FigurePerson[];
   profile: FigureProfileResponse | undefined;
   clientAppearanceHash: string | null;
@@ -220,6 +226,42 @@ function Sitting({
   const queryClient = useQueryClient();
   const leaving = useLeavingSheet();
   const [chosen, setChosen] = useState<string>(TOGETHER);
+  const [available, setAvailable] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [version, setVersion] = useState(portrait);
+  const [matches, setMatches] = useState<ReadonlyMap<string, Match> | null>(() => new Map());
+  // Only reset the scan and its studio when the portrait changes. An open
+  // anatomy draft and any in-flight profile extraction belong to the cast.
+  if (version !== portrait) {
+    setVersion(portrait);
+    setMatches(new Map());
+    setAvailable(false);
+  }
+  useEffect(() => {
+    if (portrait === null) return;
+    // Drop even a hidden group member's fitted mesh and the canvas before
+    // the browser freezes this page. Reopen on restore with no matches.
+    const clear = clearOnPageHide(() => {
+      setMatches(null);
+      setAvailable(false);
+    });
+    const restore = () => setMatches((current) => current ?? new Map());
+    window.addEventListener("pageshow", restore);
+    return () => {
+      clear();
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [portrait]);
+  // On phones the controls sit below the canvas. Bring a matched face
+  // back into view, but keep the crops in reach when choosing a new one.
+  const reveal = () => scroller.current?.scrollTo({ top: 0, behavior: "instant" });
+  const onMatchChange = (id: string, match: Match | null) => {
+    const changed = new Map(matches);
+    if (match) changed.set(id, match);
+    else changed.delete(id);
+    setMatches(changed);
+    reveal();
+  };
   const [girths, setGirths] = useState<Readonly<Record<string, Girths>>>({});
   const [refreshError, setRefreshError] = useState<string | null>(null);
   /** Keys for which an automatic extraction has settled, so failures never spin. */
@@ -309,6 +351,7 @@ function Sitting({
   }, []);
   const alone = people.filter((person) => person.id === chosen);
   const shown = alone.length > 0 ? alone : people;
+  const sitters = shown.map((person) => matchSitter(person, matches?.get(person.id)));
   const label =
     shown.length === 1
       ? `Figure of ${shown[0]?.name ?? ""}, standing`
@@ -318,6 +361,7 @@ function Sitting({
   return (
     <div
       inert={leaving}
+      ref={scroller}
       data-skip-target=""
       tabIndex={-1}
       className="min-h-0 flex-1 overflow-y-auto outline-none"
@@ -325,18 +369,27 @@ function Sitting({
       <div
         className={`${FRAME} grid grid-cols-[minmax(0,1fr)] gap-5 pt-4 pb-6 desktop:h-[calc(100%-3rem)] desktop:grid-rows-[minmax(0,1fr)] desktop:grid-cols-[minmax(0,1fr)_20rem] desktop:gap-8 desktop:pt-6`}
       >
-        <FigurePlate
-          sitters={shown}
-          label={label}
-          onBuilt={onBuilt}
-          className="h-[max(24rem,68dvh)] desktop:h-auto"
-        />
+        {matches !== null && (
+          <FigurePlate
+            key={portrait}
+            sitters={sitters}
+            startClothed={portrait !== null}
+            onAvailable={setAvailable}
+            label={label}
+            onBuilt={onBuilt}
+            className="h-[max(24rem,68dvh)] desktop:h-auto"
+          />
+        )}
         <aside className="grid min-h-0 content-start gap-5 desktop:overflow-y-auto desktop:pr-1">
           {people.length > 1 && (
             <ToggleGroup
               aria-label="Who is shown"
               value={[chosen]}
-              onValueChange={(value) => setChosen(value[0] ?? TOGETHER)}
+              onValueChange={(value) => {
+                const next = value[0] ?? TOGETHER;
+                setChosen(next);
+                if (matches && (next === TOGETHER ? matches.size > 0 : matches.has(next))) reveal();
+              }}
               className="flex w-fit max-w-full flex-wrap"
             >
               <ToggleGroupItem value={TOGETHER} labelled>
@@ -349,9 +402,24 @@ function Sitting({
               ))}
             </ToggleGroup>
           )}
-          {shown.map((person) => (
+          {portrait !== null && matches !== null && (
+            <PortraitPanel
+              key={portrait}
+              characterId={characterId}
+              version={portrait}
+              person={shown.length === 1 ? shown[0] : undefined}
+              matches={matches}
+              onChange={onMatchChange}
+              available={available}
+            />
+          )}
+          {shown.map((person, index) => (
             <div key={person.id} className="grid gap-1.5">
-              <FigureFacts person={person} girths={girths[person.id]} heading={people.length > 1} />
+              <FigureFacts
+                person={sitters[index] ?? person}
+                girths={girths[person.id]}
+                heading={people.length > 1}
+              />
               {canPersist && serverHash !== null && (
                 <FigureEditor
                   characterId={characterId}
@@ -365,7 +433,7 @@ function Sitting({
           <div className="grid gap-2">
             <p className={HELP}>
               What the card leaves open is typical for the rest. Tattoos, scars and the card's own
-              clothes are not drawn; switch to Clothed in the studio bar for plain training kit.
+              clothes are not drawn. Clothed figures wear plain training kit.
             </p>
             {canPersist && (
               <div className="flex flex-wrap items-center gap-2">

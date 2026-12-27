@@ -297,9 +297,22 @@ read from the card's [cast sheet](#cast). If the card has not been read yet or
 changed since, the page offers to read it first. Every value used is listed
 beside the 3D view, with inferred traits marked as estimates.
 
+On a card with a portrait, choose **Reconstruct face** to find faces even in
+a full-body picture. For a group, select a person above the crops. Check the
+face, choose whether to match skin tone and hair colour, then **Apply face**.
+You can change the selection with **Update face** or go back to the original
+with **Remove match**. The match lasts for this visit to Figure. It stays
+on your device, uses no tokens and leaves the saved profile alone.
+
+The scan downloads about 33 MB from Ephemera and needs WebAssembly. A clear
+face with both eyes visible works best. Small faces lose detail and coloured
+lighting can skew the samples. Skin edits take priority. If a colour cannot
+be estimated, the figure keeps its existing colour.
+
 Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
-buttons. A still view sharpens progressively over a few seconds. Figures stand
-bare by default, with a **Relaxed / Cold / Semi / Aroused** state switch, a
+buttons. A still view sharpens progressively over a few seconds. Cards with
+portraits open clothed. Figures stay clothed while a matched face is in view.
+Other cards open bare, with a **Relaxed / Cold / Semi / Aroused** state switch, a
 **Still / Idle / Turn / Walk / Bend** motion switch (in bare mode) for live
 skeletal articulation and GPU soft-tissue physics, and a **Bare / Clothed**
 toggle in the studio bar for plain training shorts, socks, and (where a bust

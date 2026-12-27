@@ -64,7 +64,7 @@ export function requestLog(log: Logger): MiddlewareHandler {
 }
 
 /**
- * Content Security Policy (PRINCIPLES.md 2). `script-src` is never widened.
+ * Content Security Policy (PRINCIPLES.md 2). The page's `script-src` is never widened.
  * No inline-style relaxation is needed: UI libraries set styles through the
  * CSSOM, which the policy does not govern; Base UI's style elements are off
  * (CSPProvider). Trusted Types forbid string-to-HTML and eval sinks, a second
@@ -87,8 +87,52 @@ const contentSecurityPolicy = {
   trustedTypes: ["'none'"],
 };
 
-/** The security headers every response carries, the policy above included. */
+/** The default, including all API, error and renewal responses. */
 export const securityHeaders = secureHeaders({ xFrameOptions: "DENY", contentSecurityPolicy });
+
+/** Match the one no-store worker emitted by Vite. Its own policy allows
+ * compiling the WASM bytes transferred from the page, with no network
+ * access, imported code, nested workers, eval or Trusted Types policies. */
+const PORTRAIT_WORKER = "/assets/portrait-worker.js";
+const workerHeaders = secureHeaders({
+  xFrameOptions: "DENY",
+  contentSecurityPolicy: {
+    ...contentSecurityPolicy,
+    scriptSrc: ["'wasm-unsafe-eval'"],
+    connectSrc: ["'none'"],
+    imgSrc: ["'none'"],
+    styleSrc: ["'none'"],
+    fontSrc: ["'none'"],
+    formAction: ["'none'"],
+  },
+});
+
+export function applicationHeaders(origin: string): MiddlewareHandler {
+  const shellHeaders = secureHeaders({
+    xFrameOptions: "DENY",
+    contentSecurityPolicy: {
+      ...contentSecurityPolicy,
+      workerSrc: [origin + PORTRAIT_WORKER],
+      trustedTypes: ["ephemera-portrait"],
+    },
+  });
+  return async (c, next) => {
+    await next();
+    let apply = securityHeaders;
+    if (c.req.method === "GET" && c.res.status === 200) {
+      const path = c.req.path;
+      const type = c.res.headers.get("Content-Type")?.split(";")[0];
+      if (
+        path === PORTRAIT_WORKER &&
+        (type === "text/javascript" || type === "application/javascript")
+      )
+        apply = workerHeaders;
+      else if (type === "text/html" && path !== "/auth/renewed" && path !== "/auth/renewed.html")
+        apply = shellHeaders;
+    }
+    await apply(c, async () => {});
+  };
+}
 
 const fallback = new Hono()
   .use(noStore)

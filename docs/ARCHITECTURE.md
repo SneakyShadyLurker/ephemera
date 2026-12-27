@@ -76,7 +76,7 @@ Major versions reflect architectural choices; manifests declare ranges,
 | Chat UI | AI Elements, Streamdown, remark-breaks, remark-smartypants, micromark-extension-directive | Scroll management, inert streaming Markdown, line breaks, smart punctuation, highlight/thought directives |
 | Motion | Native CSS, View Transitions, Motion 15 | Panel presence, gestures, and layout transitions |
 | Type and art | Geist, Marcellus, Atkinson Hyperlegible Next, local SVG/WebP | Bundled fonts, icons, and engravings (zero external requests) |
-| Figure | three.js (WebGPU build) | On-demand [3D figure renderer](FIGURE.md); shape, tissue, and hair engines are custom |
+| Figure | three.js (WebGPU build), ONNX Runtime Web | On-demand [3D figure renderer](FIGURE.md) and [local portrait fitting](FIGURE.md#local-portrait-fitting) |
 | Tracked changes | jsdiff (`diff`) 10 | Bounded whitespace-preserving word diffs (`diffWordsWithSpace`) for AI Rework, memoized and cleared with the review |
 | Dates | dayjs (`utc`, `timezone`, `duration`, `relativeTime`) | Date/time macros in `packages/core` using browser timezone and DST |
 | API | Hono 5 (`@hono/bun`), Zod 4 | Validated routes, streaming, typed RPC client, precompressed static SPA |
@@ -151,7 +151,13 @@ without `eval` or `innerHTML`, the web bundle aliases `zod` to
 `zod-jitless.ts`, uses micromark's table-based entity decoder, compiles `cn`
 class-merge tables at build time (shared with Streamdown's `tailwind-merge`),
 and stubs `rehype-harden` in favor of explicit inert and voice rehype plugins.
-Vite emits `.br` and `.gz` sidecars for `.js`, `.css`, and `.svg` assets (and an
+For [portrait scans](FIGURE.md#local-portrait-fitting), the shell can start
+one same-origin module worker with a fixed path and a separate CSP. Only
+that worker may compile WebAssembly. The page fetches the image, runtime
+and models on demand and passes them to the worker. ONNX Runtime Web uses
+one CPU thread with its proxy disabled. The worker has no network access.
+
+Vite emits `.br` and `.gz` sidecars for `.js`, `.css`, `.wasm` and `.svg` assets (and an
 unzipped copy beside the `.gz` of those kept gzipped, `.gnm`),
 served via `serveStatic({ precompressed: true })`, leaving HTML uncompressed
 for per-request `HTMLRewriter` attributes (`data-theme`, `data-palette`,

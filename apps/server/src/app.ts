@@ -9,7 +9,7 @@ import { buildHeader } from "./build.ts";
 import { createAllowlist } from "./comfyui/allowlist.ts";
 import type { WorkflowCatalog } from "./comfyui/workflow.ts";
 import type { AppConfig } from "./config.ts";
-import { noStore, requestLog, securityHeaders } from "./http.ts";
+import { applicationHeaders, noStore, requestLog } from "./http.ts";
 import { createLogger, errorClass } from "./log.ts";
 import { API_PATH, HEALTH_PATH } from "./paths.ts";
 import { createInstanceRegistry, type InstanceRegistry } from "./persistence/index.ts";
@@ -56,7 +56,7 @@ export function createApp(config: AppConfig, deps: AppDeps) {
     });
 
   app.use(noStore);
-  app.use(securityHeaders);
+  app.use(applicationHeaders(config.origin));
   if (config.buildRevision !== undefined) app.use(buildHeader(config.buildRevision));
   app.use(requestLog(log));
   // The container's probe: the proxy key alone, no user, no instance (PRINCIPLES.md 2).

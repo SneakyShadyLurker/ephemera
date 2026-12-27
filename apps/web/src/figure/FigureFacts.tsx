@@ -1,7 +1,7 @@
 import type { FigureFact, FigureSpec } from "@ephemera/core";
 import { cn } from "@/lib/cn";
 import { GROUP_HEADING } from "../sheet/fields.ts";
-import type { FigurePerson } from "./people.ts";
+import type { Sitter } from "./match.ts";
 
 /** What the tape reads on the finished body, in whole centimetres. */
 export interface Girths {
@@ -53,11 +53,11 @@ function Fact({
 
 /** What one person's figure rests on: the card's own words, and what is typical where it is silent. */
 export function FigureFacts({
-  person: { name, spec },
+  person: { name, spec, fit },
   girths,
   heading,
 }: {
-  person: FigurePerson;
+  person: Sitter;
   /** Undefined until the body is built. */
   girths: Girths | undefined;
   /** Whether the person needs naming, beside others. */
@@ -67,14 +67,27 @@ export function FigureFacts({
     <section aria-label={name} className="grid gap-1.5">
       {heading && <h3 className={cn(GROUP_HEADING, "[overflow-wrap:anywhere]")}>{name}</h3>}
       <dl>
-        {spec.facts.map(({ key, value, from }) => (
-          <Fact
-            key={key}
-            label={LABELS[key]}
-            value={value}
-            note={from === "estimate" ? "estimated" : from === "user" ? "edited" : undefined}
-          />
-        ))}
+        {spec.facts.map(({ key, value, from }) => {
+          if (
+            fit &&
+            (key === "face" || (key === "skin" && fit.skin) || (key === "hair" && fit.hair))
+          )
+            return (
+              <Fact
+                key={key}
+                label={LABELS[key]}
+                value={key === "face" ? "Fitted to portrait" : "Colour from portrait"}
+              />
+            );
+          return (
+            <Fact
+              key={key}
+              label={LABELS[key]}
+              value={value}
+              note={from === "estimate" ? "estimated" : from === "user" ? "edited" : undefined}
+            />
+          );
+        })}
         <Fact
           label="Girths"
           value={

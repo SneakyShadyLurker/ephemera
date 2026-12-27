@@ -7,7 +7,7 @@ import { fakeUpstream } from "./fake-upstream.ts";
 import { CLOCK, ownerHeaders, PICK_SEED, postJson, testApp } from "./helpers.ts";
 
 const staticStub: MiddlewareHandler = async (c, next) => {
-  if (c.req.path === "/assets/app.js") {
+  if (c.req.path === "/assets/app.js" || c.req.path === "/assets/portrait-worker.js") {
     return c.body("console.log(1)", 200, { "Content-Type": "text/javascript" });
   }
   if (c.req.path === "/boom") throw new Error("static failure");
@@ -92,6 +92,12 @@ describe("response headers", () => {
       200,
     ],
     ["static file", () => app.request("/assets/app.js", { headers: ownerHeaders() }), 200],
+    ["worker rejection", () => app.request("/assets/portrait-worker.js"), 403],
+    [
+      "unknown worker",
+      () => app.request("/assets/another-worker.js", { headers: ownerHeaders() }),
+      404,
+    ],
     ["unknown API path", () => app.request("/api/nope", { headers: ownerHeaders() }), 404],
     ["unknown page", () => app.request("/nope", { headers: ownerHeaders() }), 404],
     ["wrong method", () => app.request("/api/models", postJson({})), 405],
@@ -142,6 +148,30 @@ describe("response headers", () => {
       await response.body?.cancel();
     },
   );
+
+  it("only lets the application shell start the same-origin portrait worker", async () => {
+    const { app } = testApp({ appShell: async (c) => c.html("<html></html>") });
+    const response = await app.request("/characters/abc/figure", { headers: ownerHeaders() });
+    expect(directives(response)).toEqual({
+      ...EXPECTED_POLICY,
+      "worker-src": "https://ephemera.test/assets/portrait-worker.js",
+      "trusted-types": "ephemera-portrait",
+    });
+  });
+
+  it("only permits WebAssembly on the isolated worker response", async () => {
+    const response = await app.request("/assets/portrait-worker.js", { headers: ownerHeaders() });
+    expect(response.headers.get("Cache-Control")).toBe("no-store, no-transform");
+    expect(directives(response)).toEqual({
+      ...EXPECTED_POLICY,
+      "script-src": "'wasm-unsafe-eval'",
+      "connect-src": "'none'",
+      "img-src": "'none'",
+      "font-src": "'none'",
+      "style-src": "'none'",
+      "form-action": "'none'",
+    });
+  });
 
   it("names no build when the server runs none", async () => {
     const response = await app.request("/api/models", { headers: ownerHeaders() });
@@ -203,7 +233,7 @@ describe("the renewal page", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toContain("text/html");
     expect(response.headers.get("Cache-Control")).toBe("no-store, no-transform");
-    expect(response.headers.get("Content-Security-Policy")).toContain("script-src 'self'");
+    expect(directives(response)).toEqual(EXPECTED_POLICY);
   });
 
   it("is behind the boundary like everything else", async () => {
