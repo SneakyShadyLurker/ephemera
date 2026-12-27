@@ -506,29 +506,62 @@ export function attachedMeshes(
   };
 }
 
+/** Clip only the overlying body, never the attached lining. Interpolate
+ * the projected position before testing the ellipse so a coarse shadow
+ * triangle can contain the entire opening without losing it. */
+export interface SkinOpening {
+  projection: Uniform<THREE.Matrix4>;
+  clothed: Uniform<number>;
+}
+
+export function insideOpening(at: N, templateX: N, opening: SkinOpening): N {
+  const local = varying(opening.projection.mul(vec4(at, 1)).xyz, "vOpening");
+  return local.xz
+    .dot(local.xz)
+    .lessThan(1)
+    .and(local.y.abs().lessThan(1))
+    .and(templateX.abs().lessThan(0.022))
+    .and(opening.clothed.lessThan(0.5));
+}
+
 /** A person's skin in the material `dress` makes for it; shaded as it is drawn where `numbers` is null. */
 export function skinMeshes(
   weave: Weave,
   surface: Surface,
   numbers: N | null,
   dress: (site: Site) => THREE.NodeMaterial,
+  opening?: SkinOpening,
 ): Seen {
   // One node each: a chip may read as few as eight buffers in one pass, and a second node counts twice.
   const place = read(surface.position).element(vertexIndex);
   if (numbers === null) {
-    const material = dress(drawnSite(weave, surface, place));
-    (material as unknown as Record<string, N>).positionNode = place.xyz;
+    const site = drawnSite(weave, surface, place);
+    const material = dress(site);
+    const nodes = material as unknown as Record<string, N>;
+    nodes.positionNode = place.xyz;
+    if (opening) nodes.maskNode = insideOpening(place.xyz, site.rest.x, opening).equal(false);
     const shown = new THREE.Mesh(weave.fine, material);
     shown.receiveShadow = true;
     shown.frustumCulled = false;
     return { shown, counted: [] };
   }
   const { site, context } = countedSite(weave, surface, numbers);
+  const material = countedMaterial(place.xyz, nodeObject(new PrimitiveIndex()).toVar());
+  if (opening) {
+    // This pass supplies fragmentNode directly, bypassing NodeMaterial's
+    // diffuse mask. Discard before writing a triangle ID, stencil or depth.
+    const nodes = material as unknown as Record<string, N>;
+    const number = nodes.fragmentNode!;
+    const tx = varying(read(weave.rest).element(vertexIndex).x, "vOpeningX");
+    const cut = insideOpening(place.xyz, tx, opening);
+    nodes.fragmentNode = Fn(() => {
+      cut.discard();
+      return number;
+    })();
+  }
   return {
     shown: shadingMesh(dress(site), context),
-    counted: [
-      new Counted(weave.fine, countedMaterial(place.xyz, nodeObject(new PrimitiveIndex()).toVar())),
-    ],
+    counted: [new Counted(weave.fine, material)],
   };
 }
 

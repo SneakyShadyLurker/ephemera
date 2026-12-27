@@ -25,6 +25,7 @@ import {
   TAG_TRUNK_LATERAL,
   unskinStandingPoints,
 } from "../sim/dynamic.ts";
+import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import type { SurfaceAnchor } from "./nipples.ts";
 import { type N, tsl } from "./nodes.ts";
 import { retractBareFeet } from "./surface.ts";
@@ -677,6 +678,7 @@ export class GpuDynamics {
 
   private readonly jSpine3: number;
   private readonly jHips: number;
+  readonly pelvicFrame: PelvicFrame | null;
   private readonly capJoints: readonly number[];
   private readonly spine3StandMat: Float32Array;
   private readonly spine3StandInv: Float32Array;
@@ -691,11 +693,12 @@ export class GpuDynamics {
     targetSkin: THREE.StorageBufferAttribute,
     targetStrain: THREE.StorageBufferAttribute,
     targetStrainDir: THREE.StorageBufferAttribute,
+    hasPelvicTissue: boolean,
   ) {
     this.topology = topology;
     this.rig = rig;
     const { model, colored } = topology;
-    const { skinCount, template: T, cage } = model;
+    const { skinCount, cage } = model;
     const { baseNodes, nodeCount, tetCount, tetBatches, nodeColorBatches, fibreBatches, softMap } =
       colored;
 
@@ -824,7 +827,7 @@ export class GpuDynamics {
       slipPack[4 * i] = rig.nodeSlip[i]!;
       slipPack[4 * i + 1] = rig.overhang[i]!;
       slipPack[4 * i + 2] = cage.border[i]!;
-      slipPack[4 * i + 3] = T[3 * cage.nodes[i]!]! >= 0 ? 1 : -1;
+      slipPack[4 * i + 3] = rig.medial[i]!;
     }
 
     const initPos4 = pack3to4(rig.settledCage, nodeCount);
@@ -866,7 +869,28 @@ export class GpuDynamics {
     this.nippleRefAttr = new THREE.StorageBufferAttribute(nippleRefData, 4);
     this.nippleXform = identityNippleXform();
 
+    const anchors = hasPelvicTissue
+      ? new THREE.StorageBufferAttribute(
+          pelvicAnchors(
+            model.template,
+            standBare4,
+            new THREE.Matrix4().fromArray(invertRigidMat4(standEval.boneMatrices, this.jHips)),
+          ),
+          4,
+        )
+      : null;
+    this.pelvicFrame = anchors
+      ? new PelvicFrame(
+          model,
+          standEval,
+          anchors.array as Float32Array,
+          rig.unposedRestSkin,
+          topology.templateNorm.array as Float32Array,
+        )
+      : null;
+    const pelvicLive = this.pelvicFrame ? uniform(this.pelvicFrame.live) : null;
     this.held = [
+      ...(anchors ? [anchors] : []),
       this.frameAttr,
       this.posAttr,
       this.posPrevAttr,
@@ -1632,7 +1656,8 @@ export class GpuDynamics {
         const meta = slipRO.element(i).toVar();
         const slip = meta.x;
         const isOverhang = meta.y.greaterThan(0.5);
-        const sideSign = meta.w;
+        const limit = meta.w;
+        const glute = meta.y.lessThan(0.5).and(limit.notEqual(0));
         If(meta.z.lessThanEqual(0.5), () => {
           const dt = frameRO.element(OFF_TIME).x;
           const wt = mix(wallPrevRO.element(i).xyz, wallTargetRO.element(i).xyz, alphaU).toVar();
@@ -1699,8 +1724,8 @@ export class GpuDynamics {
                 });
               },
             );
-            If(sp.x.mul(sideSign).lessThan(0.002), () => {
-              sp.x.assign(sideSign.mul(0.002));
+            If(sp.x.sub(limit).mul(limit).lessThan(0), () => {
+              sp.x.assign(limit);
               hit.assign(1);
             });
             If(hit.greaterThan(0.5), () => {
@@ -1709,14 +1734,14 @@ export class GpuDynamics {
           });
 
           const tag = contactTagRO.element(i).toVar();
-          If(tag.notEqual(uint(0)), () => {
+          If(tag.notEqual(uint(0)).or(glute).or(isOverhang), () => {
             const isLThigh = tag.bitAnd(uint(TAG_LEFT_THIGH)).notEqual(uint(0));
             const isRThigh = tag.bitAnd(uint(TAG_RIGHT_THIGH)).notEqual(uint(0));
-            If(isLThigh.or(isRThigh), () => {
+            If(isLThigh.or(isRThigh).or(glute), () => {
               const hp = tslMulMat4Point(frameRO, OFF_HIPS_INV, p2).toVar();
-              const tSide = isLThigh.select(float(1), float(-1));
-              If(hp.x.mul(tSide).lessThan(0.0025), () => {
-                hp.x.assign(tSide.mul(0.0025));
+              const bound = glute.select(limit, isLThigh.select(float(0.0025), float(-0.0025)));
+              If(hp.x.sub(bound).mul(bound).lessThan(0), () => {
+                hp.x.assign(bound);
                 p2.assign(tslMulMat4Point(frameRO, OFF_HIPS_LIVE, hp));
               });
             });
@@ -1962,10 +1987,20 @@ export class GpuDynamics {
     const smooth1Pass = makeSmoothPass(dispARO, dispBRW);
     const smooth2Pass = makeSmoothPass(dispBRO, dispARW);
 
-    // 7. Compose live deformed skin directly into `Surface.controls.bare` (3 buffers).
+    // 7. Compose the live skin and anchor the cleft before subdivision.
+    // The finer tissue warp is applied once, after embossing (3-4 buffers).
+    const anchorsRO = anchors ? storage(anchors, "vec4").toReadOnly() : null;
     const composeSkinPass = Fn(() => {
       const v = instanceIndex;
-      targetSkinRW.element(v).assign(vec4(kinSkinRO.element(v).xyz.add(dispARO.element(v).xyz), 0));
+      const skin = kinSkinRO.element(v).xyz.add(dispARO.element(v).xyz).toVar();
+      if (anchorsRO && pelvicLive) {
+        const anchor = anchorsRO.element(v).toVar();
+        If(anchor.w.greaterThan(0), () => {
+          const bed = pelvicLive.mul(vec4(anchor.xyz, 1)).xyz;
+          skin.assign(mix(skin, bed, anchor.w));
+        });
+      }
+      targetSkinRW.element(v).assign(vec4(skin, 0));
       return undefined;
     })().compute(skinCount) as unknown as THREE.ComputeNode;
 
@@ -2117,6 +2152,7 @@ export class GpuDynamics {
 
   /** Uploads per-frame 88-joint dual quaternions, corrective drivers, bone transforms, and capsule endpoints (3.4 KB). */
   private packFrameUniforms(pose: EvaluatedPose, dtFrame: number): void {
+    this.pelvicFrame?.update(pose);
     const arr = this.frameArr;
     arr.set(pose.dualQuats, 0);
     arr.set(pose.drivers, 4 * OFF_DRIVERS);

@@ -789,16 +789,19 @@ export class Poser {
     return result;
   }
 
-  /** Applies bulge-free hybrid 88-joint DQS-LBS (`SKIN_LBS_BLEND`) to `points` (`3 * n` floats). */
+  /** Applies hybrid DQS-LBS. For sparse attachments, points and output
+   * are packed in index-list order while influences use the original IDs. */
   skinPoints(
     points: Float32Array,
     dualQuats: Float32Array,
     out: Float32Array = new Float32Array(points.length),
-    vertexCount = this.model.n,
+    vertices: number | Uint32Array = this.model.n,
   ): Float32Array {
     const { boneIndex, boneWeight } = this.twist;
-    for (let v = 0; v < vertexCount; v++) {
-      const p3 = 3 * v;
+    const count = typeof vertices === "number" ? vertices : vertices.length;
+    for (let i = 0; i < count; i++) {
+      const v = typeof vertices === "number" ? i : vertices[i]!;
+      const p3 = 3 * i;
       const px = points[p3]!;
       const py = points[p3 + 1]!;
       const pz = points[p3 + 2]!;
@@ -874,7 +877,7 @@ export class Poser {
       const dqsX = px + rw * cx + (ry * cz - rz * cy) + tx;
       const dqsY = py + rw * cy + (rz * cx - rx * cz) + ty;
       const dqsZ = pz + rw * cz + (rx * cy - ry * cx) + tz;
-      const beta = v < this.model.skinCount ? skinLbsWeight(this.model.template[p3 + 1]!) : 0;
+      const beta = v < this.model.skinCount ? skinLbsWeight(this.model.template[3 * v + 1]!) : 0;
       out[p3] = dqsX + beta * (lx - dqsX);
       out[p3 + 1] = dqsY + beta * (ly - dqsY);
       out[p3 + 2] = dqsZ + beta * (lz - dqsZ);

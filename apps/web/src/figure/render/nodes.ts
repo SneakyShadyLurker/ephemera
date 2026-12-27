@@ -17,6 +17,7 @@ type Method =
   | "clamp"
   | "compute"
   | "computeKernel"
+  | "discard"
   | "div"
   | "divAssign"
   | "dot"

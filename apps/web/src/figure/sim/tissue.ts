@@ -46,6 +46,8 @@ export class Tissue {
   readonly rest: Float64Array;
   /** Skin nodes that may touch the trunk below them. */
   readonly overhang: Uint8Array;
+  /** Signed sagittal contact limit in metres. Zero leaves the node unconstrained. */
+  readonly medial: Float32Array;
   field: HeightField | null = null;
 
   readonly cells: Uint32Array;
@@ -147,6 +149,7 @@ export class Tissue {
     this.mass = reals(this.n);
     this.area = reals(nodes);
     this.overhang = new Uint8Array(nodes);
+    this.medial = new Float32Array(nodes);
     this.inverse = reals(9 * m);
     this.size = reals(m);
     this.mu = reals(m);
@@ -432,25 +435,34 @@ export class Tissue {
       this.gradient[a + 2]! -= sd * nz;
       const o = 6 * i;
       const K = this.contact;
-      this.touching.push(i);
-      K[o] = stiffness * nx * nx;
-      K[o + 1] = stiffness * nx * ny;
-      K[o + 2] = stiffness * nx * nz;
-      K[o + 3] = stiffness * ny * ny;
-      K[o + 4] = stiffness * ny * nz;
-      K[o + 5] = stiffness * nz * nz;
+      // Medial and chest-wall contacts can be active together. Assemble their sum once.
+      if (K[o] === 0 && K[o + 3] === 0 && K[o + 5] === 0) this.touching.push(i);
+      K[o]! += stiffness * nx * nx;
+      K[o + 1]! += stiffness * nx * ny;
+      K[o + 2]! += stiffness * nx * nz;
+      K[o + 3]! += stiffness * ny * ny;
+      K[o + 4]! += stiffness * ny * nz;
+      K[o + 5]! += stiffness * nz * nz;
     }
     return 0.5 * stiffness * depth * depth;
   }
 
-  /** Energy of the skin nodes pressed into the height field. */
+  /** Unilateral contact at the midline and on the chest wall. */
   private resting(x: Float64Array, full: boolean): number {
     const field = this.field;
-    if (field === null) return 0;
-    const { cell, w, h, z: heights } = field;
-    const invCell = 1 / cell;
+
     const skinNodeBase = LAYERS * this.nodes;
     let energy = 0;
+    for (let i = 0; i < this.nodes; i++) {
+      const limit = this.medial[i]!;
+      if (!limit) continue;
+      const side = Math.sign(limit);
+      const gap = side * (x[3 * (skinNodeBase + i)]! - limit);
+      if (gap < 0) energy += this.touch(i, -gap, side, 0, 0, full);
+    }
+    if (field === null) return energy;
+    const { cell, w, h, z: heights } = field;
+    const invCell = 1 / cell;
     for (let i = 0; i < this.nodes; i++) {
       if (this.overhang[i] === 0) continue;
       const a = 3 * (skinNodeBase + i);

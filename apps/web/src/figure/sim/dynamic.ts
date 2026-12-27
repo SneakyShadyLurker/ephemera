@@ -113,6 +113,8 @@ export interface DynamicRigData {
   readonly nodeSlip: Float32Array<ArrayBuffer>;
   /** Per-base-node breast overhang flag (`baseNodes`, 1 where breast overhang may rest on trunk). */
   readonly overhang: Uint8Array<ArrayBuffer>;
+  /** Signed contact limit in standing chest or hip coordinates. */
+  readonly medial: Float32Array<ArrayBuffer>;
   /** Trunk height field in standing `spine_2` space for breast-to-chest contact (null if flat chest). */
   readonly trunkField: HeightField | null;
   /** Estimated limb capsule radii (metres) for dynamic arm-torso, thigh-thigh, belly-thigh & calf-hamstring contact. */
@@ -669,6 +671,7 @@ export function buildDynamicRigData(params: {
   settledCageX: Float64Array;
   fibreRestOrig: Float64Array;
   overhang: Uint8Array;
+  medial: Float32Array;
   trunkField: HeightField | null;
   fatDepthMm: Float32Array;
   youngOf: (a: number, b: number, c: number) => number;
@@ -1038,6 +1041,7 @@ export function buildDynamicRigData(params: {
     nodeInvMass,
     nodeSlip,
     overhang: Uint8Array.from(overhang),
+    medial: Float32Array.from(params.medial),
     trunkField,
     radii,
     restEdgeLen,
@@ -2356,6 +2360,7 @@ export class DynamicTissueCpu {
           let py = x[s3 + 1]!;
           let pz = x[s3 + 2]!;
 
+          const limit = rig.medial[i]!;
           // 5a. Breast-to-ribcage inframammary contact + medial breast-to-breast cleavage contact.
           if (overhang[i] && trunkField !== null) {
             // Map live point to standing spine_3 space in a single transform (`M_stand * M_live⁻¹`), matching GPU 1:1.
@@ -2406,11 +2411,8 @@ export class DynamicTissueCpu {
               }
             }
             // Medial cleavage plane: prevent left/right breasts from crossing sagittal midline `x = 0`.
-            const tplX = this.model.template[3 * this.model.cage.nodes[i]!]!;
-            const side = tplX >= 0 ? 1 : -1;
-            const clear = 0.002;
-            if (pushedX * side < clear) {
-              pushedX = side * clear;
+            if ((pushedX - limit) * limit < 0) {
+              pushedX = limit;
               hit = true;
             }
             if (hit) {
@@ -2437,11 +2439,12 @@ export class DynamicTissueCpu {
           }
 
           const tag = contactTag[i]!;
-          if (tag === 0) continue;
+          const glute = !overhang[i] && limit !== 0;
+          if (tag === 0 && !glute && !overhang[i]) continue;
 
-          // 5b. Inner thigh-to-thigh medial contact plane in dynamic hips frame.
-          if ((tag & (TAG_LEFT_THIGH | TAG_RIGHT_THIGH)) !== 0) {
-            const side = (tag & TAG_LEFT_THIGH) !== 0 ? 1 : -1;
+          // 5b. Medial contact moves with the hips, even during a turn.
+          if (glute || (tag & (TAG_LEFT_THIGH | TAG_RIGHT_THIGH)) !== 0) {
+            const nhx = glute ? limit : (tag & TAG_LEFT_THIGH) !== 0 ? 0.0025 : -0.0025;
             const hx =
               hipsLiveInv[0]! * px + hipsLiveInv[4]! * py + hipsLiveInv[8]! * pz + hipsLiveInv[12]!;
             const hy =
@@ -2451,8 +2454,7 @@ export class DynamicTissueCpu {
               hipsLiveInv[6]! * py +
               hipsLiveInv[10]! * pz +
               hipsLiveInv[14]!;
-            if (hx * side < 0.0025) {
-              const nhx = side * 0.0025;
+            if ((hx - nhx) * nhx < 0) {
               const ho = 16 * this.jHips;
               const M = pose.boneMatrices;
               px = M[ho]! * nhx + M[ho + 4]! * hy + M[ho + 8]! * hz + M[ho + 12]!;

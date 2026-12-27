@@ -2,6 +2,7 @@ import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
+import { PelvicTissue } from "../sim/pelvic.ts";
 import { computeMeshTangents, limitVertex, type TangentScratch, type Vec } from "./nipples.ts";
 
 /*
@@ -216,6 +217,9 @@ function writeCapRim(
 }
 
 export interface PelvisRig {
+  tissue?: PelvicTissue;
+  /** Standing attachment coordinates to the unit ellipse at the canal entrance. */
+  opening?: THREE.Matrix4;
   shown: THREE.Mesh;
   caster: THREE.Mesh;
   update(state: FigureState): void;
@@ -255,15 +259,20 @@ function measureThighHalf(
   yLow: number,
   zBack: number,
   zFront: number,
+  side?: 1 | -1,
 ): number {
   const { template: T, skinCount } = model;
+  const sign = side ?? 1;
+  const leg =
+    side === undefined ? -1 : model.jointNames.indexOf(side > 0 ? "left_leg" : "right_leg");
   let thighHalf = 0.044;
   for (let v = 0; v < skinCount; v++) {
     const tx = T[3 * v]!;
     const ty = T[3 * v + 1]!;
     const tz = T[3 * v + 2]!;
-    if (tx <= 0.015 || ty < 0.68 || ty > 0.79 || tz < 0.02 || tz > 0.13) continue;
-    const px = skin[4 * v]! - midX;
+    if (sign * tx <= 0.015 || ty < 0.68 || ty > 0.79 || tz < 0.02 || tz > 0.13) continue;
+    if (leg >= 0 && model.boneIndex[4 * v] !== leg) continue;
+    const px = sign * (skin[4 * v]! - midX);
     const py = skin[4 * v + 1]!;
     const pz = skin[4 * v + 2]!;
     if (py < yLow || py > yHigh) continue;
@@ -1141,6 +1150,7 @@ interface FemaleAnchor {
   spineT: readonly Vec[];
   midX: number;
   thighHalf: number;
+  clearance: readonly [number, number];
   bodyScale: number;
   phase: number;
 }
@@ -1226,39 +1236,39 @@ function measureFemalePelvis(model: BodyModel, skin: Float32Array, spec: FigureS
   const topY = spine[0]![1];
   const lowY = Math.min(...spine.map((p) => p[1]));
   const backZ = spine[spine.length - 1]![2];
-  const thighHalf = measureThighHalf(
-    model,
-    skin,
-    midX,
-    topY,
-    lowY - 0.04,
-    backZ,
-    spine[0]![2] + 0.008,
-  );
+  const clearanceAt = (side: 1 | -1) =>
+    measureThighHalf(model, skin, midX, topY, lowY - 0.04, backZ, spine[0]![2] + 0.008, side);
+  const clearance = [clearanceAt(1), clearanceAt(-1)] as const;
   const next = random(spec.seed ^ 0x91e4c2a1);
   return {
     spine,
     spineU,
     spineT,
     midX,
-    thighHalf,
+    thighHalf: Math.min(...clearance),
+    clearance,
     bodyScale: clamp(spec.height / 168, 0.86, 1.16),
     phase: next() * Math.PI * 2,
   };
 }
 
-export const MIN_RINGS = 112;
-export const MIN_SEGS = 64;
+export const MIN_RINGS = 145;
+export const MIN_SEGS = 80;
 export const HOOD_RINGS = 72;
 export const HOOD_SEGS = 48;
 export const CLIT_RINGS = 48;
 export const CLIT_SEGS = 40;
-export const VEST_RINGS = 88;
-export const VEST_SEGS = 64;
+export const VEST_RINGS = 193;
+export const VEST_SEGS = 144;
 const MIN_RING = ringTable(MIN_SEGS);
 const HOOD_RING = ringTable(HOOD_SEGS);
 const CLIT_RING = ringTable(CLIT_SEGS);
+// Concentrate samples on the steep inner and outer walls while preserving
+// exact seam duplication and the cap's circular UV chart.
 const VEST_RING = ringTable(VEST_SEGS);
+const VEST_ANGLES = VEST_RING.phi.map((phi) => phi + 0.3 * Math.sin(2 * phi));
+const VEST_COS = VEST_ANGLES.map(Math.cos);
+const VEST_SIN = VEST_ANGLES.map(Math.sin);
 
 /** Precomputed beta-like envelope peaking at `peak` (in `[0.22, 0.75]`). */
 function makeSkewEnv(peak: number): (s: number) => number {
@@ -1288,6 +1298,7 @@ export function createFemalePelvis(
   material: THREE.Material,
 ): PelvisRig {
   const anchor = measureFemalePelvis(model, skin, spec);
+  const opening = new THREE.Matrix4();
   const vSpec = spec.intimate.vulva;
 
   const minStride = MIN_SEGS + 1;
@@ -1494,7 +1505,7 @@ export function createFemalePelvis(
             endTaper;
         // Anterior bifurcation ridge curving smoothly into the clitoral frenulum & lateral prepuce.
         const antFrenulum = Math.exp(-(((s - 0.14) / 0.085) ** 2)) * 0.14;
-        const profile = Math.max(0.08, env ** 0.78 + antFrenulum) * scallop;
+        const profile = Math.hypot(0.08, env ** 0.78 + antFrenulum) * scallop;
         const hPetal = petalHeight * profile;
         const edgeWave =
           (0.00125 * Math.sin(s * 13 + phase * side) +
@@ -1520,7 +1531,7 @@ export function createFemalePelvis(
           const cp = mCos[k]!;
           const sp = mSin[k]!; // +1 free scalloped margin, -1 embedded base inside cleft
           const tipFactor = smooth(-0.15, 0.95, sp);
-          // Delicate transverse mucosal micro-folds along the outer petal flank (crisp on 112x64 mesh).
+          // Delicate transverse mucosal micro-folds along the outer petal flank.
           const isOuter = smooth(-0.15, 0.65, cp * side);
           const transFold =
             isOuter *
@@ -1534,7 +1545,11 @@ export function createFemalePelvis(
           const thick = thickBase * (0.4 + 0.6 * (1 - tipFactor * (1 - edgeRound)));
           const ox =
             cp * thick + transFold * side + edgeWave * tipFactor + clampedFlare * tipFactor ** 1.3;
-          const oy = sp > 0 ? sp * hPetal : sp * embedScale;
+          // A common tangent at the root, even for long, thin folds. Interpolate
+          // the derivative from the smaller radius to avoid a local reversal.
+          const radius = sp > 0 ? hPetal : embedScale;
+          const rootSlope = Math.min(hPetal, embedScale);
+          const oy = sp * mix(rootSlope, radius, smooth(0, 0.28, Math.abs(sp)));
 
           const px = c[0] + ox * U[0] + oy * V[0];
           const py = c[1] + ox * U[1] + oy * V[1];
@@ -1906,17 +1921,56 @@ export function createFemalePelvis(
     }
     const vestMucosa = 0.88 + 0.12 * arousal;
     const vestOpenBase = 0.36 + 0.35 * arousal + 0.12 * spread01;
-    const { cos: vCos, sin: vSin, uFrac: vUFrac } = VEST_RING;
+    const { uFrac: vUFrac } = VEST_RING;
+    // Invaginate both sheets of the same closed surface. The broader outer
+    // envelope leaves material around the lumen, including at the blind end.
+    // These are scaled model dimensions, not individual measurements.
+    const length = (0.068 + 0.008 * arousal) * bodyScale;
+    const aperture = (isTightSlit ? 0.39 : 0.46) + 0.08 * spread01 + 0.04 * arousal;
+    // Project along the canal axis onto the measured rim, leaving a collar
+    // of vestibular tissue outside the opening to back the body cutout.
+    const slope = 0.26;
+    const center = 0.63;
+    const reach = 0.145;
+    const ringAt = (s: number) => vestCenters[Math.round(s * (VEST_RINGS - 1))]!;
+    const projectedZ = (v: Vec) => v[2] + slope * v[1];
+    const rim = ringAt(center);
+    const z0 = projectedZ(rim);
+    const rz =
+      Math.max(
+        0.001,
+        Math.abs(projectedZ(ringAt(center - reach)) - z0),
+        Math.abs(projectedZ(ringAt(center + reach)) - z0),
+      ) * 1.06;
+    const halfWidth = (env: number) =>
+      (0.001 + ((isTightSlit ? 0.0036 : 0.0052) + 0.003 * spread01 + partBase * 0.55) * env) *
+      bodyScale;
+    const rx = halfWidth(Math.sin(center * Math.PI) ** 1.12) * aperture * 1.12;
+    const guard = 0.03 * bodyScale;
+    opening.set(
+      1 / rx,
+      0,
+      0,
+      -midX / rx,
+      0,
+      1 / guard,
+      0,
+      -rim[1] / guard,
+      0,
+      slope / rz,
+      1 / rz,
+      -z0 / rz,
+      0,
+      0,
+      0,
+      1,
+    );
     for (let r = 0; r < VEST_RINGS; r++) {
       const s = r / (VEST_RINGS - 1);
       const env = Math.sin(s * Math.PI) ** 1.12;
       const c = vestCenters[r]!;
       const { U, V } = vestFrames[r]!;
-      const halfW =
-        (0.001 +
-          ((isTightSlit ? 0.0036 : 0.0052) + 0.003 * spread01) * env +
-          partBase * 0.55 * env) *
-        bodyScale;
+      const halfW = halfWidth(env);
       const depth = (0.0012 + 0.0029 * env) * bodyScale;
       const introitus = Math.exp(-(((s - 0.63) / 0.17) ** 2));
       const introitusRim =
@@ -1929,12 +1983,12 @@ export function createFemalePelvis(
       const hollowAmp =
         (0.0014 + 0.0028 * introitus + 0.00068 * urethral + 0.00075 * fossaNav) * env * bodyScale;
       const shadeAmp = 0.42 + 0.62 * introitus + 0.22 * urethral + 0.24 * fossaNav;
-      const vCoord = s * 1.6;
       const rowBase = offVest + r * vestStride;
+      const chart = smooth(0.29, 0.225, Math.abs(s - 0.63));
 
       for (let k = 0; k <= VEST_SEGS; k++) {
-        const cp = vCos[k]!;
-        const sp = vSin[k]!;
+        const cp = VEST_COS[k]!;
+        const sp = VEST_SIN[k]!;
         // Scale hollows & caruncles with `env` so end rings remain strictly convex around the end caps.
         let centerHollow = 0;
         let rimCaruncle = 0;
@@ -1955,22 +2009,41 @@ export function createFemalePelvis(
             env *
             bodyScale;
         }
-        const ox = cp * halfW;
-        const oy = sp * depth - centerHollow + rimCaruncle;
-        const px = c[0] + ox * U[0] + oy * V[0];
-        const py = c[1] + ox * U[1] + oy * V[1];
-        const pz = c[2] + ox * U[2] + oy * V[2];
+        // Use the same vertical chart on both sides of the entrance. Offsetting
+        // each ring along its changing normal would make the deep walls cross.
+        const inside = sp > 0;
+        const radial = Math.hypot(
+          cp / (inside ? aperture : 0.87),
+          (s - center) / (inside ? reach : 0.22),
+        );
+        const axial = smooth(1, 0, radial);
+        const recess = axial * (length + (inside ? 0 : 0.003 * bodyScale));
+        // Modulate radius, not axial sampling. Taper relief at both ends
+        // and keep it well inside the thicker enclosing sheet.
+        const folds = inside
+          ? 0.065 * Math.sin(12 * Math.PI * axial + phase) * Math.sin(Math.PI * axial) ** 2
+          : 0;
+        const ox = cp * halfW * (1 + folds);
+        const oy = sp * depth + (rimCaruncle - centerHollow) * smooth(0, 0.48, sp);
+        const px = c[0] + ox * U[0];
+        const py = c[1] + oy * mix(V[1], -1, chart) + recess;
+        const pz =
+          c[2] +
+          oy * V[2] * (1 - chart) -
+          slope * (py - c[1]) * chart +
+          folds * (projectedZ(c) - z0);
 
         const cs = cp / 0.46;
         const centerShade = Math.exp(-(cs * cs)) * shadeAmp;
-        const openness = clamp((1 - 0.76 * centerShade) * vestOpenBase, 0.05, 0.78);
+        const openness =
+          clamp((1 - 0.76 * centerShade) * vestOpenBase, 0.05, 0.78) * Math.exp(-4 * axial);
         writeVert(
           rowBase + k,
           px,
           py,
           pz,
           vUFrac[k]!,
-          vCoord,
+          0, // V is shared by the row below.
           0.95,
           0.12,
           0.05,
@@ -1980,6 +2053,20 @@ export function createFemalePelvis(
           clitArousal,
           0,
         );
+      }
+      // Accumulate centreline arc length once per row. Integrating each
+      // column separately leaves a permanent shear after the recess.
+      if (r > 0) {
+        const mid = rowBase + VEST_SEGS / 4;
+        const here = 3 * mid;
+        const prev = here - 3 * vestStride;
+        const step = long(
+          pos[here]! - pos[prev]!,
+          pos[here + 1]! - pos[prev + 1]!,
+          pos[here + 2]! - pos[prev + 2]!,
+        );
+        const v = uv[2 * (mid - vestStride) + 1]! + step / (0.034 * bodyScale);
+        for (let k = 0; k <= VEST_SEGS; k++) uv[2 * (rowBase + k) + 1] = v;
       }
     }
     writeCapRim(pos, rest, uv, anat, anat2, offVest, vestTube.backRim, VEST_SEGS, VEST_RING, -1);
@@ -2055,5 +2142,14 @@ export function createFemalePelvis(
   const caster = new THREE.Mesh(casterGeo, dark);
   caster.castShadow = true;
   caster.frustumCulled = false;
-  return { shown, caster, update };
+  const { spine, spineU, spineT, clearance, bodyScale } = anchor;
+  const { p } = evalSpine(spine, spineU, spineT, 0.6);
+  const tissue = new PelvicTissue(
+    new THREE.Vector3(...p),
+    clearance,
+    bodyScale,
+    vSpec.majoraFullness,
+    vSpec.minoraThickness,
+  );
+  return { shown, caster, update, tissue, opening };
 }
