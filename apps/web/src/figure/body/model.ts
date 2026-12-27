@@ -33,6 +33,8 @@ export interface Directions {
  * as signed bytes in metres at the scale chosen by scripts/figure/facial.py. */
 export const EXTRA_FACE_MODES = 52;
 export const EXTRA_FACE_STEP = 4e-6;
+/** Where along the direction to closed eyes a relaxed look rests. */
+export const LIDS = 0.13;
 
 /** Face channels aligned to the original GNM Body skin and eye indices. */
 export interface FacialData {

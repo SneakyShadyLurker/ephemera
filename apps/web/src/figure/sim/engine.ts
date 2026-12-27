@@ -2,7 +2,7 @@ import { DEFAULT_BUTT } from "@ephemera/core";
 import { Anatomy, breasts, type Mound, sculptButtocks } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
 import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
-import { type BodyModel, clamp, edgesOf, long, mix, smooth } from "../body/model.ts";
+import { type BodyModel, clamp, edgesOf, LIDS, long, mix, smooth } from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
 import {
   fitPortrait,
@@ -15,8 +15,6 @@ import type { Work } from "../body/work.ts";
 import { buildDynamicRigData, type DynamicRigData } from "./dynamic.ts";
 import { type HeightField, LAYERS, Tissue } from "./tissue.ts";
 
-/** Where along the direction to closed eyes a relaxed look rests. */
-const LIDS = 0.13;
 /** How often cloth is pulled straight, each time as far as its neighbours reach. */
 const PULLS = 36;
 

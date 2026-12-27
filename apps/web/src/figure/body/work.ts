@@ -1,7 +1,6 @@
 /*
- * Long calculations on the page's own thread: the policy allows no workers
- * (PRINCIPLES.md 2), so they are written as generators that yield often, and
- * the page gets its turn in between.
+ * The body model and renderer share the page's thread. Their long calculations
+ * yield often. Only image prediction runs in the isolated portrait worker.
  */
 
 export type Work<T> = Generator<void, T>;

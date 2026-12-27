@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { decode, encode } from "fast-png";
 import sharp from "sharp";
@@ -17,6 +18,23 @@ export const displayP3Png = () =>
     .toBuffer();
 export const tiff = () => create(4, 4).tiff().toBuffer();
 export const gif = () => create(4, 4).gif().toBuffer();
+
+/** Invented adult characters at standing-portrait scale, away from centre.
+ * The right-hand head is smaller, and lower. See fixtures/portraits/NOTICE. */
+export async function portraitPair() {
+  const head = (name: string, width: number) =>
+    sharp(fileURLToPath(new URL(`./fixtures/portraits/${name}.jpg`, import.meta.url)))
+      .resize(width)
+      .png()
+      .toBuffer();
+  return create(1024, 1536)
+    .composite([
+      { input: await head("ingrid", 237), left: 108, top: 118 },
+      { input: await head("samuel", 197), left: 724, top: 329 },
+    ])
+    .png()
+    .toBuffer();
+}
 
 /** A PNG carrying `tEXt` chunks, as card PNGs do. */
 export function pngWithText(text: Record<string, string>, width = 12, height = 18): Uint8Array {

@@ -269,10 +269,17 @@ requests. Fonts, icons, and illustrations are bundled locally.
 
 In production, Content Security Policy permits only same-origin scripts,
 styles, fonts, images, and connections. Inline scripts, inline styles,
-workers, frames, objects, custom base URLs, and framing are blocked, and
-`form-action` is restricted to `'self'`. `script-src` is never widened.
-Dynamic style properties are set through the CSSOM. Trusted Types guard script
-sinks, and the page cannot create custom policies.
+frames, objects, custom base URLs, and framing are blocked. `form-action` is
+restricted to `'self'`. Dynamic style properties are set through the CSSOM.
+The page's `script-src` remains `'self'` and blocks WebAssembly.
+
+The app shell may start one dedicated worker at the configured origin's
+`/assets/portrait-worker.js`. Trusted Types guard script sinks. The only
+permitted policy, `ephemera-portrait`, returns the fixed worker URL. Only
+the worker response permits WebAssembly compilation. Its policy blocks
+network requests, imported scripts and child workers. [Portrait matching](FIGURE.md#local-portrait-fitting)
+runs on request in tab memory. Crops, landmarks and colours never leave
+the device or enter the library.
 
 In single-user local mode, the loopback gateway assigns the configured
 username to every local request, so every account and program on that machine

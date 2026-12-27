@@ -1,3 +1,4 @@
+import { type DensePortrait, prepareDense, registerHead } from "./dense.ts";
 import { solve } from "./fit.ts";
 import { type BodyModel, clamp, EXTRA_FACE_MODES, EXTRA_FACE_STEP, smooth } from "./model.ts";
 import type { Work } from "./work.ts";
@@ -41,7 +42,8 @@ type Named = Readonly<Partial<Record<PortraitPoint, Mark>> & { leftEye: Mark; ri
 
 /** Frontal image coordinates in common units, x right and y down.
  * Use named points or the 68-point GNM Shape order with null for missing marks. */
-export type PortraitLandmarks = Named | readonly (Mark | null)[];
+type SparsePortrait = Named | readonly (Mark | null)[];
+export type PortraitLandmarks = SparsePortrait | DensePortrait;
 const names = Object.keys(locations) as PortraitPoint[];
 
 function sample(
@@ -91,7 +93,7 @@ interface Observation {
   point: Mark;
 }
 
-function observations(points: PortraitLandmarks) {
+function observations(points: SparsePortrait) {
   if (!points || typeof points !== "object") throw new RangeError("Expected portrait landmarks");
   const active: Observation[] = [];
   const add = (group: Group, point: Mark) => {
@@ -131,9 +133,14 @@ function observations(points: PortraitLandmarks) {
   return { active, left: eye(locations.leftEye), right: eye(locations.rightEye) };
 }
 
+export function isDensePortrait(points: PortraitLandmarks | undefined): points is DensePortrait {
+  return !!points && typeof points === "object" && "kind" in points && points.kind === "gnm";
+}
+
 /** Check and snapshot the image coordinates before scheduling either the
- * body solve or any GPU work. Only eye-relative coordinates survive. */
+ * body solve or any GPU work. Sparse inputs are made eye-relative. */
 export function preparePortrait(model: BodyModel, points: PortraitLandmarks) {
+  if (isDensePortrait(points)) return prepareDense(model, points);
   const { active, left, right } = observations(points);
   const centre = (marks: Observation[]) => {
     const total = marks.reduce((s, m) => s + (m.point[2] ?? 1), 0);
@@ -164,7 +171,7 @@ export function preparePortrait(model: BodyModel, points: PortraitLandmarks) {
   const eyeY = a.weights.reduce((s, m) => s + m.weight * height(m.group), 0);
   if (!aligned.some(({ group, v }) => v < -0.15 && height(group) < eyeY - 0.02))
     throw new RangeError("Expected an unmirrored face with a landmark below the eyes");
-  return { aligned, right: a.weights, left: b.weights };
+  return { kind: "sparse" as const, aligned, right: a.weights, left: b.weights };
 }
 export type PreparedPortrait = ReturnType<typeof preparePortrait>;
 
@@ -201,10 +208,10 @@ function* estimate(rows: number[][], target: number[], confidence: number[]): Wo
  * The only inputs from the portrait are coordinates. Discard the fitted
  * camera and expression so a tilted head or a smile does not become anatomy.
  */
-export function* fitPortrait(
+function* fitSparse(
   model: BodyModel,
   skin: Float32Array,
-  portrait: PreparedPortrait,
+  portrait: Exclude<PreparedPortrait, DensePortrait>,
   lids: number,
 ): Work<Float32Array> {
   const { aligned, left, right } = portrait;
@@ -279,6 +286,20 @@ export function* fitPortrait(
     }
     if (k % 8 === 7) yield;
   }
+  return delta;
+}
+
+export function* fitPortrait(
+  model: BodyModel,
+  skin: Float32Array,
+  portrait: PreparedPortrait,
+  lids: number,
+): Work<Float32Array> {
+  const { vertices } = model.facial;
+  const delta =
+    portrait.kind === "gnm"
+      ? registerHead(model, skin, portrait)
+      : yield* fitSparse(model, skin, portrait, lids);
   // Fade into the neck and scalp, then bound the whole deformation with a
   // single scale so the fitted surface cannot kink around a clipped vertex.
   let peak = 0;
@@ -293,6 +314,7 @@ export function* fitPortrait(
     peak = Math.max(peak, Math.hypot(delta[3 * i]!, delta[3 * i + 1]!, delta[3 * i + 2]!));
   }
   if (!Number.isFinite(peak)) throw new RangeError("Unstable portrait fit");
-  if (peak > 0.005) for (let i = 0; i < delta.length; i++) delta[i]! *= 0.005 / peak;
+  const limit = portrait.kind === "gnm" ? 0.008 : 0.005;
+  if (peak > limit) for (let i = 0; i < delta.length; i++) delta[i]! *= limit / peak;
   return delta;
 }

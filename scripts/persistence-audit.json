@@ -157,6 +157,10 @@
       "persistsByDefault": false,
       "note": "Gestures and springs through the CSSOM and WAAPI; no storage, cookies, eval or HTML sinks (15.0.1 inspected). Its only <style> elements come from AnimatePresence mode=\"popLayout\", AnimateView and motion-dom's view helpers, which Ephemera does not use; the e2e policy watcher covers the swipe paths."
     },
+    "onnxruntime-web": {
+      "persistsByDefault": false,
+      "note": "Pinned 1.31.1 WASM-only entry inside the single-use portrait worker. CPU inference from transferred buffers, one thread, no proxy, URL loads or storage. The worker cannot make network requests and terminates on completion, failure or cancellation."
+    },
     "oxc-transform-react": {
       "persistsByDefault": false,
       "note": "Build-time React Compiler; never shipped."

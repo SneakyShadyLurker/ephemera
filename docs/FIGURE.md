@@ -11,7 +11,7 @@ Paths below are relative to `apps/web/src/figure/` unless noted.
   <img src="images/figure.png" alt="Two characters from one card standing side by side at their true relative heights, with their card traits listed beside them">
 </p>
 
-- [Who has one](#who-has-one) · [From words to numbers](#from-words-to-numbers) · [The body](#the-body) · [Hair](#hair) · [The picture](#the-picture)
+- [Who has one](#who-has-one) · [From words to numbers](#from-words-to-numbers) · [The body](#the-body) · [Portrait fitting](#local-portrait-fitting) · [Hair](#hair) · [The picture](#the-picture)
 - [Where it runs](#where-it-runs) · [Limits](#limits) · [Rebuilding the data](#rebuilding-the-data)
 
 ## Who has one
@@ -24,8 +24,10 @@ sheet, no chat menu entry, and a notice if you open their figure URL directly.
 If the card changed since its cast sheet was last read, the page prompts you
 to reread the card first so the figure matches the current text.
 
-Figures stand bare by default with sculpted chest, nipple, pelvic, gluteal,
-and five-toe foot anatomy plus strand-based pubic hair. In bare mode, the
+Cards with a portrait open clothed. A group stays clothed while anyone in
+view has a portrait match. Figures on cards without a portrait start bare
+with sculpted chest, nipple, pelvic, gluteal, and five-toe foot anatomy
+plus strand-based pubic hair. In bare mode, the
 studio bar's **State** switch (**Relaxed / Cold / Semi / Aroused**) morphs
 physiological state live across nipples, areolae, and pelvic anatomy,
 and the **Motion** switch (**Still / Idle / Turn / Walk / Bend**) drives
@@ -157,12 +159,54 @@ and walk-cycle soft-tissue momentum.
 
 ### Local portrait fitting
 
+**Reconstruct face** in Figure reads the current full-size card PNG and
+downloads about 18 MB of models and runtime from Ephemera. Only a usable
+face triggers the 15 MB colour model. No scan runs on opening the viewer.
+Check the crop, choose a person in a group, then use **Apply face**. A crop
+can belong to one person at a time. **Remove match** restores the card's
+figure. **Discard crops** clears the scan once all matches are removed.
+Leaving Figure, changing the portrait or rereading the cast clears the
+matches. They never enter a profile, export, image prompt or the tab's
+build cache. This feature makes no portrait uploads or model service calls.
+
+1. [BlazeFace](../apps/web/src/figure/body/prediction/detect.ts) searches the whole picture and overlapping
+   windows for small, off-centre heads. It ranks up to eight distinct
+   candidates and falls back to the full frame if it finds none.
+2. The small v4 [GNM Head Prediction](https://github.com/google/GNM/tree/main/gnm/prediction)
+   landmark regressor (GLR) predicts 729 positions and their uncertainty
+   on a 448 × 448 crop. Following [PhotoHuman](https://github.com/super3/photohuman/blob/fdcc34f76512f52f04f68a2f833ccf0905864f4a/docs/PHOTO.md),
+   the worker refines the crop and checks mirrored and wider views. Disagreement
+   reduces a point's weight. The fit uses 383 facial surface points that
+   correspond to vertices on the shipped head. Faces below roughly 80 pixels
+   across, strong profiles and unreliable detections are rejected.
+3. [The worker](../apps/web/src/figure/body/prediction/solve.ts) solves for
+   perspective, position, orientation and expression alongside the first 100
+   identity directions of GNM Head v4 using robust weighted least squares.
+   The [studio](../apps/web/src/figure/body/dense.ts) aligns the neutral result
+   to the standing body with one scale and translation. It moves the eyes
+   with their pivots, blends into the scalp and neck and caps displacement
+   at 8 mm. The camera, expression and raw observations stay in the worker.
+   This uses the GLR with a local mesh fitter. It does not ship the separate
+   GNM mesh regressor (GMR) or copy a photo onto the skin.
+4. [Colour sampling](../apps/web/src/figure/body/prediction/colour.ts) uses
+   Google's six-class Selfie Multiclass segmenter on a larger crop. Confident
+   cheek and forehead pixels inform the whole body's tone and undertone.
+   Hair samples drive root and tip colours. The cut, facial hair style and
+   body shape still come from the card. Existing skin edits, fantasy tints
+   and baldness take priority. Missing samples keep the corresponding card
+   values. Both colour choices are optional.
+
+A single view cannot reveal hidden depth, separate all lighting from pigment
+or guarantee an exact likeness. Clear, evenly lit faces with both eyes visible
+work best. A close crop can improve framing but cannot restore lost detail.
+
+#### Supplying landmarks directly
+
 The optional fourth argument to `Studio.invite(id, spec, signal, landmarks)`
 accepts supplied `PortraitLandmarks`. Offline callers can pass the same
 argument to `Engine.build(spec, landmarks)`. Omit it for the ordinary seeded
-character. The fitter uses coordinates and GNM Shape data only. It has no
-photo reader, Head Prediction dependency or UI. The fit bypasses the tab's
-build cache. Neither the points nor the fit go to a card, profile or server.
+character. The sparse coordinate interface below remains available alongside
+the dense `kind: "gnm"` surface produced by the worker.
 
 Use an upright, unmirrored, near-frontal view. Coordinates are in any common
 unit, with x increasing rightward and y downward. Left and right refer to the
@@ -176,7 +220,7 @@ a point below them. The two accepted forms are
 - An array in [GNM Shape's 68-point order](https://github.com/google/GNM/blob/69a73d4e70c0daacdb2af9e71cc8e52260868781/gnm/shape/data/landmarks/head_sparse_68.txt)
   with `null` for missing points. Keep at least two points on each eye contour.
 
-The fitter aligns the eyes and robustly estimates changes to all 100 face
+The sparse fitter aligns the eyes and robustly estimates changes to all 100 face
 directions around the person's existing head. Camera and expression terms
 absorb scale, roll, small off-axis rotations, lid closure and expression.
 Only identity changes reach the head and eye pivots. A single scale limits
@@ -360,8 +404,11 @@ left to the frames, for shadows and for combing long hair. A new material
 belongs among the stand-ins; `e2e/figure-studio.spec.ts` fails if a frame has to
 compile a large shader itself.
 
-Because the [CSP](PRINCIPLES.md#2-private-per-user) disallows workers and
-WebAssembly, long calculations run as generators (`Work`) scheduled by `paced`
+Only the on-demand portrait worker runs WebAssembly. The page passes it
+the image and model bytes and terminates it on completion, cancellation or
+timeout. The [production policy](PRINCIPLES.md#2-private-per-user) blocks
+network requests from the worker. The main thread runs long calculations,
+including the body simulation, as generators (`Work`) scheduled by `paced`
 (`body/work.ts`) in 9 ms slices that let every waiting task go first, so the UI
 stays responsive and downloads are heard of in between. The soft-tissue
 cage (which needs mesh simplification) is precomputed while packing the data.
@@ -371,6 +418,8 @@ what is missing, and loads neither model nor textures. If the browser reclaims
 the GPU device, Try again opens a new one. `e2e/figure-studio.spec.ts` draws a
 group in full Chromium under the production CSP and needs a machine whose GPU
 offers `primitive-index`.
+`e2e/figure-portrait.spec.ts` runs the real inference and renderer on a
+pair of synthetic characters in Chromium.
 
 ## Limits
 
@@ -387,6 +436,16 @@ offers `primitive-index`.
   measurements and fall back to estimates for descriptive words.
 
 ## Rebuilding the data
+
+To rebuild `prediction.gnm` and `parts.gnm` from the repository root, run
+`bun scripts/figure/prediction.ts` after building or checking out `body.gnm`.
+The script checks SHA-256 digests of the pinned ONNX models, weights, point
+data and licence files. It checks every selected landmark against the body
+mesh within 10 micrometres and maps 10,891 shared vertices of the quantised
+Head template within 14 micrometres. It stores identity displacements in
+2 micrometre steps and tapers their influence over 22 mm at the boundary
+of the shared surface. Normal builds use the
+checked-in files and need no model downloads.
 
 `apps/web/src/figure/assets/body.gnm` is derived from GNM Body and GNM Head
 (Apache-2.0; see `apps/web/src/figure/assets/NOTICE`). Rebuilding requires a
