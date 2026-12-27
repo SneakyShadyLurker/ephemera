@@ -113,7 +113,8 @@ Image render the four portraits one at a time.
 
 The workflow picker lists your imported workflows first under Yours, then all
 server workflows (bundled plus any in `EPHEMERA_WORKFLOWS_DIR`), and remembers
-your choice for future cards. On the result screen, New art folds Workflow,
+your choice for future cards. The kept portrait remembers the workflow that
+painted it, so [chat pictures](PRODUCT.md#chat-pictures) match it. On the result screen, New art folds Workflow,
 Prompt model, and Reasoning into Options (showing all three in the collapsed
 summary) so you can change art settings without rewriting the card.
 

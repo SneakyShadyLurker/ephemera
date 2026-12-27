@@ -3,6 +3,7 @@ import type {
   CreatorArtStatus,
   CreatorCardEvent,
   CreatorCardRequest,
+  PortraitOrigin,
 } from "@ephemera/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SignedOut } from "../signin/signin.ts";
@@ -35,6 +36,7 @@ const ANSWER = [
 ].join("\n");
 
 const VALID: CreatorCardEvent = { type: "result", validation: { ok: true }, tokens: [] };
+const ORIGIN: PortraitOrigin = { workflow: "moss-second", family: "moss", models: ["m"] };
 const PNG = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
 /** Another batch's bytes, told apart from the first by their length. */
 const OTHER_PNG = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
@@ -46,20 +48,23 @@ const PORTRAIT = (index: number) =>
 function saves() {
   const cards: { id: string; name: string; tags: string[] }[] = [];
   const portraits: { id: string; bytes: number }[] = [];
+  /** What each upload said painted it. */
+  const painted: (PortraitOrigin | null)[] = [];
   const answers = { card: [] as boolean[], portrait: [] as boolean[] };
   const deps: Pick<CreatorDeps, "saveCard" | "savePortrait"> = {
     saveCard: async (id, fields) => {
       cards.push({ id, name: fields.name, tags: fields.tags });
       return answers.card.shift() === false ? { ok: false, reason: "unreachable" } : { ok: true };
     },
-    savePortrait: async (id, png) => {
+    savePortrait: async (id, png, origin) => {
+      painted.push(origin);
       portraits.push({ id, bytes: png.length });
       return answers.portrait.shift() === false
         ? { ok: false, reason: "That image could not be read." }
         : { ok: true, version: 1 };
     },
   };
-  return { cards, portraits, answers, deps };
+  return { cards, portraits, painted, answers, deps };
 }
 
 function setup(
@@ -100,6 +105,7 @@ async function complete(context: ReturnType<typeof setup>) {
   context.card.push(VALID);
   context.card.finish();
   await waitFor(() => expect(context.art.calls).toHaveLength(1));
+  context.art.push({ type: "origin", origin: ORIGIN });
   for (let index = 0; index < 4; index++)
     context.art.push({ type: "image", index, png: PORTRAIT(index) });
   context.art.push({ type: "done" });
@@ -749,6 +755,7 @@ describe("creator store", () => {
     expect(second?.id).toBe(first?.id);
     expect(context.saved.cards).toHaveLength(2);
     expect(context.saved.portraits).toEqual([{ id: first?.id, bytes: 11 }]);
+    expect(context.saved.painted).toEqual([ORIGIN]);
     expect(context.store.getState().keepRun).toMatchObject({ status: "kept", portrait: 1 });
   });
 
@@ -778,7 +785,7 @@ describe("creator store", () => {
     const context = setup({ state: "ready" }, () => true, {
       portraitTimeoutMs: 20,
       // The first upload ignores its signal and never answers; the second is saved.
-      savePortrait: (id, png, signal) => {
+      savePortrait: (id, png, _origin, signal) => {
         uploads.push({ id, bytes: png.length, signal });
         return uploads.length === 1
           ? new Promise<never>(() => {})

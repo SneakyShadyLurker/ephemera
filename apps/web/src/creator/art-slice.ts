@@ -11,6 +11,7 @@ import {
   effortFor,
   imagePromptModelOf,
   type ModelInfo,
+  type PortraitOrigin,
   type ReasoningEffort,
 } from "@ephemera/core";
 import type { StoreApi } from "zustand/vanilla";
@@ -122,6 +123,8 @@ export interface ArtSliceState {
   images: readonly (ArtImage | null)[];
   /** Counts the batches shown in this tab, so one keeps its identity as its images arrive. */
   batch: number;
+  /** What the batch on show was painted with, as the server said; null while there is none. */
+  painted: PortraitOrigin | null;
   /** The chosen portrait's place in the batch. */
   selected: number;
   /** A run the sign-in refused before it answered; one renewal resends it. */
@@ -176,6 +179,7 @@ export const ART_EMPTY: Pick<
   | "art"
   | "images"
   | "batch"
+  | "painted"
   | "selected"
   | "artPending"
 > = {
@@ -187,6 +191,7 @@ export const ART_EMPTY: Pick<
   art: null,
   images: [],
   batch: 0,
+  painted: null,
   selected: 0,
   artPending: false,
 };
@@ -200,6 +205,7 @@ export const ART_DROPPED: Pick<
   | "artLook"
   | "images"
   | "batch"
+  | "painted"
   | "selected"
   | "artPending"
 > = {
@@ -209,6 +215,7 @@ export const ART_DROPPED: Pick<
   artLook: "auto",
   images: [],
   batch: 0,
+  painted: null,
   selected: 0,
   artPending: false,
 };
@@ -275,6 +282,7 @@ export function createArtSlice(
     const started = performance.now();
     const first = get().images.length === 0 ? ({ first: true } as const) : {};
     const indices = new Set<number>();
+    let origin: PortraitOrigin | null = null;
     const arrived = () => (indices.size === 0 ? {} : { arrived: indices.size });
     const running = (
       phase: ArtPhase,
@@ -309,7 +317,7 @@ export function createArtSlice(
       set({
         art: running("receiving", indices.size, CREATOR_ART.count),
         images,
-        ...(opens ? { batch: ++batches, selected: index } : {}),
+        ...(opens ? { batch: ++batches, painted: origin, selected: index } : {}),
       });
     };
     progress("status", 0, 1);
@@ -355,6 +363,8 @@ export function createArtSlice(
         if (!current()) return;
         if (event.type === "progress") {
           progress(event.phase, event.value, event.max, event);
+        } else if (event.type === "origin") {
+          origin = event.origin;
         } else if (event.type === "image") {
           // A place painted twice breaks the stream's format.
           if (indices.has(event.index)) {

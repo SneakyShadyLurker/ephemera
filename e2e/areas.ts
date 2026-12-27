@@ -124,6 +124,7 @@ export const SOURCE_AREAS: readonly (readonly [prefix: string, areas: readonly A
     // Picture this scene: the chat's side of the creator's art, its stream, its plate and its button.
     ["apps/web/src/chat/scene-slice.ts", ["chat", "creator"]],
     ["apps/web/src/chat/scene-stream.ts", ["chat", "creator"]],
+    ["apps/web/src/chat/picture-workflow.ts", ["chat", "creator"]],
     ["apps/web/src/chat/Scene.tsx", ["chat", "creator"]],
     ["apps/web/src/chat/photo-offer.ts", ["chat", "creator"]],
     ["apps/web/src/chat/PhotoOffer.tsx", ["chat", "creator"]],

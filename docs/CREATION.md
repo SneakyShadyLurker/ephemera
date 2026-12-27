@@ -118,6 +118,20 @@ people; when no card subject appears in the photo, the writer emits
 falls back once to the current POV scene via `CURRENT_MOMENT` only if the
 excerpt describes no actual photo to depict).
 
+Right before each scene, the tab asks `GET /api/scene/workflow/:characterId`
+(`fallback`: its Settings workflow; `chosen`: a workflow picked in Session beside
+portrait version `portrait`, tab memory in `chat/picture-workflow.ts`) and sends the answer as
+`workflow`. The art stream names what paints a cover batch in one `origin` event
+before its first image: the admitted workflow's ID, family, and the image model
+files (`unet_name`, `ckpt_name`, or a `DiffusersLoader`'s `model_path`) upstream
+of its save node. The tab returns that `origin` in the portrait form, so
+replacing or deleting the workflow before Keep changes nothing. `workflowLike`
+(`comfyui/origin.ts`) reads the catalog after one `/object_info` read and
+answers with `chosen` if it still exists and the portrait is the same, else the first ready match in the
+order of core's `closestWorkflows` (same workflow, same image model files, same
+family except General; classes the allowlist refuses are skipped), else
+`fallback`. A replaced graph ranks by what it loads now.
+
 If the character's album is enabled when the image frame is sent, `pictureDue`
 (`album.ts`) encodes full and preview WebPs and saves under the request's
 `picture` ID (and optional `memoryId`), finishing even if the tab disconnects

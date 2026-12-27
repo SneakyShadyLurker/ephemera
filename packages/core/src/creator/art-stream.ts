@@ -7,7 +7,7 @@ const ART_FRAME_HEADER_BYTES = 5;
 export const ART_CONTROL_BYTES = 64 * 1024;
 export const ART_KEEPALIVE = new Uint8Array(ART_FRAME_HEADER_BYTES);
 
-/** One event of the art stream: progress, the four images, then done; or an error. */
+/** One event of the art stream: progress, a cover batch's origin, the images, then done; or an error. */
 export type ArtStreamEvent =
   | z.infer<typeof artControlEventSchema>
   | {

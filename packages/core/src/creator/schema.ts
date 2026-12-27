@@ -5,6 +5,7 @@ import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { comfyuiWorkflowIdSchema, comfyuiWorkflowOptionSchema } from "../settings.ts";
 import { callAccountingSchema } from "../usage.ts";
 import { WORKFLOW_LIMITS as W } from "../workflow/graph.ts";
+import { portraitOriginSchema } from "../workflow/origin.ts";
 import { CREATOR_LIMITS as C, CREATOR_ART } from "./limits.ts";
 import { ART_LOOK_IDS } from "./looks.ts";
 
@@ -407,5 +408,7 @@ export const artControlEventSchema = z.discriminatedUnion("type", [
     code: creatorErrorCodeSchema,
     retryAfterS: retryAfterSchema.exactOptional(),
   }),
+  /** What paints the batch, before its first image: kept with a portrait chosen from it. */
+  z.strictObject({ type: z.literal("origin"), origin: portraitOriginSchema }),
   z.strictObject({ type: z.literal("done") }),
 ]);

@@ -15,6 +15,7 @@ import type {
   LorebookCounts,
   PaletteChoice,
   PictureKind,
+  PortraitOrigin,
   PromptActions,
   PromptBlock,
   PromptProcessingSettings,
@@ -297,6 +298,8 @@ export const portraits = sqliteTable(
      * portrait stored without one; its first request derives it from the PNG.
      */
     mediumFile: text(),
+    /** The workflow, image models and family it was painted with; null for any other image. */
+    origin: text({ mode: "json" }).$type<PortraitOrigin>(),
   },
   (table) => [
     check(

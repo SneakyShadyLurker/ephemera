@@ -1,6 +1,6 @@
 import { Collapsible } from "@base-ui/react/collapsible";
-import { offeredEfforts, type StoredSamplerPreset } from "@ephemera/core";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { offeredEfforts, type SceneWorkflow, type StoredSamplerPreset } from "@ephemera/core";
+import { skipToken, type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, type RefObject, useId, useState } from "react";
 import { canDock, useCanDock, useFocusAcrossLayout, useFormFactor } from "@/app/form-factor.ts";
@@ -32,7 +32,7 @@ import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/text";
 import { useContextWindow, useModelInfo, useModelOptions } from "../api.ts";
 import { charactersQuery } from "../characters/queries.ts";
-import { WorkflowSelect } from "../creator/WorkflowSelect.tsx";
+import { WorkflowPicker, WorkflowSelect } from "../creator/WorkflowSelect.tsx";
 import { PersonaSelect } from "../personas/PersonaSelect.tsx";
 import {
   bindCharacter,
@@ -53,6 +53,12 @@ import { WindowLink } from "../settings/window-link.tsx";
 import { EXPLANATION, FIELD_LABEL } from "../sheet/fields.ts";
 import { useNotReached } from "../signin/hooks.ts";
 import { useChatCharacter, useChatPersona } from "./character.ts";
+import {
+  pictureQuery,
+  sceneWorkflowQuery,
+  setWorkflowOverride,
+  useWorkflowOverride,
+} from "./picture-workflow.ts";
 import { setReasoningOverride, useReasoningOverride } from "./reasoning-override.ts";
 import { useStartChat } from "./StartChat.tsx";
 
@@ -641,13 +647,95 @@ function ModelField() {
   );
 }
 
+/** Why pictures are painted with the workflow shown. */
+const MATCH_NOTES: Record<NonNullable<SceneWorkflow["match"]>, string> = {
+  chosen: "Chosen for this character in this tab.",
+  workflow: "The portrait was painted with this workflow.",
+  model: "The portrait's own workflow isn't available. This one paints with the same image model.",
+  family: "The portrait's own workflow isn't available. This one is of the same model family.",
+  default: "Nothing close to the portrait's workflow is available, so this is your default.",
+};
+
 /**
- * The workflow pictures are painted with, the setting Describe's Workflow
- * saves; shown only with an image backend set.
+ * The workflow pictures are painted with; shown only with an image backend
+ * set. A character whose portrait Ephemera painted follows that portrait, and
+ * a choice here holds for it in this tab. Otherwise this is the setting
+ * Describe's Workflow saves.
  */
 function ImageModelField() {
   const backend = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
+  const saved = useSetting((settings) => settings.comfyuiWorkflow);
+  const characterId = useSetting((settings) => settings.characterId);
+  const characters = useQuery(charactersQuery);
+  const character = characters.data?.find(({ id }) => id === characterId);
+  // Only a portrait can say what it was painted with.
+  const portrait = character?.portrait ?? null;
+  const portrayed =
+    backend && character !== undefined && portrait !== null
+      ? { id: character.id, portrait }
+      : undefined;
+  const override = useWorkflowOverride(portrayed);
+  const own = useQuery(
+    portrayed === undefined
+      ? { queryKey: ["scene-workflow", "none"], queryFn: skipToken }
+      : sceneWorkflowQuery(portrayed, pictureQuery(override, saved)),
+  );
   if (!backend) return null;
+  const { data } = own;
+  // Until the character and its portrait's record are known, a choice could land in Settings by mistake.
+  if (characterId !== null && characters.data === undefined) {
+    return (
+      <Field
+        label="Image model"
+        status={characters.isError ? "Couldn't load the character." : undefined}
+      >
+        {(labelId) => (
+          <WorkflowSelect
+            labelId={labelId}
+            disabled
+            actionLabel={characters.isError ? "Not checked" : "Checking the portrait…"}
+            className="max-w-none tablet:w-full"
+          />
+        )}
+      </Field>
+    );
+  }
+  if (portrayed !== undefined && data?.match !== null) {
+    const following = data === undefined ? override === undefined : data.match !== "chosen";
+    const held = data === undefined && following;
+    return (
+      <Field
+        label="Image model"
+        note="Paints this character's pictures. A choice here holds in this tab; a reload returns to the portrait's."
+        summary="Applies to this character"
+        status={
+          data !== undefined
+            ? MATCH_NOTES[data.match]
+            : own.isError
+              ? "Couldn't check what painted the portrait. Open Session again to retry."
+              : undefined
+        }
+      >
+        {(labelId) => (
+          <WorkflowPicker
+            labelId={labelId}
+            value={data?.workflow ?? override?.workflow ?? saved}
+            onChoose={(workflow) => setWorkflowOverride(portrayed, workflow)}
+            follow={{
+              label: "Same as the portrait",
+              chosen: following,
+              onChoose: () => setWorkflowOverride(portrayed, null),
+            }}
+            disabled={held}
+            {...(held
+              ? { actionLabel: own.isError ? "Not checked" : "Checking the portrait…" }
+              : {})}
+            className="max-w-none tablet:w-full"
+          />
+        )}
+      </Field>
+    );
+  }
   return (
     <Field
       label="Image model"

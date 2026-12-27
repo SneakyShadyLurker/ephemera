@@ -7,6 +7,7 @@ import {
   decodeArtFrames,
   PERSON_METAPROMPTS,
   PHOTO_FALLBACK,
+  type PortraitOrigin,
   SCENE_METAPROMPTS,
   sceneMetaprompt,
   scenePrompt,
@@ -15,7 +16,14 @@ import {
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { detectionPortrait, faceReference } from "../src/comfyui/face.ts";
-import { createWorkflowRegistry, type WorkflowGraph } from "../src/comfyui/workflow.ts";
+import { workflowLike } from "../src/comfyui/origin.ts";
+import {
+  createWorkflowRegistry,
+  originOf,
+  type RunWorkflow,
+  type WorkflowCatalog,
+  type WorkflowGraph,
+} from "../src/comfyui/workflow.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { toPortrait, toSceneReference } from "../src/images.ts";
 import { readWorkflowFiles } from "../src/persistence/workflow-files.ts";
@@ -26,7 +34,7 @@ import {
   type FakeUpstreamOptions,
   fakeUpstream,
 } from "./fake-upstream.ts";
-import { postJson, TEST_USER, testApp } from "./helpers.ts";
+import { fileForm, formRequest, ownerHeaders, postJson, TEST_USER, testApp } from "./helpers.ts";
 import { imageMetadata } from "./image-fixtures.ts";
 import {
   FIXTURE_WORKFLOWS_DIR,
@@ -1090,6 +1098,195 @@ describe("POST /api/scene", () => {
       expect(upstream.records).toEqual([]);
       expect(comfy.state.requests).toEqual([]);
     }
+  });
+
+  describe("the workflow a character's pictures are painted with", () => {
+    type Context = Awaited<ReturnType<typeof setup>>;
+    /** Stores the portrait as the browser uploads a candidate the art stream gave `origin`. */
+    async function upload({ app, characterId, stored }: Context, origin?: PortraitOrigin) {
+      const form = fileForm(stored.png, "portrait.png");
+      if (origin !== undefined) form.set("origin", JSON.stringify(origin));
+      const response = await app.request(
+        `/api/characters/${characterId}/portrait`,
+        formRequest("PUT", form),
+      );
+      expect(response.status).toBe(200);
+    }
+    const server = (id: string) => originOf(TEST_WORKFLOWS.get(id));
+    /** What the batch graph under a user's id is recorded with. */
+    const own = (id: string): PortraitOrigin => ({ ...server("h3-sample"), workflow: id });
+    const asked = async (
+      { app, characterId, stores }: Context,
+      query: { chosen?: string; fallback?: string; portrait?: string } = {},
+    ) => {
+      const version = stores.characters.portraitVersion(characterId);
+      const search = new URLSearchParams({ portrait: String(version), ...query });
+      const response = await app.request(`/api/scene/workflow/${characterId}?${search}`, {
+        headers: ownerHeaders(),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const ready = { state: "ready" };
+
+    it("is the portrait's own before the saved one, and the saved one for any other image", async () => {
+      const context = await setup({ comfy: { installedWorkflow: "h3-fixture" } });
+      await upload(context, server("h3-fixture"));
+      expect(context.stores.characters.portraitOrigin(context.characterId)).toEqual({
+        workflow: "h3-fixture",
+        family: "h3",
+        models: ["h3-fixture-base.safetensors"],
+      });
+      expect(await asked(context)).toEqual({
+        workflow: "h3-fixture",
+        match: "workflow",
+        status: ready,
+      });
+
+      await upload(context);
+      expect(await asked(context)).toMatchObject({ workflow: "h3-sample", match: null });
+      expect(await asked(context, { fallback: "h3-fixture" })).toEqual({
+        workflow: "h3-fixture",
+        match: null,
+        status: ready,
+      });
+    });
+
+    it("is one with the same image model once the portrait's own is deleted", async () => {
+      const context = await setup();
+      const { id, uuid } = storeUserWorkflow(context.stores.workflows);
+      await upload(context, own(id));
+      expect(await asked(context, { fallback: "moss-fixture" })).toMatchObject({ workflow: id });
+      context.stores.workflows.remove(uuid);
+      expect(await asked(context, { fallback: "moss-fixture" })).toEqual({
+        workflow: "h3-sample",
+        match: "model",
+        status: ready,
+      });
+    });
+
+    it("is one of the same family while ComfyUI lacks the portrait's model", async () => {
+      const context = await setup();
+      await upload(context, server("h3-fixture"));
+      expect(await asked(context, { fallback: "moss-fixture" })).toEqual({
+        workflow: "h3-sample",
+        match: "family",
+        status: ready,
+      });
+    });
+
+    it("is the default when nothing close can paint, and stays the portrait's while ComfyUI is away", async () => {
+      const context = await setup();
+      await upload(context, server("moss-fixture"));
+      expect(await asked(context)).toEqual({
+        workflow: "h3-sample",
+        match: "default",
+        status: ready,
+      });
+
+      const away = await setup({ comfy: { down: true } });
+      await upload(away, server("moss-fixture"));
+      expect(await asked(away)).toEqual({
+        workflow: "moss-fixture",
+        match: "workflow",
+        status: { state: "unavailable", reason: "unreachable" },
+      });
+    });
+
+    it("passes over a workflow the allowlist no longer admits", async () => {
+      const context = await setup();
+      const { id } = storeUserWorkflow(context.stores.workflows, {
+        graph: userGraph(5, { "20": { class_type: "OperatorNode", inputs: {} } }),
+      });
+      await upload(context, own(id));
+      expect(await asked(context, { fallback: "moss-fixture" })).toMatchObject({
+        workflow: "h3-sample",
+        match: "model",
+      });
+    });
+
+    it("takes a workflow deleted since for no choice at all", async () => {
+      const context = await setup({ comfy: { installedWorkflow: "h3-fixture" } });
+      await upload(context, server("h3-fixture"));
+      const chosen = "moss-fixture";
+      expect(await asked(context, { chosen })).toMatchObject({
+        workflow: chosen,
+        match: "chosen",
+        status: { state: "missing" },
+      });
+      const gone = { chosen: "moss-removed", fallback: "h3-removed" };
+      expect(await asked(context, gone)).toMatchObject({
+        workflow: "h3-fixture",
+        match: "workflow",
+      });
+      await upload(context);
+      expect(await asked(context, gone)).toMatchObject({ workflow: "h3-sample", match: null });
+    });
+
+    it("ends a choice with the portrait it was made beside", async () => {
+      const context = await setup({ comfy: { installedWorkflow: "h3-fixture" } });
+      await upload(context, server("moss-fixture"));
+      const choice = {
+        chosen: "h3-sample",
+        portrait: String(context.stores.characters.portraitVersion(context.characterId)),
+      };
+      expect(await asked(context, choice)).toMatchObject({ match: "chosen" });
+      await upload(context, server("h3-fixture"));
+      expect(await asked(context, choice)).toMatchObject({
+        workflow: "h3-fixture",
+        match: "workflow",
+      });
+      await upload(context);
+      expect(await asked(context, choice)).toMatchObject({ match: null });
+    });
+
+    it("judges the workflows as they are once ComfyUI answered", async () => {
+      const mine = { ...TEST_WORKFLOWS.get("h3-sample"), id: "mine" };
+      /** Lists `mine`, replaced by a MOSS graph or deleted while the inventory is read. */
+      const during = (after: RunWorkflow | undefined) => {
+        let now: RunWorkflow | undefined = mine;
+        const catalog = (): WorkflowCatalog => {
+          const listed = now;
+          const { workflows } = TEST_WORKFLOWS.list;
+          return {
+            ...TEST_WORKFLOWS,
+            list: {
+              workflows: listed
+                ? [...workflows, { id: "mine", name: "Mine", family: listed.family, scope: "user" }]
+                : workflows,
+            },
+            get: (id) => (id === "mine" && listed ? listed : TEST_WORKFLOWS.get(id)),
+          };
+        };
+        return workflowLike(
+          {
+            allows: () => true,
+            inspect: async () => {
+              now = after;
+              return {
+                reachable: true,
+                meta: new Map(),
+                missing: () => ({ missingNodes: [], missingModels: [] }),
+              };
+            },
+          },
+          {
+            current: () => ({
+              chosen: undefined,
+              origin: originOf(mine),
+              catalog: catalog(),
+              fallback: "moss-fixture",
+            }),
+            baseUrl: COMFY,
+            signal: new AbortController().signal,
+          },
+        );
+      };
+      expect(await during(mine)).toMatchObject({ workflow: "mine", match: "workflow" });
+      const sibling = { workflow: "h3-sample", match: "model", status: ready };
+      expect(await during(undefined)).toEqual(sibling);
+      expect(await during({ ...TEST_WORKFLOWS.get("moss-fixture"), id: "mine" })).toEqual(sibling);
+    });
   });
 
   it("refuses a bad body or an unknown workflow before calling anything", async () => {

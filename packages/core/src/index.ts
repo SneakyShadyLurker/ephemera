@@ -207,6 +207,7 @@ export {
 export * from "./workflow/meta.ts";
 export * from "./workflow/models.ts";
 export * from "./workflow/normalize.ts";
+export * from "./workflow/origin.ts";
 export { type NodeTitles, titleOf } from "./workflow/report.ts";
 export * from "./workflow/schema.ts";
 export * from "./workflow/slots.ts";

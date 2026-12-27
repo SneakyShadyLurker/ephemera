@@ -5,6 +5,8 @@ import {
   MAX_JSON_BYTES,
   MAX_REQUEST_BYTES,
   type PreCallRefusalStatus,
+  parseJson,
+  portraitOriginSchema,
   type portraitResponseSchema,
   REQUEST_TIMEOUT,
   type UpstreamFailure,
@@ -78,6 +80,14 @@ export const invalid = (result: { success: boolean }, c: Context) => {
 
 /** One uploaded file, parsed by Hono's form validator after the size limit. */
 export const fileForm = zValidator("form", z.object({ file: z.instanceof(File) }), invalid);
+
+const portraitOriginField = z.string().transform(parseJson).pipe(portraitOriginSchema);
+/** A portrait, with what painted it as the art stream said, when Ephemera did. */
+const portraitForm = zValidator(
+  "form",
+  z.object({ file: z.instanceof(File), origin: portraitOriginField.optional() }),
+  invalid,
+);
 
 /**
  * An imported file with the id its record takes. The client chooses the id,
@@ -285,14 +295,15 @@ const matches = (header: string | undefined, tag: string) =>
 export function createPortraitApi(store: FromUser<PortraitStore>, log: Logger, kind: PortraitKind) {
   const event = `${kind}.portrait`;
   return new Hono<UserEnv>()
-    .put(PORTRAIT_PATH, idParam, uploadTurn, uploadLimit, fileForm, async (c) => {
+    .put(PORTRAIT_PATH, idParam, uploadTurn, uploadLimit, portraitForm, async (c) => {
+      const { file, origin } = c.req.valid("form");
       let portrait: Awaited<ReturnType<typeof toPortrait>>;
       try {
-        portrait = await toPortrait(await fileBytes(c.req.valid("form").file));
+        portrait = await toPortrait(await fileBytes(file));
       } catch (error) {
         return imageRefused(c, log, event, error);
       }
-      const version = store(c).setPortrait(c.req.valid("param").id, portrait);
+      const version = store(c).setPortrait(c.req.valid("param").id, portrait, origin);
       if (version === undefined) return notFound(c);
       return c.json({ portrait: version } satisfies z.input<typeof portraitResponseSchema>, 200);
     })

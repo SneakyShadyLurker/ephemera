@@ -1,4 +1,9 @@
-import { type ArtStreamEvent, type ModelInfo, savedCardArtSource } from "@ephemera/core";
+import {
+  type ArtStreamEvent,
+  type ModelInfo,
+  type PortraitOrigin,
+  savedCardArtSource,
+} from "@ephemera/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../app/query.ts";
 import { artSessionDeps } from "../creator/art-session-deps.ts";
@@ -61,6 +66,8 @@ function controlled<Event>() {
 const PORTRAIT = (index: number) =>
   Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, ...Array(index).fill(0)]);
 
+const ORIGIN: PortraitOrigin = { workflow: "moss-second", family: "moss", models: ["m"] };
+
 const ID = "0b0f3e3c-6d1e-4a51-9a8e-6f1c1d7f9a01";
 const OTHER_ID = "7c3a1f52-2b8d-4c3e-8f0a-5d9e2b4c6a12";
 
@@ -88,7 +95,12 @@ function setup({
   status?: () => Promise<{ state: "ready" }>;
 } = {}) {
   const art = controlled<ArtStreamEvent>();
-  const uploads: { id: string; bytes: number; signal: AbortSignal }[] = [];
+  const uploads: {
+    id: string;
+    bytes: number;
+    origin: PortraitOrigin | null;
+    signal: AbortSignal;
+  }[] = [];
   const answers: (PortraitResult | Promise<PortraitResult>)[] = [];
   const context = { saved, imagePrompt, locked };
   const store = createSheetArtStore({
@@ -98,8 +110,8 @@ function setup({
     savedModel: () => context.saved,
     imagePromptModel: () => context.imagePrompt,
     modelInfo: async (model) => MODELS[model],
-    savePortrait: async (id, png, signal) => {
-      uploads.push({ id, bytes: png.length, signal });
+    savePortrait: async (id, png, origin, signal) => {
+      uploads.push({ id, bytes: png.length, origin, signal });
       return answers.shift() ?? { ok: true, version: 7 };
     },
     reworkLocked: () => context.locked,
@@ -124,6 +136,7 @@ async function paint(context: ReturnType<typeof setup>) {
   const calls = context.art.calls.length;
   context.store.getState().requestArt();
   await waitFor(() => expect(context.art.calls).toHaveLength(calls + 1));
+  context.art.push({ type: "origin", origin: ORIGIN });
   for (let index = 0; index < 4; index++)
     context.art.push({ type: "image", index, png: PORTRAIT(index) });
   context.art.push({ type: "done" });
@@ -474,7 +487,10 @@ describe("the sheet-art store", () => {
     await paint(context);
     context.store.getState().select(2);
     expect(await context.store.getState().use()).toBe(true);
-    expect(context.uploads).toEqual([{ id: ID, bytes: 10, signal: expect.any(AbortSignal) }]);
+    // What the server said painted the batch goes with it.
+    expect(context.uploads).toEqual([
+      { id: ID, bytes: 10, origin: ORIGIN, signal: expect.any(AbortSignal) },
+    ]);
     expect(portraits).toEqual([7]);
     expect(context.store.getState()).toMatchObject({
       characterId: null,
