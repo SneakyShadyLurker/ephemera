@@ -665,9 +665,15 @@ const MATCH_NOTES: Record<NonNullable<SceneWorkflow["match"]>, string> = {
 function ImageModelField() {
   const backend = useSetting((settings) => settings.comfyuiBaseUrl) !== "";
   const saved = useSetting((settings) => settings.comfyuiWorkflow);
-  const character = useChatCharacter();
+  const characterId = useSetting((settings) => settings.characterId);
+  const characters = useQuery(charactersQuery);
+  const character = characters.data?.find(({ id }) => id === characterId);
   // Only a portrait can say what it was painted with.
-  const portrayed = backend && character?.portrait != null ? character : undefined;
+  const portrait = character?.portrait ?? null;
+  const portrayed =
+    backend && character !== undefined && portrait !== null
+      ? { id: character.id, portrait }
+      : undefined;
   const override = useWorkflowOverride(portrayed);
   const own = useQuery(
     portrayed === undefined
@@ -676,7 +682,24 @@ function ImageModelField() {
   );
   if (!backend) return null;
   const { data } = own;
-  // Until the portrait's record is known, a choice could land in Settings by mistake.
+  // Until the character and its portrait's record are known, a choice could land in Settings by mistake.
+  if (characterId !== null && characters.data === undefined) {
+    return (
+      <Field
+        label="Image model"
+        status={characters.isError ? "Couldn't load the character." : undefined}
+      >
+        {(labelId) => (
+          <WorkflowSelect
+            labelId={labelId}
+            disabled
+            actionLabel={characters.isError ? "Not checked" : "Checking the portrait…"}
+            className="max-w-none tablet:w-full"
+          />
+        )}
+      </Field>
+    );
+  }
   if (portrayed !== undefined && data?.match !== null) {
     const following = data === undefined ? override === undefined : data.match !== "chosen";
     const held = data === undefined && following;
@@ -696,7 +719,7 @@ function ImageModelField() {
         {(labelId) => (
           <WorkflowPicker
             labelId={labelId}
-            value={data?.workflow ?? override ?? saved}
+            value={data?.workflow ?? override?.workflow ?? saved}
             onChoose={(workflow) => setWorkflowOverride(portrayed, workflow)}
             follow={{
               label: "Same as the portrait",

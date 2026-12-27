@@ -17,6 +17,8 @@ import { originOf, type RunWorkflow, type WorkflowCatalog, type WorkflowId } fro
 
 /** What a choice is made from, read together once ComfyUI answered. */
 interface Current {
+  /** Session's choice, when it was made beside the portrait stored now. */
+  chosen: WorkflowId | undefined;
   origin: PortraitOrigin | undefined;
   catalog: WorkflowCatalog;
   fallback: WorkflowId;
@@ -31,17 +33,16 @@ interface Current {
 export async function workflowLike(
   comfyui: Pick<Comfyui, "allows" | "inspect">,
   options: {
-    chosen: WorkflowId | undefined;
     current: () => Current;
     baseUrl: string;
     signal: AbortSignal;
   },
 ): Promise<SceneWorkflow> {
-  const { chosen, current, baseUrl, signal } = options;
+  const { current, baseUrl, signal } = options;
   const gate = comfyuiBaseStatus(baseUrl, comfyui);
   const inspection = gate === undefined ? await comfyui.inspect({ baseUrl, signal }) : undefined;
 
-  const { origin, catalog, fallback } = current();
+  const { chosen, origin, catalog, fallback } = current();
   const statusOf = (workflow: RunWorkflow): CreatorArtStatus => {
     if (inspection === undefined) return gate ?? { state: "off" };
     return artStatus(

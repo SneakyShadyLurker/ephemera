@@ -49,15 +49,19 @@ export function createSceneApi(deps: CreatorDeps) {
       async (c) => {
         const { stores } = c.var.user;
         const { characterId } = c.req.valid("param");
-        const { chosen, fallback } = c.req.valid("query");
+        const { chosen, portrait, fallback } = c.req.valid("query");
         const answer = await workflowLike(deps.comfyui, {
-          chosen,
           // An unknown character has no record either; the picture's own request says it is gone.
           current: () => {
             const catalog = deps.catalogFor(c);
             const saved = stores.settings.get().comfyuiWorkflow;
+            const { characters } = stores;
+            const origin = characters.portraitOrigin(characterId);
+            const same =
+              origin !== undefined && characters.portraitVersion(characterId) === portrait;
             return {
-              origin: stores.characters.portraitOrigin(characterId),
+              chosen: same ? chosen : undefined,
+              origin,
               catalog,
               // The tab's default may be deleted since: the saved one then follows.
               fallback: catalog.requested(fallback, saved) ?? catalog.known(saved),

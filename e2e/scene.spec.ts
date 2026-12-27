@@ -187,6 +187,23 @@ test("pictures are painted with the workflow that painted the portrait, unless S
   });
   await openSession(page);
   await choose(page, "Image model", "Same as the portrait", "MiniMax H3 Image");
+
+  // Until the character is known, nothing can be chosen: it would change the default.
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === "/api/characters",
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+  );
+  await page.reload();
+  await openSession(page);
+  await expect(picker).toHaveText("Checking the portrait…");
+  await expect(picker).toBeDisabled();
+  release();
+  await expect(picker).toHaveText("MiniMax H3 Image");
+  await expect(picker).toBeEnabled();
 });
 
 test("on a phone a picture takes one row until it is there, then fits the visible story", async ({

@@ -6,14 +6,16 @@ import { queryClient } from "@/app/query.ts";
 import { api } from "../api.ts";
 import { charactersQuery } from "../characters/queries.ts";
 import { prepare } from "../creator/art-session-deps.ts";
-import { ART_STATUS_KEY } from "../creator/queries.ts";
+import { ART_STATUS_KEY, artWorkflowsQuery } from "../creator/queries.ts";
 import { CreatorStreamError } from "../creator/stream.ts";
 import { currentSettings } from "../settings/settings.ts";
 import { retryable } from "../signin/signin.ts";
 import type { PictureWorkflow } from "./scene-slice.ts";
 
-/** The character a choice is for, and the portrait it stands in for. */
-type Portrayed = Pick<CharacterSummary, "id" | "portrait">;
+/** A character and the version of the portrait its choice stands in for. */
+type Portrayed = Pick<CharacterSummary, "id"> & { portrait: number };
+
+type Choice = NonNullable<PictureWorkflow["chosen"]>;
 
 /**
  * The workflows Session chose in place of the portraits' own, by character.
@@ -21,16 +23,19 @@ type Portrayed = Pick<CharacterSummary, "id" | "portrait">;
  * never saved, so a reload follows the portraits again.
  */
 interface Overrides {
-  byCharacter: Readonly<Record<string, { portrait: number | null; workflow: string }>>;
+  byCharacter: Readonly<Record<string, Choice>>;
 }
 const overrides = createStore<Overrides>()(() => ({ byCharacter: {} }));
 
-const overrideIn = ({ byCharacter }: Overrides, character: Portrayed | undefined) => {
+const overrideIn = (
+  { byCharacter }: Overrides,
+  character: Pick<CharacterSummary, "id" | "portrait"> | undefined,
+): Choice | undefined => {
   const own = character === undefined ? undefined : byCharacter[character.id];
-  return own !== undefined && own.portrait === character?.portrait ? own.workflow : undefined;
+  return own !== undefined && own.portrait === character?.portrait ? own : undefined;
 };
 
-export function useWorkflowOverride(character: Portrayed | undefined): string | undefined {
+export function useWorkflowOverride(character: Portrayed | undefined): Choice | undefined {
   return useStore(overrides, (state) => overrideIn(state, character));
 }
 
@@ -47,15 +52,27 @@ export function setWorkflowOverride({ id, portrait }: Portrayed, workflow: strin
 /** What the character's pictures are painted with, as the server settles it now. */
 async function fetchSceneWorkflow(
   characterId: string,
-  query: PictureWorkflow,
+  { chosen, fallback }: PictureWorkflow,
   signal: AbortSignal,
 ): Promise<SceneWorkflow> {
+  const query = {
+    fallback,
+    ...(chosen === undefined ? {} : { chosen: chosen.workflow, portrait: String(chosen.portrait) }),
+  };
   const response = await api.scene.workflow[":characterId"].$get(
     { param: { characterId }, query },
     { init: { signal } },
   );
   if (!response.ok) throw new CreatorStreamError("http");
-  return sceneWorkflowSchema.parse(await response.json());
+  const answer = sceneWorkflowSchema.parse(await response.json());
+  // The choice no longer counts: its workflow was deleted, or the portrait replaced, elsewhere.
+  if (chosen !== undefined && answer.match !== "chosen") {
+    if (overrides.getState().byCharacter[characterId] === chosen)
+      setWorkflowOverride({ id: characterId, portrait: chosen.portrait }, null);
+    void queryClient.invalidateQueries({ queryKey: artWorkflowsQuery.queryKey });
+    void queryClient.invalidateQueries({ queryKey: charactersQuery.queryKey });
+  }
+  return answer;
 }
 
 /**
@@ -72,7 +89,7 @@ export const sceneWorkflowQuery = ({ id, portrait }: Portrayed, query: PictureWo
   });
 
 /** The query of a choice; without one the portrait decides. */
-export const pictureQuery = (chosen: string | undefined, fallback: string): PictureWorkflow => ({
+export const pictureQuery = (chosen: Choice | undefined, fallback: string): PictureWorkflow => ({
   ...(chosen === undefined ? {} : { chosen }),
   fallback,
 });

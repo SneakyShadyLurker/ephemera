@@ -49,8 +49,11 @@ export interface SceneSubject {
 
 /** A picture's workflow as the tab knows it when asked for. */
 export interface PictureWorkflow {
-  /** The owner's choice for this character; without one its portrait's own goes first. */
-  chosen?: string;
+  /**
+   * The owner's choice beside the portrait of that version; without one, or once the portrait
+   * changed, the portrait's own goes first.
+   */
+  chosen?: { workflow: string; portrait: number };
   /** The workflow Settings chose, when nothing close to the portrait's can paint. */
   fallback: string;
 }

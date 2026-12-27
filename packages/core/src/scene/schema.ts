@@ -60,11 +60,13 @@ export const sceneRequestSchema = z
 export type SceneRequest = z.infer<typeof sceneRequestSchema>;
 
 /**
- * `GET /api/scene/workflow/:characterId`: `chosen` is Session's choice for the character, and
- * `fallback` the tab's Settings choice. One deleted meanwhile counts as absent.
+ * `GET /api/scene/workflow/:characterId`: `chosen` is Session's choice beside the portrait of
+ * version `portrait`, and `fallback` the tab's Settings choice. A workflow deleted meanwhile
+ * counts as absent, and so does a choice made beside another portrait.
  */
 export const sceneWorkflowQuerySchema = z.strictObject({
   chosen: comfyuiWorkflowIdSchema.optional(),
+  portrait: z.coerce.number().int().optional(),
   fallback: comfyuiWorkflowIdSchema.optional(),
 });
 

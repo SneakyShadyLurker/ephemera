@@ -1116,10 +1116,11 @@ describe("POST /api/scene", () => {
     /** What the batch graph under a user's id is recorded with. */
     const own = (id: string): PortraitOrigin => ({ ...server("h3-sample"), workflow: id });
     const asked = async (
-      { app, characterId }: Context,
-      query: { chosen?: string; fallback?: string } = {},
+      { app, characterId, stores }: Context,
+      query: { chosen?: string; fallback?: string; portrait?: string } = {},
     ) => {
-      const search = new URLSearchParams(query);
+      const version = stores.characters.portraitVersion(characterId);
+      const search = new URLSearchParams({ portrait: String(version), ...query });
       const response = await app.request(`/api/scene/workflow/${characterId}?${search}`, {
         headers: ownerHeaders(),
       });
@@ -1222,6 +1223,23 @@ describe("POST /api/scene", () => {
       expect(await asked(context, gone)).toMatchObject({ workflow: "h3-sample", match: null });
     });
 
+    it("ends a choice with the portrait it was made beside", async () => {
+      const context = await setup({ comfy: { installedWorkflow: "h3-fixture" } });
+      await upload(context, server("moss-fixture"));
+      const choice = {
+        chosen: "h3-sample",
+        portrait: String(context.stores.characters.portraitVersion(context.characterId)),
+      };
+      expect(await asked(context, choice)).toMatchObject({ match: "chosen" });
+      await upload(context, server("h3-fixture"));
+      expect(await asked(context, choice)).toMatchObject({
+        workflow: "h3-fixture",
+        match: "workflow",
+      });
+      await upload(context);
+      expect(await asked(context, choice)).toMatchObject({ match: null });
+    });
+
     it("judges the workflows as they are once ComfyUI answered", async () => {
       const mine = { ...TEST_WORKFLOWS.get("h3-sample"), id: "mine" };
       /** Lists `mine`, replaced by a MOSS graph or deleted while the inventory is read. */
@@ -1253,8 +1271,8 @@ describe("POST /api/scene", () => {
             },
           },
           {
-            chosen: undefined,
             current: () => ({
+              chosen: undefined,
               origin: originOf(mine),
               catalog: catalog(),
               fallback: "moss-fixture",
