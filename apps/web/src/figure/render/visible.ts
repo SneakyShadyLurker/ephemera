@@ -605,12 +605,13 @@ function drawnSite(weave: Weave, surface: Surface, place: N): Site {
  */
 function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; context: N } {
   const triangle = numberAt(numbers);
-  const quad = read(weave.quads, "uvec4").element(triangle.div(2)).toVar();
-  // `triangles` splits a quad into its corners 0, 1, 2 and 0, 2, 3.
-  const second = triangle.mod(2).equal(1);
-  const corners = [quad.x, second.select(quad.z, quad.y), second.select(quad.w, quad.z)].map((v) =>
-    v.toVar(),
-  ) as [N, N, N];
+  const base = triangle.mul(3).toVar();
+  const trisBuf = storage(weave.tris, "uint").toReadOnly();
+  const corners = [
+    trisBuf.element(base).toVar(),
+    trisBuf.element(base.add(1)).toVar(),
+    trisBuf.element(base.add(2)).toVar(),
+  ] as [N, N, N];
   const cornered = (from: THREE.StorageBufferAttribute) => {
     const values = read(from);
     return corners.map((v) => values.element(v)) as [N, N, N];

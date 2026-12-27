@@ -1,5 +1,6 @@
 import type {
   BreastShape,
+  ButtShape,
   FigureGroup,
   FigureIntimate,
   ForeskinKind,
@@ -167,118 +168,163 @@ interface BreastPreset {
   projection: number;
   conicality: number;
   ptosis: number;
+  firmness: number;
   heightOffset: number;
 }
 
 const BREAST_PRESETS: Readonly<Record<BreastShape, BreastPreset>> = {
   round: {
-    upperFullness: 1.28,
-    lowerFullness: 1.04,
-    spacing: -0.06,
-    splay: 0.04,
-    projection: 1.06,
+    upperFullness: 1.24,
+    lowerFullness: 1.12,
+    spacing: -0.04,
+    splay: -0.02,
+    projection: 1.04,
     conicality: 0.72,
-    ptosis: 0.16,
+    ptosis: 0.18,
+    firmness: 0.68,
+    heightOffset: 0.1,
+  },
+  perky: {
+    upperFullness: 0.94,
+    lowerFullness: 1.08,
+    spacing: 0.02,
+    splay: 0.02,
+    projection: 1.04,
+    conicality: 0.9,
+    ptosis: 0.08,
+    firmness: 0.86,
+    heightOffset: 0.22,
+  },
+  augmented: {
+    upperFullness: 1.41,
+    lowerFullness: 1.16,
+    spacing: -0.14,
+    splay: -0.04,
+    projection: 1.06,
+    conicality: 0.66,
+    ptosis: 0.08,
+    firmness: 0.98,
     heightOffset: 0.14,
   },
-  teardrop: {
-    upperFullness: 0.82,
-    lowerFullness: 1.12,
-    spacing: 0.02,
-    splay: 0.12,
-    projection: 1.02,
-    conicality: 0.96,
+  full: {
+    upperFullness: 1.22,
+    lowerFullness: 1.32,
+    spacing: -0.1,
+    splay: 0.06,
+    projection: 1.12,
+    conicality: 0.76,
     ptosis: 0.34,
+    firmness: 0.46,
+    heightOffset: 0.02,
+  },
+  teardrop: {
+    upperFullness: 0.76,
+    lowerFullness: 1.18,
+    spacing: 0.04,
+    splay: 0.1,
+    projection: 1.04,
+    conicality: 0.94,
+    ptosis: 0.34,
+    firmness: 0.54,
     heightOffset: 0.0,
   },
   bell: {
-    upperFullness: 0.62,
-    lowerFullness: 1.36,
-    spacing: 0.04,
+    upperFullness: 0.58,
+    lowerFullness: 1.42,
+    spacing: 0.06,
     splay: 0.14,
-    projection: 1.04,
-    conicality: 0.88,
-    ptosis: 0.56,
-    heightOffset: -0.08,
+    projection: 1.06,
+    conicality: 0.86,
+    ptosis: 0.62,
+    firmness: 0.34,
+    heightOffset: -0.1,
   },
   athletic: {
-    upperFullness: 0.96,
+    upperFullness: 0.94,
     lowerFullness: 0.84,
-    spacing: 0.14,
+    spacing: 0.18,
     splay: 0.16,
     projection: 0.78,
     conicality: 0.86,
-    ptosis: 0.12,
-    heightOffset: 0.16,
+    ptosis: 0.11,
+    firmness: 0.82,
+    heightOffset: 0.18,
   },
   eastWest: {
-    upperFullness: 0.84,
-    lowerFullness: 1.04,
-    spacing: 0.28,
-    splay: 0.72,
-    projection: 0.98,
+    upperFullness: 0.82,
+    lowerFullness: 1.06,
+    spacing: 0.18,
+    splay: 0.66,
+    projection: 1.0,
     conicality: 0.98,
     ptosis: 0.32,
+    firmness: 0.52,
     heightOffset: 0.0,
   },
   sideSet: {
-    upperFullness: 0.9,
+    upperFullness: 0.88,
     lowerFullness: 1.08,
-    spacing: 0.44,
-    splay: 0.32,
+    spacing: 0.54,
+    splay: 0.26,
     projection: 0.94,
     conicality: 0.86,
     ptosis: 0.28,
+    firmness: 0.56,
     heightOffset: 0.02,
   },
   closeSet: {
-    upperFullness: 1.12,
-    lowerFullness: 1.08,
+    upperFullness: 1.14,
+    lowerFullness: 1.12,
     spacing: -0.32,
     splay: -0.14,
     projection: 1.08,
-    conicality: 0.84,
+    conicality: 0.82,
     ptosis: 0.24,
+    firmness: 0.62,
     heightOffset: 0.08,
   },
   slender: {
-    upperFullness: 0.72,
+    upperFullness: 0.7,
     lowerFullness: 0.98,
-    spacing: 0.08,
-    splay: 0.1,
-    projection: 1.24,
-    conicality: 1.08,
+    spacing: 0.1,
+    splay: 0.04,
+    projection: 1.08,
+    conicality: 1.06,
     ptosis: 0.36,
+    firmness: 0.5,
     heightOffset: -0.02,
   },
   conical: {
     upperFullness: 0.78,
-    lowerFullness: 0.94,
-    spacing: 0.06,
-    splay: 0.16,
-    projection: 1.28,
-    conicality: 1.38,
-    ptosis: 0.22,
+    lowerFullness: 0.88,
+    spacing: 0.04,
+    splay: -0.1,
+    projection: 1.02,
+    conicality: 1.22,
+    ptosis: 0.16,
+    firmness: 0.68,
     heightOffset: 0.08,
   },
   relaxed: {
-    upperFullness: 0.54,
-    lowerFullness: 1.34,
-    spacing: 0.1,
+    upperFullness: 0.48,
+    lowerFullness: 1.4,
+    spacing: 0.12,
     splay: 0.22,
-    projection: 1.06,
+    projection: 1.08,
     conicality: 0.94,
-    ptosis: 0.86,
-    heightOffset: -0.22,
+    ptosis: 0.92,
+    firmness: 0.18,
+    heightOffset: -0.26,
   },
   asymmetric: {
-    upperFullness: 0.86,
-    lowerFullness: 1.12,
-    spacing: 0.04,
-    splay: 0.14,
-    projection: 1.0,
-    conicality: 0.95,
+    upperFullness: 0.84,
+    lowerFullness: 1.14,
+    spacing: 0.06,
+    splay: 0.12,
+    projection: 1.02,
+    conicality: 0.94,
     ptosis: 0.36,
+    firmness: 0.52,
     heightOffset: 0.0,
   },
 };
@@ -291,7 +337,12 @@ export function breastShapePreset(shape: BreastShape): BreastPreset {
 export function breastShapeAsymmetry(shape: BreastShape, seed: number): number {
   const roll = prng((seed ^ 0x51a7b319) >>> 0);
   const sign = roll() < 0.56 ? 1 : -1;
-  const mag = shape === "asymmetric" ? 0.16 + 0.06 * roll() : 0.015 + 0.035 * roll();
+  const mag =
+    shape === "asymmetric"
+      ? 0.16 + 0.06 * roll()
+      : shape === "augmented"
+        ? 0.005 + 0.01 * roll()
+        : 0.015 + 0.035 * roll();
   return clamp(sign * mag, -0.24, 0.24);
 }
 
@@ -300,13 +351,17 @@ const BREAST_LOCAL_NIPPLE =
   /\b(?:(?:bearing|having|showing|featuring)\s+)?(?:(?!\b(?:breasts?|bust|chest|boobs?|tits?)\b)[a-z-]+\s+){0,4}(?:nipples?|nips?|areolas?|areolae|buds?|tips?)\b/gi;
 
 const BREAST_SHAPE_PATTERNS: readonly (readonly [BreastShape, RegExp])[] = [
+  [
+    "augmented",
+    /\b(?:silicone|augmented|implants?|enhanced|bolt[- ]?ons?|fake\s*(?:breasts?|boobs?|tits?)|boob[- ]?job|surgically[- ]?enhanced)\b/i,
+  ],
   ["eastWest", /\b(?:east[- ]?west|outward[- ]?(?:pointing|facing|angled)|splayed)\b/i],
   ["sideSet", /\b(?:side[- ]?set|wide[- ]?set|widely[- ]?spaced|far[- ]?apart)\b/i],
   [
     "closeSet",
     /\b(?:close[- ]?set|closely[- ]?spaced|narrow[- ]?gap|touching|deep[- ]?cleavage)\b/i,
   ],
-  ["conical", /\b(?:conical|cone[- ]?shaped|pointed|torpedo|tapered|bullet)\b/i],
+  ["conical", /\b(?:conical|cone[- ]?shaped|pointed|torpedo|tapered|bullet|tubular)\b/i],
   ["bell", /\b(?:bell[- ]?shaped|bell|pear[- ]?shaped|bottom[- ]?heavy)\b/i],
   [
     "relaxed",
@@ -319,13 +374,22 @@ const BREAST_SHAPE_PATTERNS: readonly (readonly [BreastShape, RegExp])[] = [
     "round",
     /\b(?:round(?:ed)?|spherical|globular|full[- ]?round|apple[- ]?shaped|hemispherical)\b/i,
   ],
+  ["perky", /\b(?:perky|pert|upturned|buoyant|high[- ]?set|lifted)\b/i],
+  [
+    "full",
+    /\b(?:full[- ]?bodied|lush|plush[- ]?full|full\s*(?:breasts?|bust|chest|boobs?|tits?))\b/i,
+  ],
   ["asymmetric", /\b(?:asymmetric(?:al)?|uneven|lopsided|mismatched)\b/i],
 ];
 
+const NEG_DET = "(?:(?:an?|any|the)\\s+)?(?:(?:very|too|really|overly)\\s+)?";
+
 const NEG_BREAST_TERM =
-  "(?:east[- ]?west|outward[- ]?(?:pointing|facing|angled)|splayed|side[- ]?set|wide[- ]?set|widely[- ]?spaced|far[- ]?apart|close[- ]?set|closely[- ]?spaced|narrow[- ]?gap|deep[- ]?cleavage|conical|cone[- ]?shaped|pointed|torpedo|tapered|bullet|bell[- ]?shaped|bell|pear[- ]?shaped|bottom[- ]?heavy|top[- ]?heavy|relaxed|pendulous|low[- ]?hanging|sagg(?:y|ing)|droop(?:y|ing)|heavy[- ]?hanging|athletic|muscular|broad[- ]?based|shallow|slender|narrow[- ]?based|elongated|tear[- ]?drop|round(?:ed)?|spherical|globular|asymmetric(?:al)?|uneven|lopsided|mismatched|perky|pert|firm|high[- ]?set|low[- ]?set|soft)";
+  "(?:(?:silicone|saline|gel|gummy[- ]?bear|cosmetic)\\s+)?(?:breast\\s+)?implants?|(?:silicone|augmented|fake|lush)\\s*(?:breasts?|bust|chest|boobs?|tits?)|boob[- ]?job|surgically[- ]?enhanced|full[- ]?bodied|plush[- ]?full|full[- ]?round|full[- ]?upper|full[- ]?lower|full\\s*(?:breasts?|bust|chest|boobs?|tits?)|natural[- ]?slope|sloped[- ]?upper|compact[- ]?firm|long[- ]?narrow|heavy[- ]?lower|prominent[- ]?projection|wide[- ]?based|silicone|augmented|enhanced|bolt[- ]?ons?|fake|lush|east[- ]?west|outward[- ]?(?:pointing|facing|angled)|splayed|side[- ]?set|wide[- ]?set|widely[- ]?spaced|far[- ]?apart|close[- ]?set|closely[- ]?spaced|narrow[- ]?gap|touching|deep[- ]?cleavage|conical|cone[- ]?shaped|pointed|torpedo|tapered|bullet|tubular|bell[- ]?shaped|bell|pear[- ]?shaped|bottom[- ]?heavy|top[- ]?heavy|relaxed|pendulous|low[- ]?hanging|sagg(?:y|ing)|droop(?:y|ing)|heavy[- ]?hanging|athletic|muscular|broad[- ]?based|shallow|slender|narrow[- ]?based|elongated|tear[- ]?drop|round(?:ed)?|spherical|globular|apple[- ]?shaped|hemispherical|asymmetric(?:al)?|uneven|lopsided|mismatched|perky|pert|upturned|buoyant|lifted|upright|firm|high[- ]?set|low[- ]?set|soft|plush|projected|big|large|huge|small|tiny|full";
+const NEG_BREAST_NOUN = "(?:breasts?|bust|chest|boobs?|tits?)";
+const NEG_BREAST_ITEM = `(?:${NEG_BREAST_TERM})(?:\\s+${NEG_DET}(?:${NEG_BREAST_TERM}))*(?:\\s+${NEG_BREAST_NOUN})?`;
 const NEG_BREAST_RE = new RegExp(
-  `\\b(?:not|never|no|without|neither)\\s+(?:an?\\s+)?(?:(?:very|too|really)\\s+)?(${NEG_BREAST_TERM})(?:\\s+(?:or|nor)\\s+(?:an?\\s+)?(${NEG_BREAST_TERM}))*\\b`,
+  `\\b(?:not|never|no|without|neither)\\s+${NEG_DET}(${NEG_BREAST_ITEM}(?:\\s+(?:or|nor)\\s+${NEG_DET}${NEG_BREAST_ITEM})*)\\b`,
   "gi",
 );
 
@@ -361,21 +425,30 @@ function readBreasts(
   const rAsymSign = rand();
   const rAsymMag = rand();
   const rHeight = rand();
+  const rFirm = rand();
 
   const raw = breastDescriptorText(breastsText);
   const excluded = new Set<BreastShape>();
   let negatedPerky = false;
   let negatedSaggy = false;
   let negatedAsym = false;
+  let negatedAugmented = false;
 
   const cleaned = raw.replace(NEG_BREAST_RE, (full) => {
     for (const [shape, re] of BREAST_SHAPE_PATTERNS) {
       if (re.test(full)) excluded.add(shape);
     }
-    if (/\b(?:perky|pert|firm|high[- ]?set)\b/i.test(full)) negatedPerky = true;
+    if (/\b(?:perky|pert|firm|high[- ]?set|buoyant|lifted|upright)\b/i.test(full))
+      negatedPerky = true;
     if (/\b(?:sagg(?:y|ing)|droop(?:y|ing)|pendulous|relaxed|low[- ]?hanging)\b/i.test(full))
       negatedSaggy = true;
     if (/\b(?:asymmetric(?:al)?|uneven|lopsided|mismatched)\b/i.test(full)) negatedAsym = true;
+    if (
+      /\b(?:silicone|augmented|implants?|bolt[- ]?ons?|boob[- ]?job|surgically[- ]?enhanced|fake)\b/i.test(
+        full,
+      )
+    )
+      negatedAugmented = true;
     return " ";
   });
 
@@ -402,32 +475,33 @@ function readBreasts(
     const table: readonly [number, BreastShape][] =
       activity >= 2.8 && breastMl < 360
         ? [
-            [0.34, "athletic"],
-            [0.58, "teardrop"],
-            [0.74, "round"],
-            [0.84, "sideSet"],
-            [0.91, "conical"],
-            [0.96, "eastWest"],
-            [1, "slender"],
+            [0.3, "athletic"],
+            [0.52, "perky"],
+            [0.7, "teardrop"],
+            [0.82, "round"],
+            [0.9, "sideSet"],
+            [0.95, "conical"],
+            [1, "eastWest"],
           ]
         : breastMl >= 560
           ? [
-              [0.3, "teardrop"],
-              [0.52, "bell"],
-              [0.68, "round"],
-              [0.8, "relaxed"],
-              [0.88, "closeSet"],
-              [0.94, "eastWest"],
+              [0.26, "teardrop"],
+              [0.44, "full"],
+              [0.62, "bell"],
+              [0.76, "round"],
+              [0.86, "relaxed"],
+              [0.93, "closeSet"],
               [1, "sideSet"],
             ]
           : [
-              [0.28, "teardrop"],
-              [0.46, "round"],
-              [0.58, "bell"],
-              [0.68, "eastWest"],
-              [0.77, "sideSet"],
-              [0.85, "closeSet"],
-              [0.91, "slender"],
+              [0.24, "teardrop"],
+              [0.38, "perky"],
+              [0.52, "round"],
+              [0.62, "full"],
+              [0.71, "bell"],
+              [0.79, "eastWest"],
+              [0.86, "sideSet"],
+              [0.92, "closeSet"],
               [0.96, "conical"],
               [1, "athletic"],
             ];
@@ -446,32 +520,45 @@ function readBreasts(
   const agePtosis = clamp((age - 26) / 50, 0, 1) * 0.24;
   const volPtosis = breastMl > 0 ? clamp((breastMl - 340) / 1400, -0.05, 0.2) : 0;
   const volLower = breastMl > 0 ? clamp((breastMl - 340) / 1600, -0.06, 0.14) : 0;
+  const isRigidShape = shape === "augmented" || shape === "perky" || shape === "athletic";
 
-  let upperFullness = preset.upperFullness + (rUpper - 0.5) * 0.18;
-  let lowerFullness = preset.lowerFullness + (rLower - 0.5) * 0.16 + volLower;
-  let spacing = preset.spacing + (rSpace - 0.5) * 0.14;
-  let splay = preset.splay + (rSplay - 0.5) * 0.16;
-  let projection = preset.projection + (rProj - 0.5) * 0.16;
-  const conicality = preset.conicality + (rCon - 0.5) * 0.14;
+  let upperFullness = preset.upperFullness + (rUpper - 0.5) * 0.14;
+  let lowerFullness =
+    preset.lowerFullness + (rLower - 0.5) * 0.14 + volLower * (shape === "augmented" ? 0.25 : 1);
+  let spacing = preset.spacing + (rSpace - 0.5) * 0.12;
+  let splay = preset.splay + (rSplay - 0.5) * 0.14;
+  let projection = preset.projection + (rProj - 0.5) * 0.14;
+  const conicality = preset.conicality + (rCon - 0.5) * 0.12;
   let ptosis =
     preset.ptosis +
-    (rPtosis - 0.5) * 0.14 +
-    (shape === "round" || shape === "athletic" ? 0.45 : 1) * (agePtosis + volPtosis);
-  let heightOffset = preset.heightOffset + (rHeight - 0.5) * 0.12 - agePtosis * 0.28;
+    (rPtosis - 0.5) * 0.1 +
+    (shape === "augmented" ? 0.08 : isRigidShape || shape === "round" ? 0.35 : 1) *
+      (agePtosis + volPtosis);
+  let firmness =
+    preset.firmness + (rFirm - 0.5) * 0.12 - (shape === "augmented" ? 0.03 : 0.18) * agePtosis;
+  let heightOffset =
+    preset.heightOffset + (rHeight - 0.5) * 0.1 - agePtosis * (shape === "augmented" ? 0.06 : 0.26);
 
-  // Secondary descriptive modifiers compose cleanly on top of any silhouette.
+  // Secondary descriptive modifiers compose cleanly on top of any silhouette without erasing its archetype.
   if (
     !negatedPerky &&
     /\b(?:perky|pert|firm|upright|high[- ]?set|buoyant|lifted)\b/i.test(cleaned)
   ) {
-    ptosis = Math.min(ptosis, 0.14 + 0.08 * rPtosis);
-    upperFullness += 0.14;
-    heightOffset = Math.max(heightOffset, 0.14 + 0.1 * rHeight);
+    ptosis = Math.min(ptosis, 0.12 + 0.06 * rPtosis);
+    firmness = Math.max(firmness, 0.78 + 0.1 * rFirm);
+    upperFullness += 0.1;
+    heightOffset = Math.max(heightOffset, 0.16 + 0.08 * rHeight);
   }
   if (!negatedSaggy && /\b(?:soft|plush|low[- ]?set|heavy[- ]?lower)\b/i.test(cleaned)) {
-    ptosis += 0.18;
+    ptosis += 0.16;
+    firmness -= 0.16;
     lowerFullness += 0.12;
     heightOffset -= 0.08;
+  }
+  if (!negatedAugmented && /\b(?:silicone|augmented|implants?|bolt[- ]?ons?)\b/i.test(cleaned)) {
+    firmness = Math.max(firmness, 0.94);
+    ptosis = Math.min(ptosis, 0.1);
+    upperFullness = Math.max(upperFullness, 1.36);
   }
   if (/\b(?:full[- ]?upper|top[- ]?heavy)\b/i.test(cleaned)) {
     upperFullness += 0.24;
@@ -519,8 +606,358 @@ function readBreasts(
     projection: clamp(projection, 0.72, 1.42),
     conicality: clamp(conicality, 0.65, 1.45),
     ptosis: clamp(ptosis, 0.08, 1.0),
+    firmness: clamp(firmness, 0.1, 1.0),
     asymmetry: clamp(asymmetry, -0.24, 0.24),
     heightOffset: clamp(heightOffset, -0.35, 0.35),
+  };
+}
+
+interface ButtPreset {
+  upperFullness: number;
+  lowerFullness: number;
+  projection: number;
+  width: number;
+  hipDip: number;
+  cleftDepth: number;
+  lift: number;
+  dimples: number;
+}
+
+const BUTT_PRESETS: Readonly<Record<ButtShape, ButtPreset>> = {
+  round: {
+    upperFullness: 1.18,
+    lowerFullness: 1.18,
+    projection: 1.24,
+    width: 1.08,
+    hipDip: 0.14,
+    cleftDepth: 1.24,
+    lift: 0.08,
+    dimples: 0.52,
+  },
+  bubble: {
+    upperFullness: 1.42,
+    lowerFullness: 1.24,
+    projection: 1.46,
+    width: 1.06,
+    hipDip: 0.1,
+    cleftDepth: 1.42,
+    lift: 0.26,
+    dimples: 0.68,
+  },
+  heart: {
+    upperFullness: 0.96,
+    lowerFullness: 1.38,
+    projection: 1.28,
+    width: 1.22,
+    hipDip: 0.16,
+    cleftDepth: 1.3,
+    lift: -0.04,
+    dimples: 0.62,
+  },
+  pear: {
+    upperFullness: 0.76,
+    lowerFullness: 1.46,
+    projection: 1.2,
+    width: 1.32,
+    hipDip: 0.2,
+    cleftDepth: 1.22,
+    lift: -0.14,
+    dimples: 0.45,
+  },
+  square: {
+    upperFullness: 1.08,
+    lowerFullness: 0.9,
+    projection: 0.92,
+    width: 1.06,
+    hipDip: 0.64,
+    cleftDepth: 0.92,
+    lift: 0.04,
+    dimples: 0.38,
+  },
+  vShape: {
+    upperFullness: 1.04,
+    lowerFullness: 0.68,
+    projection: 0.86,
+    width: 0.82,
+    hipDip: 0.48,
+    cleftDepth: 0.88,
+    lift: 0.14,
+    dimples: 0.42,
+  },
+  athletic: {
+    upperFullness: 1.26,
+    lowerFullness: 0.96,
+    projection: 1.18,
+    width: 0.98,
+    hipDip: 0.72,
+    cleftDepth: 1.18,
+    lift: 0.28,
+    dimples: 0.74,
+  },
+  saggy: {
+    upperFullness: 0.56,
+    lowerFullness: 1.36,
+    projection: 1.02,
+    width: 1.14,
+    hipDip: 0.36,
+    cleftDepth: 1.08,
+    lift: -0.34,
+    dimples: 0.28,
+  },
+  flat: {
+    upperFullness: 0.54,
+    lowerFullness: 0.62,
+    projection: 0.62,
+    width: 0.84,
+    hipDip: 0.42,
+    cleftDepth: 0.68,
+    lift: -0.04,
+    dimples: 0.24,
+  },
+};
+
+export const DEFAULT_BUTT: FigureIntimate["butt"] = {
+  shape: "round",
+  ...BUTT_PRESETS.round,
+};
+
+export function buttShapePreset(shape: ButtShape): ButtPreset {
+  return { ...BUTT_PRESETS[shape] };
+}
+
+const BUTT_SHAPE_PATTERNS: readonly (readonly [ButtShape, RegExp])[] = [
+  ["bubble", /\b(?:bubble|shelf|high[- ]?set|perky[- ]?round|popping|brazillian|bbl)\b/i],
+  [
+    "heart",
+    /\b(?:heart[- ]?shaped|upside[- ]?down\s*heart|inverted\s*heart|a[- ]?shaped?|peach(?:y)?)\b/i,
+  ],
+  ["pear", /\b(?:pear[- ]?shaped|bottom[- ]?heavy|wide[- ]?bottom|plump[- ]?lower)\b/i],
+  ["square", /\b(?:square|h[- ]?shaped?|boxy|straight[- ]?hipped)\b/i],
+  ["vShape", /\b(?:v[- ]?shaped?|inverted\s*triangle|tapered)\b/i],
+  ["athletic", /\b(?:athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong)\b/i],
+  [
+    "saggy",
+    /\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|soft[- ]?heavy|pendulous|teardrop)\b/i,
+  ],
+  ["flat", /\b(?:flat|pancake|slight|no\s*ass|no\s*butt|minimal|narrow|tiny|bony)\b/i],
+  [
+    "round",
+    /\b(?:round(?:ed)?|apple|full|plump|curvy|juicy|thick|thicc|generous|big|large|huge|massive)\b/i,
+  ],
+];
+
+/** Explicit silhouette-only patterns for hard negation exclusion (size-only cues never veto an independent positive shape). */
+const BUTT_SHAPE_EXCLUSION_PATTERNS: readonly (readonly [ButtShape, RegExp])[] = [
+  ["bubble", /\b(?:bubble|shelf|high[- ]?set|perky[- ]?round|popping|brazillian|bbl)\b/i],
+  [
+    "heart",
+    /\b(?:heart[- ]?shaped|upside[- ]?down\s*heart|inverted\s*heart|a[- ]?shaped?|peach(?:y)?)\b/i,
+  ],
+  ["pear", /\b(?:pear[- ]?shaped|bottom[- ]?heavy|wide[- ]?bottom|plump[- ]?lower)\b/i],
+  ["square", /\b(?:square|h[- ]?shaped?|boxy|straight[- ]?hipped)\b/i],
+  ["vShape", /\b(?:v[- ]?shaped?|inverted\s*triangle|tapered)\b/i],
+  ["athletic", /\b(?:athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong)\b/i],
+  [
+    "saggy",
+    /\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|soft[- ]?heavy|pendulous|teardrop)\b/i,
+  ],
+  ["flat", /\b(?:flat|pancake|no\s*ass|no\s*butt)\b/i],
+  ["round", /\b(?:round(?:ed)?|apple)\b/i],
+];
+
+const NEG_BUTT_TERM =
+  "(?:upside[- ]?down\\s*heart|inverted\\s*heart|inverted\\s*triangle|perky[- ]?round|straight[- ]?hipped|wide[- ]?bottom|plump[- ]?lower|soft[- ]?heavy|venus\\s*dimples?|back\\s*dimples?|violin[- ]?hips?|hip[- ]?dips?|dimples?|bubble|shelf|high[- ]?set|popping|brazillian|bbl|heart[- ]?shaped|a[- ]?shaped?|peach(?:y)?|pear[- ]?shaped|bottom[- ]?heavy|square|h[- ]?shaped?|boxy|v[- ]?shaped?|tapered|athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong|sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|pendulous|teardrop|flat|pancake|slight|minimal|narrow|small|slim|petite|tiny|bony|round(?:ed)?|apple|full|plump|curvy|juicy|thick|thicc|generous|wide|prominent|shapely|big|large|huge|massive|enormous|gigantic|phat|perky|pert|high|lifted|soft|plush|heavy|low[- ]?set)";
+const NEG_BUTT_NOUN = "(?:butt(?:ocks?)?|ass|rear|glutes?|behind|bottom|hips?)";
+const NEG_BUTT_ITEM = `(?:${NEG_BUTT_TERM})(?:\\s+${NEG_DET}(?:${NEG_BUTT_TERM}))*(?:\\s+${NEG_BUTT_NOUN})?`;
+const NEG_BUTT_RE = new RegExp(
+  `\\b(?:not|never|no|without|neither)\\s+${NEG_DET}(${NEG_BUTT_ITEM}(?:\\s+(?:or|nor)\\s+${NEG_DET}${NEG_BUTT_ITEM})*)\\b`,
+  "gi",
+);
+
+/** Strips negated seat/glute descriptors so size and shape tables never fire on excluded terms. */
+export function stripNegatedSeatText(text: string): string {
+  return text.replace(NEG_BUTT_RE, " ");
+}
+
+function readButt(
+  assText: string,
+  buildText: string,
+  male: number,
+  glutesSd: number,
+  age: number,
+  activity: number,
+  bmi: number,
+  rand: () => number,
+): FigureIntimate["butt"] {
+  const rShape = rand();
+  const rUpper = rand();
+  const rLower = rand();
+  const rProj = rand();
+  const rWidth = rand();
+  const rDip = rand();
+  const rCleft = rand();
+  const rLift = rand();
+  const rDimple = rand();
+
+  const excluded = new Set<ButtShape>();
+  const softExcluded = new Set<ButtShape>();
+  let negatedHipDip = false;
+  let negatedDimples = false;
+  let negatedPerky = false;
+  let negatedSaggy = false;
+  const cleanSource = (src: string) =>
+    src.replace(NEG_BUTT_RE, (full) => {
+      for (const [candidate, re] of BUTT_SHAPE_EXCLUSION_PATTERNS) {
+        if (re.test(full)) excluded.add(candidate);
+      }
+      for (const [candidate, re] of BUTT_SHAPE_PATTERNS) {
+        if (re.test(full)) softExcluded.add(candidate);
+      }
+      if (/\b(?:hip[- ]?dips?|violin[- ]?hips?)\b/i.test(full)) negatedHipDip = true;
+      if (/\b(?:dimples?|venus\s*dimples?|back\s*dimples?)\b/i.test(full)) negatedDimples = true;
+      if (/\b(?:perky|pert|firm|tight|high[- ]?set|lifted)\b/i.test(full)) negatedPerky = true;
+      if (/\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|pendulous)\b/i.test(full))
+        negatedSaggy = true;
+      return " ";
+    });
+
+  const cleanedAss = cleanSource(assText);
+  const cleanedBuild = cleanSource(buildText);
+
+  let shape: ButtShape | undefined;
+  for (const [candidate, re] of BUTT_SHAPE_PATTERNS) {
+    if (!excluded.has(candidate) && re.test(cleanedAss)) {
+      shape = candidate;
+      break;
+    }
+  }
+  // Fall back to explicit butt/silhouette cues from build ("pear-shaped", "hourglass", "athletic") when ass is quiet.
+  if (shape === undefined) {
+    if (!excluded.has("pear") && /\bpear[- ]?shaped\b/i.test(cleanedBuild)) shape = "pear";
+    else if (!excluded.has("heart") && /\bhourglass\b/i.test(cleanedBuild)) shape = "heart";
+    else if (
+      !excluded.has("athletic") &&
+      /\b(?:bodybuilder|muscular|athletic|toned|fit|ripped|chisel(?:l)?ed)\b/i.test(cleanedBuild)
+    ) {
+      shape = "athletic";
+    }
+  }
+  if (shape === undefined) {
+    const table: readonly [number, ButtShape][] =
+      male > 0.5
+        ? activity >= 2.6
+          ? [
+              [0.44, "athletic"],
+              [0.68, "square"],
+              [0.86, "vShape"],
+              [0.95, "round"],
+              [1, "flat"],
+            ]
+          : [
+              [0.36, "square"],
+              [0.62, "vShape"],
+              [0.8, "athletic"],
+              [0.92, "flat"],
+              [1, "round"],
+            ]
+        : activity >= 2.8
+          ? [
+              [0.34, "athletic"],
+              [0.58, "round"],
+              [0.76, "heart"],
+              [0.88, "bubble"],
+              [0.95, "square"],
+              [1, "pear"],
+            ]
+          : bmi >= 27
+            ? [
+                [0.28, "pear"],
+                [0.52, "heart"],
+                [0.74, "round"],
+                [0.86, "saggy"],
+                [0.94, "bubble"],
+                [1, "square"],
+              ]
+            : [
+                [0.24, "heart"],
+                [0.46, "round"],
+                [0.62, "pear"],
+                [0.74, "bubble"],
+                [0.84, "square"],
+                [0.92, "athletic"],
+                [0.96, "vShape"],
+                [1, "flat"],
+              ];
+    for (const [cut, candidate] of table) {
+      if (rShape < cut && !excluded.has(candidate) && !softExcluded.has(candidate)) {
+        shape = candidate;
+        break;
+      }
+    }
+    shape ??=
+      table.find(([, c]) => !excluded.has(c) && !softExcluded.has(c))?.[1] ??
+      table.find(([, c]) => !excluded.has(c))?.[1] ??
+      "round";
+  }
+
+  const preset = BUTT_PRESETS[shape];
+  const ageDrop = clamp((age - 28) / 52, 0, 1);
+  const gluteBoost = clamp(glutesSd, -2, 2);
+  const maleShift = male * 0.14;
+
+  let upperFullness = preset.upperFullness + (rUpper - 0.5) * 0.14 + gluteBoost * 0.08;
+  let lowerFullness = preset.lowerFullness + (rLower - 0.5) * 0.14 + gluteBoost * 0.1;
+  let projection = preset.projection + (rProj - 0.5) * 0.16 + gluteBoost * 0.14 - maleShift;
+  let width = preset.width + (rWidth - 0.5) * 0.12 + gluteBoost * 0.05 - maleShift * 0.8;
+  let hipDip = preset.hipDip + (rDip - 0.5) * 0.16 + male * 0.12;
+  let cleftDepth = preset.cleftDepth + (rCleft - 0.5) * 0.14 + Math.max(0, gluteBoost) * 0.08;
+  let lift =
+    preset.lift +
+    (rLift - 0.5) * 0.1 -
+    ageDrop * (shape === "athletic" || shape === "bubble" ? 0.08 : 0.18);
+  let dimples = preset.dimples + (rDimple - 0.5) * 0.22;
+
+  if (!negatedPerky && /\b(?:perky|pert|high|lifted|firm|tight)\b/i.test(cleanedAss)) {
+    lift = Math.max(lift, 0.22 + 0.08 * rLift);
+    upperFullness += 0.1;
+  }
+  if (!negatedSaggy && /\b(?:soft|plush|heavy|low[- ]?set)\b/i.test(cleanedAss)) {
+    lowerFullness += 0.12;
+    lift -= 0.1;
+  }
+  if (
+    !negatedHipDip &&
+    /\b(?:hip[- ]?dips?|violin[- ]?hips?)\b/i.test(`${cleanedAss} ${cleanedBuild}`)
+  ) {
+    hipDip = Math.max(hipDip, 0.78 + 0.14 * rDip);
+  } else if (negatedHipDip) {
+    hipDip = Math.min(hipDip, 0.12);
+  }
+  if (
+    !negatedDimples &&
+    /\b(?:dimples?|venus\s*dimples?|back\s*dimples?)\b/i.test(`${cleanedAss} ${cleanedBuild}`)
+  ) {
+    dimples = Math.max(dimples, 0.82 + 0.14 * rDimple);
+  } else if (negatedDimples) {
+    dimples = Math.min(dimples, 0.14);
+  }
+  if (/\b(?:huge|massive|enormous|gigantic|phat)\b/i.test(cleanedAss)) {
+    projection += 0.2;
+    lowerFullness += 0.12;
+    width += 0.1;
+    cleftDepth += 0.16;
+  }
+
+  return {
+    shape,
+    upperFullness: clamp(upperFullness, 0.45, 1.48),
+    lowerFullness: clamp(lowerFullness, 0.55, 1.5),
+    projection: clamp(projection, 0.55, 1.55),
+    width: clamp(width, 0.72, 1.38),
+    hipDip: clamp(hipDip, 0.0, 1.0),
+    cleftDepth: clamp(cleftDepth, 0.55, 1.5),
+    lift: clamp(lift, -0.45, 0.45),
+    dimples: clamp(dimples, 0.1, 1.0),
   };
 }
 
@@ -1638,10 +2075,13 @@ function readVulva(
 /** Reads complete intimate anatomy parameters for a character from card fields and stable seed. */
 export function readIntimate(input: {
   breastsText: string;
+  assText?: string;
+  buildText?: string;
   genitalsText: string;
   skinText: string;
   male: number;
   breastMl: number;
+  glutesSd?: number;
   tone: number;
   groups: Readonly<Record<FigureGroup, number>>;
   height: number;
@@ -1658,6 +2098,16 @@ export function readIntimate(input: {
       input.age,
       input.activity,
       prng(input.seed ^ 0x4f7a2d91),
+    ),
+    butt: readButt(
+      input.assText ?? "",
+      input.buildText ?? "",
+      input.male,
+      input.glutesSd ?? 0,
+      input.age,
+      input.activity,
+      input.bmi,
+      prng(input.seed ^ 0x2c6e91b7),
     ),
     nipples: readNipples(
       input.breastsText,

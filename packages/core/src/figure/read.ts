@@ -1,5 +1,5 @@
 import { taggedCardKind } from "../creator/saved-art-source.ts";
-import { readIntimate, splitClauses } from "./intimate.ts";
+import { readIntimate, splitClauses, stripNegatedSeatText } from "./intimate.ts";
 import {
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
@@ -817,9 +817,10 @@ export function readFigure({ anchor }: FigureSubject, explicitSeed?: number): Fi
 
   const { girths, bustGirth } = readGirths(`${anchor.build} ${anchor.breasts}`);
   const waist = clamp(build.waist ?? 0, [-14, 24]);
-  const hips = clamp((build.hips ?? 0) + 0.6 * (firstOf(anchor.ass, SEAT_WORDS) ?? 0), [-12, 18]);
+  const cleanAss = stripNegatedSeatText(anchor.ass);
+  const hips = clamp((build.hips ?? 0) + 0.6 * (firstOf(cleanAss, SEAT_WORDS) ?? 0), [-12, 18]);
   const glutes = clamp(
-    firstOf(anchor.ass, SEAT_GLUTE_WORDS) ?? build.proportions?.glutes ?? 0,
+    firstOf(cleanAss, SEAT_GLUTE_WORDS) ?? build.proportions?.glutes ?? 0,
     [-2, 2],
   );
   const proportions: FigureProportions = {
@@ -872,10 +873,13 @@ export function readFigure({ anchor }: FigureSubject, explicitSeed?: number): Fi
   const activity = build.activity ?? 1.4;
   const intimate = readIntimate({
     breastsText: anchor.breasts,
+    assText: anchor.ass,
+    buildText: anchor.build,
     genitalsText: anchor.genitals,
     skinText: anchor.skin,
     male,
     breastMl: breast,
+    glutesSd: glutes,
     tone: skin.tone,
     groups,
     height,

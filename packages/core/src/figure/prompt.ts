@@ -39,7 +39,8 @@ Rules:
   - "pubic": "natural"|"trimmed"|"none".
   - "intimate": optional sparse object with:
     - "anatomy": "male"|"female" (external pelvic rig when explicit or clear from gender).
-    - "breasts": { "shape": "round"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.
+    - "breasts": { "shape": "round"|"perky"|"augmented"|"full"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "firmness" (0.1..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.
+    - "butt": { "shape": "round"|"bubble"|"heart"|"pear"|"square"|"vShape"|"athletic"|"saggy"|"flat", "upperFullness" (0.45..1.48), "lowerFullness" (0.55..1.5), "projection" (0.55..1.55), "width" (0.72..1.38), "hipDip" (0..1), "cleftDepth" (0.55..1.5), "lift" (-0.45..0.45), "dimples" (0.1..1) }.
     - "nipples": { "shape": "classic"|"puffy"|"prominent"|"flat"|"inverted", "areolaScale" (0.62..1.62), "papillaScale" (0.65..1.65), "papillaWidth" (0.72..1.45), "pigmentShift" (-1..1), "roseShift" (-0.5..1), "montgomery" (0.15..1) }.
     - "penis": { "flaccidLength" (6..13.5 cm), "erectLength" (11..24 cm), "flaccidGirth" (7..12 cm), "erectGirth" (10..16.5 cm), "foreskin": "intact"|"partial"|"circumcised", "prepuceDetail" (0.15..1), "erectAngle" (-10..38 deg), "curveUp" (-0.6..1), "curveSide" (-0.7..0.7, +left), "glansFlare" (0.65..1.35), "scrotumHang" (0.65..1.45), "pigmentShift" (-0.6..0.8) }.
     - "vulva": { "shape": "closed"|"tulip"|"horseshoe"|"curtain"|"butterfly"|"asymmetric"|"puffy"|"open", "majoraFullness" (0.62..1.5), "majoraSpread" (0.55..1.45), "monsFullness" (0.65..1.5), "cleftLength" (0.82..1.18), "minora": "tucked"|"flush"|"prominent", "minoraScale" (0.45..1.75), "minoraThickness" (0.65..1.45), "minoraRuffle" (0.1..1), "minoraPeak" (0.24..0.72), "minoraFlare" (0.05..1), "asymmetry" (-0.55..0.55, +left fuller), "clitorisScale" (0.7..1.45), "hoodCoverage" (0.25..1), "pigmentShift" (-0.6..0.9), "marginDarkening" (0.15..1) }.
@@ -48,6 +49,14 @@ Answer with the JSON object alone, with nothing before or after it and no code f
 
 /** Static system instructions for structured figure anatomy extraction. */
 export const figureExtractInstructions = (): string => FIGURE_EXTRACT_INSTRUCTIONS;
+
+const FIGURE_EXTRACT_INSTRUCTIONS_V1 = FIGURE_EXTRACT_INSTRUCTIONS.replace(
+  '    - "breasts": { "shape": "round"|"perky"|"augmented"|"full"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "firmness" (0.1..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.\n    - "butt": { "shape": "round"|"bubble"|"heart"|"pear"|"square"|"vShape"|"athletic"|"saggy"|"flat", "upperFullness" (0.45..1.48), "lowerFullness" (0.55..1.5), "projection" (0.55..1.55), "width" (0.72..1.38), "hipDip" (0..1), "cleftDepth" (0.55..1.5), "lift" (-0.45..0.45), "dimples" (0.1..1) }.',
+  '    - "breasts": { "shape": "round"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.',
+);
+
+/** Legacy v1 extraction instructions used solely to recognize unchanged persisted v1 profile hashes. */
+export const figureExtractInstructionsV1 = (): string => FIGURE_EXTRACT_INSTRUCTIONS_V1;
 
 /** Compact appearance fields of a cast entry for grounding the extractor's subject matching. */
 const APPEARANCE_CONTEXT = [

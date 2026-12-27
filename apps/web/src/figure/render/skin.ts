@@ -68,8 +68,6 @@ export interface Look extends Relief {
   nipplePigment: Uniform<number>;
   /** Vascular rose warmth shift for nipples/areolae (-0.5 brown/earthy to +1 rosy/pink). */
   nippleRose: Uniform<number>;
-  /** Prominence of Montgomery's tubercles (0.15 to 1.0). */
-  montgomery: Uniform<number>;
   /** Intimate pelvic skin hyperpigmentation shift relative to phenotype baseline (-0.6 to +0.9). */
   pelvisPigment: Uniform<number>;
   /** Per-person rotation angle (radians) for areola macro textures. */
@@ -537,56 +535,74 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       );
     });
 
-    // Bare anatomical occlusion deepening in intergluteal fold, perianal cleft and inframammary crease.
+    // Bare anatomical occlusion deepening in intergluteal fold, infragluteal crease, perianal cleft,
+    // sternal breast cleavage, inframammary crease, and labiocrural/pudendal folds.
     const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
     const cleftOcc = float(0).toVar();
+    const infraglutealOcc = float(0).toVar();
     const paZone = float(0).toVar();
     const paCore = float(0).toVar();
     const paDx = r.x;
-    const paDy = r.y.sub(0.784);
+    const paDy = r.y.sub(0.782);
     If(
       bareMask
         .greaterThan(0)
         .and(trunk.greaterThan(0))
-        .and(r.z.lessThan(-0.015))
-        .and(r.y.greaterThan(0.735))
-        .and(r.y.lessThan(0.935)),
+        .and(r.z.lessThan(-0.01))
+        .and(r.y.greaterThan(0.68))
+        .and(r.y.lessThan(0.945)),
       () => {
+        const backOcc = smoothstep(-0.01, -0.052, r.z).mul(trunk).mul(bareMask);
+        const cleftScale = look.buttA.w.clamp(0.6, 1.5);
         cleftOcc.assign(
-          exp(sq(r.x.div(0.015)).negate())
-            .mul(smoothstep(0.735, 0.77, r.y))
-            .mul(smoothstep(0.935, 0.89, r.y))
-            .mul(smoothstep(-0.015, -0.055, r.z))
-            .mul(trunk)
-            .mul(bareMask),
+          exp(sq(r.x.div(0.0075)).negate())
+            .mul(0.42)
+            .add(exp(sq(r.x.div(0.0038)).negate()).mul(0.72))
+            .clamp(0, 1)
+            .mul(smoothstep(0.692, 0.728, r.y))
+            .mul(smoothstep(0.935, 0.884, r.y))
+            .mul(cleftScale.mul(0.55).add(0.45))
+            .mul(backOcc),
         );
-        const paDz = r.z.add(0.044);
+        const foldCurve = sq(abs(r.x).sub(0.052).div(0.072)).mul(0.012);
+        const foldY = float(0.75).add(look.buttB.z.mul(0.024)).add(foldCurve);
+        infraglutealOcc.assign(
+          exp(sq(r.y.sub(foldY).div(0.0095)).negate())
+            .mul(smoothstep(0.014, 0.038, abs(r.x)))
+            .mul(smoothstep(0.136, 0.092, abs(r.x)))
+            .mul(look.buttA.y.mul(0.65).add(look.buttA.z.mul(0.35)).clamp(0.4, 1.4))
+            .mul(backOcc),
+        );
+        const paDz = r.z.add(0.026);
         const paRad = sqrt(
           sq(paDx)
             .add(sq(paDy))
-            .add(sq(paDz.mul(0.55))),
+            .add(sq(paDz.mul(0.8))),
         );
         paZone.assign(
-          smoothstep(0.013, 0.003, paRad)
-            .mul(smoothstep(-0.015, -0.032, r.z))
+          smoothstep(0.0115, 0.003, paRad)
+            .mul(smoothstep(-0.041, -0.031, r.z))
+            .mul(smoothstep(-0.012, -0.02, r.z))
             .mul(trunk)
             .mul(bareMask),
         );
-        paCore.assign(exp(sq(paRad.div(0.0045)).negate()).mul(paZone));
+        paCore.assign(exp(sq(paRad.div(0.0046)).negate()).mul(paZone));
       },
     );
 
     const spread01 = look.vulvaOuter.y.sub(0.55).div(0.9).clamp(0, 1);
     const vulvaMask = float(0).toVar();
     const pudendalCleft = float(0).toVar();
+    const labioSulcusOcc = float(0).toVar();
     If(
       bareMask
         .greaterThan(0)
         .and(look.femalePelvis.greaterThan(0))
         .and(trunk.greaterThan(0))
-        .and(r.y.lessThan(0.814))
+        .and(r.y.lessThan(0.816))
         .and(r.z.greaterThan(0.001)),
       () => {
+        const majFull = look.vulvaOuter.x;
         const cleftLen = look.vulvaOuter.w;
         const vZLo = float(0.01).sub(cleftLen.sub(1).mul(0.008));
         const vZHi = float(0.118).add(cleftLen.sub(1).mul(0.012));
@@ -594,15 +610,19 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           max(float(0), look.vulvaOuter.y.sub(0.98)),
         );
         vulvaMask.assign(
-          smoothstep(vZLo, vZLo.add(0.018), r.z)
-            .mul(smoothstep(vZHi, vZHi.sub(0.019), r.z))
-            .mul(smoothstep(0.814, 0.79, r.y))
+          smoothstep(vZLo, vZLo.add(0.017), r.z)
+            .mul(smoothstep(vZHi, vZHi.sub(0.018), r.z))
+            .mul(smoothstep(0.816, 0.788, r.y))
             .mul(trunk)
             .mul(look.femalePelvis)
             .mul(bareMask),
         );
-        const cleftShadeW = float(0.0046).add(spread01.mul(0.0062)).add(upperPart.mul(0.0028));
+        const cleftShadeW = float(0.0048).add(spread01.mul(0.0062)).add(upperPart.mul(0.0028));
         pudendalCleft.assign(exp(sq(r.x.div(cleftShadeW)).negate()).mul(vulvaMask));
+        const majCenterX = float(0.0114).add(spread01.mul(0.0086)).add(upperPart.mul(0.0044));
+        const majWidth = float(0.0106).add(majFull.sub(0.75).clamp(0, 0.8).mul(0.0038));
+        const sulcusX = majCenterX.add(majWidth.mul(1.48));
+        labioSulcusOcc.assign(exp(sq(abs(r.x).sub(sulcusX).div(0.0072)).negate()).mul(vulvaMask));
       },
     );
 
@@ -610,31 +630,50 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     const nipX = isLeftBreast.select(look.nipples.x, look.nipples.z).toVar();
     const nipY = isLeftBreast.select(look.nipples.y, look.nipples.w).toVar();
     const inframammary = float(0).toVar();
+    const cleavageOcc = float(0).toVar();
     If(
       bareMask
         .greaterThan(0)
         .and(look.bust.greaterThan(0))
         .and(trunk.greaterThan(0))
-        .and(r.z.greaterThan(0.05))
-        .and(traits.z.greaterThan(0.001)),
+        .and(r.z.greaterThan(0.045))
+        .and(r.y.greaterThan(1.06))
+        .and(r.y.lessThan(1.36)),
       () => {
-        inframammary.assign(
-          smoothstep(0.001, 0.012, traits.z)
-            .mul(smoothstep(0.026, 0.006, traits.z))
-            .mul(smoothstep(nipY.sub(0.024), nipY.sub(0.068), r.y))
-            .mul(smoothstep(0.05, 0.1, r.z))
-            .mul(trunk)
-            .mul(look.bust)
-            .mul(bareMask),
+        const chestFront = smoothstep(0.045, 0.1, r.z).mul(trunk).mul(look.bust).mul(bareMask);
+        const cleavW = float(0.013).add(look.breastSculpt.x.add(0.45).clamp(0, 1.2).mul(0.005));
+        const closeGain = look.breastSculpt.x
+          .negate()
+          .max(0)
+          .mul(0.16)
+          .add(look.breastSculpt.z.mul(0.09));
+        cleavageOcc.assign(
+          exp(sq(r.x.div(cleavW)).negate())
+            .mul(smoothstep(1.12, 1.175, r.y))
+            .mul(smoothstep(1.335, 1.275, r.y))
+            .mul(float(0.16).add(closeGain))
+            .mul(chestFront),
         );
+        If(traits.z.greaterThan(0.0025), () => {
+          inframammary.assign(
+            smoothstep(0.0025, 0.01, traits.z)
+              .mul(smoothstep(0.02, 0.0085, traits.z))
+              .mul(smoothstep(nipY.sub(0.026), nipY.sub(0.064), r.y))
+              .mul(smoothstep(0.014, 0.036, abs(r.x)))
+              .mul(chestFront),
+          );
+        });
       },
     );
     openness.assign(
       traits.w
-        .mul(cleftOcc.mul(0.52).oneMinus())
-        .mul(paCore.mul(0.62).oneMinus())
-        .mul(pudendalCleft.mul(0.62).oneMinus())
-        .mul(inframammary.mul(look.breastFold.mul(0.28).clamp(0.18, 0.44)).oneMinus())
+        .mul(cleftOcc.mul(0.64).clamp(0, 0.8).oneMinus())
+        .mul(infraglutealOcc.mul(0.28).clamp(0, 0.36).oneMinus())
+        .mul(paCore.mul(0.66).oneMinus())
+        .mul(pudendalCleft.mul(0.66).oneMinus())
+        .mul(labioSulcusOcc.mul(0.24).oneMinus())
+        .mul(cleavageOcc.clamp(0, 0.32).oneMinus())
+        .mul(inframammary.mul(look.breastFold.mul(0.2).clamp(0.12, 0.28)).oneMinus())
         .clamp(0.02, 1),
     );
     If(look.scalp.greaterThan(0).and(r.y.greaterThan(1.5)), () => {

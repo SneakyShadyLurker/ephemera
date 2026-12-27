@@ -1,4 +1,5 @@
-import { Anatomy, breasts, type Mound } from "../body/anatomy.ts";
+import { DEFAULT_BUTT } from "@ephemera/core";
+import { Anatomy, breasts, type Mound, sculptButtocks } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
 import { Fitter, type ProportionMeasure, type Targets } from "../body/fit.ts";
 import { type BodyModel, clamp, edgesOf, long, mix, smooth } from "../body/model.ts";
@@ -81,6 +82,8 @@ export class Engine {
   private readonly all: Uint32Array;
 
   readonly model: BodyModel;
+  /** Pre-sculpt rest-cell validity mask (`1` where `cellDet(preX, e) > 2e-11`) from the latest `build`. */
+  readonly preSculptValid: Uint8Array;
 
   constructor(model: BodyModel) {
     this.model = model;
@@ -91,6 +94,7 @@ export class Engine {
     this.poser = new Poser(model);
     this.faces = new Faces(model);
     this.tissue = new Tissue(cage.nodes.length, cage.tris, cage.border);
+    this.preSculptValid = new Uint8Array(this.tissue.count);
     this.all = Uint32Array.from({ length: skinCount }, (_, v) => v);
   }
 
@@ -314,46 +318,377 @@ export class Engine {
     const { composition: c, skin, wall } = standing;
     const old = (age - 25) / 55;
     const bMorph = person.intimate?.breasts;
+    const buttMorph = person.intimate?.butt ?? DEFAULT_BUTT;
     const ptosis = bMorph?.ptosis ?? 0.34;
+    const firmness = bMorph?.firmness ?? 0.54;
     const fat = 2600 * (1 - 0.35 * clamp(old, 0, 1));
-    const ptosisFactor = clamp(1.38 - 0.82 * ptosis, 0.56, 1.38);
-    const gland = Math.max(950, 2300 * (1 - 0.42 * clamp(old, 0, 1)) * ptosisFactor);
+    // Calibrate breast gland & suspensory stiffness cleanly from firmness & ptosis:
+    // cohesive silicone augmented & youthful perky breasts hold high projection; saggy/relaxed drape naturally under gravity.
+    const ptosisFactor = clamp(1.42 - 0.9 * ptosis, 0.42, 1.42);
+    const firmBoost = bMorph?.shape === "augmented" ? 3.8 : 0.72 + 1.85 * firmness * firmness;
+    const gland = clamp(
+      2200 * (1 - 0.38 * clamp(old, 0, 1) * (1 - 0.7 * firmness)) * ptosisFactor * firmBoost,
+      850,
+      14000,
+    );
     const offset = yield* this.unload(standing, fat);
 
-    // The weightless body, with breasts laid on it.
+    // The weightless body, with individual separated buttocks and breasts laid on it.
     const surface = 3 * LAYERS * cage.nodes.length;
     const lift = anatomy.spread(offset.subarray(surface));
     const depth = new Float32Array(n);
-    const rest = skin.slice();
-    for (let i = 0; i < 3 * n; i++) rest[i]! += lift[i]!;
+    const preRest = skin.slice();
+    for (let i = 0; i < 3 * n; i++) preRest[i]! += lift[i]!;
+    const rest = preRest.slice();
+    const T = model.template;
+
+    // Record pre-sculpt cage tetrahedra validity so sculpting never inverts a previously positive rest cell.
+    const preMiddle = preRest.map((value, i) => 0.5 * (value + wall[i]!));
+    const preX = this.nodes(wall, preMiddle, preRest);
+    const cellDet = (coords: Float64Array, e: number): number => {
+      const a = 3 * tissue.cells[4 * e]!;
+      const b = 3 * tissue.cells[4 * e + 1]!;
+      const c0 = 3 * tissue.cells[4 * e + 2]!;
+      const d = 3 * tissue.cells[4 * e + 3]!;
+      const ax = coords[a]!;
+      const ay = coords[a + 1]!;
+      const az = coords[a + 2]!;
+      const p = coords[b]! - ax;
+      const s = coords[b + 1]! - ay;
+      const v = coords[b + 2]! - az;
+      const q = coords[c0]! - ax;
+      const t = coords[c0 + 1]! - ay;
+      const w = coords[c0 + 2]! - az;
+      const r = coords[d]! - ax;
+      const u = coords[d + 1]! - ay;
+      const x = coords[d + 2]! - az;
+      return p * (t * x - u * w) - q * (s * x - u * v) + r * (s * w - t * v);
+    };
+    const preDet = new Float64Array(tissue.count);
+    const wasValid = this.preSculptValid;
+    wasValid.fill(0);
+    for (let e = 0; e < tissue.count; e++) {
+      const d = cellDet(preX, e);
+      preDet[e] = d;
+      if (d > 2e-11) wasValid[e] = 1;
+    }
+
+    // Sculpt individual butt cheeks & deep intergluteal cleft onto weightless rest surface.
+    const explicitHips = person.girths?.hips !== undefined;
+    const preHipsTape = explicitHips ? this.fitter.tape(preRest, "hips") : 0;
+    sculptButtocks(anatomy, rest, buttMorph, male, explicitHips);
+
+    // When the card states an explicit hip circumference, compensate the sculpted pelvic envelope radially
+    // so pronounced silhouettes (bubble/pear/heart) keep their distinct shape while staying on the fitted girth.
+    if (explicitHips) {
+      let zCenter = 0;
+      let zN = 0;
+      for (let v = 0; v < n; v++) {
+        const ty = T[3 * v + 1]!;
+        if (ty > 0.78 && ty < 0.88) {
+          zCenter += preRest[3 * v + 2]!;
+          zN++;
+        }
+      }
+      zCenter = zN > 0 ? zCenter / zN : 0;
+      for (let pass = 0; pass < 3; pass++) {
+        const curTape = this.fitter.tape(rest, "hips");
+        if (Math.abs(curTape - preHipsTape) < 0.12) break;
+        const ratio = clamp(preHipsTape / Math.max(curTape, 1), 0.91, 1.09);
+        const gain = ratio - 1;
+        for (let v = 0; v < n; v++) {
+          const v3 = 3 * v;
+          const ty = T[v3 + 1]!;
+          if (ty < 0.66 || ty > 1.0) continue;
+          const band = smooth(0.66, 0.76, ty) * smooth(1.0, 0.9, ty);
+          if (band <= 0) continue;
+          const scale = 1 + gain * band;
+          rest[v3] = rest[v3]! * scale;
+          rest[v3 + 2] = zCenter + (rest[v3 + 2]! - zCenter) * scale;
+        }
+      }
+    }
+
+    // Keep wall strictly inside sculpted glutes/pelvis (>= 4 mm normal clearance across all builds).
+    const restWall = wall.slice();
+    const restN = anatomy.normals(rest);
+    const baseDepth = new Float32Array(n);
     for (let v = 0; v < n; v++) {
+      const v3 = 3 * v;
+      baseDepth[v] = Math.hypot(
+        preRest[v3]! - wall[v3]!,
+        preRest[v3 + 1]! - wall[v3 + 1]!,
+        preRest[v3 + 2]! - wall[v3 + 2]!,
+      );
+      const ty = T[v3 + 1]!;
+      if (ty > 0.64 && ty < 1.0) {
+        const dx = rest[v3]! - preRest[v3]!;
+        const dy = rest[v3 + 1]! - preRest[v3 + 1]!;
+        const dz = rest[v3 + 2]! - preRest[v3 + 2]!;
+        if (dx !== 0 || dy !== 0 || dz !== 0) {
+          const nx = restN[v3]!;
+          const ny = restN[v3 + 1]!;
+          const nz = restN[v3 + 2]!;
+          const outMove = dx * nx + dy * ny + dz * nz;
+          // Track tangential sculpt (medial cleft closure / lateral hip shape) and any inward recession
+          // so posterior tissue columns never collapse or shear flat.
+          const tangX = dx - outMove * nx;
+          const tangY = dy - outMove * ny;
+          const tangZ = dz - outMove * nz;
+          const normFollow = outMove < 0 ? outMove : 0.35 * outMove;
+          restWall[v3]! += 0.85 * tangX + normFollow * nx;
+          restWall[v3 + 1]! += 0.85 * tangY + normFollow * ny;
+          restWall[v3 + 2]! += 0.85 * tangZ + normFollow * nz;
+          const curOut =
+            (rest[v3]! - restWall[v3]!) * nx +
+            (rest[v3 + 1]! - restWall[v3 + 1]!) * ny +
+            (rest[v3 + 2]! - restWall[v3 + 2]!) * nz;
+          const minClear = Math.max(0.0042, Math.min(0.006, baseDepth[v]!));
+          if (curOut < minClear) {
+            const push = minClear - curOut;
+            restWall[v3]! -= push * nx;
+            restWall[v3 + 1]! -= push * ny;
+            restWall[v3 + 2]! -= push * nz;
+          }
+        }
+      }
       depth[v] = Math.hypot(
-        rest[3 * v]! - wall[3 * v]!,
-        rest[3 * v + 1]! - wall[3 * v + 1]!,
-        rest[3 * v + 2]! - wall[3 * v + 2]!,
+        rest[v3]! - restWall[v3]!,
+        rest[v3 + 1]! - restWall[v3 + 1]!,
+        rest[v3 + 2]! - restWall[v3 + 2]!,
       );
     }
     yield;
     const mound: Mound | null =
       person.breast > 0 ? breasts(anatomy, skin, person.breast, bMorph) : null;
     const envelope = rest.slice();
+    // Preserve true breast projection without crushing it via a half-size skin binder:
+    // firm/augmented shapes hold taut near 96-100%, natural shapes relax gently at 88-96%.
+    const envShare = bMorph?.shape === "augmented" ? 0.99 : mix(0.88, 0.97, firmness);
     if (mound) {
       for (let i = 0; i < 3 * n; i++) {
         const raised = mound.height[Math.floor(i / 3)]! * mound.direction[i]!;
         rest[i]! += raised;
-        envelope[i]! += 0.5 * raised;
+        envelope[i]! += envShare * raised;
       }
     }
-    const middle = rest.map((value, i) => 0.5 * (value + wall[i]!));
-    const X = this.nodes(wall, middle, rest);
+    const middle = rest.map((value, i) => 0.5 * (value + restWall[i]!));
+    const X = this.nodes(restWall, middle, rest);
+
+    // Continuous rest-cell positivity guard: Gauss-Seidel analytic volume projection onto the
+    // valid half-space `det(X, e) >= target` along exact `∇det`. Every per-cell update is strictly
+    // continuous (zero binary flags, zero active-count discontinuities, zero snap-to-preRest jumps),
+    // so tiny parameter edits (e.g. 1 ml breast volume) produce smooth sub-millimetre surface motion.
+    const cageN = cage.nodes.length;
+    const cNode = new Int32Array(4);
+    const cLayer = new Int32Array(4);
+    const gx = new Float64Array(4);
+    const gy = new Float64Array(4);
+    const gz = new Float64Array(4);
+    const uCn = new Int32Array(4);
+    const uRx = new Float64Array(4);
+    const uRy = new Float64Array(4);
+    const uRz = new Float64Array(4);
+    const uWx = new Float64Array(4);
+    const uWy = new Float64Array(4);
+    const uWz = new Float64Array(4);
+
+    for (let pass = 0; pass < 48; pass++) {
+      let active = 0;
+      for (let e = 0; e < tissue.count; e++) {
+        if (wasValid[e] === 0) continue;
+        const det0 = preDet[e]!;
+        const target = Math.max(Math.min(det0, 8e-11), Math.min(det0 * 0.14, 1.2e-7));
+        const det = cellDet(X, e);
+        if (det >= target) continue;
+        active++;
+        const ia = tissue.cells[4 * e]!;
+        const ib = tissue.cells[4 * e + 1]!;
+        const ic = tissue.cells[4 * e + 2]!;
+        const id = tissue.cells[4 * e + 3]!;
+        const a3 = 3 * ia;
+        const b3 = 3 * ib;
+        const c3 = 3 * ic;
+        const d3 = 3 * id;
+        const ax = X[a3]!;
+        const ay = X[a3 + 1]!;
+        const az = X[a3 + 2]!;
+        const bx = X[b3]! - ax;
+        const by = X[b3 + 1]! - ay;
+        const bz = X[b3 + 2]! - az;
+        const cx = X[c3]! - ax;
+        const cy = X[c3 + 1]! - ay;
+        const cz = X[c3 + 2]! - az;
+        const dx = X[d3]! - ax;
+        const dy = X[d3 + 1]! - ay;
+        const dz = X[d3 + 2]! - az;
+
+        // Exact partial derivatives of det = (B-A) · ((C-A) × (D-A)):
+        // d/dB = c × d, d/dC = d × b, d/dD = b × c, d/dA = -(d/dB + d/dC + d/dD).
+        gx[1] = cy * dz - cz * dy;
+        gy[1] = cz * dx - cx * dz;
+        gz[1] = cx * dy - cy * dx;
+        gx[2] = dy * bz - dz * by;
+        gy[2] = dz * bx - dx * bz;
+        gz[2] = dx * by - dy * bx;
+        gx[3] = by * cz - bz * cy;
+        gy[3] = bz * cx - bx * cz;
+        gz[3] = bx * cy - by * cx;
+        gx[0] = -(gx[1]! + gx[2]! + gx[3]!);
+        gy[0] = -(gy[1]! + gy[2]! + gy[3]!);
+        gz[0] = -(gz[1]! + gz[2]! + gz[3]!);
+
+        cNode[0] = ia % cageN;
+        cNode[1] = ib % cageN;
+        cNode[2] = ic % cageN;
+        cNode[3] = id % cageN;
+        cLayer[0] = Math.floor(ia / cageN);
+        cLayer[1] = Math.floor(ib / cageN);
+        cLayer[2] = Math.floor(ic / cageN);
+        cLayer[3] = Math.floor(id / cageN);
+
+        // Chain rule onto unique cage columns' (rest, restWall) via middle = 0.5 * (rest + restWall).
+        let uCount = 0;
+        for (let k = 0; k < 4; k++) {
+          const cn = cNode[k]!;
+          let slot = -1;
+          for (let j = 0; j < uCount; j++) {
+            if (uCn[j] === cn) {
+              slot = j;
+              break;
+            }
+          }
+          if (slot < 0) {
+            slot = uCount++;
+            uCn[slot] = cn;
+            uRx[slot] = 0;
+            uRy[slot] = 0;
+            uRz[slot] = 0;
+            uWx[slot] = 0;
+            uWy[slot] = 0;
+            uWz[slot] = 0;
+          }
+          const layer = cLayer[k]!;
+          const sv = cage.nodes[cn]!;
+          const breastBlend = smooth(0, 0.006, mound?.height[sv] ?? 0);
+          const baseAllowR = T[3 * sv + 1]! >= 1.0 ? 0.25 : 0.1;
+          // Smoothly blend participation across the breast rim (zero hard height cutoff):
+          // on breasts move outer rest skin; on pelvis move inner wall; on chest rim blend gently.
+          const rShare = layer === 2 ? 1 : layer === 1 ? 0.5 : 0;
+          const wShare = layer === 0 ? 1 : layer === 1 ? 0.5 : 0;
+          const allowR = mix(baseAllowR, 1, breastBlend);
+          const allowW = mix(1, 0.05, breastBlend);
+          uRx[slot]! += allowR * rShare * gx[k]!;
+          uRy[slot]! += allowR * rShare * gy[k]!;
+          uRz[slot]! += allowR * rShare * gz[k]!;
+          uWx[slot]! += allowW * wShare * gx[k]!;
+          uWy[slot]! += allowW * wShare * gy[k]!;
+          uWz[slot]! += allowW * wShare * gz[k]!;
+        }
+
+        let norm2 = 0;
+        for (let j = 0; j < uCount; j++) {
+          norm2 +=
+            uRx[j]! * uRx[j]! +
+            uRy[j]! * uRy[j]! +
+            uRz[j]! * uRz[j]! +
+            uWx[j]! * uWx[j]! +
+            uWy[j]! * uWy[j]! +
+            uWz[j]! * uWz[j]!;
+        }
+        if (norm2 <= 1e-22) continue;
+        // Exact damped Newton step toward det = target (smoothly 0 at det = target).
+        const step = (0.7 * (target - det)) / norm2;
+        for (let j = 0; j < uCount; j++) {
+          const cn = uCn[j]!;
+          const v = cage.nodes[cn]!;
+          const v3 = 3 * v;
+          let rx = step * uRx[j]!;
+          let ry = step * uRy[j]!;
+          let rz = step * uRz[j]!;
+          const rl = Math.hypot(rx, ry, rz);
+          if (rl > 0) {
+            const cap = 1 / (1 + rl / 0.006);
+            rx *= cap;
+            ry *= cap;
+            rz *= cap;
+            rest[v3]! += rx;
+            rest[v3 + 1]! += ry;
+            rest[v3 + 2]! += rz;
+            envelope[v3]! += rx;
+            envelope[v3 + 1]! += ry;
+            envelope[v3 + 2]! += rz;
+          }
+          let wx = step * uWx[j]!;
+          let wy = step * uWy[j]!;
+          let wz = step * uWz[j]!;
+          const wl = Math.hypot(wx, wy, wz);
+          if (wl > 0) {
+            const cap = 1 / (1 + wl / 0.006);
+            wx *= cap;
+            wy *= cap;
+            wz *= cap;
+            restWall[v3]! += wx;
+            restWall[v3 + 1]! += wy;
+            restWall[v3 + 2]! += wz;
+          }
+          const mx = 0.5 * (rest[v3]! + restWall[v3]!);
+          const my = 0.5 * (rest[v3 + 1]! + restWall[v3 + 1]!);
+          const mz = 0.5 * (rest[v3 + 2]! + restWall[v3 + 2]!);
+          middle[v3] = mx;
+          middle[v3 + 1] = my;
+          middle[v3 + 2] = mz;
+          const x0 = 3 * cn;
+          const x1 = 3 * (cageN + cn);
+          const x2 = 3 * (2 * cageN + cn);
+          X[x0] = restWall[v3]!;
+          X[x0 + 1] = restWall[v3 + 1]!;
+          X[x0 + 2] = restWall[v3 + 2]!;
+          X[x1] = mx;
+          X[x1 + 1] = my;
+          X[x1 + 2] = mz;
+          X[x2] = rest[v3]!;
+          X[x2 + 1] = rest[v3 + 1]!;
+          X[x2 + 2] = rest[v3 + 2]!;
+        }
+      }
+      if (active === 0) break;
+    }
+
+    // Refresh wall-to-skin depth after all wall corrections so skin fat relief and fascial slip stay exact,
+    // subtracting the exact breast mound displacement vector so breast projection never counts as fat depth.
+    for (let v = 0; v < n; v++) {
+      const v3 = 3 * v;
+      const mh = mound?.height[v] ?? 0;
+      const sx = rest[v3]! - (mound ? mh * mound.direction[v3]! : 0);
+      const sy = rest[v3 + 1]! - (mound ? mh * mound.direction[v3 + 1]! : 0);
+      const sz = rest[v3 + 2]! - (mound ? mh * mound.direction[v3 + 2]! : 0);
+      depth[v] = Math.hypot(sx - restWall[v3]!, sy - restWall[v3 + 1]!, sz - restWall[v3 + 2]!);
+    }
     const raised = (node: number) => mound?.height[cage.nodes[node]!] ?? 0;
+    const isMidlineTether = (node: number): boolean => {
+      const v3 = 3 * cage.nodes[node]!;
+      const ax = Math.abs(T[v3]!);
+      const ty = T[v3 + 1]!;
+      const tz = T[v3 + 2]!;
+      const sternal = ax < 0.016 && ty > 1.1 && ty < 1.35 && tz > 0.05;
+      const sacral = ax < 0.018 && ty > 0.73 && ty < 0.95 && tz < -0.02;
+      return sternal || sacral;
+    };
     const youngOf = (x: number, y: number, z: number) => {
+      if (isMidlineTether(x) || isMidlineTether(y) || isMidlineTether(z)) {
+        return 18_000;
+      }
       const share = smooth(0.004, 0.02, (raised(x) + raised(y) + raised(z)) / 3);
       return mix(fat, gland, share);
     };
     tissue.setRest(X, { young: youngOf });
-    const skinNodes = this.nodes(wall, middle, envelope).subarray(surface);
-    const fibreSlack = 0.045 * clamp(old, 0, 1.2) + 0.065 * clamp(ptosis - 0.3, -0.25, 0.7);
+    const skinNodes = this.nodes(restWall, middle, envelope).subarray(surface);
+    const fibreSlack =
+      bMorph?.shape === "augmented"
+        ? -0.015
+        : 0.032 * clamp(old, 0, 1.2) * (1 - 0.65 * firmness) +
+          0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
     tissue.setFibres(skinNodes, 0, (i) => 1 + fibreSlack * smooth(0.003, 0.015, raised(i)));
     yield;
     for (let i = 0; i < tissue.overhang.length; i++) tissue.overhang[i] = raised(i) > 0.005 ? 1 : 0;
@@ -371,6 +706,7 @@ export class Engine {
     // Keep bare anatomy untouched in P; bridge hollows on a separate copy for Clothed mode.
     const clothedP = P.slice();
     this.stretchCloth(clothedP, male <= 0.75);
+    // Measure hips on the smooth outer envelope (matching a tailor's tape bridging the intergluteal cleft).
     const waist = this.fitter.tape(P, "waist");
     const hips = this.fitter.tape(P, "hips");
     const height = 100 * this.fitter.height(P);
@@ -380,7 +716,6 @@ export class Engine {
     let nippleLeft: readonly [number, number] = [0.1202, 1.2633];
     let nippleRight: readonly [number, number] = [-0.1202, 1.2633];
     if (mound !== null) {
-      const T = model.template;
       const findSide = (side: 1 | -1): readonly [number, number] | null => {
         let maxH = 0;
         for (let v = 0; v < n; v++) {
@@ -434,7 +769,7 @@ export class Engine {
       standingQuats: standing.standingQuats,
       floorY: standing.floorY,
       standingRestSkin: rest,
-      standingWallSkin: wall,
+      standingWallSkin: restWall,
       standingSettledSkin: P,
       restCageX: X,
       settledCageX: tissue.x,

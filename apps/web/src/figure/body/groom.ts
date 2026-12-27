@@ -1739,7 +1739,7 @@ export function* growPubic(
   const isMale = anatomy === "male";
   const count = trimmed ? 950 : 1450;
   const spread01 = clamp((vulvaOuter.majoraSpread - 0.55) / 0.9, 0, 1);
-  const cleftClearInner = 0.0125 + 0.0055 * spread01;
+  const cleftClearInner = 0.0132 + 0.0055 * spread01;
   const cleftClearOuter = cleftClearInner + 0.01;
   const pubicDensityAt = ([x0, y, z]: Vec): number => {
     const x = Math.abs(x0);
@@ -1782,8 +1782,10 @@ export function* growPubic(
   const femalePelvis = isMale ? 0 : 1;
   const zLo = 0.012 - (vulvaOuter.cleftLength - 1) * 0.008;
   const zHi = 0.118 + (vulvaOuter.cleftLength - 1) * 0.012;
-  const majWidth = 0.0108 + clamp(vulvaOuter.majoraFullness - 0.75, 0, 0.8) * 0.0038;
-  const cleftDepth = 0.0064 + spread01 * 0.0048;
+  const majWidth = 0.0106 + clamp(vulvaOuter.majoraFullness - 0.75, 0, 0.8) * 0.0038;
+  const sulcusDepth = 0.0024 + clamp(vulvaOuter.majoraFullness - 0.65, 0, 1) * 0.0014;
+  const cleftBroadDepth = 0.0052 + spread01 * 0.0042;
+  const cleftSharpDepth = 0.0036 + spread01 * 0.002;
   const curlRate = trimmed ? 3.2 : 7.5;
   const liftBase = trimmed ? 0.44 : 0.3;
   const sweepBase = trimmed ? 0.45 : 0.78;
@@ -1813,24 +1815,31 @@ export function* growPubic(
     const acY = acRawY * invAc;
     const acZ = acRawZ * invAc;
     const step = len * invPts;
-    // Exact closed-form match to the sculpted female mons/majora/cleft relief in surface.ts.
+    // Exact closed-form match to the sculpted female mons/majora/sulcus/cleft relief in surface.ts.
     let femaleLift = 0;
     if (femalePelvis !== 0) {
       const vulvaZone =
-        smooth(zLo, zLo + 0.018, t[2]) * smooth(zHi, zHi - 0.019, t[2]) * smooth(0.814, 0.79, t[1]);
+        smooth(zLo, zLo + 0.017, t[2]) *
+        smooth(zHi, zHi - 0.018, t[2]) *
+        smooth(0.816, 0.788, t[1]);
       const upperPart = smooth(0.062, 0.108, t[2]) * Math.max(0, vulvaOuter.majoraSpread - 0.98);
-      const majCenterX = 0.0112 + spread01 * 0.0084 + upperPart * 0.0042;
-      const cleftWidth = 0.0038 + spread01 * 0.0054 + upperPart * 0.0028;
+      const majCenterX = 0.0114 + spread01 * 0.0086 + upperPart * 0.0044;
+      const sulcusX = majCenterX + majWidth * 1.48;
+      const cleftBroadW = 0.0046 + spread01 * 0.0058 + upperPart * 0.003;
+      const cleftSharpW = 0.0024 + spread01 * 0.0026;
+      const ax = Math.abs(t[0]);
       femaleLift =
-        0.0046 *
+        0.0052 *
           vulvaOuter.monsFullness *
           Math.exp(-((t[0] / 0.048) ** 2 + ((t[1] - 0.828) / 0.035) ** 2)) *
-          smooth(0.085, 0.118, t[2]) +
-        0.0056 *
+          smooth(0.084, 0.118, t[2]) +
+        0.0066 *
           vulvaOuter.majoraFullness *
-          Math.exp(-(((Math.abs(t[0]) - majCenterX) / majWidth) ** 2)) *
+          Math.exp(-(((ax - majCenterX) / majWidth) ** 2)) *
           vulvaZone -
-        cleftDepth * Math.exp(-((t[0] / cleftWidth) ** 2)) * vulvaZone;
+        sulcusDepth * Math.exp(-(((ax - sulcusX) / 0.0065) ** 2)) * vulvaZone -
+        cleftBroadDepth * Math.exp(-((t[0] / cleftBroadW) ** 2)) * vulvaZone -
+        cleftSharpDepth * Math.exp(-((t[0] / cleftSharpW) ** 2)) * vulvaZone;
     }
     const lift0 = 0.0004 + femaleLift;
     let ax = p[0] + lift0 * nx;

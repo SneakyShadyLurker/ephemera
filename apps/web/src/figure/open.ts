@@ -61,8 +61,12 @@ async function loadShared(signal: AbortSignal, arrived: () => void): Promise<Sit
   // The browser unzips it on its way here. The mesh comes first, and is refined while the rest arrives.
   const { file, rest } = await receive(response.body, "skinQuads");
   rest.then(arrived, () => undefined);
+  const template = file.part("template", "Float32Array");
   const quads = file.part("skinQuads", "Uint32Array");
-  const mesh = await paced(buildMeshTopology(quads, file.head.counts.skinCount ?? 0), signal);
+  const mesh = await paced(
+    buildMeshTopology(quads, file.head.counts.skinCount ?? 0, template),
+    signal,
+  );
   await rest;
   const model = await paced(readModel(file), signal);
   const topology: WeaveTopology = { ...mesh, ...paintings(model) };
