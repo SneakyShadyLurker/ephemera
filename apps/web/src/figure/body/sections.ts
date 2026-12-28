@@ -1,5 +1,6 @@
 import type { BreastShape, ButtShape, FigureIntimate, NippleShape } from "@ephemera/core";
-import { clamp } from "./model.ts";
+import type { OutlineRow } from "./fit.ts";
+import { clamp, smooth } from "./model.ts";
 
 /**
  * Monotone cubic Hermite interpolation on equal intervals. Zero slope at the
@@ -255,6 +256,77 @@ export const HIP: Readonly<Record<ButtShape, { rear: HipTrace; side: HipTrace }>
     side: [0, 0.02, 0.13, 0.43, 0.74, 0.94, 1, 0.96, 0.78, 0.5, 0],
   },
 };
+
+/** Rear and side widths from the training rows of scripts/figure/outlines.ts.
+ * Each view has its own pixel scale. The centre entry is the hip datum,
+ * the first is the waist, and the last is one waist-to-hip span below it.
+ * An arm obscures the missing row. Intervening rows stay out of the fit. */
+type Widths = readonly [number, number | null, number, number, number];
+const WIDTHS: Record<ButtShape, readonly [Widths, Widths]> = {
+  round: [
+    [645, 826, 952, 1005, 969],
+    [429, 553, 596, 518, 455],
+  ],
+  bubble: [
+    [521, null, 818, 874, 806],
+    [457, 605, 699, 616, 522],
+  ],
+  heart: [
+    [699, 900, 1048, 1134, 1074],
+    [435, 590, 610, 534, 466],
+  ],
+  pear: [
+    [572, 773, 906, 994, 887],
+    [478, 620, 695, 579, 474],
+  ],
+  square: [
+    [588, 749, 876, 946, 885],
+    [462, 574, 594, 532, 472],
+  ],
+  vShape: [
+    [595, 747, 827, 889, 825],
+    [407, 527, 558, 490, 427],
+  ],
+  athletic: [
+    [647, 802, 881, 926, 925],
+    [421, 535, 612, 541, 485],
+  ],
+  saggy: [
+    [609, 816, 925, 1007, 930],
+    [502, 645, 673, 579, 514],
+  ],
+  flat: [
+    [658, 803, 863, 913, 901],
+    [436, 552, 586, 541, 483],
+  ],
+};
+
+/** A weak prior for compatible builds. The two independent views can
+ * disagree. Fade both away as the card's waist/hip ratio leaves the
+ * range suggested by the two projections. A tape always has priority. */
+export function referenceRows(shape: ButtShape, male: number, waistHip: number): OutlineRow[] {
+  const views = WIDTHS[shape];
+  const ratio = 0.5 * (views[0][0] / views[0][2] + views[1][0] / views[1][2]);
+  const confidence = (1 - male) * smooth(0.19, 0.055, Math.abs(waistHip - ratio));
+  if (confidence < 0.01) return [];
+  const rows: OutlineRow[] = [];
+  for (const [view, widths] of views.entries()) {
+    const hipWidth = widths[2];
+    for (const [i, width] of widths.entries()) {
+      if (width === null || i === 2) continue;
+      rows.push({
+        level: i / 2,
+        ratio: width / hipWidth,
+        hipWidth,
+        cos: view - 1,
+        sin: view,
+        invD: 0,
+        sigma: 0.065 / confidence,
+      });
+    }
+  }
+  return rows;
+}
 
 interface PapillaSection {
   /** Areola scale relative to classic, and height / width in its tangent plane. */

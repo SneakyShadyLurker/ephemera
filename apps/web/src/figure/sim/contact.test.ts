@@ -11,9 +11,24 @@ import {
   settleSkin,
   trunkContact,
 } from "./contact.ts";
-import { Tissue } from "./tissue.ts";
+import { fibreResponse, Tissue } from "./tissue.ts";
 
 describe("regional soft tissue", () => {
+  it("stiffens under tension with forces and tangents consistent with the stored energy", () => {
+    const rest = 0.02;
+    const energy = (s: number) => 0.5 * s * s * fibreResponse(s, rest).energy;
+    const force = (s: number) => s * fibreResponse(s, rest).force;
+    const h = 1e-7;
+    for (const s of [0.0001, 0.004, 0.012]) {
+      expect((energy(s + h) - energy(s - h)) / (2 * h)).toBeCloseTo(force(s), 9);
+      expect((force(s + h) - force(s - h)) / (2 * h)).toBeCloseTo(
+        fibreResponse(s, rest).tangent,
+        7,
+      );
+    }
+    expect(force(0.012)).toBeGreaterThan(3 * force(0.004));
+  });
+
   it("opens a compressed axillary fold without flattening the breast or restraining vertical motion", () => {
     const template = Float32Array.of(
       0.196,

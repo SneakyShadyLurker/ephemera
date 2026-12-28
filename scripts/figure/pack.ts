@@ -62,7 +62,7 @@ const count = raw.get("skinCount") as number;
 
 /** Metres per step: fine enough that shading shows no facets. */
 const STEPS = { basis: 4e-6, face: 2e-6, groups: 2e-6, closed: 2e-6 } as const;
-const CAGE_TRIANGLES = 5200;
+const CAGE_TRIANGLES = 6400;
 
 const template = get<Float32Array<ArrayBuffer>>("template");
 const n = template.length / 3;
@@ -80,7 +80,12 @@ function pack(cage: Cage): Uint8Array<ArrayBuffer> {
   return writeFile(
     {
       steps: STEPS,
-      counts: { n, skinCount: count, skeletal: raw.get("skeletal") as number },
+      counts: {
+        n,
+        skinCount: count,
+        skeletal: raw.get("skeletal") as number,
+        hands: raw.get("hands") as number,
+      },
       joints: names("jointNames"),
       regions: names("regionNames"),
     },
@@ -109,7 +114,7 @@ function pack(cage: Cage): Uint8Array<ArrayBuffer> {
   );
 }
 
-/** Coarsens the moving skin, keeping the breasts whole, and hangs every moving vertex on it. */
+/** Keep the moving skin at native density over the chest, hip and arm contact bands. */
 async function lay({
   model,
   soft,
@@ -123,6 +128,8 @@ async function lay({
 }): Promise<Cage> {
   await MeshoptSimplifier.ready;
   const T = model.template;
+  type Vec = [number, number, number];
+  const point = (v: number): Vec => [T[3 * v] ?? 0, T[3 * v + 1] ?? 0, T[3 * v + 2] ?? 0];
   const moving: number[] = [];
   for (let q = 0; q < skinQuads.length; q += 4) {
     const [a, b, c, d] = skinQuads.subarray(q, q + 4) as unknown as [
@@ -133,7 +140,15 @@ async function lay({
     ];
     if ([a, b, c, d].every((v) => (soft[v] ?? 0) > 0.01)) moving.push(a, b, c, a, c, d);
   }
-  const lock = Uint8Array.from({ length: count }, (_, v) => ((breast[v] ?? 0) > 0 ? 1 : 0));
+  const lock = Uint8Array.from({ length: count }, (_, v) => {
+    const [tx, y, z] = point(v);
+    const x = Math.abs(tx);
+    const hip = y > 0.685 && y < 0.96 && z < -0.035 && x < 0.195;
+    // Continue through the front of the shoulder. Ending at the armpit
+    // leaves a long triangle across the hinge between the arm and chest.
+    const axilla = y > 1.17 && y < 1.355 && x > 0.168 && x < 0.232 && z > 0;
+    return (breast[v] ?? 0) > 0 || hip || axilla ? 1 : 0;
+  });
   const [kept] = MeshoptSimplifier.simplifyWithAttributes(
     Uint32Array.from(moving),
     T.slice(0, 3 * count),
@@ -166,8 +181,6 @@ async function lay({
     border[key % id.size] = 1;
   }
 
-  type Vec = [number, number, number];
-  const point = (v: number): Vec => [T[3 * v] ?? 0, T[3 * v + 1] ?? 0, T[3 * v + 2] ?? 0];
   const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const cell = 0.03;
@@ -216,15 +229,28 @@ async function lay({
           dot(e1, d),
           dot(e2, d),
         ];
-        const det = a11 * a22 - a12 * a12 || 1e-12;
-        let u = Math.max(0, (a22 * b1 - a12 * b2) / det);
-        let w = Math.max(0, (a11 * b2 - a12 * b1) / det);
-        if (u + w > 1) [u, w] = [u / (u + w), w / (u + w)];
-        const distance = [0, 1, 2].reduce(
-          (sum, k) => sum + ((d[k] ?? 0) - u * (e1[k] ?? 0) - w * (e2[k] ?? 0)) ** 2,
-          0,
-        );
-        if (distance < best.distance) best = { distance, i, w: [1 - u - w, u, w] };
+        const det = a11 * a22 - a12 * a12;
+        if (det <= 0) continue;
+        const u = (a22 * b1 - a12 * b2) / det;
+        const w = (a11 * b2 - a12 * b1) / det;
+        const consider = (s: number, t: number) => {
+          const distance =
+            (d[0] - s * e1[0] - t * e2[0]) ** 2 +
+            (d[1] - s * e1[1] - t * e2[1]) ** 2 +
+            (d[2] - s * e1[2] - t * e2[2]) ** 2;
+          if (distance < best.distance) best = { distance, i, w: [1 - s - t, s, t] };
+        };
+        if (u >= 0 && w >= 0 && u + w <= 1) {
+          consider(u, w);
+        } else {
+          // Outside the triangle the closest point lies on an edge.
+          // Clamping barycentric weights would slide it along a skew edge.
+          const unit = (value: number) => Math.max(0, Math.min(1, value));
+          consider(unit(b1 / a11), 0);
+          consider(0, unit(b2 / a22));
+          const t = unit((b2 - b1 + a11 - a12) / (a11 + a22 - 2 * a12));
+          consider(1 - t, t);
+        }
       }
     }
     if (best.i < 0) continue;

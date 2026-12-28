@@ -544,6 +544,7 @@ export class Figure {
     const iris = {
       inner: uniform(vector(spec.eyes.inner)),
       outer: uniform(vector(spec.eyes.outer)),
+      seed,
     };
     const socket = { blink: this.blinkUniform, expression: look.expression };
     const leftEye = eyeMesh(model, iris, scans.iris, "left", lashes.lids[0]!, {

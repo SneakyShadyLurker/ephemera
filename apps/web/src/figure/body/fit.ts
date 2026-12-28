@@ -50,6 +50,7 @@ export function outlineRows(views: readonly BodyOutline[]) {
         cos: Math.cos(yaw),
         sin: Math.sin(yaw),
         invD: distance ? 1 / distance : 0,
+        sigma: 0.035,
       });
     }
   }
@@ -116,6 +117,51 @@ export function solve(rows: number[][]): number[] {
     }
   }
   return rows.map((row) => row[size]!);
+}
+
+/**
+ * GNM's residual directions are measured in standard deviations. If a tape
+ * would push one beyond the model's usual range, hold it at the boundary and
+ * fit the remainder with the other directions. Clipping the final mesh would
+ * lose the height, mass and circumference constraints together.
+ */
+function fitStep(
+  J: Float64Array[],
+  error: number[],
+  mean: Float64Array,
+  spread: Float64Array,
+  skeletal: number,
+  step: Float64Array,
+): void {
+  const system = J.map((a, i) => [
+    ...J.map((b, j) => a.reduce((sum, v, d) => sum + v * b[d]!, i === j ? 1 : 0)),
+    error[i]!,
+  ]);
+  const fixed = new Uint8Array(mean.length);
+  for (;;) {
+    const lambda = solve(system.map((row) => row.slice()));
+    let worst = -1;
+    let limit = 3;
+    for (let d = 0; d < mean.length; d++) {
+      if (fixed[d]) continue;
+      let pull = 0;
+      for (let i = 0; i < lambda.length; i++) pull += J[i]![d]! * lambda[i]!;
+      step[d] = mean[d]! + pull * spread[d]!;
+      if (d >= skeletal && spread[d] !== 0 && Math.abs(step[d]!) > limit) {
+        worst = d;
+        limit = Math.abs(step[d]!);
+      }
+    }
+    if (worst < 0) return;
+    fixed[worst] = 1;
+    step[worst] = Math.sign(step[worst]!) * 3;
+    const pinned = (step[worst]! - mean[worst]!) / spread[worst]!;
+    for (let i = 0; i < J.length; i++) {
+      const a = J[i]![worst]!;
+      for (let j = 0; j < J.length; j++) system[i]![j]! -= a * J[j]![worst]!;
+      system[i]![J.length]! -= a * pinned;
+    }
+  }
 }
 
 /**
@@ -680,7 +726,7 @@ export class Fitter {
     const fullLen = 3 * n;
     const measures = Object.entries(targets) as [Measure | OutlineRow, readonly [number, number]][];
     // Keep silhouettes softer than stated tapes. Independent views can disagree.
-    for (const row of outlines) measures.push([row, [row.ratio, 0.035]]);
+    for (const row of outlines) measures.push([row, [row.ratio, row.sigma]]);
     const z = mean.slice();
     const dz = new Float64Array(k);
 
@@ -719,8 +765,10 @@ export class Fitter {
 
     for (let pass = 0; ; pass++) {
       if (pass === passes) {
-        P.set(template.subarray(skinLen, fullLen), skinLen);
-        addDirections(P, basis, z, skinLen, fullLen);
+        // Carry the seed's local identity offsets through to both globes.
+        P.set((seed?.P ?? template).subarray(skinLen, fullLen), skinLen);
+        if (seed) for (let d = 0; d < k; d++) dz[d] = z[d]! - seed.z[d]!;
+        addDirections(P, basis, seed ? dz : z, skinLen, fullLen);
         const exportGrad = volGrad !== undefined && volGradAllFree && volGradDrift < 0.18;
         return {
           z,
@@ -764,17 +812,10 @@ export class Fitter {
         }
         return e;
       });
-      const lambda = solve(
-        J.map((a, i) => [
-          ...J.map((b, j) => a.reduce((sum, v, d) => sum + v * b[d]!, i === j ? 1 : 0)),
-          error[i]!,
-        ]),
-      );
+      fitStep(J, error, mean, spread, this.model.skeletal, step);
       let largest = 0;
       for (let d = 0; d < k; d++) {
-        let pull = 0;
-        for (let i = 0; i < lambda.length; i++) pull += J[i]![d]! * lambda[i]!;
-        step[d] = mean[d]! + pull * spread[d]! - z[d]!;
+        step[d]! -= z[d]!;
         const mag = Math.abs(step[d]!);
         if (mag > largest) largest = mag;
       }

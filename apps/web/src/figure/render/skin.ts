@@ -13,6 +13,7 @@ import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
 import { HAIRLINE } from "../body/groom.ts";
+import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
@@ -267,17 +268,29 @@ const hash33 = (cell: N): N => {
   );
 };
 
-/**
- * Single-cell jittered 3D spherical spot mask (exact and C1-seamless whenever `sqrt(outerSq) <= margin`).
- * 27x faster than a 3x3x3 Worley search because each spot stays strictly inside its own cell.
- */
-const cellSpot = (p: N, outerSq: number, innerSq: number, margin: number): N => {
+/** Seeded pigment ellipsoids in rest space. The widest semi-axis fits
+ * inside one lattice cell, including the smooth falloff. */
+const cellSpot = (p: N, radius: number, pixel: N): N => {
   const cell = floor(p).toVar();
-  const center = hash33(cell)
-    .mul(1 - 2 * margin)
-    .add(margin);
-  const d = p.sub(cell).sub(center);
-  return smoothstep(outerSq, innerSq, dot(d, d));
+  const seed = hash33(cell).toVar();
+  const center = seed.mul(1 - 2 * radius).add(radius);
+  const d = p.sub(cell).sub(center).toVar();
+  const axis = fract(seed.mul(vec3(13.71, 17.13, 23.41))).sub(0.5);
+  const size = fract(dot(seed, vec3(7, 11, 19)))
+    .mul(0.32)
+    .add(0.68)
+    .mul(radius);
+  const strength = fract(dot(seed, vec3(17, 5, 13)))
+    .mul(0.36)
+    .add(0.76);
+  const d2 = dot(d, d).add(sq(dot(d, axis)).mul(1.35));
+  const mark = smoothstep(0.28, 1, d2.div(sq(size)))
+    .oneMinus()
+    .mul(strength);
+  // Fade subpixel contrast to the mean pigment coverage. Integrated
+  // falloff × mean cubed size × ellipsoid volume ratio × mean strength.
+  const mean = 2.196 * 0.614 * 0.87 * 0.94 * radius ** 3;
+  return mix(mark, mean, smoothstep(0.42 * radius, 2.2 * radius, pixel));
 };
 
 /**
@@ -771,9 +784,9 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const fineTone = float(0).toVar();
 
       If(faceMask.greaterThan(0), () => {
-        const face = charted((at) =>
-          vec2(atan(at.x, at.z.sub(0.03)).div(4.0).add(0.5), at.y.sub(1.37).div(0.34)).clamp(0, 1),
-        );
+        const chart = (at: N, y: N) =>
+          vec2(atan(at.x, at.z.sub(0.03)).div(4.0).add(0.5), y.sub(1.37).div(0.34)).clamp(0, 1);
+        const face = charted((at) => chart(at, at.y));
         const facePhys = face(scans.face, 0.002).xyz.sub(0.5).mul(faceMask).toVar();
         faceMel.assign(facePhys.x);
         faceBlood.assign(facePhys.y);
@@ -803,8 +816,14 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           poreSlope.assign(pores.slope);
           poreCavity.assign(pores.tone.z);
         });
-        const ageWeight = smoothstep(0.06, 1.0, look.age).pow(1.12).toVar();
-        const faceAge = where3(ageWeight, () => face(scans.faceAge).xyz);
+        const ageWeight = smoothstep(0.06, 1.0, look.age)
+          .pow(1.12)
+          .mul(mottle.patch.mul(0.46).add(0.79).clamp(0.36, 1.12))
+          .toVar();
+        const faceAge = where3(ageWeight, () => {
+          const aged = charted((at) => chart(at, foreheadY(at, look.seed)));
+          return aged(scans.faceAge).xyz;
+        });
         faceAnatSlope.assign(faceSlope(faceFeat).mul(faceMask).mul(0.76));
         faceWrinkleSlope.assign(faceSlope(faceAge).mul(faceMask).mul(ageWeight).mul(0.95));
         featCavity.assign(faceFeat.z.sub(0.5).mul(faceMask).mul(0.82));
@@ -924,11 +943,19 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
 
       // Per-vertex biological variation: capillary pooling, dermal mottling, subtle veins, freckles, moles.
       const { slow, patch, flake } = mottle;
-      const spots = (scale: number, size: number, offset: number, margin: number) =>
-        cellSpot(rs.mul(scale).add(offset), size, size * 0.3, margin);
+      // The same analytic footprint is available in both raster paths.
+      const pixel = sqrt(max(dot(across, across), dot(down, down))).toVar();
+      const spots = (scale: number, radius: number, offset: number) =>
+        cellSpot(rs.mul(scale).add(offset), radius, pixel.mul(scale));
+      const exposed = lips
+        .oneMinus()
+        .mul(lining.oneMinus())
+        .mul(paint.z.oneMinus())
+        .mul(rooted.oneMinus())
+        .toVar();
       const sunny = smoothstep(0.1, 0.5, slow.add(paint.w.mul(0.4)));
-      const fewZone = sunny.mul(look.tone.mul(1.6).oneMinus().max(0)).toVar();
-      const few = where(fewZone, () => spots(140, 0.032, 0, 0.19).mul(fewZone));
+      const fewZone = sunny.mul(look.tone.mul(1.6).oneMinus().max(0)).mul(exposed).toVar();
+      const few = where(fewZone, () => spots(140, 0.21, 0).mul(fewZone));
       // Named freckles gather organically over the nose bridge, upper cheeks and shoulders.
       const freckled = float(0).toVar();
       If(look.freckles.greaterThan(0), () => {
@@ -939,20 +966,32 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .mul(smoothstep(1.5, 1.42, r.y))
             .mul(0.65),
         );
-        freckled.assign(freckleZone.mul(freckleCluster).mul(look.freckles).mul(lips.oneMinus()));
+        freckled.assign(freckleZone.mul(freckleCluster).mul(look.freckles).mul(exposed));
       });
       const freckly = where(freckled, () =>
-        max(spots(220, 0.064, 5, 0.26), spots(350, 0.052, 9, 0.24).mul(0.68)).mul(freckled),
+        max(spots(220, 0.29, 5), spots(350, 0.265, 9).mul(0.68)).mul(freckled),
       );
-      const moles = smoothstep(0.28, 0.33, mottle.mole).toVar();
-      const mole = where(moles, () => cellSpot(rs.mul(27), 0.002, 0.0008, 0.06).mul(moles));
+      const moles = smoothstep(0.28, 0.33, mottle.mole).mul(exposed).toVar();
+      const mole = where(moles, () => spots(27, 0.054, 0).mul(moles));
       // Subtle sun-aged lentigines on sun-exposed shoulders, forearms and hands for older people.
       const aged = smoothstep(0.35, 0.8, slow.add(paint.w.mul(0.45)))
         .mul(smoothstep(0.4, 1.0, look.age))
         .mul(paint.w)
+        .mul(exposed)
         .mul(0.16)
         .toVar();
-      const sunSpots = where(aged, () => spots(105, 0.044, 19, 0.22).mul(aged));
+      const sunSpots = where(aged, () => spots(105, 0.245, 19).mul(aged));
+      // Fine vascular colour and drier patches share the character's
+      // mottle field, without darkening every visible pore or wrinkle.
+      const dry = patch
+        .mul(0.42)
+        .add(flake.mul(0.18))
+        .add(0.36)
+        .clamp(0, 1)
+        .mul(paint.w)
+        .mul(exposed)
+        .mul(mix(0.36, 1, look.age))
+        .toVar();
 
       // Photorealistic macro areola & peri-areolar maps sampled in a single tightly bounded chest box.
       const bareChest = look.clothed.mul(look.topped).oneMinus();
@@ -1109,6 +1148,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .add(patch.mul(0.07))
         .add(flake.mul(0.05))
         .add(paint.y.mul(mix(0.34, 0.14, faceMask)))
+        .add(patch.mul(0.08).add(flake.mul(0.06)).mul(paint.y).mul(exposed))
         .add(faceBlood.mul(mix(1.35, 0.85, look.tone)))
         .add(bodyBlood.mul(mix(1.1, 0.65, look.tone)))
         .add(lips.mul(mix(0.42, 0.14, look.tone)))
@@ -1413,6 +1453,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         float(0.53)
           .add(look.tone.mul(0.065))
           .sub(oily)
+          .add(dry.mul(0.065))
           .sub(lips.mul(mix(0.055, 0.095, look.female)))
           .add(areola.mul(0.048))
           .sub(montMask.mul(0.095))
@@ -1432,6 +1473,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .add(wetRim.mul(0.56))
           .add(cleftMucosa.mul(0.1))
           .add(skinStretch.mul(0.032))
+          .mul(dry.mul(0.32).oneMinus())
           .mul(look.tone.mul(0.35).oneMinus()),
       );
     });

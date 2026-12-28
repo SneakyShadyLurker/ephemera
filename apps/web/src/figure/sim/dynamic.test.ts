@@ -104,7 +104,7 @@ const tetJOf = (d: DynamicTissueCpu, e: number): number => {
 };
 
 describe("dynamic volumetric soft tissue and volume-preserving articulation", () => {
-  it("colors all 31,200 cage tetrahedra and skin fibres as complete conflict-free permutations", () => {
+  it("colors all 38,400 cage tetrahedra and skin fibres as complete conflict-free permutations", () => {
     const colored = coloredCageOf(engine.model);
     expect(colored.tetBatches.length).toBeGreaterThan(4);
     expect(colored.tetBatches.length).toBeLessThanOrEqual(64);
@@ -132,7 +132,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       }
     });
     expect(tetSum).toBe(colored.tetCount);
-    expect(tetSum).toBe(31_200);
+    expect(tetSum).toBe(38_400);
 
     // Verify complete permutation + zero duplicates + zero shared vertices inside every fibre batch.
     seenNode.fill(-1);
@@ -155,6 +155,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       }
     });
     expect(fibreSum).toBe(colored.fibreCount);
+    expect(fibreSum).toBe(9_838);
 
     // Verify conflict-free vertex coloring (complete permutation; no shared tet AND no shared cage column per color)
     // and exact per-node incident-tet CSR coverage.
@@ -690,6 +691,35 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     // Matches the exact Newton-FEM reference solver within ~2 mm RMS across the entire body + E-cup breasts.
     expect(rmsMm).toBeLessThan(2.5);
   }, 30_000);
+
+  it.each([
+    ["lean", specOf({ age: "25", height: "163cm", weight: "49kg", build: "lean" }, "male")],
+    ["heavy", specOf({ age: "75", height: "189cm", weight: "126kg" }, "male")],
+  ])(
+    "holds a %s build still with sliding and contact enabled",
+    (_, spec) => {
+      const dyn = new DynamicTissueCpu(engine.model, atOnce(engine.build(spec)).rig);
+      dyn.rebase(null);
+      const skin = dyn.x.subarray(3 * LAYERS * dyn.colored.baseNodes);
+      const previous = skin.slice();
+      let peak = 0;
+      for (let frame = 0; frame < 72; frame++) {
+        if (frame >= 66) previous.set(skin);
+        dyn.step(null, 1 / 60);
+        expect(dyn.volumeStats().invertedCount).toBe(0);
+        if (frame < 66) continue;
+        // An average over the whole body hid millimetres of local oscillation.
+        for (let i = 0; i < skin.length; i += 3) {
+          const dx = skin[i]! - previous[i]!;
+          const dy = skin[i + 1]! - previous[i + 1]!;
+          const dz = skin[i + 2]! - previous[i + 2]!;
+          peak = Math.max(peak, Math.hypot(dx, dy, dz));
+        }
+      }
+      expect(peak * 1000).toBeLessThan(0.1);
+    },
+    30_000,
+  );
 
   it("preserves limb volume under deep 105° knee/hip/elbow bends across curvy, male, and lean builds and exhibits momentum + fascial sliding", () => {
     const shape = sharedCurvyShape;

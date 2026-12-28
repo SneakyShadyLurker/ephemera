@@ -28,6 +28,9 @@ describe("facial attachments", () => {
       expect(facialLevel(sign * 0.031, 1.6124, 0.13)).toBe(5);
       expect(facialLevel(sign * 0.031, 1.5973, 0.13)).toBe(4);
       expect(facialLevel(sign * 0.08, 1.58, 0.018)).toBe(4);
+      // The lowest forehead groove can bend down by 1.15 mm before its 1.2 mm shoulder.
+      expect(facialLevel(sign * 0.03, 1.6329, 0.125)).toBe(3);
+      expect(facialLevel(sign * 0.03, 1.6391, 0.125)).toBe(2);
       expect(facialLevel(sign * 0.05, 1.42, 0.09)).toBe(2);
       expect(facialLevel(sign * 0.03, 1.608, -0.045)).toBe(2);
     }
@@ -48,11 +51,18 @@ describe("facial attachments", () => {
       const lid = paths.lids[index]!;
       expect(lid.upper[0]).toBe(lid.lower[0]);
       expect(lid.upper.at(-1)).toBe(lid.lower.at(-1));
-      const eye = eyeMesh(model, { inner: colour, outer: colour }, new THREE.Texture(), side, lid, {
-        eyeToHead: tsl.uniform(new THREE.Matrix4()),
-        blink: tsl.uniform(0.13),
-        expression,
-      });
+      const eye = eyeMesh(
+        model,
+        { inner: colour, outer: colour, seed: tsl.uniform(new THREE.Vector3()) },
+        new THREE.Texture(),
+        side,
+        lid,
+        {
+          eyeToHead: tsl.uniform(new THREE.Matrix4()),
+          blink: tsl.uniform(0.13),
+          expression,
+        },
+      );
       eye.wear(skin, closure);
       const fitted = eye.mesh.geometry;
       const v = fitted.index!.getX(0);

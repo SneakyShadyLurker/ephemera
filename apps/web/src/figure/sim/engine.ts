@@ -1,6 +1,6 @@
 import { DEFAULT_BUTT, DEFAULT_PROPORTIONS } from "@ephemera/core";
 import { Anatomy, breastLandmark, breasts, type Mound, sculptButtocks } from "../body/anatomy.ts";
-import { Faces } from "../body/face.ts";
+import { Faces, normal, random } from "../body/face.ts";
 import {
   type BodyOutline,
   Fitter,
@@ -9,7 +9,7 @@ import {
   type ProportionMeasure,
   type Targets,
 } from "../body/fit.ts";
-import { type BodyModel, clamp, edgesOf, LIDS, long, mix, smooth } from "../body/model.ts";
+import { type BodyModel, clamp, edgesOf, LIDS, long, mix, smooth, volume } from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
 import {
   fitPortrait,
@@ -18,6 +18,7 @@ import {
   preparePortrait,
 } from "../body/portrait.ts";
 import { Poser, type Quat } from "../body/pose.ts";
+import { referenceRows } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import {
   contactField,
@@ -27,8 +28,13 @@ import {
   settleSkin,
   standingArms,
 } from "./contact.ts";
-import { buildDynamicRigData, coloredCageOf, type DynamicRigData } from "./dynamic.ts";
-import { regionalMaterial } from "./material.ts";
+import {
+  buildDynamicRigData,
+  coloredCageOf,
+  type DynamicRigData,
+  MIN_LAYER_GAP,
+} from "./dynamic.ts";
+import { passiveMaterial, regionalMaterial } from "./material.ts";
 import { LAYERS, Tissue } from "./tissue.ts";
 
 /** How often cloth is pulled straight, each time as far as its neighbours reach. */
@@ -106,6 +112,7 @@ interface Standing {
   joints: Float64Array;
   standingQuats: readonly Quat[];
   floorY: number;
+  portraitVolume: number;
   radii: DynamicRigData["radii"];
 }
 
@@ -147,11 +154,32 @@ export class Engine {
     portrait: PreparedPortrait | undefined,
     outlines: readonly OutlineRow[],
     chestTarget: number | null,
+    volumeTarget: number,
   ): Work<Standing> {
     const { model, anatomy, fitter, poser } = this;
     const { male } = person;
     const bones = model.skeletal;
     const mean = new Float64Array(model.k);
+    // Let the card determine overall build. Sample finer fixed-skeleton
+    // contours and the shared left/right hand basis before fitting the tapes.
+    // Separate streams keep hands and faces stable when body modes change.
+    const bodyNoise = random(person.seed ^ 0x3615bd21);
+    const handNoise = random(person.seed ^ 0xab738c5f);
+    const handStart = model.k - model.hands;
+    for (let d = bones + 8; d < handStart; d++) {
+      mean[d] = 0.22 * clamp(normal(bodyNoise), -2.5, 2.5);
+    }
+    for (let d = handStart; d < model.k; d++) {
+      mean[d] = 0.65 * clamp(normal(handNoise), -2.5, 2.5);
+    }
+    // Body residuals also contain head geometry. Fade their random component
+    // out through the neck before fitting height. The GNM head and the eyes
+    // should stay with the portrait, even if a different body seed is used.
+    const seed = { P: fitter.surface(mean), z: mean.slice() };
+    for (let i = 0; i < seed.P.length; i += 3) {
+      const w = smooth(1.36, 1.45, model.template[i + 1]!);
+      if (w > 0) for (let j = i; j < i + 3; j++) seed.P[j] = mix(seed.P[j]!, model.template[j]!, w);
+    }
     mean[bones + SEXED] = mix(1.3, -1.2, male);
     const free = new Float64Array(model.k).fill(1);
     // Girths the card shaped hold tighter than the typical ones; an individual stated girth holds tight independently.
@@ -160,12 +188,12 @@ export class Engine {
     const props = person.proportions ?? DEFAULT_PROPORTIONS;
     const baseTargets: Targets = {
       height: [person.height / 100, 0.0005],
-      volume: [bodyVolume(person.weight, c.fatPercent), 0.0002],
+      volume: [volumeTarget, 0.0002],
       waist: girth(c.waist, person.girths?.waist, person.waist, 0.014),
       hips: girth(c.hips, person.girths?.hips, person.hips, 0.018),
       chest: [(chestTarget ?? c.chest) / 100, chestTarget === null ? 0.025 : CHEST_SIGMA],
     };
-    let body = yield* fitter.fit(baseTargets, mean, free);
+    let body = yield* fitter.fit(baseTargets, mean, free, 6, seed);
     // Apply regional body proportion cues relative to this person's MAP baseline so height/volume/girths hold.
     if (person.proportions !== undefined || outlines.length) {
       const regional: readonly (readonly [ProportionMeasure, number])[] = [
@@ -203,7 +231,9 @@ export class Engine {
       }
     }
     // The same skeleton carrying only its lean tissue and essential fat.
-    const leanMean = body.z.map((value, i) => (i < bones ? value : 0));
+    // The person's own finer contours belong to both fits. Their difference
+    // should describe tissue thickness, without a second draw of the anatomy.
+    const leanMean = body.z.map((value, i) => (i < bones ? value : mean[i]!));
     leanMean[bones + SEXED] = mix(0.35, -1.2, male);
     const lean = yield* fitter.fit(
       { volume: [(c.leanKg / 1.1 + (0.035 * person.weight) / 0.9 + 1.3) / 1000, 0.0002] },
@@ -225,10 +255,11 @@ export class Engine {
     for (const P of [skin, core]) {
       for (let i = 0; i < P.length; i++) P[i]! += face[i]! - (i % 3 === 1 ? floor : 0);
     }
+    let portraitVolume = 0;
     if (portrait !== undefined) {
+      const before = volume(skin, model.skinQuads);
       const delta = yield* fitPortrait(model, skin, portrait, LIDS);
-      // Apply the same change to the wall and skin before building any rest
-      // data. Move each eye pivot with its globe for animated gaze.
+      // Apply the same change to the wall and skin before building any rest data.
       for (let i = 0; i < model.facial.vertices.length; i++) {
         const v = model.facial.vertices[i]!;
         for (let k = 0; k < 3; k++) {
@@ -236,17 +267,25 @@ export class Engine {
           core[3 * v + k]! += delta[3 * i + k]!;
         }
       }
-      for (const name of ["left_eye", "right_eye"]) {
-        const joint = model.jointNames.indexOf(name);
-        const shift = [0, 0, 0];
-        let count = 0;
-        for (let i = model.facial.lining.length; i < model.facial.vertices.length; i++) {
-          const v = model.facial.vertices[i]!;
-          if (model.boneIndex[4 * v] !== joint) continue;
-          count++;
-          for (let k = 0; k < 3; k++) shift[k]! += delta[3 * i + k]!;
-        }
-        if (count) for (let k = 0; k < 3; k++) joints[3 * joint + k]! += shift[k]! / count;
+      // Facial measurements must never feed back into the body solve.
+      portraitVolume = volume(skin, model.skinQuads) - before;
+    }
+    // The joint basis still includes the body noise removed at the neck
+    // and knows nothing of the procedural face or portrait. Translate the
+    // template pivot by the final globe displacement in joint space.
+    for (const name of ["left_eye", "right_eye"]) {
+      const joint = model.jointNames.indexOf(name);
+      const shift = [0, 0, 0];
+      let count = 0;
+      for (let v = model.skinCount; v < model.n; v++) {
+        if (model.boneIndex[4 * v] !== joint) continue;
+        count++;
+        for (let k = 3 * v; k < 3 * v + 3; k++) shift[k % 3]! += skin[k]! - model.template[k]!;
+      }
+      if (!count) continue;
+      for (let k = 0; k < 3; k++) {
+        const j = 3 * joint + k;
+        joints[j] = model.joints[j]! + shift[k]! / count + (k === 1 ? floor : 0);
       }
     }
     yield;
@@ -270,6 +309,7 @@ export class Engine {
       joints,
       standingQuats,
       floorY: floor,
+      portraitVolume,
       radii,
     };
   }
@@ -363,7 +403,10 @@ export class Engine {
    * were standing, so gravity is in them already: this finds what sags into
    * exactly the standing body, so that weight is not applied twice.
    */
-  private *unload({ skin, wall }: Standing, young: number): Work<Float64Array> {
+  private *unload(
+    { skin, wall }: Standing,
+    base: ReturnType<typeof passiveMaterial>,
+  ): Work<Float64Array> {
     const { tissue } = this;
     const middle = new Float32Array(skin.length);
     for (let i = 0; i < skin.length; i++) middle[i] = 0.5 * (skin[i]! + wall[i]!);
@@ -376,8 +419,8 @@ export class Engine {
     tissue.medial.fill(0);
     for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < target.length; i++) X[i] = target[i]! + offset[i]!;
-      tissue.setRest(X, { young: () => young });
-      tissue.setFibres(X, surface, () => 1);
+      tissue.setRest(X, base);
+      tissue.setFibres(X, surface, () => 1, base.reinforcement);
       yield;
       tissue.x.set(target);
       this.hold(X);
@@ -427,7 +470,7 @@ export class Engine {
     person: Person,
     portrait: PreparedPortrait | undefined,
     outlines: readonly OutlineRow[],
-    corrected?: number,
+    corrected?: { chest: number | null; volume: number },
   ): Work<Shape> {
     const { model, anatomy, tissue } = this;
     const { skinCount: n, cage } = model;
@@ -440,8 +483,21 @@ export class Engine {
       const radius = 2.5 * 100 * this.fitter.proportionSd.chest;
       return clamp(cm, c.chest - radius, c.chest + radius);
     };
-    const target = corrected ?? (stated !== null && fitChestWall(person) ? bound(stated) : stated);
-    const standing = yield* this.stand(person, c, portrait, outlines, target);
+    const target =
+      corrected?.chest ?? (stated !== null && fitChestWall(person) ? bound(stated) : stated);
+    const intended = bodyVolume(person.weight, c.fatPercent);
+    const rows =
+      outlines.length || !person.intimate?.butt
+        ? outlines
+        : referenceRows(person.intimate.butt.shape, male, c.waist / c.hips);
+    const standing = yield* this.stand(
+      person,
+      c,
+      portrait,
+      rows,
+      target,
+      corrected?.volume ?? intended,
+    );
     yield;
     const { skin, wall } = standing;
     const old = (age - 25) / 55;
@@ -449,7 +505,8 @@ export class Engine {
     const buttMorph = person.intimate?.butt ?? DEFAULT_BUTT;
     const firmness = bMorph?.firmness ?? 0.54;
     const fat = 2600 * (1 - 0.35 * clamp(old, 0, 1));
-    const offset = yield* this.unload(standing, fat);
+    const base = passiveMaterial(model, anatomy.belly, skin, wall, c.muscle, fat);
+    const offset = yield* this.unload(standing, base);
 
     // The weightless body, with individual separated buttocks and breasts laid on it.
     const surface = 3 * LAYERS * cage.nodes.length;
@@ -599,7 +656,8 @@ export class Engine {
     // so tiny parameter edits (e.g. 1 ml breast volume) produce smooth sub-millimetre surface motion.
     const cageN = cage.nodes.length;
     // A positive but almost flat tetrahedron still amplifies rounding and
-    // contact impulses. Ask for a minimum altitude in the fitted regions.
+    // contact impulses. All builds need clearance at the same folds,
+    // even when there is no added volume over the ribcage.
     // 6V = (twice the opposite face area) * altitude. Freeze this target
     // before relaxation so the projection cannot chase its own displacement.
     const twiceArea = (a: number, b: number, c: number) => {
@@ -616,7 +674,6 @@ export class Engine {
     for (let e = 0; e < tissue.count; e++) {
       const d0 = preDet[e]!;
       if (wasValid[e]) minDet[e] = Math.max(Math.min(d0, 8e-11), Math.min(d0 * 0.14, 1.2e-7));
-      if (!female) continue;
       const a = 3 * tissue.cells[4 * e]!;
       const v = 3 * cage.nodes[(a / 3) % cageN]!;
       const ax = Math.abs(T[v]!),
@@ -640,22 +697,23 @@ export class Engine {
         smooth(1.41, 1.355, y) *
         smooth(0.14, 0.175, ax) *
         smooth(0.28, 0.225, ax);
-      // Leave space for neighbouring attachments to glide when the upper
-      // arm passes the outer breast or the inner pole meets the sternum.
-      const root = (0.0018 + 0.0012 * smooth(0.06, 0.03, ax)) * chest;
-      const crease = (0.0002 + 0.0021 * smooth(0, 0.04, z)) * axilla;
+      // At the lower fold and front of the shoulder, either layer can
+      // compress as the other slides across it. Reserve both layer gaps
+      // there, easing down to one over the flatter ribcage.
+      const root =
+        (MIN_LAYER_GAP * (1 + smooth(1.2, 1.14, y)) + 0.0012 * smooth(0.06, 0.03, ax)) * chest;
+      const crease = mix(0.0002, 2 * MIN_LAYER_GAP, smooth(0, 0.04, z)) * axilla;
       // The sculpt can reopen a previously flat cell at either end of
       // the breast. Give it a usable thickness before it takes any load.
       const support = wasValid[e] ? 1 : smooth(0.05, 0.18, chest);
       const upper = Math.max(root, crease) * support;
       // A hip cell straddling a concave wall can also reopen as the
       // cheek gains volume. Leave it enough depth to carry shear.
-      const floor =
-        (1 - male) * Math.max(0.00035 * axilla * smooth(-0.015, 0.02, z), 0.0014 * pelvis);
+      const floor = Math.max(0.00035 * axilla * smooth(-0.015, 0.02, z), 0.0014 * pelvis);
       // Include the sides of the hip and front of the thigh. Slivers on
       // either boundary amplify forces from the adjacent fold in a bend.
       const ring = 0.00035 * smooth(0.65, 0.72, y) * smooth(1.03, 0.96, y);
-      const height = (1 - male) * (upper + Math.max(0.0023 * pelvis, ring) * support);
+      const height = upper + Math.max(0.0023 * pelvis, ring) * support;
       if (height <= 0 && floor <= 0) continue;
       const b = 3 * tissue.cells[4 * e + 1]!,
         c = 3 * tissue.cells[4 * e + 2]!,
@@ -872,7 +930,7 @@ export class Engine {
       const sz = rest[v3 + 2]! - (mound ? mh * mound.direction[v3 + 2]! : 0);
       depth[v] = Math.hypot(sx - restWall[v3]!, sy - restWall[v3 + 1]!, sz - restWall[v3 + 2]!);
     }
-    const material = regionalMaterial(model, person, c, depth, mound, buttMorph, fat, tissue);
+    const material = regionalMaterial(model, person, c, depth, mound, buttMorph, base, tissue);
     tissue.setRest(X, material);
     const skinNodes = this.nodes(restWall, middle, envelope).subarray(surface);
     tissue.setFibres(skinNodes, 0, material.slack, material.reinforcement);
@@ -921,19 +979,48 @@ export class Engine {
     }
     yield;
     const chest = this.fitter.chest(P);
-    // The fitted scan and the settled envelope respond differently to a tape.
-    // At fixed volume the settled tape moves about half as far as the scan.
-    // Ease in one bounded correction before building the rig.
-    if (corrected === undefined && target !== null && stated !== null && fitChestWall(person)) {
-      const error = stated - chest;
-      const next = bound(target + clamp(2 * error, -8, 8) * smooth(1, 2.5, Math.abs(error)));
-      if (Math.abs(next - target) >= 100 * CHEST_SIGMA) {
-        return yield* this.assemble(person, portrait, outlines, next);
-      }
-    }
-    // Keep bare anatomy untouched in P; bridge hollows on a separate copy for Clothed mode.
+    // Measure the final envelope, including the cloth bridging hollows.
     const clothedP = P.slice();
     this.stretchCloth(clothedP, female);
+    // A single coupled correction, before building the rig. The sensitivities
+    // below are estimates from perturbing scan girth and volume independently
+    // on the packed model. Fit the wall anew rather than scaling settled skin.
+    if (corrected === undefined) {
+      const missing = intended - (volume(P, model.skinQuads) - standing.portraitVolume);
+      const statedChest = target !== null && stated !== null && fitChestWall(person);
+      const weight = statedChest ? 1 : smooth(0.015, 0.035, Math.abs(missing) / intended);
+      let litres = 1000 * missing * weight;
+      let next = target;
+      if (statedChest) {
+        // A broad scan loses more of each added centimetre to wall
+        // flattening. Interpolate the response in cm/cm, cm/L and L/cm.
+        const broad = smooth(0.96, 1.07, target / c.chest);
+        const tapeGain = mix(0.62, 0.54, broad);
+        const massGain = mix(0.2, 0.32, broad);
+        const lost = mix(0.055, 0.105, broad);
+        const change = (stated - chest - massGain * litres) / (tapeGain + massGain * lost);
+        const candidate = bound(target + clamp(change, -8, 8));
+        if (Math.abs(candidate - target) >= 100 * CHEST_SIGMA) {
+          next = candidate;
+          litres += lost * (next - target);
+        }
+      }
+      const error = this.fitter.outlineErrors(clothedP, outlines);
+      if (
+        next !== target ||
+        Math.abs(litres) >= 0.2 ||
+        error.some((px, i) => Math.abs(px) > 0.02 * outlines[i]!.hipWidth)
+      ) {
+        const adjusted = outlines.map((row, i) => ({
+          ...row,
+          ratio: row.ratio - 0.75 * clamp(error[i]! / row.hipWidth, -0.08, 0.08),
+        }));
+        return yield* this.assemble(person, portrait, adjusted, {
+          chest: next,
+          volume: intended + clamp(litres / 1000, -0.06 * intended, 0.06 * intended),
+        });
+      }
+    }
     // Measure hips on the smooth outer envelope (matching a tailor's tape bridging the intergluteal cleft).
     const waist = this.fitter.tape(P, "waist");
     const hips = this.fitter.tape(P, "hips");

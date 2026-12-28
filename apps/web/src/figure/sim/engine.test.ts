@@ -3,7 +3,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { Anatomy, breasts } from "../body/anatomy.ts";
 import { Faces } from "../body/face.ts";
 import { type BodyOutline, Fitter } from "../body/fit.ts";
-import { volume } from "../body/model.ts";
+import { inRegion, volume } from "../body/model.ts";
+import { bodyVolume } from "../body/person.ts";
 import { atOnce } from "../body/work.ts";
 import { anchorOnSurface } from "../render/nipples.ts";
 import { applyLevel3 } from "../render/subdivide.ts";
@@ -17,7 +18,6 @@ beforeAll(() => {
   engine = new Engine(shippedModel());
 });
 const build = (spec: FigureSpec): Shape => atOnce(engine.build(spec));
-/** Litres inside the skin. */
 const axis = (shape: Shape, side: 1 | -1) => {
   const [x, y] = side === 1 ? shape.nippleLeft : shape.nippleRight;
   return anchorOnSurface(engine.model, shape.skin, x, y, 0.08, shape.traits).N;
@@ -55,6 +55,7 @@ function hipContour(shape: Shape) {
   };
 }
 
+/** Litres inside the skin. */
 function litres({ skin }: Shape): number {
   return 1000 * volume(positions(skin), engine.model.skinQuads);
 }
@@ -94,7 +95,9 @@ describe("a body", () => {
         breasts: "EU 75D, round breasts",
       }),
     );
-    expect(Math.abs(shape.chest - chest)).toBeLessThan(1.5);
+    expect(Math.abs(shape.chest - chest)).toBeLessThan(0.5);
+    const intended = 1000 * bodyVolume(65, shape.composition.fatPercent);
+    expect(Math.abs(litres(shape) - intended)).toBeLessThan(0.25);
     expect(Math.abs(shape.waist - 70)).toBeLessThan(1.5);
     expect(Math.abs(shape.hips - 95)).toBeLessThan(1.5);
     expect(shape.residual).toBeLessThan(3e-3);
@@ -142,6 +145,25 @@ describe("a body", () => {
     const first = build(spec);
     build(specOf({ height: "188cm", weight: "110kg" }, "male"));
     expect(build(spec).skin).toEqual(first.skin);
+    // At equal stature and mass, even hand contours have their own identity.
+    // Measure changes in distances so a change in pose alone cannot pass.
+    const second = build({ ...spec, seed: spec.seed ^ 0x55aa });
+    const hand = inRegion(engine.model, "left_hand");
+    const span = (shape: Shape, i: number, j: number) =>
+      Math.hypot(
+        shape.skin[4 * i]! - shape.skin[4 * j]!,
+        shape.skin[4 * i + 1]! - shape.skin[4 * j + 1]!,
+        shape.skin[4 * i + 2]! - shape.skin[4 * j + 2]!,
+      );
+    let start = -1;
+    let change = 0;
+    for (let i = 0; i < engine.model.skinCount; i++) {
+      if (!hand(i)) continue;
+      if (start < 0) start = i;
+      change = Math.max(change, Math.abs(span(first, start, i) - span(second, start, i)));
+    }
+    expect(change).toBeGreaterThan(0.0002);
+    expect(Math.abs(second.height - spec.height)).toBeLessThan(0.7);
   });
 
   it("sculpts all 14 distinct breast shapes with sternal separation, converged gravity settle and exact bilateral apex tracking", () => {
@@ -534,24 +556,31 @@ describe("a body", () => {
     expect(heavyRelaxed.residual).toBeLessThan(3e-3);
     const cc = coloredCageOf(engine.model);
     const cageNodes = engine.model.cage.nodes;
+    // Locate the original lower-fold cell by its skin vertices and layers.
+    // Repacking can renumber both the columns and the tetrahedra.
+    const foldColumns = [2663, 2766, 3107].map((v) => cageNodes.indexOf(v));
+    expect(foldColumns).not.toContain(-1);
+    const foldCell = cc.tetOrder.findIndex((_, t) => {
+      const corners = cc.tetNodes.subarray(4 * t, 4 * t + 4);
+      return (
+        corners.includes(foldColumns[0]!) &&
+        foldColumns.every((i) => corners.includes(cc.baseNodes + i))
+      );
+    });
+    expect(foldCell).toBeGreaterThanOrEqual(0);
     // Every single cell that was valid before sculpting in the exact same build stays strictly positive.
     for (const [sh, preValid] of [
       [explicitBubble, explicitBubblePreValid],
       [leanV, leanVPreValid],
       [heavyRelaxed, heavyPreValid],
     ] as const) {
-      let saw5060 = false;
+      expect(sh.rig.tetMat[4 * foldCell]).toBeGreaterThan(0);
       for (let t = 0; t < cc.tetCount; t++) {
         const orig = cc.tetOrder[t]!;
-        if (orig === 5060) {
-          saw5060 = true;
-          expect(sh.rig.tetMat[4 * t]).toBeGreaterThan(0);
-        }
         if (preValid[orig] === 1) {
           expect(sh.rig.tetMat[4 * t]).toBeGreaterThan(0);
         }
       }
-      expect(saw5060).toBe(true);
     }
 
     // Adjacent breast-volume edits stay strictly continuous on the refined production L5 surface.
@@ -640,12 +669,19 @@ describe("a body", () => {
     const rim400 = build({ ...rimBase, breast: 400 });
     const rim460 = build({ ...rimBase, breast: 460 });
     const rim550 = build({ ...rimBase, breast: 550 });
-    expect(rim460.traits[4 * 3081 + 2]).toBeGreaterThan(0);
-    expect(rim460.traits[4 * 3081 + 2]).toBeLessThan(0.004);
-    expect(Math.abs(rim460.traits[4 * 3081]! - rim400.traits[4 * 3081]!)).toBeLessThan(0.01);
-    expect(Math.abs(rim550.traits[4 * 3081]! - rim400.traits[4 * 3081]!)).toBeLessThan(0.01);
-    expect(Math.abs(rim460.rig.nodeSlip[611]! - rim400.rig.nodeSlip[611]!)).toBeLessThan(1e-3);
-    expect(Math.abs(rim550.rig.nodeSlip[611]! - rim400.rig.nodeSlip[611]!)).toBeLessThan(1e-3);
+    const rimVertex = 3081;
+    const rimNode = cageNodes.indexOf(rimVertex);
+    expect(rimNode).toBeGreaterThanOrEqual(0);
+    expect(rim460.traits[4 * rimVertex + 2]).toBeGreaterThan(0);
+    expect(rim460.traits[4 * rimVertex + 2]).toBeLessThan(0.004);
+    for (const rim of [rim460, rim550]) {
+      expect(Math.abs(rim.traits[4 * rimVertex]! - rim400.traits[4 * rimVertex]!)).toBeLessThan(
+        0.01,
+      );
+      expect(Math.abs(rim.rig.nodeSlip[rimNode]! - rim400.rig.nodeSlip[rimNode]!)).toBeLessThan(
+        1e-3,
+      );
+    }
   }, 30_000);
 
   it("conserves bilateral breast volume for asymmetric chests at the top of the supported range", () => {
@@ -713,6 +749,29 @@ describe("a body", () => {
     }
     expect(maxDiff).toBeGreaterThan(0.002);
     expect(wideEyes.every(Number.isFinite)).toBe(true);
+  });
+
+  it("keeps the residual shapes in range without giving up stature or volume on a demanding fit", () => {
+    const { model } = engine;
+    const fitter = new Fitter(model);
+    const mean = new Float64Array(model.k);
+    mean[model.skeletal + 1] = 1.3;
+    const fit = atOnce(
+      fitter.fit(
+        {
+          height: [1.7, 0.0005],
+          volume: [0.06326, 0.0002],
+          waist: [0.7, 0.004],
+          hips: [0.95, 0.004],
+          chest: [1.15, 0.004],
+        },
+        mean,
+        new Float64Array(model.k).fill(1),
+      ),
+    );
+    expect(Math.max(...fit.z.subarray(model.skeletal).map(Math.abs))).toBeLessThanOrEqual(3);
+    expect(Math.abs(fitter.height(fit.P) - 1.7)).toBeLessThan(0.0005);
+    expect(Math.abs(volume(fit.P, model.skinQuads) - 0.06326)).toBeLessThan(0.0002);
   });
 
   it("never reuses a stale or partial volume gradient across seeded fits", () => {

@@ -1,5 +1,8 @@
 import { type N, tsl } from "./nodes.ts";
 
+// Millimetres. One shared mesh has to cover the full range of seeded bends.
+const FURROWS = { centres: [1636, 1644, 1652], width: 1.2, arc: 0.86, ripple: 0.29 } as const;
+
 /** Distance tests use millimetres on the common GNM template, before identity or pose. */
 export function facialLevel(x: number, y: number, z: number): number {
   if (y < 1.475 || y > 1.662 || z < 0.008) return 2;
@@ -43,8 +46,22 @@ export function facialLevel(x: number, y: number, z: number): number {
   if (h > 1560 && h < 1591 && Math.abs(u - 41 - 0.42 * (h - 1570)) < 6) return 3;
   if (h > 1505 && h < 1514 && u < 22 && d > 130) return 3;
   if (h > 1620 && h < 1640 && u < 13 && d > 121) return 3;
-  if (h > 1634 && h < 1658 && u < 39 && Math.abs(((h + u * u * 0.001) % 8) - 4) < 1.2) return 3;
+  if (h > 1630 && u < 39) {
+    const line = h + u * u * 0.001;
+    for (const centre of FURROWS.centres)
+      if (Math.abs(line - centre) <= FURROWS.width + FURROWS.arc + FURROWS.ripple) return 3;
+  }
   return 2;
+}
+
+/** A common material coordinate for the surface grooves and their fine
+ * shading. The asymmetric bends fade out before the eyebrows. */
+export function foreheadY(r: N, seed: N): N {
+  const { sin, smoothstep } = tsl;
+  const band = smoothstep(1.619, 1.634, r.y).mul(smoothstep(1.68, 1.66, r.y));
+  const arc = sin(r.x.mul(81).add(seed.y).add(r.y.mul(103))).mul(FURROWS.arc / 1000);
+  const ripple = sin(r.x.mul(223).add(seed.z).sub(r.y.mul(147))).mul(FURROWS.ripple / 1000);
+  return r.y.add(band.mul(arc.add(ripple)));
 }
 
 /** Signed relief on the refined surface. Widths and amplitudes in mm, output in metres. */
@@ -128,9 +145,10 @@ export function facialHeight(r: N, age: N, seed: N): N {
       .mul(bell(h.sub(1592), 10))
       .mul(0.098),
   );
-  const line = h.add(sq(u).mul(0.001)).add(sin(r.x.mul(115).add(seed.y)).mul(0.32));
-  for (const centre of [1636, 1644, 1652]) {
-    result.subAssign(bell(line.sub(centre), 1.2).mul(bell(u, 32)).mul(age).mul(0.13));
+  const line = foreheadY(r, seed).mul(1000).add(sq(u).mul(0.001));
+  for (const centre of FURROWS.centres) {
+    const depth = sin(r.x.mul(114).add(seed.x).add(centre)).mul(0.041).add(0.087);
+    result.subAssign(bell(line.sub(centre), FURROWS.width).mul(bell(u, 32)).mul(age).mul(depth));
   }
   const face = result.mul(smoothstep(94, 122, d));
   const helix = bell(d.sub(19).sub(sq(h.sub(1580)).mul(0.012)), 2.9).mul(0.38);

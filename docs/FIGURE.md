@@ -133,29 +133,35 @@ name in local mode, so they look the same on every visit.
    height-allometry terms (`packages/core/src/figure/read.ts`, `body/person.ts`)
    so short and tall builds match real anthropometric proportions rather than
    BMI alone.
-2. Shape (`Fitter`) finds the most typical body matching height, volume, girths,
+2. Shape (`Fitter`) fits height, volume, girths,
    and regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
-   `glutes`, `belly`, plus explicit chest/bust girth) across the 88 shape
-   directions of [GNM Body](https://github.com/google/GNM), a statistical model
-   learned from 3D scans, reusing incremental surface updates and volume
-   gradients across stages. Fitting the same skeleton again with lean mass alone
-   separates the fat layer. An explicit chest measurement constrains the scan
+   `glutes`, `belly`, plus explicit chest/bust girth). It uses 169 directions
+   from the [GNM Body v4.0 identity basis](https://github.com/google/GNM/blob/main/gnm/shape/README_BODY.md).
+   Of these, 61 change skeletal proportions, 100 change shape on a fixed
+   skeleton and eight describe both hands together. The fitter samples
+   finer contours and hands from separate seeded streams. It fades random
+   body detail out through the neck and limits body and hand coefficients
+   to three standard deviations. Fitting the same skeleton and fine contours
+   at lean mass separates the fat layer. An explicit chest measurement constrains the scan
    even when the card also gives a cup size. A stated underbust constrains
    a separate ring of ribs tracked from the template, clear of overhanging
    tissue. This adjustment is bounded to one standard deviation from the
    fitted ribcage. A bra band alone never sets this measurement. A manual
    volume edit keeps the ribcage target and releases the inherited full
    chest measurement unless the user also specifies a girth.
-   The engine measures the fullest horizontal tape in the chest band after
-   gravity and contact. It can repeat the fit once if the corrected target
-   moves by at least the 4 mm fitting tolerance. The reported `Shape.chest`
-   is the measured result in cm. Incompatible measurements can still
-   miss their targets.
+   After gravity and contact, the engine measures displaced volume and the
+   fullest horizontal tape in the chest band. It can repeat the fit once
+   to correct both together, accounting for their effect on each other.
+   The volume adjustment is capped at 6% and excludes changes introduced
+   by a fitted portrait. `Shape.chest` reports the measured result in cm.
+   Incompatible measurements can still miss their targets.
 3. Face (`Faces`) blends the ancestry group averages, adds the seeded
    variation, and moves toward any of the twenty stated facial features.
    The original 48 directions, random sequence and fitted anchors stay
    fixed. The remaining 52 GNM face directions use a separate seeded stream
    for up to 0.18 mm of normal relief away from the anchors, lips and eyes.
+   The final displacement of each globe moves its pivot with it, including
+   any changes from a fitted portrait.
 4. Tissue estimates the unloaded shape that would settle into the standing
    scan under gravity. The engine adds the breast and gluteal contours,
    adjusts the inner wall and skin to keep the tissue cells open, then
@@ -179,22 +185,29 @@ known, camera distance in metres for horizontal perspective. The default
 projection is orthographic. Correct for tilt and pose before sampling and
 omit obscured rows. Each crop has its own scale. The fitter uses width
 relative to the hip in that view alongside the other GNM constraints.
+After settling it can correct those widths in the same repeat fit.
+
+Without explicit outlines, `body/sections.ts` supplies weak constraints
+from the preset's rear and side reference widths. Their influence fades
+as the build and waist-to-hip ratio diverge from the reference. Explicit
+outlines replace these constraints. The model stores only the sampled
+widths and existing contour data. The viewer never loads the plates.
 
 Use `Engine.outlineErrors(shape, views)` to check separate rows on the
 settled clothing envelope. Positive errors mean excess width in pixels.
 This measures projected cross sections. It does not estimate a pose or
-camera from a general photo, or score a rendered image. The interactive
-viewer continues to use the card alone for body measurements.
+camera from a general photo, or score a rendered image.
 
 Run `bun scripts/figure/outlines.ts [path-to-figure-references]` for the
 optional local comparison. The default directory is `docs/figure-references`.
 The script reads the nine neutral rear and side pairs from `butt/`, estimates
 waist and hip rows on the grey backgrounds and omits known arm occlusions.
 For each full shape preset, it compares a fixed 168 cm, 60 kg, 90-70-95
-profile with and without the outline fit. It reports mean absolute width
-errors on intervening rows withheld from fitting. The pairs are independently
-generated, so these errors describe contour agreement only. No images are
-saved or uploaded.
+profile using the preset alone and then with explicit outlines. It reports
+mean absolute width errors on intervening rows withheld from the width fit.
+These are other rows of the same plates, so the comparison measures contour
+agreement for that build. It cannot establish accuracy on unseen people.
+No images are saved or uploaded.
 
 ### Shape and load
 
@@ -239,8 +252,19 @@ densities of 930 kg/m³ for fat and 1,040 kg/m³ for glandular tissue,
 within the ranges in PMCID PMC9143271. Each cell distributes its mass
 (rest volume times density) among its four corners. Age, fat depth,
 muscle tone and local support affect how far tissue settles and how
-it moves. Skin fibres resist stretch more strongly along the directions
-of support.
+it moves. The lean wall supports thin tissue on the limbs. The abdomen
+and inner upper arm yield more. The same regional properties apply when
+removing and restoring gravity. Skin fibres resist stretch more strongly
+along the directions of support. They progressively stiffen under tension.
+The standing solver uses the energy and its derivatives, while the CPU and
+GPU dynamics use the corresponding stretch constraint. Studies of
+[regional variation](https://pubmed.ncbi.nlm.nih.gov/29942420/) and
+[dermal stiffening](https://pmc.ncbi.nlm.nih.gov/articles/PMC11101527/)
+inform the behaviour. In the attachment zones at the
+[sternum](https://pubmed.ncbi.nlm.nih.gov/24469163/) and
+[sacrum](https://onlinelibrary.wiley.com/doi/10.1002/ca.23988), the same
+weight increases stiffness and reduces sliding against the deep fascia.
+The multipliers, boundaries and transition strains are estimates.
 
 `sim/engine.test.ts` checks height, girths, displaced volume, landmark
 direction and equilibrium. `sim/contact.test.ts` and `sim/dynamic.test.ts`
@@ -361,12 +385,18 @@ frame before subdivision.
   A new or rejoining figure runs this reset offscreen. If no tick is due,
   it solves one tick at the current pose without advancing the shared clock.
   The canvas appears after the GPU completes a frame with the entire selected row.
-  The solver updates the active cells of the 31,200-tetrahedron cage and about
-  7,800 tension-only fibres in conflict-free batches. Each pass uses
+  The solver updates the active cells of the 38,400-tetrahedron cage and
+  9,838 tension-only fibres in conflict-free batches. Each pass uses
   at most eight storage buffers. The solver couples shear and volume
-  constraints and increases resistance to severe compression. It damps
-  velocity relative to the moving wall. The shoulder attachment tapers
-  to zero before the mobile breast and arm. Its springs act before contact.
+  constraints and increases resistance to severe compression. Thin,
+  stiff cells can oscillate even in a fixed pose. Each cell has a bound
+  on its shear frequency from the rest geometry, shear modulus and node
+  masses. The solver limits its shear correction at long time steps
+  relative to that frequency while keeping the volume correction intact.
+  It damps velocity relative to the moving wall. The shoulder attachment tapers
+  to zero before the mobile breast and arm. Its springs act in two half
+  steps around the elastic solve. The attachment damps motion relative to
+  the muscle before contact, with an estimated damping ratio of 0.5.
   During deep flexion the back of the hip uses a larger linear skinning
   contribution. The solver relaxes compressed and overstretched cells in
   each pose before the moving tissue responds. At the front of the hip,
@@ -494,7 +524,13 @@ bun --no-install biome format --write apps/web/src/figure/body/combs.json
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
 subdivide each skin mesh twice globally and up to five levels around the
 eyes, nose, lips, breast and gluteal folds, midline and groin. Local refinement
-also covers the ear and jaw. The renderer caches fixed facial relief in
+also covers the ear and jaw. Between levels the renderer checks how far the
+control points moved along the surface normal. It refines sharply curved
+areas and uses both faces of each shared edge at a resolution boundary.
+The current template produces about 1.60 million vertices and 3.19 million
+triangles. The shared mesh refines the full range of seeded forehead
+grooves, including the shoulders on either side of each groove.
+The renderer caches fixed facial relief in
 template space and updates expression folds with the pose. The passes add
 muscle, areola, mons, labia majora, gluteal, perianal, cloth, seam, and nail
 relief. Closed high-poly individual bare toes with
@@ -512,6 +548,13 @@ and reflections of the studio lights), plus screen-space subsurface scattering
 and subtle vellus or textile sheen. Switching **State** updates the relief
 buffers in place. **Clothed** adds knit training clothes and 2×2 ribbed cotton
 crew socks with elastic bands and flatlock seams.
+
+Skin detail follows the template as the figure changes shape. Small pigment
+spots vary with exposure and the person's seed. They blend towards average
+coverage when a pixel spans several spots. Forehead relief and fine shading
+follow the same irregular lines. Each iris has its own texture orientation.
+The eye shader traces a ray through a spherical surface to the recessed
+iris using a [reduced eye model](https://opg.optica.org/ao/abstract.cfm?uri=AO-46-26-6595).
 
 Three rectangular lights share their position, size and colour with the eye
 reflections and indirect lighting (`render/softbox.ts`). Each has one shadow
@@ -583,7 +626,7 @@ anatomical profiles (`figure_profiles`, a few KB per subject) persist in the
 user's encrypted SQLite library; heavy meshes, hair buffers, and textures never
 leave tab memory.
 
-Opening a figure loads three.js, the simulation engine, the 7.24 MB
+Opening a figure loads three.js, the simulation engine, the 9.03 MB
 `assets/body.gnm` model and 2.93 MB of AVIF surface textures through
 `loader.ts`. `app/preload.ts` never prefetches them.
 
@@ -679,9 +722,12 @@ uv run --no-project scripts/figure/facial.py "$GNM_CACHE_DIR" "$GNM/gnm/shape/da
 bun scripts/figure/pack.ts raw.npz facial.npz apps/web/src/figure/assets/body.gnm
 ```
 
-`body/packing.ts` owns the binary format: shape directions quantize to 2 or 4
-micrometre steps, vertices store neighbour deltas, and the file is gzipped for
-native browser decompression.
+`body/packing.ts` quantizes shape directions to 2 or 4 micrometre steps and
+stores differences between neighbouring vertices. The browser decompresses
+the gzip file natively. The bake preserves the original GNM surface density
+over the chest, rear of the hip and front of the shoulder when simplifying
+the simulation mesh. Other moving vertices follow the closest point on a
+nearby triangle with a compatible surface normal.
 
 For a face-only rebuild, run `facial.py` against the cached models, then
 pass the existing `body.gnm` in place of `raw.npz` to preserve the original

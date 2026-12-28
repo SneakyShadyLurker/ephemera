@@ -422,6 +422,7 @@ export function mouthMesh(model: BodyModel, expression: Uniform<THREE.Vector3>):
 export interface Iris {
   inner: Uniform<THREE.Vector3>;
   outer: Uniform<THREE.Vector3>;
+  seed: Uniform<THREE.Vector3>;
 }
 
 interface Socket {
@@ -475,14 +476,15 @@ function lidShadow(model: BodyModel, lid: Lid, { eyeToHead, blink, expression }:
   };
   const upper = margin(lid.upper),
     lower = margin(lid.lower);
-  const shade = smoothstep(-0.00065, 0.0034, upper.height.sub(at.y))
-    .mul(0.57)
-    .add(0.43)
-    .mul(smoothstep(-0.0006, 0.0019, at.y.sub(lower.height)).mul(0.21).add(0.79))
+  // The upper lid occludes more of the sky than the lower tear line.
+  const shade = smoothstep(-0.00035, 0.0045, upper.height.sub(at.y))
+    .mul(0.72)
+    .add(0.28)
+    .mul(smoothstep(-0.0003, 0.0022, at.y.sub(lower.height)).mul(0.35).add(0.65))
     .mul(
       smoothstep(0.5, 0.23, abs(along.sub(0.5)))
-        .mul(0.36)
-        .add(0.64),
+        .mul(0.5)
+        .add(0.5),
     );
   return {
     shade,
@@ -596,20 +598,42 @@ export function eyeMesh(
   const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
   const toEye = varying(eye.sub(positionLocal), "vToEye").normalize().toVar();
 
-  // Corneal refraction parallax: real iris lies ~2.2 mm behind the curved wet cornea (IOR 1.376).
+  // Reduced eye. Trace the viewing ray through a spherical anterior
+  // surface into the aqueous humour, then intersect the recessed iris.
+  // Distances are in metres. This approximates the two corneal interfaces.
   const rRaw = p.xy.length().toVar();
-  const irisDepth = smoothstep(R * 1.04, R * 0.2, rRaw).mul(0.0021);
-  const refractedXY = p.xy.sub(toEye.xy.mul(irisDepth)).toVar();
+  const radius = 0.0077;
+  const eta = 1 / 1.336;
+  const capZ = float(radius ** 2)
+    .sub(rRaw.mul(rRaw))
+    .max(1e-10)
+    .sqrt()
+    .toVar();
+  const normal = vec3(p.xy, capZ).normalize().toVar();
+  const cosine = normal.dot(toEye).clamp(0, 1).toVar();
+  const transmitted = cosine
+    .mul(cosine)
+    .mul(eta ** 2)
+    .add(1 - eta ** 2)
+    .sqrt();
+  const direction = normal.mul(cosine.mul(eta).sub(transmitted)).sub(toEye.mul(eta)).toVar();
+  const irisDepth = capZ.sub(radius - 0.0031).max(0);
+  const distance = irisDepth.div(direction.z.negate().max(0.2));
+  const refractedXY = p.xy.add(direction.xy.mul(distance)).toVar();
   const r = refractedXY.length().toVar();
 
-  // Sample photorealistic macro iris texture (outer limbal edge mapped at radius 0.48 in UV).
+  // Keep the paired colours while varying the radial fibres of each iris.
+  // Rotate only the texture. Caustics and reflections stay in the light frame.
+  const phase = side === "left" ? iris.seed.x : iris.seed.z;
+  const c = tsl.cos(phase);
+  const s = tsl.sin(phase);
   const irisUv = vec2(
-    refractedXY.x
-      .mul(eyeSide)
-      .div(R * 2.083)
-      .add(0.5),
-    float(0.5).sub(refractedXY.y.div(R * 2.083)),
-  ).clamp(0, 1);
+    refractedXY.x.mul(c).sub(refractedXY.y.mul(s)).mul(eyeSide),
+    refractedXY.y.mul(c).add(refractedXY.x.mul(s)).negate(),
+  )
+    .div(R * 2.083)
+    .add(0.5)
+    .clamp(0, 1);
   const irisTex = texture(irisMap, irisUv);
   const stroma = irisTex.x;
   const collarette = irisTex.y;
@@ -669,7 +693,7 @@ export function eyeMesh(
   set.colorNode = mix(globe, vec3(0.002), smoothstep(0.00198, 0.00174, r)).mul(shaded);
 
   // The wet surface: a steep glassy cornea over the iris, the round globe elsewhere.
-  const curve = mix(float(0.0077), float(0.0118), smoothstep(0.0052, 0.0068, rRaw));
+  const curve = mix(float(radius), float(0.0118), smoothstep(0.0052, 0.0068, rRaw));
   const wet = vec3(p.x, p.y, curve.mul(curve).sub(rRaw.mul(rRaw)).max(1e-8).sqrt());
   const surface = wet.normalize().toVar();
   set.specularIntensityNode = float(0.22);
