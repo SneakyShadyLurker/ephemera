@@ -1,4 +1,5 @@
 import * as TSL from "three/tsl";
+import type { MRTNode } from "three/webgpu";
 
 /*
  * Shader nodes, typed as they are used: every node chains the same members,
@@ -15,6 +16,7 @@ type Method =
   | "bitOr"
   | "ceil"
   | "clamp"
+  | "compare"
   | "compute"
   | "computeKernel"
   | "discard"
@@ -90,12 +92,12 @@ type Function =
   | "float"
   | "floor"
   | "fract"
+  | "interleavedGradientNoise"
   | "int"
   | "ivec2"
   | "max"
   | "min"
   | "mix"
-  | "mrt"
   | "mx_fractal_noise_float"
   | "mx_noise_float"
   | "mx_worley_noise_vec2"
@@ -110,10 +112,13 @@ type Function =
   | "step"
   | "storage"
   | "texture"
+  | "textureLoad"
   | "transformNormalToView"
   | "uint"
   | "uv"
+  | "uniformArray"
   | "uvec2"
+  | "vogelDiskSample"
   | "varying"
   | "vec2"
   | "vec3"
@@ -121,6 +126,7 @@ type Function =
 type Value =
   | "cameraPosition"
   | "cameraProjectionMatrix"
+  | "cameraViewMatrix"
   | "cameraWorldMatrix"
   | "diffuseContribution"
   | "globalId"
@@ -143,9 +149,15 @@ type Library = { readonly [K in Function]: (...args: readonly unknown[]) => N } 
 } & {
   readonly Fn: (body: (...args: never[]) => N | undefined) => (...args: readonly unknown[]) => N;
   readonly If: (condition: N, body: () => void) => { Else(body: () => void): void };
+  readonly mrt: (outputs: Record<string, N>) => N & MRTNode;
   readonly uniform: <T>(value: T, type?: "int" | "uint") => Uniform<T>;
 };
 export const tsl = TSL as unknown as Library;
+
+/** Motion.xyz is previous minus current world position in metres. Zero w rejects history. */
+export const MOTION = { skin: 1, floor: 2, historyOnly: 3 } as const;
+export const motionOutput = (delta: N, role: keyof typeof MOTION) =>
+  tsl.mrt({ motion: tsl.vec4(delta, MOTION[role]) });
 
 /** Deterministic orthonormal rest-surface tangent frame `(tU, tV)` for unit normal `n`. */
 export function tangentBasis(n: N): { tU: N; tV: N } {

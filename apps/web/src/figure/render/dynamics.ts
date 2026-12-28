@@ -3,7 +3,8 @@ import { areaNormals, type BodyModel, long } from "../body/model.ts";
 import {
   DRIVER,
   type EvaluatedPose,
-  Poser,
+  type Poser,
+  quatRotate,
   RIG_JOINTS,
   SKIN_LBS_BLEND,
   twistSkinningOf,
@@ -22,6 +23,7 @@ import {
   coloredCageOf,
   type DynamicRigData,
   HIP_FLEXION,
+  inverseSkinRotation,
   invertRigidMat4,
   KIN_RELAX_SWEEPS,
   KIN_STRICT_SWEEPS,
@@ -119,21 +121,13 @@ const OFF_RADII = 209;
 const OFF_FIELD0 = 210;
 const OFF_FIELD1 = 211;
 
-/** Builds a 2-matrix (`vec4[8]`) identity storage buffer for GPU-tracked bilateral nipples. */
+/** Both sides, then the same two matrices from the previous displayed pose, in one binding. */
 export function identityNippleXform(): THREE.StorageBufferAttribute {
-  const arr = new Float32Array(32);
-  writeIdentityPair(arr);
-  return new THREE.StorageBufferAttribute(arr, 4);
-}
-
-function writeIdentityPair(arr: Float32Array): void {
-  arr.fill(0);
-  for (const base of [0, 16]) {
-    arr[base] = 1;
-    arr[base + 5] = 1;
-    arr[base + 10] = 1;
-    arr[base + 15] = 1;
+  const arr = new Float32Array(4 * 16);
+  for (let base = 0; base < arr.length; base += 16) {
+    arr[base] = arr[base + 5] = arr[base + 10] = arr[base + 15] = 1;
   }
+  return new THREE.StorageBufferAttribute(arr, 4);
 }
 
 /** Static per-`BodyModel` GPU topology buffers shared across all figures in a `Studio`. */
@@ -623,13 +617,12 @@ const tslPushCapsule = (p: N, a: N, b: N, radius: N): N => {
 
 /**
  * Per-figure real-time WebGPU soft-tissue dynamics engine.
- * Allocates compact GPU storage buffers (~5.8 MB) bound directly to `targetSkin`
- * (`Surface.controls.bare`), `targetStrain` (`Surface.controls.strain`), and
+ * Allocates GPU storage buffers bound directly to `targetSkin`
+ * (`Surface.controls.skin`), `targetStrain` (`Surface.controls.strain`), and
  * `nippleXform` (live bilateral breast-surface delta matrices), submitting each
  * frame's compute graph in one batched `renderer.compute([...])` call.
  */
 export class GpuDynamics {
-  readonly topology: DynamicTopology;
   /** Live GPU-computed 4×4 delta matrices (`vec4[8]`, 0..3 left, 4..7 right) anchoring 3D nipples flush on XPBD breast skin. */
   readonly nippleXform: THREE.StorageBufferAttribute;
   private readonly rig: DynamicRigData;
@@ -668,10 +661,8 @@ export class GpuDynamics {
 
   private readonly sequences = new Map<
     number,
-    { init: THREE.ComputeNode[]; step: THREE.ComputeNode[] }
+    { solve: THREE.ComputeNode[]; display: THREE.ComputeNode[] }
   >();
-  private readonly rebaseSequence: readonly THREE.ComputeNode[];
-  private readonly resetSequence: readonly THREE.ComputeNode[];
   readonly allPasses: readonly THREE.ComputeNode[];
 
   private readonly jSpine3: number;
@@ -680,13 +671,15 @@ export class GpuDynamics {
   private readonly capJoints: readonly number[];
   private readonly spine3StandMat: Float32Array;
   private readonly spine3StandInv: Float32Array;
-  private initialized = false;
 
   constructor(
     topology: DynamicTopology,
     rig: DynamicRigData,
+    poser: Poser,
     standEval: EvaluatedPose,
     standingSkin4: Float32Array,
+    clothedSkin4: Float32Array,
+    clothed: Uniform<number>,
     nippleAnchors: readonly [SurfaceAnchor, SurfaceAnchor],
     targetSkin: THREE.StorageBufferAttribute,
     targetStrain: THREE.StorageBufferAttribute,
@@ -696,7 +689,6 @@ export class GpuDynamics {
     closure: Float32Array,
     areolaLift: N,
   ) {
-    this.topology = topology;
     this.rig = rig;
     const { model, colored } = topology;
     const { skinCount, cage } = model;
@@ -728,7 +720,9 @@ export class GpuDynamics {
     // re-applying standing DQS-LBS reproduces `standBare4` to machine precision with strictly zero neutral foot strain.
     const standBare4 = standingSkin4.slice(0, 4 * skinCount);
     retractBareFeet(model, standBare4);
-    const unposedSkin4 = new Float32Array(4 * skinCount);
+    // Keep fitted garment offsets in the second half of the same binding.
+    // They follow the live skin rotation without loading the tissue solver.
+    const unposedSkin4 = new Float32Array(8 * skinCount);
     const retractedIdx: number[] = [];
     for (let v = 0; v < skinCount; v++) {
       unposedSkin4[4 * v] = rig.unposedRestSkin[3 * v]!;
@@ -736,6 +730,14 @@ export class GpuDynamics {
       unposedSkin4[4 * v + 2] = rig.unposedRestSkin[3 * v + 2]!;
       // Fitted vertical lid travel, only applied beyond the relaxed pose.
       unposedSkin4[4 * v + 3] = closure[v]!;
+      const k = 4 * v;
+      const dx = clothedSkin4[k]! - standBare4[k]!;
+      const dy = clothedSkin4[k + 1]! - standBare4[k + 1]!;
+      const dz = clothedSkin4[k + 2]! - standBare4[k + 2]!;
+      if (dx || dy || dz) {
+        const inverse = inverseSkinRotation(poser, standEval.dualQuats, v);
+        unposedSkin4.set(quatRotate(inverse, [dx, dy, dz]), 4 * skinCount + k);
+      }
       if (
         Math.abs(standBare4[4 * v]! - standingSkin4[4 * v]!) > 1e-7 ||
         Math.abs(standBare4[4 * v + 1]! - standingSkin4[4 * v + 1]!) > 1e-7 ||
@@ -753,12 +755,7 @@ export class GpuDynamics {
         standSub[3 * i + 1] = standBare4[v4 + 1]!;
         standSub[3 * i + 2] = standBare4[v4 + 2]!;
       }
-      const unskinnedSub = unskinStandingPoints(
-        new Poser(model),
-        standSub,
-        standEval.dualQuats,
-        idxArr,
-      );
+      const unskinnedSub = unskinStandingPoints(poser, standSub, standEval.dualQuats, idxArr);
       for (let i = 0; i < retractedIdx.length; i++) {
         const v4 = 4 * retractedIdx[i]!;
         unposedSkin4[v4] = unskinnedSub[3 * i]!;
@@ -879,7 +876,7 @@ export class GpuDynamics {
       rig.trunkField?.planes ?? new Float32Array(4),
       4,
     );
-    this.kinSkinAttr = new THREE.StorageBufferAttribute(new Float32Array(4 * skinCount), 4);
+    this.kinSkinAttr = new THREE.StorageBufferAttribute(new Float32Array(8 * skinCount), 4);
     this.dispAAttr = new THREE.StorageBufferAttribute(new Float32Array(4 * skinCount), 4);
     this.dispBAttr = new THREE.StorageBufferAttribute(new Float32Array(4 * skinCount), 4);
     this.nippleStencilAttr = new THREE.StorageBufferAttribute(nippleStencil, 4);
@@ -1044,7 +1041,7 @@ export class GpuDynamics {
         baseP.addAssign(closedRO.element(v.add(2 * skinCount)).xyz.mul(expression.y));
         baseP.addAssign(closedRO.element(v.add(3 * skinCount)).xyz.mul(expression.z));
       });
-      const { pos } = tslSkinHybrid(
+      const { pos, qr } = tslSkinHybrid(
         baseP,
         bIdxRO.element(v),
         bWtRO.element(v),
@@ -1053,6 +1050,10 @@ export class GpuDynamics {
         rig.female,
       );
       kinSkinRW.element(v).assign(vec4(pos, 0));
+      If(clothed.greaterThan(0), () => {
+        const i = v.add(uint(skinCount));
+        kinSkinRW.element(i).assign(vec4(tslQuatRotate(qr, unposedSkinRO.element(i).xyz), 0));
+      });
       return undefined;
     })().compute(skinCount) as unknown as THREE.ComputeNode;
 
@@ -2225,6 +2226,9 @@ export class GpuDynamics {
           skin.addAssign(tslMulMat4Vector(frameRO, OFF_STAND_TO_SPINE3, shift));
         });
       }
+      If(clothed.greaterThan(0), () => {
+        skin.addAssign(kinSkinRO.element(v.add(uint(skinCount))).xyz);
+      });
       targetSkinRW.element(v).assign(vec4(skin, 0));
       return undefined;
     })().compute(skinCount) as unknown as THREE.ComputeNode;
@@ -2409,7 +2413,11 @@ export class GpuDynamics {
       for (let col = 0; col < 4; col++) {
         const b = nippleRefRO.element(refBase.add(uint(1 + col)));
         const outCol = U.mul(b.x).add(V.mul(b.y)).add(W.mul(b.z)).add(P.mul(b.w));
-        nippleXformRW.element(outBase.add(uint(col))).assign(vec4(outCol, col === 3 ? 1 : 0));
+        const i = outBase.add(uint(col));
+        nippleXformRW
+          .element(i.add(uint(this.nippleXform.count / 2)))
+          .assign(nippleXformRW.element(i));
+        nippleXformRW.element(i).assign(vec4(outCol, col === 3 ? 1 : 0));
       }
       return undefined;
     })().compute(2) as unknown as THREE.ComputeNode;
@@ -2424,15 +2432,23 @@ export class GpuDynamics {
       strainPass,
       nippleFramePass,
     ];
+    // Intermediate physics batches need only the cage. Advance surface history
+    // once, at the same cadence as the fine skin and the camera.
+    const schedule = (count: number, solve: THREE.ComputeNode[]) =>
+      this.sequences.set(count, { solve, display: [...solve, ...tail] });
     for (let count = 1; count <= MAX_SUBSTEPS; count++) {
-      const solve = substepPasses(count);
-      const update = [wallKinPosPass, wallKinNormPass, skinBasePass, extractKinCagePass];
-      this.sequences.set(count, {
-        init: [...update, ...kinUnfoldSnap, copyPrevPass, ...solve, ...tail],
-        step: [copyPrevPass, ...update, ...kinUnfoldStep, ...solve, ...tail],
-      });
+      schedule(count, [
+        copyPrevPass,
+        wallKinPosPass,
+        wallKinNormPass,
+        skinBasePass,
+        extractKinCagePass,
+        ...kinUnfoldStep,
+        ...substepPasses(count),
+      ]);
     }
-    this.rebaseSequence = [
+    // A clip change or rejoin rebases the cage instead of integrating it.
+    schedule(0, [
       wallKinPosPass,
       makeWallKinNormPass(true),
       skinBasePass,
@@ -2442,23 +2458,10 @@ export class GpuDynamics {
       rebaseCagePass,
       layerClampPass,
       ...rebaseRecovery,
-      ...tail,
-    ];
-    this.resetSequence = [
-      wallKinPosPass,
-      wallKinNormPass,
-      skinBasePass,
-      extractKinCagePass,
-      initKinFromRawPass,
-      syncWallFromKinPass,
-      copyPrevPass,
-    ];
-
+    ]);
     const unique = new Set<THREE.ComputeNode>([
-      ...this.rebaseSequence,
-      ...this.resetSequence,
       patchPass,
-      ...Array.from(this.sequences.values()).flatMap(({ init, step }) => [...init, ...step]),
+      ...Array.from(this.sequences.values()).flatMap(({ display }) => display),
     ]);
     this.allPasses = [...unique];
 
@@ -2535,47 +2538,17 @@ export class GpuDynamics {
     return substeps;
   }
 
-  /** Resets GPU soft-tissue positions, velocities, and nipple frames back to exact standing Newton-FEM equilibrium. */
-  reset(renderer: THREE.WebGPURenderer, standEval: EvaluatedPose): void {
-    const { nodeCount } = this.topology.colored;
-    const settled = this.rig.settledCage;
-    const posArr = this.posAttr.array as Float32Array;
-    const prevArr = this.posPrevAttr.array as Float32Array;
-    const velArr = this.velAttr.array as Float32Array;
-    for (let i = 0; i < nodeCount; i++) {
-      const s3 = 3 * i;
-      const d4 = 4 * i;
-      posArr[d4] = prevArr[d4] = settled[s3]!;
-      posArr[d4 + 1] = prevArr[d4 + 1] = settled[s3 + 1]!;
-      posArr[d4 + 2] = prevArr[d4 + 2] = settled[s3 + 2]!;
-      posArr[d4 + 3] = prevArr[d4 + 3] = 0;
-    }
-    velArr.fill(0);
-    (this.kinOffAttr.array as Float32Array).fill(0);
-    writeIdentityPair(this.nippleXform.array as Float32Array);
-    this.posAttr.needsUpdate = true;
-    this.posPrevAttr.needsUpdate = true;
-    this.velAttr.needsUpdate = true;
-    this.kinOffAttr.needsUpdate = true;
-    this.nippleXform.needsUpdate = true;
-    this.packFrameUniforms(standEval, 1 / 60);
-    void renderer.compute(this.resetSequence as never);
-    this.initialized = true;
-  }
-
-  /** Rebases GPU cage positions, wall history, and velocities cleanly onto a new pose after a clip switch or rejoin. */
-  rebase(renderer: THREE.WebGPURenderer, pose: EvaluatedPose, dtFrame: number): void {
-    this.packFrameUniforms(pose, dtFrame);
-    void renderer.compute(this.rebaseSequence as never);
-    this.initialized = true;
-  }
-
-  /** Advances GPU skinning + adaptive volumetric XPBD soft-tissue + strain + nipple frames in one batched GPU submit. */
-  step(renderer: THREE.WebGPURenderer, pose: EvaluatedPose, dtFrame: number): void {
+  /** Submit one batch, with the visible surface only on the last batch of a frame. */
+  step(
+    renderer: THREE.WebGPURenderer,
+    pose: EvaluatedPose,
+    dtFrame: number,
+    rebase: boolean,
+    display: boolean,
+  ): void {
     const count = this.packFrameUniforms(pose, dtFrame);
-    const sequence = this.sequences.get(count)!;
-    void renderer.compute((this.initialized ? sequence.step : sequence.init) as never);
-    this.initialized = true;
+    const sequence = this.sequences.get(rebase ? 0 : count)!;
+    void renderer.compute((display ? sequence.display : sequence.solve) as never);
   }
 
   dispose(): void {

@@ -23,6 +23,15 @@ import { Engine, type Shape } from "./engine.ts";
 import { PelvicTissue, pelvicAnchors } from "./pelvic.ts";
 import { LAYERS } from "./tissue.ts";
 
+const neutral: PoseFrame = {
+  rotations: new Map(),
+  rootOffset: [0, 0, 0],
+  blink: 0.13,
+  breath: 0,
+  gazeYaw: 0,
+  gazePitch: 0,
+};
+
 let engine: Engine;
 let sharedCurvyShape: Shape;
 let sharedMaleShape: Shape;
@@ -472,7 +481,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const T = model.template;
     // A turn around the vertical axis should carry the full loaded shape
     // through the same rotation, including the inward component of pressure.
-    const turned = { ...sampleMotion("still", 0), rootYaw: Math.PI };
+    const turned = { ...neutral, rootYaw: Math.PI };
     live.step(sampleMotion("walk", 0.1), 1 / 60);
     for (const pose of [turned, null]) {
       live.rebase(pose);
@@ -523,7 +532,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       const t = f / 60;
       const press = smooth(0.08, 0.38, t) * smooth(0.81, 0.55, t);
       const frame: PoseFrame = {
-        ...sampleMotion("still", 0),
+        ...neutral,
         rotations: new Map([["left_arm", [-0.52 * press, -0.08 * press, -0.105 * press] as const]]),
       };
       live.step(frame, 1 / 60);
@@ -1438,8 +1447,10 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       expect(Math.abs(b - prevBlink)).toBeLessThan(0.05);
       prevBlink = b;
     }
+  }, 30_000);
 
-    // 7. Rejoining hidden figure triggers immediate motion sync before tracking/drawing on short (< 1/240 s) frames.
+  it("keeps clothed motion in sync across rejoining, refresh rates and wrapped controls", async () => {
+    const submitted = Promise.resolve();
     const stepCalls: string[] = [];
     const readOrder: string[] = [];
     const makeMockFig = (id: string, needsSync: boolean) => ({
@@ -1463,8 +1474,8 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       life: new AbortController(),
       canvas: { clientWidth: 800, clientHeight: 600 },
       last: 100,
-      motion: "bend",
-      clothed: false,
+      motion: "idle",
+      clothed: true,
       shown: ["stay", "rejoin"],
       motionAccum: 0,
       motionPrimed: true,
@@ -1501,11 +1512,14 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         updateMatrixWorld: () => undefined,
       },
       pixel: { value: 0 },
+      lightSample: { value: new THREE.Vector2() },
       viewProj: new THREE.Matrix4(),
       frustum: { setFromProjectionMatrix: () => undefined },
-      bar: 0,
+      bar: 56,
       lamps: [{ shadow }],
       samples: 0,
+      pending: 0,
+      device: { queue: { onSubmittedWorkDone: () => submitted } },
       nearest: () => 0.05,
       wake: () => undefined,
     });
@@ -1547,8 +1561,10 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         Object.assign(fakeStudio, { last: 0, motionTime: 0, motionAccum: 0 });
         durations.length = 0;
         const frames = Math.ceil(hz);
-        for (let frame = 1; frame <= frames; frame++)
+        for (let frame = 1; frame <= frames; frame++) {
           studio.tick(Math.min(1000, (1000 * frame) / hz));
+          await submitted;
+        }
         expect(durations.reduce((n, dt) => n + motionSubsteps(dt), 0)).toBe(240);
         expect(durations.every((dt) => dt === motionSubsteps(dt) / 240 && dt <= 1 / 45)).toBe(true);
         expect(fakeStudio.motionTime).toBeCloseTo(1, 9);
@@ -1563,6 +1579,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       });
     }
     // Verify Studio.look("face") uses the exact same `free` inset as `setViewOffset` so wrapped touch bars never clip the crown.
+    const maleShape = sharedMaleShape;
     const cam = new THREE.PerspectiveCamera(32, 375 / 384, 0.05, 50);
     let capturedView: { turn: number; rise: number; distance: number; y: number } | null = null;
     const faceStudio = Object.create(Studio.prototype);
@@ -1604,5 +1621,5 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       if (py < minYpx) minYpx = py;
     }
     expect(minYpx).toBeGreaterThan(15);
-  }, 30_000);
+  });
 });

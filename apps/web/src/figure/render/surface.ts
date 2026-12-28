@@ -37,6 +37,7 @@ const {
   smoothstep,
   sqrt,
   storage,
+  uint,
   vec3,
   vec4,
 } = tsl;
@@ -439,52 +440,46 @@ export const personal = (rest: N, { seed }: Pick<Relief, "seed">): N => rest.add
 
 /** One person's skin on the GPU: control points in, a million shaded triangles out. */
 export class Surface {
-  /** With `mottled` in w. */
+  /** Current and previous displayed positions, with `mottled` in w. */
   readonly position: THREE.StorageBufferAttribute;
   /** With `specked` in w. */
   readonly normal: THREE.StorageBufferAttribute;
   readonly traits: THREE.StorageBufferAttribute;
   /** The half-refined mesh, which casts the shadows. */
   readonly coarse: THREE.StorageBufferAttribute;
-  /** Exposed L0 bare skin and strain control buffers so `GpuDynamics` writes directly with zero copy. */
-  readonly bareControl: THREE.StorageBufferAttribute;
+  /** Exposed L0 skin and strain control buffers so `GpuDynamics` writes directly with zero copy. */
+  readonly skinControl: THREE.StorageBufferAttribute;
   readonly strainControl: THREE.StorageBufferAttribute;
   readonly strainDirControl: THREE.StorageBufferAttribute;
   private readonly controls: Readonly<
-    Record<"bare" | "clothed" | "traits" | "strain" | "strainDir", THREE.StorageBufferAttribute>
+    Record<"skin" | "traits" | "strain" | "strainDir", THREE.StorageBufferAttribute>
   >;
   private readonly traitPasses: readonly N[];
-  private readonly strainPasses: readonly N[];
-  private readonly mottlePass: N;
   private readonly barePasses: readonly N[];
-  private readonly clothedPasses: readonly N[];
+  private readonly mottlePass: N;
+  private readonly shapePasses: readonly N[];
   private readonly model: BodyModel;
 
   /** A surface with no shape yet: `wear` gives it one. */
   constructor(renderer: THREE.WebGPURenderer, weave: Weave, model: BodyModel, relief: Relief) {
     const { count } = weave;
     this.model = model;
-    this.position = blank(renderer, count);
+    this.position = blank(renderer, 2 * count);
     this.normal = blank(renderer, count);
     this.traits = blank(renderer, count);
     this.coarse = blank(renderer, weave.coarseCount);
     this.controls = {
-      bare: buffer(model.skinCount),
-      clothed: buffer(model.skinCount),
+      skin: buffer(model.skinCount),
       traits: buffer(model.skinCount),
       strain: buffer(model.skinCount),
       strainDir: buffer(model.skinCount),
     };
-    this.bareControl = this.controls.bare;
+    this.skinControl = this.controls.skin;
     this.strainControl = this.controls.strain;
     this.strainDirControl = this.controls.strainDir;
     this.traitPasses = [
       ...weave.refined(this.controls.traits, this.traits),
       this.heights(weave, relief),
-    ];
-    this.strainPasses = [
-      ...weave.refined(this.controls.strain, weave.strain),
-      ...weave.refined(this.controls.strainDir, weave.strainDir),
     ];
     // Static per-person template mottle/speck noise.
     this.mottlePass = Fn(() => {
@@ -497,94 +492,57 @@ export class Surface {
         .assign(vec4(0, 0, 0, specked(p)));
       return undefined;
     })().compute(count);
-    const packStrain = this.packStrain(weave, relief);
-    const build = (control: THREE.StorageBufferAttribute): readonly N[] => [
-      ...weave.refined(control, weave.smooth, this.coarse),
+    this.shapePasses = [
+      ...weave.refined(this.controls.skin, weave.smooth, this.coarse),
       weave.normals(weave.smooth, this.normal, true),
       this.emboss(weave, weave.smooth, relief),
-      packStrain,
       weave.normals(this.position, this.normal, true),
     ];
-    this.barePasses = build(this.controls.bare);
-    this.clothedPasses = build(this.controls.clothed);
+    // Redressing clears the strain bits, so garments need no refinement or packing.
+    this.barePasses = [
+      ...this.shapePasses,
+      ...weave.refined(this.controls.strain, weave.strain),
+      ...weave.refined(this.controls.strainDir, weave.strainDir),
+      this.packStrain(weave),
+    ];
   }
 
   /** Puts on a body; `update` then refines it. */
   wear(
     renderer: THREE.WebGPURenderer,
-    {
-      skin,
-      clothedSkin,
-      traits,
-      facialRelief,
-    }: Readonly<Record<"skin" | "clothedSkin" | "traits" | "facialRelief", Float32Array>>,
+    { traits, facialRelief }: Readonly<Record<"traits" | "facialRelief", Float32Array>>,
   ): void {
     const { controls } = this;
-    // The eyes come after the skin and have a mesh of their own.
-    const bare = skin.slice(0, traits.length);
-    retractBareFeet(this.model, bare);
-    controls.bare.array.set(bare);
-    controls.clothed.array.set(clothedSkin.subarray(0, traits.length));
     controls.traits.array.set(traits);
     // The third channel is regional. Above the neck it stores fine GNM relief.
     for (let i = 0; i < facialRelief.length; i++) {
       controls.traits.array[4 * this.model.facial.vertices[i]! + 2] = facialRelief[i]!;
     }
-    (controls.strain.array as Float32Array).fill(0);
-    (controls.strainDir.array as Float32Array).fill(0);
-    for (const control of Object.values(controls)) control.needsUpdate = true;
-    for (const pass of this.traitPasses) void renderer.compute(pass as never);
-    for (const pass of this.strainPasses) void renderer.compute(pass as never);
+    controls.traits.needsUpdate = true;
+    this.redress(renderer);
     void renderer.compute(this.mottlePass as never);
   }
 
-  /** Restores static standing bare skin & zero strain after returning to `Still` mode. */
-  restoreStill(renderer: THREE.WebGPURenderer, skin: Float32Array, traitsLen: number): void {
-    const bare = skin.slice(0, traitsLen);
-    retractBareFeet(this.model, bare);
-    this.controls.bare.array.set(bare);
-    (this.controls.strain.array as Float32Array).fill(0);
-    (this.controls.strainDir.array as Float32Array).fill(0);
-    this.controls.bare.needsUpdate = true;
-    this.controls.strain.needsUpdate = true;
-    this.controls.strainDir.needsUpdate = true;
-    this.update(renderer, false);
-  }
-
   /** All that is computed to dress a body so, for `Darkroom.prepare`. */
-  passes(clothed: boolean): THREE.ComputeNode[] {
-    const passes = [
-      ...this.traitPasses,
-      ...this.strainPasses,
-      this.mottlePass,
-      ...(clothed ? this.clothedPasses : this.barePasses),
-    ];
+  passes(): THREE.ComputeNode[] {
+    const passes = [...this.traitPasses, this.mottlePass, ...this.barePasses];
     return passes as unknown as THREE.ComputeNode[];
   }
 
   /** Recomputes bare or clothed subdivided geometry, strain packing, and normals in one batched GPU submit (~1.5 ms). */
   update(renderer: THREE.WebGPURenderer, clothed: boolean): void {
-    const passes = clothed ? this.clothedPasses : [...this.strainPasses, ...this.barePasses];
+    const passes = clothed ? this.shapePasses : this.barePasses;
     void renderer.compute(passes as never);
   }
 
   /** Clothing and physiological state change the fixed displacement field. */
-  redress(renderer: THREE.WebGPURenderer, clothed: boolean): void {
+  redress(renderer: THREE.WebGPURenderer): void {
     void renderer.compute(this.traitPasses as never);
-    this.update(renderer, clothed);
   }
 
   /** Gives back what this surface holds on the graphics chip; the weave stays with the studio. */
   dispose(): void {
-    for (const pass of [
-      ...this.traitPasses,
-      ...this.strainPasses,
-      this.mottlePass,
-      ...this.barePasses,
-      ...this.clothedPasses,
-    ]) {
-      (pass as unknown as THREE.ComputeNode).dispose();
-    }
+    for (const pass of this.passes()) pass.dispose();
     const { position, normal, traits, coarse, controls } = this;
     for (const held of [position, normal, traits, coarse, ...Object.values(controls)]) {
       held.dispose();
@@ -982,7 +940,7 @@ export class Surface {
           h.addAssign(expressionHeight(r, expression));
         },
       );
-      const keepMottle = posBuf.element(instanceIndex).w;
+      const last = posBuf.element(instanceIndex).toVar();
       const displaced = p.xyz.add(normal.mul(h)).toVar();
       // Deform only the hairless cleft. The support vanishes before the
       // lower mons and inside growPubic's density exclusion on both sides.
@@ -1018,7 +976,8 @@ export class Surface {
           displaced.addAssign(relief.openingAxis.mul(tuck.mul(collar)));
         },
       );
-      posBuf.element(instanceIndex).assign(vec4(displaced, keepMottle));
+      posBuf.element(instanceIndex.add(uint(weave.count))).assign(last);
+      posBuf.element(instanceIndex).assign(vec4(displaced, last.w));
       return undefined;
     })().compute(weave.count);
   }
@@ -1028,14 +987,12 @@ export class Surface {
    * canonical rest tangent frame and packs `(openness 8b, stretch 6b, compress 6b, angleBin 4b)`
    * into `traits.w` (4 storage buffers: `weave.strain`, `weave.strainDir`, `weave.restNormal`, `traits`).
    */
-  private packStrain(weave: Weave, relief: Relief): N {
-    const { clothed } = relief;
+  private packStrain(weave: Weave): N {
     const traitsBuf = four(this.traits);
     const strainBuf = four(weave.strain).toReadOnly();
     const strainDirBuf = four(weave.strainDir).toReadOnly();
     const restNormBuf = four(weave.restNormal).toReadOnly();
     return Fn(() => {
-      const bare = clothed.oneMinus();
       const t = traitsBuf.element(instanceIndex).toVar();
       const openByte = t.w.toUint().mod(256).toFloat();
       const sA = strainBuf.element(instanceIndex).toVar();
@@ -1044,9 +1001,9 @@ export class Surface {
       const { tU, tV } = tangentBasis(nRest);
       const mzz = max(float(0), sB.w.sub(sA.z).sub(sA.w));
       const ang = projectNematicTensor(vec3(sA.z, sA.w, mzz), sB.xyz, tU, tV);
-      const strQ = sA.x.mul(bare).clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
-      const cmpQ = sA.y.mul(bare).clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
-      const angQ = ang.div(Math.PI).mul(bare).mul(16).add(0.5).toUint().mod(16).toFloat();
+      const strQ = sA.x.clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
+      const cmpQ = sA.y.clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
+      const angQ = ang.div(Math.PI).mul(16).add(0.5).toUint().mod(16).toFloat();
       traitsBuf
         .element(instanceIndex)
         .assign(

@@ -9,7 +9,7 @@ import type { PoseFrame, Vec } from "./pose.ts";
  * volume-preserving bends, soft-tissue inertia, fascial sliding, and skin folds.
  */
 
-export const FIGURE_MOTIONS = ["still", "idle", "turn", "walk", "bend"] as const;
+export const FIGURE_MOTIONS = ["idle", "turn", "walk", "bend"] as const;
 export type FigureMotion = (typeof FIGURE_MOTIONS)[number];
 
 const TAU = Math.PI * 2;
@@ -68,7 +68,7 @@ function breathCycle(t: number, rateHz = 0.235, phase = 0): number {
   return 0;
 }
 
-/** GNM actions in smile, brow, jaw order. No independent clock or frames at rest. */
+/** GNM actions in smile, brow, jaw order. Driven by the same clock as the body. */
 export function expressionAt(
   motion: FigureMotion,
   time: number,
@@ -76,7 +76,6 @@ export function expressionAt(
   breath: number,
   blink: number,
 ): Vec {
-  if (motion === "still") return [0, 0, 0];
   const pulse = (period: number, shift: number) =>
     smooth01((Math.cos((time * TAU) / period + phase + shift) - 0.38) / 0.62);
   const smile = pulse(12.7, 0.7) * (motion === "idle" || motion === "turn" ? 0.68 : 0.18);
@@ -98,17 +97,6 @@ export function sampleMotion(
     if (prev === undefined) rot.set(joint, [x, y, z]);
     else rot.set(joint, [prev[0] + x, prev[1] + y, prev[2] + z]);
   };
-
-  if (motion === "still") {
-    return {
-      rotations: rot,
-      rootOffset: [0, 0, 0],
-      blink: 0.13,
-      breath: 0,
-      gazeYaw: 0,
-      gazePitch: 0,
-    };
-  }
 
   const blink = blinkCurve(time, seedPhase);
   const [gazeYaw, gazePitch] = gazeAngles(time, seedPhase);

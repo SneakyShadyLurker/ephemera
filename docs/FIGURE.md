@@ -29,10 +29,11 @@ view has a portrait match. Figures on cards without a portrait start bare
 with sculpted chest, nipple, pelvic, gluteal, and five-toe foot anatomy
 plus strand-based pubic hair. In bare mode, the
 studio bar's **State** switch (**Relaxed / Cold / Semi / Aroused**) morphs
-physiological state live across nipples, areolae, and pelvic anatomy,
-and the **Motion** switch (**Still / Idle / Turn / Walk / Bend**) drives
-real-time 88-joint skeletal articulation, blinking, ocular micro-saccades,
-breathing, and GPU volumetric soft-tissue dynamics.
+physiological state live across nipples, areolae, and pelvic anatomy.
+Everyone starts in **Idle**, including clothed and portrait-matched figures.
+The **Motion** switch (**Idle / Turn / Walk / Bend**) drives the 88-joint
+skeleton, blinking, small eye movements, breathing and soft-tissue dynamics.
+Switching clothes keeps the same animation and pose.
 The **Bare / Clothed** switch toggles immediately to plain training shorts,
 socks, and (for female or unspecified body types with a bust) a sports top
 (`render/garment.ts`).
@@ -291,17 +292,18 @@ for tests. One view does not determine depth, texture or a unique likeness.
 
 ### Motion and live soft-tissue physics
 
-In bare mode, selecting **Idle**, **Turn**, **Walk**, or **Bend** steps a
-native WebGPU compute pipeline (`render/dynamics.ts`, `body/pose.ts`,
-`body/motion.ts`). Physics advances in bounded time steps. Only the displayed
-step needs the full Catmull-Clark surface pass.
+The WebGPU pipeline (`render/dynamics.ts`, `body/pose.ts`, `body/motion.ts`)
+advances physics at 240 Hz in bounded batches. Only the displayed step needs
+the full Catmull-Clark surface pass. The solver uses one body in both outfits.
+The dressed surface adds the fitted garment offsets in the current joint
+frame before subdivision.
 
 - **Face.** The offline bake fits cheek and lip-corner lift, brow lift and
   jaw opening to GNM expression directions. Existing motion drives these
   actions and binocular gaze. Lids meet on each fitted head, with the same
   movement applied to lashes and tear rims. Beard roots follow the skin.
   The teeth, gums and tongue sit inside the fitted arch, where lip separation
-  controls illumination. Returning to Still restores the relaxed face.
+  controls illumination.
 
 - **88-joint hybrid DQS-LBS + swing-twist + correctives.** Twenty-four
   procedural limb twist helper joints (`0.25 / 0.50 / 0.75` along upper arms,
@@ -361,8 +363,7 @@ step needs the full Catmull-Clark surface pass.
   so `render/skin.ts` drives subtle capillary paling, directional pore
   elongation without tangent-frame seams, and taut specular lift under stretch,
   plus organic compression micro-creases with fold cavity darkening under
-  buckling. Returning to **Still** restores the exact Newton-FEM equilibrium
-  with zero strain and resumes 64-sample progressive studio accumulation.
+  buckling.
 
 ## Hair
 
@@ -397,17 +398,17 @@ colour combines melanin, blood, and warm/cool undertone with photographic
 micro-detail, pore, chromophore, canonical head, trunk, areola, and intimate
 skin (`face.avif`, `face-age.avif`, `body.avif`, `areola.avif`,
 `intimate.avif`), and macro iris maps (with corneal refraction parallax, medial caruncle tint,
-and dual studio softbox catchlights), plus screen-space subsurface scattering
-and subtle vellus or textile sheen. Switching **State** updates nipple, pelvic,
-and surface relief buffers in place in a few milliseconds; switching to
-**Clothed** re-runs the surface compute pass and swaps to knit training clothes
-and 2×2 ribbed cotton crew socks with elastic bands, flatlock seams, and
-contact shadows. The studio keeps the same five lights, sky fill and full
-render resolution during turns, animation and still views. Each frame starts
-with one sample of the current pose and camera angle. During a camera turn,
-the studio adds up to three more samples for smoother edges if the GPU
-finishes early. Once the pose and camera stop moving, the renderer refines
-the view to 64 samples, one per frame, then stops drawing.
+and reflections of the studio lights), plus screen-space subsurface scattering
+and subtle vellus or textile sheen. Switching **State** updates the relief
+buffers in place. **Clothed** adds knit training clothes and 2×2 ribbed cotton
+crew socks with elastic bands and flatlock seams.
+
+Three rectangular lights share their position, size and colour with the eye
+reflections and indirect lighting (`render/softbox.ts`). Each has one shadow
+map. Blocker distance controls the width of the shadow edge (PCSS). The
+centre depth also estimates how much light crosses thin skin, with blue
+attenuated faster than red. Two sky lights retain directional shadows in
+the environment fill.
 
 ### How a frame is drawn
 
@@ -433,20 +434,33 @@ most of the work is in not shading what nobody sees:
   region-guard anatomical masks, garment SDFs, and hand/face/pelvic features,
   fuse base triplanar skin fetches into one 3-axis pass, use single-cell
   jittered procedural spots, exact 2x2x2 Worley follicles, and 3D cold
-  goosebump papules instead of 27-cell Worley loops, and skip shadow lookups
-  for lights facing away. Multi-octave 3D
+  goosebump papules instead of 27-cell Worley loops. Multi-octave 3D
   Perlin mottling (`render/mottle.ts`) is computed once per vertex (packed into
   24-bit float32 channels and preserved across Bare/Clothed and State toggles).
   Shadow casters use level-1 smoothed base topology for the body and stride-2
   decimation for attached anatomy and long hair strands.
-- **Even samples.** Scrambled Sobol points (`render/samples.ts`) spread the
-  samples evenly across each pixel while the lights and shadows stay fixed.
+- **Indirect light.** Short rays against the visible depth buffer add contact
+  shadows, ambient occlusion and diffuse colour bounce (`render/transport.ts`).
+  They run at half width and height. A depth-aware filter reconstructs their
+  contribution before it reaches the full-resolution image.
+- **Path tracing** is optional. It adds up to two diffuse bounces beyond the
+  visible surface. Secondary rays test the floor and moving ellipsoids fitted
+  to the skeleton and body measurements (`render/rays.ts`). Each hit samples
+  the key light and checks visibility. This can pick up offscreen light, but
+  small details and accurate reflections of individual triangles are outside
+  the approximation. It costs more GPU time, especially with several people.
+- **Temporal antialiasing.** Each frame uses a new subpixel offset and
+  independent light samples (`render/samples.ts`). Motion from the last
+  displayed surface and camera reprojects the previous full-resolution
+  image. Depth checks reject newly exposed areas and nearby colours limit
+  ghosting. Tracing retains more samples where motion permits. Camera cuts,
+  resizes and changes to the subject or materials clear the history.
 - **Nothing for nothing.** Buffers that only shaders write are made by the
   graphics chip itself (`render/blank.ts`), and not filled with zeros from the
   page.
-- **Nothing twice.** Shadow maps are drawn again only when a light or a figure
-  changes, so turning the view reuses them, and a finished picture asks the
-  browser for no further frames.
+- **Frame pacing.** The renderer queues at most two frames and reuses shadow
+  maps until the pose or scene changes. It suspends drawing when the tab is
+  hidden or the canvas has zero width.
 
 The backdrop reads the page's current theme colours (`render/tone.ts`) so it
 follows every palette. Multiple characters stand side by side at true relative

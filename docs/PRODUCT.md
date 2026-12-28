@@ -310,13 +310,16 @@ lighting can skew the samples. Skin edits take priority. If a colour cannot
 be estimated, the figure keeps its existing colour.
 
 Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
-buttons. A still view sharpens progressively over a few seconds. Cards with
-portraits open clothed. Figures stay clothed while a matched face is in view.
-Other cards open bare, with a **Relaxed / Cold / Semi / Aroused** state switch, a
-**Still / Idle / Turn / Walk / Bend** motion switch (in bare mode) for live
-skeletal articulation and GPU soft-tissue physics, and a **Bare / Clothed**
-toggle in the studio bar for plain training shorts, socks, and (where a bust
-applies) a sports top. Tattoos and scars are not drawn.
+buttons. Every figure starts in **Idle**. Choose **Turn**, **Walk**, or **Bend**
+to change the movement. **Path tracing** adds indirect light while the figure
+moves. It is off by default and can slow down the animation.
+
+Cards with portraits open clothed. Figures stay clothed while a matched face
+is in view. Other cards open bare. The **Bare / Clothed** switch adds or removes
+training shorts, socks and, where a bust applies, a sports top. In bare mode
+you can choose **Relaxed / Cold / Semi / Aroused**. Tattoos and scars are
+not drawn.
+
 When a cast model is configured, anatomical profiles are extracted once from the
 card and cast sheet and saved in your encrypted library so revisits spend zero
 tokens; without a cast model, Figure uses deterministic local parsing in memory

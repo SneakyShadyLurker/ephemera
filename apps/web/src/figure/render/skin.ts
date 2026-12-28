@@ -15,7 +15,7 @@ import tintUrl from "../assets/tint.avif";
 import { HAIRLINE } from "../body/groom.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
-import { type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
+import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { areolaPlane, cleftSupport, lowerBreastFold, personal, type Relief } from "./surface.ts";
 import type { AttachedKind, AttachedSite, Site } from "./visible.ts";
 
@@ -314,8 +314,11 @@ const where = (mask: N, value: () => N, zero: N = float(0)): N =>
   })().toVar();
 const where3 = (mask: N, value: () => N): N => where(mask, value, vec3(0));
 
+export const kitBase = vec3(0.04, 0.044, 0.052);
+export const baseMelanin = (tone: N): N => tone.pow(1.35).mul(2.75).add(0.11);
+
 /** Skin colour from melanin, blood, and undertone (carotenoid warmth vs vascular rose). */
-const skinColour = (melanin: N, blood: N, undertone: N): N => {
+export const skinColour = (melanin: N, blood: N, undertone: N): N => {
   const warm = undertone.max(0).mul(0.28);
   const cool = undertone.negate().max(0).mul(0.22);
   return exp(
@@ -492,7 +495,8 @@ const settled = {
 };
 
 /** Has a material take its colour from `paint` and all else from what that settles on the way. */
-function settle(material: THREE.MeshPhysicalNodeMaterial, paint: () => N): void {
+function settle(material: THREE.MeshPhysicalNodeMaterial, motion: N, paint: () => N): void {
+  material.mrtNode = motionOutput(motion, "skin");
   const set = material as unknown as Record<string, N>;
   set.colorNode = Fn(() => {
     const colour = paint().toVar();
@@ -516,7 +520,7 @@ function settle(material: THREE.MeshPhysicalNodeMaterial, paint: () => N): void 
 export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPhysicalNodeMaterial {
   const material = new THREE.MeshPhysicalNodeMaterial();
   // Scans are read and noises worked out only where they show, so all of it is one run of code.
-  settle(material, () => {
+  settle(material, site.motion, () => {
     const {
       rest,
       paint,
@@ -861,7 +865,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .clamp(0.08, 0.94)
         .toVar();
 
-      // Local, origin-independent, frame-transported anisotropic pore elongation along the 3D tension axis (zero cost when Still).
+      // Local, origin-independent, frame-transported anisotropic pore elongation along the 3D tension axis.
       const stretchDir = vec3(0, 1, 0).toVar();
       If(skinStretch.greaterThan(0.0005), () => {
         const { tU, tV } = tangentBasis(normalize(flat).toVar());
@@ -1063,10 +1067,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .max(0.05);
       const pelvicMel = max(labiaShade, paZone.mul(0.92)).mul(pelvicMelBase);
 
-      const melanin = look.tone
-        .pow(1.35)
-        .mul(2.75)
-        .add(0.11)
+      const melanin = baseMelanin(look.tone)
         .mul(slow.mul(0.06).add(patch.mul(0.035)).add(paint.w.mul(0.1)).add(1))
         .add(faceMel.mul(mix(1.35, 2.2, look.tone)))
         .add(bodyMel.mul(mix(1.25, 1.9, look.tone)).mul(bareMask.mul(0.7).add(0.3)))
@@ -1334,7 +1335,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         gooseBump.assign(gDiff.mul(gProfile.mul(gooseZone).mul(-4.5)));
       });
 
-      // Dynamic compression buckling micro-wrinkles & subtle fold cavity darkening (zero cost when still).
+      // Dynamic compression buckling micro-wrinkles & subtle fold cavity darkening.
       const strainWrinkleBump = vec3(0).toVar();
       const strainFoldCav = float(0).toVar();
       If(skinCompress.greaterThan(0.08), () => {
@@ -1469,9 +1470,9 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       });
 
       const clothCav = mix(knitCav, sockCavity, wornSocks);
-      const kitBase = vec3(0.04, 0.044, 0.052).mul(mix(float(1), float(0.9), wornRibbed));
+      const kit = kitBase.mul(mix(float(1), float(0.9), wornRibbed));
       const sockBase = vec3(0.51, 0.505, 0.495);
-      const cloth = mix(kitBase, sockBase, wornSocks)
+      const cloth = mix(kit, sockBase, wornSocks)
         .mul(
           clothCav
             .sub(0.5)
@@ -1543,7 +1544,7 @@ export function attachedSkinMaterial(
   site: AttachedSite,
 ): THREE.MeshPhysicalNodeMaterial {
   const material = new THREE.MeshPhysicalNodeMaterial();
-  settle(material, () => {
+  settle(material, site.motion, () => {
     const {
       rest,
       anat,

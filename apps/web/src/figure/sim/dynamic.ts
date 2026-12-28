@@ -179,7 +179,7 @@ export interface DynamicRigData {
   readonly restEdgeLen: Float32Array<ArrayBuffer>;
   /** Per-half-edge exact resting length (`adjIndex.length`) matching `softMap.adjIndex` for anisotropy-free directional strain. */
   readonly adjRestLen: Float32Array<ArrayBuffer>;
-  /** Standing reference skin (`3 * skinCount`) for static `Still` blend parity. */
+  /** Standing reference skin (`3 * skinCount`) for the initial load. */
   readonly standingSkin: Float32Array<ArrayBuffer>;
   /** Standing reference cage skin offset (`3 * baseNodes`) between settled standing and kinematic standing. */
   readonly standingCageX: Float32Array<ArrayBuffer>;
@@ -623,6 +623,41 @@ export function unskinStandingPoints(
   return out;
 }
 
+/** Inverse of the blended rotation used to carry local offsets with a live vertex. */
+export function inverseSkinRotation(
+  poser: Poser,
+  standingDualQuats: Float32Array,
+  v: number,
+): Quat {
+  const { boneIndex, boneWeight } = poser.twist;
+  const b0 = 8 * boneIndex[4 * v]!;
+  const w0 = boneWeight[4 * v]!;
+  const r0x = standingDualQuats[b0]!;
+  const r0y = standingDualQuats[b0 + 1]!;
+  const r0z = standingDualQuats[b0 + 2]!;
+  const r0w = standingDualQuats[b0 + 3]!;
+  let rx = w0 * r0x;
+  let ry = w0 * r0y;
+  let rz = w0 * r0z;
+  let rw = w0 * r0w;
+  for (let k = 1; k < 4; k++) {
+    const w = boneWeight[4 * v + k]!;
+    if (w === 0) continue;
+    const o = 8 * boneIndex[4 * v + k]!;
+    const qx = standingDualQuats[o]!;
+    const qy = standingDualQuats[o + 1]!;
+    const qz = standingDualQuats[o + 2]!;
+    const qw = standingDualQuats[o + 3]!;
+    const sign = r0x * qx + r0y * qy + r0z * qz + r0w * qw < 0 ? -w : w;
+    rx += sign * qx;
+    ry += sign * qy;
+    rz += sign * qz;
+    rw += sign * qw;
+  }
+  const inv = 1 / (Math.hypot(rx, ry, rz, rw) || 1);
+  return [-rx * inv, -ry * inv, -rz * inv, rw * inv];
+}
+
 /** Carry the wall normal and each layer's standing displacement in the
  * column's local frame. Only a clip discontinuity uses this initial load. */
 function unposeStandingCage(
@@ -632,39 +667,13 @@ function unposeStandingCage(
   vertexList: Uint32Array,
   female: boolean,
 ) {
-  const { boneIndex, boneWeight } = poser.twist;
   const count = vertexList.length;
   const { X, x } = tissue;
   const unposedWallNormal = new Float32Array(3 * count);
   const unposedLoad = new Float32Array(3 * LAYERS * count);
   for (let idx = 0; idx < count; idx++) {
     const v = vertexList[idx]!;
-    const b0 = 8 * boneIndex[4 * v]!;
-    const w0 = boneWeight[4 * v]!;
-    const r0x = standingDualQuats[b0]!;
-    const r0y = standingDualQuats[b0 + 1]!;
-    const r0z = standingDualQuats[b0 + 2]!;
-    const r0w = standingDualQuats[b0 + 3]!;
-    let rx = w0 * r0x;
-    let ry = w0 * r0y;
-    let rz = w0 * r0z;
-    let rw = w0 * r0w;
-    for (let k = 1; k < 4; k++) {
-      const w = boneWeight[4 * v + k]!;
-      if (w === 0) continue;
-      const o = 8 * boneIndex[4 * v + k]!;
-      const qx = standingDualQuats[o]!;
-      const qy = standingDualQuats[o + 1]!;
-      const qz = standingDualQuats[o + 2]!;
-      const qw = standingDualQuats[o + 3]!;
-      const sign = r0x * qx + r0y * qy + r0z * qz + r0w * qw < 0 ? -w : w;
-      rx += sign * qx;
-      ry += sign * qy;
-      rz += sign * qz;
-      rw += sign * qw;
-    }
-    const inv = 1 / (Math.hypot(rx, ry, rz, rw) || 1);
-    const inverse: Quat = [-rx * inv, -ry * inv, -rz * inv, rw * inv];
+    const inverse = inverseSkinRotation(poser, standingDualQuats, v);
     const w = 3 * idx;
     const s = 3 * LAYERS * count + w;
     // The true prism axis preserves positive layer spacing at concave creases.

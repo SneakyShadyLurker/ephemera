@@ -43,13 +43,6 @@ const STATES: readonly (readonly [FigureState, string])[] = [
 const isState = (value: string | undefined): value is FigureState =>
   FIGURE_STATES.some((s) => s === value);
 
-const MOTIONS: readonly (readonly [FigureMotion, string])[] = [
-  ["still", "Still"],
-  ["idle", "Idle"],
-  ["turn", "Turn"],
-  ["walk", "Walk"],
-  ["bend", "Bend"],
-];
 const isMotion = (value: string | undefined): value is FigureMotion =>
   FIGURE_MOTIONS.some((m) => m === value);
 
@@ -90,8 +83,9 @@ export function FigurePlate({
   const matched = sitters.some(({ fit }) => !!fit);
   const clothed = matched || requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
-  const [motion, setMotion] = useState<FigureMotion>("still");
-  const still = useReducedMotion();
+  const [motion, setMotion] = useState<FigureMotion>(FIGURE_MOTIONS[0]);
+  const [tracing, setTracing] = useState(false);
+  const reducedMotion = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
   const failed = failure !== null;
@@ -113,6 +107,7 @@ export function FigurePlate({
         // It may have been finished just as the page was left.
         if (life.signal.aborted) return made.dispose();
         opened = made;
+        made.controls = controls.current;
         made.orbit.freed = () => setPose(null);
         made.posed = setPose;
         setStudio(made);
@@ -147,14 +142,8 @@ export function FigurePlate({
   }, [studio, motion]);
 
   useEffect(() => {
-    const bar = controls.current;
-    if (studio === null || bar === null) return;
-    const sync = () => studio.inset(bar.getBoundingClientRect().height + 16);
-    sync();
-    const size = new ResizeObserver(sync);
-    size.observe(bar);
-    return () => size.disconnect();
-  }, [studio]);
+    studio?.setTracing(tracing);
+  }, [studio, tracing]);
 
   // Stabilized by deterministic spec digests so reporting built girths never restarts building.
   const wanted = sitters.map((one) => `${one.id}:${one.specKey}`).join("|");
@@ -204,7 +193,7 @@ export function FigurePlate({
     return () => life.abort();
   }, [studio, stableSitters, onBuilt]);
 
-  const look = (next: Pose) => studio?.look(next, !still);
+  const look = (next: Pose) => studio?.look(next, !reducedMotion);
   const again = () => setFailure(null);
   const state = failure !== null ? "failed" : standing && building === null ? "ready" : "building";
   const status = building === null ? "Setting up the studio" : `Building ${building}`;
@@ -283,39 +272,51 @@ export function FigurePlate({
               </ToggleGroup>
             )}
             {!clothed && (
-              <>
-                <ToggleGroup
-                  aria-label="State"
-                  disabled={!standing}
-                  value={[bodyState]}
-                  onValueChange={(value) => {
-                    const next = value[0];
-                    if (isState(next)) setBodyState(next);
-                  }}
-                >
-                  {STATES.map(([stateKey, name]) => (
-                    <ToggleGroupItem key={stateKey} value={stateKey} labelled>
-                      {name}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-                <ToggleGroup
-                  aria-label="Motion"
-                  disabled={!standing}
-                  value={[motion]}
-                  onValueChange={(value) => {
-                    const next = value[0];
-                    if (isMotion(next)) setMotion(next);
-                  }}
-                >
-                  {MOTIONS.map(([motionKey, name]) => (
-                    <ToggleGroupItem key={motionKey} value={motionKey} labelled>
-                      {name}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-              </>
+              <ToggleGroup
+                aria-label="State"
+                disabled={!standing}
+                value={[bodyState]}
+                onValueChange={(value) => {
+                  const next = value[0];
+                  if (isState(next)) setBodyState(next);
+                }}
+              >
+                {STATES.map(([stateKey, name]) => (
+                  <ToggleGroupItem key={stateKey} value={stateKey} labelled>
+                    {name}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
             )}
+            <ToggleGroup
+              aria-label="Motion"
+              disabled={!standing}
+              value={[motion]}
+              onValueChange={(value) => {
+                const next = value[0];
+                if (isMotion(next)) setMotion(next);
+              }}
+            >
+              {FIGURE_MOTIONS.map((key) => (
+                <ToggleGroupItem key={key} value={key} labelled>
+                  {key.charAt(0).toUpperCase() + key.slice(1)}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <ToggleGroup
+              aria-label="Rendering"
+              disabled={!standing}
+              value={tracing ? ["trace"] : []}
+              onValueChange={(value) => setTracing(value.includes("trace"))}
+            >
+              <ToggleGroupItem
+                value="trace"
+                labelled
+                title="Trace additional light bounces during motion. Uses more GPU time."
+              >
+                Path tracing
+              </ToggleGroupItem>
+            </ToggleGroup>
           </div>
           <div
             role="toolbar"
