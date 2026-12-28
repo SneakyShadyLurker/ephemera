@@ -21,7 +21,16 @@ import {
   SKIN_FRICTION,
   trunkContact,
 } from "./contact.ts";
-import { COMPRESSION_START, cageCells, GRAVITY, LAYERS, skinEdges, type Tissue } from "./tissue.ts";
+import { midlineAttachment } from "./material.ts";
+import {
+  COMPRESSION_START,
+  cageCells,
+  fibreResponse,
+  GRAVITY,
+  LAYERS,
+  skinEdges,
+  type Tissue,
+} from "./tissue.ts";
 
 /*
  * Dynamic volumetric soft-tissue mechanics (Macklin & Müller 2021 XPBD Stable
@@ -146,6 +155,8 @@ export interface DynamicRigData {
   readonly tetInvRest: Float32Array<ArrayBuffer>;
   /** Per-tet packed material `(vol, mu, lambda, gamma = 1 + mu/lambda)` (`4 * tetCount`) in colored order. */
   readonly tetMat: Float32Array<ArrayBuffer>;
+  /** Upper bound on squared shear frequency, s⁻², in the same order. */
+  readonly shearRate2: Float32Array<ArrayBuffer>;
   /** Pairs of rest length (m) and compliance (m/N) in colored fibre order. */
   readonly fibreMaterial: Float32Array<ArrayBuffer>;
   /** Wall-relative velocity decay rate (1/s) per cage column. */
@@ -403,7 +414,8 @@ export function coloredCageOf(model: BodyModel): ColoredCage {
 
     const rawMob = Math.max(0.22, bellyMob, breastMob, gluteMob, thighMob, armMob);
     const lock = Math.min(sternumLock, spineLock, kneeLock, ankleLock, clavicleLock);
-    fascialSlip[i] = clamp(rawMob * (0.25 + 0.75 * lock), 0, 0.85);
+    const glide = clamp(rawMob * (0.25 + 0.75 * lock), 0, 0.85);
+    fascialSlip[i] = glide * (1 - midlineAttachment(ax, ty, tz));
 
     let tag = 0;
     if (ty > 0.5 && ty < 0.8 && ax > 0.015 && ax < 0.24) {
@@ -817,6 +829,26 @@ export function buildDynamicRigData(params: {
     }
   }
 
+  // The trace of the mass-weighted shear operator bounds its largest
+  // eigenvalue. For each rest shape function N, add μ V |∇N|² / mass.
+  // Use the mobile masses even for a fixed-wall check (a conservative bound).
+  const shearRate2 = new Float32Array(colored.tetCount);
+  for (let e = 0; e < colored.tetCount; e++) {
+    const t = 4 * e;
+    const a = nodeInvMass[colored.tetNodes[t]!]!;
+    const b = nodeInvMass[colored.tetNodes[t + 1]!]!;
+    const c = nodeInvMass[colored.tetNodes[t + 2]!]!;
+    const d = nodeInvMass[colored.tetNodes[t + 3]!]!;
+    let trace = 0;
+    for (let j = 9 * e; j < 9 * e + 3; j++) {
+      const u = tetInvRest[j]!;
+      const v = tetInvRest[j + 3]!;
+      const w = tetInvRest[j + 6]!;
+      trace += a * (u + v + w) ** 2 + b * u * u + c * v * v + d * w * w;
+    }
+    shearRate2[e] = tetMat[t]! * tetMat[t + 1]! * trace;
+  }
+
   // Per-vertex & per-half-edge exact resting edge lengths on standing equilibrium skin for anisotropy-free strain.
   const { adjOffset, adjIndex } = colored.softMap;
   const restEdgeLen = new Float32Array(skinCount);
@@ -1004,6 +1036,7 @@ export function buildDynamicRigData(params: {
     settledCage: Float32Array.from(settledCageX),
     tetInvRest,
     tetMat,
+    shearRate2,
     fibreMaterial,
     damping,
     compression: tissue.compression,
@@ -2031,6 +2064,32 @@ export class DynamicTissueCpu {
     arms.set(wj.subarray(3 * this.jRArm, 3 * this.jRArm + 3), 6);
     arms.set(wj.subarray(3 * this.jRElb, 3 * this.jRElb + 3), 9);
 
+    // Split the attachment projection around the elastic solve. Acting
+    // only at the end lets a taut tether undo the settled indentation.
+    // Two half projections retain exactly 1 / (1 + k dt²) of the offset.
+    const halfTether = (alpha: number, damp: boolean) => {
+      for (let i = 0; i < baseNodes; i++) {
+        const tether = rig.axillaryTether[i]!;
+        if (!tether) continue;
+        const w = 1 - Math.sqrt(invDt2 / (tether + invDt2));
+        // A spring and a viscous attachment in parallel. Apply the
+        // implicit velocity term once, relative to the moving target.
+        // c/m = sqrt(k/m) gives an estimated damping ratio of 0.5.
+        const drag = damp ? Math.sqrt(tether * invDt2) : 0;
+        const loss = drag / (invDt2 + tether + drag);
+        for (let l = 1; l <= LAYERS; l++) {
+          const n = 3 * (l * baseNodes + i);
+          for (let k = n; k < n + 3; k++) {
+            const start = borderPrev[k]!;
+            const end = borderTarget[k]!;
+            const elastic = mix(x[k]!, mix(start, end, alpha), w);
+            const carried = xPrev[k]! + (end - start) * dt * invDtFrame;
+            x[k] = mix(elastic, carried, loss);
+          }
+        }
+      }
+    };
+
     for (let sub = 0; sub < substeps; sub++) {
       const alpha = (sub + 1) / substeps;
       // 1. Predict positions with momentum + gravity + wall-relative sliding velocity.
@@ -2082,6 +2141,7 @@ export class DynamicTissueCpu {
         }
       }
 
+      halfTether(alpha, false);
       this.solveElements(invDt2, allowSlide);
 
       // 3. Graph-colored tension-only skin membrane fibres (slack skin wrinkles instead of pushing back).
@@ -2102,7 +2162,10 @@ export class DynamicTissueCpu {
           const restL = fibreMaterial[2 * e]!;
           const compliance = fibreMaterial[2 * e + 1]!;
           if (len <= restL || len < 1e-8) continue;
-          const corr = (len - restL) / ((wa + wb + compliance * invDt2) * len);
+          const extension = len - restL;
+          const { energy, force } = fibreResponse(extension, restL);
+          const grad2 = (force * force) / energy;
+          const corr = (extension * force) / (((wa + wb) * grad2 + compliance * invDt2) * len);
           x[a3]! += wa * corr * dx;
           x[a3 + 1]! += wa * corr * dy;
           x[a3 + 2]! += wa * corr * dz;
@@ -2150,19 +2213,7 @@ export class DynamicTissueCpu {
         }
       }
 
-      // Match the static fascial springs before sampling either skin for contact.
-      for (let i = 0; i < baseNodes; i++) {
-        const tether = rig.axillaryTether[i]!;
-        if (!tether) continue;
-        const w = tether / (tether + invDt2);
-        for (let l = 1; l <= LAYERS; l++) {
-          const n = 3 * (l * baseNodes + i);
-          for (let k = n; k < n + 3; k++) {
-            const target = mix(borderPrev[k]!, borderTarget[k]!, alpha);
-            x[k] = mix(x[k]!, target, w);
-          }
-        }
-      }
+      halfTether(alpha, true);
 
       // 5. Dynamic multi-region skin-to-skin & self-contact folds.
       if (allowContact) {
@@ -2526,7 +2577,7 @@ export class DynamicTissueCpu {
           wc * (g2x * h2x + g2y * h2y + g2z * h2z) +
           wd * (g3x * h3x + g3y * h3y + g3z * h3z);
         const ratio = gh / (hh + alphaH);
-        const pressure = (gamma - J) / (hh + alphaH);
+        const drive = (gamma - J) / (hh + alphaH);
         // Schur complement as a sum of squares. A nearly singular pair of
         // gradients retains the material compliance without cancellation.
         const r0x = g0x - ratio * h0x;
@@ -2546,8 +2597,14 @@ export class DynamicTissueCpu {
           wb * (r1x * r1x + r1y * r1y + r1z * r1z) +
           wc * (r2x * r2x + r2y * r2y + r2z * r2z) +
           wd * (r3x * r3x + r3y * r3y + r3z * r3z);
+        // Thin, stiff cells can alternate across equilibrium even at rest.
+        // Bound their shear step by dt² ω² ≤ 1. Relax the matching pressure
+        // offset too, so both forces still cancel at J=1. Keep the full
+        // volume correction (1-J) and the existing compression response.
+        const relax = invDt2 / Math.max(invDt2, rig.shearRate2[e]!);
+        const pressure = drive - ((1 - relax) * (gamma - 1)) / (hh + alphaH);
         const scale =
-          (-(frob2 + gh * pressure) * mobile) /
+          (-relax * (frob2 + gh * drive) * mobile) /
           (alphaD * frob2 + (rr + ratio * ratio * alphaH) * mobile + 1e-18);
         const d0x = wa * (pressure * h0x + scale * r0x);
         const d0y = wa * (pressure * h0y + scale * r0y);

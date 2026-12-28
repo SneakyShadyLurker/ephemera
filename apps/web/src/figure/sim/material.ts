@@ -3,6 +3,83 @@ import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
 import type { Composition, Person } from "../body/person.ts";
 import type { Tissue } from "./tissue.ts";
 
+const average =
+  (field: Float64Array, n: number) => (a: number, b: number, c: number, layer: number) => {
+    const start = layer * n;
+    return (field[start + a]! + field[start + b]! + field[start + c]!) / 3;
+  };
+
+/** Where the superficial fascia binds to bone, stiffen the same tissue
+ * whose deep boundary loses its ability to slide. Template metres. */
+export function midlineAttachment(ax: number, y: number, z: number): number {
+  const sternum = smooth(1.08, 1.13, y) * smooth(1.37, 1.32, y) * smooth(0.04, 0.08, z);
+  const sacrum = smooth(0.71, 0.77, y) * smooth(0.975, 0.93, y) * smooth(-0.02, -0.065, z);
+  return smooth(0.04, 0.012, ax) * Math.max(sternum, sacrum);
+}
+
+/**
+ * Material present in the standing scan, before local sculpting. Use the
+ * same regional response to unload gravity and to put the weight back on.
+ * The site ordering is qualitative (PMID 29942420). The multipliers and
+ * transition lengths are estimates for this cage.
+ */
+export function passiveMaterial(
+  model: BodyModel,
+  belly: Float32Array,
+  skin: Float32Array,
+  wall: Float32Array,
+  muscle: number,
+  fat: number,
+) {
+  const {
+    template: T,
+    cage: { nodes },
+    joints,
+    jointNames,
+  } = model;
+  const n = nodes.length;
+  const bulk = new Float64Array(2 * n);
+  const dermis = new Float64Array(n);
+  const damping = new Float32Array(n);
+  const shoulder = 3 * jointNames.indexOf("left_arm");
+  const elbow = 3 * jointNames.indexOf("left_elbow");
+  const dx = joints[elbow]! - joints[shoulder]!;
+  const dy = joints[elbow + 1]! - joints[shoulder + 1]!;
+  const length = Math.hypot(dx, dy);
+  for (let i = 0; i < n; i++) {
+    const v = nodes[i]!;
+    const p = 3 * v;
+    const x = Math.abs(T[p]!);
+    const y = T[p + 1]!;
+    // Signed distance to the upper-arm axis in the template's coronal plane.
+    const medial = ((x - joints[shoulder]!) * dy - (y - joints[shoulder + 1]!) * dx) / length;
+    const arm = smooth(0.18, 0.225, x) * smooth(0.385, 0.325, x) * smooth(1.13, 1.2, y);
+    const leg = smooth(0.83, 0.7, y);
+    const compliant = Math.max(arm * smooth(-0.02, 0.035, medial), belly[v]!);
+    const depth = Math.hypot(
+      skin[p]! - wall[p]!,
+      skin[p + 1]! - wall[p + 1]!,
+      skin[p + 2]! - wall[p + 2]!,
+    );
+    const thick = smooth(0.005, 0.04, depth);
+    // The muscle stays on the wall. Thin limb columns transmit its
+    // support most strongly at the deep attachment. The outer fat slides.
+    const support = (arm + leg) * (1 - 0.8 * thick) * (0.25 + 0.75 * muscle);
+    bulk[i] = fat * (1 + 0.58 * support);
+    bulk[n + i] = fat * (1 - 0.14 * compliant * thick);
+    dermis[i] = 1 - 0.24 * compliant + 0.12 * support;
+    damping[i] = 9.5 + 2.8 * support - 1.3 * compliant * thick;
+  }
+  return {
+    fat,
+    bulk,
+    dermis,
+    damping,
+    young: average(bulk, n),
+    reinforcement: (a: number, b: number) => 0.5 * (dermis[a]! + dermis[b]!),
+  };
+}
+
 /**
  * Two strata per cage column. Volume comes from the corrected tetrahedra,
  * not the label, cup, age or a second animation mass. The mixture, moduli,
@@ -15,7 +92,7 @@ export function regionalMaterial(
   depth: Float32Array,
   mound: Mound | null,
   butt: ButtMorph,
-  fat: number,
+  base: ReturnType<typeof passiveMaterial>,
   tissue: Tissue,
 ) {
   const {
@@ -65,10 +142,8 @@ export function regionalMaterial(
     const chest = smooth(0.003, 0.023, h);
     const suspension = smooth(1.195, 1.31, y);
     const thick = smooth(0.005, 0.045, depth[v]!);
-    const sternum = smooth(1.08, 1.13, y) * smooth(1.37, 1.32, y) * smooth(0.04, 0.08, z);
-    const sacrum = smooth(0.71, 0.77, y) * smooth(0.975, 0.93, y) * smooth(-0.02, -0.065, z);
-    const lock = smooth(0.04, 0.012, ax) * Math.max(sternum, sacrum);
-    const gluteE = fat * (0.78 + 0.72 * tone + 0.38 * upper);
+    const lock = midlineAttachment(ax, y, z);
+    const gluteE = base.fat * (0.78 + 0.72 * tone + 0.38 * upper);
     const breastE = gland * (1 + 0.32 * firmness * suspension);
     const coverage = h / (h + Math.max(0.004, depth[v]!));
     for (let layer = 0; layer < 2; layer++) {
@@ -86,8 +161,8 @@ export function regionalMaterial(
           : deep
             ? 1.08 + 0.46 * glandFraction
             : 0.86 - 0.1 * thick);
-      const bulk = mix(mix(fat, gluteLayer, glute), breastLayer, chest);
       const at = layer * n + i;
+      const bulk = mix(mix(base.bulk[at]!, gluteLayer, glute), breastLayer, chest);
       stiffness[at] = mix(bulk, 18000, lock);
       // Nominal breast adipose and glandular densities, kg/m³.
       const fraction = glandFraction * (deep ? 1.36 : 0.64);
@@ -100,11 +175,11 @@ export function regionalMaterial(
     // longer time scale than a firm or closely tethered attachment.
     const gluteLoss = 12.5 + 2.5 * tone - 3.8 * loose;
     const breastLoss = 8.4 + 5.4 * firmness - 1.7 * load - 1.2 * ptosis + 1.1 * adiposity;
-    damping[i] = mix(mix(9.5, gluteLoss, mobile), breastLoss, chest);
+    damping[i] = mix(mix(base.damping[i]!, gluteLoss, mobile), breastLoss, chest);
     fibreLength[i] =
       1 + slack * smooth(0.003, 0.015, h) + 0.017 * mobile * (loose - 0.4) * (1 - upper);
     dermis[i] =
-      1 +
+      base.dermis[i]! +
       mobile * (0.16 * tone - 0.25 * loose) +
       chest * (0.22 * firmness - 0.27 * age - 0.14 * ptosis);
     vertical[i] =
@@ -126,13 +201,9 @@ export function regionalMaterial(
       tissue.medial[i] = Math.sign(tx) * gap;
     }
   }
-  const average = (field: Float64Array) => (a: number, b: number, c: number, layer: number) => {
-    const start = layer * n;
-    return (field[start + a]! + field[start + b]! + field[start + c]!) / 3;
-  };
   return {
-    young: average(stiffness),
-    density: average(density),
+    young: average(stiffness, n),
+    density: average(density, n),
     damping,
     axillaryTether,
     compression: 192 * female,

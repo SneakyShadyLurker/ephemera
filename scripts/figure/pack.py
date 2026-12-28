@@ -37,13 +37,21 @@ new = np.full(len(T), -1)
 new[keep] = np.arange(len(keep))
 qs, qe = Q[skin[Q].all(1)], Q[eyes[Q].all(1)]
 
-# Unit-variance directions: correlated bone lengths, then soft tissue, then the face.
-skel = np.einsum("ij,jvk->ivk", M, B[:61])
-skel_joints = np.einsum("ij,jvk->ivk", M, JB[:61])
-rank = np.argsort(-(skel[:, keep] ** 2).sum((1, 2)))[:28]
-basis = np.concatenate([skel[rank][:, keep], B[61:121][:, keep]])
-joint_basis = np.concatenate([skel_joints[rank], JB[61:121]])
-face = B[161:261]
+# Unit-variance directions. Apply the same skeletal correlation to the
+# skin and its joint pivots. Surface and bilateral hand modes follow them.
+def identity_space(names, B, JB, M, keep):
+    indices = lambda prefix: [i for i, name in enumerate(names) if name.startswith(prefix + "_")]
+    skeleton, body, hands = (indices(region) for region in ("skel", "body", "hand"))
+    if (len(skeleton), len(body), len(hands)) != (61, 100, 8) or names[body[1]] != "body_001":
+        raise ValueError("Unexpected GNM Body v4 identity layout")
+    skel = np.einsum("ij,jvk->ivk", M, B[skeleton][:, keep])
+    pivots = np.einsum("ij,jvk->ivk", M, JB[skeleton])
+    return (np.concatenate([skel, B[body + hands][:, keep]]),
+            np.concatenate([pivots, JB[body + hands]]), len(skeleton), len(hands))
+
+
+basis, joint_basis, skeletal, hands = identity_space(g.identity_names, B, JB, M, keep)
+face = B[[i for i, name in enumerate(g.identity_names) if name.startswith("face_")]]
 face = face[np.argsort(-(face[:, keep] ** 2).sum((1, 2)))[:FACES]][:, keep]
 
 # Closed eyes: move the upper lid margin onto the lower one with the model's own
@@ -124,7 +132,7 @@ np.savez(
     parents=np.asarray(g.joint_parent_indices).astype(np.int32), boneIndex=top.T[keep].astype(np.uint8),
     boneWeight=weights.T[keep].astype(np.float32), regions=bits[keep],
     open=np.round(np.r_[openness, np.ones(int(eyes.sum()))] * 255).astype(np.uint8),
-    skeletal=len(rank), skinCount=int(skin.sum()), jointNames=np.array(list(g.joint_names)), regionNames=np.array(regions),
+    skeletal=skeletal, hands=hands, skinCount=int(skin.sum()), jointNames=np.array(list(g.joint_names)), regionNames=np.array(regions),
 )
 size = lambda a: (round(1000 * float(np.sqrt((a**2).sum(-1)).max(1).max()), 1), round(1000 * float(np.sqrt((a**2).sum(-1)).max(1).min()), 2))
 print("mm, largest and smallest direction: basis", size(basis), "face", size(face), "groups", size(groups))

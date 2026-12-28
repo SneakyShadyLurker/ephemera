@@ -127,9 +127,10 @@ export interface BodyModel {
   template: Float32Array;
   skinQuads: Uint32Array;
   eyeQuads: Uint32Array;
-  /** Independent directions of unit variance: correlated bone lengths, then soft tissue. */
+  /** Unit-variance directions in order of skeletal, body and bilateral hand identity. */
   k: number;
   skeletal: number;
+  hands: number;
   basis: Directions;
   /** The same for the face alone. */
   faces: number;
@@ -154,7 +155,7 @@ export interface BodyModel {
 
 /** Reads the unzipped file; the packed directions take long enough to pause between. */
 export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
-  const { skinCount = 0, n = 0, skeletal = 0 } = head.counts;
+  const { skinCount = 0, n = 0, skeletal = 0, hands = 0 } = head.counts;
   const skinQuads = part("skinQuads", "Uint32Array");
   const eyeQuads = part("eyeQuads", "Uint32Array");
   const before = earlier([skinQuads, eyeQuads], n);
@@ -171,6 +172,11 @@ export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
     return { values, step: head.steps[name] ?? 0, still };
   };
   const basis = yield* directions("basis");
+  const k = basis.values.length / (3 * n);
+  const joints = part("joints", "Float32Array");
+  const jointBasis = part("jointBasis", "Float32Array");
+  if (!Number.isInteger(k) || k <= skeletal + hands || jointBasis.length !== k * joints.length)
+    throw new Error("GNM body and joint directions disagree");
   const face = yield* directions("face");
   if (face.values.length !== (100 - EXTRA_FACE_MODES) * 3 * n)
     throw new Error("Expected the original GNM face directions");
@@ -180,16 +186,17 @@ export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
     template: part("template", "Float32Array"),
     skinQuads,
     eyeQuads,
-    k: basis.values.length / (3 * n),
+    k,
     skeletal,
+    hands,
     basis,
     faces: face.values.length / (3 * n),
     face,
     facial: facialData(part, skinCount, n),
     groups: yield* directions("groups"),
     closed: yield* directions("closed"),
-    joints: part("joints", "Float32Array"),
-    jointBasis: part("jointBasis", "Float32Array"),
+    joints,
+    jointBasis,
     parents: part("parents", "Int32Array"),
     jointNames: head.joints,
     boneIndex: part("boneIndex", "Uint8Array"),

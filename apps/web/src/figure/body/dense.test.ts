@@ -125,6 +125,15 @@ describe("GNM Head Prediction geometry", () => {
           globe.reduce((sum, v) => sum + fit.skin[4 * v + d]! - standing.skin[4 * v + d]!, 0) /
           globe.length;
         const j = 3 * joint + d;
+        const fromTemplate =
+          globe.reduce(
+            (sum, v) => sum + standing.skin[4 * v + d]! - engine.model.template[3 * v + d]!,
+            0,
+          ) / globe.length;
+        expect(standing.rig.joints[j]! - engine.model.joints[j]!).toBeCloseTo(
+          fromTemplate + (d === 1 ? standing.rig.floorY : 0),
+          6,
+        );
         expect(fit.rig.joints[j]! - standing.rig.joints[j]!).toBeCloseTo(shift, 6);
       }
     }

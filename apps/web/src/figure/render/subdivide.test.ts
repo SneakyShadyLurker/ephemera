@@ -64,12 +64,20 @@ describe("a refined mesh", () => {
   });
 
   it("follows Catmull and Clark on a cube", () => {
-    const points = refine(atOnce(subdivide(CUBE, 8)), CORNERS);
+    const full = atOnce(subdivide(CUBE, 8));
+    const points = refine(full, CORNERS);
     // A corner of three quads moves to 5/9 of the way out, an edge's middle to 3/4, a side's stays.
     expect(points[6]).toEqual([5 / 9, 5 / 9, 5 / 9].map((value) => expect.closeTo(value, 6)));
     const far = points.map((point) => Math.hypot(...point));
     expect(far.filter((value) => Math.abs(value - Math.hypot(0.75, 0.75)) < 1e-6)).toHaveLength(12);
     expect(far.filter((value) => Math.abs(value - 1) < 1e-6)).toHaveLength(6);
+    // Even a single refined face must have the same corners and curved
+    // edges as the full refinement, including at the four transitions.
+    const patch = atOnce(subdivideRegion(CUBE, 8, Uint8Array.of(1, 0, 0, 0, 0, 0)));
+    const local = refine(patch, CORNERS);
+    expect(Array.from(patch.quads, (v) => local[v])).toEqual(
+      Array.from(full.quads.subarray(0, 16), (v) => points[v]),
+    );
   });
 
   it("keeps an open rim on its own curve", () => {

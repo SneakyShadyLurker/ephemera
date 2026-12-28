@@ -148,7 +148,6 @@ export function* subdivideRegion(
 
   // Classify split edges (edges incident to at least one masked quad) and strictly interior vertices.
   const edgeSplit = new Uint8Array(edgeCount);
-  const edgeInterior = new Uint8Array(edgeCount);
   const edgeNewIdx = new Int32Array(edgeCount).fill(-1);
   let splitEdges = 0;
   const valence = new Uint32Array(n);
@@ -172,7 +171,6 @@ export function* subdivideRegion(
     if (mL || mR) {
       edgeSplit[e] = 1;
       edgeNewIdx[e] = n + splitEdges++;
-      if (mL && mR) edgeInterior[e] = 1;
     }
   }
   const corners = new Uint32Array(n);
@@ -191,11 +189,16 @@ export function* subdivideRegion(
   }
   yield;
 
+  // A transition is not an open rim. Use the complete neighbouring ring
+  // on both sides, as a uniform subdivision would. Only the next level
+  // needs to distinguish a transition from a fully refined neighbourhood.
+  const smoothVert = new Uint8Array(n);
   const interiorVert = new Uint8Array(n);
   for (let v = 0; v < n; v++) {
     if (v % (8 * BATCH) === 0) yield;
-    if (touchMasked[v] !== 0 && touchUnmasked[v] === 0 && rim[v] === 0 && valence[v]! > 0) {
-      interiorVert[v] = 1;
+    if (touchMasked[v] !== 0 && rim[v] === 0 && valence[v]! > 0) {
+      smoothVert[v] = 1;
+      if (touchUnmasked[v] === 0) interiorVert[v] = 1;
     }
   }
 
@@ -213,14 +216,14 @@ export function* subdivideRegion(
   for (let v = 0; v < n; v++) {
     if (v % (4 * BATCH) === 0) yield;
     offset[v] = size;
-    size += interiorVert[v] !== 0 ? 1 + valence[v]! + corners[v]! : 1;
+    size += smoothVert[v] !== 0 ? 1 + valence[v]! + corners[v]! : 1;
   }
   const vertexSize = size;
   for (let e = 0; e < edgeCount; e++) {
     if (e % (4 * BATCH) === 0) yield;
     if (edgeSplit[e] === 0) continue;
     offset[edgeNewIdx[e]!] = size;
-    size += edgeInterior[e] !== 0 ? 6 : 2;
+    size += openEdge[e] === 0 ? 6 : 2;
   }
   for (let q = 0; q < maskedFaces; q++) {
     if (q % (8 * BATCH) === 0) yield;
@@ -241,7 +244,7 @@ export function* subdivideRegion(
 
   for (let v = 0; v < n; v++) {
     if (v % (4 * BATCH) === 0) yield;
-    if (interiorVert[v] === 0) {
+    if (smoothVert[v] === 0) {
       put(v, v, 1);
     } else {
       const k = valence[v]!;
@@ -252,13 +255,13 @@ export function* subdivideRegion(
     if (e % (2 * BATCH) === 0) yield;
     const a = low[e]!;
     const b = high[e]!;
-    if (interiorVert[a] !== 0) put(a, b, 1.5 / valence[a]! ** 2);
-    if (interiorVert[b] !== 0) put(b, a, 1.5 / valence[b]! ** 2);
+    if (smoothVert[a] !== 0) put(a, b, 1.5 / valence[a]! ** 2);
+    if (smoothVert[b] !== 0) put(b, a, 1.5 / valence[b]! ** 2);
   }
   for (let i = 0; i < most; i++) {
     if (i % (4 * BATCH) === 0) yield;
     const v = quads[i]!;
-    if (interiorVert[v] !== 0) put(v, quads[i ^ 2]!, 0.25 / valence[v]! ** 2);
+    if (smoothVert[v] !== 0) put(v, quads[i ^ 2]!, 0.25 / valence[v]! ** 2);
   }
 
   let k = vertexSize;
@@ -267,7 +270,7 @@ export function* subdivideRegion(
     if (edgeSplit[e] === 0) continue;
     const a = low[e]!;
     const b = high[e]!;
-    const interior = edgeInterior[e] !== 0;
+    const interior = openEdge[e] === 0;
     index[k] = a;
     index[k + 1] = b;
     weight[k] = weight[k + 1] = interior ? 0.375 : 0.5;

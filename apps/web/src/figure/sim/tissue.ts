@@ -37,6 +37,24 @@ const POISSON = 0.46;
 const DENSITY = 920;
 /** Skin of 1.8 mm at 22 kPa, as fibres along the mesh's edges. */
 const FIBRE = 0.866 * 22000 * 0.0018;
+/** Gradual collagen recruitment. Estimated strain scale and additional
+ * stiffness relative to the small-strain elastin response. */
+export const RECRUITMENT = { strain: 0.28, gain: 1.25 } as const;
+
+/**
+ * For positive extension s, E = k s² energy / 2. Its derivatives are
+ * k s force and k tangent. The finite high-strain slope keeps short edges
+ * near folds from acquiring unbounded stiffness. The XPBD constraint for
+ * this same potential is s sqrt(energy), with gradient force / sqrt(energy).
+ */
+export function fibreResponse(extension: number, rest: number) {
+  const strain = extension / (rest * RECRUITMENT.strain);
+  const q = 1 / (1 + strain * strain);
+  const energy = 1 + RECRUITMENT.gain * (1 - q);
+  const force = 1 + RECRUITMENT.gain * (1 - q * q);
+  return { energy, force, tangent: force + 4 * RECRUITMENT.gain * q * q * (1 - q) };
+}
+
 export const GRAVITY = 9.81;
 /** Below this volume ratio the energy gains a cubic compression penalty.
  * Its first two derivatives vanish at the join. */
@@ -753,9 +771,10 @@ export class Tissue {
       const s = l - rest[e]!;
       if (s <= 0) continue;
       const stiffness = this.tension[e]!;
-      W += 0.5 * stiffness * s * s;
+      const { energy, force } = fibreResponse(s, rest[e]!);
+      W += 0.5 * stiffness * s * s * energy;
       if (!full) continue;
-      const q = (stiffness * s) / l;
+      const q = (stiffness * s * force) / l;
       g[a]! -= q * u;
       g[a + 1]! -= q * v;
       g[a + 2]! -= q * w;
@@ -959,8 +978,9 @@ export class Tissue {
       const s = l - rest[e]!;
       if (s <= 0) continue;
       const stiffness = this.tension[e]!;
-      const q = (stiffness * s) / l;
-      const h = (stiffness - q) / l2;
+      const { force, tangent } = fibreResponse(s, rest[e]!);
+      const q = (stiffness * s * force) / l;
+      const h = (stiffness * tangent - q) / l2;
       const e4 = 4 * e;
       for (let j = 0; j < 4; j++) {
         const o = fibreAt[e4 + j]!;

@@ -58,9 +58,10 @@ function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
     const face = y > 1.44 && above(v);
     const elbow = bell(Math.hypot(x - 0.356, y - 1.187), 0.032) * (z < -0.02 ? 1 : 0.2);
     const knee = bell(y - 0.475, 0.03) * smooth(0, 0.05, z) * (x > 0.08 ? 1 : 0);
+    const cheek = bell(x - 0.046, 0.031) * bell(y - 1.567, 0.023) * smooth(0.075, 0.115, z);
     const flush = Math.max(
       nose(v) ? 0.55 * smooth(0.13, 0.17, z) : 0,
-      cheeks(v) ? 0.5 : 0,
+      (cheeks(v) ? 0.16 : 0) + 0.47 * cheek,
       ears(v) ? 0.75 : 0,
       hands(v) ? 0.35 + 0.4 * smooth(0.6, 0.66, x) : 0,
       0.55 * knee,
@@ -74,12 +75,13 @@ function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
       hands(v) ? smooth(0.1, 0.6, down) : 0,
       y < 0.05 ? smooth(0.2, 0.7, down) : 0,
     );
-    out[4 * v + 3] = Math.max(
-      face ? 0.8 : 0,
-      hands(v) ? 1 : 0,
-      forearm(v) ? 0.8 : 0,
-      0.5 * smooth(1.33, 1.42, y),
-    );
+    // Long-term exposure follows orientation in the template. A change
+    // of pose or lighting must never move pigment across the skin.
+    const sky = smooth(0.75, -0.65, down);
+    const facial = face ? (0.44 + 0.41 * sky + 0.15 * cheek) * smooth(1.44, 1.51, y) : 0;
+    const arm = forearm(v) || hands(v) ? (0.32 + 0.68 * sky) * smooth(0.33, 0.435, x) : 0;
+    const shoulder = smooth(1.3, 1.41, y) * (0.18 + 0.46 * sky);
+    out[4 * v + 3] = inner(v) || lips(v) ? 0 : Math.max(facial, arm, shoulder);
   }
   return out;
 }

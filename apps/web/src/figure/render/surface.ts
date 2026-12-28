@@ -113,15 +113,23 @@ export interface WeaveTopology extends MeshTopology {
   readonly finger: Float32Array<ArrayBuffer>;
 }
 
-/** Builds a quad selection mask from a template-space centroid predicate. */
-function maskQuads(
+/**
+ * Keep the anatomical minimum level, then refine curved patches elsewhere.
+ * The first corner of every child is its parent's updated vertex. Its last
+ * subdivision step along the surface normal estimates the remaining bend.
+ * Ignore tangential redistribution, especially at irregular vertices.
+ */
+function* maskQuads(
   quads: Uint32Array,
   coords: Float32Array,
+  previous: Float32Array,
+  tolerance: number,
   pred: (x: number, y: number, z: number) => boolean,
-): Uint8Array {
+): Work<Uint8Array> {
   const faces = quads.length / 4;
   const out = new Uint8Array(faces);
   for (let q = 0; q < faces; q++) {
+    if (q % 24000 === 0) yield;
     const q4 = 4 * q;
     const a = 3 * quads[q4]!;
     const b = 3 * quads[q4 + 1]!;
@@ -130,7 +138,24 @@ function maskQuads(
     const cx = 0.25 * (coords[a]! + coords[b]! + coords[c]! + coords[d]!);
     const cy = 0.25 * (coords[a + 1]! + coords[b + 1]! + coords[c + 1]! + coords[d + 1]!);
     const cz = 0.25 * (coords[a + 2]! + coords[b + 2]! + coords[c + 2]! + coords[d + 2]!);
-    if (pred(cx, cy, cz)) out[q] = 1;
+    if (pred(cx, cy, cz)) {
+      out[q] = 1;
+      continue;
+    }
+    const ux = coords[c]! - coords[a]!;
+    const uy = coords[c + 1]! - coords[a + 1]!;
+    const uz = coords[c + 2]! - coords[a + 2]!;
+    const vx = coords[d]! - coords[b]!;
+    const vy = coords[d + 1]! - coords[b + 1]!;
+    const vz = coords[d + 2]! - coords[b + 2]!;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const bend =
+      nx * (previous[a]! - coords[a]!) +
+      ny * (previous[a + 1]! - coords[a + 1]!) +
+      nz * (previous[a + 2]! - coords[a + 2]!);
+    if (bend * bend > tolerance ** 2 * (nx * nx + ny * ny + nz * nz)) out[q] = 1;
   }
   return out;
 }
@@ -161,7 +186,7 @@ export function* buildMeshTopology(
     yield;
 
     // L2 -> L3: generous outer halo around breasts/chest, buttocks/hips, and pelvic floor.
-    const mask3 = maskQuads(two.quads, t2, (x, y, z) => {
+    const mask3 = yield* maskQuads(two.quads, t2, t1, 0.0001, (x, y, z) => {
       const ax = Math.abs(x);
       const chest = z > -0.015 && y > 1.03 && y < 1.375 && ax < 0.21;
       const butt = z < 0.03 && y > 0.63 && y < 1.03 && ax < 0.225;
@@ -173,7 +198,7 @@ export function* buildMeshTopology(
     yield;
 
     // L3 -> L4 (16x L2 = 256x L0): full breasts + sternum + IMF, full buttocks + folds, full groin/vulva.
-    const mask4 = maskQuads(three.quads, t3, (x, y, z) => {
+    const mask4 = yield* maskQuads(three.quads, t3, t2, 0.00005, (x, y, z) => {
       const ax = Math.abs(x);
       const chest = z > 0.015 && y > 1.065 && y < 1.35 && ax < 0.19;
       const butt = z < 0.0 && y > 0.67 && y < 0.99 && ax < 0.2;
@@ -185,7 +210,7 @@ export function* buildMeshTopology(
     yield;
 
     // L4 -> L5 (64x L2 = 1024x L0): sub-half-mm precision in intergluteal cleft, perianal, vulva/labia majora & sternum/IMF.
-    const mask5 = maskQuads(four.quads, t4, (x, y, z) => {
+    const mask5 = yield* maskQuads(four.quads, t4, t3, 0.000018, (x, y, z) => {
       const ax = Math.abs(x);
       const buttCleft = z < -0.015 && y > 0.715 && y < 0.96 && ax < 0.068;
       const groinCore = y > 0.725 && y < 0.86 && ax < 0.072 && z > -0.015;

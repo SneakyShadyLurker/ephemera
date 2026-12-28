@@ -43,7 +43,7 @@ import {
   unskinStandingPoints,
 } from "../sim/dynamic.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
-import { COMPRESSION_START, GRAVITY } from "../sim/tissue.ts";
+import { COMPRESSION_START, GRAVITY, RECRUITMENT } from "../sim/tissue.ts";
 import { attachmentFrame, type SurfaceAnchor } from "./nipples.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { retractBareFeet } from "./surface.ts";
@@ -54,9 +54,9 @@ import { retractBareFeet } from "./surface.ts";
  *   1. 88-joint hemisphere-aligned Dual Quaternion Skinning + swing-twist +
  *      anatomical pose-space musculoskeletal correctives + live eyelid blink.
  *   2. Adaptive graph-colored XPBD Stable Neo-Hookean tetrahedral solver
- *      (31,200 tets, zero atomics, volume-preserving hydrostatic + deviatoric
+ *      (38,400 tets, zero atomics, volume-preserving hydrostatic + deviatoric
  *      with compression barrier and post-contact anti-inversion recovery).
- *   3. Graph-colored tension-only skin dermis fibres (8,038 edges).
+ *   3. Graph-colored strain-stiffening dermal fibres (9,838 tension-only edges).
  *   4. Layer-0 wall-relative tangential fascial sliding + monotone Layer 0 < 1 < 2
  *      core non-penetration.
  *   5. Multi-region skin-to-skin & self-contact (inframammary chest heightfield
@@ -644,7 +644,6 @@ export class GpuDynamics {
   private readonly tetInvAttr: THREE.StorageBufferAttribute;
   private readonly tetMatAttr: THREE.StorageBufferAttribute;
   private readonly fibreMaterialAttr: THREE.StorageBufferAttribute;
-  private readonly responseAttr: THREE.StorageBufferAttribute;
   private readonly nodeInvMassAttr: THREE.StorageBufferAttribute;
   private readonly nodeSlipAttr: THREE.StorageBufferAttribute;
   private readonly adjRestLenAttr: THREE.StorageBufferAttribute;
@@ -815,6 +814,7 @@ export class GpuDynamics {
       tetInvPacked[d] = rig.tetInvRest[s]!;
       tetInvPacked[d + 1] = rig.tetInvRest[s + 1]!;
       tetInvPacked[d + 2] = rig.tetInvRest[s + 2]!;
+      tetInvPacked[d + 3] = rig.shearRate2[e]!;
       tetInvPacked[d + 4] = rig.tetInvRest[s + 3]!;
       tetInvPacked[d + 5] = rig.tetInvRest[s + 4]!;
       tetInvPacked[d + 6] = rig.tetInvRest[s + 5]!;
@@ -823,12 +823,16 @@ export class GpuDynamics {
       tetInvPacked[d + 10] = rig.tetInvRest[s + 8]!;
     }
 
-    const slipPack = new Float32Array(4 * baseNodes);
+    // Both halves describe the same tissue column. One binding leaves
+    // room for the previous position in the damped attachment solve.
+    const slipPack = new Float32Array(8 * baseNodes);
     for (let i = 0; i < baseNodes; i++) {
       slipPack[4 * i] = rig.nodeSlip[i]!;
       slipPack[4 * i + 1] = rig.overhang[i]!;
       slipPack[4 * i + 2] = cage.border[i]!;
       slipPack[4 * i + 3] = rig.medial[i]!;
+      slipPack[4 * (baseNodes + i)] = rig.damping[i]!;
+      slipPack[4 * (baseNodes + i) + 1] = rig.axillaryTether[i]!;
     }
 
     const initPos4 = pack3to4(rig.settledCage, nodeCount);
@@ -859,12 +863,6 @@ export class GpuDynamics {
       Float32Array.from(rig.fibreMaterial),
       2,
     );
-    const response = new Float32Array(2 * baseNodes);
-    for (let i = 0; i < baseNodes; i++) {
-      response[2 * i] = rig.damping[i]!;
-      response[2 * i + 1] = rig.axillaryTether[i]!;
-    }
-    this.responseAttr = new THREE.StorageBufferAttribute(response, 2);
     this.nodeInvMassAttr = new THREE.StorageBufferAttribute(Float32Array.from(rig.nodeInvMass), 1);
     this.nodeSlipAttr = new THREE.StorageBufferAttribute(slipPack, 4);
     this.adjRestLenAttr = new THREE.StorageBufferAttribute(adjRestLen, 1);
@@ -922,7 +920,6 @@ export class GpuDynamics {
       this.tetInvAttr,
       this.tetMatAttr,
       this.fibreMaterialAttr,
-      this.responseAttr,
       this.nodeInvMassAttr,
       this.nodeSlipAttr,
       this.adjRestLenAttr,
@@ -968,7 +965,6 @@ export class GpuDynamics {
     const tetInvRO = storage(this.tetInvAttr, "vec4").toReadOnly();
     const tetMatRO = storage(this.tetMatAttr, "vec4").toReadOnly();
     const fibreRO = storage(this.fibreMaterialAttr, "vec2").toReadOnly();
-    const responseRO = storage(this.responseAttr, "vec2").toReadOnly();
     const invMassRO = storage(this.nodeInvMassAttr, "float").toReadOnly();
     const slipRO = storage(this.nodeSlipAttr, "vec4").toReadOnly();
     const adjRestLenRO = storage(this.adjRestLenAttr, "float").toReadOnly();
@@ -1266,7 +1262,32 @@ export class GpuDynamics {
       })().compute(baseNodes) as unknown as THREE.ComputeNode;
     };
 
-    // 4b. Interpolate unfolded 3-layer border targets across substeps (matching CPU 1:1; 4 buffers).
+    // Same symmetric split as DynamicTissueCpu. Reuse the two passes on
+    // either side of the elastic solve, keeping each within eight bindings.
+    const halfTether = (i: N, alpha: N, damp: boolean) => {
+      const tether = slipRO.element(i.add(baseU)).y.toVar();
+      If(tether.greaterThan(0), () => {
+        const time = frameRO.element(OFF_TIME).toVar();
+        const invDt2 = time.y;
+        const w = sqrt(invDt2.div(tether.add(invDt2)))
+          .oneMinus()
+          .toVar();
+        const drag = sqrt(tether.mul(invDt2));
+        const loss = drag.div(invDt2.add(tether).add(drag));
+        for (const j of [i.add(baseU), i.add(base2U)]) {
+          const point = posRW.element(j).xyz.toVar();
+          const start = kinCagePrevRO.element(j).xyz.toVar();
+          const end = kinCageRO.element(j).xyz.toVar();
+          const elastic = mix(point, mix(start, end, alpha), w);
+          if (damp) {
+            const carried = posPrevRO.element(j).xyz.add(end.sub(start).mul(time.x.mul(time.w)));
+            posRW.element(j).assign(vec4(mix(elastic, carried, loss), 0));
+          } else posRW.element(j).assign(vec4(elastic, 0));
+        }
+      });
+    };
+
+    // 4b. Interpolate unfolded border targets and apply half the attachment response.
     const makePinBorderPass = (alphaVal: number) => {
       const alphaU = uniform(alphaVal);
       return Fn(() => {
@@ -1280,7 +1301,7 @@ export class GpuDynamics {
           posRW
             .element(i2)
             .assign(vec4(mix(kinCagePrevRO.element(i2).xyz, kinCageRO.element(i2).xyz, alphaU), 0));
-        });
+        }).Else(() => halfTether(i, alphaU, false));
         return undefined;
       })().compute(baseNodes) as unknown as THREE.ComputeNode;
     };
@@ -1301,7 +1322,8 @@ export class GpuDynamics {
           If(wa.add(wb).add(wc).add(wd).greaterThan(0), () => {
             const invDt2 = frameRO.element(OFF_TIME).y;
             const e3 = e.mul(uint(3));
-            const r0 = tetInvRO.element(e3).xyz.toVar();
+            const first = tetInvRO.element(e3).toVar();
+            const r0 = first.xyz;
             const r1 = tetInvRO.element(e3.add(uint(1))).xyz.toVar();
             const r2 = tetInvRO.element(e3.add(uint(2))).xyz.toVar();
 
@@ -1345,15 +1367,22 @@ export class GpuDynamics {
             const hh = sum(dot(h0, h0), dot(h1, h1), dot(h2, h2), dot(h3, h3));
             const gh = sum(dot(g0, h0), dot(g1, h1), dot(g2, h2), dot(g3, h3));
             const ratio = gh.div(hh.add(alphaH)).toVar();
-            const pressure = mat.w.sub(J).div(hh.add(alphaH)).toVar();
+            const drive = mat.w.sub(J).div(hh.add(alphaH)).toVar();
+            // Same per-cell shear limit as the CPU. The first inverse
+            // row's spare component holds the squared frequency bound.
+            const relax = invDt2.div(max(invDt2, first.w)).toVar();
+            const pressure = drive
+              .sub(relax.oneMinus().mul(mat.w.sub(1)).div(hh.add(alphaH)))
+              .toVar();
             const rA = g0.sub(h0.mul(ratio)).toVar();
             const rB = g1.sub(h1.mul(ratio)).toVar();
             const rC = g2.sub(h2.mul(ratio)).toVar();
             const rD = g3.sub(h3.mul(ratio)).toVar();
             const rr = sum(dot(rA, rA), dot(rB, rB), dot(rC, rC), dot(rD, rD));
             const scale = frob2
-              .add(gh.mul(pressure))
+              .add(gh.mul(drive))
               .negate()
+              .mul(relax)
               .mul(mobile)
               .div(
                 alphaD
@@ -1695,7 +1724,17 @@ export class GpuDynamics {
           const restL = fibre.x;
           If(l.greaterThan(restL).and(l.greaterThan(1e-8)), () => {
             const compliance = fibre.y.mul(frameRO.element(OFF_TIME).y);
-            const corr = l.sub(restL).div(wa.add(wb).add(compliance).mul(l)).toVar();
+            // Same potential and gradient as fibreResponse in sim/tissue.ts.
+            const extension = l.sub(restL).toVar();
+            const strain = extension.div(restL.mul(RECRUITMENT.strain)).toVar();
+            const q = float(1).div(strain.mul(strain).add(1)).toVar();
+            const energy = q.oneMinus().mul(RECRUITMENT.gain).add(1);
+            const force = q.mul(q).oneMinus().mul(RECRUITMENT.gain).add(1).toVar();
+            const grad2 = force.mul(force).div(energy);
+            const corr = extension
+              .mul(force)
+              .div(wa.add(wb).mul(grad2).add(compliance).mul(l))
+              .toVar();
             posRW.element(pair.x).assign(vec4(pa.add(d.mul(wa.mul(corr))), 0));
             posRW.element(pair.y).assign(vec4(pb.sub(d.mul(wb.mul(corr))), 0));
           });
@@ -1715,14 +1754,7 @@ export class GpuDynamics {
         // three targets together keeps this pass within eight buffers.
         const target = (j: N) =>
           mix(kinCagePrevRO.element(j).xyz, kinCageRO.element(j).xyz, alphaU);
-        const tether = responseRO.element(i).y.toVar();
-        If(tether.greaterThan(0), () => {
-          const w = tether.div(tether.add(frameRO.element(OFF_TIME).y)).toVar();
-          for (const j of [i.add(baseU), i.add(base2U)]) {
-            const point = posRW.element(j).xyz.toVar();
-            posRW.element(j).assign(vec4(mix(point, target(j), w), 0));
-          }
-        });
+        halfTether(i, alphaU, true);
         if (hasPatches) snapshotRW.element(i).assign(posRW.element(i.add(base2U)));
         If(meta.z.lessThanEqual(0.5), () => {
           const dt = frameRO.element(OFF_TIME).x;
@@ -2053,7 +2085,7 @@ export class GpuDynamics {
       const i = instanceIndex;
       const tInfo = frameRO.element(OFF_TIME).toVar();
       const invDt = float(1).div(tInfo.x);
-      const damp = exp(responseRO.element(i).x.mul(tInfo.x).negate()).toVar();
+      const damp = exp(slipRO.element(i.add(baseU)).x.mul(tInfo.x).negate()).toVar();
       const meta = slipRO.element(i).toVar();
       const isBorder = meta.z.greaterThan(0.5);
       const vk = wallTargetRO.element(i).xyz.sub(wallPrevRO.element(i).xyz).mul(tInfo.w).toVar();

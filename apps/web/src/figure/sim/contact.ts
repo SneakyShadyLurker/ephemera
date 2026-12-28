@@ -400,9 +400,7 @@ export function trunkContact(
   return depth * inv;
 }
 
-// The separation kernel covers roughly one upper-arm triangle. Its
-// integral on a flat patch is πr²/3. Weight each pair by the smaller
-// tributary area so refining either surface cannot multiply the pressure.
+// The separation kernel integrates to πr²/3 on a flat patch.
 export const ARM_PATCH = 0.026;
 const ARM_AREA = (Math.PI * ARM_PATCH ** 2) / 3;
 const BREAST = 1,
@@ -435,6 +433,7 @@ function opposingColumns(
   const skin = tissue.n - n;
   const { x, area, overhang, medial, fibres } = tissue;
   const region = new Uint8Array(n);
+  const coverage = new Float64Array(n).fill(1);
   const candidates: number[] = [];
   for (let i = 0; i < n; i++) {
     if (!tissue.free[skin + i]) continue;
@@ -447,9 +446,13 @@ function opposingColumns(
       region[i] = y > 0.755 ? GLUTE : THIGH;
     } else if (female && ax > 0.225 && ax < 0.39 && y > 1.02 && y < 1.355 && z > -0.07) {
       region[i] = ARM;
+      coverage[i] = smooth(0.225, 0.225 + 2 * SKIN_CONTACT.thickness, ax);
     } else if (female && ax > 0.1 && ax < 0.185 && y > 1.115 && y < 1.334 && z > 0.042) {
       // Include the lateral insertion, even when its relief is below 5 mm.
       region[i] = FLANK;
+      // Only part of a column's footprint is in the contact band at
+      // the lateral insertion. Estimate this fraction on the tangent plane.
+      coverage[i] = Math.min(1, 0.5 + Math.min(z - 0.042, 0.185 - ax) / Math.sqrt(area[i]!));
     }
     if (region[i]) candidates.push(i);
   }
@@ -491,7 +494,11 @@ function opposingColumns(
       const gap = arm
         ? SKIN_CONTACT.thickness
         : Math.min(d * 0.96, clamp(0.8 * width, 0.005, 0.022));
-      const weight = arm ? Math.min(1, Math.min(area[i]!, area[j]!) / ARM_AREA) : 1;
+      // The arm and trunk meet in one continuous fold. Ramp contact in
+      // over two skin clearances beyond the end of the fascial tether.
+      // Each pair integrates A_i A_j / kernel area, so sampling either
+      // surface more densely preserves the load on its neighbour.
+      const weight = arm ? coverage[i]! * coverage[j]! * Math.min(1, patch / ARM_AREA) : 1;
       const limb = arm ? (ri === ARM ? -1 : 1) * (T[ti]! > 0 ? 1 : 2) : 0;
       emit(i, j, gap, CONTACT_MODULUS * Math.max(patch, 1e-6), weight, limb);
     }
