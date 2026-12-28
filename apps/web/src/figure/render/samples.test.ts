@@ -1,42 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { sky, skyTexture } from "./light.ts";
-import { OrbitSamples, spread } from "./samples.ts";
+import { spread } from "./samples.ts";
 
 /** Every way to cut the unit square into `count` equal boxes, a power of two to a side. */
 const cuts = (count: number): (readonly [number, number])[] =>
   Array.from({ length: Math.log2(count) + 1 }, (_, k) => [2 ** k, count / 2 ** k]);
 
-it("adds orbit samples only with spare time and backs off on a busy GPU", async () => {
-  const budget = new OrbitSamples();
-  const idle = { onSubmittedWorkDone: async () => undefined };
-  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
-  try {
-    expect(budget.count).toBe(1);
-    await budget.submitted(idle, 72);
-    expect(budget.count).toBe(1);
-    await budget.submitted(idle, 96);
-    expect(budget.count).toBe(2);
-    await budget.submitted(idle, 90);
-    expect(budget.count).toBe(2);
-    await budget.submitted(idle, 95);
-    await budget.submitted(idle, 95);
-    expect(budget.count).toBe(4);
-    const work = Promise.withResolvers<undefined>();
-    const busy = { onSubmittedWorkDone: vi.fn(() => work.promise) };
-    const pending = budget.submitted(busy, 96);
-    expect(budget.count).toBe(1);
-    await budget.submitted(busy, 99);
-    expect(busy.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
-    clock.mockReturnValue(121);
-    work.resolve(undefined);
-    await pending;
-    expect(budget.count).toBe(1);
-  } finally {
-    clock.mockRestore();
-  }
-});
-
-describe("the frames of a still view", () => {
+describe("subpixel and lighting samples", () => {
   it.each([4, 16, 64, 128])("put exactly one of %i points in every box of any cut", (count) => {
     for (const use of [0, 1, 2, 3, 4]) {
       const points = Array.from({ length: count }, (_, i) => spread(i, use));

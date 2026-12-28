@@ -1,0 +1,295 @@
+import * as THREE from "three/webgpu";
+import { MOTION, type N, tangentBasis, tsl } from "./nodes.ts";
+import { RayScene } from "./rays.ts";
+import { baseMelanin, kitBase, skinColour } from "./skin.ts";
+import { DISTANCE, PANELS } from "./softbox.ts";
+
+const {
+  abs,
+  Break,
+  cos,
+  exp,
+  float,
+  Fn,
+  fract,
+  If,
+  interleavedGradientNoise,
+  Loop,
+  mix,
+  screenCoordinate,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} = tsl;
+
+const diffuse = (role: N) => role.equal(MOTION.skin).or(role.equal(MOTION.floor));
+const inside = (p: N) =>
+  abs(p.x.sub(0.5))
+    .max(abs(p.y.sub(0.5)))
+    .lessThan(0.5);
+const project = (clip: N) => clip.xy.div(clip.w.max(1e-6)).mul(vec2(0.5, -0.5)).add(0.5);
+
+function hemisphere(n: N, pair: N): N {
+  const { tU, tV } = tangentBasis(n);
+  const a = pair.x.mul(2 * Math.PI);
+  return tU
+    .mul(cos(a))
+    .add(tV.mul(sin(a)))
+    .mul(pair.y.sqrt())
+    .add(n.mul(pair.y.oneMinus().sqrt()))
+    .toVar();
+}
+
+interface Film {
+  colour: N;
+  depth: N;
+  pigment: N;
+  motion: N;
+  light: N;
+  before: N;
+}
+
+const at = (map: N, p: N) => map.sample(p).level(0);
+
+/** Camera and pose history belong to one studio, including its projection jitter and control inset. */
+export class Transport {
+  readonly tracing = uniform(0);
+  readonly scene = new RayScene();
+  readonly clip = uniform(new THREE.Matrix4());
+  readonly inverse = uniform(new THREE.Matrix4());
+  readonly previous = uniform(new THREE.Matrix4());
+  readonly sample = uniform(new THREE.Vector2());
+  readonly history = uniform(0);
+  readonly advanced = uniform(0);
+  readonly jitterDelta = uniform(new THREE.Vector2());
+
+  private readonly floor: N;
+
+  constructor(centre: N) {
+    // The matte floor is the studio backdrop. Limit its reflectance even on white themes.
+    this.floor = centre.clamp(0, 0.21);
+  }
+
+  private world(depth: N, p: N): N {
+    const h = this.inverse
+      .mul(vec4(p.mul(vec2(2, -2)).add(vec2(-1, 1)), at(depth, p).x, 1))
+      .toVar();
+    return h.xyz.div(h.w).toVar();
+  }
+
+  /** Take the shorter difference at silhouettes, where a centred derivative crosses empty space. */
+  private normal(depth: N, point: N, p: N, pixel: N): N {
+    const delta = (offset: N) => {
+      const a = this.world(depth, p.add(offset)).sub(point).toVar();
+      const b = point.sub(this.world(depth, p.sub(offset))).toVar();
+      return a.dot(a).lessThan(b.dot(b)).select(a, b);
+    };
+    return delta(vec2(0, pixel.y))
+      .cross(delta(vec2(pixel.x, 0)))
+      .add(vec3(0, 1e-15, 0))
+      .normalize()
+      .toVar();
+  }
+
+  /** Diffuse path beyond the visible layer. At each hit explicitly sample the key rectangle. */
+  private path(origin: N, direction: N, random: N): N {
+    const light = vec3(0).toVar();
+    const weight = vec3(1).toVar();
+    const point = origin.toVar();
+    const ray = direction.toVar();
+    const xi = random.toVar();
+    const key = PANELS[0];
+    Loop(2, () => {
+      const { distance, normal, material } = this.scene.intersect(point, ray, 1.5);
+      If(distance.greaterThanEqual(1.5), () => Break());
+      point.addAssign(ray.mul(distance).add(normal.mul(0.002)));
+      const skin = skinColour(baseMelanin(material.max(0)), float(0.39), float(0));
+      weight.mulAssign(
+        material.lessThan(-1).select(this.floor, material.lessThan(0).select(kitBase, skin)),
+      );
+      const lamp = vec3(key.centre)
+        .add(vec3(key.right).mul(xi.x.sub(0.5).mul(key.width)))
+        .add(vec3(key.up).mul(xi.y.sub(0.5).mul(key.height)))
+        .sub(point)
+        .toVar();
+      const d = lamp.length().max(0.01).toVar();
+      const to = lamp.div(d).toVar();
+      const cosine = normal
+        .dot(to)
+        .mul(to.dot(vec3(key.direction)).max(0))
+        .toVar();
+      If(cosine.greaterThan(0), () => {
+        const shadow = this.scene.intersect(point, to, 8);
+        If(shadow.distance.greaterThanEqual(d), () => {
+          light.addAssign(
+            weight
+              .mul(vec3(...key.colour))
+              .mul(cosine)
+              .mul(DISTANCE ** 2 / Math.PI)
+              .div(d.mul(d)),
+          );
+        });
+      });
+      // Low-frequency room fill at this bounce. Cosine sampling cancels Lambert's cosine / pi.
+      light.addAssign(weight.mul(normal.y.mul(0.09).add(0.15)));
+      xi.assign(fract(xi.mul(vec2(13.71, 19.37)).add(0.317)));
+      ray.assign(hemisphere(normal, xi));
+    });
+    return light;
+  }
+
+  /** Half-resolution light only. Never filter the pigment or sharp highlights along with it. */
+  gather(film: Film, pixel: N, viewDepth: (p: N) => N): N {
+    return Fn(() => {
+      const p = uv().div(pixel).floor().add(0.5).mul(pixel).toVar();
+      const kind = at(film.motion, p).w.toVar();
+      const delta = vec4(0).toVar();
+      If(diffuse(kind), () => {
+        const point = this.world(film.depth, p);
+        const n = kind
+          .equal(MOTION.floor)
+          .select(vec3(0, 1, 0), this.normal(film.depth, point, p, pixel))
+          .toVar();
+        const z = viewDepth(p).toVar();
+        const noise = interleavedGradientNoise(screenCoordinate.xy);
+        const xi = fract(this.sample.add(vec2(noise, noise.mul(43.27)))).toVar();
+        const direction = hemisphere(n, xi);
+        const origin = point.add(n.mul(z.mul(0.00055).max(0.0008))).toVar();
+        // Nonuniform steps resolve tight contacts first. A depth jump alone is not a hit.
+        const march = (ray: N, steps: number, length: number) => {
+          const result = vec3(0).toVar();
+          Loop(steps, ({ i }: { i: N }) => {
+            const s = float(i)
+              .add(xi.x)
+              .add(0.6)
+              .div(steps + 0.6);
+            const distance = s.mul(s).mul(length).toVar();
+            const clip = this.clip.mul(vec4(origin.add(ray.mul(distance)), 1)).toVar();
+            const q = project(clip).toVar();
+            If(inside(q).equal(false).or(clip.w.lessThanEqual(0)), () => Break());
+            const dz = clip.w.sub(viewDepth(q)).toVar();
+            If(dz.greaterThan(0.0006).and(dz.lessThan(distance.mul(0.32).add(0.003))), () => {
+              const role = at(film.motion, q).w;
+              If(diffuse(role), () => {
+                result.assign(vec3(q, distance));
+                Break();
+              });
+            });
+          });
+          return result;
+        };
+        const key = vec3(PANELS[0].centre).sub(point).normalize().toVar();
+        const contact = float(0).toVar();
+        If(n.dot(key).greaterThan(0), () => {
+          const hit = march(key, 4, 0.042);
+          contact.assign(hit.z.greaterThan(0).select(n.dot(key).mul(0.18), 0));
+        });
+        const reach = 0.24;
+        const hit = march(direction, 8, reach);
+        const falloff = float(0).toVar();
+        const incoming = vec3(0).toVar();
+        If(hit.z.greaterThan(0), () => {
+          falloff.assign(smoothstep(reach, 0.018, hit.z));
+          incoming.assign(at(film.colour, hit.xy).rgb.min(1.4).mul(falloff));
+        });
+        If(this.tracing.greaterThan(0), () => {
+          const traced = this.path(origin, direction, fract(xi.mul(17.37)));
+          // Prefer the actual detailed visible surface over its volume approximation.
+          incoming.assign(mix(traced, incoming, falloff.mul(0.8)));
+        });
+        const pigment = at(film.pigment, p).rgb;
+        const here = at(film.colour, p).rgb.min(1).toVar();
+        const albedo = kind.equal(MOTION.floor).select(here.min(this.floor), pigment.mul(pigment));
+        const loss = here.mul(contact.add(falloff.mul(0.32)));
+        delta.assign(vec4(albedo.mul(incoming).mul(0.54).sub(loss), z));
+      });
+      return delta;
+    })();
+  }
+
+  /** Bilateral reconstruction before reprojection. Ignore empty samples and depth discontinuities. */
+  denoise(light: N, depth: N, pixel: N): N {
+    const sum = vec4(0).toVar();
+    for (const [x, y] of [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+      [0, -1],
+    ] as const) {
+      const tap = at(light, uv().add(vec2(x, y).mul(pixel).mul(2))).toVar();
+      const gap = abs(tap.w.sub(depth)).div(depth.mul(0.005).add(0.004));
+      const w = exp(gap.negate()).mul(x === 0 && y === 0 ? 2 : 1);
+      sum.addAssign(vec4(tap.rgb, 1).mul(w));
+    }
+    return sum.rgb.div(sum.w.max(0.001));
+  }
+
+  /** Reproject the same moving surface, reject disocclusions and bound old radiance by the current neighbourhood. */
+  resolve(film: Film, pixel: N, current: N, depth: N): N {
+    const motion = at(film.motion, uv()).toVar();
+    const colour = current.toVar();
+    If(diffuse(motion.w), () => {
+      colour.addAssign(this.denoise(film.light, depth, pixel));
+    });
+    const sign = motion.w.equal(MOTION.historyOnly).select(-1, 1);
+    If(this.history.greaterThan(0).and(motion.w.greaterThan(0)), () => {
+      const point = this.world(film.depth, uv()).add(motion.xyz.mul(this.advanced));
+      const clip = this.previous.mul(vec4(point, 1)).toVar();
+      // History is already on the display grid. Reapplying sample jitter each frame diffuses pore detail.
+      const q = project(clip).sub(this.jitterDelta.mul(pixel)).toVar();
+      // Five bilinear taps approximate Catmull-Rom. A single bilinear
+      // lookup on every small movement progressively blurs skin and eyes.
+      const f = fract(q.div(pixel).sub(0.5)).toVar();
+      const base = q.sub(f.mul(pixel)).toVar();
+      const side = f.mul(f.oneMinus()).mul(-0.5).toVar();
+      const left = side.mul(f.oneMinus()).toVar();
+      const right = side.mul(f).toVar();
+      const middle = side.oneMinus().toVar();
+      const split = f.mul(f.mul(f.mul(-1.5).add(2)).add(0.5)).div(middle);
+      const centre = base.add(split.mul(pixel)).toVar();
+      const old = at(film.before, centre).toVar();
+      const error = abs(old.w.mul(sign).sub(clip.w));
+      If(
+        inside(q)
+          .and(clip.w.greaterThan(0))
+          .and(error.lessThan(clip.w.mul(0.003).add(0.001))),
+        () => {
+          const sum = old.rgb.mul(middle.x.mul(middle.y)).toVar();
+          for (const [offset, weight] of [
+            [-1, left],
+            [2, right],
+          ] as const) {
+            const coord = base.add(pixel.mul(offset));
+            const x = at(film.before, vec2(coord.x, centre.y));
+            const y = at(film.before, vec2(centre.x, coord.y));
+            sum.addAssign(x.rgb.mul(weight.x.mul(middle.y)));
+            sum.addAssign(y.rgb.mul(weight.y.mul(middle.x)));
+          }
+          const filtered = sum.div(side.x.mul(side.y).oneMinus());
+          const allowance = colour.max(0).mul(0.07).add(0.012);
+          const lo = colour.sub(allowance).toVar();
+          const hi = colour.add(allowance).toVar();
+          for (const [x, y] of [
+            [-1, 0],
+            [0, -1],
+            [1, 0],
+            [0, 1],
+          ] as const) {
+            const other = at(film.colour, uv().add(vec2(x, y).mul(pixel))).rgb.toVar();
+            lo.assign(lo.min(other));
+            hi.assign(hi.max(other));
+          }
+          const travel = q.sub(uv()).div(pixel).length();
+          const share = this.history.mul(mix(1, 0.45, smoothstep(1.5, 14, travel)));
+          colour.assign(mix(colour, filtered.clamp(lo, hi), share));
+        },
+      );
+    });
+    return vec4(colour.clamp(0, 24), motion.w.greaterThan(0).select(depth.mul(sign), 0));
+  }
+}

@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import { type N, tsl } from "./nodes.ts";
+import { type Emitter, illuminate } from "./softbox.ts";
 
 const {
   BRDF_Lambert,
@@ -80,14 +81,41 @@ export class StudioLighting extends Physical {
 
   override direct(data: Lit, builder: Builder): void {
     const sky = skyStrength(data);
-    if (sky === undefined && this.tint === null) {
-      super.direct(data, builder);
-      return;
-    }
     const facing = normalView.dot(data.lightDirection).toVar();
-    // Looking a light up in its shadows is dear, and skin that faces away has nothing of it.
     if (sky === undefined) {
-      If(facing.greaterThan(0), () => super.direct(data, builder));
+      const emitter = data.lightNode?.light?.userData.emitter as Emitter | undefined;
+      if (!emitter || this.tint === null) {
+        super.direct(data, builder);
+        return;
+      }
+      // The centre shadow lookup also measures the light path through thin tissue.
+      const lit = facing.greaterThan(-0.35);
+      const transmits = this.spread.greaterThan(0.25).and(facing.lessThan(0));
+      const received = vec3(0).toVar();
+      emitter.transmissionOnly.assign(lit.equal(false));
+      If(lit.or(transmits), () => {
+        received.assign(data.lightColor);
+      });
+      If(lit, () => {
+        illuminate(emitter, received, (lightDirection, lightColor) =>
+          super.direct({ ...data, lightDirection, lightColor }, builder),
+        );
+      });
+      const distance = emitter.thickness;
+      If(transmits.and(distance.greaterThan(0)).and(distance.lessThan(0.035)), () => {
+        // Beer-Lambert falloff in metres. Blue attenuates fastest. Garments and nails block the lobe.
+        const transmitted = exp(vec3(-125, -310, -530).mul(distance));
+        const weight = facing
+          .negate()
+          .mul(smoothstep(0.25, 0.55, this.spread))
+          .mul(0.38 / Math.PI);
+        data.reflectedLight.directDiffuse.addAssign(
+          diffuseContribution
+            .mul(vec3(...emitter.box.colour))
+            .mul(transmitted)
+            .mul(weight),
+        );
+      });
       return;
     }
     If(facing.greaterThan(-0.1), () => {

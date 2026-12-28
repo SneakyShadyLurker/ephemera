@@ -106,6 +106,8 @@ class PrimitiveIndex extends THREE.Node {
 
 /** A point of a skin as its material reads it. */
 export interface Site {
+  /** Previous minus current position. Only a fixed translation separates skin from world. */
+  motion: N;
   /** On the template, with 1 for an arm in w. */
   rest: N;
   paint: N;
@@ -144,8 +146,26 @@ export interface Seen {
   counted: readonly THREE.Mesh[];
 }
 
+/** Capture a mount only after drawing its visible mesh, independent of substeps and shadow passes. */
+export function mountedMotion(remember?: () => void) {
+  const previous = tsl.uniform(new THREE.Matrix4());
+  const world = (local: N) => previous.mul(vec4(local, 1)).xyz;
+  return {
+    drawn: (local: N) => varying(world(local), "vPreviousMount").sub(positionWorld),
+    counted: (local: N, view: N) => world(local).sub(cameraWorldMatrix.mul(vec4(view, 1)).xyz),
+    track(mesh: THREE.Mesh) {
+      mesh.onAfterRender = () => {
+        previous.value.copy(mesh.matrixWorld);
+        remember?.();
+      };
+      return mesh;
+    },
+  };
+}
+
 /** A point on an attached anatomical mesh (nipple, foot, pelvis) as its material reads it. */
 export interface AttachedSite {
+  motion: N;
   rest: N;
   anat: N;
   anat2: N;
@@ -193,6 +213,13 @@ export interface AttachedSeen extends Seen {
   dispose(): void;
 }
 
+interface AttachedVertex {
+  pos: N;
+  before: N;
+  norm: N | null;
+  tan: N | null;
+}
+
 /**
  * Prepares a single-binding live transform closure so multi-corner fragment passes
  * bind `xform.buf` only once (keeping deferred nipples strictly at 8 storage buffers)
@@ -200,18 +227,21 @@ export interface AttachedSeen extends Seen {
  */
 function prepareAttachedTransform(
   xform: AttachedLiveTransform | undefined,
-): (pos: N, norm: N | null, tan?: N | null) => { pos: N; norm: N | null; tan: N | null } {
-  if (xform === undefined) return (pos, norm, tan = null) => ({ pos, norm, tan });
+  previousToe: N | undefined,
+): (pos: N, norm: N | null, tan?: N | null) => AttachedVertex {
+  if (xform === undefined) return (pos, norm, tan = null) => ({ pos, before: pos, norm, tan });
   if (xform.kind === "matrix") {
     const mBuf = read(xform.buf);
     const baseOff = xform.offset.toUint().toVar();
-    const c0 = mBuf.element(baseOff).xyz.toVar();
-    const c1 = mBuf.element(baseOff.add(1)).xyz.toVar();
-    const c2 = mBuf.element(baseOff.add(2)).xyz.toVar();
-    const c3 = mBuf.element(baseOff.add(3)).xyz.toVar();
-    const rot = (v: N) => normalize(c0.mul(v.x).add(c1.mul(v.y)).add(c2.mul(v.z)));
+    const columns = (base: N) =>
+      [0, 1, 2, 3].map((i) => mBuf.element(base.add(i)).xyz.toVar()) as [N, N, N, N];
+    const current = columns(baseOff);
+    const previous = columns(baseOff.add(xform.buf.count / 2));
+    const [c0, c1, c2] = current;
+    const transform = ([x, y, z]: [N, N, N, N], p: N) => x.mul(p.x).add(y.mul(p.y)).add(z.mul(p.z));
     return (pos, norm, tan = null) => ({
-      pos: c0.mul(pos.x).add(c1.mul(pos.y)).add(c2.mul(pos.z)).add(c3),
+      pos: transform(current, pos).add(current[3]),
+      before: transform(previous, pos).add(previous[3]),
       // Normals transform by inverse transpose. The positive determinant
       // cancels on normalization, so only the three cofactors are needed.
       norm:
@@ -224,13 +254,12 @@ function prepareAttachedTransform(
                 .add(tsl.cross(c2, c0).mul(norm.y))
                 .add(tsl.cross(c0, c1).mul(norm.z)),
             ),
-      tan: tan === null ? null : vec4(rot(tan.xyz), tan.w),
+      tan: tan === null ? null : vec4(normalize(transform(current, tan.xyz)), tan.w),
     });
   }
   return (pos, norm, tan = null) => {
     const wToe = smoothstep(xform.pivotZ.sub(0.012), xform.pivotZ.add(0.014), pos.z);
-    const pRot = xform.mat.mul(vec4(pos, 1)).xyz;
-    const tp = mix(pos, pRot, wToe);
+    const bend = (mat: N) => mix(pos, mat.mul(vec4(pos, 1)).xyz, wToe);
     const tn =
       norm === null
         ? null
@@ -242,7 +271,7 @@ function prepareAttachedTransform(
             normalize(mix(tan.xyz, normalize(xform.mat.mul(vec4(tan.xyz, 0)).xyz), wToe)),
             tan.w,
           );
-    return { pos: tp, norm: tn, tan: tt };
+    return { pos: bend(xform.mat), before: bend(previousToe!), norm: tn, tan: tt };
   };
 }
 
@@ -263,17 +292,21 @@ export function attachedMeshes(
 ): AttachedSeen {
   const needsExtra = kind !== "foot";
   const needsUv = kind === "pelvis";
-  const casterPosNode =
-    liveTransform === undefined
-      ? null
-      : prepareAttachedTransform(liveTransform)(attribute("position", "vec3"), null).pos;
+  const toe = liveTransform?.kind === "toe" ? liveTransform.mat : undefined;
+  const previousToe = toe ? tsl.uniform(new THREE.Matrix4()) : undefined;
+  const motion = mountedMotion(() => {
+    if (toe) previousToe!.value.copy(toe.value);
+  });
+  const transform = prepareAttachedTransform(liveTransform, previousToe);
+  const position = attribute("position", "vec3");
+  const casterPosNode = liveTransform === undefined ? null : transform(position, null).pos;
 
   if (numbers === null) {
     const restAttr = attribute("rest", "vec4");
     const rest = varying(restAttr, "vAttachRest");
     const anat = varying(attribute("anat", "vec4"), "vAttachAnat");
-    const xf = prepareAttachedTransform(liveTransform)(
-      attribute("position", "vec3"),
+    const xf = transform(
+      position,
       attribute("normal", "vec3"),
       needsExtra ? attribute("tangent", "vec4") : null,
     );
@@ -292,6 +325,7 @@ export function attachedMeshes(
       "vAttachMottle",
     );
     const material = dress({
+      motion: motion.drawn(xf.before),
       rest,
       anat,
       anat2,
@@ -311,7 +345,7 @@ export function attachedMeshes(
     shown.receiveShadow = true;
     shown.frustumCulled = false;
     return {
-      shown,
+      shown: motion.track(shown),
       counted: [],
       pack: () => undefined,
       dispatch: () => undefined,
@@ -424,14 +458,9 @@ export function attachedMeshes(
   const normUs = each(cornered(normUvXAttr), (n) => n.toVar());
   const restVs = each(cornered(restUvYAttr), (r) => r.toVar());
   const tanCorners = tangentAttr !== null ? each(cornered(tangentAttr), (t) => t.toVar()) : null;
-  const applyFrag = prepareAttachedTransform(liveTransform);
   const xfCorners = [0, 1, 2].map((k) =>
-    applyFrag(places[k]!.xyz, normUs[k]!.xyz, tanCorners !== null ? tanCorners[k]! : null),
-  ) as [
-    { pos: N; norm: N | null; tan: N | null },
-    { pos: N; norm: N | null; tan: N | null },
-    { pos: N; norm: N | null; tan: N | null },
-  ];
+    transform(places[k]!.xyz, normUs[k]!.xyz, tanCorners?.[k]),
+  ) as [AttachedVertex, AttachedVertex, AttachedVertex];
   const [a, b, c] = xfCorners.map(({ pos }) => modelViewMatrix.mul(vec4(pos, 1)).xyz.toVar()) as [
     N,
     N,
@@ -474,6 +503,10 @@ export function attachedMeshes(
       ? blend([xfCorners[0].tan!, xfCorners[1].tan!, xfCorners[2].tan!]).toVar()
       : null;
   const site: AttachedSite = {
+    motion: motion.counted(
+      blend([xfCorners[0].before, xfCorners[1].before, xfCorners[2].before]),
+      seen,
+    ),
     rest: vec4(restV.xyz, 0).toVar(),
     anat: blend(cornered(anatAttr)).toVar(),
     anat2: anat2Attr !== null ? blend(cornered(anat2Attr)).toVar() : vec4(0),
@@ -493,13 +526,10 @@ export function attachedMeshes(
   const dispatch = (renderer: THREE.WebGPURenderer): void => {
     void renderer.compute(mottlePass as never);
   };
-  const countedAt =
-    liveTransform === undefined
-      ? attribute("position", "vec3")
-      : prepareAttachedTransform(liveTransform)(attribute("position", "vec3"), null).pos;
+  const countedAt = casterPosNode ?? position;
 
   return {
-    shown: shadingMesh(dress(site), litAt(seen)),
+    shown: motion.track(shadingMesh(dress(site), litAt(seen))),
     counted: [
       new Counted(geometry, countedMaterial(countedAt, nodeObject(new PrimitiveIndex()).toVar())),
     ],
@@ -545,9 +575,12 @@ export function skinMeshes(
   opening?: SkinOpening,
 ): Seen {
   // One node each: a chip may read as few as eight buffers in one pass, and a second node counts twice.
-  const place = read(surface.position).element(vertexIndex);
+  const positions = read(surface.position);
+  const place = positions.element(vertexIndex);
+  const previous = (v: N) => positions.element(v.add(tsl.uint(weave.count))).xyz;
   if (numbers === null) {
-    const site = drawnSite(weave, surface, place);
+    const motion = varying(previous(vertexIndex).sub(place.xyz), "vMotion");
+    const site = drawnSite(weave, surface, place, motion);
     const material = dress(site);
     const nodes = material as unknown as Record<string, N>;
     nodes.positionNode = place.xyz;
@@ -557,7 +590,7 @@ export function skinMeshes(
     shown.frustumCulled = false;
     return { shown, counted: [] };
   }
-  const { site, context } = countedSite(weave, surface, numbers);
+  const { site, context } = countedSite(weave, surface, numbers, positions, previous);
   const material = countedMaterial(place.xyz, nodeObject(new PrimitiveIndex()).toVar());
   if (opening) {
     // This pass supplies fragmentNode directly, bypassing NodeMaterial's
@@ -606,7 +639,7 @@ const cornerNematicTensor = (nRest: N, unpacked: N): { diag: N; off: N } => {
 };
 
 /** The skin as the mesh itself is drawn, for a chip that cannot number triangles. */
-function drawnSite(weave: Weave, surface: Surface, place: N): Site {
+function drawnSite(weave: Weave, surface: Surface, place: N, motion: N): Site {
   const at = (from: THREE.StorageBufferAttribute, name: string) =>
     varying(read(from).element(vertexIndex), name);
   const rest = at(weave.rest, "vRest");
@@ -627,6 +660,7 @@ function drawnSite(weave: Weave, surface: Surface, place: N): Site {
   const right = dFdx(finger.xy).toVar();
   const below = dFdy(finger.xy).toVar();
   return {
+    motion,
     rest,
     paint: at(weave.paint, "vPaint"),
     finger: () => finger,
@@ -652,7 +686,13 @@ function drawnSite(weave: Weave, surface: Surface, place: N): Site {
  * The skin behind each pixel of a pass over the whole picture, worked out from
  * its triangle's number. `context` puts the material's light on that point.
  */
-function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; context: N } {
+function countedSite(
+  weave: Weave,
+  surface: Surface,
+  numbers: N,
+  positions: N,
+  previous: (v: N) => N,
+): { site: Site; context: N } {
   const triangle = numberAt(numbers);
   const base = triangle.mul(3).toVar();
   const trisBuf = storage(weave.tris, "uint").toReadOnly();
@@ -667,7 +707,7 @@ function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; 
   };
 
   const each = (values: [N, N, N], change: (value: N) => N) => values.map(change) as [N, N, N];
-  const places = each(cornered(surface.position), (p) => p.toVar());
+  const places = each(corners, (v) => positions.element(v).toVar());
   const facing = each(cornered(surface.normal), (n) => n.toVar());
   const [a, b, c] = each(places, (p) => modelViewMatrix.mul(vec4(p.xyz, 1)).xyz.toVar());
   const u = b.sub(a).toVar();
@@ -714,6 +754,7 @@ function countedSite(weave: Weave, surface: Surface, numbers: N): { site: Site; 
   return {
     site: {
       rest,
+      motion: blend(each(corners, previous)).sub(blend(places).xyz),
       paint: blend(cornered(weave.paint)).toVar(),
       finger: () =>
         blend([

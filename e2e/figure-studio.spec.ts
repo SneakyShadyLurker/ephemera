@@ -1,19 +1,18 @@
-import type { APIRequestContext, Page } from "@playwright/test";
-import { uniqueName } from "./support/cards.ts";
+import type { Page } from "@playwright/test";
+import { plainPng } from "../apps/server/test/image-fixtures.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
-import { createCharacterViaApi, patchSettings } from "./support/entities.ts";
 import {
-  atRest,
   changed,
+  controlFrames,
   copies,
-  type Frames,
+  drawFrames,
   factsOf,
+  figureCard,
   openFigure,
   plate,
   watchDetail,
-  watchFrames,
 } from "./support/figure.ts";
-import { expect, test, unsafe } from "./support/test.ts";
+import { expect, test } from "./support/test.ts";
 
 /*
  * The figure drawn for real: full Chromium, whose headless mode gives the
@@ -121,60 +120,26 @@ async function pelvicSpanPx(page: Page): Promise<number> {
   }, picture.toString("base64"));
 }
 
-/** A card with one woman, whose cast was read. */
-async function lamplighter(request: APIRequestContext): Promise<string> {
-  await patchSettings(request, { castModel: "mock-cast" });
-  const id = await createCharacterViaApi(request, uniqueName("Lamplighter"), {
-    description: "Someone who keeps a harbour light.",
-    tags: ["Multiple Subjects"],
-  });
-  const read = await request.post(`/api/cast/sheets/${id}`, {
-    headers: unsafe(),
-    data: { model: "mock-cast" },
-  });
-  expect(read.status()).toBe(200);
-  await read.body();
-  return id;
-}
-
-/** Opens a card's people, dressed, and waits for their finished picture. */
-async function finished(page: Page, id: string): Promise<Buffer> {
+/** Opens a dressed comparison shot on the controlled frame clock. */
+async function dressed(page: Page, id: string): Promise<Buffer> {
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
-  await page.getByRole("button", { name: "Clothed", exact: true }).click();
-  await atRest(page);
+  await expect(page.getByRole("button", { name: "Clothed", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await drawFrames(page);
   return plate(page).screenshot();
 }
 
-test("a finished picture leaves the page at rest", async ({ page, request }) => {
-  test.setTimeout(60_000);
-  await watchFrames(page);
-  await finished(page, await lamplighter(request));
-  expect(await covered(page)).toBeGreaterThan(0.05);
-  expect(
-    await page.evaluate(() => (Reflect.get(window, "pageFrames") as Frames).asked),
-  ).toBeGreaterThan(20);
-});
-
 test("the first frame of another size is whole", async ({ page, request }) => {
   test.setTimeout(60_000);
-  await watchFrames(page);
-  await finished(page, await lamplighter(request));
-  // What is shown first stands for the next eight frames: hold the page there.
-  await page.evaluate(() => {
-    (Reflect.get(window, "pageFrames") as Frames).allowed = 4;
-  });
+  await controlFrames(page);
+  await dressed(page, await figureCard(request, await plainPng(832, 1024)));
   await page.setViewportSize({ width: 1100, height: 640 });
-  await expect
-    .poll(() => page.evaluate(() => (Reflect.get(window, "pageFrames") as Frames).held.length))
-    .toBeGreaterThan(0);
+  await drawFrames(page, 1);
   const first = await plate(page).screenshot();
-  await page.evaluate(() => {
-    const frames = Reflect.get(window, "pageFrames") as Frames;
-    frames.allowed = Number.POSITIVE_INFINITY;
-    for (const heard of frames.held.splice(0)) frames.ask(heard);
-  });
-  await atRest(page);
+  await drawFrames(page);
   expect(await changed(page, first, await plate(page).screenshot())).toBeLessThan(0.01);
 });
 
@@ -196,33 +161,33 @@ const numbering = (page: Page) =>
 
 test("a chip with none of the extras draws the same people", async ({ context, page, request }) => {
   test.setTimeout(90_000);
-  const id = await lamplighter(request);
-  await watchFrames(page);
+  const id = await figureCard(request, await plainPng(832, 1024));
+  await controlFrames(page);
   await watchShaders(page);
   await watchDetail(page);
-  const numbered = await finished(page, id);
+  const numbered = await dressed(page, id);
   // One of them only tries the feature: with no other, the page would be compared with itself.
   expect(await numbering(page), "this needs a chip that numbers triangles").toBeGreaterThan(1);
   const other = await context.newPage();
-  await watchFrames(other);
+  await controlFrames(other);
   await watchShaders(other);
   await watchDetail(other);
   await other.addInitScript(() => {
     const { has } = GPUSupportedFeatures.prototype;
-    // Numbering triangles, and filtering and blending the finest pictures: phones often lack them.
-    const extras = ["primitive-index", "float32-filterable", "float32-blendable"];
+    // Numbering triangles and filtering float textures are optional.
+    const extras = ["primitive-index", "float32-filterable"];
     GPUSupportedFeatures.prototype.has = function (name) {
       return !extras.includes(name) && has.call(this, name);
     };
   });
   // Skin, clothes and every strand: only the finest edges may fall otherwise.
-  const drawn = await finished(other, id);
+  const drawn = await dressed(other, id);
   expect(await numbering(other)).toBe(0);
   expect(await changed(page, numbered, drawn)).toBeLessThan(0.0005);
   for (const view of [page, other]) {
-    await frameFace(view);
+    await frameFace(view, 1);
     await expect.poll(() => copies(view), { timeout: 15000 }).toBe(1);
-    await atRest(view);
+    await drawFrames(view);
   }
   expect(
     await changed(page, await plate(page).screenshot(), await plate(other).screenshot()),
@@ -231,7 +196,7 @@ test("a chip with none of the extras draws the same people", async ({ context, p
 
 test("a figure that is edited gives back what the one before held", async ({ page, request }) => {
   test.setTimeout(90_000);
-  await watchFrames(page);
+  await controlFrames(page);
   await page.addInitScript(() => {
     const { createBuffer } = GPUDevice.prototype;
     const { destroy } = GPUBuffer.prototype;
@@ -248,7 +213,7 @@ test("a figure that is edited gives back what the one before held", async ({ pag
     Reflect.set(window, "heldBytes", () => [...live].reduce((sum, { size }) => sum + size, 0));
   });
   const held = () => page.evaluate(() => (Reflect.get(window, "heldBytes") as () => number)());
-  await finished(page, await lamplighter(request));
+  await dressed(page, await figureCard(request, await plainPng(832, 1024)));
   const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editor.locator("summary").click();
   const facts = factsOf(page, SHEET_WOMAN);
@@ -257,7 +222,7 @@ test("a figure that is edited gives back what the one before held", async ({ pag
     await editor.getByRole("button", { name: "Apply" }).click();
     await expect(facts).toContainText(`${height} cm`);
     await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
-    await atRest(page);
+    await drawFrames(page);
   };
   await grow(169);
   const once = await held();
@@ -276,7 +241,7 @@ test("a figure that is edited gives back what the one before held", async ({ pag
 
 test("the skin's shaders are made while the body is calculated", async ({ page, request }) => {
   test.setTimeout(60_000);
-  const id = await lamplighter(request);
+  const id = await figureCard(request);
   // Holds a body's calculation between two slices, and the last scan until that is under way.
   await page.addInitScript(() => {
     const { createShaderModule } = GPUDevice.prototype;
@@ -323,8 +288,8 @@ test("the skin's shaders are made while the body is calculated", async ({ page, 
 
 test("no large shader is left for a frame to compile", async ({ page, request }) => {
   test.setTimeout(60_000);
-  const id = await lamplighter(request);
-  await watchFrames(page);
+  const id = await figureCard(request);
+  await controlFrames(page);
   const sent: (string | undefined)[] = [];
   page.on("response", (response) => {
     if (response.url().includes(".gnm")) sent.push(response.headers()["content-encoding"]);
@@ -380,7 +345,7 @@ test("no large shader is left for a frame to compile", async ({ page, request })
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
   await page.getByRole("button", { name: "Clothed", exact: true }).click();
-  await atRest(page);
+  await drawFrames(page);
   expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
   // The browser unzips the model beside the page's own work, not on its thread.
   expect(sent).toEqual(["gzip"]);
@@ -399,18 +364,7 @@ test("no large shader is left for a frame to compile", async ({ page, request })
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
   test.setTimeout(60_000);
-  await patchSettings(request, { castModel: "mock-cast" });
-  const id = await createCharacterViaApi(request, uniqueName("Harbour"), {
-    description: "Two people who keep a harbour light.",
-    tags: ["Multiple Subjects"],
-  });
-  const read = await request.post(`/api/cast/sheets/${id}`, {
-    headers: unsafe(),
-    data: { model: "mock-cast" },
-  });
-  expect(read.status()).toBe(200);
-  await read.body();
-
+  const id = await figureCard(request);
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
   await expect(
@@ -496,21 +450,17 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   );
 });
 
-test("bare motion animates live soft tissue and returns cleanly to rest", async ({
+test("motion carries through a clothing change and returns to a moving idle", async ({
   page,
   request,
 }) => {
   test.setTimeout(60_000);
-  await watchFrames(page);
-  const id = await lamplighter(request);
-  await openFigure(page, id);
+  await openFigure(page, await figureCard(request));
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
-  await atRest(page);
-
-  const still = page.getByRole("button", { name: "Still", exact: true });
+  const idle = page.getByRole("button", { name: "Idle", exact: true });
   const walk = page.getByRole("button", { name: "Walk", exact: true });
   const bend = page.getByRole("button", { name: "Bend", exact: true });
-  await expect(still).toHaveAttribute("aria-pressed", "true");
+  await expect(idle).toHaveAttribute("aria-pressed", "true");
   const restShot = await plate(page).screenshot();
 
   // Walk pumps live WebGPU frames and visibly animates the figure across time.
@@ -535,52 +485,28 @@ test("bare motion animates live soft tissue and returns cleanly to rest", async 
     .poll(async () => changed(page, restShot, await plate(page).screenshot()))
     .toBeGreaterThan(0.015);
 
-  // Returning to Still restores resting equilibrium and stops asking for animation frames.
-  await still.click();
-  await expect(still).toHaveAttribute("aria-pressed", "true");
-  await atRest(page);
-  const restoredShot = await plate(page).screenshot();
-  expect(await changed(page, restShot, restoredShot)).toBeLessThan(0.005);
-
-  // Switching to Clothed hides bare motion controls and stays at rest.
   await page.getByRole("button", { name: "Clothed", exact: true }).click();
-  await expect(still).toBeHidden();
-  await atRest(page);
+  await expect(bend).toHaveAttribute("aria-pressed", "true");
+  await idle.click();
+  await expect(idle).toHaveAttribute("aria-pressed", "true");
+  const dressedPose = await plate(page).screenshot();
+  await expect
+    .poll(async () => changed(page, dressedPose, await plate(page).screenshot()))
+    .toBeGreaterThan(0.005);
 });
 
 const portraitUrl = "**/assets/face-hd-*.avif";
 
-async function frameFace(page: Page) {
+async function frameFace(page: Page, frames = 16) {
   const button = page.getByRole("button", { name: "Face", exact: true });
   await button.click();
   await expect(button).toHaveAttribute("aria-pressed", "true");
-  await atRest(page);
+  await drawFrames(page, frames);
 }
-
-test("a moving face returns to its neutral pose and stops drawing", async ({ page, request }) => {
-  test.setTimeout(90000);
-  await watchFrames(page);
-  await watchDetail(page);
-  await openFigure(page, await lamplighter(request));
-  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40000 });
-  await frameFace(page);
-  await expect.poll(() => copies(page), { timeout: 15000 }).toBe(1);
-  await atRest(page);
-  const still = await plate(page).screenshot();
-  const idle = page.getByRole("button", { name: "Idle", exact: true });
-  await idle.click();
-  await expect(idle).toHaveAttribute("aria-pressed", "true");
-  await expect
-    .poll(async () => changed(page, still, await plate(page).screenshot()))
-    .toBeGreaterThan(0.01);
-  await page.getByRole("button", { name: "Still", exact: true }).click();
-  await atRest(page);
-  expect(await changed(page, still, await plate(page).screenshot())).toBeLessThan(0.005);
-});
 
 test("a close-up adds fine detail when the shared 4K map arrives", async ({ page, request }) => {
   test.setTimeout(100000);
-  await watchFrames(page);
+  await controlFrames(page);
   await watchDetail(page);
   let asked = 0;
   const gate = Promise.withResolvers<void>();
@@ -592,9 +518,9 @@ test("a close-up adds fine detail when the shared 4K map arrives", async ({ page
   await page.setViewportSize({ width: 1550, height: 1200 });
   let waiting: Buffer;
   try {
-    await finished(page, await lamplighter(request));
+    await dressed(page, await figureCard(request, await plainPng(832, 1024)));
     await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
-    await atRest(page);
+    await drawFrames(page);
     expect(asked).toBe(0);
     await frameFace(page);
     expect(asked).toBe(1);
@@ -602,22 +528,22 @@ test("a close-up adds fine detail when the shared 4K map arrives", async ({ page
     if (!box) throw new Error("Missing portrait canvas");
     await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.42);
     await page.mouse.wheel(0, -340);
-    await atRest(page);
+    await drawFrames(page, 16, 100);
     waiting = await plate(page).screenshot();
     expect(await copies(page)).toBe(0);
   } finally {
     gate.resolve();
   }
   await expect.poll(() => copies(page), { timeout: 15000 }).toBe(1);
-  await atRest(page);
+  await drawFrames(page);
   const detailed = await plate(page).screenshot();
   // Fine shading changes many pixels slightly, without shifting the face.
   expect(await changed(page, waiting, detailed, 5)).toBeGreaterThan(0.01);
   expect(await changed(page, waiting, detailed)).toBeLessThan(0.002);
   await page.getByRole("button", { name: "Front", exact: true }).click();
-  await atRest(page);
+  await drawFrames(page);
   await page.getByRole("button", { name: SHEET_MAN, exact: true }).click();
-  await atRest(page);
+  await drawFrames(page);
   await frameFace(page);
   expect(asked).toBe(1);
   expect(await copies(page)).toBe(1);
@@ -625,19 +551,19 @@ test("a close-up adds fine detail when the shared 4K map arrives", async ({ page
 
 test("an undecodable optional face map leaves the base face usable", async ({ page, request }) => {
   test.setTimeout(80000);
-  await watchFrames(page);
+  await controlFrames(page);
   let asked = 0;
   await page.route(portraitUrl, async (route) => {
     asked++;
     await route.fulfill({ contentType: "image/avif", body: "truncated" });
   });
-  await finished(page, await lamplighter(request));
+  await dressed(page, await figureCard(request, await plainPng(832, 1024)));
   await frameFace(page);
   expect(asked).toBe(1);
   expect(await covered(page)).toBeGreaterThan(0.05);
   const first = await plate(page).screenshot();
   await page.getByRole("button", { name: "Front", exact: true }).click();
-  await atRest(page);
+  await drawFrames(page);
   await frameFace(page);
   expect(await changed(page, first, await plate(page).screenshot())).toBeLessThan(0.005);
   expect(asked).toBe(1);

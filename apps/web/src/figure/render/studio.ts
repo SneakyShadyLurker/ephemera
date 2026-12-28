@@ -1,7 +1,7 @@
 import type { FigureSpec, FigureState, Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { type Lashes, lashes } from "../body/brows.ts";
-import type { FigureMotion } from "../body/motion.ts";
+import { FIGURE_MOTIONS, type FigureMotion } from "../body/motion.ts";
 import { isDensePortrait, type PortraitLandmarks } from "../body/portrait.ts";
 import { paced } from "../body/work.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
@@ -10,11 +10,12 @@ import { backdrop, Darkroom } from "./darkroom.ts";
 import { DynamicTopology } from "./dynamics.ts";
 import { type Build, buildFigure, CASTERS, Figure } from "./figure.ts";
 import { SKY_SHARE, StudioLighting, skyTexture } from "./light.ts";
-import { type N, tsl, type Uniform } from "./nodes.ts";
+import { motionOutput, type N, tsl, type Uniform } from "./nodes.ts";
 import { clearRayIntervals, NEAR, Orbit, type Pose, type View } from "./orbit.ts";
-import { OrbitSamples, spread } from "./samples.ts";
+import { spread } from "./samples.ts";
 import { LARGEST } from "./sieve.ts";
 import { FaceAtlas, loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
+import { AIM, castPanel, DISTANCE, PANELS } from "./softbox.ts";
 import { releaseHairBufferPool } from "./strands.ts";
 import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
@@ -23,14 +24,7 @@ import { canCount, marks } from "./visible.ts";
 const { float, mix, output, positionWorld, smoothstep, uniform, vec3, vec4 } = tsl;
 
 /** What the studio asks of a graphics device beyond the basics, where there is any. */
-const FEATURES = [
-  "core-features-and-limits",
-  "float32-filterable",
-  "float32-blendable",
-  "primitive-index",
-] as const;
-/** Subpixel samples per still view. A power of two covers the pixel evenly. */
-const SAMPLES = 64;
+const FEATURES = ["core-features-and-limits", "float32-filterable", "primitive-index"] as const;
 /** CSS pixels at the foot of the canvas that the page's own bar covers. */
 const BAR = 56;
 /** Metres hair may stand off a body. */
@@ -117,6 +111,8 @@ export class Studio {
   private readonly viewProj = new THREE.Matrix4();
   private readonly darkroom: Darkroom;
   private readonly lamps: readonly THREE.DirectionalLight[];
+  private readonly lightSample = uniform(new THREE.Vector2());
+  private readonly shadowSpan = uniform(2.5);
   private readonly pixel: Uniform<number> = uniform(0.001);
   private readonly centre = uniform(new THREE.Vector3(0.27, 0.27, 0.275));
   private readonly edge = uniform(new THREE.Vector3(0.075, 0.077, 0.084));
@@ -135,21 +131,18 @@ export class Studio {
   private shown: readonly string[] = [];
   private clothed = false;
   private state: FigureState = "relaxed";
-  private motion: FigureMotion = "still";
+  private motion: FigureMotion = FIGURE_MOTIONS[0];
   private motionTime = 0;
   private motionAccum = 0;
   private motionPrimed = false;
+  controls: HTMLElement | null = null;
   private bar = BAR;
-  /** Only a change to the figures can move their shadows. */
-  private shadowsDirty = true;
   private pose: Pose = "turned";
   /** Told of every fixed view taken. */
   posed: (pose: Pose) => void = () => undefined;
-  /** Subpixel samples accumulated at the current camera angle and pose. */
+  /** Index zero invalidates temporal history after a cut or a change of subject. */
   private samples = 0;
-  private orbitSamples: OrbitSamples | undefined;
-  /** Avoid briefly showing a rougher edge when the camera comes to rest. */
-  private showAfter = 1;
+  private pending = 0;
   private frame = 0;
   private last = 0;
   private readonly life = new AbortController();
@@ -171,17 +164,14 @@ export class Studio {
     });
     this.scans.catch(() => undefined);
     this.cache = cache;
-    this.darkroom = new Darkroom(renderer, device, counting);
-    // Fix the light directions in the room. Refining a pixel must never relight the scene.
+    this.darkroom = new Darkroom(renderer, counting, this.centre);
     let floor = 0;
-    const lamp = (size: number, at: [number, number, number], colour: Rgb, sky = false) => {
+    const lamp = (size: number, direction: THREE.Vector3, colour: Rgb) => {
       const light = new THREE.DirectionalLight(0xffffff, 1);
-      const direction = new THREE.Vector3(...at).normalize();
       floor += colour[1] * direction.y;
-      light.target.position.set(0, 0.88, 0);
-      light.position.copy(direction).multiplyScalar(4.5).add(light.target.position);
+      light.target.position.copy(AIM);
+      light.position.copy(AIM).addScaledVector(direction, DISTANCE);
       light.color.setRGB(...colour);
-      if (sky) light.userData.skyStrength = colour[1];
       light.castShadow = true;
       light.shadow.autoUpdate = false;
       light.shadow.mapSize.set(size, size);
@@ -194,20 +184,24 @@ export class Studio {
       this.scene.add(light, light.target);
       return light;
     };
+    const sky = (at: [number, number, number], colour: Rgb) => {
+      const light = lamp(1024, new THREE.Vector3(...at).normalize(), colour);
+      light.userData.skyStrength = colour[1];
+      return light;
+    };
     this.lamps = [
-      lamp(2048, [-2.4, 2.5, 2.7], [2.9, 2.74, 2.56]),
-      lamp(2048, [3.1, 2.6, -1.8], [1.85, 1.97, 2.14]),
-      lamp(1024, [3, 0.9, 2.2], [0.36, 0.38, 0.41]),
-      lamp(1024, [-0.35, 1, 0.45], [0.95, 0.95, 0.96], true),
-      lamp(1024, [0.55, 0.6, 0.3], [0.55, 0.56, 0.6], true),
+      ...PANELS.map((box, i) => {
+        const light = lamp(i < 2 ? 2048 : 1024, box.direction, box.colour);
+        castPanel(light, box, this.lightSample, this.shadowSpan);
+        return light;
+      }),
+      sky([-0.35, 1, 0.45], [0.95, 0.95, 0.96]),
+      sky([0.55, 0.6, 0.3], [0.55, 0.56, 0.6]),
     ];
     this.furnish(floor);
-    this.orbit = new Orbit(this.camera, canvas, () => this.wake(), this.life.signal);
+    this.orbit = new Orbit(this.camera, canvas, () => this.wake(false), this.life.signal);
     this.orbit.clearance = (view, direction, floor) => this.viewClearance(view, direction, floor);
-    const size = new ResizeObserver(() => {
-      if (this.orbit.framed) this.look(this.pose, false);
-      this.wake();
-    });
+    const size = new ResizeObserver(() => this.wake(false));
     size.observe(canvas);
     document.addEventListener("visibilitychange", () => this.wake(), { signal: this.life.signal });
     this.life.signal.addEventListener("abort", () => size.disconnect());
@@ -254,7 +248,7 @@ export class Studio {
     renderer.onDeviceLost = () => {
       if (!signal.aborted) lost();
     };
-    // Frames are counted by `tick`: three's own loop would run on beside a finished picture.
+    // The studio owns the frame clock, including visibility and GPU backpressure.
     renderer.frameAutoUpdate = false;
     let studio: Studio | null = null;
     try {
@@ -289,6 +283,7 @@ export class Studio {
     const material = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, roughness: 1 });
     const set = material as unknown as Record<string, N>;
     set.specularIntensityNode = float(0);
+    material.mrtNode = motionOutput(vec3(0), "floor");
     set.receivedShadowPositionNode = positionWorld.sub(vec3(0, 0.0036, 0));
     const lit = output.rgb.mul(Math.PI).div(direct + floor * SKY_SHARE);
     const grey = vec3(lit.dot(vec3(1 / 3)));
@@ -422,7 +417,6 @@ export class Studio {
     this.camera.updateProjectionMatrix();
     const compiled = this.trackCompile(this.darkroom.prepare(this.scene, this.camera, passes));
     await compiled;
-    this.shadowsDirty = true;
     this.wake();
   }
 
@@ -437,6 +431,7 @@ export class Studio {
       .map((id) => this.figures.get(id)!)
       .toSorted((a, b) => this.offCentre(a) - this.offCentre(b));
     const stood = watched?.group.position.x ?? 0;
+    this.samples = 0;
     this.shown = ids.filter((id) => this.figures.has(id));
     const row = this.shown.map((id) => this.figures.get(id)!);
     const halves = row.map((figure) => figure.half);
@@ -446,11 +441,11 @@ export class Studio {
     row.forEach((figure, i) => {
       const dressed = this.clothed || this.fitted.has(figure);
       figure.sync(this.renderer, dressed, this.state);
-      if (this.motion === "still" || dressed) figure.resetMotion(this.renderer);
       mark = figure.stand(x + halves[i]!, mark);
       x += 2 * halves[i]! + ROOM;
     });
     const reach = Math.max(1.25, this.half + 0.35);
+    this.shadowSpan.value = reach * 2;
     for (const light of this.lamps) {
       const { camera } = light.shadow;
       camera.left = camera.bottom = -reach;
@@ -458,7 +453,6 @@ export class Studio {
       camera.updateProjectionMatrix();
     }
     this.orbit.reach = Math.max(0.4, this.half);
-    this.shadowsDirty = true;
     if (anew || this.orbit.framed) this.look(this.pose, false);
     else {
       this.orbit.follow((watched?.group.position.x ?? 0) - stood);
@@ -510,6 +504,7 @@ export class Studio {
 
   /** Takes a fixed view, framed to the canvas. */
   look(pose: Pose, glide: boolean): void {
+    if (!glide) this.samples = 0;
     this.pose = pose;
     this.posed(pose);
     const heights = this.shown.map((id) => this.figures.get(id)!.shape.height / 100);
@@ -546,18 +541,11 @@ export class Studio {
   setClothed(clothed: boolean): void {
     if (this.clothed === clothed) return;
     this.clothed = clothed;
-    this.motionAccum = 0;
-    this.motionPrimed = false;
     for (const id of this.shown) {
       const figure = this.figures.get(id)!;
       figure.setClothed(this.renderer, clothed || this.fitted.has(figure));
     }
-    if (clothed && this.motion !== "still" && this.pose === "face" && this.orbit.framed) {
-      this.look("face", false);
-    } else {
-      this.orbit.clampDistance();
-    }
-    this.shadowsDirty = true;
+    this.orbit.clampDistance();
     this.wake();
   }
 
@@ -567,31 +555,22 @@ export class Studio {
     this.state = state;
     for (const id of this.shown) this.figures.get(id)?.setState(this.renderer, state);
     this.orbit.clampDistance();
-    this.shadowsDirty = true;
     this.wake();
   }
 
-  /** Switches live bare-body motion & physics simulation (`still`, `idle`, `turn`, `walk`, `bend`). */
+  /** Select a new clip and rebase its first pose. */
   setMotion(motion: FigureMotion): void {
     if (this.motion === motion) return;
     this.motion = motion;
     this.motionTime = 0;
     this.motionAccum = 0;
     this.motionPrimed = false;
-    if (motion === "still") {
-      for (const figure of this.figures.values()) figure.resetMotion(this.renderer);
-      if (this.pose === "face" && this.orbit.framed) this.look("face", true);
-    }
-    this.shadowsDirty = true;
     this.wake();
   }
 
-  /** Reserves the measured height of bottom controls in CSS pixels so feet stay above wrapped bars. */
-  inset(px: number): void {
-    const next = Math.max(BAR, Math.ceil(px));
-    if (next === this.bar) return;
-    this.bar = next;
-    if (this.orbit.framed) this.look(this.pose, false);
+  setTracing(tracing: boolean): void {
+    if (this.darkroom.tracing.value === Number(tracing)) return;
+    this.darkroom.tracing.value = Number(tracing);
     this.wake();
   }
 
@@ -614,15 +593,9 @@ export class Studio {
     return match?.portrait === portrait && match.words === JSON.stringify(spec);
   }
 
-  /** Whether the still view has all its subpixel samples. */
-  get finished(): boolean {
-    return this.samples >= SAMPLES;
-  }
-
-  /** Starts the picture over; it draws itself until it is finished. */
-  private wake(): void {
-    this.samples = 0;
-    this.showAfter = 1;
+  /** Camera movement reprojects history. Structural changes start a fresh sequence. */
+  private wake(reset = true): void {
+    if (reset) this.samples = 0;
     if (this.frame === 0 && !this.life.signal.aborted) {
       this.last = performance.now();
       this.frame = requestAnimationFrame((time) => this.tick(time));
@@ -630,34 +603,52 @@ export class Studio {
   }
 
   /** Keep full resolution through turns and animation, within the render target budget. */
-  private measure(): { ratio: number; resized: boolean } {
+  private measure(): number {
     const { clientWidth, clientHeight } = this.canvas;
     const ratio = Math.min(
       2,
       devicePixelRatio,
       Math.sqrt(LARGEST / Math.max(1, clientWidth * clientHeight)),
     );
-    return { ratio, resized: this.darkroom.resize(clientWidth * ratio, clientHeight * ratio) };
+    // ResizeObserver runs *after* animation callbacks. Frame the very first
+    // picture at the new size with the current (possibly wrapped) controls.
+    const bar = Math.max(BAR, (this.controls?.offsetHeight ?? 0) + 16);
+    if (this.darkroom.resize(clientWidth * ratio, clientHeight * ratio) || this.bar !== bar) {
+      this.bar = bar;
+      this.samples = 0;
+      if (this.shown.length && this.orbit.framed) this.look(this.pose, false);
+    }
+    return ratio;
   }
 
   private tick(time: number): void {
-    this.frame = 0;
     // `trackCompile` asks for a frame again once all pending compilations settle.
     if (this.compiling.size > 0) {
+      this.frame = 0;
       this.blocked = true;
       return;
     }
     this.blocked = false;
-    if (this.life.signal.aborted || document.hidden || this.canvas.clientWidth === 0) return;
-    const started = performance.now();
+    if (this.life.signal.aborted || document.hidden || this.canvas.clientWidth === 0) {
+      this.frame = 0;
+      return;
+    }
+    if (this.pending >= 2) {
+      this.frame = requestAnimationFrame((next) => this.tick(next));
+      return;
+    }
+    const ratio = this.measure();
+    this.frame = 0;
     const seconds = Math.min(0.1, Math.max(0, time - this.last) / 1000);
     this.last = time;
-    const animating = this.motion !== "still" && !this.clothed && this.shown.length > 0;
-    if (animating) {
+    const occupied = this.shown.length > 0;
+    let advanced = false;
+    if (occupied) {
       // Keep pressure, damping and recoil independent of display refresh. Bank
       // fractional ticks so the skeleton and tissue advance by the same time.
       this.motionAccum += Math.min(1 / 15, seconds);
       const due = Math.floor(this.motionAccum * MOTION_HZ + 1e-7);
+      advanced = due > 0 || !this.motionPrimed;
       if (!this.motionPrimed) {
         this.motionPrimed = true;
         for (const id of this.shown) {
@@ -671,6 +662,7 @@ export class Studio {
         for (const id of this.shown) {
           const fig = this.figures.get(id);
           if (fig?.needsMotionSync(this.motion)) {
+            advanced = true;
             fig.stepMotion(this.renderer, this.motion, this.motionTime, 1 / 60);
           }
         }
@@ -710,27 +702,16 @@ export class Studio {
         }
         if (n > 0) this.orbit.trackTarget(sx / n, sy / n, sz / n);
       }
-      this.shadowsDirty = true;
     }
-    const orbiting = this.orbit.update(seconds);
-    const moving = orbiting || animating;
+    this.orbit.update(seconds);
     const close =
       this.shown.length > 0 &&
       (this.orbit.goal.distance < 1.65 || (this.pose === "face" && this.orbit.framed));
     const { clientHeight } = this.canvas;
-    const { ratio, resized } = this.measure();
-    if (resized || this.shadowsDirty) this.showAfter = 1;
-    if (orbiting && !animating && !resized && !this.shadowsDirty && this.shown.length > 0) {
-      this.orbitSamples ??= new OrbitSamples();
-    } else {
-      this.orbitSamples = undefined;
-    }
-    if (this.shadowsDirty) {
+    if (advanced || this.samples === 0) {
       for (const light of this.lamps) light.shadow.needsUpdate = true;
-      this.shadowsDirty = false;
     }
     const { width, height } = this.darkroom;
-    const start = moving || resized ? 0 : this.samples;
     const { camera } = this;
     camera.aspect = width / height;
     const needFar = Math.max(45, Math.max(this.orbit.goal.distance, camera.position.length()) + 15);
@@ -746,30 +727,31 @@ export class Studio {
         if (loaded && !this.life.signal.aborted) this.wake();
       });
     }
-    // Never blend different poses or angles. Only a camera turn with measured
-    // headroom can afford extra samples in the same frame.
-    const end = start + (this.orbitSamples?.count ?? 1);
-    if (moving) this.showAfter = end;
-    for (let i = start; i < end; i++) {
-      this.renderer.updateFrame();
-      const [u, v] = spread(i, 0);
-      camera.setViewOffset(width, height, u - 0.5, lift + v - 0.5, width, height);
-      camera.updateProjectionMatrix();
-      this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      this.frustum.setFromProjectionMatrix(this.viewProj, camera.coordinateSystem);
-      this.darkroom.expose(
-        this.scene,
-        camera,
-        1 / (i + 1),
-        i + 1 === end && end >= this.showAfter,
-        this.shown.flatMap((id) => this.figures.get(id)!.sievesFor(this.frustum)),
+    this.renderer.updateFrame();
+    // A short, repeatable coverage cycle. Illumination samples continue independently.
+    const [u, v] = spread(this.samples % 16, 0);
+    this.lightSample.value.set(...spread(this.samples, 1));
+    camera.setViewOffset(width, height, u - 0.5, lift + v - 0.5, width, height);
+    this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProj, camera.coordinateSystem);
+    const figures = this.shown.map((id) => this.figures.get(id)!);
+    this.darkroom.expose(
+      this.scene,
+      camera,
+      this.samples++,
+      advanced,
+      figures,
+      figures.flatMap((fig) => fig.sievesFor(this.frustum)),
+    );
+    if (occupied) {
+      // Keep at most one frame queued behind the GPU, even with multiple figures.
+      this.pending++;
+      void this.device.queue.onSubmittedWorkDone().then(
+        () => this.pending--,
+        () => this.pending--,
       );
-    }
-    if (this.orbitSamples) void this.orbitSamples.submitted(this.device.queue, started);
-    this.samples = moving ? 0 : end;
-    // An empty room is drawn once, to have it ready; nobody looks at it.
-    if (moving || !(this.finished || this.shown.length === 0))
       this.frame = requestAnimationFrame((next) => this.tick(next));
+    }
   }
 
   dispose(): void {

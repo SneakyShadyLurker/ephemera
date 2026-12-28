@@ -22,7 +22,7 @@ import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
-import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh } from "./face.ts";
+import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
 import {
   anchorOnSurfaceWork,
@@ -34,6 +34,7 @@ import {
 } from "./nipples.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { type BoundsBox, rayBoxInterval } from "./orbit.ts";
+import type { RayScene } from "./rays.ts";
 import type { Sieve } from "./sieve.ts";
 import { attachedSkinMaterial, type Look, type Scans, skinMaterial } from "./skin.ts";
 import {
@@ -82,13 +83,6 @@ function createMount(rootShown: THREE.Group, rootCounted: THREE.Group): RigMount
 function setMountMatrix(mount: RigMount, mat: THREE.Matrix4): void {
   mount.shown.matrix.copy(mat);
   mount.counted.matrix.copy(mat);
-  mount.shown.matrixWorldNeedsUpdate = true;
-  mount.counted.matrixWorldNeedsUpdate = true;
-}
-
-function resetMount(mount: RigMount): void {
-  mount.shown.matrix.identity();
-  mount.counted.matrix.identity();
   mount.shown.matrixWorldNeedsUpdate = true;
   mount.counted.matrixWorldNeedsUpdate = true;
 }
@@ -349,7 +343,6 @@ export class Figure {
   private readonly pelvisMount: RigMount;
   private readonly leftFootMount: RigMount;
   private readonly rightFootMount: RigMount;
-  private readonly allMounts: readonly RigMount[];
 
   private leftNipple!: NippleRig;
   private rightNipple!: NippleRig;
@@ -372,7 +365,6 @@ export class Figure {
   // Live motion & GPU soft-tissue state
   private readonly poser: Poser;
   private gpuDynamics: GpuDynamics | null = null;
-  private standEval: EvaluatedPose | null = null;
   private readonly standMats = new Map<number, THREE.Matrix4>();
   private readonly standInvMats = new Map<number, THREE.Matrix4>();
   private readonly seedPhase: number;
@@ -380,9 +372,13 @@ export class Figure {
   private readonly hairSpring = createSpring();
   private readonly pelvisSpring = createSpring();
   private pelvisPivot = new THREE.Vector3(0, 0.8, 0.08);
+  /** The pose already evaluated for skinning, for indirect rays outside the camera. */
+  private liveJoints?: Float32Array;
   private liveHead = new THREE.Vector3(0, 1.6, 0);
-  private motionActive = false;
-  private activeMotion: FigureMotion = "still";
+  private activeMotion?: FigureMotion;
+  private get motionActive(): boolean {
+    return this.activeMotion !== undefined;
+  }
   private lastMotionTime = -1;
 
   private readonly shared: Shared;
@@ -402,7 +398,7 @@ export class Figure {
     const isMalePelvis = spec.intimate.anatomy === "male";
     const root = uniform(vector(spec.hair.root));
     const next = random(spec.seed);
-    // Preserve exact RNG draw order for existing Still skin mottle/freckles/areola rotation; draw motion phase after.
+    // Draw the motion phase after the skin seed to preserve existing appearances.
     const seed = uniform(new THREE.Vector3(next() * 23, next() * 23, next() * 23));
     const nippleAngle = next() * Math.PI * 2;
     this.seedPhase = next() * Math.PI * 2;
@@ -430,16 +426,6 @@ export class Figure {
     this.pelvisMount = createMount(this.group, this.counted);
     this.leftFootMount = createMount(this.group, this.counted);
     this.rightFootMount = createMount(this.group, this.counted);
-    this.allMounts = [
-      this.headMount,
-      this.leftEyeMount,
-      this.rightEyeMount,
-      this.hipsMount,
-      this.pelvisMount,
-      this.leftFootMount,
-      this.rightFootMount,
-    ];
-
     const {
       breasts: breastSpec,
       butt: buttSpec,
@@ -576,8 +562,10 @@ export class Figure {
     this.leftEyeMount.shown.add(leftEye.mesh);
     this.rightEyeMount.shown.add(rightEye.mesh);
     this.headMount.shown.add(brows.mesh, mouth.mesh, rims.mesh);
-    if (counting === null) return;
-    for (const { mesh } of this.features) marks(mesh.material as THREE.Material);
+    for (const { mesh } of this.features) {
+      trackFeature(mesh, this.blinkUniform, look.expression);
+      if (counting !== null) marks(mesh.material as THREE.Material);
+    }
   }
 
   private wrapAttached(
@@ -610,6 +598,17 @@ export class Figure {
     caster.frustumCulled = false;
     caster.layers.set(CASTERS);
     (mount ? mount.shown : this.group).add(caster);
+  }
+
+  addTo(scene: RayScene): void {
+    if (this.liveJoints)
+      scene.add(
+        this.shared.model.jointNames,
+        this.liveJoints,
+        this.shape.rig.radii,
+        this.group.position.x,
+        this.look,
+      );
   }
 
   /** What was calculated of the body; asking before that is a mistake. */
@@ -655,7 +654,7 @@ export class Figure {
     const caster = new THREE.Mesh(makeSpeck(), new THREE.MeshBasicNodeMaterial());
     this.cast(caster);
     this.understudies.push(caster);
-    const passes = [...this.surface.passes(this.clothed)];
+    const passes = [...this.surface.passes()];
     // The next guest can have a beard even when the first one doesn't.
     for (const beard of [false, true]) {
       const sample: Strands = {
@@ -712,13 +711,12 @@ export class Figure {
       : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
     this.syncOpening();
     this.surface.wear(renderer, shape);
-    this.surface.update(renderer, clothed);
     const livePasses: THREE.ComputeNode[] = [];
     const closure = fitBlink(model, shape.skin, this.shared.lashes);
     for (const { wear } of this.features) wear(shape.skin, closure);
 
     // Precompute standing bone transforms, inverses, and real-time WebGPU XPBD soft-tissue dynamics engine.
-    this.standEval = this.poser.evaluate(
+    const standEval = this.poser.evaluate(
       shape.rig.joints,
       shape.rig.standingQuats,
       null,
@@ -730,25 +728,28 @@ export class Figure {
     this.standInvMats.clear();
     for (const idx of Object.values(this.jointIdx)) {
       if (idx < 0) continue;
-      this.standMats.set(idx, new THREE.Matrix4().fromArray(this.standEval.boneMatrices, 16 * idx));
-      const inv = invertRigidMat4(this.standEval.boneMatrices, idx);
+      this.standMats.set(idx, new THREE.Matrix4().fromArray(standEval.boneMatrices, 16 * idx));
+      const inv = invertRigidMat4(standEval.boneMatrices, idx);
       this.standInvMats.set(idx, new THREE.Matrix4().fromArray(inv));
     }
     const headIdx = this.jointIdx.head!;
     if (headIdx >= 0) {
       this.liveHead.set(
-        this.standEval.worldJoints[3 * headIdx]!,
-        this.standEval.worldJoints[3 * headIdx + 1]!,
-        this.standEval.worldJoints[3 * headIdx + 2]!,
+        standEval.worldJoints[3 * headIdx]!,
+        standEval.worldJoints[3 * headIdx + 1]!,
+        standEval.worldJoints[3 * headIdx + 2]!,
       );
     }
     this.gpuDynamics = new GpuDynamics(
       dynamics,
       shape.rig,
-      this.standEval,
+      this.poser,
+      standEval,
       shape.skin,
+      shape.clothedSkin,
+      this.look.clothed,
       nippleAnchors,
-      this.surface.bareControl,
+      this.surface.skinControl,
       this.surface.strainControl,
       this.surface.strainDirControl,
       this.pelvis.tissue !== undefined,
@@ -814,8 +815,8 @@ export class Figure {
     const rightFoot = bareFootMesh(model, shape.skin, -1, PLACEHOLDER_MATERIAL);
     const lToe = this.jointIdx.leftToe!;
     const rToe = this.jointIdx.rightToe!;
-    if (lToe >= 0) this.leftToePivotZ.value = this.standEval.worldJoints[3 * lToe + 2]!;
-    if (rToe >= 0) this.rightToePivotZ.value = this.standEval.worldJoints[3 * rToe + 2]!;
+    if (lToe >= 0) this.leftToePivotZ.value = standEval.worldJoints[3 * lToe + 2]!;
+    if (rToe >= 0) this.rightToePivotZ.value = standEval.worldJoints[3 * rToe + 2]!;
     addAttached(
       leftFoot.shown.geometry,
       leftFoot.caster,
@@ -1016,19 +1017,12 @@ export class Figure {
     display = true,
   ): void {
     const { body, gpuDynamics } = this;
-    if (body === null || gpuDynamics === null || this.clothed) return;
-    if (motion === "still") {
-      if (this.motionActive) this.resetMotion(renderer);
-      return;
-    }
+    if (body === null || gpuDynamics === null) return;
     const clampedDt = Math.min(1 / 30, Math.max(1 / 240, dt));
     const discontinuous =
-      !this.motionActive ||
-      this.activeMotion !== motion ||
-      this.lastMotionTime < 0 ||
+      this.needsMotionSync(motion) ||
       time < this.lastMotionTime ||
       Math.abs(time - this.lastMotionTime - clampedDt) > 0.015;
-    this.motionActive = true;
     this.activeMotion = motion;
     this.lastMotionTime = time;
 
@@ -1052,10 +1046,8 @@ export class Figure {
         spring.p.set(0, 0, 0);
         spring.v.set(0, 0, 0);
       }
-      gpuDynamics.rebase(renderer, pose, clampedDt);
-    } else {
-      gpuDynamics.step(renderer, pose, clampedDt);
     }
+    gpuDynamics.step(renderer, pose, clampedDt, discontinuous, display);
     const dHips = this.deltaBone(pose, this.jointIdx.hips!, this.scratchMatHips);
     const tissue = this.pelvis.tissue;
     if (tissue) {
@@ -1076,7 +1068,7 @@ export class Figure {
       this.syncOpening();
     }
     // Dynamics consumes the control cage. Only the displayed substep needs its fine surface.
-    if (display) this.surface.update(renderer, false);
+    if (display) this.surface.update(renderer, this.clothed);
 
     // 2. Drive live eyelid blink on upper & lower lashes.
     this.blinkUniform.value = frame.blink;
@@ -1157,54 +1149,10 @@ export class Figure {
       this.hairSway.value.set(0, 0, 0);
     }
 
+    if (display) this.liveJoints = pose.worldJoints;
     this.refreshLiveBounds(pose);
     this.group.updateMatrixWorld(true);
     this.counted.updateMatrixWorld(true);
-  }
-
-  /** Restores the exact Newton-FEM standing equilibrium, zero strain, and identity transforms for `Still` mode. */
-  resetMotion(renderer: THREE.WebGPURenderer): void {
-    if (!this.motionActive) return;
-    this.motionActive = false;
-    this.activeMotion = "still";
-    this.lastMotionTime = -1;
-    this.blinkUniform.value = 0.13;
-    this.leftEyeToHead.value.identity();
-    this.rightEyeToHead.value.identity();
-    this.look.expression.value.set(0, 0, 0);
-    this.hairSway.value.set(0, 0, 0);
-    this.leftToeDelta.value.identity();
-    this.rightToeDelta.value.identity();
-    for (const spring of [this.hairSpring, this.pelvisSpring]) {
-      spring.primed = false;
-      spring.p.set(0, 0, 0);
-      spring.v.set(0, 0, 0);
-    }
-    this.pelvis.tissue?.reset();
-    this.look.pelvicWarp.value.identity();
-    for (const mount of this.allMounts) resetMount(mount);
-    this.syncOpening();
-    this.liveBoxes = this.bodyBoxes;
-    this.livePelvisBox = this.pelvisBox;
-    this.liveNippleBox = this.nippleBox;
-    if (this.standEval !== null) {
-      const headIdx = this.jointIdx.head!;
-      if (headIdx >= 0) {
-        this.liveHead.set(
-          this.standEval.worldJoints[3 * headIdx]!,
-          this.standEval.worldJoints[3 * headIdx + 1]! + 0.045,
-          this.standEval.worldJoints[3 * headIdx + 2]!,
-        );
-      }
-    }
-    this.group.updateMatrixWorld(true);
-    this.counted.updateMatrixWorld(true);
-    if (this.body !== null && this.standEval !== null) {
-      this.gpuDynamics?.reset(renderer, this.standEval);
-      if (!this.clothed) {
-        this.surface.restoreStill(renderer, this.body.skin, this.body.traits.length);
-      }
-    }
   }
 
   /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */
@@ -1245,9 +1193,7 @@ export class Figure {
 
   /** True when this figure must rebase/sync immediately before drawing at the studio's active motion. */
   needsMotionSync(motion: FigureMotion): boolean {
-    if (this.clothed) return false;
-    if (motion === "still") return this.motionActive;
-    return !this.motionActive || this.activeMotion !== motion || this.lastMotionTime < 0;
+    return this.activeMotion !== motion || this.lastMotionTime < 0;
   }
 
   set visible(visible: boolean) {
@@ -1272,7 +1218,6 @@ export class Figure {
     const stateChanged = this.state !== state;
     if (!clothedChanged && !stateChanged) return;
     if (clothedChanged) {
-      if (clothed && this.motionActive) this.resetMotion(renderer);
       this.clothed = clothed;
       this.look.clothed.value = clothed ? 1 : 0;
       for (const mesh of this.bareOnly) mesh.visible = !clothed;
@@ -1305,7 +1250,8 @@ export class Figure {
         this.livePelvisBox = this.transformBounds(this.pelvisBox, this.pelvisMount.shown.matrix);
       }
     }
-    this.surface.redress(renderer, this.clothed);
+    this.surface.redress(renderer);
+    this.lastMotionTime = -1;
   }
 
   /** Sets what the skin shows of a physiological state. */

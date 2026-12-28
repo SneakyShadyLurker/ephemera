@@ -2,8 +2,10 @@ import * as THREE from "three/webgpu";
 import { BROW, type Lashes, type Lid, UPPER_LASH } from "../body/brows.ts";
 import { type BodyModel, clamp, inRegion, smooth } from "../body/model.ts";
 import { StudioLighting } from "./light.ts";
-import { type N, tsl, type Uniform } from "./nodes.ts";
+import { motionOutput, type N, tsl, type Uniform } from "./nodes.ts";
+import { reflection } from "./softbox.ts";
 import { triangles } from "./subdivide.ts";
+import { mountedMotion } from "./visible.ts";
 
 const {
   abs,
@@ -11,13 +13,14 @@ const {
   cameraPosition,
   float,
   mix,
+  modelWorldMatrix,
   modelWorldMatrixInverse,
   mx_fractal_noise_float,
   mx_noise_float,
   positionLocal,
+  positionWorld,
   smoothstep,
   texture,
-  transformNormalToView,
   varying,
   vec2,
   vec3,
@@ -35,11 +38,41 @@ export interface Feature {
 }
 
 function facialPosition(blink: Uniform<number>, expression: Uniform<THREE.Vector3>): N {
-  return positionLocal
+  return attribute("position", "vec3")
     .add(attribute("closedDelta", "vec3").mul(blink.sub(0.13)))
     .add(attribute("smileDelta", "vec3").mul(expression.x))
     .add(attribute("browDelta", "vec3").mul(expression.y))
     .add(attribute("jawDelta", "vec3").mul(expression.z));
+}
+
+const jawPosition = (expression: Uniform<THREE.Vector3>) =>
+  attribute("position", "vec3").add(attribute("mandible", "vec3").mul(expression.z));
+
+/** Reapply the same local deformations at the last displayed expression, before the mount moves. */
+export function trackFeature(
+  mesh: THREE.Mesh,
+  blink: Uniform<number>,
+  expression: Uniform<THREE.Vector3>,
+): void {
+  const { geometry } = mesh;
+  const lids = geometry.hasAttribute("closedDelta");
+  const jaw = geometry.hasAttribute("mandible");
+  const priorBlink = lids ? tsl.uniform(blink.value) : null;
+  const priorExpression = lids || jaw ? tsl.uniform(expression.value.clone()) : null;
+  const previous = priorBlink
+    ? facialPosition(priorBlink, priorExpression!)
+    : jaw
+      ? jawPosition(priorExpression!)
+      : positionLocal;
+  const motion = mountedMotion(() => {
+    if (priorBlink) priorBlink.value = blink.value;
+    priorExpression?.value.copy(expression.value);
+  });
+  (mesh.material as THREE.NodeMaterial).mrtNode = motionOutput(
+    motion.drawn(previous),
+    "historyOnly",
+  );
+  motion.track(mesh);
 }
 
 /** Brows and lashes as fine tapered tubes that follow exact weighted `model.closed` lid margins on blink. */
@@ -300,7 +333,7 @@ export function mouthMesh(model: BodyModel, expression: Uniform<THREE.Vector3>):
   const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.34 });
   const nodes = material as unknown as Record<string, N>;
   const mask = varying(attribute("tissue", "vec3"), "vTissue");
-  nodes.positionNode = positionLocal.add(attribute("mandible", "vec3").mul(expression.z));
+  nodes.positionNode = jawPosition(expression);
   const flesh = mix(vec3(0.13, 0.023, 0.022), vec3(0.19, 0.04, 0.045), mask.z);
   const gap = varying(attribute("aperture", "vec4"), "vAperture").dot(vec4(1, expression));
   const light = smoothstep(0.0001, 0.004, gap);
@@ -628,27 +661,19 @@ export function eyeMesh(
   // The wet surface: a steep glassy cornea over the iris, the round globe elsewhere.
   const curve = mix(float(0.0077), float(0.0118), smoothstep(0.0052, 0.0068, rRaw));
   const wet = vec3(p.x, p.y, curve.mul(curve).sub(rRaw.mul(rRaw)).max(1e-8).sqrt());
-  set.clearcoatNode = float(0.95);
-  set.clearcoatRoughnessNode = float(0.032);
   const surface = wet.normalize().toVar();
-  set.clearcoatNormalNode = transformNormalToView(surface);
   set.specularIntensityNode = float(0.22);
 
   // Studio softbox reflections on the cornea. Tear highlights belong to the moving lid.
-  const mirrored = surface.mul(surface.dot(toEye).mul(2)).sub(toEye).toVar();
-  const pane = (axis: N, half: number) => smoothstep(half, half * 0.54, abs(mirrored.dot(axis)));
-  const keyBox = pane(vec3(0.935, 0, 0.355), 0.115)
-    .mul(pane(vec3(-0.068, 0.98, -0.185), 0.17))
-    .mul(smoothstep(0.2, 0.45, mirrored.dot(vec3(-0.34, 0.19, 0.92))));
-  const fillBox = pane(vec3(-0.905, 0, 0.425), 0.08)
-    .mul(pane(vec3(0.05, 0.99, -0.12), 0.09))
-    .mul(smoothstep(0.25, 0.48, mirrored.dot(vec3(0.42, 0.12, 0.9))))
-    .mul(0.62);
+  const facing = surface.dot(toEye).clamp().toVar();
+  const mirrored = surface.mul(facing.mul(2)).sub(toEye).toVar();
+  const ray = modelWorldMatrix.mul(vec4(mirrored, 0)).xyz.toVar();
   const corneaMask = smoothstep(0.0085, 0.006, rRaw);
-  set.emissiveNode = vec3(1.0, 0.985, 0.96).mul(keyBox.mul(2.15).add(fillBox).mul(corneaMask));
-  // Lids and brows hide the sky from the eye; what it mirrors are the studio softboxes above.
+  // The analytic reflection replaces the punctual clearcoat highlight.
+  const fresnel = mix(0.025, 1, facing.oneMinus().pow(5));
+  set.emissiveNode = reflection(positionWorld, ray).mul(fresnel).mul(corneaMask).mul(shaded);
   material.setupLightingModel = () =>
-    new StudioLighting(null, true, float(1), float(0.06)) as never;
+    new StudioLighting(null, false, float(1), float(0.06)) as never;
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = false;
   mesh.frustumCulled = false;

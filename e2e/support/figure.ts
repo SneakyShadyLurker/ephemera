@@ -1,13 +1,33 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import {
   type CastSheetResponse,
   castSheetResponseSchema,
 } from "../../packages/core/src/cast/index.ts";
 
+import { uniqueName } from "./cards.ts";
+import { createCharacterViaApi, patchSettings, setPortraitViaApi } from "./entities.ts";
+import { unsafe } from "./test.ts";
+
 /*
  * Drives a card's figure as the owner does (apps/web/src/figure): the plate
  * carries its state as `data-figure`, "building", "ready" or "failed".
  */
+
+export async function figureCard(request: APIRequestContext, portrait?: Buffer) {
+  await patchSettings(request, { castModel: "mock-cast" });
+  const id = await createCharacterViaApi(request, uniqueName("Keepers"), {
+    description: "Two keepers of a harbour light.",
+    tags: ["Multiple Subjects"],
+  });
+  const read = await request.post(`/api/cast/sheets/${id}`, {
+    headers: unsafe(),
+    data: { model: "mock-cast" },
+  });
+  expect(read.status()).toBe(200);
+  await read.body();
+  if (portrait) await setPortraitViaApi(request, id, portrait);
+  return id;
+}
 
 /** The window the figure stands in, or says why it does not. */
 export const plate = (page: Page) => page.locator("[data-figure]");
@@ -30,7 +50,7 @@ export async function withCast(page: Page, change: (cast: CastSheetResponse) => 
   });
 }
 
-/** Watch for the optional 4K face map reaching the GPU, even if the frame loop is idle. */
+/** Watch for the optional 4K face map reaching the GPU. */
 export const watchDetail = (page: Page) =>
   page.addInitScript(() => {
     let copies = 0;
@@ -39,7 +59,6 @@ export const watchDetail = (page: Page) =>
       const bitmap = source.source;
       if (bitmap instanceof ImageBitmap && bitmap.width === 4096 && bitmap.height === 4096) {
         copies++;
-        Reflect.set(window, "portraitQueue", this);
       }
       return Reflect.apply(copyExternalImageToTexture, this, [source, destination, size]);
     };
@@ -48,39 +67,59 @@ export const watchDetail = (page: Page) =>
 export const copies = (page: Page) =>
   page.evaluate(() => (Reflect.get(window, "portraitCopies") as () => number)());
 
-/** Counts the frames a page asks for, and holds back all after the next `allowed` ones. */
-export const watchFrames = (page: Page) =>
-  page.addInitScript(() => {
+/** Hold only the callback scheduled by a WebGPU presentation. Pixel comparisons
+ * can then use identical poses, histories and jitter without a production pause mode. */
+export async function controlFrames(page: Page) {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
     const ask = window.requestAnimationFrame.bind(window);
-    const held: FrameRequestCallback[] = [];
-    const frames = { asked: 0, allowed: Number.POSITIVE_INFINITY, held, ask };
-    Reflect.set(window, "pageFrames", frames);
-    window.requestAnimationFrame = (heard) => {
-      frames.asked++;
-      if (frames.allowed-- > 0) return ask(heard);
-      held.push(heard);
-      return -held.length;
+    const present = GPUCanvasContext.prototype.getCurrentTexture;
+    let queue: GPUQueue | undefined;
+    let scheduled: FrameRequestCallback | undefined;
+    let presenting = false;
+    let time = 0;
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      const current = present.call(this);
+      if (this.canvas instanceof HTMLCanvasElement && this.canvas.closest("[data-figure]")) {
+        queue = this.getConfiguration()?.device.queue;
+        presenting = true;
+        queueMicrotask(() => {
+          presenting = false;
+        });
+      }
+      return current;
     };
+    window.requestAnimationFrame = (draw) => {
+      if (!presenting) return ask((now) => draw(scheduled ? now : time));
+      presenting = false;
+      scheduled = draw;
+      return -1;
+    };
+    Reflect.set(window, "drawFrames", async (count: number, step: number) => {
+      for (let i = 0; i < count; i++) {
+        while (!scheduled) await new Promise(ask);
+        const draw = scheduled;
+        await queue?.onSubmittedWorkDone();
+        await new Promise<void>((done) =>
+          ask(() => {
+            scheduled = undefined;
+            time += step;
+            draw(time);
+            done();
+          }),
+        );
+      }
+      await queue?.onSubmittedWorkDone();
+    });
   });
-export interface Frames {
-  asked: number;
-  allowed: number;
-  held: FrameRequestCallback[];
-  ask: (heard: FrameRequestCallback) => number;
 }
 
-/** Waits until the picture is finished: nothing asks for a frame any more. */
-export const atRest = (page: Page) =>
-  expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const frames = Reflect.get(window, "pageFrames") as Frames;
-        const before = frames.asked;
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        return frames.asked - before;
-      }),
-    )
-    .toBe(0);
+export const drawFrames = (page: Page, count = 16, step = 0) =>
+  page.evaluate(
+    ([n, ms]) =>
+      (Reflect.get(window, "drawFrames") as (count: number, step: number) => Promise<void>)(n, ms),
+    [count, step] as const,
+  );
 
 /** The share of a picture's pixels, above the bar at its foot, that differ plainly from another's. */
 export async function changed(
