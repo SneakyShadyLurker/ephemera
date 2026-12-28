@@ -379,10 +379,41 @@ describe("the looks", () => {
       tie: "ponytail",
     });
     expect(drawn({ hair: "brown hair in loose curls" }).hair.curl).toBeLessThan(0.5);
-    expect(drawn({ hair: "blonde bob with bangs" }).hair).toMatchObject({
+    expect(drawn({ hair: "low ponytail", ethnicity: "Nigerian" }, "male").hair).toMatchObject({
+      curl: 0.9,
+      parting: "side",
+    });
+    expect(drawn({ hair: "blonde bob with bangs", ethnicity: "Japanese" }).hair).toMatchObject({
+      style: "Bob",
       length: 0.25,
+      curl: 0.03,
       fringe: true,
     });
+    expect(drawn({ hair: "pixie cut with long bangs" }).hair).toMatchObject({
+      style: "Pixie",
+      length: 0.083,
+      fringe: true,
+    });
+    expect(drawn({ hair: "wet high ponytail with loose curls" }).hair).toMatchObject({
+      style: "High ponytail",
+      tie: "ponytail",
+      condition: "Wet",
+      curl: 0.46,
+    });
+    expect(drawn({ hair: "side-parted long hair" }).hair).toMatchObject({
+      length: 0.55,
+      sides: 0.55,
+      parting: "side",
+    });
+    expect(drawn({ hair: "blonde hair with buzzed sides" }).hair).toMatchObject({
+      length: 0.055,
+      sides: 0.012,
+    });
+    expect(drawn({ hair: "dreadlocks in a high ponytail" }).hair).toMatchObject({
+      style: "High ponytail",
+      locks: true,
+    });
+    expect(drawn({ hair: "half-up bob" }).hair).toMatchObject({ style: "Half-up", length: 0.25 });
   });
 
   it("gives a beard to the man described with one", () => {

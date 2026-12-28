@@ -1,0 +1,193 @@
+import type { FigureHair, HairTie } from "./spec.ts";
+import { CURL_WORDS, firstOf, HAIR_LENGTHS, SIDES_ONLY, TIE_WORDS } from "./words.ts";
+
+type Shape = Omit<FigureHair, "root" | "tip" | "style" | "condition">;
+function cut(words: RegExp, length: number, options: Partial<Shape> = {}) {
+  // Only cuts that specify a texture or part change it on the underlying hair.
+  const shape = {
+    length,
+    sides: length,
+    volume: 0.5,
+    mess: 0.4,
+    tie: "loose",
+    fringe: false,
+    locks: false,
+    ...options,
+  } satisfies Partial<Shape>;
+  return { words, shape };
+}
+
+/** Ordered from specific to general. Named cuts supply defaults, explicit measurements win. */
+const cuts = {
+  "Box braids": cut(/\bbox[- ]braids?\b/i, 0.55, { locks: true, mess: 0.15 }),
+  Cornrows: cut(/\bcorn[- ]?rows?\b/i, 0.38, { locks: true, parting: "back", mess: 0.1 }),
+  "Dutch braid": cut(/\bdutch (?:braids?|plaits?)\b/i, 0.55, { tie: "braid", parting: "back" }),
+  "French braid": cut(/\bfrench (?:braids?|plaits?)\b/i, 0.55, { tie: "braid", parting: "back" }),
+  "Twin braids": cut(/\b(?:two|twin|double) (?:braids|plaits)\b/i, 0.5, { tie: "braids" }),
+  "Half-up": cut(/\bhalf[- ]up\b/i, 0.46, { tie: "ponytail" }),
+  "High ponytail": cut(/\bhigh pony[- ]?tail\b/i, 0.54, { tie: "ponytail", parting: "back" }),
+  "Low ponytail": cut(/\blow pony[- ]?tail\b/i, 0.49, { tie: "ponytail" }),
+  Pigtails: cut(/\b(?:twin ?tails|pigtails|bunches)\b/i, 0.46, { tie: "twintails" }),
+  "Messy bun": cut(/\b(?:messy|loose|undone) bun\b/i, 0.48, { tie: "bun", mess: 1 }),
+  Chignon: cut(/\b(?:low bun|chignon)\b/i, 0.46, { tie: "bun", mess: 0.1 }),
+  "Top knot": cut(/\b(?:top[- ]?knot|high bun)\b/i, 0.42, { tie: "bun", parting: "back" }),
+  Locs: cut(/\b(?:dreadlocks?|dreads|locs|dreadlocked)\b/i, 0.43, { locks: true }),
+  "Buzz cut": cut(/\b(?:buzz(?:ed|[- ]?cut)?|crew[- ]?cut)\b/i, 0.009, { sides: 0.004 }),
+  "Textured crop": cut(/\btextured crop\b/i, 0.06, { sides: 0.014, mess: 0.7 }),
+  "Messy crop": cut(/\b(?:messy|tousled) crop\b/i, 0.075, { sides: 0.026, mess: 1 }),
+  Pixie: cut(/\bpixie\b/i, 0.083, { sides: 0.028, parting: "side", mess: 0.62 }),
+  Quiff: cut(/\bquiff\b/i, 0.09, { sides: 0.018, parting: "side", volume: 0.8 }),
+  Pompadour: cut(/\bpompadour\b/i, 0.125, { sides: 0.035, parting: "back", volume: 1, mess: 0.1 }),
+  "Slick back": cut(/\bslick(?:ed)?[- ]back\b/i, 0.115, {
+    sides: 0.054,
+    parting: "back",
+    volume: 0.24,
+    mess: 0.06,
+  }),
+  Undercut: cut(/\bundercut\b/i, 0.105, { sides: 0.006, parting: "side" }),
+  Fade: cut(/\bfade\b/i, 0.058, { sides: 0.002, parting: "back" }),
+  "Receding hairline": cut(/\breceding\b/i, 0.064, { sides: 0.028, parting: "back", volume: 0.32 }),
+  Thinning: cut(/\b(?:thinning|balding)\b/i, 0.067, {
+    sides: 0.032,
+    volume: 0.15,
+    parting: "side",
+  }),
+  "Layered bob": cut(/\b(?:layered|stacked|graduated) bob\b/i, 0.25, {
+    volume: 0.67,
+    parting: "side",
+  }),
+  Bob: cut(/\bbob\b/i, 0.25, { mess: 0.2 }),
+  "Wolf cut": cut(/\bwolf[- ]?cut\b/i, 0.385, {
+    fringe: true,
+    volume: 0.74,
+    mess: 0.81,
+  }),
+  Shag: cut(/\bshag(?:gy)?\b/i, 0.32, { fringe: true, mess: 0.9 }),
+  "Curtain bangs": cut(/\bcurtain (?:bangs|fringe)\b/i, 0.405, { fringe: true }),
+  Afro: cut(/\bafro\b/i, 0.19, { curl: 0.95, volume: 0.9, mess: 0.55 }),
+  Coils: cut(/\b(?:coily|coils|coiled(?!\s+up)|kinky)\b/i, 0.36, { curl: 0.94, volume: 0.73 }),
+  "Tight curls": cut(/\b(?:tight(?:ly)? (?:curls|curled|curly))\b/i, 0.385, {
+    curl: 0.81,
+    volume: 0.72,
+  }),
+  Ringlets: cut(/\b(?:ringlets?|corkscrews?)\b/i, 0.42, { curl: 0.68, volume: 0.72, mess: 0.28 }),
+  "Loose curls": cut(/\bloose(?:ly)? (?:curls|curled|curly)\b/i, 0.45, {
+    curl: 0.46,
+    volume: 0.68,
+  }),
+  "Beach waves": cut(/\bbeach(?:y)? waves\b/i, 0.465, { curl: 0.35, mess: 0.78 }),
+  "Shoulder waves": cut(/\bshoulder[- ](?:length )?(?:wavy|waves)\b/i, 0.36, { curl: 0.36 }),
+  "Long layers": cut(/\b(?:long layers?|layered)\b/i, 0.55, { volume: 0.68 }),
+  "Long straight": cut(/\blong straight\b/i, 0.55, { curl: 0.02, mess: 0.18 }),
+  "Side part": cut(/\bside[- ]part(?:ing|ed)?\b/i, 0.103, {
+    sides: 0.041,
+    parting: "side",
+    mess: 0.15,
+  }),
+  Shaved: cut(/\b(?:bald|hairless|shaved head|shaven head|no hair)\b/i, 0),
+};
+export type HairStyle = keyof typeof cuts;
+export const HAIR_STYLES = Object.keys(cuts) as HairStyle[];
+export const HAIR_CONDITIONS = ["Dry", "Breezy", "Wet", "Wind and rain"] as const;
+export type HairCondition = (typeof HAIR_CONDITIONS)[number];
+
+export const cutFor = (style: HairStyle) => cuts[style].shape;
+const textures = Object.values(cuts).filter(({ shape }) => shape.curl !== undefined);
+
+// A half-up bob still has a bob's length. An explicit measurement wins, and
+// a generic "short" or "long" alone has the lowest priority.
+const lengths = [
+  ...HAIR_LENGTHS,
+  [cuts.Pixie.words, cuts.Pixie.shape.length],
+  [cuts.Bob.words, cuts.Bob.shape.length],
+  [cuts["Buzz cut"].words, cuts["Buzz cut"].shape.length],
+  [/\blong\b/i, 0.55],
+  [/\bshort\b/i, 0.085],
+] as const;
+
+/** These describe an existing cut when mentioned on a card. */
+export const isHairAttribute = (style: HairStyle) =>
+  style === "Side part" ||
+  style === "Slick back" ||
+  style === "Thinning" ||
+  style === "Receding hairline";
+
+function hairDetails(text: string, crown: string) {
+  const style = HAIR_STYLES.find((key) => cuts[key].words.test(key === "Buzz cut" ? crown : text));
+  const wind = /\b(?:wind[- ]?swept|wind[- ]?blown|breeze|breezy|blowing in the wind)\b/i.test(
+    text,
+  );
+  const wet = /\b(?:wet|damp|soaked|rain[- ]?slicked|dripping)\b/i.test(text);
+  const condition: HairCondition = wet ? (wind ? "Wind and rain" : "Wet") : wind ? "Breezy" : "Dry";
+  return {
+    ...(style === undefined ? {} : { style }),
+    ...(condition === "Dry" ? {} : { condition }),
+  };
+}
+
+export type HairShape = Omit<FigureHair, "root" | "tip">;
+export const isMultiBraid = (style: HairStyle | undefined) =>
+  style === "Box braids" || style === "Cornrows";
+export const wornLength = (length: number, tie: HairTie) =>
+  tie !== "loose" && length > 0 ? Math.max(0.22, length) : length;
+
+export function hairShape(
+  text: string,
+  male: number,
+  naturalCurl: number,
+  parting: Shape["parting"] = male > 0.5 ? "side" : "middle",
+): HairShape {
+  // Shaved sides, an undercut or a fade say nothing of the hair above them.
+  const crown = text.replace(new RegExp(SIDES_ONLY, "gi"), " ");
+  const details = hairDetails(text, crown);
+  const shape = details.style && cutFor(details.style);
+  const named = details.style && !isHairAttribute(details.style) ? shape : undefined;
+  const texture = textures.find(({ words }) => words.test(text));
+  const curl = texture?.shape.curl ?? firstOf(text, CURL_WORDS) ?? naturalCurl;
+  const tie = isMultiBraid(details.style)
+    ? "loose"
+    : (firstOf(text, TIE_WORDS) ?? shape?.tie ?? "loose");
+  const stated = firstOf(crown, lengths);
+  const cut = SIDES_ONLY.test(text);
+  // An undercut or a fade on loose hair is a short cut; tied hair is long enough to tie.
+  const usual = tie !== "loose" ? 0.5 : cut ? 0.055 : male > 0.5 ? 0.07 : 0.42;
+  const size = tie !== "loose" && named?.tie === "loose" ? undefined : named;
+  const length = wornLength(stated ?? size?.length ?? usual, tie);
+  const faded = cut || /\b(?:mohawk|crew[- ]?cut)\b/i.test(text);
+  const noFringe = /\b(?:no|without|lacks?|free of)\s+(?:a\s+)?(?:bangs|fringe)\b/i.test(text);
+  return {
+    ...details,
+    length,
+    sides:
+      size && size.sides < size.length
+        ? Math.min(length, size.sides)
+        : faded
+          ? Math.min(length, 0.012)
+          : length < 0.14
+            ? length * (male > 0.5 ? 0.42 : 0.75)
+            : length,
+    curl,
+    volume: /\b(?:thick|full|voluminous|big|lush|wild|bushy|mane|dense)\b/i.test(text)
+      ? 0.85
+      : /\b(?:thin(?:ning)?|fine|flat|limp|sparse|sleek)\b/i.test(text)
+        ? 0.25
+        : (shape?.volume ?? 0.5),
+    mess: /\b(?:messy|tousled|wild|unruly|unkempt|dishevel(?:l)?ed|shaggy|bed-?head|untamed)\b/i.test(
+      text,
+    )
+      ? 1
+      : /\b(?:sleek|neat|combed|slick(?:ed)?|polished|tidy)\b/i.test(text)
+        ? 0.1
+        : (shape?.mess ?? 0.4),
+    tie: length <= 0 ? "loose" : tie,
+    parting: /\b(?:slick(?:ed)?|swept|combed|brushed) back\b/i.test(text)
+      ? "back"
+      : /\bside[- ](?:part|swept)/i.test(text)
+        ? "side"
+        : /\b(?:middle|cent(?:er|re))[- ]part/i.test(text)
+          ? "middle"
+          : (shape?.parting ?? parting),
+    fringe: !noFringe && (shape?.fringe === true || /\b(?:bangs|fringe)\b/i.test(text)),
+    locks: !!shape?.locks || cuts.Locs.words.test(text),
+  };
+}

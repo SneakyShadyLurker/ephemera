@@ -6,7 +6,6 @@ import {
   type GroomedHair,
   growBeard,
   growPubic,
-  isLooseHairPlan,
   prepareHair,
   type SkinSurfaceData,
   type Strands,
@@ -24,6 +23,7 @@ import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
 import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
+import type { HairDynamics } from "./hair.ts";
 import {
   anchorOnSurfaceWork,
   areolaMetric,
@@ -43,7 +43,7 @@ import {
   type Dye,
   type HairMeshes,
   hairMeshes,
-  hairMeshesFromPlan,
+  scalpMeshes,
 } from "./strands.ts";
 import { personal, Surface, type Weave } from "./surface.ts";
 import {
@@ -228,7 +228,7 @@ const PLACEHOLDER_MATERIAL = new THREE.MeshBasicMaterial();
 /** One colour all along, but as two values: with one for both, three would write another shader. */
 const plain = (colour: THREE.Vector3): Dye => ({ root: uniform(colour), tip: uniform(colour) });
 
-/** Damped 3D harmonic oscillator for secondary hair-tip and pendulous pelvic inertia. */
+/** Damped 3D harmonic oscillator for pendulous pelvic inertia. */
 export interface Spring3 {
   p: THREE.Vector3;
   v: THREE.Vector3;
@@ -317,7 +317,6 @@ export class Figure {
   private readonly scratchMatB = new THREE.Matrix4();
   private readonly scratchMatC = new THREE.Matrix4();
   private readonly scratchMatHips = new THREE.Matrix4();
-  private readonly scratchMat3 = new THREE.Matrix3();
   private readonly scratchVecA = new THREE.Vector3();
   private readonly scratchVecC = new THREE.Vector3();
   /** Null until the body is calculated (`embody`). */
@@ -326,7 +325,7 @@ export class Figure {
   private readonly look: Look;
   private readonly surface: Surface;
   private readonly blinkUniform: Uniform<number> = uniform(0.13);
-  private readonly hairSway: Uniform<THREE.Vector3> = uniform(new THREE.Vector3());
+  private hairDynamics: HairDynamics | null = null;
   private readonly leftToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
   private readonly rightToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
   private readonly leftToePivotZ: Uniform<number> = uniform(0.088);
@@ -369,7 +368,6 @@ export class Figure {
   private readonly standInvMats = new Map<number, THREE.Matrix4>();
   private readonly seedPhase: number;
   private readonly jointIdx: Readonly<Record<string, number>>;
-  private readonly hairSpring = createSpring();
   private readonly pelvisSpring = createSpring();
   private pelvisPivot = new THREE.Vector3(0, 0.8, 0.08);
   /** The pose already evaluated for skinning, for indirect rays outside the camera. */
@@ -505,6 +503,7 @@ export class Figure {
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
       hair: root,
       scalp: uniform(0),
+      hairline: uniform(new THREE.Vector3()),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
       pubicDensity: uniform(spec.pubic === "none" ? 0 : spec.pubic === "trimmed" ? 0.55 : 1),
       nipplePigment: uniform(nipSpec.pigmentShift),
@@ -555,7 +554,7 @@ export class Figure {
       ...socket,
       eyeToHead: this.rightEyeToHead,
     });
-    const brows = browMesh(lashes, root, this.blinkUniform, model, look.expression);
+    const brows = browMesh(lashes, root, shared.pixel, this.blinkUniform, model, look.expression);
     const mouth = mouthMesh(model, look.expression);
     const rims = tearMesh(model, lashes.lids, this.blinkUniform, look.expression, look.tone);
     this.features = [leftEye, rightEye, brows, mouth, rims];
@@ -563,6 +562,7 @@ export class Figure {
     this.rightEyeMount.shown.add(rightEye.mesh);
     this.headMount.shown.add(brows.mesh, mouth.mesh, rims.mesh);
     for (const { mesh } of this.features) {
+      if (mesh === brows.mesh) continue; // Transparent fibres leave the skin's depth and motion intact.
       trackFeature(mesh, this.blinkUniform, look.expression);
       if (counting !== null) marks(mesh.material as THREE.Material);
     }
@@ -669,7 +669,6 @@ export class Figure {
         plain(this.look.hair.value),
         pixel,
         counting,
-        beard ? undefined : this.hairSway,
         this.look.expression,
       );
       this.understudyStrands.push(hair);
@@ -682,11 +681,8 @@ export class Figure {
     return passes;
   }
 
-  /**
-   * Gives the figure its calculated body, with all that grows on it.
-   * Returns live attachment + dynamic physics compute passes to precompile asynchronously before `syncAttached`.
-   */
-  embody({ shape, nippleAnchors, hair, beard, pubic }: Build): THREE.ComputeNode[] {
+  /** The fitted scalp's draw pipelines and live compute passes can now be compiled together. */
+  embody({ shape, nippleAnchors, hair, beard, pubic }: Build) {
     const { spec, look, clothed, state } = this;
     const { renderer, model, dynamics, pixel, counting } = this.shared;
     const isMalePelvis = spec.intimate.anatomy === "male";
@@ -703,7 +699,8 @@ export class Figure {
     look.areolaRight.value.set(...areolaMetric(nippleAnchors[1], spec, -1));
     look.areolaRadius.value = shape.areolaRadius * spec.intimate.nipples.areolaScale;
     look.bust.value = shape.bust;
-    look.scalp.value = hair === null ? 0 : 1;
+    look.scalp.value =
+      hair === null ? 0 : spec.hair.style === "Fade" ? 0.065 : spec.hair.sides < 0.008 ? 0.32 : 1;
     this.feel(state);
     // High-poly variable male or female external pelvic anatomy bound to `hips` (+ pendulum inertia for male).
     this.pelvis = isMalePelvis
@@ -869,21 +866,31 @@ export class Figure {
     }
     for (const mesh of this.bareOnly) mesh.visible = !clothed;
 
-    const dye: Dye = { root, tip: uniform(vector(spec.hair.tip)) };
+    let scalp: HairMeshes | undefined;
     if (hair !== null) {
-      if (isLooseHairPlan(hair)) {
-        addHair(
-          hairMeshesFromPlan(renderer, hair, dye, pixel, counting, this.hairSway),
-          this.headMount,
-        );
-      } else addHair(hairMeshes(hair, dye, pixel, counting, this.hairSway), this.headMount);
+      look.hairline.value.set(...hair.scalp);
+      const dye: Dye = { root, tip: uniform(vector(spec.hair.tip)) };
+      const { meshes, dynamics } = scalpMeshes(
+        renderer,
+        hair,
+        spec.hair,
+        this.surface,
+        dye,
+        pixel,
+        counting,
+      );
+      scalp = meshes;
+      this.hairDynamics = dynamics;
+      livePasses.push(...dynamics.passes);
+      if (meshes.sieve) livePasses.push(meshes.sieve.pass);
+      addHair(meshes, this.headMount);
     }
     if (beard !== null)
       addHair(
-        hairMeshes(beard, plain(root.value), pixel, counting, undefined, this.look.expression),
+        hairMeshes(beard, plain(root.value), pixel, counting, this.look.expression),
         this.headMount,
       );
-    return livePasses;
+    return { passes: livePasses, scalp };
   }
 
   /** Dispatches initial GPU mottle compute passes for live attached anatomy after async compilation. */
@@ -1007,7 +1014,7 @@ export class Figure {
 
   /**
    * Advances real-time GPU volumetric soft-tissue dynamics, skeletal articulation,
-   * skin strain, eyelid blinking, eye micro-saccades, hair sway, and attached anatomy.
+   * skin strain, eyelid blinking, eye micro-saccades, hair simulation, and attached anatomy.
    */
   stepMotion(
     renderer: THREE.WebGPURenderer,
@@ -1041,11 +1048,9 @@ export class Figure {
 
     // 1. Run GPU DQS + correctives + adaptive XPBD soft tissue + strain + GPU nipple frames (rebasing cleanly on discontinuities).
     if (discontinuous) {
-      for (const spring of [this.hairSpring, this.pelvisSpring]) {
-        spring.primed = false;
-        spring.p.set(0, 0, 0);
-        spring.v.set(0, 0, 0);
-      }
+      this.pelvisSpring.primed = false;
+      this.pelvisSpring.p.set(0, 0, 0);
+      this.pelvisSpring.v.set(0, 0, 0);
     }
     gpuDynamics.step(renderer, pose, clampedDt, discontinuous, display);
     const dHips = this.deltaBone(pose, this.jointIdx.hips!, this.scratchMatHips);
@@ -1126,28 +1131,14 @@ export class Figure {
       setMountMatrix(this.pelvisMount, dHips);
     }
 
-    // 5. Loose/long scalp hair secondary inertia sway rotated cleanly into head-local space via pure 3×3 R^T.
-    const hairLen = this.spec.hair.length;
-    if (hairLen > 0.08) {
-      const headPos = this.scratchVecC.set(
-        pose.worldJoints[3 * head!]!,
-        pose.worldJoints[3 * head! + 1]!,
-        pose.worldJoints[3 * head! + 2]!,
-      );
-      const swayWorld = stepSpring3(
-        this.hairSpring,
-        headPos,
-        clampedDt,
-        13.5,
-        0.38,
-        Math.min(0.28, hairLen * 0.45),
-        Math.min(0.055, hairLen * 0.11),
-      );
-      this.scratchMat3.setFromMatrix4(this.headMount.shown.matrix).transpose();
-      this.hairSway.value.copy(swayWorld).applyMatrix3(this.scratchMat3);
-    } else {
-      this.hairSway.value.set(0, 0, 0);
-    }
+    this.hairDynamics?.update(
+      renderer,
+      this.headMount.shown.matrix,
+      time,
+      clampedDt,
+      discontinuous,
+      display,
+    );
 
     if (display) this.liveJoints = pose.worldJoints;
     this.refreshLiveBounds(pose);
@@ -1182,7 +1173,7 @@ export class Figure {
         continue;
       }
       const box = this.scratchBox.copy(hair.bounds).applyMatrix4(worldMat);
-      // Generous pad for dynamic hair tip sway during motion.
+      // Pad for attached hair and expression offsets.
       if (this.motionActive) box.expandByScalar(0.08);
       const visible = frustum.intersectsBox(box);
       hair.setCulled(!visible);

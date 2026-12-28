@@ -112,6 +112,7 @@ describe("figure profile helpers", () => {
       weight: "60kg",
       build: "slim",
       skin: "fair skin",
+      hair: "curly blonde hair",
     });
     const extracted = figureExtractAnswerSchema.parse({
       subjects: [
@@ -139,6 +140,8 @@ describe("figure profile helpers", () => {
     // User edits height + shoulders; overrides win and facts show `from: "user"`.
     const overrides = mergeUserOverrides(undefined, {
       height: 175,
+      hairstyle: "High ponytail",
+      hairCondition: "Wet",
       proportions: { shoulders: 0.8 },
     });
     const edited = resolveFigureSubject({
@@ -161,6 +164,7 @@ describe("figure profile helpers", () => {
       weight: "60kg",
       build: "slim",
       skin: "fair skin",
+      hair: "curly blonde hair",
     });
     const matchedPrior = matchPriorSubject(renamed, 0, 1, [edited]);
     const refreshed = resolveFigureSubject({
@@ -172,6 +176,16 @@ describe("figure profile helpers", () => {
     expect(refreshed.seed).toBe(987654321);
     expect(refreshed.spec.height).toBe(175);
     expect(refreshed.overrides).toEqual(overrides);
+    expect(refreshed.spec.hair).toMatchObject({
+      style: "High ponytail",
+      tie: "ponytail",
+      condition: "Wet",
+      curl: first.spec.hair.curl,
+      root: first.spec.hair.root,
+    });
+    const restored = mergeUserOverrides(refreshed.overrides, { hairstyle: null });
+    expect(restored).toMatchObject({ height: 175, hairCondition: "Wet" });
+    expect(restored).not.toHaveProperty("hairstyle");
 
     // Clearing overrides reverts cleanly to `extracted` at zero tokens.
     const reset = resolveFigureSubject({
@@ -185,12 +199,27 @@ describe("figure profile helpers", () => {
     expect(reset.spec.height).toBe(170);
     expect(reset.spec.proportions.shoulders).toBe(-0.6);
     expect(reset.overrides).toBeUndefined();
+    expect(reset.spec.hair).toEqual(first.spec.hair);
 
     // Runtime conversion carries seed and facts cleanly.
     const spec = profileToFigureSpec(reset);
     expect(spec.seed).toBe(987654321);
     expect(spec.height).toBe(170);
     expect(spec.facts).toEqual(reset.facts);
+    for (const style of ["high ponytail", "half-up", "messy bun", "long layers", "curtain bangs"]) {
+      expect(profileToFigureSpec(reset, style).hair.curl).toBe(spec.hair.curl);
+    }
+    expect(profileToFigureSpec(reset, "thinning blonde hair").hair).toMatchObject({
+      ...spec.hair,
+      style: "Thinning",
+    });
+    expect(profileToFigureSpec(reset, "waist-length box braids").hair).toMatchObject({
+      style: "Box braids",
+      length: 0.74,
+      locks: true,
+      tie: "loose",
+      root: spec.hair.root,
+    });
   });
 
   it("clamps local extreme face traits, reconciles height-only BMI, updates shape presets and facts, and supports lone waist/hips", () => {

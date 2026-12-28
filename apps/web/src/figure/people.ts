@@ -57,7 +57,8 @@ export function figurePeople(
     const byId = new Map(bound.subjects.map((subject) => [subject.id, subject]));
     return entries.map((entry) => {
       const matched = byId.get(entry.id);
-      const spec = matched !== undefined ? profileToFigureSpec(matched) : readFigure(entry);
+      const spec =
+        matched !== undefined ? profileToFigureSpec(matched, entry.anchor.hair) : readFigure(entry);
       return {
         id: entry.id,
         name: entry.anchor.name,

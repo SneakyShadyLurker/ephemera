@@ -79,6 +79,7 @@ type Function =
   | "asin"
   | "atan"
   | "atomicAdd"
+  | "atomicMax"
   | "atomicSub"
   | "attribute"
   | "bool"
@@ -95,6 +96,8 @@ type Function =
   | "interleavedGradientNoise"
   | "int"
   | "ivec2"
+  | "ivec3"
+  | "log"
   | "max"
   | "min"
   | "mix"
@@ -112,6 +115,8 @@ type Function =
   | "step"
   | "storage"
   | "texture"
+  | "texture3D"
+  | "textureStore"
   | "textureLoad"
   | "transformNormalToView"
   | "uint"
@@ -122,7 +127,9 @@ type Function =
   | "varying"
   | "vec2"
   | "vec3"
-  | "vec4";
+  | "vec4"
+  | "workgroupArray"
+  | "workgroupBarrier";
 type Value =
   | "cameraPosition"
   | "cameraProjectionMatrix"
@@ -131,6 +138,7 @@ type Value =
   | "diffuseContribution"
   | "globalId"
   | "instanceIndex"
+  | "localId"
   | "modelViewMatrix"
   | "modelWorldMatrix"
   | "modelWorldMatrixInverse"
@@ -156,8 +164,8 @@ export const tsl = TSL as unknown as Library;
 
 /** Motion.xyz is previous minus current world position in metres. Zero w rejects history. */
 export const MOTION = { skin: 1, floor: 2, historyOnly: 3 } as const;
-export const motionOutput = (delta: N, role: keyof typeof MOTION) =>
-  tsl.mrt({ motion: tsl.vec4(delta, MOTION[role]) });
+export const motionOutput = (delta: N, role: keyof typeof MOTION, valid?: N) =>
+  tsl.mrt({ motion: tsl.vec4(delta, valid ? valid.select(MOTION[role], 0) : MOTION[role]) });
 
 /** Deterministic orthonormal rest-surface tangent frame `(tU, tV)` for unit normal `n`. */
 export function tangentBasis(n: N): { tU: N; tV: N } {

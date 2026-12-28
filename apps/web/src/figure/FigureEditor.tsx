@@ -7,6 +7,10 @@ import {
   type FigurePubic,
   type FigureSpec,
   type FigureUserOverrides,
+  HAIR_CONDITIONS,
+  HAIR_STYLES,
+  type HairCondition,
+  type HairStyle,
 } from "@ephemera/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
@@ -38,6 +42,8 @@ interface Draft {
   undertone: number;
   freckles: number;
   pubic: FigurePubic;
+  hairstyle: HairStyle | "From card";
+  hairCondition: HairCondition | "From card";
 }
 
 const BREAST_LABELS: Record<BreastShape, string> = {
@@ -76,7 +82,7 @@ const PUBIC_LABELS: Record<FigurePubic, string> = {
   none: "Bare",
 };
 
-function draftFromSpec(spec: FigureSpec): Draft {
+function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides): Draft {
   return {
     age: Math.round(spec.age),
     height: Math.round(spec.height),
@@ -95,6 +101,8 @@ function draftFromSpec(spec: FigureSpec): Draft {
     undertone: Number(spec.skin.undertone.toFixed(2)),
     freckles: Number(spec.skin.freckles.toFixed(2)),
     pubic: spec.pubic,
+    hairstyle: overrides?.hairstyle ?? "From card",
+    hairCondition: overrides?.hairCondition ?? "From card",
   };
 }
 
@@ -102,6 +110,10 @@ const differs = (a: number, b: number, eps = 0.015) => Math.abs(a - b) > eps;
 
 function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
   const patch: FigureUserOverrides = {};
+  if (next.hairstyle !== base.hairstyle)
+    patch.hairstyle = next.hairstyle === "From card" ? null : next.hairstyle;
+  if (next.hairCondition !== base.hairCondition)
+    patch.hairCondition = next.hairCondition === "From card" ? null : next.hairCondition;
   if (differs(next.age, base.age, 0.5)) patch.age = next.age;
   if (differs(next.height, base.height, 0.5)) patch.height = next.height;
   if (differs(next.weight, base.weight, 0.5)) patch.weight = next.weight;
@@ -270,6 +282,43 @@ export function pruneDirtyAfterSave<T extends object>(
   return next;
 }
 
+function HairChoice<T extends string>({
+  label,
+  choices,
+  value,
+  onChange,
+}: {
+  label: string;
+  choices: readonly T[];
+  value: T | "From card";
+  onChange: (value: T | "From card") => void;
+}) {
+  const id = useId();
+  return (
+    <div className="grid min-w-0 gap-1">
+      <span id={id} className={COMPACT_LABEL}>
+        {label}
+      </span>
+      <Select
+        value={value}
+        onValueChange={(next) => {
+          if (next !== null) onChange(next);
+        }}
+      >
+        <SelectTrigger aria-labelledby={id} placeholder={label} />
+        <SelectContent label={label}>
+          <SelectItem value="From card">From card</SelectItem>
+          {choices.map((choice) => (
+            <SelectItem key={choice} value={choice}>
+              {choice}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
 /**
  * Unobtrusive collapsible anatomy adjuster for one person. Keeps only sparse
  * dirty edits in local state so incoming extraction updates refresh untouched
@@ -288,7 +337,7 @@ export function FigureEditor({
   appearanceHash: string;
 }) {
   const queryClient = useQueryClient();
-  const base = draftFromSpec(person.spec);
+  const base = draftFromSpec(person.spec, person.profileSubject?.overrides);
   const [editState, setEditState] = useState<{
     dirty: Partial<Draft>;
     reverted: ReadonlySet<keyof Draft>;
@@ -348,11 +397,14 @@ export function FigureEditor({
         const resolvedBase =
           acceptedSubject === undefined
             ? undefined
-            : draftFromSpec({
-                ...acceptedSubject.spec,
-                seed: acceptedSubject.seed,
-                facts: acceptedSubject.facts,
-              });
+            : draftFromSpec(
+                {
+                  ...acceptedSubject.spec,
+                  seed: acceptedSubject.seed,
+                  facts: acceptedSubject.facts,
+                },
+                acceptedSubject.overrides,
+              );
         setEditState((prev) => ({
           dirty: pruneDirtyAfterSave(prev.dirty, submitted, resolvedBase),
           reverted: new Set(),
@@ -541,6 +593,21 @@ export function FigureEditor({
             </div>
           </div>
         )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <HairChoice
+            label="Hairstyle"
+            choices={HAIR_STYLES}
+            value={draft.hairstyle}
+            onChange={(v) => edit("hairstyle", v)}
+          />
+          <HairChoice
+            label="Hair condition"
+            choices={HAIR_CONDITIONS}
+            value={draft.hairCondition}
+            onChange={(v) => edit("hairCondition", v)}
+          />
+        </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div className="grid gap-1">

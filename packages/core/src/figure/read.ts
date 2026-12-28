@@ -1,4 +1,5 @@
 import { taggedCardKind } from "../creator/saved-art-source.ts";
+import { hairShape } from "./hair.ts";
 import { readIntimate, splitClauses, stripNegatedSeatText } from "./intimate.ts";
 import {
   DEFAULT_PROPORTIONS,
@@ -24,7 +25,6 @@ import {
   BUILD_WORDS,
   BUST_WORDS,
   type Build,
-  CURL_WORDS,
   EYE_WORDS,
   FACE_WORDS,
   firstOf,
@@ -32,12 +32,9 @@ import {
   GROUP_UNDERTONE,
   GROUP_WORDS,
   HAIR_COLOURS,
-  HAIR_LENGTHS,
   PART_WORDS,
   SEAT_GLUTE_WORDS,
   SEAT_WORDS,
-  SIDES_ONLY,
-  TIE_WORDS,
   TINT_WORDS,
   TONE_WORDS,
   UNDERTONE_WORDS,
@@ -579,48 +576,8 @@ function readHair(
     ends === null ? "" : ((ends[1] ?? ends[2] ?? ends[3] ?? "").split(/\bwith\b|,/).at(-1) ?? "");
   const root =
     firstOf(endWords === "" ? text : text.replace(endWords, ""), HAIR_COLOURS) ?? inherited;
-  const curl =
-    firstOf(text, CURL_WORDS) ??
-    { middleEastern: 0.22, asian: 0.03, white: 0.12, black: 0.9 }[main];
-  const tie = firstOf(text, TIE_WORDS) ?? "loose";
-  // Shaved sides, an undercut or a fade say nothing of the hair above them.
-  const crown = text.replace(new RegExp(SIDES_ONLY, "gi"), " ");
-  const stated = firstOf(crown, HAIR_LENGTHS);
-  const cut = SIDES_ONLY.test(text);
-  // An undercut or a fade on loose hair is a short cut; tied hair is long enough to tie.
-  const usual = tie !== "loose" ? 0.5 : cut ? 0.055 : male > 0.5 ? 0.07 : 0.42;
-  const rawLength = stated ?? usual;
-  const length = tie !== "loose" && rawLength > 0 && rawLength < 0.22 ? 0.22 : rawLength;
-  const faded = cut || /\b(?:mohawk|crew[- ]?cut)\b/i.test(text);
-  const noFringe = /\b(?:no|without|lacks?|free of)\s+(?:a\s+)?(?:bangs|fringe)\b/i.test(text);
   return {
-    length,
-    sides: faded
-      ? Math.min(length, 0.012)
-      : length < 0.14
-        ? length * (male > 0.5 ? 0.42 : 0.75)
-        : length,
-    curl,
-    volume: /\b(?:thick|full|voluminous|big|lush|wild|bushy|mane|dense)\b/i.test(text)
-      ? 0.85
-      : /\b(?:thin(?:ning)?|fine|flat|limp|sparse|sleek)\b/i.test(text)
-        ? 0.25
-        : 0.5,
-    mess: /\b(?:messy|tousled|wild|unruly|unkempt|dishevel(?:l)?ed|shaggy|bed-?head|untamed)\b/i.test(
-      text,
-    )
-      ? 1
-      : /\b(?:sleek|neat|combed|slick(?:ed)?|polished|tidy)\b/i.test(text)
-        ? 0.1
-        : 0.4,
-    tie: length <= 0 ? "loose" : tie,
-    parting: /\b(?:slick(?:ed)?|swept|combed|brushed) back\b/i.test(text)
-      ? "back"
-      : /\bside[- ](?:part|swept)/i.test(text) || male > 0.5
-        ? "side"
-        : "middle",
-    fringe: !noFringe && /\b(?:bangs|fringe)\b/i.test(text),
-    locks: /\b(?:dreadlocks|dreads|locs|dreadlocked)\b/i.test(text),
+    ...hairShape(text, male, { middleEastern: 0.22, asian: 0.03, white: 0.12, black: 0.9 }[main]),
     root,
     tip: firstOf(endWords, HAIR_COLOURS) ?? root,
   };

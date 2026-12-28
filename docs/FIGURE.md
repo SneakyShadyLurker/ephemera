@@ -93,9 +93,8 @@ who the card describes.
   nearby noun with negation filtering) plus iris colours.
 - `skin` parses tone, warm/cool undertone (`-1..+1`), freckles (respecting
   negations), and non-human colours when stated.
-- `hair` parses crown and side length, curl, volume, parting, fringe, tie
-  style (preserving short ponytails/buns instead of forcing loose hair), and
-  root/tip colours.
+- `hair` reads [named cuts and conditions](#hair), crown and side length,
+  curl, volume, parting, fringe, ties and root and tip colours.
 - `genitals` parses pubic grooming (`natural`, `trimmed`, `none`), shown in
   Figure facts as Natural, Trimmed, or No pubic hair (marked as an estimate
   when unstated), plus male size, curvature, foreskin, and scrotal hang and
@@ -367,17 +366,52 @@ frame before subdivision.
 
 ## Hair
 
-`body/groom.ts` plants up to 90,000 strands along the hairline using flat
-per-group spatial grids. Roughly 900 guide strands are combed from the part and
-settled onto the head and shoulders, and ~1,200 lock curves cluster strands
-around them. For loose scalp hair, the CPU builds a compact `LooseHairPlan`
-(guides, lock frames, collider grid, and per-strand descriptors, keeping long
-multi-segment styles such as 44-point wavy hair several times smaller in tab
-cache than expanded per-point buffers) and WebGPU compute (`render/strands.ts`)
-evaluates per-point strand positions on the GPU, reusing pooled output storage
-buffers across rebuilds within a studio session; tied styles follow the scalp to
-the tie point and continue as a ponytail, braid, or bun. Beards, pubic hair,
-brows, and lashes use strands too.
+In **Adjust anatomy**, choose a **Hairstyle** and **Hair condition** and press
+**Apply**. **From card** clears either choice independently. Cuts keep the
+root and tip colours, and only change texture or parting when the style
+specifies one. Named styles in `packages/core/src/figure/hair.ts` also supply
+defaults for cards, including older profiles. Explicit measurements take
+precedence. A parting or thinning hair on a card preserves the existing cut
+length. A breeze changes the resting drape and applies gusts during motion.
+Wet hair hangs in tighter, darker clumps.
+
+`body/groom.ts` plants roots on the fitted scalp. It blends combs within a
+section, gathers ties along scalp arcs and winds curls and braids around the
+resulting guides. A single compact plan serves all cuts. The strand budget
+is at most 85,000 fibres and 4.2 million points per head. Tighter curls get
+more points per turn. Distant heads draw a stable subset with wider fibres.
+
+`render/hair.ts` advances 24 points per guide on WebGPU using the studio
+pose clock, with steps of at most 1/120 s. Each guide has pinned roots and
+optional ties, XPBD length constraints and a preferred curvature. A 48³ grid
+holds nearby posed skin samples, average velocity and optical density. Locks
+rotate with their moving guides. The same interpolation supplies the strand
+positions and their previous-frame offsets. Light scatters through the
+volume, with separate surface and transmitted highlights. The visibility
+pass shades solid interiors and a smaller blended pass softens the edges.
+Contact is approximate. Fine flyaways can still cross the skin or each other.
+
+### Editing the combs
+
+From the repository root, open an editable copy of `body/combs.json` in
+Blender 5.3 with the shipped head and shoulders as a reference.
+
+```sh
+blender -b --factory-startup -P scripts/figure/grooms.py -- open /tmp/combs.blend
+blender /tmp/combs.blend
+```
+
+Show one Hair Curves object at a time in the Outliner. Sculpt the right
+half of the template and keep the first point on the scalp. The runtime
+mirrors these combs. Keep the centre lines in `gather` ordered high, low,
+regular, twin and top knot, and those in `plait` ordered single, twin.
+The four `rows` run from the centre out, with point nine at the nape.
+Save the Blender file, then export the edited curves in millimetres.
+
+```sh
+blender -b /tmp/combs.blend -P scripts/figure/grooms.py -- save
+bun --no-install biome format --write apps/web/src/figure/body/combs.json
+```
 
 ## The picture
 
@@ -416,7 +450,7 @@ A figure has more triangles and strand pieces than the picture has pixels, so
 most of the work is in not shading what nobody sees:
 
 - **Numbers first.** Body skin, attached high-poly anatomy (nipples, bare feet,
-  and pelvic anatomy), and hair are drawn once for the number of their
+  and pelvic anatomy), and opaque hair are drawn once for the number of their
   triangle or strand piece alone (`render/visible.ts`, WebGPU's
   `primitive-index`). A pass over the picture then works out position, normal,
   and analytic texture/UV gradients from that number and shades every pixel
@@ -424,12 +458,12 @@ most of the work is in not shading what nobody sees:
   skin, attached parts, hair, and people apart. A device without the feature, or
   with too few bindings, shades the same materials as it draws them; the studio
   tries the feature once instead of trusting the device's word.
-- **Hidden strands stay out.** Only a few in a hundred strand pieces are ever in
-  front. Off-screen hair volumes are frustum-culled before compute runs; for
-  visible volumes, `render/sieve.ts` draws the pieces the last frame showed,
-  holds every piece against the farthest depth around it in a compute pass, and
-  draws what has come to light through an indirect draw. A piece is left out
-  only if all the pixels it could touch show something nearer.
+- **Hidden strands stay out.** Off-screen hair keeps moving and casting
+  shadows, but skips the visibility pass. For visible volumes, `render/sieve.ts`
+  draws the pieces the last frame showed, tests the active pieces against the
+  surrounding depth and draws newly visible pieces. Translucent fibres and
+  short stubble blend directly over the picture, leaving the underlying
+  skin diffusion and motion intact.
 - **Only what shows is worked out.** The skin materials (`render/skin.ts`)
   region-guard anatomical masks, garment SDFs, and hand/face/pelvic features,
   fuse base triplanar skin fetches into one 3-axis pass, use single-cell
@@ -497,11 +531,12 @@ Shaders are the slowest part of a first visit: a graphics driver compiles what a
 frame meets one after another, which takes seconds for the first figure a
 machine ever draws. So a figure is made from its description first, without a
 body, with a stand-in for everything that will grow on it (`Figure.rehearse`).
-`Darkroom.prepare` has all of that compiled at once while the body is
-calculated, and no frame is drawn before it is done. Only a few small ones are
-left to the frames, for shadows and for combing long hair. A new material
-belongs among the stand-ins; `e2e/figure-studio.spec.ts` fails if a frame has to
-compile a large shader itself.
+`Darkroom.prepare` compiles the stand-ins while the body is calculated.
+Once the scalp is fitted, it compiles the selected hairstyle's materials and
+compute passes against the same scene lights before drawing the first frame.
+Only small shadow shaders are left to the frames. A new material belongs
+among the stand-ins or the fitted meshes. `e2e/figure-studio.spec.ts` fails
+if a frame has to compile a large shader itself.
 
 Only the on-demand portrait worker runs WebAssembly. The page passes it
 the image and model bytes and terminates it on completion, cancellation or

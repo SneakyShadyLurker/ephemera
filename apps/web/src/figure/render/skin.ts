@@ -60,8 +60,9 @@ export interface Look extends Relief {
   tinted: Uniform<number>;
   /** The hair's colour at the root: it shows on the scalp, brows, stubble and pubic base. */
   hair: Uniform<THREE.Vector3>;
-  /** 0 a bare scalp, 1 one under dense hair. */
+  /** 0 for no hair, otherwise the density at the sides and nape. */
   scalp: Uniform<number>;
+  hairline: Uniform<THREE.Vector3>;
   /** 0 clean-shaven, 1 dense stubble. */
   stubble: Uniform<number>;
   /** 0 shaved, 0.55 trimmed, 1 natural pubic hair density. */
@@ -734,9 +735,22 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .clamp(0.02, 1),
     );
     If(look.scalp.greaterThan(0).and(r.y.greaterThan(1.5)), () => {
+      const { x: part, y: recession, z: thinning } = look.hairline;
+      const temples = smoothstep(0, 0.048, abs(r.x)).mul(smoothstep(0.087, 0.055, abs(r.x)));
+      const peak = smoothstep(0.023, 0, abs(r.x)).mul(0.0025);
+      const boundary = insideHair(r)
+        .add(sin(r.x.mul(243).add(r.z.mul(155))).mul(0.0014))
+        .add(peak.sub(recession.mul(temples.add(0.38))).mul(smoothstep(0.05, 0.11, r.z)));
+      const divide = part.add(sin(r.z.mul(52)).mul(0.0026)).add(sin(r.z.mul(198)).mul(0.0007));
+      const gap = smoothstep(sin(r.z.mul(537)).mul(0.00045).add(0.0019), 0, abs(r.x.sub(divide)))
+        .mul(smoothstep(-0.025, 0.025, r.z))
+        .mul(smoothstep(1.63, 1.67, r.y))
+        .mul(0.78);
       rooted.assign(
-        smoothstep(-0.001, 0.009, insideHair(r))
-          .mul(look.scalp)
+        smoothstep(-0.0025, 0.012, boundary)
+          .mul(gap.oneMinus())
+          .mul(thinning.mul(smoothstep(1.65, 1.7, r.y)).oneMinus())
+          .mul(mix(look.scalp, 1, smoothstep(1.608, 1.675, r.y)))
           .mul(smoothstep(1.5, 1.52, r.y)),
       );
     });
@@ -1175,7 +1189,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         },
       );
       // Two-layer exact 2x2x2 Worley follicles (16 cells total vs 54 in 2x 3x3x3 MaterialX Worley).
-      const follicle = where(max(shaved, pubArea), () =>
+      const edge = rooted.mul(rooted.oneMinus());
+      const follicle = where(max(max(shaved, pubArea), edge), () =>
         max(
           smoothstep(0.26, 0.11, worley2x2x2(r.mul(1450))),
           smoothstep(0.24, 0.1, worley2x2x2(r.mul(2250).add(4.7))).mul(0.78),
@@ -1186,7 +1201,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const hairDarkness = smoothstep(0.32, 0.03, hairLuma);
       const subDermalShadow = shaved.mul(look.stubble.mul(0.15).add(0.02)).mul(hairDarkness);
       const pubRoot = pubArea.mul(follicle.mul(0.55).add(0.18)).mul(0.11);
-      const covered = max(max(brow.mul(0.38), pubRoot), max(stubbleDots, rooted.mul(0.92)));
+      const scalp = rooted.mul(0.92).add(edge.mul(follicle).mul(0.65));
+      const covered = max(max(brow.mul(0.38), pubRoot), max(stubbleDots, scalp));
 
       const human = skinColour(melanin, blood, look.undertone);
       const grey = human.dot(vec3(0.3, 0.55, 0.15));

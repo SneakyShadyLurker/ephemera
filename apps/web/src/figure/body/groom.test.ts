@@ -2,15 +2,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { Engine } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
 import { Faces } from "./face.ts";
-import {
-  groom,
-  growBeard,
-  growPubic,
-  prepareHair,
-  type Strands,
-  skinSurfaceData,
-} from "./groom.ts";
-import type { BodyModel } from "./model.ts";
+import { growBeard, growPubic, prepareHair, type Strands, skinSurfaceData } from "./groom.ts";
+import { type BodyModel, mix, smooth } from "./model.ts";
 import { atOnce } from "./work.ts";
 
 let model: BodyModel;
@@ -24,7 +17,55 @@ beforeAll(() => {
 
 const hairOf = (hair: string): Strands | null => {
   const spec = specOf({ hair });
-  return atOnce(groom(model, skin, spec.hair, spec.seed));
+  const plan = atOnce(prepareHair(model, skin, spec.hair, spec.seed));
+  if (!plan) return null;
+  // Scalar rest-pose reference for the WebGPU followers. Exercise the final
+  // trimmed strands in these tests without shipping a second renderer.
+  const { count, points, own, bindings: b, locks, release } = plan;
+  const at = new Float32Array(count * points * 4);
+  for (let i = 0; i < count; i++) {
+    const r = 12 * i;
+    const start = 4 * points * b[r]!,
+      second = 4 * points * b[r + 1]!,
+      third = 4 * points * b[r + 2]!;
+    const blend = (j: number, f: number) => {
+      const sample = (o: number) => mix(locks[o + j]!, locks[o + j + 4]!, f);
+      const a = sample(start);
+      return a + (sample(second) - a) * b[r + 8]! + (sample(third) - a) * b[r + 9]!;
+    };
+    for (let k = 0; k < points; k++) {
+      const p = k * b[r + 3]!,
+        j = Math.min(Math.floor(p), points - 2);
+      const f = p - j,
+        t = p / (points - 1),
+        o = 4 * (i * points + k);
+      const pull = smooth(0, release, t) * smooth(0, 0.5, own[4 * i + 1]!);
+      const phase = t * plan.frizz + own[4 * i]! * 2 * Math.PI,
+        wild = b[r + 7]! * pull;
+      const spread = blend(4 * j + 3, f);
+      let x = b[r + 10]!,
+        z = b[r + 11]!;
+      if (plan.twist) {
+        const c = Math.cos(t * plan.twist),
+          s = Math.sin(t * plan.twist);
+        [x, z] = [c * x - s * z, s * x + c * z];
+      } else if (plan.plait) {
+        const turn = t * plan.plait + b[r]! * 1.717 + (i % 3) * ((2 * Math.PI) / 3);
+        x += 1.3 * Math.sin(turn);
+        z += 1.3 * 0.64 * Math.sin(2 * turn);
+      }
+      at[o] = blend(4 * j, f) + b[r + 4]! * (1 - pull) + x * spread + Math.sin(phase) * wild;
+      at[o + 1] =
+        blend(4 * j + 1, f) +
+        b[r + 5]! * (1 - pull) +
+        b[r + 11]! * spread * 0.36 +
+        Math.sin(phase * 1.63) * wild;
+      at[o + 2] =
+        blend(4 * j + 2, f) + b[r + 6]! * (1 - pull) + z * spread + Math.cos(phase * 1.24) * wild;
+      at[o + 3] = t;
+    }
+  }
+  return { count, points, own, at };
 };
 /** The heights of every strand's tip, as centimetres below the crown, from the shortest. */
 function tips({ at, count, points }: Strands): number[] {
@@ -68,6 +109,44 @@ describe("hair", () => {
       expect(climbing / count).toBeLessThan(0.01);
     },
   );
+
+  it.each(["low ponytail", "twin braids"])(
+    "keeps the forehead clear on the way to a low tie: %s",
+    (style) => {
+      // Seed 51 plants a guide almost directly opposite the tie on this head.
+      const { hair } = specOf({ hair: style });
+      const { locks } = atOnce(prepareHair(model, skin, hair, 51))!;
+      let lowest = crown;
+      for (let i = 0; i < locks.length; i += 4) {
+        if (Math.abs(locks[i]!) < 0.065 && locks[i + 2]! > 0.065)
+          lowest = Math.min(lowest, locks[i + 1]!);
+      }
+      expect(crown - lowest).toBeLessThan(0.07);
+    },
+  );
+
+  it("keeps the turns in long coils instead of sampling through them", () => {
+    const spec = specOf({ hair: "long coily black hair" });
+    const { locks, points } = atOnce(prepareHair(model, skin, spec.hair, spec.seed))!;
+    // Count complete lateral turns and the longest chord on each curled lock.
+    let resolved = 0;
+    for (let i = 0; i < locks.length; i += 4 * points) {
+      let flips = 0,
+        previous = 0,
+        chord = 0;
+      for (let j = i + 4; j < i + 4 * points; j += 4) {
+        const x = locks[j]! - locks[j - 4]!;
+        if (previous * x < 0) flips++;
+        previous = x;
+        chord = Math.max(
+          chord,
+          Math.hypot(x, locks[j + 1]! - locks[j - 3]!, locks[j + 2]! - locks[j - 2]!),
+        );
+      }
+      if (flips >= 16 && chord < 0.009) resolved++;
+    }
+    expect(resolved / (locks.length / (4 * points))).toBeGreaterThan(0.7);
+  });
 
   it("grows a beard only where one was asked for", () => {
     expect(atOnce(growBeard(model, skin, "none", 1))).toBeNull();
