@@ -367,9 +367,20 @@ describe("a body", () => {
 
   it("does not restore the scanned chest when the card specifies zero volume", () => {
     const flat = specOf({ height: "168cm", weight: "60kg", breasts: "flat chest" });
-    const gain = litres(build({ ...flat, breast: 80 })) - litres(build(flat));
+    const zero = build(flat);
+    const gain = litres(build({ ...flat, breast: 80 })) - litres(zero);
     // Both sides use the same fitted wall. Allow for compression after settling.
     expect(gain).toBeCloseTo(0.16, 1);
+    // The first millilitre must not move the attachment down the ribcage.
+    const point = (s: Shape) =>
+      anchorOnSurface(engine.model, s.skin, ...s.nippleLeft, 0.08, s.traits).pos;
+    for (const male of [flat.male, 0.5]) {
+      const base = male === flat.male ? zero : build({ ...flat, male });
+      const tiny = build({ ...flat, male, breast: 1 });
+      const start = point(base);
+      expect(Math.hypot(...point(tiny).map((x, i) => x - start[i]!))).toBeLessThan(0.001);
+      expect(Math.abs(tiny.areolaRadius - base.areolaRadius)).toBeLessThan(0.0001);
+    }
   });
 
   it("allocates measured displaced volume to each side before gravity and contact", () => {
@@ -402,8 +413,8 @@ describe("a body", () => {
       breasts: "EU 75D, round breasts",
       ass: "round butt",
     });
-    const sample = (age: number, weight: number, breast: number) => {
-      const { rig, residual } = build({ ...spec, age, weight, breast });
+    const sample = (age: number, weight: number, breast: number, profile = spec) => {
+      const { rig, residual } = build({ ...profile, age, weight, breast });
       expect(residual).toBeLessThan(3e-3);
       const {
         cage: { nodes },
@@ -446,6 +457,14 @@ describe("a body", () => {
     expect(older.seatDrop).toBeGreaterThan(young.seatDrop + 0.001);
     expect(heavier.hips).toBeGreaterThan(1.5 * young.hips);
     expect(heavier.seatDrop).toBeGreaterThan(young.seatDrop + 0.002);
+
+    // A saved soft profile can retain its placement after a switch to implants.
+    const implant = specOf({ height: "168cm", weight: "60kg", breasts: "augmented breasts" });
+    implant.intimate.breasts.firmness = 0.1;
+    implant.intimate.breasts.ptosis = 1;
+    const supported = sample(90, 60, 1600, implant);
+    expect(supported.drop).toBeGreaterThan(0);
+    expect(supported.drop).toBeLessThan(0.009);
   }, 30_000);
 
   it("retains positive active cell volumes at the sternum, flank and lower pole under heavy loads", () => {

@@ -763,6 +763,10 @@ describe("the looks", () => {
     const asymRightB = drawn({ breasts: "EU 75C, asymmetric, right larger" }).intimate.breasts;
 
     expect(augB.firmness).toBeGreaterThan(perkyB.firmness + 0.08);
+    const largeImplant = drawn({ age: "90", breasts: "1600 mL each, silicone implants" });
+    expect(largeImplant.breast).toBe(1600);
+    expect(largeImplant.intimate.breasts.firmness).toBe(augB.firmness);
+    expect(largeImplant.intimate.breasts.ptosis).toBe(augB.ptosis);
     expect(perkyB.firmness).toBeGreaterThan(relaxedB.firmness + 0.45);
     expect(augB.upperFullness).toBeGreaterThan(roundB.upperFullness + 0.15);
     expect(fullB.lowerFullness).toBeGreaterThan(athleticB.lowerFullness + 0.3);

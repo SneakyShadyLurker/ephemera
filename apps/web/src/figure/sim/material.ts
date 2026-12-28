@@ -1,7 +1,10 @@
-import { axillaryFascia, type ButtMorph, type Mound } from "../body/anatomy.ts";
+import { type Anatomy, axillaryFascia, type ButtMorph, type Mound } from "../body/anatomy.ts";
 import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
 import type { Composition, Person } from "../body/person.ts";
 import type { Tissue } from "./tissue.ts";
+
+/** Stiffness per unit mass at full attachment (4 ms response). */
+export const AXILLARY_TETHER = 250 ** 2;
 
 const average =
   (field: Float64Array, n: number) => (a: number, b: number, c: number, layer: number) => {
@@ -86,7 +89,7 @@ export function passiveMaterial(
  * directional support and loss rates are estimates, not patient measurements.
  */
 export function regionalMaterial(
-  model: BodyModel,
+  anatomy: Anatomy,
   person: Person,
   c: Composition,
   depth: Float32Array,
@@ -95,6 +98,7 @@ export function regionalMaterial(
   base: ReturnType<typeof passiveMaterial>,
   tissue: Tissue,
 ) {
+  const { model } = anatomy;
   const {
     template: T,
     cage: { nodes },
@@ -102,24 +106,33 @@ export function regionalMaterial(
   const n = nodes.length;
   const b = person.intimate?.breasts;
   const implanted = b?.shape === "augmented";
-  const ptosis = b?.ptosis ?? 0.34;
-  const firmness = b?.firmness ?? 0.54;
   const age = clamp((person.age - 25) / 55, 0, 1);
+  // Placement still follows the saved profile. An implant retains its
+  // support even on an older body or a profile with low natural firmness.
+  const laxity = implanted ? 0 : age;
+  const ptosis = implanted ? 0 : (b?.ptosis ?? 0.34);
+  const firmness = implanted ? 1 : (b?.firmness ?? 0.54);
   const female = 1 - person.male;
+  const chestWeight = Math.max(female, mound?.development ?? 0);
   const adiposity = smooth(16, 50, c.fatPercent);
   const load = smooth(120, 1450, person.breast);
   const tone = clamp(0.55 * c.muscle + 0.45 * (butt.lift + 0.5), 0, 1);
-  const support = implanted ? 3.8 : 0.72 + 1.85 * firmness ** 2;
-  const gland = clamp(
-    2200 * (1 - 0.38 * age * (1 - 0.7 * firmness)) * (1.42 - 0.9 * ptosis) * support,
-    850,
-    14000,
-  );
+  const support = 0.72 + 1.85 * firmness ** 2;
+  const gland = implanted
+    ? 12000
+    : Math.max(
+        850,
+        2200 * (1 - 0.38 * age * (1 - 0.7 * firmness)) * (1.42 - 0.9 * ptosis) * support,
+      );
   const glandFraction = clamp(0.44 - 0.16 * age - 0.18 * adiposity - 0.075 * load, 0.08, 0.5);
+  // The fat and gland can shear relative to one another without losing
+  // volume. Limit the reduction where the tissue is already very soft.
+  const shear = Math.max(690 / gland, 0.17 + 0.24 * firmness);
   const slack = implanted
     ? -0.015
     : 0.032 * age * (1 - 0.65 * firmness) + 0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
   const stiffness = new Float64Array(2 * n);
+  const shearScale = new Float64Array(n);
   const density = new Float64Array(2 * n);
   const damping = new Float32Array(n);
   const axillaryTether = new Float32Array(n);
@@ -143,8 +156,13 @@ export function regionalMaterial(
     const suspension = smooth(1.195, 1.31, y);
     const thick = smooth(0.005, 0.045, depth[v]!);
     const lock = midlineAttachment(ax, y, z);
+    const mobileBreast = implanted ? 0 : smooth(0.001, 0.012, h) * (1 - lock);
+    shearScale[i] = mix(1, shear, mobileBreast);
     const gluteE = base.fat * (0.78 + 0.72 * tone + 0.38 * upper);
-    const breastE = gland * (1 + 0.32 * firmness * suspension);
+    // Gravitational stress rises with column thickness. Increase the
+    // effective support of a deep implant while retaining finite compliance.
+    const implantSupport = implanted ? 1 + 0.8 * smooth(0.025, 0.085, h) : 1;
+    const breastE = gland * (1 + 0.32 * firmness * suspension) * implantSupport;
     const coverage = h / (h + Math.max(0.004, depth[v]!));
     for (let layer = 0; layer < 2; layer++) {
       const deep = layer === 0;
@@ -174,23 +192,34 @@ export function regionalMaterial(
     // Relaxation is relative to the moving wall. Thick mobile tissue has a
     // longer time scale than a firm or closely tethered attachment.
     const gluteLoss = 12.5 + 2.5 * tone - 3.8 * loose;
-    const breastLoss = 8.4 + 5.4 * firmness - 1.7 * load - 1.2 * ptosis + 1.1 * adiposity;
-    damping[i] = mix(mix(base.damping[i]!, gluteLoss, mobile), breastLoss, chest);
+    const breastLoss = implanted
+      ? 45
+      : 8.4 + 5.4 * firmness - 1.7 * load - 1.2 * ptosis + 1.1 * adiposity;
+    // Thin tissue follows the ribs. Halve the extra damping at 20 mm of
+    // relief, then fade it quickly so the deeper pole can still rebound.
+    const wallLoss = (100 * chestWeight * anatomy.breast[v]!) / (1 + (h / 0.02) ** 4);
+    damping[i] = mix(mix(base.damping[i]!, gluteLoss, mobile), breastLoss, chest) + wallLoss;
+    // Skin above the free pole extends first. The same fibres progressively
+    // recruit as the load pulls them taut, while the underside can shorten.
+    const stretch = mobileBreast * suspension;
     fibreLength[i] =
-      1 + slack * smooth(0.003, 0.015, h) + 0.017 * mobile * (loose - 0.4) * (1 - upper);
+      1 +
+      slack * smooth(0.003, 0.015, h) +
+      0.017 * mobile * (loose - 0.4) * (1 - upper) +
+      0.075 * stretch;
     dermis[i] =
       base.dermis[i]! +
       mobile * (0.16 * tone - 0.25 * loose) +
-      chest * (0.22 * firmness - 0.27 * age - 0.14 * ptosis);
+      chest * (0.22 * firmness - 0.27 * laxity - 0.14 * ptosis);
     vertical[i] =
       mobile * (0.12 + 0.55 * upper * tone) +
-      chest * (0.16 + 0.94 * suspension * firmness) * (1 - 0.4 * age);
+      chest * (0.16 + 0.94 * suspension * firmness) * (1 - 0.4 * laxity) * (1 - 0.82 * stretch);
 
     // The fold ties into fascia between the moving arm and breast.
     // Fade out before either mobile surface. The 4 ms attachment response
     // is an estimate, shared by the weight-bearing and moving solvers.
     if (person.male < 0.75 && !model.cage.border[i]) {
-      axillaryTether[i] = 250 ** 2 * axillaryFascia(ax, y, z) * smooth(0.005, 0.001, h);
+      axillaryTether[i] = AXILLARY_TETHER * axillaryFascia(ax, y, z) * smooth(0.005, 0.001, h);
     }
     tissue.overhang[i] = h > 0.005 ? 1 : 0;
     tissue.medial[i] = 0;
@@ -203,6 +232,8 @@ export function regionalMaterial(
   }
   return {
     young: average(stiffness, n),
+    shearScale: (a: number, b: number, c: number) =>
+      (shearScale[a]! + shearScale[b]! + shearScale[c]!) / 3,
     density: average(density, n),
     damping,
     axillaryTether,

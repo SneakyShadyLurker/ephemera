@@ -25,6 +25,7 @@ import {
 import {
   figureExtractInstructions,
   figureExtractInstructionsBeforeMeasurements,
+  figureExtractInstructionsBeforeSmallVolumes,
   figureExtractInstructionsV1,
 } from "./prompt.ts";
 import { boundWeightForHeight, figureSeed, readFigure } from "./read.ts";
@@ -220,13 +221,15 @@ export function figureAppearanceHashV1(
   );
 }
 
-/** Recognize unchanged pre-measurement and v1 cards so we can reuse saved extractions. */
+/** Recognize unchanged cards from earlier prompts so we can reuse their saved extractions. */
 export const matchesFigureAppearanceHash = (
   storedHash: string,
   entries: readonly Pick<CastSheetEntry, "anchor">[],
   tags: readonly string[],
 ): boolean =>
   storedHash === figureAppearanceHash(entries, tags) ||
+  storedHash ===
+    figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeSmallVolumes()) ||
   storedHash ===
     figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeMeasurements()) ||
   storedHash === figureAppearanceHashV1(entries, tags);

@@ -13,6 +13,7 @@ import {
   skinLbsWeight,
 } from "../body/pose.ts";
 import {
+  armCapsuleScale,
   armSites,
   contactPatches,
   type HeightField,
@@ -163,6 +164,8 @@ export interface DynamicRigData {
   readonly damping: Float32Array<ArrayBuffer>;
   /** Stiffness per unit mass (1/s²) at the moving shoulder attachment. */
   readonly axillaryTether: Float32Array<ArrayBuffer>;
+  /** Longitudinal support lost to constraint splitting at MOTION_HZ, in s⁻². */
+  readonly breastSupport: Float32Array<ArrayBuffer>;
   readonly compression: number;
   /** Per-node inverse mass (`nodeCount`): `0` for fixed border nodes, `>0` for sliding wall & free fat/skin. */
   readonly nodeInvMass: Float32Array<ArrayBuffer>;
@@ -1043,6 +1046,7 @@ export function buildDynamicRigData(params: {
     nodeInvMass,
     nodeSlip,
     axillaryTether: params.axillaryTether,
+    breastSupport: new Float32Array(baseNodes),
     overhang: Uint8Array.from(overhang),
     medial: Float32Array.from(tissue.medial),
     patches: contactPatches(model, tissue, nodeInvMass, params.female),
@@ -1056,6 +1060,45 @@ export function buildDynamicRigData(params: {
     legLength,
     soleLandmarks,
   };
+}
+
+/**
+ * One pass through the live constraints slightly underestimates the support
+ * of the stretched skin. Measure the error in one tick from FEM equilibrium
+ * and fit one restoring rate per side to the loaded displacement. Projecting
+ * by mass rejects local, opposing corrections at the folds. No animation
+ * positions or velocities are retained from this step.
+ */
+export function balanceBreasts(model: BodyModel, rig: DynamicRigData, height: Float32Array): void {
+  const { nodes } = model.cage;
+  const { settledCage, standingCageX, nodeInvMass, breastSupport } = rig;
+  if (!height.some((h) => h > 0.001)) return;
+  const probe = new DynamicTissueCpu(model, rig);
+  probe.step(null, 1 / MOTION_HZ);
+  for (const side of [-1, 1]) {
+    let work = 0;
+    let norm = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      const v = nodes[i]!;
+      if (model.cage.border[i] || model.template[3 * v]! * side <= 0) continue;
+      const share = smooth(0.001, 0.012, height[v]!);
+      if (!share) continue;
+      breastSupport[i] = share;
+      for (let l = 1; l <= LAYERS; l++) {
+        const node = l * nodes.length + i;
+        if (!nodeInvMass[node]) continue;
+        const y = 3 * node + 1;
+        const offset = settledCage[y]! - standingCageX[y]!;
+        const weighted = (offset * share) / nodeInvMass[node]!;
+        work += weighted * (probe.x[y]! - settledCage[y]!);
+        norm += weighted * offset;
+      }
+    }
+    const rate = MOTION_HZ ** 2 * clamp(work / Math.max(1e-12, norm), 0, 1);
+    for (let i = 0; i < nodes.length; i++) {
+      if (model.template[3 * nodes[i]!]! * side > 0) breastSupport[i]! *= rate;
+    }
+  }
 }
 
 /**
@@ -2064,11 +2107,31 @@ export class DynamicTissueCpu {
     arms.set(wj.subarray(3 * this.jRArm, 3 * this.jRArm + 3), 6);
     arms.set(wj.subarray(3 * this.jRElb, 3 * this.jRElb + 3), 9);
 
+    // At shorter steps the splitting error falls with dt². Only restore
+    // support along the moving torso, leaving transverse shear free.
+    const supportScale = Math.min(1, (dt * MOTION_HZ) ** 2);
+    const ux = standToSpine2[4]!,
+      uy = standToSpine2[5]!,
+      uz = standToSpine2[6]!;
     // Split the attachment projection around the elastic solve. Acting
     // only at the end lets a taut tether undo the settled indentation.
     // Two half projections retain exactly 1 / (1 + k dt²) of the offset.
     const halfTether = (alpha: number, damp: boolean) => {
       for (let i = 0; i < baseNodes; i++) {
+        const support = rig.breastSupport[i]! * supportScale;
+        if (support > 0) {
+          const share = 1 - Math.sqrt(invDt2 / (support + invDt2));
+          for (let l = 1; l <= LAYERS; l++) {
+            const j = 3 * (l * baseNodes + i);
+            const dx = mix(borderPrev[j]!, borderTarget[j]!, alpha) - x[j]!;
+            const dy = mix(borderPrev[j + 1]!, borderTarget[j + 1]!, alpha) - x[j + 1]!;
+            const dz = mix(borderPrev[j + 2]!, borderTarget[j + 2]!, alpha) - x[j + 2]!;
+            const step = share * (ux * dx + uy * dy + uz * dz);
+            x[j]! += ux * step;
+            x[j + 1]! += uy * step;
+            x[j + 2]! += uz * step;
+          }
+        }
         const tether = rig.axillaryTether[i]!;
         if (!tether) continue;
         const w = 1 - Math.sqrt(invDt2 / (tether + invDt2));
@@ -2395,6 +2458,7 @@ export class DynamicTissueCpu {
 
           // 5e. Lateral trunk / outer breast against upper-arm capsules.
           if ((tag & TAG_TRUNK_LATERAL) !== 0 || overhang[i]) {
+            const armRadius = radii.arm * armCapsuleScale(rig.axillaryTether[i]!);
             for (const [arm, elb] of [
               [this.jLArm, this.jLElb],
               [this.jRArm, this.jRElb],
@@ -2409,7 +2473,7 @@ export class DynamicTissueCpu {
                 wj[3 * elb]!,
                 wj[3 * elb + 1]!,
                 wj[3 * elb + 2]!,
-                radii.arm,
+                armRadius,
                 x,
                 s3,
               );

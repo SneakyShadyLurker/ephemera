@@ -50,12 +50,21 @@ ${bustInstructions}
 
 Answer with the JSON object alone, with nothing before or after it and no code fence.`;
 
-const FIGURE_EXTRACT_INSTRUCTIONS = extractionInstructions(
-  "statedBreastMl",
-  '  - "statedBreastMl" is the volume of ONE breast in mL only if the card gives a volume (80 to 1600, or 0 for an explicitly flat chest). Divide an explicit bilateral total by two. Do not convert a cup to mL or estimate mL from appearance. Copy a stated band and cup to "cupSize" (e.g. "EU 75D", "UK 34DD", "C cup"). "bustCm" measures around the fullest point. "underbustCm" (55 to 125) is a separate stated tape measurement. A bra band is neither girth.',
+const measurementInstructions = (range: string) =>
+  extractionInstructions(
+    "statedBreastMl",
+    `  - "statedBreastMl" is the volume of ONE breast in mL only if the card gives a volume (${range}). Divide an explicit bilateral total by two. Do not convert a cup to mL or estimate mL from appearance. Copy a stated band and cup to "cupSize" (e.g. "EU 75D", "UK 34DD", "C cup"). "bustCm" measures around the fullest point. "underbustCm" (55 to 125) is a separate stated tape measurement. A bra band is neither girth.`,
+  );
+const FIGURE_EXTRACT_INSTRUCTIONS = measurementInstructions(
+  "0 to 1600, including amounts below 80 and 0 for an explicitly flat chest",
 );
 
-/** Preserve the previous prompt byte for byte for saved profile matching. */
+/** Preserve earlier prompts byte for byte for saved profile matching. */
+const BEFORE_SMALL_VOLUMES = measurementInstructions(
+  "80 to 1600, or 0 for an explicitly flat chest",
+);
+export const figureExtractInstructionsBeforeSmallVolumes = (): string => BEFORE_SMALL_VOLUMES;
+
 const BEFORE_MEASUREMENTS = extractionInstructions(
   "breastMl",
   '  - "breastMl" (80 to 1600, or 0 for flat/male chest) and/or "cupSize" (exact EU/US/UK cup string like "EU 75D" or "34C").',

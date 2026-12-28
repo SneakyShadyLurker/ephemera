@@ -1,4 +1,4 @@
-import type { FigureIntimate } from "@ephemera/core";
+import { FIGURE_RANGE, type FigureIntimate } from "@ephemera/core";
 import {
   areaAndNormals,
   areaNormals,
@@ -88,7 +88,7 @@ export class Anatomy {
       if (z > 0 && !limb && N[3 * v + 2]! > -0.2) {
         const rx = x > 0.1 ? 0.106 : 0.1;
         const dx = (x - 0.1) / rx;
-        const dy = (y - 1.24) / (y > 1.24 ? 0.13 : 0.12);
+        const dy = (y - 1.24) / (y > 1.24 ? 0.155 : 0.12);
         this.breast[v] = 1 - smooth(0.82, 1, Math.sqrt(dx * dx + dy * dy));
       }
     }
@@ -410,6 +410,8 @@ export class Anatomy {
 }
 
 export interface Mound {
+  /** Blend from the flat chest to the smallest standard volume. */
+  development: number;
   /** Outward height per skin vertex, in metres. */
   height: Float32Array;
   /** The direction each vertex rises in. */
@@ -418,6 +420,8 @@ export interface Mound {
 
 export type BreastMorph = FigureIntimate["breasts"];
 export type ButtMorph = FigureIntimate["butt"];
+
+export const FLAT_LANDMARK: Point = [0.1202, 1.2633];
 
 const DEFAULT_BREAST: BreastMorph = {
   shape: "teardrop",
@@ -500,7 +504,11 @@ export function breasts(
   const { skinCount: n, template: T } = anatomy.model;
   const height = new Float32Array(n);
   const direction = new Float32Array(3 * n);
-  if (ml <= 0) return { height, direction };
+  // The editor also accepts volumes between zero and the first cup size.
+  // Grow out of the flat attachment instead of changing roots at 1 mL.
+  const development = smooth(0, FIGURE_RANGE.breast[0], ml);
+  if (ml <= 0) return { height, direction, development };
+  const placement = smooth(0, 2 * FIGURE_RANGE.breast[0], ml);
   const { normals: N, areas: area } = anatomy.areaAndNormals(P);
   const { shape, projection, splay, spacing, ptosis, upperFullness, lowerFullness, conicality } =
     morph;
@@ -509,7 +517,7 @@ export function breasts(
   const widthScale = profile.width / Math.cbrt(projection);
   const taper = clamp((conicality - 0.65) / 0.8, 0, 1);
   const sternalHalf = clamp(0.008 + spacing * 0.023, 0.007, 0.024);
-  const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.022;
+  const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.018;
   const bQuads = anatomy.breastQuads;
   const baseVol = volume(P, bQuads);
   const scratchP = P.slice();
@@ -523,12 +531,21 @@ export function breasts(
     // unloaded pole inside the thoracic attachment, clear of the lower tether.
     const load = smooth(340, 1500, sideMl);
     const suspension = load * ptosis;
-    const cx = 0.099 + spacing * 0.035;
-    const cy =
+    // Keep the superior attachment high as the mobile volume grows. A soft
+    // lower pole can rotate under the ribs instead of growing the footprint
+    // equally far down the abdomen. The actual drop is solved under gravity.
+    const drape = implant
+      ? 0
+      : development * (0.45 + 0.55 * smooth(80, 900, sideMl)) * (1 - 0.36 * morph.firmness);
+    const cx = mix(FLAT_LANDMARK[0], 0.099 + spacing * 0.035, placement);
+    const cy = mix(
+      FLAT_LANDMARK[1],
       1.231 +
-      morph.heightOffset * 0.033 -
-      ptosis * (0.018 - 0.009 * suspension) -
-      side * morph.asymmetry * 0.025;
+        morph.heightOffset * 0.033 -
+        ptosis * (0.018 - 0.009 * suspension) -
+        side * morph.asymmetry * 0.025,
+      placement,
+    );
     const list: number[] = [];
     for (let v = 0; v < n; v++) {
       if (T[3 * v]! * side > sternalHalf && anatomy.breast[v]! > 0) list.push(v);
@@ -548,18 +565,24 @@ export function breasts(
     const upX = side * ny * latZ;
     const upY = Math.hypot(nz, nx);
     const upZ = -side * ny * latX;
-    const yaw = 0.56 * Math.atan2(nx, nz) + side * (0.36 * splay - 0.052);
+    const yaw = (0.56 - 0.22 * drape) * Math.atan2(nx, nz) + side * (0.36 * splay - 0.052);
     const pitch = (profile.pitch * 0.64 - 0.095 * ptosis) * (1 - 0.5 * suspension) + 0.12 * ny;
     const outX = Math.sin(yaw) * Math.cos(pitch);
     const outY = Math.sin(pitch);
     const outZ = Math.cos(yaw) * Math.cos(pitch);
 
-    const innerReach = Math.min(radX, Math.max(0.035, Math.abs(ox) - sternalHalf));
+    const innerReach = Math.min(
+      radX,
+      Math.max(0.035, Math.abs(ox) - sternalHalf) * (1 + 0.22 * drape),
+    );
     const outerReach = radX * (1.025 + 0.1 * splay + 0.06 * Math.max(0, spacing));
-    const upperSpan = 1.13 + 0.15 * (upperFullness - 1);
-    const lowerSpan = 0.945 + 0.17 * (lowerFullness - 1);
+    const upperSpan = 1.13 + 0.15 * (upperFullness - 1) + 0.38 * drape * (1.45 - morph.firmness);
+    const lowerSpan = 0.945 + 0.17 * (lowerFullness - 1) - 0.06 * drape;
     const apexShiftU = splay * 0.13 * radX;
-    const apexShiftY = (profile.offset - 0.035 * ptosis) * radY * (1 - 0.55 * suspension);
+    const apexShiftY =
+      (profile.offset - 0.035 * ptosis - 0.07 * drape * (1 - ptosis)) *
+      radY *
+      (1 - 0.55 * suspension);
     let linVol = 0;
     const heights = new Float32Array(list.length);
     for (let li = 0; li < list.length; li++) {
@@ -580,10 +603,11 @@ export function breasts(
       const r2 = xNorm * xNorm + yNorm * yNorm;
       if (r2 >= 1) continue;
       const r = Math.sqrt(r2);
-      // Interpolate meridians, with zero radial slope at the common apex and
-      // attachment. Upper and lower fullness remain independent of root width.
-      const vertical = section(yNorm > 0 ? profile.upper : profile.lower, r);
-      const across = section(profile.across, r);
+      // Taper the longer superior span continuously around the sides,
+      // keeping the zero slopes at the common peak and attachment.
+      const arc = r + drape * yNorm * smooth(0, 0.22, yNorm) * (1 - r);
+      const vertical = section(yNorm > 0 ? profile.upper : profile.lower, arc);
+      const across = section(profile.across, arc);
       const outer = smooth(-0.55, 0.45, xNorm);
       const lateral = across + outer * (0.42 + 0.16 * load) * across * (1 - across);
       const diagonal = (yNorm * yNorm) / Math.max(r2, 1e-12);
@@ -600,8 +624,8 @@ export function breasts(
       // leaves a narrow stalk, especially when the sternum clips one side.
       // Fan most across the chest and gently around the lower curve.
       const fan = (mix(0.59, 0.37, taper) + 0.08 * load) / Math.sqrt(0.19 + r2);
-      const horizontal = fan * xNorm * mix(0.65, 1, outer);
-      const verticalFan = fan * yNorm * mix(0.56, 0.19, smooth(-0.3, 0.3, yNorm));
+      const horizontal = fan * xNorm * mix(0.65 + 0.32 * drape, 1, outer);
+      const verticalFan = fan * yNorm * mix(0.56 + 0.31 * drape, 0.19, smooth(-0.3, 0.3, yNorm));
       const ex = outX + horizontal * latX + verticalFan * upX;
       const ey = outY + verticalFan * upY;
       const ez = outZ + horizontal * latZ + verticalFan * upZ;
@@ -650,7 +674,7 @@ export function breasts(
       scratchP[v3 + 2] = P[v3 + 2]!;
     }
   }
-  return { height, direction };
+  return { height, direction, development };
 }
 
 /**
@@ -705,7 +729,12 @@ export function breastLandmark(
     y += T[i + 1]! * w;
     sum += w;
   }
-  return sum > 0 ? [x / sum, y / sum] : null;
+  return sum > 0
+    ? [
+        mix(side * FLAT_LANDMARK[0], x / sum, mound.development),
+        mix(FLAT_LANDMARK[1], y / sum, mound.development),
+      ]
+    : null;
 }
 
 /** Transfer rear breadth and sagittal relief relative to the fitted pelvis. */

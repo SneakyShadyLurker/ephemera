@@ -432,7 +432,6 @@ function readBreasts(
   let negatedPerky = false;
   let negatedSaggy = false;
   let negatedAsym = false;
-  let negatedAugmented = false;
 
   const cleaned = raw.replace(NEG_BREAST_RE, (full) => {
     for (const [shape, re] of BREAST_SHAPE_PATTERNS) {
@@ -443,12 +442,6 @@ function readBreasts(
     if (/\b(?:sagg(?:y|ing)|droop(?:y|ing)|pendulous|relaxed|low[- ]?hanging)\b/i.test(full))
       negatedSaggy = true;
     if (/\b(?:asymmetric(?:al)?|uneven|lopsided|mismatched)\b/i.test(full)) negatedAsym = true;
-    if (
-      /\b(?:silicone|augmented|implants?|bolt[- ]?ons?|boob[- ]?job|surgically[- ]?enhanced|fake)\b/i.test(
-        full,
-      )
-    )
-      negatedAugmented = true;
     return " ";
   });
 
@@ -517,27 +510,22 @@ function readBreasts(
   }
 
   const preset = BREAST_PRESETS[shape];
-  const agePtosis = clamp((age - 26) / 50, 0, 1) * 0.24;
-  const volPtosis = breastMl > 0 ? clamp((breastMl - 340) / 1400, -0.05, 0.2) : 0;
+  const implanted = shape === "augmented";
+  const agePtosis = implanted ? 0 : clamp((age - 26) / 50, 0, 1) * 0.24;
+  const volPtosis = !implanted && breastMl > 0 ? clamp((breastMl - 340) / 1400, -0.05, 0.2) : 0;
   const volLower = breastMl > 0 ? clamp((breastMl - 340) / 1600, -0.06, 0.14) : 0;
-  const isRigidShape = shape === "augmented" || shape === "perky" || shape === "athletic";
+  const firm = shape === "perky" || shape === "athletic" || shape === "round";
 
   let upperFullness = preset.upperFullness + (rUpper - 0.5) * 0.14;
   let lowerFullness =
-    preset.lowerFullness + (rLower - 0.5) * 0.14 + volLower * (shape === "augmented" ? 0.25 : 1);
+    preset.lowerFullness + (rLower - 0.5) * 0.14 + volLower * (implanted ? 0.25 : 1);
   let spacing = preset.spacing + (rSpace - 0.5) * 0.12;
   let splay = preset.splay + (rSplay - 0.5) * 0.14;
   let projection = preset.projection + (rProj - 0.5) * 0.14;
   const conicality = preset.conicality + (rCon - 0.5) * 0.12;
-  let ptosis =
-    preset.ptosis +
-    (rPtosis - 0.5) * 0.1 +
-    (shape === "augmented" ? 0.08 : isRigidShape || shape === "round" ? 0.35 : 1) *
-      (agePtosis + volPtosis);
-  let firmness =
-    preset.firmness + (rFirm - 0.5) * 0.12 - (shape === "augmented" ? 0.03 : 0.18) * agePtosis;
-  let heightOffset =
-    preset.heightOffset + (rHeight - 0.5) * 0.1 - agePtosis * (shape === "augmented" ? 0.06 : 0.26);
+  let ptosis = preset.ptosis + (rPtosis - 0.5) * 0.1 + (firm ? 0.35 : 1) * (agePtosis + volPtosis);
+  let firmness = preset.firmness + (rFirm - 0.5) * 0.12 - 0.18 * agePtosis;
+  let heightOffset = preset.heightOffset + (rHeight - 0.5) * 0.1 - agePtosis * 0.26;
 
   // Secondary descriptive modifiers compose cleanly on top of any silhouette without erasing its archetype.
   if (
@@ -555,7 +543,7 @@ function readBreasts(
     lowerFullness += 0.12;
     heightOffset -= 0.08;
   }
-  if (!negatedAugmented && /\b(?:silicone|augmented|implants?|bolt[- ]?ons?)\b/i.test(cleaned)) {
+  if (implanted) {
     firmness = Math.max(firmness, 0.94);
     ptosis = Math.min(ptosis, 0.1);
     upperFullness = Math.max(upperFullness, 1.36);

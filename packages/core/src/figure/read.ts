@@ -506,7 +506,12 @@ function readMeasurements(
     (bustGirth === null
       ? 290 + 26 * (bmi - 21)
       : breastFromBustGirth(bustGirth, underbust ?? band));
-  const breast = raw === 0 ? 0 : clamp(raw, FIGURE_RANGE.breast);
+  // The smallest cup bounds estimates only. A literal volume can sit
+  // anywhere between flat and that cup, just as it can in the editor.
+  const breast =
+    volume !== undefined || raw === 0
+      ? clamp(raw, [0, FIGURE_RANGE.breast[1]])
+      : clamp(raw, FIGURE_RANGE.breast);
   const stated = volume !== undefined ? volume === breast : cup !== undefined || flat;
   const label =
     breast === 0

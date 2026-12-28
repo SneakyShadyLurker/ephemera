@@ -1,5 +1,12 @@
 import { DEFAULT_BUTT, DEFAULT_PROPORTIONS } from "@ephemera/core";
-import { Anatomy, breastLandmark, breasts, type Mound, sculptButtocks } from "../body/anatomy.ts";
+import {
+  Anatomy,
+  breastLandmark,
+  breasts,
+  FLAT_LANDMARK,
+  type Mound,
+  sculptButtocks,
+} from "../body/anatomy.ts";
 import { Faces, normal, random } from "../body/face.ts";
 import {
   type BodyOutline,
@@ -24,11 +31,13 @@ import {
   contactField,
   EMPTY_HEIGHT,
   type HeightField,
+  REFERENCE_ARM_RADIUS,
   resolveArmSkin,
   settleSkin,
   standingArms,
 } from "./contact.ts";
 import {
+  balanceBreasts,
   buildDynamicRigData,
   coloredCageOf,
   type DynamicRigData,
@@ -56,9 +65,9 @@ const SEXED = 1;
 /** Tolerance of a stated chest measurement in metres. */
 const CHEST_SIGMA = 0.004;
 
-// Zero volume on a female figure must use the same underlying ribcage as
-// a small positive volume. Otherwise the scan's own breast reappears at zero.
-const fitChestWall = (person: Person) => person.male < 0.5 || person.breast > 0;
+// Every figure with an editable bust needs the same underlying ribcage
+// at zero and at positive volume, including intermediate body proportions.
+const fitChestWall = (person: Person) => person.male < 0.75 || person.breast > 0;
 
 /** A person's body, standing and at rest. */
 export interface Shape {
@@ -671,6 +680,17 @@ export class Engine {
     };
     const minDet = new Float64Array(tissue.count);
     const marginal: number[] = [];
+    // Reserve room for both layers at the front of the shoulder. The
+    // moving arm also displaces tissue sideways. Scale that additional
+    // clearance with its cross-sectional area above the reference size.
+    const armAreaRatio = Math.max(1, standing.radii.arm / REFERENCE_ARM_RADIUS) ** 2;
+    const development = mound?.development ?? 0;
+    const shoulder = (2 + armAreaRatio * development) * MIN_LAYER_GAP;
+    // Opening the front can leave a newly unfolded cell paper-thin on
+    // the opposite side of the crease. Carry the minimum around the fold
+    // as it takes load, keeping the flat chest's original fit.
+    const backGap = mix(0.0002, 0.0003, development);
+    const foldStart = mix(-0.015, -0.05, development);
     for (let e = 0; e < tissue.count; e++) {
       const d0 = preDet[e]!;
       if (wasValid[e]) minDet[e] = Math.max(Math.min(d0, 8e-11), Math.min(d0 * 0.14, 1.2e-7));
@@ -697,19 +717,18 @@ export class Engine {
         smooth(1.41, 1.355, y) *
         smooth(0.14, 0.175, ax) *
         smooth(0.28, 0.225, ax);
-      // At the lower fold and front of the shoulder, either layer can
-      // compress as the other slides across it. Reserve both layer gaps
-      // there, easing down to one over the flatter ribcage.
+      // Reserve both layer gaps at the lower fold, easing down to one
+      // over the flatter ribcage.
       const root =
         (MIN_LAYER_GAP * (1 + smooth(1.2, 1.14, y)) + 0.0012 * smooth(0.06, 0.03, ax)) * chest;
-      const crease = mix(0.0002, 2 * MIN_LAYER_GAP, smooth(0, 0.04, z)) * axilla;
+      const crease = mix(backGap, shoulder, smooth(0, 0.04, z)) * axilla;
       // The sculpt can reopen a previously flat cell at either end of
       // the breast. Give it a usable thickness before it takes any load.
       const support = wasValid[e] ? 1 : smooth(0.05, 0.18, chest);
       const upper = Math.max(root, crease) * support;
       // A hip cell straddling a concave wall can also reopen as the
       // cheek gains volume. Leave it enough depth to carry shear.
-      const floor = Math.max(0.00035 * axilla * smooth(-0.015, 0.02, z), 0.0014 * pelvis);
+      const floor = Math.max(0.00035 * axilla * smooth(foldStart, 0.02, z), 0.0014 * pelvis);
       // Include the sides of the hip and front of the thigh. Slivers on
       // either boundary amplify forces from the adjacent fold in a bend.
       const ring = 0.00035 * smooth(0.65, 0.72, y) * smooth(1.03, 0.96, y);
@@ -930,7 +949,7 @@ export class Engine {
       const sz = rest[v3 + 2]! - (mound ? mh * mound.direction[v3 + 2]! : 0);
       depth[v] = Math.hypot(sx - restWall[v3]!, sy - restWall[v3 + 1]!, sz - restWall[v3 + 2]!);
     }
-    const material = regionalMaterial(model, person, c, depth, mound, buttMorph, base, tissue);
+    const material = regionalMaterial(anatomy, person, c, depth, mound, buttMorph, base, tissue);
     tissue.setRest(X, material);
     const skinNodes = this.nodes(restWall, middle, envelope).subarray(surface);
     tissue.setFibres(skinNodes, 0, material.slack, material.reinforcement);
@@ -973,6 +992,7 @@ export class Engine {
       female,
       person.height,
       standing.radii.arm,
+      mound?.development,
     );
     if (axes) {
       resolveArmSkin(P, axes, standing.radii.arm, coloredCageOf(model).softMap);
@@ -1029,8 +1049,8 @@ export class Engine {
     const area = mound ? anatomy.areas(P) : null;
     const landmark = (side: 1 | -1): readonly [number, number] =>
       (mound && area && breastLandmark(anatomy, P, area, mound, side, bMorph)) ?? [
-        side * 0.1202,
-        1.2633,
+        side * FLAT_LANDMARK[0],
+        FLAT_LANDMARK[1],
       ];
     const nippleLeft = landmark(1);
     const nippleRight = landmark(-1);
@@ -1043,7 +1063,7 @@ export class Engine {
     // The per-person areola scale already includes variation with breast size.
     const areolaRadius = mix(
       0.0175 + 0.0055 * smooth(50, 1200, person.breast),
-      person.breast > 0 ? 0.0185 + 0.009 * smooth(120, 900, person.breast) : 0.0116,
+      mix(0.0116, 0.0185 + 0.009 * smooth(120, 900, person.breast), mound?.development ?? 0),
       male,
     );
 
@@ -1079,6 +1099,10 @@ export class Engine {
       radii: standing.radii,
     });
     yield;
+    if (mound) {
+      balanceBreasts(model, rig, mound.height);
+      yield;
+    }
     const pack = (source: Float32Array): Float32Array<ArrayBuffer> => {
       const out = new Float32Array(4 * model.n);
       for (let v = 0; v < model.n; v++) {
