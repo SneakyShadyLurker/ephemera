@@ -138,6 +138,10 @@ const KEYS = Object.keys({
 export class Orbit {
   readonly goal: View = { turn: 0.42, rise: 0.04, distance: 5, x: 0, y: 0.86, z: 0 };
   private readonly now: View = { ...this.goal };
+  /** Distance to the point in focus, including while gliding between views. */
+  get distance(): number {
+    return this.now.distance;
+  }
   /** Whether the view still follows a preset, so a new size may frame it again. */
   framed = true;
   /** Half the width around the centre that may be looked at. */

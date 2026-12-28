@@ -163,7 +163,7 @@ type Library = { readonly [K in Function]: (...args: readonly unknown[]) => N } 
 export const tsl = TSL as unknown as Library;
 
 /** Motion.xyz is previous minus current world position in metres. Zero w rejects history. */
-export const MOTION = { skin: 1, floor: 2, historyOnly: 3 } as const;
+export const MOTION = { skin: 1, floor: 2, historyOnly: 3, room: 4 } as const;
 export const motionOutput = (delta: N, role: keyof typeof MOTION, valid?: N) =>
   tsl.mrt({ motion: tsl.vec4(delta, valid ? valid.select(MOTION[role], 0) : MOTION[role]) });
 

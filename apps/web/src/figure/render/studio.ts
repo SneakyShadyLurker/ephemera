@@ -14,20 +14,20 @@ import { MOTION_HZ } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { backdrop, Darkroom } from "./darkroom.ts";
 import { DynamicTopology } from "./dynamics.ts";
-import { type Build, buildFigure, CASTERS, Figure } from "./figure.ts";
-import { SKY_SHARE, StudioLighting, skyTexture } from "./light.ts";
-import { motionOutput, type N, tsl, type Uniform } from "./nodes.ts";
+import { type Build, buildFigure, Figure } from "./figure.ts";
+import { skyTexture } from "./light.ts";
+import { type N, tsl, type Uniform } from "./nodes.ts";
 import { clearRayIntervals, NEAR, Orbit, type Pose, type View } from "./orbit.ts";
+import { Room } from "./room.ts";
 import { spread } from "./samples.ts";
 import { LARGEST } from "./sieve.ts";
 import { FaceAtlas, loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
-import { AIM, castPanel, DISTANCE, PANELS } from "./softbox.ts";
 import { releaseHairBufferPool } from "./strands.ts";
 import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
-import { canCount, marks } from "./visible.ts";
+import { canCount } from "./visible.ts";
 
-const { float, mix, output, positionWorld, smoothstep, uniform, vec3, vec4 } = tsl;
+const { uniform } = tsl;
 
 /** What the studio asks of a graphics device beyond the basics, where there is any. */
 const FEATURES = ["core-features-and-limits", "float32-filterable", "primitive-index"] as const;
@@ -120,9 +120,8 @@ export class Studio {
   private readonly frustum = new THREE.Frustum();
   private readonly viewProj = new THREE.Matrix4();
   private readonly darkroom: Darkroom;
-  private readonly lamps: readonly THREE.DirectionalLight[];
+  private readonly room: Room;
   private readonly lightSample = uniform(new THREE.Vector2());
-  private readonly shadowSpan = uniform(2.5);
   private readonly pixel: Uniform<number> = uniform(0.001);
   private readonly centre = uniform(new THREE.Vector3(0.27, 0.27, 0.275));
   private readonly edge = uniform(new THREE.Vector3(0.075, 0.077, 0.084));
@@ -177,41 +176,11 @@ export class Studio {
     this.scans.catch(() => undefined);
     this.cache = cache;
     this.loadHead = loadHead;
-    this.darkroom = new Darkroom(renderer, counting, this.centre);
-    let floor = 0;
-    const lamp = (size: number, direction: THREE.Vector3, colour: Rgb) => {
-      const light = new THREE.DirectionalLight(0xffffff, 1);
-      floor += colour[1] * direction.y;
-      light.target.position.copy(AIM);
-      light.position.copy(AIM).addScaledVector(direction, DISTANCE);
-      light.color.setRGB(...colour);
-      light.castShadow = true;
-      light.shadow.autoUpdate = false;
-      light.shadow.mapSize.set(size, size);
-      light.shadow.camera.near = 0.5;
-      light.shadow.camera.far = 9;
-      light.shadow.camera.layers.set(CASTERS);
-      light.shadow.bias = -0.00012;
-      light.shadow.normalBias = 0.0016;
-      light.shadow.radius = 4;
-      this.scene.add(light, light.target);
-      return light;
-    };
-    const sky = (at: [number, number, number], colour: Rgb) => {
-      const light = lamp(1024, new THREE.Vector3(...at).normalize(), colour);
-      light.userData.skyStrength = colour[1];
-      return light;
-    };
-    this.lamps = [
-      ...PANELS.map((box, i) => {
-        const light = lamp(i < 2 ? 2048 : 1024, box.direction, box.colour);
-        castPanel(light, box, this.lightSample, this.shadowSpan);
-        return light;
-      }),
-      sky([-0.35, 1, 0.45], [0.95, 0.95, 0.96]),
-      sky([0.55, 0.6, 0.3], [0.55, 0.56, 0.6]),
-    ];
-    this.furnish(floor);
+    const { map, floor } = skyTexture();
+    this.darkroom = new Darkroom(renderer, counting, floor);
+    this.scene.environment = map;
+    (this.scene as unknown as Record<string, N>).backgroundNode = backdrop(this.centre, this.edge);
+    this.room = new Room(this.scene, this.lightSample);
     this.orbit = new Orbit(this.camera, canvas, () => this.wake(false), this.life.signal);
     this.orbit.clearance = (view, direction, floor) => this.viewClearance(view, direction, floor);
     const size = new ResizeObserver(() => this.wake(false));
@@ -269,8 +238,9 @@ export class Studio {
       const [counting] = await Promise.all([canCount(device), renderer.init()]);
       stopLoop(renderer);
       signal.throwIfAborted();
-      // The empty room readies its lights, floor and toning while the model is still on its way.
+      // Build and compile the room while the model is still on its way.
       studio = new Studio(canvas, device, counting, renderer, scans, cache, loadHead);
+      await paced(studio.room.furnish(studio.centre), until);
       void studio.prepare([]);
       const { engine, topology } = await wanted(loading, signal);
       studio.stock = {
@@ -285,31 +255,6 @@ export class Studio {
       else studio.dispose();
       throw error;
     }
-  }
-
-  private furnish(direct: number): void {
-    const { scene } = this;
-    const { map, floor } = skyTexture();
-    scene.environment = map;
-    scene.environmentIntensity = 1;
-    // The floor is the backdrop itself, darkened where light is blocked.
-    const wall = backdrop(this.centre, this.edge);
-    const material = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, roughness: 1 });
-    const set = material as unknown as Record<string, N>;
-    set.specularIntensityNode = float(0);
-    material.mrtNode = motionOutput(vec3(0), "floor");
-    set.receivedShadowPositionNode = positionWorld.sub(vec3(0, 0.0036, 0));
-    const lit = output.rgb.mul(Math.PI).div(direct + floor * SKY_SHARE);
-    const grey = vec3(lit.dot(vec3(1 / 3)));
-    const shaded = mix(lit, grey, 0.7).clamp(0, 1.15).pow(vec3(0.85));
-    const far = smoothstep(0.9, 3.2, positionWorld.xz.length());
-    set.outputNode = vec4(wall.mul(mix(shaded, vec3(1), far)), 1);
-    material.setupLightingModel = () => new StudioLighting(null, false) as never;
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(7, 64).rotateX(-Math.PI / 2), material);
-    ground.receiveShadow = true;
-    marks(material);
-    scene.add(ground);
-    (scene as unknown as Record<string, N>).backgroundNode = wall;
   }
 
   /** Deterministic build-cache key for card figures and persisted coefficient fits; undefined for raw landmarks. */
@@ -488,15 +433,8 @@ export class Studio {
       mark = figure.stand(x + halves[i]!, mark);
       x += 2 * halves[i]! + ROOM;
     });
-    const reach = Math.max(1.25, this.half + 0.35);
-    this.shadowSpan.value = reach * 2;
-    for (const light of this.lamps) {
-      const { camera } = light.shadow;
-      camera.left = camera.bottom = -reach;
-      camera.right = camera.top = reach;
-      camera.updateProjectionMatrix();
-    }
     this.orbit.reach = Math.max(0.4, this.half);
+    this.room.arrange(this.orbit.reach);
     if (anew || this.orbit.framed) this.look(this.pose, false);
     else {
       if (watched && this.shown.includes(watched.id)) {
@@ -754,9 +692,9 @@ export class Studio {
     this.orbit.update(seconds);
     const close = this.orbit.goal.distance < 1.65 || (this.pose === "face" && this.orbit.framed);
     const { clientHeight } = this.canvas;
-    if (advanced || this.samples === 0) {
-      for (const light of this.lamps) light.shadow.needsUpdate = true;
-    }
+    this.room.frame(this.camera);
+    if (advanced || this.samples === 0) this.room.light.shadow.needsUpdate = true;
+    this.darkroom.focus.value = this.orbit.distance;
     const { width, height } = this.darkroom;
     const { camera } = this;
     camera.aspect = width / height;
@@ -816,6 +754,7 @@ export class Studio {
       stock?.dynamics.dispose();
       stock?.weave.dispose();
       this.darkroom.dispose();
+      this.room.dispose();
       this.atlas?.dispose();
       void this.scans.then(
         (maps) => {

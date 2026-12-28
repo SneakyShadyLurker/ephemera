@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { MOTION, type N, tangentBasis, tsl } from "./nodes.ts";
 import { RayScene } from "./rays.ts";
 import { baseMelanin, kitBase, skinColour } from "./skin.ts";
-import { DISTANCE, PANELS } from "./softbox.ts";
+import { SUN, SUNLIGHT } from "./sunlight.ts";
 
 const {
   abs,
@@ -26,7 +26,8 @@ const {
   vec4,
 } = tsl;
 
-const diffuse = (role: N) => role.equal(MOTION.skin).or(role.equal(MOTION.floor));
+const diffuse = (role: N) =>
+  role.equal(MOTION.skin).or(role.equal(MOTION.floor)).or(role.equal(MOTION.room));
 const inside = (p: N) =>
   abs(p.x.sub(0.5))
     .max(abs(p.y.sub(0.5)))
@@ -67,11 +68,12 @@ export class Transport {
   readonly advanced = uniform(0);
   readonly jitterDelta = uniform(new THREE.Vector2());
 
-  private readonly floor: N;
+  // The secondary rays see the mean reflectance of the carpet.
+  private readonly floor = vec3(0.127, 0.06, 0.039);
+  private readonly fill: number;
 
-  constructor(centre: N) {
-    // The matte floor is the studio backdrop. Limit its reflectance even on white themes.
-    this.floor = centre.clamp(0, 0.21);
+  constructor(floorLight: number) {
+    this.fill = floorLight / Math.PI;
   }
 
   private world(depth: N, p: N): N {
@@ -95,14 +97,14 @@ export class Transport {
       .toVar();
   }
 
-  /** Diffuse path beyond the visible layer. At each hit explicitly sample the key rectangle. */
+  /** Diffuse path beyond the visible layer. Each hit tests visibility along the same parallel rays as the shadow map. */
   private path(origin: N, direction: N, random: N): N {
     const light = vec3(0).toVar();
     const weight = vec3(1).toVar();
     const point = origin.toVar();
     const ray = direction.toVar();
     const xi = random.toVar();
-    const key = PANELS[0];
+    const to = vec3(SUN);
     Loop(2, () => {
       const { distance, normal, material } = this.scene.intersect(point, ray, 1.5);
       If(distance.greaterThanEqual(1.5), () => Break());
@@ -111,31 +113,20 @@ export class Transport {
       weight.mulAssign(
         material.lessThan(-1).select(this.floor, material.lessThan(0).select(kitBase, skin)),
       );
-      const lamp = vec3(key.centre)
-        .add(vec3(key.right).mul(xi.x.sub(0.5).mul(key.width)))
-        .add(vec3(key.up).mul(xi.y.sub(0.5).mul(key.height)))
-        .sub(point)
-        .toVar();
-      const d = lamp.length().max(0.01).toVar();
-      const to = lamp.div(d).toVar();
-      const cosine = normal
-        .dot(to)
-        .mul(to.dot(vec3(key.direction)).max(0))
-        .toVar();
+      const cosine = normal.dot(to).toVar();
       If(cosine.greaterThan(0), () => {
         const shadow = this.scene.intersect(point, to, 8);
-        If(shadow.distance.greaterThanEqual(d), () => {
+        If(shadow.distance.greaterThanEqual(8), () => {
           light.addAssign(
             weight
-              .mul(vec3(...key.colour))
+              .mul(vec3(...SUNLIGHT))
               .mul(cosine)
-              .mul(DISTANCE ** 2 / Math.PI)
-              .div(d.mul(d)),
+              .div(Math.PI),
           );
         });
       });
       // Low-frequency room fill at this bounce. Cosine sampling cancels Lambert's cosine / pi.
-      light.addAssign(weight.mul(normal.y.mul(0.09).add(0.15)));
+      light.addAssign(weight.mul(normal.y.sub(1).mul(0.05).add(this.fill)));
       xi.assign(fract(xi.mul(vec2(13.71, 19.37)).add(0.317)));
       ray.assign(hemisphere(normal, xi));
     });
@@ -149,6 +140,7 @@ export class Transport {
       const kind = at(film.motion, p).w.toVar();
       const delta = vec4(0).toVar();
       If(diffuse(kind), () => {
+        const room = kind.equal(MOTION.room);
         const point = this.world(film.depth, p);
         const n = kind
           .equal(MOTION.floor)
@@ -182,7 +174,7 @@ export class Transport {
           });
           return result;
         };
-        const key = vec3(PANELS[0].centre).sub(point).normalize().toVar();
+        const key = vec3(SUN);
         const contact = float(0).toVar();
         If(n.dot(key).greaterThan(0), () => {
           const hit = march(key, 4, 0.042);
@@ -196,15 +188,15 @@ export class Transport {
           falloff.assign(smoothstep(reach, 0.018, hit.z));
           incoming.assign(at(film.colour, hit.xy).rgb.min(1.4).mul(falloff));
         });
-        If(this.tracing.greaterThan(0), () => {
+        If(this.tracing.greaterThan(0).and(room.equal(false)), () => {
           const traced = this.path(origin, direction, fract(xi.mul(17.37)));
           // Prefer the actual detailed visible surface over its volume approximation.
           incoming.assign(mix(traced, incoming, falloff.mul(0.8)));
         });
         const pigment = at(film.pigment, p).rgb;
         const here = at(film.colour, p).rgb.min(1).toVar();
-        const albedo = kind.equal(MOTION.floor).select(here.min(this.floor), pigment.mul(pigment));
-        const loss = here.mul(contact.add(falloff.mul(0.32)));
+        const albedo = kind.equal(MOTION.skin).select(pigment.mul(pigment), here.min(this.floor));
+        const loss = here.mul(contact.add(falloff.mul(room.select(0.72, 0.32))));
         delta.assign(vec4(albedo.mul(incoming).mul(0.54).sub(loss), z));
       });
       return delta;
@@ -271,7 +263,12 @@ export class Transport {
             sum.addAssign(y.rgb.mul(weight.y.mul(middle.x)));
           }
           const filtered = sum.div(side.x.mul(side.y).oneMinus());
-          const allowance = colour.max(0).mul(0.07).add(0.012);
+          // Thin moving hairs blend over the wall without writing their own
+          // depth. Limit the history they can leave on dark, stationary paint.
+          const allowance = colour
+            .max(0)
+            .mul(0.07)
+            .add(motion.w.equal(MOTION.room).select(0.0007, 0.012));
           const lo = colour.sub(allowance).toVar();
           const hi = colour.add(allowance).toVar();
           for (const [x, y] of [

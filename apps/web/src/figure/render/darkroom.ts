@@ -65,6 +65,7 @@ export class Darkroom {
   private readonly inputs: Record<Input, N & { value: unknown }>;
   private readonly steps: Record<"across" | "gather" | "sum" | "show", THREE.QuadMesh>;
   private readonly outputs = mrt({ output, scattered, pigment, motion: vec4(0) });
+  readonly focus = uniform(1);
   private readonly projection = uniform(1);
   private readonly near = uniform(0.1);
   private readonly far = uniform(40);
@@ -74,8 +75,8 @@ export class Darkroom {
   height = 0;
 
   /** `counting` where the chip can number triangles (`canCount`). */
-  constructor(renderer: THREE.WebGPURenderer, counting: boolean, centre: N) {
-    this.transport = new Transport(centre);
+  constructor(renderer: THREE.WebGPURenderer, counting: boolean, floorLight: number) {
+    this.transport = new Transport(floorLight);
     this.tracing = this.transport.tracing;
     this.renderer = renderer;
     this.counted = counting ? new THREE.Scene() : null;
@@ -133,6 +134,30 @@ export class Darkroom {
     const scatter = (from: Input, axis: N, pigment: N) =>
       Fn(() => {
         const here = at(from).toVar();
+        // Negative coverage marks the set. Reuse the two diffusion passes
+        // for focus falloff behind the subject, without sampling across its silhouette.
+        If(here.a.lessThan(0), () => {
+          const radius = this.projection
+            .mul(0.016)
+            .mul(
+              float(1)
+                .div(this.focus)
+                .sub(float(1).div(viewDepth(uv()))),
+            )
+            .clamp(0, 9);
+          const step = axis.mul(this.texel).mul(radius.mul(0.38));
+          const sum = here.rgb.mul(2).toVar();
+          const seen = float(2).toVar();
+          for (const i of [-3, -1, 1, 3]) {
+            const tap = at(from, uv().add(step.mul(i)))
+              .level(0)
+              .toVar();
+            const w = tap.a.lessThan(-0.998).select(Math.abs(i) === 1 ? 1.7 : 0.62, 0);
+            sum.addAssign(tap.rgb.mul(w));
+            seen.addAssign(w);
+          }
+          here.assign(vec4(sum.div(seen), -1));
+        });
         // Only skin scatters light, and skip the 16-tap gather where radius is sub-pixel (e.g. cloth/far views).
         If(here.a.greaterThan(0), () => {
           const z = viewDepth(uv()).toVar();
@@ -145,7 +170,7 @@ export class Darkroom {
               const p = uv().add(stepUv.mul(t)).toVar();
               const there = at(from, p).level(0).toVar();
               const step = viewDepth(p).sub(z).mul(invReach);
-              const keep = exp(step.mul(step).mul(-1.2)).mul(there.a).toVar();
+              const keep = exp(step.mul(step).mul(-1.2)).mul(there.a.max(0)).toVar();
               sum.addAssign(there.rgb.mul(k).mul(keep));
               seen.addAssign(k.mul(keep));
             }
@@ -161,12 +186,16 @@ export class Darkroom {
       const pigment = at("pigment").toVar();
       const tint = pigment.rgb;
       const colour = at("colour").rgb.toVar();
-      const diffuse = at("scattered").rgb.mul(tint).toVar();
+      const original = at("scattered").rgb.toVar();
+      const diffuse = original.mul(tint).toVar();
       // Transparent hairs can darken the colour below the underlying skin diffuse.
       // Replace only the share still visible through them, keeping highlights sharp.
       const visible = colour.div(diffuse.max(1e-5)).min(1);
-      const soft = scatter("half", vec2(0, 1), pigment).rgb.mul(tint);
-      const current = colour.sub(diffuse).max(0).add(soft.mul(visible));
+      const soft = scatter("half", vec2(0, 1), pigment).toVar();
+      const skin = colour.sub(diffuse).max(0).add(soft.rgb.mul(tint).mul(visible));
+      // Hair is composited only into colour. Keep its change to the set in focus.
+      const room = soft.rgb.add(colour.sub(original)).max(0);
+      const current = soft.a.lessThan(0).select(room, skin);
       return this.transport.resolve(this.inputs, this.texel, current, viewDepth(uv()).toVar());
     })();
     const show = Fn(() => {
@@ -418,7 +447,7 @@ export class Darkroom {
   }
 }
 
-/** The studio's backdrop, the same for wall and floor so they meet unseen. */
+/** Fallback beyond the cutaway at extreme angles, tinted by the page. */
 export function backdrop(centre: N, edge: N): N {
   const d = screenUV.sub(vec2(0.5, 0.46)).mul(vec2(1.1, 1));
   return mix(centre, edge, smoothstep(0.05, 0.85, max(d.length(), 0)));

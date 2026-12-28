@@ -243,10 +243,11 @@ ones.
 View a card's characters in 3D, built from the age, height, weight, build,
 face, and hair described on the card. Groups stand side by side at true
 relative heights. Figures are computed locally in your browser when opened and
-require WebGPU.
+require WebGPU. Figures open bare. The training clothes shown here are
+available only in development builds.
 
 <p align="center">
-  <img src="docs/images/figure.png" alt="Two characters from one card rendered as 3D figures side by side, with their card traits listed beside them">
+  <img src="docs/images/figure.png" alt="Two 3D figures of different heights standing side by side in the sunlit reading room">
 </p>
 
 ### Cast register and events

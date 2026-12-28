@@ -3,8 +3,8 @@ import { BROW, type Lashes, type Lid, UPPER_LASH } from "../body/brows.ts";
 import { type BodyModel, clamp, inRegion, smooth } from "../body/model.ts";
 import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tsl, type Uniform } from "./nodes.ts";
-import { reflection } from "./softbox.ts";
 import { triangles } from "./subdivide.ts";
+import { reflection, SUN } from "./sunlight.ts";
 import { mountedMotion } from "./visible.ts";
 
 const {
@@ -18,7 +18,6 @@ const {
   mx_fractal_noise_float,
   mx_noise_float,
   positionLocal,
-  positionWorld,
   smoothstep,
   texture,
   varying,
@@ -641,10 +640,11 @@ export function eyeMesh(
 
   // Recolour photographic stroma fibers and starburst collarette to the person's eye colours.
   const baseHue = mix(iris.outer, iris.inner, collarette);
-  // Concave iris bowl caustic: key light from upper-left illuminates opposite lower-right bowl.
-  const bowlCaustic = refractedXY.x
-    .mul(0.58)
-    .sub(refractedXY.y.mul(0.76))
+  // The bright side of the concave iris follows the sun as the head turns.
+  const sun = modelWorldMatrixInverse.mul(vec4(vec3(SUN), 0)).xyz.normalize();
+  const bowlCaustic = refractedXY
+    .dot(sun.xy)
+    .negate()
     .div(R)
     .clamp(-1, 1)
     .mul(0.32)
@@ -698,14 +698,14 @@ export function eyeMesh(
   const surface = wet.normalize().toVar();
   set.specularIntensityNode = float(0.22);
 
-  // Studio softbox reflections on the cornea. Tear highlights belong to the moving lid.
+  // Sunlight on the cornea. Tear highlights belong to the moving lid.
   const facing = surface.dot(toEye).clamp().toVar();
   const mirrored = surface.mul(facing.mul(2)).sub(toEye).toVar();
   const ray = modelWorldMatrix.mul(vec4(mirrored, 0)).xyz.toVar();
   const corneaMask = smoothstep(0.0085, 0.006, rRaw);
   // The analytic reflection replaces the punctual clearcoat highlight.
   const fresnel = mix(0.025, 1, facing.oneMinus().pow(5));
-  set.emissiveNode = reflection(positionWorld, ray).mul(fresnel).mul(corneaMask).mul(shaded);
+  set.emissiveNode = reflection(ray).mul(fresnel).mul(corneaMask).mul(shaded);
   material.setupLightingModel = () =>
     new StudioLighting(null, false, float(1), float(0.06)) as never;
   const mesh = new THREE.Mesh(geometry, material);
