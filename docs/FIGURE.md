@@ -86,8 +86,9 @@ seed and manual edits. Neither path uses live chat, discoveries or corrections.
   the card describes a volume. For each measurement the reader prefers the
   original card's extracted value over the cast sheet's summary. A stated
   volume (`statedBreastMl` or a literal volume in the sheet) takes priority
-  over a cup. Older `breastMl` values can include estimates, so they apply
-  only when neither is available.
+  over a cup. Literal volumes and editor values can run from 0 to 1,600 mL.
+  The 80 mL lower bound applies to positive estimates. Older `breastMl`
+  values can include estimates, so they apply only when neither is available.
   EU, US and UK cup labels use a band-dependent estimate, with an explicit
   underbust preferred to an estimated band for a letter alone. The table
   approximates the overlapping ranges seen in [a study of 104 fitted
@@ -217,8 +218,14 @@ breast profiles, `body/anatomy.ts` fits upper, lower and transverse curves
 to the ribcage. Width and height grow with volume and fitted ribcage size.
 The surface spreads sideways along the chest wall and around the lower curve,
 tapering at the sternum and arm. Spacing controls attachment and splay changes
-direction. The fitter solves for the actual displaced volume on each side
-after spreading, preserving asymmetry even at the ends of the size range.
+direction. The surface landmark and lower fold emerge gradually from the
+flat chest through 80 mL per side. The centre of the attachment moves more
+slowly to keep small volume edits from shifting the entire mound. It is
+halfway to the profile's placement at 80 mL and reaches it at 160 mL.
+As a natural breast grows, the upper curve extends farther up the chest
+and tapers toward the shoulder. The lower curve carries more of the volume.
+The fitter measures displacement on each side after spreading, preserving
+asymmetry at both ends of the range.
 
 The front and side references guide contours. Absolute scale comes from
 measurements, with substantial variation by cohort and method. In
@@ -265,6 +272,26 @@ inform the behaviour. In the attachment zones at the
 [sacrum](https://onlinelibrary.wiley.com/doi/10.1002/ca.23988), the same
 weight increases stiffness and reduces sliding against the deep fascia.
 The multipliers, boundaries and transition strains are estimates.
+
+Natural tissue can shear under its own weight while retaining its resistance
+to compression. The upper skin has room to stretch before the fibres pull
+taut. The lower surface can shorten and rest against the ribs. Measurements
+of [displacement under gravity](https://pubmed.ncbi.nlm.nih.gov/27776740/)
+and [skin strain](https://pubmed.ncbi.nlm.nih.gov/28987871/) guide the scale
+and direction of these changes. They do not predict an individual's shape.
+
+Thin tissue follows the ribs closely. Farther from the chest wall, motion
+persists longer after a step. [Treadmill measurements](https://pubmed.ncbi.nlm.nih.gov/21077006/)
+give a scale check for walking. Augmented profiles keep firm support and
+strong damping at every age. Deeper implants have more support to carry
+the extra weight. The surrounding tissue still moves, and a saved low
+attachment stays low.
+
+The live solver splits the constraints across several passes. To measure
+how much support this loses, the fitter runs one motion tick from standing
+equilibrium. It weights the vertical error by mass and fits a restoring
+force for each side. Both CPU and GPU apply it along the moving torso,
+leaving sideways motion and contact free.
 
 `sim/engine.test.ts` checks height, girths, displaced volume, landmark
 direction and equilibrium. `sim/contact.test.ts` and `sim/dynamic.test.ts`
@@ -742,25 +769,16 @@ avifenc --cicp 2/2/0 -r full -s 6 -q 70 -j 4 face.y4m apps/web/src/figure/assets
 
 ## Anatomical shape references
 
-Local orthographic studio reference plates for sculpting and calibrating 3D
-anatomy shapes live in `docs/figure-references/` (gitignored and excluded from
-Docker builds; optional and never read by the app at runtime). Each shape has
-paired neutral-pose PNG views (`<shape>_front.png` or `<shape>_rear.png` plus
-`<shape>_side.png`) aligned to the canonical enums in
-`packages/core/src/figure/spec.ts` (`BREAST_SHAPES`, `NippleShape`,
-`BUTT_SHAPES`) and the sculpting logic in `body/anatomy.ts` and
-`render/nipples.ts`:
+The optional plates in `docs/figure-references/` guide sculpting in
+`body/anatomy.ts` and `render/nipples.ts`. Git and Docker exclude them.
+The app never reads them. Names follow `packages/core/src/figure/spec.ts`.
+Each neutral pose pairs a right profile (`<shape>_side.png`) with a front
+or rear view (`<shape>_front.png` or `<shape>_rear.png`).
 
-- `docs/figure-references/breasts/`: all 14 `BREAST_SHAPES` (`round`, `perky`,
-  `augmented`, `full`, `teardrop`, `bell`, `athletic`, `eastWest`, `sideSet`,
-  `closeSet`, `slender`, `conical`, `relaxed`, `asymmetric`), front and
-  90-degree right-side profile (`28` PNGs).
-- `docs/figure-references/nipples/`: 4 macro `NippleShape` plates (`classic`,
-  `puffy`, `prominent`, `flat`), front and 90-degree right-side profile (`8`
-  PNGs; `inverted` omitted).
-- `docs/figure-references/butt/`: all 9 `BUTT_SHAPES` (`round`, `bubble`,
-  `heart`, `pear`, `square`, `vShape`, `athletic`, `saggy`, `flat`), rear and
-  90-degree right-side profile (`18` PNGs).
-- `docs/figure-references/manifest.json` and `docs/figure-references/gallery.html`:
-  per-shape index (dimensions, views, summaries) and an offline HTML contact
-  sheet using relative paths.
+- `breasts/` covers all 14 `BREAST_SHAPES` from the front and side.
+- `nipples/` covers all `NippleShape` values except `inverted` in close-up
+  from the front and side.
+- `butt/` covers all nine `BUTT_SHAPES` from the rear and side.
+
+`manifest.json` lists dimensions, views and summaries. Open `gallery.html`
+offline to compare the plates.

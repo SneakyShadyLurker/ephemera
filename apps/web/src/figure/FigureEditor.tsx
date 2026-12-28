@@ -82,7 +82,7 @@ const PUBIC_LABELS: Record<FigurePubic, string> = {
   none: "Bare",
 };
 
-function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides): Draft {
+export function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides): Draft {
   return {
     age: Math.round(spec.age),
     height: Math.round(spec.height),
@@ -94,7 +94,7 @@ function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides): Draft
     arms: Number(spec.proportions.arms.toFixed(1)),
     glutes: Number(spec.proportions.glutes.toFixed(1)),
     belly: Number(spec.proportions.belly.toFixed(1)),
-    breast: Math.round(spec.breast),
+    breast: spec.breast,
     breastShape: spec.intimate.breasts.shape,
     buttShape: spec.intimate.butt.shape,
     skinTone: Number(spec.skin.tone.toFixed(2)),
@@ -108,7 +108,16 @@ function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides): Draft
 
 const differs = (a: number, b: number, eps = 0.015) => Math.abs(a - b) > eps;
 
-function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
+// Unlike the sliders, the volume field accepts exact measurements, including
+// a fraction of a millilitre when a stated total is split between sides.
+function matchesField(key: PropertyKey, value: unknown, base: unknown): boolean {
+  if (key === "breast" || typeof value !== "number" || typeof base !== "number") {
+    return value === base;
+  }
+  return !differs(value, base);
+}
+
+export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
   const patch: FigureUserOverrides = {};
   if (next.hairstyle !== base.hairstyle)
     patch.hairstyle = next.hairstyle === "From card" ? null : next.hairstyle;
@@ -130,7 +139,7 @@ function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
   }
   if (hasProp) patch.proportions = propPatch;
 
-  if (differs(next.breast, base.breast, 1)) {
+  if (next.breast !== base.breast) {
     patch.breast = next.breast;
   }
   const intPatch: NonNullable<FigureUserOverrides["intimate"]> = {};
@@ -217,10 +226,7 @@ export function nextDirtyStateAfterEdit<T extends object, K extends keyof T>(
   value: T[K],
   pendingFields: ReadonlySet<keyof T> | null,
 ): { dirty: Partial<T>; reverted: ReadonlySet<keyof T> } {
-  const sameAsBase =
-    typeof value === "number" && typeof base[key] === "number"
-      ? !differs(value, base[key])
-      : value === base[key];
+  const sameAsBase = matchesField(key, value, base[key]);
   if (sameAsBase && !(pendingFields?.has(key) ?? false)) {
     const dirty = key in prev.dirty ? { ...prev.dirty } : prev.dirty;
     if (key in dirty) delete dirty[key];
@@ -268,15 +274,7 @@ export function pruneDirtyAfterSave<T extends object>(
   const next: Partial<T> = {};
   for (const key of Object.keys(prev) as (keyof T)[]) {
     if (key in submitted && prev[key] === submitted[key]) continue;
-    if (resolvedBase !== undefined) {
-      const value = prev[key];
-      const baseVal = resolvedBase[key];
-      const matchesBase =
-        typeof value === "number" && typeof baseVal === "number"
-          ? !differs(value, baseVal)
-          : value === baseVal;
-      if (matchesBase) continue;
-    }
+    if (resolvedBase !== undefined && matchesField(key, prev[key], resolvedBase[key])) continue;
     next[key] = prev[key];
   }
   return next;

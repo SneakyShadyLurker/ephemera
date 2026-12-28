@@ -1,11 +1,23 @@
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import type { ColoredCage } from "./dynamic.ts";
+import { AXILLARY_TETHER } from "./material.ts";
 import type { Tissue } from "./tissue.ts";
 
 type SkinTemplate = Pick<BodyModel, "template" | "skinCount">;
 
+/** Upper-arm radius of the 168 cm reference figure, in metres. */
+export const REFERENCE_ARM_RADIUS = 0.045;
+
 /** Maximum transverse travel as a fraction of the fitted upper-arm radius. */
 export const AXILLARY_TRAVEL = 0.35;
+
+// The arm and trunk share skin at the fold. Leave its transverse travel
+// inside the bone proxy so that the capsule cannot wedge the fold open.
+// The paired surface contacts and the free breast keep their full extent.
+export function armCapsuleScale(tether: number): number {
+  return 1 - (AXILLARY_TRAVEL * tether) / AXILLARY_TETHER;
+}
+
 // Keep the fold supported through the last chest contact site. Fading
 // both constraints at once can turn the skin inside out on a bent torso.
 const CHEST_CONTACT_TOP = 1.37;
@@ -43,7 +55,7 @@ function supportAxilla(
   });
   // Scale the open fold with both the skeleton and the fitted arm girth.
   // The reference dimensions for this fit are 168 cm and 45 mm.
-  const scale = mix(statureCm / 168, armRadius / 0.045, 0.35);
+  const scale = mix(statureCm / 168, armRadius / REFERENCE_ARM_RADIUS, 0.35);
   const limit = AXILLARY_TRAVEL * armRadius;
   for (let v = 0; v < skinCount; v++) {
     const i = 3 * v;
@@ -104,6 +116,7 @@ export function settleSkin(
   female: boolean,
   statureCm: number,
   armRadius: number,
+  foldWeight = 1,
 ) {
   const { template: T, skinCount } = model;
   const skin = rest.slice();
@@ -117,7 +130,8 @@ export function settleSkin(
     const z = T[i + 2]!;
     const fold =
       female && height && y > 1.05 && y < 1.22
-        ? smooth(1.05, 1.1, y) *
+        ? foldWeight *
+          smooth(1.05, 1.1, y) *
           smooth(1.22, 1.16, y) *
           smooth(0.02, 0.004, height[v]!) *
           smooth(0.205, 0.172, ax) *

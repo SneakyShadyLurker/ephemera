@@ -690,6 +690,41 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(dyn.x.every(Number.isFinite)).toBe(true);
     // Matches the exact Newton-FEM reference solver within ~2 mm RMS across the entire body + E-cup breasts.
     expect(rmsMm).toBeLessThan(2.5);
+
+    // Whole-body RMS can hide a second drop when animation starts. Track
+    // the free pole relative to its own attachment in both solvers.
+    const stretch = (cage: Float32Array) => {
+      let pole = 0,
+        rim = 0,
+        poles = 0,
+        rims = 0;
+      for (const [i, v] of engine.model.cage.nodes.entries()) {
+        const h = shape.traits[4 * v + 2]!;
+        const y = skinStart + 3 * i + 1;
+        const drop = shape.rig.standingCageX[y]! - cage[y]!;
+        if (h > 0.035) {
+          pole += drop;
+          poles++;
+        } else if (h > 0 && h < 0.005) {
+          rim += drop;
+          rims++;
+        }
+      }
+      return pole / poles - rim / rims;
+    };
+    const standing = stretch(shape.rig.settledCage);
+    expect(standing).toBeGreaterThan(0.012);
+    expect(Math.abs(stretch(dyn.x) - standing)).toBeLessThan(0.002);
+
+    // Playback starts at equilibrium with wall sliding and regional
+    // damping enabled. Check the transition as well as the final frame.
+    const live = new DynamicTissueCpu(engine.model, shape.rig);
+    let drift = 0;
+    for (let frame = 0; frame < 60; frame++) {
+      live.step(null, 1 / 60);
+      drift = Math.max(drift, Math.abs(stretch(live.x) - standing));
+    }
+    expect(drift).toBeLessThan(0.002);
   }, 30_000);
 
   it.each([
@@ -872,7 +907,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     [90, 155, 95, 1600, "conical", "round"],
     [90, 155, 95, 1600, "sideSet", "athletic"],
   ] as const)(
-    "keeps breast and gluteal cells oriented through seeks and walking at age %i, %i cm, %i kg, %i ml (%s, %s)",
+    "keeps breast and gluteal cells oriented through seeks, bending and walking at age %i, %i cm, %i kg, %i ml (%s, %s)",
     (age, height, weight, breast, breastShape, buttShape) => {
       const { model } = engine;
       const {
@@ -916,10 +951,15 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       };
       for (const [motion, start, count, hz] of [
         ["bend", 1.33, 6, 60],
-        ["bend", 2.3, 6, 60],
+        // The arm can pinch the lateral fold as it returns from a deep bend,
+        // well after the first few frames of a seek.
+        ["bend", 2.3, breastShape === "sideSet" ? 60 : 6, 60],
         ["bend", 2.3, 6, 45],
         ["bend", 2.3, 6, 30],
         ["walk", 0, 72, 60],
+        // The deep attachment can buckle as the arm swings forward.
+        // Seeking directly to the bent pose skips that loading history.
+        ...(breastShape === "conical" ? [["bend", 0, 120, 60] as const] : []),
       ] as const) {
         const pose = (step: number) =>
           sampleMotion(motion, start + step / hz, 0, shape.rig.legLength);

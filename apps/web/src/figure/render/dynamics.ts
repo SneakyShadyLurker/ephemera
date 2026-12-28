@@ -12,6 +12,7 @@ import {
 import {
   ARM_PATCH,
   AXILLARY_TRAVEL,
+  armCapsuleScale,
   EMPTY_HEIGHT,
   MAX_CONTACT_STEP,
   patchCurvature,
@@ -29,6 +30,7 @@ import {
   KIN_STRICT_SWEEPS,
   MAX_SUBSTEPS,
   MIN_LAYER_GAP,
+  MOTION_HZ,
   motionSubsteps,
   pelvicSupport,
   REBASE_RECOVERY_SWEEPS,
@@ -823,9 +825,9 @@ export class GpuDynamics {
       tetInvPacked[d + 10] = rig.tetInvRest[s + 8]!;
     }
 
-    // Both halves describe the same tissue column. One binding leaves
+    // All three blocks describe the same tissue column. One binding leaves
     // room for the previous position in the damped attachment solve.
-    const slipPack = new Float32Array(8 * baseNodes);
+    const slipPack = new Float32Array(12 * baseNodes);
     for (let i = 0; i < baseNodes; i++) {
       slipPack[4 * i] = rig.nodeSlip[i]!;
       slipPack[4 * i + 1] = rig.overhang[i]!;
@@ -833,6 +835,8 @@ export class GpuDynamics {
       slipPack[4 * i + 3] = rig.medial[i]!;
       slipPack[4 * (baseNodes + i)] = rig.damping[i]!;
       slipPack[4 * (baseNodes + i) + 1] = rig.axillaryTether[i]!;
+      slipPack[4 * (2 * baseNodes + i)] = rig.breastSupport[i]!;
+      slipPack[4 * (2 * baseNodes + i) + 1] = armCapsuleScale(rig.axillaryTether[i]!);
     }
 
     const initPos4 = pack3to4(rig.settledCage, nodeCount);
@@ -1265,6 +1269,21 @@ export class GpuDynamics {
     // Same symmetric split as DynamicTissueCpu. Reuse the two passes on
     // either side of the elastic solve, keeping each within eight bindings.
     const halfTether = (i: N, alpha: N, damp: boolean) => {
+      const support = slipRO.element(i.add(base2U)).x.toVar();
+      If(support.greaterThan(0), () => {
+        const invDt2 = frameRO.element(OFF_TIME).y;
+        const scale = min(1, float(MOTION_HZ ** 2).div(invDt2));
+        const share = sqrt(invDt2.div(support.mul(scale).add(invDt2)))
+          .oneMinus()
+          .toVar();
+        const up = frameRO.element(OFF_STAND_TO_SPINE3 + 1).xyz;
+        for (const j of [i.add(baseU), i.add(base2U)]) {
+          const point = posRW.element(j).xyz.toVar();
+          const target = mix(kinCagePrevRO.element(j).xyz, kinCageRO.element(j).xyz, alpha);
+          const step = dot(up, target.sub(point)).mul(share);
+          posRW.element(j).assign(vec4(point.add(up.mul(step)), 0));
+        }
+      });
       const tether = slipRO.element(i.add(baseU)).y.toVar();
       If(tether.greaterThan(0), () => {
         const time = frameRO.element(OFF_TIME).toVar();
@@ -2031,12 +2050,13 @@ export class GpuDynamics {
           });
 
           If(tag.bitAnd(uint(TAG_TRUNK_LATERAL)).notEqual(uint(0)).or(isOverhang), () => {
+            const armRadius = rad.x.mul(slipRO.element(i2).y).toVar();
             p2.assign(
               tslPushCapsule(
                 p2,
                 frameRO.element(OFF_CAPSULES).xyz,
                 frameRO.element(OFF_CAPSULES + 1).xyz,
-                rad.x,
+                armRadius,
               ),
             );
             p2.assign(
@@ -2044,7 +2064,7 @@ export class GpuDynamics {
                 p2,
                 frameRO.element(OFF_CAPSULES + 2).xyz,
                 frameRO.element(OFF_CAPSULES + 3).xyz,
-                rad.x,
+                armRadius,
               ),
             );
           });

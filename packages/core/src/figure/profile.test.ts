@@ -653,6 +653,12 @@ describe("figure profile helpers", () => {
     const flat = resolveFigureSubject({ entry, extracted: { name: "Nora", statedBreastMl: 0 } });
     expect(flat.spec.breast).toBe(0);
     expect(flat.facts.find((f) => f.key === "bust")).toMatchObject({ from: "card", value: "Flat" });
+    const tiny = resolveFigureSubject({ entry, extracted: { name: "Nora", statedBreastMl: 25 } });
+    expect(tiny.spec.breast).toBe(25);
+    expect(tiny.facts.find((f) => f.key === "bust")).toMatchObject({
+      from: "card",
+      value: "25 mL per side",
+    });
     // The cast reader converts to EU sizes and may drop a total qualifier.
     // Keep the measurements directly extracted from the original card.
     const original = resolveFigureSubject({
@@ -692,6 +698,10 @@ describe("figure profile helpers", () => {
     expect(matchesFigureAppearanceHash(hashV2, [entry], ["Subject"])).toBe(true);
     expect(matchesFigureAppearanceHash(hashV1, [entry], ["Subject"])).toBe(true);
     expect(matchesFigureAppearanceHash("0".repeat(64), [entry], ["Subject"])).toBe(false);
+
+    // Same card when the extractor used 80 mL as its smallest positive measurement.
+    const priorRange = "f2ac5accc4f4e1babf5c6c90eace0dc2a37ee7b42cb8db51519a1a82a38b6706";
+    expect(matchesFigureAppearanceHash(priorRange, [entry], ["Subject"])).toBe(true);
 
     // A real pre-measurement digest for this entry. The old extractor could
     // invent a volume at odds with the card's explicit EU 75D.

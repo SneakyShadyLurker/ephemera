@@ -431,6 +431,7 @@ export class Figure {
       penis: penSpec,
       vulva: vulvSpec,
     } = spec.intimate;
+    const augmented = breastSpec.shape === "augmented";
     const breastFold = Math.min(
       1.65,
       Math.max(
@@ -438,7 +439,7 @@ export class Figure {
         0.72 +
           0.58 * breastSpec.ptosis +
           0.32 * (breastSpec.lowerFullness - 0.8) +
-          (breastSpec.shape === "augmented" ? 0.22 : 0),
+          (augmented ? 0.22 : 0),
       ),
     );
     const look: Look = {
@@ -459,8 +460,8 @@ export class Figure {
       breastSculpt: uniform(
         new THREE.Vector4(
           breastSpec.spacing,
-          breastSpec.firmness,
-          breastSpec.shape === "augmented" ? 1 : 0,
+          augmented ? 1 : breastSpec.firmness,
+          augmented ? 1 : 0,
           breastSpec.ptosis,
         ),
       ),

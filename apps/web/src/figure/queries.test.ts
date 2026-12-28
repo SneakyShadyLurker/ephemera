@@ -3,6 +3,8 @@ import { QueryClient } from "@tanstack/react-query";
 import type * as THREE from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 import {
+  diffToOverrides,
+  draftFromSpec,
   nextDirtyStateAfterEdit,
   pruneDirtyAfterSave,
   pruneRevertedOnFailure,
@@ -10,6 +12,7 @@ import {
 import { commitFigureProfile, FIGURE_PROFILE_KEY, mergeFigureProfileResponse } from "./queries.ts";
 import { clearZeros } from "./render/blank.ts";
 import { acquireHairOutput, releaseHairBufferPool, releaseHairOutput } from "./render/strands.ts";
+import { specOf } from "./testing.ts";
 
 const CHAR_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -101,6 +104,21 @@ describe("mergeFigureProfileResponse and commitFigureProfile", () => {
 });
 
 describe("FigureEditor sparse dirty helpers", () => {
+  it("can edit a flat chest by one millilitre and return a small stated volume to zero", () => {
+    const flat = draftFromSpec(specOf({ breasts: "flat chest" }));
+    expect(diffToOverrides(flat, { ...flat, breast: 1 })).toEqual({ breast: 1 });
+    const stated = draftFromSpec(specOf({ breasts: "1 mL combined" }));
+    expect(stated.breast).toBe(0.5);
+    const { dirty } = nextDirtyStateAfterEdit(
+      { dirty: {}, reverted: new Set<keyof typeof stated>() },
+      stated,
+      "breast",
+      0,
+      null,
+    );
+    expect(diffToOverrides(stated, { ...stated, ...dirty })).toEqual({ breast: 0 });
+  });
+
   it("drops an unrelated reverted field during Apply or Reset without losing real post-click edits", () => {
     const base = { age: 29, height: 168 };
     const emptyReverted: ReadonlySet<keyof typeof base> = new Set();
