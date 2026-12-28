@@ -1680,8 +1680,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       },
       figures,
       shown: [],
-      lamps: [],
-      shadowSpan: { value: 0 },
+      room: { arrange() {} },
       clothed: true,
       wake() {},
     });
@@ -1731,6 +1730,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       orbit: {
         framed: true,
         goal: { distance: 2 },
+        distance: 2,
         trackTarget: () => undefined,
         update: () => false,
       },
@@ -1742,6 +1742,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       darkroom: {
         width: 800,
         height: 600,
+        focus: { value: 0 },
         resize: () => false,
         expose: () => readOrder.push("expose"),
       },
@@ -1763,7 +1764,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       viewProj: new THREE.Matrix4(),
       frustum: { setFromProjectionMatrix: () => undefined },
       bar: 56,
-      lamps: [{ shadow }],
+      room: { light: { shadow }, frame() {} },
       samples: 0,
       pending: 0,
       device: { queue: { onSubmittedWorkDone: () => submitted } },

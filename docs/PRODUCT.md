@@ -322,6 +322,10 @@ face with both eyes visible works best. Small faces lose detail and coloured
 lighting can skew the samples. Skin edits take priority. If a colour cannot
 be estimated, the figure keeps its existing colour.
 
+The figures stand on a woven rug in a reading room. Sunlight from one tall
+window casts moving shadows across the rug and parquet. As you orbit, the
+near side of the room opens to keep the figures in view.
+
 Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
 buttons. Every figure starts in **Idle**. The 20-second loop combines
 breathing, shifts of weight and small changes of expression. Female

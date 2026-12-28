@@ -8,7 +8,7 @@ how to rebuild the body model data.
 Paths below are relative to `apps/web/src/figure/` unless noted.
 
 <p align="center">
-  <img src="images/figure.png" alt="Two characters from one card standing side by side at their true relative heights, with their card traits listed beside them">
+  <img src="images/figure.png" alt="Two 3D figures of different heights standing side by side in the sunlit reading room">
 </p>
 
 - [Who has one](#who-has-one) · [From words to numbers](#from-words-to-numbers) · [The body](#the-body) · [Portrait fitting](#local-portrait-fitting) · [Hair](#hair) · [The picture](#the-picture)
@@ -653,7 +653,7 @@ colour combines melanin, blood, and warm/cool undertone with photographic
 micro-detail, pore, chromophore, canonical head, trunk, areola, and intimate
 skin (`face.avif`, `face-age.avif`, `body.avif`, `areola.avif`,
 `intimate.avif`), and macro iris maps (with corneal refraction parallax, medial caruncle tint,
-and reflections of the studio lights), plus screen-space subsurface scattering
+and a corneal reflection of the sun), plus screen-space subsurface scattering
 and subtle vellus or textile sheen. Switching **State** updates the relief
 buffers in place. **Clothed** adds knit training clothes and 2×2 ribbed cotton
 crew socks with elastic bands and flatlock seams.
@@ -665,12 +665,28 @@ follow the same irregular lines. Each iris has its own texture orientation.
 The eye shader traces a ray through a spherical surface to the recessed
 iris using a [reduced eye model](https://opg.optica.org/ao/abstract.cfm?uri=AO-46-26-6595).
 
-Three rectangular lights share their position, size and colour with the eye
-reflections and indirect lighting (`render/softbox.ts`). Each has one shadow
-map. Blocker distance controls the width of the shadow edge (PCSS). The
-centre depth also estimates how much light crosses thin skin, with blue
-attenuated faster than red. Two sky lights retain directional shadows in
-the environment fill.
+### The reading room
+
+The rug meets the soles at the simulation's ground plane. The parquet lies
+just below the pile. The bookcases, settee, writing desk and record cabinet stand
+outside the movement area. For a wide group the walls move out with the
+furniture, keeping each piece at its original size. The camera can pass
+through the near side of the room. Anything hidden for the camera still
+casts shadows (`render/room.ts`).
+
+The browser builds the furnishings in metres and batches their geometry by
+wall (`render/furniture.ts`, `render/joinery.ts`). It draws the grain, cloth,
+rug, print and distant trees into one texture atlas and projects the low
+parts of the furniture onto a separate floor occlusion map
+(`render/finishes.ts`). Neither needs an asset request.
+
+One directional light shines through the window. It stays fixed as the
+camera moves. The window frame, furniture, hair and bodies share one
+orthographic shadow map (`render/sunlight.ts`). The distance to the blocker
+controls the softness of the shadow edge (PCSS). The centre depth also
+estimates how far light travels through thin skin, where blue attenuates
+faster than red. A smooth environment map approximates light reflected
+from the plaster and textiles. The lamps are unlit.
 
 ### How a frame is drawn
 
@@ -707,10 +723,14 @@ most of the work is in not shading what nobody sees:
   contribution before it reaches the full-resolution image.
 - **Path tracing** starts on. It adds up to two diffuse bounces beyond the
   visible surface. Secondary rays test the floor and moving ellipsoids fitted
-  to the skeleton and body measurements (`render/rays.ts`). Each hit samples
-  the key light and checks visibility. This can pick up offscreen light, but
-  small details and accurate reflections of individual triangles are outside
-  the approximation. It costs more GPU time, especially with several people.
+  to the skeleton and body measurements (`render/rays.ts`). Each hit checks
+  visibility along the sun direction. The furnishings contribute to the
+  screen-space pass only. Secondary rays cannot see offscreen furniture or
+  individual triangles. Tracing costs more GPU time, especially with several
+  people.
+- **Focus.** The skin diffusion passes also soften the room behind the
+  camera's focus point. A separate coverage value keeps the room filter
+  from pulling skin or hair into the background (`render/darkroom.ts`).
 - **Temporal antialiasing.** Each frame uses a new subpixel offset and
   independent light samples (`render/samples.ts`). Motion from the last
   displayed surface and camera reprojects the previous full-resolution
@@ -720,13 +740,14 @@ most of the work is in not shading what nobody sees:
 - **Nothing for nothing.** Buffers that only shaders write are made by the
   graphics chip itself (`render/blank.ts`), and not filled with zeros from the
   page.
-- **Frame pacing.** The renderer queues at most two frames and reuses shadow
-  maps until the pose or scene changes. It suspends drawing when the tab is
+- **Frame pacing.** The renderer queues at most two frames and reuses the shadow
+  map until the pose or scene changes. It suspends drawing when the tab is
   hidden or the canvas has zero width.
 
-The backdrop reads the page's current theme colours (`render/tone.ts`) so it
-follows every palette. Multiple characters stand side by side at true relative
-heights facing the camera so perspective never skews who is taller.
+The page's current theme colours (`render/tone.ts`) tint the room finishes
+and the backdrop beyond the cutaway. Multiple characters stand side by side
+at true relative heights facing the camera so perspective never skews who
+is taller.
 
 ## Where it runs
 
@@ -760,7 +781,7 @@ machine ever draws. So a figure is made from its description first, without a
 body, with a stand-in for everything that will grow on it (`Figure.rehearse`).
 `Darkroom.prepare` compiles the stand-ins while the body is calculated.
 Once the scalp is fitted, it compiles the selected hairstyle's materials and
-compute passes against the same scene lights before drawing the first frame.
+compute passes with the same directional light before drawing the first frame.
 Only small shadow shaders are left to the frames. A new material belongs
 among the stand-ins or the fitted meshes. `e2e/figure-studio.spec.ts` fails
 if a frame has to compile a large shader itself.

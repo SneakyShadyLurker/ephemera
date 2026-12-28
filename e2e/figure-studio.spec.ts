@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { plainPng } from "../apps/server/test/image-fixtures.ts";
+import { MOTION } from "../apps/web/src/figure/render/nodes.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import {
   changed,
@@ -21,74 +22,100 @@ import { expect, test } from "./support/test.ts";
  */
 test.use({ channel: "chromium" });
 
-/**
- * How much of each half of the plate differs from its own top corner, the
- * backdrop, from 0 to 1, and how high up the first of it stands.
- */
-async function halves(page: Page): Promise<{ covered: number; top: number }[]> {
-  const picture = await plate(page).screenshot();
-  return page.evaluate(async (base64) => {
-    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-    const { width, height } = bitmap;
-    const context = new OffscreenCanvas(width, height).getContext("2d");
-    if (context === null) return [];
-    context.drawImage(bitmap, 0, 0);
-    // Above the bar at the foot.
-    const rows = height - 70;
-    const { data } = context.getImageData(0, 0, width, rows);
-    const corner = 4 * (width * 40 + width - 40);
-    const half = Math.floor(width / 2);
-    return [0, 1].map((side) => {
-      let other = 0;
-      let top = rows;
-      for (let y = 20; y < rows; y++) {
-        let row = 0;
-        for (let x = side * half + 20; x < (side + 1) * half - 20; x++) {
-          const i = 4 * (y * width + x);
-          const away = [0, 1, 2].map((k) => Math.abs((data[i + k] ?? 0) - (data[corner + k] ?? 0)));
-          if (Math.max(...away) > 40) row++;
-        }
-        other += row;
-        if (row > 8) top = Math.min(top, y);
-      }
-      return { covered: other / (half * rows), top };
-    });
-  }, picture.toString("base64"));
-}
-const covered = async (page: Page): Promise<number> =>
-  (await halves(page)).reduce((sum, half) => sum + half.covered / 2, 0);
+/** Furniture and cast now share the picture. The renderer already marks
+ * which surface won each pixel for reprojection, including in the fallback. */
+const watchSurfaces = (page: Page) =>
+  page.addInitScript(() => {
+    const { createTexture } = GPUDevice.prototype;
+    GPUDevice.prototype.createTexture = function (descriptor) {
+      const texture = createTexture.call(this, descriptor);
+      if (descriptor.label === "motion" && descriptor.format === "rgba16float")
+        Reflect.set(window, "visibleSurfaces", { device: this, texture });
+      return texture;
+    };
+  });
 
-/** Widest single-row horizontal foreground span (in pixels) inside the pelvic silhouette band in Side view. */
-async function pelvicSpanPx(page: Page): Promise<number> {
-  const picture = await plate(page).screenshot();
-  return page.evaluate(async (base64) => {
-    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-    const { width, height } = bitmap;
-    const context = new OffscreenCanvas(width, height).getContext("2d");
-    if (context === null) throw new Error("Missing 2D canvas context");
-    context.drawImage(bitmap, 0, 0);
-    const { data } = context.getImageData(0, 0, width, height);
-    const corner = 4 * (width * 40 + width - 40);
-    const y0 = Math.floor(height * 0.36);
-    const y1 = Math.floor(height * 0.58);
-    let widest = 0;
-    for (let y = y0; y < y1; y++) {
-      let minX = width;
-      let maxX = -1;
-      for (let x = 0; x < width; x++) {
-        const i = 4 * (y * width + x);
-        const away = [0, 1, 2].map((k) => Math.abs((data[i + k] ?? 0) - (data[corner + k] ?? 0)));
-        if (Math.max(...away) <= 24) continue;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
+async function pictureOf(page: Page) {
+  const shot = await plate(page).screenshot();
+  return page.evaluate(
+    async ({ base64, roles }) => {
+      const { device, texture } = Reflect.get(window, "visibleSurfaces") as {
+        device: GPUDevice;
+        texture: GPUTexture;
+      };
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const { width, height } = bitmap;
+      const context = new OffscreenCanvas(width, height).getContext("2d");
+      if (!context) throw new Error("Missing 2D canvas context");
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const rows = height - 70; // above the controls
+      const { data } = context.getImageData(0, 0, width, rows);
+      const bytesPerRow = Math.ceil((texture.width * 8) / 256) * 256;
+      const buffer = device.createBuffer({
+        size: bytesPerRow * texture.height,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      try {
+        const commands = device.createCommandEncoder();
+        commands.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [
+          texture.width,
+          texture.height,
+        ]);
+        device.queue.submit([commands.finish()]);
+        await buffer.mapAsync(GPUMapMode.READ);
+        const surfaces = new Float16Array(buffer.getMappedRange());
+        const half = Math.floor(width / 2);
+        const halves = [0, 1].map(() => ({ covered: 0, top: rows }));
+        let span = 0,
+          room = 0,
+          dark = 255,
+          light = 0;
+        for (let y = 20; y < rows; y++) {
+          const offset = Math.floor((y * texture.height) / height) * (bytesPerRow / 2);
+          const counts: [number, number] = [0, 0];
+          let left = width,
+            right = -1;
+          for (let x = 0; x < width; x++) {
+            const role = surfaces[offset + 4 * Math.floor((x * texture.width) / width) + 3];
+            const i = 4 * (y * width + x);
+            const brightest = Math.max(data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0);
+            if (role === roles.room) {
+              room++;
+              dark = Math.min(dark, brightest);
+              light = Math.max(light, brightest);
+            }
+            if (role !== roles.skin && role !== roles.historyOnly) continue;
+            const side = x < half ? 0 : 1;
+            if (x >= side * half + 20 && x < (side + 1) * half - 20 && brightest > 40)
+              counts[side]++;
+            if (y >= Math.floor(height * 0.36) && y < Math.floor(height * 0.58) && brightest > 24) {
+              left = Math.min(left, x);
+              right = Math.max(right, x);
+            }
+          }
+          span = Math.max(span, right - left);
+          halves.forEach((part, side) => {
+            const count = counts[side] ?? 0;
+            part.covered += count / (half * rows);
+            if (count > 8) part.top = Math.min(part.top, y);
+          });
+        }
+        return { halves, span, room: room / (width * rows), contrast: light - dark };
+      } finally {
+        buffer.destroy();
       }
-      if (maxX >= minX && maxX - minX > widest) widest = maxX - minX;
-    }
-    return widest;
-  }, picture.toString("base64"));
+    },
+    { base64: shot.toString("base64"), roles: MOTION },
+  );
 }
+
+const covered = async (page: Page): Promise<number> =>
+  (await pictureOf(page)).halves.reduce((sum, half) => sum + half.covered / 2, 0);
+
+/** Widest single-row horizontal foreground span inside the pelvic band in Side view. */
+const pelvicSpanPx = async (page: Page) => (await pictureOf(page)).span;
 
 /** Opens a bare comparison shot on the controlled frame clock; live builds never expose Clothed. */
 async function readyFigure(page: Page, id: string): Promise<Buffer> {
@@ -339,6 +366,7 @@ test("no large shader is left for a frame to compile", async ({ page, request })
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
   test.setTimeout(60_000);
   await controlFrames(page);
+  await watchSurfaces(page);
   const id = await figureCard(request);
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
@@ -348,7 +376,14 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   ).toBeVisible();
   await expect(factsOf(page, SHEET_WOMAN)).toContainText(/Waist \d\d cm, hips \d\d+ cm/);
   // Each half holds one of them, and the taller man reaches higher.
-  const [woman, man] = await halves(page);
+  const {
+    halves: [woman, man],
+    room,
+    contrast,
+  } = await pictureOf(page);
+  // A substantial, visibly detailed room surrounds the cast above the floor.
+  expect(room).toBeGreaterThan(0.25);
+  expect(contrast).toBeGreaterThan(80);
   expect(
     woman && man && woman.covered > 0.05 && man.covered > 0.05 && man.top < woman.top - 10,
   ).toBe(true);
@@ -494,6 +529,7 @@ test("a close-up adds fine detail when the shared 4K map arrives", async ({ page
 test("an undecodable optional face map leaves the base face usable", async ({ page, request }) => {
   test.setTimeout(80000);
   await controlFrames(page);
+  await watchSurfaces(page);
   let asked = 0;
   await page.route(portraitUrl, async (route) => {
     asked++;

@@ -604,6 +604,10 @@ export class Figure {
   }
 
   private cast(caster: THREE.Mesh, mount?: RigMount): void {
+    // Transmission measures from the sunlit entry face to the shaded exit.
+    // Back-face shadow depth would mistake the exit itself for a thin film.
+    if (caster.material instanceof THREE.Material && caster.material.side === THREE.FrontSide)
+      caster.material.shadowSide = THREE.FrontSide;
     caster.castShadow = true;
     caster.frustumCulled = false;
     caster.layers.set(CASTERS);
