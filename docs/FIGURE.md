@@ -24,6 +24,30 @@ sheet, no chat menu entry, and a notice if you open their figure URL directly.
 If the card changed since its cast sheet was last read, the page prompts you
 to reread the card first so the figure matches the current text.
 
+The current saved cast sheet must give a single adult age (`anchor.age`,
+18 to 120). The age known to the player (`known.age`) can be an adult
+year, range, decade or description such as “late twenties”. For estimates
+such as “around 30” the lower limit is 25. The reader subtracts stated
+age differences and time since aging stopped from the card age. For
+example, “hasn't aged in ten years” and “looks ten years younger” give
+the same estimate. A vague comparison such as “looks a few years younger”
+needs a card age of at least 25. The reader checks common English
+descriptions for conflicting ages. It cannot interpret every phrase or
+infer age from size.
+
+The sheet may copy the card year into `known.age`. A copy gives no separate
+estimate of appearance. In that case the configured cast model reads the
+apparent age from the description. The same applies to a saved age from
+an older extraction that limited answers to 18 through 90. Until a reading
+succeeds, the page lists the person as text and offers a retry when possible.
+An edit to the fitted age never supplies this reading.
+
+The page lists missing or conflicting ages and points to any conflicting
+description. In a mixed group the server matches profiles against the
+whole cast, then returns only the people shown. An individual edit keeps
+other people's saved profiles intact without fitting anyone hidden.
+Card-wide analysis and portrait scans need a complete cast.
+
 All figures open bare with sculpted chest, nipple, pelvic, gluteal, and
 five-toe foot anatomy plus strand-based pubic hair, whether or not the card
 has a portrait or a saved reconstructed face. The studio bar's **State**
@@ -48,12 +72,13 @@ mesh/hair buffers). Profiles store:
   card kind, profile version, and extraction instructions. Editing backstory,
   personality, greetings, or renaming a subject does not invalidate it.
 - Per-subject stable `seed` (decoupled from mutable names), sparse LLM extraction
-  snapshot (`extracted`), canonical resolved `spec` + `facts`, user-locked
+  snapshot (`extracted`, including the saved card fingerprint `ageSource`
+  for an age read before fitting), canonical resolved `spec` + `facts`, user-locked
   manual `overrides`, and optional locally reconstructed `portraitFace`
   (100 GNM Head v4 identity coefficients plus optional portrait-sampled skin
   and hair colours).
 
-When a figure screen opens with a current cast sheet and a configured cast model,
+When a figure screen opens with a complete current cast and a configured cast model,
 `POST /api/figure/:characterId/analyze` runs a single prefix-cacheable structured
 extraction (`figure.extract`) over the saved card and cast anchors, merges it
 with deterministic local fallbacks, and caches the result. Subsequent visits spend
@@ -66,10 +91,24 @@ and **Reset to card** (zero tokens).
 
 The studio loads its device and assets while the measurements resolve. It waits
 for the saved profile and any automatic extraction before building the selected
-people. If extraction fails or no model is configured, `readFigure`
-(`packages/core/src/figure/read.ts`) supplies local measurements. An unchanged
-profile from before the measurement prompt update reuses the saved extraction,
-seed and manual edits. Neither path uses live chat, discoveries or corrections.
+people. The server checks ages by cast name, alias or a first name that
+identifies one person. In a group, a first name alone can flag an age
+conflict, but measurements still need a listed name or alias. The server
+ignores ages for unlisted people. It can ask once for a correction if the
+answer omits a person or a required apparent age.
+If the extractor reports an age under 18 for a cast member, the server discards
+the answer before fitting. It replaces the profile's appearance hash with
+a digest of the incompatible reading's fingerprint and revision. This
+preserves prior subjects, seeds, portraits and edits across restarts.
+A fresh cast reading allows the server to match them again. A partial
+edit that carries an older fit keeps it marked stale until the whole
+cast can be measured. If the profile itself could not be read, the page
+offers a retry. Where the sheet supplies a distinct apparent age and no
+older age needs checking, an unavailable model or failed extraction uses
+local measurements from `readFigure` (`packages/core/src/figure/read.ts`).
+The one-time age reading keeps other saved measurements, seeds, portraits
+and manual edits. **Refresh anatomy** can replace the measurements.
+Neither path uses live chat, discoveries or corrections.
 
 - `age`, `height`, and `weight` take exact metric or imperial values. Decades
   or life-stage words map to a typical age and are marked as estimates.
@@ -385,6 +424,22 @@ the full Catmull-Clark surface pass. The solver uses one body in both outfits.
 The dressed surface adds the fitted garment offsets in the current joint
 frame before subdivision.
 
+- **Idle.** Each 20-second cycle closes the body pose, breathing, gaze,
+  blink timing, facial actions and wind. The studio clock keeps running
+  across the join so tissue and hair keep their velocities. A small timing
+  offset staggers people in a row. The relaxed cycle shifts weight between
+  planted feet. Female figures also lean forward, roll the shoulders twice,
+  step into a side view and glance back with one hand on the hip. The arms
+  hang freely in the lean to keep the fold between upper arm and chest open.
+  The solver fits each step to the person's leg lengths and soles. The knee
+  bends as the pelvis shifts over the planted ankle. A foot turns only while
+  lifted. With reduced motion on,
+  everyone uses the relaxed Idle. You can still select Turn, Walk or Bend.
+- **Walk.** Each foot supports the body for 60% of a stride. Both feet
+  briefly carry weight as the leading heel lands and the trailing foot
+  rolls onto its toes. The solver uses the fitted soles and leg lengths
+  to place both ankles before it bends the knees. This keeps a change of
+  support from jolting the torso and driving a false impact into the skin.
 - **Face.** The offline bake fits cheek and lip-corner lift, brow lift and
   jaw opening to GNM expression directions. Existing motion drives these
   actions and binocular gaze. Lids meet on each fitted head, with the same
@@ -392,8 +447,10 @@ frame before subdivision.
   The teeth, gums and tongue sit inside the fitted arch, where lip separation
   controls illumination.
 
-- **88-joint hybrid DQS-LBS + swing-twist + correctives.** Twenty-four
-  procedural limb twist helper joints (`0.25 / 0.50 / 0.75` along upper arms,
+- **88-joint hybrid DQS-LBS + swing-twist + correctives.** The
+  [GNM Body release](https://google.github.io/GNM/body/index.html) supplies
+  the rig. Ephemera computes the pose corrections and tissue response.
+  Twenty-four procedural limb twist helper joints (`0.25 / 0.50 / 0.75` along upper arms,
   forearms, thighs, and shins) are derived analytically from GNM's 64-joint
   skeleton and blended with hemisphere-aligned Dual Quaternion Skinning
   (hip-localized hybrid DQS-LBS for bulge-free deep hip flexion) plus
@@ -420,14 +477,30 @@ frame before subdivision.
   on its shear frequency from the rest geometry, shear modulus and node
   masses. The solver limits its shear correction at long time steps
   relative to that frequency while keeping the volume correction intact.
-  It damps velocity relative to the moving wall. The shoulder attachment tapers
-  to zero before the mobile breast and arm. Its springs act in two half
+  Each layer damps velocity relative to its own moving attachment.
+  The shoulder attachment tapers to zero before the mobile breast and arm.
+  Its springs act in two half
   steps around the elastic solve. The attachment damps motion relative to
   the muscle before contact, with an estimated damping ratio of 0.5.
   During deep flexion the back of the hip uses a larger linear skinning
   contribution. The solver relaxes compressed and overstretched cells in
   each pose before the moving tissue responds. At the front of the hip,
   the correction tapers over 3.6 mm to reduce sudden shifts in a deep bend.
+- **Pressure and recovery.** An extra spring and dashpot in series follow
+  the distance between the two mobile layers. A fast change in thickness
+  meets extra resistance. During a sustained press the spring relaxes,
+  leaving the elastic tissue to carry the load. A clip change clears this
+  history. A [study of gluteal compression](https://pubmed.ncbi.nlm.nih.gov/22360834/)
+  motivates the distinction between rapid and sustained loads. The single
+  relaxation time per column and the 30% share of local shear stiffness
+  are animation estimates.
+- **Hand contact.** The wrist and two outer knuckles define a moving,
+  rounded pad on each palm. The solver measures penetration and relative
+  motion against the same side of the trunk, hip and thigh. Contact area
+  and node mass set the pressure response. Friction follows the moving
+  hand and falls to zero on release. The Idle reach fits the palm to the
+  settled hip and limits travel by hand width and local tissue depth.
+  The pose drives the hand. The solver responds through the tissue.
 - **Sliding and contact.** The inner layer slides along the muscle wall
   within limits set by local thickness, attachment spacing and anatomy.
   The skin follows the ribcage surface through a height field. Opposing
@@ -437,13 +510,17 @@ frame before subdivision.
   reaction. Limb capsules handle deeper arm, thigh and calf contacts.
   After smoothing, the lower breast stays supported by the ribs and
   the two sides of the gluteal cleft stay on their sides of the pelvis.
+  The thigh separator follows the knees so it clears the stepping leg.
 - **Upper-arm pressure.** Standing and moving contact use the same
   skin patches. The upper arm bone sets the direction of compression.
   The solver measures separation along that direction, with a 5 mm
   contact envelope. Patch area and distance across the surface weight
   the pressure. During motion both sides can slide, indent and rebound
   without changing the arm pose. The armpit fold scales with stature
-  and arm girth. Its skin follows each joint, with a correction capped
+  and arm girth. At the back of the fold, the wall and skin share a
+  portion of ribcage motion to reduce shear as the elbow rises.
+  The pinned shoulder edge resists large corrections around thin cells.
+  The skin follows each joint, with a correction capped
   at 35% of the upper-arm radius. Two passes correct overlap from
   smoothing on the control mesh and a local estimate of the subdivided
   surface. They leave the simulated masses and velocities alone.
@@ -480,8 +557,13 @@ more points per turn. Distant heads draw a stable subset with wider fibres.
 
 `render/hair.ts` advances 24 points per guide on WebGPU using the studio
 pose clock, with steps of at most 1/120 s. Each guide has pinned roots and
-optional ties, XPBD length constraints and a preferred curvature. A 48³ grid
-holds nearby posed skin samples, average velocity and optical density. Locks
+optional ties, XPBD length constraints and a preferred curvature. The roots
+follow the head. Loose lengths below the neck take part of their support
+from the shoulders, so a glance back does not drag the entire lock around
+the neck. Gathered styles keep their existing tie points. Each substep
+interpolates the touched surface point between its last two displayed
+positions. Friction slows the hair relative to that moving point. A 48³
+grid holds nearby posed skin samples, average velocity and optical density. Locks
 rotate with their moving guides. The same interpolation supplies the strand
 positions and their previous-frame offsets. Light scatters through the
 volume, with separate surface and transmitted highlights. The visibility
@@ -706,13 +788,17 @@ pair of synthetic characters in Chromium.
   tissue composition, stiffness, contact forces or motion trajectories.
   The model has no clinical validation. The solver excludes degenerate
   or inverted rest cells. Sparse patches can miss contact between samples.
-  Tight bends can still invert cells around the armpit or abdomen, and
-  the smoothed skin can overlap in a fold. The papilla follows the skin and
-  has no independent contact solver. Contact is within one body.
+  A few thin cells behind the arm can still invert when the hand reaches
+  the hip in Idle. Deep bends can also invert cells near the armpit or
+  abdomen. The smoothed skin can overlap in a fold. The papilla follows the skin and
+  has no independent contact solver. Contact is within one body. The palm
+  approximates pressure over a patch. Individual fingers and garment
+  thickness have no separate collision solve.
 - Supported ranges are ages 18 to 90, heights 145 to 205 cm, and BMI 15 to 55.
-  Out-of-range heights, BMIs, and recognized ages under 18 or between 91 and
-  120 clamp to the nearest edge and show as estimates. Unparsed ages, or
-  lifespans over 120 without an apparent age, default to an estimate of 30.
+  Out-of-range heights and BMIs clamp to the nearest edge. The numerical
+  age parser also clamps recognized ages up to 120 and defaults to 30
+  for unknown ages. The Studio checks the cast's original age separately
+  before using any of these estimates.
 - The source scans come mostly from North American and European adults, and
   the face model defines four base groups; other ancestries blend those four.
 - Tattoos, scars, piercings, glasses, horns, tails, and custom outfits are not

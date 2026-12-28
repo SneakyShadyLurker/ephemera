@@ -1,4 +1,4 @@
-import type { FigureSpec, FigureState, Rgb } from "@ephemera/core";
+import { canShowFigure, type FigureSpec, type FigureState, type Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { type Lashes, lashes } from "../body/brows.ts";
 import {
@@ -7,7 +7,7 @@ import {
   type PortraitCoefficients,
   synthesizeHead,
 } from "../body/dense.ts";
-import { FIGURE_MOTIONS, type FigureMotion } from "../body/motion.ts";
+import { FIGURE_MOTIONS, type FigureMotion, type PlaybackMotion } from "../body/motion.ts";
 import { isDensePortrait, type PortraitLandmarks } from "../body/portrait.ts";
 import { paced } from "../body/work.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
@@ -142,7 +142,7 @@ export class Studio {
   private presented: (() => void) | undefined;
   private clothed = false;
   private state: FigureState = "relaxed";
-  private motion: FigureMotion = FIGURE_MOTIONS[0];
+  private motion: PlaybackMotion = FIGURE_MOTIONS[0];
   private motionTime = 0;
   private motionAccum = 0;
   private motionPrimed = false;
@@ -326,6 +326,8 @@ export class Studio {
     signal: AbortSignal,
     portrait?: PortraitInput,
   ): Promise<Shape> {
+    if (!canShowFigure(spec))
+      throw new Error("The studio requires an explicit adult age on the current cast entry");
     const { stock } = this;
     if (stock === null) throw new Error("The studio has no body model yet");
     const known = this.figures.get(id);
@@ -609,7 +611,8 @@ export class Studio {
   }
 
   /** Select a new clip and rebase its first pose. */
-  setMotion(motion: FigureMotion): void {
+  setMotion(clip: FigureMotion, reducedMotion = false): void {
+    const motion = clip === "idle" && reducedMotion ? "relaxedIdle" : clip;
     if (this.motion === motion) return;
     this.motion = motion;
     this.motionTime = 0;

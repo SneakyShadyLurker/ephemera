@@ -1,5 +1,7 @@
 import {
+  type CastSheetEntry,
   type CastSheetResponse,
+  canShowCastFigure,
   type FigureProfileResponse,
   type FigureSpec,
   type FigureSubjectProfile,
@@ -26,7 +28,8 @@ export interface FigurePerson {
 }
 
 /**
- * The people of a card's cast sheet, in the card's order; none before the cast was read.
+ * The adults of a current cast sheet, in card order. Match stored readings
+ * before selecting the people but never take an age from a fitted body.
  * Uses persisted `figure_profiles` subjects (rebound one-to-one on cast rereads) when
  * `profile.appearanceHash` matches the active cast appearance. When a stored profile is
  * stale for the current server-matched cast sheet (e.g. no model configured or extraction
@@ -38,35 +41,48 @@ export function figurePeople(
   profileResponse?: FigureProfileResponse,
   cardTags?: readonly string[],
 ): FigurePerson[] {
-  const entries = response?.sheet?.entries ?? [];
-  if (entries.length === 0) return [];
+  if (!response?.current || !response.sheet) return [];
+  if (profileResponse?.ageConflictRevision === response.sheet.revision) return [];
+  const cast = response.sheet.entries;
+  // Both the stored key and the identity match use the complete cast.
+  // Selecting a subset first could give it a hidden neighbour's edits.
   const profile = profileResponse?.profile ?? null;
-  const appearanceHash =
-    cardTags !== undefined ? figureAppearanceHash(entries, cardTags) : undefined;
+  const appearanceHash = cardTags !== undefined ? figureAppearanceHash(cast, cardTags) : undefined;
   const profileMatches =
     profile !== null &&
     (cardTags === undefined
       ? profileResponse?.current === true
-      : matchesFigureAppearanceHash(profile.appearanceHash, entries, cardTags));
+      : matchesFigureAppearanceHash(profile.appearanceHash, cast, cardTags));
+  const { fingerprint } = response.sheet;
+  const measured =
+    profileMatches && profile ? reconcilePriorSubjects(cast, profile.subjects, true) : [];
+  const entries = cast.filter(
+    (entry, i) =>
+      !profileResponse?.pendingAgeIds?.includes(entry.id) &&
+      canShowCastFigure(entry, { fingerprint, extracted: measured[i]?.extracted }),
+  );
+  if (entries.length === 0) return [];
+  const person = (entry: CastSheetEntry, profileSubject?: FigureSubjectProfile): FigurePerson => {
+    const body = profileSubject
+      ? profileToFigureSpec(profileSubject, profileMatches ? entry.anchor.hair : "")
+      : readFigure(entry);
+    const spec = { ...body, statedAdult: true };
+    return {
+      id: entry.id,
+      name: entry.anchor.name,
+      spec,
+      specKey: sha256Hex(JSON.stringify(spec)),
+      ...(profileSubject === undefined ? {} : { profileSubject }),
+    };
+  };
   if (profileMatches && profile !== null) {
     const bound = rebindProfileToSheet(
       profile,
-      entries,
+      cast,
       appearanceHash ?? profileResponse?.appearanceHash ?? undefined,
     ).profile;
     const byId = new Map(bound.subjects.map((subject) => [subject.id, subject]));
-    return entries.map((entry) => {
-      const matched = byId.get(entry.id);
-      const spec =
-        matched !== undefined ? profileToFigureSpec(matched, entry.anchor.hair) : readFigure(entry);
-      return {
-        id: entry.id,
-        name: entry.anchor.name,
-        spec,
-        specKey: sha256Hex(JSON.stringify(spec)),
-        ...(matched === undefined ? {} : { profileSubject: matched }),
-      };
-    });
+    return entries.map((entry) => person(entry, byId.get(entry.id)));
   }
   // Stale stored profile on a sheet that matches the server's current appearance: preserve seeds & user locks.
   const canCarryStaleLocks =
@@ -74,41 +90,19 @@ export function figurePeople(
     appearanceHash !== undefined &&
     profileResponse?.appearanceHash === appearanceHash;
   if (canCarryStaleLocks && profile !== null) {
-    const reconciled = reconcilePriorSubjects(entries, profile.subjects, false);
-    return entries.map((entry, idx) => {
+    const reconciled = reconcilePriorSubjects(cast, profile.subjects, false);
+    return cast.flatMap((entry, idx) => {
+      if (!entries.includes(entry)) return [];
       const prior = reconciled[idx];
-      if (prior === undefined) {
-        const spec = readFigure(entry);
-        return {
-          id: entry.id,
-          name: entry.anchor.name,
-          spec,
-          specKey: sha256Hex(JSON.stringify(spec)),
-        };
-      }
+      if (prior === undefined) return person(entry);
       const resolved = resolveFigureSubject({
         entry,
         prior,
         overrides: prior.overrides,
         newSeed: () => figureSeed(entry.anchor.name),
       });
-      const spec = profileToFigureSpec(resolved);
-      return {
-        id: entry.id,
-        name: entry.anchor.name,
-        spec,
-        specKey: sha256Hex(JSON.stringify(spec)),
-        profileSubject: resolved,
-      };
+      return person(entry, resolved);
     });
   }
-  return entries.map((entry) => {
-    const spec = readFigure(entry);
-    return {
-      id: entry.id,
-      name: entry.anchor.name,
-      spec,
-      specKey: sha256Hex(JSON.stringify(spec)),
-    };
-  });
+  return entries.map((entry) => person(entry));
 }

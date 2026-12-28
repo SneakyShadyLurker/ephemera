@@ -1,4 +1,4 @@
-import type { CastSheetEntry } from "../cast/register.ts";
+import type { CastAnchorField, CastSheetEntry } from "../cast/register.ts";
 import type { HairCondition, HairStyle } from "./hair.ts";
 
 /*
@@ -9,6 +9,22 @@ import type { HairCondition, HairStyle } from "./hair.ts";
 
 /** Schema version for persisted anatomical profiles so future defaults never drift existing figures. */
 export const FIGURE_PROFILE_VERSION = 2;
+
+/** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
+export const FIGURE_APPEARANCE_FIELDS = [
+  "age",
+  "ethnicity",
+  "skin",
+  "face",
+  "height",
+  "weight",
+  "build",
+  "hair",
+  "eyes",
+  "breasts",
+  "genitals",
+  "ass",
+] as const satisfies readonly CastAnchorField[];
 
 /** What the body model covers; values outside are clamped to the edge and marked as estimates. */
 export const FIGURE_RANGE = {
@@ -318,6 +334,8 @@ export interface FigureSpec {
   /** 0 a woman's body statistics, 1 a man's, 0.5 between them. */
   male: number;
   age: number;
+  /** Runtime only. Established from the current cast entry before age fitting or edits. */
+  readonly statedAdult?: boolean;
   /** Centimetres. */
   height: number;
   /** Kilograms. */
@@ -354,6 +372,10 @@ export interface FigureSpec {
   seed: number;
   facts: readonly FigureFact[];
 }
+
+/** A fitted age alone never authorizes the adult Studio or its motions. */
+export const canShowFigure = (spec: FigureSpec): boolean =>
+  spec.statedAdult === true && spec.age >= 18;
 
 /** What a figure reads of a sheet's entry. */
 export type FigureSubject = Pick<CastSheetEntry, "anchor">;

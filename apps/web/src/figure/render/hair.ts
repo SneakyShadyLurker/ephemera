@@ -105,7 +105,10 @@ export class HairDynamics {
   readonly inverse = uniform(new THREE.Matrix4());
   readonly valid = uniform(0);
   private readonly head = uniform(new THREE.Matrix4());
-  private readonly time = uniform(0);
+  private readonly shoulder = uniform(new THREE.Matrix4());
+  private readonly oldShoulder = uniform(new THREE.Matrix4());
+  private readonly headHeight = uniform(0);
+  private readonly gustPhase = uniform(new THREE.Vector2());
   private readonly step = uniform(1 / 120);
   private readonly steps = uniform(1, "uint");
   private readonly buffers: THREE.StorageBufferAttribute[] = [];
@@ -230,12 +233,22 @@ export class HairDynamics {
       const tail = float(j).div(LAST).toVar();
       const last = rest.element(i0).toVar();
       const length = max(target.xyz.sub(last.xyz).length(), 0.00001).toVar();
-      const bend = turn(
-        this.head,
-        last.xyz.add(rest.element(i2).xyz).sub(target.xyz.mul(2)),
+      // A loose lock can rest across the shoulder. If its whole target
+      // follows the head, looking back can pull it to the other side of
+      // the body. Blend the preferred drape, leaving inertia and contacts
+      // to move the guides. Roots and ties have zero mobility.
+      const drape = this.gathered
+        ? float(0)
+        : smoothstep(0.05, 0.21, this.headHeight.sub(target.y)).mul(mobility).toVar();
+      const carry = drape.mul(0.85).toVar();
+      const carried = (p: N) => mix(turn(this.head, p), turn(this.shoulder, p), carry);
+      const bend = carried(last.xyz.add(rest.element(i2).xyz).sub(target.xyz.mul(2))).toVar();
+      const start = mix(
+        transform(this.previous, target.xyz),
+        transform(this.oldShoulder, target.xyz),
+        carry,
       ).toVar();
-      const start = transform(this.previous, target.xyz).toVar();
-      const goal = origin(target.xyz).toVar();
+      const goal = mix(origin(target.xyz), transform(this.shoulder, target.xyz), carry).toVar();
       const pos = reset.select(goal, current.element(id).xyz).toVar();
       const speed = reset.select(vec3(0), velocity.element(id).xyz).toVar();
       // The optical volume from the last display is already the drag field
@@ -256,9 +269,7 @@ export class HairDynamics {
       const weight = wet ? 1.18 : 1;
       // The groom already hangs under gravity at rest. Rotate its rest load
       // out of the restoring force so a bow or tilt can change the drape.
-      const gravity = vec3(0, -GRAVITY * weight, 0).add(
-        turn(this.head, vec3(0, GRAVITY * 0.95, 0)),
-      );
+      const gravity = vec3(0, -GRAVITY * weight, 0).add(carried(vec3(0, GRAVITY * 0.95, 0)));
       const force = gravity
         .sub(
           turn(this.head, pressure)
@@ -267,14 +278,16 @@ export class HairDynamics {
         )
         .toVar();
       const stiffness = float(braid ? 17 : wet ? 19 : 26 + curliness ** 2 * 88)
+        // Shoulder support adds a 6 rad/s spring to the free length.
+        .add(drape.mul(36))
         .add(mobility.oneMinus().mul(470))
         .add(tail.oneMinus().pow(3).mul(150))
         .toVar();
       const alpha = smoothstep(0, 0.17, mobility);
       if (wind) {
-        const gust = sin(this.time.mul(2.1).add(old.y.mul(7)))
+        const gust = sin(this.gustPhase.x.add(old.y.mul(7)))
           .mul(0.65)
-          .add(sin(this.time.mul(4.3).add(old.x.mul(13))).mul(0.21))
+          .add(sin(this.gustPhase.y.add(old.x.mul(13))).mul(0.21))
           .add(1);
         const air = vec3(3.2, 0.42, -1.65)
           .mul(gust)
@@ -288,6 +301,8 @@ export class HairDynamics {
         });
       }
       const damping = exp(h.mul(wet ? -5.8 : braid ? -3.2 : -4.25)).toVar();
+      const frameTime = max(h.mul(float(this.steps)), 1e-6).toVar();
+      const maxSpeed = float(3.4);
       const bendWeight = alpha.mul(braid ? 0.285 : 0.12 + curliness * 0.12);
       const drag = crowd.w
         .mul(6)
@@ -301,7 +316,8 @@ export class HairDynamics {
       Loop(
         { name: "substep", start: uint(0), end: this.steps, type: "uint", condition: "<" },
         ({ substep }: { substep: N }) => {
-          const anchor = mix(start, goal, float(substep.add(1)).div(float(this.steps))).toVar();
+          const fraction = float(substep.add(1)).div(float(this.steps)).toVar();
+          const anchor = mix(start, goal, fraction).toVar();
           const free = speed.mul(damping).add(force.add(anchor.sub(pos).mul(stiffness)).mul(h));
           const forecast = pos.add(mix(free, crowd.xyz, drag).mul(h));
           const predicted = anchor
@@ -363,11 +379,20 @@ export class HairDynamics {
               });
             });
           });
-          const friction = float(1).toVar();
+          const slip = float(1).toVar();
+          const contactVelocity = vec3(0).toVar();
           If(hit.notEqual(0).and(mobility.greaterThan(0)), () => {
             const vertex = hit.bitAnd(65535).toVar();
             const away = normals.element(vertex).xyz.toVar();
-            const separation = corrected.sub(skin.element(vertex).xyz).toVar();
+            // Surface keeps both displayed poses in one buffer. Bring the
+            // contact plane to the same substep as the guide. Using the end
+            // pose on every step can kick a lock off a turning shoulder.
+            const sample = skin.element(vertex).xyz.toVar();
+            const prior = skin.element(vertex.add(uint(surface.normal.count))).xyz.toVar();
+            const travel = reset
+              .select(vec3(0), limit(sample.sub(prior), frameTime.mul(maxSpeed)))
+              .toVar();
+            const separation = corrected.sub(sample).add(travel.mul(fraction.oneMinus())).toVar();
             const penetration = tail
               .mul(0.004 + 0.006 * curliness)
               .add(0.003)
@@ -380,14 +405,16 @@ export class HairDynamics {
                 .and(penetration.greaterThan(0)),
               () => {
                 corrected.addAssign(away.mul(penetration).mul(alpha));
-                friction.assign(0.62);
+                slip.assign(0.62);
+                contactVelocity.assign(travel.div(frameTime));
               },
             );
           });
-          // A newly visible figure can already be deep into a bend. Contact
-          // projection on those first sweeps is placement, never a launch velocity.
+          // Slow slip relative to the moving surface. On a seek the first
+          // contact sweeps only place the hair, so leave it at rest.
+          const freeSpeed = limit(corrected.sub(pos).div(h), maxSpeed);
           speed.assign(
-            reset.select(vec3(0), limit(corrected.sub(pos).div(h), float(3.4)).mul(friction)),
+            reset.select(vec3(0), freeSpeed.mul(slip).add(contactVelocity.mul(slip.oneMinus()))),
           );
           pos.assign(corrected);
           workgroupBarrier();
@@ -468,7 +495,9 @@ export class HairDynamics {
   update(
     renderer: THREE.WebGPURenderer,
     head: THREE.Matrix4,
-    time: number,
+    shoulder: THREE.Matrix4,
+    headHeight: number,
+    gustPhase: readonly [number, number],
     dt: number,
     reset: boolean,
     display = true,
@@ -478,9 +507,12 @@ export class HairDynamics {
     if (!display) return;
     this.previous.value.copy(this.rebase ? head : this.head.value);
     this.head.value.copy(head);
+    this.oldShoulder.value.copy(this.rebase ? shoulder : this.shoulder.value);
+    this.shoulder.value.copy(shoulder);
+    this.headHeight.value = headHeight;
     this.inverse.value.copy(head).invert();
     this.valid.value = this.rebase ? 0 : 1;
-    this.time.value = time;
+    this.gustPhase.value.set(...gustPhase);
     const duration = Math.min(this.elapsed, 1 / 15);
     this.steps.value = this.rebase
       ? this.pinned

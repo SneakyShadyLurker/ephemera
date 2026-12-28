@@ -3,6 +3,7 @@ import { castCardKind } from "../cast/prompt.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { canonFields } from "../memory/canon.ts";
 import { tagged } from "../prompt/tagged.ts";
+import { FIGURE_APPEARANCE_FIELDS } from "./spec.ts";
 
 /*
  * Structured 3D anatomical extraction prompt: static and prefix-cacheable.
@@ -16,6 +17,8 @@ import { tagged } from "../prompt/tagged.ts";
 export const FIGURE_EXTRACT_OPENING =
   "You extract structured 3D anatomical measurements and physical traits for each subject of a character card.";
 
+const PREVIOUS_AGE_RULE = "apparent physical age in years (18 to 90).";
+
 const extractionInstructions = (
   volumeField: "breastMl" | "statedBreastMl",
   bustInstructions: string,
@@ -26,7 +29,7 @@ Rules:
 - Honor negations explicitly: "no freckles" -> skin.freckles: 0, "no bangs" -> hair.fringe: false, "not muscular" -> low activity (0.5 to 1.2), "shaved / no pubic hair" -> pubic: "none", "flat chest / no breasts" -> ${volumeField}: 0.
 - Use metric physical units and bounded normalized scales:
   - "male": 0 female body statistics, 1 male, 0.5 androgynous/unspecified.
-  - "age": apparent physical age in years (18 to 90).
+  - "age": ${PREVIOUS_AGE_RULE}
   - "heightCm": 145 to 205; "weightKg": exact stated weight in kg; "bmi": 15 to 55 (when weight is unstated but build implies it).
   - "activity": 0 sedentary, 1 light, 2 toned/fit, 3 athletic, 4 heavily muscular/bodybuilder.
   - "waistCm" (50 to 170), "hipsCm" (70 to 170), "bustCm" (65 to 165): exact stated girths only.
@@ -71,8 +74,15 @@ const BEFORE_MEASUREMENTS = extractionInstructions(
 );
 export const figureExtractInstructionsBeforeMeasurements = (): string => BEFORE_MEASUREMENTS;
 
+/** Update the age rule independently of the measurement rules saved with earlier cards. */
+export const figureExtractInstructionsBeforeAgeCheck = (): string => FIGURE_EXTRACT_INSTRUCTIONS;
+const CURRENT_INSTRUCTIONS = FIGURE_EXTRACT_INSTRUCTIONS.replace(
+  PREVIOUS_AGE_RULE,
+  "apparent physical age in years from the card description, without fitting it to a range.",
+);
+
 /** Static system instructions for structured figure anatomy extraction. */
-export const figureExtractInstructions = (): string => FIGURE_EXTRACT_INSTRUCTIONS;
+export const figureExtractInstructions = (): string => CURRENT_INSTRUCTIONS;
 
 const FIGURE_EXTRACT_INSTRUCTIONS_V1 = BEFORE_MEASUREMENTS.replace(
   '    - "breasts": { "shape": "round"|"perky"|"augmented"|"full"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "firmness" (0.1..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.\n    - "butt": { "shape": "round"|"bubble"|"heart"|"pear"|"square"|"vShape"|"athletic"|"saggy"|"flat", "upperFullness" (0.45..1.48), "lowerFullness" (0.55..1.5), "projection" (0.55..1.55), "width" (0.72..1.38), "hipDip" (0..1), "cleftDepth" (0.55..1.5), "lift" (-0.45..0.45), "dimples" (0.1..1) }.',
@@ -82,22 +92,6 @@ const FIGURE_EXTRACT_INSTRUCTIONS_V1 = BEFORE_MEASUREMENTS.replace(
 /** Legacy v1 extraction instructions used solely to recognize unchanged persisted v1 profile hashes. */
 export const figureExtractInstructionsV1 = (): string => FIGURE_EXTRACT_INSTRUCTIONS_V1;
 
-/** Compact appearance fields of a cast entry for grounding the extractor's subject matching. */
-const APPEARANCE_CONTEXT = [
-  "age",
-  "ethnicity",
-  "skin",
-  "face",
-  "height",
-  "weight",
-  "build",
-  "hair",
-  "eyes",
-  "breasts",
-  "genitals",
-  "ass",
-] as const;
-
 /** User message for structured figure anatomy extraction from the card and cast sheet. */
 export function figureExtractMessage(
   card: Pick<CharacterCard, "name" | "description" | "tags">,
@@ -106,8 +100,10 @@ export function figureExtractMessage(
   const fields = canonFields({ card, names: { char: card.name, user: "{{user}}" } });
   const subjects = entries.map(({ anchor }) => {
     const summary: Record<string, string> = { name: anchor.name, gender: anchor.gender };
-    for (const key of APPEARANCE_CONTEXT) {
-      if (anchor[key] !== "") summary[key] = anchor[key];
+    for (const key of FIGURE_APPEARANCE_FIELDS) {
+      // The card supplies apparent age. Repeating the cast year here
+      // would make it indistinguishable from another measurement.
+      if (key !== "age" && anchor[key] !== "") summary[key] = anchor[key];
     }
     return summary;
   });

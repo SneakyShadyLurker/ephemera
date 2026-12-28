@@ -49,6 +49,8 @@ export function castCall(messages: { role: string; content: string }[]): CastCal
 export const SHEET_WOMAN = "Elin Varga";
 /** The sheet's male principal. */
 export const SHEET_MAN = "Teodor Varga";
+/** The figure fixtures include both the card ages and the ages visible by sight. */
+export const FIGURE_CARD = "Elin, 29, and Teodor, 34, look their ages and keep a harbour light.";
 /** The man every keeper answer marks present. */
 export const KEEPER_MAN = "Tomas Weir";
 /** The given name of the woman a keeper answer upserts; her surname is the turn's canary. */
@@ -128,6 +130,14 @@ export const MET_TIE = "neighbour, a lamp keeper; single";
 
 /** A sheet call's answer: always the two principals above, the woman known to the player on a marked card. */
 export function castSheetAnswer(messages: { role: string; content: string }[]): string {
+  if (messages.some(({ content }) => content.includes(FIGURE_CARD))) {
+    return JSON.stringify({
+      cast: SHEET.cast.map((person) => ({
+        ...person,
+        known: { age: person.name === SHEET_WOMAN ? "late twenties" : "mid thirties" },
+      })),
+    });
+  }
   if (!messages.some(({ content }) => content.includes(MET_CARD))) return JSON.stringify(SHEET);
   const [woman, ...others] = SHEET.cast;
   return JSON.stringify(

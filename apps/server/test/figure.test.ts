@@ -18,7 +18,7 @@ import {
 import { describe, expect, it } from "vitest";
 import type { Stores } from "../src/persistence/index.ts";
 import { type FakeTurn, fakeUpstream } from "./fake-upstream.ts";
-import { ownerHeaders, postJson, TEST_USER, testApp } from "./helpers.ts";
+import { ownerHeaders, postJson, sharedStores, TEST_USER, testApp } from "./helpers.ts";
 
 const patchJson = (body: unknown): RequestInit => ({
   method: "PATCH",
@@ -38,6 +38,20 @@ const card: CharacterCard = {
 const fingerprintOf = (of: CharacterCard) =>
   createHash("sha256").update(castFingerprintInput(of)).digest("hex");
 
+// Keep the identical sparse anchors in the remapping tests eligible for analysis.
+const sparseAdultAnchor = (name: string, gender: "female" | "male") => ({
+  ...emptyCastAnchor(name, gender),
+  age: "30",
+});
+
+const sparseEntry = (name: string): CastSheetEntry => ({
+  id: crypto.randomUUID(),
+  role: "principal",
+  anchor: sparseAdultAnchor(name, "female"),
+  known: { age: "early thirties" },
+  aka: [],
+});
+
 const makeEntry = (id = crypto.randomUUID()): CastSheetEntry => ({
   id,
   role: "principal",
@@ -50,6 +64,7 @@ const makeEntry = (id = crypto.randomUUID()): CastSheetEntry => ({
     skin: "olive skin",
     hair: "shoulder-length dark brown hair",
   },
+  known: { age: "late twenties" },
   aka: [],
 });
 
@@ -119,6 +134,217 @@ describe("figure profiles store and API", () => {
     // Deleting the owning character cascades and removes its figure profile row.
     expect(stores.characters.remove(characterId)).toBe(true);
     expect(stores.figureProfiles.get(characterId)).toBeNull();
+  });
+
+  it("keeps individual edits and faces on the right people when a cast becomes incomplete", async () => {
+    const { app, stores, characterId, calls } = setup();
+    const entry = makeEntry();
+    const url = `/api/figure/${characterId}`;
+    const fingerprint = fingerprintOf(card);
+    const other = { ...makeEntry(), anchor: sparseAdultAnchor("Teodor Varga", "male") };
+    const portraitFace = { coefficients: Array<number>(FIGURE_PORTRAIT_COEFFICIENTS).fill(0.1) };
+    // Saving a first edit must not fit the person whose age is unknown.
+    const hidden = { ...entry, known: {} };
+    stores.castSheets.put(characterId, { fingerprint, entries: [hidden, other] });
+    const partial = await app.request(
+      `${url}/subjects/${other.id}`,
+      patchJson({ revision: 0, patch: { height: 184 }, portraitFace }),
+    );
+    expect(partial.status).toBe(200);
+    const initial = stores.figureProfiles.get(characterId);
+    expect(initial?.subjects).toMatchObject([
+      { id: other.id, overrides: { height: 184 }, portraitFace },
+    ]);
+
+    // When the cast fills in, both people can be measured. A new ID
+    // must not lose the saved person's edits or pass them to a neighbour.
+    other.id = crypto.randomUUID();
+    stores.castSheets.put(characterId, { fingerprint, entries: [entry, other] });
+    const after = await app.request(url, { headers: ownerHeaders() });
+    const recovered = figureProfileResponseSchema.parse(await after.json());
+    expect(recovered.profile?.subjects).toMatchObject([{ id: other.id, portraitFace }]);
+    const first = await app.request(`${url}/analyze`, postJson({}));
+    expect(first.status).toBe(200);
+    const saved = stores.figureProfiles.get(characterId);
+    if (!saved) throw new Error("Missing stored profile");
+    expect(saved.subjects).toMatchObject([{ id: entry.id }, { id: other.id, portraitFace }]);
+    expect(saved.subjects[0]?.overrides).toBeUndefined();
+    const changed = (age: string) => ({ ...entry, anchor: { ...entry.anchor, age } });
+    const conflicting = changed("19");
+    conflicting.anchor.build = "petite, looks about 14";
+    for (const entries of [
+      [changed("16, looks 25")],
+      [changed("")],
+      [conflicting],
+      [{ ...entry, known: {} }],
+      [{ ...entry, known: { age: "15" } }],
+      [],
+    ]) {
+      stores.castSheets.put(characterId, { fingerprint, entries });
+      const read = await app.request(url, { headers: ownerHeaders() });
+      expect(await read.json()).toEqual({ profile: null, current: false, appearanceHash: null });
+      const analyze = await app.request(`${url}/analyze`, postJson({ model: "fake-model" }));
+      expect(analyze.status).toBe(409);
+      const edit = await app.request(
+        `${url}/subjects/${entry.id}`,
+        patchJson({ revision: saved.revision, patch: { age: 24 } }),
+      );
+      expect(edit.status).toBe(409);
+    }
+    expect(calls()).toBe(0);
+    expect(stores.figureProfiles.get(characterId)).toEqual(saved);
+
+    // Same physical anchors with fresh IDs. The first entry no longer has
+    // an age by sight. Its neighbour keeps his own height, face and seed.
+    const shown = { ...other, id: crypto.randomUUID() };
+    stores.castSheets.put(characterId, { fingerprint, entries: [hidden, shown] });
+    const read = await app.request(url, { headers: ownerHeaders() });
+    const visible = figureProfileResponseSchema.parse(await read.json());
+    expect(visible.profile?.subjects).toMatchObject([
+      { id: shown.id, seed: saved.subjects[1]?.seed, overrides: { height: 184 }, portraitFace },
+    ]);
+    const analyze = await app.request(`${url}/analyze`, postJson({ model: "fake-model" }));
+    expect(analyze.status).toBe(409);
+    expect(calls()).toBe(0);
+    const edit = (id: string) =>
+      app.request(
+        `${url}/subjects/${id}`,
+        patchJson({ revision: saved.revision, patch: { height: 185 } }),
+      );
+    expect((await edit(hidden.id)).status).toBe(409);
+    const updated = figureProfileResponseSchema.parse(await (await edit(shown.id)).json());
+    expect(updated.profile?.subjects).toMatchObject([
+      { id: shown.id, seed: saved.subjects[1]?.seed, overrides: { height: 185 }, portraitFace },
+    ]);
+    expect(stores.figureProfiles.get(characterId)?.subjects[0]).toEqual(saved.subjects[0]);
+
+    // Saving a neighbour cannot certify an older, now-incompatible fit.
+    const changedHeight = { ...hidden, anchor: { ...hidden.anchor, height: "164cm" } };
+    stores.castSheets.put(characterId, { fingerprint, entries: [changedHeight, shown] });
+    const next = await app.request(
+      `${url}/subjects/${shown.id}`,
+      patchJson({ revision: updated.profile?.revision, patch: { height: 186 } }),
+    );
+    expect(next.status).toBe(200);
+    expect(stores.figureProfiles.get(characterId)?.subjects[0]).toEqual(saved.subjects[0]);
+    stores.castSheets.put(characterId, {
+      fingerprint,
+      entries: [{ ...entry, anchor: changedHeight.anchor }, shown],
+    });
+    const fresh = await app.request(`${url}/analyze`, postJson({}));
+    expect(figureProfileResponseSchema.parse(await fresh.json()).profile?.subjects).toMatchObject([
+      { id: entry.id, spec: { height: 164 } },
+      { id: shown.id, spec: { height: 186 }, portraitFace },
+    ]);
+  });
+
+  it("measures a repeated age and an older fitted year once, without refitting the rest", async () => {
+    const withoutAge = answer({ subjects: [{ name: "Elin Varga", heightCm: 169 }] });
+    const { app, stores, characterId, calls } = setup([
+      // Only one correction is available. The first finds the missing
+      // subject but still gives no age. On retry it supplies the age.
+      answer({ subjects: [{ name: "Unlisted", age: 6 }] }),
+      withoutAge,
+      withoutAge,
+      answer({ subjects: [...EXTRACT_ANSWER.subjects, { name: "Unlisted", age: 6 }] }),
+    ]);
+    const entry = makeEntry();
+    const fingerprint = fingerprintOf(card);
+    const url = `/api/figure/${characterId}`;
+    const get = async () =>
+      figureProfileResponseSchema.parse(
+        await (await app.request(url, { headers: ownerHeaders() })).json(),
+      );
+    const analyze = () => app.request(`${url}/analyze`, postJson({ model: "fake-model" }));
+    const copied = { ...entry, met: true, known: { age: entry.anchor.age } };
+    stores.castSheets.put(characterId, { fingerprint, entries: [copied] });
+    expect(await get()).toMatchObject({ profile: null, pendingAgeIds: [entry.id] });
+    expect((await app.request(`${url}/analyze`, postJson({}))).status).toBe(409);
+    // A prior measurement used a range starting at 18. Even a new,
+    // distinct cast estimate cannot validate that saved measurement.
+    const old = resolveFigureSubject({
+      entry,
+      extracted: { name: entry.anchor.name, age: 18, heightCm: 181 },
+      overrides: { weight: 67 },
+      portraitFace: { coefficients: Array<number>(FIGURE_PORTRAIT_COEFFICIENTS).fill(0.1) },
+    });
+    const stored = stores.figureProfiles.put(characterId, {
+      appearanceHash: figureAppearanceHashV1([entry], card.tags),
+      subjects: [old],
+    });
+    stores.castSheets.put(characterId, { fingerprint, entries: [entry] });
+    expect(await get()).toMatchObject({ profile: { subjects: [] }, pendingAgeIds: [entry.id] });
+    expect(
+      (
+        await app.request(
+          `${url}/subjects/${entry.id}`,
+          patchJson({ revision: stored.revision, patch: { age: 35 } }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(await (await analyze()).json()).toMatchObject({ error: "figure_failed" });
+    expect(calls()).toBe(2);
+    expect(stores.figureProfiles.get(characterId)).toEqual(stored);
+    const read = figureProfileResponseSchema.parse(await (await analyze()).json());
+    expect(read.pendingAgeIds).toBeUndefined();
+    expect(read.profile?.subjects[0]).toMatchObject({
+      extracted: { age: 29, ageSource: fingerprint, heightCm: 181 },
+      seed: old.seed,
+      portraitFace: old.portraitFace,
+      overrides: old.overrides,
+      spec: { height: 181, age: 29 },
+    });
+    stores.castSheets.put(characterId, { fingerprint, entries: [copied] });
+    expect((await get()).profile?.subjects).toHaveLength(1);
+    expect((await analyze()).status).toBe(200);
+    expect(calls()).toBe(4);
+  });
+
+  it("keeps an incompatible reading out of the Studio across sessions without losing edits", async () => {
+    const entry = makeEntry();
+    const { app, stores, characterId, calls } = setup([
+      answer({ subjects: [{ name: entry.anchor.name, age: 14 }] }),
+    ]);
+    const sheet = stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+    const url = `/api/figure/${characterId}`;
+    const initial = await app.request(
+      `${url}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: { height: 174 } }),
+    );
+    expect(initial.status).toBe(200);
+    const saved = stores.figureProfiles.get(characterId);
+    const response = await app.request(
+      `${url}/analyze`,
+      postJson({ model: "fake-model", force: true }),
+    );
+    expect(await response.json()).toMatchObject({ error: "figure_age_conflict" });
+    // Another app and user instance share only the stored rows.
+    const reopened = testApp({ instances: sharedStores(stores) }).app;
+    const withheld = await reopened.request(url, { headers: ownerHeaders() });
+    expect(await withheld.json()).toMatchObject({
+      profile: null,
+      ageConflictRevision: sheet.revision,
+    });
+    const refresh = await reopened.request(`${url}/analyze`, postJson({ force: true }));
+    expect(refresh.status).toBe(409);
+    const revision = stores.figureProfiles.get(characterId)?.revision;
+    const edit = await reopened.request(
+      `${url}/subjects/${entry.id}`,
+      patchJson({ revision, patch: { age: 25 } }),
+    );
+    expect(edit.status).toBe(409);
+    expect(await edit.json()).toMatchObject({ error: "conflict", revision });
+    expect(calls()).toBe(1);
+    expect(stores.figureProfiles.get(characterId)?.subjects).toEqual(saved?.subjects);
+    stores.castSheets.put(characterId, { fingerprint: fingerprintOf(card), entries: [entry] });
+    const reread = await reopened.request(`${url}/analyze`, postJson({}));
+    expect(reread.status).toBe(200);
+    const rebound = figureProfileResponseSchema.parse(await reread.json());
+    expect(rebound.profile?.subjects[0]?.overrides).toEqual({ height: 174 });
+    expect(rebound.profile?.subjects[0]?.seed).toBe(saved?.subjects[0]?.seed);
   });
 
   it("extracts once via LLM, serves subsequent calls at 0 tokens, deduplicates in-flight jobs, and never logs card or upstream prose", async () => {
@@ -327,7 +553,8 @@ describe("figure profiles store and API", () => {
     const teodor1: CastSheetEntry = {
       id: crypto.randomUUID(),
       role: "principal",
-      anchor: { ...emptyCastAnchor("Teodor Varga", "male"), height: "185cm", weight: "88kg" },
+      anchor: { ...sparseAdultAnchor("Teodor Varga", "male"), height: "185cm", weight: "88kg" },
+      known: { age: "early thirties" },
       aka: [],
     };
     stores.castSheets.put(characterId, {
@@ -443,7 +670,8 @@ describe("figure profiles store and API", () => {
     const e2: CastSheetEntry = {
       id: crypto.randomUUID(),
       role: "principal",
-      anchor: { ...emptyCastAnchor("Teodor Varga", "male"), height: "185cm" },
+      anchor: { ...sparseAdultAnchor("Teodor Varga", "male"), height: "185cm" },
+      known: { age: "early thirties" },
       aka: [],
     };
     twoEntrySetup.stores.castSheets.put(twoEntrySetup.characterId, {
@@ -484,18 +712,8 @@ describe("figure profiles store and API", () => {
       enteredReorder?.();
       return reorderGate;
     });
-    const a1: CastSheetEntry = {
-      id: crypto.randomUUID(),
-      role: "principal",
-      anchor: emptyCastAnchor("Aline", "female"),
-      aka: [],
-    };
-    const b1: CastSheetEntry = {
-      id: crypto.randomUUID(),
-      role: "principal",
-      anchor: emptyCastAnchor("Beren", "female"),
-      aka: [],
-    };
+    const a1: CastSheetEntry = sparseEntry("Aline");
+    const b1: CastSheetEntry = sparseEntry("Beren");
     stores.castSheets.put(characterId, {
       fingerprint: fingerprintOf(card),
       entries: [a1, b1],
@@ -508,18 +726,8 @@ describe("figure profiles store and API", () => {
     await reorderEntered;
 
     // Force a cast reread returning [Beren, Aline] with fresh IDs and identical sparse anchors (same hash).
-    const b2: CastSheetEntry = {
-      id: crypto.randomUUID(),
-      role: "principal",
-      anchor: emptyCastAnchor("Beren", "female"),
-      aka: [],
-    };
-    const a2: CastSheetEntry = {
-      id: crypto.randomUUID(),
-      role: "principal",
-      anchor: emptyCastAnchor("Aline", "female"),
-      aka: [],
-    };
+    const b2: CastSheetEntry = sparseEntry("Beren");
+    const a2: CastSheetEntry = sparseEntry("Aline");
     stores.castSheets.put(characterId, {
       fingerprint: fingerprintOf(card),
       entries: [b2, a2],
@@ -568,20 +776,7 @@ describe("figure profiles store and API", () => {
     });
     overlapSetup.stores.castSheets.put(overlapSetup.characterId, {
       fingerprint: fingerprintOf(card),
-      entries: [
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Aline", "female"),
-          aka: [],
-        },
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Beren", "female"),
-          aka: [],
-        },
-      ],
+      entries: [sparseEntry("Aline"), sparseEntry("Beren")],
     });
     const oldReq = overlapSetup.app.request(
       `/api/figure/${overlapSetup.characterId}/analyze`,
@@ -592,20 +787,7 @@ describe("figure profiles store and API", () => {
     // Reread reorders to [Beren, Aline] with fresh IDs; second job starts and commits first.
     overlapSetup.stores.castSheets.put(overlapSetup.characterId, {
       fingerprint: fingerprintOf(card),
-      entries: [
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Beren", "female"),
-          aka: [],
-        },
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Aline", "female"),
-          aka: [],
-        },
-      ],
+      entries: [sparseEntry("Beren"), sparseEntry("Aline")],
     });
     const newRes = await overlapSetup.app.request(
       `/api/figure/${overlapSetup.characterId}/analyze`,
@@ -661,20 +843,7 @@ describe("figure profiles store and API", () => {
     const catCharId = catStores.characters.create(card);
     catStores.castSheets.put(catCharId, {
       fingerprint: fingerprintOf(card),
-      entries: [
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Aline", "female"),
-          aka: [],
-        },
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Beren", "female"),
-          aka: [],
-        },
-      ],
+      entries: [sparseEntry("Aline"), sparseEntry("Beren")],
     });
     const slowCatalogReq = catApp.app.request(
       `/api/figure/${catCharId}/analyze`,
@@ -686,20 +855,7 @@ describe("figure profiles store and API", () => {
     expect((await catApp.app.request("/api/models", { headers: ownerHeaders() })).status).toBe(200);
     catStores.castSheets.put(catCharId, {
       fingerprint: fingerprintOf(card),
-      entries: [
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Beren", "female"),
-          aka: [],
-        },
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Aline", "female"),
-          aka: [],
-        },
-      ],
+      entries: [sparseEntry("Beren"), sparseEntry("Aline")],
     });
     const fastSecondRes = await catApp.app.request(
       `/api/figure/${catCharId}/analyze`,
@@ -792,7 +948,8 @@ describe("figure profiles store and API", () => {
     const eightEntries: CastSheetEntry[] = Array.from({ length: 8 }, (_, i) => ({
       id: crypto.randomUUID(),
       role: "principal" as const,
-      anchor: { ...emptyCastAnchor(`Person ${i + 1}`, "female"), height: `${162 + i}cm` },
+      anchor: { ...sparseAdultAnchor(`Person ${i + 1}`, "female"), height: `${162 + i}cm` },
+      known: { age: "early thirties" },
       aka: [],
     }));
     const rawNine = {
@@ -841,20 +998,7 @@ describe("figure profiles store and API", () => {
     });
     ambSetup.stores.castSheets.put(ambSetup.characterId, {
       fingerprint: fingerprintOf(card),
-      entries: [
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Aline", "female"),
-          aka: [],
-        },
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Beren", "female"),
-          aka: [],
-        },
-      ],
+      entries: [sparseEntry("Aline"), sparseEntry("Beren")],
     });
     const ambReq = ambSetup.app.request(
       `/api/figure/${ambSetup.characterId}/analyze`,
@@ -863,20 +1007,7 @@ describe("figure profiles store and API", () => {
     await ambEntered;
     ambSetup.stores.castSheets.put(ambSetup.characterId, {
       fingerprint: fingerprintOf(card),
-      entries: [
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Celine", "female"),
-          aka: [],
-        },
-        {
-          id: crypto.randomUUID(),
-          role: "principal",
-          anchor: emptyCastAnchor("Daria", "female"),
-          aka: [],
-        },
-      ],
+      entries: [sparseEntry("Celine"), sparseEntry("Daria")],
     });
     releaseAmb?.();
     const ambRes = await ambReq;
@@ -913,23 +1044,25 @@ describe("figure profiles store and API", () => {
       id: crypto.randomUUID(),
       role: "principal" as const,
       anchor: {
-        ...emptyCastAnchor("Clara", "female"),
+        ...sparseAdultAnchor("Clara", "female"),
         height: "165cm",
         weight: "58kg",
         ass: "flat glutes",
       },
+      known: { age: "early thirties" },
       aka: [],
     };
     const mina = {
       id: crypto.randomUUID(),
       role: "principal" as const,
       anchor: {
-        ...emptyCastAnchor("Mina", "female"),
+        ...sparseAdultAnchor("Mina", "female"),
         height: "168cm",
         weight: "60kg",
         breasts: "EU 75D, perky",
         ass: "saggy butt",
       },
+      known: { age: "early thirties" },
       aka: [],
     };
     stores.castSheets.put(groupId, {

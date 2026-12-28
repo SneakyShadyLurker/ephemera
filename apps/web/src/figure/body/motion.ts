@@ -1,4 +1,7 @@
-import { clamp } from "./model.ts";
+import { canShowFigure, type FigureSpec } from "@ephemera/core";
+import type { DynamicRigData } from "../sim/dynamic.ts";
+import { hipContact } from "./hand.ts";
+import { type BodyModel, clamp, mix } from "./model.ts";
 import type { PoseFrame, Vec } from "./pose.ts";
 
 /*
@@ -11,19 +14,53 @@ import type { PoseFrame, Vec } from "./pose.ts";
 
 export const FIGURE_MOTIONS = ["idle", "turn", "walk", "bend"] as const;
 export type FigureMotion = (typeof FIGURE_MOTIONS)[number];
+/** Separate playback identity so a change of preference rebases even a hidden figure. */
+export type PlaybackMotion = FigureMotion | "relaxedIdle";
 
 const TAU = Math.PI * 2;
+export const IDLE_SECONDS = 20;
+export type IdleStyle = "relaxed" | { readonly hip: Vec };
+
+/** Fitted and extracted ages can be clamped to 18 even for younger subjects. */
+export function idleStyle(spec: FigureSpec, model: BodyModel, rig: DynamicRigData): IdleStyle {
+  if (!canShowFigure(spec) || spec.male >= 0.5) return "relaxed";
+  const hip = hipContact(model, rig);
+  return hip ? { hip } : "relaxed";
+}
+
+// Wrap the performance, never the running physics clock. A small lead or
+// delay keeps a group from hitting the same mark at exactly the same time.
+const idleTime = (time: number, phase: number) =>
+  (((time + 1.15 * Math.sin(phase)) % IDLE_SECONDS) + IDLE_SECONDS) % IDLE_SECONDS;
+
+/** Wind is shared across the row. Its two gusts also close on the Idle seam. */
+export function windAt(motion: FigureMotion, time: number): readonly [number, number] {
+  if (motion !== "idle") return [2.1 * time, 4.3 * time];
+  const phase = ((time % IDLE_SECONDS) * TAU) / IDLE_SECONDS;
+  return [7 * phase, 13 * phase];
+}
+
+/** Quintic easing starts and finishes each impulse at zero speed and acceleration. */
+function easeQuintic(start: number, end: number, t: number): number {
+  const u = clamp((t - start) / (end - start), 0, 1);
+  return u ** 3 * (10 + u * (6 * u - 15));
+}
+
+const gesture = (t: number, start: number, inAt: number, outAt: number, end: number) =>
+  easeQuintic(start, inAt, t) - easeQuintic(outAt, end, t);
+
 const smooth01 = (t: number): number => {
   const c = clamp(t, 0, 1);
   return c * c * (3 - 2 * c);
 };
 
 /** Involuntary natural blink curve: crisp ~140 ms close, ~210 ms open, occasional double blink, C1-continuous across cycles. */
-function blinkCurve(t: number, seedPhase: number): number {
-  const cycleLen = 4.6;
+function blinkCurve(t: number, seedPhase: number, loop = false): number {
+  const cycleLen = loop ? IDLE_SECONDS / 5 : 4.6;
   const shifted = Math.max(0, t) + ((((seedPhase * 2.1) % cycleLen) + cycleLen) % cycleLen);
-  const cycle = Math.floor(shifted / cycleLen);
-  const local = shifted - cycle * cycleLen;
+  const index = Math.floor(shifted / cycleLen);
+  const cycle = loop ? index % 5 : index;
+  const local = shifted - index * cycleLen;
   // Per-cycle deterministic onset jitter strictly inside [0.45..2.35] so blinks never wrap or snap across cycle boundaries.
   const h = Math.sin(cycle * 127.1 + seedPhase * 53.3) * 43758.5453;
   const onset = 0.45 + 1.9 * (h - Math.floor(h));
@@ -44,11 +81,17 @@ function blinkCurve(t: number, seedPhase: number): number {
 }
 
 /** Subtle realistic ocular micro-saccades: quick ~90 ms shifts followed by steady fixations. */
-function gazeAngles(t: number, seedPhase: number): readonly [yaw: number, pitch: number] {
-  const step = Math.floor((t + seedPhase) / 2.6);
-  const frac = (t + seedPhase) / 2.6 - step;
+function gazeAngles(
+  t: number,
+  seedPhase: number,
+  loop = false,
+): readonly [yaw: number, pitch: number] {
+  const fixation = (t + seedPhase) / (loop ? IDLE_SECONDS / 8 : 2.6);
+  const step = Math.floor(fixation);
+  const frac = fixation - step;
   const hash = (k: number, salt: number) => {
-    const s = Math.sin(k * 127.1 + salt * 311.7 + seedPhase * 53.3) * 43758.5453;
+    const index = loop ? ((k % 8) + 8) % 8 : k;
+    const s = Math.sin(index * 127.1 + salt * 311.7 + seedPhase * 53.3) * 43758.5453;
     return (s - Math.floor(s)) * 2 - 1;
   };
   const yaw0 = hash(step, 1) * 0.095;
@@ -75,10 +118,23 @@ export function expressionAt(
   phase: number,
   breath: number,
   blink: number,
+  style: IdleStyle = "relaxed",
 ): Vec {
+  if (motion === "idle") {
+    const t = idleTime(time, phase);
+    const p = (t * TAU) / IDLE_SECONDS;
+    const playful = style !== "relaxed";
+    const smile = playful
+      ? 0.76 * gesture(t, 2.2, 4.7, 5.55, 7.6) + 0.92 * gesture(t, 11.25, 12.9, 14.15, 16.7)
+      : 0.65 * smooth01((Math.cos(2 * p + phase + 0.7) - 0.38) / 0.62);
+    const brow = playful
+      ? 0.58 * gesture(t, 3.9, 4.45, 4.75, 5.6) + 0.52 * gesture(t, 11.3, 11.9, 12.3, 13.2)
+      : 0.63 * smooth01((Math.cos(3 * p + phase + 1.8) - 0.38) / 0.62);
+    return [smile, brow * (1 - blink), 0.2 * breath + 0.32 * smile];
+  }
   const pulse = (period: number, shift: number) =>
     smooth01((Math.cos((time * TAU) / period + phase + shift) - 0.38) / 0.62);
-  const smile = pulse(12.7, 0.7) * (motion === "idle" || motion === "turn" ? 0.68 : 0.18);
+  const smile = pulse(12.7, 0.7) * (motion === "turn" ? 0.68 : 0.18);
   const brow = pulse(6.7, 1.8) * (1 - blink) * 0.63;
   const jaw = Math.max(0, breath) * (motion === "walk" || motion === "bend" ? 0.54 : 0.2);
   return [smile, brow, jaw + 0.32 * smile];
@@ -90,6 +146,7 @@ export function sampleMotion(
   time: number,
   seedPhase = 0,
   legLength = 0.84,
+  style: IdleStyle = "relaxed",
 ): PoseFrame {
   const rot = new Map<string, Vec>();
   const add = (joint: string, x: number, y: number, z: number) => {
@@ -98,57 +155,116 @@ export function sampleMotion(
     else rot.set(joint, [prev[0] + x, prev[1] + y, prev[2] + z]);
   };
 
-  const blink = blinkCurve(time, seedPhase);
-  const [gazeYaw, gazePitch] = gazeAngles(time, seedPhase);
+  const idle = motion === "idle";
+  const t = idle ? idleTime(time, seedPhase) : time;
+  const blink = blinkCurve(t, seedPhase, idle);
+  const [gazeYaw, gazePitch] = gazeAngles(t, seedPhase, idle);
 
-  if (motion === "idle") {
-    const breath = breathCycle(time, 0.24, seedPhase * 0.37);
-    // Slow natural contrapposto weight shift (~8.4 s full left-right cycle) + gentle respiratory sway.
-    const wShift = Math.sin(time * (TAU / 8.4) + seedPhase);
-    const wShift2 = Math.sin(time * (TAU / 13.7) + seedPhase * 1.9);
-    const hipLat = 0.024 * wShift;
-    const pelvisRoll = 0.048 * wShift;
-    const pelvisYaw = 0.055 * wShift + 0.025 * wShift2;
-    const kneeDrop = 0.008 * Math.abs(wShift);
+  if (idle) {
+    const p = (t * TAU) / IDLE_SECONDS;
+    const breath = breathCycle(t, 5 / IDLE_SECONDS, seedPhase * 0.37);
+    const playful = style === "relaxed" ? 0 : 1;
+    const scale = legLength / 0.84;
+    const drift = Math.sin(2 * p + 1.9 * seedPhase);
+    const sway = Math.sin(3 * p + seedPhase) * 0.78 + 0.22 * Math.sin(5 * p + seedPhase);
 
-    // Weight-bearing leg straightens slightly; unloaded leg relaxes its knee and drops hip.
-    const lUnload = Math.max(0, -wShift);
-    const rUnload = Math.max(0, wShift);
-    add("hips", -0.015 * breath, pelvisYaw, pelvisRoll);
-    add("left_leg", -0.14 * lUnload, -0.05 * lUnload, -0.035 * wShift);
-    add("left_knee", 0.24 * lUnload + 0.02, 0, 0);
-    add("left_foot", -0.1 * lUnload, 0, 0.03 * wShift);
-    add("right_leg", -0.14 * rUnload, 0.05 * rUnload, -0.035 * wShift);
-    add("right_knee", 0.24 * rUnload + 0.02, 0, 0);
-    add("right_foot", -0.1 * rUnload, 0, 0.03 * wShift);
+    // Shift onto the supporting foot before lifting the other. The trailing
+    // foot closes the turn, then leads on the way back. Yaw lives in world
+    // space so the centre of the turn stays put under a tilted pelvis.
+    const travel = Math.min(t, 26.38 - t);
+    const stride = (mid: number) => playful * easeQuintic(mid - 0.32, mid + 0.32, travel);
+    const right = 0.5 * (stride(9.34) + stride(10.74));
+    const left = 0.5 * (stride(10.04) + stride(11.44));
+    const turn = (right + left) * 0.5;
+    const pivot = -1.72;
+    const yaw = pivot * turn;
+    const stepping = playful * gesture(travel, 8.36, 9.34, 11.44, 12.27);
+    const transfer = stepping * Math.cos((TAU * (clamp(travel, 9.34, 11.44) - 9.34)) / 1.4);
+    const profile = playful * gesture(t, 11.38, 12.45, 13.95, 14.88);
+    const liftL = Math.sin(TAU * left) ** 2;
+    const liftR = Math.sin(TAU * right) ** 2;
+    const shift = (1 - stepping) * mix(sway, 0.95 * profile, turn) + 0.85 * transfer;
+    const lateral = scale * (0.024 + 0.029 * playful) * shift;
 
-    // Lumbar & thoracic counter-curve keeps head level over center of mass + subtle rib lift on inhale.
-    add("spine_1", -0.018 * breath, -0.02 * pelvisYaw, -0.45 * pelvisRoll);
-    add("spine_2", -0.028 * breath, -0.35 * pelvisYaw, -0.35 * pelvisRoll);
-    add("spine_3", -0.02 * breath + 0.01 * wShift2, -0.3 * pelvisYaw, -0.2 * pelvisRoll);
-    add(
-      "neck",
-      0.018 * breath + 0.022 * wShift2,
-      -0.2 * pelvisYaw + 0.05 * wShift2,
-      -0.015 * wShift,
-    );
-    add("head", 0.012 * Math.sin(time * 0.9 + seedPhase), 0.08 * wShift2, 0.02 * wShift);
+    // Fold from the hips, glance up, then roll the shoulders in two
+    // diminishing beats. Only the skeleton moves here. The tissue follows
+    // the acceleration of its attachments and can keep moving after a stop.
+    const lean = playful * gesture(t, 2.85, 4.38, 5.57, 6.95);
+    const beat = playful * gesture(t, 4.05, 4.47, 4.94, 5.63);
+    const rhythm = TAU * (t - 4.4) * 1.73;
+    const roll = beat * Math.sin(rhythm);
+    const bounce = beat * Math.cos(rhythm);
+    const back = scale * (0.066 * lean + 0.047 * profile - 0.005 * breath);
+    const drop = scale * (0.004 + 0.01 * lean + 0.006 * bounce + 0.007 * (liftL + liftR));
+    const hipRoll = (0.043 + 0.042 * playful) * shift;
+    const hipYaw = (0.055 + 0.094 * playful - 0.11 * stepping) * shift + 0.03 * drift;
+    const pitch = 0.154 * lean + 0.135 * profile - 0.013 * breath;
+    add("hips", pitch, hipYaw, hipRoll);
 
-    // Clavicles lift gently with breath; relaxed arms hang gravitationally with slight counter-sway.
-    add("left_shoulder", 0, 0, 0.038 * breath - 0.018 * wShift);
-    add("right_shoulder", 0, 0, -0.038 * breath - 0.018 * wShift);
-    add("left_arm", 0.03 * wShift, 0, -0.025 * breath + 0.035 * wShift);
-    add("right_arm", -0.03 * wShift, 0, 0.025 * breath + 0.035 * wShift);
-    add("left_elbow", -0.05 - 0.04 * lUnload, 0, 0);
-    add("right_elbow", -0.05 - 0.04 * rUnload, 0, 0);
+    // Eyes lead, then the chin follows the near shoulder back towards the viewer.
+    const glance = playful * gesture(t, 10.68, 11.98, 14.42, 16.91);
+    const glanceDown = playful * gesture(t, 2.18, 2.92, 3.34, 3.95);
+    const twist = 0.48 * glance - 0.81 * hipYaw + 0.073 * roll;
+    const flex = 0.172 * lean - 0.064 * breath + 0.03 * bounce - 0.073 * profile;
+    add("spine_1", 0.42 * flex, 0.29 * twist, -0.5 * hipRoll);
+    add("spine_2", 0.34 * flex, 0.37 * twist, -0.38 * hipRoll + 0.021 * roll);
+    add("spine_3", 0.24 * flex + 0.01 * drift, 0.34 * twist, -0.26 * hipRoll + 0.035 * roll);
+    const look = 1.03 * glance - 0.12 * transfer + 0.095 * drift;
+    const nod = 0.03 * breath - 0.264 * lean + 0.107 * glanceDown + 0.036 * profile;
+    const tilt = 0.118 * lean - 0.13 * glance + 0.04 * sway;
+    add("neck", 0.47 * nod + 0.012 * drift, 0.42 * look, 0.44 * tilt);
+    add("head", 0.53 * nod + 0.012 * Math.sin(3 * p + seedPhase), 0.58 * look, 0.56 * tilt);
 
+    // Let the arms hang through the lean. Carrying the whole hip sway
+    // into the upper arm pinches the front of the armpit on the downbeat.
+    const carry = 1 - 0.75 * lean;
+    const swing = 0.043 * sway * carry + 0.13 * (liftL - liftR);
+    for (const [side, sign] of [
+      ["left", 1],
+      ["right", -1],
+    ] as const) {
+      const shrug =
+        (0.036 * breath + 0.052 * bounce + sign * (0.052 * roll - 0.022 * shift)) *
+        (1 - 0.25 * lean);
+      add(`${side}_shoulder`, -0.015 * lean, 0.035 * roll, sign * (shrug + 0.03 * lean));
+      add(
+        `${side}_arm`,
+        sign * swing - 0.15 * lean,
+        0.04 * roll,
+        sign * (0.05 * lean - 0.7 * shrug) + 0.048 * shift * carry,
+      );
+      add(`${side}_elbow`, -0.08 + 0.045 * sign * sway - 0.07 * lean, 0, 0);
+      add(`${side}_hand`, 0.055 * drift, sign * (0.12 * lean + 0.1 * profile), -0.06 * shift);
+    }
+
+    const reach = playful * gesture(t, 10.77, 12.02, 14.3, 15.36);
+    // Let the collarbone share the lift as the elbow opens out.
+    add("left_shoulder", 0, 0, 0.14 * reach);
     return {
       rotations: rot,
-      rootOffset: [hipLat, -kneeDrop, 0.006 * breath],
+      rootYaw: yaw,
+      ...(style !== "relaxed" && reach > 0
+        ? {
+            hipHold: {
+              point: style.hip,
+              weight: reach,
+              press: gesture(t, 11.92, 12.5, 13.78, 14.42),
+            },
+          }
+        : {}),
+      rootOffset: [
+        lateral * Math.cos(yaw) - back * Math.sin(yaw),
+        -drop,
+        -lateral * Math.sin(yaw) - back * Math.cos(yaw),
+      ],
+      feet: [
+        { yaw: pivot * left, lift: scale * 0.028 * liftL },
+        { yaw: pivot * right, lift: scale * 0.028 * liftR },
+      ],
       blink,
       breath,
-      gazeYaw,
-      gazePitch,
+      gazeYaw: 0.74 * gazeYaw + 0.19 * glance - 0.052 * drift,
+      gazePitch: gazePitch + 0.095 * glanceDown - 0.084 * lean - 0.04 * glance,
     };
   }
 
@@ -201,56 +317,39 @@ export function sampleMotion(
   }
 
   if (motion === "walk") {
-    // Full biomechanical human gait cycle (~1.02 Hz stride, ~2.04 steps/sec) with
-    // double-frequency vertical COM bounce, pelvic drop & counter-rotation, heel-strike/toe-off,
-    // and opposite arm-leg swing driving authentic breast/belly/glute/thigh soft-tissue momentum.
+    // Left and right strides are half a cycle apart (1.92 steps per second).
     const freq = 0.96;
     const pL = (((time * freq) % 1) + 1) % 1;
     const pR = (pL + 0.5) % 1;
     const w = pL * TAU;
     const breath = breathCycle(time, 0.34, seedPhase);
 
-    // Biomechanical leg angle profiles over normalized gait cycle [0..1]:
-    // 0.00 = heel strike, 0.30 = midstance, 0.58 = toe-off, 0.78 = peak swing knee flexion (~62°).
-    const legAngles = (u: number) => {
-      const th = u * TAU;
-      // Hip: +flexion (~0.46 rad at heel strike) -> -extension (~-0.28 rad at push-off).
-      const hipFlex = 0.34 * Math.cos(th - 0.2) + 0.08 * Math.cos(2 * th - 0.5) + 0.06;
-      // Knee: small stance absorption wave (~0.16 rad at u=0.14), big swing flexion (~1.05 rad at u=0.76).
-      const stanceFlex = 0.16 * Math.exp(-(((u - 0.14) / 0.11) ** 2));
-      const swingFlex = 1.06 * Math.exp(-(((u - 0.75) / 0.15) ** 2));
-      const kneeFlex = stanceFlex + swingFlex + 0.04;
-      // Ankle: slight dorsiflexion at heel strike, plantarflexion push-off at u=0.58, clearance at swing.
-      const anklePlantar =
-        0.28 * Math.exp(-(((u - 0.58) / 0.1) ** 2)) -
-        0.14 * Math.exp(-(((u - 0.85) / 0.14) ** 2)) -
-        0.08 * Math.exp(-(((u - 0.05) / 0.08) ** 2));
-      // Toe extension during terminal stance roll-off (u ~ 0.52).
-      const toeExt = 0.32 * Math.exp(-(((u - 0.52) / 0.09) ** 2));
-      return { hipFlex, kneeFlex, anklePlantar, toeExt };
+    // Keep the planted footprint travelling backwards at the same speed
+    // through both periods of double support. Unroll the sole from heel
+    // to forefoot, then clear the ground and swing the leg through.
+    const stride = (u: number) => {
+      const heel = 1 - easeQuintic(0, 0.14, u) + easeQuintic(0.82, 0.995, u);
+      const push = 0.72 * gesture(u, 0.425, 0.65, 0.67, 0.89);
+      const swing = easeQuintic(0.6, 1, u);
+      const clear = Math.sin(Math.PI * clamp((u - 0.6) / 0.4, 0, 1));
+      return {
+        yaw: 0,
+        // Keep the leading leg clear until it can reach the ground
+        // without pulling the pelvis down just before heel strike.
+        lift: 0.06 * legLength * clear ** 1.3,
+        step: {
+          forward: 1.3 * legLength * (0.235 - u + swing),
+          pitch: push - 0.2 * heel,
+          toe: -push * (1 - easeQuintic(0.575, 0.71, u)),
+        },
+      };
     };
-
-    const L = legAngles(pL);
-    const R = legAngles(pR);
-
-    // Pelvic kinematics: Trendelenburg list (drops on swing side), axial yaw, lateral weight shift, vertical bounce.
-    const pelvisYaw = 0.13 * Math.cos(w);
-    const pelvisRoll = 0.065 * Math.sin(w);
+    const pelvisYaw = -0.105 * Math.cos(w);
+    const pelvisRoll = 0.052 * Math.sin(w);
     const pelvisPitch = 0.045 + 0.022 * Math.cos(2 * w);
-    const comLat = 0.022 * Math.sin(w);
-    // Double-frequency COM bounce: lowest at double-support (u=0, 0.5), highest at midstance (u=0.25, 0.75).
-    const comVert = -0.028 * (legLength / 0.84) + 0.024 * Math.sin(2 * w - 0.35);
-
+    const comLat = 0.032 * legLength * Math.sin(w);
+    const comVert = -legLength * (0.022 + 0.021 * Math.cos(2 * w));
     add("hips", pelvisPitch, pelvisYaw, pelvisRoll);
-    add("left_leg", -L.hipFlex, -0.04 * Math.cos(w), -0.03 - 0.04 * Math.sin(w));
-    add("left_knee", L.kneeFlex, 0, 0);
-    add("left_foot", L.anklePlantar, 0, 0.03 * Math.sin(w));
-    add("left_toe_base", -L.toeExt, 0, 0);
-
-    add("right_leg", -R.hipFlex, 0.04 * Math.cos(w), 0.03 - 0.04 * Math.sin(w));
-    add("right_knee", R.kneeFlex, 0, 0);
-    add("right_foot", R.anklePlantar, 0, 0.03 * Math.sin(w));
-    add("right_toe_base", -R.toeExt, 0, 0);
 
     // Thoracic counter-rotation opposite to pelvis + slight forward lean + stabilized head.
     add("spine_1", 0.015, -0.38 * pelvisYaw, -0.45 * pelvisRoll);
@@ -272,6 +371,7 @@ export function sampleMotion(
     return {
       rotations: rot,
       rootOffset: [comLat, comVert, 0],
+      feet: [stride(pL), stride(pR)],
       blink,
       breath,
       gazeYaw: gazeYaw * 0.5,
