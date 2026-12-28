@@ -40,11 +40,12 @@ function requestParts() {
 
 /** Single-use worker. All models and the version-checked PNG come from the
  * page. No networking, cache, storage or second thread is needed here. */
-async function reconstruct({ png, wasm, model }: Input): Promise<Reply> {
+async function reconstruct({ png, wasm, model, head }: Input): Promise<Reply> {
   const image = await createImageBitmap(png);
   try {
     const photo = photoOf(image);
     const file = readFile(model);
+    const headFile = readFile(head);
     configure(wasm);
     send({ stage: "finding" });
     const proposals = await usingModel(file.part("detector", "Uint8Array"), 128, (p) =>
@@ -54,13 +55,14 @@ async function reconstruct({ png, wasm, model }: Input): Promise<Reply> {
     const result = await usingModel(
       file.part("graph", "Uint8Array"),
       448,
-      (p) => measure(photo, proposals, file, p),
+      (p) => measure(photo, proposals, file, p, headFile),
       expandWeights(file),
     );
     if (!result.faces.length) return { failure: result.failure };
-    const faces: Face[] = result.faces.map(({ box, size, portrait }) => ({
+    const faces: Face[] = result.faces.map(({ box, size, portrait, coefficients }) => ({
       id: crypto.randomUUID(),
       size,
+      coefficients,
       portrait,
       thumbnail: photo.crop(zoom(box, 1.35), THUMB),
       colours: {},

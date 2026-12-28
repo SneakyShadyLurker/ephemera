@@ -24,19 +24,19 @@ sheet, no chat menu entry, and a notice if you open their figure URL directly.
 If the card changed since its cast sheet was last read, the page prompts you
 to reread the card first so the figure matches the current text.
 
-Cards with a portrait open clothed. A group stays clothed while anyone in
-view has a portrait match. Figures on cards without a portrait start bare
-with sculpted chest, nipple, pelvic, gluteal, and five-toe foot anatomy
-plus strand-based pubic hair. In bare mode, the
-studio bar's **State** switch (**Relaxed / Cold / Semi / Aroused**) morphs
-physiological state live across nipples, areolae, and pelvic anatomy.
-Everyone starts in **Idle**, including clothed and portrait-matched figures.
-The **Motion** switch (**Idle / Turn / Walk / Bend**) drives the 88-joint
-skeleton, blinking, small eye movements, breathing and soft-tissue dynamics.
-Switching clothes keeps the same animation and pose.
-The **Bare / Clothed** switch toggles immediately to plain training shorts,
-socks, and (for female or unspecified body types with a bust) a sports top
-(`render/garment.ts`).
+All figures open bare with sculpted chest, nipple, pelvic, gluteal, and
+five-toe foot anatomy plus strand-based pubic hair, whether or not the card
+has a portrait or a saved reconstructed face. The studio bar's **State**
+switch (**Relaxed / Cold / Semi / Aroused**) morphs physiological state live
+across nipples, areolae, and pelvic anatomy in every view, including with
+reconstructed faces. Everyone starts in **Idle**. The **Motion** switch
+(**Idle / Turn / Walk / Bend**) drives the 88-joint skeleton, blinking, small
+eye movements, breathing and soft-tissue dynamics. In local development builds
+(`import.meta.env.DEV`), a **Bare / Clothed** switch is also available to
+toggle plain training shorts, socks, and (for female or unspecified body types
+with a bust) a sports top (`render/garment.ts`) while keeping the same
+animation and pose; live production builds always render bare and do not
+expose the clothing switch.
 
 ## From words to numbers
 
@@ -48,8 +48,10 @@ mesh/hair buffers). Profiles store:
   card kind, profile version, and extraction instructions. Editing backstory,
   personality, greetings, or renaming a subject does not invalidate it.
 - Per-subject stable `seed` (decoupled from mutable names), sparse LLM extraction
-  snapshot (`extracted`), canonical resolved `spec` + `facts`, and user-locked
-  manual `overrides`.
+  snapshot (`extracted`), canonical resolved `spec` + `facts`, user-locked
+  manual `overrides`, and optional locally reconstructed `portraitFace`
+  (100 GNM Head v4 identity coefficients plus optional portrait-sampled skin
+  and hair colours).
 
 When a figure screen opens with a current cast sheet and a configured cast model,
 `POST /api/figure/:characterId/analyze` runs a single prefix-cacheable structured
@@ -249,14 +251,21 @@ and state changes.
 ### Local portrait fitting
 
 **Reconstruct face** in Figure reads the current full-size card PNG and
-downloads about 18 MB of models and runtime from Ephemera. Only a usable
-face triggers the 15 MB colour model. No scan runs on opening the viewer.
-Check the crop, choose a person in a group, then use **Apply face**. A crop
-can belong to one person at a time. **Remove match** restores the card's
-figure. **Discard crops** clears the scan once all matches are removed.
-Leaving Figure, changing the portrait or rereading the cast clears the
-matches. They never enter a profile, export, image prompt or the tab's
-build cache. This feature makes no portrait uploads or model service calls.
+downloads about 18 MB of models and runtime from Ephemera (`prediction.gnm`,
+`head.gnm`, and WebAssembly). Only a usable face triggers the 15 MB colour
+model (`parts.gnm`). No scan runs on opening the viewer. Check the crop,
+choose a person in a group, then use **Apply face**. A crop can belong to one
+person at a time. Applying saves the 100 neutral GNM Head v4 identity
+coefficients and chosen colour samples (~1 KB JSON) in the character's
+encrypted `figure_profiles` row so revisits, reloads, anatomy edits, resets,
+and refreshes keep the reconstructed face without re-running inference.
+Revisits load only the 1.8 MB `head.gnm` basis once per tab (cached in tab
+memory alongside `body.gnm` and the tab's build cache). **Remove match**
+clears the saved face and restores the card's figure. **Discard crops** clears
+the temporary crop thumbnails without removing saved faces, and `pagehide`
+drops temporary crop thumbnails automatically. Face reconstruction works in
+bare mode across all physiological states (**Relaxed / Cold / Semi /
+Aroused**). No portrait images leave the device or enter an inference API.
 
 1. [BlazeFace](../apps/web/src/figure/body/prediction/detect.ts) searches the whole picture and overlapping
    windows for small, off-centre heads. It ranks up to eight distinct
@@ -644,8 +653,9 @@ pair of synthetic characters in Chromium.
 
 ## Rebuilding the data
 
-To rebuild `prediction.gnm` and `parts.gnm` from the repository root, run
-`bun scripts/figure/prediction.ts` after building or checking out `body.gnm`.
+To rebuild `head.gnm`, `prediction.gnm`, and `parts.gnm` from the repository
+root, run `bun scripts/figure/prediction.ts` after building or checking out
+`body.gnm`.
 The script checks SHA-256 digests of the pinned ONNX models, weights, point
 data and licence files. It checks every selected landmark against the body
 mesh within 10 micrometres and maps 10,891 shared vertices of the quantised

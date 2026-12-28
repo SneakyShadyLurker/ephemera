@@ -1,12 +1,19 @@
 import {
   emptyCastAnchor,
+  FIGURE_PORTRAIT_COEFFICIENTS,
+  type FigurePortraitFace,
   type FigureUserOverrides,
+  portraitFaceKey,
   profileToFigureSpec,
   resolveFigureSubject,
 } from "@ephemera/core";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Face } from "./body/prediction/types.ts";
-import { canMatch, matchSitter } from "./match.ts";
+import { FigurePlate } from "./FigurePlate.tsx";
+import { applyPortraitFace, canMatch, type Match, type Sitter, toPortraitFace } from "./match.ts";
+import { isFaceTakenByOther, reconcileChosenFace } from "./PortraitPanel.tsx";
 import type { FigurePerson } from "./people.ts";
 
 function sitter(overrides?: FigureUserOverrides): FigurePerson {
@@ -30,11 +37,18 @@ function sitter(overrides?: FigureUserOverrides): FigurePerson {
   };
 }
 
+const coefficients = Array.from({ length: FIGURE_PORTRAIT_COEFFICIENTS }, (_, i) =>
+  i === 0 ? 0.5 : i === 1 ? -0.25 : 0,
+);
+const otherCoefficients = Array.from({ length: FIGURE_PORTRAIT_COEFFICIENTS }, (_, i) =>
+  i === 0 ? -0.4 : 0,
+);
 const skin = { tone: 0.72, undertone: 0.4, sample: [0.3, 0.2, 0.1] as const };
 const hair = { root: [0.1, 0.1, 0.2] as const, tip: [0.18, 0.18, 0.3] as const };
 const face: Face = {
   id: "first",
   size: 156,
+  coefficients,
   thumbnail: new Uint8ClampedArray(),
   portrait: {
     kind: "gnm",
@@ -44,36 +58,93 @@ const face: Face = {
   },
   colours: { skin, hair: { ...hair, sample: hair.root } },
 };
-const match = { face, skin: true, hair: true };
+const secondFace: Face = { ...face, id: "second", coefficients: otherCoefficients };
+const match: Match = { face, skin: true, hair: true };
 
-describe("temporary portrait matches", () => {
+const applyScanMatch = (
+  person: FigurePerson,
+  chosen: Match | undefined,
+  prior?: FigurePortraitFace,
+): Sitter =>
+  chosen === undefined
+    ? person
+    : applyPortraitFace(
+        person,
+        toPortraitFace(person, chosen, undefined, prior),
+        chosen.face.portrait,
+      );
+
+describe("portrait face matching and persistence helpers", () => {
   it("uses a separate key per crop and colour choice and never edits the saved sitter", () => {
     const person = sitter();
     const before = structuredClone(person);
-    const all = matchSitter(person, match);
-    const shape = matchSitter(person, { ...match, skin: false, hair: false });
-    const second = matchSitter(person, { ...match, face: { ...face, id: "second" } });
+    const all = applyScanMatch(person, match);
+    const shape = applyScanMatch(person, { ...match, skin: false, hair: false });
+    const second = applyScanMatch(person, { ...match, face: secondFace });
     expect(new Set([person, all, shape, second].map((s) => s.specKey)).size).toBe(4);
-    expect(all.fit?.portrait).toBe(face.portrait);
+    expect(all.fit?.portrait).toEqual({
+      kind: "gnm-coefficients",
+      coefficients,
+      portrait: face.portrait,
+    });
+    expect(all.fit?.faceId).toBe(portraitFaceKey(coefficients));
     expect(all.spec.skin).toMatchObject({ tone: skin.tone, undertone: skin.undertone });
     expect(all.spec.hair).toEqual({ ...person.spec.hair, ...hair });
     expect(shape.spec).toEqual(before.spec);
     expect(person).toEqual(before);
-    expect(matchSitter(person, undefined)).toBe(person);
+    expect(applyPortraitFace(person, undefined)).toBe(person);
+
+    // Persisted payload round-trips without the precomputed surface and yields the same spec & key.
+    const persisted = toPortraitFace(person, match, 7);
+    expect(persisted).toEqual({
+      coefficients,
+      portraitVersion: 7,
+      skin: { tone: skin.tone, undertone: skin.undertone },
+      hair: { root: [...hair.root], tip: [...hair.tip] },
+    });
+    const reloaded = applyPortraitFace(person, persisted);
+    expect(reloaded.spec).toEqual(all.spec);
+    expect(reloaded.specKey).toBe(all.specKey);
+    expect(reloaded.fit).toEqual({
+      faceId: portraitFaceKey(coefficients),
+      portrait: { kind: "gnm-coefficients", coefficients },
+      skin: true,
+      hair: true,
+    });
   });
-  it("honours each skin edit independently and rechecks locks when the profile changes", () => {
+
+  it("honours each skin edit independently and preserves hidden saved colours when updating the same crop", () => {
     const person = sitter({ skin: { tone: 0, freckles: 0.8 } });
-    expect(matchSitter(person, match).spec.skin).toMatchObject({
+    expect(applyScanMatch(person, match).spec.skin).toMatchObject({
       tone: 0,
       freckles: 0.8,
       undertone: skin.undertone,
     });
     const rosy = sitter({ skin: { undertone: -0.8 } });
-    expect(matchSitter(rosy, match).spec.skin).toMatchObject({ tone: skin.tone, undertone: -0.8 });
+    expect(applyScanMatch(rosy, match).spec.skin).toMatchObject({
+      tone: skin.tone,
+      undertone: -0.8,
+    });
     const both = sitter({ skin: { tone: 0.1, undertone: 0.2 } });
     expect(canMatch(both, face)).toEqual({ skin: false, hair: true });
-    expect(matchSitter(both, match).spec.skin).toBe(both.spec.skin);
+    expect(applyScanMatch(both, match).spec.skin).toBe(both.spec.skin);
+    expect(toPortraitFace(both, match).skin).toBeUndefined();
+
+    // When both skin controls are locked and hidden, updating hair on the same face keeps the prior saved skin sample.
+    const prior = toPortraitFace(sitter(), match, 3);
+    const updatedHairOnly = toPortraitFace(both, { face, skin: true, hair: false }, 3, prior);
+    expect(updatedHairOnly.skin).toEqual(prior.skin);
+    expect(updatedHairOnly.hair).toBeUndefined();
+    // Switching to a different crop drops the old crop's skin sample instead of inheriting it.
+    const switchedCrop = toPortraitFace(
+      both,
+      { face: secondFace, skin: true, hair: false },
+      3,
+      prior,
+    );
+    expect(switchedCrop.skin).toBeUndefined();
   });
+
   it("does not recolour fantasy skin, add hair or invent missing samples", () => {
     const person = sitter();
     expect(canMatch(person, { ...face, colours: {} })).toEqual({ skin: false, hair: false });
@@ -85,13 +156,70 @@ describe("temporary portrait matches", () => {
         hair: { ...person.spec.hair, length: 0 },
       },
     };
-    const fitted = matchSitter(fantasy, match);
+    const fitted = applyScanMatch(fantasy, match);
     expect(fitted.spec).toEqual(fantasy.spec);
     expect(fitted.fit).toEqual({
-      faceId: face.id,
-      portrait: face.portrait,
+      faceId: portraitFaceKey(coefficients),
+      portrait: { kind: "gnm-coefficients", coefficients, portrait: face.portrait },
       skin: false,
       hair: false,
     });
+    expect(toPortraitFace(fantasy, match)).toEqual({ coefficients });
+  });
+
+  it("reconciles group crop selection against other sitters' saved faces", () => {
+    const aSaved = new Map<string, FigurePortraitFace>([["person-a", { coefficients }]]);
+    expect(isFaceTakenByOther(aSaved, "person-b", coefficients)).toBe(true);
+    expect(isFaceTakenByOther(aSaved, "person-a", coefficients)).toBe(false);
+    // Person B had selected face 1 before A's save landed; reconcile moves B to face 2.
+    expect(reconcileChosenFace([face, secondFace], face, aSaved, "person-b")).toBe(secondFace);
+    // With no prior selection, reconcile prefers the person's own saved face over an earlier free crop.
+    const bSaved = new Map<string, FigurePortraitFace>([
+      ["person-b", { coefficients: otherCoefficients }],
+    ]);
+    expect(reconcileChosenFace([face, secondFace], undefined, bSaved, "person-b")).toBe(secondFace);
+    // When every crop is taken by others, reconcile returns undefined instead of leaving a taken crop active.
+    const allTaken = new Map<string, FigurePortraitFace>([
+      ["person-a", { coefficients }],
+      ["person-c", { coefficients: otherCoefficients }],
+    ]);
+    expect(reconcileChosenFace([face, secondFace], face, allTaken, "person-b")).toBeUndefined();
+  });
+});
+
+describe("FigurePlate bare default and development-only clothing toggle", () => {
+  it("hides Bare/Clothed in live mode and keeps State controls available for matched faces", () => {
+    const matched = applyScanMatch(sitter(), match);
+    const liveHtml = renderToStaticMarkup(
+      createElement(FigurePlate, {
+        sitters: [matched],
+        reading: false,
+        allowClothed: false,
+        onAvailable: () => {},
+        label: "Figure of Mara",
+        onBuilt: () => {},
+      }),
+    );
+    expect(liveHtml).not.toContain('aria-label="Clothing"');
+    expect(liveHtml).not.toContain(">Clothed<");
+    expect(liveHtml).toContain('aria-label="State"');
+    expect(liveHtml).toContain(">Relaxed<");
+    expect(liveHtml).toContain(">Aroused<");
+
+    const devHtml = renderToStaticMarkup(
+      createElement(FigurePlate, {
+        sitters: [matched],
+        reading: false,
+        allowClothed: true,
+        onAvailable: () => {},
+        label: "Figure of Mara",
+        onBuilt: () => {},
+      }),
+    );
+    expect(devHtml).toContain('aria-label="Clothing"');
+    expect(devHtml).toContain(">Bare<");
+    expect(devHtml).toContain(">Clothed<");
+    // Development mode still defaults to Bare so State controls remain visible.
+    expect(devHtml).toContain('aria-label="State"');
   });
 });

@@ -2,6 +2,7 @@ import wasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
 import { apiFetch } from "../api.ts";
 import { portraitUrl } from "../portraits/queries.ts";
 import { signedOutNow } from "../signin/signin.ts";
+import headUrl from "./assets/head.gnm?url";
 import partsUrl from "./assets/parts.gnm?url";
 import modelUrl from "./assets/prediction.gnm?url";
 import workerUrl from "./body/prediction/portrait-worker.ts?worker&url";
@@ -59,10 +60,11 @@ export async function scanPortrait(
     if (!response.ok) return { failure: response.status === 404 ? "missing" : "network" };
     if (response.headers.get("Content-Type") !== "image/png") return { failure: "missing" };
     if (!response.headers.has("ETag")) return { failure: "changed" };
-    const [png, wasm, model] = await Promise.all([
+    const [png, wasm, model, head] = await Promise.all([
       response.blob(),
       bytes(wasmUrl, life),
       bytes(modelUrl, life),
+      bytes(headUrl, life),
     ]);
     life.throwIfAborted();
     failure = "model";
@@ -82,7 +84,7 @@ export async function scanPortrait(
         }
       };
       target.onerror = target.onmessageerror = () => reject(new Error("Prediction failed"));
-      target.postMessage({ png, wasm, model } satisfies Input, [wasm, model]);
+      target.postMessage({ png, wasm, model, head } satisfies Input, [wasm, model, head]);
     });
   } catch (error) {
     if (signedOutNow(error)) return { failure: "signedOut" };

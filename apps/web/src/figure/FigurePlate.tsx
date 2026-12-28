@@ -48,6 +48,11 @@ const isMotion = (value: string | undefined): value is FigureMotion =>
 /** Radians one press of a turn button takes. */
 const TURN = Math.PI / 6;
 
+export interface FaceFocus {
+  personId: string;
+  nonce: number;
+}
+
 /**
  * The studio's window: whoever is shown, standing side by side at their true
  * sizes, and the ways to walk around them. The heavy code, the body model and
@@ -56,7 +61,8 @@ const TURN = Math.PI / 6;
 export function FigurePlate({
   sitters,
   reading,
-  startClothed,
+  allowClothed = true,
+  focusFace = null,
   onAvailable,
   label,
   onBuilt,
@@ -64,7 +70,10 @@ export function FigurePlate({
 }: {
   sitters: readonly Sitter[];
   reading: boolean;
-  startClothed: boolean;
+  /** Subordinate to `import.meta.env.DEV`: live production builds unconditionally omit the clothing toggle. */
+  allowClothed?: boolean;
+  /** Set when the user explicitly applies a new reconstructed face crop to frame that sitter. */
+  focusFace?: FaceFocus | null;
   onAvailable: (available: boolean) => void;
   /** What the picture shows, for whoever does not see it. */
   label: string;
@@ -74,15 +83,18 @@ export function FigurePlate({
   const canvas = useRef<HTMLCanvasElement>(null);
   const controls = useRef<HTMLDivElement>(null);
   const lastView = useRef<string | null>(null);
+  const handledFocus = useRef<number>(focusFace?.nonce ?? 0);
   const [studio, setStudio] = useState<Studio | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   /** Whose body is being calculated; null once everyone stands. */
   const [building, setBuilding] = useState<string | null>(null);
   const [presented, setPresented] = useState<{ row: string; wanted: string } | null>(null);
   const [pose, setPose] = useState<Pose | null>("turned");
-  const [requestedClothes, setClothed] = useState(startClothed);
+  const [requestedClothes, setClothed] = useState(false);
   const matched = sitters.some(({ fit }) => !!fit);
-  const clothed = matched || requestedClothes;
+  // Build-time dead-code elimination guarantees production bundles never expose or toggle Clothed.
+  const showClothingControl = import.meta.env.DEV && allowClothed;
+  const clothed = showClothingControl && requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const [motion, setMotion] = useState<FigureMotion>(FIGURE_MOTIONS[0]);
   const [tracing, setTracing] = useState(true);
@@ -164,9 +176,15 @@ export function FigurePlate({
     const life = new AbortController();
     const people = stableSitters;
     const build = async () => {
-      // Reframe a new crop once. Rebuilding the same person for a profile
-      // or colour edit should preserve their chosen preset or manual orbit.
-      const portrait = people.length === 1 ? people[0]?.fit?.portrait : undefined;
+      // Reframe a newly applied crop once. Opening an already-persisted face
+      // keeps the default full-body view, and anatomy or colour edits preserve
+      // the user's chosen preset or manual orbit.
+      const focusNewFace =
+        focusFace !== null &&
+        handledFocus.current !== focusFace.nonce &&
+        people.length === 1 &&
+        people[0]?.id === focusFace.personId &&
+        people[0]?.fit !== undefined;
       const keepView = lastView.current === row;
       // Build the selected row together. Never reveal a provisional body,
       // an empty stage, or one member of a group waiting for the others.
@@ -200,14 +218,17 @@ export function FigurePlate({
             setBuilding(null);
           },
         );
-        if (portrait && !keepView) studio.look("face", false);
+        if (focusNewFace && focusFace !== null) {
+          handledFocus.current = focusFace.nonce;
+          studio.look("face", false);
+        }
       } catch {
         if (!life.signal.aborted) setFailure(people.some(({ fit }) => !!fit) ? "fit" : "load");
       }
     };
     void build();
     return () => life.abort();
-  }, [studio, reading, stableSitters, row, wanted, onBuilt]);
+  }, [studio, reading, stableSitters, row, wanted, focusFace, onBuilt]);
 
   const look = (next: Pose) => studio?.look(next, !reducedMotion);
   const again = () => setFailure(null);
@@ -279,7 +300,7 @@ export function FigurePlate({
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
-            {!matched && (
+            {showClothingControl && (
               <ToggleGroup
                 aria-label="Clothing"
                 disabled={!standing}

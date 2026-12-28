@@ -212,24 +212,30 @@ for (const [i, u] of local.entries())
     expression[4 * dst + 3] = 450 * closure;
   }
 
-const model = writeFile(
+const headBasis = writeFile(
   { steps: { identity: identityStep }, counts: { directions: 100 }, regions: [], joints: [] },
   {
-    detector,
-    graph,
-    weights,
-    layout,
-    marks: Uint16Array.from(marks),
     local: Uint16Array.from(local),
-    mirror: Uint16Array.from(mirror),
-    mean,
-    expression,
     seam,
     from: before.from.slice(),
     to: before.to.slice(),
     identity: squeeze(identity, vertices.length, identityStep, before),
   },
 );
+const model = writeFile(
+  { steps: {}, counts: {}, regions: [], joints: [] },
+  {
+    detector,
+    graph,
+    weights,
+    layout,
+    marks: Uint16Array.from(marks),
+    mirror: Uint16Array.from(mirror),
+    mean,
+    expression,
+  },
+);
+await save(`${assets}/head.gnm`, gzipSync(headBasis, { level: 9 }));
 await save(`${assets}/prediction.gnm`, gzipSync(model, { level: 9 }));
 await save(`${assets}/parts.gnm`, gzipSync(parts, { level: 9 }));
 

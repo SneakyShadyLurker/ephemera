@@ -1,4 +1,5 @@
-import type { DensePortrait } from "./body/dense.ts";
+import { type FigurePortraitFace, portraitFaceKey } from "@ephemera/core";
+import type { DensePortrait, PortraitCoefficients } from "./body/dense.ts";
 import type { Face } from "./body/prediction/types.ts";
 import type { FigurePerson } from "./people.ts";
 
@@ -8,31 +9,93 @@ export interface Match {
   hair: boolean;
 }
 
-export interface Sitter extends FigurePerson {
-  fit?: { faceId: string; portrait: DensePortrait; skin: boolean; hair: boolean };
+export interface SitterFit {
+  /** Deterministic digest of the 100 identity coefficients (stable across reloads and scans). */
+  faceId: string;
+  /** Compact GNM Head v4 coefficients, optionally paired with a precomputed head surface. */
+  portrait: PortraitCoefficients;
+  skin: boolean;
+  hair: boolean;
 }
 
-export function canMatch(person: FigurePerson, face: Face) {
+export interface Sitter extends FigurePerson {
+  fit?: SitterFit;
+}
+
+export function canMatchColours(person: FigurePerson, colours: { skin?: unknown; hair?: unknown }) {
   const locked = person.profileSubject?.overrides?.skin;
   return {
     skin:
-      !!face.colours.skin &&
+      !!colours.skin &&
       person.spec.skin.tint === null &&
       (locked?.tone === undefined || locked.undertone === undefined),
-    hair: !!face.colours.hair && person.spec.hair.length > 0,
+    hair: !!colours.hair && person.spec.hair.length > 0,
   };
 }
 
-/** A temporary rendering override. The editor always receives the original
- * person. Recheck individual locks after every profile refresh or edit. */
-export function matchSitter(person: FigurePerson, match: Match | undefined): Sitter {
-  if (!match) return person;
-  const { face } = match;
-  const { portrait, colours } = face;
-  const allowed = canMatch(person, face);
+export function canMatch(person: FigurePerson, face: Face) {
+  return canMatchColours(person, face.colours);
+}
+
+/**
+ * Builds the compact persisted portrait-face payload from a chosen crop and colour toggles.
+ * When updating the same reconstructed face while a colour control is temporarily hidden
+ * (e.g. both skin sliders locked by anatomy edits), preserves the previously saved sample
+ * so resetting anatomy later restores it instead of losing the user's choice.
+ */
+export function toPortraitFace(
+  person: FigurePerson,
+  match: Match,
+  portraitVersion?: number,
+  prior?: FigurePortraitFace,
+): FigurePortraitFace {
+  const allowed = canMatch(person, match.face);
+  const sameFace =
+    prior !== undefined &&
+    portraitFaceKey(prior.coefficients) === portraitFaceKey(match.face.coefficients);
+  const skin = allowed.skin
+    ? match.skin && match.face.colours.skin
+      ? {
+          tone: match.face.colours.skin.tone,
+          undertone: match.face.colours.skin.undertone,
+        }
+      : undefined
+    : sameFace
+      ? prior.skin
+      : undefined;
+  const hair = allowed.hair
+    ? match.hair && match.face.colours.hair
+      ? {
+          root: [...match.face.colours.hair.root] as [number, number, number],
+          tip: [...match.face.colours.hair.tip] as [number, number, number],
+        }
+      : undefined
+    : sameFace
+      ? prior.hair
+      : undefined;
+  return {
+    coefficients: [...match.face.coefficients],
+    ...(portraitVersion === undefined ? {} : { portraitVersion }),
+    ...(skin === undefined ? {} : { skin }),
+    ...(hair === undefined ? {} : { hair }),
+  };
+}
+
+/**
+ * Applies a persisted or freshly scanned portrait face onto a person for rendering.
+ * The editor always receives the original person. Rechecks individual skin locks and
+ * card constraints (fantasy skin tint, baldness) after every profile refresh or edit.
+ */
+export function applyPortraitFace(
+  person: FigurePerson,
+  saved: FigurePortraitFace | undefined,
+  precomputed?: DensePortrait,
+): Sitter {
+  if (!saved) return person;
+  const allowed = canMatchColours(person, saved);
   const locked = person.profileSubject?.overrides?.skin;
-  const skin = allowed.skin && match.skin && colours.skin;
-  const hair = allowed.hair && match.hair && colours.hair;
+  const skin = allowed.skin && saved.skin ? saved.skin : undefined;
+  const hair = allowed.hair && saved.hair ? saved.hair : undefined;
   const spec = { ...person.spec };
   if (skin)
     spec.skin = {
@@ -41,10 +104,22 @@ export function matchSitter(person: FigurePerson, match: Match | undefined): Sit
       undertone: locked?.undertone ?? skin.undertone,
     };
   if (hair) spec.hair = { ...spec.hair, root: hair.root, tip: hair.tip };
+  const faceId = portraitFaceKey(saved.coefficients);
+  const skinKey = skin ? `${skin.tone},${skin.undertone}` : "";
+  const hairKey = hair ? `${hair.root.join(",")},${hair.tip.join(",")}` : "";
   return {
     ...person,
     spec,
-    fit: { faceId: face.id, portrait, skin: !!skin, hair: !!hair },
-    specKey: `${person.specKey}:${face.id}:${!!skin}:${!!hair}`,
+    fit: {
+      faceId,
+      portrait: {
+        kind: "gnm-coefficients",
+        coefficients: saved.coefficients,
+        ...(precomputed === undefined ? {} : { portrait: precomputed }),
+      },
+      skin: !!skin,
+      hair: !!hair,
+    },
+    specKey: `${person.specKey}:${faceId}:${skinKey}:${hairKey}`,
   };
 }

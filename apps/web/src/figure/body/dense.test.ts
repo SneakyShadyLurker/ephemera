@@ -3,7 +3,7 @@ import { gunzipSync } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Engine, type Shape } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
-import type { DensePortrait } from "./dense.ts";
+import { type DensePortrait, readHeadBasis, synthesizeHead } from "./dense.ts";
 import { Faces } from "./face.ts";
 import { readFile } from "./packing.ts";
 import { projectPortrait68 } from "./portrait.ts";
@@ -20,10 +20,14 @@ let standing: Shape;
 let target: Float32Array;
 let indices: Uint16Array;
 let headFit: ReturnType<typeof readHead>;
+let headBasis: ReturnType<typeof readHeadBasis> extends Generator<unknown, infer T> ? T : never;
 beforeAll(() => {
   const zipped = readFileSync(new URL("../assets/prediction.gnm", import.meta.url));
+  const headZipped = readFileSync(new URL("../assets/head.gnm", import.meta.url));
   const map = readFile(Uint8Array.from(gunzipSync(zipped)).buffer);
-  headFit = readHead(map);
+  const headMap = readFile(Uint8Array.from(gunzipSync(headZipped)).buffer);
+  headBasis = atOnce(readHeadBasis(headMap));
+  headFit = readHead(map, headMap);
   indices = headFit.local;
   const model = shippedModel();
   engine = new Engine(model);
@@ -71,7 +75,7 @@ function observe(skin: Float32Array, scale = 2.2) {
   return points;
 }
 function observations(skin: Float32Array, scale = 2.2) {
-  return fitHead(headFit, observe(skin, scale), 1800);
+  return fitHead(headFit, observe(skin, scale), 1800).portrait;
 }
 
 function deviation(a: Float32Array, b: Float32Array) {
@@ -136,6 +140,23 @@ describe("GNM Head Prediction geometry", () => {
     const other = atOnce(engine.build(spec, observations(standing.skin)));
     expect(deviation(large.skin, other.skin)).toBeGreaterThan(3 * same);
   }, 15000);
+
+  it("reproduces the exact head surface from its 100 persisted coefficients and rejects bad inputs", () => {
+    const fitted = fitHead(headFit, observe(target), 1800);
+    expect(fitted.coefficients).toHaveLength(100);
+    expect(fitted.coefficients.every((x) => Number.isFinite(x) && Math.abs(x) <= 2.5)).toBe(true);
+    const rebuilt = synthesizeHead(headBasis, fitted.coefficients);
+    expect(rebuilt.offsets).toEqual(fitted.portrait.offsets);
+    expect(rebuilt.local).toBe(headBasis.local);
+    expect(rebuilt.seam).toBe(headBasis.seam);
+    expect(() => synthesizeHead(headBasis, fitted.coefficients.slice(1))).toThrow(RangeError);
+    expect(() =>
+      synthesizeHead(
+        headBasis,
+        fitted.coefficients.map((v, i) => (i === 0 ? 3 : v)),
+      ),
+    ).toThrow(RangeError);
+  });
 
   it("rejects malformed or mirrored surface observations before scheduling work", () => {
     const measured = observations(target);

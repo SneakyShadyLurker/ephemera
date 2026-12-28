@@ -14,6 +14,7 @@ export interface Measurement {
   size: number;
   roll: number;
   portrait: DensePortrait;
+  coefficients: readonly number[];
 }
 
 /** GNM GLR edge_xxs predicts 729 pairs and one variance per point.
@@ -79,7 +80,13 @@ function medianSigma(points: Float32Array, box: Box) {
   return (sigmas[sigmas.length >> 1]! * SIDE) / box.side;
 }
 
-export async function measure(photo: Photo, proposals: Box[], model: ModelFile, predict: Predict) {
+export async function measure(
+  photo: Photo,
+  proposals: Box[],
+  model: ModelFile,
+  predict: Predict,
+  headFile?: ModelFile,
+) {
   const marks = model.part("marks", "Uint16Array");
   const mirror = model.part("mirror", "Uint16Array");
   const xyz = Float64Array.from(model.part("mean", "Float32Array"));
@@ -147,12 +154,15 @@ export async function measure(photo: Photo, proposals: Box[], model: ModelFile, 
       continue;
     }
     if (!faces.some((f) => overlap(f.box, face) > 0.35)) {
-      head ??= readHead(model);
+      if (headFile === undefined) throw new RangeError("Missing GNM head basis");
+      head ??= readHead(model, headFile);
+      const { portrait, coefficients } = fitHead(head, points, focal);
       faces.push({
         box: face,
         size: Math.round(face.size),
         roll: Math.atan2(-view.y[0], view.x[0]),
-        portrait: fitHead(head, points, focal),
+        portrait,
+        coefficients,
       });
     }
   }

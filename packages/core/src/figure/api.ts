@@ -2,7 +2,11 @@ import { z } from "zod";
 import { COMMON_REFUSALS, modelIdSchema, refusalBodySchema } from "../chat.ts";
 import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { callAccountingSchema } from "../usage.ts";
-import { figureProfileSchema, figureUserOverridesSchema } from "./profile.ts";
+import {
+  figurePortraitFaceSchema,
+  figureProfileSchema,
+  figureUserOverridesSchema,
+} from "./profile.ts";
 
 /*
  * HTTP request and response schemas for persisted per-character figure
@@ -35,6 +39,11 @@ export const figureSubjectPatchRequestSchema = z.strictObject({
   patch: figureUserOverridesSchema,
   /** Clear all user-locked overrides on this subject and revert to card/extracted values. */
   reset: z.boolean().exactOptional(),
+  /**
+   * Persist or clear a locally reconstructed 3D portrait face on this subject.
+   * Omitted keeps any saved face unchanged; `null` removes it.
+   */
+  portraitFace: figurePortraitFaceSchema.nullable().exactOptional(),
 });
 export type FigureSubjectPatchRequest = z.infer<typeof figureSubjectPatchRequestSchema>;
 

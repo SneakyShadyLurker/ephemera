@@ -1,4 +1,7 @@
+import { FIGURE_PORTRAIT_COEFFICIENTS } from "@ephemera/core";
 import { type BodyModel, clamp } from "./model.ts";
+import { type ModelFile, unsqueeze } from "./packing.ts";
+import type { Work } from "./work.ts";
 
 /** Neutral GNM Head identity in the shared vertex order. The worker keeps
  * the image points, camera and expression out of the rendering path. */
@@ -10,6 +13,71 @@ export interface DensePortrait {
   offsets: Float32Array;
   /** 0 outside the common surface to 255 above the jaw. */
   seam: Uint8Array;
+}
+
+/** Compact persisted GNM Head v4 identity coefficients, optionally paired with a precomputed surface. */
+export interface PortraitCoefficients {
+  kind: "gnm-coefficients";
+  coefficients: readonly number[];
+  /** Already-synthesized surface from an active scan (skips fetching `head.gnm`). */
+  portrait?: DensePortrait;
+}
+
+export function isPortraitCoefficients(value: unknown): value is PortraitCoefficients {
+  return (
+    !!value && typeof value === "object" && "kind" in value && value.kind === "gnm-coefficients"
+  );
+}
+
+/** Unpacked GNM Head v4 identity basis (`head.gnm`), shared across visits in tab memory. */
+export interface HeadBasis {
+  local: Uint16Array;
+  seam: Uint8Array;
+  step: number;
+  identity: number;
+  directions: Int16Array;
+}
+
+/** Unpacks the shared GNM Head v4 identity basis from `head.gnm`, yielding between strips. */
+export function* readHeadBasis(file: ModelFile): Work<HeadBasis> {
+  const local = file.part("local", "Uint16Array").slice();
+  const seam = file.part("seam", "Uint8Array").slice();
+  const step = file.head.steps.identity!;
+  const identity = file.head.counts.directions!;
+  const bytes = file.part("identity", "Uint8Array");
+  const from = file.part("from", "Uint32Array");
+  const to = file.part("to", "Uint32Array");
+  if (
+    local.length !== 383 ||
+    local.some((v) => v >= seam.length) ||
+    !(step > 0 && Number.isFinite(step)) ||
+    identity !== FIGURE_PORTRAIT_COEFFICIENTS ||
+    bytes.length !== 6 * identity * seam.length ||
+    from.length !== seam.length + 1 ||
+    from[0] !== 0 ||
+    from[seam.length] !== to.length ||
+    from.some((end, i) => i > 0 && end < from[i - 1]!)
+  )
+    throw new RangeError("Invalid GNM head");
+  const directions = yield* unsqueeze(bytes, seam.length, { from, to });
+  return { local, seam, step, identity, directions };
+}
+
+/** Reconstructs the neutral head displacement field from the 100 persisted identity coefficients. */
+export function synthesizeHead(basis: HeadBasis, coefficients: readonly number[]): DensePortrait {
+  if (
+    coefficients.length !== basis.identity ||
+    !coefficients.every((x) => Number.isFinite(x) && Math.abs(x) <= 2.5)
+  )
+    throw new RangeError("Invalid GNM head coefficients");
+  const offsets = new Float32Array(basis.seam.length * 3);
+  for (let k = 0; k < basis.identity; k++) {
+    const gain = coefficients[k]! * basis.step;
+    if (gain === 0) continue;
+    const base = k * offsets.length;
+    for (let i = 0; i < offsets.length; i++) offsets[i]! += gain * basis.directions[base + i]!;
+  }
+  return { kind: "gnm", local: basis.local, seam: basis.seam, offsets };
 }
 
 export function prepareDense(model: BodyModel, input: DensePortrait): DensePortrait {

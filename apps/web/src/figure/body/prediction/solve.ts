@@ -1,7 +1,7 @@
-import type { DensePortrait } from "../dense.ts";
+import { type DensePortrait, readHeadBasis, synthesizeHead } from "../dense.ts";
 import { solve } from "../fit.ts";
 import { clamp } from "../model.ts";
-import { type ModelFile, unsqueeze } from "../packing.ts";
+import type { ModelFile } from "../packing.ts";
 import { atOnce } from "../work.ts";
 
 type Vector = [number, number, number];
@@ -68,33 +68,14 @@ function rotate(a: Vector, b: Vector, radians: number) {
 }
 
 /** Unpack once per scan, only when at least one proposal survives. The
- * large basis is in head-local vertex order. The small matrix used for
- * fitting contains just the measured points, in millimetres. */
-export function readHead(file: ModelFile) {
-  const local = file.part("local", "Uint16Array").slice();
-  const seam = file.part("seam", "Uint8Array").slice();
-  const step = file.head.steps.identity!;
-  const identity = file.head.counts.directions!;
-  const xyz = Float64Array.from(file.part("mean", "Float32Array"));
-  const expression = file.part("expression", "Float32Array");
-  const bytes = file.part("identity", "Uint8Array");
-  const from = file.part("from", "Uint32Array");
-  const to = file.part("to", "Uint32Array");
-  if (
-    local.length !== 383 ||
-    local.some((v) => v >= seam.length) ||
-    xyz.length !== 3 * local.length ||
-    !(step > 0 && Number.isFinite(step)) ||
-    identity !== 100 ||
-    expression.length !== xyz.length * 4 ||
-    bytes.length !== 6 * identity * seam.length ||
-    from.length !== seam.length + 1 ||
-    from[0] !== 0 ||
-    from[seam.length] !== to.length ||
-    from.some((end, i) => i > 0 && end < from[i - 1]!)
-  )
+ * large basis comes from `head.gnm` in head-local vertex order. The small
+ * matrix used for fitting contains just the measured points, in millimetres. */
+export function readHead(model: ModelFile, headFile: ModelFile) {
+  const { local, seam, step, identity, directions } = atOnce(readHeadBasis(headFile));
+  const xyz = Float64Array.from(model.part("mean", "Float32Array"));
+  const expression = model.part("expression", "Float32Array");
+  if (xyz.length !== 3 * local.length || expression.length !== xyz.length * 4)
     throw new RangeError("Invalid GNM head");
-  const directions = atOnce(unsqueeze(bytes, seam.length, { from, to }));
   const modes = identity + 4;
   const basis = new Float64Array(xyz.length * modes);
   for (let i = 0; i < xyz.length; i++) {
@@ -114,7 +95,7 @@ export function fitHead(
   head: ReturnType<typeof readHead>,
   points: Float32Array,
   focal: number,
-): DensePortrait {
+): { portrait: DensePortrait; coefficients: number[] } {
   const { xyz, basis, identity, modes } = head;
   if (
     points.length !== xyz.length ||
@@ -200,13 +181,15 @@ export function fitHead(
     rotate(rz, ry, step[count + 5]!);
     perspective = clamp(perspective + step[count + 6]!, 0, 3.5);
   }
-  // Use only identity at rest. The camera, expression and raw image
-  // coordinates stay in the worker and disappear when the job finishes.
-  const offsets = new Float32Array(head.seam.length * 3);
-  for (let k = 0; k < identity; k++) {
-    const gain = coefficients[k]! * head.step;
-    for (let i = 0; i < offsets.length; i++)
-      offsets[i]! += gain * head.directions[k * offsets.length + i]!;
-  }
-  return { kind: "gnm", local: head.local, seam: head.seam, offsets };
+  // Use only identity at rest, rounded to 5 decimal places (~0.02 micrometre precision)
+  // so persisted coefficients reproduce the exact same surface after reload. The camera,
+  // expression and raw image coordinates stay in the worker and disappear when the job finishes.
+  const identityWeights = Array.from(
+    { length: identity },
+    (_, k) => Math.round(coefficients[k]! * 1e5) / 1e5 || 0,
+  );
+  return {
+    portrait: synthesizeHead(head, identityWeights),
+    coefficients: identityWeights,
+  };
 }

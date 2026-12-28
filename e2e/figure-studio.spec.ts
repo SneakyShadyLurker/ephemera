@@ -59,39 +59,7 @@ async function halves(page: Page): Promise<{ covered: number; top: number }[]> {
 const covered = async (page: Page): Promise<number> =>
   (await halves(page)).reduce((sum, half) => sum + half.covered / 2, 0);
 
-/** Mean luminance (0..255) and foreground share (0..1) of non-backdrop pixels in the sitter's torso/hip band. */
-async function torsoSample(page: Page): Promise<{ luminance: number; coverage: number }> {
-  const picture = await plate(page).screenshot();
-  return page.evaluate(async (base64) => {
-    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-    const { width, height } = bitmap;
-    const context = new OffscreenCanvas(width, height).getContext("2d");
-    if (context === null) throw new Error("Missing 2D canvas context");
-    context.drawImage(bitmap, 0, 0);
-    const { data } = context.getImageData(0, 0, width, height);
-    const corner = 4 * (width * 40 + width - 40);
-    const y0 = Math.floor(height * 0.25);
-    const y1 = Math.floor(height * 0.62);
-    const x0 = Math.floor(width * 0.35);
-    const x1 = Math.floor(width * 0.65);
-    let sum = 0;
-    let n = 0;
-    const total = Math.max(1, (y1 - y0) * (x1 - x0));
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        const i = 4 * (y * width + x);
-        const away = [0, 1, 2].map((k) => Math.abs((data[i + k] ?? 0) - (data[corner + k] ?? 0)));
-        if (Math.max(...away) <= 24) continue;
-        sum += 0.2126 * (data[i] ?? 0) + 0.7152 * (data[i + 1] ?? 0) + 0.0722 * (data[i + 2] ?? 0);
-        n++;
-      }
-    }
-    return { luminance: n > 0 ? sum / n : -1, coverage: n / total };
-  }, picture.toString("base64"));
-}
-
-/** Horizontal foreground span (in pixels) inside the pelvic silhouette band in Side view. */
+/** Widest single-row horizontal foreground span (in pixels) inside the pelvic silhouette band in Side view. */
 async function pelvicSpanPx(page: Page): Promise<number> {
   const picture = await plate(page).screenshot();
   return page.evaluate(async (base64) => {
@@ -105,9 +73,10 @@ async function pelvicSpanPx(page: Page): Promise<number> {
     const corner = 4 * (width * 40 + width - 40);
     const y0 = Math.floor(height * 0.36);
     const y1 = Math.floor(height * 0.58);
-    let minX = width;
-    let maxX = -1;
+    let widest = 0;
     for (let y = y0; y < y1; y++) {
+      let minX = width;
+      let maxX = -1;
       for (let x = 0; x < width; x++) {
         const i = 4 * (y * width + x);
         const away = [0, 1, 2].map((k) => Math.abs((data[i + k] ?? 0) - (data[corner + k] ?? 0)));
@@ -115,16 +84,19 @@ async function pelvicSpanPx(page: Page): Promise<number> {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
       }
+      if (maxX >= minX && maxX - minX > widest) widest = maxX - minX;
     }
-    return maxX >= minX ? maxX - minX : 0;
+    return widest;
   }, picture.toString("base64"));
 }
 
-/** Opens a dressed comparison shot on the controlled frame clock. */
-async function dressed(page: Page, id: string): Promise<Buffer> {
+/** Opens a bare comparison shot on the controlled frame clock; live builds never expose Clothed. */
+async function readyFigure(page: Page, id: string): Promise<Buffer> {
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
-  await expect(page.getByRole("button", { name: "Clothed", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("button", { name: "Clothed", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Bare", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Relaxed", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -135,7 +107,7 @@ async function dressed(page: Page, id: string): Promise<Buffer> {
 test("the first frame of another size is whole", async ({ page, request }) => {
   test.setTimeout(60_000);
   await controlFrames(page);
-  await dressed(page, await figureCard(request, await plainPng(832, 1024)));
+  await readyFigure(page, await figureCard(request, await plainPng(832, 1024)));
   await page.setViewportSize({ width: 1100, height: 640 });
   await drawFrames(page, 1);
   const first = await plate(page).screenshot();
@@ -165,7 +137,7 @@ test("a chip with none of the extras draws the same people", async ({ context, p
   await controlFrames(page);
   await watchShaders(page);
   await watchDetail(page);
-  const numbered = await dressed(page, id);
+  const numbered = await readyFigure(page, id);
   // One of them only tries the feature: with no other, the page would be compared with itself.
   expect(await numbering(page), "this needs a chip that numbers triangles").toBeGreaterThan(1);
   const other = await context.newPage();
@@ -180,8 +152,8 @@ test("a chip with none of the extras draws the same people", async ({ context, p
       return !extras.includes(name) && has.call(this, name);
     };
   });
-  // Skin, clothes and every strand: only the finest edges may fall otherwise.
-  const drawn = await dressed(other, id);
+  // Skin, anatomy and every strand: only the finest edges may fall otherwise.
+  const drawn = await readyFigure(other, id);
   expect(await numbering(other)).toBe(0);
   expect(await changed(page, numbered, drawn)).toBeLessThan(0.0005);
   for (const view of [page, other]) {
@@ -213,7 +185,7 @@ test("a figure that is edited gives back what the one before held", async ({ pag
     Reflect.set(window, "heldBytes", () => [...live].reduce((sum, { size }) => sum + size, 0));
   });
   const held = () => page.evaluate(() => (Reflect.get(window, "heldBytes") as () => number)());
-  await dressed(page, await figureCard(request, await plainPng(832, 1024)));
+  await readyFigure(page, await figureCard(request, await plainPng(832, 1024)));
   const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editor.locator("summary").click();
   const facts = factsOf(page, SHEET_WOMAN);
@@ -344,7 +316,9 @@ test("no large shader is left for a frame to compile", async ({ page, request })
   });
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
-  await page.getByRole("button", { name: "Clothed", exact: true }).click();
+  await page.getByRole("button", { name: "Aroused", exact: true }).click();
+  await drawFrames(page);
+  await page.getByRole("button", { name: "Relaxed", exact: true }).click();
   await drawFrames(page);
   expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
   // The browser unzips the model beside the page's own work, not on its thread.
@@ -364,85 +338,53 @@ test("no large shader is left for a frame to compile", async ({ page, request })
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {
   test.setTimeout(60_000);
+  await controlFrames(page);
   const id = await figureCard(request);
   await openFigure(page, id);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await drawFrames(page, 2);
   await expect(
     page.getByRole("img", { name: `Figures of ${SHEET_WOMAN} and ${SHEET_MAN}` }),
   ).toBeVisible();
   await expect(factsOf(page, SHEET_WOMAN)).toContainText(/Waist \d\d cm, hips \d\d+ cm/);
   // Each half holds one of them, and the taller man reaches higher.
-  await expect
-    .poll(async () => {
-      const [woman, man] = await halves(page);
-      if (!woman || !man) return false;
-      return woman.covered > 0.05 && man.covered > 0.05 && man.top < woman.top - 10;
-    })
-    .toBe(true);
+  const [woman, man] = await halves(page);
+  expect(
+    woman && man && woman.covered > 0.05 && man.covered > 0.05 && man.top < woman.top - 10,
+  ).toBe(true);
 
-  // Verify State toggle visibly updates live WebGPU pelvic geometry and restores on Relaxed.
+  // Verify live builds stay bare with no clothing toggle and State visibly updates pelvic geometry.
   await page.getByRole("button", { name: SHEET_MAN }).click();
+  await drawFrames(page, 1);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
   await page.getByRole("button", { name: "Side", exact: true }).click();
-  const bare = page.getByRole("button", { name: "Bare", exact: true });
-  const clothed = page.getByRole("button", { name: "Clothed", exact: true });
+  await expect(page.getByRole("button", { name: "Bare", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Clothed", exact: true })).toHaveCount(0);
   const relaxed = page.getByRole("button", { name: "Relaxed", exact: true });
   const aroused = page.getByRole("button", { name: "Aroused", exact: true });
-  await expect(bare).toHaveAttribute("aria-pressed", "true");
   await expect(relaxed).toHaveAttribute("aria-pressed", "true");
-  // Wait for Side camera glide to settle before sampling the Relaxed silhouette span.
-  let prevSpan = -1;
-  let relaxedSpan = 0;
-  await expect
-    .poll(async () => {
-      const span = await pelvicSpanPx(page);
-      const settled = span > 25 && Math.abs(span - prevSpan) <= 1;
-      prevSpan = span;
-      if (settled) relaxedSpan = span;
-      return settled;
-    })
-    .toBe(true);
+  await drawFrames(page, 2);
+  const relaxedSpan = await pelvicSpanPx(page);
+  expect(relaxedSpan).toBeGreaterThan(25);
   await aroused.click();
   await expect(aroused).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(() => pelvicSpanPx(page)).toBeGreaterThan(relaxedSpan + 8);
+  await drawFrames(page, 2);
+  expect(await pelvicSpanPx(page)).toBeGreaterThan(relaxedSpan + 8);
   await relaxed.click();
   await expect(relaxed).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(async () => Math.abs((await pelvicSpanPx(page)) - relaxedSpan)).toBeLessThan(4);
+  await drawFrames(page, 2);
+  expect(Math.abs((await pelvicSpanPx(page)) - relaxedSpan)).toBeLessThan(4);
 
   await page.getByRole("button", { name: SHEET_WOMAN }).click();
+  await drawFrames(page, 1);
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
-  // Figures stand bare by default; toggling Clothed darkens the torso/hip band on the canvas and Bare restores it.
-
   await page.getByRole("button", { name: "Front", exact: true }).click();
-  await expect
-    .poll(async () => {
-      const sample = await torsoSample(page);
-      return sample.coverage > 0.12 && sample.luminance > 110;
-    })
-    .toBe(true);
-  const { luminance: bareLuma } = await torsoSample(page);
-  await clothed.click();
-  await expect(clothed).toHaveAttribute("aria-pressed", "true");
-  await expect(relaxed).toBeHidden();
-  await expect
-    .poll(async () => {
-      const sample = await torsoSample(page);
-      return sample.coverage > 0.12 && sample.luminance < bareLuma - 20;
-    })
-    .toBe(true);
-  await bare.click();
-  await expect(bare).toHaveAttribute("aria-pressed", "true");
-  await expect(relaxed).toBeVisible();
-  await expect
-    .poll(async () => {
-      const sample = await torsoSample(page);
-      return sample.coverage > 0.12 && sample.luminance > bareLuma - 12;
-    })
-    .toBe(true);
+  await expect(relaxed).toHaveAttribute("aria-pressed", "true");
 
   await page.getByRole("button", { name: "Face", exact: true }).click();
+  await drawFrames(page, 2);
   // Her head fills far more of the window than two whole people did.
-  await expect.poll(() => covered(page)).toBeGreaterThan(0.25);
+  expect(await covered(page)).toBeGreaterThan(0.25);
   await page.getByRole("button", { name: "Turn left" }).click();
   await expect(page.getByRole("button", { name: "Face", exact: true })).toHaveAttribute(
     "aria-pressed",
@@ -450,7 +392,7 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   );
 });
 
-test("motion carries through a clothing change and returns to a moving idle", async ({
+test("motion carries through a state change and returns to a moving idle", async ({
   page,
   request,
 }) => {
@@ -485,13 +427,13 @@ test("motion carries through a clothing change and returns to a moving idle", as
     .poll(async () => changed(page, restShot, await plate(page).screenshot()))
     .toBeGreaterThan(0.015);
 
-  await page.getByRole("button", { name: "Clothed", exact: true }).click();
+  await page.getByRole("button", { name: "Aroused", exact: true }).click();
   await expect(bend).toHaveAttribute("aria-pressed", "true");
   await idle.click();
   await expect(idle).toHaveAttribute("aria-pressed", "true");
-  const dressedPose = await plate(page).screenshot();
+  const arousedPose = await plate(page).screenshot();
   await expect
-    .poll(async () => changed(page, dressedPose, await plate(page).screenshot()))
+    .poll(async () => changed(page, arousedPose, await plate(page).screenshot()))
     .toBeGreaterThan(0.005);
 });
 
@@ -518,7 +460,7 @@ test("a close-up adds fine detail when the shared 4K map arrives", async ({ page
   await page.setViewportSize({ width: 1550, height: 1200 });
   let waiting: Buffer;
   try {
-    await dressed(page, await figureCard(request, await plainPng(832, 1024)));
+    await readyFigure(page, await figureCard(request, await plainPng(832, 1024)));
     await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
     await drawFrames(page);
     expect(asked).toBe(0);
@@ -557,7 +499,7 @@ test("an undecodable optional face map leaves the base face usable", async ({ pa
     asked++;
     await route.fulfill({ contentType: "image/avif", body: "truncated" });
   });
-  await dressed(page, await figureCard(request, await plainPng(832, 1024)));
+  await readyFigure(page, await figureCard(request, await plainPng(832, 1024)));
   await frameFace(page);
   expect(asked).toBe(1);
   expect(await covered(page)).toBeGreaterThan(0.05);
