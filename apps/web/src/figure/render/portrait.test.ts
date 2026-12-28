@@ -4,7 +4,7 @@ import { projectPortrait } from "../body/portrait.ts";
 import { atOnce } from "../body/work.ts";
 import { Engine, type Shape } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
-import { type Build, buildFigure } from "./figure.ts";
+import { type Build, buildFigure, type Figure } from "./figure.ts";
 import { Studio } from "./studio.ts";
 
 // Keep the real Studio invitation and CPU build. Stand in only for GPU resources.
@@ -12,9 +12,9 @@ vi.mock("./figure.ts", async (original) => ({
   ...(await original<typeof import("./figure.ts")>()),
   Figure: class {
     shape?: Shape;
-    embody(build: Build) {
+    embody(build: Build): ReturnType<Figure["embody"]> {
       this.shape = build.shape;
-      return [];
+      return { passes: [], scalp: undefined };
     }
     syncAttached() {}
     dispose() {}
@@ -35,6 +35,7 @@ it("keeps supplied landmarks and their build out of the studio's ordinary cache"
   const studio: Studio = Object.assign(Object.create(Studio.prototype), {
     stock: { engine },
     scans: scans.promise,
+    renderer: { compileComputeAsync: async () => {} },
     darkroom: { counting: null },
     cache,
     guests,

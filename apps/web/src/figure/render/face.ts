@@ -79,6 +79,7 @@ export function trackFeature(
 export function browMesh(
   lashes: Lashes,
   hair: Uniform<THREE.Vector3>,
+  pixel: Uniform<number>,
   blink: Uniform<number>,
   model: BodyModel,
   expression: Uniform<THREE.Vector3>,
@@ -87,8 +88,7 @@ export function browMesh(
   const points = count * RINGS * SIDES;
   const position = new Float32Array(3 * points);
   const normal = new Float32Array(3 * points);
-  const shade = new Float32Array(points);
-  const lash = new Float32Array(points);
+  const fibre = new Float32Array(3 * points); // radius, shade and lash flag
   const index: number[] = [];
   // Every root follows the same barycentric mixture of actions as the underlying skin.
   const delta = (
@@ -118,7 +118,7 @@ export function browMesh(
   const grow = (skin: Float32Array, i: number) => {
     const base = i * RINGS * SIDES;
     const type = kind[i]!;
-    const [length, bend, radius] = [shape[6 * i + 3]!, shape[6 * i + 4]!, shape[6 * i + 5]!];
+    const [length, bend] = [shape[6 * i + 3]!, shape[6 * i + 4]!];
     const p: [number, number, number] = [0, 0, type === BROW ? 0.0003 : 0];
     for (let j = 0; j < 3; j++) {
       for (let k = 0; k < 3; k++) p[k]! += weight[3 * i + j]! * skin[4 * root[3 * i + j]! + k]!;
@@ -126,14 +126,13 @@ export function browMesh(
     const d: [number, number, number] = [shape[6 * i]!, shape[6 * i + 1]!, shape[6 * i + 2]!];
     if (type === UPPER_LASH) d[1] -= 0.05;
     for (let r = 0; r < RINGS; r++) {
-      const f = r / (RINGS - 1);
       const l = Math.hypot(...d);
       const [ux, uy, uz] = [d[0] / l, d[1] / l, d[2] / l];
       // Any two directions across the strand.
       const flat = Math.hypot(uz, ux) || 1;
       const [sx, sz] = [uz / flat, -ux / flat];
       const [tx, ty, tz] = [uy * sz, uz * sx - ux * sz, -uy * sx];
-      const wide = radius * (1 - f) ** 0.62 * (1 - 0.25 * (1 - f)) + 0.000004;
+      const wide = fibre[3 * (base + r * SIDES)]!;
       for (let q = 0; q < SIDES; q++) {
         const c = Math.cos((2 * Math.PI * q) / SIDES);
         const e = Math.sin((2 * Math.PI * q) / SIDES);
@@ -155,8 +154,10 @@ export function browMesh(
   for (let at = 0; at < points; at++) {
     const i = Math.floor(at / (RINGS * SIDES));
     const r = Math.floor(at / SIDES) % RINGS;
-    shade[at] = ((i * 0.618) % 1) * 0.6 + (r / RINGS) * 0.4;
-    lash[at] = kind[i] === BROW ? 0 : 1;
+    const taper = 1 - r / (RINGS - 1);
+    fibre[3 * at] = shape[6 * i + 5]! * taper ** 0.62 * (1 - 0.25 * taper) + 0.000004;
+    fibre[3 * at + 1] = ((i * 0.618) % 1) * 0.6 + (r / RINGS) * 0.4;
+    fibre[3 * at + 2] = kind[i] === BROW ? 0 : 1;
     if (r + 1 === RINGS) continue;
     const b = at - (at % SIDES) + ((at + 1) % SIDES);
     index.push(at, b, at + SIDES, b, b + SIDES, at + SIDES);
@@ -169,19 +170,28 @@ export function browMesh(
   geometry.setAttribute("smileDelta", delta(model.facial.actions[0]));
   geometry.setAttribute("browDelta", delta(model.facial.actions[1]));
   geometry.setAttribute("jawDelta", delta(model.facial.actions[2]));
-  geometry.setAttribute("shade", new THREE.BufferAttribute(shade, 1));
-  geometry.setAttribute("lash", new THREE.BufferAttribute(lash, 1));
+  geometry.setAttribute("fibre", new THREE.BufferAttribute(fibre, 3));
   geometry.setIndex(index);
-  const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.34, side: THREE.DoubleSide });
+  const material = new THREE.MeshPhysicalNodeMaterial({
+    roughness: 0.4,
+    transparent: true,
+    depthWrite: false,
+  });
   // Brows run darker than scalp hair, and lashes rich dark keratin for crisp eye framing.
   const brow = hair.mul(0.56).add(vec3(0.0035, 0.0026, 0.0022));
   const dark = hair.mul(0.08).add(vec3(0.003, 0.0024, 0.002));
   const set = material as unknown as Record<string, N>;
   // Displace every upper & lower lash by its exact weighted `model.closed` root delta (`blink - 0.13` relative to relaxed rest).
-  set.positionNode = facialPosition(blink, expression);
-  set.colorNode = mix(brow, dark, varying(attribute("lash", "float"), "vLash")).mul(
-    varying(attribute("shade", "float"), "vShade").mul(0.65).add(0.62),
-  );
+  const here = facialPosition(blink, expression).toVar();
+  // Spread subpixel tubes over one pixel while preserving their projected coverage.
+  const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
+  const extra = eye.sub(here).length().mul(pixel).mul(0.65).min(0.001).toVar();
+  const strand = attribute("fibre", "vec3");
+  const width = strand.x;
+  set.positionNode = here.add(attribute("normal", "vec3").mul(extra));
+  set.opacityNode = varying(width.div(width.add(extra)), "vCoverage");
+  const tint = varying(strand.yz, "vTint");
+  set.colorNode = mix(brow, dark, tint.y).mul(tint.x.mul(0.65).add(0.62));
   set.specularIntensityNode = float(0.55);
   material.setupLightingModel = () => new StudioLighting(null, false) as never;
   const mesh = new THREE.Mesh(geometry, material);

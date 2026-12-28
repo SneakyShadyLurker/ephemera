@@ -1,13 +1,13 @@
 import type { FigureBeard, FigureHair, FigurePubic } from "@ephemera/core";
-import { COLLIDER_CELL, COLLIDER_FAR, Collider } from "./collider.ts";
+import { Collider } from "./collider.ts";
+import combs from "./combs.json";
 import { random } from "./face.ts";
 import { areaNormals, type BodyModel, clamp, inRegion, long, mix, smooth } from "./model.ts";
 import type { Work } from "./work.ts";
 
 /*
- * Hair, strand by strand: roots planted along a hairline, a few hundred
- * guides combed and dropped onto the head and the shoulders, then tens of
- * thousands of strands between them, drawn into locks and curled.
+ * Plant roots on the fitted skin, comb the guides and bind fibres to them.
+ * WebGPU expands those bindings after each pose.
  */
 
 export type Vec = [number, number, number];
@@ -24,46 +24,31 @@ export interface Strands {
   facialMotion?: Float32Array<ArrayBuffer>;
 }
 
-/** Sentinel lock index in `LooseHairPlan.strandIds` when a strand has no lock. */
-export const NO_HAIR_LOCK = 0xffffffff;
-
-/**
- * Compact guide-and-lock blueprint for loose scalp hair (~5 to 9 MB instead of 38 MB),
- * expandable identically on CPU (`expandLooseHairCpu`) or GPU compute (`expandLooseHairGpu`).
- */
-export interface LooseHairPlan {
-  readonly kind: "loose-plan";
-  readonly count: number;
-  readonly points: number;
-  /** Packed vec4: `[0 .. lockBase)` holds root-relative guide offsets; `[lockBase ..)` holds lock triples `(pos, u, w)`. */
-  readonly curves: Float32Array<ArrayBuffer>;
-  readonly lockBase: number;
-  /** Packed uvec4 per strand: `(g0, g1, g2, lockIdxOrNone)`. */
-  readonly strandIds: Uint32Array<ArrayBuffer>;
-  /** Packed 3 vec4s per strand: `(rootX, rootY, rootZ, totalLen)`, `(w0, w1, cut, depth)`, `(phase, stray, dx, dy)`. */
-  readonly strandFloats: Float32Array<ArrayBuffer>;
-  /** Four per strand: `(own, shadeDepth, lockShade, width)`. */
-  readonly own: Float32Array<ArrayBuffer>;
-  readonly collider: {
-    readonly low: readonly [number, number, number];
-    readonly size: readonly [number, number, number];
-    readonly distance: Float32Array<ArrayBuffer>;
-  };
-  readonly params: {
-    readonly body: number;
-    readonly clump: number;
-    readonly swing: number;
-    readonly wave: number;
-    readonly frizz: number;
-    readonly stiff: number;
-    readonly curlFactor: number;
-  };
+/** Every style uses the same compact rest pose. Distances are in metres. */
+export interface GroomedHair {
+  count: number;
+  points: number;
+  /** Coarse guide nodes (position and mobility). Zero mobility anchors roots, ties and pins. */
+  spines: Float32Array<ArrayBuffer>;
+  /** Rest lock centres including curl and weave, with the local spread in w. */
+  locks: Float32Array<ArrayBuffer>;
+  /** Three vec4s per follower. Guide indices and cut, root offset and flyaway,
+   * then two blend weights and two scatter coordinates. */
+  bindings: Float32Array<ArrayBuffer>;
+  own: Float32Array<ArrayBuffer>;
+  /** Part location, recession and thinning. */
+  scalp: Vec;
+  /** Fraction of a lock over which individual roots gather. */
+  release: number;
+  /** Radians along a full fibre, before trimming. */
+  frizz: number;
+  twist: number;
+  plait: number;
+  bands: { at: Vec; axis: Vec; radius: number }[];
 }
 
-export type GroomedHair = Strands | LooseHairPlan;
-
-export const isLooseHairPlan = (hair: GroomedHair): hair is LooseHairPlan =>
-  "kind" in hair && hair.kind === "loose-plan";
+export const GUIDE_POINTS = 24;
+const TAU = 2 * Math.PI;
 
 /**
  * The hairline, as heights on the template by the angle around the head from
@@ -88,11 +73,8 @@ export const HAIRLINE: readonly (readonly [angle: number, height: number])[] = [
 /** How far inside the hairline a point of the template lies, in metres. */
 function insideHair(x: number, y: number, z: number): number {
   const angle = (Math.atan2(Math.abs(x), z - 0.03) * 180) / Math.PI;
-  const i = clamp(
-    HAIRLINE.findIndex(([at]) => at > angle),
-    1,
-    HAIRLINE.length - 1,
-  );
+  const i = HAIRLINE.findIndex(([at]) => at >= angle);
+  if (i <= 0) return y - HAIRLINE[0]![1];
   const [from, low] = HAIRLINE[i - 1]!;
   const [to, high] = HAIRLINE[i]!;
   return y - mix(low, high, clamp((angle - from) / (to - from), 0, 1));
@@ -132,27 +114,6 @@ class Head {
 
   toBody(t: Vec): Vec {
     return t.map((v, k) => this.own[k]! + this.scale * (v - this.template[k]!)) as Vec;
-  }
-
-  toTemplate(p: Vec): Vec {
-    const inv = 1 / this.scale;
-    return [
-      this.template[0] + (p[0] - this.own[0]) * inv,
-      this.template[1] + (p[1] - this.own[1]) * inv,
-      this.template[2] + (p[2] - this.own[2]) * inv,
-    ];
-  }
-
-  toTemplateX(px: number): number {
-    return this.template[0] + (px - this.own[0]) / this.scale;
-  }
-
-  toTemplateY(py: number): number {
-    return this.template[1] + (py - this.own[1]) / this.scale;
-  }
-
-  toTemplateZ(pz: number): number {
-    return this.template[2] + (pz - this.own[2]) / this.scale;
   }
 }
 
@@ -308,464 +269,307 @@ const along = (a: Vec, b: Vec, t: number): Vec => [
   mix(a[2], b[2], t),
 ];
 
-/** Hair that has begun to fall goes on falling: a strand it slides off never lifts it again. */
-function falling(way: Vec): Vec {
-  return way[1] < -0.12 ? way : unit([way[0], -0.12 - 0.5 * Math.hypot(way[0], way[2]), way[2]]);
-}
+const add = (a: Vec, b: Vec, scale = 1): Vec => [
+  a[0] + scale * b[0],
+  a[1] + scale * b[1],
+  a[2] + scale * b[2],
+];
 
-/** Moves one coordinate towards a place, a few millimetres at most. */
-function nudge(p: Vec, axis: 0 | 2, to: number): void {
-  p[axis] += clamp(to - p[axis], -0.008, 0.008);
-}
+/** A small, flat neighbourhood of guides. A fringe, the two sides of a part and
+ * the two sides of the shoulder each get their own interpolation domain. */
+class Neighbours {
+  private readonly cells = new Map<number, number[]>();
+  private readonly members = new Map<number, number[]>();
+  private readonly guides: readonly Root[];
 
-/** The way a piece of a strand goes, held to a bend from the piece before it: hair never folds. */
-function unfolded(way: Vec, before: Vec): Vec {
-  const straight = dot(way, before);
-  return straight > 0.8 ? way : unit(along(way, before, clamp(0.8 - straight, 0, 0.75)));
-}
-
-/** A curve as x, y, z of each point in turn. */
-type Curve = Float32Array;
-const point = (c: Curve, i: number): Vec => [c[3 * i]!, c[3 * i + 1]!, c[3 * i + 2]!];
-
-/** Zero-allocation spatial index for one hair group's guides or locks. */
-class FlatNear {
-  private readonly count: number;
-  private readonly ids: Int32Array;
-  private readonly coords: Float32Array;
-  private readonly invCell: number;
-  private readonly minX: number;
-  private readonly minY: number;
-  private readonly minZ: number;
-  private readonly nx: number;
-  private readonly ny: number;
-  private readonly nz: number;
-  private readonly head: Int32Array | null;
-  private readonly next: Int32Array | null;
-
-  constructor(roots: readonly Root[], memberIds: readonly number[], cell: number) {
-    const n = memberIds.length;
-    this.count = n;
-    this.ids = new Int32Array(n);
-    this.coords = new Float32Array(3 * n);
-    this.invCell = 1 / cell;
-    let minX = Infinity;
-    let minY = Infinity;
-    let minZ = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    let maxZ = -Infinity;
-    for (let k = 0; k < n; k++) {
-      const id = memberIds[k]!;
-      this.ids[k] = id;
-      const p = roots[id]!.p;
-      this.coords[3 * k] = p[0];
-      this.coords[3 * k + 1] = p[1];
-      this.coords[3 * k + 2] = p[2];
-      // Compute bounds from the stored Float32 coordinates so Float32 rounding can never yield negative cells.
-      const x = this.coords[3 * k]!;
-      const y = this.coords[3 * k + 1]!;
-      const z = this.coords[3 * k + 2]!;
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (z < minZ) minZ = z;
-      if (x > maxX) maxX = x;
-      if (y > maxY) maxY = y;
-      if (z > maxZ) maxZ = z;
+  constructor(guides: readonly Root[], group: (r: Root) => number) {
+    this.guides = guides;
+    for (const [i, root] of guides.entries()) {
+      const section = group(root);
+      const members = this.members.get(section);
+      if (members) members.push(i);
+      else this.members.set(section, [i]);
+      const key = this.key(root.t, section);
+      const bucket = this.cells.get(key);
+      if (bucket) bucket.push(i);
+      else this.cells.set(key, [i]);
     }
-    this.minX = minX;
-    this.minY = minY;
-    this.minZ = minZ;
-    if (n <= 64) {
-      this.nx = 0;
-      this.ny = 0;
-      this.nz = 0;
-      this.head = null;
-      this.next = null;
-      return;
-    }
-    const nx = Math.max(1, Math.floor((maxX - minX) * this.invCell) + 1);
-    const ny = Math.max(1, Math.floor((maxY - minY) * this.invCell) + 1);
-    const nz = Math.max(1, Math.floor((maxZ - minZ) * this.invCell) + 1);
-    this.nx = nx;
-    this.ny = ny;
-    this.nz = nz;
-    const head = new Int32Array(nx * ny * nz).fill(-1);
-    const next = new Int32Array(n);
-    for (let k = 0; k < n; k++) {
-      const cx = Math.max(
-        0,
-        Math.min(nx - 1, Math.floor((this.coords[3 * k]! - minX) * this.invCell)),
-      );
-      const cy = Math.max(
-        0,
-        Math.min(ny - 1, Math.floor((this.coords[3 * k + 1]! - minY) * this.invCell)),
-      );
-      const cz = Math.max(
-        0,
-        Math.min(nz - 1, Math.floor((this.coords[3 * k + 2]! - minZ) * this.invCell)),
-      );
-      const bucket = (cz * ny + cy) * nx + cx;
-      next[k] = head[bucket]!;
-      head[bucket] = k;
-    }
-    this.head = head;
-    this.next = next;
   }
 
-  /** Nearest member id, or -1 if empty. */
-  find1(px: number, py: number, pz: number): number {
-    const n = this.count;
-    if (n === 0) return -1;
-    const coords = this.coords;
-    const ids = this.ids;
-    const head = this.head;
-    const next = this.next;
-    if (head === null || next === null) {
-      let best = -1;
-      let bestD2 = Infinity;
-      for (let k = 0; k < n; k++) {
-        const dx = px - coords[3 * k]!;
-        const dy = py - coords[3 * k + 1]!;
-        const dz = pz - coords[3 * k + 2]!;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          best = ids[k]!;
-        }
-      }
-      return best;
-    }
-    const { nx, ny, nz, invCell, minX, minY, minZ } = this;
-    const ix = Math.floor((px - minX) * invCell);
-    const iy = Math.floor((py - minY) * invCell);
-    const iz = Math.floor((pz - minZ) * invCell);
-    for (let reach = 1; reach <= 4; reach++) {
-      const x0 = Math.max(0, ix - reach);
-      const y0 = Math.max(0, iy - reach);
-      const z0 = Math.max(0, iz - reach);
-      const x1 = Math.min(nx - 1, ix + reach);
-      const y1 = Math.min(ny - 1, iy + reach);
-      const z1 = Math.min(nz - 1, iz + reach);
-      let best = -1;
-      let bestD2 = Infinity;
-      for (let z = z0; z <= z1; z++) {
-        const zOff = z * ny;
-        for (let y = y0; y <= y1; y++) {
-          const row = (zOff + y) * nx;
-          for (let x = x0; x <= x1; x++) {
-            for (let k = head[row + x]!; k !== -1; k = next[k]!) {
-              const dx = px - coords[3 * k]!;
-              const dy = py - coords[3 * k + 1]!;
-              const dz = pz - coords[3 * k + 2]!;
-              const d2 = dx * dx + dy * dy + dz * dz;
-              if (d2 < bestD2) {
-                bestD2 = d2;
-                best = ids[k]!;
+  private key([x, y, z]: Vec, section: number): number {
+    return (
+      Math.floor(x * 65) + Math.floor(y * 65) * 32 + Math.floor(z * 65) * 1024 + section * 32768
+    );
+  }
+
+  nearest(root: Root, group: number) {
+    const key = this.key(root.t, group);
+    let a = 0,
+      b = 0,
+      c = 0;
+    let da = Infinity,
+      db = Infinity,
+      dc = Infinity;
+    for (let z = -1024; z <= 1024; z += 1024) {
+      for (let y = -32; y <= 32; y += 32) {
+        for (let x = -1; x <= 1; x++) {
+          const bucket = this.cells.get(key + z + y + x);
+          if (!bucket) continue;
+          for (const i of bucket) {
+            const p = this.guides[i]!.t;
+            const d = (p[0] - root.t[0]) ** 2 + (p[1] - root.t[1]) ** 2 + (p[2] - root.t[2]) ** 2;
+            if (d >= dc) continue;
+            c = i;
+            dc = d;
+            if (dc < db) {
+              c = b;
+              dc = db;
+              b = i;
+              db = d;
+              if (db < da) {
+                b = a;
+                db = da;
+                a = i;
+                da = d;
               }
             }
           }
         }
       }
-      if (best !== -1) return best;
     }
-    return -1;
-  }
-
-  /** Up to 3 nearest member ids and squared distances written into `outIdx`/`outD2`; returns count found (0..3). */
-  find3(px: number, py: number, pz: number, outIdx: Int32Array, outD2: Float32Array): number {
-    const n = this.count;
-    if (n === 0) return 0;
-    const coords = this.coords;
-    const ids = this.ids;
-    const head = this.head;
-    const next = this.next;
-    let i0 = -1;
-    let i1 = -1;
-    let i2 = -1;
-    let d0 = Infinity;
-    let d1 = Infinity;
-    let d2 = Infinity;
-    if (head === null || next === null) {
-      for (let k = 0; k < n; k++) {
-        const dx = px - coords[3 * k]!;
-        const dy = py - coords[3 * k + 1]!;
-        const dz = pz - coords[3 * k + 2]!;
-        const dd = dx * dx + dy * dy + dz * dz;
-        if (dd < d2) {
-          const id = ids[k]!;
-          if (dd < d1) {
-            if (dd < d0) {
-              i2 = i1;
-              d2 = d1;
-              i1 = i0;
-              d1 = d0;
-              i0 = id;
-              d0 = dd;
-            } else {
-              i2 = i1;
-              d2 = d1;
-              i1 = id;
-              d1 = dd;
-            }
-          } else {
-            i2 = id;
-            d2 = dd;
-          }
+    if (da === Infinity) {
+      // Sparse locs or the narrow end of a fringe can be more than one cell away.
+      for (const id of this.members.get(group) ?? []) {
+        const d = sub(this.guides[id]!.t, root.t);
+        if (dot(d, d) < da) {
+          da = dot(d, d);
+          a = id;
         }
       }
-      let found = 0;
-      if (i0 !== -1) {
-        outIdx[found] = i0;
-        outD2[found++] = d0;
-      }
-      if (i1 !== -1) {
-        outIdx[found] = i1;
-        outD2[found++] = d1;
-      }
-      if (i2 !== -1) {
-        outIdx[found] = i2;
-        outD2[found++] = d2;
-      }
-      return found;
     }
-    const { nx, ny, nz, invCell, minX, minY, minZ } = this;
-    const ix = Math.floor((px - minX) * invCell);
-    const iy = Math.floor((py - minY) * invCell);
-    const iz = Math.floor((pz - minZ) * invCell);
-    for (let reach = 1; reach <= 4; reach++) {
-      i0 = i1 = i2 = -1;
-      d0 = d1 = d2 = Infinity;
-      const x0 = Math.max(0, ix - reach);
-      const y0 = Math.max(0, iy - reach);
-      const z0 = Math.max(0, iz - reach);
-      const x1 = Math.min(nx - 1, ix + reach);
-      const y1 = Math.min(ny - 1, iy + reach);
-      const z1 = Math.min(nz - 1, iz + reach);
-      for (let z = z0; z <= z1; z++) {
-        const zOff = z * ny;
-        for (let y = y0; y <= y1; y++) {
-          const row = (zOff + y) * nx;
-          for (let x = x0; x <= x1; x++) {
-            for (let k = head[row + x]!; k !== -1; k = next[k]!) {
-              const dx = px - coords[3 * k]!;
-              const dy = py - coords[3 * k + 1]!;
-              const dz = pz - coords[3 * k + 2]!;
-              const dd = dx * dx + dy * dy + dz * dz;
-              if (dd < d2) {
-                const id = ids[k]!;
-                if (dd < d1) {
-                  if (dd < d0) {
-                    i2 = i1;
-                    d2 = d1;
-                    i1 = i0;
-                    d1 = d0;
-                    i0 = id;
-                    d0 = dd;
-                  } else {
-                    i2 = i1;
-                    d2 = d1;
-                    i1 = id;
-                    d1 = dd;
-                  }
-                } else {
-                  i2 = id;
-                  d2 = dd;
-                }
-              }
-            }
-          }
-        }
-      }
-      if (i2 !== -1) break;
-    }
-    let found = 0;
-    if (i0 !== -1) {
-      outIdx[found] = i0;
-      outD2[found++] = d0;
-    }
-    if (i1 !== -1) {
-      outIdx[found] = i1;
-      outD2[found++] = d1;
-    }
-    if (i2 !== -1) {
-      outIdx[found] = i2;
-      outD2[found++] = d2;
-    }
-    return found;
+    const wa = 1 / (da + 4e-6);
+    const wb = 1 / (db + 4e-6);
+    const wc = 1 / (dc + 4e-6);
+    const sum = wa + wb + wc || 1;
+    return { a, b, c, wb: wb / sum, wc: wc / sum };
   }
 }
 
-function buildGroupNear(
-  roots: readonly Root[],
-  groups: Uint8Array,
-  cell: number,
-): readonly FlatNear[] {
-  const buckets: [number[], number[], number[], number[]] = [[], [], [], []];
-  for (let i = 0; i < roots.length; i++) buckets[groups[i]!]!.push(i);
-  return buckets.map((ids) => new FlatNear(roots, ids, cell));
+/** Arc-length sampling keeps the density of Blender's control points out of the cut. */
+class Path {
+  readonly points: Vec[] = [];
+  readonly distances: number[] = [];
+  readonly root: Vec;
+  readonly length: number;
+
+  constructor(coords: readonly number[]) {
+    let length = 0;
+    for (let i = 0; i < coords.length; i += 3) {
+      const p: Vec = [coords[i]! * 0.001, coords[i + 1]! * 0.001, coords[i + 2]! * 0.001];
+      const last = this.points.at(-1);
+      if (last) length += long(...sub(p, last));
+      this.points.push(p);
+      this.distances.push(length);
+    }
+    this.root = this.points[0]!;
+    this.length = length;
+  }
+
+  at(s: number): Vec {
+    const { points, distances } = this;
+    const end = points.length - 1;
+    if (s >= this.length) return add(points[end]!, [0, -1, 0], s - this.length);
+    let i = 0;
+    while (distances[i + 1]! < s) i++;
+    const t = (s - distances[i]!) / Math.max(1e-6, distances[i + 1]! - distances[i]!);
+    return spline(points, i, t);
+  }
 }
 
-/** How a head of hair is cut, combed and drawn, from its description. */
-interface Cut {
-  points: number;
-  count: number;
-  /** Metres between scalp and the outermost strand, once clear of the roots. */
-  body: number;
-  /** 0 loose strands to 1 one tight lock. */
-  clump: number;
-  /** Strands to a lock. */
-  lock: number;
-  /** Metres a curl swings and the length of one turn. */
-  swing: number;
-  wave: number;
-  frizz: number;
-  /** 0 falls by its weight, 1 stands as combed. */
-  stiff: number;
-  /** Where the part runs, on the template; null for hair without one. */
-  part: number | null;
+/** Catmull-Rom with repeated ends. */
+function spline(points: readonly Vec[], i: number, t: number): Vec {
+  const b = points[i]!;
+  const c = points[i + 1]!;
+  const a = points[i - 1] ?? b;
+  const d = points[i + 2] ?? c;
+  const u = 1 - t;
+  const p = along(b, c, t * t * (3 - 2 * t));
+  for (let k = 0; k < 3; k++) p[k]! += 0.5 * u * t * (u * (c[k]! - a[k]!) - t * (d[k]! - b[k]!));
+  return p;
 }
 
-function cutOf(hair: FigureHair): Cut {
-  const { length, curl, volume, mess, tie, locks } = hair;
-  const coily = curl > 0.85;
-  const curly = curl > 0.5;
-  const short = length < 0.14;
-  const base = {
-    body:
-      (short ? Math.min(0.02, 0.24 * length + 0.002) : 0.0045 + 0.013 * volume) * (1 + 0.5 * curl),
-    frizz: 0.0004 + 0.0014 * mess + (coily ? 0.0018 : 0),
-    stiff: clamp(1 - (length - 0.03) / 0.14, 0, 1),
-    part:
-      hair.parting === "back" || coily || (short && curly)
-        ? null
-        : hair.parting === "side"
-          ? 0.034
-          : 0,
-  };
-  if (locks) {
-    return {
-      ...base,
-      points: 34,
-      count: 42_000,
-      clump: 0.975,
-      lock: 170,
-      frizz: 0.0007,
-      swing: 0.0014,
-      wave: 0.045,
-    };
-  }
-  if (length < 0.02) {
-    return { ...base, points: 5, count: 90_000, clump: 0, lock: 60, swing: 0, wave: 1 };
-  }
-  if (coily) {
-    return {
-      ...base,
-      body: base.body + 0.05 * length,
-      stiff: 1,
-      points: 34,
-      count: 52_000,
-      clump: 0.35,
-      lock: 26,
-      swing: 0.0042,
-      wave: 0.0125,
-    };
-  }
-  if (curly) {
-    return {
-      ...base,
-      points: clamp(Math.round(length * 125), 22, 56),
-      count: short ? 60_000 : 36_000,
-      clump: 0.86,
-      lock: 42,
-      swing: short ? 0.005 : 0.0098,
-      wave: short ? 0.024 : 0.036,
-    };
-  }
-  const wavy = curl > 0.2;
-  return {
-    ...base,
-    points: short ? 12 : tie !== "loose" ? 40 : wavy ? 44 : 30,
-    count: short ? 84_000 : wavy ? 54_000 : 72_000,
-    clump: wavy ? 0.5 : 0.3 + 0.1 * mess,
-    lock: 46,
-    swing: wavy ? 0.0062 * (curl / 0.36) : 0.0009 + 0.0022 * curl,
-    wave: 0.088,
-  };
-}
-
-/** Which guides a strand may lie between: those of its side of the part, or of the fringe. */
-type Group = number;
-const FRINGE = 3;
-
-/** Where hair is gathered, on the template, by how it is worn. */
-const TIES: Readonly<Record<Exclude<FigureHair["tie"], "loose">, readonly Vec[]>> = {
-  ponytail: [[0, 1.638, -0.088]],
-  bun: [[0, 1.652, -0.082]],
-  braid: [[0, 1.578, -0.068]],
-  twintails: [
-    [0.088, 1.642, -0.014],
-    [-0.088, 1.642, -0.014],
-  ],
-  braids: [
-    [0.074, 1.566, -0.026],
-    [-0.074, 1.566, -0.026],
-  ],
+const paths = (list: number[][]) => list.map((c) => new Path(c));
+const fields = {
+  drape: paths(combs.drape),
+  bob: paths(combs.bob),
+  curl: paths(combs.curl),
+  pixie: paths(combs.pixie),
+  layers: paths(combs.layers),
+  temple: paths(combs.temple),
+  crop: paths(combs.crop),
+  sweep: paths(combs.sweep),
+  lift: paths(combs.lift),
+  back: paths(combs.back),
+  curtain: paths(combs.curtain),
+  fringe: paths(combs.fringe),
 };
-/** Points of a tied strand that lie on the scalp, before the tie. */
-const TO_TIE = 11;
+const gather = paths(combs.gather);
+const plait = paths(combs.plait);
+const cornrows = paths(combs.rows);
+
+function fieldFor(hair: FigureHair) {
+  const { style, length, parting, curl } = hair;
+  if (length >= 0.14) {
+    if (style === "Bob" || style === "Layered bob") return fields.bob;
+    if (style === "Long layers" || style === "Wolf cut" || style === "Beach waves")
+      return fields.layers;
+    return curl > 0.42 && !hair.locks ? fields.curl : fields.drape;
+  }
+  if (style === "Pixie") return fields.pixie;
+  if (style === "Pompadour" || style === "Quiff") return fields.lift;
+  if (style === "Textured crop" || style === "Messy crop") return fields.crop;
+  return parting === "back" ? fields.back : fields.sweep;
+}
+
+const inFront = (x: number, z: number) => z > 0.067 - 0.029 * smooth(0.055, 0.074, Math.abs(x));
+
+// A slightly curving part leaves an irregular row of follicles either side.
+const partAt = (part: number, z: number) =>
+  part + 0.0026 * Math.sin(52 * z) + 0.0007 * Math.sin(198 * z);
+
+function section(hair: FigureHair, part: number, { t }: Root): number {
+  const [x, y, z] = t;
+  if (hair.style === "Cornrows") {
+    const lane = Math.min(cornrows.length - 1, Math.floor(Math.abs(x) / 0.019));
+    return 2 * lane + (x < 0 ? 1 : 0);
+  }
+  // A few hairs cross the part instead of leaving two perfectly combed edges.
+  const divide =
+    part === 1 ? 0 : partAt(part, z) + 0.0025 * Math.sin(1647 * y + 1007 * z + 892 * x);
+  const side = x > divide ? 1 : 0;
+  if (hair.fringe && z > 0.068 && Math.abs(x) < 0.057 && insideHair(...t) < 0.031) return 2 + side;
+  const belowTie =
+    hair.style === "Half-up" &&
+    y < 1.632 + 0.023 * smooth(-0.055, 0.087, z) + 0.003 * Math.sin(330 * z + 137 * x);
+  if (hair.tie !== "loose" && !belowTie) {
+    const tail = hair.tie === "ponytail" || hair.tie === "twintails";
+    if (hair.mess >= 0.8 && Math.abs(x) > 0.045 && z > 0.065 && insideHair(...t) < 0.012)
+      return 4 + side;
+    if (tail && Math.abs(x) > 0.058 && z > 0.054 && insideHair(...t) < 0.007) return 4 + side;
+    if (hair.sides < 0.02 && y < 1.65) return 6 + side;
+    return 8 + (x > 0 ? 1 : 0);
+  }
+  return (inFront(x, z) ? 10 : 0) + side;
+}
+
+/** A continuous section of the template hairline, with a widow's peak and recession at the temples. */
+function margin(t: Vec, recession: number): number {
+  const [x, , z] = t;
+  const temples = smooth(0, 0.048, Math.abs(x)) * smooth(0.087, 0.055, Math.abs(x));
+  return (
+    insideHair(...t) +
+    0.0014 * Math.sin(243 * x + 155 * z) +
+    smooth(0.05, 0.11, z) * (0.0025 * smooth(0.023, 0, Math.abs(x)) - recession * (0.38 + temples))
+  );
+}
+
+function combAt(t: Vec, field: readonly Path[], forward: boolean, split: boolean) {
+  const choices = field
+    .filter(({ root: [x, , z] }) => !split || inFront(x, z) === forward)
+    .map((path) => {
+      const d = sub(t, path.root);
+      const r = dot(d, d) + 0.00016;
+      return { path, weight: 1 / (r * r) };
+    })
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 3);
+  const sum = choices.reduce((s, c) => s + c.weight, 0);
+  for (const c of choices) c.weight /= sum;
+  return choices;
+}
+
+interface Guide {
+  path: Vec[];
+  pin: number;
+  length: number;
+  /** Braid crossing phase, if the guide is a member of a plait. */
+  braid?: number;
+}
+
+const lastNode = GUIDE_POINTS - 1;
+const crown = 1.708;
+
+/** Unroll the scalp with an equal-area azimuthal projection. Each square
+ * feeds a single loc or box braid with its anchor near the middle. */
+function sections(roots: readonly Root[], size: number) {
+  const centres: Root[] = [];
+  const cells = new Map<number, number>();
+  const best: number[] = [];
+  const counts: number[] = [];
+  const owner = new Uint16Array(roots.length);
+  for (const [i, r] of roots.entries()) {
+    const [x, y, z] = sub(r.t, [0, 1.609, 0.033]);
+    const k = Math.sqrt(2 / (1 + y / long(x, y, z))) / size;
+    const u = x * k,
+      v = z * k;
+    const key = Math.floor(u) + 64 * Math.floor(v);
+    const id = cells.get(key) ?? centres.length;
+    const d = (u - Math.floor(u) - 0.5) ** 2 + (v - Math.floor(v) - 0.5) ** 2;
+    if (d < (best[id] ?? Infinity)) {
+      cells.set(key, id);
+      centres[id] = r;
+      best[id] = d;
+    }
+    owner[i] = id;
+    counts[id] = (counts[id] ?? 0) + 1;
+  }
+  // Partial squares along the hairline feed a neighbouring braid. Letting
+  // them form their own leaves a handful of long isolated wires at the face.
+  const guides = centres.filter((_, i) => counts[i]! >= roots.length * 0.003);
+  const near = new Neighbours(guides, () => 0);
+  const remap = centres.map((r) => near.nearest(r, 0).a);
+  return { guides, owner: owner.map((id) => remap[id]!) };
+}
 
 class Groomer {
   private readonly head: Head;
   private readonly skin: Collider;
   private readonly hair: FigureHair;
-  private readonly cut: Cut;
   private readonly next: () => number;
+  private readonly wet: boolean;
+  private readonly bands = new Map<number, GroomedHair["bands"][number]>();
+  readonly scalp: Vec;
 
   constructor(head: Head, skin: Collider, hair: FigureHair, next: () => number) {
     this.head = head;
     this.skin = skin;
     this.hair = hair;
-    this.cut = cutOf(hair);
     this.next = next;
+    this.wet = isWet(hair);
+    const part =
+      hair.parting === "back" || hair.curl > 0.85 || hair.length < 0.03
+        ? 1
+        : (hair.parting === "side" ? 0.03 : 0) + (next() - 0.5) * 0.009;
+    this.scalp = [
+      part,
+      hair.style === "Receding hairline" ? 0.018 : 0,
+      hair.style === "Thinning" ? 0.87 : 0,
+    ];
   }
 
-  /** The strand's length: shorter at the sides and the nape where the cut is. */
-  private lengthAt({ t }: Root, group: Group): number {
-    const { length, sides } = this.hair;
-    if (group === FRINGE) return 0.056 + 1.5 * Math.max(0, insideHair(...t));
-    return mix(sides, length, smooth(1.6, 1.685, t[1]));
+  density(t: Vec): number {
+    const [x, y, z] = t;
+    const [part, recession, thin] = this.scalp;
+    const d = margin(t, recession);
+    const hairline = 0.17 * smooth(-0.005, 0.001, d) + 0.83 * smooth(-0.001, 0.008, d);
+    const split =
+      smooth(0.0016, 0, Math.abs(x - partAt(part, z))) *
+      smooth(-0.025, 0.025, z) *
+      smooth(1.63, 1.67, y);
+    const fade = this.hair.style === "Fade" ? mix(0.27, 1, smooth(1.59, 1.665, y)) : 1;
+    return hairline * (1 - 0.95 * split) * (1 - thin * smooth(1.65, 1.7, y)) * fade;
   }
 
-  groupOf({ t }: Root): Group {
-    const [x, , z] = t;
-    if (this.hair.fringe && z > 0.05 && Math.abs(x) < 0.056 && insideHair(...t) < 0.03)
-      return FRINGE;
-    if (this.cut.part === null || z < -0.03) return 0;
-    return x > this.cut.part ? 1 : 2;
-  }
-
-  /** The way the comb leaves a root lying, along the skin. */
-  private comb({ t, n }: Root, group: Group): Vec {
-    const [x, , z] = t;
-    const front = smooth(-0.06, 0.05, z);
-    const side = group === 1 ? 1 : group === 2 ? -1 : 0;
-    const raw: Vec =
-      group === FRINGE
-        ? [x, -0.3, 1]
-        : this.cut.stiff > 0.35 && side !== 0
-          ? [side * 0.55 * front, -0.15, 0.35 * front - 0.2]
-          : side === 0
-            ? this.hair.parting !== "back" && this.cut.part === null
-              ? [x * 1.5, -0.2 - 0.4 * (1 - front), 0.7 * front - 0.2]
-              : // Down where the head turns away behind: a comb straight back would point nowhere there.
-                [x * 1.2, front - 1.1, -front]
-            : [side * (0.25 + 0.95 * front), -0.3, -0.42];
-    const out = dot(raw, n);
-    return unit([raw[0] - out * n[0], raw[1] - out * n[1], raw[2] - out * n[2]]);
-  }
-
-  /** Keeps a point off the skin by `gap`. */
   private clear(p: Vec, gap: number): void {
     const d = this.skin.read(p[0], p[1], p[2], gap);
     if (d >= gap) return;
@@ -773,792 +577,518 @@ class Groomer {
     for (let k = 0; k < 3; k++) p[k]! += push * this.skin.away[k]!;
   }
 
-  /**
-   * Where long hair goes as it falls: beside the face, never over it, and
-   * past the shoulders in front or behind, never lying across them. `free`
-   * runs from 0 at the root to 1 once a strand is clear of it.
-   */
-  private steer(p: Vec, side: number, ahead: boolean, free: number): void {
-    const { scale } = this.head;
-    const x = this.head.toTemplateX(p[0]);
-    const y = this.head.toTemplateY(p[1]);
-    const z = this.head.toTemplateZ(p[2]);
-    const middle = p[0] - x * scale;
-    const back = p[2] - z * scale;
-    const up = (y - 1.55) / 0.165;
-    const room = 1 - up * up;
-    // Off the forehead and along the temples, back from the cheeks.
-    if (z > 0.02 && room > 0) {
-      const wide = 0.08 * Math.sqrt(room) * free * scale;
-      if ((p[0] - middle) * side < wide) nudge(p, 0, middle + side * wide);
-      const most = mix(mix(0.095, 0.066, smooth(1.5, 1.56, y)), 0.15, smooth(1.625, 1.68, y));
-      if (z > most) nudge(p, 2, back + mix(z, most, free) * scale);
+  /** Blend neighbouring Blender combs in scalp space. Only the root is rigidly planted.
+   * Face-framing pieces run forward over the shoulder, back sections over the scapula. */
+  loose({ p, t, n }: Root, group: number): Guide {
+    const { hair, head, next } = this;
+    const { style, volume, mess, locks } = hair;
+    const short = hair.length < 0.14;
+    const bangs = group === 2 || group === 3;
+    const tendril = group === 4 || group === 5;
+    const curtain = style === "Curtain bangs" || style === "Wolf cut";
+    const field = tendril
+      ? fields.temple
+      : bangs
+        ? curtain
+          ? fields.curtain
+          : fields.fringe
+        : fieldFor(hair);
+    const [x, y, z] = t;
+    const side = group % 2 === 0 ? -1 : 1;
+    const split = field === fields.drape || field === fields.curl || field === fields.layers;
+    const choices = combAt([Math.abs(x), y, z], field, group >= 10 || tendril, split);
+    const towardsCrown = smooth(1.6, 1.694, y);
+    const layered =
+      style === "Shag" ||
+      style === "Wolf cut" ||
+      style === "Long layers" ||
+      style === "Layered bob";
+    const framing =
+      field === fields.layers && group >= 10
+        ? smooth(0.048, 0.12, z) * (style === "Beach waves" ? 0.1 : 0.35)
+        : 0;
+    const fade = style === "Fade" || style === "Undercut";
+    const bob = field === fields.bob;
+    const afro = style === "Afro";
+    const v = fade ? smooth(style === "Fade" ? 1.627 : 1.652, 1.68, y) : towardsCrown;
+    const cut = mix(hair.sides, hair.length, v);
+    const guideLength = choices.reduce((s, c) => s + c.weight * c.path.length, 0);
+    const length =
+      (bangs || bob
+        ? guideLength * (bob ? hair.length / 0.25 : 1)
+        : tendril
+          ? (0.09 + 0.074 * next()) * (0.22 + 0.78 * mess ** 2)
+          : group === 6 || group === 7
+            ? hair.sides
+            : Math.max(0.001, cut - (short || afro ? 0 : (crown - y) * 0.68))) *
+      (layered ? 1 - (0.22 + mess * 0.15) * towardsCrown * next() : 1) *
+      (1 - framing) *
+      (1 - (0.025 + mess * 0.085) * next() ** 2);
+    const curl = locks ? 0 : hair.curl;
+    const shrink = short || bangs || bob ? 1 : 1 - (this.wet ? 0.32 : 0.48) * curl ** 1.7;
+    const distance = length * shrink;
+    const lift =
+      (0.002 + 0.016 * volume) *
+      (locks ? 0.22 : this.wet ? 0.36 : tendril ? 0.18 : short ? 0.66 : 1) *
+      (0.26 + 0.74 * next());
+    const phase = TAU * next();
+    const path = [p];
+    const step = distance / lastNode;
+    const whorl = smooth(0.063, 0, Math.hypot(x - 0.014, z - 0.002)) * smooth(1.66, 1.7, y);
+    // The part ends at the crown. Turn the inner combs down the back and
+    // let them overlap the centre line rather than continuing a split to the tips.
+    const rear =
+      group < 2 && !short ? smooth(0.063, 0.008, z) * smooth(0.057, 0.008, Math.abs(x)) : 0;
+    for (let i = 1; i <= lastNode; i++) {
+      const u = i / lastNode;
+      const s = u * distance;
+      const free = smooth(0, 0.056, s);
+      let q: Vec = [0, 0, 0];
+      for (const { path: c, weight } of choices) {
+        const sample = c.at(bob || bangs ? u * c.length * (length / guideLength) : s / head.scale);
+        const delta = sub(sample, c.root);
+        // Keep the part in its own place, then let its heavier side sweep over the crown.
+        delta[0] =
+          side * delta[0] + (side * c.root[0] - x) * (locks ? 0.47 : 0.8) * smooth(0, 0.12, s);
+        q = add(q, delta, weight * head.scale);
+      }
+      if (rear > 0) {
+        q[2] = mix(q[2], -Math.hypot(q[0], q[2]), rear * 0.82);
+        q[0] = mix(q[0], 0.021 * Math.sin(phase + u) * free, rear);
+      }
+      const spin = 0.28 * whorl * smooth(0.09, 0, s);
+      const twist = (0.0015 + mess * 0.006) * Math.sin(phase + s * 18) * free;
+      const out = lift * free * smooth(0.19, 0.065, s);
+      let at = add(p, [q[0] + spin * q[2] + twist, q[1], q[2] - spin * q[0] + 0.55 * twist]);
+      if (group >= 10 && !short && !locks) {
+        const rise = smooth(0, 0.025, s) * smooth(0.089, 0.025, s);
+        // Coils overlap above the hairline, without a combed centre part.
+        if (curl > 0.85)
+          at[0] +=
+            (0.008 * Math.sin(3 * phase) - 0.012 * side) * rise * smooth(0.041, 0, Math.abs(x));
+        at[1] += 0.006 * Math.cos(phase) * rise;
+        at[2] += 0.005 * Math.sin(phase) * rise;
+      }
+      if (locks) {
+        const fan = 0.014 * smooth(0, 0.14, s);
+        at[0] += fan * Math.sin(phase + 2 * u);
+        at[1] -= 0.015 * free * smooth(0.18, 0.066, s);
+        at[2] += fan * Math.cos(phase + 2 * u);
+      }
+      if (afro || length < 0.02) {
+        const away = unit(
+          add(n, [0.14 * Math.sin(phase), afro ? 0.21 : -0.5, 0.14 * Math.cos(phase)]),
+        );
+        const tufts = afro ? 1.02 + 0.14 * towardsCrown : 0.74;
+        const radial = add(p, away, s * tufts);
+        path.push(along(at, radial, afro ? 0.94 : 0.76));
+        continue;
+      }
+      const stand = out + Math.min(0.003, 0.18 * length) * smooth(0, 0.018, s);
+      for (let k = 0; k < 3; k++) at[k]! += n[k]! * stand;
+      // Beyond the handles, gravity draws the tips down. Keep long locks flowing
+      // along the surface instead of following the normals back up the shoulder.
+      const prev = path[i - 1]!;
+      const gap = (0.001 + lift * (short ? 0.35 : 0.75)) * smooth(0, 0.052, s);
+      for (let pass = 0; pass < 4; pass++) {
+        const delta = sub(at, prev);
+        const reach = long(...delta);
+        if (reach > step * 1.14) at = add(prev, delta, (step * 1.14) / reach);
+        this.clear(at, gap);
+        if (long(...sub(at, prev)) <= step * 1.16) break;
+      }
+      if (s > 0.16 && !bob && !bangs) at[1] = Math.min(at[1], prev[1] - 0.18 * step);
+      path.push(at);
     }
-    const most = mix(mix(0.13, 0.104, smooth(1.63, 1.56, y)), 0.084, smooth(1.52, 1.36, y)) * scale;
-    nudge(p, 0, middle + clamp(p[0] - middle, -most, most));
-    const low = smooth(1.66, 1.4, y);
-    if (low === 0) return;
-    if (ahead) nudge(p, 2, Math.max(p[2], back + mix(-0.1, 0.055, low) * scale));
-    else nudge(p, 2, Math.min(p[2], back + mix(0.06, -0.108, low) * scale));
+    return { path, pin: 0, length };
   }
 
-  /** Bends the way a strand grows along the head, back to it where it would leave in a straight line. */
-  private hug(d: Vec, at: Vec, body: number, hold: number): void {
-    const { away } = this.skin;
-    const far = this.skin.read(at[0], at[1], at[2]);
-    if (far > 0.05) return;
-    const out = d[0] * away[0]! + d[1] * away[1]! + d[2] * away[2]!;
-    const back = Math.max(0, out) + 12 * clamp(far - body, 0, 0.05);
-    for (let k = 0; k < 3; k++) d[k]! -= hold * back * away[k]!;
-    d.splice(0, 3, ...unit(d));
-  }
-
-  /** One guide of loose hair: laid out from its root, then dropped to rest. */
-  guide(root: Root, group: Group): Curve {
-    if (group === FRINGE) return this.fringe(root);
-    const { points, body, stiff } = this.cut;
-    const curl = this.hair.curl;
-    // Curls take up length: what is left hangs shorter.
-    const length = this.lengthAt(root, group) * (1 - 0.32 * curl * (curl > 0.85 ? 1.5 : 1));
-    const step = length / (points - 1);
-    const comb = this.comb(root, group);
-    const stand = curl > 0.85 ? 1.8 : mix(0.16 + 0.24 * this.hair.volume, 0.95, stiff);
-    const lay = unit([0, 1, 2].map((k) => comb[k]! + stand * root.n[k]!) as Vec);
-    const [x, , z] = root.t;
-    const side = group === 1 ? 1 : group === 2 ? -1 : Math.sign(x || 1);
-    const steered = stiff < 0.6;
-    // Hair by the part crosses the head before it falls.
-    const crossing =
-      group === 0 || !steered
-        ? 0
-        : Math.max(0, 0.075 - Math.abs(x - (this.cut.part ?? 0))) * smooth(0, 0.08, z);
-    // Broad, even rear-crown dome lift (avoids flat top or double-hump beside the front center part).
-    const crownDome = 0.0045 * smooth(1.64, 1.705, root.t[1]) * smooth(0.07, -0.02, z);
-    const layer = body * mix(0.32, 1, smooth(1.56, 1.69, root.t[1])) + crownDome;
-    const settle = (p: Vec, i: number) => {
-      const s = i * step;
-      this.clear(p, 0.0015 + layer * smooth(0, 0.065, s));
-      if (steered) this.steer(p, side, z > 0.052, smooth(0, 0.05 + 0.5 * crossing, s));
+  /** Gather along a scalp arc. A French or Dutch braid picks up sections down its
+   * length. All three crossing bundles follow one centreline from the nape. */
+  tied({ p, t }: Root, group: number): Guide {
+    const { hair, head, next } = this;
+    const { style, tie } = hair;
+    const twins = tie === "twintails" || tie === "braids";
+    const rows = style === "Cornrows";
+    const side = (twins || rows) && t[0] < 0 ? -1 : 1;
+    const braid = tie === "braid" || tie === "braids" || rows;
+    const woven = style === "Dutch braid" || style === "French braid";
+    const high = style === "High ponytail" || style === "Messy bun";
+    const low = style === "Low ponytail" || style === "Chignon";
+    const lane = Math.floor(group / 2);
+    const track = rows
+      ? cornrows[lane]!
+      : braid
+        ? plait[twins ? 1 : 0]!
+        : gather[twins ? 3 : high ? 0 : low ? 1 : style === "Top knot" ? 4 : 2]!;
+    const nape = rows ? track.distances[8]! : 0.291;
+    const alongScalp = (i: number) => (rows ? (nape * (i - 0.42)) / 7.58 : (nape * i) / 8);
+    const sample = (s: number) => {
+      const q = track.at(s);
+      q[0] *= side;
+      return head.toBody(q);
     };
-    const falls = steered ? Math.ceil((0.06 + crossing) / step) : points;
-    const curve = new Float32Array(3 * points);
-    curve.set(root.p);
-    let at = root.p;
-    for (let i = 1; i < points; i++) {
-      const s = i * step;
-      const fall =
-        (1 - stiff) * smooth(0.012 + crossing, 0.09 + crossing, s) +
-        0.5 * stiff * (curl > 0.85 ? 0 : s / (length || 1));
-      const lift = lay.map((v, k) => v + 0.8 * comb[k]! * smooth(0, 0.03, s)) as Vec;
-      const d = unit(along(unit(lift), [0, -1, 0], fall));
-      if (steered) this.hug(d, at, layer, smooth(0.006, 0.04, s));
-      at = [at[0] + step * d[0], at[1] + step * d[1], at[2] + step * d[2]];
-      settle(at, i);
-      const last = point(curve, i - 1);
-      const free = unit(sub(at, last));
-      const way = i >= falls ? falling(free) : free;
-      at = [last[0] + step * way[0], last[1] + step * way[1], last[2] + step * way[2]];
-      curve.set(at, 3 * i);
-    }
-    if (stiff < 0.9) this.drop(curve, step, settle, falls, stiff);
-    return curve;
-  }
-
-  /**
-   * Lets a curve sink to rest, its root held, at an even step and off the skin;
-   * from its point `falls` on it only goes down. It carries no speed from turn to turn, which would tangle it.
-   */
-  private drop(
-    c: Curve,
-    step: number,
-    settle: (p: Vec, i: number) => void,
-    falls: number,
-    stiff: number,
-  ): void {
-    const points = c.length / 3;
-    const laid = c.slice();
-    const pull = 0.0014 * (1 - 0.8 * stiff);
-    const p: Vec = [0, 0, 0];
-    for (let turn = 0; turn < 28; turn++) {
-      let wx = c[3]! - c[0]!;
-      let wy = c[4]! - c[1]!;
-      let wz = c[5]! - c[2]!;
-      const wl = long(wx, wy, wz) || 1;
-      wx /= wl;
-      wy /= wl;
-      wz /= wl;
-      for (let i = 2; i < points; i++) {
-        const prev = 3 * (i - 1);
-        const cur = 3 * i;
-        const ax = c[prev]!;
-        const ay = c[prev + 1]!;
-        const az = c[prev + 2]!;
-        const keep = stiff * 0.5 * (1 - i / points);
-        p[0] = c[cur]! + keep * (laid[cur]! - c[cur]!);
-        p[1] = c[cur + 1]! - pull + keep * (laid[cur + 1]! - (c[cur + 1]! - pull));
-        p[2] = c[cur + 2]! + keep * (laid[cur + 2]! - c[cur + 2]!);
-        settle(p, i);
-        let nx = p[0] - ax;
-        let ny = p[1] - ay;
-        let nz = p[2] - az;
-        let nl = long(nx, ny, nz) || 1;
-        nx /= nl;
-        ny /= nl;
-        nz /= nl;
-        const straight = nx * wx + ny * wy + nz * wz;
-        if (straight <= 0.8) {
-          const blend = clamp(0.8 - straight, 0, 0.75);
-          nx = nx + (wx - nx) * blend;
-          ny = ny + (wy - ny) * blend;
-          nz = nz + (wz - nz) * blend;
-          nl = long(nx, ny, nz) || 1;
-          nx /= nl;
-          ny /= nl;
-          nz /= nl;
-        }
-        if (i >= falls && ny >= -0.12) {
-          ny = -0.12 - 0.5 * Math.sqrt(nx * nx + nz * nz);
-          nl = long(nx, ny, nz) || 1;
-          nx /= nl;
-          ny /= nl;
-          nz /= nl;
-        }
-        wx = nx;
-        wy = ny;
-        wz = nz;
-        c[cur] = ax + wx * step;
-        c[cur + 1] = ay + wy * step;
-        c[cur + 2] = az + wz * step;
-      }
-    }
-  }
-
-  /** From one point to another around the skull rather than through it, `gap` metres off the skin. */
-  private across(from: Vec, to: Vec, points: number, gap: (u: number) => number): Vec[] {
-    const centre = this.head.toBody([0, 1.61, 0.022]);
-    const start = unit([from[0] - centre[0], from[1] - centre[1], from[2] - centre[2]]);
-    const end = unit([to[0] - centre[0], to[1] - centre[1], to[2] - centre[2]]);
-    const a = Math.hypot(from[0] - centre[0], from[1] - centre[1], from[2] - centre[2]);
-    const b = Math.hypot(to[0] - centre[0], to[1] - centre[1], to[2] - centre[2]);
-    const angle = Math.max(1e-3, Math.acos(clamp(dot(start, end), -1, 1)));
-    return Array.from({ length: points }, (_, i) => {
-      const u = i / (points - 1);
-      const s = Math.sin((1 - u) * angle) / Math.sin(angle);
-      const e = Math.sin(u * angle) / Math.sin(angle);
-      const r = mix(a, b, u);
-      const p = [0, 1, 2].map((k) => centre[k]! + r * (s * start[k]! + e * end[k]!)) as Vec;
-      if (i > 0) this.clear(p, gap(u));
-      return p;
-    });
-  }
-
-  /** A strand of a fringe, combed straight down to the brows. */
-  private fringe({ p, t }: Root): Curve {
-    const { points, body } = this.cut;
-    const x = t[0] * 1.12;
-    const low = 1.6285 - 0.012 * smooth(0.036, 0.06, Math.abs(x)) + 0.004 * (this.next() - 0.5);
-    const tip = this.head.toBody([x, low, 0.128 - 9 * x * x]);
-    for (let i = 0; i < 5; i++) this.clear(tip, 0.004);
-    const own = this.next();
-    const line = this.across(
-      p,
-      tip,
-      points,
-      (u) => 0.001 + (0.002 + 0.7 * body * own) * smooth(0, 0.4, u),
-    );
-    return Float32Array.from(line.flat());
-  }
-
-  /** The middle line of gathered hair, hanging from its tie. */
-  private tail(tie: Vec, points: number, length: number, radius: number): Curve {
-    const side = Math.sign(tie[0]) * (Math.abs(tie[0]) > 0.03 ? 1 : 0);
-    const curve = new Float32Array(3 * points);
-    const step = length / (points - 1);
-    const braid = this.hair.tie === "braid" || this.hair.tie === "braids";
-    const out: Vec = unit(
-      side === 0 ? [0, braid ? -0.6 : 0.25, -1] : [side, braid ? -0.8 : 0.1, braid ? 0.35 : -0.25],
-    );
-    const settle = (p: Vec, i: number) => this.clear(p, 0.003 + radius * smooth(0, 0.05, i * step));
-    let at = tie;
-    let way = out;
-    for (let i = 0; i < points; i++) {
-      curve.set(at, 3 * i);
-      const last = at;
-      const d = along(out, [0, -1, 0], smooth(0, 0.07, i * step));
-      at = [0, 1, 2].map((k) => last[k]! + step * d[k]!) as Vec;
-      settle(at, i + 1);
-      way = unfolded(unit(sub(at, last)), way);
-      at = [0, 1, 2].map((k) => last[k]! + step * way[k]!) as Vec;
-    }
-    this.drop(curve, step, settle, Math.ceil(0.07 / step), 0);
-    return curve;
-  }
-
-  /** Writes a skull-hugging arc directly into `outAt` starting at `outOffset` (4 floats per point). */
-  private acrossInto(
-    centre: Vec,
-    from: Vec,
-    to: Vec,
-    points: number,
-    totalPoints: number,
-    depth: number,
-    outAt: Float32Array,
-    outOffset: number,
-  ): void {
-    const fx = from[0] - centre[0];
-    const fy = from[1] - centre[1];
-    const fz = from[2] - centre[2];
-    const tx = to[0] - centre[0];
-    const ty = to[1] - centre[1];
-    const tz = to[2] - centre[2];
-    const a = Math.hypot(fx, fy, fz) || 1;
-    const b = Math.hypot(tx, ty, tz) || 1;
-    const sx = fx / a;
-    const sy = fy / a;
-    const sz = fz / a;
-    const ex = tx / b;
-    const ey = ty / b;
-    const ez = tz / b;
-    const angle = Math.max(1e-3, Math.acos(clamp(sx * ex + sy * ey + sz * ez, -1, 1)));
-    const invSin = 1 / Math.sin(angle);
-    const invP = 1 / (points - 1);
-    const invTotal = 1 / (totalPoints - 1);
-    const skin = this.skin;
-    const away = skin.away;
-    for (let i = 0; i < points; i++) {
-      const u = i * invP;
-      const s = Math.sin((1 - u) * angle) * invSin;
-      const e = Math.sin(u * angle) * invSin;
-      const r = a + (b - a) * u;
-      let px = centre[0] + r * (s * sx + e * ex);
-      let py = centre[1] + r * (s * sy + e * ey);
-      let pz = centre[2] + r * (s * sz + e * ez);
-      if (i > 0 && u < 1) {
-        const gap = 0.0012 + (0.003 + 0.0085 * depth) * smooth(0, 0.35, u);
-        const d = skin.read(px, py, pz, gap);
-        if (d < gap) {
-          const push = Math.min(0.03, gap - d);
-          px += push * away[0]!;
-          py += push * away[1]!;
-          pz += push * away[2]!;
-        }
-      }
-      const o = outOffset + 4 * i;
-      outAt[o] = px;
-      outAt[o + 1] = py;
-      outAt[o + 2] = pz;
-      outAt[o + 3] = i * invTotal;
-    }
-  }
-
-  /** Every strand, gathered at its nearest tie and going on as tail, bun or braid. */
-  *tied(roots: readonly Root[]): Work<Strands> {
-    const { tie, length, volume } = this.hair;
-    if (tie === "loose") throw new Error("Loose hair has no tie");
-    const { points, count, frizz, swing, wave } = this.cut;
-    const left = points - TO_TIE;
-    const rest = Math.max(0.09, length - 0.13);
-    const thick = 0.017 + 0.012 * volume;
-    const ties = TIES[tie].map((t) => this.head.toBody(t));
-    const share = 1 / Math.sqrt(ties.length);
-    const tails = ties.map((t) => {
-      const curve = this.tail(t, 64, rest, thick * share);
-      return { curve, frames: frames(curve) };
-    });
-    const out = empty(roots.length, points, 90_000 / count);
-    const outAt = out.at;
-    const outOwn = out.own;
-    const centre = this.head.toBody([0, 1.61, 0.022]);
-    const headMidX = this.head.toBody([0, 0, 0])[0];
-    const invTotal = 1 / (points - 1);
-    const invWave = (2 * Math.PI) / wave;
-    const isBraid = tie === "braid" || tie === "braids";
-    const isBun = tie === "bun";
-    const bunBack = unit([0, 0.35, -1]);
-    const bunUp = cross([1, 0, 0], bunBack);
-    const bunRing = 0.0205 + 0.25 * thick;
-    const bunTubeBase = 0.013 + 0.3 * thick;
-    for (let i = 0; i < roots.length; i++) {
-      if (i % 600 === 0) yield;
-      const root = roots[i]!;
-      const at = ties.length === 1 || root.p[0] > headMidX ? 0 : 1;
-      const depth = Math.sqrt(this.next());
-      const group = this.groupOf(root);
-      const own = this.next();
-      const baseOff = 4 * i * points;
-      if (group === FRINGE) {
-        const curve = this.guide(root, group);
-        for (let p = 0; p < points; p++) {
-          const o = baseOff + 4 * p;
-          outAt[o] = curve[3 * p]!;
-          outAt[o + 1] = curve[3 * p + 1]!;
-          outAt[o + 2] = curve[3 * p + 2]!;
-          outAt[o + 3] = p * invTotal;
-        }
-      } else {
-        const { curve, frames: turned } = tails[at]!;
-        const tiePos = ties[at]!;
-        const angle = 2 * Math.PI * this.next();
-        const cosA = Math.cos(angle);
-        const sinA = Math.sin(angle);
-        const reach = Math.sqrt(this.next());
-        const cut = 1 - 0.16 * this.next() ** 2;
-        const strand = Math.floor(3 * this.next());
-        const phase = 2 * Math.PI * own;
-        this.acrossInto(centre, root.p, tiePos, TO_TIE, points, depth, outAt, baseOff);
-        const curvePts = curve.length / 3;
-        const maxJ = curvePts - 2;
-        const angleBin = 3 * Math.floor(angle * 3);
-        const braidScale = thick / 0.023;
-        const bunTube = bunTubeBase * (0.35 + 0.65 * reach);
-        for (let p = 0; p < left; p++) {
-          const s = ((p + 1) / left) * cut;
-          const o = baseOff + 4 * (TO_TIE + p);
-          if (isBun) {
-            const turn = angle + s * 2 * Math.PI * 1.35;
-            const twist = 2.4 * angle + s * 5;
-            const r = (bunRing + bunTube * Math.cos(twist)) * smooth(-0.03, 0.12, s);
-            const lift = 0.018 + 0.9 * bunTube * Math.sin(twist);
-            const ct = Math.cos(turn);
-            const st = Math.sin(turn);
-            outAt[o] = tiePos[0] + r * (ct + st * bunUp[0]) + lift * bunBack[0];
-            outAt[o + 1] = tiePos[1] + r * (st * bunUp[1]) + lift * bunBack[1];
-            outAt[o + 2] = tiePos[2] + r * (st * bunUp[2]) + lift * bunBack[2];
-            outAt[o + 3] = (TO_TIE + p) * invTotal;
-            continue;
-          }
-          const f = s * (curvePts - 1);
-          const j = Math.min(maxJ, Math.floor(f));
-          const frac = f - j;
-          const j3 = 3 * j;
-          const mx = curve[j3]! + (curve[j3 + 3]! - curve[j3]!) * frac;
-          const my = curve[j3 + 1]! + (curve[j3 + 4]! - curve[j3 + 1]!) * frac;
-          const mz = curve[j3 + 2]! + (curve[j3 + 5]! - curve[j3 + 2]!) * frac;
-          const frame = turned[j]!;
-          const u = frame[0];
-          const w = frame[1];
-          const m = s * rest;
-          let a: number;
-          let b: number;
-          let r = thick * share * reach;
-          if (isBraid) {
-            const turn = (2 * Math.PI * m) / 0.062 + (2 * Math.PI * strand) / 3;
-            const tuft = smooth(rest - 0.055, rest - 0.045, m);
-            const slim = 1 - 0.45 * s;
-            a = 0.0125 * Math.sin(turn) * (1 - tuft) * slim * braidScale;
-            b = 0.0072 * Math.sin(2 * turn) * (1 - tuft) * slim * braidScale;
-            r = mix(0.0098 * reach * slim * braidScale, 0.011 * reach, tuft) * smooth(0, 0.012, m);
-          } else {
-            r *= smooth(-0.02, 0.09, m) * (1 - 0.72 * smooth(0.45, 1, s));
-            const turn = m * invWave + phase * 0.25 + 4 * at + angleBin;
-            const grown = smooth(0.02, 0.1, m);
-            a = swing * Math.sin(turn) * grown;
-            b = 0.6 * swing * Math.cos(turn) * grown;
-          }
-          a += r * cosA + frizz * Math.sin(m * 45 + phase);
-          b += r * sinA + frizz * Math.cos(m * 52 + 2 * phase);
-          outAt[o] = mx + a * u[0] + b * w[0];
-          outAt[o + 1] = my + a * u[1] + b * w[1];
-          outAt[o + 2] = mz + a * u[2] + b * w[2];
-          outAt[o + 3] = (TO_TIE + p) * invTotal;
-        }
-      }
-      outOwn[4 * i] = own;
-      outOwn[4 * i + 1] = mix(0.45, 1, depth);
-      outOwn[4 * i + 2] = (i * 0.618) % 1;
-    }
-    return out;
-  }
-
-  /** Builds a compact blueprint for loose hair (guides, locks, per-strand weights & RNG params). */
-  *loosePlan(roots: readonly Root[]): Work<LooseHairPlan> {
-    const { points, count, body, clump, lock, swing, wave, frizz, stiff } = this.cut;
-    const { next } = this;
-    const guideCount0 = Math.min(900, roots.length);
-    const guideRoots = roots.slice(0, guideCount0);
-    const guideGroups = new Uint8Array(guideCount0);
-    const guides: Curve[] = [];
-    for (let i = 0; i < guideCount0; i++) {
-      if (i % 12 === 0) yield;
-      const root = guideRoots[i]!;
-      const g = this.groupOf(root);
-      guideGroups[i] = g;
-      guides.push(this.guide(root, g));
-    }
-    const nearGuides = buildGroupNear(guideRoots, guideGroups, 0.014);
-    const idxScratch = new Int32Array(3);
-    const d2Scratch = new Float32Array(3);
-
-    const followInto = (root: Root, group: Group): Curve => {
-      const found = nearGuides[group]!.find3(
-        root.p[0],
-        root.p[1],
-        root.p[2],
-        idxScratch,
-        d2Scratch,
-      );
-      if (found === 0) return this.guide(root, group);
-      const curve = new Float32Array(3 * points);
-      let sum = 0;
-      for (let j = 0; j < found; j++) sum += 1 / (d2Scratch[j]! + 4e-6);
-      const invSum = 1 / sum;
-      for (let j = 0; j < found; j++) {
-        const guide = guides[idxScratch[j]!]!;
-        const w = invSum / (d2Scratch[j]! + 4e-6);
-        for (let k = 0; k < curve.length; k++) curve[k]! += w * guide[k]!;
-      }
-      const dx = root.p[0] - curve[0]!;
-      const dy = root.p[1] - curve[1]!;
-      const dz = root.p[2] - curve[2]!;
-      for (let p = 0; p < points; p++) {
-        curve[3 * p]! += dx;
-        curve[3 * p + 1]! += dy;
-        curve[3 * p + 2]! += dz;
-      }
-      return curve;
-    };
-
-    const lockCount = Math.ceil(roots.length / lock);
-    const lockRoots = roots.slice(900, 900 + lockCount);
-    const lockGroups = new Uint8Array(lockRoots.length);
-    const locks: {
-      curve: Curve;
-      frames: [Vec, Vec][];
-      phase: number;
-      shade: number;
-    }[] = [];
-    for (let i = 0; i < lockRoots.length; i++) {
-      if (i % 60 === 0) yield;
-      const root = lockRoots[i]!;
-      const group = this.groupOf(root);
-      lockGroups[i] = group;
-      const curve = followInto(root, group);
-      locks.push({
-        curve,
-        frames: frames(curve),
-        phase: 2 * Math.PI * next(),
-        shade: next(),
+    const pin = tie === "bun" ? lastNode : 8;
+    const arc = Math.atan2(t[2] - 0.033, t[1] - 1.609);
+    const join = rows
+      ? Math.round(
+          clamp(1.34 + (7.58 * (1.015 - Math.min(arc, lane === 3 ? 0.63 : 1))) / 3.18, 1, 8),
+        )
+      : woven
+        ? Math.round(8 * clamp(0.52 - arc / 2.95, 0.25, 1))
+        : 8;
+    const at = sample(braid ? alongScalp(join) : 0);
+    if ((tie === "ponytail" || tie === "twintails") && !this.bands.has(side)) {
+      const mid = sample(0.008);
+      this.clear(mid, 0.008);
+      this.bands.set(side, {
+        at: mid,
+        axis: unit(sub(sample(0.026), at)),
+        radius: twins ? 0.008 : 0.011,
       });
     }
-    const nearLocks = buildGroupNear(lockRoots, lockGroups, 0.008);
-
-    const nStrands = roots.length;
-    const strandIds = new Uint32Array(4 * nStrands);
-    const strandFloats = new Float32Array(12 * nStrands);
-    const own = new Float32Array(4 * nStrands);
-    const width = (0.000088 * 90_000) / count;
-    const extraGuides: Curve[] = [];
-
-    for (let i = 0; i < nStrands; i++) {
-      if (i % 1500 === 0) yield;
-      const root = roots[i]!;
-      const rx = root.p[0];
-      const ry = root.p[1];
-      const rz = root.p[2];
-      const group = this.groupOf(root);
-      const found = nearGuides[group]!.find3(rx, ry, rz, idxScratch, d2Scratch);
-      let g0: number;
-      let g1: number;
-      let g2: number;
-      let w0: number;
-      let w1: number;
-      if (found === 0) {
-        g0 = guides.length + extraGuides.length;
-        extraGuides.push(this.guide(root, group));
-        g1 = g0;
-        g2 = g0;
-        w0 = 1;
-        w1 = 0;
+    const centre = head.toBody([0, 1.609, 0.033]);
+    const d0 = sub(p, centre),
+      d1 = sub(at, centre);
+    const r0 = long(...d0),
+      r1 = long(...d1);
+    const axis = unit(d1);
+    const start = unit(d0);
+    // At a low tie the forehead and nape can be antipodes. Bias the
+    // bisector over the crown so the arc cannot take a shortcut down the face.
+    let middle = add(start, axis);
+    if (axis[1] < 0 && start[2] > 0) {
+      const chord = unit(sub(start, axis));
+      const up = add([0, 1, 0], chord, -chord[1]);
+      middle = add(middle, up, 0.48 * smooth(0, 0.8, start[2]));
+    }
+    middle = unit(middle);
+    const phase = next() * TAU;
+    const spread = Math.sqrt(next());
+    const height = rows ? 0.002 + 0.003 * spread : 0.004 + 0.011 * spread * hair.volume;
+    const path = [p];
+    for (let i = 1; i < join; i++) {
+      const u = i / join;
+      const direction = along(along(start, middle, u), along(middle, axis, u), u);
+      const q = add(centre, unit(direction), mix(r0, r1, u));
+      this.clear(q, height * smooth(0, 0.19, u));
+      path.push(q);
+    }
+    const slack = rows
+      ? 1 - 0.026 * lane + 0.021 * Math.sin(group * 2.4)
+      : braid
+        ? 1
+        : 1 - 0.15 * spread - 0.23 * next() ** 3;
+    const length = Math.max(0.09, hair.length - (braid ? 0.19 : 0.13)) * slack;
+    for (let i = join; i <= lastNode; i++) {
+      const u = Math.max(0, (i - 8) / (lastNode - 8));
+      const s = u * length;
+      const q = sample(braid ? alongScalp(Math.min(8, i)) + s : s);
+      if (tie === "bun") {
+        const loosen = style === "Messy bun" ? smooth(0.66, 1, u) * spread ** 4 : 0;
+        const a = phase + u * TAU * (1.15 + 0.29 * hair.mess + loosen * 0.06);
+        const twist = 2 * phase + u * TAU;
+        const radius =
+          (0.03 + 0.018 * spread * Math.cos(twist) + 0.025 * loosen) * smooth(0, 0.16, u);
+        const top = style === "Top knot";
+        const depth = (0.023 + 0.017 * spread * Math.sin(twist)) * smooth(0, 0.16, u);
+        q[0] = at[0] + radius * Math.cos(a);
+        q[1] = at[1] + (top ? depth : radius * Math.sin(a)) - 0.052 * loosen;
+        q[2] = at[2] + (top ? radius * Math.sin(a) : -depth) - 0.02 * loosen;
+      } else if (braid) {
+        this.clear(q, rows ? 0.007 : 0.013);
+        if (style === "Dutch braid" && i <= 8) {
+          const out = unit(sub(q, centre));
+          for (let k = 0; k < 3; k++) q[k]! += out[k]! * 0.009;
+        }
       } else {
-        const s0 = 1 / (d2Scratch[0]! + 4e-6);
-        const s1 = found > 1 ? 1 / (d2Scratch[1]! + 4e-6) : 0;
-        const s2 = found > 2 ? 1 / (d2Scratch[2]! + 4e-6) : 0;
-        const invSum = 1 / (s0 + s1 + s2);
-        g0 = idxScratch[0]!;
-        g1 = found > 1 ? idxScratch[1]! : g0;
-        g2 = found > 2 ? idxScratch[2]! : g0;
-        w0 = s0 * invSum;
-        w1 = s1 * invSum;
+        // Fan out across the tail's bend, including the horizontal arch at the band.
+        const axis = unit(sub(sample(s + 0.008), q));
+        const angle = phase + u + hair.mess * 0.72 * Math.sin(phase + 8 * u);
+        const fan = smooth(0, 0.085, s) * (hair.locks ? 1.67 : 1);
+        const radius = (twins ? 0.017 : 0.024) * spread * (0.29 + fan) * (1 - 0.32 * u);
+        q[0] += radius * Math.cos(angle);
+        q[1] -= axis[2] * radius * Math.sin(angle);
+        q[2] += axis[1] * radius * Math.sin(angle);
+        this.clear(q, 0.004);
       }
-      const lockIdx = nearLocks[group]!.find1(rx, ry, rz);
-      const mine = lockIdx >= 0 ? locks[lockIdx] : undefined;
-      const depth = Math.sqrt(next());
-      const ownVal = next();
-      const stray = ownVal > 0.975 ? 1 + 2.5 * next() : 1;
-      const cut = 1 - (group === FRINGE ? 0.12 : 0.17) * next() ** 1.6;
-      const phase = (mine?.phase ?? 0) + (1 - clump) * 1.6 * (ownVal - 0.5);
-      const total = this.lengthAt(root, group);
-      const dx = next() - 0.5;
-      const dy = next() - 0.5;
-
-      const idOff = 4 * i;
-      strandIds[idOff] = g0;
-      strandIds[idOff + 1] = g1;
-      strandIds[idOff + 2] = g2;
-      strandIds[idOff + 3] = lockIdx >= 0 ? lockIdx : NO_HAIR_LOCK;
-
-      const fOff = 12 * i;
-      strandFloats[fOff] = rx;
-      strandFloats[fOff + 1] = ry;
-      strandFloats[fOff + 2] = rz;
-      strandFloats[fOff + 3] = total;
-      strandFloats[fOff + 4] = w0;
-      strandFloats[fOff + 5] = w1;
-      strandFloats[fOff + 6] = cut;
-      strandFloats[fOff + 7] = depth;
-      strandFloats[fOff + 8] = phase;
-      strandFloats[fOff + 9] = stray;
-      strandFloats[fOff + 10] = dx;
-      strandFloats[fOff + 11] = dy;
-
-      own[idOff] = ownVal;
-      own[idOff + 1] = mix(0.35, 1, depth);
-      own[idOff + 2] = mine?.shade ?? 0.5;
-      own[idOff + 3] = width;
+      path.push(q);
     }
+    const result: Guide = { path, pin, length };
+    if (braid) result.braid = join;
+    return result;
+  }
 
-    const totalGuides = guides.length + extraGuides.length;
-    const lockBase = totalGuides * points;
-    const totalVec4 = lockBase + locks.length * points * 3;
-    const curves = new Float32Array(4 * totalVec4);
-    for (let g = 0; g < totalGuides; g++) {
-      const curve = g < guides.length ? guides[g]! : extraGuides[g - guides.length]!;
-      const x0 = curve[0]!;
-      const y0 = curve[1]!;
-      const z0 = curve[2]!;
-      const base = g * points;
-      for (let p = 0; p < points; p++) {
-        const o = 4 * (base + p);
-        curves[o] = curve[3 * p]! - x0;
-        curves[o + 1] = curve[3 * p + 1]! - y0;
-        curves[o + 2] = curve[3 * p + 2]! - z0;
+  /** Render the curl around a minimally turning frame. The dynamics solver sees
+   * only the smoother centreline, so small helices do not jack up its stiffness. */
+  trace(guide: Guide, style: Cut, locks: Float32Array, start: number) {
+    const { next, hair } = this;
+    const { path, length, braid } = guide;
+    const { period, points, radius } = style;
+    const rows = hair.style === "Cornrows";
+    const tied = guide.pin > 0;
+    const phase = next() * TAU;
+    const direction = next() < 0.5 ? -1 : 1;
+    const pitch = (TAU * (0.9 + 0.17 * next())) / period;
+    const bundle = (Math.floor(next() * 3) * TAU) / 3;
+    const radial = Math.sqrt(next());
+    const size =
+      radius * (0.77 + 0.38 * next()) * (this.wet ? 0.72 : 1) * smooth(0.012, 0.055, length);
+    const width =
+      (rows ? 0.0016 : hair.locks ? 0.0052 : 0.0025 + 0.0024 * hair.mess) *
+      (this.wet && !hair.locks ? 0.55 : 1);
+    let frame: Vec = [1, 0, 0];
+    for (let i = 0; i < points; i++) {
+      const t = i / (points - 1);
+      const f = t * lastNode;
+      const a = Math.min(lastNode - 1, Math.floor(f));
+      const q = spline(path, a, f - a);
+      const tangent = unit(sub(path[a + 1]!, path[a]!));
+      if (braid !== undefined && f >= braid) frame = [1, 0, 0];
+      const normal = add(frame, tangent, -dot(frame, tangent));
+      frame = long(...normal) > 0.05 ? unit(normal) : unit(cross(tangent, [0, 0, 1]));
+      const across = cross(tangent, frame);
+      const s = length * (tied ? Math.max(0, (f - 8) / (lastNode - 8)) : t);
+      const open = smooth(0, 0.045, tied ? t * 0.32 : s);
+      const turn = phase + direction * pitch * s + 0.14 * Math.sin(phase + s * 41);
+      let spread = width * open;
+      let u = 0;
+      let v = 0;
+      if (braid !== undefined && f >= braid) {
+        const travel = f < 8 ? (f - 8) * 0.036 : s;
+        const weave = (TAU * travel) / period + bundle;
+        const taper = rows ? 1 - 0.82 * smooth(length - 0.061, length, travel) : 1;
+        const r =
+          (rows ? 0.0038 : hair.tie === "braids" ? 0.009 : 0.013) *
+          taper *
+          (1 - 0.36 * t) *
+          smooth(braid - 0.6, braid + 0.36, f);
+        const loop = r * smooth(length - 0.005, length - (rows ? 0.019 : 0.046), travel);
+        const depth = r * 0.58 * radial;
+        u = loop * Math.sin(weave) + depth * Math.sin(phase);
+        v =
+          (hair.style === "Dutch braid" ? -1 : 1) * 0.58 * loop * Math.sin(2 * weave) +
+          depth * Math.cos(phase);
+        spread = rows
+          ? 0.0014 * taper
+          : 0.0016 * (1 + 1.2 * smooth(length - 0.025, length, travel));
+      } else if (hair.style === "Box braids") {
+        spread *= 0.57 * (1 - 0.38 * smooth(0.82, 1, t));
+      } else if (hair.locks) {
+        spread *= (0.88 + 0.38 * radial) * (1 - 0.22 * smooth(0.91, 1, t));
+        u = 0.0013 * open * Math.sin(turn);
+        v = 0.0013 * open * Math.cos(turn);
+      } else if (braid === undefined && hair.tie !== "bun") {
+        const grown = smooth(0, Math.min(length * 0.6, period * 0.75, 0.075), s);
+        u = grown * size * Math.sin(turn);
+        v = grown * size * (hair.curl > 0.42 ? 1 : 0.42) * Math.cos(turn);
+      }
+      const lock = add(add(q, frame, u), across, v);
+      if (i > 0 && length > 0.02) this.clear(lock, 0.0012 * open);
+      locks.set([...lock, spread], start + 4 * i);
+    }
+  }
+
+  *plan(roots: readonly Root[], style: Cut): Work<GroomedHair> {
+    const { hair, next, scalp } = this;
+    const { points } = style;
+    const count = roots.length;
+    const group = (r: Root) => section(hair, scalp[0], r);
+    const tied = (section: number) => section === 8 || section === 9 || hair.style === "Cornrows";
+    const bundles =
+      hair.locks && hair.style !== "Cornrows"
+        ? sections(roots, hair.tie === "loose" ? 0.024 : 0.021)
+        : null;
+    const guides =
+      bundles?.guides ??
+      roots.slice(0, hair.length < 0.03 ? 640 : hair.tie === "loose" ? 1440 : 960);
+    if (!bundles) {
+      const covered = new Set(guides.map(group));
+      for (const r of roots) {
+        const area = group(r);
+        if (!covered.has(area)) {
+          guides.push(r);
+          covered.add(area);
+        }
       }
     }
-    for (let l = 0; l < locks.length; l++) {
-      const { curve, frames: lockFrames } = locks[l]!;
-      const base = lockBase + l * points * 3;
-      for (let p = 0; p < points; p++) {
-        const o = 4 * (base + 3 * p);
-        curves[o] = curve[3 * p]!;
-        curves[o + 1] = curve[3 * p + 1]!;
-        curves[o + 2] = curve[3 * p + 2]!;
-        const frame = lockFrames[p]!;
-        const u = frame[0];
-        const w = frame[1];
-        curves[o + 4] = u[0];
-        curves[o + 5] = u[1];
-        curves[o + 6] = u[2];
-        curves[o + 8] = w[0];
-        curves[o + 9] = w[1];
-        curves[o + 10] = w[2];
+    const near = bundles ? null : new Neighbours(guides, group);
+    const spines = new Float32Array(guides.length * GUIDE_POINTS * 4);
+    const locks = new Float32Array(guides.length * points * 4);
+    const tones = new Float32Array(guides.length);
+    const lengths = new Float32Array(guides.length);
+    for (let i = 0; i < guides.length; i++) {
+      if (i % 32 === 0) yield;
+      const root = guides[i]!;
+      const section = group(root);
+      const guide = tied(section) ? this.tied(root, section) : this.loose(root, section);
+      const strength = smooth(0.018, 0.2, guide.length);
+      for (let j = 0; j < GUIDE_POINTS; j++) {
+        const mobility = strength * smooth(guide.pin, guide.pin + 4, j);
+        spines.set([...guide.path[j]!, mobility], 4 * (i * GUIDE_POINTS + j));
       }
+      this.trace(guide, style, locks, i * points * 4);
+      lengths[i] = guide.length;
+      tones[i] = next();
     }
-
+    const own = new Float32Array(4 * count);
+    const bindings = new Float32Array(12 * count);
+    const blend = this.wet ? 0.08 : 0.81 - 0.67 * hair.curl;
+    const width = 0.000081 * (82_000 / style.count) ** 0.78 * (1 - scalp[2] * 0.49);
+    // Short temple hairs on a long cut keep their own roots, even at their tips.
+    const gatherLength = clamp(0.3 * hair.length, 0.038, 0.12);
+    for (let i = 0; i < count; i++) {
+      if (i % 2048 === 0) yield;
+      const r = roots[i]!;
+      const section = group(r);
+      const { a, b, c, wb, wc } = near?.nearest(r, section) ?? {
+        a: bundles!.owner[i]!,
+        b: 0,
+        c: 0,
+        wb: 0,
+        wc: 0,
+      };
+      const weight = tied(section) ? 0 : blend;
+      const bWeight = wb * weight;
+      const cWeight = wc * weight;
+      const origin = add(
+        add(add([0, 0, 0], guides[a]!.p, 1 - bWeight - cWeight), guides[b]!.p, bWeight),
+        guides[c]!.p,
+        cWeight,
+      );
+      const depth = next();
+      const tone = next();
+      const edge = margin(r.t, scalp[1]);
+      const fine = next() < 0.9 * smooth(0.008, 0, edge);
+      const flyaway = !fine && next() < 0.012 + 0.027 * hair.mess;
+      const cut = fine
+        ? clamp((0.009 + 0.034 * next()) / lengths[a]!, 0.02, 1)
+        : 1 -
+          (hair.locks || hair.tie === "braid" || hair.tie === "braids" ? 0.045 : 0.092) *
+            next() ** 2;
+      const angle = TAU * next();
+      const reach = Math.sqrt(depth) * (flyaway ? (hair.locks ? 1.16 : 1.8) : 1);
+      const grown = smooth(0, gatherLength, lengths[a]!);
+      const wild =
+        grown *
+        (this.wet ? 0.32 : 1) *
+        (flyaway ? 0.0025 + 0.005 * next() : 0.00026 + hair.mess * 0.0012) *
+        ((hair.locks && flyaway) || hair.style === "Cornrows" ? 0.24 : 1);
+      bindings.set(
+        [
+          a,
+          b,
+          c,
+          cut,
+          ...sub(r.p, origin),
+          wild,
+          bWeight,
+          cWeight,
+          reach * Math.cos(angle),
+          reach * Math.sin(angle),
+        ],
+        12 * i,
+      );
+      own.set(
+        [
+          tone,
+          grown * (0.5 + 0.5 * depth),
+          tones[a]!,
+          width * (fine ? 0.28 : mix(0.46, 1, smooth(0, 0.011, edge)) * (0.71 + 0.55 * next())),
+        ],
+        4 * i,
+      );
+    }
+    const release = hair.locks
+      ? hair.tie === "loose"
+        ? 0.059
+        : 0.115
+      : Math.max(0.13, 0.07 / hair.length);
+    const locs = bundles !== null && hair.style !== "Box braids";
     return {
-      kind: "loose-plan",
-      count: nStrands,
+      count,
       points,
-      curves,
-      lockBase,
-      strandIds,
-      strandFloats,
+      spines,
+      locks,
+      bindings,
       own,
-      collider: {
-        low: this.skin.low,
-        size: this.skin.size,
-        distance: this.skin.distance,
-      },
-      params: {
-        body,
-        clump,
-        swing,
-        wave,
-        frizz,
-        stiff,
-        curlFactor: this.hair.curl > 0.5 ? 1 : 0.35,
-      },
+      scalp,
+      bands: [...this.bands.values()],
+      release,
+      frizz: locs ? 0.79 * points : 14,
+      twist: locs ? 0.51 * points : 0,
+      plait: hair.style === "Box braids" ? (TAU * hair.length) / style.period : 0,
     };
   }
 }
 
-/** Expands a `LooseHairPlan` to full vertex buffers on the CPU with zero inner-loop allocations. */
-export function expandLooseHairCpu(plan: LooseHairPlan): Strands {
-  const { count, points, curves, lockBase, strandIds, strandFloats, own, collider, params } = plan;
-  const { body, clump, swing, wave, frizz, stiff, curlFactor } = params;
-  const { low, size, distance } = collider;
-  const [lowX, lowY, lowZ] = low;
-  const [sizeX, sizeY, sizeZ] = size;
-  const maxX = sizeX - 1;
-  const maxY = sizeY - 1;
-  const maxZ = sizeZ - 1;
-  const back = sizeX * sizeY;
-  const invCell = 1 / COLLIDER_CELL;
-  const at = new Float32Array(4 * count * points);
-  const invP = 1 / (points - 1);
-  const maxJ = points - 2;
-  const tight = clump > 0.9;
-  const togetherEnd = tight ? 0.12 : 0.75;
-  const spread2 = 2 * (tight ? 0.0036 : 0.0025 + 0.004 * (1 - clump));
-  const grownEnd = stiff > 0.5 ? 0.02 : 0.075;
-  const invWave = (2 * Math.PI) / wave;
+export const isWet = (hair: FigureHair) =>
+  hair.condition === "Wet" || hair.condition === "Wind and rain";
+export const isGathered = (hair: FigureHair) => hair.tie !== "loose" && hair.style !== "Half-up";
 
-  for (let i = 0; i < count; i++) {
-    const idOff = 4 * i;
-    const g0 = strandIds[idOff]! * points;
-    const g1 = strandIds[idOff + 1]! * points;
-    const g2 = strandIds[idOff + 2]! * points;
-    const lockIdx = strandIds[idOff + 3]!;
-    const hasLock = lockIdx !== NO_HAIR_LOCK;
-    const lockStartBase = hasLock ? lockBase + lockIdx * points * 3 : 0;
-
-    const fOff = 12 * i;
-    const rx = strandFloats[fOff]!;
-    const ry = strandFloats[fOff + 1]!;
-    const rz = strandFloats[fOff + 2]!;
-    const total = strandFloats[fOff + 3]!;
-    const w0 = strandFloats[fOff + 4]!;
-    const w1 = strandFloats[fOff + 5]!;
-    const w2 = 1 - w0 - w1;
-    const cut = strandFloats[fOff + 6]!;
-    const depth = strandFloats[fOff + 7]!;
-    const phase = strandFloats[fOff + 8]!;
-    const stray = strandFloats[fOff + 9]!;
-    const dx = strandFloats[fOff + 10]!;
-    const dy = strandFloats[fOff + 11]!;
-    const swirl = 2 * Math.PI * own[idOff]!;
-    const sinkScale = (1 - depth) * body;
-    const frizzStray = frizz * stray;
-    const strandBase = 4 * i * points;
-
-    for (let p = 0; p < points; p++) {
-      const u = p * invP;
-      const s = u * cut;
-      const f = s * (points - 1);
-      const j = Math.min(maxJ, Math.floor(f));
-      const frac = f - j;
-      const oneMinus = 1 - frac;
-
-      const o00 = 4 * (g0 + j);
-      const o10 = 4 * (g1 + j);
-      const o20 = 4 * (g2 + j);
-      const d0x = w0 * curves[o00]! + w1 * curves[o10]! + w2 * curves[o20]!;
-      const d0y = w0 * curves[o00 + 1]! + w1 * curves[o10 + 1]! + w2 * curves[o20 + 1]!;
-      const d0z = w0 * curves[o00 + 2]! + w1 * curves[o10 + 2]! + w2 * curves[o20 + 2]!;
-      const d1x = w0 * curves[o00 + 4]! + w1 * curves[o10 + 4]! + w2 * curves[o20 + 4]!;
-      const d1y = w0 * curves[o00 + 5]! + w1 * curves[o10 + 5]! + w2 * curves[o20 + 5]!;
-      const d1z = w0 * curves[o00 + 6]! + w1 * curves[o10 + 6]! + w2 * curves[o20 + 6]!;
-      let ax = rx + d0x * oneMinus + d1x * frac;
-      let ay = ry + d0y * oneMinus + d1y * frac;
-      let az = rz + d0z * oneMinus + d1z * frac;
-
-      const m = s * total;
-      const sunk = sinkScale * smooth(0, 0.07, m);
-      if (sunk > 0) {
-        const cx = (ax - lowX) * invCell;
-        const cy = (ay - lowY) * invCell;
-        const cz = (az - lowZ) * invCell;
-        const ci = Math.floor(cx);
-        const cj = Math.floor(cy);
-        const ck = Math.floor(cz);
-        if (ci >= 0 && cj >= 0 && ck >= 0 && ci < maxX && cj < maxY && ck < maxZ) {
-          const fu = cx - ci;
-          const fv = cy - cj;
-          const fw = cz - ck;
-          const o = (ck * sizeY + cj) * sizeX + ci;
-          const a = distance[o]!;
-          const b = distance[o + 1]!;
-          const c = distance[o + sizeX]!;
-          const d = distance[o + sizeX + 1]!;
-          const e = distance[o + back]!;
-          const ff = distance[o + back + 1]!;
-          const g = distance[o + back + sizeX]!;
-          const h = distance[o + back + sizeX + 1]!;
-          const x00 = a + (b - a) * fu;
-          const x10 = c + (d - c) * fu;
-          const x01 = e + (ff - e) * fu;
-          const x11 = g + (h - g) * fu;
-          const y0 = x00 + (x10 - x00) * fv;
-          const y1 = x01 + (x11 - x01) * fv;
-          const dist = y0 + (y1 - y0) * fw;
-          if (dist < 0.055 && dist < COLLIDER_FAR) {
-            const gx =
-              ((b - a) * (1 - fv) + (d - c) * fv) * (1 - fw) +
-              ((ff - e) * (1 - fv) + (h - g) * fv) * fw;
-            const gy = (x10 - x00) * (1 - fw) + (x11 - x01) * fw;
-            const gz = y1 - y0;
-            const gl = Math.hypot(gx, gy, gz);
-            if (gl > 1e-9) {
-              const push = Math.min(sunk, Math.max(0, dist - 0.001)) / gl;
-              ax -= gx * push;
-              ay -= gy * push;
-              az -= gz * push;
-            }
-          }
-        }
-      }
-
-      if (hasLock) {
-        const together = clump * smooth(0.02, togetherEnd, tight ? m : s);
-        const lo = 4 * (lockStartBase + 3 * j);
-        const loNext = lo + 12;
-        const midX = curves[lo]! * oneMinus + curves[loNext]! * frac;
-        const midY = curves[lo + 1]! * oneMinus + curves[loNext + 1]! * frac;
-        const midZ = curves[lo + 2]! * oneMinus + curves[loNext + 2]! * frac;
-        const ux = curves[lo + 4]!;
-        const uy = curves[lo + 5]!;
-        const uz = curves[lo + 6]!;
-        const wx = curves[lo + 8]!;
-        const wy = curves[lo + 9]!;
-        const wz = curves[lo + 10]!;
-        const grown = smooth(0.006, grownEnd, m);
-        const turn = m * invWave + phase;
-        const wild = frizzStray * smooth(0.004, 0.05, m);
-        const ca =
-          swing * grown * Math.sin(turn) +
-          wild * (Math.sin(m * 38 + swirl) + 0.5 * Math.sin(m * 85 + 3 * swirl));
-        const cb =
-          swing * grown * (curlFactor * Math.cos(turn)) +
-          wild * (Math.cos(m * 45 + 2 * swirl) + 0.5 * Math.cos(m * 78 + swirl));
-        const gX = midX + spread2 * (dx * ux + dy * wx);
-        const gY = midY + spread2 * (dx * uy + dy * wy);
-        const gZ = midZ + spread2 * (dx * uz + dy * wz);
-        ax = ax + (gX - ax) * together + ca * wx + cb * ux;
-        ay = ay + (gY - ay) * together + ca * wy + cb * uy;
-        az = az + (gZ - az) * together + ca * wz + cb * uz;
-      }
-
-      const outOff = strandBase + 4 * p;
-      at[outOff] = ax;
-      at[outOff + 1] = ay;
-      at[outOff + 2] = az;
-      at[outOff + 3] = u;
-    }
-  }
-  return { count, points, at, own };
+interface Cut {
+  points: number;
+  count: number;
+  period: number;
+  radius: number;
 }
 
-/** Two directions across a curve at each of its points, turning no more than it does. */
-function frames(curve: Curve): [Vec, Vec][] {
-  const points = curve.length / 3;
-  let across: Vec = [1, 0, 0];
-  return Array.from({ length: points }, (_, i) => {
-    const a = point(curve, Math.max(0, i - 1));
-    const b = point(curve, Math.min(points - 1, i + 1));
-    const t = unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
-    const lean = dot(across, t);
-    const flat: Vec = [across[0] - lean * t[0], across[1] - lean * t[1], across[2] - lean * t[2]];
-    across = Math.hypot(...flat) < 0.05 ? unit(cross(t, [0, 0, 1])) : unit(flat);
-    return [across, cross(t, across)];
-  });
+/** At least nine samples around a tight curl. Bound total ribbon vertices, rather
+ * than folding multi-turn curls into the same few segments as straight hair. */
+function cutOf(hair: FigureHair): Cut {
+  const { curl, length, locks, tie, style } = hair;
+  const braid =
+    tie === "braids" || tie === "braid" || style === "Cornrows" || style === "Box braids";
+  const period = braid
+    ? style === "Cornrows"
+      ? 0.033
+      : style === "Box braids"
+        ? 0.049
+        : 0.074
+    : locks
+      ? 0.062
+      : curl > 0.85
+        ? 0.037
+        : curl > 0.5
+          ? mix(0.095, 0.044, smooth(0.5, 0.85, curl))
+          : curl > 0.2
+            ? 0.117
+            : 0.16;
+  const radius = locks
+    ? 0.0015
+    : length < 0.02
+      ? 0
+      : curl > 0.85
+        ? 0.0046
+        : curl > 0.5
+          ? period * 0.12
+          : curl > 0.2
+            ? 0.023 * curl
+            : 0.00075 + 0.004 * curl;
+  const samples = Math.ceil((length / period) * (braid ? 16 : 10.5));
+  const points =
+    length < 0.02
+      ? 5
+      : tie === "bun"
+        ? 53
+        : Math.max(18, Math.ceil(length * 74) + 16, samples + (tie === "loose" ? 1 : 12));
+  // Tied fibres overlap along the same narrow path, especially at a band.
+  const wanted = isGathered(hair)
+    ? 39_000
+    : length < 0.02
+      ? 85_000
+      : length < 0.14
+        ? 70_000
+        : locks
+          ? 48_000
+          : 58_000;
+  const count = Math.floor(
+    Math.min(wanted, 4_200_000 / points) * (style === "Thinning" ? 0.58 : 1),
+  );
+  return { points, count, period, radius };
 }
 
-function empty(count: number, points: number, thicker: number): Strands {
-  const own = new Float32Array(4 * count);
-  for (let i = 0; i < count; i++) own[4 * i + 3] = 0.000088 * thicker;
-  return { count, points, at: new Float32Array(4 * count * points), own };
-}
-
-/** Prepares scalp hair for WebGPU (compact `LooseHairPlan` for loose styles, `Strands` for tied). */
+/** Fit one scalp to the same standing body used by the skin and the motion rig. */
 export function* prepareHair(
   model: BodyModel,
   skin: Float32Array,
@@ -1569,38 +1099,27 @@ export function* prepareHair(
   if (hair.length <= 0) return null;
   const next = random(seed ^ 0x9e3779b9);
   const head = new Head(model, skin);
-  const crown = head.toBody([0, 1.708, 0])[1];
-  const collider = yield* Collider.create(model, skin, Math.max(0.5, crown - hair.length - 0.12));
+  const top = head.toBody([0, crown, 0])[1];
+  const collider = yield* Collider.create(model, skin, Math.max(0.5, top - hair.length - 0.12));
+  const groomer = new Groomer(head, collider, hair, next);
+  const cut = cutOf(hair);
   const roots = yield* plant(
     model,
     skin,
-    cutOf(hair).count,
-    (t) => {
-      const d = insideHair(...t);
-      // Soft feathered hairline transition (delicate baby hairs right along the forehead/temple margin).
-      return (
-        0.18 * smooth(-0.0045, 0.001, d) * (1 - smooth(0.002, 0.009, d)) + smooth(-0.001, 0.0085, d)
-      );
-    },
+    cut.count,
+    (t) => groomer.density(t),
     next,
     1.45,
     Infinity,
     surface,
   );
-  const groomer = new Groomer(head, collider, hair, next);
-  return yield* hair.tie === "loose" ? groomer.loosePlan(roots) : groomer.tied(roots);
+  return roots.length === 0 ? null : yield* groomer.plan(roots, cut);
 }
 
-/** Combs the hair of someone's head onto CPU buffers; null for a bald one. */
-export function* groom(
-  model: BodyModel,
-  skin: Float32Array,
-  hair: FigureHair,
-  seed: number,
-): Work<Strands | null> {
-  const prepared = yield* prepareHair(model, skin, hair, seed);
-  if (prepared === null) return null;
-  return isLooseHairPlan(prepared) ? expandLooseHairCpu(prepared) : prepared;
+function empty(count: number, points: number, thicker: number): Strands {
+  const own = new Float32Array(4 * count);
+  for (let i = 0; i < count; i++) own[4 * i + 3] = 0.000088 * thicker;
+  return { count, points, at: new Float32Array(4 * count * points), own };
 }
 
 /** How much beard grows at a point of the template, by its cut. */

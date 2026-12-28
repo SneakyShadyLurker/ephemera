@@ -8,6 +8,7 @@ export {
   figureRefusalSchema,
   figureSubjectPatchRequestSchema,
 } from "./api.ts";
+export { HAIR_CONDITIONS, HAIR_STYLES, type HairCondition, type HairStyle } from "./hair.ts";
 export {
   buttShapePreset,
   DEFAULT_BUTT,

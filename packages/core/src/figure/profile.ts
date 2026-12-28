@@ -5,6 +5,16 @@ import { CAST_LIMITS } from "../cast/limits.ts";
 import type { CastAnchorField, CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import {
+  cutFor,
+  HAIR_CONDITIONS,
+  HAIR_STYLES,
+  type HairShape,
+  hairShape,
+  isHairAttribute,
+  isMultiBraid,
+  wornLength,
+} from "./hair.ts";
+import {
   breastShapeAsymmetry,
   breastShapePreset,
   buttShapePreset,
@@ -250,6 +260,8 @@ const faceRecordSchema = z.strictObject(
 );
 
 const hairSchema = z.strictObject({
+  style: z.enum(HAIR_STYLES).exactOptional(),
+  condition: z.enum(HAIR_CONDITIONS).exactOptional(),
   length: finite(0, 1.2),
   sides: finite(0, 1.2),
   curl: finite(0, 1),
@@ -390,6 +402,8 @@ export const figureFactSchema = z.strictObject({
 
 /** User-locked manual anatomical adjustments; preserved across card edits and re-analysis. */
 export const figureUserOverridesSchema = z.strictObject({
+  hairstyle: z.enum(HAIR_STYLES).nullable().exactOptional(),
+  hairCondition: z.enum(HAIR_CONDITIONS).nullable().exactOptional(),
   male: finite(0, 1).exactOptional(),
   age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
   height: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]).exactOptional(),
@@ -484,7 +498,17 @@ function volumeAdjustedProportions(
 }
 
 /** Converts a stored subject profile directly into the runtime `FigureSpec` the 3D engine consumes. */
-export function profileToFigureSpec(subject: FigureSubjectProfile): FigureSpec {
+export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""): FigureSpec {
+  // Recover named cuts from older cards, keeping measurements, colour and user edits.
+  const { hair, male } = subject.spec;
+  const shape =
+    cardHair !== "" && !hair.style ? hairShape(cardHair, male, hair.curl, hair.parting) : undefined;
+  const resolved = shape?.style
+    ? isHairAttribute(shape.style)
+      ? { style: shape.style }
+      : measuredHair(shape, subject.extracted?.hair)
+    : {};
+  const condition = hair.condition ?? shape?.condition;
   return {
     ...subject.spec,
     // Older saved profiles can still carry the original girth alongside a volume edit.
@@ -494,6 +518,7 @@ export function profileToFigureSpec(subject: FigureSubjectProfile): FigureSpec {
       subject.overrides,
     ),
     seed: subject.seed,
+    hair: { ...hair, ...resolved, ...(condition ? { condition } : {}) },
     facts: subject.facts,
   };
 }
@@ -892,6 +917,8 @@ export function mergeUserOverrides(
     ...(skin === undefined ? {} : { skin }),
     ...(intimate === undefined ? {} : { intimate }),
   };
+  if (out.hairstyle === null) delete out.hairstyle;
+  if (out.hairCondition === null) delete out.hairCondition;
   return figureUserOverridesSchema.parse(out);
 }
 
@@ -1157,6 +1184,26 @@ export function applyUserOverrides(
   if (overrides.skin !== undefined) {
     upsertFact(nextFacts, "skin", describeSkin(skin), "user");
   }
+  const hair = { ...spec.hair };
+  if (overrides.hairstyle != null) {
+    hair.style = overrides.hairstyle;
+    Object.assign(hair, cutFor(hair.style));
+  }
+  if (overrides.hairCondition != null) hair.condition = overrides.hairCondition;
+  if (overrides.hairstyle != null || overrides.hairCondition != null) {
+    const cut =
+      hair.length === 0
+        ? "Shaved"
+        : hair.style
+          ? `${hair.style}, ${describeHairColor(hair.root)}`
+          : describeHair(hair);
+    upsertFact(
+      nextFacts,
+      "hair",
+      hair.condition && hair.condition !== "Dry" ? `${cut}, ${hair.condition.toLowerCase()}` : cut,
+      "user",
+    );
+  }
   if (overrides.pubic !== undefined) upsertFact(nextFacts, "grooming", PUBIC_LABEL[pubic], "user");
   return {
     spec: {
@@ -1172,11 +1219,30 @@ export function applyUserOverrides(
       breast,
       proportions,
       skin,
+      hair,
       pubic,
       beard,
       intimate,
     },
     facts: nextFacts,
+  };
+}
+
+function measuredHair(base: HairShape, values: FigureExtractSubject["hair"]): HairShape {
+  // A row of individual plaits must not be gathered into a single braid.
+  const hairTie = isMultiBraid(base.style) ? "loose" : (values?.tie ?? base.tie);
+  const hairLen = wornLength(values?.lengthM ?? base.length, hairTie);
+  return {
+    ...base,
+    length: hairLen,
+    sides: values?.sidesM ?? Math.min(base.sides, hairLen),
+    curl: values?.curl ?? base.curl,
+    volume: values?.volume ?? base.volume,
+    mess: values?.mess ?? base.mess,
+    tie: hairLen <= 0 ? ("loose" as const) : hairTie,
+    parting: values?.parting ?? base.parting,
+    fringe: values?.fringe ?? base.fringe,
+    locks: isMultiBraid(base.style) || (values?.locks ?? base.locks),
   };
 }
 
@@ -1351,19 +1417,8 @@ export function resolveFigureSubject(input: {
       extracted.hair?.rootHex !== undefined ? hexToLinearRgb(extracted.hair.rootHex) : undefined;
     const hairTip =
       extracted.hair?.tipHex !== undefined ? hexToLinearRgb(extracted.hair.tipHex) : undefined;
-    const hairTie = extracted.hair?.tie ?? spec.hair.tie;
-    const rawHairLen = extracted.hair?.lengthM ?? spec.hair.length;
-    const hairLen = hairTie !== "loose" && rawHairLen > 0 && rawHairLen < 0.22 ? 0.22 : rawHairLen;
     const hair = {
-      length: hairLen,
-      sides: extracted.hair?.sidesM ?? Math.min(spec.hair.sides, hairLen),
-      curl: extracted.hair?.curl ?? spec.hair.curl,
-      volume: extracted.hair?.volume ?? spec.hair.volume,
-      mess: extracted.hair?.mess ?? spec.hair.mess,
-      tie: hairLen <= 0 ? ("loose" as const) : hairTie,
-      parting: extracted.hair?.parting ?? spec.hair.parting,
-      fringe: extracted.hair?.fringe ?? spec.hair.fringe,
-      locks: extracted.hair?.locks ?? spec.hair.locks,
+      ...measuredHair(spec.hair, extracted.hair),
       root: hairRoot ?? spec.hair.root,
       tip: hairTip ?? hairRoot ?? spec.hair.tip,
     };

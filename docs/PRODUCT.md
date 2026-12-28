@@ -314,6 +314,9 @@ buttons. Every figure starts in **Idle**. Choose **Turn**, **Walk**, or **Bend**
 to change the movement. **Path tracing** adds indirect light while the figure
 moves. It is off by default and can slow down the animation.
 
+In **Adjust anatomy**, you can change the [hairstyle and hair condition](FIGURE.md#hair).
+Choose **From card** to restore either setting without losing your other edits.
+
 Cards with portraits open clothed. Figures stay clothed while a matched face
 is in view. Other cards open bare. The **Bare / Clothed** switch adds or removes
 training shorts, socks and, where a bust applies, a sports top. In bare mode

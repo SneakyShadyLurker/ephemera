@@ -354,11 +354,11 @@ export class Studio {
         if (words !== undefined) this.cache?.set(words, build);
       }
       figure = await wanted(described, alive);
-      const livePasses = figure.embody(build);
-      if (livePasses.length > 0) {
-        const compiled = this.trackCompile(this.renderer.compileComputeAsync(livePasses));
-        await wanted(compiled, alive);
-      }
+      const { passes, scalp } = figure.embody(build);
+      const live = scalp
+        ? this.darkroom.prepare(this.scene, this.camera, passes, scalp)
+        : this.renderer.compileComputeAsync(passes);
+      await wanted(this.trackCompile(live), alive);
       figure.syncAttached(this.renderer);
     } catch (error) {
       pending.abort();

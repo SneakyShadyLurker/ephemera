@@ -4,7 +4,7 @@ import { pigment, scattered } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { spread } from "./samples.ts";
 import { Depths, LATE, type Sieve } from "./sieve.ts";
-import type { Counting } from "./strands.ts";
+import type { Counting, HairMeshes } from "./strands.ts";
 import { Transport } from "./transport.ts";
 
 const {
@@ -64,12 +64,7 @@ export class Darkroom {
   private sums: THREE.RenderTarget[] = [];
   private readonly inputs: Record<Input, N & { value: unknown }>;
   private readonly steps: Record<"across" | "gather" | "sum" | "show", THREE.QuadMesh>;
-  // Opaque fragments replace motion. A transparent overlay writing zero must
-  // preserve the underlying surface's displacement and history flag.
-  private readonly outputs = mrt({ output, scattered, pigment, motion: vec4(0) }).setBlendMode(
-    "motion",
-    new THREE.BlendMode(THREE.MaterialBlending),
-  );
+  private readonly outputs = mrt({ output, scattered, pigment, motion: vec4(0) });
   private readonly projection = uniform(1);
   private readonly near = uniform(0.1);
   private readonly far = uniform(40);
@@ -91,6 +86,10 @@ export class Darkroom {
     this.counting = counting
       ? { numbers: this.inputs.numbers, depths: new Depths(renderer, this.inputs.depth) }
       : null;
+    // Opaque fragments replace the surface. Transparent fibres write zero
+    // alpha to the auxiliary layers, preserving skin diffusion and motion.
+    const blend = new THREE.BlendMode(THREE.MaterialBlending);
+    for (const layer of ["scattered", "pigment", "motion"]) this.outputs.setBlendMode(layer, blend);
     const at = (name: Input, p: N = uv()) => this.inputs[name].sample(p);
     const step = (fragment: N) => {
       const material = new THREE.NodeMaterial();
@@ -161,8 +160,13 @@ export class Darkroom {
     const now = Fn(() => {
       const pigment = at("pigment").toVar();
       const tint = pigment.rgb;
-      const sharp = at("colour").rgb.sub(at("scattered").rgb.mul(tint)).max(0);
-      const current = sharp.add(scatter("half", vec2(0, 1), pigment).rgb.mul(tint));
+      const colour = at("colour").rgb.toVar();
+      const diffuse = at("scattered").rgb.mul(tint).toVar();
+      // Transparent hairs can darken the colour below the underlying skin diffuse.
+      // Replace only the share still visible through them, keeping highlights sharp.
+      const visible = colour.div(diffuse.max(1e-5)).min(1);
+      const soft = scatter("half", vec2(0, 1), pigment).rgb.mul(tint);
+      const current = colour.sub(diffuse).max(0).add(soft.mul(visible));
       return this.transport.resolve(this.inputs, this.texel, current, viewDepth(uv()).toVar());
     })();
     const show = Fn(() => {
@@ -295,29 +299,40 @@ export class Darkroom {
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
     more: readonly THREE.ComputeNode[],
+    scalp?: HairMeshes,
   ): Promise<void> {
     const { renderer, target, across, count, counted, counting, steps } = this;
     if (target === null || across === null) return;
     const compiled: Promise<void>[] = [];
     const { depth, stencil } = renderer;
-    const into = (to: THREE.RenderTarget | null, what: THREE.Object3D, by: THREE.Camera) => {
+    const into = (
+      to: THREE.RenderTarget | null,
+      what: THREE.Object3D,
+      by: THREE.Camera,
+      room?: THREE.Scene,
+    ) => {
       renderer.setRenderTarget(to);
       // Drawing asks the target for these, compiling only the renderer.
       renderer.depth = to?.depthBuffer ?? depth;
       renderer.stencil = to?.stencilBuffer ?? stencil;
-      compiled.push(renderer.compileAsync(what, by));
+      compiled.push(renderer.compileAsync(what, by, room));
     };
-    into(this.light, steps.gather, steps.gather.camera);
-    into(across, steps.across, steps.across.camera);
-    into(this.sums.at(-1)!, steps.sum, steps.sum.camera);
-    into(null, steps.show, steps.show.camera);
-    if (counted !== null) into(count, counted, camera);
+    // The fitted scalp adds style-specific materials after the initial rehearsal.
+    // Compile just those meshes against the same targets, lights and environment.
+    if (!scalp) {
+      into(this.light, steps.gather, steps.gather.camera);
+      into(across, steps.across, steps.across.camera);
+      into(this.sums.at(-1)!, steps.sum, steps.sum.camera);
+      into(null, steps.show, steps.show.camera);
+    }
+    if (counted !== null)
+      for (const mesh of scalp?.counted ?? [counted]) into(count, mesh, camera, counted);
     renderer.setMRT(this.outputs);
-    into(target, scene, camera);
+    into(target, scalp?.shown ?? scene, camera, scene);
     renderer.setMRT(null);
     renderer.setRenderTarget(null);
     Object.assign(renderer, { depth, stencil });
-    const passes = [...(counting?.depths.passes ?? []), ...more];
+    const passes = [...(scalp ? [] : (counting?.depths.passes ?? [])), ...more];
     if (passes.length > 0) compiled.push(renderer.compileComputeAsync(passes));
     await Promise.all(compiled);
   }

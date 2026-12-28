@@ -1,4 +1,5 @@
 import type { CastSheetEntry } from "../cast/register.ts";
+import type { HairCondition, HairStyle } from "./hair.ts";
 
 /*
  * What a figure is built from: numbers a body model takes, read from the words
@@ -89,6 +90,9 @@ export type HairTie = "loose" | "ponytail" | "bun" | "braid" | "twintails" | "br
 export type HairParting = "middle" | "side" | "back";
 
 export interface FigureHair {
+  /** Optional for existing profiles and cuts defined only by their measurements. */
+  style?: HairStyle;
+  condition?: HairCondition;
   /** Metres from root to tip along the crown; 0 is bald. */
   length: number;
   /** The same at the sides and the nape, for a cut that is shorter there. */

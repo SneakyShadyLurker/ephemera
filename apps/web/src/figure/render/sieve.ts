@@ -30,7 +30,6 @@ const {
   storage,
   uint,
   uniform,
-  uvec2,
   vec2,
   vec4,
   vertexIndex,
@@ -176,6 +175,8 @@ export class Sieve {
   readonly early = new THREE.BufferGeometry();
   readonly late = new THREE.BufferGeometry();
   readonly pass: THREE.ComputeNode;
+  private readonly pages: number;
+  private readonly retained;
   private readonly sight = uniform(new THREE.Matrix4());
   /** How far from the middle of the view a place lies, per unit of the picture, and how depth falls off. */
   private readonly lens = uniform(new THREE.Vector4());
@@ -200,14 +201,20 @@ export class Sieve {
     },
     depths: Depths,
     pixel: Uniform<number>,
-    sway: Uniform<THREE.Vector3> = uniform(new THREE.Vector3()),
     displace?: (strand: N) => N,
+    widthScale?: Uniform<number>,
   ) {
     const pieces = count * (points - 1);
     this.start = new Uint32Array([0, 1, 0, 0, 0, 1, CORNERS * pieces, 0]);
     this.draws = new THREE.IndirectStorageBufferAttribute(this.start.slice(), 1);
     const listed = blank(depths.renderer, pieces, 1, Uint32Array);
-    const shown = blank(depths.renderer, count, 2, Uint32Array);
+    // Independent 32-piece pages keep long curls out of the shift count and
+    // prevent one long guide from serialising hundreds of depth queries.
+    const pages = Math.ceil((points - 1) / 32);
+    this.pages = pages;
+    this.retained = uniform(count, "uint");
+    const pageCount = uniform(pages, "uint");
+    const shown = blank(depths.renderer, count * pages, 1, Uint32Array);
     this.held = [this.draws, listed, shown];
     for (const geometry of [this.early, this.late]) geometry.setDrawRange(0, CORNERS * pieces);
     this.early.setIndirect(this.draws, [0, 16]);
@@ -222,32 +229,35 @@ export class Sieve {
     const each = uniform(points, "uint");
     const places = storage(at, "vec4").toReadOnly();
     const strands = storage(own, "vec4").toReadOnly();
-    const marks = storage(shown, "uvec2");
+    const marks = storage(shown, "uint");
     const list = storage(listed, "uint");
     const draws = storage(this.draws, "uint").toAtomic();
     const project = (p: N, width: N, shift?: N) => {
       const pt = places.element(p).toVar();
-      const swayed = pt.xyz.add(sway.mul(pt.w.mul(pt.w)));
-      const clip = this.sight.mul(vec4(shift ? swayed.add(shift) : swayed, 1)).toVar();
+      const clip = this.sight.mul(vec4(shift ? pt.xyz.add(shift) : pt.xyz, 1)).toVar();
       const ndc = clip.xyz.div(clip.w).toVar();
       // A ribbon stands square to the line of sight, not to the camera: away from the middle of the
       // view one of its edges is nearer than its strand, by no more than this share of half its width.
       const { lens } = this;
       const aside = vec2(ndc.x.add(lens.z).mul(lens.x), ndc.y.add(lens.w).mul(lens.y)).length();
-      const half = max(width, clip.w.mul(pixel)).mul(0.5);
+      const half = width.add(clip.w.mul(pixel)).mul(0.5);
       const edge = this.nearing.mul(aside).mul(half).div(clip.w.mul(clip.w)).mul(1.1);
       return vec4(ndc.xy.mul(vec2(0.5, -0.5)).add(0.5).mul(depths.size), ndc.z.sub(edge), clip.w);
     };
     const pass = Fn(() => {
-      const strand = instanceIndex;
-      const first = strand.mul(each).toVar();
-      const width = strands.element(strand).w.toVar();
-      const before = marks.element(strand).toVar();
-      const after = uvec2(0, 0).toVar();
+      const strand = instanceIndex.div(pageCount).toVar();
+      const page = instanceIndex.mod(pageCount).mul(32).toVar();
+      const first = strand.mul(each).add(page).toVar();
+      const width = strands
+        .element(strand)
+        .w.mul(widthScale ?? 1)
+        .toVar();
+      const before = marks.element(instanceIndex).toVar();
+      const after = uint(0).toVar();
       const shift = displace?.(strand).toVar();
       const a = project(first, width, shift).toVar();
       Loop(
-        { start: uint(0), end: each.sub(1), type: "uint", condition: "<" },
+        { start: uint(0), end: min(uint(32), each.sub(1).sub(page)), type: "uint", condition: "<" },
         ({ i }: { i: N }) => {
           const b = project(first.add(i).add(1), width, shift).toVar();
           const seen = bool(true).toVar();
@@ -255,17 +265,13 @@ export class Sieve {
           // What reaches behind the eye has no place in the picture to look at.
           If(away.greaterThan(0.05), () => {
             // As wide as `strands.ts` draws it at most, and half a pixel for good measure.
-            const reach = max(width.div(away.mul(pixel)), 0.8)
-              .mul(0.5)
-              .add(0.5)
-              .toVar();
+            const reach = width.div(away.mul(pixel)).add(1).mul(0.5).add(0.5).toVar();
             seen.assign(depths.shows(a, b, reach));
           });
           If(seen, () => {
-            const bit = uint(1).shiftLeft(i.bitAnd(31)).toVar();
-            const low = i.lessThan(32);
-            const known = low.select(before.x, before.y).bitAnd(bit).notEqual(0);
-            after.assign(after.bitOr(low.select(uvec2(bit, 0), uvec2(0, bit))));
+            const bit = uint(1).shiftLeft(i).toVar();
+            const known = before.bitAnd(bit).notEqual(0).and(strand.lessThan(this.retained));
+            after.assign(after.bitOr(bit));
             const piece = first.add(i);
             If(known, () => {
               list.element(atomicAdd(draws.element(0), uint(CORNERS)).div(CORNERS)).assign(piece);
@@ -278,10 +284,17 @@ export class Sieve {
           a.assign(b);
         },
       );
-      marks.element(strand).assign(after);
+      marks.element(instanceIndex).assign(after);
       return undefined;
-    })().compute(count);
+    })().compute(count * pages);
     this.pass = pass as unknown as THREE.ComputeNode;
+  }
+
+  /** Reintroduced strands may have marks from an earlier close-up. They
+   * were absent from the last draw and must enter through the late pass. */
+  limit(count: number): void {
+    this.retained.value = Number(this.pass.count) / this.pages;
+    this.pass.count = count * this.pages;
   }
 
   /** Readies the pass for a camera and for where the body stands. */

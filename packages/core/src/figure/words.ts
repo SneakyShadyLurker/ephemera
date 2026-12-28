@@ -356,7 +356,7 @@ export const SIDES_ONLY =
 /** Hair length in metres, along the crown. */
 export const HAIR_LENGTHS: Words<number> = [
   [/\b(?:bald|hairless|shaved head|shaven head|no hair)\b/i, 0],
-  [/\b(?:buzz(?:ed|[- ]?cut)?|shaved|shaven|crew[- ]?cut|close-?cropped|military)\b/i, 0.009],
+  [/\b(?:shaved|shaven|close-?cropped|military)\b/i, 0.009],
   [/\b(?:floor|ankle|knee|thigh)[- ]length\b/i, 0.98],
   [/\b(?:hip|ass|tailbone)[- ]length\b|\bto (?:her|his|their) hips\b/i, 0.84],
   [
@@ -364,19 +364,15 @@ export const HAIR_LENGTHS: Words<number> = [
     0.74,
   ],
   [/\b(?:mid-?|lower )back\b/i, 0.62],
-  [/\b(?:pixie|cropped|fade|short back and sides|undercut|very short)\b/i, 0.055],
-  [/\b(?:chin|jaw|ear)[- ]length\b|\bbob\b/i, 0.25],
+  [/\b(?:cropped|short back and sides|very short)\b/i, 0.055],
+  [/\b(?:chin|jaw|ear)[- ]length\b/i, 0.25],
   [/\bshoulder(?:[- ]length|-?\s?blades?)?\b/i, 0.36],
   [/\b(?:collarbone|lob|mid(?:dle|um)?[- ]length|medium)\b/i, 0.42],
-  [/\bafro\b/i, 0.19],
-  [/\blong\b/i, 0.55],
-  [/\bshort\b/i, 0.085],
 ];
 
 export const CURL_WORDS: Words<number> = [
-  [/\bloose(?:ly)? (?:curls|curled|curly)\b/i, 0.36],
-  [/\b(?:coil(?:y|s|ed)?|kinky|afro|tight curls|tightly curled|frizzy)\b/i, 0.95],
-  [/\b(?:curly|curls|ringlets|corkscrew|curled)\b/i, 0.68],
+  [/\b(?:coil|frizzy)\b/i, 0.95],
+  [/\b(?:curly|curls|curled)\b/i, 0.68],
   [/\b(?:wav(?:y|es)|tousled)\b/i, 0.36],
   [/\b(?:straight|sleek|silky)\b/i, 0.02],
 ];
