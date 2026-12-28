@@ -22,16 +22,12 @@ import {
   vulvaShapeAsymmetry,
   vulvaShapePreset,
 } from "./intimate.ts";
-import { figureExtractInstructions, figureExtractInstructionsV1 } from "./prompt.ts";
 import {
-  boundWeightForHeight,
-  breastFromBustGirth,
-  cupOf,
-  figureSeed,
-  hasStatedBustSize,
-  readBust,
-  readFigure,
-} from "./read.ts";
+  figureExtractInstructions,
+  figureExtractInstructionsBeforeMeasurements,
+  figureExtractInstructionsV1,
+} from "./prompt.ts";
+import { boundWeightForHeight, figureSeed, readFigure } from "./read.ts";
 import {
   BREAST_SHAPES,
   BUTT_SHAPES,
@@ -224,13 +220,15 @@ export function figureAppearanceHashV1(
   );
 }
 
-/** True when a stored profile's appearance hash matches the current v2 sheet or an unchanged legacy v1 sheet. */
+/** Recognize unchanged pre-measurement and v1 cards so we can reuse saved extractions. */
 export const matchesFigureAppearanceHash = (
   storedHash: string,
   entries: readonly Pick<CastSheetEntry, "anchor">[],
   tags: readonly string[],
 ): boolean =>
   storedHash === figureAppearanceHash(entries, tags) ||
+  storedHash ===
+    figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeMeasurements()) ||
   storedHash === figureAppearanceHashV1(entries, tags);
 
 /* ---------- Stored Figure Profile Schemas ---------- */
@@ -243,6 +241,7 @@ export const figureProportionsSchema = z.strictObject({
   glutes: finite(-2, 2),
   belly: finite(-2, 2),
   bustGirth: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1]).nullable(),
+  underbustGirth: finite(...FIGURE_RANGE.underbustGirth).exactOptional(),
 });
 
 const groupsSchema = z.strictObject(
@@ -657,8 +656,11 @@ export const figureExtractSubjectSchema = z.strictObject({
   waistCm: finite(FIGURE_RANGE.waist[0], FIGURE_RANGE.waist[1]).exactOptional(),
   hipsCm: finite(FIGURE_RANGE.hips[0], FIGURE_RANGE.hips[1]).exactOptional(),
   bustCm: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1]).exactOptional(),
+  underbustCm: finite(...FIGURE_RANGE.underbustGirth).exactOptional(),
   waistOffsetCm: finite(-14, 24).exactOptional(),
   hipsOffsetCm: finite(-12, 18).exactOptional(),
+  statedBreastMl: finite(0, FIGURE_RANGE.breast[1]).exactOptional(),
+  // Older prompts also put estimates in breastMl. Keep those usable as a fallback.
   breastMl: finite(0, FIGURE_RANGE.breast[1]).exactOptional(),
   cupSize: z.string().trim().min(1).max(24).exactOptional(),
   proportions: extractedProportionsSchema.exactOptional(),
@@ -860,8 +862,10 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
       waistCm: clampNum(raw.waistCm, FIGURE_RANGE.waist[0], FIGURE_RANGE.waist[1]),
       hipsCm: clampNum(raw.hipsCm, FIGURE_RANGE.hips[0], FIGURE_RANGE.hips[1]),
       bustCm: clampNum(raw.bustCm, FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1]),
+      underbustCm: clampNum(raw.underbustCm, ...FIGURE_RANGE.underbustGirth),
       waistOffsetCm: clampNum(raw.waistOffsetCm, -14, 24),
       hipsOffsetCm: clampNum(raw.hipsOffsetCm, -12, 18),
+      statedBreastMl: clampNum(raw.statedBreastMl, 0, FIGURE_RANGE.breast[1]),
       breastMl: clampNum(raw.breastMl, 0, FIGURE_RANGE.breast[1]),
       cupSize,
       proportions: props,
@@ -1059,11 +1063,7 @@ export function applyUserOverrides(
   const nextFacts = facts.map((f) => ({ ...f }));
   const height = overrides.height ?? spec.height;
   const rawWeight = overrides.weight ?? spec.weight;
-  const {
-    weight,
-    bmi: clampedBmi,
-    clamped: weightWasClamped,
-  } = boundWeightForHeight(rawWeight, height);
+  const { weight, clamped: weightWasClamped } = boundWeightForHeight(rawWeight, height);
   const male = overrides.male ?? spec.male;
   const age = overrides.age ?? spec.age;
   const activity = overrides.activity ?? spec.activity;
@@ -1178,8 +1178,7 @@ export function applyUserOverrides(
     upsertFact(nextFacts, "weight", `${weight} kg`, "estimate");
   }
   if (overrides.breast !== undefined && male < 0.75) {
-    const band = clamp(Math.round((56 + 0.95 * clampedBmi) / 5) * 5, 60, 110);
-    upsertFact(nextFacts, "bust", breast <= 0 ? "Flat" : cupOf(breast, band), "user");
+    upsertFact(nextFacts, "bust", breast <= 0 ? "Flat" : `${breast} mL per side`, "user");
   }
   if (overrides.skin !== undefined) {
     upsertFact(nextFacts, "skin", describeSkin(skin), "user");
@@ -1249,8 +1248,8 @@ function measuredHair(base: HairShape, values: FigureExtractSubject["hair"]): Ha
 /**
  * Resolves one subject's canonical persisted `FigureSubjectProfile` deterministically:
  * 1. Preserves `prior.seed` across card edits and renames (or uses `newSeed` / deterministic `figureSeed`).
- * 2. Starts from the local regex baseline `readFigure(entry, seed)`.
- * 3. Overlays structured LLM `extracted` fields when present.
+ * 2. Resolves local and extracted measurements together before deriving shape.
+ * 3. Overlays the remaining structured traits when present.
  * 4. Re-applies `overrides` (defaulting to `prior?.overrides`) so user edits stay locked.
  */
 export function resolveFigureSubject(input: {
@@ -1263,7 +1262,7 @@ export function resolveFigureSubject(input: {
 }): FigureSubjectProfile {
   const { entry, extracted, prior } = input;
   const seed = (prior?.seed ?? input.newSeed?.() ?? figureSeed(entry.anchor.name)) >>> 0;
-  const base = readFigure(entry, seed);
+  const base = readFigure(entry, seed, extracted);
   const { seed: _s, facts: baseFacts, ...baseData } = base;
   const facts: FigureFact[] = baseFacts.map((f) => ({ ...f }));
   let spec: FigureSpecData = {
@@ -1290,26 +1289,6 @@ export function resolveFigureSubject(input: {
   };
 
   if (extracted !== undefined) {
-    const male = extracted.male ?? spec.male;
-    const age = extracted.age !== undefined ? Math.round(extracted.age) : spec.age;
-    const height = extracted.heightCm !== undefined ? Math.round(extracted.heightCm) : spec.height;
-    const squared = (height / 100) ** 2;
-    const rawWeight =
-      extracted.weightKg !== undefined
-        ? extracted.weightKg
-        : extracted.bmi !== undefined
-          ? extracted.bmi * squared
-          : spec.weight;
-    const { weight, bmi, clamped: weightClamped } = boundWeightForHeight(rawWeight, height);
-
-    if (extracted.age !== undefined) upsertFact(facts, "age", String(age), "card");
-    if (extracted.heightCm !== undefined) upsertFact(facts, "height", `${height} cm`, "card");
-    if (extracted.weightKg !== undefined) {
-      upsertFact(facts, "weight", `${weight} kg`, weightClamped ? "estimate" : "card");
-    } else if (extracted.bmi !== undefined || weight !== spec.weight) {
-      upsertFact(facts, "weight", `${weight} kg`, "estimate");
-    }
-
     const nextWaistGirth = extracted.waistCm ?? spec.girths?.waist;
     const nextHipsGirth = extracted.hipsCm ?? spec.girths?.hips;
     const girths =
@@ -1331,33 +1310,6 @@ export function resolveFigureSubject(input: {
         : null;
     const waist = extracted.waistOffsetCm ?? spec.waist;
     const hips = extracted.hipsOffsetCm ?? spec.hips;
-
-    let breast = male >= 0.5 ? 0 : spec.breast;
-    if (male < 0.5) {
-      const band = clamp(Math.round((56 + 0.95 * bmi) / 5) * 5, 60, 110);
-      const parsedCup =
-        extracted.cupSize !== undefined ? readBust(extracted.cupSize, band) : undefined;
-      if (extracted.breastMl !== undefined) {
-        breast =
-          extracted.breastMl <= 0
-            ? 0
-            : clamp(extracted.breastMl, FIGURE_RANGE.breast[0], FIGURE_RANGE.breast[1]);
-        upsertFact(
-          facts,
-          "bust",
-          parsedCup?.words ?? (breast === 0 ? "Flat" : cupOf(breast, band)),
-          parsedCup !== undefined ? "card" : "estimate",
-        );
-      } else if (parsedCup !== undefined) {
-        breast = clamp(parsedCup.ml, FIGURE_RANGE.breast[0], FIGURE_RANGE.breast[1]);
-        upsertFact(facts, "bust", parsedCup.words, "card");
-      } else if (extracted.bustCm !== undefined) {
-        if (!hasStatedBustSize(entry.anchor.breasts, band)) {
-          breast = breastFromBustGirth(extracted.bustCm, band);
-          upsertFact(facts, "bust", cupOf(breast, band), "estimate");
-        }
-      }
-    }
 
     let groups = spec.groups;
     if (extracted.groups !== undefined) {
@@ -1493,26 +1445,17 @@ export function resolveFigureSubject(input: {
     };
 
     spec = {
-      male,
-      age,
-      height,
-      weight,
-      activity: extracted.activity ?? spec.activity,
+      ...spec,
       waist,
       hips,
       girths,
-      breast,
-      proportions: {
-        ...spec.proportions,
-        ...extracted.proportions,
-        ...(extracted.bustCm === undefined ? {} : { bustGirth: extracted.bustCm }),
-      },
+      proportions: { ...spec.proportions, ...extracted.proportions },
       groups,
       face: clampFaceRecord({ ...spec.face, ...extracted.face }),
       skin,
       eyes,
       hair,
-      beard: male < 0.5 ? "none" : (extracted.beard ?? spec.beard),
+      beard: spec.male < 0.5 ? "none" : (extracted.beard ?? spec.beard),
       pubic,
       intimate,
     };

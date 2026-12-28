@@ -22,6 +22,8 @@ export const FIGURE_RANGE = {
   hips: [70, 170],
   /** Centimetres, stated bust/chest circumference. */
   bustGirth: [65, 165],
+  /** Centimetres around the ribcage just below the breast root. */
+  underbustGirth: [55, 125],
   /** Millilitres on each side. */
   breast: [80, 1600],
 } as const;
@@ -71,6 +73,8 @@ export interface FigureProportions {
   belly: number;
   /** Stated bust/chest circumference in cm when explicitly provided (e.g. "90-60-90"), else null. */
   bustGirth: number | null;
+  /** Stated underbust tape in cm, independent of bra band and volume edits. */
+  underbustGirth?: number;
 }
 
 export const DEFAULT_PROPORTIONS: FigureProportions = {

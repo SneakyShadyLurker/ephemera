@@ -559,9 +559,9 @@ export function FigureEditor({
         {showBust && (
           <div className="grid grid-cols-2 gap-2">
             <div className="grid gap-1">
-              <span className={COMPACT_LABEL}>Bust volume ml</span>
+              <span className={COMPACT_LABEL}>mL per breast</span>
               <NumberField
-                label={`${person.name} bust volume in ml`}
+                label={`${person.name} volume per breast in mL`}
                 min={0}
                 max={FIGURE_RANGE.breast[1]}
                 step={25}

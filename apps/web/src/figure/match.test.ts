@@ -87,6 +87,11 @@ describe("temporary portrait matches", () => {
     };
     const fitted = matchSitter(fantasy, match);
     expect(fitted.spec).toEqual(fantasy.spec);
-    expect(fitted.fit).toEqual({ portrait: face.portrait, skin: false, hair: false });
+    expect(fitted.fit).toEqual({
+      faceId: face.id,
+      portrait: face.portrait,
+      skin: false,
+      hair: false,
+    });
   });
 });

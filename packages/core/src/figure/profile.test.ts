@@ -631,6 +631,54 @@ describe("figure profile helpers", () => {
     ).toBeNull();
   });
 
+  it("uses original card measurements and falls back to the cast before shaping the body", () => {
+    const entry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc1", "Nora", "female", {
+      breasts: "EU 75D, teardrop",
+    });
+    // The same measurement in the card description or the cast sheet must
+    // drive the same volume-dependent shape, including fullness and support.
+    const extracted = figureExtractAnswerSchema.parse(
+      clampFigureExtractAnswer({ subjects: [{ name: "Nora", statedBreastMl: 840 }] }),
+    ).subjects[0];
+    const fromDescription = resolveFigureSubject({ entry, extracted });
+    const fromSheet = resolveFigureSubject({
+      entry: { ...entry, anchor: { ...entry.anchor, breasts: "840 mL each, teardrop" } },
+    });
+    expect(fromDescription.spec.breast).toBe(840);
+    expect(fromDescription.spec.intimate.breasts).toEqual(fromSheet.spec.intimate.breasts);
+    expect(fromDescription.facts.find((f) => f.key === "bust")).toMatchObject({
+      from: "card",
+      value: "840 mL per side",
+    });
+    const flat = resolveFigureSubject({ entry, extracted: { name: "Nora", statedBreastMl: 0 } });
+    expect(flat.spec.breast).toBe(0);
+    expect(flat.facts.find((f) => f.key === "bust")).toMatchObject({ from: "card", value: "Flat" });
+    // The cast reader converts to EU sizes and may drop a total qualifier.
+    // Keep the measurements directly extracted from the original card.
+    const original = resolveFigureSubject({
+      entry,
+      extracted: { name: "Nora", cupSize: "UK 34FF", breastMl: 920 },
+    });
+    expect(original.spec.breast).toBe(1100);
+    expect(original.facts.find((f) => f.key === "bust")?.value).toBe("UK 34FF");
+    const bilateral = resolveFigureSubject({
+      entry: { ...entry, anchor: { ...entry.anchor, breasts: "800 mL, teardrop" } },
+      extracted: { name: "Nora", statedBreastMl: 400 },
+    });
+    expect(bilateral.spec.breast).toBe(400);
+    for (const [breasts, label] of [
+      ["EU D, teardrop", {}],
+      ["EU 75D, underbust 75 cm", { cupSize: "D cup" }],
+    ] as const) {
+      const withBand = resolveFigureSubject({
+        entry: { ...entry, anchor: { ...entry.anchor, breasts } },
+        extracted: { name: "Nora", ...label, underbustCm: 85 },
+      });
+      expect(withBand.spec.breast).toBe(740);
+      expect(figureSubjectProfileSchema.parse(withBand).spec.proportions.underbustGirth).toBe(85);
+    }
+  });
+
   it("round-trips every breast and butt shape preset through strict profile write validation and matches unchanged v1 hashes", () => {
     const entry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc1", "Nora", "female", {
       height: "168cm",
@@ -644,6 +692,33 @@ describe("figure profile helpers", () => {
     expect(matchesFigureAppearanceHash(hashV2, [entry], ["Subject"])).toBe(true);
     expect(matchesFigureAppearanceHash(hashV1, [entry], ["Subject"])).toBe(true);
     expect(matchesFigureAppearanceHash("0".repeat(64), [entry], ["Subject"])).toBe(false);
+
+    // A real pre-measurement digest for this entry. The old extractor could
+    // invent a volume at odds with the card's explicit EU 75D.
+    const previous = "d00fab3e0eaf3dd9c1ba11390289045c62d3d72e8029ee929e61d9d52ce7077d";
+    expect(matchesFigureAppearanceHash(previous, [entry], ["Subject"])).toBe(true);
+    const saved = {
+      ...baseline,
+      spec: { ...baseline.spec, breast: 920 },
+      extracted: { name: "Nora", breastMl: 920 },
+      overrides: { age: 38 },
+    };
+    const rebound = rebindProfileToSheet(
+      {
+        characterId: entry.id,
+        appearanceHash: previous,
+        subjects: [saved],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [entry],
+      hashV2,
+    );
+    expect(rebound.profile.subjects[0]).toMatchObject({
+      seed: baseline.seed,
+      extracted: saved.extracted,
+      spec: { breast: 460, age: 38 },
+    });
 
     for (const breastShape of BREAST_SHAPES) {
       const viaOverride = resolveFigureSubject({

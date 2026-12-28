@@ -62,11 +62,12 @@ and silhouette, butt silhouette, skin tone/undertone/freckles, and grooming via
 `PATCH /api/figure/:characterId/subjects/:subjectId` with optimistic concurrency
 and **Reset to card** (zero tokens).
 
-When no model is configured, or while a profile has not been extracted yet,
-`readFigure` (`packages/core/src/figure/read.ts`) parses each cast sheet entry's
-fixed anchor into a `FigureSpec` locally with no AI call. Live chat state,
-discoveries, and chat corrections never enter either path: a figure always shows
-who the card describes.
+The studio loads its device and assets while the measurements resolve. It waits
+for the saved profile and any automatic extraction before building the selected
+people. If extraction fails or no model is configured, `readFigure`
+(`packages/core/src/figure/read.ts`) supplies local measurements. An unchanged
+profile from before the measurement prompt update reuses the saved extraction,
+seed and manual edits. Neither path uses live chat, discoveries or corrections.
 
 - `age`, `height`, and `weight` take exact metric or imperial values. Decades
   or life-stage words map to a typical age and are marked as estimates.
@@ -78,9 +79,20 @@ who the card describes.
   and lower fullness, projection, width, hip dip, cleft depth, lift, and dimple
   variations. Part-specific phrases apply only to that part, and stated
   three-number girths (`90-60-90`) capture bust girth alongside waist and hips.
-- `breasts` reads EU, US, and UK cup sizes (including `DDD`, `EE`, `FF`, `GG`,
-  `HH`, adjusted for band size) or descriptive words into millilitres, fourteen
-  distinct breast silhouettes (`round`, `perky`, `augmented`, `full`,
+- Volume is the mean in mL **per breast** before asymmetry. The reader halves
+  an explicit bilateral total. The cast reader asks for an EU cup even when
+  the card describes a volume. For each measurement the reader prefers the
+  original card's extracted value over the cast sheet's summary. A stated
+  volume (`statedBreastMl` or a literal volume in the sheet) takes priority
+  over a cup. Older `breastMl` values can include estimates, so they apply
+  only when neither is available.
+  EU, US and UK cup labels use a band-dependent estimate, with an explicit
+  underbust preferred to an estimated band for a letter alone. The table
+  approximates the overlapping ranges seen in [a study of 104 fitted
+  participants](https://www.emerald.com/ijcst/article-abstract/23/5/351/121735/Breast-volume-and-bra-size).
+  A band in `34DD-25-36` leaves the full bust girth unspecified. Without a cup
+  or volume the reader uses size words, stated girth, then body mass index.
+- `breasts` also selects one of fourteen silhouettes (`round`, `perky`, `augmented`, `full`,
   `teardrop`, `bell`, `athletic`, `eastWest`, `sideSet`, `closeSet`, `slender`,
   `conical`, `relaxed`, `asymmetric`) with upper/lower fullness, spacing,
   splay, projection, conicality, ptosis, firmness, and asymmetry variations,
@@ -104,11 +116,10 @@ who the card describes.
   asymmetry, hood coverage, and margin pigmentation (`intimate.ts`) calibrated
   by skin tone, ancestry, and seed.
 
-The parser vocabulary lives in `packages/core/src/figure/words.ts`. The
-resulting `facts` list shows every value used and whether it came from the
-card, an estimate, or a user edit. Any unstated facial trait is seeded from the
-persisted subject seed (or deterministically from the character's name when
-running locally) so they look the same on every visit.
+The local parser vocabulary lives in `packages/core/src/figure/words.ts`.
+The `facts` list summarises the main traits and marks estimates and user
+edits. Unstated facial traits use the saved subject seed, or the character's
+name in local mode, so they look the same on every visit.
 
 ## The body
 
@@ -127,8 +138,12 @@ running locally) so they look the same on every visit.
    learned from 3D scans, reusing incremental surface updates and volume
    gradients across stages. Fitting the same skeleton again with lean mass alone
    separates the fat layer. An explicit chest measurement constrains the scan
-   even when the card also gives a cup size. A manual volume edit releases
-   the inherited chest measurement unless the user also specifies a girth.
+   even when the card also gives a cup size. A stated underbust constrains
+   a separate ring of ribs tracked from the template, clear of overhanging
+   tissue. This adjustment is bounded to one standard deviation from the
+   fitted ribcage. A bra band alone never sets this measurement. A manual
+   volume edit keeps the ribcage target and releases the inherited full
+   chest measurement unless the user also specifies a girth.
    The engine measures the fullest horizontal tape in the chest band after
    gravity and contact. It can repeat the fit once if the corrected target
    moves by at least the 4 mm fitting tolerance. The reported `Shape.chest`
@@ -184,10 +199,23 @@ saved or uploaded.
 `body/sections.ts` records relative contours from the adult references.
 The front and side views differ in scale and angle. For each of the 14
 breast profiles, `body/anatomy.ts` fits upper, lower and transverse curves
-to the ribcage. Spacing sets the footprint. Splay sets the direction of
-projection. The fitter splits the requested volume between sides before
-scaling each mound to its displaced volume. This preserves asymmetry even
-at the ends of the size range.
+to the ribcage. Width and height grow with volume and fitted ribcage size.
+The surface spreads sideways along the chest wall and around the lower curve,
+tapering at the sternum and arm. Spacing controls attachment and splay changes
+direction. The fitter solves for the actual displaced volume on each side
+after spreading, preserving asymmetry even at the ends of the size range.
+
+The front and side references guide contours. Absolute scale comes from
+measurements, with substantial variation by cohort and method. In
+[a standing scan study, tables 3 and 4](https://www.frontiersin.org/journals/sports-and-active-living/articles/10.3389/fspor.2022.821210/full),
+97 soldiers standing in fitted sports bras averaged 365 mL per side, 15.8 cm
+wide, 15.2 cm high and 4.4 cm in projection. Width and height are straight
+distances between anatomical borders in 3D. Mean bust and underbust girths
+were 89.7 and 76.9 cm. In a [different 3D scan study of 58 preoperative
+patients](https://pmc.ncbi.nlm.nih.gov/articles/PMC11951940/), manual and
+automatic landmark placement gave different widths and volumes. These are
+scale checks. The model's displacement from the curved chest wall and the
+study's measured projection use different landmarks.
 
 For the nine gluteal profiles, the rear view supplies relative width and
 the side view supplies projection between waist and fold. The engine applies
@@ -321,6 +349,9 @@ frame before subdivision.
   cage carry their standing displacement into the new pose. This preserves
   sag and indentation through the switch. The solver clears the old
   velocity and lets gravity and contact adjust the load to the new pose.
+  A new or rejoining figure runs this reset offscreen. If no tick is due,
+  it solves one tick at the current pose without advancing the shared clock.
+  The canvas appears after the GPU completes a frame with the entire selected row.
   The solver updates the active cells of the 31,200-tetrahedron cage and about
   7,800 tension-only fibres in conflict-free batches. Each pass uses
   at most eight storage buffers. The solver couples shear and volume
@@ -513,7 +544,7 @@ most of the work is in not shading what nobody sees:
   shadows, ambient occlusion and diffuse colour bounce (`render/transport.ts`).
   They run at half width and height. A depth-aware filter reconstructs their
   contribution before it reaches the full-resolution image.
-- **Path tracing** is optional. It adds up to two diffuse bounces beyond the
+- **Path tracing** starts on. It adds up to two diffuse bounces beyond the
   visible surface. Secondary rays test the floor and moving ellipsoids fitted
   to the skeleton and body measurements (`render/rays.ts`). Each hit samples
   the key light and checks visibility. This can pick up offscreen light, but
@@ -558,10 +589,9 @@ the scans' packed files, and a small LRU of built figures (cleared on
 `pagehide`) stay in tab memory so reopening a figure skips re-fetching,
 re-subdividing, and re-simulating; the GPU device is still released whenever
 you leave the page, and a figure's buffers as soon as another takes its place.
-Device and model load side by side, and the scans once the model has arrived:
-the calculation waits for the model alone, so it has the line to itself. It is
-stored gzipped and sent that way, so the browser unzips it beside the page; its
-mesh comes first and is refined while the rest arrives.
+Device and model load side by side. The scans follow the model, while the
+calculation can start as soon as the model and measurements are ready.
+The browser unzips the model and refines the mesh while the rest arrives.
 
 Shaders are the slowest part of a first visit: a graphics driver compiles what a
 frame meets one after another, which takes seconds for the first figure a
@@ -609,8 +639,8 @@ pair of synthetic characters in Chromium.
 - Tattoos, scars, piercings, glasses, horns, tails, and custom outfits are not
   drawn. In bare mode, sculpted five-toe forefeet replace the scan mesh's
   smooth toe caps.
-- Parsing vocabulary is English-only. Other languages still parse numeric
-  measurements and fall back to estimates for descriptive words.
+- The extraction model can read cards in any language. The local fallback
+  recognises numeric measurements but uses English vocabulary for descriptions.
 
 ## Rebuilding the data
 

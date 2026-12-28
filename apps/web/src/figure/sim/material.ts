@@ -1,4 +1,4 @@
-import type { ButtMorph, Mound } from "../body/anatomy.ts";
+import { axillaryFascia, type ButtMorph, type Mound } from "../body/anatomy.ts";
 import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
 import type { Composition, Person } from "../body/person.ts";
 import type { Tissue } from "./tissue.ts";
@@ -115,14 +115,7 @@ export function regionalMaterial(
     // Fade out before either mobile surface. The 4 ms attachment response
     // is an estimate, shared by the weight-bearing and moving solvers.
     if (person.male < 0.75 && !model.cage.border[i]) {
-      axillaryTether[i] =
-        250 ** 2 *
-        smooth(0.135, 0.186, ax) *
-        smooth(0.225, 0.202, ax) *
-        smooth(1.215, 1.3, y) *
-        smooth(1.42, 1.35, y) *
-        smooth(0.104, 0.05, z) *
-        smooth(0.005, 0.001, h);
+      axillaryTether[i] = 250 ** 2 * axillaryFascia(ax, y, z) * smooth(0.005, 0.001, h);
     }
     tissue.overhang[i] = h > 0.005 ? 1 : 0;
     tissue.medial[i] = 0;

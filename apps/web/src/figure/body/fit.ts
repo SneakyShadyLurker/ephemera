@@ -10,7 +10,8 @@ import {
 import type { Work } from "./work.ts";
 
 export type ProportionMeasure = "shoulders" | "legRatio" | "thigh" | "arm" | "glute" | "belly";
-export type Measure = "height" | "volume" | "waist" | "hips" | "chest" | ProportionMeasure;
+type Tape = "waist" | "hips" | "chest" | "underbust";
+export type Measure = "height" | "volume" | Tape | ProportionMeasure;
 /** Value in metres or cubic metres, with the tolerance it must be met to. */
 export type Targets = Partial<Record<Measure, readonly [value: number, sigma: number]>>;
 
@@ -126,7 +127,7 @@ export class Fitter {
   private readonly edges: Uint32Array;
   private readonly thighEdges: Uint32Array;
   private readonly armEdges: Uint32Array;
-  private readonly marks: Readonly<Record<"waist" | "hips" | "chest", number>>;
+  private readonly marks: Readonly<Record<Tape, number>>;
   private readonly top: number;
   private readonly soles: readonly number[];
   private readonly shoulderLeft: number;
@@ -144,7 +145,7 @@ export class Fitter {
   private readonly bellyFront: number;
   private readonly sternumFront: number;
   /** Natural 1-SD physical scale of each regional proportion across GNM's unit-variance basis. */
-  readonly proportionSd: Readonly<Record<ProportionMeasure | "chest", number>>;
+  readonly proportionSd: Readonly<Record<ProportionMeasure | "chest" | "underbust", number>>;
   private readonly denseScratch: Float32Array;
 
   private readonly model: BodyModel;
@@ -184,6 +185,7 @@ export class Fitter {
       waist: this.front(1.055, torso),
       hips: this.front(0.862, torso),
       chest: this.front(1.238, torso),
+      underbust: this.front(1.145, torso),
     };
     const nearest = (x: number, y: number, z: number, ok?: (v: number) => boolean): number => {
       let best = 0;
@@ -250,7 +252,7 @@ export class Fitter {
 
     // Precompute natural 1-SD physical scale of each regional measure on GNM's unit-variance basis.
     const unit = new Float64Array(model.k).fill(1);
-    const sdOf = (name: ProportionMeasure | "chest"): number => {
+    const sdOf = (name: keyof typeof this.proportionSd): number => {
       const r = this.response(this.read(T, name), 1, unit);
       let s = 0;
       for (let d = 0; d < r.length; d++) s += r[d]! * r[d]!;
@@ -258,6 +260,7 @@ export class Fitter {
     };
     this.proportionSd = {
       chest: sdOf("chest"),
+      underbust: sdOf("underbust"),
       shoulders: sdOf("shoulders"),
       legRatio: sdOf("legRatio"),
       thigh: sdOf("thigh"),
@@ -294,13 +297,13 @@ export class Fitter {
     return this.soles.reduce((sum, v) => sum + P[3 * v + 1]!, 0) / this.soles.length;
   }
 
-  private section(P: Float32Array, y: number, edgeList: Uint32Array): TapePoint[] {
+  private section(P: Float32Array, y: number, edgeList: Uint32Array, reference = P): TapePoint[] {
     const points: TapePoint[] = [];
     for (let e = 0; e < edgeList.length; e += 2) {
       const a = 3 * edgeList[e]!;
       const b = 3 * edgeList[e + 1]!;
-      const ya = P[a + 1]!;
-      const yb = P[b + 1]!;
+      const ya = reference[a + 1]!;
+      const yb = reference[b + 1]!;
       if (ya < y === yb < y) continue;
       const t = (y - ya) / (yb - ya);
       points.push([P[a]! + t * (P[b]! - P[a]!), P[a + 2]! + t * (P[b + 2]! - P[a + 2]!), a, b, t]);
@@ -310,7 +313,10 @@ export class Fitter {
 
   /** A tape around a subset of mesh edges at height `y`, bridging hollows like a tailor's tape. */
   girth(P: Float32Array, y: number, edgeList: Uint32Array = this.edges): Reading {
-    const points = this.section(P, y, edgeList);
+    return this.tapeHull(this.section(P, y, edgeList));
+  }
+
+  private tapeHull(points: TapePoint[]): Reading {
     points.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
     const hull = [...chain(points), ...chain(points.toReversed())];
     const at: number[] = [];
@@ -455,8 +461,8 @@ export class Fitter {
   }
 
   /** A tape at one of the body's own marks, in centimetres. */
-  tape(P: Float32Array, name: "waist" | "hips" | "chest"): number {
-    return 100 * this.girth(P, P[3 * this.marks[name] + 1]!).value;
+  tape(P: Float32Array, name: Tape): number {
+    return 100 * this.measure(P, name);
   }
 
   /** Fullest horizontal tape in the chest band, in centimetres, after settling. */
@@ -515,6 +521,12 @@ export class Fitter {
         at: [bf, sf],
         slope: [0, 0, 1, 0, 0, -1],
       };
+    }
+    if (name === "underbust") {
+      // Carry the same ring of ribs through the fit. A moving horizontal
+      // slice can suddenly include the scan's overhanging breast instead.
+      const T = this.model.template;
+      return this.tapeHull(this.section(P, T[3 * this.marks.underbust + 1]!, this.edges, T));
     }
     if (name !== "volume") return this.girth(P, P[3 * this.marks[name] + 1]!);
     const { skinQuads: Q } = this.model;

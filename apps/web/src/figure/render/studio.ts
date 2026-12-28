@@ -129,6 +129,8 @@ export class Studio {
    * Bind the clothing restriction to the figure, including during transitions. */
   private readonly fitted = new WeakMap<Figure, { portrait: PortraitLandmarks; words: string }>();
   private shown: readonly string[] = [];
+  private heldView: { id: string; x: number } | undefined;
+  private presented: (() => void) | undefined;
   private clothed = false;
   private state: FigureState = "relaxed";
   private motion: FigureMotion = FIGURE_MOTIONS[0];
@@ -408,7 +410,7 @@ export class Studio {
 
   /**
    * Compiles all that stands in the room, and the `passes` it is computed by,
-   * then draws it once. Beside the calculation of a body this costs no time.
+   * in parallel with the body calculation. Only a finished row is drawn.
    */
   private async prepare(passes: readonly THREE.ComputeNode[]): Promise<void> {
     this.measure();
@@ -420,17 +422,23 @@ export class Studio {
     this.wake();
   }
 
-  /**
-   * Who stands in the studio, from left to right; everyone else leaves at once.
-   * `anew` frames them; someone who joins the others leaves a view alone that
-   * the owner has taken into their own hands.
-   */
-  show(ids: readonly string[], anew: boolean): void {
-    // Whom the camera is closest to now, and where they stand.
-    const [watched] = this.shown
-      .map((id) => this.figures.get(id)!)
-      .toSorted((a, b) => this.offCentre(a) - this.offCentre(b));
-    const stood = watched?.group.position.x ?? 0;
+  /** Keep the last complete frame while building replacements. Leave the
+   * rigs alone so unchanged group members keep their motion history. */
+  hold(): void {
+    // invite() can replace even the watched rig. Remember its old position
+    // by identity across successive edits until the new row is complete.
+    this.heldView ??= this.watched();
+    this.shown = [];
+    this.presented = undefined;
+    if (this.frame) cancelAnimationFrame(this.frame);
+    this.frame = 0;
+  }
+
+  /** Arrange the finished row and report when its first frame reaches the GPU. */
+  show(ids: readonly string[], anew: boolean, presented?: () => void): void {
+    this.presented = presented;
+    const watched = this.heldView ?? this.watched();
+    this.heldView = undefined;
     this.samples = 0;
     this.shown = ids.filter((id) => this.figures.has(id));
     const row = this.shown.map((id) => this.figures.get(id)!);
@@ -455,7 +463,9 @@ export class Studio {
     this.orbit.reach = Math.max(0.4, this.half);
     if (anew || this.orbit.framed) this.look(this.pose, false);
     else {
-      this.orbit.follow((watched?.group.position.x ?? 0) - stood);
+      if (watched && this.shown.includes(watched.id)) {
+        this.orbit.follow(this.figures.get(watched.id)!.group.position.x - watched.x);
+      }
       this.orbit.clampDistance();
       this.wake();
     }
@@ -490,8 +500,14 @@ export class Studio {
     return Math.max(NEAR, Math.min(0.5 * Math.min(8, ...away), 0.9 * position.y));
   }
 
-  private offCentre(figure: Figure): number {
-    return Math.abs(figure.group.position.x - this.orbit.goal.x);
+  private watched(): { id: string; x: number } | undefined {
+    const centre = this.orbit.goal.x;
+    let nearest: { id: string; x: number } | undefined;
+    for (const id of this.shown) {
+      const x = this.figures.get(id)!.group.position.x;
+      if (!nearest || Math.abs(x - centre) < Math.abs(nearest.x - centre)) nearest = { id, x };
+    }
+    return nearest;
   }
 
   /** Half the width of everyone shown. */
@@ -629,7 +645,12 @@ export class Studio {
       return;
     }
     this.blocked = false;
-    if (this.life.signal.aborted || document.hidden || this.canvas.clientWidth === 0) {
+    if (
+      this.life.signal.aborted ||
+      document.hidden ||
+      this.canvas.clientWidth === 0 ||
+      this.shown.length === 0
+    ) {
       this.frame = 0;
       return;
     }
@@ -641,72 +662,59 @@ export class Studio {
     this.frame = 0;
     const seconds = Math.min(0.1, Math.max(0, time - this.last) / 1000);
     this.last = time;
-    const occupied = this.shown.length > 0;
-    let advanced = false;
-    if (occupied) {
-      // Keep pressure, damping and recoil independent of display refresh. Bank
-      // fractional ticks so the skeleton and tissue advance by the same time.
-      this.motionAccum += Math.min(1 / 15, seconds);
-      const due = Math.floor(this.motionAccum * MOTION_HZ + 1e-7);
-      advanced = due > 0 || !this.motionPrimed;
-      if (!this.motionPrimed) {
-        this.motionPrimed = true;
+    // Keep pressure, damping and recoil independent of display refresh. Bank
+    // fractional ticks so the skeleton and tissue advance by the same time.
+    this.motionAccum += Math.min(1 / 15, seconds);
+    const due = Math.floor(this.motionAccum * MOTION_HZ + 1e-7);
+    let advanced = due > 0;
+    for (const id of this.shown) {
+      const figure = this.figures.get(id)!;
+      if (this.motionPrimed && !figure.needsMotionSync(this.motion)) continue;
+      // Rebasing transfers the standing preload but runs no dynamic solve.
+      // Keep that surface private. Even on a zero-time first frame, solve
+      // contact and pressure at the current pose before publishing the skin.
+      figure.stepMotion(this.renderer, this.motion, this.motionTime, 1 / MOTION_HZ, false);
+      if (due === 0) figure.stepMotion(this.renderer, this.motion, this.motionTime, 1 / MOTION_HZ);
+      advanced = true;
+    }
+    this.motionPrimed = true;
+    if (due > 0) {
+      this.motionAccum = Math.max(0, this.motionAccum - due / MOTION_HZ);
+      // Space pose samples evenly, at most 1/45 s apart. Submit the skin
+      // for drawing only on the last batch of a long display frame.
+      const steps = Math.ceil(due / Math.floor(MOTION_HZ / 45));
+      let done = 0;
+      for (let s = 0; s < steps; s++) {
+        const end = Math.round(((s + 1) * due) / steps);
+        const stepDt = (end - done) / MOTION_HZ;
+        done = end;
+        this.motionTime += stepDt;
         for (const id of this.shown) {
           this.figures
             .get(id)
-            ?.stepMotion(this.renderer, this.motion, this.motionTime, 1 / 60, due === 0);
+            ?.stepMotion(this.renderer, this.motion, this.motionTime, stepDt, s === steps - 1);
         }
-      } else if (due === 0) {
-        // Rebase newly visible/rejoining figures at the current `motionTime` before tracking or drawing,
-        // without stepping continuously visible figures off the accumulator.
-        for (const id of this.shown) {
-          const fig = this.figures.get(id);
-          if (fig?.needsMotionSync(this.motion)) {
-            advanced = true;
-            fig.stepMotion(this.renderer, this.motion, this.motionTime, 1 / 60);
-          }
-        }
-      }
-      if (due > 0) {
-        this.motionAccum = Math.max(0, this.motionAccum - due / MOTION_HZ);
-        // Space pose samples evenly, at most 1/45 s apart. Submit the skin
-        // for drawing only on the last batch of a long display frame.
-        const steps = Math.ceil(due / Math.floor(MOTION_HZ / 45));
-        let done = 0;
-        for (let s = 0; s < steps; s++) {
-          const end = Math.round(((s + 1) * due) / steps);
-          const stepDt = (end - done) / MOTION_HZ;
-          done = end;
-          this.motionTime += stepDt;
-          for (const id of this.shown) {
-            this.figures
-              .get(id)
-              ?.stepMotion(this.renderer, this.motion, this.motionTime, stepDt, s === steps - 1);
-          }
-        }
-      }
-      // Keep the Face preset framed on live heads during Bend/Walk without overriding manual user orbit/pan.
-      if (this.pose === "face" && this.orbit.framed) {
-        let sx = 0;
-        let sy = 0;
-        let sz = 0;
-        let n = 0;
-        for (const id of this.shown) {
-          const fig = this.figures.get(id);
-          if (fig === undefined) continue;
-          const p = fig.liveHeadPoint();
-          sx += p.x;
-          sy += p.y;
-          sz += p.z;
-          n++;
-        }
-        if (n > 0) this.orbit.trackTarget(sx / n, sy / n, sz / n);
       }
     }
+    // Keep the Face preset framed on live heads during Bend/Walk without overriding manual user orbit/pan.
+    if (this.pose === "face" && this.orbit.framed) {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      let n = 0;
+      for (const id of this.shown) {
+        const fig = this.figures.get(id);
+        if (fig === undefined) continue;
+        const p = fig.liveHeadPoint();
+        sx += p.x;
+        sy += p.y;
+        sz += p.z;
+        n++;
+      }
+      if (n > 0) this.orbit.trackTarget(sx / n, sy / n, sz / n);
+    }
     this.orbit.update(seconds);
-    const close =
-      this.shown.length > 0 &&
-      (this.orbit.goal.distance < 1.65 || (this.pose === "face" && this.orbit.framed));
+    const close = this.orbit.goal.distance < 1.65 || (this.pose === "face" && this.orbit.framed);
     const { clientHeight } = this.canvas;
     if (advanced || this.samples === 0) {
       for (const light of this.lamps) light.shadow.needsUpdate = true;
@@ -743,15 +751,19 @@ export class Studio {
       figures,
       figures.flatMap((fig) => fig.sievesFor(this.frustum)),
     );
-    if (occupied) {
-      // Keep at most one frame queued behind the GPU, even with multiple figures.
-      this.pending++;
-      void this.device.queue.onSubmittedWorkDone().then(
-        () => this.pending--,
-        () => this.pending--,
-      );
-      this.frame = requestAnimationFrame((next) => this.tick(next));
-    }
+    // Reveal the canvas only after the GPU finishes this occupied frame.
+    // Later rows have their own callback even when one frame is still queued.
+    const presented = this.presented;
+    this.presented = undefined;
+    this.pending++;
+    void this.device.queue.onSubmittedWorkDone().then(
+      () => {
+        this.pending--;
+        if (!this.life.signal.aborted) presented?.();
+      },
+      () => this.pending--,
+    );
+    this.frame = requestAnimationFrame((next) => this.tick(next));
   }
 
   dispose(): void {

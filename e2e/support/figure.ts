@@ -13,19 +13,24 @@ import { unsafe } from "./test.ts";
  * carries its state as `data-figure`, "building", "ready" or "failed".
  */
 
-export async function figureCard(request: APIRequestContext, portrait?: Buffer) {
+export async function unreadFigureCard(request: APIRequestContext, portrait?: Buffer) {
   await patchSettings(request, { castModel: "mock-cast" });
   const id = await createCharacterViaApi(request, uniqueName("Keepers"), {
     description: "Two keepers of a harbour light.",
     tags: ["Multiple Subjects"],
   });
+  if (portrait) await setPortraitViaApi(request, id, portrait);
+  return id;
+}
+
+export async function figureCard(request: APIRequestContext, portrait?: Buffer) {
+  const id = await unreadFigureCard(request, portrait);
   const read = await request.post(`/api/cast/sheets/${id}`, {
     headers: unsafe(),
     data: { model: "mock-cast" },
   });
   expect(read.status()).toBe(200);
   await read.body();
-  if (portrait) await setPortraitViaApi(request, id, portrait);
   return id;
 }
 
@@ -73,6 +78,7 @@ export async function controlFrames(page: Page) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const ask = window.requestAnimationFrame.bind(window);
+    const cancel = window.cancelAnimationFrame.bind(window);
     const present = GPUCanvasContext.prototype.getCurrentTexture;
     let queue: GPUQueue | undefined;
     let scheduled: FrameRequestCallback | undefined;
@@ -94,6 +100,12 @@ export async function controlFrames(page: Page) {
       presenting = false;
       scheduled = draw;
       return -1;
+    };
+    // The studio cancels its pending frame when the last sitter leaves.
+    // A held callback must not put the next sitter back on wall-clock time.
+    window.cancelAnimationFrame = (id) => {
+      if (id === -1) scheduled = undefined;
+      else cancel(id);
     };
     Reflect.set(window, "drawFrames", async (count: number, step: number) => {
       for (let i = 0; i < count; i++) {

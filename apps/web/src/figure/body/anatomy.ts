@@ -478,6 +478,18 @@ function chestFrame(
   };
 }
 
+/** Attachment between arm and chest in the open-arm template. The same
+ * gradual transition limits both mobile volume and the opposing tether. */
+export function axillaryFascia(ax: number, y: number, z: number): number {
+  return (
+    smooth(0.135, 0.186, ax) *
+    smooth(0.225, 0.202, ax) *
+    smooth(1.215, 1.3, y) *
+    smooth(1.42, 1.35, y) *
+    smooth(0.104, 0.05, z)
+  );
+}
+
 /** Fit one unloaded surface per side. All distances are in metres, volume in ml per side. */
 export function breasts(
   anatomy: Anatomy,
@@ -494,11 +506,10 @@ export function breasts(
     morph;
   const profile = CHEST[shape];
   const implant = shape === "augmented";
-  const widthScale = profile.width / Math.sqrt(projection);
+  const widthScale = profile.width / Math.cbrt(projection);
   const taper = clamp((conicality - 0.65) / 0.8, 0, 1);
-  const flareGain = mix(0.24, 0.085, taper);
-  const sternalHalf = clamp(0.0125 + spacing * 0.026 - (implant ? 0.002 : 0), 0.0075, 0.033);
-  const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.02;
+  const sternalHalf = clamp(0.008 + spacing * 0.023, 0.007, 0.024);
+  const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.022;
   const bQuads = anatomy.breastQuads;
   const baseVol = volume(P, bQuads);
   const scratchP = P.slice();
@@ -508,14 +519,11 @@ export function breasts(
     // the asymmetry at the upper and lower ends of the volume range.
     const sideMl = ml * (1 + side * morph.asymmetry);
     const targetSideVol = sideMl / 1e6;
-    const baseRadius = clamp(0.0074 * Math.cbrt(sideMl) + 0.011, 0.04, 0.111);
     // With increasing load the apex descends in the gravity solve. Keep the
     // unloaded pole inside the thoracic attachment, clear of the lower tether.
     const load = smooth(340, 1500, sideMl);
     const suspension = load * ptosis;
-    const radX = baseRadius * widthScale;
-    const radY = baseRadius * profile.length * Math.sqrt(widthScale);
-    const cx = 0.101 + spacing * 0.035;
+    const cx = 0.099 + spacing * 0.035;
     const cy =
       1.231 +
       morph.heightOffset * 0.033 -
@@ -526,6 +534,13 @@ export function breasts(
       if (T[3 * v]! * side > sternalHalf && anatomy.breast[v]! > 0) list.push(v);
     }
     const { ox, oy, oz, nx, ny, nz } = chestFrame(list, P, T, N, area, side, cx, cy);
+    // Scale the root with the fitted thorax. The reference dimensions in
+    // docs/FIGURE.md are lengths on the chest, not front-view widths.
+    // Larger volumes grow more in projection as the chest wall fills up.
+    const frame = clamp(Math.abs(ox) / (0.78 * cx), 0.78, 1.35);
+    const size = clamp(sideMl / 365, 0.15, 5.5);
+    const radX = 0.08 * size ** 0.23 * widthScale * Math.sqrt(frame);
+    const radY = (0.068 * size ** 0.26 * profile.length * frame ** 0.25) / projection ** 0.18;
     // Keep the ribcage tangent independent of the direction of projection.
     // In particular a lateral footprint need not face outwards.
     const latX = (side * nz) / Math.hypot(nz, nx);
@@ -533,20 +548,17 @@ export function breasts(
     const upX = side * ny * latZ;
     const upY = Math.hypot(nz, nx);
     const upZ = -side * ny * latX;
-    const yaw = 0.62 * Math.atan2(nx, nz) + side * (0.4 * splay - 0.062);
+    const yaw = 0.56 * Math.atan2(nx, nz) + side * (0.36 * splay - 0.052);
     const pitch = (profile.pitch * 0.64 - 0.095 * ptosis) * (1 - 0.5 * suspension) + 0.12 * ny;
     const outX = Math.sin(yaw) * Math.cos(pitch);
     const outY = Math.sin(pitch);
     const outZ = Math.cos(yaw) * Math.cos(pitch);
 
-    const innerReach = Math.min(
-      radX * (1 - 0.06 * splay),
-      Math.max(0.035, Math.abs(ox) - sternalHalf),
-    );
+    const innerReach = Math.min(radX, Math.max(0.035, Math.abs(ox) - sternalHalf));
     const outerReach = radX * (1.025 + 0.1 * splay + 0.06 * Math.max(0, spacing));
     const upperSpan = 1.13 + 0.15 * (upperFullness - 1);
     const lowerSpan = 0.945 + 0.17 * (lowerFullness - 1);
-    const apexShiftU = splay * 0.18 * radX;
+    const apexShiftU = splay * 0.13 * radX;
     const apexShiftY = (profile.offset - 0.035 * ptosis) * radY * (1 - 0.55 * suspension);
     let linVol = 0;
     const heights = new Float32Array(list.length);
@@ -571,7 +583,9 @@ export function breasts(
       // Interpolate meridians, with zero radial slope at the common apex and
       // attachment. Upper and lower fullness remain independent of root width.
       const vertical = section(yNorm > 0 ? profile.upper : profile.lower, r);
-      const lateral = section(profile.across, r);
+      const across = section(profile.across, r);
+      const outer = smooth(-0.55, 0.45, xNorm);
+      const lateral = across + outer * (0.42 + 0.16 * load) * across * (1 - across);
       const diagonal = (yNorm * yNorm) / Math.max(r2, 1e-12);
       const pole = mix(lowerFullness, upperFullness, smooth(-0.22, 0.22, yNorm));
       const relief = mix(lateral, vertical, diagonal) ** (1 + 0.21 * (conicality - 0.94));
@@ -579,54 +593,40 @@ export function breasts(
       const tether = smooth(sternalHalf, sternalHalf + sternalRamp, Math.abs(T[v3]!));
       // Thin the lateral tail as it meets the anterior axillary fold.
       // A wide root must not project the full lobe onto the arm anchors.
-      const axillary = smooth(0.02, 0.09, T[v3 + 2]!);
+      const fascia = axillaryFascia(Math.abs(T[v3]!), T[v3 + 1]!, T[v3 + 2]!);
+      const axillary = smooth(0.025, 0.104, T[v3 + 2]!) * (1 - fascia);
       const h = relief * fullness * tether * anatomy.breast[v]! * axillary;
-      const facing = N[v3]! * outX + N[v3 + 1]! * outY + N[v3 + 2]! * outZ;
+      // Spread the volume around the ribs. A nearly parallel extrusion
+      // leaves a narrow stalk, especially when the sternum clips one side.
+      // Fan most across the chest and gently around the lower curve.
+      const fan = (mix(0.59, 0.37, taper) + 0.08 * load) / Math.sqrt(0.19 + r2);
+      const horizontal = fan * xNorm * mix(0.65, 1, outer);
+      const verticalFan = fan * yNorm * mix(0.56, 0.19, smooth(-0.3, 0.3, yNorm));
+      const ex = outX + horizontal * latX + verticalFan * upX;
+      const ey = outY + verticalFan * upY;
+      const ez = outZ + horizontal * latZ + verticalFan * upZ;
+      const invQ = 1 / long(ex, ey, ez);
+      direction[v3] = ex * invQ;
+      direction[v3 + 1] = ey * invQ;
+      direction[v3 + 2] = ez * invQ;
+      const facing = (N[v3]! * ex + N[v3 + 1]! * ey + N[v3 + 2]! * ez) * invQ;
       linVol += h * area[v]! * Math.max(0.08, facing);
       heights[li] = h;
     }
-    // Calibrate `scale` against exact 3D displaced breast volume (handles large-amplitude flare & curvature exactly).
+    // Calibrate against the actual 3D volume, including lateral spread.
     let scale = targetSideVol / Math.max(linVol, 1e-9);
     const applySide = (sVal: number): void => {
       for (let li = 0; li < list.length; li++) {
         const v = list[li]!;
         const v3 = 3 * v;
         const h = heights[li]! * sVal;
-        if (h <= 0) {
-          height[v] = 0;
-          scratchP[v3] = P[v3]!;
-          scratchP[v3 + 1] = P[v3 + 1]!;
-          scratchP[v3 + 2] = P[v3 + 2]!;
-          continue;
-        }
         height[v] = h;
-        const dx = P[v3]! - ox;
-        const dy = P[v3 + 1]! - oy;
-        const dz = P[v3 + 2]! - oz;
-        const medClamp = smooth(sternalHalf, sternalHalf + 0.032, Math.abs(T[v3]!));
-        const flare =
-          (flareGain * smooth(0, 0.045, h) * (0.25 + 0.75 * medClamp)) /
-          Math.sqrt(dx * dx + dy * dy + dz * dz + 0.035 * 0.035);
-        // Never flare medially across the sternum plane.
-        // Blend the two slopes across the apex instead of putting a ridge on its meridian.
-        const flaredDx = dx * mix(medClamp * 0.35, 1, smooth(-0.2, 0.2, (dx * side) / radX));
-        const ex = outX + flare * flaredDx;
-        const ey = outY + flare * dy;
-        const ez = outZ + flare * dz;
-        const invQ = 1 / (long(ex, ey, ez) || 1);
-        const dirX = ex * invQ;
-        const dirY = ey * invQ;
-        const dirZ = ez * invQ;
-        direction[v3] = dirX;
-        direction[v3 + 1] = dirY;
-        direction[v3 + 2] = dirZ;
-        scratchP[v3] = P[v3]! + h * dirX;
-        scratchP[v3 + 1] = P[v3 + 1]! + h * dirY;
-        scratchP[v3 + 2] = P[v3 + 2]! + h * dirZ;
+        scratchP[v3] = P[v3]! + h * direction[v3]!;
+        scratchP[v3 + 1] = P[v3 + 1]! + h * direction[v3 + 1]!;
+        scratchP[v3 + 2] = P[v3 + 2]! + h * direction[v3 + 2]!;
       }
     };
-    // Safeguarded secant for the actual displaced volume. Direction changes
-    // with relief, so a linear area estimate alone overfills broader roots.
+    // The projected area estimates only the linear part of the swept volume.
     let last = 0;
     let lastVol = 0;
     for (let iter = 0; iter < 8; iter++) {
