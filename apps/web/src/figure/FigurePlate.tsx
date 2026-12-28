@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
 import { LEAF_EDGE } from "../portraits/Portrait.tsx";
-import type { DensePortrait } from "./body/dense.ts";
 import { FIGURE_MOTIONS, type FigureMotion } from "./body/motion.ts";
 import type { Girths } from "./FigureFacts.tsx";
 import { loadStudio } from "./loader.ts";
@@ -56,6 +55,7 @@ const TURN = Math.PI / 6;
  */
 export function FigurePlate({
   sitters,
+  reading,
   startClothed,
   onAvailable,
   label,
@@ -63,6 +63,7 @@ export function FigurePlate({
   className,
 }: {
   sitters: readonly Sitter[];
+  reading: boolean;
   startClothed: boolean;
   onAvailable: (available: boolean) => void;
   /** What the picture shows, for whoever does not see it. */
@@ -72,19 +73,19 @@ export function FigurePlate({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const controls = useRef<HTMLDivElement>(null);
-  const lastPortrait = useRef<DensePortrait | undefined>(undefined);
+  const lastView = useRef<string | null>(null);
   const [studio, setStudio] = useState<Studio | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   /** Whose body is being calculated; null once everyone stands. */
   const [building, setBuilding] = useState<string | null>(null);
-  const [standing, setStanding] = useState(false);
+  const [presented, setPresented] = useState<{ row: string; wanted: string } | null>(null);
   const [pose, setPose] = useState<Pose | null>("turned");
   const [requestedClothes, setClothed] = useState(startClothed);
   const matched = sitters.some(({ fit }) => !!fit);
   const clothed = matched || requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const [motion, setMotion] = useState<FigureMotion>(FIGURE_MOTIONS[0]);
-  const [tracing, setTracing] = useState(false);
+  const [tracing, setTracing] = useState(true);
   const reducedMotion = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
@@ -120,9 +121,9 @@ export function FigurePlate({
     return () => {
       life.abort();
       opened?.dispose();
-      lastPortrait.current = undefined;
+      lastView.current = null;
       setStudio(null);
-      setStanding(false);
+      setPresented(null);
       setBuilding(null);
     };
   }, [failed]);
@@ -147,60 +148,82 @@ export function FigurePlate({
 
   // Stabilized by deterministic spec digests so reporting built girths never restarts building.
   const wanted = sitters.map((one) => `${one.id}:${one.specKey}`).join("|");
+  // Keep the last complete picture during edits to the same people. A
+  // portrait change or a different selection must hide it immediately.
+  const row = sitters.map(({ id, fit }) => `${id}:${fit?.faceId ?? ""}`).join("|");
   const [trackedWanted, setTrackedWanted] = useState(wanted);
   const [stableSitters, setStableSitters] = useState(sitters);
   if (trackedWanted !== wanted) {
     setTrackedWanted(wanted);
     setStableSitters(sitters);
+    // A cached selection can skip the build loop's progress updates.
+    setBuilding(null);
   }
   useEffect(() => {
-    if (studio === null || stableSitters.length === 0) return;
+    if (studio === null || reading || stableSitters.length === 0) return;
     const life = new AbortController();
     const people = stableSitters;
     const build = async () => {
       // Reframe a new crop once. Rebuilding the same person for a profile
       // or colour edit should preserve their chosen preset or manual orbit.
       const portrait = people.length === 1 ? people[0]?.fit?.portrait : undefined;
-      const keepView = portrait !== undefined && lastPortrait.current === portrait;
-      // Whoever is not asked for any more leaves before anyone new is calculated.
-      const ready = new Set(
-        people
-          .filter((one) => studio.knows(one.id, one.spec, one.fit?.portrait))
-          .map(({ id }) => id),
-      );
-      const row = () => people.flatMap(({ id }) => (ready.has(id) ? [id] : []));
-      studio.show(row(), !keepView);
-      setStanding(ready.size > 0);
+      const keepView = lastView.current === row;
+      // Build the selected row together. Never reveal a provisional body,
+      // an empty stage, or one member of a group waiting for the others.
+      setPresented((previous) => (previous?.row === row ? previous : null));
+      if (people.some((one) => !studio.knows(one.id, one.spec, one.fit?.portrait))) studio.hold();
       try {
-        for (const { id, name, spec, fit } of people) {
-          if (!ready.has(id)) setBuilding(name);
-          const { waist, hips } = await studio.invite(id, spec, life.signal, fit?.portrait);
+        for (const { id, name, spec, specKey, fit } of people) {
+          if (!studio.knows(id, spec, fit?.portrait)) setBuilding(name);
+          const { chest, underbust, waist, hips } = await studio.invite(
+            id,
+            spec,
+            life.signal,
+            fit?.portrait,
+          );
           life.signal.throwIfAborted();
-          onBuilt(id, { waist: Math.round(waist), hips: Math.round(hips) });
-          if (ready.has(id)) continue;
-          ready.add(id);
-          studio.show(row(), !keepView && ready.size === 1);
-          setStanding(true);
+          onBuilt(id, {
+            specKey,
+            chest: Math.round(chest),
+            underbust: Math.round(underbust),
+            waist: Math.round(waist),
+            hips: Math.round(hips),
+          });
         }
+        studio.show(
+          people.map(({ id }) => id),
+          !keepView,
+          () => {
+            if (life.signal.aborted) return;
+            lastView.current = row;
+            setPresented({ row, wanted });
+            setBuilding(null);
+          },
+        );
         if (portrait && !keepView) studio.look("face", false);
-        lastPortrait.current = portrait;
-        setBuilding(null);
       } catch {
         if (!life.signal.aborted) setFailure(people.some(({ fit }) => !!fit) ? "fit" : "load");
       }
     };
     void build();
     return () => life.abort();
-  }, [studio, stableSitters, onBuilt]);
+  }, [studio, reading, stableSitters, row, wanted, onBuilt]);
 
   const look = (next: Pose) => studio?.look(next, !reducedMotion);
   const again = () => setFailure(null);
-  const state = failure !== null ? "failed" : standing && building === null ? "ready" : "building";
-  const status = building === null ? "Setting up the studio" : `Building ${building}`;
+  const visible = presented?.row === row;
+  const standing = !reading && presented?.wanted === wanted && building === null;
+  const state = failure !== null ? "failed" : standing ? "ready" : "building";
+  const status = reading
+    ? "Reading measurements from the card"
+    : building === null
+      ? "Setting up the studio"
+      : `Building ${building}`;
 
   return (
     <div
       data-figure={state}
+      aria-busy={state === "building"}
       className={cn(
         "relative isolate grid min-h-0 overflow-hidden rounded-xl bg-canvas text-ink",
         LEAF_EDGE,
@@ -213,8 +236,11 @@ export function FigurePlate({
           role="img"
           aria-label={label}
           className={cn(
-            "absolute inset-0 size-full cursor-grab touch-none bg-canvas text-ink outline-none transition-opacity duration-(--duration-panel-in) active:cursor-grabbing motion-reduce:transition-none",
-            standing ? "opacity-100" : "opacity-0",
+            "absolute inset-0 size-full cursor-grab touch-none bg-canvas text-ink outline-none active:cursor-grabbing",
+            visible
+              ? "opacity-100 transition-opacity duration-(--duration-panel-in) motion-reduce:transition-none"
+              : "opacity-0",
+            !standing && "pointer-events-none",
           )}
         />
       ) : (
@@ -349,8 +375,8 @@ export function FigurePlate({
       <div
         aria-live="polite"
         className={cn(
-          "pointer-events-none absolute top-0 left-0 z-(--z-raised) p-4 text-note text-reed",
-          state !== "building" && "sr-only",
+          "pointer-events-none absolute inset-0 z-(--z-raised) m-auto h-fit max-w-full p-4 text-center text-note text-reed",
+          (visible || state !== "building") && "sr-only",
         )}
       >
         {state === "building" ? status : state === "ready" ? "The figure is ready." : ""}

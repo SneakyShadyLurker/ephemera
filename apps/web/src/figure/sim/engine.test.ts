@@ -100,6 +100,21 @@ describe("a body", () => {
     expect(shape.residual).toBeLessThan(3e-3);
   });
 
+  it("fits a stated ribcage independently of the volume and full chest tape", () => {
+    for (const underbust of [75, 80]) {
+      const shape = build(
+        specOf({
+          height: "168cm",
+          weight: "60kg",
+          build: `underbust ${underbust} cm, bust 92 cm`,
+          breasts: "365 mL each, teardrop",
+        }),
+      );
+      expect(Math.abs(shape.underbust - underbust)).toBeLessThan(1.5);
+      expect(Math.abs(shape.chest - 92)).toBeLessThan(1.5);
+    }
+  });
+
   it("reduces held-out silhouette errors on the settled clothing envelope", () => {
     // Independent crops of the round rear and side plates. Hold out alternate rows.
     const rows = (y: number[], widths: number[]) => y.map((at, i) => [at, widths[i]!] as const);
@@ -177,6 +192,27 @@ describe("a body", () => {
         }
       }
       expect(maxMidMound).toBeLessThan(0.001);
+      // Volume alone can pass with a narrow, overprojected cone. Measure
+      // the settled span of the material above half relief on each side.
+      for (const side of [-1, 1]) {
+        let peak = 0;
+        for (let v = 0; v < engine.model.skinCount; v++) {
+          if (side * T[3 * v]! > 0) peak = Math.max(peak, shape.traits[4 * v + 2]!);
+        }
+        let inner = Infinity;
+        let outer = -Infinity;
+        for (let v = 0; v < engine.model.skinCount; v++) {
+          if (side * T[3 * v]! <= 0 || shape.traits[4 * v + 2]! < 0.5 * peak) continue;
+          const x = side * shape.skin[4 * v]!;
+          inner = Math.min(inner, x);
+          outer = Math.max(outer, x);
+        }
+        expect(outer - inner, expectedShape).toBeGreaterThan(1.25 * peak);
+        if (expectedShape === "teardrop") {
+          expect(outer - inner).toBeGreaterThan(0.085);
+          expect(peak).toBeLessThan(0.056);
+        }
+      }
       built.set(expectedShape, shape);
     }
     expect(resolvedShapes.size).toBe(14);
@@ -305,6 +341,13 @@ describe("a body", () => {
         (limb, k) => k < 4 * engine.model.cage.nodes.length && k % 4 === 3 && limb !== 0,
       ),
     ).toBe(false);
+  });
+
+  it("does not restore the scanned chest when the card specifies zero volume", () => {
+    const flat = specOf({ height: "168cm", weight: "60kg", breasts: "flat chest" });
+    const gain = litres(build({ ...flat, breast: 80 })) - litres(build(flat));
+    // Both sides use the same fitted wall. Allow for compression after settling.
+    expect(gain).toBeCloseTo(0.16, 1);
   });
 
   it("allocates measured displaced volume to each side before gravity and contact", () => {

@@ -44,7 +44,7 @@ export interface Build {
   activity?: number;
   waist?: number;
   hips?: number;
-  proportions?: Partial<Omit<FigureProportions, "bustGirth">>;
+  proportions?: Partial<Omit<FigureProportions, "bustGirth" | "underbustGirth">>;
 }
 
 /** What a build says; every match counts, a later one only where an earlier says nothing. */

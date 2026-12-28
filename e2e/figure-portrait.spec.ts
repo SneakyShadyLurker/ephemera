@@ -10,6 +10,7 @@ import {
   figureCard,
   openFigure,
   plate,
+  unreadFigureCard,
   watchDetail,
   withCast,
 } from "./support/figure.ts";
@@ -19,16 +20,51 @@ import { expect, test } from "./support/test.ts";
 // The only mock is the existing cast reader. No portrait inference stub.
 test.use({ channel: "chromium" });
 
-test("a clothed face idles by default and keeps moving with path tracing", async ({
+test("the first clothed figure waits for measurements and idles with path tracing on", async ({
   page,
   request,
 }) => {
   test.setTimeout(60_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await watchDetail(page);
-  await openFigure(page, await figureCard(request, await plainPng(832, 1024)));
-  await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
+  const id = await unreadFigureCard(request, await plainPng(832, 1024));
+  await openFigure(page, id);
+  // The first GET has already cached an unread card. Hold the profile
+  // refetch while the new cast and the renderer become available.
+  const profile = Promise.withResolvers<void>();
+  await page.route(`**/api/figure/${id}`, async (route) => {
+    await profile.promise;
+    await route.continue();
+  });
+  const release = Promise.withResolvers<void>();
+  let requests = 0;
+  await page.route(`**/api/figure/${id}/analyze`, async (route) => {
+    requests++;
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.getByRole("button", { name: "Read the card", exact: true }).click();
+    await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
+    await expect(page.getByRole("button", { name: "Reconstruct face" })).toBeEnabled({
+      timeout: 35_000,
+    });
+    expect(requests).toBe(0);
+    await expect(plate(page)).toContainText("Reading measurements from the card");
+    await expect(plate(page).locator("canvas")).toHaveCSS("opacity", "0");
+    profile.resolve();
+    await expect.poll(() => requests).toBe(1);
+    await expect(plate(page)).toContainText("Reading measurements from the card");
+    await expect(plate(page).locator("canvas")).toHaveCSS("opacity", "0");
+    await expect(page.getByRole("button", { name: "Front", exact: true })).toBeDisabled();
+    await expect(factsOf(page, SHEET_WOMAN)).toContainText("Not measured yet");
+  } finally {
+    profile.resolve();
+    release.resolve();
+  }
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await expect(plate(page).locator("canvas")).toHaveCSS("opacity", "1");
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText(/Chest\d+ cm around/);
   await expect(page.getByRole("button", { name: "Clothed", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
@@ -39,14 +75,49 @@ test("a clothed face idles by default and keeps moving with path tracing", async
   );
   await page.getByRole("button", { name: "Face", exact: true }).click();
   const trace = page.getByRole("button", { name: "Path tracing" });
-  await expect(trace).toHaveAttribute("aria-pressed", "false");
-  await trace.click();
   await expect(trace).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => copies(page)).toBe(1);
   const before = await plate(page).screenshot();
   await expect
     .poll(async () => changed(page, before, await plate(page).screenshot()))
     .toBeGreaterThan(0.01);
+  expect(requests).toBe(1);
+  await trace.click();
+  await expect(trace).toHaveAttribute("aria-pressed", "false");
+  await trace.click();
+  await expect(trace).toHaveAttribute("aria-pressed", "true");
+  // Editing a per-side volume should change the finished tape without
+  // requiring another model call.
+  const chest = factsOf(page, SHEET_WOMAN).getByText(/\d+ cm around/);
+  const initial = await chest.innerText();
+  const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
+  await editor.locator("summary").click();
+  const amount = editor.getByLabel(`${SHEET_WOMAN} volume per breast in mL`, { exact: true });
+  await amount.fill("950");
+  await amount.press("Tab");
+  // An edit can complete between two Playwright polls. Check visibility
+  // at the actual transition into and out of the replacement build.
+  const transitions = await plate(page).evaluateHandle((stage) => {
+    const log: string[] = [];
+    const observer = new MutationObserver(() => {
+      const canvas = stage.querySelector("canvas");
+      log.push(
+        `${stage.getAttribute("data-figure")} ${canvas && getComputedStyle(canvas).opacity}`,
+      );
+    });
+    observer.observe(stage, { attributeFilter: ["data-figure"] });
+    return () => {
+      observer.disconnect();
+      return log;
+    };
+  });
+  await editor.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("950 mL per side");
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready");
+  await expect(chest).toBeVisible();
+  expect(await chest.innerText()).not.toBe(initial);
+  expect(await transitions.evaluate((finish) => finish())).toEqual(["building 1", "ready 1"]);
+  expect(requests).toBe(1);
 });
 
 test("turning a face keeps its resolution and shadows when the camera stops", async ({
@@ -56,7 +127,14 @@ test("turning a face keeps its resolution and shadows when the camera stops", as
   test.setTimeout(60_000);
   await controlFrames(page);
   await watchDetail(page);
-  await openFigure(page, await figureCard(request, await plainPng(832, 1024)));
+  const id = await figureCard(request, await plainPng(832, 1024));
+  // An unavailable analysis releases the card once, even on a zero-time first frame.
+  let attempts = 0;
+  await page.route(`**/api/figure/${id}/analyze`, (route) => {
+    attempts++;
+    return route.fulfill({ status: 503 });
+  });
+  await openFigure(page, id);
   await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 35_000 });
   await page.getByRole("button", { name: "Face", exact: true }).click();
@@ -93,6 +171,7 @@ test("turning a face keeps its resolution and shadows when the camera stops", as
   expect(turning).toEqual(full);
   expect(await size()).toEqual(full);
   expect(await changed(page, last, settled, 20)).toBeLessThan(0.01);
+  expect(attempts).toBe(1);
 });
 
 test("finds two small faces, fits only the chosen sitter and resets without uploading", async ({

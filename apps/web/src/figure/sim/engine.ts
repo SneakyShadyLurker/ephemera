@@ -50,6 +50,10 @@ const SEXED = 1;
 /** Tolerance of a stated chest measurement in metres. */
 const CHEST_SIGMA = 0.004;
 
+// Zero volume on a female figure must use the same underlying ribcage as
+// a small positive volume. Otherwise the scan's own breast reappears at zero.
+const fitChestWall = (person: Person) => person.male < 0.5 || person.breast > 0;
+
 /** A person's body, standing and at rest. */
 export interface Shape {
   /** Render-only metres along the head normals. Never enters the identity or physics solve. */
@@ -74,6 +78,8 @@ export interface Shape {
   /** Measured on the finished body. */
   height: number;
   chest: number;
+  /** Circumference of the fitted ribcage, excluding overhanging tissue. */
+  underbust: number;
   waist: number;
   hips: number;
   /** What is left unbalanced of the tissue, as a share of its weight. */
@@ -171,8 +177,21 @@ export class Engine {
         ["belly", props.belly],
       ];
       const active = regional.filter(([, sd]) => Math.abs(sd) > 0.05);
-      if (active.length > 0 || outlines.length) {
+      const underbust =
+        props.underbustGirth !== undefined &&
+        props.bustGirth !== null &&
+        props.underbustGirth > props.bustGirth
+          ? undefined
+          : props.underbustGirth;
+      if (active.length > 0 || outlines.length || underbust !== undefined) {
         const refinedTargets: Targets = { ...baseTargets };
+        // Height, mass and the full chest already constrain this region.
+        // Allow one more standard deviation for the ribcage measurement.
+        if (underbust !== undefined) {
+          const base = fitter.measure(body.P, "underbust");
+          const radius = fitter.proportionSd.underbust;
+          refinedTargets.underbust = [clamp(underbust / 100, base - radius, base + radius), 0.006];
+        }
         for (const [measure, sd] of active) {
           const scale = fitter.proportionSd[measure];
           const baseline = fitter.measure(body.P, measure);
@@ -231,7 +250,7 @@ export class Engine {
       }
     }
     yield;
-    if (person.breast > 0) {
+    if (fitChestWall(person)) {
       yield* anatomy.flattenChest(skin);
       yield* anatomy.flattenChest(core);
     }
@@ -421,7 +440,7 @@ export class Engine {
       const radius = 2.5 * 100 * this.fitter.proportionSd.chest;
       return clamp(cm, c.chest - radius, c.chest + radius);
     };
-    const target = corrected ?? (stated === null || person.breast <= 0 ? stated : bound(stated));
+    const target = corrected ?? (stated !== null && fitChestWall(person) ? bound(stated) : stated);
     const standing = yield* this.stand(person, c, portrait, outlines, target);
     yield;
     const { skin, wall } = standing;
@@ -905,7 +924,7 @@ export class Engine {
     // The fitted scan and the settled envelope respond differently to a tape.
     // At fixed volume the settled tape moves about half as far as the scan.
     // Ease in one bounded correction before building the rig.
-    if (corrected === undefined && target !== null && stated !== null && person.breast > 0) {
+    if (corrected === undefined && target !== null && stated !== null && fitChestWall(person)) {
       const error = stated - chest;
       const next = bound(target + clamp(2 * error, -8, 8) * smooth(1, 2.5, Math.abs(error)));
       if (Math.abs(next - target) >= 100 * CHEST_SIGMA) {
@@ -996,6 +1015,7 @@ export class Engine {
       composition: c,
       height,
       chest,
+      underbust: this.fitter.tape(skin, "underbust"),
       waist,
       hips,
       residual,

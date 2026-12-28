@@ -19,7 +19,7 @@ import { readCastSheet } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { chatStore } from "../chat/session.ts";
 import { boundedTracker } from "../chat/usage.ts";
-import { currentSettings } from "../settings/settings.ts";
+import { currentSettings, settingsQuery } from "../settings/settings.ts";
 import { HELP } from "../sheet/fields.ts";
 import {
   type BackTarget,
@@ -123,6 +123,10 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
           portrait={character.data.portrait}
           people={people}
           profile={profile.data}
+          loadingProfile={
+            profile.isLoading ||
+            (profile.isFetching && profile.data?.appearanceHash !== clientAppearanceHash)
+          }
           clientAppearanceHash={clientAppearanceHash}
         />
       )}
@@ -215,12 +219,14 @@ function Sitting({
   portrait,
   people,
   profile,
+  loadingProfile,
   clientAppearanceHash,
 }: {
   characterId: string;
   portrait: number | null;
   people: readonly FigurePerson[];
   profile: FigureProfileResponse | undefined;
+  loadingProfile: boolean;
   clientAppearanceHash: string | null;
 }) {
   const queryClient = useQueryClient();
@@ -264,8 +270,8 @@ function Sitting({
   };
   const [girths, setGirths] = useState<Readonly<Record<string, Girths>>>({});
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  /** Keys for which an automatic extraction has settled, so failures never spin. */
-  const settledRef = useRef<string | null>(null);
+  const settings = useQuery({ ...settingsQuery, select: castModelOf });
+  const [settled, setSettled] = useState<{ key: string; revision: number } | null>(null);
 
   const serverHash = profile?.appearanceHash ?? null;
   const canPersist = serverHash !== null && clientAppearanceHash === serverHash;
@@ -275,22 +281,25 @@ function Sitting({
     profile.current &&
     profile.profile.subjects.length === people.length &&
     profile.profile.subjects.every((s) => s.extracted !== undefined);
-  const needsExtraction =
-    canPersist &&
-    serverHash !== null &&
-    profile !== undefined &&
-    !(profile.current && hasExtracted);
+  const needsExtraction = canPersist && !hasExtracted;
+  const model = settings.data ?? null;
+  const attemptKey =
+    needsExtraction && model !== null ? `${characterId}:${serverHash}:${model}` : null;
+  const start = attemptKey !== null && settled?.key !== attemptKey;
+  // The cache notification can follow the mutation's own state update. Hold
+  // the first build through both, even for an incomplete extraction.
+  const profileRevision = profile?.profile?.revision ?? 0;
+  const reading =
+    loadingProfile ||
+    (needsExtraction && settings.isLoading) ||
+    start ||
+    (settled?.key === attemptKey && profileRevision < settled.revision);
 
-  // Lazily extract structured anatomy once per appearance hash when a cast model is configured.
-  // Keyed on stable primitives so PATCH cache updates never abort an in-flight extraction listener.
+  // Only stable primitives drive this effect. A PATCH during analysis must
+  // neither abort the existing listener nor start a second request.
   useEffect(() => {
-    if (!needsExtraction || serverHash === null) return;
-    const settings = currentSettings();
-    const model = castModelOf(settings);
-    if (model === null) return;
-    const attemptKey = `${characterId}:${serverHash}:${model}`;
-    if (settledRef.current === attemptKey) return;
-    const reasoning = castReasoningOf(settings);
+    if (!start || attemptKey === null || model === null || serverHash === null) return;
+    const reasoning = castReasoningOf(currentSettings());
     const life = new AbortController();
     const handle = chatStore.getState().trackUsage("figure.extract", model, null);
     const usage = boundedTracker(handle, life.signal, "figure_failed");
@@ -302,12 +311,14 @@ function Sitting({
     ).then((outcome) => {
       usage.finish(outcome);
       if (life.signal.aborted) return;
-      settledRef.current = attemptKey;
-      if (!outcome.ok) return;
-      commitFigureProfile(queryClient, characterId, outcome.response, serverHash);
+      const accepted = outcome.ok
+        ? commitFigureProfile(queryClient, characterId, outcome.response, serverHash)
+        : undefined;
+      // A failure releases the local card once, with its saved user locks.
+      setSettled({ key: attemptKey, revision: accepted?.profile?.revision ?? 0 });
     });
     return () => life.abort();
-  }, [characterId, serverHash, needsExtraction, queryClient]);
+  }, [characterId, serverHash, start, attemptKey, model, queryClient]);
 
   const refresh = useMutation({
     mutationFn: async () => {
@@ -344,7 +355,11 @@ function Sitting({
 
   const onBuilt = useCallback((sitter: string, measured: Girths) => {
     setGirths((known) =>
-      known[sitter]?.waist === measured.waist && known[sitter].hips === measured.hips
+      known[sitter]?.specKey === measured.specKey &&
+      known[sitter].chest === measured.chest &&
+      known[sitter].underbust === measured.underbust &&
+      known[sitter].waist === measured.waist &&
+      known[sitter].hips === measured.hips
         ? known
         : { ...known, [sitter]: measured },
     );
@@ -356,8 +371,6 @@ function Sitting({
     shown.length === 1
       ? `Figure of ${shown[0]?.name ?? ""}, standing`
       : `Figures of ${new Intl.ListFormat("en-GB").format(shown.map(({ name }) => name))}, standing side by side`;
-  const profileRevision = profile?.profile?.revision ?? 0;
-
   return (
     <div
       inert={leaving}
@@ -373,6 +386,7 @@ function Sitting({
           <FigurePlate
             key={portrait}
             sitters={sitters}
+            reading={reading}
             startClothed={portrait !== null}
             onAvailable={setAvailable}
             label={label}
@@ -417,7 +431,11 @@ function Sitting({
             <div key={person.id} className="grid gap-1.5">
               <FigureFacts
                 person={sitters[index] ?? person}
-                girths={girths[person.id]}
+                girths={
+                  girths[person.id]?.specKey === sitters[index]?.specKey
+                    ? girths[person.id]
+                    : undefined
+                }
                 heading={people.length > 1}
               />
               {canPersist && serverHash !== null && (
@@ -440,7 +458,7 @@ function Sitting({
                 <Button
                   size="inline"
                   variant="quiet"
-                  disabled={refresh.isPending}
+                  disabled={reading || refresh.isPending}
                   onClick={() => refresh.mutate()}
                 >
                   {refresh.isPending ? "Refreshing anatomy" : "Refresh anatomy"}

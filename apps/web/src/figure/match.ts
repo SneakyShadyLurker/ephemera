@@ -9,7 +9,7 @@ export interface Match {
 }
 
 export interface Sitter extends FigurePerson {
-  fit?: { portrait: DensePortrait; skin: boolean; hair: boolean };
+  fit?: { faceId: string; portrait: DensePortrait; skin: boolean; hair: boolean };
 }
 
 export function canMatch(person: FigurePerson, face: Face) {
@@ -44,7 +44,7 @@ export function matchSitter(person: FigurePerson, match: Match | undefined): Sit
   return {
     ...person,
     spec,
-    fit: { portrait, skin: !!skin, hair: !!hair },
+    fit: { faceId: face.id, portrait, skin: !!skin, hair: !!hair },
     specKey: `${person.specKey}:${face.id}:${!!skin}:${!!hair}`,
   };
 }

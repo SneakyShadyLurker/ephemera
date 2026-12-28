@@ -5,6 +5,9 @@ import type { Sitter } from "./match.ts";
 
 /** What the tape reads on the finished body, in whole centimetres. */
 export interface Girths {
+  specKey: string;
+  chest: number;
+  underbust: number;
   waist: number;
   hips: number;
 }
@@ -88,6 +91,18 @@ export function FigureFacts({
             />
           );
         })}
+        {girths !== undefined && <Fact label="Chest" value={`${girths.chest} cm around`} />}
+        {girths !== undefined && spec.proportions.underbustGirth !== undefined && (
+          <Fact
+            label="Underbust"
+            value={`${girths.underbust} cm around`}
+            note={
+              Math.abs(girths.underbust - spec.proportions.underbustGirth) > 1
+                ? "estimated"
+                : undefined
+            }
+          />
+        )}
         <Fact
           label="Girths"
           value={

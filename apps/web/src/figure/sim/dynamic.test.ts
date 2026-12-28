@@ -1449,14 +1449,56 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     }
   }, 30_000);
 
+  it("keeps a manually framed group member centred when an edit replaces both rigs", () => {
+    const rig = (half: number) => ({
+      group: { position: { x: 0 } },
+      half,
+      sync() {},
+      stand(x: number, mark: number) {
+        this.group.position.x = x;
+        return mark + 1;
+      },
+    });
+    const figures = new Map([
+      ["left", rig(0.2)],
+      ["right", rig(0.2)],
+    ]);
+    const goal = { x: 0 };
+    const studio: Studio = Object.assign(Object.create(Studio.prototype), {
+      orbit: {
+        goal,
+        framed: false,
+        follow: (dx: number) => {
+          goal.x += dx;
+        },
+        clampDistance() {},
+      },
+      figures,
+      shown: [],
+      lamps: [],
+      shadowSpan: { value: 0 },
+      clothed: true,
+      wake() {},
+    });
+    studio.show(["left", "right"], false);
+    goal.x = figures.get("right")!.group.position.x;
+    studio.hold();
+    figures.set("left", rig(0.3));
+    figures.set("right", rig(0.2));
+    studio.show(["left", "right"], false);
+    expect(goal.x).toBeCloseTo(figures.get("right")!.group.position.x);
+  });
+
   it("keeps clothed motion in sync across rejoining, refresh rates and wrapped controls", async () => {
     const submitted = Promise.resolve();
     const stepCalls: string[] = [];
     const readOrder: string[] = [];
     const makeMockFig = (id: string, needsSync: boolean) => ({
       needsMotionSync: () => needsSync,
-      stepMotion: (_r: unknown, _m: unknown, t: number) => {
-        stepCalls.push(`${id}@${t.toFixed(2)}`);
+      stepMotion: (_r: unknown, _m: unknown, t: number, dt: number, display = true) => {
+        stepCalls.push(
+          `${id}@${t.toFixed(2)}:${motionSubsteps(dt)}:${display ? "display" : "private"}`,
+        );
         readOrder.push(`step:${id}`);
       },
       liveHeadPoint: () => {
@@ -1520,6 +1562,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       samples: 0,
       pending: 0,
       device: { queue: { onSubmittedWorkDone: () => submitted } },
+      presented: () => readOrder.push("presented"),
       nearest: () => 0.05,
       wake: () => undefined,
     });
@@ -1539,11 +1582,27 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       // 2 ms elapsed (< 1/240 s): only "rejoin" steps, BEFORE liveHeadPoint and expose.
       const studio = fakeStudio as { tick(t: number): void };
       studio.tick(102);
-      expect(stepCalls).toEqual(["rejoin@2.40"]);
+      expect(stepCalls).toEqual(["rejoin@2.40:1:private", "rejoin@2.40:1:display"]);
+      expect(fakeStudio.motionTime).toBe(2.4);
       expect(shadow.needsUpdate).toBe(true);
       expect(readOrder.filter((step) => step === "expose")).toHaveLength(1);
       expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("head:rejoin"));
       expect(readOrder.indexOf("step:rejoin")).toBeLessThan(readOrder.indexOf("expose"));
+      expect(readOrder).not.toContain("presented");
+      await submitted;
+      expect(readOrder.at(-1)).toBe("presented");
+
+      // Even with a normal frame due, a new arrival must not spend that
+      // displayed frame only rebasing. The existing member advances once.
+      stepCalls.length = 0;
+      studio.tick(116);
+      expect(stepCalls).toEqual([
+        "rejoin@2.40:1:private",
+        "stay@2.41:3:display",
+        "rejoin@2.41:3:display",
+      ]);
+      await submitted;
+      expect(readOrder.filter((step) => step === "presented")).toHaveLength(1);
 
       // Every display cadence gets the same 240 solver ticks per second,
       // including refresh rates with non-integral or sub-tick intervals.

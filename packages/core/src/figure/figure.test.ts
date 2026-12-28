@@ -307,12 +307,53 @@ describe("the body", () => {
     const ml = (breasts: string) => drawn({ height: "168cm", weight: "60kg", breasts }).breast;
     expect(ml("EU 75B")).toBeLessThan(ml("EU 75D"));
     expect(ml("EU 75D")).toBeLessThan(ml("EU 85D"));
+    expect(ml("eu 75d")).toBe(ml("EU 75D"));
+    expect(ml("A cup")).toBe(ml("cup size a"));
+    expect(ml("c cup")).toBe(ml("EU 75C"));
+    expect(ml("cup size DD")).toBe(ml("DD"));
+    expect(ml("cup size DD")).toBe(ml("34DD"));
+    expect(ml("425 cc each")).toBe(425);
+    expect(ml("850 mL total")).toBe(425);
+    expect(ml("900 mL total (450 mL each)")).toBe(450);
+    expect(ml("400 cc per side, 800 cc combined")).toBe(400);
+    expect(ml("350 mL implants (700 mL total)")).toBe(350);
+    expect(ml("combined volume: 1,200 cc")).toBe(600);
+    expect(ml("large natural breasts, no breast augmentation")).toBe(ml("large"));
+    expect(ml("no breasts")).toBe(0);
+    expect(ml("no breast tissue")).toBe(0);
+    const fromCard = readFigure(person({ breasts: "flat chest" }, "other"), undefined, {
+      cupSize: "EU 75C",
+    });
+    expect(fromCard.breast).toBe(ml("EU 75C"));
+    expect(fromCard.male).toBe(0.5);
+    const mixed = drawn({ build: "34DD-25-36" });
+    expect(mixed.breast).toBe(ml("34DD"));
+    expect(mixed.girths?.waist).toBeCloseTo(63.5);
+    expect(mixed.proportions.bustGirth).toBeNull();
+    const measured = drawn({ build: "underbust 75 cm, bust 92 cm" });
+    expect(measured.proportions.bustGirth).toBe(92);
+    expect(measured.breast).toBe(ml("EU 75C"));
     expect(ml("small")).toBeLessThan(ml("large"));
     expect(drawn({}, "male").breast).toBe(0);
   });
 
+  it("keeps articles and gram weights out of the card's bra measurements", () => {
+    for (const breasts of ["large, spilling out of a cup", "large enough to cup a handful"]) {
+      expect(drawn({ breasts }).breast).toBe(drawn({ breasts: "large" }).breast);
+    }
+    const shape = drawn({ build: "90-60-90 a curvy hourglass", breasts: "small, perky" });
+    expect(shape.breast).toBe(drawn({ breasts: "small" }).breast);
+    expect(from(shape, "bust")).toBe("estimate");
+    for (const breasts of ["400 g each", "100g each"]) {
+      expect(from(drawn({ breasts }), "bust")).toBe("estimate");
+      const read = readFigure(person({ breasts }), undefined, { cupSize: "EU 75B" });
+      expect(read.facts.find((f) => f.key === "bust")?.value).toBe("EU 75B");
+    }
+  });
+
   it("takes a body between the two where the card states no gender", () => {
     expect(drawn({}, "other").male).toBe(0.5);
+    expect(drawn({ breasts: "flat chest, cannot fill a cup" }, "other").male).toBe(0.5);
     expect(drawn({ breasts: "C cup" }, "other").male).toBe(0);
   });
 });
@@ -745,6 +786,7 @@ describe("the looks", () => {
     expect(noImplants.shape).not.toBe("augmented");
     expect(noImplants.firmness).toBeLessThan(0.92);
     expect(noImplants.upperFullness).toBeLessThan(1.34);
+    const naturalVolume = drawn({ breasts: "EU 75C" }).breast;
     for (const phrase of [
       "EU 75C, no breast implants",
       "EU 75C, without any breast implants",
@@ -753,7 +795,9 @@ describe("the looks", () => {
       "EU 75C, no boob job",
       "EU 75C, not surgically enhanced",
     ]) {
-      const b = drawn({ breasts: phrase }).intimate.breasts;
+      const figure = drawn({ breasts: phrase });
+      expect(figure.breast).toBe(naturalVolume);
+      const b = figure.intimate.breasts;
       expect(b.shape).not.toBe("augmented");
       expect(b.firmness).toBeLessThan(0.92);
       expect(b.upperFullness).toBeLessThan(1.34);

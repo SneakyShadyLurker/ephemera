@@ -294,8 +294,12 @@ Figures work for Subject cards, Multiple Subjects cards, and cards with no
 kind tag (Scenarios have no figures). Groups stand side by side at true
 relative heights, and you can view everyone together or individually. Figures
 read from the card's [cast sheet](#cast). If the card has not been read yet or
-changed since, the page offers to read it first. Every value used is listed
-beside the 3D view, with inferred traits marked as estimates.
+changed since, the page offers to read it first. The figure appears once its
+measurements and first simulated frame are ready. The panel beside the 3D
+view lists key traits and marks estimates and edits. **Adjust anatomy**
+shows volume in mL per breast. The chest measurement is the circumference
+of the finished figure. If the card specifies an underbust, the panel also
+shows the fitted ribcage measurement.
 
 On a card with a portrait, choose **Reconstruct face** to find faces even in
 a full-body picture. For a group, select a person above the crops. Check the
@@ -311,8 +315,8 @@ be estimated, the figure keeps its existing colour.
 
 Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
 buttons. Every figure starts in **Idle**. Choose **Turn**, **Walk**, or **Bend**
-to change the movement. **Path tracing** adds indirect light while the figure
-moves. It is off by default and can slow down the animation.
+to change the movement. **Path tracing** starts on and adds indirect light
+while the figure moves. Switch it off to reduce GPU load.
 
 In **Adjust anatomy**, you can change the [hairstyle and hair condition](FIGURE.md#hair).
 Choose **From card** to restore either setting without losing your other edits.

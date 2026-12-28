@@ -16,11 +16,14 @@ import { tagged } from "../prompt/tagged.ts";
 export const FIGURE_EXTRACT_OPENING =
   "You extract structured 3D anatomical measurements and physical traits for each subject of a character card.";
 
-const FIGURE_EXTRACT_INSTRUCTIONS = `${FIGURE_EXTRACT_OPENING} Read the card description directly (in any language) and return one compact JSON object with key "subjects": a list containing one entry per listed subject, matched by exact "name".
+const extractionInstructions = (
+  volumeField: "breastMl" | "statedBreastMl",
+  bustInstructions: string,
+) => `${FIGURE_EXTRACT_OPENING} Read the card description directly (in any language) and return one compact JSON object with key "subjects": a list containing one entry per listed subject, matched by exact "name".
 
 Rules:
 - Omit any field the card does not state or strongly imply; unstated features are filled deterministically elsewhere. Never invent unmentioned details or emit null/placeholder strings.
-- Honor negations explicitly: "no freckles" -> skin.freckles: 0, "no bangs" -> hair.fringe: false, "not muscular" -> low activity (0.5 to 1.2), "shaved / no pubic hair" -> pubic: "none", "flat chest / no breasts" -> breastMl: 0.
+- Honor negations explicitly: "no freckles" -> skin.freckles: 0, "no bangs" -> hair.fringe: false, "not muscular" -> low activity (0.5 to 1.2), "shaved / no pubic hair" -> pubic: "none", "flat chest / no breasts" -> ${volumeField}: 0.
 - Use metric physical units and bounded normalized scales:
   - "male": 0 female body statistics, 1 male, 0.5 androgynous/unspecified.
   - "age": apparent physical age in years (18 to 90).
@@ -28,7 +31,7 @@ Rules:
   - "activity": 0 sedentary, 1 light, 2 toned/fit, 3 athletic, 4 heavily muscular/bodybuilder.
   - "waistCm" (50 to 170), "hipsCm" (70 to 170), "bustCm" (65 to 165): exact stated girths only.
   - "waistOffsetCm" (-14 to 24), "hipsOffsetCm" (-12 to 18): shape offsets beside typical when girths are unstated.
-  - "breastMl" (80 to 1600, or 0 for flat/male chest) and/or "cupSize" (exact EU/US/UK cup string like "EU 75D" or "34C").
+${bustInstructions}
   - "proportions": optional object of regional SD offsets (-2 to +2, 0 is typical): "shoulders" (-2 narrow to +2 broad), "legRatio" (-2 short legs to +2 long-legged), "thighs" (-2 slender to +2 thick/muscular), "arms" (-2 slender to +2 muscular/thick), "glutes" (-2 flat to +2 prominent/round), "belly" (-2 flat/taut to +2 protruding/potbelly).
   - "groups": ancestry weights summing to 1 across "middleEastern", "asian", "white", "black".
   - "face": optional object of traits in SD (-2.2 to +2.2): "faceWidth", "faceLength", "jawWidth", "chinWidth", "cheekbones", "noseWidth", "noseLength", "noseTilt" (+ upturned, - hooked), "lips" (+ full, - thin), "mouthWidth", "eyeSize", "eyeTilt" (+ upturned/almond, - downturned), "foreheadHeight", "browRidge", "eyeSpacing" (+ wide-set, - close-set), "eyeDepth" (+ deep-set, - shallow), "noseBridge" (+ high/aquiline, - flat), "chinProjection" (+ jutting, - receding), "lipRatio" (+ fuller lower lip, - fuller upper), "cheekFullness" (+ plump/round, - hollow/gaunt).
@@ -47,10 +50,22 @@ Rules:
 
 Answer with the JSON object alone, with nothing before or after it and no code fence.`;
 
+const FIGURE_EXTRACT_INSTRUCTIONS = extractionInstructions(
+  "statedBreastMl",
+  '  - "statedBreastMl" is the volume of ONE breast in mL only if the card gives a volume (80 to 1600, or 0 for an explicitly flat chest). Divide an explicit bilateral total by two. Do not convert a cup to mL or estimate mL from appearance. Copy a stated band and cup to "cupSize" (e.g. "EU 75D", "UK 34DD", "C cup"). "bustCm" measures around the fullest point. "underbustCm" (55 to 125) is a separate stated tape measurement. A bra band is neither girth.',
+);
+
+/** Preserve the previous prompt byte for byte for saved profile matching. */
+const BEFORE_MEASUREMENTS = extractionInstructions(
+  "breastMl",
+  '  - "breastMl" (80 to 1600, or 0 for flat/male chest) and/or "cupSize" (exact EU/US/UK cup string like "EU 75D" or "34C").',
+);
+export const figureExtractInstructionsBeforeMeasurements = (): string => BEFORE_MEASUREMENTS;
+
 /** Static system instructions for structured figure anatomy extraction. */
 export const figureExtractInstructions = (): string => FIGURE_EXTRACT_INSTRUCTIONS;
 
-const FIGURE_EXTRACT_INSTRUCTIONS_V1 = FIGURE_EXTRACT_INSTRUCTIONS.replace(
+const FIGURE_EXTRACT_INSTRUCTIONS_V1 = BEFORE_MEASUREMENTS.replace(
   '    - "breasts": { "shape": "round"|"perky"|"augmented"|"full"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "firmness" (0.1..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.\n    - "butt": { "shape": "round"|"bubble"|"heart"|"pear"|"square"|"vShape"|"athletic"|"saggy"|"flat", "upperFullness" (0.45..1.48), "lowerFullness" (0.55..1.5), "projection" (0.55..1.55), "width" (0.72..1.38), "hipDip" (0..1), "cleftDepth" (0.55..1.5), "lift" (-0.45..0.45), "dimples" (0.1..1) }.',
   '    - "breasts": { "shape": "round"|"teardrop"|"bell"|"athletic"|"eastWest"|"sideSet"|"closeSet"|"slender"|"conical"|"relaxed"|"asymmetric", "upperFullness" (0.45..1.42), "lowerFullness" (0.72..1.48), "spacing" (-0.38..0.55), "splay" (-0.2..0.85), "projection" (0.72..1.42), "conicality" (0.65..1.45), "ptosis" (0.08..1.0), "asymmetry" (-0.24..0.24, +left larger), "heightOffset" (-0.35..0.35) }.',
 );

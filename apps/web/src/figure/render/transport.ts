@@ -57,7 +57,7 @@ const at = (map: N, p: N) => map.sample(p).level(0);
 
 /** Camera and pose history belong to one studio, including its projection jitter and control inset. */
 export class Transport {
-  readonly tracing = uniform(0);
+  readonly tracing = uniform(1);
   readonly scene = new RayScene();
   readonly clip = uniform(new THREE.Matrix4());
   readonly inverse = uniform(new THREE.Matrix4());
