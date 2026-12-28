@@ -83,6 +83,7 @@ describe("hair", () => {
   it.each([
     ["long straight blonde hair", 45, 75],
     ["black bob with bangs", 15, 40],
+    ["sleek lob", 22, 32],
     ["waist-length red hair in a single braid", 55, 95],
     ["long brown hair in a ponytail", 35, 70],
   ])("hangs as long as the card has it: %s", (words, from, to) => {
@@ -110,20 +111,36 @@ describe("hair", () => {
     },
   );
 
-  it.each(["low ponytail", "twin braids"])(
-    "keeps the forehead clear on the way to a low tie: %s",
-    (style) => {
-      // Seed 51 plants a guide almost directly opposite the tie on this head.
-      const { hair } = specOf({ hair: style });
-      const { locks } = atOnce(prepareHair(model, skin, hair, 51))!;
-      let lowest = crown;
-      for (let i = 0; i < locks.length; i += 4) {
-        if (Math.abs(locks[i]!) < 0.065 && locks[i + 2]! > 0.065)
-          lowest = Math.min(lowest, locks[i + 1]!);
-      }
-      expect(crown - lowest).toBeLessThan(0.07);
-    },
-  );
+  it.each([
+    { style: "low ponytail" },
+    { style: "twin braids" },
+    { style: "sleek ponytail" },
+    { style: "undercut ponytail" },
+    { style: "long skater cut" },
+    { style: "skater cut", length: 0.12 },
+    { style: "soft crop", length: 0.12 },
+  ])("keeps longer hair clear of the forehead: $style", ({ style, length }) => {
+    // Seed 51 plants a guide almost directly opposite the tie on this head.
+    const { hair } = specOf({ hair: style });
+    if (length !== undefined) hair.length = length;
+    const { locks } = atOnce(prepareHair(model, skin, hair, 51))!;
+    let lowest = crown;
+    for (let i = 0; i < locks.length; i += 4) {
+      if (Math.abs(locks[i]!) < 0.065 && locks[i + 2]! > 0.065)
+        lowest = Math.min(lowest, locks[i + 1]!);
+    }
+    expect(crown - lowest).toBeLessThan(0.07);
+  });
+
+  it("keeps the brush standing up when a measurement extends the tips", () => {
+    const { hair } = specOf({ hair: "brush cut" });
+    const { locks, points } = atOnce(prepareHair(model, skin, { ...hair, length: 0.045 }, 51))!;
+    let highestTip = -Infinity;
+    for (let i = 4 * (points - 1) + 1; i < locks.length; i += 4 * points) {
+      highestTip = Math.max(highestTip, locks[i]!);
+    }
+    expect(highestTip - crown).toBeGreaterThan(0.04);
+  });
 
   it("keeps the turns in long coils instead of sampling through them", () => {
     const spec = specOf({ hair: "long coily black hair" });

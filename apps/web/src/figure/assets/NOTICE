@@ -29,6 +29,13 @@ detail.avif, pores.avif, tint.avif, cloth.avif, socks.avif, face.avif,
 face-age.avif, face-hd.avif, body.avif, areola.avif, intimate.avif and
 iris.avif were generated for this project.
 
+The mh* guides in body/combs.json adapt seven hair templates by Tomáš
+Klecer from the MakeHuman Community Hair editor pack. Ephemera resampled
+and fitted the curves to the GNM scalp. The source is shared under CC0.
+https://static.makehumancommunity.org/assets/assetpacks/haireditor.html
+https://static.makehumancommunity.org/assets/assetpacks/index.html#functional-asset-packs
+https://creativecommons.org/publicdomain/zero/1.0/
+
 The tongue mesh in the GNM oral geometry includes material under the MIT
 License. See https://github.com/google/GNM/blob/main/LICENSE
 

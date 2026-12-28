@@ -74,6 +74,8 @@ test("anatomy edits persist across reload and reset cleanly to the card", async 
 
   const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editor.locator("summary").click();
+  await editor.getByRole("combobox", { name: "Hairstyle" }).click();
+  await page.getByRole("option", { name: "Sleek lob" }).click();
   await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
   await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
   await editor.getByRole("button", { name: "Apply" }).click();
@@ -84,10 +86,15 @@ test("anatomy edits persist across reload and reset cleanly to the card", async 
   await expect(womanAfterReload.locator("div").filter({ hasText: "170 cm" })).toContainText(
     "edited",
   );
+  await expect(womanAfterReload).toContainText("Sleek lob");
 
   const editorAfterReload = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editorAfterReload.locator("summary").click();
+  await expect(editorAfterReload.getByRole("combobox", { name: "Hairstyle" })).toHaveText(
+    "Sleek lob",
+  );
   await editorAfterReload.getByRole("button", { name: "Reset to card" }).click();
+  await expect(womanAfterReload).not.toContainText("Sleek lob");
   await expect(womanAfterReload.locator("div").filter({ hasText: "168 cm" })).not.toContainText(
     "edited",
   );
