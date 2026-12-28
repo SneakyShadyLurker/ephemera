@@ -66,7 +66,8 @@ def create(library, target):
 def validate(library):
     # The renderer addresses these centre lines by index, unlike a field of
     # nearby combs. Do not silently drop one when editing in Sculpt mode.
-    for name, count in (("gather", 5), ("plait", 2), ("rows", 4)):
+    for name, count in (("gather", 5), ("plait", 2), ("rows", 4),
+                        ("mhSleekPony", 1), ("mhUndercutPony", 1)):
         if len(library.get(name, [])) != count:
             raise ValueError(f"{name} needs exactly {count} ordered guides")
     if any(len(g) < 30 for g in library["rows"]):
@@ -91,9 +92,13 @@ def save(path):
                 x, y, z = obj.matrix_world @ point.position
                 coords.extend(round(v * 1000) for v in (x, z, -y))
             guides.append(coords)
-    validate(library)
     if path.exists() and set(json.loads(path.read_text())) != set(library):
         raise ValueError("Check comb names before replacing the library")
+    write_library(path, library)
+
+
+def write_library(path, library):
+    validate(library)
     sections = [f'  {json.dumps(name)}: [\n    ' + ',\n    '.join(map(json.dumps, library[name])) +
                 '\n  ]' for name in sorted(library)]
     path.write_text('{\n' + ',\n'.join(sections) + '\n}\n')
@@ -105,5 +110,13 @@ if __name__ == "__main__":
         create(json.loads(GUIDES.read_text()), Path(args[0]).resolve())
     elif command == "save":
         save(GUIDES)
+    elif command == "makehuman":
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from makehuman import import_combs
+
+        library = json.loads(GUIDES.read_text())
+        library.update(import_combs(library))
+        write_library(GUIDES, library)
     else:
         raise ValueError(command)

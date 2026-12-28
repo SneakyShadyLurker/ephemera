@@ -27,6 +27,19 @@ const cuts = {
   "Half-up": cut(/\bhalf[- ]up\b/i, 0.46, { tie: "ponytail" }),
   "High ponytail": cut(/\bhigh pony[- ]?tail\b/i, 0.54, { tie: "ponytail", parting: "back" }),
   "Low ponytail": cut(/\blow pony[- ]?tail\b/i, 0.49, { tie: "ponytail" }),
+  "Sleek ponytail": cut(/\bsleek pony[- ]?tail\b/i, 0.45, {
+    tie: "ponytail",
+    parting: "back",
+    curl: 0.02,
+    volume: 0.25,
+    mess: 0.1,
+  }),
+  "Undercut pony": cut(/\bundercut pony(?:[- ]?tail)?\b/i, 0.39, {
+    tie: "ponytail",
+    sides: 0.005,
+    parting: "back",
+    mess: 0.28,
+  }),
   Pigtails: cut(/\b(?:twin ?tails|pigtails|bunches)\b/i, 0.46, { tie: "twintails" }),
   "Messy bun": cut(/\b(?:messy|loose|undone) bun\b/i, 0.48, { tie: "bun", mess: 1 }),
   Chignon: cut(/\b(?:low bun|chignon)\b/i, 0.46, { tie: "bun", mess: 0.1 }),
@@ -35,6 +48,22 @@ const cuts = {
   "Buzz cut": cut(/\b(?:buzz(?:ed|[- ]?cut)?|crew[- ]?cut)\b/i, 0.009, { sides: 0.004 }),
   "Textured crop": cut(/\btextured crop\b/i, 0.06, { sides: 0.014, mess: 0.7 }),
   "Messy crop": cut(/\b(?:messy|tousled) crop\b/i, 0.075, { sides: 0.026, mess: 1 }),
+  "Soft crop": cut(/\bsoft crop\b/i, 0.032, {
+    sides: 0.016,
+    parting: "back",
+    mess: 0.25,
+  }),
+  "Brush cut": cut(/\bbrush[- ]?cut\b/i, 0.031, {
+    sides: 0.009,
+    parting: "back",
+    volume: 0.63,
+    mess: 0.72,
+  }),
+  "Skater cut": cut(/\bskater[- ]cut\b/i, 0.082, {
+    sides: 0.032,
+    parting: "back",
+    mess: 0.49,
+  }),
   Pixie: cut(/\bpixie\b/i, 0.083, { sides: 0.028, parting: "side", mess: 0.62 }),
   Quiff: cut(/\bquiff\b/i, 0.09, { sides: 0.018, parting: "side", volume: 0.8 }),
   Pompadour: cut(/\bpompadour\b/i, 0.125, { sides: 0.035, parting: "back", volume: 1, mess: 0.1 }),
@@ -51,6 +80,15 @@ const cuts = {
     sides: 0.032,
     volume: 0.15,
     parting: "side",
+  }),
+  "Sleek lob": cut(/\b(?:sleek|straight) lob\b/i, 0.42, {
+    curl: 0.02,
+    volume: 0.25,
+    mess: 0.1,
+  }),
+  "Flipped layers": cut(/\bflipped[- ](?:out )?layers\b/i, 0.25, {
+    volume: 0.66,
+    mess: 0.46,
   }),
   "Layered bob": cut(/\b(?:layered|stacked|graduated) bob\b/i, 0.25, {
     volume: 0.67,
@@ -96,13 +134,14 @@ const textures = Object.values(cuts).filter(({ shape }) => shape.curl !== undefi
 
 // A half-up bob still has a bob's length. An explicit measurement wins, and
 // a generic "short" or "long" alone has the lowest priority.
+const short = 0.085;
 const lengths = [
   ...HAIR_LENGTHS,
   [cuts.Pixie.words, cuts.Pixie.shape.length],
   [cuts.Bob.words, cuts.Bob.shape.length],
   [cuts["Buzz cut"].words, cuts["Buzz cut"].shape.length],
   [/\blong\b/i, 0.55],
-  [/\bshort\b/i, 0.085],
+  [/\bshort\b/i, short],
 ] as const;
 
 /** These describe an existing cut when mentioned on a card. */
@@ -147,12 +186,21 @@ export function hairShape(
   const tie = isMultiBraid(details.style)
     ? "loose"
     : (firstOf(text, TIE_WORDS) ?? shape?.tie ?? "loose");
-  const stated = firstOf(crown, lengths);
+  // The fringe has its own length. A long fringe needn't turn a crop into long hair.
+  const stated = firstOf(
+    crown.replace(/\b(?:very )?(?:short|long)[- ](?:bangs|fringe)\b/gi, " "),
+    lengths,
+  );
   const cut = SIDES_ONLY.test(text);
   // An undercut or a fade on loose hair is a short cut; tied hair is long enough to tie.
   const usual = tie !== "loose" ? 0.5 : cut ? 0.055 : male > 0.5 ? 0.07 : 0.42;
   const size = tie !== "loose" && named?.tie === "loose" ? undefined : named;
-  const length = wornLength(stated ?? size?.length ?? usual, tie);
+  // "Short" and "very short" can trim a named cut, never lengthen it.
+  const requested = stated ?? size?.length ?? usual;
+  const length = wornLength(
+    size && requested <= short ? Math.min(requested, size.length) : requested,
+    tie,
+  );
   const faded = cut || /\b(?:mohawk|crew[- ]?cut)\b/i.test(text);
   const noFringe = /\b(?:no|without|lacks?|free of)\s+(?:a\s+)?(?:bangs|fringe)\b/i.test(text);
   return {

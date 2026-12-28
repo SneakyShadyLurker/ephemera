@@ -414,6 +414,21 @@ describe("the looks", () => {
       locks: true,
     });
     expect(drawn({ hair: "half-up bob" }).hair).toMatchObject({ style: "Half-up", length: 0.25 });
+    expect(drawn({ hair: "waist-length undercut ponytail" }).hair).toMatchObject({
+      style: "Undercut pony",
+      tie: "ponytail",
+      sides: 0.005,
+      length: 0.74,
+    });
+    expect(drawn({ hair: "wavy skater cut with long bangs" }).hair).toMatchObject({
+      style: "Skater cut",
+      length: 0.082,
+      fringe: true,
+      curl: 0.36,
+    });
+    expect(drawn({ hair: "short soft crop" }).hair.length).toBe(0.032);
+    expect(drawn({ hair: "very short brush cut" }).hair.length).toBe(0.031);
+    expect(drawn({ hair: "chin-length brush cut" }).hair.length).toBe(0.25);
   });
 
   it("gives a beard to the man described with one", () => {

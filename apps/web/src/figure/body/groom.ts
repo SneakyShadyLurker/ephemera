@@ -1,4 +1,4 @@
-import type { FigureBeard, FigureHair, FigurePubic } from "@ephemera/core";
+import type { FigureBeard, FigureHair, FigurePubic, HairStyle } from "@ephemera/core";
 import { Collider } from "./collider.ts";
 import combs from "./combs.json";
 import { random } from "./face.ts";
@@ -412,19 +412,36 @@ const fields = {
   back: paths(combs.back),
   curtain: paths(combs.curtain),
   fringe: paths(combs.fringe),
+  soft: paths(combs.mhSoftCrop),
+  brush: paths(combs.mhBrush),
+  skater: paths(combs.mhSkater),
+  lob: paths(combs.mhLob),
+  flipped: paths(combs.mhFlipped),
 };
 const gather = paths(combs.gather);
+const ponytails: Partial<Record<HairStyle, Path>> = {
+  "Sleek ponytail": new Path(combs.mhSleekPony[0]!),
+  "Undercut pony": new Path(combs.mhUndercutPony[0]!),
+};
+const fittedPony = ({ style, tie }: FigureHair) =>
+  tie === "ponytail" && style ? ponytails[style] : undefined;
 const plait = paths(combs.plait);
 const cornrows = paths(combs.rows);
 
 function fieldFor(hair: FigureHair) {
   const { style, length, parting, curl } = hair;
   if (length >= 0.14) {
+    if (style === "Sleek lob") return fields.lob;
+    if (style === "Flipped layers") return fields.flipped;
     if (style === "Bob" || style === "Layered bob") return fields.bob;
     if (style === "Long layers" || style === "Wolf cut" || style === "Beach waves")
       return fields.layers;
     return curl > 0.42 && !hair.locks ? fields.curl : fields.drape;
   }
+  // Beyond these cuts' reach, sweep the extra length away from the face.
+  if (style === "Soft crop" && length <= 0.045) return fields.soft;
+  if (style === "Brush cut" && length <= 0.045) return fields.brush;
+  if (style === "Skater cut" && length <= 0.085) return fields.skater;
   if (style === "Pixie") return fields.pixie;
   if (style === "Pompadour" || style === "Quiff") return fields.lift;
   if (style === "Textured crop" || style === "Messy crop") return fields.crop;
@@ -455,7 +472,9 @@ function section(hair: FigureHair, part: number, { t }: Root): number {
     const tail = hair.tie === "ponytail" || hair.tie === "twintails";
     if (hair.mess >= 0.8 && Math.abs(x) > 0.045 && z > 0.065 && insideHair(...t) < 0.012)
       return 4 + side;
-    if (tail && Math.abs(x) > 0.058 && z > 0.054 && insideHair(...t) < 0.007) return 4 + side;
+    // Both fitted tails pull the temples tight up to the clipped sides.
+    if (tail && !fittedPony(hair) && Math.abs(x) > 0.058 && z > 0.054 && insideHair(...t) < 0.007)
+      return 4 + side;
     if (hair.sides < 0.02 && y < 1.65) return 6 + side;
     return 8 + (x > 0 ? 1 : 0);
   }
@@ -608,14 +627,17 @@ class Groomer {
         ? smooth(0.048, 0.12, z) * (style === "Beach waves" ? 0.1 : 0.35)
         : 0;
     const fade = style === "Fade" || style === "Undercut";
-    const bob = field === fields.bob;
+    // Keep the cut line and the short upper layers in the sculpt when scaling a named cut.
+    const shaped = field === fields.bob || field === fields.flipped || field === fields.lob;
+    const followGuide = bangs || shaped;
+    const crop = field === fields.soft || field === fields.brush;
     const afro = style === "Afro";
     const v = fade ? smooth(style === "Fade" ? 1.627 : 1.652, 1.68, y) : towardsCrown;
     const cut = mix(hair.sides, hair.length, v);
     const guideLength = choices.reduce((s, c) => s + c.weight * c.path.length, 0);
     const length =
-      (bangs || bob
-        ? guideLength * (bob ? hair.length / 0.25 : 1)
+      (followGuide
+        ? guideLength * (bangs ? 1 : hair.length / (field === fields.lob ? 0.42 : 0.25))
         : tendril
           ? (0.09 + 0.074 * next()) * (0.22 + 0.78 * mess ** 2)
           : group === 6 || group === 7
@@ -625,7 +647,7 @@ class Groomer {
       (1 - framing) *
       (1 - (0.025 + mess * 0.085) * next() ** 2);
     const curl = locks ? 0 : hair.curl;
-    const shrink = short || bangs || bob ? 1 : 1 - (this.wet ? 0.32 : 0.48) * curl ** 1.7;
+    const shrink = short || followGuide ? 1 : 1 - (this.wet ? 0.32 : 0.48) * curl ** 1.7;
     const distance = length * shrink;
     const lift =
       (0.002 + 0.016 * volume) *
@@ -637,20 +659,25 @@ class Groomer {
     const whorl = smooth(0.063, 0, Math.hypot(x - 0.014, z - 0.002)) * smooth(1.66, 1.7, y);
     // The part ends at the crown. Turn the inner combs down the back and
     // let them overlap the centre line rather than continuing a split to the tips.
-    const rear =
-      group < 2 && !short ? smooth(0.063, 0.008, z) * smooth(0.057, 0.008, Math.abs(x)) : 0;
+    const nape = field === fields.skater ? smooth(1.69, 1.64, y) : short ? 0 : 1;
+    const rear = group < 2 ? nape * smooth(0.063, 0.008, z) * smooth(0.057, 0.008, Math.abs(x)) : 0;
     for (let i = 1; i <= lastNode; i++) {
       const u = i / lastNode;
       const s = u * distance;
       const free = smooth(0, 0.056, s);
       let q: Vec = [0, 0, 0];
       for (const { path: c, weight } of choices) {
-        const sample = c.at(bob || bangs ? u * c.length * (length / guideLength) : s / head.scale);
+        // Stretch the short crops along their own curves. Letting gravity
+        // extend them would fold upright brush tips back into the scalp.
+        const scale = crop && c.length > 0 ? Math.max(head.scale, distance / c.length) : head.scale;
+        const run = followGuide ? u * c.length * (length / guideLength) : s / scale;
+        // The skater fringe already reaches the brow on the fitted head.
+        const sample = c.at(field === fields.skater ? Math.min(run, u * c.length) : run);
         const delta = sub(sample, c.root);
         // Keep the part in its own place, then let its heavier side sweep over the crown.
         delta[0] =
           side * delta[0] + (side * c.root[0] - x) * (locks ? 0.47 : 0.8) * smooth(0, 0.12, s);
-        q = add(q, delta, weight * head.scale);
+        q = add(q, delta, weight * scale);
       }
       if (rear > 0) {
         q[2] = mix(q[2], -Math.hypot(q[0], q[2]), rear * 0.82);
@@ -675,7 +702,9 @@ class Groomer {
         at[1] -= 0.015 * free * smooth(0.18, 0.066, s);
         at[2] += fan * Math.cos(phase + 2 * u);
       }
-      if (afro || length < 0.02) {
+      // The brush is already radial. Bending just its short sides downward
+      // opens a part around the head where they meet the upright crown.
+      if (afro || (length < 0.02 && field !== fields.brush)) {
         const away = unit(
           add(n, [0.14 * Math.sin(phase), afro ? 0.21 : -0.5, 0.14 * Math.cos(phase)]),
         );
@@ -697,7 +726,7 @@ class Groomer {
         this.clear(at, gap);
         if (long(...sub(at, prev)) <= step * 1.16) break;
       }
-      if (s > 0.16 && !bob && !bangs) at[1] = Math.min(at[1], prev[1] - 0.18 * step);
+      if (s > 0.16 && !followGuide) at[1] = Math.min(at[1], prev[1] - 0.18 * step);
       path.push(at);
     }
     return { path, pin: 0, length };
@@ -720,7 +749,8 @@ class Groomer {
       ? cornrows[lane]!
       : braid
         ? plait[twins ? 1 : 0]!
-        : gather[twins ? 3 : high ? 0 : low ? 1 : style === "Top knot" ? 4 : 2]!;
+        : (fittedPony(hair) ??
+          gather[twins ? 3 : high ? 0 : low ? 1 : style === "Top knot" ? 4 : 2]!);
     const nape = rows ? track.distances[8]! : 0.291;
     const alongScalp = (i: number) => (rows ? (nape * (i - 0.42)) / 7.58 : (nape * i) / 8);
     const sample = (s: number) => {

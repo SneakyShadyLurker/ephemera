@@ -413,6 +413,42 @@ blender -b /tmp/combs.blend -P scripts/figure/grooms.py -- save
 bun --no-install biome format --write apps/web/src/figure/body/combs.json
 ```
 
+### MakeHuman hairstyles
+
+Seven choices use Tomáš Klecer’s [Hair editor templates](https://static.makehumancommunity.org/assets/assetpacks/haireditor.html).
+MakeHuman lists the pack under [CC0](https://static.makehumancommunity.org/assets/assetpacks/index.html#functional-asset-packs).
+Only the fitted guides ship with Ephemera. Choosing a style needs no download.
+
+| Hairstyle | Blender source object | Editable comb |
+| --- | --- | --- |
+| Soft crop | `basic_short_hair` | `mhSoftCrop` |
+| Brush cut | `hedgehog` | `mhBrush` |
+| Skater cut | `short_cap` | `mhSkater` |
+| Sleek lob | `straight_hair_to_shoulder` | `mhLob` |
+| Flipped layers | `hair_to_shoulder` | `mhFlipped` |
+| Sleek ponytail | `back_pigtail` | `mhSleekPony` |
+| Undercut pony | `short_ponnytail` | `mhUndercutPony` |
+
+`scripts/figure/makehuman.py` fits the source curves to the head, samples
+them at the existing scalp landmarks and trims the lob to the collarbone.
+Each ponytail keeps a single centre line from the band to the tip. The
+studio gathers the hair from the fitted scalp to the band. Colour, motion
+and weather work the same way as for the other cuts.
+
+To rebuild these seven combs from the original pack, run the following
+from the repository root. This replaces any hand edits to the seven
+combs. The importer checks the source Blender file before writing.
+
+```sh
+work=$(mktemp -d)
+curl -fL --max-time 120 https://files.makehumancommunity.org/functional/haireditor.zip -o "$work/hair.zip" &&
+echo "e47ade8e58e31c12c1331fe96801059cb1bf0178f064b9bd4a63f343bcecbe72  $work/hair.zip" | shasum -a 256 -c - &&
+unzip -p "$work/hair.zip" hair/haireditor/hair.blend > "$work/hair.blend" &&
+blender -b --factory-startup --offline-mode --disable-autoexec "$work/hair.blend" \
+  --python-exit-code 1 -P scripts/figure/grooms.py -- makehuman &&
+bun --no-install biome format --write apps/web/src/figure/body/combs.json
+```
+
 ## The picture
 
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
