@@ -543,12 +543,17 @@ export function createFigureApi(deps: ModelRouteDeps) {
               if (entry.id === subjectId) {
                 const nextOverrides = request.reset
                   ? null
-                  : mergeUserOverrides(prior?.overrides, request.patch);
+                  : Object.keys(request.patch).length > 0
+                    ? mergeUserOverrides(prior?.overrides, request.patch)
+                    : prior?.overrides;
                 return resolveFigureSubject({
                   entry,
                   extracted: sameHash ? prior?.extracted : undefined,
                   prior,
                   overrides: nextOverrides,
+                  ...(request.portraitFace === undefined
+                    ? {}
+                    : { portraitFace: request.portraitFace }),
                   newSeed: () => figureSeed(entry.anchor.name),
                 });
               }

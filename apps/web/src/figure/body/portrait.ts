@@ -133,7 +133,7 @@ function observations(points: SparsePortrait) {
   return { active, left: eye(locations.leftEye), right: eye(locations.rightEye) };
 }
 
-export function isDensePortrait(points: PortraitLandmarks | undefined): points is DensePortrait {
+export function isDensePortrait(points: unknown): points is DensePortrait {
   return !!points && typeof points === "object" && "kind" in points && points.kind === "gnm";
 }
 

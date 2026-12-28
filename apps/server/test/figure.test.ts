@@ -5,6 +5,8 @@ import {
   type CharacterCard,
   castFingerprintInput,
   emptyCastAnchor,
+  FIGURE_PORTRAIT_COEFFICIENTS,
+  type FigurePortraitFace,
   figureAppearanceHash,
   figureAppearanceHashV1,
   figureExtractAnswerSchema,
@@ -1023,5 +1025,119 @@ describe("figure profiles store and API", () => {
     expect(analyzed.profile?.subjects[1]?.spec.intimate.butt.shape).toBe("saggy");
     expect(analyzed.profile?.subjects[1]?.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
     expect(analyzed.profile?.subjects[1]?.spec.height).toBe(179);
+  });
+
+  it("persists reconstructed portraitFace across anatomy edits, reset, refresh, and cast rereads, and clears it explicitly", async () => {
+    const { app, stores, characterId } = setup([answer(EXTRACT_ANSWER)]);
+    const entry = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+    const portraitFace: FigurePortraitFace = {
+      coefficients: Array.from({ length: FIGURE_PORTRAIT_COEFFICIENTS }, (_, i) =>
+        i === 0 ? 0.42 : i === 3 ? -0.31 : 0,
+      ),
+      portraitVersion: 5,
+      skin: { tone: 0.44, undertone: 0.25 },
+      hair: { root: [0.1, 0.08, 0.06], tip: [0.16, 0.12, 0.09] },
+    };
+
+    // Rejects malformed coefficient counts or out-of-range weights.
+    const badLen = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: {}, portraitFace: { coefficients: [0.1] } }),
+    );
+    expect(badLen.status).toBe(400);
+    const badRange = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({
+        revision: 0,
+        patch: {},
+        portraitFace: {
+          coefficients: Array.from({ length: FIGURE_PORTRAIT_COEFFICIENTS }, () => 3.5),
+        },
+      }),
+    );
+    expect(badRange.status).toBe(400);
+
+    // First save works from revision 0 (even before any LLM extraction row exists).
+    const saveRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: {}, portraitFace }),
+    );
+    expect(saveRes.status).toBe(200);
+    const saved = figureProfileResponseSchema.parse(await saveRes.json());
+    expect(saved.profile?.revision).toBe(1);
+    expect(saved.profile?.subjects[0]?.portraitFace).toEqual(portraitFace);
+    expect(saved.profile?.subjects[0]?.overrides).toBeUndefined();
+
+    // A stale revision-0 edit conflicts instead of silently clobbering the persisted face.
+    const staleRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 0, patch: { height: 180 } }),
+    );
+    expect(staleRes.status).toBe(409);
+
+    // Anatomy edits and Reset to card preserve the persisted face independently of slider overrides.
+    const editRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: 1, patch: { height: 176 } }),
+    );
+    expect(editRes.status).toBe(200);
+    const edited = figureProfileResponseSchema.parse(await editRes.json());
+    expect(edited.profile?.subjects[0]?.spec.height).toBe(176);
+    expect(edited.profile?.subjects[0]?.portraitFace).toEqual(portraitFace);
+
+    const resetRes = await app.request(
+      `/api/figure/${characterId}/subjects/${entry.id}`,
+      patchJson({ revision: edited.profile?.revision ?? 0, patch: {}, reset: true }),
+    );
+    expect(resetRes.status).toBe(200);
+    const reset = figureProfileResponseSchema.parse(await resetRes.json());
+    expect(reset.profile?.subjects[0]?.overrides).toBeUndefined();
+    expect(reset.profile?.subjects[0]?.spec.height).toBe(172);
+    expect(reset.profile?.subjects[0]?.portraitFace).toEqual(portraitFace);
+
+    // LLM extraction / Refresh anatomy preserves the persisted face.
+    const analyzeRes = await app.request(
+      `/api/figure/${characterId}/analyze`,
+      postJson({ model: "fake-model", force: true }),
+    );
+    expect(analyzeRes.status).toBe(200);
+    const analyzed = figureProfileResponseSchema.parse(await analyzeRes.json());
+    expect(analyzed.profile?.subjects[0]?.spec.proportions.shoulders).toBe(1.1);
+    expect(analyzed.profile?.subjects[0]?.portraitFace).toEqual(portraitFace);
+
+    // Cast reread with a new subject UUID rebinds and keeps the persisted face.
+    const reboundEntry = makeEntry();
+    stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [reboundEntry],
+    });
+    const getRes = await app.request(`/api/figure/${characterId}`, { headers: ownerHeaders() });
+    expect(getRes.status).toBe(200);
+    const rebound = figureProfileResponseSchema.parse(await getRes.json());
+    expect(rebound.profile?.subjects[0]?.id).toBe(reboundEntry.id);
+    expect(rebound.profile?.subjects[0]?.portraitFace).toEqual(portraitFace);
+
+    // Removing the face explicitly clears portraitFace while keeping anatomy overrides intact.
+    const addHeightRes = await app.request(
+      `/api/figure/${characterId}/subjects/${reboundEntry.id}`,
+      patchJson({ revision: rebound.profile?.revision ?? 0, patch: { height: 175 } }),
+    );
+    const withHeight = figureProfileResponseSchema.parse(await addHeightRes.json());
+    const removeRes = await app.request(
+      `/api/figure/${characterId}/subjects/${reboundEntry.id}`,
+      patchJson({
+        revision: withHeight.profile?.revision ?? 0,
+        patch: {},
+        portraitFace: null,
+      }),
+    );
+    expect(removeRes.status).toBe(200);
+    const removed = figureProfileResponseSchema.parse(await removeRes.json());
+    expect(removed.profile?.subjects[0]?.portraitFace).toBeUndefined();
+    expect(removed.profile?.subjects[0]?.overrides?.height).toBe(175);
   });
 });

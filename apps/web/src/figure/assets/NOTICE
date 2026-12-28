@@ -5,13 +5,14 @@ Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The data was
 reduced, quantised and combined. See docs/FIGURE.md for the geometry,
 expression, landmark and UV transformations.
 
-prediction.gnm includes Google's GNM Head Prediction v4 small landmark
-regressor, Head v4 identity directions, facial landmark data and the MediaPipe BlazeFace short-range
-detector (Apache License 2.0). PhotoHuman converted the networks to ONNX
-and quantised the regressor. Ephemera requantised the identity directions,
-mapped them to the shared body.gnm vertices and derived a seam mask and
-expression samples. See https://github.com/google/GNM/tree/main/gnm/prediction
-and https://github.com/google-ai-edge/mediapipe
+prediction.gnm and head.gnm include Google's GNM Head Prediction v4 small
+landmark regressor, Head v4 identity directions, facial landmark data and the
+MediaPipe BlazeFace short-range detector (Apache License 2.0). PhotoHuman
+converted the networks to ONNX and quantised the regressor. Ephemera
+requantised the identity directions into head.gnm, mapped them to the shared
+body.gnm vertices and derived a seam mask and expression samples. See
+https://github.com/google/GNM/tree/main/gnm/prediction and
+https://github.com/google-ai-edge/mediapipe
 
 The weight decoder, face search, multi-view measurements and colour sampling
 in body/prediction adapt work by Shawn Wilkinson, PhotoHuman (MIT).

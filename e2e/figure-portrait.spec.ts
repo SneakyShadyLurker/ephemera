@@ -12,15 +12,14 @@ import {
   plate,
   unreadFigureCard,
   watchDetail,
-  withCast,
 } from "./support/figure.ts";
-import { expect, test } from "./support/test.ts";
+import { expect, test, unsafe } from "./support/test.ts";
 
 // Use the real WebGPU studio, production policy, shipped models and CPU WASM.
 // The only mock is the existing cast reader. No portrait inference stub.
 test.use({ channel: "chromium" });
 
-test("the first clothed figure waits for measurements and idles with path tracing on", async ({
+test("the first bare figure waits for measurements and idles with path tracing on", async ({
   page,
   request,
 }) => {
@@ -65,7 +64,9 @@ test("the first clothed figure waits for measurements and idles with path tracin
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
   await expect(plate(page).locator("canvas")).toHaveCSS("opacity", "1");
   await expect(factsOf(page, SHEET_WOMAN)).toContainText(/Chest\d+ cm around/);
-  await expect(page.getByRole("button", { name: "Clothed", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("button", { name: "Clothed", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Bare", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Relaxed", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -174,7 +175,7 @@ test("turning a face keeps its resolution and shadows when the camera stops", as
   expect(attempts).toBe(1);
 });
 
-test("finds two small faces, fits only the chosen sitter and resets without uploading", async ({
+test("finds two small faces, works in all bare states, and persists across reload without re-running inference", async ({
   page,
   request,
 }) => {
@@ -183,7 +184,7 @@ test("finds two small faces, fits only the chosen sitter and resets without uplo
   const workerPaths: string[] = [];
   const workerPolicies: string[] = [];
   const models: string[] = [];
-  const writes: string[] = [];
+  const writes: { method: string; path: string }[] = [];
   page.on("worker", (worker) => workerPaths.push(new URL(worker.url()).pathname));
   page.on("response", (response) => {
     if (new URL(response.url()).pathname === "/assets/portrait-worker.js")
@@ -191,17 +192,20 @@ test("finds two small faces, fits only the chosen sitter and resets without uplo
   });
   page.on("request", (req) => {
     const path = new URL(req.url()).pathname;
-    if (/(prediction-|parts-|\.wasm$)/.test(path)) models.push(path);
+    if (/(prediction-|head-|parts-|\.wasm$)/.test(path)) models.push(path);
   });
   await openFigure(page, id);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button(SHEET_WOMAN).click();
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 35_000 });
-  await expect(button("Clothed")).toHaveAttribute("aria-pressed", "true");
+  await expect(button("Clothed")).toHaveCount(0);
+  await expect(button("Bare")).toHaveCount(0);
+  await expect(button("Relaxed")).toHaveAttribute("aria-pressed", "true");
   expect(workerPaths).toEqual([]);
   expect(models).toEqual([]);
   page.on("request", (req) => {
-    if (req.method() !== "GET") writes.push(new URL(req.url()).pathname);
+    if (req.method() !== "GET")
+      writes.push({ method: req.method(), path: new URL(req.url()).pathname });
   });
   await button("Reconstruct face").click();
   await expect(button("Face 2")).toBeVisible({ timeout: 25_000 });
@@ -210,7 +214,7 @@ test("finds two small faces, fits only the chosen sitter and resets without uplo
   expect(workerPolicies[0]).toContain("script-src 'wasm-unsafe-eval'");
   expect(workerPolicies[0]).toContain("connect-src 'none'");
   expect(workerPolicies[0]).toContain("worker-src 'none'");
-  expect(models).toHaveLength(3);
+  expect(models).toHaveLength(4);
   await expect.poll(() => page.workers().length).toBe(0);
   await expect(button("Face 1")).toHaveAttribute("aria-pressed", "true");
   const skin = page.getByRole("checkbox", { name: "Match skin tone" });
@@ -218,56 +222,130 @@ test("finds two small faces, fits only the chosen sitter and resets without uplo
   await expect(page.getByRole("checkbox", { name: "Match hair colour" })).toBeChecked();
   expect(await seriousAxeViolations(page)).toEqual([]);
   await skin.click();
-  await button("Apply face").click();
-  await expect(button("Face")).toHaveAttribute("aria-pressed", "true");
-  await expect(plate(page)).toHaveAttribute("data-figure", "ready");
-  await expect(button("Bare")).toHaveCount(0);
-  await expect(button("Idle")).toHaveAttribute("aria-pressed", "true");
-  await expect(factsOf(page, SHEET_WOMAN)).toContainText("Fitted to portrait");
-  await expect(factsOf(page, SHEET_WOMAN).getByText("Colour from portrait")).toHaveCount(1);
-  await button(SHEET_MAN).click();
+  // Hold the woman's first PATCH while switching to the man so his mounted chooser starts on Face 1,
+  // reconciles to Face 2 when her save lands, applies Face 2 without clicking it, and keeps Face 2
+  // pressed even after another tab releases Face 1.
+  const holdWomanSave = Promise.withResolvers<void>();
+  let womanSubjectUrl = "";
+  await page.route(
+    `**/api/figure/${id}/subjects/*`,
+    async (route) => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      womanSubjectUrl = route.request().url();
+      await holdWomanSave.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await button("Apply face").click();
+    await button(SHEET_MAN).click();
+    await expect(button("Face 1")).toHaveAttribute("aria-pressed", "true");
+    holdWomanSave.resolve();
+  } finally {
+    holdWomanSave.resolve();
+  }
   await expect(button("Face 1, already matched")).toBeDisabled();
   await expect(button("Face 2")).toHaveAttribute("aria-pressed", "true");
   await expect(factsOf(page, SHEET_MAN)).not.toContainText("Fitted to portrait");
   await button("Apply face").click();
+  await expect(factsOf(page, SHEET_MAN)).toContainText("Fitted to portrait");
+  await expect(button("Update face")).toBeDisabled();
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
+  // Release Face 1 from another tab and trigger a focus refresh on the same mounted chooser.
+  const currentProfile = await request.get(`/api/figure/${id}`);
+  expect(currentProfile.status()).toBe(200);
+  const { profile } = (await currentProfile.json()) as { profile: { revision: number } };
+  const releaseWoman = await request.patch(new URL(womanSubjectUrl).pathname, {
+    headers: unsafe(),
+    data: { revision: profile.revision, patch: {}, portraitFace: null },
+  });
+  expect(releaseWoman.status()).toBe(200);
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(button("Face 1")).toBeEnabled();
+  await expect(button("Face 2")).toHaveAttribute("aria-pressed", "true");
+  await expect(button("Update face")).toBeDisabled();
+
+  // Re-apply Face 1 (hair colour only) to the woman and verify bare states remain available.
+  await button(SHEET_WOMAN).click();
+  await expect(button("Face 2, already matched")).toBeDisabled();
+  await expect(button("Face 1")).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("checkbox", { name: "Match skin tone" }).click();
+  await button("Apply face").click();
+  await expect(button("Face")).toHaveAttribute("aria-pressed", "true");
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready");
+  // Face reconstruction stays bare and keeps all physiological states enabled.
+  await expect(button("Clothed")).toHaveCount(0);
+  await expect(button("Bare")).toHaveCount(0);
+  await expect(button("Relaxed")).toHaveAttribute("aria-pressed", "true");
+  await button("Aroused").click();
+  await expect(button("Aroused")).toHaveAttribute("aria-pressed", "true");
+  await button("Cold").click();
+  await expect(button("Cold")).toHaveAttribute("aria-pressed", "true");
+  await button("Relaxed").click();
+  await expect(button("Relaxed")).toHaveAttribute("aria-pressed", "true");
+  await expect(button("Idle")).toHaveAttribute("aria-pressed", "true");
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("Fitted to portrait");
+  await expect(factsOf(page, SHEET_WOMAN).getByText("Colour from portrait")).toHaveCount(1);
   await page.setViewportSize({ width: 390, height: 844 });
   await button("Together").evaluate((el) => el.scrollIntoView({ block: "start" }));
   await expect(plate(page)).not.toBeInViewport({ ratio: 0.9 });
   await button("Together").click();
-  await expect(button("Bare")).toHaveCount(0);
+  await expect(button("Clothed")).toHaveCount(0);
+  await expect(button("Relaxed")).toHaveAttribute("aria-pressed", "true");
   await expect(button("Idle")).toHaveAttribute("aria-pressed", "true");
   await expect(plate(page)).toBeInViewport({ ratio: 0.9 });
   await expect(page.getByText("Fitted to portrait")).toHaveCount(2);
   await expect(page.getByText(/All faces are matched/)).toBeVisible();
+  // Only compact profile PATCHes were written; no portrait image was ever uploaded.
+  expect(writes).toHaveLength(3);
+  for (const write of writes) {
+    expect(write.method).toBe("PATCH");
+    expect(write.path).toMatch(new RegExp(`^/api/figure/${id}/subjects/`));
+  }
+  // Select one person so temporary crop canvases are visibly mounted, then verify pagehide clears
+  // them synchronously and keeps them cleared on pageshow while the persisted faces stay saved.
   await button(SHEET_WOMAN).click();
-  await button("Remove match").click();
-  await expect(factsOf(page, SHEET_WOMAN)).not.toContainText("Fitted to portrait");
-  await expect(plate(page)).toHaveAttribute("data-figure", "ready");
-  await button(SHEET_MAN).click();
-  await expect(factsOf(page, SHEET_MAN)).toContainText("Fitted to portrait");
-  await expect(plate(page)).toHaveAttribute("data-figure", "ready");
-  // Inspect the same task as pagehide, before a back/forward snapshot.
+  await expect(page.locator('[aria-label="Portrait match"] canvas')).toHaveCount(2);
   const remaining = await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
     return {
-      canvases: document.querySelectorAll(
-        '[data-figure] canvas, [aria-label="Portrait match"] canvas',
-      ).length,
+      cropCanvases: document.querySelectorAll('[aria-label="Portrait match"] canvas').length,
       fitted: document.body.textContent.includes("Fitted to portrait"),
     };
   });
-  expect(remaining).toEqual({ canvases: 0, fitted: false });
+  expect(remaining).toEqual({ cropCanvases: 0, fitted: true });
   await page.evaluate(() =>
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
   );
-  await expect(button("Reconstruct face")).toBeEnabled({ timeout: 35_000 });
-  await expect(button("Face 1")).toHaveCount(0);
-  await expect(page.getByText("Fitted to portrait")).toHaveCount(0);
-  expect(writes).toEqual([]);
+  await expect(page.locator('[aria-label="Portrait match"] canvas')).toHaveCount(0);
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("Fitted to portrait");
+
+  // Reloading restores both persisted faces on the bare default full-body view using only head.gnm
+  // (no worker, no WASM, no prediction.gnm, no parts.gnm).
+  models.length = 0;
   await page.reload();
-  await expect(button("Reconstruct face")).toBeVisible();
-  await expect(page.getByText("Fitted to portrait")).toHaveCount(0);
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 35_000 });
+  await expect(button("Clothed")).toHaveCount(0);
+  await expect(button("Relaxed")).toHaveAttribute("aria-pressed", "true");
+  await expect(button("Face")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByText("Fitted to portrait")).toHaveCount(2);
+  await expect(factsOf(page, SHEET_WOMAN).getByText("Colour from portrait")).toHaveCount(1);
+  await expect(factsOf(page, SHEET_MAN).getByText("Colour from portrait")).toHaveCount(2);
+  expect(workerPaths).toHaveLength(1);
+  expect(models).toHaveLength(1);
+  expect(models[0]).toMatch(/\/head-/);
+
+  // Removing one persisted face works directly without re-scanning and persists across reload.
+  await button(SHEET_WOMAN).click();
+  await expect(button("Remove match")).toBeEnabled();
+  await button("Remove match").click();
+  await expect(factsOf(page, SHEET_WOMAN)).not.toContainText("Fitted to portrait");
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready");
+  await page.reload();
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 35_000 });
+  await expect(factsOf(page, SHEET_WOMAN)).not.toContainText("Fitted to portrait");
+  await expect(factsOf(page, SHEET_MAN)).toContainText("Fitted to portrait");
   expect(workerPaths).toHaveLength(1);
 });
 
@@ -365,14 +443,12 @@ test("a missing colour model still allows a face-only fit on a phone", async ({
 }) => {
   test.setTimeout(75_000);
   const id = await figureCard(request, await portraitPair());
-  await withCast(page, ({ sheet }) => {
-    if (sheet) sheet.entries = sheet.entries.slice(0, 1);
-  });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/assets/parts-*.gnm", (route) => route.abort());
   await controlFrames(page);
   await watchDetail(page);
   await openFigure(page, id);
+  await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
   await page.getByRole("button", { name: "Reconstruct face" }).click();
   await expect(page.getByText(/Colour sampling failed/)).toBeVisible({ timeout: 25_000 });
   await expect(page.getByRole("checkbox", { name: /^Match/ })).toHaveCount(0);
@@ -396,11 +472,23 @@ test("a missing colour model still allows a face-only fit on a phone", async ({
   };
   const switchTo = async (name: string) => {
     await page.getByRole("button", { name, exact: true }).click();
+    const saved = page.waitForResponse(
+      (res) =>
+        res.request().method() === "PATCH" && res.url().includes(`/api/figure/${id}/subjects/`),
+    );
     await page.getByRole("button", { name: "Update face" }).click();
+    expect((await saved).ok()).toBe(true);
+    await expect(page.getByRole("button", { name: "Update face" })).toBeDisabled();
     return picture();
   };
   await drawFrames(page, 1);
   await expect.poll(() => copies(page)).toBe(1);
+  // Start `first` from the same post-upload `samples = 0` cycle as `switchTo` so 4K atlas timing
+  // never leaves `first` and `restored` one TAA jitter sample apart.
+  await drawFrames(page, 1);
+  await page.getByRole("button", { name: "Front", exact: true }).click();
+  await page.getByRole("button", { name: "Face", exact: true }).click();
+  await drawFrames(page, 1);
   const first = await picture();
   const second = await switchTo("Face 2");
   const restored = await switchTo("Face 1");

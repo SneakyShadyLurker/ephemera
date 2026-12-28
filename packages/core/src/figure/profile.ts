@@ -449,6 +449,40 @@ export const figureUserOverridesSchema = z.strictObject({
 });
 export type FigureUserOverrides = z.infer<typeof figureUserOverridesSchema>;
 
+export const FIGURE_PORTRAIT_COEFFICIENTS = 100;
+
+/**
+ * Compact persisted representation of a locally reconstructed GNM Head v4 face
+ * (~1 KB JSON, zero mesh buffers or pixels): 100 neutral identity coefficients
+ * plus optional portrait-sampled skin and hair colours.
+ */
+export const figurePortraitFaceSchema = z.strictObject({
+  /** Neutral GNM Head v4 identity coefficients, clamped to [-2.5, 2.5]. */
+  coefficients: z.array(finite(-2.5, 2.5)).length(FIGURE_PORTRAIT_COEFFICIENTS),
+  /** Character portrait version at reconstruction time, when known. */
+  portraitVersion: z.number().int().positive().exactOptional(),
+  /** Portrait-sampled skin tone and undertone, saved when skin matching was chosen. */
+  skin: z
+    .strictObject({
+      tone: finite(0, 1),
+      undertone: finite(-1, 1),
+    })
+    .exactOptional(),
+  /** Portrait-sampled linear RGB hair root and tip colours, saved when hair matching was chosen. */
+  hair: z
+    .strictObject({
+      root: rgbSchema,
+      tip: rgbSchema,
+    })
+    .exactOptional(),
+});
+export type FigurePortraitFace = z.infer<typeof figurePortraitFaceSchema>;
+
+/** Deterministic 16-char digest of a reconstructed face's 100 identity coefficients. */
+export function portraitFaceKey(coefficients: readonly number[]): string {
+  return sha256Hex(JSON.stringify(coefficients)).slice(0, 16);
+}
+
 /** One persisted subject in a character's figure profile. */
 export const figureSubjectProfileSchema = z.strictObject({
   id: z.uuid(),
@@ -463,6 +497,8 @@ export const figureSubjectProfileSchema = z.strictObject({
   spec: figureSpecDataSchema,
   facts: z.array(figureFactSchema).max(16),
   overrides: figureUserOverridesSchema.exactOptional(),
+  /** Locally reconstructed 3D portrait face persisted across visits, edits, and refreshes. */
+  portraitFace: figurePortraitFaceSchema.exactOptional(),
 });
 export type FigureSubjectProfile = z.infer<typeof figureSubjectProfileSchema>;
 
@@ -1258,6 +1294,8 @@ export function resolveFigureSubject(input: {
   prior?: FigureSubjectProfile | undefined;
   /** User-locked overrides (`undefined` preserves `prior.overrides`; `null` explicitly clears overrides). */
   overrides?: FigureUserOverrides | null | undefined;
+  /** Persisted portrait face (`undefined` preserves `prior.portraitFace`; `null` explicitly clears it). */
+  portraitFace?: FigurePortraitFace | null | undefined;
   newSeed?: (() => number) | undefined;
 }): FigureSubjectProfile {
   const { entry, extracted, prior } = input;
@@ -1463,6 +1501,8 @@ export function resolveFigureSubject(input: {
 
   const effectiveOverrides =
     input.overrides === null ? undefined : (input.overrides ?? prior?.overrides);
+  const effectivePortraitFace =
+    input.portraitFace === null ? undefined : (input.portraitFace ?? prior?.portraitFace);
   const applied = applyUserOverrides(spec, facts, effectiveOverrides, seed);
 
   return {
@@ -1477,6 +1517,7 @@ export function resolveFigureSubject(input: {
     ...(effectiveOverrides === undefined || Object.keys(effectiveOverrides).length === 0
       ? {}
       : { overrides: effectiveOverrides }),
+    ...(effectivePortraitFace === undefined ? {} : { portraitFace: effectivePortraitFace }),
   };
 }
 

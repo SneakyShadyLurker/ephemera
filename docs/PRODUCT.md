@@ -304,9 +304,12 @@ shows the fitted ribcage measurement.
 On a card with a portrait, choose **Reconstruct face** to find faces even in
 a full-body picture. For a group, select a person above the crops. Check the
 face, choose whether to match skin tone and hair colour, then **Apply face**.
-You can change the selection with **Update face** or go back to the original
-with **Remove match**. The match lasts for this visit to Figure. It stays
-on your device, uses no tokens and leaves the saved profile alone.
+The reconstructed face (100 numeric identity weights and optional colour
+samples, never the image itself) saves in your encrypted library with the
+character so revisits do not re-run inference. You can change the selection
+with **Update face** or go back to the card's face with **Remove match**.
+Reconstruction runs locally in your browser, uses no tokens, and works across
+all physiological states (**Relaxed / Cold / Semi / Aroused**).
 
 The scan downloads about 33 MB from Ephemera and needs WebAssembly. A clear
 face with both eyes visible works best. Small faces lose detail and coloured
@@ -321,11 +324,10 @@ while the figure moves. Switch it off to reduce GPU load.
 In **Adjust anatomy**, you can change the [hairstyle and hair condition](FIGURE.md#hair).
 Choose **From card** to restore either setting without losing your other edits.
 
-Cards with portraits open clothed. Figures stay clothed while a matched face
-is in view. Other cards open bare. The **Bare / Clothed** switch adds or removes
-training shorts, socks and, where a bust applies, a sports top. In bare mode
-you can choose **Relaxed / Cold / Semi / Aroused**. Tattoos and scars are
-not drawn.
+Figures open bare, including cards with portraits or reconstructed faces, and
+offer **Relaxed / Cold / Semi / Aroused** live physiological states. (A
+development-only **Bare / Clothed** switch is available in local dev builds
+and omitted from live deployments.) Tattoos and scars are not drawn.
 
 When a cast model is configured, anatomical profiles are extracted once from the
 card and cast sheet and saved in your encrypted library so revisits spend zero

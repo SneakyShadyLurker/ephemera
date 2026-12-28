@@ -1,6 +1,12 @@
 import type { FigureSpec, FigureState, Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { type Lashes, lashes } from "../body/brows.ts";
+import {
+  type HeadBasis,
+  isPortraitCoefficients,
+  type PortraitCoefficients,
+  synthesizeHead,
+} from "../body/dense.ts";
 import { FIGURE_MOTIONS, type FigureMotion } from "../body/motion.ts";
 import { isDensePortrait, type PortraitLandmarks } from "../body/portrait.ts";
 import { paced } from "../body/work.ts";
@@ -94,6 +100,9 @@ function close(renderer: THREE.WebGPURenderer, device: GPUDevice): void {
   void Promise.resolve(renderer.dispose()).finally(() => device.destroy());
 }
 
+/** Any face geometry accepted by `Studio.invite`: sparse landmarks, precomputed head surface, or persisted coefficients. */
+export type PortraitInput = PortraitLandmarks | PortraitCoefficients;
+
 /** A daylight studio with a camera that walks around whoever stands in it. */
 export class Studio {
   readonly orbit: Orbit;
@@ -105,6 +114,7 @@ export class Studio {
   private readonly scans: Promise<Scans>;
   private atlas?: FaceAtlas;
   private readonly cache: BuildCache | undefined;
+  private readonly loadHead: ((signal: AbortSignal) => Promise<HeadBasis>) | undefined;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
   private readonly frustum = new THREE.Frustum();
@@ -125,8 +135,7 @@ export class Studio {
   private blocked = false;
   /** What each figure was built from, as text: the same words need no second body. */
   private readonly built = new Map<string, string>();
-  /** Only the live figure may reuse a dense fit, never the tab's build cache.
-   * Bind the clothing restriction to the figure, including during transitions. */
+  /** Direct non-cached dense fits (without persisted coefficients) tracked by figure instance. */
   private readonly fitted = new WeakMap<Figure, { portrait: PortraitLandmarks; words: string }>();
   private shown: readonly string[] = [];
   private heldView: { id: string; x: number } | undefined;
@@ -156,6 +165,7 @@ export class Studio {
     renderer: THREE.WebGPURenderer,
     scans: Promise<Scans>,
     cache?: BuildCache,
+    loadHead?: (signal: AbortSignal) => Promise<HeadBasis>,
   ) {
     this.canvas = canvas;
     this.device = device;
@@ -166,6 +176,7 @@ export class Studio {
     });
     this.scans.catch(() => undefined);
     this.cache = cache;
+    this.loadHead = loadHead;
     this.darkroom = new Darkroom(renderer, counting, this.centre);
     let floor = 0;
     const lamp = (size: number, direction: THREE.Vector3, colour: Rgb) => {
@@ -220,6 +231,7 @@ export class Studio {
     lost: () => void,
     signal: AbortSignal,
     cache?: BuildCache,
+    loadHead?: (signal: AbortSignal) => Promise<HeadBasis>,
   ): Promise<Studio> {
     if (!("gpu" in navigator)) throw new NoGraphics();
     // The page can work on the model while the rest is on its way, so that comes first and has the
@@ -258,7 +270,7 @@ export class Studio {
       stopLoop(renderer);
       signal.throwIfAborted();
       // The empty room readies its lights, floor and toning while the model is still on its way.
-      studio = new Studio(canvas, device, counting, renderer, scans, cache);
+      studio = new Studio(canvas, device, counting, renderer, scans, cache, loadHead);
       void studio.prepare([]);
       const { engine, topology } = await wanted(loading, signal);
       studio.stock = {
@@ -300,21 +312,35 @@ export class Studio {
     (scene as unknown as Record<string, N>).backgroundNode = wall;
   }
 
-  /** Supplied coordinates and the resulting fitted build stay out of the tab cache. */
+  /** Deterministic build-cache key for card figures and persisted coefficient fits; undefined for raw landmarks. */
+  private cacheWords(spec: FigureSpec, portrait?: PortraitInput): string | undefined {
+    if (portrait === undefined) return JSON.stringify(spec);
+    if (isPortraitCoefficients(portrait)) return JSON.stringify([spec, portrait.coefficients]);
+    return undefined;
+  }
+
+  /** Builds or reuses one person. Persisted coefficient fits share the tab build cache; raw sparse landmarks stay uncached. */
   async invite(
     id: string,
     spec: FigureSpec,
     signal: AbortSignal,
-    portrait?: PortraitLandmarks,
+    portrait?: PortraitInput,
   ): Promise<Shape> {
     const { stock } = this;
     if (stock === null) throw new Error("The studio has no body model yet");
     const known = this.figures.get(id);
     if (known !== undefined && this.knows(id, spec, portrait)) return known.shape;
-    const words = portrait === undefined ? JSON.stringify(spec) : undefined;
-    // Validate any portrait before starting parallel work on the materials.
+    const words = this.cacheWords(spec, portrait);
     const cached = words === undefined ? undefined : this.cache?.get(words);
-    const plan = cached ?? buildFigure(stock.engine, spec, portrait);
+    // Validate direct landmarks before starting parallel work on the materials.
+    const directPlan =
+      cached !== undefined
+        ? cached
+        : isPortraitCoefficients(portrait)
+          ? portrait.portrait !== undefined
+            ? buildFigure(stock.engine, spec, portrait.portrait)
+            : undefined
+          : buildFigure(stock.engine, spec, portrait);
     // If the calculation fails before the scans arrive, cancel the other branch too.
     const pending = new AbortController();
     const alive = AbortSignal.any([signal, this.life.signal, pending.signal]);
@@ -335,7 +361,7 @@ export class Studio {
         lashes: stock.lashes,
         pixel: this.pixel,
         counting: this.darkroom.counting,
-        clothed: this.clothed || isDensePortrait(portrait),
+        clothed: this.clothed,
         state: this.state,
       });
       this.guests.add(figure);
@@ -350,9 +376,18 @@ export class Studio {
     try {
       const described = describe();
       described.catch(() => undefined);
-      if ("shape" in plan) build = plan;
-      else {
-        build = await paced(plan, alive);
+      if (directPlan !== undefined) {
+        if ("shape" in directPlan) build = directPlan;
+        else {
+          build = await paced(directPlan, alive);
+          if (words !== undefined) this.cache?.set(words, build);
+        }
+      } else {
+        if (!isPortraitCoefficients(portrait) || this.loadHead === undefined)
+          throw new Error("The studio has no head basis loader");
+        const basis = await wanted(this.loadHead(alive), alive);
+        const dense = synthesizeHead(basis, portrait.coefficients);
+        build = await paced(buildFigure(stock.engine, spec, dense), alive);
         if (words !== undefined) this.cache?.set(words, build);
       }
       figure = await wanted(described, alive);
@@ -447,8 +482,7 @@ export class Studio {
     for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
     let mark = 1;
     row.forEach((figure, i) => {
-      const dressed = this.clothed || this.fitted.has(figure);
-      figure.sync(this.renderer, dressed, this.state);
+      figure.sync(this.renderer, this.clothed, this.state);
       mark = figure.stand(x + halves[i]!, mark);
       x += 2 * halves[i]! + ROOM;
     });
@@ -559,7 +593,7 @@ export class Studio {
     this.clothed = clothed;
     for (const id of this.shown) {
       const figure = this.figures.get(id)!;
-      figure.setClothed(this.renderer, clothed || this.fitted.has(figure));
+      figure.setClothed(this.renderer, clothed);
     }
     this.orbit.clampDistance();
     this.wake();
@@ -599,8 +633,9 @@ export class Studio {
   }
 
   /** Whether someone stands ready as these words describe them. */
-  knows(id: string, spec: FigureSpec, portrait?: PortraitLandmarks): boolean {
-    if (portrait === undefined) return this.built.get(id) === JSON.stringify(spec);
+  knows(id: string, spec: FigureSpec, portrait?: PortraitInput): boolean {
+    const words = this.cacheWords(spec, portrait);
+    if (words !== undefined) return this.built.get(id) === words;
     // Supplied sparse coordinates may change between calls. Always validate
     // and build those anew. Only a selected worker crop has a stable identity.
     if (!isDensePortrait(portrait)) return false;

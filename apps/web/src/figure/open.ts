@@ -1,7 +1,9 @@
 import { apiFetch } from "../api.ts";
 import bodyUrl from "./assets/body.gnm?url";
+import headUrl from "./assets/head.gnm?url";
+import { type HeadBasis, readHeadBasis } from "./body/dense.ts";
 import { readModel } from "./body/model.ts";
-import { receive } from "./body/packing.ts";
+import { readFile, receive } from "./body/packing.ts";
 import { paced } from "./body/work.ts";
 import { clearZeros } from "./render/blank.ts";
 import type { Build } from "./render/figure.ts";
@@ -21,6 +23,8 @@ export { NoGraphics } from "./render/studio.ts";
 
 /** The body model and static subdivision topology stay with the tab once built, so reopening is immediate. */
 let kept: Sitting | null = null;
+/** The unpacked GNM Head v4 identity basis stays with the tab once loaded for a persisted face. */
+let keptHead: HeadBasis | null = null;
 
 /** Tab-memory LRU of built figures (keyed by canonical spec string), cleared on pagehide. */
 const BUILD_CACHE_MAX = 8;
@@ -75,13 +79,31 @@ async function loadShared(signal: AbortSignal, arrived: () => void): Promise<Sit
   return kept;
 }
 
+async function loadHead(signal: AbortSignal): Promise<HeadBasis> {
+  if (keptHead !== null) return keptHead;
+  const response = await apiFetch(headUrl, { signal });
+  if (!response.ok) throw new Error("The head basis did not load");
+  const buffer = await response.arrayBuffer();
+  signal.throwIfAborted();
+  const basis = await paced(readHeadBasis(readFile(buffer)), signal);
+  keptHead = basis;
+  return basis;
+}
+
 /** Sets a studio up on a canvas; `lost` when the browser takes the graphics device back. */
 export const openStudio = (
   canvas: HTMLCanvasElement,
   lost: () => void,
   signal: AbortSignal,
 ): Promise<Studio> =>
-  Studio.open(canvas, loadShared, lost, signal, {
-    get: recallBuild,
-    set: rememberBuild,
-  });
+  Studio.open(
+    canvas,
+    loadShared,
+    lost,
+    signal,
+    {
+      get: recallBuild,
+      set: rememberBuild,
+    },
+    loadHead,
+  );

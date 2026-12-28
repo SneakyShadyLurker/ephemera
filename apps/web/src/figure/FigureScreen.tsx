@@ -2,8 +2,10 @@ import {
   cardHasFigures,
   castModelOf,
   castReasoningOf,
+  type FigurePortraitFace,
   type FigureProfileResponse,
   figureAppearanceHash,
+  portraitFaceKey,
 } from "@ephemera/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -30,13 +32,20 @@ import {
   useLeavingSheet,
   useSheetState,
 } from "../sheet/SheetFrame.tsx";
+import type { DensePortrait } from "./body/dense.ts";
 import { FigureEditor } from "./FigureEditor.tsx";
 import { FigureFacts, type Girths } from "./FigureFacts.tsx";
-import { FigurePlate } from "./FigurePlate.tsx";
-import { type Match, matchSitter } from "./match.ts";
-import { PortraitPanel } from "./PortraitPanel.tsx";
+import { type FaceFocus, FigurePlate } from "./FigurePlate.tsx";
+import { applyPortraitFace } from "./match.ts";
+import { isFaceTakenByOther, PortraitPanel } from "./PortraitPanel.tsx";
 import { type FigurePerson, figurePeople } from "./people.ts";
-import { analyzeFigureProfile, commitFigureProfile, figureProfileQuery } from "./queries.ts";
+import {
+  analyzeFigureProfile,
+  commitFigureProfile,
+  FIGURE_PROFILE_KEY,
+  figureProfileQuery,
+  patchFigureSubject,
+} from "./queries.ts";
 
 /*
  * A card's people as lifelike figures. Anatomical profiles are derived from the
@@ -51,10 +60,30 @@ const TOGETHER = "together";
 /** The screen was opened from the chat, or (undefined) from the character's sheet. */
 type FigureFrom = "chat" | undefined;
 
+interface FailedFaceWrite {
+  action: "save" | "remove";
+  reloadFailed: boolean;
+}
+
+function failedWriteMessage(failed: FailedFaceWrite, withPanel: boolean): string {
+  const base = `Could not ${failed.action} the reconstructed face because the character sheet changed`;
+  if (failed.reloadFailed) return `${base} and could not be reloaded. Try again.`;
+  if (!withPanel) return `${base}.`;
+  return failed.action === "save"
+    ? `${base}. Select the person and scan again.`
+    : `${base}. Select the person and try again.`;
+}
+
 export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
   const character = useQuery({ ...characterQuery(id), ...SHEET_QUERY_OPTIONS });
   const cast = useQuery({ ...castSheetQuery(id), ...SHEET_QUERY_OPTIONS });
   const profile = useQuery({ ...figureProfileQuery(id), ...SHEET_QUERY_OPTIONS });
+  const [failedWrite, setFailedWrite] = useState<(FailedFaceWrite & { id: string }) | null>(null);
+  const [confirmedMissing, setConfirmedMissing] = useState<{
+    id: string;
+    charUpdatedAt: number;
+    castUpdatedAt: number;
+  } | null>(null);
   const state = useSheetState(id, cast);
   const card = character.data?.card;
   const entries = cast.data?.sheet?.entries;
@@ -68,8 +97,34 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
     [cast.data, profile.data, card?.tags],
   );
 
-  if ((character.isError && character.data === undefined) || state === "error") {
-    const gone = isNotFound(character.error) || isNotFound(cast.error);
+  // Retain a confirmed 404 by character ID until fresh successful reads prove it exists again,
+  // so a subsequent availability outage cannot restore stale cached controls.
+  const sawNotFound = isNotFound(character.error) || isNotFound(cast.error);
+  const latchedMissing =
+    confirmedMissing !== null &&
+    confirmedMissing.id === id &&
+    !(
+      character.status === "success" &&
+      cast.status === "success" &&
+      character.dataUpdatedAt > confirmedMissing.charUpdatedAt &&
+      cast.dataUpdatedAt > confirmedMissing.castUpdatedAt
+    );
+  if (sawNotFound && !latchedMissing) {
+    setConfirmedMissing({
+      id,
+      charUpdatedAt: character.dataUpdatedAt,
+      castUpdatedAt: cast.dataUpdatedAt,
+    });
+  } else if (
+    confirmedMissing !== null &&
+    confirmedMissing.id === id &&
+    !sawNotFound &&
+    !latchedMissing
+  ) {
+    setConfirmedMissing(null);
+  }
+  const gone = sawNotFound || latchedMissing;
+  if (gone || (character.isError && character.data === undefined) || state === "error") {
     return (
       <SheetMissing
         back={
@@ -93,6 +148,10 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
   ) {
     return <SheetLoading />;
   }
+  const activeFailedWrite: FailedFaceWrite | null =
+    failedWrite?.id === id
+      ? { action: failedWrite.action, reloadFailed: failedWrite.reloadFailed }
+      : null;
   const back: BackTarget =
     from === "chat" ? { to: "/", label: "Chat" } : { to: "/characters/$id", id, label: card.name };
   return (
@@ -105,7 +164,11 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
         titleProps={{ tabIndex: -1, "aria-label": "Figure" }}
       />
       {!cardHasFigures(card.tags) ? (
-        <Without id={id} title="A scenario has no figure">
+        <Without
+          id={id}
+          title="A scenario has no figure"
+          notice={activeFailedWrite ? failedWriteMessage(activeFailedWrite, false) : null}
+        >
           It sets a world and leaves its people to play. Subject and Multiple Subjects cards have
           figures.
         </Without>
@@ -114,12 +177,15 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
           id={id}
           name={card.name}
           why={cast.data.sheet === null ? "never" : cast.data.current ? "nobody" : "changed"}
+          notice={activeFailedWrite ? failedWriteMessage(activeFailedWrite, false) : null}
+          onReadComplete={() => setFailedWrite(null)}
         />
       ) : (
         // A new reading is another set of people: nothing of the last one stays.
         <Sitting
           key={`${id} ${cast.data.sheet.revision}`}
           characterId={id}
+          castRevision={cast.data.sheet.revision}
           portrait={character.data.portrait}
           people={people}
           profile={profile.data}
@@ -128,6 +194,8 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
             (profile.isFetching && profile.data?.appearanceHash !== clientAppearanceHash)
           }
           clientAppearanceHash={clientAppearanceHash}
+          failedWrite={activeFailedWrite}
+          onFailedWrite={(next) => setFailedWrite(next === null ? null : { id, ...next })}
         />
       )}
     </main>
@@ -156,7 +224,17 @@ function Instead({
 }
 
 /** A card with nobody to draw: why, and the way to the card. */
-function Without({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+function Without({
+  id,
+  title,
+  notice = null,
+  children,
+}: {
+  id: string;
+  title: string;
+  notice?: string | null;
+  children: ReactNode;
+}) {
   return (
     <Instead
       title={title}
@@ -170,7 +248,14 @@ function Without({ id, title, children }: { id: string; title: string; children:
         </Link>
       }
     >
-      <div className="grid gap-4">{children}</div>
+      <div className="grid gap-4">
+        {notice !== null && (
+          <p role="status" className={HELP}>
+            {notice}
+          </p>
+        )}
+        {children}
+      </div>
     </Instead>
   );
 }
@@ -188,10 +273,25 @@ const NO_RECORD: Record<NoRecord, { title: string; action: string }> = {
  * record the card has moved past asks to be read again first, since the card's
  * people or looks may have changed.
  */
-function Unread({ id, name, why }: { id: string; name: string; why: NoRecord }) {
+function Unread({
+  id,
+  name,
+  why,
+  notice = null,
+  onReadComplete,
+}: {
+  id: string;
+  name: string;
+  why: NoRecord;
+  notice?: string | null;
+  onReadComplete?: () => void;
+}) {
   const queryClient = useQueryClient();
   const read = useMutation({
     mutationFn: () => readCastSheet(queryClient, id, currentSettings(), why !== "never"),
+    onSuccess: (reason) => {
+      if (reason === null) onReadComplete?.();
+    },
   });
   const { title, action } = NO_RECORD[why];
   return (
@@ -204,6 +304,11 @@ function Unread({ id, name, why }: { id: string; name: string; why: NoRecord }) 
       }
     >
       <div className="grid gap-3">
+        {notice !== null && (
+          <p role="status" className={HELP}>
+            {notice}
+          </p>
+        )}
         <p>
           A figure is built from the record the cast model reads from {name}: age, height, weight,
           build and looks.
@@ -216,58 +321,46 @@ function Unread({ id, name, why }: { id: string; name: string; why: NoRecord }) 
 
 function Sitting({
   characterId,
+  castRevision,
   portrait,
   people,
   profile,
   loadingProfile,
   clientAppearanceHash,
+  failedWrite,
+  onFailedWrite,
 }: {
   characterId: string;
+  castRevision: number;
   portrait: number | null;
   people: readonly FigurePerson[];
   profile: FigureProfileResponse | undefined;
   loadingProfile: boolean;
   clientAppearanceHash: string | null;
+  failedWrite: FailedFaceWrite | null;
+  onFailedWrite: (next: FailedFaceWrite | null) => void;
 }) {
   const queryClient = useQueryClient();
   const leaving = useLeavingSheet();
   const [chosen, setChosen] = useState<string>(TOGETHER);
   const [available, setAvailable] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
-  const [version, setVersion] = useState(portrait);
-  const [matches, setMatches] = useState<ReadonlyMap<string, Match> | null>(() => new Map());
-  // Only reset the scan and its studio when the portrait changes. An open
-  // anatomy draft and any in-flight profile extraction belong to the cast.
-  if (version !== portrait) {
-    setVersion(portrait);
-    setMatches(new Map());
-    setAvailable(false);
-  }
+  const nextFocusNonce = useRef(0);
+  const [focusFace, setFocusFace] = useState<FaceFocus | null>(null);
+  /** Set when this cast revision is rejected as missing/obsolete; retries reload the sheet instead of replaying 404s. */
+  const [castStale, setCastStale] = useState(false);
+  /** Precomputed head surfaces from scans run in this visit so applying a face skips fetching `head.gnm`. */
+  const [precomputedHeads, setPrecomputedHeads] = useState<ReadonlyMap<string, DensePortrait>>(
+    () => new Map(),
+  );
   useEffect(() => {
-    if (portrait === null) return;
-    // Drop even a hidden group member's fitted mesh and the canvas before
-    // the browser freezes this page. Reopen on restore with no matches.
-    const clear = clearOnPageHide(() => {
-      setMatches(null);
-      setAvailable(false);
+    return clearOnPageHide(() => {
+      setPrecomputedHeads(new Map());
     });
-    const restore = () => setMatches((current) => current ?? new Map());
-    window.addEventListener("pageshow", restore);
-    return () => {
-      clear();
-      window.removeEventListener("pageshow", restore);
-    };
-  }, [portrait]);
+  }, []);
   // On phones the controls sit below the canvas. Bring a matched face
   // back into view, but keep the crops in reach when choosing a new one.
   const reveal = () => scroller.current?.scrollTo({ top: 0, behavior: "instant" });
-  const onMatchChange = (id: string, match: Match | null) => {
-    const changed = new Map(matches);
-    if (match) changed.set(id, match);
-    else changed.delete(id);
-    setMatches(changed);
-    reveal();
-  };
   const [girths, setGirths] = useState<Readonly<Record<string, Girths>>>({});
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const settings = useQuery({ ...settingsQuery, select: castModelOf });
@@ -364,9 +457,187 @@ function Sitting({
         : { ...known, [sitter]: measured },
     );
   }, []);
+  const savedFaces = useMemo(() => {
+    const map = new Map<string, FigurePortraitFace>();
+    if (!canPersist) return map;
+    for (const person of people) {
+      const saved = person.profileSubject?.portraitFace;
+      if (saved !== undefined) map.set(person.id, saved);
+    }
+    return map;
+  }, [people, canPersist]);
+
+  const reloadProfileAfterConflict = async (conflictRevision: number): Promise<string> => {
+    try {
+      await queryClient.refetchQueries(
+        { queryKey: FIGURE_PROFILE_KEY(characterId), exact: true },
+        { throwOnError: true },
+      );
+      const cached = queryClient.getQueryData<FigureProfileResponse>(
+        FIGURE_PROFILE_KEY(characterId),
+      );
+      const latestRevision = cached?.profile?.revision ?? 0;
+      if (
+        cached !== undefined &&
+        latestRevision >= conflictRevision &&
+        latestRevision !== profileRevision
+      ) {
+        return "Another edit saved first. Reloaded latest anatomy.";
+      }
+      return "Another edit saved first, and the latest anatomy could not be reloaded. Try again.";
+    } catch {
+      return "Another edit saved first, and the latest anatomy could not be reloaded. Try again.";
+    }
+  };
+
+  const refreshAfterSheetChange = async (
+    action: "save" | "remove",
+    personId: string,
+  ): Promise<string> => {
+    const charKey = characterQuery(characterId).queryKey;
+    const castKey = castSheetQuery(characterId).queryKey;
+    const prevCharUpdatedAt = queryClient.getQueryState(charKey)?.dataUpdatedAt ?? 0;
+    const prevCastUpdatedAt = queryClient.getQueryState(castKey)?.dataUpdatedAt ?? 0;
+    // Persist above the revision-keyed Sitting before refetching so Unread/Without/remounted Sitting still show the failure.
+    onFailedWrite({ action, reloadFailed: false });
+    const [charOutcome, castOutcome] = await Promise.allSettled([
+      queryClient.refetchQueries({ queryKey: charKey, exact: true }, { throwOnError: true }),
+      queryClient.refetchQueries({ queryKey: castKey, exact: true }, { throwOnError: true }),
+      queryClient.refetchQueries(
+        { queryKey: FIGURE_PROFILE_KEY(characterId), exact: true },
+        { throwOnError: true },
+      ),
+    ]);
+    const charState = queryClient.getQueryState(charKey);
+    const castState = queryClient.getQueryState(castKey);
+    const castNow = castState?.data as
+      | {
+          sheet: { revision: number; entries: readonly { id: string }[] } | null;
+          current: boolean;
+        }
+      | undefined;
+    const castChanged =
+      castNow !== undefined &&
+      (castNow.sheet === null || !castNow.current || castNow.sheet.revision !== castRevision);
+    const charRefreshed =
+      charOutcome.status === "fulfilled" &&
+      charState?.status === "success" &&
+      charState.fetchStatus !== "paused" &&
+      charState.dataUpdatedAt > prevCharUpdatedAt;
+    const castRefreshed =
+      castOutcome.status === "fulfilled" &&
+      castState?.status === "success" &&
+      castState.fetchStatus !== "paused" &&
+      (castChanged || castState.dataUpdatedAt > prevCastUpdatedAt);
+    const reloadFailed = !castChanged && (!charRefreshed || !castRefreshed);
+    if (
+      !reloadFailed &&
+      !castChanged &&
+      castNow?.current === true &&
+      castNow.sheet?.entries.some((entry) => entry.id === personId) === true
+    ) {
+      setCastStale(false);
+    }
+    if (reloadFailed && !isNotFound(charState?.error) && !isNotFound(castState?.error)) {
+      onFailedWrite({ action, reloadFailed: true });
+    }
+    return failedWriteMessage({ action, reloadFailed }, true);
+  };
+
+  const recoverUnreadyPersistence = async (
+    action: "save" | "remove",
+    personId: string,
+  ): Promise<string> => {
+    if (profile !== undefined) return refreshAfterSheetChange(action, personId);
+    await queryClient.refetchQueries({
+      queryKey: FIGURE_PROFILE_KEY(characterId),
+      exact: true,
+    });
+    return `Could not ${action} the reconstructed face until the figure profile loads. Try again.`;
+  };
+
+  const onStageHead = useCallback((faceKey: string, head: DensePortrait) => {
+    setPrecomputedHeads((current) => {
+      const next = new Map(current);
+      next.set(faceKey, head);
+      return next;
+    });
+  }, []);
+
+  const onApplyFace = async (
+    personId: string,
+    nextFace: FigurePortraitFace,
+  ): Promise<string | null> => {
+    if (castStale) {
+      return refreshAfterSheetChange("save", personId);
+    }
+    if (!canPersist || serverHash === null) {
+      return recoverUnreadyPersistence("save", personId);
+    }
+    if (isFaceTakenByOther(savedFaces, personId, nextFace.coefficients)) {
+      return "This face is already matched to someone else.";
+    }
+    const nextKey = portraitFaceKey(nextFace.coefficients);
+    const prevSaved = savedFaces.get(personId);
+    const prevKey = prevSaved ? portraitFaceKey(prevSaved.coefficients) : null;
+    const outcome = await patchFigureSubject(characterId, personId, {
+      revision: profileRevision,
+      patch: {},
+      portraitFace: nextFace,
+    });
+    if (!outcome.ok) {
+      if ("conflict" in outcome) return reloadProfileAfterConflict(outcome.conflict);
+      if (outcome.error === "not_found" || outcome.error === "cast_missing") {
+        setCastStale(true);
+        return refreshAfterSheetChange("save", personId);
+      }
+      return "Could not save the reconstructed face.";
+    }
+    commitFigureProfile(queryClient, characterId, outcome.response, serverHash);
+    onFailedWrite(null);
+    if (prevKey !== nextKey) {
+      nextFocusNonce.current += 1;
+      setFocusFace({ personId, nonce: nextFocusNonce.current });
+    }
+    reveal();
+    return null;
+  };
+
+  const onRemoveFace = async (personId: string): Promise<string | null> => {
+    setFocusFace(null);
+    if (castStale) {
+      return refreshAfterSheetChange("remove", personId);
+    }
+    if (!canPersist || serverHash === null) {
+      return recoverUnreadyPersistence("remove", personId);
+    }
+    const outcome = await patchFigureSubject(characterId, personId, {
+      revision: profileRevision,
+      patch: {},
+      portraitFace: null,
+    });
+    if (!outcome.ok) {
+      if ("conflict" in outcome) return reloadProfileAfterConflict(outcome.conflict);
+      if (outcome.error === "not_found" || outcome.error === "cast_missing") {
+        setCastStale(true);
+        return refreshAfterSheetChange("remove", personId);
+      }
+      return "Could not remove the reconstructed face.";
+    }
+    commitFigureProfile(queryClient, characterId, outcome.response, serverHash);
+    onFailedWrite(null);
+    reveal();
+    return null;
+  };
+
   const alone = people.filter((person) => person.id === chosen);
   const shown = alone.length > 0 ? alone : people;
-  const sitters = shown.map((person) => matchSitter(person, matches?.get(person.id)));
+  const sitters = shown.map((person) => {
+    const saved = savedFaces.get(person.id);
+    const precomputed =
+      saved === undefined ? undefined : precomputedHeads.get(portraitFaceKey(saved.coefficients));
+    return applyPortraitFace(person, saved, precomputed);
+  });
   const label =
     shown.length === 1
       ? `Figure of ${shown[0]?.name ?? ""}, standing`
@@ -382,18 +653,15 @@ function Sitting({
       <div
         className={`${FRAME} grid grid-cols-[minmax(0,1fr)] gap-5 pt-4 pb-6 desktop:h-[calc(100%-3rem)] desktop:grid-rows-[minmax(0,1fr)] desktop:grid-cols-[minmax(0,1fr)_20rem] desktop:gap-8 desktop:pt-6`}
       >
-        {matches !== null && (
-          <FigurePlate
-            key={portrait}
-            sitters={sitters}
-            reading={reading}
-            startClothed={portrait !== null}
-            onAvailable={setAvailable}
-            label={label}
-            onBuilt={onBuilt}
-            className="h-[max(24rem,68dvh)] desktop:h-auto"
-          />
-        )}
+        <FigurePlate
+          sitters={sitters}
+          reading={reading}
+          focusFace={focusFace}
+          onAvailable={setAvailable}
+          label={label}
+          onBuilt={onBuilt}
+          className="h-[max(24rem,68dvh)] desktop:h-auto"
+        />
         <aside className="grid min-h-0 content-start gap-5 desktop:overflow-y-auto desktop:pr-1">
           {people.length > 1 && (
             <ToggleGroup
@@ -402,7 +670,8 @@ function Sitting({
               onValueChange={(value) => {
                 const next = value[0] ?? TOGETHER;
                 setChosen(next);
-                if (matches && (next === TOGETHER ? matches.size > 0 : matches.has(next))) reveal();
+                setFocusFace(null);
+                if (next === TOGETHER ? savedFaces.size > 0 : savedFaces.has(next)) reveal();
               }}
               className="flex w-fit max-w-full flex-wrap"
             >
@@ -416,16 +685,28 @@ function Sitting({
               ))}
             </ToggleGroup>
           )}
-          {portrait !== null && matches !== null && (
+          {portrait !== null || savedFaces.size > 0 ? (
             <PortraitPanel
-              key={portrait}
+              key={portrait ?? "none"}
               characterId={characterId}
               version={portrait}
+              people={people}
               person={shown.length === 1 ? shown[0] : undefined}
-              matches={matches}
-              onChange={onMatchChange}
+              savedFaces={savedFaces}
+              notice={failedWrite ? failedWriteMessage(failedWrite, true) : null}
+              onClearNotice={() => onFailedWrite(null)}
+              onStageHead={onStageHead}
+              onApply={onApplyFace}
+              onRemove={onRemoveFace}
               available={available}
+              reading={reading}
             />
+          ) : (
+            failedWrite !== null && (
+              <p role="status" className={HELP}>
+                {failedWriteMessage(failedWrite, false)}
+              </p>
+            )
           )}
           {shown.map((person, index) => (
             <div key={person.id} className="grid gap-1.5">
@@ -451,7 +732,8 @@ function Sitting({
           <div className="grid gap-2">
             <p className={HELP}>
               What the card leaves open is typical for the rest. Tattoos, scars and the card's own
-              clothes are not drawn. Clothed figures wear plain training kit.
+              clothes are not drawn.
+              {import.meta.env.DEV ? " Clothed figures wear plain training kit." : ""}
             </p>
             {canPersist && (
               <div className="flex flex-wrap items-center gap-2">

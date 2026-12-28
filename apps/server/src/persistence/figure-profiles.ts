@@ -105,7 +105,7 @@ export function createFigureProfileStore(db: Db): FigureProfileStore {
           expected === 0 &&
           current.revision === 1 &&
           current.appearanceHash === validated.appearanceHash &&
-          current.subjects.every((s) => s.overrides === undefined)
+          current.subjects.every((s) => s.overrides === undefined && s.portraitFace === undefined)
             ? current.revision
             : expected;
         return revised(current, effectiveExpected, {
