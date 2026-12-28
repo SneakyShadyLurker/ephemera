@@ -1,4 +1,12 @@
-import type { FigureProfileResponse } from "@ephemera/core";
+import {
+  type CastSheetEntry,
+  clampFigureExtractAnswer,
+  emptyCastAnchor,
+  type FigureProfileResponse,
+  figureAppearanceHash,
+  figureExtractAnswerSchema,
+  resolveFigureSubject,
+} from "@ephemera/core";
 import { QueryClient } from "@tanstack/react-query";
 import type * as THREE from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
@@ -9,6 +17,7 @@ import {
   pruneDirtyAfterSave,
   pruneRevertedOnFailure,
 } from "./FigureEditor.tsx";
+import { figurePeople } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, mergeFigureProfileResponse } from "./queries.ts";
 import { clearZeros } from "./render/blank.ts";
 import { acquireHairOutput, releaseHairBufferPool, releaseHairOutput } from "./render/strands.ts";
@@ -35,12 +44,251 @@ const makeResponse = (
   appearanceHash,
 });
 
+it("requires a current adult cast age before fitting or reusing a figure", () => {
+  const tags = ["Subject"];
+  const entry = (age: string, fields: Partial<CastSheetEntry["anchor"]> = {}) => ({
+    id: CHAR_ID,
+    role: "principal" as const,
+    anchor: { ...emptyCastAnchor("Mara", "female"), age, ...fields },
+    known: { age: "late twenties" },
+    aka: [],
+  });
+  const cast = (age: string, fields: Partial<CastSheetEntry["anchor"]> = {}) => ({
+    current: true,
+    sheet: {
+      characterId: CHAR_ID,
+      revision: 1,
+      updatedAt: 1,
+      fingerprint: "a".repeat(64),
+      entries: [entry(age, fields)],
+    },
+  });
+  const saved = (age: string, extractedAge: number, edit?: number) => {
+    const result = figureExtractAnswerSchema.parse(
+      clampFigureExtractAnswer({ subjects: [{ name: "Mara", age: extractedAge }] }),
+    );
+    const profile = makeResponse(1, figureAppearanceHash([entry(age)], tags));
+    if (!profile.profile) throw new Error("Missing test profile");
+    profile.profile.subjects.push(
+      resolveFigureSubject({
+        entry: entry(age),
+        extracted: result.subjects[0],
+        overrides: edit === undefined ? undefined : { age: edit },
+      }),
+    );
+    return profile;
+  };
+  const clamped = saved("14", 14);
+  expect(clamped.profile?.subjects[0]?.spec.age).toBe(18);
+  expect(figurePeople(cast("14"), clamped, tags)).toEqual([]);
+  expect(figurePeople(cast("16"), saved("16", 16, 29), tags)).toEqual([]);
+  for (const age of ["", "late teens", "16, looks 25", "25, looks 16", "about 21", "30 months"]) {
+    expect(figurePeople(cast(age)), age).toEqual([]);
+    expect(figurePeople(cast(age), saved(age, 25), tags), age).toEqual([]);
+  }
+  const adult = saved("twenty-four years old", 24, 28);
+  const measuredAge = adult.profile?.subjects[0]?.extracted;
+  if (!measuredAge) throw new Error("Missing extracted age");
+  const copied = cast("twenty-four years old");
+  const original = copied.sheet.entries[0];
+  if (!original) throw new Error("Missing subject");
+  original.known.age = original.anchor.age;
+  // Neither an edit nor a year saved under the old age range is a
+  // separate observation. Only a direct reading of this card suffices.
+  expect(figurePeople(copied)).toEqual([]);
+  expect(figurePeople(copied, adult, tags)).toEqual([]);
+  expect(figurePeople(cast("twenty-four years old"), adult, tags)).toEqual([]);
+  measuredAge.ageSource = copied.sheet.fingerprint;
+  expect(figurePeople(copied, adult, tags)).toHaveLength(1);
+  copied.sheet.fingerprint = "b".repeat(64);
+  expect(figurePeople(copied, adult, tags)).toEqual([]);
+  expect(figurePeople(cast("twenty-four years old"), adult, tags)[0]?.spec).toMatchObject({
+    age: 28,
+    statedAdult: true,
+  });
+  for (const description of [
+    { build: "petite, looks about 14" },
+    { face: "appears to be sixteen" },
+    { eyes: "those of a 15-year-old" },
+    { skin: "apparent age: 17" },
+    { height: "child-sized" },
+    { hair: "braids, preteen appearance" },
+    { face: "looks no older than fourteen" },
+    { face: "looks like she's 14" },
+    { face: "could pass for 14" },
+    { build: "looks between 13 and 15" },
+    { build: "looks 14 in person" },
+    { face: "looks like a middle schooler" },
+    { face: "looks like a kid" },
+    { build: "looks like a small child" },
+    { build: "pubescent build" },
+    { build: "childish body" },
+    { face: "looks five years younger" },
+    { build: "looks like a high school student" },
+    { face: "looks 12ish" },
+    { height: "typical of preteens" },
+    { build: "juvenile build" },
+    { build: "petite, looks underaged" },
+    { build: "under aged body" },
+    { build: "preadolescent build" },
+    { face: "often mistaken for 15" },
+    { face: "could be taken for fourteen" },
+    { face: "looks like an 8th grader" },
+    { face: "looks like a schoolkid" },
+    { skin: "acne scars from her teens, still looks 16" },
+    { face: "indistinguishable from a child" },
+    { build: "having a child's proportions" },
+    { build: "slight body unchanged since her early teens" },
+    { build: "looks like a student from middle school" },
+    { face: "people mistake her for 15" },
+    { face: "could have passed for 14" },
+    { face: "looks young, maybe 15" },
+    { face: "looks barely over twelve" },
+    { build: "petite, stopped aging at 14" },
+    { build: "body frozen at 15" },
+    { build: "slight, never hit puberty" },
+    { build: "pre puberty body" },
+    { build: "body stuck in early adolescence" },
+    { build: "shota build" },
+    { face: "unchanged since she was thirteen" },
+    { build: "after having child-like proportions" },
+    { face: "looks like she's still in junior high" },
+    { face: "looks like she belongs in 7th grade" },
+    { face: "looks like she is in seventh grade" },
+    { build: "the figure of a girl of 13" },
+    { face: "looks half her age" },
+    { face: "looks a decade younger" },
+    { breasts: "small, still going through puberty" },
+    { build: "slight build, in the middle of puberty" },
+    { face: "looks younger than her age" },
+    { face: "looks a couple of years younger" },
+    { face: "looks a few years younger" },
+    { face: "looks years younger" },
+    { face: "looks younger than her years" },
+    { face: "looks a lot younger" },
+    { build: "slight, barely fourteen" },
+    { build: "youthful, maybe 15" },
+    { build: "petite, no older than 15" },
+    { face: "looks 14 in photos" },
+    { hair: "tied in two buns, still looks 14" },
+    { face: "looks seventeen with a scar under one eye" },
+  ]) {
+    const conflicting = cast("19", description);
+    expect(figurePeople(conflicting, adult, tags), JSON.stringify(description)).toEqual([]);
+  }
+  for (const [age, build] of [
+    ["24", "hasn't aged in ten years"],
+    ["21", "stopped aging six years ago"],
+    ["22", "unchanged for the past six years"],
+  ] as const) {
+    expect(figurePeople(cast(age, { build })), build).toEqual([]);
+  }
+  expect(figurePeople(cast("24", { build: "stopped aging six years ago" }))).toHaveLength(1);
+  const measured = cast("30", {
+    height: "appears 1.65 m (5 ft 5 in)",
+    build: "petite, size 12, 16% body fat",
+    hair: "14 cm",
+    skin: "a minor scar",
+    face: "looks five years younger",
+  });
+  expect(figurePeople(measured)).toHaveLength(1);
+  for (const build of [
+    "faint stretch marks from 2 children",
+    "soft belly after three kids",
+    "curvy, hips widened by 2 children",
+    "acne scars from her teens",
+    "ex high school swimmer, broad shoulders",
+    "visibly defined six-pack",
+    "visibly stronger on one side",
+    "looks black with 2 silver streaks",
+    "soft belly, mom of two kids",
+    "soft belly from having kids",
+    "stretch marks from carrying 2 children",
+    "breasts soft from nursing her children",
+    "filled out after puberty",
+    "freckles since childhood",
+    "hasn't aged in ten years",
+    "scar from seventh grade",
+    "freckles since junior high",
+    "looks half her age",
+    "looks two decades younger",
+    "looks a few years younger",
+    "looks years younger",
+    "visibly tattooed, 2 dragons on her back",
+    "looks windswept, tied in 2 buns",
+    "visibly pierced, 3 rings in her ear",
+    "looks stern, wearing 3 thin metal rings",
+    "small scar under one eye",
+    "beauty mark under one breast",
+    "visibly scarred over 1 eye",
+    "looks stern, 1 eyebrow pierced",
+    "looks rugged, 3 day stubble",
+    "visibly pregnant, 6 months along",
+  ]) {
+    expect(figurePeople(cast("38", { build })), build).toHaveLength(1);
+  }
+  const tall = cast("34", {
+    height: "nearly 6 foot",
+    weight: "looks 10 pounds underweight",
+    skin: "appears to have 3 moles",
+  });
+  const [person] = tall.sheet.entries;
+  if (!person) throw new Error("Missing subject");
+  for (const age of ["around 30", "middle-aged", "early to mid thirties"]) {
+    person.known.age = age;
+    expect(figurePeople(tall), age).toHaveLength(1);
+  }
+  // A prior model reading or an edited age cannot fill in missing or
+  // conflicting evidence from the current sheet, even on a cache hit.
+  for (const visibleAge of ["", "14", "late teens", "young", "19 but looks 14"]) {
+    const sheet = cast("twenty-four years old");
+    const subject = sheet.sheet.entries[0];
+    if (!subject) throw new Error("Missing subject");
+    subject.known.age = visibleAge;
+    expect(figurePeople(sheet, adult, tags), visibleAge).toEqual([]);
+    expect(figurePeople(sheet), visibleAge).toEqual([]);
+  }
+  const refused = { ...makeResponse(null), appearanceHash: null, ageConflictRevision: 1 };
+  expect(figurePeople(measured, refused, tags)).toEqual([]);
+  expect(figurePeople(measured, { ...refused, ageConflictRevision: 0 }, tags)).toHaveLength(1);
+  expect(figurePeople({ ...cast("24"), current: false }, adult, tags)).toEqual([]);
+  const changed = cast("17");
+  const stale = {
+    ...adult,
+    current: false,
+    appearanceHash: figureAppearanceHash(changed.sheet.entries, tags),
+  };
+  expect(figurePeople(changed, stale, tags)).toEqual([]);
+  const mixed = cast("16");
+  const other = { ...entry("18"), id: "22222222-2222-4222-8222-222222222222" };
+  mixed.sheet.entries.push(other);
+  expect(figurePeople(mixed, adult, tags).map(({ id, spec }) => [id, spec.age])).toEqual([
+    [other.id, 18],
+  ]);
+  const hash = figureAppearanceHash(mixed.sheet.entries, tags);
+  const selected = resolveFigureSubject({ entry: other, overrides: { height: 175 } });
+  const group = makeResponse(2, hash);
+  if (!group.profile) throw new Error("Missing group");
+  group.profile.subjects = [selected];
+  expect(figurePeople(mixed, group, tags)).toMatchObject([
+    { id: other.id, spec: { height: 175, seed: selected.seed } },
+  ]);
+  // A stale full row with one prior match cannot transfer that person's
+  // edits to a different person after filtering the cast down to one.
+  expect(
+    figurePeople(mixed, { ...adult, current: false, appearanceHash: hash }, tags),
+  ).toMatchObject([{ id: other.id, spec: { age: 18 } }]);
+});
+
 describe("mergeFigureProfileResponse and commitFigureProfile", () => {
   it("keeps a newer cached revision when a delayed older response arrives for the same or previous appearance", () => {
     const rev2 = makeResponse(2, "a".repeat(64));
     const rev1 = makeResponse(1, "a".repeat(64));
     expect(mergeFigureProfileResponse(rev2, rev1)).toBe(rev2);
     expect(mergeFigureProfileResponse(rev1, rev2)).toBe(rev2);
+    const conflict = { ...makeResponse(null), appearanceHash: null, ageConflictRevision: 1 };
+    expect(mergeFigureProfileResponse(rev2, conflict)).toBe(conflict);
+    expect(mergeFigureProfileResponse(conflict, rev2, rev2.appearanceHash)).toBe(conflict);
 
     // Delayed PATCH from previous appearance A (rev 4) never rolls back newer extraction B (rev 5).
     const rev5B = makeResponse(5, "b".repeat(64));

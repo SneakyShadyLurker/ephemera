@@ -23,7 +23,7 @@ vi.mock("./figure.ts", async (original) => ({
 
 it("keeps supplied landmarks and their build out of the studio's ordinary cache", async () => {
   const engine = new Engine(shippedModel());
-  const spec = specOf({});
+  const spec = { ...specOf({ age: "28" }), statedAdult: true };
   const original = atOnce(buildFigure(engine, spec));
   const key = JSON.stringify(spec);
   const cache = { get: vi.fn(() => original), set: vi.fn() };
@@ -47,6 +47,10 @@ it("keeps supplied landmarks and their build out of the studio's ordinary cache"
   });
   const signal = new AbortController().signal;
   const invite = studio.invite.bind(studio, "subject", spec, signal);
+  await expect(studio.invite("subject", { ...spec, statedAdult: false }, signal)).rejects.toThrow(
+    "explicit adult age",
+  );
+  expect(cache.get).not.toHaveBeenCalled();
   const marks = projectPortrait(engine.model, original.shape.skin);
   expect(await invite()).toBe(original.shape);
   await expect(invite([])).rejects.toThrow(RangeError);

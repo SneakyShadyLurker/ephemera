@@ -1,4 +1,4 @@
-import { FIGURE_STATES, type FigureState } from "@ephemera/core";
+import { canShowFigure, FIGURE_STATES, type FigureState } from "@ephemera/core";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { useReducedMotion } from "@/app/reduced-motion.ts";
@@ -53,21 +53,7 @@ export interface FaceFocus {
   nonce: number;
 }
 
-/**
- * The studio's window: whoever is shown, standing side by side at their true
- * sizes, and the ways to walk around them. The heavy code, the body model and
- * the graphics device live only while this is on screen.
- */
-export function FigurePlate({
-  sitters,
-  reading,
-  allowClothed = true,
-  focusFace = null,
-  onAvailable,
-  label,
-  onBuilt,
-  className,
-}: {
+interface FigurePlateProps {
   sitters: readonly Sitter[];
   reading: boolean;
   /** Subordinate to `import.meta.env.DEV`: live production builds unconditionally omit the clothing toggle. */
@@ -79,7 +65,29 @@ export function FigurePlate({
   label: string;
   onBuilt: (id: string, girths: Girths) => void;
   className?: string;
-}) {
+}
+
+/** Unmount the canvas and its controls before an ineligible row can be presented. */
+export function FigurePlate(props: FigurePlateProps) {
+  if (!props.sitters.length || props.sitters.some(({ spec }) => !canShowFigure(spec))) return null;
+  return <StudioPlate {...props} />;
+}
+
+/**
+ * The studio's window: whoever is shown, standing side by side at their true
+ * sizes, and the ways to walk around them. The heavy code, the body model and
+ * the graphics device live only while this is on screen.
+ */
+function StudioPlate({
+  sitters,
+  reading,
+  allowClothed = true,
+  focusFace = null,
+  onAvailable,
+  label,
+  onBuilt,
+  className,
+}: FigurePlateProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const controls = useRef<HTMLDivElement>(null);
   const lastView = useRef<string | null>(null);
@@ -151,8 +159,8 @@ export function FigurePlate({
   }, [studio, bodyState]);
 
   useEffect(() => {
-    studio?.setMotion(motion);
-  }, [studio, motion]);
+    studio?.setMotion(motion, reducedMotion);
+  }, [studio, motion, reducedMotion]);
 
   useEffect(() => {
     studio?.setTracing(tracing);

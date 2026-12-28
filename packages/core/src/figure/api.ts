@@ -18,8 +18,12 @@ export const figureProfileResponseSchema = z.strictObject({
   profile: figureProfileSchema.nullable(),
   /** True when `profile` exists and its appearanceHash matches the card's current cast sheet. */
   current: z.boolean(),
-  /** Current cast sheet's expected appearanceHash (null when no current cast sheet exists). */
+  /** Expected appearance hash, or null without a current cast eligible for a full profile. */
   appearanceHash: z.string().length(64).nullable(),
+  /** A model-reported age conflict applies only to the reading that produced it. */
+  ageConflictRevision: z.number().int().nonnegative().exactOptional(),
+  /** People waiting for a direct apparent age on this reading. Their old fits stay private. */
+  pendingAgeIds: z.array(z.uuid()).exactOptional(),
   accounting: callAccountingSchema.exactOptional(),
 });
 export type FigureProfileResponse = z.infer<typeof figureProfileResponseSchema>;
@@ -49,6 +53,7 @@ export type FigureSubjectPatchRequest = z.infer<typeof figureSubjectPatchRequest
 
 const FIGURE_REFUSALS = [
   "figure_failed",
+  "figure_age_conflict",
   "cast_missing",
   ...COMMON_REFUSALS,
   "aborted",

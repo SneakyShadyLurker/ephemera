@@ -12,7 +12,14 @@ import {
   skinSurfaceData,
 } from "../body/groom.ts";
 import { type BodyModel, clamp } from "../body/model.ts";
-import { expressionAt, type FigureMotion, sampleMotion } from "../body/motion.ts";
+import {
+  expressionAt,
+  type IdleStyle,
+  idleStyle,
+  type PlaybackMotion,
+  sampleMotion,
+  windAt,
+} from "../body/motion.ts";
 import type { PortraitLandmarks } from "../body/portrait.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
 import { foldLevel } from "../body/sections.ts";
@@ -367,13 +374,14 @@ export class Figure {
   private readonly standMats = new Map<number, THREE.Matrix4>();
   private readonly standInvMats = new Map<number, THREE.Matrix4>();
   private readonly seedPhase: number;
+  private idle: IdleStyle = "relaxed";
   private readonly jointIdx: Readonly<Record<string, number>>;
   private readonly pelvisSpring = createSpring();
   private pelvisPivot = new THREE.Vector3(0, 0.8, 0.08);
   /** The pose already evaluated for skinning, for indirect rays outside the camera. */
   private liveJoints?: Float32Array;
   private liveHead = new THREE.Vector3(0, 1.6, 0);
-  private activeMotion?: FigureMotion;
+  private activeMotion?: PlaybackMotion;
   private get motionActive(): boolean {
     return this.activeMotion !== undefined;
   }
@@ -693,6 +701,7 @@ export class Figure {
     const pubicTint = vector(spec.hair.root).multiplyScalar(0.95).clampScalar(0.014, 0.3);
     for (const one of this.understudies) one.visible = false;
     this.body = shape;
+    this.idle = idleStyle(spec, model, shape.rig);
     this.bodyBoxes = bodyBoundsBoxes(shape.skin);
     this.liveBoxes = this.bodyBoxes;
     const [left, right] = [shape.nippleLeft, shape.nippleRight];
@@ -1020,7 +1029,7 @@ export class Figure {
    */
   stepMotion(
     renderer: THREE.WebGPURenderer,
-    motion: FigureMotion,
+    playback: PlaybackMotion,
     time: number,
     dt: number,
     display = true,
@@ -1029,15 +1038,17 @@ export class Figure {
     if (body === null || gpuDynamics === null) return;
     const clampedDt = Math.min(1 / 30, Math.max(1 / 240, dt));
     const discontinuous =
-      this.needsMotionSync(motion) ||
+      this.needsMotionSync(playback) ||
       time < this.lastMotionTime ||
       Math.abs(time - this.lastMotionTime - clampedDt) > 0.015;
-    this.activeMotion = motion;
+    this.activeMotion = playback;
     this.lastMotionTime = time;
 
-    const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength);
+    const motion = playback === "relaxedIdle" ? "idle" : playback;
+    const style = playback === "relaxedIdle" ? "relaxed" : this.idle;
+    const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength, style);
     this.look.expression.value.set(
-      ...expressionAt(motion, time, this.seedPhase, frame.breath, frame.blink),
+      ...expressionAt(motion, time, this.seedPhase, frame.breath, frame.blink, style),
     );
     const pose = this.poser.evaluate(
       body.rig.joints,
@@ -1136,7 +1147,9 @@ export class Figure {
     this.hairDynamics?.update(
       renderer,
       this.headMount.shown.matrix,
-      time,
+      this.deltaBone(pose, this.jointIdx.spine3!, this.scratchMatA),
+      body.rig.joints[3 * head! + 1]! - body.rig.floorY,
+      windAt(motion, time),
       clampedDt,
       discontinuous,
       display,
@@ -1185,7 +1198,7 @@ export class Figure {
   }
 
   /** True when this figure must rebase/sync immediately before drawing at the studio's active motion. */
-  needsMotionSync(motion: FigureMotion): boolean {
+  needsMotionSync(motion: PlaybackMotion): boolean {
     return this.activeMotion !== motion || this.lastMotionTime < 0;
   }
 

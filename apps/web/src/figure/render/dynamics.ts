@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { PALM } from "../body/hand.ts";
 import { areaNormals, type BodyModel, long } from "../body/model.ts";
 import {
   DRIVER,
@@ -15,6 +16,7 @@ import {
   armCapsuleScale,
   EMPTY_HEIGHT,
   MAX_CONTACT_STEP,
+  medialPlanes,
   patchCurvature,
   SKIN_CONTACT,
   SKIN_FRICTION,
@@ -23,6 +25,7 @@ import {
   type ColoredCage,
   coloredCageOf,
   type DynamicRigData,
+  FOLD_TRAVEL,
   HIP_FLEXION,
   inverseSkinRotation,
   invertRigidMat4,
@@ -44,6 +47,7 @@ import {
   TAG_TRUNK_LATERAL,
   unskinStandingPoints,
 } from "../sim/dynamic.ts";
+import { HAND_FLOATS, PALM_DAMPING, PALM_FLOATS, Palms } from "../sim/palm.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import { COMPRESSION_START, GRAVITY, RECRUITMENT } from "../sim/tissue.ts";
 import { attachmentFrame, type SurfaceAnchor } from "./nipples.ts";
@@ -97,31 +101,32 @@ const {
   vec4,
 } = tsl;
 
-/** Layout of the packed per-frame `frameBuf` (`vec4[212]`, 3.39 KB uploaded per frame):
+/** Layout of the packed per-frame `frameBuf` (3.6 KB uploaded per frame):
  *  - `[0..175]`   : 88 dual quaternions `(qr, qd)` (2 vec4s per joint)
  *  - `[176..179]` : 16 anatomical pose-corrective & blink drivers (`DRIVER.*`)
  *  - `[180..183]` : `spine3ToStand` 4×4 cols (maps live world -> standing trunkField space)
  *  - `[184..187]` : `standToSpine3` 4×4 cols (maps standing trunkField space -> live world)
- *  - `[188..191]` : `hipsLiveInv` 4×4 cols (maps live world -> live hips frame)
- *  - `[192..195]` : `hipsLive` 4×4 cols (maps live hips frame -> live world)
+ *  - `[188..189]` : world-space pelvis and inner-thigh contact planes
  *  - `[196..207]` : 10 live world joint positions for limb capsules:
  *                   0:lArm, 1:lElb, 2:rArm, 3:rElb, 4:lLeg, 5:lKnee, 6:lFoot, 7:rLeg, 8:rKnee, 9:rFoot
  *  - `[208]`      : `(dtSub, invDt2, compression, invDtFrame)`
  *  - `[209]`      : `(armRadius, thighRadius, shinRadius, hasTrunkField)`
  *  - `[210]`      : `(fieldX0, fieldY0, fieldInvCell, fieldW)`
  *  - `[211]`      : `(fieldH, reserved, maxDelta, decay)`
+ *  - `[212..227]` : previous and current fitted palms, four vec4s per hand
  */
-const FRAME_VEC4_COUNT = 212;
 const OFF_DRIVERS = 176;
 const OFF_SPINE3_TO_STAND = 180;
 const OFF_STAND_TO_SPINE3 = 184;
-const OFF_HIPS_INV = 188;
-const OFF_HIPS_LIVE = 192;
+const OFF_PELVIS = 188;
+const OFF_THIGHS = 189;
 const OFF_CAPSULES = 196;
 const OFF_TIME = 208;
 const OFF_RADII = 209;
 const OFF_FIELD0 = 210;
 const OFF_FIELD1 = 211;
+const OFF_PALMS = 212;
+const FRAME_VEC4_COUNT = OFF_PALMS + (2 * PALM_FLOATS) / 4;
 
 /** Both sides, then the same two matrices from the previous displayed pose, in one binding. */
 export function identityNippleXform(): THREE.StorageBufferAttribute {
@@ -670,6 +675,7 @@ export class GpuDynamics {
   private readonly jHips: number;
   readonly pelvicFrame: PelvicFrame | null;
   private readonly capJoints: readonly number[];
+  private readonly palms: Palms;
   private readonly spine3StandMat: Float32Array;
   private readonly spine3StandInv: Float32Array;
 
@@ -699,6 +705,7 @@ export class GpuDynamics {
     const j = (name: string) => model.jointNames.indexOf(name);
     this.jSpine3 = j("spine_3");
     this.jHips = j("hips");
+    this.palms = new Palms(model);
     this.capJoints = [
       j("left_arm"),
       j("left_elbow"),
@@ -833,6 +840,8 @@ export class GpuDynamics {
       slipPack[4 * i + 1] = rig.overhang[i]!;
       slipPack[4 * i + 2] = cage.border[i]!;
       slipPack[4 * i + 3] = rig.medial[i]!;
+      slipPack[4 * (baseNodes + i) + 2] = rig.palmRate[i]!;
+      slipPack[4 * (baseNodes + i) + 3] = rig.relaxation[i]!;
       slipPack[4 * (baseNodes + i)] = rig.damping[i]!;
       slipPack[4 * (baseNodes + i) + 1] = rig.axillaryTether[i]!;
       slipPack[4 * (2 * baseNodes + i)] = rig.breastSupport[i]!;
@@ -857,9 +866,17 @@ export class GpuDynamics {
       pack3to4(rig.unposedWallCage, baseNodes),
       4,
     );
-    const reference = new Float32Array(4 * nodeCount);
+    // The fold follows the standing wall and skin in the rib frame. Pack
+    // those two surfaces after the wall normals and the two load layers.
+    const reference = new Float32Array(4 * (nodeCount + 2 * baseNodes));
     reference.set(pack3to4(rig.unposedWallNormal, baseNodes));
     reference.set(pack3to4(rig.unposedLoad, nodeCount - baseNodes), 4 * baseNodes);
+    reference.set(pack3to4(rig.standingCageX, baseNodes), 4 * nodeCount);
+    reference.set(
+      pack3to4(rig.standingCageX.subarray(6 * baseNodes), baseNodes),
+      4 * (nodeCount + baseNodes),
+    );
+    for (let i = 0; i < baseNodes; i++) reference[4 * (nodeCount + i) + 3] = rig.ribFollow[i]!;
     this.unposedWallNormAttr = new THREE.StorageBufferAttribute(reference, 4);
     this.tetInvAttr = new THREE.StorageBufferAttribute(tetInvPacked, 4);
     this.tetMatAttr = new THREE.StorageBufferAttribute(Float32Array.from(rig.tetMat), 4);
@@ -1057,12 +1074,29 @@ export class GpuDynamics {
       return undefined;
     })().compute(skinCount) as unknown as THREE.ComputeNode;
 
-    // 2b. Pack raw 3-layer kinematic cage into `kinRaw` (`L0 = wt`, `L1 = 0.5*(wt+st)`, `L2 = st` with >= 4 mm clearance; 5 buffers).
+    // 2b. Pack the wall, midpoint and skin of each kinematic column (7 buffers).
     const extractKinCagePass = Fn(() => {
       const i = instanceIndex;
       const wt = wallTargetRO.element(i).xyz.toVar();
-      const wn = wallNormRO.element(i).xyz;
+      const axis = wallNormRW.element(i).toVar();
+      const wn = axis.xyz.toVar();
       const st = kinSkinRO.element(cageVertRO.element(i)).xyz.toVar();
+      const bind = unposedWallNormRO.element(i.add(uint(nodeCount))).toVar();
+      If(bind.w.greaterThan(0), () => {
+        const outer = unposedWallNormRO.element(i.add(uint(nodeCount + baseNodes))).xyz;
+        const delta = tslMulMat4Point(frameRO, OFF_STAND_TO_SPINE3, bind.xyz).sub(wt).toVar();
+        const r2 = dot(delta, delta)
+          .div(FOLD_TRAVEL ** 2)
+          .toVar();
+        const w = bind.w.div(sqrt(sqrt(r2.mul(r2).add(1)))).toVar();
+        wt.addAssign(delta.mul(w));
+        st.assign(mix(st, tslMulMat4Point(frameRO, OFF_STAND_TO_SPINE3, outer), w));
+        const edge = st.sub(wt).toVar();
+        If(edge.length().greaterThan(1e-8), () => {
+          wn.assign(normalize(edge));
+          wallNormRW.element(i).assign(vec4(wn, axis.w));
+        });
+      });
       const gap = dot(st.sub(wt), wn).toVar();
       If(gap.lessThan(0.004), () => {
         st.addAssign(wn.mul(float(0.004).sub(gap)));
@@ -1214,7 +1248,7 @@ export class GpuDynamics {
       return undefined;
     })().compute(baseNodes) as unknown as THREE.ComputeNode;
 
-    // 4a. Predict Layer 0 (wall-relative sliding velocity), Layer 1, Layer 2 free nodes and record `posPrev` (7 buffers).
+    // 4a. Predict the wall and both mobile layers and record posPrev (8 buffers).
     const makePredictPass = (alphaVal: number) => {
       const alphaU = uniform(alphaVal);
       return Fn(() => {
@@ -1257,10 +1291,25 @@ export class GpuDynamics {
         posPrevRW.element(i2).assign(vec4(p2, 0));
         If(meta.z.lessThanEqual(0.5), () => {
           const v1 = velRW.element(i1).xyz;
-          const v2 = velRW.element(i2).xyz;
+          const v2 = velRW.element(i2).toVar();
           const grav = vec3(0, dt.mul(dt).mul(-GRAVITY), 0);
-          posRW.element(i1).assign(vec4(p1.add(v1.mul(dt)).add(grav), 0));
-          posRW.element(i2).assign(vec4(p2.add(v2.mul(dt)).add(grav), 0));
+          const mid = p1.add(v1.mul(dt)).add(grav).toVar();
+          const skin = p2.add(v2.xyz.mul(dt)).add(grav).toVar();
+          // Maxwell branch, identical to DynamicTissueCpu.relaxColumns.
+          // Skin velocity.w holds the last relaxed gap. A rebase clears it.
+          const params = slipRO.element(i1).toVar();
+          const w1 = invMassRO.element(i1).toVar();
+          const w2 = invMassRO.element(i2).toVar();
+          const old = p2.sub(p1).length().toVar();
+          const loss = params.x.mul(dt).add(1).toVar();
+          const rest = old.add(v2.w.greaterThan(0).select(v2.w, old).sub(old).div(loss)).toVar();
+          const edge = skin.sub(mid).toVar();
+          const len = max(1e-8, edge.length()).toVar();
+          const denom = tInfo.y.mul(loss).add(params.w.mul(w1.add(w2)));
+          const impulse = edge.mul(params.w.mul(len.sub(rest)).div(len.mul(denom))).toVar();
+          posRW.element(i1).assign(vec4(mid.add(impulse.mul(w1)), 0));
+          posRW.element(i2).assign(vec4(skin.sub(impulse.mul(w2)), 0));
+          velRW.element(i2).assign(vec4(v2.xyz, rest));
         });
         return undefined;
       })().compute(baseNodes) as unknown as THREE.ComputeNode;
@@ -1541,10 +1590,17 @@ export class GpuDynamics {
               });
             };
 
-            const support = !liveMode && rig.female ? cageTplRestRO.element(col).w : float(0);
+            const site = liveMode ? undefined : cageTplRestRO.element(col).toVar();
+            const support = site && rig.female ? site.w : float(0);
             const kAnchorF = mix(RECOVERY.pose.kAnchor, RECOVERY.hip.kAnchor, support);
-            const hF = mix(RECOVERY.pose.h, RECOVERY.hip.h, support);
-            const h2F = hF.mul(hF);
+            const width = mix(RECOVERY.pose.h, RECOVERY.hip.h, support);
+            const shoulder = site?.y
+              .greaterThan(RECOVERY.shoulder.bottom)
+              .and(site.z.lessThan(RECOVERY.shoulder.front));
+            const widthSquared = (invG: N) => {
+              const h = shoulder ? shoulder.select(min(width, tauF.mul(invG)), width) : width;
+              return h.mul(h).toVar();
+            };
             const evalE = (dVal: N): N => {
               const E = dot(dVal, dVal).mul(kAnchorF.mul(0.5)).toVar();
               Loop({ start: s, end: en, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
@@ -1553,7 +1609,8 @@ export class GpuDynamics {
                 If(active, () => {
                   const gL = g.length().toVar();
                   If(gL.greaterThan(1e-9), () => {
-                    const invG = float(1).div(gL);
+                    const invG = float(1).div(gL).toVar();
+                    const h2F = widthSquared(invG);
                     const Jc = J0.add(dot(g, dVal)).toVar();
                     const sd = Jc.sub(tauF).mul(invG).toVar();
                     const ov = Jc.sub(jHiF).mul(invG).toVar();
@@ -1603,6 +1660,7 @@ export class GpuDynamics {
                       const gL = g.length().toVar();
                       If(gL.greaterThan(1e-9), () => {
                         const invG = float(1).div(gL).toVar();
+                        const h2F = widthSquared(invG);
                         const uVec = g.mul(invG).toVar();
                         const Jc = J0.add(dot(g, d)).toVar();
                         const sd = Jc.sub(tauF).mul(invG).toVar();
@@ -1762,6 +1820,74 @@ export class GpuDynamics {
       })().compute(count) as unknown as THREE.ComputeNode;
     };
 
+    // Same unilateral, damped pressure as Palms.resolve. Use the existing
+    // slide bindings, before freezing either side of the self-contact pairs.
+    const pressPalm = (i: N, alpha: N) => {
+      const rate = slipRO.element(i.add(baseU)).z.toVar();
+      If(rate.notEqual(0), () => {
+        const node = i.add(base2U);
+        const p = posRW.element(node).xyz.toVar();
+        const o = rate.greaterThan(0).select(uint(OFF_PALMS), uint(OFF_PALMS + HAND_FLOATS / 4));
+        const k = o.add(uint(PALM_FLOATS / 4));
+        const before = frameRO.element(o).toVar();
+        const centre = frameRO.element(k).toVar();
+        const delta = p.sub(mix(before.xyz, centre.xyz, alpha)).toVar();
+        const d2 = dot(delta, delta).toVar();
+        If(d2.lessThanEqual(0.14 ** 2), () => {
+          const oldN = frameRO.element(o.add(uint(2))).xyz.toVar();
+          const axis = frameRO.element(k.add(uint(2))).toVar();
+          const normal = mix(oldN, axis.xyz, alpha).toVar();
+          const gap = dot(normal, delta).toVar();
+          const facing = dot(normal, wallNormRO.element(i).xyz).lessThan(0);
+          If(
+            facing
+              .and(gap.greaterThanEqual(centre.w.negate()))
+              .and(gap.lessThanEqual(axis.w.mul(1.4))),
+            () => {
+              const oldU = frameRO.element(o.add(uint(1))).xyz.toVar();
+              const hand = frameRO.element(k.add(uint(1))).toVar();
+              const along = dot(mix(oldU, hand.xyz, alpha), delta).toVar();
+              const u = along.div(hand.w).toVar();
+              const oldV = frameRO.element(o.add(uint(3))).xyz.toVar();
+              const lateral = frameRO.element(k.add(uint(3))).xyz.toVar();
+              const across = dot(mix(oldV, lateral, alpha), delta).toVar();
+              const v = across.div(centre.w).toVar();
+              const support = sqrt(
+                max(0, float(1).sub(u.mul(u).mul(u).mul(u)).sub(v.mul(v).mul(v).mul(v))),
+              ).toVar();
+              const depth = axis.w
+                .mul(float(1).sub(u.mul(PALM.taper)))
+                .mul(support)
+                .sub(gap)
+                .toVar();
+              If(depth.greaterThan(0).and(support.greaterThan(0)), () => {
+                const time = frameRO.element(OFF_TIME).toVar();
+                const travel = centre.xyz
+                  .sub(before.xyz)
+                  .add(hand.xyz.sub(oldU).mul(along))
+                  .add(axis.xyz.sub(oldN).mul(gap))
+                  .add(lateral.sub(oldV).mul(across));
+                const rel = p
+                  .sub(posPrevRO.element(node).xyz)
+                  .sub(travel.mul(time.x.mul(time.w)))
+                  .toVar();
+                const vn = dot(rel, normal).toVar();
+                const h = abs(rate).mul(time.x).mul(support).toVar();
+                const drag = h.mul(PALM_DAMPING);
+                const force = h.mul(h).mul(depth).sub(drag.mul(vn)).div(h.mul(h).add(drag).add(1));
+                const push = clamp(force, 0, min(depth, MAX_CONTACT_STEP)).toVar();
+                const tangent = normal.mul(vn).sub(rel).toVar();
+                const stick = min(1, push.mul(SKIN_FRICTION).div(max(1e-8, tangent.length())));
+                posRW
+                  .element(node)
+                  .assign(vec4(p.add(normal.mul(push)).add(tangent.mul(stick)), 0));
+              });
+            },
+          );
+        });
+      });
+    };
+
     // 4f. Project fascial glide and freeze a read-only surface for pair contact.
     const makeSlidePass = (alphaVal: number) => {
       const alphaU = uniform(alphaVal);
@@ -1774,6 +1900,7 @@ export class GpuDynamics {
         const target = (j: N) =>
           mix(kinCagePrevRO.element(j).xyz, kinCageRO.element(j).xyz, alphaU);
         halfTether(i, alphaU, true);
+        pressPalm(i, alphaU);
         if (hasPatches) snapshotRW.element(i).assign(posRW.element(i.add(base2U)));
         If(meta.z.lessThanEqual(0.5), () => {
           const dt = frameRO.element(OFF_TIME).x;
@@ -2001,11 +2128,11 @@ export class GpuDynamics {
           const isLThigh = tag.bitAnd(uint(TAG_LEFT_THIGH)).notEqual(uint(0));
           const isRThigh = tag.bitAnd(uint(TAG_RIGHT_THIGH)).notEqual(uint(0));
           If(isLThigh.or(isRThigh).or(glute), () => {
-            const hp = tslMulMat4Point(frameRO, OFF_HIPS_INV, p2).toVar();
+            const plane = frameRO.element(glute.select(uint(OFF_PELVIS), uint(OFF_THIGHS))).toVar();
             const bound = glute.select(limit, isLThigh.select(float(0.0025), float(-0.0025)));
-            If(hp.x.sub(bound).mul(bound).lessThan(0), () => {
-              hp.x.assign(bound);
-              p2.assign(tslMulMat4Point(frameRO, OFF_HIPS_LIVE, hp));
+            const delta = bound.sub(dot(plane.xyz, p2).add(plane.w)).toVar();
+            If(delta.mul(bound).greaterThan(0), () => {
+              p2.addAssign(plane.xyz.mul(delta));
             });
           });
 
@@ -2100,7 +2227,7 @@ export class GpuDynamics {
       return undefined;
     })().compute(baseNodes) as unknown as THREE.ComputeNode;
 
-    // 4g. Velocity update and regional damping relative to the moving wall (8 buffers).
+    // 4g. Regional damping relative to each layer's own motion.
     const velocityPass = Fn(() => {
       const i = instanceIndex;
       const tInfo = frameRO.element(OFF_TIME).toVar();
@@ -2108,9 +2235,12 @@ export class GpuDynamics {
       const damp = exp(slipRO.element(i.add(baseU)).x.mul(tInfo.x).negate()).toVar();
       const meta = slipRO.element(i).toVar();
       const isBorder = meta.z.greaterThan(0.5);
-      const vk = wallTargetRO.element(i).xyz.sub(wallPrevRO.element(i).xyz).mul(tInfo.w).toVar();
-
       const updateLayer = (nodeIdx: N, locked: N) => {
+        const vk = kinCageRO
+          .element(nodeIdx)
+          .xyz.sub(kinCagePrevRO.element(nodeIdx).xyz)
+          .mul(tInfo.w)
+          .toVar();
         If(locked, () => {
           velRW.element(nodeIdx).assign(vec4(vk, 0));
         }).Else(() => {
@@ -2120,7 +2250,7 @@ export class GpuDynamics {
           If(spd.greaterThan(3.5), () => {
             dv.mulAssign(float(3.5).div(spd));
           });
-          velRW.element(nodeIdx).assign(vec4(dv, 0));
+          velRW.element(nodeIdx).assign(vec4(dv, velRW.element(nodeIdx).w));
         });
       };
 
@@ -2248,10 +2378,14 @@ export class GpuDynamics {
         skin.subAssign(lift.add(displacement).mul(binding.w));
       });
       If(binding.w.lessThan(0), () => {
-        const hp = tslMulMat4Point(frameRO, OFF_HIPS_INV, skin).toVar();
-        If(hp.x.sub(binding.x).mul(binding.x).lessThan(0), () => {
-          hp.x.assign(mix(hp.x, binding.x, binding.w.negate()));
-          skin.assign(tslMulMat4Point(frameRO, OFF_HIPS_LIVE, hp));
+        const plane = mix(
+          frameRO.element(OFF_THIGHS),
+          frameRO.element(OFF_PELVIS),
+          binding.y,
+        ).toVar();
+        const delta = binding.x.sub(dot(plane.xyz, skin).add(plane.w)).toVar();
+        If(delta.mul(binding.x).greaterThan(0), () => {
+          skin.addAssign(plane.xyz.mul(delta).mul(binding.w.negate()));
         });
       });
       if (anchorsRO && pelvicLive) {
@@ -2517,15 +2651,17 @@ export class GpuDynamics {
     ]);
     this.allPasses = [...unique];
 
-    this.packFrameUniforms(standEval, 1 / 60);
+    this.packFrameUniforms(standEval, 1 / 60, true);
   }
 
-  /** Uploads per-frame 88-joint dual quaternions, corrective drivers, bone transforms, and capsule endpoints (3.4 KB). */
-  private packFrameUniforms(pose: EvaluatedPose, dtFrame: number): number {
+  /** Upload bone transforms, corrective drivers and contact geometry together. */
+  private packFrameUniforms(pose: EvaluatedPose, dtFrame: number, rebase: boolean): number {
     this.pelvicFrame?.update(pose);
     const arr = this.frameArr;
     arr.set(pose.dualQuats, 0);
     arr.set(pose.drivers, 4 * OFF_DRIVERS);
+    this.palms.update(pose, rebase);
+    arr.set(this.palms.frames, 4 * OFF_PALMS);
 
     const spine3LiveInv = invertRigidMat4(pose.boneMatrices, this.jSpine3);
     mulMat4(this.spine3StandMat, 0, spine3LiveInv, 0, arr, 4 * OFF_SPINE3_TO_STAND);
@@ -2538,9 +2674,11 @@ export class GpuDynamics {
       4 * OFF_STAND_TO_SPINE3,
     );
 
-    const hipsLiveInv = invertRigidMat4(pose.boneMatrices, this.jHips);
-    arr.set(hipsLiveInv, 4 * OFF_HIPS_INV);
-    arr.set(pose.boneMatrices.subarray(16 * this.jHips, 16 * this.jHips + 16), 4 * OFF_HIPS_LIVE);
+    const joints = this.capJoints;
+    arr.set(
+      medialPlanes(pose, this.jHips, joints[4]!, joints[5]!, joints[7]!, joints[8]!),
+      4 * OFF_PELVIS,
+    );
 
     const wj = pose.worldJoints;
     for (let c = 0; c < this.capJoints.length; c++) {
@@ -2598,7 +2736,7 @@ export class GpuDynamics {
     rebase: boolean,
     display: boolean,
   ): void {
-    const count = this.packFrameUniforms(pose, dtFrame);
+    const count = this.packFrameUniforms(pose, dtFrame, rebase);
     const sequence = this.sequences.get(rebase ? 0 : count)!;
     void renderer.compute((display ? sequence.display : sequence.solve) as never);
   }

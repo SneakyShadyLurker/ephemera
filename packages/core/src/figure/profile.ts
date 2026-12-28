@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { isRecord } from "../card/json.ts";
-import { castKey } from "../cast/key.ts";
+import { castKey, firstNameOf } from "../cast/key.ts";
 import { CAST_LIMITS } from "../cast/limits.ts";
-import type { CastAnchorField, CastSheetEntry } from "../cast/register.ts";
+import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import {
   cutFor,
@@ -24,17 +24,25 @@ import {
 } from "./intimate.ts";
 import {
   figureExtractInstructions,
+  figureExtractInstructionsBeforeAgeCheck,
   figureExtractInstructionsBeforeMeasurements,
   figureExtractInstructionsBeforeSmallVolumes,
   figureExtractInstructionsV1,
 } from "./prompt.ts";
-import { boundWeightForHeight, figureSeed, readFigure } from "./read.ts";
+import {
+  boundWeightForHeight,
+  extractedAgeStatus,
+  figureSeed,
+  readAge,
+  readFigure,
+} from "./read.ts";
 import {
   BREAST_SHAPES,
   BUTT_SHAPES,
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
   type FaceTrait,
+  FIGURE_APPEARANCE_FIELDS,
   FIGURE_GROUPS,
   FIGURE_PROFILE_VERSION,
   FIGURE_RANGE,
@@ -156,22 +164,6 @@ export function sha256Hex(text: string): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
 }
 
-/** Appearance-bearing anchor fields hashed for figure invalidation (excludes backstory, personality, names, IDs). */
-export const FIGURE_APPEARANCE_FIELDS = [
-  "age",
-  "ethnicity",
-  "skin",
-  "face",
-  "height",
-  "weight",
-  "build",
-  "hair",
-  "eyes",
-  "breasts",
-  "genitals",
-  "ass",
-] as const satisfies readonly CastAnchorField[];
-
 /**
  * Canonical input hashed for figure invalidation: depends only on appearance fields
  * of the cast sheet entries, the card kind, schema version, and extraction prompt.
@@ -228,6 +220,7 @@ export const matchesFigureAppearanceHash = (
   tags: readonly string[],
 ): boolean =>
   storedHash === figureAppearanceHash(entries, tags) ||
+  storedHash === figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeAgeCheck()) ||
   storedHash ===
     figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeSmallVolumes()) ||
   storedHash ===
@@ -688,6 +681,8 @@ export const figureExtractSubjectSchema = z.strictObject({
   name: z.string().trim().min(1).max(CAST_LIMITS.name),
   male: finite(0, 1).exactOptional(),
   age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
+  /** Saved card fingerprint. Set by the server after reading the unfitted age, never by the model. */
+  ageSource: z.string().length(64).exactOptional(),
   heightCm: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]).exactOptional(),
   weightKg: finite(25, 240).exactOptional(),
   bmi: finite(FIGURE_RANGE.bmi[0], FIGURE_RANGE.bmi[1]).exactOptional(),
@@ -718,6 +713,45 @@ export const figureExtractAnswerSchema = z.strictObject({
   subjects: z.array(figureExtractSubjectSchema).max(CAST_LIMITS.sheetEntries),
 });
 export type FigureExtractAnswer = z.infer<typeof figureExtractAnswerSchema>;
+
+/** A null result stops analysis. Check listed people before fitting any ages. */
+export function readFigureModelAnswer(
+  value: unknown,
+  entries?: readonly CastSheetEntry[],
+): unknown {
+  // Reserve null for a positive conflict. Malformed JSON, including a
+  // literal null, must follow the ordinary invalid-answer path.
+  if (!isRecord(value) || !Array.isArray(value.subjects)) return undefined;
+  const cast = entries?.map(({ anchor, aka }) => [anchor.name, ...aka].map(castKey));
+  const raw = value.subjects;
+  const subjects: Record<string, unknown>[] = [];
+  let invalid = false;
+  for (const subject of raw) {
+    if (!isRecord(subject)) continue;
+    const key = typeof subject.name === "string" ? castKey(subject.name) : "";
+    let acceptMeasurements = true;
+    if (cast && key && !cast.some((names) => names.includes(key))) {
+      // Only a unique first name can report a conflict. Group measurements
+      // still need an exact cast name or alias. Keep the one-person fallback
+      // for measurements without an age.
+      acceptMeasurements = cast.length === 1 && raw.length === 1;
+      const matches = cast.filter((names) =>
+        names.some((name) => firstNameOf(key, name) || firstNameOf(name, key)),
+      );
+      if (matches.length !== 1 && !(acceptMeasurements && subject.age === undefined)) continue;
+    }
+    const status = extractedAgeStatus(subject.age);
+    if (status === "conflict") return null;
+    if (!acceptMeasurements) continue;
+    if (status === "invalid") invalid = true;
+    subjects.push(
+      typeof subject.age === "string" && subject.age !== ""
+        ? { ...subject, age: readAge(subject.age).age }
+        : subject,
+    );
+  }
+  return invalid ? undefined : clampFigureExtractAnswer({ subjects });
+}
 
 const clampNum = (v: unknown, lo: number, hi: number): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? clamp(v, lo, hi) : undefined;
@@ -1544,7 +1578,7 @@ export function reconcilePriorSubjects(
   const used = new Set<number>();
   const entryKeys = entries.map((e) => subjectAppearanceKey(e));
 
-  if (sameAppearanceHash && entries.length === prior.length) {
+  if (sameAppearanceHash) {
     // 1. Exact UUID match when the physical anchor key does not contradict it.
     for (let i = 0; i < entries.length; i++) {
       const id = entries[i]?.id;
@@ -1583,6 +1617,8 @@ export function reconcilePriorSubjects(
         used.add(pIdx);
       }
     }
+    // A partial profile has no positional correspondence with the sheet.
+    if (entries.length !== prior.length) return matched;
     // 4. Positional slot (guaranteed identical physical anchor by ordered figureAppearanceHash).
     for (let i = 0; i < entries.length; i++) {
       if (matched[i] === undefined && !used.has(i)) {

@@ -13,12 +13,14 @@ import {
   matchPriorSubject,
   mergeUserOverrides,
   profileToFigureSpec,
+  readFigureModelAnswer,
   rebindProfileToSheet,
   reconcilePriorSubjects,
   remapJobExtractions,
   resolveFigureSubject,
   sha256Hex,
 } from "./profile.ts";
+import { figureExtractInstructionsBeforeAgeCheck } from "./prompt.ts";
 import { BREAST_SHAPES, BUTT_SHAPES } from "./spec.ts";
 
 const makeEntry = (
@@ -102,6 +104,53 @@ describe("figure profile helpers", () => {
     expect(s?.proportions).toEqual({ shoulders: 2, legRatio: -2, thighs: 0.7 });
     expect(s?.skin).toEqual({ tone: 1, undertone: -1 });
     expect(s?.face).toEqual({ jawWidth: 2.5, noseWidth: -1.1 });
+    // At the model boundary only an actual contradiction invalidates a
+    // saved fit. An unreadable answer is an ordinary extraction failure.
+    const answerWith = (age: unknown) =>
+      readFigureModelAnswer({ subjects: [{ name: "Elin", age, ageSource: "a".repeat(64) }] });
+    for (const [age, year] of [
+      ["late twenties", 28],
+      ["mid-20s", 25],
+      ["25-30", 28],
+    ]) {
+      expect(figureExtractAnswerSchema.parse(answerWith(age)).subjects).toEqual([
+        { name: "Elin", age: year },
+      ]);
+    }
+    expect(answerWith("17-20")).toBeNull();
+    expect(answerWith("unknown")).toBeUndefined();
+    expect(readFigureModelAnswer(null)).toBeUndefined();
+    const cast = [makeEntry("1", "Elin Varga", "female")];
+    expect(readFigureModelAnswer({ subjects: [{ name: "Élin", age: 14 }] }, cast)).toBeNull();
+    expect(readFigureModelAnswer({ subjects: [{ name: "Anna Varga", age: 6 }] }, cast)).toEqual({
+      subjects: [],
+    });
+    // A unique first name can report a conflict in a group. It cannot
+    // assign measurements to a group member or pick between namesakes.
+    const group = [...cast, makeEntry("2", "Teodor Varga", "male")];
+    const shortened = (age: number) => ({
+      subjects: [
+        { name: "Elin", age },
+        { name: "Teodor", age: 34 },
+      ],
+    });
+    expect(readFigureModelAnswer(shortened(14), group)).toBeNull();
+    expect(readFigureModelAnswer(shortened(29), group)).toEqual({ subjects: [] });
+    expect(
+      readFigureModelAnswer(shortened(14), [...group, makeEntry("3", "Elin Finch", "female")]),
+    ).toEqual({ subjects: [] });
+    const entry = { ...makeEntry("1", "Elin Varga", "female"), aka: ["Elle"] };
+    expect(
+      readFigureModelAnswer(
+        {
+          subjects: [
+            { name: "Elin Varga", age: 29 },
+            { name: "ÉLLE", age: 14 },
+          ],
+        },
+        [entry],
+      ),
+    ).toBeNull();
   });
 
   it("preserves stable seeds across renames, locks user overrides, and resets cleanly to extracted baseline", () => {
@@ -565,6 +614,8 @@ describe("figure profile helpers", () => {
     const noSwap = reconcilePriorSubjects([reusedTall, newNameShort], [pA, pB], true);
     expect(noSwap[0]?.seed).toBe(111);
     expect(noSwap[1]?.seed).toBe(222);
+    // The first edit may have saved only the second person.
+    expect(reconcilePriorSubjects([reusedTall, newNameShort], [pB], true)).toEqual([undefined, pB]);
 
     // Replacing a removed group member with an unrelated new person on a changed hash never transfers locks or seed.
     const lockedB = resolveFigureSubject({
@@ -698,6 +749,14 @@ describe("figure profile helpers", () => {
     expect(matchesFigureAppearanceHash(hashV2, [entry], ["Subject"])).toBe(true);
     expect(matchesFigureAppearanceHash(hashV1, [entry], ["Subject"])).toBe(true);
     expect(matchesFigureAppearanceHash("0".repeat(64), [entry], ["Subject"])).toBe(false);
+    // The last prompt that asked for apparent ages within the fitted range.
+    const beforeAgeCheck = figureAppearanceHash(
+      [entry],
+      ["Subject"],
+      figureExtractInstructionsBeforeAgeCheck(),
+    );
+    expect(beforeAgeCheck).not.toBe(hashV2);
+    expect(matchesFigureAppearanceHash(beforeAgeCheck, [entry], ["Subject"])).toBe(true);
 
     // Same card when the extractor used 80 mL as its smallest positive measurement.
     const priorRange = "f2ac5accc4f4e1babf5c6c90eace0dc2a37ee7b42cb8db51519a1a82a38b6706";

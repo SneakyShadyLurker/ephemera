@@ -1,4 +1,5 @@
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
+import type { EvaluatedPose } from "../body/pose.ts";
 import type { ColoredCage } from "./dynamic.ts";
 import { AXILLARY_TETHER } from "./material.ts";
 import type { Tissue } from "./tissue.ts";
@@ -99,13 +100,48 @@ function supportAxilla(
   }
 }
 
+/** Two signed-distance planes in world space. Keep the crease in the
+ * pelvis frame, but let the thigh separator follow the midpoint between
+ * the knees. Otherwise a step can press a knee against empty space. */
+export function medialPlanes(
+  pose: EvaluatedPose,
+  hips: number,
+  left: number,
+  leftKnee: number,
+  right: number,
+  rightKnee: number,
+): Float32Array<ArrayBuffer> {
+  const m = pose.boneMatrices;
+  const h = 16 * hips;
+  const nx = m[h]!,
+    ny = m[h + 1]!,
+    nz = m[h + 2]!;
+  const d = -(nx * m[h + 12]! + ny * m[h + 13]! + nz * m[h + 14]!);
+  const p = pose.worldJoints;
+  const centre = (a: number, b: number, c: number) => 0.5 * (p[3 * a + c]! + p[3 * b + c]!);
+  const x = centre(left, right, 0),
+    y = centre(left, right, 1),
+    z = centre(left, right, 2);
+  const dx = centre(leftKnee, rightKnee, 0) - x;
+  const dy = centre(leftKnee, rightKnee, 1) - y;
+  const dz = centre(leftKnee, rightKnee, 2) - z;
+  // Project the pelvis normal perpendicular to the average femur.
+  const k = (nx * dx + ny * dy + nz * dz) / Math.max(1e-8, dx * dx + dy * dy + dz * dz);
+  const a = nx - dx * k,
+    b = ny - dy * k,
+    c = nz - dz * k;
+  const r = 1 / Math.max(1e-8, long(a, b, c));
+  return new Float32Array([nx, ny, nz, d, r * a, r * b, r * c, -r * (a * x + b * y + c * z)]);
+}
+
 /**
  * Cage displacement is smoothed onto the finer skin. Keep this transfer from
  * pulling the rib-side insertion down with the free lobe or smearing opposite
  * inner thighs across one another. The first block stores one vec4 per
  * control point. A second block stores the female shoulder constraints.
  * Positive w tethers the unloaded offset xyz to the loaded rib surface.
- * Negative w limits x in pelvis space. Zero leaves the simulation unchanged.
+ * Negative w limits distance to the medial plane, with y blending from
+ * the thigh to the pelvis. Zero leaves the simulation unchanged.
  */
 export function settleSkin(
   model: SkinTemplate,
@@ -153,6 +189,7 @@ export function settleSkin(
     const limit = Math.sign(x) * 0.0025 * smooth(0, 0.01, ax);
     if ((skin[i]! - limit) * limit < 0) skin[i] = mix(skin[i]!, limit, hip);
     bindings[p] = limit;
+    bindings[p + 1] = smooth(0.7, 0.8, y);
     bindings[p + 3] = -hip;
   }
   if (female) supportAxilla(model, rest, skin, height, statureCm, armRadius, bindings);

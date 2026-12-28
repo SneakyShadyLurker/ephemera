@@ -1,3 +1,4 @@
+import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { hairShape } from "./hair.ts";
 import { readIntimate, splitClauses, stripNegatedSeatText } from "./intimate.ts";
@@ -6,6 +7,7 @@ import {
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
   type FaceTrait,
+  FIGURE_APPEARANCE_FIELDS,
   FIGURE_GROUPS,
   FIGURE_RANGE,
   type FigureBeard,
@@ -91,6 +93,182 @@ function decade(text: string): number | undefined {
 const DEFAULT_AGE = 30;
 /** Beyond this nobody human is that old, so the number says nothing of how someone looks. */
 const LONG_LIVED = 120;
+/** A vague estimate needs more margin than a stated year. */
+const MIN_APPROXIMATE_AGE = 25;
+
+function statedAdultAge(raw: string): number | undefined {
+  const stated = /^(?:aged?\s*:?\s*)?(\d{2,3})(?:[ -]?(?:years?|yrs?)(?:[ -]old)?|\s*y\/?o)?\.?$/i;
+  const years = Number(stated.exec(digits(raw.trim()))?.[1]);
+  return years >= FIGURE_RANGE.age[0] && years <= LONG_LIVED ? years : undefined;
+}
+
+// The saved cast can give a decade ("late twenties") for age by sight.
+// It can also repeat the stated year when the player knows the person.
+// Accept the complete value only. A number buried in a phrase, a default
+// age or an anatomy edit is never evidence about either of these fields.
+const ADULT_DECADE = new RegExp(
+  `^(?:in (?:her|his|their) )?(?:(?:early|mid|late)(?:[ -]to[ -](?:mid|late))?[ -]?)?(?:${DECADES.join("|")}|[2-9]0['’]?s)$`,
+  "i",
+);
+
+function adultAppearance(value: string | undefined): boolean {
+  if (!value) return false;
+  const age = digits(value.trim()).replace(/^(?:looks?|appears?|seems?) (?:to be )?/i, "");
+  const range = /^(\d{2,3})\s*(?:[-–]|to)\s*(\d{2,3})$/i.exec(age);
+  if (range) return range.slice(1).every((part) => statedAdultAge(part) !== undefined);
+  const estimate = /^(?:about|around|roughly|approximately|~)\s*(.+)$/i.exec(age);
+  // Give approximate years a margin. The card itself still needs an exact age.
+  if (estimate) return (statedAdultAge(estimate[1] ?? "") ?? 0) >= MIN_APPROXIMATE_AGE;
+  return (
+    statedAdultAge(age) !== undefined ||
+    ADULT_DECADE.test(age) ||
+    /^(?:(?:(?:young|older) )?adult|middle[ -]aged)$/i.test(age)
+  );
+}
+
+// Read ages near an appearance cue, up to the next sentence or a
+// measurement. A comma can introduce the estimate ("young, maybe 15").
+const APPARENT_AGE =
+  /\b(?:look(?:s|ed|ing)?|appear(?:s|ed|ing|ance)?|seem(?:s|ed)?|physically|biologically|visibly|outwardly|aged?|pass(?:es|ed|ing)? (?:for|as)|(?:mis)?taken for|(?:mistakes?|mistook) (?:her|him|them) for|as young as|could be|(?:body|face|build|figure|girl|boy) of)\b[^#.;!?\n]{0,48}?\b(?:1[0-7]|\d)(?:ish)?\b/;
+const AGE_ESTIMATE =
+  /\b(?:barely|maybe|perhaps|probably|about|around|roughly|approximately|at most|(?:no|not) (?:more|older) than|only|just) (?:1[0-7]|\d)(?:ish)?\b/;
+// A past life stage by itself says nothing about the current body.
+// Check it when the description says development stopped there.
+const STOPPED_AGING =
+  /\b(?:(?:stopped|ceased) (?:age?ing|growing|developing|maturing)|(?:never|not|[a-z]+n['’]t) (?:aged|grown|developed|matured)|frozen|stuck|halted|locked|arrested|unchanged|forever|eternally|permanently|trapped)\b/;
+const ARRESTED_DEVELOPMENT = new RegExp(
+  String.raw`(?:${STOPPED_AGING.source}|\b(?:body|face|build) of\b)[^#.;!?\n]{0,48}?\b(?:1[0-7]|\d|childhood|puberty|(?:pre ?)?adolescence)\b`,
+);
+const PAST_PUBERTY = /\b(?:after|since|post|past|beyond|following) puberty\b/g;
+const CHILD_DESCRIPTION =
+  /\b(?:under ?aged?|(?:pre ?)?pub(?:erty|escent|ertal)|child(?:ren|ish|like| sized)?|(?:kid|toddler|infant|tween|pre ?teen|(?:pre ?)?adolescent|juvenile|teen(?:age[dr]?)?|loli(?:ta)?|shota|(?:little|young) (?:girl|boy))s?)\b/;
+const SCHOOL =
+  /(?:(?:junior|senior) high(?: ?school)?|(?:grade|primary|elementary|middle|high|secondary) ?school)/;
+const GRADE =
+  /(?:(?:[1-9]|1[0-2])(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth) grade/;
+const SCHOOL_AGE = new RegExp(
+  String.raw`\b(?:kindergart(?:en)?ers?|kindergartners?|school ?(?:aged?|girls?|boys?|kids?|child(?:ren)?|ers?)|${SCHOOL.source}(?:ers?)?|${GRADE.source}(?:rs?)?|in (?:grade|year) (?:[1-9]|1[0-2]))\b`,
+);
+const HALF_AGE =
+  /\bhalf (?:(?:her|his|their|the) (?:(?:actual|real|stated|true) )?age|as old as (?:she|he|they))\b/;
+const AGE_INTERVAL =
+  /\b((?:in|for|over)(?: (?:the )?(?:past|last))? )?(half a|a dozen|a|\d+) *(years?|yrs?|decades?)\b(?! (?:old|of age)\b)(?: (younger|older|ago)\b)?/g;
+const VAGUELY_YOUNGER =
+  /\b(?:younger than (?:(?:her|his|their) (?:(?:actual|real|stated|true) )?(?:age|years)|she is|he is|they are)|(?:years?|yrs?|decades?|much|far|slightly|a lot|a bit) younger(?! than)|(?:look(?:s|ing)?|appear(?:s|ing)?|seems?)\b[^#.;!?\n]{0,40}?\byounger(?! than))\b/;
+// A count can have adjectives ("two long braids"). Don't read past a
+// preposition or an age unit into a later plural ("14 in photos").
+const OBJECT_COUNT =
+  /\b\d+ (?:(?!(?:and|or|but|to|is|at|as|on|in|by|for|with|without|than|despite|years?|yrs?|y\/?o|old)\b)[a-z]+ ){0,2}(?!(?:years|yrs|decades|looks|appears|seems|tops)\b)[a-z]{2,}s\b/g;
+
+// Exempt only a parent role, a counted family or a trace left by a
+// past event. A preposition alone can introduce a current comparison
+// ("indistinguishable from a child", "unchanged since her teens").
+const PARENTHOOD =
+  /\b(?:(?:(?:mother|mom|mum|father|dad|parent) of|gave birth to|(?:from|after) (?:having|bearing|carrying|raising|nursing|breast ?feeding)) (?:(?:her|his|their|the|a|first|second|third|last|several|many|\d+) ){0,3}|(?:from|after|by|with|having|raising|nursing) (?:(?:her|his|their) )?(?:\d+|several|many) )(?:children|child|kids?|babies|baby)\b(?!['’]| (?:like|sized)\b)/g;
+const PAST_STAGE = new RegExp(
+  String.raw`\b(?:(?:scars?|marks?|injur(?:y|ies)|acne|tattoos?|moles?|freckles?) (?:from|since|during) (?:(?:her|his|their) )?(?:(?:early|mid|late) )?(?:teens|teenage years|childhood|before puberty|${SCHOOL.source}|${GRADE.source})|(?:ex|former|retired) ${SCHOOL.source})\b`,
+  "g",
+);
+
+function describesUnderageAppearance(raw: string, years: number): boolean {
+  if (!raw) return false;
+  const words = digits(raw.normalize("NFKC").toLowerCase())
+    .replace(/[-‐‑–—]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\bchild (?:bearing|birth)\b/g, "#")
+    .replace(/\b(?:a )?couple(?: of)?(?= (?:years?|yrs?|decades?) (?:younger|older)\b)/g, "2")
+    .replace(PARENTHOOD, "#")
+    .replace(/\b(?:mother|mom|mum|father|dad|parent) of \d+\b(?! (?:years?|yrs?)\b)/g, "#")
+    .replace(PAST_STAGE, "#");
+  if (
+    CHILD_DESCRIPTION.test(words.replace(PAST_PUBERTY, "#")) ||
+    SCHOOL_AGE.test(words) ||
+    (years / 2 < FIGURE_RANGE.age[0] && HALF_AGE.test(words))
+  ) {
+    return true;
+  }
+  // A duration only reduces the apparent age when development stopped.
+  // Keep a bare age ("looks 15 years old") for the absolute checks below.
+  let tooYoung = false;
+  const text = words
+    .replace(AGE_INTERVAL, (span, prefix, amount, unit, suffix, offset: number) => {
+      if (!prefix && !suffix) return span;
+      if (suffix === "older") return "#";
+      if (suffix !== "younger") {
+        const clause = words
+          .slice(Math.max(0, offset - 72), offset)
+          .split(/[#.;,!?\n]/)
+          .at(-1);
+        if (!clause || !STOPPED_AGING.test(clause)) return " ";
+      }
+      const count =
+        amount === "half a" ? 0.5 : amount === "a dozen" ? 12 : amount === "a" ? 1 : Number(amount);
+      if (years - count * (unit.startsWith("decade") ? 10 : 1) < FIGURE_RANGE.age[0])
+        tooYoung = true;
+      return "#";
+    })
+    // Ordinarily "one" introduces a noun ("under one eye"). A year
+    // or an age unit still counts, as does a number ending the clause.
+    .replace(/\b1 (?!(?:years?|yrs?|y\/?o|old|in appearance)\b)(?=[a-z])/g, " ")
+    .replace(/\b\d+ (?:days?|weeks?|months?|hours?)\b/g, "#")
+    .replace(OBJECT_COUNT, "#")
+    .replace(
+      /\b\d+(?:[.,]\d+)?(?:in\b|\s*(?:['"’′″%]|(?:percent|mm|cm|m|(?:centi|milli)?met(?:er|re)s?|ft|foot|feet|inch(?:es)?|kg|kilo(?:gram)?s?|lbs?|pounds?|st|stones?|scars?|moles?|freckles?|tattoos?|packs?|streaks?|sides?)\b))/g,
+      "#",
+    )
+    .replace(/\b(?:size|cup) \d+\b/g, "#");
+  return (
+    tooYoung ||
+    (years < MIN_APPROXIMATE_AGE && VAGUELY_YOUNGER.test(text)) ||
+    /\ba minor(?=$|[.,;:!?]| (?:with|who|in|despite|at|and|but|though)\b)/.test(text) ||
+    /\b(?:under|younger than|not yet|almost|nearly) (?:1[0-8]|\d)\b/.test(text) ||
+    /\b(?:1[0-7]|\d)\s*(?:y\/?o|y\.o|yrs?|years? (?:old|of age)|looking|in appearance)\b/.test(
+      text,
+    ) ||
+    AGE_ESTIMATE.test(text) ||
+    APPARENT_AGE.test(text) ||
+    ARRESTED_DEVELOPMENT.test(text)
+  );
+}
+
+/** An unreadable answer can be retried. It is not evidence against the saved measurements. */
+export function extractedAgeStatus(age: unknown): "ok" | "conflict" | "invalid" {
+  if (age === undefined || age === null || age === "") return "ok";
+  if (typeof age === "number") return age < FIGURE_RANGE.age[0] ? "conflict" : "ok";
+  if (typeof age !== "string") return "invalid";
+  if (adultAppearance(age)) return "ok";
+  return /\b(?:1[0-7]|\d)(?:ish|y\/?o|yrs?)?\b/i.test(digits(age)) ||
+    describesUnderageAppearance(age, 0)
+    ? "conflict"
+    : "invalid";
+}
+
+/** Incompatible or missing card facts preclude even measuring the figure. */
+export function figureAgeConflict({ anchor, known }: CastSheetEntry) {
+  const years = statedAdultAge(anchor.age);
+  if (years === undefined || !adultAppearance(known?.age)) return "age";
+  return FIGURE_APPEARANCE_FIELDS.find(
+    (field) =>
+      field !== "age" &&
+      (describesUnderageAppearance(anchor[field], years) ||
+        describesUnderageAppearance(known?.[field] ?? "", years)),
+  );
+}
+
+/** A copied year (known.age = true on the original sheet) needs an
+ * apparent age from the card. Old extractions fitted every year into
+ * the body model's range, so they cannot supply that reading either. */
+export function canShowCastFigure(
+  entry: CastSheetEntry,
+  reading?: { fingerprint: string; extracted: FigureExtractSubject | undefined },
+): boolean {
+  if (figureAgeConflict(entry) !== undefined) return false;
+  const age = reading?.extracted?.age;
+  if (age !== undefined && !reading?.extracted?.ageSource) return false;
+  if (statedAdultAge(entry.known?.age ?? "") !== statedAdultAge(entry.anchor.age)) return true;
+  return age !== undefined && reading?.extracted?.ageSource === reading?.fingerprint;
+}
+
 const LOOKS_LIKE =
   /\b(?:looks|appears|seems|looking|appearing|physically|biologically|visibly|outwardly)\b/;
 const HEDGED =
@@ -180,7 +358,7 @@ function readAgeClause(clause: string): ParsedAge | null {
  * preferring how someone looks where both are given, clamping to what the body
  * model covers and falling back to a typical age when none is read.
  */
-function readAge(raw: string): { age: number; stated: boolean } {
+export function readAge(raw: string): { age: number; stated: boolean } {
   const text = digits(raw.toLowerCase())
     .replace(/[~≈]/g, "about ")
     .replace(/(?<=^|\b|\d)y\/o\b/g, " yo")

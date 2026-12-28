@@ -1,6 +1,6 @@
 import type { APIRequestContext } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
-import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
+import { FIGURE_CARD, SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { chatMenuButton, openChat } from "./support/chat.ts";
 import {
   createCharacterViaApi,
@@ -23,7 +23,7 @@ async function cardOf(request: APIRequestContext, kind: string, read = true) {
   await patchSettings(request, { castModel: "mock-cast" });
   const name = uniqueName("Harbour");
   const id = await createCharacterViaApi(request, name, {
-    description: "Two people who keep a harbour light.",
+    description: FIGURE_CARD,
     tags: [kind],
   });
   if (read) {
@@ -176,7 +176,7 @@ test("a reading that fails says why on the figure's page", async ({ page, reques
   await expect(page.getByRole("alert")).toContainText("the cast model's answer failed");
 });
 
-test("missing and out-of-range ages are estimated rather than blocking the figure", async ({
+test("age estimates remain text only when no cast entry establishes adulthood", async ({
   page,
   request,
 }) => {
@@ -188,12 +188,60 @@ test("missing and out-of-range ages are estimated rather than blocking the figur
   });
   await openFigure(page, id);
   await expect(plate(page)).toBeVisible();
+  await expect(plate(page)).toHaveAttribute("data-figure", "unavailable");
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.getByText("Adjust anatomy", { exact: true })).toHaveCount(0);
   const womanAge = factsOf(page, SHEET_WOMAN).locator("div").filter({ hasText: "Age" });
+  await expect(womanAge).toContainText("17");
   await expect(womanAge).toContainText("18");
   await expect(womanAge).toContainText("estimated");
   const manAge = factsOf(page, SHEET_MAN).locator("div").filter({ hasText: "Age" });
   await expect(manAge).toContainText("30");
   await expect(manAge).toContainText("estimated");
+});
+
+test("a copied age waits for a successful reading and can be retried", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Multiple Subjects");
+  await withCast(page, ({ sheet }) => {
+    for (const entry of sheet?.entries ?? []) entry.known = { age: entry.anchor.age };
+  });
+  await page.route(
+    `**/api/figure/${id}/analyze`,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: { error: "figure_failed", accounting: { calls: [], truncated: false } },
+      }),
+    { times: 1 },
+  );
+  await openFigure(page, id);
+  await expect(page.getByRole("heading", { name: "Apparent age needed" })).toBeVisible();
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.getByText("Adjust anatomy", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry reading" }).click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+  await expect(factsOf(page, SHEET_MAN)).toContainText("185 cm");
+});
+
+test("a conflicting apparent age stops analysis without showing the local fallback", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Multiple Subjects");
+  await page.route(`**/api/figure/${id}/analyze`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: { error: "figure_age_conflict", accounting: { calls: [], truncated: false } },
+    }),
+  );
+  await openFigure(page, id);
+  await expect(page.getByRole("heading", { name: "Conflicting age information" })).toBeVisible();
+  await expect(plate(page)).toHaveCount(0);
+  await expect(page.locator("canvas")).toHaveCount(0);
+  await expect(page.getByText("Adjust anatomy", { exact: true })).toHaveCount(0);
 });
 
 for (const { name, width, height, scheme } of FORM_FACTORS) {

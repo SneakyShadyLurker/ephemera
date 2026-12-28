@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Anatomy } from "../body/anatomy.ts";
 import { smooth, volume } from "../body/model.ts";
-import { sampleMotion } from "../body/motion.ts";
+import { expressionAt, IDLE_SECONDS, idleStyle, sampleMotion, windAt } from "../body/motion.ts";
 import { correctiveOffset, type PoseFrame, Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { bareFootMesh } from "../render/feet.ts";
@@ -35,19 +35,19 @@ const neutral: PoseFrame = {
 let engine: Engine;
 let sharedCurvyShape: Shape;
 let sharedMaleShape: Shape;
+const curvySpec = {
+  ...specOf({
+    age: "30",
+    height: "168cm",
+    weight: "74kg",
+    build: "curvy",
+    breasts: "EU 75E, relaxed",
+  }),
+  statedAdult: true,
+};
 beforeAll(() => {
   engine = new Engine(shippedModel());
-  sharedCurvyShape = atOnce(
-    engine.build(
-      specOf({
-        age: "30",
-        height: "168cm",
-        weight: "74kg",
-        build: "curvy",
-        breasts: "EU 75E, relaxed",
-      }),
-    ),
-  );
+  sharedCurvyShape = atOnce(engine.build(curvySpec));
   sharedMaleShape = atOnce(
     engine.build(specOf({ gender: "male", age: "30", height: "176cm", weight: "76kg" })),
   );
@@ -564,6 +564,67 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(Math.max(...trace.slice(55, 66))).toBeGreaterThan(0.00005);
     expect(Math.max(...trace.slice(-6).map(Math.abs))).toBeLessThan(-0.2 * rebound);
   }, 60_000);
+
+  it("keeps the shoulder fold open in the lean and releases both hip layers after the hand lifts", () => {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const style = idleStyle(curvySpec, model, rig);
+    const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style);
+    const live = new DynamicTissueCpu(model, rig);
+    const n = live.colored.baseNodes;
+    // The thin fold at the front of the shoulder used to turn inside
+    // out as the arms followed the hip through the first shoulder roll.
+    live.rebase(idle(3.95));
+    for (let f = 1; f <= 51; f++) {
+      live.step(idle(3.95 + f / 60), 1 / 60);
+      expect(live.volumeStats().minJ).toBeGreaterThan(0);
+    }
+    // Keep the entire turn and all other contacts identical. With no
+    // pressure from the hand, the difference should vanish on release.
+    const control = new DynamicTissueCpu(model, { ...rig, palmRate: new Float32Array(n) });
+    const hips = model.jointNames.indexOf("hips");
+    const sites = Array.from({ length: n }, (_, i) => i).filter((i) => {
+      const v = 3 * model.cage.nodes[i]!;
+      const y = model.template[v + 1]!;
+      return (
+        Math.abs(model.template[v]!) > 0.06 && y > 0.73 && y < 0.93 && model.template[v + 2]! < 0
+      );
+    });
+    live.rebase(idle(12));
+    control.rebase(idle(12));
+    let surface = 0,
+      deep = 0,
+      opposite = 0,
+      released = 0;
+    for (let f = 1; f <= 75; f++) {
+      const frame = idle(12 + f / 30);
+      const pose = live.step(frame, 1 / 30);
+      control.step(frame, 1 / 30);
+      const m = invertRigidMat4(pose.boneMatrices, hips);
+      for (const i of sites) {
+        const left = model.template[3 * model.cage.nodes[i]!]! > 0;
+        for (const layer of [1, 2]) {
+          const j = 3 * (layer * n + i);
+          const x = live.x[j]! - control.x[j]!,
+            y = live.x[j + 1]! - control.x[j + 1]!,
+            z = live.x[j + 2]! - control.x[j + 2]!;
+          // Project inwards from the rear flank in the rotating pelvis frame.
+          const inward =
+            -0.8 * (m[0]! * x + m[4]! * y + m[8]! * z) + 0.6 * (m[2]! * x + m[6]! * y + m[10]! * z);
+          if (!left) opposite = Math.max(opposite, Math.hypot(x, y, z));
+          else if (f >= 72) released = Math.max(released, Math.hypot(x, y, z));
+          else if (layer === 2) surface = Math.max(surface, inward);
+          else deep = Math.max(deep, inward);
+        }
+      }
+    }
+    expect(surface).toBeGreaterThan(0.003);
+    expect(surface).toBeLessThan(0.016);
+    expect(deep).toBeGreaterThan(0.001);
+    expect(deep).toBeLessThan(surface);
+    expect(opposite).toBeLessThan(0.0002);
+    expect(released).toBeLessThan(0.00025);
+  }, 30_000);
 
   it("carries a local gluteal impulse into the deeper layer and dissipates the rebound", () => {
     const { rig } = sharedCurvyShape;
@@ -1127,6 +1188,69 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     }
   }, 60_000);
 
+  it("closes Idle through the eyes, breath and fingers and keeps the supporting foot planted", () => {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const poser = new Poser(model);
+    const style = idleStyle(curvySpec, model, rig);
+    // An age fact alone is insufficient without the current sheet.
+    expect(idleStyle(specOf({ age: "30" }), model, rig)).toBe("relaxed");
+    expect(idleStyle({ ...curvySpec, male: 1 }, model, sharedMaleShape.rig)).toBe("relaxed");
+    const evaluate = (frame: PoseFrame) =>
+      poser.evaluate(
+        rig.joints,
+        rig.standingQuats,
+        frame,
+        rig.floorY,
+        undefined,
+        rig.soleLandmarks,
+      );
+    const channels = (t: number, phase: number) => {
+      const frame = sampleMotion("idle", t, phase, rig.legLength, style);
+      const pose = evaluate(frame);
+      return [
+        ...pose.boneMatrices,
+        ...pose.drivers,
+        ...expressionAt("idle", t, phase, frame.breath, frame.blink, style),
+        ...windAt("idle", t).map(Math.sin),
+      ];
+    };
+    for (const phase of [0, 1.7, 4.9]) {
+      for (const t of [0, 0.8, 4.55, 11.6, 13, 16.25, 19.8]) {
+        const a = channels(t, phase),
+          b = channels(t + IDLE_SECONDS, phase);
+        expect(Math.max(...a.map((v, i) => Math.abs(v - b[i]!)))).toBeLessThan(1e-6);
+      }
+      const a = channels(IDLE_SECONDS - 1 / 240, phase),
+        b = channels(0, phase),
+        c = channels(1 / 240, phase);
+      // The incoming and outgoing velocities agree at the loop point.
+      expect(Math.max(...b.map((v, i) => Math.abs(a[i]! + c[i]! - 2 * v)))).toBeLessThan(0.001);
+    }
+    const feet = ["left_foot", "right_foot"].map((name) => 3 * model.jointNames.indexOf(name));
+    const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style);
+    const side = evaluate(idle(13)).boneMatrices;
+    expect(side[16 * model.jointNames.indexOf("hips") + 8]).toBeLessThan(-0.94);
+    expect(side[16 * model.jointNames.indexOf("head") + 10]).toBeGreaterThan(0.9);
+    let prior = idle(0),
+      last = evaluate(prior).worldJoints;
+    let slip = 0;
+    for (let i = 1; i <= IDLE_SECONDS * 30; i++) {
+      const frame = idle(i / 30);
+      const now = evaluate(frame).worldJoints;
+      for (const [k, j] of feet.entries()) {
+        if (frame.feet![k]!.lift > 1e-8 || prior.feet![k]!.lift > 1e-8) continue;
+        slip = Math.max(
+          slip,
+          Math.hypot(now[j]! - last[j]!, now[j + 1]! - last[j + 1]!, now[j + 2]! - last[j + 2]!),
+        );
+      }
+      prior = frame;
+      last = now;
+    }
+    expect(slip).toBeLessThan(0.00005);
+  });
+
   it("rebases cleanly across clip switches, keeps feet grounded, avoids rigid-motion slip, and keeps Turn/blink continuous", () => {
     const femaleShape = sharedCurvyShape;
     const maleShape = sharedMaleShape;
@@ -1306,6 +1430,10 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     // 2b. Secondary inertia spring remains finite and preserves exact anchor history across 300 Walk frames.
     const spring = createSpring();
     const headIdx = engine.model.jointNames.indexOf("head");
+    const hipsIdx = engine.model.jointNames.indexOf("hips");
+    let lastHeight = 0;
+    let lastStep = 0;
+    let peakImpulse = 0;
     const scratchAnchor = new THREE.Vector3();
     for (let f = 0; f < 300; f++) {
       const pose = poser.evaluate(
@@ -1316,6 +1444,13 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         undefined,
         femaleShape.rig.soleLandmarks,
       );
+      // Changing support used to reverse a 14 mm drop in a single frame,
+      // striking the entire tissue cage at every foot exchange.
+      const height = pose.worldJoints[3 * hipsIdx + 1]!;
+      const step = height - lastHeight;
+      if (f >= 2) peakImpulse = Math.max(peakImpulse, Math.abs(step - lastStep));
+      lastStep = step;
+      lastHeight = height;
       const hx = pose.worldJoints[3 * headIdx]!;
       const hy = pose.worldJoints[3 * headIdx + 1]!;
       const hz = pose.worldJoints[3 * headIdx + 2]!;
@@ -1329,6 +1464,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       expect(spring.prevAnchor.z).toBeCloseTo(hz, 6);
       expect(scratchAnchor.x).toBeCloseTo(hx, 6);
     }
+    expect(peakImpulse).toBeLessThan(0.004);
 
     // 2c. 3D symmetric nematic tensor interpolation stays seamless across BOTH the 0/π wrap AND the
     // `|n.y| = 0.92` tangent reference switch (e.g., shoulder vertices straddling `n.y = 0.919` vs `0.921`).
@@ -1477,7 +1613,6 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(Math.abs(sumSlipX / mobileN)).toBeLessThan(0.0005);
 
     // 4. Turn preserves identical hips tilt across successive 360° revolutions.
-    const hipsIdx = engine.model.jointNames.indexOf("hips");
     const evalTurn = (t: number) =>
       poser.evaluate(
         maleShape.rig.joints,
@@ -1650,7 +1785,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     });
     try {
       // 2 ms elapsed (< 1/240 s): only "rejoin" steps, BEFORE liveHeadPoint and expose.
-      const studio = fakeStudio as { tick(t: number): void };
+      const studio = fakeStudio as { tick(t: number): void; setMotion: Studio["setMotion"] };
       studio.tick(102);
       expect(stepCalls).toEqual(["rejoin@2.40:1:private", "rejoin@2.40:1:display"]);
       expect(fakeStudio.motionTime).toBe(2.4);
@@ -1699,6 +1834,18 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         expect(fakeStudio.motionTime).toBeCloseTo(1, 9);
         expect(fakeStudio.motionAccum).toBeCloseTo(0, 9);
       }
+      // Automatic travel stops on preference changes. An explicit clip
+      // still advances without restarting when the preference changes.
+      studio.setMotion("idle", true);
+      expect(fakeStudio).toMatchObject({ motion: "relaxedIdle", motionPrimed: false });
+      studio.setMotion("walk", true);
+      studio.tick(1016);
+      await submitted;
+      studio.setMotion("walk", false);
+      expect(fakeStudio.motion).toBe("walk");
+      expect(fakeStudio.motionTime).toBeGreaterThan(0);
+      studio.setMotion("idle", false);
+      expect(fakeStudio).toMatchObject({ motion: "idle", motionTime: 0 });
     } finally {
       Object.defineProperty(globalThis, "document", { value: prevDoc, configurable: true });
       Object.defineProperty(globalThis, "devicePixelRatio", { value: prevDpr, configurable: true });

@@ -24,7 +24,7 @@ function sitter(overrides?: FigureUserOverrides): FigurePerson {
       id,
       role: "principal",
       aka: [],
-      anchor: { ...emptyCastAnchor(name, "female"), hair: "long dark hair" },
+      anchor: { ...emptyCastAnchor(name, "female"), age: "28", hair: "long dark hair" },
     },
     overrides,
   });
@@ -33,7 +33,7 @@ function sitter(overrides?: FigureUserOverrides): FigurePerson {
     name,
     specKey: "from-card",
     profileSubject: subject,
-    spec: profileToFigureSpec(subject),
+    spec: { ...profileToFigureSpec(subject), statedAdult: true },
   };
 }
 
@@ -190,6 +190,18 @@ describe("portrait face matching and persistence helpers", () => {
 describe("FigurePlate bare default and development-only clothing toggle", () => {
   it("hides Bare/Clothed in live mode and keeps State controls available for matched faces", () => {
     const matched = applyScanMatch(sitter(), match);
+    const unverified = { ...matched, spec: { ...matched.spec, statedAdult: false } };
+    expect(
+      renderToStaticMarkup(
+        createElement(FigurePlate, {
+          sitters: [unverified],
+          reading: false,
+          onAvailable: () => {},
+          label: "Unverified",
+          onBuilt: () => {},
+        }),
+      ),
+    ).toBe("");
     const liveHtml = renderToStaticMarkup(
       createElement(FigurePlate, {
         sitters: [matched],

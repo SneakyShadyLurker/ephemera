@@ -5,6 +5,7 @@ import {
 } from "../../packages/core/src/cast/index.ts";
 
 import { uniqueName } from "./cards.ts";
+import { FIGURE_CARD } from "./cast-fixtures.ts";
 import { createCharacterViaApi, patchSettings, setPortraitViaApi } from "./entities.ts";
 import { unsafe } from "./test.ts";
 
@@ -16,7 +17,7 @@ import { unsafe } from "./test.ts";
 export async function unreadFigureCard(request: APIRequestContext, portrait?: Buffer) {
   await patchSettings(request, { castModel: "mock-cast" });
   const id = await createCharacterViaApi(request, uniqueName("Keepers"), {
-    description: "Two keepers of a harbour light.",
+    description: FIGURE_CARD,
     tags: ["Multiple Subjects"],
   });
   if (portrait) await setPortraitViaApi(request, id, portrait);

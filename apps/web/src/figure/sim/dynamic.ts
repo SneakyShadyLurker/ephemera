@@ -18,11 +18,13 @@ import {
   contactPatches,
   type HeightField,
   MAX_CONTACT_STEP,
+  medialPlanes,
   resolvePatches,
   SKIN_FRICTION,
   trunkContact,
 } from "./contact.ts";
 import { midlineAttachment } from "./material.ts";
+import { Palms, palmRates } from "./palm.ts";
 import {
   COMPRESSION_START,
   cageCells,
@@ -49,6 +51,8 @@ export const KIN_STRICT_SWEEPS = 2;
 export const REBASE_RECOVERY_SWEEPS = 2;
 export const RECOVERY_SWEEPS = 2;
 export const MIN_LAYER_GAP = 0.0018;
+/** Limit the pull of the ribs when the arm moves well away from the torso. */
+export const FOLD_TRAVEL = 0.04;
 
 /** Studio batches whole ticks. Direct callers can supply arbitrary intervals
  * up to 1/30 s, with a little headroom for timestamp jitter near 60 Hz. */
@@ -75,6 +79,8 @@ export const RECOVERY = {
   // penalty over both layer gaps and resist moving the whole attachment
   // when two nearly equivalent corrections compete in a deep bend.
   hip: { kAnchor: 120, h: 2 * MIN_LAYER_GAP },
+  // The posterior fold runs up to the pinned shoulder edge.
+  shoulder: { bottom: 1.16, front: 0.04 },
 } as const;
 
 export const pelvicSupport = (y: number, z: number): number =>
@@ -160,8 +166,14 @@ export interface DynamicRigData {
   readonly shearRate2: Float32Array<ArrayBuffer>;
   /** Pairs of rest length (m) and compliance (m/N) in colored fibre order. */
   readonly fibreMaterial: Float32Array<ArrayBuffer>;
-  /** Wall-relative velocity decay rate (1/s) per cage column. */
+  /** Pose-relative velocity decay and tissue relaxation rate (1/s) per column. */
   readonly damping: Float32Array<ArrayBuffer>;
+  /** Transient through-thickness stiffness of the outer layer, N/m. */
+  readonly relaxation: Float32Array<ArrayBuffer>;
+  /** Signed contact response frequency, selecting the left or right palm. */
+  readonly palmRate: Float32Array<ArrayBuffer>;
+  /** Fraction of the rear underarm fold carried with the ribs. */
+  readonly ribFollow: Float32Array<ArrayBuffer>;
   /** Stiffness per unit mass (1/s²) at the moving shoulder attachment. */
   readonly axillaryTether: Float32Array<ArrayBuffer>;
   /** Longitudinal support lost to constraint splitting at MOTION_HZ, in s⁻². */
@@ -195,7 +207,7 @@ export interface DynamicRigData {
   readonly adjRestLen: Float32Array<ArrayBuffer>;
   /** Standing reference skin (`3 * skinCount`) for the initial load. */
   readonly standingSkin: Float32Array<ArrayBuffer>;
-  /** Standing reference cage skin offset (`3 * baseNodes`) between settled standing and kinematic standing. */
+  /** Unloaded standing positions of the three cage layers (`3 * nodeCount`). */
   readonly standingCageX: Float32Array<ArrayBuffer>;
   /** Leg length from hip to sole (metres), scaling walk/squat kinematics accurately for any stature. */
   readonly legLength: number;
@@ -808,7 +820,24 @@ export function buildDynamicRigData(params: {
     span[b] = Math.min(span[b]!, alt);
     span[c] = Math.min(span[c]!, alt);
   }
+  const ribFollow = new Float32Array(baseNodes);
   for (let i = 0; i < baseNodes; i++) {
+    // On the open-arm template this narrow fold spans the transition
+    // from upper arm to ribs. Pure skinning shears adjacent columns in
+    // opposite directions as the elbow opens, inverting the thin wall.
+    const v = 3 * cage.nodes[i]!;
+    const x = Math.abs(model.template[v]!);
+    const y = model.template[v + 1]!,
+      z = model.template[v + 2]!;
+    ribFollow[i] =
+      smooth(0.128, 0.173, x) *
+      smooth(0.265, 0.207, x) *
+      smooth(1.18, 1.268, y) *
+      smooth(1.42, 1.327, y) *
+      smooth(0.04, -0.015, z);
+    // Let the back edge travel a little with the shoulder blade. Locking
+    // it fully to the ribs buckles the thin fold in deep forward flexion.
+    ribFollow[i]! *= 1 - 0.035 * smooth(-0.018, -0.052, z);
     if (cage.border[i]) {
       nodeSlip[i] = 0;
       continue;
@@ -816,9 +845,6 @@ export function buildDynamicRigData(params: {
     // Thicker subcutaneous adipose glides more freely over deep fascia than paper-thin skin.
     const dMm = fatDepthMm[cage.nodes[i]!] ?? 6;
     const mobility = colored.fascialSlip[i]! * smooth(4, 18, dMm);
-    const v = 3 * cage.nodes[i]!;
-    const y = model.template[v + 1]!,
-      z = model.template[v + 2]!;
     // The full hip ring shares the same bound. The front of the hip
     // compresses as the gluteal fold stretches during flexion.
     const patch = params.female && ((y > 1.085 && y < 1.38 && z > 0.01) || (y > 0.71 && y < 0.98));
@@ -836,6 +862,7 @@ export function buildDynamicRigData(params: {
   // eigenvalue. For each rest shape function N, add μ V |∇N|² / mass.
   // Use the mobile masses even for a fixed-wall check (a conservative bound).
   const shearRate2 = new Float32Array(colored.tetCount);
+  const relaxation = new Float32Array(baseNodes);
   for (let e = 0; e < colored.tetCount; e++) {
     const t = 4 * e;
     const a = nodeInvMass[colored.tetNodes[t]!]!;
@@ -850,6 +877,22 @@ export function buildDynamicRigData(params: {
       trace += a * (u + v + w) ** 2 + b * u * u + c * v * v + d * w * w;
     }
     shearRate2[e] = tetMat[t]! * tetMat[t + 1]! * trace;
+    // Lump the outer layer's shear energy onto its columns. Assign a
+    // transient branch 30% of that stiffness (a visual estimate). A column
+    // of thickness h and volume V has spring constant 0.3 μ V / h².
+    const ids = colored.tetNodes;
+    if (Math.min(ids[t]!, ids[t + 1]!, ids[t + 2]!, ids[t + 3]!) >= baseNodes) {
+      const share = (0.3 * tetMat[t]! * tetMat[t + 1]!) / 4;
+      for (let j = t; j < t + 4; j++) relaxation[ids[j]! % baseNodes]! += share;
+    }
+  }
+  for (let i = 0; i < baseNodes; i++) {
+    const a = 3 * (baseNodes + i),
+      b = a + 3 * baseNodes;
+    const dx = restCageX[b]! - restCageX[a]!;
+    const dy = restCageX[b + 1]! - restCageX[a + 1]!;
+    const dz = restCageX[b + 2]! - restCageX[a + 2]!;
+    relaxation[i]! /= Math.max(MIN_LAYER_GAP ** 2, dx * dx + dy * dy + dz * dz);
   }
 
   // Per-vertex & per-half-edge exact resting edge lengths on standing equilibrium skin for anisotropy-free strain.
@@ -1037,9 +1080,12 @@ export function buildDynamicRigData(params: {
     unposedWallNormal,
     unposedLoad,
     settledCage: Float32Array.from(settledCageX),
+    palmRate: palmRates(model, tissue.area, nodeInvMass),
+    ribFollow,
     tetInvRest,
     tetMat,
     shearRate2,
+    relaxation,
     fibreMaterial,
     damping,
     compression: tissue.compression,
@@ -1190,13 +1236,17 @@ export class DynamicTissueCpu {
   private readonly contactNormal = new Float64Array(3);
   private readonly contactSurface: Float32Array;
   private readonly armAxes = new Float32Array(12);
+  private readonly palms: Palms;
+  private readonly relaxedLength: Float32Array;
 
   constructor(model: BodyModel, rig: DynamicRigData) {
     this.model = model;
     this.poser = new Poser(model);
+    this.palms = new Palms(model);
     this.colored = coloredCageOf(model);
     this.rig = rig;
     const { nodeCount, baseNodes } = this.colored;
+    this.relaxedLength = new Float32Array(baseNodes);
     this.x = Float32Array.from(rig.settledCage);
     this.xPrev = Float32Array.from(rig.settledCage);
     this.v = new Float32Array(3 * nodeCount);
@@ -1562,13 +1612,16 @@ export class DynamicTissueCpu {
             }
           };
 
-          let support = 0;
-          if (!liveMode && this.rig.female) {
-            const v = 3 * this.model.cage.nodes[col]!;
-            support = pelvicSupport(this.model.template[v + 1]!, this.model.template[v + 2]!);
-          }
+          const site = 3 * this.model.cage.nodes[col]!;
+          const y = this.model.template[site + 1]!,
+            z = this.model.template[site + 2]!;
+          const support = !liveMode && this.rig.female ? pelvicSupport(y, z) : 0;
           const kAnchor = mix(RECOVERY.pose.kAnchor, RECOVERY.hip.kAnchor, support);
-          const h = mix(RECOVERY.pose.h, RECOVERY.hip.h, support);
+          const width = mix(RECOVERY.pose.h, RECOVERY.hip.h, support);
+          // J is affine in this corner. At the repair threshold the
+          // distance to collapse is tau / |∇J|. Smoothing beyond that can
+          // drag a thin shoulder triangle even after the arm returns to rest.
+          const shoulder = y > RECOVERY.shoulder.bottom && z < RECOVERY.shoulder.front;
           const evalE = (tx: number, ty: number, tz: number): number => {
             let E = 0.5 * kAnchor * (tx * tx + ty * ty + tz * tz);
             for (let m = 0; m < starN; m++) {
@@ -1580,6 +1633,7 @@ export class DynamicTissueCpu {
                 starBuf[st + 1]! * tx +
                 starBuf[st + 2]! * ty +
                 starBuf[st + 3]! * tz;
+              const h = shoulder ? Math.min(width, tau * invG) : width;
               const sd = (Jc - tau) * invG;
               const ov = (Jc - jHi) * invG;
               E += 0.5 * (Math.hypot(sd, h) - sd) + 0.5 * wHi * (Math.hypot(ov, h) + ov);
@@ -1635,6 +1689,7 @@ export class DynamicTissueCpu {
                 const uy = gy * invG;
                 const uz = gz * invG;
                 const Jc = starBuf[st]! + gx * dx + gy * dy + gz * dz;
+                const h = shoulder ? Math.min(width, tau * invG) : width;
                 const sd = (Jc - tau) * invG;
                 const rLo = Math.hypot(sd, h);
                 const ov = (Jc - jHi) * invG;
@@ -1757,7 +1812,9 @@ export class DynamicTissueCpu {
     snapPrev: boolean,
     dtFrame: number,
     preload?: Float32Array,
-  ): void {
+  ): Float32Array {
+    this.palms.update(pose, snapPrev);
+    if (snapPrev) this.relaxedLength.fill(0);
     const { model, poser, rig, colored } = this;
     const { baseNodes, nodeCount } = colored;
     const { cage, template: T } = model;
@@ -1765,6 +1822,13 @@ export class DynamicTissueCpu {
     const dq = pose.dualQuats;
     const corrSkin = new Float32Array(3);
     const corrWall = new Float32Array(3);
+    const ribs = mulRigidMat4(pose.boneMatrices, this.jSpine2, this.spine2StandInv);
+    const rest = rig.standingCageX;
+    const onRibs = (j: number, d: number) =>
+      ribs[d]! * rest[j]! +
+      ribs[4 + d]! * rest[j + 1]! +
+      ribs[8 + d]! * rest[j + 2]! +
+      ribs[12 + d]!;
 
     if (!snapPrev) {
       this.wallPrev.set(this.wallTarget);
@@ -1889,12 +1953,9 @@ export class DynamicTissueCpu {
         const support = smooth(start, full, flex) * smooth(near, far, -T[v3 + 2]!);
         beta *= 1 + (blend / SKIN_LBS_BLEND - 1) * support;
       }
-      const wtX = wdX + beta * (wlx - wdX);
-      const wtY = wdY + beta * (wly - wdY);
-      const wtZ = wdZ + beta * (wlz - wdZ);
-      this.wallTarget[i3] = wtX;
-      this.wallTarget[i3 + 1] = wtY;
-      this.wallTarget[i3 + 2] = wtZ;
+      let wtX = wdX + beta * (wlx - wdX);
+      let wtY = wdY + beta * (wly - wdY);
+      let wtZ = wdZ + beta * (wlz - wdZ);
 
       if (preload) {
         const q: Quat = [rx, ry, rz, rw];
@@ -1916,12 +1977,9 @@ export class DynamicTissueCpu {
       const rny = ny + rw * ncy + (rz * ncx - rx * ncz);
       const rnz = nz + rw * ncz + (rx * ncy - ry * ncx);
       const nl = long(rnx, rny, rnz) || 1;
-      const wnX = rnx / nl;
-      const wnY = rny / nl;
-      const wnZ = rnz / nl;
-      this.wallNormal[i3] = wnX;
-      this.wallNormal[i3 + 1] = wnY;
-      this.wallNormal[i3 + 2] = wnZ;
+      let wnX = rnx / nl;
+      let wnY = rny / nl;
+      let wnZ = rnz / nl;
 
       const sdCx = 2 * (ry * sz - rz * sy);
       const sdCy = 2 * (rz * sx - rx * sz);
@@ -1932,6 +1990,35 @@ export class DynamicTissueCpu {
       let stX = sdX + beta * (slx - sdX);
       let stY = sdY + beta * (sly - sdY);
       let stZ = sdZ + beta * (slz - sdZ);
+
+      const s3 = 3 * (2 * baseNodes + i);
+      const follow = rig.ribFollow[i]!;
+      if (follow > 0) {
+        // Carry both ends by the same fraction. Moving only the surface
+        // would compress the layer before the contact solve even starts.
+        const x = onRibs(i3, 0) - wtX,
+          y = onRibs(i3, 1) - wtY,
+          z = onRibs(i3, 2) - wtZ;
+        // A fourth-power roll-off keeps small motions nearly rigid, then
+        // limits displacement smoothly as the arm swings away.
+        const r2 = (x * x + y * y + z * z) / FOLD_TRAVEL ** 2;
+        const w = follow / Math.sqrt(Math.sqrt(1 + r2 * r2));
+        wtX += w * x;
+        wtY += w * y;
+        wtZ += w * z;
+        stX = mix(stX, onRibs(s3, 0), w);
+        stY = mix(stY, onRibs(s3, 1), w);
+        stZ = mix(stZ, onRibs(s3, 2), w);
+        const len = long(stX - wtX, stY - wtY, stZ - wtZ);
+        if (len > 1e-8) {
+          wnX = (stX - wtX) / len;
+          wnY = (stY - wtY) / len;
+          wnZ = (stZ - wtZ) / len;
+        }
+      }
+      this.wallNormal[i3] = wnX;
+      this.wallNormal[i3 + 1] = wnY;
+      this.wallNormal[i3 + 2] = wnZ;
 
       // Guarantee positive outer-skin clearance above muscle wall at every border and rebase node.
       const kinGap = (stX - wtX) * wnX + (stY - wtY) * wnY + (stZ - wtZ) * wnZ;
@@ -1949,7 +2036,6 @@ export class DynamicTissueCpu {
       this.kinRaw[m3] = 0.5 * (wtX + stX);
       this.kinRaw[m3 + 1] = 0.5 * (wtY + stY);
       this.kinRaw[m3 + 2] = 0.5 * (wtZ + stZ);
-      const s3 = 3 * (2 * baseNodes + i);
       this.kinRaw[s3] = stX;
       this.kinRaw[s3 + 1] = stY;
       this.kinRaw[s3 + 2] = stZ;
@@ -2043,6 +2129,7 @@ export class DynamicTissueCpu {
       this.wallPrev.set(this.wallTarget);
       this.borderPrev.set(borderTarget);
     }
+    return ribs;
   }
 
   /**
@@ -2071,7 +2158,7 @@ export class DynamicTissueCpu {
     );
     const clampedFrame = clamp(dtFrame, 1e-4, 1 / 30);
     const substeps = options.substeps ?? motionSubsteps(clampedFrame);
-    this.updateKinematics(pose, false, clampedFrame);
+    const standToSpine2 = this.updateKinematics(pose, false, clampedFrame);
 
     const {
       colored,
@@ -2098,8 +2185,7 @@ export class DynamicTissueCpu {
     //   `standToSpine2 = M_live * M_stand⁻¹` (maps standing trunkField space -> live world)
     const spine2LiveInv = invertRigidMat4(pose.boneMatrices, this.jSpine2);
     const spine2ToStand = mulRigidMat4(this.spine2StandMat, 0, spine2LiveInv);
-    const standToSpine2 = mulRigidMat4(pose.boneMatrices, this.jSpine2, this.spine2StandInv);
-    const hipsLiveInv = invertRigidMat4(pose.boneMatrices, this.jHips);
+    const planes = medialPlanes(pose, this.jHips, this.jLLeg, this.jLKnee, this.jRLeg, this.jRKnee);
     const wj = pose.worldJoints;
     const arms = this.armAxes;
     arms.set(wj.subarray(3 * this.jLArm, 3 * this.jLArm + 3), 0);
@@ -2204,6 +2290,7 @@ export class DynamicTissueCpu {
         }
       }
 
+      this.relaxColumns(dt, invDt2);
       halfTether(alpha, false);
       this.solveElements(invDt2, allowSlide);
 
@@ -2280,6 +2367,7 @@ export class DynamicTissueCpu {
 
       // 5. Dynamic multi-region skin-to-skin & self-contact folds.
       if (allowContact) {
+        this.palms.resolve(x, xPrev, wallNormal, rig.palmRate, dt, alpha, 1 / substeps);
         resolvePatches(rig.patches, x, xPrev, this.contactSurface, invDt2, arms);
         const skinBase = LAYERS * baseNodes;
         for (let i = 0; i < baseNodes; i++) {
@@ -2370,24 +2458,18 @@ export class DynamicTissueCpu {
           const glute = !overhang[i] && limit !== 0;
           if (tag === 0 && !glute && !overhang[i]) continue;
 
-          // 5b. Medial contact moves with the hips, even during a turn.
+          // 5b. The thigh separator tilts with the knees independently of the pelvis.
           if (glute || (tag & (TAG_LEFT_THIGH | TAG_RIGHT_THIGH)) !== 0) {
-            const nhx = glute ? limit : (tag & TAG_LEFT_THIGH) !== 0 ? 0.0025 : -0.0025;
-            const hx =
-              hipsLiveInv[0]! * px + hipsLiveInv[4]! * py + hipsLiveInv[8]! * pz + hipsLiveInv[12]!;
-            const hy =
-              hipsLiveInv[1]! * px + hipsLiveInv[5]! * py + hipsLiveInv[9]! * pz + hipsLiveInv[13]!;
-            const hz =
-              hipsLiveInv[2]! * px +
-              hipsLiveInv[6]! * py +
-              hipsLiveInv[10]! * pz +
-              hipsLiveInv[14]!;
-            if ((hx - nhx) * nhx < 0) {
-              const ho = 16 * this.jHips;
-              const M = pose.boneMatrices;
-              px = M[ho]! * nhx + M[ho + 4]! * hy + M[ho + 8]! * hz + M[ho + 12]!;
-              py = M[ho + 1]! * nhx + M[ho + 5]! * hy + M[ho + 9]! * hz + M[ho + 13]!;
-              pz = M[ho + 2]! * nhx + M[ho + 6]! * hy + M[ho + 10]! * hz + M[ho + 14]!;
+            const bound = glute ? limit : (tag & TAG_LEFT_THIGH) !== 0 ? 0.0025 : -0.0025;
+            const o = glute ? 0 : 4;
+            const nx = planes[o]!,
+              ny = planes[o + 1]!,
+              nz = planes[o + 2]!;
+            const delta = bound - (nx * px + ny * py + nz * pz + planes[o + 3]!);
+            if (delta * bound > 0) {
+              px += nx * delta;
+              py += ny * delta;
+              pz += nz * delta;
               x[s3] = px;
               x[s3 + 1] = py;
               x[s3 + 2] = pz;
@@ -2487,18 +2569,18 @@ export class DynamicTissueCpu {
       this.enforceLayers();
       this.solveStarRecovery(this.x, RECOVERY_SWEEPS, true, true, RECOVERY.live.maxStep);
 
-      // 6. Update velocities with kinematic-relative visco-elastic damping (zero artificial drag on turns/walks).
+      // 6. Each layer has its own transport velocity. Using the wall's
+      // velocity on the outer skin would drag thick tissue during turns.
       const invDt = 1 / dt;
       const maxVel = 3.5;
       for (let i = 0; i < baseNodes; i++) {
-        const i3 = 3 * i;
         const dampFactor = Math.exp(-(options.damping ?? rig.damping[i]!) * dt);
-        const vkx = (wallTarget[i3]! - wallPrev[i3]!) * invDtFrame;
-        const vky = (wallTarget[i3 + 1]! - wallPrev[i3 + 1]!) * invDtFrame;
-        const vkz = (wallTarget[i3 + 2]! - wallPrev[i3 + 2]!) * invDtFrame;
         for (let l = 0; l <= LAYERS; l++) {
           const nIdx = l * baseNodes + i;
           const n3 = 3 * nIdx;
+          const vkx = (borderTarget[n3]! - borderPrev[n3]!) * invDtFrame;
+          const vky = (borderTarget[n3 + 1]! - borderPrev[n3 + 1]!) * invDtFrame;
+          const vkz = (borderTarget[n3 + 2]! - borderPrev[n3 + 2]!) * invDtFrame;
           if (border[i] || (l === 0 && (!allowSlide || nodeSlip[i]! <= 0.02))) {
             v[n3] = vkx;
             v[n3 + 1] = vky;
@@ -2526,6 +2608,45 @@ export class DynamicTissueCpu {
     }
 
     return pose;
+  }
+
+  /**
+   * Maxwell branch in parallel with the elastic solid. The reference
+   * thickness follows the last solved gap with the material's loss rate.
+   * Solve the next spring impulse implicitly, using both inverse masses.
+   * A held deformation loses its extra stress and a rigid turn excites none.
+   */
+  private relaxColumns(dt: number, invDt2: number): void {
+    const { x, xPrev, relaxedLength, rig } = this;
+    const { nodeInvMass, relaxation, damping } = rig;
+    const n = relaxedLength.length;
+    for (let i = 0; i < n; i++) {
+      const wa = nodeInvMass[n + i]!,
+        wb = nodeInvMass[2 * n + i]!;
+      if (wa + wb === 0) continue;
+      const a = 3 * (n + i),
+        b = a + 3 * n;
+      const old = long(
+        xPrev[b]! - xPrev[a]!,
+        xPrev[b + 1]! - xPrev[a + 1]!,
+        xPrev[b + 2]! - xPrev[a + 2]!,
+      );
+      const loss = 1 + damping[i]! * dt;
+      const rest = old + ((relaxedLength[i] || old) - old) / loss;
+      relaxedLength[i] = rest;
+      const dx = x[b]! - x[a]!,
+        dy = x[b + 1]! - x[a + 1]!,
+        dz = x[b + 2]! - x[a + 2]!;
+      const length = Math.max(1e-8, long(dx, dy, dz));
+      const k = relaxation[i]!;
+      const impulse = (k * (length - rest)) / (length * (invDt2 * loss + k * (wa + wb)));
+      x[a]! += wa * impulse * dx;
+      x[a + 1]! += wa * impulse * dy;
+      x[a + 2]! += wa * impulse * dz;
+      x[b]! -= wb * impulse * dx;
+      x[b + 1]! -= wb * impulse * dy;
+      x[b + 2]! -= wb * impulse * dz;
+    }
   }
 
   private solveElements(invDt2: number, allowSlide: boolean): void {

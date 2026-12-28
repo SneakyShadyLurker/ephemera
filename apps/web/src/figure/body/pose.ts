@@ -1,3 +1,4 @@
+import { HIP_FINGERS, HIP_NORMAL, PALM } from "./hand.ts";
 import { type BodyModel, clamp, long, smooth } from "./model.ts";
 
 /*
@@ -56,6 +57,10 @@ export interface PoseFrame {
   readonly rootYaw?: number;
   /** World-space root translation delta on top of standing floor alignment (metres). */
   readonly rootOffset: Vec;
+  /** Left and right footprints about the standing root, in radians and metres. */
+  readonly feet?: readonly [Footprint, Footprint];
+  /** Reach the fitted outer hip with the left palm during a weight transfer. */
+  readonly hipHold?: { readonly point: Vec; readonly weight: number; readonly press: number };
   /** Eyelid closure share along `model.closed` (`0` wide open, `0.13` relaxed, `1` shut). */
   readonly blink: number;
   /** Respiratory cycle (`-0.25` exhale, `0` resting neutral, `1` deep inhale). */
@@ -63,6 +68,13 @@ export interface PoseFrame {
   /** Subtle gaze yaw/pitch (radians) added onto `left_eye` and `right_eye`. */
   readonly gazeYaw: number;
   readonly gazePitch: number;
+}
+
+interface Footprint {
+  readonly yaw: number;
+  readonly lift: number;
+  /** Offset from the fitted hip in metres, ankle and toe pitch in radians. */
+  readonly step?: { readonly forward: number; readonly pitch: number; readonly toe: number };
 }
 
 /** Evaluated 88-joint dual-quaternion rig plus 64 world 4×4 bone matrices and 16 corrective drivers. */
@@ -107,6 +119,12 @@ interface LimbTwistSpec {
 }
 
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const offset = (a: Vec, b: Vec, w: number): Vec => [
+  a[0] + w * b[0],
+  a[1] + w * b[1],
+  a[2] + w * b[2],
+];
 const cross = (a: Vec, b: Vec): Vec => [
   a[1] * b[2] - a[2] * b[1],
   a[2] * b[0] - a[0] * b[2],
@@ -147,6 +165,42 @@ export function quatMul(a: Quat, b: Quat): Quat {
 /** Inverse of a unit quaternion. */
 function quatConj(q: Quat): Quat {
   return [-q[0], -q[1], -q[2], q[3]];
+}
+
+/** Shortest swing from a limb's current direction to its target. */
+function aim(q: Quat, bone: Vec, target: Vec): Quat {
+  const from = quatRotate(q, bone);
+  const [x, y, z] = cross(from, target);
+  const w = long(...from) * long(...target) + dot(from, target);
+  const length = Math.hypot(x, y, z, w);
+  return length > 1e-10 ? quatMul([x / length, y / length, z / length, w / length], q) : q;
+}
+
+/** Law of cosines with a pole marking which way the elbow or knee bends. */
+function hinge(span: Vec, pole: Vec, upper: number, lower: number): Vec {
+  const length = Math.max(1e-8, long(...span));
+  const along = (upper * upper - lower * lower + length * length) / (2 * length);
+  const bend = Math.sqrt(Math.max(0, upper * upper - along * along));
+  const normal = cross(cross(span, pole), span);
+  return offset(
+    offset([0, 0, 0], span, along / length),
+    normal,
+    bend / Math.max(1e-8, long(...normal)),
+  );
+}
+
+function blendRotation(from: Quat, to: Quat, weight: number): Quat {
+  const delta = rotationVector(quatMul(to, quatConj(from)));
+  return quatMul(quatAxisAngle(delta, weight * long(...delta)), from);
+}
+
+/** Recover the local axis-angle change for the same pose correctives as authored joints. */
+function rotationVector(q: Quat): Vec {
+  const [x, y, z, w] = q;
+  const length = long(x, y, z);
+  if (length < 1e-10) return [0, 0, 0];
+  const scale = (2 * Math.atan2(length, Math.abs(w)) * (w < 0 ? -1 : 1)) / length;
+  return [x * scale, y * scale, z * scale];
 }
 
 /** Rotates vector `v` by unit quaternion `q`. */
@@ -581,6 +635,174 @@ export class Poser {
   }
 
   /**
+   * Place each ankle on its own footprint, then solve the two fitted bones
+   * analytically. A lateral weight shift can put the standing hip beyond
+   * full extension. Lower the pelvis smoothly before solving either leg.
+   */
+  private plantFeet(
+    J: ArrayLike<number>,
+    base: readonly Quat[],
+    local: Quat[],
+    angles: Vec[],
+    frame: PoseFrame,
+    feet: readonly [Footprint, Footprint],
+    floorY: number,
+    soles: readonly SoleLandmark[] | undefined,
+  ): number {
+    const root = this.at(J, "hips");
+    const hips = local[this.jointMap.get("hips")!]!;
+    const [dx, dy, dz] = frame.rootOffset;
+    let height = dy;
+    const legs = (["left", "right"] as const).map((side, i) => {
+      const { yaw, lift, step } = feet[i]!;
+      const leg = this.jointMap.get(`${side}_leg`)!;
+      const knee = this.jointMap.get(`${side}_knee`)!;
+      const foot = this.jointMap.get(`${side}_foot`)!;
+      const a = this.at(J, `${side}_leg`);
+      const b = this.at(J, `${side}_knee`);
+      const c = this.at(J, `${side}_foot`);
+      const thigh = sub(b, a),
+        shin = sub(c, b);
+      const upper = long(...thigh),
+        lower = long(...shin);
+      const hip = sub(a, root);
+      const origin = quatRotate(hips, hip);
+      const ankle = quatRotate(base[leg]!, sub(c, a));
+      let facing = quatAxisAngle([0, 1, 0], yaw);
+      const target = quatRotate(facing, [hip[0] + ankle[0], 0, hip[2] + ankle[2]]);
+      let lateral = target[0],
+        forward = target[2];
+      let bottom = Infinity;
+      if (step) {
+        const toe = this.jointMap.get(`${side}_toe_base`)!;
+        const tip = this.at(J, `${side}_toe_base`);
+        facing = quatMul(facing, quatAxisAngle([1, 0, 0], step.pitch));
+        local[toe] = quatAxisAngle([1, 0, 0], step.toe);
+        angles[toe] = [step.toe, 0, 0];
+        // The two pitch rotations share an axis. Project the same blended
+        // samples as the final floor check before setting either leg's reach.
+        const s = Math.sin(step.pitch),
+          co = Math.cos(step.pitch);
+        const st = Math.sin(step.pitch + step.toe),
+          ct = Math.cos(step.pitch + step.toe);
+        const ball = tip[2] - c[2];
+        const toeY = c[1] + co * (tip[1] - c[1]) - s * ball;
+        let heel = 0;
+        if (soles)
+          for (const lm of soles) {
+            if (lm.joint !== foot) continue;
+            const depth = lm.p[2] - c[2];
+            heel = Math.min(heel, depth);
+            let y = c[1] + co * (lm.p[1] - c[1]) - s * depth;
+            if (lm.pToe && lm.toeWeight) {
+              const ty = toeY + ct * (lm.pToe[1] - tip[1]) - st * (lm.pToe[2] - tip[2]);
+              y += lm.toeWeight * (ty - y);
+            }
+            bottom = Math.min(bottom, y);
+          }
+        // Walk on a narrower track than the standing stance. Roll each
+        // planted foot about its heel on landing and the ball on departure.
+        const pivot = step.pitch > 0 ? ball : heel;
+        lateral *= 0.43;
+        forward = hip[2] + step.forward + (1 - co) * pivot + s * (c[1] - floorY);
+      } else if (soles) {
+        for (const lm of soles) if (lm.joint === foot) bottom = Math.min(bottom, lm.p[1]);
+      }
+      const x = lateral - origin[0] - dx;
+      const z = forward - origin[2] - dz;
+      const y =
+        (Number.isFinite(bottom) ? c[1] - bottom + floorY - root[1] : hip[1] + ankle[1]) +
+        lift -
+        origin[1];
+      const reach = upper + lower - 0.001;
+      const ceiling = y + Math.sqrt(Math.max(0, reach * reach - x * x - z * z));
+      height = 0.5 * (height + ceiling - Math.hypot(height - ceiling, 0.002));
+      return { leg, knee, foot, thigh, shin, upper, lower, facing, yaw, x, y, z };
+    });
+
+    const set = (index: number, q: Quat) => {
+      local[index] = q;
+      angles[index] = rotationVector(quatMul(q, quatConj(base[index]!)));
+    };
+    for (const { leg, knee, foot, thigh, shin, upper, lower, facing, yaw, x, y, z } of legs) {
+      const span: Vec = [x, y - height, z];
+      // Follow the toes with the knee, sharing the remaining twist with the thigh.
+      const heading = quatAxisAngle([0, 1, 0], 0.7 * yaw + 0.3 * (frame.rootYaw ?? 0));
+      const toKnee = hinge(span, quatRotate(heading, [0, 0, 1]), upper, lower);
+      const q = aim(quatMul(heading, base[leg]!), thigh, toKnee);
+      const s = aim(q, shin, sub(span, toKnee));
+      set(leg, quatMul(quatConj(hips), q));
+      set(knee, quatMul(quatConj(q), s));
+      set(foot, quatMul(quatConj(s), facing));
+    }
+    return height;
+  }
+
+  /** Aim the palm into the fitted support plane. Leave the wrist and hand
+   * kinematic so the pressure comes from actual contact with moving skin. */
+  private reachHip(
+    J: ArrayLike<number>,
+    base: readonly Quat[],
+    local: Quat[],
+    angles: Vec[],
+    hold: NonNullable<PoseFrame["hipHold"]>,
+    worldQ: Quat[],
+    worldT: Vec[],
+  ): void {
+    const hips = this.jointMap.get("hips")!;
+    const shoulder = this.jointMap.get("left_shoulder")!;
+    const arm = this.jointMap.get("left_arm")!;
+    const elbow = this.jointMap.get("left_elbow")!;
+    const hand = this.jointMap.get("left_hand")!;
+    const a = this.at(J, "left_arm"),
+      b = this.at(J, "left_elbow"),
+      c = this.at(J, "left_hand");
+    const upper = sub(b, a),
+      lower = sub(c, b);
+    const index = this.at(J, "left_hand_index_1"),
+      pinky = this.at(J, "left_hand_pinky_1");
+    const palm = sub(offset(index, sub(pinky, index), 0.5), c);
+    const across = sub(index, pinky);
+    const palmQ = aim(IDENTITY_Q, palm, HIP_FINGERS);
+    const inward = cross(palm, across);
+    const [nx, ny, nz] = HIP_NORMAL;
+    const aligned = aim(palmQ, inward, [-nx, -ny, -nz]);
+    const centre = offset(hold.point, HIP_NORMAL, (1 - hold.press) * 0.53 * long(...across));
+    const wrist = offset(centre, quatRotate(aligned, palm), -PALM.centre);
+    const aimAt = offset(worldT[hips]!, quatRotate(worldQ[hips]!, wrist), 1);
+    const start = offset(worldT[shoulder]!, quatRotate(worldQ[shoulder]!, a), 1);
+    const span = sub(aimAt, start);
+    const pole = quatRotate(worldQ[shoulder]!, [1, 0, 0.6]);
+    const toElbow = hinge(span, pole, long(...upper), long(...lower));
+    const q = aim(quatMul(worldQ[shoulder]!, local[arm]!), upper, toElbow);
+    const s = aim(quatMul(q, local[elbow]!), lower, sub(span, toElbow));
+    const reach = (joint: number, parent: Quat, target: Quat) => {
+      local[joint] = blendRotation(local[joint]!, quatMul(quatConj(parent), target), hold.weight);
+      angles[joint] = rotationVector(quatMul(local[joint]!, quatConj(base[joint]!)));
+    };
+    reach(arm, worldQ[shoulder]!, q);
+    reach(elbow, q, s);
+    reach(hand, s, quatMul(worldQ[hips]!, aligned));
+    // In the scan the thumb opposes the palm. Abduct it into the open
+    // hand instead of driving it through the body as the others uncurl.
+    const thumb = sub(this.at(J, "left_hand_thumb_4"), this.at(J, "left_hand_thumb_1"));
+    const scale = long(...inward);
+    const open = offset(
+      thumb,
+      inward,
+      -(dot(thumb, inward) / scale + 0.12 * long(...thumb)) / scale,
+    );
+    const thumbQ = aim(IDENTITY_Q, thumb, open);
+    for (const finger of Object.keys(CURL)) {
+      for (let k = 1; k <= 3; k++) {
+        const j = this.jointMap.get(`left_hand_${finger}_${k}`)!;
+        const target = finger === "thumb" && k === 1 ? thumbQ : IDENTITY_Q;
+        local[j] = blendRotation(local[j]!, target, (finger === "thumb" ? 1 : 0.87) * hold.weight);
+      }
+    }
+  }
+
+  /**
    * Evaluates 88 dual quaternions (64 control joints + 24 procedural swing-twist helpers),
    * 64 column-major 4×4 world bone matrices, world joint positions, and 16 anatomical
    * corrective drivers for an arbitrary `PoseFrame` layered on top of standing-at-ease.
@@ -632,13 +854,19 @@ export class Poser {
     }
 
     const rootDx = frame?.rootOffset[0] ?? 0;
-    const rootDy = (frame?.rootOffset[1] ?? 0) - floorY;
+    const rootDy =
+      (frame?.feet
+        ? this.plantFeet(J, baseQuats, localQ, deltaAngle, frame, frame.feet, floorY, soleLandmarks)
+        : (frame?.rootOffset[1] ?? 0)) - floorY;
     const rootDz = frame?.rootOffset[2] ?? 0;
 
     // 1. Forward kinematics over all 64 control joints in world rigid-transform form `(q_w, t_w)`.
     const worldQ: Quat[] = new Array<Quat>(count);
     const worldT: Vec[] = new Array<Vec>(count);
     for (let j = 0; j < count; j++) {
+      if (frame?.hipHold && jointNames[j] === "left_arm") {
+        this.reachHip(J, baseQuats, localQ, deltaAngle, frame.hipHold, worldQ, worldT);
+      }
       const q = localQ[j]!;
       const jx = J[3 * j]!;
       const jy = J[3 * j + 1]!;
