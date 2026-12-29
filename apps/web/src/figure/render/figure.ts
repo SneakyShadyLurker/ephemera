@@ -13,7 +13,9 @@ import {
 } from "../body/groom.ts";
 import { type BodyModel, clamp } from "../body/model.ts";
 import {
+  BEND_SECONDS,
   expressionAt,
+  forwardLoad,
   type IdleStyle,
   idleStyle,
   type PlaybackMotion,
@@ -107,12 +109,12 @@ export interface Build {
 /** Computes tight local-space bounding boxes across horizontal height slabs of a posed body skin. */
 export function bodyBoundsBoxes(skin: Float32Array): BoundsBox[] {
   const bands: readonly (readonly [number, number])[] = [
-    [-0.1, 0.3],
+    [-Infinity, 0.3],
     [0.3, 0.65],
     [0.65, 1.0],
     [1.0, 1.35],
     [1.35, 1.55],
-    [1.55, 2.5],
+    [1.55, Infinity],
   ];
   const boxes = bands.map(() => ({
     minX: Infinity,
@@ -328,6 +330,10 @@ export class Figure {
   private readonly scratchVecC = new THREE.Vector3();
   /** Null until the body is calculated (`embody`). */
   private body: Shape | null = null;
+  private reach = 0;
+  private armReach = 0;
+  private readonly chest = new THREE.Box3();
+  private load?: ReturnType<typeof forwardLoad>;
   readonly spec: FigureSpec;
   private readonly look: Look;
   private readonly surface: Surface;
@@ -706,6 +712,32 @@ export class Figure {
     const pubicTint = vector(spec.hair.root).multiplyScalar(0.95).clampScalar(0.014, 0.3);
     for (const one of this.understudies) one.visible = false;
     this.body = shape;
+    // Reserve a stride and the radius swept by the settled surface in a
+    // turn. A projecting chest can travel farther than either shoulder.
+    const { rig, skin, traits } = shape;
+    let reach2 = (0.5 * rig.legLength) ** 2;
+    this.chest.makeEmpty();
+    for (let i = 0; i < skin.length; i += 4) {
+      reach2 = Math.max(reach2, skin[i]! ** 2 + skin[i + 2]! ** 2);
+      if (traits[i + 2]! > 0) this.chest.expandByPoint(this.scratchVecC.fromArray(skin, i));
+    }
+    this.reach = Math.sqrt(reach2);
+    this.load = forwardLoad(model, rig, spec.weight);
+    // Keep the row fixed across clips. At the bottom of the squat the
+    // hands can reach well beyond the standing silhouette.
+    const bend = sampleMotion("bend", BEND_SECONDS * 0.5, 0, rig.legLength, "relaxed", this.load);
+    const { worldJoints } = this.poser.evaluate(
+      rig.joints,
+      rig.standingQuats,
+      bend,
+      rig.floorY,
+      undefined,
+      rig.soleLandmarks,
+    );
+    this.armReach = this.reach;
+    for (let i = 0; i < worldJoints.length; i += 3) {
+      this.armReach = Math.max(this.armReach, Math.abs(worldJoints[i]!));
+    }
     this.idle = idleStyle(spec, model, shape.rig);
     this.bodyBoxes = bodyBoundsBoxes(shape.skin);
     this.liveBoxes = this.bodyBoxes;
@@ -932,9 +964,12 @@ export class Figure {
   }
 
   /** Transforms an axis-aligned `BoundsBox` conservatively by affine matrix `mat`. */
-  private transformBounds(box: BoundsBox, mat: THREE.Matrix4): BoundsBox {
-    this.scratchBox.min.set(box.minX, box.minY, box.minZ);
-    this.scratchBox.max.set(box.maxX, box.maxY, box.maxZ);
+  private transformBounds(box: BoundsBox | THREE.Box3, mat: THREE.Matrix4): BoundsBox {
+    if (box instanceof THREE.Box3) this.scratchBox.copy(box);
+    else {
+      this.scratchBox.min.set(box.minX, box.minY, box.minZ);
+      this.scratchBox.max.set(box.maxX, box.maxY, box.maxZ);
+    }
     this.scratchBox.applyMatrix4(mat);
     return {
       minX: this.scratchBox.min.x,
@@ -993,9 +1028,12 @@ export class Figure {
         }
       }
     }
-    this.liveBoxes = boxes.filter((b) => Number.isFinite(b.minX));
     this.livePelvisBox = this.transformBounds(this.pelvisBox, this.pelvisMount.shown.matrix);
     const dSpine3 = this.deltaBone(pose, this.jointIdx.spine3!, this.scratchMatA);
+    // Joint padding alone misses the free surface when zooming or
+    // placing the near plane. Follow the ribs without a GPU readback.
+    if (!this.chest.isEmpty()) boxes.push(this.transformBounds(this.chest, dSpine3));
+    this.liveBoxes = boxes.filter((b) => Number.isFinite(b.minX));
     this.liveNippleBox = this.transformBounds(this.nippleBox, dSpine3);
   }
 
@@ -1055,7 +1093,7 @@ export class Figure {
 
     const motion = playback === "relaxedIdle" ? "idle" : playback;
     const style = playback === "relaxedIdle" ? "relaxed" : this.idle;
-    const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength, style);
+    const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength, style, this.load);
     this.look.expression.value.set(
       ...expressionAt(motion, time, this.seedPhase, frame.breath, frame.blink, style),
     );
@@ -1324,13 +1362,13 @@ export class Figure {
     );
   }
 
-  /** Reserve a full stride between neighbours even when they turn sideways.
-   * The leading and trailing soles together span about one fitted leg length. */
+  /** Radial extent during a turn, and space to reach between neighbours. */
   get half(): number {
-    let most = 0.5 * this.shape.rig.legLength;
-    for (let i = 0; i < this.shape.skin.length; i += 4)
-      most = Math.max(most, Math.abs(this.shape.skin[i]!));
-    return most;
+    return this.reach;
+  }
+
+  get rowHalf(): number {
+    return this.armReach;
   }
 
   dispose(shared: Weave): void {

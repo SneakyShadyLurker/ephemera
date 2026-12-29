@@ -3,7 +3,14 @@ import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Anatomy } from "../body/anatomy.ts";
 import { smooth, volume } from "../body/model.ts";
-import { expressionAt, IDLE_SECONDS, idleStyle, sampleMotion, windAt } from "../body/motion.ts";
+import {
+  expressionAt,
+  forwardLoad,
+  IDLE_SECONDS,
+  idleStyle,
+  sampleMotion,
+  windAt,
+} from "../body/motion.ts";
 import { correctiveOffset, type PoseFrame, Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { bareFootMesh } from "../render/feet.ts";
@@ -964,6 +971,9 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     [30, 145, 115, 1500, "athletic", "saggy"],
     [30, 145, 115, 1500, "closeSet", "bubble"],
     [90, 145, 32, 1600, "sideSet", "athletic"],
+    [28, 168, 60, 5000, "teardrop", "round"],
+    [28, 168, 60, 100_000, "round", "round"],
+    [28, 168, 60, 1_000_000, "teardrop", "round"],
     [90, 155, 95, 1600, "athletic", "saggy"],
     [90, 155, 95, 1600, "round", "bubble"],
     [90, 155, 95, 1600, "conical", "round"],
@@ -1011,6 +1021,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         for (const e of cells) min = Math.min(min, tetJOf(dyn, e));
         expect(min).toBeGreaterThan(0);
       };
+      const load = forwardLoad(model, shape.rig, weight);
       for (const [motion, start, count, hz] of [
         ["bend", 1.33, 6, 60],
         // The arm can pinch the lateral fold as it returns from a deep bend,
@@ -1019,14 +1030,35 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         ["bend", 2.3, 6, 45],
         ["bend", 2.3, 6, 30],
         ["walk", 0, 72, 60],
+        // A rotating contact patch must not drag the attachment along
+        // with the much larger sideways travel at the free pole.
+        ...(breast >= 100_000 ? [["turn", 0.5, 6, 30] as const] : []),
         // The deep attachment can buckle as the arm swings forward.
         // Seeking directly to the bent pose skips that loading history.
         ...(breastShape === "conical" ? [["bend", 0, 120, 60] as const] : []),
       ] as const) {
         const pose = (step: number) =>
-          sampleMotion(motion, start + step / hz, 0, shape.rig.legLength);
-        dyn.rebase(pose(0));
+          sampleMotion(motion, start + step / hz, 0, shape.rig.legLength, "relaxed", load);
+        const startPose = dyn.rebase(pose(0));
         check();
+        if (motion === "bend" && breast === 100_000) {
+          // A forward reach can put the elbow inside a wide overhang
+          // while all the cells remain positively oriented.
+          const point = new THREE.Vector3();
+          for (const name of ["left_elbow", "right_elbow"]) {
+            const elbow = new THREE.Vector3().fromArray(
+              startPose.worldJoints,
+              3 * model.jointNames.indexOf(name),
+            );
+            let clearance = Infinity;
+            for (let i = 0; i < baseNodes; i++) {
+              if (!shape.rig.overhang[i]) continue;
+              point.fromArray(dyn.x, 3 * (2 * baseNodes + i));
+              clearance = Math.min(clearance, elbow.distanceTo(point));
+            }
+            expect(clearance).toBeGreaterThan(shape.rig.radii.arm);
+          }
+        }
         for (let step = 1; step <= count; step++) {
           dyn.step(pose(step), 1 / hz);
           check();
@@ -1035,6 +1067,30 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     },
     30_000,
   );
+
+  it("keeps the loaded lower fold open as Idle twists the ribs away from the hips", () => {
+    const spec = {
+      ...specOf({
+        age: "30",
+        height: "145cm",
+        weight: "115kg",
+        breasts: "25 L each, teardrop breasts",
+        ass: "round butt",
+      }),
+      statedAdult: true,
+    };
+    const { model } = engine;
+    const { rig } = atOnce(engine.build(spec));
+    const dyn = new DynamicTissueCpu(model, rig);
+    const style = idleStyle(spec, model, rig);
+    const load = forwardLoad(model, rig, spec.weight);
+    const pose = (i: number) => sampleMotion("idle", 14.55 + i / 48, 0, rig.legLength, style, load);
+    dyn.rebase(pose(0));
+    for (let i = 1; i <= 8; i++) {
+      dyn.step(pose(i), 1 / 48);
+      expect(dyn.volumeStats().minJ).toBeGreaterThan(0);
+    }
+  });
 
   it("keeps peak-Bend rebase and 60 Hz playback valid without locked-node drift, fascial limit violations, or newly flipped neighbors", () => {
     const curvyShape = sharedCurvyShape;
@@ -1667,9 +1723,10 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
   }, 30_000);
 
   it("keeps a manually framed group member centred when an edit replaces both rigs", () => {
-    const rig = (half: number) => ({
+    const rig = (rowHalf: number) => ({
       group: { position: { x: 0 } },
-      half,
+      half: 0.2,
+      rowHalf,
       sync() {},
       stand(x: number, mark: number) {
         this.group.position.x = x;
@@ -1697,11 +1754,13 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       wake() {},
     });
     studio.show(["left", "right"], false);
-    goal.x = figures.get("right")!.group.position.x;
+    const original = figures.get("right")!.group.position.x;
+    goal.x = original;
     studio.hold();
     figures.set("left", rig(0.3));
     figures.set("right", rig(0.2));
     studio.show(["left", "right"], false);
+    expect(goal.x).toBeGreaterThan(original);
     expect(goal.x).toBeCloseTo(figures.get("right")!.group.position.x);
   });
 

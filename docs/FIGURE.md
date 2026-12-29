@@ -120,20 +120,40 @@ Neither path uses live chat, discoveries or corrections.
   and lower fullness, projection, width, hip dip, cleft depth, lift, and dimple
   variations. Part-specific phrases apply only to that part, and stated
   three-number girths (`90-60-90`) capture bust girth alongside waist and hips.
-- Volume is the mean in mL **per breast** before asymmetry. The reader halves
-  an explicit bilateral total. The cast reader asks for an EU cup even when
-  the card describes a volume. For each measurement the reader prefers the
-  original card's extracted value over the cast sheet's summary. A stated
-  volume (`statedBreastMl` or a literal volume in the sheet) takes priority
-  over a cup. Literal volumes and editor values can run from 0 to 1,600 mL.
-  The 80 mL lower bound applies to positive estimates. Older `breastMl`
-  values can include estimates, so they apply only when neither is available.
-  EU, US and UK cup labels use a band-dependent estimate, with an explicit
-  underbust preferred to an estimated band for a letter alone. The table
-  approximates the overlapping ranges seen in [a study of 104 fitted
-  participants](https://www.emerald.com/ijcst/article-abstract/23/5/351/121735/Breast-volume-and-bra-size).
-  A band in `34DD-25-36` leaves the full bust girth unspecified. Without a cup
-  or volume the reader uses size words, stated girth, then body mass index.
+- Volume is the mean in mL **per breast** before asymmetry. An explicit
+  total, such as `12,000 cc combined`, gives 6,000 mL per side, as does
+  `6 L each`. A stated volume takes priority over a cup. The reader
+  skips amounts given as milk output or a rate. For each field
+  the original card's extraction takes priority over the cast summary.
+  When upgrading an older reading at the former 1,600 mL or 165 cm limit,
+  the reader recovers a larger measurement if the sheet still states it.
+  Older `breastMl` fields can contain estimates, so they come after cups.
+  Literal volumes and edits start at zero. Positive estimates start at
+  80 mL. Volume and full bust girth have no anatomical ceiling. Both use
+  the safe integer limit to preserve whole units.
+- Cup labels are estimates. The reader uses the stated band, then the
+  underbust, then a band estimated from body mass index. It recognises
+  UK doubled letters even without a country or band and accepts plurals
+  such as `36GGs`. For nonstandard letters like `HHH` it counts each
+  additional repeat after the double as one extra step. On a 75 cm band,
+  `GG`, `UK 34GG` and `EU 75J` give 1,560 mL per side. `UK 38GG` gives
+  2,130 mL. The [size chart](https://media.freyalingerie.com/uk/en/active/firm-support/c/firm-support/)
+  supplies letter equivalents. [Fittings on 104 participants](https://www.emerald.com/ijcst/article-abstract/23/5/351/121735/Breast-volume-and-bra-size)
+  show considerable overlap between cup volumes. Beyond the table the
+  reader continues the last step in cube root of volume for cup labels.
+  A full bust tape without an underbust allows for the typical chest of
+  that height and build before estimating how much volume it adds.
+  Beyond the last tabulated cup, about 6 cm more tape adds 1 cm
+  to the cube root of volume. Shape and build affect the final tape. A band in
+  `34DD-25-36` leaves the full bust girth unspecified. The reader treats
+  `34L` as a cup. Write `34 L each` or `34 litres` for the volume.
+- Without a cup or volume, size words come before stated girth and body
+  mass index. The reader prefers comparisons and descriptions of the
+  breasts over adjectives describing clothing or other features.
+  Head-sized and torso-sized are artistic estimates (4 and 20 L per side).
+  The model treats macromastia and gigantomastia as rough size cues
+  (1.5 and 4 L) even alongside adjectives like heavy. These figures are
+  artistic choices. Specify a volume for a precise scale.
 - `breasts` also selects one of fourteen silhouettes (`round`, `perky`, `augmented`, `full`,
   `teardrop`, `bell`, `athletic`, `eastWest`, `sideSet`, `closeSet`, `slender`,
   `conical`, `relaxed`, `asymmetric`) with upper/lower fullness, spacing,
@@ -193,7 +213,10 @@ name in local mode, so they look the same on every visit.
    fullest horizontal tape in the chest band. It can repeat the fit once
    to correct both together, accounting for their effect on each other.
    The volume adjustment is capped at 6% and excludes changes introduced
-   by a fitted portrait. `Shape.chest` reports the measured result in cm.
+   by a fitted portrait. When the volume of one side alone exceeds this
+   allowance, a fit without a stated bust or outline starts at the lower
+   volume target and checks the result after settling.
+   `Shape.chest` reports the measured result in cm.
    Incompatible measurements can still miss their targets.
 3. Face (`Faces`) blends the ancestry group averages, adds the seeded
    variation, and moves toward any of the twenty stated facial features.
@@ -252,7 +275,9 @@ No images are saved or uploaded.
 ### Shape and load
 
 `body/sections.ts` records relative contours from the adult references.
-The front and side views differ in scale and angle. For each of the 14
+The front and side views differ in scale and angle. As in this
+[3D shape analysis](https://www.jstage.jst.go.jp/article/jte/52/6/52_6_243/_article/-char/en),
+shape can vary independently of size. For each of the 14
 breast profiles, `body/anatomy.ts` fits upper, lower and transverse curves
 to the ribcage. Width and height grow with volume and fitted ribcage size.
 The surface spreads sideways along the chest wall and around the lower curve,
@@ -264,7 +289,19 @@ halfway to the profile's placement at 80 mL and reaches it at 160 mL.
 As a natural breast grows, the upper curve extends farther up the chest
 and tapers toward the shoulder. The lower curve carries more of the volume.
 The fitter measures displacement on each side after spreading, preserving
-asymmetry at both ends of the range.
+asymmetry as the volume grows.
+
+The attachment grows more slowly as it fills the available ribcage.
+Outside it, the surface wraps around a rounded pole. Its width, length,
+tilt and fullness follow the profile. The blend depends on excess volume
+above 365 mL divided by the elliptical attachment area. At 5 cm of
+excess depth, the two profiles contribute equally away from the rim. Spacing and splay govern
+how much of this growth goes inward. Where the free poles would overlap,
+the fit leaves an elastic indentation for the contact solve. It spreads
+the remaining volume over the free surface by measuring each side again
+at every trial scale. The full bust tape follows a low
+pole, while the waist, hip and pelvic outlines use trunk edges below
+the ribs to exclude the overhang.
 
 The front and side references guide contours. Absolute scale comes from
 measurements, with substantial variation by cohort and method. In
@@ -277,6 +314,12 @@ patients](https://pmc.ncbi.nlm.nih.gov/articles/PMC11951940/), manual and
 automatic landmark placement gave different widths and volumes. These are
 scale checks. The model's displacement from the curved chest wall and the
 study's measured projection use different landmarks.
+
+[Scans of 356 women](https://pubmed.ncbi.nlm.nih.gov/28532249/) covered
+48 to 3,100 mL. [Clinical cases](https://pubmed.ncbi.nlm.nih.gov/15959687/)
+report still larger amounts of tissue removed per side. Resection mass
+does not give the starting volume. Extreme proportions extrapolate the
+sculpt and support rules beyond measured anatomy.
 
 For the nine gluteal profiles, the rear view supplies relative width and
 the side view supplies projection between waist and fold. The engine applies
@@ -325,6 +368,16 @@ give a scale check for walking. Augmented profiles keep firm support and
 strong damping at every age. Deeper implants have more support to carry
 the extra weight. The surrounding tissue still moves, and a saved low
 attachment stays low.
+
+For each side, the excess depth above also estimates the load per unit
+area at the attachment. Increasing it recruits deeper support at the
+lower fold, limits slip near the ribs and stiffens the tissue and skin.
+The unloaded attachment follows the ribs as the spine twists. The fitter
+leaves more room for both layers at the fold as contact extends downward.
+The damping time grows with the load so the free pole can keep moving.
+The mass still comes from the actual cells. [Running measurements](https://pubmed.ncbi.nlm.nih.gov/40489959/)
+inform the direction of the size effect. The multipliers are animation
+estimates and do not predict an individual's motion.
 
 The live solver splits the constraints across several passes. To measure
 how much support this loses, the fitter runs one motion tick from standing
@@ -486,6 +539,9 @@ frame before subdivision.
   on its shear frequency from the rest geometry, shear modulus and node
   masses. The solver limits its shear correction at long time steps
   relative to that frequency while keeping the volume correction intact.
+  Deep overhangs have broad cells whose volume ratio changes slowly
+  with displacement. Recovery scales its reference length with unloaded
+  tissue depth and still limits each displacement to 3.5 mm.
   Each layer damps velocity relative to its own moving attachment.
   The shoulder attachment tapers to zero before the mobile breast and arm.
   Its springs act in two half
@@ -517,9 +573,26 @@ frame before subdivision.
   pairs of skin patches. The solver tests their travel over the substep,
   shares the correction by inverse mass and limits friction by the normal
   reaction. Limb capsules handle deeper arm, thigh and calf contacts.
+  Overhanging tissue can meet either thigh. During a deep squat the
+  forward moment of the settled mass relative to body weight and leg
+  length brings the trunk more upright. As the settled chest fills the
+  space between the elbows, the arms swing outward before the hands
+  reach forward and stay wide on the return. Idle and Walk also shift
+  the swing back as width and forward load increase. The studio reserves
+  room for the settled surface in a turn and for the hands at the bottom
+  of the squat. Camera clearance follows the fitted volume with the ribs.
   After smoothing, the lower breast stays supported by the ribs and
   the two sides of the gluteal cleft stay on their sides of the pelvis.
   The thigh separator follows the knees so it clears the stepping leg.
+- **Breast contact.** The skin at the sternum stays attached. The two
+  free surfaces can meet, flatten, slide and separate. A common tangent
+  pivots about the fitted sternum. It balances moments of the indenting
+  patches by area at rest and by mass in motion. Compression of the
+  nearly incompressible layers displaces neighbouring tissue. The solver
+  releases the load when a gap opens. Skin smoothing and subdivision
+  preserve the indentation, with 0.05 mm per side to distinguish coincident
+  faces. This is a reduced model. [MRI measurements of compression](https://pubmed.ncbi.nlm.nih.gov/21452705/)
+  show substantial variation in deformation between individuals.
 - **Upper-arm pressure.** Standing and moving contact use the same
   skin patches. The upper arm bone sets the direction of compression.
   The solver measures separation along that direction, with a 5 mm
@@ -843,7 +916,10 @@ pair of synthetic characters in Chromium.
   or inverted rest cells. Sparse patches can miss contact between samples.
   A few thin cells behind the arm can still invert when the hand reaches
   the hip in Idle. Deep bends can also invert cells near the armpit or
-  abdomen. The smoothed skin can overlap in a fold. The papilla follows the skin and
+  abdomen. The smoothed skin can overlap in a fold. The mesh has fixed
+  resolution. At scales many times larger than the body, thin cells at
+  the attachment can collapse and the surface can extend through the floor.
+  The papilla follows the skin and
   has no independent contact solver. Contact is within one body. The palm
   approximates pressure over a patch. Individual fingers and garment
   thickness have no separate collision solve.

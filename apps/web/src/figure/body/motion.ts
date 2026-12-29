@@ -1,7 +1,7 @@
 import { canShowFigure, type FigureSpec } from "@ephemera/core";
 import type { DynamicRigData } from "../sim/dynamic.ts";
 import { hipContact } from "./hand.ts";
-import { type BodyModel, clamp, mix } from "./model.ts";
+import { type BodyModel, clamp, mix, smooth } from "./model.ts";
 import type { PoseFrame, Vec } from "./pose.ts";
 
 /*
@@ -19,6 +19,7 @@ export type PlaybackMotion = FigureMotion | "relaxedIdle";
 
 const TAU = Math.PI * 2;
 export const IDLE_SECONDS = 20;
+export const BEND_SECONDS = 4.8;
 export type IdleStyle = "relaxed" | { readonly hip: Vec };
 
 /** Fitted and extracted ages can be clamped to 18 even for younger subjects. */
@@ -26,6 +27,32 @@ export function idleStyle(spec: FigureSpec, model: BodyModel, rig: DynamicRigDat
   if (!canShowFigure(spec) || spec.male >= 0.5) return "relaxed";
   const hip = hipContact(model, rig);
   return hip ? { hip } : "relaxed";
+}
+
+/** Forward moment carried by the torso relative to the body's own weight
+ * at a quarter-leg lever. Use the settled mass in both mobile layers. */
+export function forwardLoad(model: BodyModel, rig: DynamicRigData, weight: number) {
+  const { overhang, settledCage, nodeInvMass, legLength, joints, radii } = rig;
+  let moment = 0,
+    width = 0;
+  for (let i = 0; i < overhang.length; i++) {
+    if (!overhang[i]) continue;
+    for (let j = i + overhang.length; j < nodeInvMass.length; j += overhang.length) {
+      width = Math.max(width, Math.abs(settledCage[3 * j]!));
+      if (nodeInvMass[j]) moment += settledCage[3 * j + 2]! / nodeInvMass[j]!;
+    }
+  }
+  const ratio = moment / (0.25 * legLength * weight);
+  // A wide, light overhang can obstruct the hands as much as a heavy
+  // one. Compare its outer edge with the fitted elbows in the scan pose.
+  const span =
+    (joints[3 * model.jointNames.indexOf("left_elbow")]! -
+      joints[3 * model.jointNames.indexOf("right_elbow")]!) *
+    0.5;
+  return {
+    balance: (ratio * ratio) / (1 + ratio * ratio),
+    clearance: smooth(0.7 * span, 1.18 * span, width + radii.arm),
+  };
 }
 
 // Wrap the performance, never the running physics clock. A small lead or
@@ -147,6 +174,7 @@ export function sampleMotion(
   seedPhase = 0,
   legLength = 0.84,
   style: IdleStyle = "relaxed",
+  load?: ReturnType<typeof forwardLoad>,
 ): PoseFrame {
   const rot = new Map<string, Vec>();
   const add = (joint: string, x: number, y: number, z: number) => {
@@ -158,6 +186,11 @@ export function sampleMotion(
   const idle = motion === "idle";
   const t = idle ? idleTime(time, seedPhase) : time;
   const blink = blinkCurve(t, seedPhase, idle);
+  const room = load?.clearance ?? 0;
+  const balance = load?.balance ?? 0;
+  // A low arm swing passes behind the free pole. Shift the arc back
+  // as the load comes forward, leaving the planted hand target intact.
+  const carryBack = room * (0.25 + 0.75 * balance);
   const [gazeYaw, gazePitch] = gazeAngles(t, seedPhase, idle);
 
   if (idle) {
@@ -219,25 +252,28 @@ export function sampleMotion(
     // into the upper arm pinches the front of the armpit on the downbeat.
     const carry = 1 - 0.75 * lean;
     const swing = 0.043 * sway * carry + 0.13 * (liftL - liftR);
+    const reach = playful * gesture(t, 10.77, 12.02, 14.3, 15.36);
     for (const [side, sign] of [
       ["left", 1],
       ["right", -1],
     ] as const) {
+      // Blend the free swing out as the palm takes the hip target.
+      // Driving both at once shears the top of the planted shoulder.
+      const backSwing = side === "left" ? carryBack * (1 - reach) : carryBack;
       const shrug =
         (0.036 * breath + 0.052 * bounce + sign * (0.052 * roll - 0.022 * shift)) *
         (1 - 0.25 * lean);
       add(`${side}_shoulder`, -0.015 * lean, 0.035 * roll, sign * (shrug + 0.03 * lean));
       add(
         `${side}_arm`,
-        sign * swing - 0.15 * lean,
+        sign * swing - 0.15 * lean + 0.12 * backSwing,
         0.04 * roll,
-        sign * (0.05 * lean - 0.7 * shrug) + 0.048 * shift * carry,
+        sign * (0.05 * lean - 0.7 * shrug + 0.09 * backSwing) + 0.048 * shift * carry,
       );
       add(`${side}_elbow`, -0.08 + 0.045 * sign * sway - 0.07 * lean, 0, 0);
       add(`${side}_hand`, 0.055 * drift, sign * (0.12 * lean + 0.1 * profile), -0.06 * shift);
     }
 
-    const reach = playful * gesture(t, 10.77, 12.02, 14.3, 15.36);
     // Let the collarbone share the lift as the elbow opens out.
     add("left_shoulder", 0, 0, 0.14 * reach);
     return {
@@ -363,10 +399,13 @@ export function sampleMotion(
     const rSwing = Math.cos(w - 0.15);
     add("left_shoulder", 0, 0.05 * lSwing, 0.03 * breath);
     add("right_shoulder", 0, -0.05 * rSwing, -0.03 * breath);
-    add("left_arm", -0.34 * lSwing, 0.04 * lSwing, 0.05);
-    add("right_arm", -0.34 * rSwing, -0.04 * rSwing, -0.05);
-    add("left_elbow", -0.22 - 0.34 * Math.max(0, lSwing), 0, 0);
-    add("right_elbow", -0.22 - 0.34 * Math.max(0, rSwing), 0, 0);
+    const swing = 0.34 - 0.18 * carryBack;
+    const spread = 0.05 + 0.13 * carryBack;
+    const bend = 0.34 * (1 - carryBack);
+    add("left_arm", 0.16 * carryBack - swing * lSwing, 0.04 * lSwing, spread);
+    add("right_arm", 0.16 * carryBack - swing * rSwing, -0.04 * rSwing, -spread);
+    add("left_elbow", -0.22 - bend * Math.max(0, lSwing), 0, 0);
+    add("right_elbow", -0.22 - bend * Math.max(0, rSwing), 0, 0);
 
     return {
       rotations: rot,
@@ -383,7 +422,7 @@ export function sampleMotion(
   // Exercises 105° knee flexion, 95° hip flexion, 105° elbow flexion, shoulder abduction/reach,
   // torso forward pitch & breathing to showcase volume-preserving bends, fascial slide,
   // belly-thigh/calf-hamstring folds, and skin stretch paling/wrinkles!
-  const cycle = (time / 4.8) * TAU;
+  const cycle = (time / BEND_SECONDS) * TAU;
   const depth = 0.5 - 0.5 * Math.cos(cycle); // 0 standing -> 1 deep squat -> 0 standing
   const ease = depth * depth * (3 - 2 * depth);
   const reach = smooth01((Math.sin(cycle - 0.4) + 1) * 0.5);
@@ -411,19 +450,28 @@ export function sampleMotion(
   add("right_knee", kneeFlex, 0, 0);
   add("right_foot", -ankleDorsi, 0, 0.1 * ease);
 
-  add("spine_1", 0.12 * ease, 0.06 * Math.sin(cycle * 0.5), 0);
-  add("spine_2", 0.1 * ease - 0.02 * breath, 0.08 * Math.sin(cycle * 0.5), 0);
-  add("spine_3", 0.06 * ease - 0.02 * breath, 0, 0);
-  add("neck", -0.2 * ease, 0, 0);
-  add("head", -0.18 * ease, 0, 0);
+  // A large forward load calls for a more upright squat. Share the
+  // counter-rotation across the spine and keep the gaze and feet level.
+  const upright = balance * ease;
+  add("spine_1", 0.12 * ease - 0.2 * upright, 0.06 * Math.sin(cycle * 0.5), 0);
+  add("spine_2", 0.1 * ease - 0.18 * upright - 0.02 * breath, 0.08 * Math.sin(cycle * 0.5), 0);
+  add("spine_3", 0.06 * ease - 0.12 * upright - 0.02 * breath, 0, 0);
+  add("neck", -0.2 * ease + 0.25 * upright, 0, 0);
+  add("head", -0.18 * ease + 0.25 * upright, 0, 0);
 
   // Arms counterbalance forward & bend elbows deeply (biceps/deltoid/pec & cubital folds without extreme shoulder over-twist).
   add("left_shoulder", 0, 0, 0.12 * ease + 0.04 * breath);
   add("right_shoulder", 0, 0, -0.12 * ease - 0.04 * breath);
-  add("left_arm", -0.82 * ease - 0.18 * reach, -0.08 * ease, 0.24 * ease + 0.12 * reach);
-  add("right_arm", -0.82 * ease - 0.18 * reach, 0.08 * ease, -0.24 * ease - 0.12 * reach);
-  add("left_elbow", -1.25 * ease - 0.28 * (1 - reach), 0, 0);
-  add("right_elbow", -1.25 * ease - 0.28 * (1 - reach), 0, 0);
+  // Open the elbows before reaching forward and keep them wide until
+  // the hands return. Shift the reach out to the sides as the path closes.
+  const spread = 0.24 * ease + 0.12 * reach + 0.38 * upright + 0.35 * room * (1 - (1 - ease) ** 3);
+  const reachAngle = (-0.82 * ease - 0.18 * reach) * (1 - 0.9 * room);
+  const turnOut = mix(-0.08, 0.14, room) * ease;
+  add("left_arm", reachAngle, turnOut, spread);
+  add("right_arm", reachAngle, -turnOut, -spread);
+  const flex = (-1.25 * ease - 0.28 * (1 - reach)) * (1 - 0.75 * room);
+  add("left_elbow", flex, 0, 0);
+  add("right_elbow", flex, 0, 0);
 
   return {
     rotations: rot,

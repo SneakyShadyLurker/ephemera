@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { CONTACT_EPSILON } from "../body/anatomy.ts";
 import { atOnce } from "../body/work.ts";
 import {
   armSites,
   contactField,
+  contactSlope,
   EMPTY_HEIGHT,
   resolveArmSkin,
   resolvePatches,
@@ -27,6 +29,54 @@ describe("regional soft tissue", () => {
       );
     }
     expect(force(0.012)).toBeGreaterThan(3 * force(0.004));
+  });
+
+  it("shares compression by area at rest and by inertia in motion, then releases", () => {
+    // At a 10 cm reach one side indents by 3 mm and the other by 1.5 mm.
+    // The wider patch carries twice the area but half the moving mass.
+    const gap = CONTACT_EPSILON;
+    const sites = Float32Array.of(0, gap, 0.002, 0.01, 1, -gap, 0.001, 0.02);
+    const skin = Float32Array.of(gap - 0.003, 1.2, 0.2, 0.0015 - gap, 1.2, 0.2);
+    const standing = Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    expect(contactSlope(sites, skin, 0.1)).toBeCloseTo(-0.015, 6);
+    expect(contactSlope(sites, skin, 0.1, standing)).toBeCloseTo(0, 6);
+    skin[0] = 0.01;
+    skin[3] = -0.01;
+    expect(contactSlope(sites, skin, 0.1)).toBe(0);
+  });
+
+  it("indents both sides and displaces tissue outwards until the load is released", () => {
+    // Two mirrored prisms with fixed roots 6 mm apart. Their free
+    // surfaces would overlap by 4 mm without bilateral contact.
+    const tissue = new Tissue(6, Uint32Array.of(0, 1, 2, 3, 4, 5), new Uint8Array(6));
+    const rest = Float64Array.from(
+      [0, 0.01, 0.02].flatMap((z) => {
+        const x = 0.003 - 0.25 * z;
+        const left = [x, 1.2, z, x + 0.02, 1.2, z, x, 1.22, z];
+        const right = [-x, 1.2, z, -x, 1.22, z, -x - 0.02, 1.2, z];
+        return [...left, ...right];
+      }),
+    );
+    tissue.setRest(rest, { young: () => 4000, compression: 192 });
+    tissue.setFibres(rest, 36, () => 1);
+    tissue.x.set(rest);
+    const settle = () => expect(atOnce(tissue.settle(1e-4))).toBeLessThan(1e-4);
+    settle();
+    const free = tissue.x.slice();
+    tissue.overhang.fill(1);
+    tissue.medial.fill(CONTACT_EPSILON, 0, 3);
+    tissue.medial.fill(-CONTACT_EPSILON, 3);
+    settle();
+    for (const [i, side] of [
+      [36, 1],
+      [45, -1],
+    ] as const) {
+      expect(side * (tissue.x[i]! - free[i]!)).toBeGreaterThan(0.0015);
+      expect(tissue.x[i + 2]! - free[i + 2]!).toBeGreaterThan(0.0004);
+    }
+    tissue.medial.fill(0);
+    settle();
+    for (const i of [36, 38, 45, 47]) expect(tissue.x[i]).toBeCloseTo(free[i]!, 6);
   });
 
   it("opens a compressed axillary fold without flattening the breast or restraining vertical motion", () => {

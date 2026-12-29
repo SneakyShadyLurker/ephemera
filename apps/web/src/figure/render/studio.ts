@@ -424,7 +424,7 @@ export class Studio {
     this.samples = 0;
     this.shown = ids.filter((id) => this.figures.has(id));
     const row = this.shown.map((id) => this.figures.get(id)!);
-    const halves = row.map((figure) => figure.half);
+    const halves = row.map((figure) => figure.rowHalf);
     let x = -halves.reduce((sum, half) => sum + 2 * half, ROOM * (row.length - 1)) / 2;
     for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
     let mark = 1;
@@ -487,7 +487,8 @@ export class Studio {
   private get half(): number {
     return this.shown.reduce((most, id) => {
       const figure = this.figures.get(id)!;
-      return Math.max(most, Math.abs(figure.group.position.x) + figure.half);
+      const half = this.motion === "bend" ? figure.rowHalf : figure.half;
+      return Math.max(most, Math.abs(figure.group.position.x) + half);
     }, 0);
   }
 
@@ -546,7 +547,7 @@ export class Studio {
             ? 0.36
             : 0.29;
       const wide = Math.max(
-        alone ? 0.42 : this.half + 0.2,
+        this.half + (alone ? 0 : 0.2),
         ...row.map((figure, i) => Math.abs(figure.group.position.x) + heights[i]! * reach),
       );
       view.distance =

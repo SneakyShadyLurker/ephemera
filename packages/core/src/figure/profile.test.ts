@@ -20,7 +20,10 @@ import {
   resolveFigureSubject,
   sha256Hex,
 } from "./profile.ts";
-import { figureExtractInstructionsBeforeAgeCheck } from "./prompt.ts";
+import {
+  figureExtractInstructionsBeforeAgeCheck,
+  figureExtractInstructionsBeforeLargeVolumes,
+} from "./prompt.ts";
 import { BREAST_SHAPES, BUTT_SHAPES } from "./spec.ts";
 
 const makeEntry = (
@@ -710,6 +713,14 @@ describe("figure profile helpers", () => {
       from: "card",
       value: "25 mL per side",
     });
+    const large = figureExtractAnswerSchema.parse(
+      clampFigureExtractAnswer({
+        subjects: [{ name: "Nora", statedBreastMl: 12500.5, bustCm: 176 }],
+      }),
+    ).subjects[0];
+    expect(
+      figureSubjectProfileSchema.parse(resolveFigureSubject({ entry, extracted: large })).spec,
+    ).toMatchObject({ breast: 12500.5, proportions: { bustGirth: 176 } });
     // The cast reader converts to EU sizes and may drop a total qualifier.
     // Keep the measurements directly extracted from the original card.
     const original = resolveFigureSubject({
@@ -733,6 +744,79 @@ describe("figure profile helpers", () => {
       });
       expect(withBand.spec.breast).toBe(740);
       expect(figureSubjectProfileSchema.parse(withBand).spec.proportions.underbustGirth).toBe(85);
+    }
+  });
+
+  it("refits a saved GG reading from the previous extraction prompt without changing manual edits", () => {
+    const entry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc1", "Nora", "female", {
+      height: "168cm",
+      weight: "58kg",
+      breasts: "GG cup",
+    });
+    const previous = "e3de00050225d48c3edc6d72d97e0a5d97a563f71e5757f73c48768b727e5b55";
+    expect(matchesFigureAppearanceHash(previous, [entry], ["Subject"])).toBe(true);
+    const current = figureAppearanceHash([entry], ["Subject"]);
+    const saved = resolveFigureSubject({
+      entry,
+      extracted: { name: "Nora", cupSize: "GG" },
+      newSeed: () => 932,
+    });
+    for (const overrides of [{ age: 36 }, { age: 36, breast: 1600 }]) {
+      const prior = { ...saved, spec: { ...saved.spec, breast: 1100 }, overrides };
+      const rebound = rebindProfileToSheet(
+        {
+          characterId: entry.id,
+          appearanceHash: previous,
+          subjects: [prior],
+          revision: 1,
+          updatedAt: 1,
+        },
+        [entry],
+        current,
+      );
+      expect(figureSubjectProfileSchema.parse(rebound.profile.subjects[0])).toMatchObject({
+        seed: 932,
+        overrides,
+        spec: { age: 36, breast: overrides.breast ?? 1560 },
+      });
+    }
+  });
+
+  it("recovers larger measurements only for a saved reading at the old limits", () => {
+    const entry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc1", "Nora", "female", {
+      build: "bust 180 cm",
+      breasts: "3,000 cc each",
+    });
+    const previous = figureAppearanceHash(
+      [entry],
+      [],
+      figureExtractInstructionsBeforeLargeVolumes(),
+    );
+    const current = figureAppearanceHash([entry], []);
+    const saved = resolveFigureSubject({
+      entry,
+      extracted: { name: "Nora", statedBreastMl: 1600, bustCm: 165 },
+      newSeed: () => 932,
+    });
+    expect(saved.spec.breast).toBe(1600);
+    for (const overrides of [{ age: 36 }, { age: 36, breast: 1600 }]) {
+      const rebound = rebindProfileToSheet(
+        {
+          characterId: entry.id,
+          appearanceHash: previous,
+          subjects: [{ ...saved, overrides }],
+          revision: 1,
+          updatedAt: 1,
+        },
+        [entry],
+        current,
+      );
+      expect(figureSubjectProfileSchema.parse(rebound.profile.subjects[0])).toMatchObject({
+        seed: 932,
+        extracted: { statedBreastMl: 3000, bustCm: 180 },
+        overrides,
+        spec: { breast: overrides.breast ?? 3000 },
+      });
     }
   });
 

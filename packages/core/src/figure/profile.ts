@@ -25,6 +25,7 @@ import {
 import {
   figureExtractInstructions,
   figureExtractInstructionsBeforeAgeCheck,
+  figureExtractInstructionsBeforeLargeVolumes,
   figureExtractInstructionsBeforeMeasurements,
   figureExtractInstructionsBeforeSmallVolumes,
   figureExtractInstructionsV1,
@@ -35,6 +36,7 @@ import {
   figureSeed,
   readAge,
   readFigure,
+  restoreClippedMeasurements,
 } from "./read.ts";
 import {
   BREAST_SHAPES,
@@ -220,6 +222,8 @@ export const matchesFigureAppearanceHash = (
   tags: readonly string[],
 ): boolean =>
   storedHash === figureAppearanceHash(entries, tags) ||
+  storedHash ===
+    figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeLargeVolumes()) ||
   storedHash === figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeAgeCheck()) ||
   storedHash ===
     figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeSmallVolumes()) ||
@@ -1328,6 +1332,8 @@ function measuredHair(base: HairShape, values: FigureExtractSubject["hair"]): Ha
 export function resolveFigureSubject(input: {
   entry: CastSheetEntry;
   extracted?: FigureExtractSubject | undefined;
+  /** Reusing an extraction from a matching sheet under a previous prompt. */
+  legacyExtraction?: boolean;
   prior?: FigureSubjectProfile | undefined;
   /** User-locked overrides (`undefined` preserves `prior.overrides`; `null` explicitly clears overrides). */
   overrides?: FigureUserOverrides | null | undefined;
@@ -1335,7 +1341,11 @@ export function resolveFigureSubject(input: {
   portraitFace?: FigurePortraitFace | null | undefined;
   newSeed?: (() => number) | undefined;
 }): FigureSubjectProfile {
-  const { entry, extracted, prior } = input;
+  const { entry, prior } = input;
+  const extracted =
+    input.legacyExtraction && input.extracted
+      ? restoreClippedMeasurements(entry.anchor, input.extracted)
+      : input.extracted;
   const seed = (prior?.seed ?? input.newSeed?.() ?? figureSeed(entry.anchor.name)) >>> 0;
   const base = readFigure(entry, seed, extracted);
   const { seed: _s, facts: baseFacts, ...baseData } = base;
@@ -1689,6 +1699,7 @@ export function rebindProfileToSheet(
       return resolveFigureSubject({
         entry,
         extracted: prior.extracted,
+        legacyExtraction: legacyHash,
         prior,
         overrides: prior.overrides,
         newSeed: () => prior.seed,

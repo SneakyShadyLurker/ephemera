@@ -169,15 +169,71 @@ export const SEAT_GLUTE_WORDS: Words<number> = [
   [/\b(?:small|narrow|tiny|slim|petite|slight)\b/i, -0.75],
 ];
 
-/** A bust in words, as millilitres on each side. */
-export const BUST_WORDS: Words<number> = [
-  [/\b(?:flat|tiny|barely)\b/i, 110],
-  [/\b(?:gigantic|enormous|massive|huge)\b/i, 1250],
-  [/\b(?:very large|very big)\b/i, 950],
-  [/\b(?:large|big|heavy|ample|full|generous|voluptuous)\b/i, 640],
+/** Keep "the size of a melon" and "melon-sized" on the same scale.
+ * A comparison with a smaller object can indicate the next size up. */
+function sizeComparison(objects: string, smaller?: string): RegExp {
+  const article = "(?:(?:an?|her|the|your|their) )?(?:[a-z-]+ ){0,2}";
+  const larger = smaller ? `|(?:larger|bigger) than ${article}(?:${smaller})s?` : "";
+  return new RegExp(
+    String.raw`\b(?:(?:${objects})[- ]sized?|(?:(?:as )?(?:big|large) as|size of) ${article}(?:${objects})s?${larger})\b`,
+    "i",
+  );
+}
+
+const HEAD_SIZE = "(?:human )?head|(?:water)?melon";
+const BASKETBALL_SIZE = "basket[- ]?ball";
+const TORSO_SIZE = "torso|beach[- ]?ball";
+
+const BUST_COMPARISONS: Words<number> = [
+  [sizeComparison(TORSO_SIZE, `${BASKETBALL_SIZE}|${TORSO_SIZE}`), 20000],
+  [sizeComparison(BASKETBALL_SIZE, HEAD_SIZE), 7500],
+  [sizeComparison(HEAD_SIZE), 4000],
+];
+
+const BUST_WORDS: Words<number> = [
+  [/\bbarely[- ](?:there|any|an? A|noticeable|visible|developed|a handful)\b/i, 110],
+  [/\b(?:hyper[- ]?(?:breasts?|busty?|boobs?|tits?|sized?)|^hyper$)\b/i, 20000],
+  [
+    /\b(?:absurdly|impossibly|fantastically|unrealistically) (?:over[- ]?sized|huge|large|big)\b/i,
+    7500,
+  ],
+  [/\b(?:gigantic|colossal|gargantuan|giant|humongous|monstrous)\b/i, 4000],
+  [/\b(?:enormous|immense|massive|oversized|over-sized|extremely large)\b/i, 2400],
+  [/\b(?:huge|very busty|extra[- ]large)\b/i, 1500],
+  [/\b(?:very large|very big|buxom|busty)\b/i, 950],
+  [/\b(?:large|big)\b/i, 640],
+  [/\b(?:flat|tiny)\b/i, 110],
   [/\b(?:small|modest|petite|slight)\b/i, 190],
   [/\b(?:medium|average|moderate)\b/i, 340],
+  [/\b(?:heavy|ample|full|generous|voluptuous)\b/i, 640],
 ];
+
+const HYPERTROPHY: Words<number> = [
+  [/(?<!\b(?:no|without)\s+)\bgigantomastia\b/i, 4000],
+  [/(?<!\b(?:no|without)\s+)\bmacromastia\b/i, 1500],
+];
+
+// Use the same local modifier boundaries as the build reader. "Tiny" can
+// describe a frame or a top on either side of the actual size description.
+const OTHER_FEATURE = new RegExp(
+  String.raw`\b(?:${LOCAL}\s+){0,3}${LOCAL}[- ](?:frame|build|waist|stomach|belly|tummy|abdomen|abs|hips|top|shirt|dress|bikini)\b`,
+  "giu",
+);
+const BUST_NOUN = /\b(?:breasts?|bust|chest|boobs?|tits?|titties|bosom|mounds?)\b/i;
+
+/** Comparisons outrank the adjectives inside them. A short size field can
+ * omit the noun altogether. "Heavy" alone carries less information than
+ * a specific size or a description of hypertrophy. */
+export function bustInWords(text: string): number | undefined {
+  const comparison = firstOf(text, BUST_COMPARISONS);
+  if (comparison !== undefined) return comparison;
+  const local = text.replace(OTHER_FEATURE, " ");
+  const noun = BUST_NOUN.exec(local);
+  const attached = noun && firstOf(local.slice(0, noun.index).trim(), BUST_WORDS);
+  const size = attached ?? firstOf(local, BUST_WORDS);
+  const hypertrophy = firstOf(text, HYPERTROPHY);
+  return hypertrophy === undefined ? size : Math.max(hypertrophy, size ?? 0);
+}
 
 type Shares = Partial<Record<FigureGroup, number>>;
 /** Which of the face model's four groups a word points to; several words share evenly. */

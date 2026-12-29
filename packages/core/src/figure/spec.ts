@@ -36,12 +36,12 @@ export const FIGURE_RANGE = {
   /** Centimetres, where the card states them. */
   waist: [50, 170],
   hips: [70, 170],
-  /** Centimetres, stated bust/chest circumference. */
-  bustGirth: [65, 165],
+  /** No anatomical maximum. Keep whole centimetres and mL individually representable. */
+  bustGirth: [65, Number.MAX_SAFE_INTEGER],
   /** Centimetres around the ribcage just below the breast root. */
   underbustGirth: [55, 125],
-  /** Millilitres on each side. */
-  breast: [80, 1600],
+  /** Estimated mL per side. Literal measurements and edits start at zero. */
+  breast: [80, Number.MAX_SAFE_INTEGER],
 } as const;
 
 /** The groups the face model names, in its order; a person can be a share of several. */
