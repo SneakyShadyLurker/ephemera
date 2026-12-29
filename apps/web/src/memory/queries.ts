@@ -3,6 +3,7 @@ import {
   type CharacterMemory,
   characterMemorySchema,
   type EpisodeFields,
+  type FigureProfileResponse,
   type ForgetEpisodeRequest,
   type ForgetEpisodeResponse,
   forgetEpisodeResponseSchema,
@@ -25,6 +26,7 @@ import {
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { api, entityError, entityRetry, isNotFound } from "../api.ts";
 import { charactersQuery } from "../characters/queries.ts";
+import { FIGURE_PROFILE_KEY } from "../figure/queries.ts";
 import { type CallFailure, settled } from "../model-call.ts";
 import { removing, type SaveResult, saving, unsafeOptions } from "../sheet/saving.ts";
 
@@ -303,9 +305,17 @@ async function changeMemory(
 export async function refreshMemory(queryClient: QueryClient, characterId: string): Promise<void> {
   const key = { queryKey: MEMORY_KEY(characterId), exact: true };
   // A fetch started before the change could answer with the book as it was and unfold what just landed.
-  await queryClient.cancelQueries(key);
+  const figure = { queryKey: FIGURE_PROFILE_KEY(characterId), exact: true };
+  await Promise.all([queryClient.cancelQueries(key), queryClient.cancelQueries(figure)]);
+  const revision = queryClient.getQueryData<CharacterMemory>(key.queryKey)?.state?.revision;
+  queryClient.setQueryData<FigureProfileResponse>(figure.queryKey, (previous) => {
+    if (!previous?.memory || revision === undefined || previous.memory.revision >= revision)
+      return previous;
+    return { ...previous, memory: { ...previous.memory, revision, changes: [] } };
+  });
   await Promise.all([
     queryClient.invalidateQueries(key),
+    queryClient.invalidateQueries(figure),
     queryClient.invalidateQueries({ queryKey: charactersQuery.queryKey, exact: true }),
   ]);
   // A screen that closes aborts its reload, and the memory screen opened in its place does not

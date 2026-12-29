@@ -43,18 +43,25 @@ export function mergeFigureProfileResponse(
   ) {
     return prev;
   }
-  if (prev.profile !== null && next.profile === null) {
-    return prev;
-  }
-  if (
+  const olderProfile =
     prev.profile !== null &&
-    next.profile !== null &&
-    prev.profile.characterId === next.profile.characterId &&
-    prev.profile.revision > next.profile.revision
+    (next.profile === null ||
+      (prev.profile.characterId === next.profile.characterId &&
+        prev.profile.revision > next.profile.revision));
+  const result = olderProfile ? prev : next;
+  const other = olderProfile ? next : prev;
+  // The notebook advances independently of an editor save. A late save
+  // must not bring back a condition the owner has just ended or forgotten.
+  if (
+    other.memory &&
+    result.appearanceHash === other.appearanceHash &&
+    (!result.memory ||
+      (result.memory.sheetRevision === other.memory.sheetRevision &&
+        result.memory.revision < other.memory.revision))
   ) {
-    return prev;
+    return { ...result, memory: other.memory };
   }
-  return next;
+  return result;
 }
 
 /** Merges a mutation/analysis response into cache safely without cancelling in-flight refetches for newer casts, returning the accepted cached response. */

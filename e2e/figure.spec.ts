@@ -1,15 +1,19 @@
 import type { APIRequestContext } from "@playwright/test";
+import { emptyNotebook } from "../packages/core/src/memory/memory.ts";
 import { uniqueName } from "./support/cards.ts";
 import { FIGURE_CARD, SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
-import { chatMenuButton, openChat } from "./support/chat.ts";
+import { chatMenuButton, openChat, upstreamRecords } from "./support/chat.ts";
 import {
+  choose,
   createCharacterViaApi,
   expectNoOverflow,
   FORM_FACTORS,
   patchSettings,
+  readSettings,
   seriousAxeViolations,
 } from "./support/entities.ts";
 import { factsOf, openFigure, plate, withCast } from "./support/figure.ts";
+import { openSettings } from "./support/settings.ts";
 import { expect, test, unsafe } from "./support/test.ts";
 
 /*
@@ -61,6 +65,65 @@ test("a group card leads to its people's figures and says what each rests on", a
 
   await page.getByRole("link", { name, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/characters/${id}$`));
+});
+
+test("without a configured model the local fit is reused across reloads and story changes", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Multiple Subjects");
+  await patchSettings(request, { castModel: null, memoryModel: null, model: null });
+  const url = `/api/figure/${id}`;
+  const attempts: unknown[] = [];
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname === `${url}/analyze`) attempts.push(req.postDataJSON());
+  });
+  // The card facts are visible while the first local reading is being saved.
+  const firstSave = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `${url}/analyze` &&
+      response.request().method() === "POST",
+  );
+  await openFigure(page, id);
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+  expect((await firstSave).status()).toBe(200);
+  expect(attempts).toEqual([{}]);
+  const saved = await (await request.get(url)).json();
+  expect(saved).toMatchObject({ current: true, profile: { revision: 1 } });
+  await page.reload();
+  await expect(factsOf(page, SHEET_MAN)).toContainText("185 cm");
+  expect(attempts).toEqual([{}]);
+  expect(await (await request.get(url)).json()).toEqual(saved);
+
+  // The saved fit stays put when the story changes, ends, or is disabled.
+  const current = async (revision: number, facts: string[], enabled = true) => {
+    const updated = await request.patch(`/api/memory/characters/${id}`, {
+      headers: unsafe(),
+      data: { revision, enabled, notebook: { ...emptyNotebook(), facts } },
+    });
+    expect(updated.status()).toBe(200);
+    await page.reload();
+    await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+    expect((await (await request.get(url)).json()).profile).toEqual(saved.profile);
+  };
+  const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
+  const volume = editor.getByLabel(`${SHEET_WOMAN} volume per breast in mL`, { exact: true });
+  await editor.locator("summary").click();
+  const savedVolume = await volume.inputValue();
+  const permanent = `${SHEET_WOMAN} had breast augmentation with 350 mL implants per side.`;
+  await current(0, [permanent, `${SHEET_WOMAN} is 24 weeks pregnant.`]);
+  const woman = factsOf(page, SHEET_WOMAN);
+  await expect(woman).toContainText("24 weeks");
+  await expect(woman).toContainText("Breast augmentation");
+  await expect(factsOf(page, SHEET_MAN)).not.toContainText("24 weeks");
+  await editor.locator("summary").click();
+  await expect(volume).toHaveValue(savedVolume);
+  await current(1, [permanent, `${SHEET_WOMAN} gave birth.`]);
+  await expect(woman).not.toContainText("Pregnancy");
+  await expect(woman).toContainText("Breast augmentation");
+  await current(2, [permanent], false);
+  await expect(woman).not.toContainText("Breast augmentation");
+  expect(attempts).toEqual([{}]);
 });
 
 test("anatomy edits persist across reload and reset cleanly to the card", async ({
@@ -140,13 +203,54 @@ test("the chat's menu opens the figure, and Back returns to the chat", async ({
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("The lamp is lit.");
 });
 
-test("a card that was never read is read from the figure's page", async ({ page, request }) => {
-  const { id } = await cardOf(request, "Subject", false);
+test("an unread card uses the cast model for its sheet and the chosen figure model for anatomy", async ({
+  page,
+  request,
+}) => {
+  const { id, name } = await cardOf(request, "Subject", false);
+  await openSettings(page, "memory");
+  await choose(page, "Figure extraction model", "mock-fast");
+  await choose(page, "Figure reasoning effort", "Low");
+  await expect
+    .poll(() => readSettings(request))
+    .toMatchObject({
+      castModel: "mock-cast",
+      castReasoning: null,
+      figureModel: "mock-fast",
+      figureReasoning: "low",
+    });
+
   await openFigure(page, id);
   await expect(plate(page)).toHaveCount(0);
   await page.getByRole("button", { name: "Read the card" }).click();
   await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
   await expect(page.locator("details").filter({ hasText: "Adjust anatomy" }).first()).toBeVisible();
+  expect((await upstreamRecords(name, "castSheet")).map((call) => call.model)).toEqual([
+    "mock-cast",
+  ]);
+  const readings = () => upstreamRecords(name, "figureExtract");
+  expect(await readings()).toMatchObject([
+    { model: "mock-fast", sampling: { reasoning_effort: "low" } },
+  ]);
+
+  await openSettings(page, "memory");
+  await choose(page, "Figure extraction model", "Same as cast");
+  await choose(page, "Figure reasoning effort", "Same as cast");
+  await expect
+    .poll(() => readSettings(request))
+    .toMatchObject({
+      castModel: "mock-cast",
+      figureModel: null,
+      figureReasoning: null,
+    });
+  await openFigure(page, id);
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+  expect(await readings()).toHaveLength(1);
+  await page.getByRole("button", { name: "Refresh anatomy" }).click();
+  await expect.poll(readings).toHaveLength(2);
+  const refreshed = (await readings())[1];
+  expect(refreshed?.model).toBe("mock-cast");
+  expect(refreshed?.sampling.reasoning_effort).toBeUndefined();
 });
 
 test("a card that changed since it was read draws nobody until it is read again", async ({

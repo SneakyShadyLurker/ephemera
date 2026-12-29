@@ -727,6 +727,60 @@ describe("cast sheets", () => {
     expect(calls()).toBe(0);
   });
 
+  it("recovers stated Subject details after expanding player knowledge and keeps unrelated prose out", async () => {
+    const { app, stores, calls } = setup([
+      {
+        chunks: [
+          JSON.stringify({
+            cast: [
+              {
+                name: "Rae",
+                gender: "female",
+                anchor: {
+                  age: "32",
+                  height: "170cm, barefoot",
+                  weight: "60kg",
+                  build: "slender, waist 71cm, three months pregnant",
+                  breasts: "EU 80C, rounded, 350 mL per side",
+                },
+                known: { age: "early thirties", build: "slender" },
+              },
+            ],
+          }),
+        ],
+      },
+    ]);
+    const id = stores.characters.create({
+      ...blankCard("Rae"),
+      tags: ["Subject"],
+      description:
+        "<rae><backgroundstory>Height 195 cm. Strong arms.</backgroundstory>" +
+        "<appearance>32 years old. Height 168 cm, weight 58 kg. Shoulders narrow, lean thighs, long legs. " +
+        "Used to weigh 90 kg and wear a 36DD. Now she wears UK 34DD with 350 cc silicone implants. " +
+        "Waist 62 cm, hips 93 cm. High cheekbones and deep-set green eyes. Four months pregnant. " +
+        CANON_CANARY +
+        "</appearance></rae>",
+    });
+    const got = castSheetResponseSchema.parse(await (await postSheet(app, id)).json());
+    const saved = stores.castSheets.get(id);
+    expect(got.sheet).toEqual(saved);
+    const entry = saved?.entries[0];
+    expect(entry?.anchor).toMatchObject({
+      age: "32",
+      height: "168cm, barefoot",
+      weight: "58kg",
+      face: "high cheekbones",
+      breasts: "EU 75E, rounded, 350 mL implants per side",
+      eyes: "deep-set green eyes",
+    });
+    expect(entry?.anchor.build).toBe(
+      "slender, waist 62cm, 4 months pregnant, hips 93cm, narrow shoulders, lean thighs, long legs",
+    );
+    expect(entry?.known).toEqual({ age: "early thirties", build: "slender" });
+    expect(JSON.stringify(entry)).not.toContain(CANON_CANARY);
+    expect(calls()).toBe(1);
+  });
+
   it("generates once for concurrent callers, then answers a current sheet without a call", async () => {
     const gate = Promise.withResolvers<void>();
     const { app, stores, upstream, characterId, calls } = setup([], {

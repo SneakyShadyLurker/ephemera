@@ -40,6 +40,39 @@ describe("a body", () => {
     expect(shape.residual).toBeLessThan(3e-3);
   });
 
+  it("grows the abdomen by stage without refitting the ribcage or legs as a heavier body", () => {
+    const spec = specOf({
+      height: "157 cm",
+      weight: "43 kg",
+      build: "waifish, waist 57 cm, hips 84 cm, underbust 63 cm",
+      breasts: "UK 30GG",
+    });
+    const middle = build({ ...spec, pregnancyWeeks: 20 });
+    const late = build({ ...spec, pregnancyWeeks: 40 });
+    const measured = {
+      ...spec,
+      pregnancyWeeks: 24,
+      measuredPregnancyWeeks: 24,
+      girths: { waist: 72, hips: 84, exact: true },
+    };
+    const start = build(measured);
+    const advanced = build({ ...measured, pregnancyWeeks: 40 });
+    expect(Math.abs(start.waist - 72)).toBeLessThan(1);
+    expect(advanced.waist).toBeGreaterThan(start.waist + 10);
+    expect(advanced.waist).toBeLessThan(start.waist + 20);
+    expect(Math.abs(advanced.underbust - 63)).toBeLessThan(1);
+    expect(Math.abs(advanced.hips - 84)).toBeLessThan(1);
+    expect(middle.waist).toBeGreaterThan(58);
+    expect(late.waist).toBeGreaterThan(middle.waist + 12);
+    expect(Math.abs(late.underbust - 63)).toBeLessThan(1);
+    expect(Math.abs(late.hips - 84)).toBeLessThan(1);
+    expect(late.residual).toBeLessThan(3e-3);
+    expect(late.skin.every(Number.isFinite)).toBe(true);
+    const fit = new Fitter(engine.model);
+    const thigh = (shape: Shape) => fit.measure(positions(shape.skin), "thigh");
+    expect(Math.abs(thigh(late) - thigh(middle))).toBeLessThan(0.005);
+  });
+
   it("follows the words for its shape", () => {
     const plain = build(specOf({ height: "168cm", weight: "62kg" }));
     const hourglass = build(specOf({ height: "168cm", weight: "62kg", build: "hourglass figure" }));
@@ -90,6 +123,31 @@ describe("a body", () => {
       expect(Math.abs(shape.underbust - underbust)).toBeLessThan(1.5);
       expect(Math.abs(shape.chest - 92)).toBeLessThan(1.5);
     }
+  });
+
+  it.each([
+    specOf({ height: "185cm", weight: "98kg", build: "muscular build, chest 111cm" }, "male"),
+    specOf({
+      height: "174cm",
+      weight: "61kg",
+      build: "athletic, narrow waist, bust 90cm, underbust 76cm",
+      breasts: "EU 75C",
+    }),
+    specOf({
+      height: "172cm",
+      weight: "75kg",
+      build: "pear-shaped, bust 106cm",
+      breasts: "EU 80F",
+    }),
+  ])("holds the chest tape on the settled torso at $height cm", (spec) => {
+    const shape = build(spec);
+    const { bustGirth, underbustGirth } = spec.proportions;
+    expect(Math.abs(shape.chest - bustGirth!)).toBeLessThan(1);
+    if (underbustGirth !== undefined)
+      expect(Math.abs(shape.underbust - underbustGirth)).toBeLessThan(1);
+    expect(shape.residual).toBeLessThan(3e-3);
+    const target = 1000 * bodyVolume(spec.weight, shape.composition.fatPercent);
+    expect(Math.abs(litres(shape) / target - 1)).toBeLessThan(0.02);
   });
 
   it("reduces held-out silhouette errors on the settled clothing envelope", () => {
@@ -188,6 +246,22 @@ describe("a body", () => {
       expect(Math.hypot(...point(tiny).map((x, i) => x - start[i]!))).toBeLessThan(0.001);
       expect(Math.abs(tiny.areolaRadius - base.areolaRadius)).toBeLessThan(0.0001);
     }
+  });
+
+  it("fits a large cup on a slight frame without widening the measured waist and hips", () => {
+    const frame = {
+      age: "32",
+      height: "157cm",
+      weight: "43kg",
+      build: "waifish, waist 57cm, hips 84cm, underbust 66cm",
+    };
+    const plain = build(specOf(frame));
+    const full = build(specOf({ ...frame, breasts: "GG cup" }));
+    expect(full.chest).toBeGreaterThan(plain.chest + 5);
+    expect(Math.abs(full.waist - 57)).toBeLessThan(1);
+    expect(Math.abs(full.hips - 84)).toBeLessThan(1);
+    expect(Math.abs(full.underbust - 66)).toBeLessThan(1);
+    expect(full.residual).toBeLessThan(3e-3);
   });
 
   it("allocates measured displaced volume to each side before gravity and contact", () => {

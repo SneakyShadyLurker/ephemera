@@ -17,6 +17,8 @@ export type Person = Pick<
   | "waist"
   | "hips"
   | "girths"
+  | "pregnancyWeeks"
+  | "measuredPregnancyWeeks"
   | "breast"
   | "groups"
   | "face"
@@ -47,7 +49,9 @@ export interface Composition {
 const TRAINING = [2, 0, -2.5, -5.5, -9];
 
 export function compose(person: Person): Composition {
-  const { male, age, activity, weight } = person;
+  const { male, activity, weight } = person;
+  // Hold the composition estimate at the upper end of the measured sample.
+  const age = Math.min(83, person.age);
   const squared = (person.height / 100) ** 2;
   const bmi = weight / squared;
   // Deurenberg 1991 (BMI, age, sex); regular training then trades fat for lean mass.

@@ -406,13 +406,14 @@ function breastDescriptorText(breastsText: string): string {
   return kept.join(", ");
 }
 
-function readBreasts(
+export function readBreasts(
   breastsText: string,
   breastMl: number,
   age: number,
   activity: number,
-  rand: () => number,
+  seed: number,
 ): FigureIntimate["breasts"] {
+  const rand = prng(seed ^ 0x4f7a2d91);
   // Unconditional draws so editing one descriptor never perturbs unrelated seeded variations.
   const rShape = rand();
   const rUpper = rand();
@@ -2080,13 +2081,7 @@ export function readIntimate(input: {
 }): FigureIntimate {
   return {
     anatomy: resolveAnatomy(input.genitalsText, input.male),
-    breasts: readBreasts(
-      input.breastsText,
-      input.breastMl,
-      input.age,
-      input.activity,
-      prng(input.seed ^ 0x4f7a2d91),
-    ),
+    breasts: readBreasts(input.breastsText, input.breastMl, input.age, input.activity, input.seed),
     butt: readButt(
       input.assText ?? "",
       input.buildText ?? "",

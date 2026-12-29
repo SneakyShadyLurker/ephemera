@@ -5,14 +5,17 @@ import {
   type CharacterCard,
   castFingerprintInput,
   emptyCastAnchor,
+  emptyNotebook,
   FIGURE_PORTRAIT_COEFFICIENTS,
+  FIGURE_PROFILE_VERSION,
   type FigurePortraitFace,
   figureAppearanceHash,
   figureAppearanceHashV1,
+  figureAppearanceHashV2,
   figureExtractAnswerSchema,
   figureProfileResponseSchema,
-  figureSeed,
   figureSubjectProfileSchema,
+  figureSubjectSeed,
   resolveFigureSubject,
 } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
@@ -103,6 +106,46 @@ function setup(turns: FakeTurn[] = [], before?: () => Promise<void>) {
 }
 
 describe("figure profiles store and API", () => {
+  it("keeps an enabled notebook's current measurements separate from the fit, extraction and logs", async () => {
+    const { app, stores, characterId, lines, upstream } = setup([answer(EXTRACT_ANSWER)]);
+    const entry = makeEntry();
+    const sheet = stores.castSheets.put(characterId, {
+      fingerprint: fingerprintOf(card),
+      entries: [entry],
+    });
+    const marker = "isolated-notebook-detail";
+    const notebook = {
+      ...emptyNotebook(),
+      cast: [
+        JSON.stringify({
+          name: "Elin Varga",
+          gender: "female",
+          build: "32 weeks pregnant",
+          weight: "now weighs 65 kg",
+          known: { weight: true },
+        }),
+      ],
+      facts: [`Elin Varga had breast augmentation with 350 cc implants. ${marker}`],
+    };
+    stores.memory.setState(characterId, { notebook }, 0);
+    const path = `/api/figure/${characterId}`;
+    const response = await app.request(`${path}/analyze`, postJson({ model: "fake-model" }));
+    const reading = figureProfileResponseSchema.parse(await response.json());
+    expect(reading.memory).toEqual({
+      revision: 1,
+      sheetRevision: sheet.revision,
+      changes: [{ id: entry.id, weight: 65, chest: { augmented: true, addedMl: 350 } }],
+    });
+    expect(reading.profile).toEqual(stores.figureProfiles.get(characterId));
+    expect(JSON.stringify([reading, lines, upstream.records])).not.toContain(marker);
+    expect(reading.profile?.subjects[0]?.spec.intimate.breasts.shape).not.toBe("augmented");
+    stores.memory.setState(characterId, { enabled: false }, 1);
+    const get = await app.request(path, { headers: ownerHeaders() });
+    const disabled = figureProfileResponseSchema.parse(await get.json());
+    expect(disabled.memory).toMatchObject({ revision: 2, changes: [] });
+    expect(disabled.profile).toEqual(reading.profile);
+  });
+
   it("returns 409 cast_missing until a current cast sheet exists, then runs local 0-token persistence and cascades on delete", async () => {
     const { app, stores, characterId, calls } = setup();
     const initial = await app.request(`/api/figure/${characterId}`, { headers: ownerHeaders() });
@@ -134,6 +177,95 @@ describe("figure profiles store and API", () => {
     // Deleting the owning character cascades and removes its figure profile row.
     expect(stores.characters.remove(characterId)).toBe(true);
     expect(stores.figureProfiles.get(characterId)).toBeNull();
+  });
+
+  it("upgrades a saved fit once, preserves identity and refits when only the appearance block changes", async () => {
+    const { app, stores, calls } = setup();
+    const entry = makeEntry();
+    const text = "29 years old. Height 169cm, 60kg. Waist 63cm, hips 94cm. Legs long.";
+    const source = { ...card, description: `<appearance>${text}</appearance>` };
+    const id = stores.characters.create(source);
+    const url = `/api/figure/${id}`;
+    stores.castSheets.put(id, { fingerprint: fingerprintOf(source), entries: [entry] });
+    const portraitFace = { coefficients: Array<number>(FIGURE_PORTRAIT_COEFFICIENTS).fill(0.07) };
+    const extracted = { name: entry.anchor.name, heightCm: 172, weightKg: 62, waistCm: 70 };
+    const overrides = { height: 176 };
+    const prior = resolveFigureSubject({
+      entry,
+      extracted,
+      overrides,
+      portraitFace,
+      newSeed: () => 427,
+    });
+    const get = async () =>
+      figureProfileResponseSchema.parse(
+        await (await app.request(url, { headers: ownerHeaders() })).json(),
+      );
+    const analyze = async () =>
+      figureProfileResponseSchema.parse(
+        await (await app.request(`${url}/analyze`, postJson({}))).json(),
+      );
+    // Test both the transition from a pre-block digest and the next sculpt-only bump.
+    for (const hash of [
+      figureAppearanceHashV2([entry], card.tags),
+      figureAppearanceHash([entry], card.tags, text),
+    ]) {
+      const row = stores.figureProfiles.put(id, {
+        appearanceHash: hash,
+        subjects: [{ ...prior, version: FIGURE_PROFILE_VERSION - 1 }],
+      });
+      const view = await get();
+      expect(view.needsSave).toBe(true);
+      expect(view.profile?.subjects[0]).toMatchObject({
+        seed: 427,
+        version: FIGURE_PROFILE_VERSION,
+        portraitFace,
+        overrides,
+        extracted,
+        spec: { height: 176, weight: 60, girths: { waist: 63, hips: 94 } },
+      });
+      expect(stores.figureProfiles.get(id)?.revision).toBe(row.revision);
+      const saved = await analyze();
+      expect(saved.profile?.subjects).toEqual(view.profile?.subjects);
+      expect(saved.profile?.revision).toBe(row.revision + 1);
+      expect((await get()).needsSave).toBeUndefined();
+      expect((await analyze()).profile).toEqual(saved.profile);
+    }
+    const changed = { ...source, description: source.description.replace("63cm", "65cm") };
+    stores.characters.update(
+      id,
+      { description: changed.description },
+      stores.characters.get(id)?.revision ?? 0,
+    );
+    stores.castSheets.put(id, { fingerprint: fingerprintOf(changed), entries: [entry] });
+    expect((await get()).current).toBe(false);
+    const refit = await analyze();
+    expect(refit.profile?.subjects[0]).toMatchObject({
+      seed: 427,
+      portraitFace,
+      overrides,
+      spec: { height: 176, girths: { waist: 65, hips: 94 } },
+    });
+    expect(refit.profile?.subjects[0]?.extracted).toBeUndefined();
+    expect(calls()).toBe(0);
+  });
+
+  it("gives identical namesakes on separate cards distinct stable detail without moving measurements", async () => {
+    const { app, stores, characterId } = setup();
+    const entry = makeEntry();
+    const analyzeLocal = async (id: string) => {
+      stores.castSheets.put(id, { fingerprint: fingerprintOf(card), entries: [entry] });
+      const result = await app.request(`/api/figure/${id}/analyze`, postJson({}));
+      const subject = figureProfileResponseSchema.parse(await result.json()).profile?.subjects[0];
+      if (!subject) throw new Error("Missing local profile");
+      return subject;
+    };
+    const first = await analyzeLocal(characterId);
+    const second = await analyzeLocal(stores.characters.create(card));
+    expect(first.seed).not.toEqual(second.seed);
+    expect(first.spec.intimate.butt).not.toEqual(second.spec.intimate.butt);
+    expect(second.spec).toMatchObject({ height: first.spec.height, weight: first.spec.weight });
+    expect(await analyzeLocal(characterId)).toEqual(first);
   });
 
   it("keeps individual edits and faces on the right people when a cast becomes incomplete", async () => {
@@ -570,7 +702,9 @@ describe("figure profiles store and API", () => {
         )
       ).json(),
     );
-    expect(firstEdit.profile?.subjects[1]?.seed).toBe(figureSeed("Teodor Varga"));
+    expect(firstEdit.profile?.subjects[1]?.seed).toBe(
+      figureSubjectSeed(characterId, teodor1.anchor.name),
+    );
 
     // Cast reread assigns brand-new UUIDs and renames Elin -> Elena while appearance stays identical.
     const elin2: CastSheetEntry = {
@@ -1101,12 +1235,12 @@ describe("figure profiles store and API", () => {
     expect(getRes.status).toBe(200);
     const view = figureProfileResponseSchema.parse(await getRes.json());
     expect(view.current).toBe(true);
-    expect(view.profile?.subjects[0]?.version).toBe(2);
+    expect(view.profile?.subjects[0]?.version).toBe(FIGURE_PROFILE_VERSION);
     expect(view.profile?.subjects[0]?.spec.height).toBe(182);
     expect(view.profile?.subjects[0]?.spec.intimate.breasts.shape).toBe("bell");
     expect(view.profile?.subjects[0]?.spec.intimate.butt.shape).toBe("flat");
     expect(view.profile?.subjects[0]?.spec.intimate.butt.projection).toBeLessThan(0.75);
-    expect(view.profile?.subjects[1]?.version).toBe(2);
+    expect(view.profile?.subjects[1]?.version).toBe(FIGURE_PROFILE_VERSION);
     expect(view.profile?.subjects[1]?.spec.height).toBe(179);
     expect(view.profile?.subjects[1]?.spec.breast).toBe(3000);
     expect(view.profile?.subjects[1]?.spec.intimate.butt.shape).toBe("saggy");
@@ -1130,7 +1264,7 @@ describe("figure profiles store and API", () => {
       view.profile?.subjects[0]?.spec.intimate.butt,
     );
     expect(patched.profile?.subjects[0]?.extracted?.heightCm).toBe(182);
-    expect(patched.profile?.subjects[1]?.version).toBe(2);
+    expect(patched.profile?.subjects[1]?.version).toBe(FIGURE_PROFILE_VERSION);
     expect(patched.profile?.subjects[1]?.spec.height).toBe(179);
     expect(patched.profile?.subjects[1]?.extracted?.statedBreastMl).toBe(3000);
     expect(patched.profile?.subjects[1]?.spec.intimate.butt).toEqual(

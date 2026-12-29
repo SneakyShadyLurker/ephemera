@@ -35,8 +35,8 @@ export async function createCharacterViaApi(
   name: string,
   /** Card fields besides the name, such as greetings. */
   fields: Record<string, unknown> = {},
+  id = crypto.randomUUID(),
 ) {
-  const id = crypto.randomUUID();
   const response = await request.post("/api/characters", {
     headers: unsafe(),
     data: { id, fields: { ...blankCard(name), ...fields } },

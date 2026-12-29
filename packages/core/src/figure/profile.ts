@@ -4,6 +4,7 @@ import { castKey, firstNameOf } from "../cast/key.ts";
 import { CAST_LIMITS } from "../cast/limits.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
+import { boundWeightForHeight } from "./anthropometry.ts";
 import {
   cutFor,
   HAIR_CONDITIONS,
@@ -29,9 +30,9 @@ import {
   figureExtractInstructionsBeforeMeasurements,
   figureExtractInstructionsBeforeSmallVolumes,
   figureExtractInstructionsV1,
+  figureExtractInstructionsV2,
 } from "./prompt.ts";
 import {
-  boundWeightForHeight,
   extractedAgeStatus,
   figureSeed,
   readAge,
@@ -166,22 +167,30 @@ export function sha256Hex(text: string): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
 }
 
-/**
- * Canonical input hashed for figure invalidation: depends only on appearance fields
- * of the cast sheet entries, the card kind, schema version, and extraction prompt.
- * Editing backstory, personality, greetings, or even renaming a subject does not
- * invalidate an existing figure profile.
- */
-export function figureAppearanceInput(
-  entries: readonly Pick<CastSheetEntry, "anchor">[],
-  tags: readonly string[],
-  instructions: string = figureExtractInstructions(),
-): string {
-  const subjects = entries.map(({ anchor }) => [
+type PhysicalSheet = readonly Pick<CastSheetEntry, "anchor">[];
+const physicalAnchors = (entries: PhysicalSheet) =>
+  entries.map(({ anchor }) => [
     anchor.gender,
     ...FIGURE_APPEARANCE_FIELDS.map((field) => anchor[field]),
   ]);
-  return JSON.stringify([FIGURE_PROFILE_VERSION, taggedCardKind(tags), subjects, instructions]);
+
+/**
+ * The reading's source version is independent of FIGURE_PROFILE_VERSION. A new
+ * sculpt can reuse the same extraction. A change inside the appearance block
+ * matters even if a cast reread condensed both descriptions to the same words.
+ */
+export function figureAppearanceInput(
+  entries: PhysicalSheet,
+  tags: readonly string[],
+  appearance = "",
+): string {
+  return JSON.stringify([
+    3,
+    taggedCardKind(tags),
+    physicalAnchors(entries),
+    figureExtractInstructions(),
+    appearance,
+  ]);
 }
 
 /** 16-char appearance digest of one subject's physical anchors, invariant to renames and UUID churn. */
@@ -196,40 +205,62 @@ export function subjectAppearanceKey(entry: Pick<CastSheetEntry, "anchor">): str
 
 /** 64-char SHA-256 appearance digest shared between server and browser. */
 export const figureAppearanceHash = (
-  entries: readonly Pick<CastSheetEntry, "anchor">[],
+  entries: PhysicalSheet,
   tags: readonly string[],
-  instructions?: string,
-): string => sha256Hex(figureAppearanceInput(entries, tags, instructions));
+  appearance = "",
+): string => sha256Hex(figureAppearanceInput(entries, tags, appearance));
 
-/** Legacy v1 appearance digest so unchanged v1 persisted profiles migrate without losing saved extractions. */
-export function figureAppearanceHashV1(
-  entries: readonly Pick<CastSheetEntry, "anchor">[],
-  tags: readonly string[],
-): string {
-  const subjects = entries.map(({ anchor }) => [
-    anchor.gender,
-    ...FIGURE_APPEARANCE_FIELDS.map((field) => anchor[field]),
-  ]);
-  return sha256Hex(
-    JSON.stringify([1, taggedCardKind(tags), subjects, figureExtractInstructionsV1()]),
+/** Pre-block digests are only used to recognize and promote existing readings. */
+export const figureAppearanceHashV1 = (entries: PhysicalSheet, tags: readonly string[]): string =>
+  sha256Hex(
+    JSON.stringify([
+      1,
+      taggedCardKind(tags),
+      physicalAnchors(entries),
+      figureExtractInstructionsV1(),
+    ]),
   );
+
+export const figureAppearanceHashV2 = (
+  entries: PhysicalSheet,
+  tags: readonly string[],
+  instructions = figureExtractInstructionsV2(),
+): string =>
+  sha256Hex(JSON.stringify([2, taggedCardKind(tags), physicalAnchors(entries), instructions]));
+
+export function figureSource(
+  entries: PhysicalSheet,
+  tags: readonly string[],
+  appearance: string,
+  storedHash?: string,
+) {
+  const appearanceHash = figureAppearanceHash(entries, tags, appearance);
+  const sameReading =
+    storedHash === appearanceHash ||
+    (storedHash !== undefined && storedHash === figureAppearanceHashV2(entries, tags));
+  // Only older prompts could have clipped the saved measurements. Promoting a
+  // current extraction to the block-aware digest must leave its numbers alone.
+  const legacyExtraction =
+    !sameReading &&
+    storedHash !== undefined &&
+    ([
+      figureExtractInstructionsBeforeLargeVolumes,
+      figureExtractInstructionsBeforeAgeCheck,
+      figureExtractInstructionsBeforeSmallVolumes,
+      figureExtractInstructionsBeforeMeasurements,
+    ].some(
+      (instructions) => storedHash === figureAppearanceHashV2(entries, tags, instructions()),
+    ) ||
+      storedHash === figureAppearanceHashV1(entries, tags));
+  return { appearance, appearanceHash, matches: sameReading || legacyExtraction, legacyExtraction };
 }
 
-/** Recognize unchanged cards from earlier prompts so we can reuse their saved extractions. */
 export const matchesFigureAppearanceHash = (
   storedHash: string,
-  entries: readonly Pick<CastSheetEntry, "anchor">[],
+  entries: PhysicalSheet,
   tags: readonly string[],
-): boolean =>
-  storedHash === figureAppearanceHash(entries, tags) ||
-  storedHash ===
-    figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeLargeVolumes()) ||
-  storedHash === figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeAgeCheck()) ||
-  storedHash ===
-    figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeSmallVolumes()) ||
-  storedHash ===
-    figureAppearanceHash(entries, tags, figureExtractInstructionsBeforeMeasurements()) ||
-  storedHash === figureAppearanceHashV1(entries, tags);
+  appearance = "",
+): boolean => figureSource(entries, tags, appearance, storedHash).matches;
 
 /* ---------- Stored Figure Profile Schemas ---------- */
 
@@ -1331,6 +1362,7 @@ function measuredHair(base: HairShape, values: FigureExtractSubject["hair"]): Ha
  */
 export function resolveFigureSubject(input: {
   entry: CastSheetEntry;
+  appearance?: string | undefined;
   extracted?: FigureExtractSubject | undefined;
   /** Reusing an extraction from a matching sheet under a previous prompt. */
   legacyExtraction?: boolean;
@@ -1347,7 +1379,9 @@ export function resolveFigureSubject(input: {
       ? restoreClippedMeasurements(entry.anchor, input.extracted)
       : input.extracted;
   const seed = (prior?.seed ?? input.newSeed?.() ?? figureSeed(entry.anchor.name)) >>> 0;
-  const base = readFigure(entry, seed, extracted);
+  const effectiveOverrides =
+    input.overrides === null ? undefined : (input.overrides ?? prior?.overrides);
+  const base = readFigure(entry, seed, extracted, input.appearance, effectiveOverrides);
   const { seed: _s, facts: baseFacts, ...baseData } = base;
   const facts: FigureFact[] = baseFacts.map((f) => ({ ...f }));
   let spec: FigureSpecData = {
@@ -1374,38 +1408,6 @@ export function resolveFigureSubject(input: {
   };
 
   if (extracted !== undefined) {
-    const nextWaistGirth = extracted.waistCm ?? spec.girths?.waist;
-    const nextHipsGirth = extracted.hipsCm ?? spec.girths?.hips;
-    const girths =
-      nextWaistGirth !== undefined || nextHipsGirth !== undefined
-        ? {
-            ...(nextWaistGirth === undefined ? {} : { waist: nextWaistGirth }),
-            ...(nextHipsGirth === undefined ? {} : { hips: nextHipsGirth }),
-            exact:
-              (extracted.waistCm !== undefined ||
-                extracted.hipsCm !== undefined ||
-                spec.girths?.exact !== false) &&
-              (extracted.waistCm !== undefined ||
-                spec.girths?.waist === undefined ||
-                spec.girths.exact) &&
-              (extracted.hipsCm !== undefined ||
-                spec.girths?.hips === undefined ||
-                spec.girths.exact),
-          }
-        : null;
-    const waist = extracted.waistOffsetCm ?? spec.waist;
-    const hips = extracted.hipsOffsetCm ?? spec.hips;
-
-    let groups = spec.groups;
-    if (extracted.groups !== undefined) {
-      const sum = FIGURE_GROUPS.reduce((s, g) => s + (extracted.groups?.[g] ?? 0), 0);
-      if (sum > 0.01) {
-        groups = Object.fromEntries(
-          FIGURE_GROUPS.map((g) => [g, (extracted.groups?.[g] ?? 0) / sum]),
-        ) as Record<FigureGroup, number>;
-      }
-    }
-
     const skinTint =
       extracted.skin?.tintHex !== undefined
         ? (hexToLinearRgb(extracted.skin.tintHex) ?? spec.skin.tint)
@@ -1479,7 +1481,16 @@ export function resolveFigureSubject(input: {
 
     const penisErectLen = extracted.intimate?.penis?.erectLength ?? spec.intimate.penis.erectLength;
     const penisErectGirth = extracted.intimate?.penis?.erectGirth ?? spec.intimate.penis.erectGirth;
-    const extractedBreastShape = extracted.intimate?.breasts?.shape;
+    // An explicit implant is more specific than a guessed silhouette.
+    // User edits are still applied last.
+    const suggested = extracted.intimate?.breasts;
+    const breastDetails =
+      spec.intimate.breasts.shape === "augmented" &&
+      suggested?.shape &&
+      suggested.shape !== "augmented"
+        ? undefined
+        : suggested;
+    const extractedBreastShape = breastDetails?.shape;
     const breastPresetBase =
       extractedBreastShape !== undefined && extractedBreastShape !== spec.intimate.breasts.shape
         ? {
@@ -1507,7 +1518,7 @@ export function resolveFigureSubject(input: {
         : spec.intimate.vulva;
     const intimate: FigureIntimate = {
       anatomy: extracted.intimate?.anatomy ?? spec.intimate.anatomy,
-      breasts: { ...breastPresetBase, ...extracted.intimate?.breasts },
+      breasts: { ...breastPresetBase, ...breastDetails },
       butt: { ...buttPresetBase, ...extracted.intimate?.butt },
       nipples: { ...spec.intimate.nipples, ...extracted.intimate?.nipples },
       penis: {
@@ -1531,12 +1542,6 @@ export function resolveFigureSubject(input: {
 
     spec = {
       ...spec,
-      waist,
-      hips,
-      girths,
-      proportions: { ...spec.proportions, ...extracted.proportions },
-      groups,
-      face: clampFaceRecord({ ...spec.face, ...extracted.face }),
       skin,
       eyes,
       hair,
@@ -1546,8 +1551,6 @@ export function resolveFigureSubject(input: {
     };
   }
 
-  const effectiveOverrides =
-    input.overrides === null ? undefined : (input.overrides ?? prior?.overrides);
   const effectivePortraitFace =
     input.portraitFace === null ? undefined : (input.portraitFace ?? prior?.portraitFace);
   const applied = applyUserOverrides(spec, facts, effectiveOverrides, seed);
@@ -1682,6 +1685,7 @@ export function rebindProfileToSheet(
   profile: FigureProfile,
   entries: readonly CastSheetEntry[],
   currentAppearanceHash?: string,
+  source?: Pick<ReturnType<typeof figureSource>, "appearance" | "legacyExtraction">,
 ): { profile: FigureProfile; changed: boolean } {
   const reconciled = reconcilePriorSubjects(entries, profile.subjects, true);
   if (entries.length !== profile.subjects.length || reconciled.some((s) => s === undefined)) {
@@ -1699,7 +1703,8 @@ export function rebindProfileToSheet(
       return resolveFigureSubject({
         entry,
         extracted: prior.extracted,
-        legacyExtraction: legacyHash,
+        appearance: source?.appearance,
+        legacyExtraction: source?.legacyExtraction ?? legacyHash,
         prior,
         overrides: prior.overrides,
         newSeed: () => prior.seed,

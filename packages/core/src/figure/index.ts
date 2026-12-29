@@ -1,3 +1,4 @@
+export { typicalGirths } from "./anthropometry.ts";
 export {
   type FigureAnalyzeRequest,
   type FigureProfileResponse,
@@ -8,6 +9,15 @@ export {
   figureRefusalSchema,
   figureSubjectPatchRequestSchema,
 } from "./api.ts";
+export { figureCardAppearance } from "./appearance.ts";
+export {
+  cardFigureChanges,
+  castFigureChanges,
+  developFigure,
+  type FigureDevelopment,
+  mergeFigureChanges,
+  notebookFigureChanges,
+} from "./developments.ts";
 export { HAIR_CONDITIONS, HAIR_STYLES, type HairCondition, type HairStyle } from "./hair.ts";
 export {
   buttShapePreset,
@@ -28,6 +38,7 @@ export {
   type FigureUserOverrides,
   figureAppearanceHash,
   figureAppearanceHashV1,
+  figureAppearanceHashV2,
   figureAppearanceInput,
   figureExtractAnswerSchema,
   figureExtractSubjectSchema,
@@ -36,6 +47,7 @@ export {
   figureProfileSchema,
   figureProfileWriteSchema,
   figureProportionsSchema,
+  figureSource,
   figureSpecDataSchema,
   figureSubjectProfileSchema,
   figureUserOverridesSchema,
@@ -68,10 +80,10 @@ export {
   cupOf,
   figureAgeConflict,
   figureSeed,
+  figureSubjectSeed,
   readAge as readFigureAge,
   readBust,
   readFigure,
-  typicalGirths,
 } from "./read.ts";
 export {
   BREAST_SHAPES,

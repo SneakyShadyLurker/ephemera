@@ -446,6 +446,9 @@ export const settings = sqliteTable(
     castModel: text(),
     /** The cast calls' reasoning effort; null uses memory's. */
     castReasoning: text().$type<ReasoningEffort>(),
+    /** Null choices inherit the model and reasoning used by the cast. */
+    figureModel: text(),
+    figureReasoning: text().$type<ReasoningEffort>(),
     updatedAt: integer().notNull(),
   },
   (table) => [check("settings_one_row", sql`${table.id} = 1`)],

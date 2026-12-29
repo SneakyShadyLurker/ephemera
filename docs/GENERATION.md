@@ -55,7 +55,7 @@ for at least 5 seconds (or longer if `Retry-After` requests it).
 `effectiveWindow` (`packages/core`) uses the catalog window (or the user's
 override in Settings > Model setup > Context when unreported), capped by the
 per-model context limit (`DEFAULT_CONTEXT_LIMIT`, 131,072 unless set). Without
-a known window, chat, memory, cast, rework, and image-card routes refuse
+a known window, chat, memory, cast, figure extraction, rework, and image-card routes refuse
 before calling the upstream.
 
 ## 2. Prompt assembly, lorebooks, events, and trimming
@@ -104,7 +104,7 @@ history using a bounded search.
 
 All model calls go through `apps/server/src/upstream.ts` with
 `includeUsage: true` (chat, card, brainstorm, and rework streaming calls use
-AI SDK `streamText`; memory, cast, and image-prompt helpers use
+AI SDK `streamText`; memory, cast, figure extraction, and image-prompt helpers use
 `generateText`). Sampler values left at default are omitted; `reasoningEffort`
 overrides the sampler preset's effort and narrows through `effortFor` to the
 nearest lower level the model supports (never substituting `off`). Explicit
@@ -114,7 +114,7 @@ sent.
 
 Unless `EPHEMERA_UPSTREAM_SESSION_CACHE=off`, calls send `prompt_cache_key`
 and `x-session-affinity`. Chats reuse one key until Clear; creator runs share
-a key across retries; memory and cast derive keys from their scope plus an
+a key across retries; memory, cast, and figure extraction derive keys from their scope plus an
 in-memory per-instance salt. Previews and warm-ups send none. On CLIProxyAPI
 v8.1.31, the Codex translator maps `max_tokens` to `max_output_tokens`,
 defaults reasoning to medium, and accepts `prompt_cache_key`; the Claude

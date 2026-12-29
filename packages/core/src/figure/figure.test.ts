@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { type CastAnchor, emptyCastAnchor } from "../cast/register.ts";
-import { cardHasFigures, cupOf, readFigure } from "./read.ts";
+import { emptyNotebook } from "../memory/memory.ts";
+import {
+  cardFigureChanges,
+  castFigureChanges,
+  developFigure,
+  mergeFigureChanges,
+  notebookFigureChanges,
+} from "./developments.ts";
+import { cardHasFigures, cupOf, readAppearance, readFigure } from "./read.ts";
 import type { FigureSpec } from "./spec.ts";
 
 const person = (fields: Partial<CastAnchor>, gender: CastAnchor["gender"] = "female") => ({
@@ -222,6 +230,60 @@ describe("the body", () => {
     expect(drawn({ build: "tall and willowy" }).height).toBeGreaterThan(drawn({}).height);
   });
 
+  it("uses the frame, age and tapes for missing dimensions without inventing a heavy build", () => {
+    const fromText = (text: string) => readFigure(person({}), 42, { bmi: 36 }, text);
+    const slim = fromText("A tall, waifish woman with long, slender legs.");
+    const trained = fromText("She is tall and athletic with muscular arms.");
+    expect(slim.height).toBe(trained.height);
+    expect(slim.weight).toBeLessThan(trained.weight);
+    expect(slim.proportions.legRatio).toBeGreaterThan(0);
+    expect(slim.proportions.thighs).toBeLessThan(0);
+    expect(trained.activity).toBeGreaterThanOrEqual(3);
+    expect(trained.proportions.arms).toBeGreaterThan(0);
+    expect(fromText("Waist 63 cm, hips 85 cm.").weight).toBeLessThan(
+      fromText("Waist 77 cm, hips 98 cm.").weight,
+    );
+    expect(fromText("Weight 70 kg.").height).toBeGreaterThan(fromText("Weight 48 kg.").height);
+    for (const spec of [
+      fromText(""),
+      fromText("Broad shoulders, a soft stomach and thick body hair."),
+      fromText("Very little body fat. Not obese."),
+      fromText("Waist 105 cm, hips 120 cm."),
+      readFigure(person({ build: "heavy breasts, slim waist, broad shoulders" }), 42, { bmi: 36 }),
+      drawn({ age: "90", build: "soft build" }, "male"),
+      drawn({ age: "83" }, "male"),
+    ]) {
+      expect(spec.weight / (spec.height / 100) ** 2).toBeLessThan(25);
+      expect(from(spec, "weight")).toBe("estimate");
+    }
+    expect(fromText("A tattoo of a skinny woman on her thigh.").weight).toBe(fromText("").weight);
+    for (const build of [
+      "heavy",
+      "broad and big, chunky",
+      "large build",
+      "grande et corpulente",
+      "soft, overweight build",
+      "curvy, plus-size build",
+      "thick, obese build",
+      "average height, heavyset",
+    ]) {
+      expect(readFigure(person({ height: "170cm", build }), 42, { bmi: 33 }).weight).toBe(95);
+    }
+    expect(drawn({ age: "85" }).height).toBeLessThan(drawn({ age: "25" }).height);
+    expect(fromText("Weight 94 kg. Height 168 cm.")).toMatchObject({ height: 168, weight: 94 });
+    expect(fromText("Height 170 cm. BMI: 28.")).toMatchObject({ height: 170, weight: 81 });
+    expect(
+      readFigure(person({ height: "170cm" }, "male"), 42, { bmi: 33 }, "A stout, portly man.")
+        .weight,
+    ).toBe(95);
+    for (const build of ["frail, underweight", "petite, waifish", "slender, underweight"])
+      expect(readFigure(person({ height: "170cm", build }), 42, { bmi: 16.5 }).weight).toBe(48);
+    expect(drawn({ build: "soft, overweight" }).weight).toBe(drawn({ build: "overweight" }).weight);
+    expect(fromText("Petite, waifish woman.").weight).toBeLessThan(
+      fromText("Petite woman.").weight,
+    );
+  });
+
   it("reads muscle and shape beside a stated weight", () => {
     const spec = drawn({ height: "185cm", weight: "95kg", build: "very muscular" }, "male");
     expect(spec.weight).toBe(95);
@@ -247,6 +309,133 @@ describe("the body", () => {
     expect(drawn({ build: "58-50-60 inches" }).girths?.waist).toBe(127);
     expect(drawn({ build: "36-24-36" }).girths?.waist).toBeCloseTo(61, 0);
     expect(drawn({ build: "athletic" }).girths).toBeNull();
+  });
+
+  it("reads independent tapes in either order and keeps their units local", () => {
+    const fromText = (words: string) => readFigure(person({}), 12, undefined, words);
+    expect(fromText("Waist narrow at 62cm; hips 93; bust 94 cm over 74 cm ribcage.")).toMatchObject(
+      {
+        girths: { waist: 62, hips: 93, exact: true },
+        proportions: { bustGirth: 94, underbustGirth: 74 },
+      },
+    );
+    expect(fromText("Waist: 62.5cm, hips: 95.5cm. 1.69 metres, around 58 kilos.")).toMatchObject({
+      height: 169,
+      weight: 58,
+      girths: { waist: 62.5, hips: 95.5, exact: true },
+    });
+    const paired = fromText("Narrow ribcage, 62cm waist, 94cm hips.");
+    expect(paired.proportions.underbustGirth).toBeUndefined();
+    expect(paired.girths).toEqual({ waist: 62, hips: 94, exact: true });
+    expect(fromText("25 inch waist, hips 36 inches. Stands 5′7″, weighs 132 lbs.")).toMatchObject({
+      height: 170,
+      weight: 60,
+      girths: { waist: 63.5, hips: 91.44 },
+    });
+    expect(fromText("Waist narrow, around 63 centimetres.").girths).toEqual({
+      waist: 63,
+      exact: true,
+    });
+    expect(fromText("Hips modest, 94cm round.").girths).toEqual({ hips: 94, exact: true });
+    expect(fromText("A 165 cm scarf, hips 10 cm wider than her waist. Lifts 80 kg.")).toMatchObject(
+      {
+        height: fromText("").height,
+        weight: fromText("").weight,
+        girths: null,
+      },
+    );
+    const date = fromText("Born 1995-12-25. Carries a pack of 42kg.");
+    expect(date.girths).toBeNull();
+    expect(date.weight).toBe(fromText("").weight);
+    expect(fromText("Waist narrow, 174cm tall.").girths).toBeNull();
+    expect(fromText("Waist: slim, hips: wide, 155 cm, 45 kg.")).toMatchObject({
+      height: 155,
+      weight: 45,
+      girths: null,
+    });
+    expect(
+      fromText("Petite, slim waist, wide hips, 155 cm, 45 kg, long black hair."),
+    ).toMatchObject({
+      height: 155,
+      weight: 45,
+      girths: null,
+    });
+    expect(
+      fromText(
+        "Height 5′6″ (168 cm). Weight 125lbs (56.7kg). Used to have a 75 cm waist and 100 cm hips, now a 63 cm waist and 90 cm hips.",
+      ),
+    ).toMatchObject({ height: 168, weight: 57, girths: { waist: 63, hips: 90 } });
+    expect(fromText("Weight 125lbs (76.7kg).").weight).toBe(fromText("").weight);
+    expect(fromText("She weighs 62 kg after losing 14 kg.").weight).toBe(62);
+    expect(fromText("After gaining 12 kg she weighs 68 kg.").weight).toBe(68);
+  });
+
+  it("keeps the direction and degree of named features even when summaries disagree", () => {
+    const model = {
+      heightCm: 175,
+      weightKg: 65,
+      hipsCm: 105,
+      waistCm: 72,
+      proportions: { shoulders: 0.6, thighs: 0.7, legRatio: -1, arms: 1.2 },
+      face: { noseWidth: 1.4 },
+      hipsOffsetCm: -3,
+    };
+    const source =
+      "Height 169 cm, 58 kg. Shoulders are narrow, arms slim and strong. Legs long, thighs full. " +
+      "Waist cinches to 62 cm. Flared hips, 94 cm round. Small, round buttocks. Flat soft stomach. " +
+      "Oval face, high cheekbones, small narrow nose and deep-set green eyes.";
+    const fit = readFigure(person({ build: "broad shoulders, waist 71cm" }), 3, model, source);
+    const label = fit.facts.find(({ key }) => key === "build")?.value;
+    expect(label).toContain("narrow shoulders, waist 62cm");
+    expect(label).not.toContain("broad shoulders");
+    expect(fit).toMatchObject({
+      height: 169,
+      weight: 58,
+      girths: { waist: 62, hips: 94 },
+      proportions: { thighs: 0.7 },
+    });
+    expect(fit.proportions.shoulders).toBeLessThan(0);
+    expect(fit.proportions.arms).toBeLessThan(0);
+    expect(fit.proportions.legRatio).toBeGreaterThan(0);
+    expect(fit.proportions.belly).toBeLessThan(0);
+    expect(fit.proportions.glutes).toBeLessThan(0);
+    expect(fit.hips).toBeGreaterThan(0);
+    expect(fit.face.noseWidth).toBeLessThan(0);
+    expect(fit.face.cheekbones).toBeGreaterThan(0);
+    expect(fit.face.eyeDepth).toBeGreaterThan(0);
+    const mild = readFigure(
+      person({}),
+      3,
+      undefined,
+      "Shoulders slightly narrow. Not a wide waist, broad hips.",
+    );
+    expect(mild.proportions.shoulders).toBeGreaterThan(fit.proportions.shoulders);
+    expect(mild.proportions.shoulders).toBeLessThan(0);
+    expect(mild.waist).toBe(0);
+    expect(mild.hips).toBeGreaterThan(0);
+    expect(mild.weight).toBe(drawn({}).weight);
+    const list = readFigure(person({}), 3, undefined, "Hips narrow, waist wide.");
+    expect(list.hips).toBeLessThan(0);
+    expect(list.waist).toBeGreaterThan(0);
+    const denied = readFigure(
+      person({}),
+      3,
+      { hipsOffsetCm: -3 },
+      "She doesn't have wide hips. She used to have a slim waist. A small nose ring and a small chest tattoo.",
+    );
+    expect(denied).toMatchObject({ hips: -3, waist: 0, breast: drawn({}).breast });
+    expect(denied.face.noseWidth).toBeUndefined();
+    const lips = readFigure(person({}), 3, undefined, "Flat butt, full bottom lip.");
+    expect(lips.hips).toBeLessThan(0);
+    expect(lips.face.lipRatio).toBeGreaterThan(0);
+    const old = readFigure(
+      person({}),
+      3,
+      undefined,
+      "She used to have wide hips, thick thighs and a tiny waist.",
+    );
+    expect(old.proportions).toEqual(drawn({}).proportions);
+    expect(old).toMatchObject({ hips: 0, waist: 0 });
   });
 
   it("keeps what is said of one part from the whole body", () => {
@@ -316,7 +505,35 @@ describe("the body", () => {
     expect(ml("850 mL total")).toBe(425);
     expect(ml("900 mL total (450 mL each)")).toBe(450);
     expect(ml("400 cc per side, 800 cc combined")).toBe(400);
-    expect(ml("350 mL implants (700 mL total)")).toBe(350);
+    expect(ml("350 mL implants (700 mL total)")).toBe(ml("") + 350);
+    expect(ml("350 mL implants, final volume 700 mL each")).toBe(700);
+    for (const [phrase, size] of [
+      ["small breast implants", 190],
+      ["huge silicone implants", 1500],
+      ["gigantic augmented breasts", 4000],
+    ] as const) {
+      expect(ml(phrase), phrase).toBe(size);
+      expect(readFigure(person({}), 1, undefined, phrase).breast, phrase).toBe(size);
+    }
+    expect(readFigure(person({ breasts: "silicone implants" }), 1, { breastMl: 1120 }).breast).toBe(
+      1120,
+    );
+    expect(ml("small 350 mL implants")).toBe(ml("") + 350);
+    expect(
+      readAppearance(person({}).anchor, "Considering huge silicone implants.").anchor.breasts,
+    ).toBe("");
+    const card = "Breast augmentation with 350 cc implants, final volume 650 mL each.";
+    const before = person({
+      breasts: "rounded, 400 cc implants per side, final volume 1200 mL total",
+    });
+    const repaired = readAppearance(before.anchor, card).anchor;
+    expect(repaired.breasts).toBe("rounded, 350 mL implants per side, final volume 1300 mL total");
+    expect(readAppearance(repaired, card).anchor).toEqual(repaired);
+    for (const phrase of [
+      "breast implants, 350cc each",
+      "breasts are enhanced with 350 cc implants",
+    ])
+      expect(ml(phrase)).toBe(ml("") + 350);
     expect(ml("combined volume: 1,200 cc")).toBe(600);
     expect(ml("GG cup, 12,500 mL total")).toBe(6250);
     expect(ml("12500 cc each")).toBe(12500);
@@ -400,6 +617,29 @@ describe("the body", () => {
     expect(drawn({}, "male").breast).toBe(0);
   });
 
+  it("keeps cup size separate from a waifish frame and uses the stated band when present", () => {
+    const read = (size: string) =>
+      readFigure(person({ age: "32" }), 42, undefined, `A waifish woman with ${size} breasts.`);
+    const plain = drawn({ age: "32", build: "waifish" });
+    const full = read("GG cup");
+    expect(full).toMatchObject({ height: plain.height, weight: plain.weight, waist: plain.waist });
+    expect(full.breast).toBeGreaterThan(plain.breast);
+    for (const text of ["GG-cup", "double-G", "GG-sized", "GG"])
+      expect(read(text).breast).toBe(full.breast);
+    expect(read("UK 30GG").breast).toBeLessThan(full.breast);
+    expect(read("UK 34GG").breast).toBeGreaterThan(full.breast);
+    const changed = readFigure(
+      person({ age: "32" }),
+      42,
+      undefined,
+      "A waifish young woman. She used to wear 32C, now she wears 34GG.",
+    );
+    expect(changed).toMatchObject({ weight: plain.weight, breast: read("UK 34GG").breast });
+    expect(readFigure(person({}), 42, undefined, "A GG logo and a 30 mm watch.").breast).toBe(
+      drawn({}).breast,
+    );
+  });
+
   it("keeps ordinary prose, decades and gram weights out of the card's bra measurements", () => {
     for (const breasts of [
       "large, spilling out of a cup",
@@ -471,6 +711,38 @@ describe("the looks", () => {
     expect(face.eyeTilt).toBeGreaterThan(1);
     expect(face.jawWidth).toBeLessThan(0);
     expect(face.mouthWidth).toBeUndefined();
+    const features = readFigure(
+      person({}),
+      12,
+      undefined,
+      "Face oval with a strong jaw. A narrow nose, wide-set eyes.",
+    );
+    expect(features.face.faceLength).toBeGreaterThan(0);
+    expect(features.face.jawWidth).toBeGreaterThan(0);
+  });
+
+  it("separates eye spacing, hair length and skin detail from adjacent features", () => {
+    const fit = readFigure(
+      person({ hair: "brown hair" }),
+      12,
+      undefined,
+      "A dusting of freckles across the nose. Hair falls in loose waves to her waist. Wide-set green eyes.",
+    );
+    expect(fit.face.eyeSpacing).toBeGreaterThan(0);
+    expect(fit.face.eyeSize).toBeUndefined();
+    expect(fit.hair).toMatchObject({ length: 0.74, curl: 0.36 });
+    expect(fit.waist).toBe(0);
+    expect(fit.skin.freckles).toBeGreaterThan(0);
+    expect(fit.skin.tone).toBe(drawn({}).skin.tone);
+    const plain = readFigure(
+      person({}),
+      12,
+      undefined,
+      "No visible freckles. Red hair, leather belt reaching her waist. 30D tights.",
+    );
+    expect(plain.skin.freckles).toBe(0);
+    expect(plain.hair.length).toBe(drawn({}).hair.length);
+    expect(plain.breast).toBe(drawn({}).breast);
   });
 
   it("reads hair by length, texture, colour and how it is worn", () => {
@@ -1453,5 +1725,331 @@ describe("the looks", () => {
     expect(detailedFace.chinProjection).toBeGreaterThan(0.5);
     expect(detailedFace.cheekFullness).toBeLessThan(-0.5);
     expect(detailedFace.lipRatio).toBeGreaterThan(0.3);
+  });
+});
+
+describe("current physical changes", () => {
+  const subject = { ...person({}), id: "one", role: "principal" as const, aka: ["Red"] };
+  const namesake = {
+    ...subject,
+    anchor: { ...subject.anchor, name: "Mara Gray" },
+    id: "two",
+    aka: [],
+  };
+  const base = {
+    ...drawn({
+      build: "waifish, waist 62 cm, hips 86 cm",
+      breasts: "UK 30C, underbust 66 cm, bust 82 cm",
+    }),
+    statedAdult: true,
+  };
+
+  it("takes only unambiguous current statements, including a stage change and an end", () => {
+    const notebook = {
+      ...emptyNotebook(),
+      facts: [
+        "Mara is pregnant.",
+        "Mara Battin was six months pregnant last year.",
+        "Mara Battin's sister is pregnant.",
+        "Mara Battin is helping a pregnant friend.",
+        "Mara Battin is a surgeon performing breast augmentation.",
+        "Mara Battin is considering breast implants.",
+        "Mara Battin may be pregnant.",
+        "Mara Battin plans to get pregnant and have breast augmentation.",
+        "Mara Battin is going to get breast implants.",
+        "Mara Battin has decided to get breast implants.",
+        "Mara Battin is thinking of having breast augmentation.",
+        "Mara Gray has a pregnant roommate.",
+        "Mara Gray got her dental implants removed.",
+        "Mara Gray has never had breast implants.",
+        "Mara Gray had a breast augmentation consultation.",
+        "Mara Gray got an appointment for breast augmentation.",
+        "Mara Gray's breast augmentation was cancelled.",
+        "Mara Gray's breast augmentation is due next month.",
+        "Mara Gray is wondering if she is pregnant.",
+        "Mara Gray had a baby shower.",
+        "Mara Gray had a miscarriage two years ago.",
+        "Mara Gray had considered getting pregnant.",
+        "Mara Gray got pregnant in college and raised her daughter alone.",
+        "Mara Gray will get pregnant.",
+        "Mara Gray had a friend who had breast augmentation.",
+        "Mara Gray is considering an abortion.",
+        "Mara Gray's sister delivered a healthy baby.",
+      ],
+    };
+    const changes = () => notebookFigureChanges([subject, namesake], notebook);
+    expect(changes()).toEqual([]);
+    notebook.situation = "Red is 24 weeks pregnant with Will’s child.";
+    expect(changes()).toEqual([{ id: "one", pregnancy: { weeks: 24, estimated: false } }]);
+    notebook.situation =
+      "Red is 24 weeks pregnant and has an appointment on Friday. Mara Gray had breast augmentation with 350 mL implants per side and seems pleased.";
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: { weeks: 24, estimated: false } },
+      { id: "two", chest: { augmented: true, addedMl: 350 } },
+    ]);
+    notebook.situation =
+      "Red is 26 weeks pregnant with a girl they decided to name Ida. Mara Gray is 30 weeks pregnant and attends a birthing class.";
+    expect(changes().map((change) => change.pregnancy?.weeks)).toEqual([26, 30]);
+    notebook.situation =
+      "Mara Battin is 24 weeks pregnant and plans to keep the baby. Mara Gray had breast augmentation with 350 cc implants and wants to tell Red.";
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: { weeks: 24, estimated: false } },
+      { id: "two", chest: { augmented: true, addedMl: 350 } },
+    ]);
+    notebook.situation =
+      "Mara Battin is 30 weeks pregnant, due in May, and is considering breast implants.";
+    expect(changes()).toEqual([{ id: "one", pregnancy: { weeks: 30, estimated: false } }]);
+    notebook.situation =
+      "Mara Battin is pregnant, due in three weeks. Mara Gray is 26 weeks pregnant with a 90cm waist.";
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: { weeks: 37, estimated: true } },
+      { id: "two", pregnancy: { weeks: 26, estimated: false }, waist: 90 },
+    ]);
+    notebook.situation =
+      "Mara Battin is 35 weeks pregnant and due next month. Mara Gray's weight has gone from 62 kg to 57 kg.";
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: { weeks: 35, estimated: false } },
+      { id: "two", weight: 57 },
+    ]);
+    notebook.situation =
+      "Mara Battin entered her third trimester. Mara Gray has a 66 cm waist, 93 cm hips.";
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: { weeks: 34, estimated: true } },
+      { id: "two", waist: 66, hips: 93 },
+    ]);
+    notebook.situation = "";
+    notebook.facts.push(
+      "Red is twenty-four weeks pregnant with {{user}}’s child and Mara Gray had breast augmentation with 350 cc implants per side.",
+    );
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: { weeks: 24, estimated: false } },
+      { id: "two", chest: { augmented: true, addedMl: 350 } },
+    ]);
+    notebook.situation = "Mara Battin is in her third trimester.";
+    expect(changes()[0]?.pregnancy).toEqual({ weeks: 34, estimated: true });
+    notebook.situation = "Mara Battin is six months pregnant. Red is pregnant.";
+    expect(changes()[0]?.pregnancy?.weeks).toBe(26);
+    notebook.situation = "Red is not currently pregnant. Mara Gray's bra is now a US 34AA.";
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: null },
+      { id: "two", chest: { augmented: true, cup: "EU 75AA" } },
+    ]);
+    notebook.situation =
+      "Mara Battin gave birth. Mara Gray had breast implants, but they were removed.";
+    expect(changes()).toEqual([
+      { id: "one", pregnancy: null },
+      { id: "two", chest: null },
+    ]);
+  });
+
+  it("keeps titles and initials attached to the right person across sentences", () => {
+    const doctor = { ...subject, anchor: { ...subject.anchor, name: "Dr. Elena M. Voss" } };
+    const other = { ...namesake, anchor: { ...namesake.anchor, name: "Dr. Elena Cole" } };
+    for (const join of [". ", ", and "]) {
+      const notebook = {
+        ...emptyNotebook(),
+        situation: `Dr. Elena M. Voss is 24 weeks pregnant${join}Dr. Elena Cole now weighs 62.5 kg.`,
+      };
+      expect(notebookFigureChanges([doctor, other], notebook)).toEqual([
+        { id: "one", pregnancy: { weeks: 24, estimated: false } },
+        { id: "two", weight: 62.5 },
+      ]);
+    }
+  });
+
+  it("releases a card pregnancy after delivery or loss reported in memory", () => {
+    const card = cardFigureChanges(subject, "32 weeks pregnant");
+    for (const event of [
+      "had a healthy baby girl",
+      "delivered their son",
+      "delivered her daughter",
+      "had twins",
+      "had a miscarriage",
+      "had an abortion",
+      "experienced a stillbirth",
+      "terminated the pregnancy",
+      "was pregnant and has given birth",
+    ]) {
+      const [update] = notebookFigureChanges([subject], {
+        ...emptyNotebook(),
+        facts: [`Red ${event}.`],
+      });
+      const projection = developFigure(base, mergeFigureChanges(card, update), {}, card);
+      expect(projection?.current, event).toContain("Pregnancy ended");
+      expect(projection?.spec.pregnancyWeeks, event).toBeUndefined();
+    }
+  });
+
+  it("uses a man's updated chest tape without converting it into volume", () => {
+    const man = {
+      ...drawn({ height: "180 cm", weight: "85 kg", build: "chest 108 cm" }, "male"),
+      statedAdult: true,
+    };
+    const male = { ...subject, anchor: { ...emptyCastAnchor("Rowan", "male"), age: "32" } };
+    const [change] = notebookFigureChanges([male], {
+      ...emptyNotebook(),
+      facts: ["Rowan is expecting a baby with {{user}}.", "Rowan’s chest is now 115 cm."],
+    });
+    const updated = developFigure(man, change ?? {});
+    expect(updated?.spec.pregnancyWeeks).toBeUndefined();
+    expect(cardFigureChanges(male, "Expecting twins with his wife.")).toEqual({});
+    expect(cardFigureChanges(male, "He is 23 weeks pregnant.").pregnancy?.weeks).toBe(23);
+    expect(updated?.spec).toMatchObject({ breast: 0, proportions: { bustGirth: 115 } });
+    expect(updated?.current).toContain("115 cm");
+    expect(updated?.spec.facts.some((f) => f.value.includes("108 cm"))).toBe(false);
+    expect(developFigure(man, change ?? {}, { proportions: { bustGirth: 108 } })).toBeUndefined();
+  });
+
+  it("keeps a waist tied to the stage at which it was measured across facts and later changes", () => {
+    const [saved] = notebookFigureChanges([subject], {
+      ...emptyNotebook(),
+      facts: ["Mara Battin now has a 62 cm waist.", "Mara Battin is 30 weeks pregnant."],
+    });
+    const stage = { pregnancy: { weeks: 30, estimated: false } };
+    const before = mergeFigureChanges({ pregnancy: null, waist: 62 }, stage);
+    for (const change of [saved, before]) {
+      const current = developFigure(base, mergeFigureChanges(change))?.spec;
+      expect(current).toMatchObject({ pregnancyWeeks: 30, girths: { waist: 62 } });
+      expect(current?.measuredPregnancyWeeks).toBeUndefined();
+    }
+    const measured = mergeFigureChanges(before, { waist: 88 });
+    const later = mergeFigureChanges(measured, { pregnancy: { weeks: 36, estimated: false } });
+    expect(developFigure(base, later)?.spec).toMatchObject({
+      pregnancyWeeks: 36,
+      measuredPregnancyWeeks: 30,
+      girths: { waist: 88 },
+    });
+    expect(mergeFigureChanges(later, { pregnancy: null }).waist).toBeUndefined();
+  });
+
+  it("accounts for the stage and implants already included in the card measurements", () => {
+    const appearance =
+      "26 weeks pregnant, waist 95 cm, hips 96 cm. UK 34DD breasts with 350 cc silicone implants.";
+    const fitted = { ...readFigure(subject, 43, undefined, appearance), statedAdult: true };
+    const start = cardFigureChanges(subject, appearance);
+    expect(fitted.breast).toBe(590);
+    expect(developFigure(fitted, start, {}, start)?.spec).toEqual({
+      ...fitted,
+      pregnancyWeeks: 26,
+      measuredPregnancyWeeks: 26,
+    });
+    const later = { pregnancy: { weeks: 35, estimated: false } };
+    const progressed = developFigure(fitted, later, {}, start);
+    expect(progressed?.spec).toMatchObject({
+      pregnancyWeeks: 35,
+      measuredPregnancyWeeks: 26,
+      girths: { waist: 95, hips: 96 },
+      breast: 612,
+    });
+    expect(progressed?.current).toContain("35 weeks");
+    const ended = { pregnancy: null, chest: null };
+    const after = developFigure(fitted, ended, {}, start);
+    expect(after?.spec.girths).toEqual({ hips: 96, exact: true });
+    expect(after?.spec.breast).toBe(590 - 350 - 62);
+    expect(after?.spec.intimate.breasts.shape).not.toBe("augmented");
+    expect(after?.spec.intimate.breasts.firmness).toBeLessThan(fitted.intimate.breasts.firmness);
+    expect(after?.spec.facts.some((f) => f.value.includes("pregnant"))).toBe(false);
+    expect(developFigure(fitted, { ...ended, waist: 71 }, {}, start)?.spec.girths?.waist).toBe(71);
+    const resized = castFigureChanges({ breasts: "Implants removed and now wears a UK 32B bra." });
+    const final = developFigure(fitted, resized, {}, start);
+    expect(final?.spec.breast).toBe(drawn({ breasts: "UK 32B" }).breast);
+    expect(final?.spec.intimate.breasts.shape).not.toBe("augmented");
+    const pinned = developFigure(
+      fitted,
+      ended,
+      {
+        breast: fitted.breast,
+        intimate: { breastShape: "augmented" },
+      },
+      start,
+    );
+    expect(pinned?.spec.breast).toBe(fitted.breast);
+    expect(pinned?.spec.intimate).toEqual(fitted.intimate);
+    expect(fitted.girths?.waist).toBe(95);
+  });
+
+  it("recalculates from a fixed base, keeps independent edits and distinguishes implants from final sizes", () => {
+    for (const history of [
+      "Soft belly with faint stretch marks from being pregnant with her daughter.",
+      "Her figure changed after having been pregnant twice.",
+    ]) {
+      expect(readAppearance(subject.anchor, history).anchor.build).not.toContain("pregnant");
+      expect(cardFigureChanges(subject, history)).toEqual({});
+    }
+    const onCard = cardFigureChanges(subject, "A round six-month bump.");
+    expect(onCard.pregnancy).toEqual({ weeks: 26, estimated: true });
+    expect(cardFigureChanges(subject, "A six-month bump on her nose.")).toEqual({});
+    expect(castFigureChanges({ build: "in her third month of pregnancy" }).pregnancy?.weeks).toBe(
+      13,
+    );
+    const change = castFigureChanges({
+      build: "six months pregnant",
+      breasts: "breast augmentation with 350 ml implants per side",
+    });
+    const updated = developFigure(base, change)?.spec;
+    expect(updated).toMatchObject({
+      pregnancyWeeks: 26,
+      seed: base.seed,
+      face: base.face,
+      weight: base.weight,
+      breast: base.breast + 350 + 62,
+      proportions: { underbustGirth: 66, bustGirth: null },
+      intimate: {
+        breasts: { shape: "augmented", firmness: 0.98, asymmetry: base.intimate.breasts.asymmetry },
+      },
+    });
+    expect(developFigure(base, change)?.spec).toEqual(updated);
+    expect(base.proportions.bustGirth).toBe(82);
+    // A waist and bust stated at this stage already reflect the change.
+    const measured = developFigure(base, { pregnancy: change.pregnancy ?? null }, {}, onCard);
+    expect(measured?.spec).toEqual({ ...base, pregnancyWeeks: 26, measuredPregnancyWeeks: 26 });
+    const final = castFigureChanges({
+      breasts: "Breast augmentation, 350cc implants. Now UK 30GG.",
+    });
+    expect(developFigure(base, final)?.spec).toMatchObject({
+      breast: drawn({ breasts: "UK 30GG" }).breast,
+      intimate: { breasts: { shape: "augmented" } },
+    });
+    expect(
+      castFigureChanges({ breasts: "Breast augmentation with 300cc implants, up from a 32B." })
+        .chest,
+    ).toEqual({ augmented: true, addedMl: 300 });
+    expect(
+      castFigureChanges({ breasts: "Breast augmentation from 260 to 620 mL per side." }).chest,
+    ).toEqual({ augmented: true, totalMl: 620 });
+    const locked = developFigure(base, change, {
+      breast: base.breast,
+      waist: base.waist,
+      intimate: { breastShape: base.intimate.breasts.shape },
+    });
+    expect(locked?.spec).toEqual(base);
+    expect(locked?.current).toContain("abdomen locked");
+    const description = castFigureChanges({ breasts: "Now has huge silicone implants." });
+    const procedure = castFigureChanges({ breasts: "Has breast implants." });
+    const dose = castFigureChanges({ breasts: "Has 350 cc breast implants." });
+    expect(mergeFigureChanges(dose, description)).toEqual(dose);
+    const fromWords = developFigure(base, mergeFigureChanges(procedure, description));
+    expect(fromWords?.spec.breast).toBe(1500);
+    expect(fromWords?.current).toContain("1500 mL per side (estimated)");
+    expect(
+      developFigure(
+        base,
+        castFigureChanges({ build: "no longer pregnant", breasts: "implants removed" }),
+      ),
+    ).toBeUndefined();
+    expect(developFigure({ ...base, statedAdult: false }, change)).toBeUndefined();
+    const [revised] = notebookFigureChanges([subject], {
+      ...emptyNotebook(),
+      facts: [
+        "Mara Battin's weight is now 63 kg.",
+        "Red now has a 29-inch waist and 39-inch hips.",
+        "Mara had breast augmentation with 350 cc implants, final volume 650 mL each.",
+      ],
+    });
+    expect(developFigure(base, revised ?? {})?.spec).toMatchObject({
+      weight: 63,
+      girths: { waist: 73.66, hips: 99.06 },
+      breast: 650,
+    });
   });
 });

@@ -16,10 +16,14 @@ import { unsafe } from "./test.ts";
 
 export async function unreadFigureCard(request: APIRequestContext, portrait?: Buffer) {
   await patchSettings(request, { castModel: "mock-cast" });
-  const id = await createCharacterViaApi(request, uniqueName("Keepers"), {
-    description: FIGURE_CARD,
-    tags: ["Multiple Subjects"],
-  });
+  // Each test has a separate library. Hold the card identity (and therefore
+  // both faces) fixed for the same pixel comparisons across runs.
+  const id = await createCharacterViaApi(
+    request,
+    uniqueName("Keepers"),
+    { description: FIGURE_CARD, tags: ["Multiple Subjects"] },
+    "00000000-0000-4000-8000-000000000001",
+  );
   if (portrait) await setPortraitViaApi(request, id, portrait);
   return id;
 }

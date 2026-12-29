@@ -2,6 +2,7 @@ import {
   type CastSheetEntry,
   clampFigureExtractAnswer,
   emptyCastAnchor,
+  emptyCastState,
   type FigureProfileResponse,
   figureAppearanceHash,
   figureExtractAnswerSchema,
@@ -17,7 +18,7 @@ import {
   pruneDirtyAfterSave,
   pruneRevertedOnFailure,
 } from "./FigureEditor.tsx";
-import { figurePeople } from "./people.ts";
+import { currentFigures, figurePeople } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, mergeFigureProfileResponse } from "./queries.ts";
 import { clearZeros } from "./render/blank.ts";
 import { acquireHairOutput, releaseHairBufferPool, releaseHairOutput } from "./render/strands.ts";
@@ -280,7 +281,115 @@ it("requires a current adult cast age before fitting or reusing a figure", () =>
   ).toMatchObject([{ id: other.id, spec: { age: 18 } }]);
 });
 
+it("updates the matching person's current values without exposing undiscovered changes or editing the original", () => {
+  const entry: CastSheetEntry = {
+    id: CHAR_ID,
+    role: "principal",
+    aka: [],
+    known: { age: "late twenties" },
+    anchor: { ...emptyCastAnchor("Mara", "female"), age: "29", breasts: "UK 30C" },
+  };
+  const sheet = {
+    characterId: CHAR_ID,
+    revision: 7,
+    updatedAt: 10,
+    fingerprint: "b".repeat(64),
+    entries: [entry],
+  };
+  const people = figurePeople({ sheet, current: true });
+  const base = people[0];
+  if (!base) throw new Error("Missing base figure");
+  const memory = {
+    revision: 4,
+    sheetRevision: 7,
+    changes: [{ id: entry.id, chest: { augmented: true, addedMl: 350 } }],
+  };
+  const rebound = { ...entry, id: "in-chat" };
+  const currentEntry = {
+    ...rebound,
+    state: emptyCastState(true),
+    developments: { build: "32 weeks pregnant" },
+  };
+  const live = {
+    sheet: { ...sheet, entries: [rebound] },
+    corrections: {},
+    register: {
+      entries: [currentEntry],
+    },
+  };
+  const permanent = currentFigures(people, sheet, "", memory, live).get(entry.id);
+  if (!permanent) throw new Error("Missing current measurements");
+  expect(permanent.spec.breast).toBe(base.spec.breast + 350);
+  expect(permanent.spec.pregnancyWeeks).toBeUndefined();
+  const visible = {
+    ...live,
+    register: {
+      entries: [
+        {
+          ...currentEntry,
+          discovered: {
+            build: {
+              value: "32 weeks pregnant",
+              basis: "seen" as const,
+              evidence: "32 weeks pregnant",
+            },
+          },
+        },
+      ],
+    },
+  };
+  const combined = currentFigures(people, sheet, "", memory, visible).get(entry.id);
+  if (!combined) throw new Error("Missing combined changes");
+  expect(combined.spec).toMatchObject({ pregnancyWeeks: 32, liveCast: true, seed: base.spec.seed });
+  expect(combined.spec.breast).toBeGreaterThan(permanent.spec.breast);
+  expect(combined.specKey).not.toBe(permanent.specKey);
+  const earlier = { ...memory, changes: [{ id: entry.id, waist: 62 }] };
+  const grown = currentFigures(people, sheet, "", earlier, visible).get(entry.id);
+  expect(grown?.spec).toMatchObject({ pregnancyWeeks: 32, girths: { waist: 62 } });
+  expect(grown?.spec.measuredPregnancyWeeks).toBeUndefined();
+  // A correction replaces that discovery, even when it clears the field.
+  // Unrelated changes in memory still apply.
+  for (const build of ["slender and athletic", ""]) {
+    const corrected = currentFigures(people, sheet, "", memory, {
+      ...visible,
+      corrections: { [rebound.id]: { anchor: { build }, state: {} } },
+    });
+    expect(corrected.get(entry.id)?.spec).toEqual(permanent.spec);
+  }
+  const updated = {
+    ...visible,
+    corrections: {
+      [rebound.id]: {
+        anchor: { build: "no longer pregnant", breasts: "implants removed" },
+        state: {},
+      },
+    },
+  };
+  expect(currentFigures(people, sheet, "", memory, updated).size).toBe(0);
+  expect(currentFigures(people, sheet, "", memory).get(entry.id)?.specKey).toBe(permanent.specKey);
+  expect(currentFigures(people, { ...sheet, revision: 8 }, "", memory, visible).size).toBe(0);
+  expect(base.spec.pregnancyWeeks).toBeUndefined();
+  expect(base.spec.intimate.breasts.shape).not.toBe("augmented");
+});
+
 describe("mergeFigureProfileResponse and commitFigureProfile", () => {
+  it("keeps the newest profile and notebook revisions independently across a delayed save", () => {
+    const saved = {
+      ...makeResponse(4),
+      memory: { revision: 1, sheetRevision: 3, changes: [{ id: CHAR_ID, weight: 62 }] },
+    };
+    const forgotten = {
+      ...makeResponse(3),
+      memory: { revision: 2, sheetRevision: 3, changes: [] },
+    };
+    for (const [a, b] of [
+      [saved, forgotten],
+      [forgotten, saved],
+    ] as const) {
+      expect(mergeFigureProfileResponse(a, b)).toEqual({ ...saved, memory: forgotten.memory });
+    }
+  });
+
   it("keeps a newer cached revision when a delayed older response arrives for the same or previous appearance", () => {
     const rev2 = makeResponse(2, "a".repeat(64));
     const rev1 = makeResponse(1, "a".repeat(64));

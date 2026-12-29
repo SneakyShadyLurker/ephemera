@@ -184,6 +184,22 @@ Subject (<1) or Multiple Subjects (<2) sheets trigger one automatic retry
 keyword and measurement checks to flag possible omissions without calling a
 model.
 
+For a Subject with one principal and one complete `<appearance>` block,
+the sheet reader checks height, weight, circumferences and chest sizes
+against that block. It distinguishes an implant amount from the final
+volume and preserves per-side and total qualifiers when correcting values.
+It adds omitted measurements and named physical traits within each field's
+limit. It uses the same unit conversions and vocabulary as the figure
+reader. These additions apply after `known` is resolved, so they never
+expand what a player knows. The reader leaves both age fields alone.
+A group or an ambiguous block keeps the model's separate records.
+
+The keeper records a confirmed physical change in its existing field,
+including the current stage or end of a pregnancy in `build`.
+[Figure](FIGURE.md#changes-during-a-story) can apply discovered changes
+and owner corrections to `build`, `breasts` and `weight` for this chat.
+The baseline, hidden state and player knowledge remain separate.
+
 Saving via Keep, single import, or leaving an edited or unread sheet triggers
 `readSavedCast` (`apps/web/src/cast/read.ts`) with `opening: true` when cast
 updates are on and a usable cast model exists. Each card greeting (using only

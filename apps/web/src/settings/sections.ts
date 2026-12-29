@@ -22,7 +22,7 @@ export const SECTION_TEXT = {
   appearance: { label: "Appearance", purpose: "Theme and colours." },
   chat: { label: "Chat", purpose: "Who you are, which model replies, and how replies are shown." },
   setup: { label: "Model setup", purpose: "Context limits and prompt format, model by model." },
-  memory: { label: "Memory & cast", purpose: "What characters remember, and who is in the scene." },
+  memory: { label: "Memory & cast", purpose: "Memory, scene updates and 3D figure models." },
   pictures: {
     label: "Pictures",
     purpose: "The model that writes image prompts, and your picture server that paints them.",

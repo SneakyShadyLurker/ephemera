@@ -1,12 +1,13 @@
 import {
   type CastSheetEntry,
   cardHasFigures,
-  castModelOf,
-  castReasoningOf,
   type FigurePortraitFace,
   type FigureProfileResponse,
   figureAgeConflict,
   figureAppearanceHash,
+  figureCardAppearance,
+  figureModelOf,
+  figureReasoningOf,
   portraitFaceKey,
   readFigureAge,
 } from "@ephemera/core";
@@ -23,9 +24,10 @@ import { CAST_FIELD_LABELS } from "../cast/labels.ts";
 import { castSheetQuery } from "../cast/queries.ts";
 import { readCastSheet } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
-import { chatStore } from "../chat/session.ts";
+import { currentRegister } from "../chat/cast-slice.ts";
+import { chatStore, useChat } from "../chat/session.ts";
 import { boundedTracker } from "../chat/usage.ts";
-import { currentSettings, settingsQuery } from "../settings/settings.ts";
+import { currentSettings, settingsQuery, useSetting } from "../settings/settings.ts";
 import { HELP } from "../sheet/fields.ts";
 import {
   type BackTarget,
@@ -42,7 +44,7 @@ import { FigureFacts, type Girths } from "./FigureFacts.tsx";
 import { type FaceFocus, FigurePlate } from "./FigurePlate.tsx";
 import { applyPortraitFace } from "./match.ts";
 import { isFaceTakenByOther, PortraitPanel } from "./PortraitPanel.tsx";
-import { type FigurePerson, figurePeople } from "./people.ts";
+import { currentFigures, type FigurePerson, figurePeople } from "./people.ts";
 import {
   analyzeFigureProfile,
   commitFigureProfile,
@@ -103,16 +105,40 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
   const state = useSheetState(id, cast);
   const fitState = useSheetState(`${id}:${cast.data?.sheet?.revision}`, profile);
   const card = character.data?.card;
+  const appearance = useMemo(
+    () => (card && entries ? figureCardAppearance(card, entries) : ""),
+    [card, entries],
+  );
   const clientAppearanceHash = useMemo(
     () =>
       hasFigures && card !== undefined && entries !== undefined
-        ? figureAppearanceHash(entries, card.tags)
+        ? figureAppearanceHash(entries, card.tags, appearance)
         : null,
-    [card, entries, hasFigures],
+    [card, entries, hasFigures, appearance],
   );
   const people = useMemo(
-    () => figurePeople(cast.data, profile.data, card?.tags),
-    [cast.data, profile.data, card?.tags],
+    () => (profile.isPending ? [] : figurePeople(cast.data, profile.data, card?.tags, appearance)),
+    [cast.data, profile.data, profile.isPending, card?.tags, appearance],
+  );
+  const selected = useSetting((settings) => settings.characterId) === id;
+  const sheet = cast.data?.sheet;
+  const bound = useChat((state) => (selected ? state.cast.sheet : null));
+  const register = useChat((state) => (bound ? currentRegister(state) : null));
+  const corrections = useChat((state) => (bound ? state.cast.corrections : null));
+  const memory =
+    profile.data?.appearanceHash === clientAppearanceHash ? profile.data?.memory : undefined;
+  const projected = useMemo(
+    () =>
+      sheet
+        ? currentFigures(
+            people,
+            sheet,
+            appearance,
+            memory,
+            bound && register && corrections ? { sheet: bound, register, corrections } : undefined,
+          )
+        : undefined,
+    [people, sheet, appearance, memory, bound, register, corrections],
   );
   const pending =
     entries?.filter(
@@ -233,6 +259,7 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
           castRevision={cast.data.sheet.revision}
           portrait={excluded.length + pending.length === 0 ? character.data.portrait : null}
           people={people}
+          projected={projected}
           excluded={excluded}
           pending={pending}
           profile={profile.data}
@@ -241,6 +268,7 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
             (profile.isFetching && profile.data?.appearanceHash !== clientAppearanceHash)
           }
           clientAppearanceHash={clientAppearanceHash}
+          hasDescription={card.description.trim() !== ""}
           failedWrite={activeFailedWrite}
           onFailedWrite={(next) => setFailedWrite(next === null ? null : { id, ...next })}
         />
@@ -397,8 +425,8 @@ function Unread({
           </p>
         )}
         <p>
-          A figure is built from the record the cast model reads from {name}: age, height, weight,
-          build and looks.
+          Read the cast sheet first. Figure uses it and the card for {name} to work out age, height,
+          weight, build and looks.
         </p>
         {read.data != null && !read.isPending && <ReadFailure reason={read.data} />}
       </div>
@@ -411,11 +439,13 @@ function Sitting({
   castRevision,
   portrait,
   people,
+  projected,
   excluded,
   pending,
   profile,
   loadingProfile,
   clientAppearanceHash,
+  hasDescription,
   failedWrite,
   onFailedWrite,
 }: {
@@ -423,11 +453,13 @@ function Sitting({
   castRevision: number;
   portrait: number | null;
   people: readonly FigurePerson[];
+  projected: ReadonlyMap<string, FigurePerson> | undefined;
   excluded: readonly CastSheetEntry[];
   pending: readonly CastSheetEntry[];
   profile: FigureProfileResponse | undefined;
   loadingProfile: boolean;
   clientAppearanceHash: string | null;
+  hasDescription: boolean;
   failedWrite: FailedFaceWrite | null;
   onFailedWrite: (next: FailedFaceWrite | null) => void;
 }) {
@@ -454,23 +486,27 @@ function Sitting({
   const reveal = () => scroller.current?.scrollTo({ top: 0, behavior: "instant" });
   const [girths, setGirths] = useState<Readonly<Record<string, Girths>>>({});
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const settings = useQuery({ ...settingsQuery, select: castModelOf });
+  const settings = useQuery({ ...settingsQuery, select: figureModelOf });
   const [settled, setSettled] = useState<{ key: string; revision: number } | null>(null);
 
   const serverHash = profile?.appearanceHash ?? null;
   const canPersist = serverHash !== null && clientAppearanceHash === serverHash;
   const canAnalyze = canPersist && excluded.length === 0;
-  const hasExtracted =
-    pending.length === 0 &&
-    profile?.profile !== null &&
-    profile?.profile !== undefined &&
-    profile.current &&
-    profile.profile.subjects.length === people.length &&
-    profile.profile.subjects.every((s) => s.extracted !== undefined);
-  const needsExtraction = canAnalyze && !hasExtracted;
+  const stored = profile?.current ? profile.profile : null;
+  const hasFit =
+    pending.length === 0 && stored !== null && stored.subjects.length === people.length;
+  const hasExtracted = hasFit && stored.subjects.every((s) => s.extracted !== undefined);
+  const needsExtraction = canAnalyze && hasDescription && !hasExtracted;
   const model = settings.data ?? null;
+  const extractWith = needsExtraction ? model : null;
+  // Save a local reading once, including a version upgrade returned by GET. Keep
+  // pending ages on the model-only path and don't overwrite a fit during a reload.
+  const saveLocal = canAnalyze && pending.length === 0 && (!hasFit || profile?.needsSave);
   const attemptKey =
-    needsExtraction && model !== null ? `${characterId}:${serverHash}:${model}` : null;
+    !loadingProfile &&
+    (extractWith !== null || (saveLocal && (!needsExtraction || settings.isSuccess)))
+      ? `${characterId}:${serverHash}:${extractWith === null ? "local" : `model:${extractWith}`}`
+      : null;
   const start = attemptKey !== null && settled?.key !== attemptKey;
   // The cache notification can follow the mutation's own state update. Hold
   // the first build through both, even for an incomplete extraction.
@@ -497,14 +533,19 @@ function Sitting({
   // Only stable primitives drive this effect. A PATCH during analysis must
   // neither abort the existing listener nor start a second request.
   useEffect(() => {
-    if (!start || attemptKey === null || model === null || serverHash === null) return;
-    const reasoning = castReasoningOf(currentSettings());
+    if (!start || attemptKey === null || serverHash === null) return;
+    const reasoning = figureReasoningOf(currentSettings());
     const life = new AbortController();
-    const handle = chatStore.getState().trackUsage("figure.extract", model, null);
+    const handle =
+      extractWith === null
+        ? undefined
+        : chatStore.getState().trackUsage("figure.extract", extractWith, null);
     const usage = boundedTracker(handle, life.signal, "figure_failed");
     void analyzeFigureProfile(
       characterId,
-      { model, ...(reasoning === null ? {} : { reasoning }) },
+      extractWith === null
+        ? {}
+        : { model: extractWith, ...(reasoning === null ? {} : { reasoning }) },
       life.signal,
       usage.onReceipt,
     ).then((outcome) => {
@@ -518,13 +559,13 @@ function Sitting({
       setSettled({ key: attemptKey, revision: accepted?.profile?.revision ?? 0 });
     });
     return () => life.abort();
-  }, [characterId, serverHash, start, attemptKey, model, queryClient, withholdReading]);
+  }, [characterId, serverHash, start, attemptKey, extractWith, queryClient, withholdReading]);
 
   const refresh = useMutation({
     mutationFn: async () => {
       const settings = currentSettings();
-      const model = castModelOf(settings);
-      const reasoning = castReasoningOf(settings);
+      const model = figureModelOf(settings);
+      const reasoning = figureReasoningOf(settings);
       const submittedHash = serverHash;
       const controller = new AbortController();
       const handle =
@@ -750,7 +791,7 @@ function Sitting({
           {!canAnalyze
             ? "Complete the cast before measuring the group."
             : model === null
-              ? "Choose a cast model in Settings to read the card."
+              ? "Choose a figure extraction model in Settings to read the card."
               : "Check the apparent age in the card, then retry the reading."}
         </p>
       </div>
@@ -802,7 +843,7 @@ function Sitting({
     const saved = savedFaces.get(person.id);
     const precomputed =
       saved === undefined ? undefined : precomputedHeads.get(portraitFaceKey(saved.coefficients));
-    return applyPortraitFace(person, saved, precomputed);
+    return applyPortraitFace(projected?.get(person.id) ?? person, saved, precomputed);
   });
   const label =
     shown.length === 1

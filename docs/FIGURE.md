@@ -36,7 +36,7 @@ descriptions for conflicting ages. It cannot interpret every phrase or
 infer age from size.
 
 The sheet may copy the card year into `known.age`. A copy gives no separate
-estimate of appearance. In that case the configured cast model reads the
+estimate of appearance. In that case the figure extraction model reads the
 apparent age from the description. The same applies to a saved age from
 an older extraction that limited answers to 18 through 90. Until a reading
 succeeds, the page lists the person as text and offers a retry when possible.
@@ -64,26 +64,41 @@ expose the clothing switch.
 
 ## From words to numbers
 
-Each character's canonical 3D anatomy can be stored in an encrypted per-character
-`figure_profiles` row (~1.5 to 3 KB per subject, never chat content and never
-mesh/hair buffers). Profiles store:
+The encrypted `figure_profiles` row holds one character's resolved anatomy.
+It contains no chat content, mesh or hair buffers. It stores the following
+values.
 
-- `appearanceHash`: SHA-256 digest of the cast sheet's appearance-relevant fields,
-  card kind, profile version, and extraction instructions. Editing backstory,
-  personality, greetings, or renaming a subject does not invalidate it.
-- Per-subject stable `seed` (decoupled from mutable names), sparse LLM extraction
+- `appearanceHash` covers the cast's physical fields, card kind, extraction
+  instructions and source format. On a single Subject with one principal
+  and one complete `<appearance>` block it also covers the block text.
+  An edit there invalidates a reading even when the summary stays the same.
+  A rename, greeting or backstory edit alone leaves the fit intact.
+- A per-subject `version` tracks the sculpt separately. Increment
+  `FIGURE_PROFILE_VERSION` for a major change to saved fits. The first
+  eligible visit resolves older subjects again using their saved measurements,
+  seeds, portrait and edits. GET flags `needsSave`, then a non-forced
+  analysis persists the upgrade. A fit-only change costs no model calls.
+- Each subject has a stable `seed` and a sparse model extraction
   snapshot (`extracted`, including the saved card fingerprint `ageSource`
   for an age read before fitting), canonical resolved `spec` + `facts`, user-locked
   manual `overrides`, and optional locally reconstructed `portraitFace`
   (100 GNM Head v4 identity coefficients plus optional portrait-sampled skin
   and hair colours).
 
-When a figure screen opens with a complete current cast and a configured cast model,
+Choose **Figure extraction model** and **Figure reasoning effort** under
+**Settings > Memory & cast > 3D figures**. Each follows its cast setting until
+you choose a separate value. Reading the cast sheet still uses the cast model.
+Changing a setting leaves saved readings intact. Use **Refresh anatomy**
+to apply the new choice to a saved figure.
+
+With a complete current cast and a configured figure model,
 `POST /api/figure/:characterId/analyze` runs a single prefix-cacheable structured
 extraction (`figure.extract`) over the saved card and cast anchors, merges it
-with deterministic local fallbacks, and caches the result. Subsequent visits spend
-zero tokens. **Refresh anatomy** re-runs extraction while keeping each subject's
-stable seed and user-locked overrides. The collapsible **Adjust anatomy**
+with deterministic local readings, and caches the result. With no model,
+the same endpoint saves the local fit once the sheet establishes eligibility.
+Subsequent visits reuse the stored values. Configuring a model later allows
+a local fit to gain an extraction. **Refresh anatomy** re-runs extraction
+while keeping each subject's seed, portrait and edits. **Adjust anatomy**
 disclosure lets you tweak core measurements, regional proportions, bust volume
 and silhouette, butt silhouette, skin tone/undertone/freckles, and grooming via
 `PATCH /api/figure/:characterId/subjects/:subjectId` with optimistic concurrency
@@ -108,21 +123,101 @@ older age needs checking, an unavailable model or failed extraction uses
 local measurements from `readFigure` (`packages/core/src/figure/read.ts`).
 The one-time age reading keeps other saved measurements, seeds, portraits
 and manual edits. **Refresh anatomy** can replace the measurements.
-Neither path uses live chat, discoveries or corrections.
+Both readings use only saved card data.
+
+### Changes during a story
+
+The viewer applies current measurements to a copy of the saved figure.
+It starts with the card, then reads the enabled [notebook](MEMORY.md),
+then applies changes the player has discovered or corrected in the open
+chat. The sheet, character and cast revision must match. Hidden state and
+unrevealed developments stay out. An explicit end cancels the corresponding
+earlier change. A Cast correction replaces the discovery for that field,
+even when you clear it. **Adjust anatomy** edits the original fit and its
+locks take priority. The **Now** row shows current changes and flags an
+abdominal adjustment that prevents growth.
+
+- The profile response can carry a separate notebook revision, sheet
+  revision and numeric changes for visible people. The server reads current
+  cast fields marked as known, named facts and the situation. An explicit
+  known description takes precedence over that field's canonical value.
+  A first name or alias must identify just one person. Historical episodes,
+  plans and relationship lines are excluded. The reader recognises direct
+  statements in English.
+- A change in the notebook or shown reply updates the affected person's
+  build key. Applying a change again starts from the saved measurements.
+  The viewer makes no model call for it and writes no change to the profile.
+  Live discoveries and corrections stay in this tab and their builds bypass
+  the reusable figure cache. Turning off or clearing memory removes its
+  contribution. Clearing the chat removes the live contribution.
+- Pregnancy follows the stated week, month or trimester. An unspecified
+  stage uses an estimated 21 weeks. The story determines progression.
+  An expectant father needs an explicit physical description. A reported
+  birth or pregnancy loss ends the effect, including one from the card.
+  The abdomen grows locally after week eight. Its shape varies by frame
+  and seed, with a tighter upper edge for a measured ribcage. The added
+  volume stays separate from body fat. The [observed variation in abdominal
+  growth](https://pmc.ncbi.nlm.nih.gov/articles/PMC3981908/) makes this an
+  approximation. Breast growth uses a linear estimate up to the
+  [reported mean gain of 96 mL per side](https://pubmed.ncbi.nlm.nih.gov/24100511/).
+  Current measurements already stated for that stage take priority. The
+  fitter separates the local projection from the measured waist before
+  fitting the frame, then checks the circumference on the shaped skin.
+  A measurement taken before pregnancy remains a starting waist.
+  A later stage adds only the growth since the measurement. When the
+  pregnancy ends, the reader releases that waist and estimates the earlier
+  breast volume. New measurements and manual edits take priority.
+- A completed augmentation selects the augmented shape and firmness.
+  A stated final size takes priority over an added volume. With no
+  measurements, a size description gives an estimated result. Without
+  either, the estimate uses [a survey median of 300 mL per
+  side](https://pubmed.ncbi.nlm.nih.gov/26116968/). A recorded removal
+  restores the saved figure. If the card already described the implants,
+  the reader subtracts their volume and estimates the unaugmented shape
+  from the same seed. A chest measurement on a male frame adjusts the
+  torso alone. Explicit changes to weight, waist and hips also apply.
+
+### Card measurements
 
 - `age`, `height`, and `weight` take exact metric or imperial values. Decades
   or life-stage words map to a typical age and are marked as estimates.
+- When height is missing, the starting point is the adult median for
+  the age group and body statistics in [NHANES 2021–23, table 7](https://stacks.cdc.gov/view/cdc/174595/cdc_174595_DS1.pdf).
+  Stature words shift it. A known weight pulls it toward the described
+  build by at most 7 cm, or 3 cm beside a stature word. A stated BMI and
+  weight together determine an otherwise missing height. Editing weight
+  alone preserves that height.
+- Missing weight uses height and the build. A measured waist or hips
+  can adjust this estimate after accounting for the shape words. A lone
+  tape carries less weight than a stated build. Neutral estimates stay
+  below BMI 25 even after rounding. Age, appearance groups and inferred
+  BMI alone cannot choose a heavy build. Stated measurements, manual
+  edits and explicit heavy or muscular builds can exceed that default.
+  Explicit size terms carry more weight than shape or width. For example,
+  a petite, waifish build uses both the shorter stature and the lighter
+  frame. A whole-body description in unfamiliar wording can support a model's
+  estimate. Regional features and a waist measured during pregnancy do
+  not establish overall mass. These estimates stay out of the cast sheet.
 - `build` and `ass` set fallback height, BMI, muscle share, waist/hip offsets,
   and six regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
   `glutes`, `belly`) in text order with negation handling, plus nine distinct
   gluteal silhouettes (`round`, `bubble`, `heart`, `pear`, `square`, `vShape`,
   `athletic`, `saggy`, `flat`) selected by explicit pattern priority with upper
   and lower fullness, projection, width, hip dip, cleft depth, lift, and dimple
-  variations. Part-specific phrases apply only to that part, and stated
-  three-number girths (`90-60-90`) capture bust girth alongside waist and hips.
+  variations. The reader accepts either word order (`narrow shoulders` or
+  `shoulders are narrow`). A model can refine the strength of a named
+  trait without reversing it. Explicit user edits apply last.
+- Labelled girths work separately (`waist about 62 cm`, `36 inch hips`)
+  and in triples (`90-60-90`). Literal measurements in the single Subject
+  block take priority over the model and cast summary. A partial tape
+  leaves the other measurement free. The facts identify which girth is
+  estimated. Groups use each person's own fields.
 - Volume is the mean in mL **per breast** before asymmetry. An explicit
   total, such as `12,000 cc combined`, gives 6,000 mL per side, as does
-  `6 L each`. A stated volume takes priority over a cup. The reader
+  `6 L each`. A stated final volume takes priority over a cup. The cast
+  keeps an implant amount separately, so a stated cup or bust girth
+  already accounts for it. Without a final size, the fitted volume
+  combines the implant and a frame-based tissue estimate. The reader
   skips amounts given as milk output or a rate. For each field
   the original card's extraction takes priority over the cast summary.
   When upgrading an older reading at the former 1,600 mL or 165 cm limit,
@@ -147,9 +242,11 @@ Neither path uses live chat, discoveries or corrections.
   to the cube root of volume. Shape and build affect the final tape. A band in
   `34DD-25-36` leaves the full bust girth unspecified. The reader treats
   `34L` as a cup. Write `34 L each` or `34 litres` for the volume.
-- Without a cup or volume, size words come before stated girth and body
-  mass index. The reader prefers comparisons and descriptions of the
-  breasts over adjectives describing clothing or other features.
+- Without a cup or volume, size words usually come before stated girth
+  and body mass index. For an augmentation, a measured bust or implant
+  amount takes priority over words. The reader prefers comparisons and
+  descriptions of the breasts over adjectives describing clothing or
+  other features.
   Head-sized and torso-sized are artistic estimates (4 and 20 L per side).
   The model treats macromastia and gigantomastia as rough size cues
   (1.5 and 4 L) even alongside adjectives like heavy. These figures are
@@ -180,19 +277,25 @@ Neither path uses live chat, discoveries or corrections.
 
 The local parser vocabulary lives in `packages/core/src/figure/words.ts`.
 The `facts` list summarises the main traits and marks estimates and user
-edits. Unstated facial traits use the saved subject seed, or the character's
-name in local mode, so they look the same on every visit.
+edits. New seeds use the card ID and normalized cast name so namesakes on
+different cards vary even before their first save.
+Saved seeds follow the matched subject through renames and cast rereads.
+The seed drives the face, fine body contours, hands and hair while the
+fitter holds the stated measurements.
 
 ## The body
 
 `Engine` (`sim/engine.ts`) builds one body at a time in five steps:
 
 1. Composition (`compose`) splits weight into fat and lean mass from BMI, age,
-   and sex (Deurenberg 1991), shifted by athletic cues, then computes body
-   volume (Siri). Unstated waist, hip, and chest girths include ANSUR II
-   height-allometry terms (`packages/core/src/figure/read.ts`, `body/person.ts`)
-   so short and tall builds match real anthropometric proportions rather than
-   BMI alone.
+   and sex ([Deurenberg 1991](https://pubmed.ncbi.nlm.nih.gov/2043597/)),
+   shifted by athletic cues, then computes body volume (Siri). The composition
+   estimate stops extrapolating at 83, the upper age of the study. Unstated
+   waist, hip and chest girths scale with height as well as BMI using the
+   existing [ANSUR II](https://dacowits.defense.gov/LinkClick.aspx?fileticket=EbsKcm6A10U%3D&portalid=48)
+   approximations (`packages/core/src/figure/anthropometry.ts`, `body/person.ts`).
+   The datasets describe different populations. Their summaries guide the
+   fit without identifying any individual's proportions.
 2. Shape (`Fitter`) fits height, volume, girths,
    and regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
    `glutes`, `belly`, plus explicit chest/bust girth). It uses 169 directions
@@ -205,13 +308,17 @@ name in local mode, so they look the same on every visit.
    at lean mass separates the fat layer. An explicit chest measurement constrains the scan
    even when the card also gives a cup size. A stated underbust constrains
    a separate ring of ribs tracked from the template, clear of overhanging
-   tissue. This adjustment is bounded to one standard deviation from the
+   tissue. This adjustment is bounded to 1.25 standard deviations from the
    fitted ribcage. A bra band alone never sets this measurement. A manual
    volume edit keeps the ribcage target and releases the inherited full
    chest measurement unless the user also specifies a girth.
-   After gravity and contact, the engine measures displaced volume and the
-   fullest horizontal tape in the chest band. It can repeat the fit once
-   to correct both together, accounting for their effect on each other.
+   After gravity and contact, the engine measures displaced volume and a
+   horizontal tape at the chest landmark. A separate breast mound can move
+   the fullest point, so the engine follows its settled position. It can
+   repeat the fit to correct both volume and girth together. When a chest
+   measurement still misses by more than 1 cm, a final bounded adjustment
+   uses the observed response to the first change. It skips this last pass
+   for reference outlines, incompatible responses and scans at the limit.
    The volume adjustment is capped at 6% and excludes changes introduced
    by a fitted portrait. When the volume of one side alone exceeds this
    allowance, a fit without a stated bust or outline starts at the lower
@@ -861,10 +968,9 @@ heights, with space for a sideways stride even in profile.
 
 ## Where it runs
 
-All simulation and rendering run in the browser tab. Only compact canonical
-anatomical profiles (`figure_profiles`, a few KB per subject) persist in the
-user's encrypted SQLite library; heavy meshes, hair buffers, and textures never
-leave tab memory.
+All simulation and rendering run in the browser tab. Meshes, hair buffers
+and textures stay there. The encrypted library stores only the compact
+[profile](#from-words-to-numbers).
 
 Opening a figure loads three.js, the simulation engine, the 9.03 MB
 `assets/body.gnm` model and 3.13 MB of AVIF surface textures through
@@ -876,11 +982,11 @@ height field. The studio shares one GPU upload across people and switches
 the existing pore sampler between near and distant views. The base material
 remains available while loading or if decoding fails.
 
-The decoded model, static Catmull-Clark `WeaveTopology`,
-the scans' packed files, and a small LRU of built figures (cleared on
-`pagehide`) stay in tab memory so reopening a figure skips re-fetching,
-re-subdividing, and re-simulating; the GPU device is still released whenever
-you leave the page, and a figure's buffers as soon as another takes its place.
+The decoded model, static Catmull-Clark `WeaveTopology`, packed scans
+and a small LRU of built figures stay in tab memory until `pagehide`.
+Reopening a cached fit skips subdivision and simulation setup. Figures
+with live chat changes bypass the LRU. The studio releases the GPU device
+when you leave the page and the figure's buffers when another takes its place.
 Device and model load side by side. The scans follow the model, while the
 calculation can start as soon as the model and measurements are ready.
 The browser unzips the model and refines the mesh while the rest arrives.

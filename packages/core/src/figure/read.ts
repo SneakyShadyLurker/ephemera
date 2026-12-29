@@ -1,8 +1,18 @@
+import { castKey } from "../cast/key.ts";
+import { castFieldLimit } from "../cast/limits.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
+import { resolveFrame, typicalGirths } from "./anthropometry.ts";
+import { appearanceCues, noncurrent, withAppearanceCues } from "./appearance.ts";
+import {
+  DEFAULT_IMPLANT_ML,
+  implantStatus,
+  physicalStatements,
+  readPregnancy,
+} from "./conditions.ts";
 import { hairShape } from "./hair.ts";
 import { readIntimate, splitClauses, stripNegatedSeatText } from "./intimate.ts";
-import type { FigureExtractSubject } from "./profile.ts";
+import type { FigureExtractSubject, FigureUserOverrides } from "./profile.ts";
 import {
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
@@ -28,6 +38,8 @@ import {
   BUILD_WORDS,
   type Build,
   bustInWords,
+  DECADES,
+  digits,
   EYE_WORDS,
   FACE_WORDS,
   firstOf,
@@ -57,25 +69,6 @@ const clamp = (value: number, [low, high]: readonly [number, number]): number =>
 export const cardHasFigures = (tags: readonly string[]): boolean =>
   taggedCardKind(tags) !== "scenario";
 
-const ONES = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
-const TEENS =
-  "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
-const TENS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
-const SPELLED = new RegExp(
-  `\\b(?:(${TENS.join("|")})(?:[- ](${ONES.join("|")}))?|(${TEENS.join("|")})|(${ONES.join("|")}))\\b`,
-  "gi",
-);
-/** A text with its spelled numbers as digits. */
-const digits = (text: string): string =>
-  text.replace(SPELLED, (_, ten?: string, one?: string, teen?: string, small?: string) => {
-    const at = (list: readonly string[], word: string | undefined) =>
-      list.indexOf(word?.toLowerCase() ?? "");
-    if (teen !== undefined) return String(10 + at(TEENS, teen));
-    if (small !== undefined) return String(1 + at(ONES, small));
-    return String(20 + 10 * at(TENS, ten) + (one === undefined ? 0 : 1 + at(ONES, one)));
-  });
-
-const DECADES = TENS.map((ten) => ten.replace(/y$/, "ies"));
 /** "Late twenties" or "mid-30s" as a year of that decade. */
 function decade(text: string): number | undefined {
   const match = new RegExp(
@@ -452,6 +445,107 @@ export function readWeight(text: string): number | undefined {
   return real(match[1]) * ((match[2] ?? "").toLowerCase().startsWith("k") ? 1 : 0.45359);
 }
 
+// Isolate human stature and body mass before calling the same unit converters
+// as the cast fields. Other lengths, lifting records and clothing sizes can
+// occur on the very same line. Ambiguous numbers belong to the structured read.
+const STATURE =
+  /(?<![\d.,])(?:[12]\d{2}(?:[.,]\d+)?[- ]?(?:cm\b(?!³)|centimet(?:er|re)s?\b)|[12](?:[.,]\d{1,2} ?m(?:et(?:er|re)s?)?\b| ?m ?\d{2}\b)|[4-8] ?(?:['’′]|ft\b\.?|feet\b|foot\b)(?:[- ]?\d{1,2}(?:[.,]\d+)? ?(?:["”″]|''|in\b|inch(?:es)?\b)?)?)/gi;
+const BODY_MASS =
+  /(?<![\d.,])(?:\d{2,3}(?:[.,]\d+)?[- ]?(?:kg|kilo(?:gram)?s?|lbs?|pounds?)\b|\d{1,2}(?:[.,]\d+)?[- ]?(?:st|stones?)\b(?:[ ,]*(?:and )?\d{1,2} ?(?:lbs?|pounds?))?)/gi;
+
+/** Keep qualifiers and other evidence in a cast field when repairing a
+ * measurement. In particular a measurement must never erase an age cue. */
+function correctBodyMeasure(text: string, value: number, field: "height" | "weight"): string {
+  const height = field === "height";
+  const spoken = height ? readHeight(text) : readWeight(text);
+  if (spoken === value) return text;
+  const metric = `${Number(value.toFixed(2))}${height ? "cm" : "kg"}`;
+  if (!text || /^(?:(?:about|around) )?\d+(?:[.,]\d+)?$/i.test(text)) return metric;
+  const match = text.matchAll(height ? STATURE : BODY_MASS).next().value;
+  return match
+    ? text.slice(0, match.index) + metric + text.slice(match.index + match[0].length)
+    : `${metric}, ${text}`;
+}
+
+function currentReading<T>(text: string, read: (source: string) => T | undefined) {
+  // A positive current label wins even when an earlier measurement was
+  // not marked as historical. Keep unrelated features on either side.
+  let current: T | undefined;
+  for (const [clause] of text.matchAll(
+    /\b(?:now|currently|today|presently)\b(?:[^\n;!?.]|\.(?=\d))*/gi,
+  ))
+    current = read(clause) ?? current;
+  return current ?? read(text);
+}
+
+function bodyMeasure(text: string, stature: boolean): number | undefined {
+  const explicit = new Map<number, boolean>();
+  const possible = new Map<number, boolean>();
+  for (const match of text.matchAll(stature ? STATURE : BODY_MASS)) {
+    const before = text.slice(Math.max(0, match.index - 60), match.index);
+    const end = match.index + match[0].length;
+    const after = text.slice(end, end + 60);
+    if (noncurrent(text, match.index)) continue;
+    const metric = /(?:cm|centimet|kilo|kg|m\b|m\d|met(?:er|re))/i.test(match[0]);
+    const value = stature ? readHeight(match[0]) : readWeight(match[0]);
+    if (value === undefined || !Number.isFinite(value) || (stature && (value < 120 || value > 250)))
+      continue;
+    if (
+      /\b(?:brother|sister|mother|father|partner|bust|chest|waist|hips?|hair|inseam|wingspan|length|lifts?|lifting|press(?:es)?|carries|benches|squats?)\b[^,;.\n]{0,20}$/i.test(
+        before,
+      ) ||
+      // A gain or loss is a difference, even beside an explicit current weight.
+      /\b(?:lost|losing|gain(?:ed|ing)|dropp(?:ed|ing))\b[^\d,;.\n]{0,20}$/i.test(before) ||
+      /^\s*(?:long|wide|across|around|bust|hips?|waist|hair|in heels|barbell|pack|of|heavier|lighter|gained|lost|taller|shorter)\b/i.test(
+        after,
+      )
+    )
+      continue;
+    if (
+      stature
+        ? /\b(?:stands?|standing|height)\b[^,;.\n]{0,20}$/i.test(before) ||
+          /^\s+tall\b/i.test(after)
+        : /\b(?:weighs?|weighing|weight)\b[^,;.\n]{0,20}$/i.test(before)
+    ) {
+      explicit.set(value, metric);
+      continue;
+    }
+    // A compact stat line may omit either or both labels. A lone length
+    // or load in narrative prose could just as well describe equipment.
+    const counterpart = stature ? BODY_MASS : STATURE;
+    const adjacent = (gap: string) =>
+      !/[\p{L}\d]/u.test(
+        gap.replace(
+          /\b(?:weight|weighing|weighs|and|tall|at|around|about|barefoot|with|roughly|in|height|approximately|a|of|just|under|over)\b/gi,
+          "",
+        ),
+      );
+    const paired =
+      [...before.matchAll(counterpart)].some((m) =>
+        adjacent(before.slice(m.index + m[0].length)),
+      ) || [...after.matchAll(counterpart)].some((m) => adjacent(after.slice(0, m.index)));
+    if (
+      paired ||
+      (/(?:^|[,;:\n]|(?:she|he|they) (?:is|are))\s*(?:(?:around|about|roughly) |~)?$/i.test(
+        before,
+      ) &&
+        (/^\s*(?:[,;.\n]|$)/.test(after) ||
+          (!stature && /^\s+(?:carried|distributed|spread)\b/i.test(after))))
+    )
+      possible.set(value, metric);
+  }
+  const values = explicit.size ? explicit : possible;
+  if (values.size === 1) return values.keys().next().value;
+  // Dual-unit descriptions normally round one of the figures, e.g.
+  // "125 lb (56.7 kg)". Prefer the metric reading only when they agree.
+  if (values.size === 2) {
+    const [a, b] = Array.from(values);
+    if (a && b && a[1] !== b[1] && Math.abs(a[0] - b[0]) <= (stature ? 1 : 0.5))
+      return a[1] ? a[0] : b[0];
+  }
+  return undefined;
+}
+
 const CUPS = ["AA", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
 // UK brands double D, then F onwards, skipping I. In particular a GG
 // without a band or country is a UK cup, the same step as EU J.
@@ -486,24 +580,8 @@ const CUP_ML = [
   ...LAST_CUPS,
 ];
 
-/** Clamps weight to an integer kilogram whose BMI stays strictly within `FIGURE_RANGE.bmi`. */
-export function boundWeightForHeight(
-  rawWeight: number,
-  heightCm: number,
-): { weight: number; bmi: number; clamped: boolean } {
-  const squared = (heightCm / 100) ** 2;
-  const minW = Math.ceil(FIGURE_RANGE.bmi[0] * squared);
-  const maxW = Math.floor(FIGURE_RANGE.bmi[1] * squared);
-  const weight = clamp(Math.round(rawWeight), [minW, maxW]);
-  return {
-    weight,
-    bmi: weight / squared,
-    clamped: Math.abs(weight - rawWeight) >= 1,
-  };
-}
-
 /** A cup letter alone is ambiguous. Use the same band estimate for parsing and display. */
-const estimatedBand = (bmi: number): number =>
+export const estimatedBand = (bmi: number): number =>
   clamp(Math.round((56 + 0.95 * bmi) / 5) * 5, [60, 110]);
 
 /** Extrapolate in length, not mL. Equal increments of cup diameter
@@ -577,7 +655,7 @@ const LEADING_CUP = new RegExp(
 
 const FREE_CUP = new RegExp(`(?<!['’])\\b(${MULTI_CUP})(?:[’']?s)?\\b`, "gi");
 
-function sizedCup(words: string, letter: string, band: number, uk: boolean) {
+function sizedCup(words: string, letter: string, band: number, uk: boolean, banded = false) {
   const cup = letter
     .toUpperCase()
     .replace(/^DOUBLE[- ]?([A-Z])$/, "$1$1")
@@ -589,8 +667,16 @@ function sizedCup(words: string, letter: string, band: number, uk: boolean) {
     uk || cup.length > 1
       ? UK_CUPS.indexOf(base === "EE" ? "E" : base === "I" ? "HH" : base)
       : CUPS.indexOf(base);
-  if (index < 0) return undefined;
-  return { ml: cupVolume(index + cup.length - base.length, band), words };
+  if (index < 0 || words.length > 480) return undefined;
+  const step = index + cup.length - base.length;
+  const euLetter = CUPS[step];
+  // The cast stores EU sizes. Only convert a band when the card states one.
+  const eu = !euLetter
+    ? words
+    : banded
+      ? `EU ${Math.round(band / 5) * 5}${euLetter}`
+      : `EU ${euLetter} cup`;
+  return { ml: cupVolume(step, band), words, eu };
 }
 
 /** Search free-form build descriptions only for a plausible band AND cup.
@@ -599,14 +685,17 @@ function sizedCup(words: string, letter: string, band: number, uk: boolean) {
 function bandedBust(text: string) {
   for (const match of text.matchAll(BANDED_CUP)) {
     const [words, region, digits, separator, letter, unit] = match;
-    if (!letter) continue;
+    if (!letter || noncurrent(text, match.index)) continue;
     const number = Number(digits);
     const inches = number >= 26 && number <= 56 && number % 2 === 0;
     if (!inches && !(number >= 55 && number <= 130 && number % 5 === 0)) continue;
     if (
       !region &&
       !unit &&
-      (/^(?:g|mm|[l-z])$/.test(letter) ||
+      (/^\s*(?:tights|stockings|hosiery|pantyhose|denier|fabric|jacket|trousers|jeans)\b/i.test(
+        text.slice(match.index + words.length),
+      ) ||
+        /^(?:g|mm|[l-z])$/.test(letter) ||
         (separator === " " && letter.length === 1 && letter !== letter.toUpperCase()) ||
         /^-(?!(?:sized?|breasted|chested|busted)\b)[a-z]/i.test(
           text.slice(match.index + words.length),
@@ -614,7 +703,7 @@ function bandedBust(text: string) {
     )
       continue;
     const band = inches ? number * 2.54 - 10 : number;
-    return sizedCup(words, letter, band, region ? region.toUpperCase() === "UK" : inches);
+    return sizedCup(words, letter, band, region ? region.toUpperCase() === "UK" : inches, true);
   }
   return undefined;
 }
@@ -623,14 +712,38 @@ function bandedBust(text: string) {
 export function readBust(
   text: string,
   usualBand: number,
-): { ml: number; words: string } | undefined {
+  scope: "field" | "prose" = "field",
+): { ml: number; words: string; eu: string } | undefined {
+  return currentReading(text, (source) => readCup(source, usualBand, scope));
+}
+
+function readCup(text: string, usualBand: number, scope: "field" | "prose") {
   const banded = bandedBust(text);
   if (banded) return banded;
-  for (const [words, region, before, after] of text.matchAll(CUP_SIZE)) {
+  for (const match of text.matchAll(CUP_SIZE)) {
+    if (noncurrent(text, match.index)) continue;
+    const [words, region, before, after] = match;
     const letter = before ?? after;
     // "out of a cup" and "cup a handful" are ordinary prose.
     if (!letter || (letter === "a" && !region && !/cup size|-/i.test(words))) continue;
+    if (scope === "prose" && /^a cup$/i.test(words) && /\ba cup of\b/i.test(text)) continue;
     return sizedCup(words, letter, usualBand, region?.toUpperCase() === "UK");
+  }
+  // In prose, an unbanded double letter needs an explicit owner.
+  // Don't convert initials or a millimetre unit elsewhere on the card.
+  if (scope === "prose") {
+    for (const match of text.matchAll(FREE_CUP)) {
+      const [words, letter] = match;
+      if (!letter || letter === "mm" || noncurrent(text, match.index)) continue;
+      const before = text.slice(Math.max(0, match.index - 40), match.index);
+      const after = text.slice(match.index + words.length, match.index + words.length + 36);
+      if (
+        /\b(?:breasts?|bust|bra size)\s*(?::|=|are|is|size)?\s+$/i.test(before) ||
+        /^(?:[- ]sized?)?\s+(?:breasts?|bust|bra)\b/i.test(after)
+      )
+        return sizedCup(words, letter, usualBand, true);
+    }
+    return undefined;
   }
   const leading = LEADING_CUP.exec(text.trim());
   // "a breast" is an article. Keep looking for a size in the rest of the description.
@@ -638,44 +751,143 @@ export function readBust(
     return sizedCup(leading[0], leading[2], usualBand, leading[1]?.toUpperCase() === "UK");
   }
   // "large GGs", "size GG" and "double G" are common without a cup suffix.
-  for (const [words, letter] of text.matchAll(FREE_CUP)) {
-    if (letter && letter !== "mm") return sizedCup(words, letter, usualBand, true);
+  for (const match of text.matchAll(FREE_CUP)) {
+    const [words, letter] = match;
+    if (letter && letter !== "mm" && !noncurrent(text, match.index))
+      return sizedCup(words, letter, usualBand, true);
   }
   return undefined;
 }
 
 const GIRTHS = new RegExp(
-  String.raw`\b(\d{2,}) ?${CUP}? ?[-–/] ?(\d{2,3}) ?[-–/] ?(\d{2,3})(?: ?(?:in )?(cm\b|centimet)| ?(in\b|inch|"|”|″)|(?!\d))`,
+  String.raw`\b(?!\d{4}[-/]\d{2}[-/]\d{2}\b)(\d{2,}(?:[.,]\d+)?) ?${CUP}? ?[-–/] ?(\d{2,3}(?:[.,]\d+)?) ?[-–/] ?(\d{2,3}(?:[.,]\d+)?)(?: ?(?:in )?(cm\b|centimet)| ?(in\b|inch|"|”|″)|(?!\d))`,
+  "dgi",
+);
+
+const TAPE_PART = `(under[- ]?bust|rib[- ]?cage|(?:over[- ]?)?bust|chest|waist(?:line)?|hips?)`;
+const TAPE_LENGTH =
+  /\b(\d{2,}(?:[.,]\d+)?)\s*[- ]?(cm\b(?!³)|centimet(?:er|re)s?\b|in(?:ch(?:es)?)?\b|["”″])/gi;
+const TAPE_LINK = String.raw`(?:[\s:=,]+(?:girth|circumference|measurement|is|are|now|currently|measur(?:es?|ing)|cinches|tapers|narrows|narrow|slim|small|wide|full|modest|just|at|around|of|to|roughly|nearly|near|about|approximately|approx\.?)){0,5}`;
+const BEFORE_TAPE = new RegExp(String.raw`\b${TAPE_PART}\b${TAPE_LINK}[\s:=,~]+$`, "i");
+const AFTER_TAPE = new RegExp(
+  String.raw`^\s*(?:(?:at|around)\s+(?:(?:the|her|his|their)\s+)?)?${TAPE_PART}\b`,
   "i",
 );
 
-/** A bra band in "34DD-25-36" isn't a measurement around the fullest point. */
-function readGirths(text: string): {
-  girths: FigureSpec["girths"];
-  bustGirth: number | null;
-  underbust: number | undefined;
-} {
-  let underbust: number | undefined;
-  let bustGirth: number | null = null;
-  const tape =
-    /\b(?:(under[- ]?bust)|(?:over[- ]?)?bust|chest)(?: (?:girth|circumference|measurement))?\s*[:=]?\s*(\d{2,}(?:[.,]\d+)?)\s*(cm\b|centimet\w*|in\b|inches\b|["”″])/gi;
-  for (const [, under, value, unit = "cm"] of text.matchAll(tape)) {
-    const cm = real(value) * (/^c/i.test(unit) ? 1 : 2.54);
-    if (under) underbust = clamp(cm, FIGURE_RANGE.underbustGirth);
-    else bustGirth = clamp(cm, FIGURE_RANGE.bustGirth);
+type GirthKey = "waist" | "hips" | "underbust" | "bustGirth";
+type Tape = { key: GirthKey; cm: number; scale: number; at: number; number: string };
+
+function tapeKey(part: string): GirthKey {
+  if (/^waist/i.test(part)) return "waist";
+  if (/^hip/i.test(part)) return "hips";
+  if (/^(?:under|rib)/i.test(part)) return "underbust";
+  return "bustGirth";
+}
+
+/** Keep the number's position so a cast read can correct it in place,
+ * without touching the unit, labels, qualifiers or neighbouring features. */
+function* tapes(text: string): Generator<Tape> {
+  // Consume each label once. In "narrow ribcage, 62 cm waist, 94 cm hips"
+  // the comma separates the previous feature from the next measurement.
+  let start = 0;
+  for (const match of text.matchAll(TAPE_LENGTH)) {
+    const [words, value, unit] = match;
+    if (!value || !unit) continue;
+    const prefix = BEFORE_TAPE.exec(text.slice(Math.max(start, match.index - 80), match.index));
+    const end = match.index + words.length;
+    const suffix = AFTER_TAPE.exec(text.slice(end, end + 45));
+    const useSuffix = suffix && (!prefix || prefix[0].includes(","));
+    const part = useSuffix ? suffix[1] : prefix?.[1];
+    if (!part || noncurrent(text, match.index)) continue;
+    start = end + (useSuffix ? suffix[0].length : 0);
+    const tail = text.slice(start, start + 45);
+    // A comma alone separates traits. "Wide hips, 155 cm, 45 kg" gives
+    // stature and mass, not a second use for the same length.
+    if (
+      !useSuffix &&
+      prefix?.[0].includes(",") &&
+      !/[:=]\s*$|\b(?:at|around|circumference|girth|measur\w*)\s*$/i.test(prefix[0]) &&
+      !/^\s+(?:round|around|in circumference)\b/i.test(tail)
+    )
+      continue;
+    if (/^\s+(?:wider|narrower|smaller|larger|across|wide|long|tall|below|above)\b/i.test(tail))
+      continue;
+    const scale = /^c/i.test(unit) ? 1 : 2.54;
+    const cm = real(value) * scale;
+    if (!Number.isFinite(cm)) continue;
+    yield { key: tapeKey(part), cm, scale, at: match.index, number: value };
+    // In a list like "waist 62 cm; hips 93;" the first unit applies to both.
+    const next =
+      /^\s*[,;]\s*(waist|hips?)\s*[:=]?\s*(\d{2,3}(?:[.,]\d+)?)(?=\s*(?:[,;.](?!\d)|$))/i.exec(
+        tail,
+      );
+    if (next?.[1] && next[2])
+      yield {
+        key: tapeKey(next[1]),
+        cm: real(next[2]) * scale,
+        scale,
+        at: start + next[0].length - next[2].length,
+        number: next[2],
+      };
   }
-  const match = GIRTHS.exec(text);
-  if (match === null) return { girths: null, bustGirth, underbust };
-  const metric = match[5] !== undefined || (match[6] === undefined && Number(match[3]) >= 50);
+  const match = Array.from(text.matchAll(GIRTHS)).find(
+    (item) => real(item[3]) >= 12 && real(item[4]) >= 20 && !noncurrent(text, item.index),
+  );
+  if (!match) return;
+  const metric = match[5] !== undefined || (match[6] === undefined && real(match[3]) >= 50);
   const scale = metric ? 1 : 2.54;
-  const waist = real(match[3]) * scale;
-  const hips = real(match[4]) * scale;
-  const held = { waist: clamp(waist, FIGURE_RANGE.waist), hips: clamp(hips, FIGURE_RANGE.hips) };
-  if (!match[2]) bustGirth ??= clamp(real(match[1]) * scale, FIGURE_RANGE.bustGirth);
+  for (const [i, key] of [
+    [1, "bustGirth"],
+    [3, "waist"],
+    [4, "hips"],
+  ] as const) {
+    // A band in "34DD-25-36" isn't a measurement around the fullest point.
+    if (i === 1 && match[2]) continue;
+    const number = match[i];
+    const at = match.indices?.[i]?.[0];
+    const cm = real(number) * scale;
+    if (number && at !== undefined && Number.isFinite(cm)) yield { key, cm, scale, at, number };
+  }
+}
+
+/** Resolve each independently so a single named measurement never invents its neighbour. */
+function readGirths(text: string) {
+  const values: Partial<Record<GirthKey, number>> = {};
+  for (const { key, cm, at } of tapes(text)) {
+    if (
+      values[key] === undefined ||
+      /\b(?:now|currently|today|presently)\b[^;.!?\n]*$/i.test(
+        text.slice(Math.max(0, at - 120), at),
+      )
+    )
+      values[key] = cm;
+  }
+  return { ...values, bustGirth: values.bustGirth ?? null };
+}
+
+function correctGirths(text: string, stated: ReturnType<typeof readGirths>): string {
+  let result = text;
+  const readings = Array.from(tapes(text)).sort((a, b) => b.at - a.at);
+  let previous = text.length;
+  for (const { key, cm, scale, at, number } of readings) {
+    if (at === previous) continue;
+    previous = at;
+    const target = stated[key];
+    if (target == null || Math.abs(target - cm) < 0.01) continue;
+    const replacement = Number((target / scale).toFixed(2));
+    result = result.slice(0, at) + replacement + result.slice(at + number.length);
+  }
+  return result;
+}
+
+export function heldGirths(waist?: number, hips?: number): FigureSpec["girths"] {
+  if (waist === undefined && hips === undefined) return null;
+  const w = waist === undefined ? undefined : clamp(waist, FIGURE_RANGE.waist);
+  const h = hips === undefined ? undefined : clamp(hips, FIGURE_RANGE.hips);
   return {
-    girths: { ...held, exact: held.waist === waist && held.hips === hips },
-    bustGirth,
-    underbust,
+    ...(w === undefined ? {} : { waist: w }),
+    ...(h === undefined ? {} : { hips: h }),
+    exact: w === waist && h === hips,
   };
 }
 
@@ -683,16 +895,44 @@ function readGirths(text: string): {
 const MILK_OR_RATE =
   /^\s*(?:(?:of\s+)?(?:breast\s*)?milk|daily|hourly|weekly|(?:\/\s*|(?:per|an?)\s+)?(?:day|week|hour|hr|24\s*h(?:rs?|ours?)?))\b/i;
 
+/** A change describes the destination. A comparison can also follow it. */
+export function currentMeasurements(text: string) {
+  return text
+    .replace(/\b(?:(?:going|went) )?from\b[^;!?]*?\bto\s+/i, "to ")
+    .replace(/\b(?:up|down) from\b[^,;]+/i, "");
+}
+
+interface Amount {
+  ml: number;
+  words: string;
+  qualifier: string;
+  each: boolean;
+  total: boolean;
+}
+
 /** Model volume is the bilateral mean, before the independent asymmetry split. */
-function statedVolume(text: string): number | undefined {
+function perSide(volumes: Amount[], text: string) {
+  const match =
+    volumes.find((volume) => volume.each) ?? volumes.find((volume) => volume.total) ?? volumes[0];
+  if (!match) return;
+  const both =
+    !match.each &&
+    (match.total ||
+      (volumes.length === 1 && /\b(?:total|combined|both breasts together)\b/i.test(text)));
+  const count = both ? 2 : 1;
+  return { ml: match.ml / count, words: match.words, qualifier: match.qualifier, count };
+}
+
+function clauseVolumes(text: string, augmented: boolean | undefined) {
   // Keep the qualifier with its own amount, in either order. A bare
   // "350 mL" can be followed by "(700 mL total)" or vice versa.
-  const volumes = [];
+  const volumes: Amount[] = [];
+  const implants: Amount[] = [];
   for (const match of text.matchAll(
     /(?<!\w)((?:\d{1,3}(?:[, \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d+)?|[.,]\d+)\s*(ml|cc|cm³|millilit(?:re|er)s?|lit(?:re|er)s?|l)(?!\w)(?:\s*(?:(each|per (?:breast|side))|((?:in )?total|combined|both breasts together))\b)?/gi,
   )) {
     const [words, amount, unit, each, total] = match;
-    if (!amount || !unit) continue;
+    if (!amount || !unit || noncurrent(text, match.index)) continue;
     const suffix = text.slice(match.index + words.length);
     if (MILK_OR_RATE.test(suffix)) continue;
     // "34L" and "UK 32L cup" are bra sizes. An explicit qualifier,
@@ -719,17 +959,163 @@ function statedVolume(text: string): number | undefined {
     const digits =
       grouped && (!litres || /,\d{3}[.,]/.test(compact)) ? compact.replaceAll(",", "") : compact;
     const ml = real(digits) * (litres ? 1000 : 1);
-    if (Number.isFinite(ml)) volumes.push({ ml, each, total });
+    if (!Number.isFinite(ml)) continue;
+    // Keep an implant dose separate from the final volume, even in one
+    // sentence. "350 cc implants, final volume 650 mL each" states both.
+    const before = text.slice(Math.max(0, match.index - 85), match.index);
+    const attached = /^\s+(?:of )?(?:(?:silicone|saline|breast)\s+){0,2}implants?\b/i.test(suffix);
+    if (attached && !augmented) continue;
+    const dose =
+      augmented &&
+      (attached ||
+        /\b(?:implants?|augmentation|boob job)\s*[,(:=]?\s*(?:(?:of|with|using|are|were|by|about|adding|adds?|size|volume)\s+){0,2}$/i.test(
+          before,
+        ) ||
+        (implants.length > 0 &&
+          !!total &&
+          !/\b(?:final|resulting) (?:breast )?volume\b/i.test(before)));
+    const qualifier = words.slice(words.indexOf(unit) + unit.length);
+    (dose ? implants : volumes).push({ ml, words, qualifier, each: !!each, total: !!total });
   }
-  const each = volumes.find((volume) => volume.each);
-  const total = volumes.find((volume) => volume.total);
-  const match = each ?? total ?? volumes[0];
-  if (!match) return undefined;
-  const bilateral =
-    each === undefined &&
-    (total !== undefined ||
-      (volumes.length === 1 && /\b(?:total|combined|both breasts together)\b/i.test(text)));
-  return match.ml / (bilateral ? 2 : 1);
+  return {
+    volume: perSide(volumes, implants.length ? "" : text),
+    implant: perSide(implants, volumes.length ? "" : text),
+  };
+}
+
+/** A raw appearance can also describe a drink or a container. Only consider
+ * volumes attached to the chest or implants, in the same short clause. */
+export function breastVolumes(text: string, scope: "field" | "prose" = "prose") {
+  let volumeMatch: ReturnType<typeof perSide>;
+  let implantMatch: ReturnType<typeof perSide>;
+  let augmented: boolean | undefined;
+  for (const raw of physicalStatements(text)) {
+    const clause = currentMeasurements(raw);
+    const status = implantStatus(clause);
+    if (status !== undefined) augmented = status;
+    if (status === false) implantMatch = undefined;
+    const size =
+      /\b(?:breasts?|bust)\b/i.test(clause) ||
+      (augmented && /\b(?:final|resulting) volume\b/i.test(clause));
+    if (scope === "prose" && !status && !size) continue;
+    if (scope === "prose" && /\b(?:bottle|drink|output|water|cup of|holds?)\b/i.test(clause))
+      continue;
+    const amounts = clauseVolumes(clause, status);
+    volumeMatch ??= amounts.volume;
+    if (amounts.implant) implantMatch = amounts.implant;
+  }
+  return {
+    volume: volumeMatch?.ml,
+    volumeMatch,
+    implantMl: implantMatch?.ml,
+    implantMatch,
+    augmented,
+  };
+}
+
+/** One unit conversion shared by cast ingestion and the renderer. These
+ * values stay in physical units before any restriction to the model's range. */
+export function cardMeasurements(appearance: string, scope: "field" | "prose" = "prose") {
+  return {
+    height: currentReading(appearance, (text) => bodyMeasure(text, true)),
+    weight: currentReading(appearance, (text) => bodyMeasure(text, false)),
+    ...readGirths(appearance),
+    ...breastVolumes(appearance, scope),
+  };
+}
+
+/** Keep the same canonical field text in freshly read and older sheets.
+ * Only explicit observations enter the cast. Estimates belong to the fit. */
+export function readAppearance(sheet: FigureSubject["anchor"], appearance: string) {
+  const stated = cardMeasurements(appearance);
+  const cues = appearanceCues(appearance).filter(
+    ({ noun }) => stated.augmented || !/implants?$/.test(noun),
+  );
+  if (!appearance) return { anchor: sheet, cues, stated };
+  const anchor = { ...sheet };
+  for (const field of ["height", "weight"] as const) {
+    const value = stated[field];
+    if (value === undefined) continue;
+    const next = correctBodyMeasure(anchor[field], value, field);
+    if (next.length <= castFieldLimit(field)) anchor[field] = next;
+  }
+  const add = (field: "build" | "breasts", detail: string) => {
+    const next = anchor[field] ? `${anchor[field]}, ${detail}` : detail;
+    if (next.length <= castFieldLimit(field)) anchor[field] = next;
+  };
+  for (const field of ["build", "breasts"] as const) {
+    const next = correctGirths(anchor[field], stated);
+    if (next.length <= castFieldLimit(field)) anchor[field] = next;
+  }
+  const existing = readGirths(`${anchor.build}. ${anchor.breasts}`);
+  for (const key of ["waist", "hips", "bustGirth", "underbust"] as const) {
+    const value = stated[key];
+    if (value == null || existing[key] != null) continue;
+    const chest = key === "bustGirth" || key === "underbust";
+    if (chest && anchor.gender === "male") continue;
+    const label = key === "bustGirth" ? "bust" : key;
+    add(chest ? "breasts" : "build", `${label} ${Number(value.toFixed(2))}cm`);
+  }
+  const condition = readPregnancy(appearance, anchor.gender);
+  const priorStage = readPregnancy(anchor.build, anchor.gender);
+  if (condition && priorStage === undefined) add("build", condition.label);
+  else if (
+    condition !== undefined &&
+    priorStage &&
+    (!condition ||
+      (!("unspecified" in condition.stage) && priorStage.stage.weeks !== condition.stage.weeks))
+  ) {
+    // Replace just a matching stage phrase. An estimated week from a
+    // month or trimester must never become an exact week in the sheet.
+    const build = anchor.build.replace(
+      /\b(?:(?:\d{1,2}|[a-z]+(?:-[a-z]+)?)[- ](?:weeks?|months?) )?pregnant\b|\b(?:first|second|third|1st|2nd|3rd) trimester\b/gi,
+      (phrase) =>
+        digits(phrase.toLowerCase()).replace(/(\d)-/, "$1 ") === priorStage.label
+          ? (condition?.label ?? "not pregnant")
+          : phrase,
+    );
+    if (build.length <= castFieldLimit("build")) anchor.build = build;
+  }
+  const size = anchor.gender === "male" ? undefined : readBust(appearance, 75, "prose");
+  const previous = readBust(anchor.breasts, 75);
+  if (size && !previous) add("breasts", size.eu);
+  else if (size && previous && size.eu !== previous.eu) {
+    const next = anchor.breasts.replace(previous.words, size.eu);
+    if (next.length <= castFieldLimit("breasts")) anchor.breasts = next;
+  }
+  if (anchor.gender !== "male" && (stated.augmented || stated.volume !== undefined)) {
+    const prior = breastVolumes(anchor.breasts, "field");
+    // A previous summary can have lost the word "implant". Restore the
+    // qualifier rather than preserving the dose as a second, false total.
+    const dose = stated.implantMl;
+    const mislabeled =
+      dose !== undefined &&
+      prior.implantMl === undefined &&
+      prior.volume === dose &&
+      prior.volumeMatch?.words;
+    // Replace a conflicting quantity in its own role. Preserve side/total
+    // qualifiers, shape and other details, and leave ambiguous repeats alone.
+    const correct = (match: ReturnType<typeof perSide>, value: number | undefined) => {
+      if (!match || value === undefined || match.ml === value) return;
+      const { words, count, qualifier } = match;
+      if (anchor.breasts.indexOf(words) !== anchor.breasts.lastIndexOf(words)) return;
+      const next = anchor.breasts.replace(words, `${value * count} mL${qualifier}`);
+      if (next.length <= castFieldLimit("breasts")) anchor.breasts = next;
+    };
+    correct(prior.implantMatch, dose);
+    if (!mislabeled) correct(prior.volumeMatch, stated.volume);
+    if (dose !== undefined && prior.implantMl === undefined) {
+      const detail = `${dose} mL implants per side`;
+      if (mislabeled) {
+        const next = anchor.breasts.replace(mislabeled, detail);
+        if (next.length <= castFieldLimit("breasts")) anchor.breasts = next;
+      } else add("breasts", detail);
+    } else if (stated.augmented && prior.augmented === undefined)
+      add("breasts", "breast augmentation");
+    if (stated.volume !== undefined && (prior.volume === undefined || mislabeled))
+      add("breasts", `${stated.augmented ? "final volume " : ""}${stated.volume} mL per side`);
+  }
+  return { anchor: withAppearanceCues(anchor, cues), cues, stated };
 }
 
 /** Older extractions clipped values at these limits. Recover a larger
@@ -740,7 +1126,7 @@ export function restoreClippedMeasurements(
 ): FigureExtractSubject {
   const restored = { ...saved };
   if ((saved.statedBreastMl ?? saved.breastMl) === 1600) {
-    const ml = statedVolume(anchor.breasts);
+    const ml = breastVolumes(anchor.breasts, "field").volume;
     if (ml !== undefined && ml > 1600) {
       restored.statedBreastMl = Math.min(ml, FIGURE_RANGE.breast[1]);
       delete restored.breastMl;
@@ -748,13 +1134,47 @@ export function restoreClippedMeasurements(
   }
   if (saved.bustCm === 165) {
     const { bustGirth } = readGirths(`${anchor.build} ${anchor.breasts}`);
-    if (bustGirth !== null && bustGirth > 165) restored.bustCm = bustGirth;
+    if (bustGirth !== null && bustGirth > 165)
+      restored.bustCm = clamp(bustGirth, FIGURE_RANGE.bustGirth);
   }
   return restored;
 }
 
 // Keep "no breast implants" and "no breast surgery" out of the size vocabulary.
 const FLAT_CHEST = /\b(?:flat[- ]?chest(?:ed)?|no\s+(?:breasts|breast\s+tissue)|breastless)\b/i;
+
+function resolvedTapes(
+  anchor: Pick<FigureSubject["anchor"], "build" | "breasts">,
+  card: ReturnType<typeof cardMeasurements>,
+  extracted: Measurements | undefined,
+) {
+  const local = readGirths(`${anchor.build} ${anchor.breasts}`);
+  const girths = heldGirths(
+    card.waist ?? extracted?.waistCm ?? local.waist,
+    card.hips ?? extracted?.hipsCm ?? local.hips,
+  );
+  const bust = card.bustGirth ?? extracted?.bustCm ?? local.bustGirth;
+  const under = card.underbust ?? extracted?.underbustCm ?? local.underbust;
+  const bustGirth = bust === null ? null : clamp(bust, FIGURE_RANGE.bustGirth);
+  const underbust = under === undefined ? undefined : clamp(under, FIGURE_RANGE.underbustGirth);
+  return { girths, bustGirth, underbust };
+}
+
+/** A goal or past weight does not establish a current body mass index. */
+function statedBmi(text: string) {
+  for (const match of text.matchAll(
+    /\b(?:bmi|body mass index)\s*(?:[:=]|is|of)?\s*(\d{2}(?:[.,]\d+)?)\b/gi,
+  )) {
+    const before = text.slice(Math.max(0, match.index - 40), match.index);
+    if (
+      /\b(?:target|goal|ideal|former|previous|old|desired|not|below|above)\b[^.;\n]*$/i.test(before)
+    )
+      continue;
+    const value = real(match[1]);
+    if (value >= FIGURE_RANGE.bmi[0] && value <= FIGURE_RANGE.bmi[1]) return value;
+  }
+  return undefined;
+}
 
 /** Resolve local and extracted measurements together, using the final body size.
  * Prefer literal measurements and cup labels to a model's inferred millilitres.
@@ -763,15 +1183,12 @@ function readMeasurements(
   anchor: Pick<FigureSubject["anchor"], "build" | "breasts">,
   bmi: number,
   typicalChest: number,
-  extracted?: Measurements,
+  extracted: Measurements | undefined,
+  appearance: string,
+  card: ReturnType<typeof cardMeasurements>,
+  tapes: ReturnType<typeof resolvedTapes>,
 ) {
-  const {
-    girths,
-    bustGirth: localBust,
-    underbust: localUnderbust,
-  } = readGirths(`${anchor.build} ${anchor.breasts}`);
-  const bustGirth = extracted?.bustCm ?? localBust;
-  const underbust = extracted?.underbustCm ?? localUnderbust;
+  const { bustGirth, underbust } = tapes;
   const band = underbust === undefined ? estimatedBand(bmi) : Math.round(underbust / 5) * 5;
   const text = withoutNippleClauses(
     anchor.breasts.replace(
@@ -784,32 +1201,46 @@ function readMeasurements(
   // The cast reader converts sizes to EU cups and can round measurements.
   // Use the original card first for each field. Legacy breastMl could be
   // guessed, so it only applies when no literal volume or cup is available.
-  const volume = extracted?.statedBreastMl ?? statedVolume(anchor.breasts);
+  const local = breastVolumes(anchor.breasts, "field");
+  const augmented = card.augmented ?? local.augmented;
+  const implantMl = card.implantMl ?? local.implantMl;
+  // Older summaries and extractions can mistake the implant for the
+  // completed size. Preserve a genuinely independent final measurement.
+  const finalVolume = (ml?: number) => (ml === implantMl ? undefined : ml);
+  const volume = card.volume ?? finalVolume(extracted?.statedBreastMl) ?? finalVolume(local.volume);
   const cup =
+    readBust(appearance, band, "prose") ??
     (extracted?.cupSize ? readBust(extracted.cupSize, band) : undefined) ??
     readBust(anchor.breasts, band) ??
     bandedBust(anchor.build);
   const flat = FLAT_CHEST.test(text);
+  // An implant does not erase the described result. When a tape or
+  // implant dose is given, keep it ahead of qualitative size estimates.
+  const inferred =
+    augmented && (bustGirth !== null || implantMl !== undefined)
+      ? undefined
+      : ((flat && !augmented ? 0 : extracted?.breastMl) ?? bustInWords(text));
   const raw =
     volume ??
     cup?.ml ??
-    (flat ? 0 : extracted?.breastMl) ??
-    bustInWords(text) ??
-    estimatedVolume(bustGirth, underbust, bmi, typicalChest);
+    inferred ??
+    estimatedVolume(bustGirth, underbust, bmi, typicalChest) +
+      (augmented && bustGirth === null ? (implantMl ?? DEFAULT_IMPLANT_ML) : 0);
   // The smallest cup bounds estimates only. A literal volume can sit
   // anywhere between flat and that cup, just as it can in the editor.
   const breast =
     volume !== undefined || raw === 0
       ? clamp(raw, [0, FIGURE_RANGE.breast[1]])
       : clamp(raw, FIGURE_RANGE.breast);
-  const stated = volume !== undefined ? volume === breast : cup !== undefined || flat;
+  const stated =
+    volume !== undefined ? volume === breast : cup !== undefined || (flat && !augmented);
   const label =
     breast === 0
       ? "Flat"
       : volume !== undefined || (cup === undefined && extracted?.breastMl !== undefined)
         ? `${breast} mL per side`
         : (cup?.words ?? cupOf(breast, band));
-  return { girths, bustGirth, underbust, breast, label, stated };
+  return { breast, label, stated, augmented };
 }
 
 /** Negated build/appearance descriptor phrase ("not overly muscular", "never fat", "neither plump nor thin"). */
@@ -826,6 +1257,23 @@ function stripNegatedBuild(text: string): string {
   });
 }
 
+// A cast build may be in another language. It can support an extraction
+// even without a local match. Labels, measurements and regional details
+// alone carry no such evidence.
+function unclassifiedFrame(phrase: string): boolean {
+  if (
+    /\d|\b(?:not|no|never|without|neither|unknown|unspecified|unclear|none|pregnan\w*|trimester|hair|skin|clothes|clothing|jacket|shoulders?|arms?|legs?|thighs?|waist|hips?|bust|breasts?|chest|belly|abdomen|stomach)\b/i.test(
+      phrase,
+    )
+  )
+    return false;
+  const words = phrase.replace(
+    /\b(?:an?|the|with|and|of|her|his|their|is|are|very|quite|rather|only|full|round|long[- ]legged|tall|short|tiny|leggy|height|weight|body|build|built|frame|figure|physique|woman|man|person|stated|provided|described|missing)\b/gi,
+    " ",
+  );
+  return /\p{L}{3}/u.test(words);
+}
+
 /**
  * What a build's words say together: the first to speak of a value in the text
  * sets it. What is said of one part ("a tiny waist", "thick muscular thighs",
@@ -834,7 +1282,19 @@ function stripNegatedBuild(text: string): string {
  */
 function readBuild(text: string): Build {
   const parts: Build[] = [];
-  const cleaned = stripNegatedBuild(text);
+  const cleaned = stripNegatedBuild(text)
+    .replace(/\b(?:breasts?|chest|bust|buttocks?)\s*(?::\s*|\s+(?:is|are)\s+)[a-z -]+/gi, " ")
+    .replace(
+      /\b(?:heavy|full|round|thick|soft|large|big|broad),\s*(?=[a-z-]+ (?:breasts?|chest|hips|thighs|legs|arms|shoulders)\b)/gi,
+      "",
+    )
+    .replace(
+      /\b(shoulders|waist|hips|thighs|legs|arms|belly|tummy|stomach|abdomen|midriff|abs)(?::\s*|\s+)(?:(?:is|are|look|looks)\s+)?((?:(?:very|slightly|rather|quite)\s+)?[a-z-]+)\b/gi,
+      (match, noun: string, word: string) => {
+        const phrase = `${word} ${noun}`;
+        return firstOf(phrase, PART_WORDS) ? phrase : match;
+      },
+    );
   const whole = cleaned.replace(
     BODY_PART,
     (phrase, _with, listed?: string, plain?: string, offset = 0, source = "") => {
@@ -847,13 +1307,36 @@ function readBuild(text: string): Build {
         return " ";
       }
       const said = firstOf(part, PART_WORDS);
-      if (said !== undefined) parts.push(said);
+      // Length and calibre are independent even when both modify "legs".
+      if (/\blegs$/i.test(part)) {
+        const thighs = firstOf(part.replace(/legs$/i, "thighs"), PART_WORDS)?.proportions?.thighs;
+        if (thighs !== undefined)
+          parts.push({ proportions: { thighs: clamp(thighs * degree(part), [-2, 2]) } });
+      }
+      if (said !== undefined) {
+        const strength = degree(part);
+        const scaled = { ...said };
+        if (said.waist !== undefined) scaled.waist = said.waist * strength;
+        if (said.hips !== undefined) scaled.hips = said.hips * strength;
+        if (said.proportions)
+          scaled.proportions = Object.fromEntries(
+            Object.entries(said.proportions).map(([key, value]) => [
+              key,
+              clamp(value * strength, [-2, 2]),
+            ]),
+          );
+        parts.push(scaled);
+      }
       const activity = firstOf(part, BUILD_WORDS)?.activity;
       if (activity !== undefined && activity > 2) parts.push({ activity });
       return " ";
     },
   );
-  const wholeMatches = allInOrder(whole, BUILD_WORDS);
+  const description = whole.replace(
+    /\b(?:low|little|very little|no|minimal|without|hardly any|barely any|not much|some|excess)?\s*(?:body[- ]fat|fat[- ]free|fat percentage)\b|\b(?:little|no|minimal|without|hardly any|barely any|not much|some) fat\b/gi,
+    " ",
+  );
+  const wholeMatches = allInOrder(description, BUILD_WORDS);
   const shape = parts.filter((part) => part.waist !== undefined || part.hips !== undefined);
   const partProps = parts.filter((part) => part.proportions !== undefined);
   const trained = parts.filter((part) => !shape.includes(part) && !partProps.includes(part));
@@ -861,6 +1344,20 @@ function readBuild(text: string): Build {
     {},
     ...[...shape, ...wholeMatches, ...trained].toReversed(),
   ) as Build;
+  // Keep the most specific size in the stated direction. A phrase
+  // like "soft, overweight" still contributes softness independently.
+  for (const { sizeBmi } of wholeMatches) {
+    if (sizeBmi === undefined || merged.sizeBmi === undefined) continue;
+    if (merged.sizeBmi >= 25) merged.sizeBmi = Math.max(merged.sizeBmi, sizeBmi);
+    else merged.sizeBmi = Math.min(merged.sizeBmi, sizeBmi);
+  }
+  if (
+    merged.sizeBmi === undefined &&
+    merged.bmi === undefined &&
+    merged.widthBmi === undefined &&
+    description.split(/[,;.\n]/).some(unclassifiedFrame)
+  )
+    merged.unclassified = true;
   // Explicit training/muscle cues ("slim, muscular", "petite, athletic") win activity over size words.
   const maxTrained = wholeMatches.reduce(
     (best, item) =>
@@ -884,7 +1381,10 @@ function readBuild(text: string): Build {
 }
 
 /** Shares of the face model's groups: every group a word names, evenly; the typical European mix without one. */
-function readGroups(anchor: FigureSubject["anchor"]): {
+function readGroups(
+  anchor: FigureSubject["anchor"],
+  measured?: Measurements["groups"],
+): {
   shares: Record<FigureGroup, number>;
   stated: boolean;
 } {
@@ -893,6 +1393,13 @@ function readGroups(anchor: FigureSubject["anchor"]): {
     FigureGroup,
     number
   >;
+  if (measured) {
+    const sum = FIGURE_GROUPS.reduce((total, key) => total + (measured[key] ?? 0), 0);
+    if (sum > 0.01) {
+      for (const key of FIGURE_GROUPS) shares[key] = (measured[key] ?? 0) / sum;
+      return { shares, stated: true };
+    }
+  }
   // "African American" and "Korean American" name where someone lives, not a second parent.
   const parents =
     /[a-z] ?-? ?american\b/i.test(anchor.ethnicity) && named.length > 1
@@ -914,6 +1421,11 @@ export function figureSeed(name: string): number {
   return hash >>> 0;
 }
 
+/** Cast reads issue fresh entry IDs. The name is unique within a cast and
+ * the card distinguishes namesakes. A saved seed then survives even a rename. */
+export const figureSubjectSeed = (characterId: string, name: string): number =>
+  figureSeed(`${characterId}:${castKey(name)}`);
+
 /** The clauses of a description, so an adjective reaches only the noun beside it. */
 const clauses = (text: string): string[] => text.split(/[,;.]|\band\b|\bwith\b|\bbut\b/i);
 
@@ -929,7 +1441,10 @@ const NEGATED_FACE_ADJ =
   /\b(?:not|never|no|without|neither)\s+(?:an?\s+)?(?:(?:very|too|overly|particularly|really)\s+)?(?:[\p{L}-]+(?:\s+(?:or|nor)\s+(?:(?:very|too|overly)\s+)?[\p{L}-]+)*)/giu;
 
 function readFace(anchor: FigureSubject["anchor"]): Partial<Record<FaceTrait, number>> {
-  const traits: Partial<Record<FaceTrait, number>> = {};
+  // A named jaw or chin is stronger evidence than the usual outline
+  // implied by a face shape, whichever the card mentions first.
+  const outline: Partial<Record<FaceTrait, number>> = {};
+  const specific: typeof outline = {};
   const read = (text: string, about?: RegExp) => {
     for (const rawClause of clauses(text)) {
       for (const { noun, traits: measured } of FACE_WORDS) {
@@ -938,6 +1453,7 @@ function readFace(anchor: FigureSubject["anchor"]): Partial<Record<FaceTrait, nu
         const clause = rawClause.replace(NEGATED_FACE_ADJ, (full) =>
           measured.some(({ words }) => firstOf(full, words) !== undefined) ? " " : full,
         );
+        const traits = noun.test("face") ? outline : specific;
         for (const { trait, words } of measured) {
           const step = firstOf(clause, words);
           if (step !== undefined) traits[trait] ??= clamp(step * degree(clause), [-2.5, 2.5]);
@@ -948,7 +1464,7 @@ function readFace(anchor: FigureSubject["anchor"]): Partial<Record<FaceTrait, nu
   read(anchor.face);
   // The eyes' field often holds adjectives alone, as in "green, almond-shaped".
   read(anchor.eyes, /eyes/);
-  return traits;
+  return { ...outline, ...specific };
 }
 
 const NATURAL_HAIR: Record<FigureGroup, Rgb> = {
@@ -1159,68 +1675,141 @@ type Measurements = Pick<
   FigureExtractSubject,
   | "age"
   | "male"
+  | "groups"
   | "activity"
+  | "face"
+  | "proportions"
+  | "waistOffsetCm"
+  | "hipsOffsetCm"
   | "heightCm"
   | "weightKg"
   | "bmi"
   | "bustCm"
+  | "waistCm"
+  | "hipsCm"
   | "underbustCm"
   | "cupSize"
   | "statedBreastMl"
   | "breastMl"
 >;
 
+/** An inferred intensity can refine a named trait, but cannot turn narrow
+ * into broad. Later manual overrides still own their exact values. */
+const measuredOffset = (direct?: number, model?: number): number | undefined =>
+  direct !== undefined && model !== undefined && direct * model <= 0 ? direct : model;
+
+function measuredTraits<K extends string>(
+  baseline: Partial<Record<K, number>>,
+  stated: Partial<Record<K, number>>,
+  model?: Partial<Record<K, number>>,
+): Partial<Record<K, number>> {
+  const values = { ...baseline, ...stated };
+  for (const key in model) {
+    const offset = measuredOffset(stated[key], model[key]);
+    if (offset !== undefined) values[key] = offset;
+  }
+  return values;
+}
+
 /** Resolve measurements before deriving band, volume and seeded shape from them.
  * Pass an explicit `seed` to keep identity across renames. */
 export function readFigure(
-  { anchor }: FigureSubject,
+  { anchor: sheet }: FigureSubject,
   explicitSeed?: number,
   extracted?: Measurements,
+  appearance = "",
+  edits?: Pick<FigureUserOverrides, "height" | "weight" | "male" | "age" | "activity">,
 ): FigureSpec {
+  const { anchor, cues, stated: card } = readAppearance(sheet, appearance);
   const localAge = readAge(anchor.age);
-  const age = extracted?.age === undefined ? localAge.age : Math.round(extracted.age);
-  const male = extracted?.male ?? readMale(anchor);
-  const { shares: groups, stated: groupStated } = readGroups(anchor);
+  const age =
+    edits?.age ?? (extracted?.age === undefined ? localAge.age : Math.round(extracted.age));
+  const male = edits?.male ?? extracted?.male ?? readMale(anchor);
+  const { shares: groups, stated: groupStated } = readGroups(anchor, extracted?.groups);
   const facts: FigureFact[] = [];
   const fact = (key: FigureFact["key"], value: string, stated: boolean) =>
     facts.push({ key, value, from: stated ? "card" : "estimate" });
   fact("age", String(age), extracted?.age !== undefined || localAge.stated);
 
-  const build = readBuild(anchor.build);
-  const usualHeight = 163 + 13.5 * male - 5 * groups.asian;
+  // A full cast field can leave no room for an additional phrase. The
+  // sculpt still sees every regional cue, before broader summary terms.
+  const cardWords = (...keys: (typeof cues)[number]["field"][]) =>
+    cues
+      .filter((cue) => keys.includes(cue.field))
+      .map((cue) => cue.phrase)
+      .join(", ");
+  const direct = readBuild(cardWords("build"));
+  const sheetBuild = readBuild(sheet.build);
+  const build = { ...sheetBuild, ...direct };
   const statedHeight =
-    extracted?.heightCm === undefined ? readHeight(anchor.height) : Math.round(extracted.heightCm);
-  const heightWords = readBuild(anchor.height).height;
-  const height = clamp(
-    statedHeight ?? Math.round(usualHeight + (heightWords ?? build.height ?? 0)),
-    FIGURE_RANGE.height,
+    card.height ??
+    (extracted?.heightCm === undefined
+      ? readHeight(anchor.height)
+      : Math.round(extracted.heightCm));
+  const cleanAss = stripNegatedSeatText(anchor.ass);
+  const seat = firstOf(cardWords("ass"), SEAT_WORDS) ?? firstOf(cleanAss, SEAT_WORDS) ?? 0;
+  const waist = clamp(
+    measuredOffset(direct.waist, extracted?.waistOffsetCm) ?? build.waist ?? 0,
+    [-14, 24],
   );
+  const hips = clamp(
+    measuredOffset(direct.hips, extracted?.hipsOffsetCm) ?? (build.hips ?? 0) + 0.6 * seat,
+    [-12, 18],
+  );
+  const heightWords = readBuild(anchor.height).height;
+  if (heightWords !== undefined) build.height = heightWords;
+  const statedWeight = card.weight ?? extracted?.weightKg ?? readWeight(anchor.weight);
+  const tapes = resolvedTapes(anchor, card, extracted);
+  const { girths, bustGirth, underbust } = tapes;
+  const {
+    height,
+    weight,
+    bmi,
+    clamped: weightClamped,
+  } = resolveFrame({
+    age,
+    male,
+    build,
+    // A waist measured during pregnancy is still a shape constraint,
+    // but it is poor evidence of underlying body mass.
+    girths:
+      girths?.waist !== undefined && readPregnancy(anchor.build, anchor.gender)
+        ? heldGirths(undefined, girths.hips)
+        : girths,
+    waist,
+    hips,
+    height: edits?.height ?? statedHeight,
+    weight: statedWeight,
+    editedWeight: edits?.weight,
+    statedBmi: statedBmi(appearance) ?? statedBmi(`${sheet.build}, ${sheet.weight}`),
+    inferredBmi: extracted?.bmi,
+  });
   fact("height", `${height} cm`, statedHeight === height);
-
-  const squared = (height / 100) ** 2;
-  const statedWeight = extracted?.weightKg ?? readWeight(anchor.weight);
-  const rawWeight =
-    statedWeight ??
-    (extracted?.bmi ?? build.bmi ?? 21.6 + 1.6 * male + 0.045 * (age - 25)) * squared;
-  const { weight, bmi, clamped: weightClamped } = boundWeightForHeight(rawWeight, height);
   fact("weight", `${weight} kg`, statedWeight !== undefined && !weightClamped);
 
-  const measures = readMeasurements(anchor, bmi, typicalGirths(bmi, male, height).chest, extracted);
-  const { girths, bustGirth } = measures;
-  const waist = clamp(build.waist ?? 0, [-14, 24]);
-  const cleanAss = stripNegatedSeatText(anchor.ass);
-  const hips = clamp((build.hips ?? 0) + 0.6 * (firstOf(cleanAss, SEAT_WORDS) ?? 0), [-12, 18]);
-  const glutes = clamp(
-    firstOf(cleanAss, SEAT_GLUTE_WORDS) ?? build.proportions?.glutes ?? 0,
-    [-2, 2],
+  const measures = readMeasurements(
+    anchor,
+    bmi,
+    typicalGirths(bmi, male, height).chest,
+    extracted,
+    appearance,
+    card,
+    tapes,
+  );
+  const cardGlutes = firstOf(cardWords("ass"), SEAT_GLUTE_WORDS);
+  const localGlutes = firstOf(cleanAss, SEAT_GLUTE_WORDS);
+  const regional = measuredTraits(
+    { ...sheetBuild.proportions, ...(localGlutes === undefined ? {} : { glutes: localGlutes }) },
+    { ...direct.proportions, ...(cardGlutes === undefined ? {} : { glutes: cardGlutes }) },
+    extracted?.proportions,
   );
   const proportions: FigureProportions = {
     ...DEFAULT_PROPORTIONS,
-    ...build.proportions,
-    glutes,
+    ...regional,
     bustGirth,
-    ...(measures.underbust === undefined ? {} : { underbustGirth: measures.underbust }),
+    ...(underbust === undefined ? {} : { underbustGirth: underbust }),
   };
+  const glutes = proportions.glutes;
   const buildWords = anchor.build.trim();
   fact("build", buildWords === "" ? "Typical for the weight" : buildWords, buildWords !== "");
 
@@ -1232,16 +1821,24 @@ export function readFigure(
   const { skin, stated: skinStated } = readSkin(anchor, groups);
   fact(
     "skin",
-    skinStated ? anchor.skin : groupStated ? `Typical for ${anchor.ethnicity}` : "Fair",
+    skinStated
+      ? anchor.skin
+      : groupStated
+        ? `Typical for ${anchor.ethnicity || "the person"}`
+        : "Fair",
     skinStated,
   );
-  const face = readFace(anchor);
+  const face = measuredTraits(
+    readFace(sheet),
+    readFace({ ...sheet, face: cardWords("face", "eyes"), eyes: "" }),
+    extracted?.face,
+  );
   fact(
     "face",
     anchor.face === "" ? "Typical features" : anchor.face,
     FACE_TRAITS.some((trait) => face[trait] !== undefined),
   );
-  const eyes = firstOf(anchor.eyes, EYE_WORDS);
+  const eyes = firstOf(cardWords("eyes"), EYE_WORDS) ?? firstOf(anchor.eyes, EYE_WORDS);
   const dark = groups.asian + groups.black + groups.middleEastern > 0.5;
   fact(
     "eyes",
@@ -1253,9 +1850,15 @@ export function readFigure(
   fact("grooming", PUBIC_LABEL[pubic], pubicStated);
 
   const seed = explicitSeed !== undefined ? explicitSeed >>> 0 : figureSeed(anchor.name);
-  const activity = extracted?.activity ?? build.activity ?? 1.4;
+  const activity =
+    edits?.activity ?? direct.activity ?? extracted?.activity ?? build.activity ?? 1.4;
   const intimate = readIntimate({
-    breastsText: anchor.breasts,
+    breastsText:
+      measures.augmented === false
+        ? anchor.breasts.replace(/\b(?:silicone|augmented|implants?|boob job)\b/gi, "")
+        : measures.augmented
+          ? `augmented, ${anchor.breasts}`
+          : anchor.breasts,
     assText: anchor.ass,
     buildText: anchor.build,
     genitalsText: anchor.genitals,
@@ -1299,27 +1902,6 @@ export function readFigure(
     facts,
   };
 }
-
-/**
- * Average natural torso girths in centimetres calibrated against the
- * 6,066-subject ANSUR II anthropometric survey (height allometry at fixed BMI
- * prevents short people from getting over-wide hips and tall people narrow waists).
- */
-export const typicalGirths = (
-  bmi: number,
-  male: number,
-  heightCm?: number,
-): { waist: number; hips: number; chest: number } => {
-  const refH = 163 + 12 * male;
-  const dH = (heightCm ?? refH) - refH;
-  const femaleChest = 47.2 + 1.87 * bmi;
-  const maleChest = 53.6 + 1.88 * bmi;
-  return {
-    chest: femaleChest + (maleChest - femaleChest) * male + (0.28 + (0.315 - 0.28) * male) * dH,
-    waist: (2.36 + 0.01 * male) * bmi + (22.4 + 4.4 * male) + (0.285 + 0.055 * male) * dH,
-    hips: (1.83 - 0.13 * male) * bmi + (55.5 - 0.7 * male) + (0.39 - 0.01 * male) * dH,
-  };
-};
 
 /** The EU cup a volume comes to on a band. */
 export function cupOf(ml: number, band: number): string {

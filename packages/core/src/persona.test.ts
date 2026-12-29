@@ -83,6 +83,8 @@ describe("settings", () => {
       castFrequency: "paired",
       castModel: "glm-5-air",
       castReasoning: null,
+      figureModel: "figure-reader",
+      figureReasoning: "medium",
     };
     expect(settingsSchema.parse(settings)).toEqual(settings);
     expect(settingsPatchSchema.parse({ theme: "light" })).toEqual({ theme: "light" });

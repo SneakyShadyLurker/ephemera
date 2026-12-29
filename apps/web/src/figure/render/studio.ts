@@ -278,7 +278,10 @@ export class Studio {
     const known = this.figures.get(id);
     if (known !== undefined && this.knows(id, spec, portrait)) return known.shape;
     const words = this.cacheWords(spec, portrait);
-    const cached = words === undefined ? undefined : this.cache?.get(words);
+    // Current-chat builds can be reused on this stage only. The tab's
+    // cache can outlive a cleared chat or a discarded reply.
+    const cache = spec.liveCast ? undefined : this.cache;
+    const cached = words === undefined ? undefined : cache?.get(words);
     // Validate direct landmarks before starting parallel work on the materials.
     const directPlan =
       cached !== undefined
@@ -327,7 +330,7 @@ export class Studio {
         if ("shape" in directPlan) build = directPlan;
         else {
           build = await paced(directPlan, alive);
-          if (words !== undefined) this.cache?.set(words, build);
+          if (words !== undefined) cache?.set(words, build);
         }
       } else {
         if (!isPortraitCoefficients(portrait) || this.loadHead === undefined)
@@ -335,7 +338,7 @@ export class Studio {
         const basis = await wanted(this.loadHead(alive), alive);
         const dense = synthesizeHead(basis, portrait.coefficients);
         build = await paced(buildFigure(stock.engine, spec, dense), alive);
-        if (words !== undefined) this.cache?.set(words, build);
+        if (words !== undefined) cache?.set(words, build);
       }
       figure = await wanted(described, alive);
       const { passes, scalp } = figure.embody(build);
