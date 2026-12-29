@@ -76,6 +76,9 @@ test("anatomy edits persist across reload and reset cleanly to the card", async 
   await editor.locator("summary").click();
   await editor.getByRole("combobox", { name: "Hairstyle" }).click();
   await page.getByRole("option", { name: "Sleek lob" }).click();
+  const volume = editor.getByLabel(`${SHEET_WOMAN} volume per breast in mL`, { exact: true });
+  await volume.fill("25000");
+  await volume.press("Tab");
   await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
   await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
   await editor.getByRole("button", { name: "Apply" }).click();
@@ -87,6 +90,7 @@ test("anatomy edits persist across reload and reset cleanly to the card", async 
     "edited",
   );
   await expect(womanAfterReload).toContainText("Sleek lob");
+  await expect(womanAfterReload).toContainText("25000 mL per side");
 
   const editorAfterReload = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editorAfterReload.locator("summary").click();
@@ -95,6 +99,7 @@ test("anatomy edits persist across reload and reset cleanly to the card", async 
   );
   await editorAfterReload.getByRole("button", { name: "Reset to card" }).click();
   await expect(womanAfterReload).not.toContainText("Sleek lob");
+  await expect(womanAfterReload).not.toContainText("25000 mL per side");
   await expect(womanAfterReload.locator("div").filter({ hasText: "168 cm" })).not.toContainText(
     "edited",
   );

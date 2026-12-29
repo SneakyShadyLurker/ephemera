@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { CONTACT_EPSILON } from "../body/anatomy.ts";
 import { retractBareFeet } from "../body/feet.ts";
 import type { BodyModel } from "../body/model.ts";
 import { CLEFT } from "../body/sections.ts";
@@ -23,6 +24,7 @@ const {
   abs,
   atan,
   cos,
+  dot,
   exp,
   float,
   Fn,
@@ -30,6 +32,7 @@ const {
   instanceIndex,
   Loop,
   max,
+  min,
   mix,
   mx_noise_float,
   normalize,
@@ -494,7 +497,8 @@ export class Surface {
     this.traits = blank(renderer, count);
     this.coarse = blank(renderer, weave.coarseCount);
     this.controls = {
-      skin: buffer(model.skinCount),
+      // Skin xyz and indentation in w, followed by the contact plane.
+      skin: buffer(model.skinCount + 1),
       traits: buffer(model.skinCount),
       strain: buffer(model.skinCount),
       strainDir: buffer(model.skinCount),
@@ -969,6 +973,17 @@ export class Surface {
       );
       const last = posBuf.element(instanceIndex).toVar();
       const displaced = p.xyz.add(normal.mul(h)).toVar();
+      // Subdivision rounds the rim of a compressed patch back off its
+      // neighbour. Recover only the measured indentation, stopping at
+      // the common tangent. The final normal pass follows this shape.
+      If(p.w.greaterThan(0), () => {
+        const plane = four(this.skinControl).toReadOnly().element(this.model.skinCount).toVar();
+        const side = r.x.sign();
+        const gap = dot(plane.xyz, displaced).add(plane.w).mul(side).sub(CONTACT_EPSILON);
+        const depth = max(0, p.w.sub(CONTACT_EPSILON));
+        const travel = min(depth, gap).mul(side).div(dot(plane.xyz, plane.xyz));
+        displaced.subAssign(plane.xyz.mul(travel));
+      });
       // Deform only the hairless cleft. The support vanishes before the
       // lower mons and inside growPubic's density exclusion on both sides.
       If(

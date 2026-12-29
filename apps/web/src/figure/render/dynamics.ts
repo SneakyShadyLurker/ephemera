@@ -15,6 +15,7 @@ import {
   AXILLARY_TRAVEL,
   armCapsuleScale,
   EMPTY_HEIGHT,
+  INTERFACE_STEPS,
   MAX_CONTACT_STEP,
   medialPlanes,
   patchCurvature,
@@ -39,6 +40,7 @@ import {
   REBASE_RECOVERY_SWEEPS,
   RECOVERY,
   RECOVERY_SWEEPS,
+  recoveryRegularization,
   TAG_BELLY,
   TAG_LEFT_THIGH,
   TAG_POST_THIGH_L,
@@ -78,6 +80,7 @@ import { retractBareFeet } from "./surface.ts";
 
 const {
   abs,
+  bool,
   clamp,
   cross,
   dot,
@@ -87,6 +90,7 @@ const {
   Fn,
   If,
   instanceIndex,
+  localId,
   Loop,
   max,
   min,
@@ -97,8 +101,11 @@ const {
   storage,
   uint,
   uniform,
+  vec2,
   vec3,
   vec4,
+  workgroupArray,
+  workgroupBarrier,
 } = tsl;
 
 /** Layout of the packed per-frame `frameBuf` (3.6 KB uploaded per frame):
@@ -834,7 +841,8 @@ export class GpuDynamics {
 
     // All three blocks describe the same tissue column. One binding leaves
     // room for the previous position in the damped attachment solve.
-    const slipPack = new Float32Array(12 * baseNodes);
+    const slipPack = new Float32Array(12 * baseNodes + rig.breastSites.length);
+    slipPack.set(rig.breastSites, 12 * baseNodes);
     for (let i = 0; i < baseNodes; i++) {
       slipPack[4 * i] = rig.nodeSlip[i]!;
       slipPack[4 * i + 1] = rig.overhang[i]!;
@@ -843,15 +851,20 @@ export class GpuDynamics {
       slipPack[4 * (baseNodes + i) + 2] = rig.palmRate[i]!;
       slipPack[4 * (baseNodes + i) + 3] = rig.relaxation[i]!;
       slipPack[4 * (baseNodes + i)] = rig.damping[i]!;
-      slipPack[4 * (baseNodes + i) + 1] = rig.axillaryTether[i]!;
+      slipPack[4 * (baseNodes + i) + 1] = rig.fascialTether[i]!;
       slipPack[4 * (2 * baseNodes + i)] = rig.breastSupport[i]!;
       slipPack[4 * (2 * baseNodes + i) + 1] = armCapsuleScale(rig.axillaryTether[i]!);
+      slipPack[4 * (2 * baseNodes + i) + 2] = recoveryRegularization(rig, i);
     }
 
     const initPos4 = pack3to4(rig.settledCage, nodeCount);
     this.frameArr = new Float32Array(4 * FRAME_VEC4_COUNT);
     this.frameAttr = new THREE.StorageBufferAttribute(this.frameArr, 4);
-    this.posAttr = new THREE.StorageBufferAttribute(initPos4.slice(), 4);
+    // One trailing vec4 holds the shared contact position in the chest
+    // frame. Keep the eight bindings of the limb and rib contact pass.
+    const positions = new Float32Array(initPos4.length + 4);
+    positions.set(initPos4);
+    this.posAttr = new THREE.StorageBufferAttribute(positions, 4);
     this.posPrevAttr = new THREE.StorageBufferAttribute(initPos4.slice(), 4);
     this.velAttr = new THREE.StorageBufferAttribute(new Float32Array(4 * nodeCount), 4);
     this.wallTargetAttr = new THREE.StorageBufferAttribute(initPos4.slice(0, 4 * baseNodes), 4);
@@ -1477,7 +1490,7 @@ export class GpuDynamics {
       })().compute(count) as unknown as THREE.ComputeNode;
     };
 
-    // 4d. Vertex-colored recovery of distorted cells (7 live buffers, 8 on pose).
+    // 4d. Vertex-colored recovery of distorted cells (8 buffers).
     // Mirrors `sim/dynamic.ts:DynamicTissueCpu.solveStarRecovery` 1:1:
     // - `liveMode = false` unfolds kinematic target cages across all layers before pinning.
     // - `liveMode = true` keeps ALL border nodes and ALL Layer-0 muscle-wall nodes completely frozen (zero drift,
@@ -1628,6 +1641,7 @@ export class GpuDynamics {
 
             const e0 = liveMode ? float(0) : evalE(d).toVar();
             if (liveMode) {
+              const regularization = slipRO.element(col.add(base2U)).z.toVar();
               // Closest point of each affine constraint J0 + g·d >= tau.
               for (let pass = 0; pass < RECOVERY.live.passes; pass++) {
                 Loop({ start: s, end: en, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
@@ -1635,7 +1649,7 @@ export class GpuDynamics {
                   const norm2 = dot(g, g).toVar();
                   If(active.and(norm2.greaterThan(1e-18)), () => {
                     const gap = tauF.sub(J0).sub(dot(g, d)).toVar();
-                    d.addAssign(g.mul(max(0, gap).div(norm2.add(RECOVERY.live.regularization))));
+                    d.addAssign(g.mul(max(0, gap).div(norm2.add(regularization))));
                   });
                 });
                 clampD(d);
@@ -2021,6 +2035,86 @@ export class GpuDynamics {
       return undefined;
     })().compute(baseNodes) as unknown as THREE.ComputeNode;
 
+    const sternumZ = rig.trunkField?.sternumZ ?? 0;
+    // One workgroup balances both sides. Cache the few medial samples
+    // per lane so the active-set iterations need no more buffer reads.
+    const lanes = 64;
+    const scan = workgroupArray("vec2", lanes);
+    const siteCount = rig.breastSites.length / 4;
+    const interfacePass = Fn(() => {
+      const lane = localId.x;
+      const slope = float(0).toVar();
+      const overlap = bool(false).toVar();
+      const sites: N[] = [];
+      for (let first = 0; first < siteCount; first += lanes) {
+        const sample = vec4(0).toVar();
+        If(lane.lessThan(uint(siteCount - first)), () => {
+          const site = slipRO.element(lane.add(uint(3 * baseNodes + first))).toVar();
+          const point = posRW.element(uint(site.x)).xyz.toVar();
+          const local = tslMulMat4Point(frameRO, OFF_SPINE3_TO_STAND, point).toVar();
+          sample.assign(vec4(local.x.sub(site.y), local.z.sub(sternumZ), site.y, site.w));
+        });
+        sites.push(sample);
+      }
+      // First find the angular gap, then sum the moments just as in contactSlope.
+      Loop(
+        {
+          name: "stage",
+          start: uint(0),
+          end: uint(INTERFACE_STEPS + 1),
+          type: "uint",
+          condition: "<",
+        },
+        ({ stage }: { stage: N }) => {
+          const first = stage.equal(uint(0));
+          const sum = first.select(vec2(1e10, -1e10), vec2(0)).toVar();
+          for (const p of sites) {
+            If(p.y.greaterThan(0), () => {
+              If(first, () => {
+                const tangent = p.x.div(p.y).toVar();
+                If(p.z.greaterThan(0), () => {
+                  sum.x.assign(min(sum.x, tangent));
+                }).Else(() => {
+                  sum.y.assign(max(sum.y, tangent));
+                });
+              }).Else(() => {
+                If(slope.mul(p.y).sub(p.x).mul(p.z).greaterThanEqual(0), () => {
+                  sum.addAssign(p.xy.mul(p.w.mul(p.y)));
+                });
+              });
+            });
+          }
+          const here = scan.element(lane);
+          here.assign(sum);
+          workgroupBarrier();
+          for (let stride = lanes / 2; stride >= 1; stride /= 2) {
+            If(lane.lessThan(uint(stride)), () => {
+              const other = scan.element(lane.add(uint(stride))).toVar();
+              const bounds = vec2(min(here.x, other.x), max(here.y, other.y));
+              here.assign(first.select(bounds, here.add(other)));
+            });
+            workgroupBarrier();
+          }
+          const result = scan.element(uint(0)).toVar();
+          If(first, () => {
+            const mid = result.x.add(result.y).mul(0.5);
+            overlap.assign(result.x.lessThan(result.y));
+            slope.assign(overlap.select(mid, max(result.y, min(result.x, slope))));
+          }).Else(() => {
+            If(overlap.and(result.y.greaterThan(0)), () => {
+              slope.assign(result.x.div(result.y));
+            });
+          });
+          workgroupBarrier();
+        },
+      );
+      If(lane.equal(uint(0)), () => {
+        posRW.element(nodeCount).assign(vec4(slope, 0, 0, 0));
+      });
+      return undefined;
+    })().compute([1, 1, 1], [lanes, 1, 1]) as unknown as THREE.ComputeNode;
+    const interfaceSolve = rig.breastSites.length ? [interfacePass] : [];
+
     // Contact with the moving trunk, sagittal guards and limbs (8 buffers).
     const contactPass = Fn(() => {
       const i = instanceIndex;
@@ -2114,8 +2208,13 @@ export class GpuDynamics {
               });
             },
           );
-          If(sp.x.sub(limit).mul(limit).lessThan(0), () => {
-            sp.x.assign(limit);
+          const lever = sp.z.sub(sternumZ).toVar();
+          const slope = lever.greaterThan(0).select(posRW.element(nodeCount).x, float(0)).toVar();
+          const depthX = slope.mul(lever).add(limit).sub(sp.x).toVar();
+          If(depthX.mul(limit).greaterThan(0), () => {
+            const push = depthX.div(slope.mul(slope).add(1)).toVar();
+            sp.x.addAssign(push);
+            sp.z.subAssign(slope.mul(push));
             hit.assign(1);
           });
           If(hit.greaterThan(0.5), () => {
@@ -2136,7 +2235,7 @@ export class GpuDynamics {
             });
           });
 
-          If(tag.bitAnd(uint(TAG_BELLY)).notEqual(uint(0)), () => {
+          If(tag.bitAnd(uint(TAG_BELLY)).notEqual(uint(0)).or(isOverhang), () => {
             p2.assign(
               tslPushCapsule(
                 p2,
@@ -2309,6 +2408,7 @@ export class GpuDynamics {
             ...fibrePasses,
             makeSlidePass(alpha),
             ...(hasPatches ? [patchPass] : []),
+            ...interfaceSolve,
             contactPass,
             layerClampPass,
             ...recoveryCycle,
@@ -2366,7 +2466,7 @@ export class GpuDynamics {
     const smooth2Pass = makeSmoothPass(dispBRO, dispARW);
 
     // 7. Compose the live skin and anchor the cleft before subdivision.
-    // Mirror settleSkin in the live chest and pelvis frames (5-6 buffers).
+    // Mirror settleSkin in the live chest and pelvis frames (6-7 buffers).
     const anchorsRO = anchors ? storage(anchors, "vec4").toReadOnly() : null;
     const composeSkinPass = Fn(() => {
       const v = instanceIndex;
@@ -2415,7 +2515,35 @@ export class GpuDynamics {
       If(clothed.greaterThan(0), () => {
         skin.addAssign(kinSkinRO.element(v.add(uint(skinCount))).xyz);
       });
-      targetSkinRW.element(v).assign(vec4(skin, 0));
+      const indentation = float(0).toVar();
+      if (rig.female) {
+        const inner = skinBindingsRO.element(v.add(uint(skinCount))).toVar();
+        const slope = posRO.element(nodeCount).x;
+        If(v.equal(uint(0)), () => {
+          // Carry the shared world-space tangent through subdivision. Only
+          // the control points are refined, never this last equation.
+          const axis = frameRO.element(OFF_STAND_TO_SPINE3).xyz;
+          const forward = frameRO.element(OFF_STAND_TO_SPINE3 + 2).xyz;
+          const offset = frameRO.element(OFF_SPINE3_TO_STAND + 3);
+          targetSkinRW
+            .element(skinCount)
+            .assign(
+              vec4(axis.sub(forward.mul(slope)), offset.x.sub(slope.mul(offset.z.sub(sternumZ)))),
+            );
+        });
+        If(inner.w.lessThan(0), () => {
+          const local = tslMulMat4Point(frameRO, OFF_SPINE3_TO_STAND, skin).toVar();
+          const lever = max(0, local.z.sub(sternumZ));
+          const delta = slope.mul(lever).add(inner.x).sub(local.x).toVar();
+          const side = inner.x.sign();
+          const push = max(0, delta.mul(side)).mul(inner.w.negate()).toVar();
+          skin.addAssign(frameRO.element(OFF_STAND_TO_SPINE3).xyz.mul(push.mul(side)));
+          // Include the face tolerance even at zero pressure so cloth
+          // and fine relief cannot cross the tangent on their own.
+          indentation.assign(lever.greaterThan(0).select(push.add(abs(inner.x)), float(0)));
+        });
+      }
+      targetSkinRW.element(v).assign(vec4(skin, indentation));
       return undefined;
     })().compute(skinCount) as unknown as THREE.ComputeNode;
 
@@ -2498,7 +2626,7 @@ export class GpuDynamics {
           .div(max(1e-8, point.w));
         const v = uint(site.x);
         const p = targetSkinRW.element(v).xyz.add(dispBRO.element(i).xyz.mul(scale));
-        targetSkinRW.element(v).assign(vec4(p, 0));
+        targetSkinRW.element(v).assign(vec4(p, targetSkinRW.element(v).w));
         return undefined;
       })().compute(count) as unknown as THREE.ComputeNode;
       skinContact.push(sample(false), restore, sample(true), restore);
@@ -2644,6 +2772,7 @@ export class GpuDynamics {
       rebaseCagePass,
       layerClampPass,
       ...rebaseRecovery,
+      ...interfaceSolve,
     ]);
     const unique = new Set<THREE.ComputeNode>([
       patchPass,

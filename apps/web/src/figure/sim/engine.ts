@@ -29,6 +29,7 @@ import { referenceRows } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import {
   contactField,
+  contactSlope,
   EMPTY_HEIGHT,
   type HeightField,
   REFERENCE_ARM_RADIUS,
@@ -495,6 +496,14 @@ export class Engine {
     const target =
       corrected?.chest ?? (stated !== null && fitChestWall(person) ? bound(stated) : stated);
     const intended = bodyVolume(person.weight, c.fatPercent);
+    const allowance = 0.06 * intended;
+    // When just one side exceeds the whole adjustment available to the
+    // torso, start at its leanest allowable fit. Verify the settled volume
+    // below as usual. Coupled tape and outline fits need their own baseline.
+    const initial =
+      stated === null && !outlines.length && person.breast / 1e6 > allowance
+        ? intended - allowance
+        : intended;
     const rows =
       outlines.length || !person.intimate?.butt
         ? outlines
@@ -505,7 +514,7 @@ export class Engine {
       portrait,
       rows,
       target,
-      corrected?.volume ?? intended,
+      corrected?.volume ?? initial,
     );
     yield;
     const { skin, wall } = standing;
@@ -699,8 +708,13 @@ export class Engine {
       const ax = Math.abs(T[v]!),
         y = T[v + 1]!,
         z = T[v + 2]!;
+      // A loaded overhang carries the contact patch farther down the
+      // chest. Leave the lower attachment room for both sliding layers
+      // as the ribs turn across the abdominal wall.
+      const stress = mound?.loadScale[T[v]! > 0 ? 0 : 1] ?? 1;
+      const loaded = 1 - 1 / stress;
       const chest =
-        smooth(1.075, 1.14, y) *
+        smooth(1.075, 1.14, y + 0.02 * loaded) *
         smooth(1.39, 1.33, y) *
         smooth(0.015, 0.075, z) *
         smooth(0.21, 0.17, ax);
@@ -720,7 +734,9 @@ export class Engine {
       // Reserve both layer gaps at the lower fold, easing down to one
       // over the flatter ribcage.
       const root =
-        (MIN_LAYER_GAP * (1 + smooth(1.2, 1.14, y)) + 0.0012 * smooth(0.06, 0.03, ax)) * chest;
+        (MIN_LAYER_GAP * (1 + (1 + loaded) * smooth(1.2, 1.14, y)) +
+          0.0012 * smooth(0.06, 0.03, ax)) *
+        chest;
       const crease = mix(backGap, shoulder, smooth(0, 0.04, z)) * axilla;
       // The sculpt can reopen a previously flat cell at either end of
       // the breast. Give it a usable thickness before it takes any load.
@@ -947,6 +963,13 @@ export class Engine {
       const sx = rest[v3]! - (mound ? mh * mound.direction[v3]! : 0);
       const sy = rest[v3 + 1]! - (mound ? mh * mound.direction[v3 + 1]! : 0);
       const sz = rest[v3 + 2]! - (mound ? mh * mound.direction[v3 + 2]! : 0);
+      // Opening the cage can move an unloaded column beside a large
+      // overhang. Bind the fold to the fitted ribs beneath that correction.
+      if (mound) {
+        lift[v3] = rest[v3]! - skin[v3]!;
+        lift[v3 + 1] = rest[v3 + 1]! - skin[v3 + 1]!;
+        lift[v3 + 2] = sz - skin[v3 + 2]!;
+      }
       depth[v] = Math.hypot(sx - restWall[v3]!, sy - restWall[v3 + 1]!, sz - restWall[v3 + 2]!);
     }
     const material = regionalMaterial(anatomy, person, c, depth, mound, buttMorph, base, tissue);
@@ -993,12 +1016,15 @@ export class Engine {
       person.height,
       standing.radii.arm,
       mound?.development,
+      mound?.loadScale,
+      contactSlope(tissue.breastSites, tissue.x, trunkField?.sternumZ ?? 0),
+      trunkField?.sternumZ,
     );
     if (axes) {
       resolveArmSkin(P, axes, standing.radii.arm, coloredCageOf(model).softMap);
     }
     yield;
-    const chest = this.fitter.chest(P);
+    const chest = this.fitter.chest(P, mound?.height);
     // Measure the final envelope, including the cloth bridging hollows.
     const clothedP = P.slice();
     this.stretchCloth(clothedP, female);
@@ -1025,10 +1051,15 @@ export class Engine {
           litres += lost * (next - target);
         }
       }
+      const adjustedVolume = clamp(
+        initial + litres / 1000,
+        intended - allowance,
+        intended + allowance,
+      );
       const error = this.fitter.outlineErrors(clothedP, outlines);
       if (
         next !== target ||
-        Math.abs(litres) >= 0.2 ||
+        Math.abs(adjustedVolume - initial) >= 0.0002 ||
         error.some((px, i) => Math.abs(px) > 0.02 * outlines[i]!.hipWidth)
       ) {
         const adjusted = outlines.map((row, i) => ({
@@ -1037,7 +1068,7 @@ export class Engine {
         }));
         return yield* this.assemble(person, portrait, adjusted, {
           chest: next,
-          volume: intended + clamp(litres / 1000, -0.06 * intended, 0.06 * intended),
+          volume: adjustedVolume,
         });
       }
     }
@@ -1095,7 +1126,9 @@ export class Engine {
       tissue,
       damping: material.damping,
       axillaryTether: material.axillaryTether,
+      fascialTether: material.fascialTether,
       fatDepthMm,
+      breastLoad: mound?.loadScale,
       radii: standing.radii,
     });
     yield;
@@ -1237,6 +1270,6 @@ export class Engine {
         if (last + i < w) z[row + last + i] = z[row + last]! - i * cell * 4;
       }
     }
-    return contactField(x0, y0, cell, w, h, z);
+    return contactField(x0, y0, cell, w, h, z, P[3 * this.fitter.front(1.22) + 2]!);
   }
 }

@@ -94,7 +94,7 @@ test("the first bare figure waits for measurements and idles with path tracing o
   const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editor.locator("summary").click();
   const amount = editor.getByLabel(`${SHEET_WOMAN} volume per breast in mL`, { exact: true });
-  await amount.fill("950");
+  await amount.fill("4250");
   await amount.press("Tab");
   // An edit can complete between two Playwright polls. Check visibility
   // at the actual transition into and out of the replacement build.
@@ -113,7 +113,7 @@ test("the first bare figure waits for measurements and idles with path tracing o
     };
   });
   await editor.getByRole("button", { name: "Apply", exact: true }).click();
-  await expect(factsOf(page, SHEET_WOMAN)).toContainText("950 mL per side");
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("4250 mL per side");
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
   await expect(chest).toBeVisible();
   expect(await chest.innerText()).not.toBe(initial);

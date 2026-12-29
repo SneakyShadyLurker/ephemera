@@ -10,6 +10,7 @@ import { anchorOnSurface } from "../render/nipples.ts";
 import { applyLevel3 } from "../render/subdivide.ts";
 import { buildMeshTopology } from "../render/surface.ts";
 import { shippedModel, specOf } from "../testing.ts";
+import { contactSlope } from "./contact.ts";
 import { coloredCageOf, DynamicTissueCpu } from "./dynamic.ts";
 import { Engine, positions, type Shape } from "./engine.ts";
 
@@ -101,6 +102,18 @@ describe("a body", () => {
     expect(Math.abs(shape.waist - 70)).toBeLessThan(1.5);
     expect(Math.abs(shape.hips - 95)).toBeLessThan(1.5);
     expect(shape.residual).toBeLessThan(3e-3);
+  });
+
+  it.each([
+    ["168cm", "60kg", 180],
+    ["165cm", "122kg", 132],
+  ])("fits a bust tape without a band or volume at %s and %s", (height, weight, chest) => {
+    const spec = specOf({ height, weight, build: `bust ${chest} cm` });
+    expect(Math.abs(build(spec).chest - chest)).toBeLessThan(2);
+    if (chest === 132) {
+      // This tape is typical for the frame. It should not triple the volume.
+      expect(Math.abs(spec.breast - specOf({ height, weight }).breast)).toBeLessThan(100);
+    }
   });
 
   it("fits a stated ribcage independently of the volume and full chest tape", () => {
@@ -390,7 +403,7 @@ describe("a body", () => {
     atOnce(anatomy.flattenChest(chest));
     const base = volume(chest, skinQuads);
     const preset = specOf({ breasts: "EU 75D, asymmetric breasts" }).intimate.breasts;
-    for (const size of [80, 460, 1600]) {
+    for (const size of [80, 460, 1600, 5000, 25_000, 100_000]) {
       for (const asymmetry of [-0.21, 0.21]) {
         const { height, direction } = breasts(anatomy, chest, size, { ...preset, asymmetry });
         for (const side of [-1, 1]) {
@@ -414,7 +427,8 @@ describe("a body", () => {
       ass: "round butt",
     });
     const sample = (age: number, weight: number, breast: number, profile = spec) => {
-      const { rig, residual } = build({ ...profile, age, weight, breast });
+      const shape = build({ ...profile, age, weight, breast });
+      const { rig, residual } = shape;
       expect(residual).toBeLessThan(3e-3);
       const {
         cage: { nodes },
@@ -444,15 +458,26 @@ describe("a body", () => {
           seatDrop += sag * mass;
         }
       }
-      return { chest, hips, drop: drop / chest, seatDrop: seatDrop / hips };
+      return { shape, chest, hips, drop: drop / chest, seatDrop: seatDrop / hips };
     };
     const young = sample(28, 60, 460);
     const older = sample(80, 60, 460);
     const larger = sample(28, 60, 1500);
+    const heavy = sample(28, 60, 5000);
+    const oversized = sample(28, 60, 25_000);
     const heavier = sample(28, 95, 460);
     expect(young.drop).toBeGreaterThan(0.002);
     expect(larger.chest).toBeGreaterThan(2 * young.chest);
     expect(larger.drop).toBeGreaterThan(young.drop + 0.005);
+    // The free pole carries its added mass below the original chest band.
+    // The same tissue must not change the waist and hip tapes under it.
+    expect(heavy.chest).toBeGreaterThan(2 * larger.chest);
+    expect(oversized.chest).toBeGreaterThan(4 * heavy.chest);
+    expect(heavy.drop).toBeGreaterThan(larger.drop);
+    expect(oversized.drop).toBeGreaterThan(heavy.drop);
+    expect(oversized.shape.chest).toBeGreaterThan(1.3 * heavy.shape.chest);
+    expect(Math.abs(oversized.shape.waist - heavy.shape.waist)).toBeLessThan(1);
+    expect(Math.abs(oversized.shape.hips - heavy.shape.hips)).toBeLessThan(1);
     expect(older.drop).toBeGreaterThan(young.drop + 0.002);
     expect(older.seatDrop).toBeGreaterThan(young.seatDrop + 0.001);
     expect(heavier.hips).toBeGreaterThan(1.5 * young.hips);
@@ -470,6 +495,8 @@ describe("a body", () => {
   it("retains positive active cell volumes at the sternum, flank and lower pole under heavy loads", () => {
     const colored = coloredCageOf(engine.model);
     for (const [age, height, weight, breast, kind, ass, asymmetry] of [
+      [28, 168, 60, 5000, "side-set"],
+      [28, 168, 60, 25_000, "close-set"],
       [90, 145, 32, 1600, "relaxed pendulous"],
       [90, 145, 32, 1600, "athletic"],
       [90, 155, 95, 1600, "augmented"],
@@ -485,8 +512,24 @@ describe("a body", () => {
         ...(ass ? { ass } : {}),
       });
       if (asymmetry !== undefined) spec.intimate.breasts.asymmetry = asymmetry;
-      const { rig, residual } = build({ ...spec, age, height, weight, breast });
+      const { rig, residual, skin, traits } = build({ ...spec, age, height, weight, breast });
       expect(residual).toBeLessThan(3e-3);
+      // Both sides must flatten against the same tangent under load.
+      // Wider roots can still leave a gap even with a large volume.
+      const z = rig.trunkField!.sternumZ;
+      const slope = contactSlope(rig.breastSites, rig.settledCage, z);
+      const points = [0, 0];
+      let clearance = Infinity;
+      for (let v = 0; v < engine.model.skinCount; v++) {
+        if (traits[4 * v + 2]! <= 0.005) continue;
+        const side = Math.sign(engine.model.template[3 * v]!);
+        const gap = side * (skin[4 * v]! - slope * Math.max(0, skin[4 * v + 2]! - z));
+        clearance = Math.min(clearance, gap);
+        if (gap < 0.0001) points[side > 0 ? 0 : 1]!++;
+      }
+      expect(clearance).toBeGreaterThan(0);
+      if (breast === 25_000) expect(Math.min(...points)).toBeGreaterThan(2);
+      if (breast === 5000) expect(clearance).toBeGreaterThan(0.005);
       let lost = 0;
       for (let e = 0; e < colored.tetCount; e++) {
         if (engine.preSculptValid[colored.tetOrder[e]!] && !rig.tetMat[e * 4]) lost++;
@@ -703,7 +746,7 @@ describe("a body", () => {
     }
   }, 30_000);
 
-  it("conserves bilateral breast volume for asymmetric chests at the top of the supported range", () => {
+  it("conserves bilateral breast volume for asymmetric chests above 1600 mL", () => {
     const symMax = build(
       specOf({ age: "28", height: "168cm", weight: "68kg", breasts: "EU 75K, teardrop" }),
     );

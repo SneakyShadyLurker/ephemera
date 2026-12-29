@@ -504,6 +504,7 @@ beforeAll(() => {
 describe("high-poly intimate anatomy meshes", () => {
   it.each([
     ["lower folds", 90, 145, 32, 1600, "relaxed pendulous breasts", "square butt"],
+    ["lower folds", 28, 168, 60, 10_000, "bell-shaped breasts", "round butt"],
     ["lower folds", 31, 149, 121, 1587, "conical breasts", "round butt"],
     ["axillary fold", 90, 145, 32, 1600, "athletic breasts", "saggy drooping butt"],
     ["axillary fold", 90, 155, 95, 1600, "side-set breasts", "athletic butt"],
@@ -536,7 +537,12 @@ describe("high-poly intimate anatomy meshes", () => {
         if (region === "axillary fold") {
           if (x < 0.145 || x > 0.235 || y < 1.235 || y > 1.38 || z <= 0 || z > 0.09) continue;
           axillary++;
-        } else if (x < 0.16 && y > 1.05 && y < 1.15 && z > 0.04) lower++;
+        } else if (
+          z > 0.04 &&
+          ((x < 0.16 && y > 1.05 && y < 1.15) ||
+            (breast >= 5000 && x < 0.1 && y >= 1.15 && y < 1.36))
+        )
+          lower++;
         else if (x < 0.04 && y > 0.68 && y < 0.795 && z < -0.02) medial++;
         else continue;
         const range = (d: number) => {

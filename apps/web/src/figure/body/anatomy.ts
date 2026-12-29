@@ -412,6 +412,8 @@ export class Anatomy {
 export interface Mound {
   /** Blend from the flat chest to the smallest standard volume. */
   development: number;
+  /** Weight per unit attachment area relative to the reference load, left and right. */
+  loadScale: readonly [number, number];
   /** Outward height per skin vertex, in metres. */
   height: Float32Array;
   /** The direction each vertex rises in. */
@@ -422,6 +424,8 @@ export type BreastMorph = FigureIntimate["breasts"];
 export type ButtMorph = FigureIntimate["butt"];
 
 export const FLAT_LANDMARK: Point = [0.1202, 1.2633];
+/** Subpixel tolerance for coincident contact faces, in metres per side. */
+export const CONTACT_EPSILON = 0.00005;
 
 const DEFAULT_BREAST: BreastMorph = {
   shape: "teardrop",
@@ -507,7 +511,8 @@ export function breasts(
   // The editor also accepts volumes between zero and the first cup size.
   // Grow out of the flat attachment instead of changing roots at 1 mL.
   const development = smooth(0, FIGURE_RANGE.breast[0], ml);
-  if (ml <= 0) return { height, direction, development };
+  const loadScale: [number, number] = [1, 1];
+  if (ml <= 0) return { height, direction, development, loadScale };
   const placement = smooth(0, 2 * FIGURE_RANGE.breast[0], ml);
   const { normals: N, areas: area } = anatomy.areaAndNormals(P);
   const { shape, projection, splay, spacing, ptosis, upperFullness, lowerFullness, conicality } =
@@ -555,9 +560,29 @@ export function breasts(
     // docs/FIGURE.md are lengths on the chest, not front-view widths.
     // Larger volumes grow more in projection as the chest wall fills up.
     const frame = clamp(Math.abs(ox) / (0.78 * cx), 0.78, 1.35);
-    const size = clamp(sideMl / 365, 0.15, 5.5);
+    // The attachment runs out of space on the ribs, the free surface does
+    // not. Roll the growth of the root off smoothly with the fitted frame.
+    const excess = Math.max(0.15, sideMl / 365) - 1;
+    const size = 1 + excess / Math.hypot(1, Math.max(0, excess) / (1.3 * frame ** 1.5));
     const radX = 0.08 * size ** 0.23 * widthScale * Math.sqrt(frame);
     const radY = (0.068 * size ** 0.26 * profile.length * frame ** 0.25) / projection ** 0.18;
+    const radius = Math.cbrt((0.75 * targetSideVol) / Math.PI);
+    const depth = Math.max(0, targetSideVol - 0.000365) / (Math.PI * radX * radY);
+    // Each 5 cm of extra mean depth adds about 465 Pa of load at the root.
+    const stress = Math.hypot(1, depth / 0.05);
+    loadScale[side === 1 ? 0 : 1] = stress;
+    const mobile = 1 - 1 / (stress * stress);
+    // Once the free radius exceeds the template chest width,
+    // the draped rim needs to leave the wall more normally or it can
+    // sweep right across the next column before clearing the ribs.
+    const extension = Math.max(0, radius / 0.31 - 1);
+    const anchor = implant ? 0 : 0.5 * smooth(0, 1, extension);
+    const breadth = (0.47 - 0.09 * taper) * widthScale ** 0.65;
+    const length = ((0.32 + 0.05 * ptosis) * profile.length ** 0.75) / Math.sqrt(projection);
+    // Outward splay leaves the two sides room to expand. With closely
+    // spaced roots, more of the free pole grows towards its neighbour.
+    const inward = smooth(0.9, -0.5, spacing + splay);
+    const offset = (radius / (Math.abs(ox) + radius)) * (1 - inward * (0.25 + 0.55 / stress));
     // Keep the ribcage tangent independent of the direction of projection.
     // In particular a lateral footprint need not face outwards.
     const latX = (side * nz) / Math.hypot(nz, nx);
@@ -584,9 +609,7 @@ export function breasts(
       radY *
       (1 - 0.55 * suspension);
     let linVol = 0;
-    const heights = new Float32Array(list.length);
-    for (let li = 0; li < list.length; li++) {
-      const v = list[li]!;
+    for (const v of list) {
       const v3 = 3 * v;
       const dx = P[v3]! - ox;
       const dy = P[v3 + 1]! - oy;
@@ -619,7 +642,7 @@ export function breasts(
       // A wide root must not project the full lobe onto the arm anchors.
       const fascia = axillaryFascia(Math.abs(T[v3]!), T[v3 + 1]!, T[v3 + 2]!);
       const axillary = smooth(0.025, 0.104, T[v3 + 2]!) * (1 - fascia);
-      const h = relief * fullness * tether * anatomy.breast[v]! * axillary;
+      const mask = tether * anatomy.breast[v]! * axillary;
       // Spread the volume around the ribs. A nearly parallel extrusion
       // leaves a narrow stalk, especially when the sternum clips one side.
       // Fan most across the chest and gently around the lower curve.
@@ -629,34 +652,57 @@ export function breasts(
       const ex = outX + horizontal * latX + verticalFan * upX;
       const ey = outY + verticalFan * upY;
       const ez = outZ + horizontal * latZ + verticalFan * upZ;
-      const invQ = 1 / long(ex, ey, ez);
-      direction[v3] = ex * invQ;
-      direction[v3 + 1] = ey * invQ;
-      direction[v3 + 2] = ez * invQ;
-      const facing = (N[v3]! * ex + N[v3 + 1]! * ey + N[v3 + 2]! * ez) * invQ;
-      linVol += h * area[v]! * Math.max(0.08, facing);
-      heights[li] = h;
+      // Sweep a rounded pole outside the footprint. Its widest section
+      // moves out as it grows to leave room for the opposite side. Bring
+      // the back of the sweep into the same attachment as the scan curve.
+      const free = mobile * smooth(0, 0.2, relief);
+      const angle = Math.PI * r;
+      const ring = Math.sin(angle);
+      const radial = r > 0 ? ring / r : Math.PI;
+      const forward = mix(0.5 + 0.5 * Math.cos(angle), relief, 0.32) * fullness;
+      const acrossFree = breadth * (radial * xNorm * width + offset * (r < 0.5 ? 1 : ring));
+      const upFree = length * radial * yNorm * pole ** 0.35;
+      const raised = (relief * fullness) / long(ex, ey, ez);
+      const dxFree = side * acrossFree + forward * (outX - side * 0.18) * 0.42;
+      // At the fold, leave the ribcage almost normally before wrapping
+      // around the underside. A tangent here would turn the wall inside out.
+      const bend =
+        (1 - 0.36 * mobile * smooth(1.195, 1.128, T[v3 + 1]!)) *
+        (1 - anchor * smooth(0.25, 0, relief));
+      const dxOut = mix(raised * ex, dxFree, free) * bend;
+      const dyOut = mix(raised * ey, upFree + forward * (outY - 0.065 * ptosis), free) * bend;
+      const dzOut = mix(raised * ez, forward * outZ, free);
+      const lengthOut = long(dxOut, dyOut, dzOut);
+      direction[v3] = mask * dxOut;
+      direction[v3 + 1] = mask * dyOut;
+      direction[v3 + 2] = mask * dzOut;
+      const facing = N[v3]! * dxOut + N[v3 + 1]! * dyOut + N[v3 + 2]! * dzOut;
+      linVol += mask * area[v]! * Math.max(0.08 * lengthOut, facing);
     }
     // Calibrate against the actual 3D volume, including lateral spread.
-    let scale = targetSideVol / Math.max(linVol, 1e-9);
+    let scale = Math.min(targetSideVol / Math.max(linVol, 1e-9), 2 * radius);
+    // Resolve large overlaps in the volume fit, leaving the elastic
+    // indentation to the contact solve. Excess inward growth is redistributed
+    // over the free surface by measuring the displaced volume at every trial.
+    // The elastic travel at the sternum returns to the scale of the
+    // attachment even as the mobile volume keeps growing.
+    const indentation = (0.045 * radius) / Math.hypot(1, 2 * extension);
     const applySide = (sVal: number): void => {
-      for (let li = 0; li < list.length; li++) {
-        const v = list[li]!;
+      for (const v of list) {
         const v3 = 3 * v;
-        const h = heights[li]! * sVal;
-        height[v] = h;
-        scratchP[v3] = P[v3]! + h * direction[v3]!;
-        scratchP[v3 + 1] = P[v3 + 1]! + h * direction[v3 + 1]!;
-        scratchP[v3 + 2] = P[v3 + 2]! + h * direction[v3 + 2]!;
+        const x = P[v3]! + sVal * direction[v3]!;
+        scratchP[v3] = side * x < 0 ? indentation * Math.tanh(x / indentation) : x;
+        scratchP[v3 + 1] = P[v3 + 1]! + sVal * direction[v3 + 1]!;
+        scratchP[v3 + 2] = P[v3 + 2]! + sVal * direction[v3 + 2]!;
       }
     };
     // The projected area estimates only the linear part of the swept volume.
     let last = 0;
     let lastVol = 0;
-    for (let iter = 0; iter < 8; iter++) {
+    for (let iter = 0; iter < 12; iter++) {
       applySide(scale);
       const actual = volume(scratchP, bQuads) - baseVol;
-      if (Math.abs(actual - targetSideVol) < 1e-9) break;
+      if (Math.abs(actual - targetSideVol) < Math.max(1e-9, targetSideVol * 1e-7)) break;
       const slope = (actual - lastVol) / (scale - last);
       last = scale;
       lastVol = actual;
@@ -666,15 +712,26 @@ export function breasts(
         1.75 * scale,
       );
     }
-    // Restore scratchP vertices for this side before calibrating the opposite side independently.
-    for (let li = 0; li < list.length; li++) {
-      const v3 = 3 * list[li]!;
+    // Resolve the measured displacement into height and direction. Clear
+    // this side before fitting the other one against the same flat chest.
+    for (const v of list) {
+      const v3 = 3 * v;
+      const dx = scratchP[v3]! - P[v3]!;
+      const dy = scratchP[v3 + 1]! - P[v3 + 1]!;
+      const dz = scratchP[v3 + 2]! - P[v3 + 2]!;
+      const h = long(dx, dy, dz);
+      height[v] = h;
+      if (h > 0) {
+        direction[v3] = dx / h;
+        direction[v3 + 1] = dy / h;
+        direction[v3 + 2] = dz / h;
+      }
       scratchP[v3] = P[v3]!;
       scratchP[v3 + 1] = P[v3 + 1]!;
       scratchP[v3 + 2] = P[v3 + 2]!;
     }
   }
-  return { height, direction, development };
+  return { height, direction, development, loadScale };
 }
 
 /**

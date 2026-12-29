@@ -171,6 +171,7 @@ function fitStep(
  */
 export class Fitter {
   private readonly edges: Uint32Array;
+  private readonly lowerEdges: Uint32Array;
   private readonly thighEdges: Uint32Array;
   private readonly armEdges: Uint32Array;
   private readonly marks: Readonly<Record<Tape, number>>;
@@ -215,23 +216,33 @@ export class Fitter {
     );
     const all = sharedEdges ?? edgesOf(skinQuads, skinCount);
     const edges: number[] = [];
+    const lower: number[] = [];
+    const ribs = this.front(1.145, torso);
+    const waist = this.front(1.055, torso);
+    const cut = (T[3 * ribs + 1]! + T[3 * waist + 1]!) / 2;
     const thighEdges: number[] = [];
     const armEdges: number[] = [];
     for (let e = 0; e < all.length; e += 2) {
       const a = all[e]!;
       const b = all[e + 1]!;
-      if (torso[a] !== 0 && torso[b] !== 0) edges.push(a, b);
+      if (torso[a] !== 0 && torso[b] !== 0) {
+        edges.push(a, b);
+        // A hanging breast can cross the waist and hip tapes. Keep the
+        // trunk edges under the ribs for those tapes and the pelvic fit.
+        if (T[3 * a + 1]! < cut || T[3 * b + 1]! < cut) lower.push(a, b);
+      }
       if (leftThigh[a] !== 0 && leftThigh[b] !== 0) thighEdges.push(a, b);
       if (leftArm[a] !== 0 && leftArm[b] !== 0) armEdges.push(a, b);
     }
     this.edges = Uint32Array.from(edges);
+    this.lowerEdges = Uint32Array.from(lower);
     this.thighEdges = Uint32Array.from(thighEdges);
     this.armEdges = Uint32Array.from(armEdges);
     this.marks = {
-      waist: this.front(1.055, torso),
+      waist,
       hips: this.front(0.862, torso),
       chest: this.front(1.238, torso),
-      underbust: this.front(1.145, torso),
+      underbust: ribs,
     };
     const nearest = (x: number, y: number, z: number, ok?: (v: number) => boolean): number => {
       let best = 0;
@@ -392,7 +403,7 @@ export class Fitter {
     let lo = Infinity,
       hi = -Infinity;
     let left: TapePoint | undefined, right: TapePoint | undefined;
-    for (const p of this.section(P, y, this.edges)) {
+    for (const p of this.section(P, y, this.lowerEdges)) {
       const u = project(p);
       if (u < lo) {
         lo = u;
@@ -511,12 +522,28 @@ export class Fitter {
     return 100 * this.measure(P, name);
   }
 
-  /** Fullest horizontal tape in the chest band, in centimetres, after settling. */
-  chest(P: Float32Array): number {
+  /** Fullest horizontal tape in the chest band, in centimetres, after settling.
+   * Include the free pole even if it has dropped below the original band. */
+  chest(P: Float32Array, height?: Float32Array): number {
     const y = P[3 * this.marks.chest + 1]!;
     const step = (y - P[3 * this.marks.waist + 1]!) / 16;
     let peak = 0;
     for (let i = -6; i <= 4; i++) peak = Math.max(peak, this.girth(P, y + i * step).value);
+    if (height) {
+      let front = 0;
+      let pole = y;
+      for (let v = 0; v < height.length; v++) {
+        if (height[v]! > 0 && P[3 * v + 2]! > front) {
+          front = P[3 * v + 2]!;
+          pole = P[3 * v + 1]!;
+        }
+      }
+      if (pole < y - 6 * step) {
+        for (let i = 0; i < 6; i++) {
+          peak = Math.max(peak, this.girth(P, pole + (i * (y - 6 * step - pole)) / 6).value);
+        }
+      }
+    }
     return 100 * peak;
   }
 
@@ -574,7 +601,12 @@ export class Fitter {
       const T = this.model.template;
       return this.tapeHull(this.section(P, T[3 * this.marks.underbust + 1]!, this.edges, T));
     }
-    if (name !== "volume") return this.girth(P, P[3 * this.marks[name] + 1]!);
+    if (name !== "volume")
+      return this.girth(
+        P,
+        P[3 * this.marks[name] + 1]!,
+        name === "chest" ? this.edges : this.lowerEdges,
+      );
     const { skinQuads: Q } = this.model;
     const dense = this.denseScratch;
     dense.fill(0);

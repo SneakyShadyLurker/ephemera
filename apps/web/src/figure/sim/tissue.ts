@@ -4,7 +4,9 @@ import { around } from "../render/subdivide.ts";
 import {
   ARM_PATCH,
   armNormal,
+  breastSites,
   CONTACT_MODULUS,
+  contactSlope,
   type HeightField,
   MAX_CONTACT_STEP,
   type standingArms,
@@ -27,7 +29,7 @@ export interface Material {
   /** Dimensionless resistance to severe local volume loss. */
   compression?: number;
   /** Fascial attachment stiffness per unit mass, s⁻². */
-  axillaryTether?: Float32Array;
+  fascialTether?: Float32Array;
   /** Effective mass per unit rest volume, kg/m³. Unloading the scan uses fat. */
   density?: (a: number, b: number, c: number, layer: number) => number;
 }
@@ -115,6 +117,7 @@ export class Tissue {
   readonly overhang: Uint8Array;
   /** Signed sagittal contact limit in metres. Zero leaves the node unconstrained. */
   readonly medial: Float32Array;
+  breastSites = new Float32Array(0);
   field: HeightField | null = null;
 
   readonly cells: Uint32Array;
@@ -131,6 +134,7 @@ export class Tissue {
   // One row of [a, b, normal.xyz, gap, stiffness] per local contact.
   private readonly armPlanes: number[] = [];
   private readonly armTangent: number[] = [];
+  private readonly interfaceTangent: number[] = [];
   /** Lumped kg at each node, shared with the motion solver before constraints. */
   readonly mass: Float64Array;
   compression = 0;
@@ -456,7 +460,7 @@ export class Tissue {
     let weight = 0;
     for (let r = 0; r < this.movers.length; r++) {
       const node = this.movers[r]!;
-      const tether = material.axillaryTether?.[node % nodes];
+      const tether = material.fascialTether?.[node % nodes];
       if (tether) this.attachments.push({ node, stiffness: mass[node]! * tether });
       const mg = mass[node]! * GRAVITY;
       weight += mg * mg;
@@ -578,13 +582,28 @@ export class Tissue {
     const field = this.field;
 
     const skinNodeBase = LAYERS * this.nodes;
+    const sternumZ = field?.sternumZ ?? 0;
+    const slope = contactSlope(this.breastSites, x, sternumZ);
+    if (full) this.interfaceTangent.length = 0;
     let energy = 0;
     for (let i = 0; i < this.nodes; i++) {
       const limit = this.medial[i]!;
       if (!limit) continue;
       const side = Math.sign(limit);
-      const gap = side * (x[3 * (skinNodeBase + i)]! - limit);
-      if (gap < 0) energy += this.touch(i, -gap, side, 0, 0, full);
+      const node = skinNodeBase + i;
+      const lever = this.overhang[i] ? Math.max(0, x[3 * node + 2]! - sternumZ) : 0;
+      const gap = side * (x[3 * node]! - limit - slope * lever);
+      if (gap < 0) {
+        energy += this.touch(i, -gap, side, 0, lever ? -side * slope : 0, full);
+        if (full && lever && this.free[node]) {
+          this.interfaceTangent.push(
+            3 * this.row[node]!,
+            CONTACT_MODULUS * this.area[i]! * lever,
+            lever,
+            slope,
+          );
+        }
+      }
     }
     const p = this.armPlanes;
     for (let k = 0; k < p.length; k += 7) {
@@ -1202,6 +1221,24 @@ export class Tissue {
           u[b + d]! -= delta;
         }
       }
+      // The diagonal contact blocks assume a fixed obstacle. Eliminate
+      // the shared rotation so turning together costs no compression.
+      const patch = this.interfaceTangent;
+      if (patch.length) {
+        let travel = 0,
+          stiffness = 0;
+        for (let j = 0; j < patch.length; j += 4) {
+          const a = patch[j]!;
+          travel += (t[a]! - patch[j + 3]! * t[a + 2]!) * patch[j + 1]!;
+          stiffness += patch[j + 1]! * patch[j + 2]!;
+        }
+        for (let j = 0; j < patch.length; j += 4) {
+          const a = patch[j]!;
+          const load = patch[j + 1]! * (travel / stiffness);
+          u[a]! -= load;
+          u[a + 2]! += load * patch[j + 3]!;
+        }
+      }
       this.sweepForward(u, q);
       let curvature = 0;
       for (let i = 0; i < q.length; i++) {
@@ -1240,6 +1277,7 @@ export class Tissue {
   /** Moves the tissue to rest: every force balances to within `tolerance` of its weight. */
   *settle(tolerance: number, steps = 40, arms?: ReturnType<typeof standingArms>): Work<number> {
     const { x, settleStart: start } = this;
+    this.breastSites = breastSites(this);
     for (let n = 0; n < steps; n++) {
       this.sampleArms(arms);
       const W0 = this.energy(x, true);

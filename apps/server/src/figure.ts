@@ -401,6 +401,8 @@ export function createFigureApi(deps: ModelRouteDeps) {
           resolveFigureSubject({
             entry,
             extracted,
+            legacyExtraction:
+              saved !== undefined && latest?.appearanceHash !== nowAppearance.appearanceHash,
             prior: reconciledPrior[idx],
             newSeed: () => figureSeed(entry.anchor.name),
           }),
@@ -566,6 +568,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
             resolveFigureSubject({
               entry,
               extracted: sameHash && !request.force ? reconciled[idx]?.extracted : undefined,
+              legacyExtraction: stored?.appearanceHash !== appearanceHash,
               prior: reconciled[idx],
               newSeed: () => figureSeed(entry.anchor.name),
             }),
@@ -657,13 +660,17 @@ export function createFigureApi(deps: ModelRouteDeps) {
             const isLegacyHash =
               existing !== null && sameHash && existing.appearanceHash !== appearanceHash;
             const reconciled = reconcilePriorSubjects(sheet.entries, existing?.subjects, sameHash);
-            let carriesStaleFit = false;
+            let nextHash = appearanceHash;
             const subjects = sheet.entries.flatMap<FigureSubjectProfile>((entry, idx) => {
               const prior = reconciled[idx];
-              // Keep prior edits without fitting a hidden person. If the
-              // card changed, the untouched measurements are still stale.
+              // Keep a hidden person's fit and its prompt version together.
+              // A neighbour's edit must not certify stale or clipped readings.
               if (!appearance.visible.has(entry.id)) {
-                if (prior && !sameHash) carriesStaleFit = true;
+                if (prior && existing) {
+                  nextHash = sameHash
+                    ? existing.appearanceHash
+                    : sha256(JSON.stringify(["figure.partial", appearanceHash]));
+                }
                 return prior ?? [];
               }
               if (entry.id === subjectId) {
@@ -675,6 +682,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
                 return resolveFigureSubject({
                   entry,
                   extracted: sameHash ? prior?.extracted : undefined,
+                  legacyExtraction: isLegacyHash,
                   prior,
                   overrides: nextOverrides,
                   ...(request.portraitFace === undefined
@@ -688,6 +696,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
                   return resolveFigureSubject({
                     entry,
                     extracted: prior.extracted,
+                    legacyExtraction: isLegacyHash,
                     prior,
                     overrides: prior.overrides,
                     newSeed: () => prior.seed,
@@ -707,12 +716,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
                 newSeed: () => figureSeed(entry.anchor.name),
               });
             });
-            return {
-              appearanceHash: carriesStaleFit
-                ? sha256(JSON.stringify(["figure.partial", appearanceHash]))
-                : appearanceHash,
-              subjects,
-            };
+            return { appearanceHash: nextHash, subjects };
           },
         );
         if (updated.status === "missing") return notFound(c);
