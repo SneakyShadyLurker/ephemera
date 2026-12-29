@@ -337,7 +337,8 @@ direction and equilibrium, and `sim/engine.shapes.test.ts` the named shapes.
 `sim/contact.test.ts` and `sim/dynamic.test.ts` check the transfer of
 material properties, contact, motion and convergence,
 `sim/dynamic.clips.test.ts` whole clips, and `sim/orientation*.test.ts` that
-no cell of an extreme body turns inside out. A test file runs on one worker,
+no active breast or gluteal cell of an extreme body turns inside out as it
+bends and walks. A test file runs on one worker,
 so files near 20 seconds are split and share `sim/testing.ts`.
 `render/anatomy.test.ts` checks attachment geometry through deformation
 and state changes.

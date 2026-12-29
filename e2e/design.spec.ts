@@ -1939,6 +1939,7 @@ test.describe("where a CSS pixel is not a device pixel", () => {
     await page.setViewportSize({ width: 811, height: 700 });
     const slips: boolean[] = [];
     // Ends a pixel apart: the zoom rounds the position up from some of them, down from others.
+    // It comes as Ctrl and the wheel over the words, whose way in counts as up.
     for (const extra of [0, 1, 2, 3, 4]) {
       await thread.evaluate(async (node, extra) => {
         document.documentElement.style.zoom = "";
@@ -1951,6 +1952,11 @@ test.describe("where a CSS pixel is not a device pixel", () => {
       slips.push(
         await thread.evaluate((node) => {
           const { scrollTop, scrollHeight } = node;
+          node
+            .querySelector("[data-prose]")
+            ?.dispatchEvent(
+              new WheelEvent("wheel", { deltaY: -100, ctrlKey: true, bubbles: true }),
+            );
           document.documentElement.style.zoom = "1.25";
           return node.scrollTop < scrollTop && node.scrollHeight > scrollHeight;
         }),

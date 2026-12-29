@@ -224,11 +224,13 @@ function KeepTail({
       down = false;
       if (returning.current && escaped.current) rejoin();
     };
+    // With Ctrl held, or pinched on a trackpad, the wheel zooms the page: no scroll, for us or the library.
+    const onZoomWheel = (event: WheelEvent) => {
+      if (event.ctrlKey) event.stopPropagation();
+    };
     const onWheel = (event: WheelEvent) => {
       readerMoves();
       if (event.deltaY === 0 || state.animation?.ignoreEscapes) return;
-      // With Ctrl held, or pinched on a trackpad, the wheel zooms the page.
-      if (event.deltaY > 0 && event.ctrlKey) return;
       let target = event.target instanceof Element ? event.target : null;
       while (target !== null && target !== scroller) {
         if (
@@ -346,6 +348,7 @@ function KeepTail({
     document.addEventListener("input", onInput);
     scroller.addEventListener("scroll", onScroll, { capture: true, passive: true });
     scroller.addEventListener("scrollend", onScrollEnd);
+    scroller.addEventListener("wheel", onZoomWheel, { capture: true, passive: true });
     scroller.addEventListener("wheel", onWheel, { passive: true });
     scroller.addEventListener("keydown", onKeyDown);
     scroller.addEventListener("focusin", onFocusIn);
@@ -420,6 +423,7 @@ function KeepTail({
       document.removeEventListener("input", onInput);
       scroller.removeEventListener("scroll", onScroll, true);
       scroller.removeEventListener("scrollend", onScrollEnd);
+      scroller.removeEventListener("wheel", onZoomWheel, true);
       scroller.removeEventListener("wheel", onWheel);
       scroller.removeEventListener("keydown", onKeyDown);
       scroller.removeEventListener("focusin", onFocusIn);
