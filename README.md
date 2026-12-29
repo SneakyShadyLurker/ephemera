@@ -242,8 +242,10 @@ ones.
 
 View a card's characters in 3D, built from the age, height, weight, build,
 face, and hair described on the card. Groups stand side by side at true
-relative heights. Figures are computed locally in your browser when opened and
-require WebGPU. Figures open bare. The training clothes shown here are
+relative heights. Figure saves each person's measurements and your adjustments
+for reuse. You can choose a separate model to read the card under **Settings >
+Memory & cast > 3D figures**. Rendering runs in your browser and requires
+WebGPU. Figures open bare. The training clothes shown here are
 available only in development builds.
 
 <p align="center">
@@ -277,7 +279,7 @@ wide monitors.
 Messages, drafts, prompts, and replies stay only in your open tab and in server
 memory while requests run. Refreshing or closing the tab clears them.
 
-Saved cards, accepted edits, character memory, albums, and cast sheets live
+Saved cards, accepted edits, character memory, albums, cast sheets, and figure profiles live
 encrypted in your per-user library on the server. **Albums are on by default**
 and store only the finished images and metadata, never the prompts or chat
 messages behind them.

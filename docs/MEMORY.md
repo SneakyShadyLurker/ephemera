@@ -29,6 +29,12 @@ merges multiple edits for the same person (matching first or full names),
 never overwrites owner-authored lines, keeps omitted fields, clears fields on
 `""`, and leaves untouched lines verbatim.
 
+For a physical change, start a fact with the person's full name and state
+what holds now, including units or a pregnancy stage when known. Update or
+remove the fact as the story changes. An enabled notebook supplies these
+[current measurements](FIGURE.md#changes-during-a-story) to the figure
+viewer. Old episodes cannot reinstate a removed condition.
+
 ## 1. Triggers, span locks, and chat endings
 
 After a reply or continuation settles, the chat store sums `estimateTokens`

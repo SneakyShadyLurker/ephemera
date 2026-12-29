@@ -539,6 +539,8 @@ describe("database", () => {
       comfyuiWorkflow: settingsTable.comfyuiWorkflow.default,
       castModel: null,
       castReasoning: null,
+      figureModel: null,
+      figureReasoning: null,
     });
     expect(settingsSchema.parse(settings)).toEqual(settings);
     upgraded.close();

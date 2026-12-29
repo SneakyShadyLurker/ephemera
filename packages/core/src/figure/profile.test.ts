@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { emptyCastAnchor } from "../cast/index.ts";
+import { figureCardAppearance } from "./appearance.ts";
 import {
   clampFigureExtractAnswer,
   duplicateExtractedNames,
   figureAppearanceHash,
   figureAppearanceHashV1,
+  figureAppearanceHashV2,
   figureExtractAnswerSchema,
   figureProfileWriteSchema,
   figureSubjectProfileSchema,
@@ -24,7 +26,7 @@ import {
   figureExtractInstructionsBeforeAgeCheck,
   figureExtractInstructionsBeforeLargeVolumes,
 } from "./prompt.ts";
-import { BREAST_SHAPES, BUTT_SHAPES } from "./spec.ts";
+import { BREAST_SHAPES, BUTT_SHAPES, FIGURE_PROFILE_VERSION } from "./spec.ts";
 
 const makeEntry = (
   id: string,
@@ -44,6 +46,27 @@ describe("figure profile helpers", () => {
     expect(sha256Hex("abc")).toBe(
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     );
+  });
+
+  it("uses only one complete block belonging to a single Subject", () => {
+    const entry = makeEntry("11111111-1111-4111-8111-111111111111", "Rae", "female");
+    const block = "<appearance>  Waist 60cm.  </appearance>";
+    const card = {
+      tags: ["Subject"],
+      description: `<rae>${block}<personality>calm</personality></rae>`,
+    };
+    expect(figureCardAppearance(card, [entry])).toBe("Waist 60cm.");
+    for (const description of [
+      block + block,
+      "<appearance>Waist 60cm.",
+      `<appearance>${block}</appearance>`,
+    ]) {
+      expect(figureCardAppearance({ ...card, description }, [entry])).toBe("");
+    }
+    expect(figureCardAppearance({ ...card, tags: ["Multiple Subjects"] }, [entry])).toBe("");
+    expect(figureCardAppearance(card, [entry, entry])).toBe("");
+    expect(figureCardAppearance({ ...card, tags: ["Subject", "Scenario"] }, [entry])).toBe("");
+    expect(figureCardAppearance(card, [{ ...entry, role: "minor" }])).toBe("");
   });
 
   it("appearance hash ignores personality, backstory, and renames, but changes on appearance edits", () => {
@@ -272,6 +295,43 @@ describe("figure profile helpers", () => {
       tie: "loose",
       root: spec.hair.root,
     });
+  });
+
+  it("resolves inherited features and missing mass from the same saved inputs and edits", () => {
+    const entry = makeEntry("22222222-2222-4222-8222-222222222222", "Rae", "female", {
+      age: "35",
+      height: "175cm",
+    });
+    const extracted = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Rae", groups: { asian: 1 } }],
+    }).subjects[0];
+    const short = resolveFigureSubject({ entry, extracted, overrides: { height: 150 } });
+    const stated = resolveFigureSubject({
+      entry: { ...entry, anchor: { ...entry.anchor, ethnicity: "Japanese", height: "150cm" } },
+    });
+    expect(short.spec).toMatchObject({
+      weight: stated.spec.weight,
+      skin: stated.spec.skin,
+      eyes: stated.spec.eyes,
+      hair: stated.spec.hair,
+    });
+    expect(short.facts.find((f) => f.key === "weight")?.from).toBe("estimate");
+    expect(resolveFigureSubject({ entry, extracted, prior: short }).spec).toEqual(short.spec);
+    const locked = resolveFigureSubject({
+      entry,
+      extracted,
+      overrides: { height: 150, weight: 78 },
+    });
+    expect(locked.spec.weight).toBe(78);
+    expect(locked.facts.find((f) => f.key === "weight")?.from).toBe("user");
+    const noHeight = { ...entry, anchor: { ...entry.anchor, height: "" } };
+    const original = resolveFigureSubject({ entry: noHeight });
+    const heavier = resolveFigureSubject({
+      entry: noHeight,
+      prior: original,
+      overrides: { weight: 80 },
+    });
+    expect(heavier.spec).toMatchObject({ height: original.spec.height, weight: 80 });
   });
 
   it("clamps local extreme face traits, reconciles height-only BMI, updates shape presets and facts, and supports lone waist/hips", () => {
@@ -729,6 +789,17 @@ describe("figure profile helpers", () => {
     });
     expect(original.spec.breast).toBe(1100);
     expect(original.facts.find((f) => f.key === "bust")?.value).toBe("UK 34FF");
+    // A previous model can mislabel an implant dose as the total.
+    const augmented = resolveFigureSubject({
+      entry,
+      appearance: "UK 34GG breasts with 800 cc silicone implants.",
+      extracted: { name: "Nora", statedBreastMl: 800, intimate: { breasts: { shape: "round" } } },
+    });
+    expect(augmented.spec).toMatchObject({
+      breast: 1560,
+      intimate: { breasts: { shape: "augmented" } },
+    });
+    expect(augmented.facts.find((f) => f.key === "bust")?.value).toBe("UK 34GG");
     const bilateral = resolveFigureSubject({
       entry: { ...entry, anchor: { ...entry.anchor, breasts: "800 mL, teardrop" } },
       extracted: { name: "Nora", statedBreastMl: 400 },
@@ -787,7 +858,7 @@ describe("figure profile helpers", () => {
       build: "bust 180 cm",
       breasts: "3,000 cc each",
     });
-    const previous = figureAppearanceHash(
+    const previous = figureAppearanceHashV2(
       [entry],
       [],
       figureExtractInstructionsBeforeLargeVolumes(),
@@ -834,7 +905,7 @@ describe("figure profile helpers", () => {
     expect(matchesFigureAppearanceHash(hashV1, [entry], ["Subject"])).toBe(true);
     expect(matchesFigureAppearanceHash("0".repeat(64), [entry], ["Subject"])).toBe(false);
     // The last prompt that asked for apparent ages within the fitted range.
-    const beforeAgeCheck = figureAppearanceHash(
+    const beforeAgeCheck = figureAppearanceHashV2(
       [entry],
       ["Subject"],
       figureExtractInstructionsBeforeAgeCheck(),
@@ -921,6 +992,39 @@ describe("figure profile helpers", () => {
       ).not.toThrow();
     }
 
+    // A mild shape descriptor must not erase a saved model estimate
+    // supported by explicit size evidence in the cast.
+    for (const [build, appearance] of [
+      ["grande et corpulente", ""],
+      ["soft, overweight build", "A curvy build."],
+    ] as const) {
+      const large = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc3", "Sky", "female", {
+        height: "170cm",
+        build,
+      });
+      const largeReading = resolveFigureSubject({
+        entry: large,
+        extracted: { name: "Sky", bmi: 33 },
+      });
+      const refit = rebindProfileToSheet(
+        {
+          characterId: "cccccccc-cccc-4ccc-8ccc-ccccccccccc9",
+          appearanceHash: figureAppearanceHashV2([large], ["Subject"]),
+          subjects: [{ ...largeReading, version: 2 }],
+          revision: 1,
+          updatedAt: 1,
+        },
+        [large],
+        figureAppearanceHash([large], ["Subject"], appearance),
+        { appearance, legacyExtraction: false },
+      );
+      expect(refit.profile.subjects[0]).toMatchObject({
+        version: FIGURE_PROFILE_VERSION,
+        seed: largeReading.seed,
+        spec: { height: 170, weight: 95 },
+      });
+    }
+
     // Rebinding a genuine v1 subject missing `butt` and `firmness` upgrades it once from its anchor + saved extraction.
     const flatEntry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc2", "Sora", "female", {
       height: "166cm",
@@ -956,7 +1060,7 @@ describe("figure profile helpers", () => {
     );
     expect(upgraded.changed).toBe(true);
     expect(upgraded.profile.appearanceHash).toBe(flatHashV2);
-    expect(upgraded.profile.subjects[0]?.version).toBe(2);
+    expect(upgraded.profile.subjects[0]?.version).toBe(FIGURE_PROFILE_VERSION);
     expect(upgraded.profile.subjects[0]?.spec.height).toBe(180);
     expect(upgraded.profile.subjects[0]?.spec.intimate.butt.shape).toBe("flat");
     expect(upgraded.profile.subjects[0]?.spec.intimate.butt.projection).toBeLessThan(0.75);

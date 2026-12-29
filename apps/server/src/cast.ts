@@ -39,6 +39,7 @@ import {
   sheetMessage,
   sheetShortfall,
   showsGreeting,
+  withCardMeasurements,
   withSheet,
 } from "@ephemera/core";
 import { zValidator } from "@hono/zod-validator";
@@ -482,7 +483,10 @@ export function createCastApi(deps: ModelRouteDeps) {
       const newer = user.stores.castSheets.get(characterId);
       if (newer !== null && newer.fingerprint !== job.fingerprint && isCurrent(newer, now))
         return { ok: true, sheet: newer };
-      const entries = sheetEntriesFromAnswer(answered.value, () => crypto.randomUUID());
+      const entries = withCardMeasurements(
+        job.card,
+        sheetEntriesFromAnswer(answered.value, () => crypto.randomUUID()),
+      );
       const sheet = user.stores.castSheets.put(characterId, {
         fingerprint: job.fingerprint,
         entries,

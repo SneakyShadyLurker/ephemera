@@ -25,13 +25,19 @@ const LABELS: Record<FigureFact["key"], string> = {
   grooming: "Grooming",
 };
 
-/** Whether the finished body has the girths the card states, to the centimetre. */
-const meets = (built: Girths, stated: FigureSpec["girths"]): boolean =>
-  stated?.exact === true &&
-  stated.waist !== undefined &&
-  stated.hips !== undefined &&
-  Math.abs(built.waist - stated.waist) <= 1 &&
-  Math.abs(built.hips - stated.hips) <= 1;
+const meets = (built: number, stated: number | null | undefined) =>
+  stated != null && Math.abs(built - stated) <= 1;
+
+/** A single stated tape says nothing about its neighbour. */
+function girthNote(built: Girths, stated: FigureSpec["girths"]) {
+  if (!stated?.exact) return "estimated";
+  const waist = meets(built.waist, stated.waist);
+  const hips = meets(built.hips, stated.hips);
+  if (waist && hips) return undefined;
+  if (waist) return "hips estimated";
+  if (hips) return "waist estimated";
+  return "estimated";
+}
 
 /** One value and whether it is estimated or user-edited. */
 function Fact({
@@ -41,7 +47,7 @@ function Fact({
 }: {
   label: string;
   value: string;
-  note?: "estimated" | "edited" | undefined;
+  note?: ReturnType<typeof girthNote> | "edited";
 }) {
   return (
     <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 border-rush border-t py-1.5 text-note">
@@ -56,7 +62,7 @@ function Fact({
 
 /** What one person's figure rests on: the card's own words, and what is typical where it is silent. */
 export function FigureFacts({
-  person: { name, spec, fit },
+  person: { name, spec, fit, current },
   girths,
   heading,
 }: {
@@ -70,6 +76,7 @@ export function FigureFacts({
     <section aria-label={name} className="grid gap-1.5">
       {heading && <h3 className={cn(GROUP_HEADING, "[overflow-wrap:anywhere]")}>{name}</h3>}
       <dl>
+        {current && <Fact label="Now" value={current} />}
         {spec.facts.map(({ key, value, from }) => {
           if (
             fit &&
@@ -91,15 +98,19 @@ export function FigureFacts({
             />
           );
         })}
-        {girths !== undefined && <Fact label="Chest" value={`${girths.chest} cm around`} />}
+        {girths !== undefined && (
+          <Fact
+            label="Chest"
+            value={`${girths.chest} cm around`}
+            note={meets(girths.chest, spec.proportions.bustGirth) ? undefined : "estimated"}
+          />
+        )}
         {girths !== undefined && spec.proportions.underbustGirth !== undefined && (
           <Fact
             label="Underbust"
             value={`${girths.underbust} cm around`}
             note={
-              Math.abs(girths.underbust - spec.proportions.underbustGirth) > 1
-                ? "estimated"
-                : undefined
+              meets(girths.underbust, spec.proportions.underbustGirth) ? undefined : "estimated"
             }
           />
         )}
@@ -110,9 +121,10 @@ export function FigureFacts({
               ? "Not measured yet"
               : `Waist ${girths.waist} cm, hips ${girths.hips} cm`
           }
-          note={girths !== undefined && !meets(girths, spec.girths) ? "estimated" : undefined}
+          note={girths && girthNote(girths, spec.girths)}
         />
       </dl>
+      {current && <p className="text-meta text-reed">The editor keeps the saved measurements.</p>}
     </section>
   );
 }

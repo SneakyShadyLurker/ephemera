@@ -6,6 +6,25 @@ import type { FaceTrait, FigureGroup, FigureProportions, HairTie, Rgb } from "./
  * before the word inside it.
  */
 
+const ONES = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+const TEENS =
+  "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const TENS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const SPELLED = new RegExp(
+  `\\b(?:(${TENS.join("|")})(?:[- ](${ONES.join("|")}))?|(${TEENS.join("|")})|(${ONES.join("|")}))\\b`,
+  "gi",
+);
+/** A text with its spelled numbers as digits. */
+export const digits = (text: string): string =>
+  text.replace(SPELLED, (_, ten?: string, one?: string, teen?: string, small?: string) => {
+    const at = (list: readonly string[], word: string | undefined) =>
+      list.indexOf(word?.toLowerCase() ?? "");
+    if (teen !== undefined) return String(10 + at(TEENS, teen));
+    if (small !== undefined) return String(1 + at(ONES, small));
+    return String(20 + 10 * at(TENS, ten) + (one === undefined ? 0 : 1 + at(ONES, one)));
+  });
+
+export const DECADES = TENS.map((ten) => ten.replace(/y$/, "ies"));
 export type Words<T> = readonly (readonly [RegExp, T])[];
 
 /** The value of the first entry whose pattern the text holds. */
@@ -39,6 +58,12 @@ export const AGE_WORDS: Words<number> = [
 export interface Build {
   /** Body mass index where no weight is stated. */
   bmi?: number;
+  /** Explicit whole-body size, stronger than a shape or training cue. */
+  sizeBmi?: number;
+  /** A suggestion from width alone, used only without a specific size. */
+  widthBmi?: number;
+  /** A whole-frame description outside the local size vocabulary. */
+  unclassified?: true;
   /** Centimetres where no height is stated, beside the typical height. */
   height?: number;
   activity?: number;
@@ -47,15 +72,16 @@ export interface Build {
   proportions?: Partial<Omit<FigureProportions, "bustGirth" | "underbustGirth">>;
 }
 
-/** What a build says; every match counts, a later one only where an earlier says nothing. */
+/** Read size, frame, training and regional features independently. */
 export const BUILD_WORDS: Words<Build> = [
-  [/\b(?:morbidly obese|obese)\b/i, { bmi: 38, activity: 0 }],
-  [/\b(?:fat|very heavy|bbw|rotund)\b/i, { bmi: 34, activity: 0 }],
+  [/\b(?:morbidly obese|obese)\b/i, { sizeBmi: 38, activity: 0 }],
+  [/\b(?:fat|very heavy|bbw|rotund|corpulent)\b/i, { sizeBmi: 34, activity: 0 }],
   [
-    /\b(?:chubby|plump|pudgy|overweight|plus[- ]size[d]?|heavyset|heavy-set)\b/i,
-    { bmi: 29.5, activity: 1 },
+    /\b(?:chubby|plump|pudgy|overweight|plus[- ]size[d]?|heavy[- ]?(?:set|build|frame)|stout|hefty|portly|chunky|beefy|bulky|tubby|heavy(?=$|[,;. ]*(?:build|frame|woman|man|person|physique|body)\b|[,;.]))\b/i,
+    { sizeBmi: 29.5, activity: 1 },
   ],
-  [/\b(?:thick|thicc|full[- ]figured|rubenesque)\b/i, { bmi: 27, activity: 2, hips: 5 }],
+  [/\b(?:full[- ]figured|rubenesque)\b/i, { sizeBmi: 27, activity: 2, hips: 5 }],
+  [/\b(?:thick|thicc)\b/i, { bmi: 24, activity: 2, hips: 5 }],
   [
     /\b(?:bodybuilder|massively muscular|hulking|heavily muscled|jacked)\b/i,
     { bmi: 30, activity: 4, waist: -3, proportions: { shoulders: 1.5, arms: 1.5, thighs: 1.2 } },
@@ -65,15 +91,16 @@ export const BUILD_WORDS: Words<Build> = [
     { bmi: 26.5, activity: 4, waist: -2, proportions: { shoulders: 0.9, arms: 1.0, thighs: 0.8 } },
   ],
   [
-    /\b(?:stocky|burly|barrel[- ]chested|heavy[- ]shouldered|broad|sturdy|solid)\b/i,
+    /\b(?:stocky|burly|barrel[- ]chested|heavy[- ]shouldered)\b/i,
     { bmi: 27, activity: 3, proportions: { shoulders: 1.1 } },
   ],
+  [/\b(?:broad|sturdy|solid)\b/i, { widthBmi: 24, activity: 2, proportions: { shoulders: 1.1 } }],
   [/\b(?:hourglass)\b/i, { bmi: 22.5, waist: -5, hips: 5 }],
   [
     /\b(?:pear[- ]shaped)\b/i,
     { bmi: 24, waist: -2, hips: 7, proportions: { thighs: 0.9, glutes: 0.8 } },
   ],
-  [/\b(?:voluptuous|buxom)\b/i, { bmi: 25.5, waist: -3, hips: 5, proportions: { glutes: 0.6 } }],
+  [/\b(?:voluptuous|buxom)\b/i, { bmi: 24, waist: -3, hips: 5, proportions: { glutes: 0.6 } }],
   [
     /\b(?:curvy|curvaceous|curves|shapely)\b/i,
     { bmi: 24, waist: -3, hips: 4, proportions: { glutes: 0.6 } },
@@ -83,15 +110,15 @@ export const BUILD_WORDS: Words<Build> = [
     { bmi: 21.5, activity: 3, proportions: { belly: -0.6 } },
   ],
   [
-    /\b(?:emaciated|gaunt|bony|skinny|scrawny|rail[- ]thin|very thin|waif(?:ish)?)\b/i,
-    { bmi: 17.4, activity: 1, proportions: { shoulders: -0.6, arms: -0.8, thighs: -0.8 } },
+    /\b(?:emaciated|gaunt|bony|underweight|skeletal|frail|skinny|scrawny|rail[- ]thin|very thin|waif(?:ish|[- ]?like)?)\b/i,
+    { sizeBmi: 17.4, activity: 1, proportions: { shoulders: -0.6, arms: -0.8, thighs: -0.8 } },
   ],
   [
     /\b(?:thin|slender|willowy|svelte|slight|lanky|gangly|delicate|dainty)\b/i,
     { bmi: 18.9, activity: 1.5, proportions: { shoulders: -0.4 } },
   ],
   [/\b(?:slim|lean|trim|petite|small[- ]framed)\b/i, { bmi: 19.8, activity: 2 }],
-  [/\b(?:soft|cuddly|dad bod)\b/i, { bmi: 25.5, activity: 0.5, proportions: { belly: 0.7 } }],
+  [/\b(?:soft|cuddly|dad bod)\b/i, { bmi: 22.8, activity: 0.5, proportions: { belly: 0.7 } }],
   [/\b(?:average|medium|normal|ordinary)\b/i, { bmi: 22.8, activity: 1 }],
   [/\b(?:very tall|towering|statuesque)\b/i, { height: 13 }],
   [/\b(?:long-?legged|leggy)\b/i, { height: 8, proportions: { legRatio: 1.2 } }],
@@ -101,7 +128,7 @@ export const BUILD_WORDS: Words<Build> = [
 ];
 
 const PARTS =
-  "shoulders|shouldered|arms|hands|fingers|legs|thighs|calves|feet|ankles|wrists|neck|back|chest|chested|stomach|belly|potbelly|paunch|abs|waist|waisted|hips|hipped|bust|breasts|limbs";
+  "shoulders|shouldered|arms|hands|fingers|legs|thighs|calves|feet|ankles|wrists|neck|back|chest|chested|stomach|abdomen|midriff|tummy|belly|potbelly|paunch|abs|waist|waisted|hips|hipped|bust|breasts|limbs";
 /** A word that may describe a part: none that begins another thought, and no other part. */
 const LOCAL = `(?!(?:with|and|but|has|have|having|of|on|in|for|a|an|the|her|his|their|build|built|frame|body|figure|physique|curves|${PARTS})\\b)\\p{L}+(?:-\\p{L}+)*?`;
 /** A part of the body with every word for it; after "with", its list of them too ("with thick, strong arms"). */
@@ -112,31 +139,33 @@ export const BODY_PART = new RegExp(
 /** What such a phrase says of the girths and regional proportions. */
 export const PART_WORDS: Words<Build> = [
   [
-    /\b(?:wide|broad|full|generous|child-?bearing|curvy|round(?:ed)?)\b.*\bhip(?:s|ped)$/i,
+    /\b(?:wide|broad|full|generous|child-?bearing|curv(?:y|ed)|flar(?:e|ed|ing)|round(?:ed)?|large|prominent)\b.*\bhip(?:s|ped)$/i,
     { hips: 5 },
   ],
-  [/\b(?:narrow|slim|slender)\b.*\bhip(?:s|ped)$/i, { hips: -4 }],
+  [/\b(?:narrow|slim|slender|small|slight)\b.*\bhip(?:s|ped)$/i, { hips: -4 }],
+  [/\bmodest\b.*\bhips$/i, { hips: -2 }],
   [
-    /\b(?:narrow|tiny|small|cinched|slim|slender|trim|wasp|tapered)\b.*\bwaist(?:ed)?$/i,
+    /\b(?:narrow|tiny|small|pinched|tight|nipped[- ]in|cinched|slim|slender|trim|wasp|tapered)\b.*\bwaist(?:ed)?$/i,
     { waist: -5 },
   ],
+  [/\b(?:defined|neat)\b.*\bwaist(?:ed)?$/i, { waist: -2 }],
   [/\b(?:thick|wide|broad)\b.*\bwaist(?:ed)?$/i, { waist: 5 }],
   [/\b(?:beer|pot)[- ]?belly$|\bpaunch$/i, { waist: 9, activity: 0, proportions: { belly: 1.5 } }],
   [
-    /\b(?:flat|tight|toned|washboard|defined|rock[- ]hard)\b.*\b(?:stomach|belly|abs)$/i,
+    /\b(?:flat|tight|taut|firm|toned|washboard|defined|(?:rock[- ])?hard)\b.*\b(?:stomach|belly|tummy|midriff|abdomen|abs)$/i,
     { proportions: { belly: -1.1 } },
   ],
   [
-    /\b(?:soft|round(?:ed)?|chubby|protruding|plump)\b.*\b(?:stomach|belly)$/i,
+    /\b(?:soft|round(?:ed)?|chubby|protruding|plump)\b.*\b(?:stomach|belly|tummy|midriff|abdomen)$/i,
     { proportions: { belly: 1.0 } },
-  ],
-  [
-    /\b(?:broad|wide|heavy|powerful|square|muscular|strong)\b.*\bshoulder(?:s|ed)$/i,
-    { proportions: { shoulders: 1.35 } },
   ],
   [
     /\b(?:narrow|slim|slender|petite|delicate|small|slight)\b.*\bshoulder(?:s|ed)$/i,
     { proportions: { shoulders: -1.25 } },
+  ],
+  [
+    /\b(?:broad|wide|heavy|powerful|square|muscular|strong)\b.*\bshoulder(?:s|ed)$/i,
+    { proportions: { shoulders: 1.35 } },
   ],
   [/\b(?:long|endless|statuesque|willowy)\b.*\blegs$/i, { proportions: { legRatio: 1.3 } }],
   [/\b(?:short|stubby|compact)\b.*\blegs$/i, { proportions: { legRatio: -1.1 } }],
@@ -144,29 +173,35 @@ export const PART_WORDS: Words<Build> = [
     /\b(?:thick|thicc|heavy|full|plump|curvy|muscular|powerful|strong|solid)\b.*\bthighs$/i,
     { proportions: { thighs: 1.3 } },
   ],
+  [/\b(?:firm|toned|defined)\b.*\bthighs$/i, { proportions: { thighs: 0.6 } }],
   [/\b(?:slim|slender|thin|skinny|lean|lithe)\b.*\bthighs$/i, { proportions: { thighs: -1.1 } }],
+  // Strength and definition can accompany slim arms. Fit their calibre
+  // from explicit size words and let training influence activity separately.
+  [
+    /\b(?:slim|slender|thin|delicate|slight|skinny|lean|wiry)\b.*\barms$/i,
+    { proportions: { arms: -1.1 } },
+  ],
   [
     /\b(?:thick|muscular|strong|heavy|brawny|powerful|bulky|toned|defined)\b.*\barms$/i,
     { proportions: { arms: 1.2 } },
   ],
-  [/\b(?:slim|slender|thin|delicate|slight|skinny)\b.*\barms$/i, { proportions: { arms: -1.1 } }],
 ];
 
 /** The seat's size in words, as centimetres on the hips. */
 export const SEAT_WORDS: Words<number> = [
   [/\b(?:huge|massive|enormous)\b/i, 9],
   [/\b(?:big|large|wide|full|thick|plump|generous|heavy)\b/i, 5],
-  [/\b(?:round|rounded|curvy|bubble)\b/i, 2],
   [/\b(?:small|flat|narrow|tiny|slim|petite)\b/i, -4],
+  [/\b(?:round|rounded|curvy|bubble)\b/i, 2],
 ];
 
 /** The seat's posterior projection in SD, beside its hip-width contribution. */
 export const SEAT_GLUTE_WORDS: Words<number> = [
   [/\b(?:huge|massive|enormous|bubble)\b/i, 1.5],
   [/\b(?:big|large|full|thick|plump|generous|heavy|prominent|perky|heart[- ]shaped)\b/i, 1.0],
-  [/\b(?:round|rounded|curvy|firm|shapely|toned)\b/i, 0.55],
   [/\b(?:flat|pancake)\b/i, -1.3],
   [/\b(?:small|narrow|tiny|slim|petite|slight)\b/i, -0.75],
+  [/\b(?:round|rounded|curvy|firm|shapely|toned)\b/i, 0.55],
 ];
 
 /** Keep "the size of a melon" and "melon-sized" on the same scale.
@@ -617,8 +652,8 @@ export const FACE_WORDS: readonly {
       {
         trait: "eyeSize",
         words: [
-          more("large|big|wide|round|doe", 1.7),
-          more("small|narrow|hooded|heavy-lidded|deep-set|sleepy", -1.4),
+          more("large|big|wide(?![- ]set)|round|doe", 1.7),
+          more("small|narrow(?![- ]set)|hooded|heavy-lidded|deep-set|sleepy", -1.4),
         ],
       },
       {

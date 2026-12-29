@@ -21,7 +21,7 @@ vi.mock("./figure.ts", async (original) => ({
   },
 }));
 
-it("keeps supplied landmarks and their build out of the studio's ordinary cache", async () => {
+it("keeps supplied landmarks and active cast changes out of the studio's ordinary cache", async () => {
   const engine = new Engine(shippedModel());
   const spec = { ...specOf({ age: "28" }), statedAdult: true };
   const original = atOnce(buildFigure(engine, spec));
@@ -70,6 +70,10 @@ it("keeps supplied landmarks and their build out of the studio's ordinary cache"
   const result = await invite({ ...marks, chin: [marks.chin[0], marks.chin[1] + 4] });
   expect(result.skin).not.toEqual(original.shape.skin);
   expect(built.has("subject")).toBe(false);
+  const live = { ...spec, liveCast: true as const, pregnancyWeeks: 28 };
+  const changed = await studio.invite("subject", live, signal);
+  expect(changed.waist).toBeGreaterThan(original.shape.waist);
+  expect(await studio.invite("subject", live, signal)).toBe(changed);
   expect(cache.get).not.toHaveBeenCalled();
   expect(cache.set).not.toHaveBeenCalled();
   expect(await invite()).toBe(original.shape);

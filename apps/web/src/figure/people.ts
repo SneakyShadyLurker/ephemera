@@ -1,26 +1,38 @@
 import {
+  type CastEntry,
+  type CastRegister,
+  type CastSheet,
   type CastSheetEntry,
   type CastSheetResponse,
   canShowCastFigure,
+  cardFigureChanges,
+  castFigureChanges,
+  developFigure,
+  type FigureDevelopment,
   type FigureProfileResponse,
   type FigureSpec,
   type FigureSubjectProfile,
-  figureAppearanceHash,
-  figureSeed,
-  matchesFigureAppearanceHash,
+  figureSource,
+  figureSubjectSeed,
+  mergeFigureChanges,
   profileToFigureSpec,
   readFigure,
   rebindProfileToSheet,
   reconcilePriorSubjects,
   resolveFigureSubject,
+  sameDetail,
   sha256Hex,
 } from "@ephemera/core";
+
+import type { ChatCast } from "../chat/cast-slice.ts";
 
 /** Someone the card describes, with the numbers their figure is built from. */
 export interface FigurePerson {
   id: string;
   name: string;
   spec: FigureSpec;
+  /** Active changes, for the facts panel only. */
+  current?: string;
   /** Deterministic content digest of `spec` so studio effects avoid JSON round-trips. */
   specKey: string;
   /** Matching persisted subject profile (or stale-resolved subject carrying user locks). */
@@ -40,6 +52,7 @@ export function figurePeople(
   response: CastSheetResponse | undefined,
   profileResponse?: FigureProfileResponse,
   cardTags?: readonly string[],
+  appearance = "",
 ): FigurePerson[] {
   if (!response?.current || !response.sheet) return [];
   if (profileResponse?.ageConflictRevision === response.sheet.revision) return [];
@@ -47,13 +60,13 @@ export function figurePeople(
   // Both the stored key and the identity match use the complete cast.
   // Selecting a subset first could give it a hidden neighbour's edits.
   const profile = profileResponse?.profile ?? null;
-  const appearanceHash = cardTags !== undefined ? figureAppearanceHash(cast, cardTags) : undefined;
-  const profileMatches =
-    profile !== null &&
-    (cardTags === undefined
-      ? profileResponse?.current === true
-      : matchesFigureAppearanceHash(profile.appearanceHash, cast, cardTags));
-  const { fingerprint } = response.sheet;
+  const source =
+    cardTags === undefined
+      ? undefined
+      : figureSource(cast, cardTags, appearance, profile?.appearanceHash);
+  const appearanceHash = source?.appearanceHash;
+  const profileMatches = profile !== null && (source?.matches ?? profileResponse?.current === true);
+  const { fingerprint, characterId } = response.sheet;
   const measured =
     profileMatches && profile ? reconcilePriorSubjects(cast, profile.subjects, true) : [];
   const entries = cast.filter(
@@ -65,7 +78,7 @@ export function figurePeople(
   const person = (entry: CastSheetEntry, profileSubject?: FigureSubjectProfile): FigurePerson => {
     const body = profileSubject
       ? profileToFigureSpec(profileSubject, profileMatches ? entry.anchor.hair : "")
-      : readFigure(entry);
+      : readFigure(entry, figureSubjectSeed(characterId, entry.anchor.name), undefined, appearance);
     const spec = { ...body, statedAdult: true };
     return {
       id: entry.id,
@@ -80,6 +93,7 @@ export function figurePeople(
       profile,
       cast,
       appearanceHash ?? profileResponse?.appearanceHash ?? undefined,
+      source,
     ).profile;
     const byId = new Map(bound.subjects.map((subject) => [subject.id, subject]));
     return entries.map((entry) => person(entry, byId.get(entry.id)));
@@ -99,10 +113,79 @@ export function figurePeople(
         entry,
         prior,
         overrides: prior.overrides,
-        newSeed: () => figureSeed(entry.anchor.name),
+        appearance,
       });
       return person(entry, resolved);
     });
   }
   return entries.map((entry) => person(entry));
+}
+
+/** A keeper's unseen developments and its hidden scene state stay private.
+ * Only accept a bare replacement size when the same value was discovered
+ * and established as a change, or the owner explicitly corrected it. */
+function liveChanges(entry: CastEntry, corrections: ChatCast["corrections"]) {
+  const changes: FigureDevelopment[] = [];
+  for (const key of ["build", "weight", "breasts"] as const) {
+    // The correction replaces this discovery. An empty string clears it.
+    const edit = corrections[entry.id]?.anchor[key];
+    const text = edit ?? entry.discovered?.[key]?.value;
+    if (!text) continue;
+    const updated = entry.developments?.[key];
+    const replacement = edit !== undefined || (!!updated && sameDetail(text, updated));
+    changes.push(castFigureChanges({ [key]: text, gender: entry.anchor.gender }, replacement));
+  }
+  return mergeFigureChanges(...changes);
+}
+
+/** Never pass these projections to the editor, portrait matcher or server.
+ * bindSheetIds preserves sheet order when it assigns a chat's own ids. */
+export function currentFigures(
+  people: readonly FigurePerson[],
+  sheet: CastSheet,
+  appearance: string,
+  memory: FigureProfileResponse["memory"],
+  live?: {
+    sheet: NonNullable<ChatCast["sheet"]>;
+    register: CastRegister;
+    corrections: ChatCast["corrections"];
+  },
+) {
+  const results = new Map<string, FigurePerson>();
+  const bound =
+    live && live.sheet.fingerprint === sheet.fingerprint && live.sheet.revision === sheet.revision
+      ? live
+      : undefined;
+  for (const person of people) {
+    const index = sheet.entries.findIndex(({ id }) => id === person.id);
+    const entry = sheet.entries[index];
+    if (!entry) continue;
+    const saved =
+      memory?.sheetRevision === sheet.revision
+        ? memory.changes.find(({ id }) => id === person.id)
+        : undefined;
+    const chatId = bound?.sheet.entries[index]?.id;
+    const active = chatId ? bound?.register.entries.find(({ id }) => id === chatId) : undefined;
+    const liveUpdate = active && bound ? liveChanges(active, bound.corrections) : {};
+    const baseline = cardFigureChanges(entry, appearance);
+    const change = mergeFigureChanges(baseline, saved, liveUpdate);
+    const projected = developFigure(
+      person.spec,
+      change,
+      person.profileSubject?.overrides,
+      baseline,
+    );
+    if (projected) {
+      const spec = Object.keys(liveUpdate).length
+        ? { ...projected.spec, liveCast: true as const }
+        : projected.spec;
+      results.set(person.id, {
+        ...person,
+        spec,
+        current: projected.current,
+        specKey: sha256Hex(JSON.stringify(spec)),
+      });
+    }
+  }
+  return results;
 }

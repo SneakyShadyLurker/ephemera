@@ -2,6 +2,7 @@ import { z } from "zod";
 import { COMMON_REFUSALS, modelIdSchema, refusalBodySchema } from "../chat.ts";
 import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { callAccountingSchema } from "../usage.ts";
+import { figureMemorySchema } from "./developments.ts";
 import {
   figurePortraitFaceSchema,
   figureProfileSchema,
@@ -16,8 +17,12 @@ import {
 
 export const figureProfileResponseSchema = z.strictObject({
   profile: figureProfileSchema.nullable(),
+  /** Separate from the saved profile. Contains no notebook text. */
+  memory: figureMemorySchema.exactOptional(),
   /** True when `profile` exists and its appearanceHash matches the card's current cast sheet. */
   current: z.boolean(),
+  /** GET rebound a saved profile in memory. A non-forced analysis can persist the upgrade. */
+  needsSave: z.boolean().exactOptional(),
   /** Expected appearance hash, or null without a current cast eligible for a full profile. */
   appearanceHash: z.string().length(64).nullable(),
   /** A model-reported age conflict applies only to the reading that produced it. */

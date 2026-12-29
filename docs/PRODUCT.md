@@ -40,7 +40,7 @@ user signs in, the tab clears its state and reloads for the new user.
 | Memory (on by default per character): notebook, opening, and scene memories (title, summary, cues) | Source turns behind a memory, fold state, and active chat memory list |
 | Albums (on by default per character): finished chat pictures, kind, timestamp, linked memory, and captions | Where pictures sit in the thread, and any picture painted while the album is off |
 | Cast sheets: fixed character details, starting player knowledge, and greeting readings derived from the card alone | Live cast register: who is in the scene, current state, hidden state, corrections, and removals |
-| [Figure profiles](#figure): canonical anatomical measurements, stable per-subject seeds, and user-locked adjustments derived from the card alone | [3D figures](#figure): meshes, hair, and textures simulated in tab memory (cleared on pagehide) |
+| [Figure profiles](#figure): card readings, measurements, stable per-person variation, manual adjustments and applied face matches | [3D figures](#figure): story changes applied to the fit, meshes, hair and textures in tab memory (cleared on pagehide) |
 | | Local and global macro variables (scoped to this tab's chat) |
 | | Session Reasoning override (cleared on reload or picking a sampler preset, not on Clear) |
 | | Session Image model choice for a character whose portrait Ephemera painted (cleared on reload or with a new portrait) |
@@ -297,7 +297,7 @@ read from the card's [cast sheet](#cast). If the card has not been read yet or
 changed since, the page offers to read it first. The body model covers
 adults. The sheet needs a stated adult age and an adult appearance.
 If the sheet repeats the same year or the saved age came from an older
-fit, the cast model reads apparent age directly from the card. Until
+fit, the figure extraction model reads apparent age directly from the card. Until
 both readings are clear, the page shows text. In a mixed group
 you can view and edit the other figures. Reading measurements or scanning
 faces from the whole card needs a complete cast. The figure appears once its
@@ -306,6 +306,12 @@ view lists key traits and marks estimates and edits. **Adjust anatomy**
 shows volume in mL per breast. The chest measurement is the circumference
 of the finished figure. If the card specifies an underbust, the panel also
 shows the fitted ribcage measurement.
+
+The **Now** row shows [current physical changes](FIGURE.md#changes-during-a-story),
+such as pregnancy or a change in measurements. The viewer uses the enabled
+memory notebook and what the player has learned or corrected in the open
+chat. The editor keeps the saved measurements. Manual edits take priority.
+Ending a condition removes its effect without a new model call.
 
 On a card with a portrait, choose **Reconstruct face** to find faces even in
 a full-body picture. For a group, select a person above the crops. Check the
@@ -351,11 +357,14 @@ offer **Relaxed / Cold / Semi / Aroused** live physiological states. (A
 development-only **Bare / Clothed** switch is available in local dev builds
 and omitted from live deployments.) Tattoos and scars are not drawn.
 
-When a cast model is configured, anatomical profiles are extracted once from the
-card and cast sheet and saved in your encrypted library so revisits spend zero
-tokens; without a cast model, Figure uses deterministic local parsing in memory
-and saves to your encrypted library when you apply **Adjust anatomy** edits or
-click **Refresh anatomy**. All 3D simulation and rendering run locally in your
+With a complete, eligible cast sheet, Figure saves each person's measurements,
+individual variation and edits in your encrypted library. It uses the card
+and cast sheet, with a model reading when configured. The figure extraction model
+and reasoning effort each follow the cast setting until you choose another
+under **Settings > Memory & cast > 3D figures**. Reopening an unchanged figure
+reuses the saved reading without spending tokens. A local estimate can gain
+a model reading when one becomes available. **Refresh anatomy** reads the
+card again and keeps your edits. All 3D simulation and rendering run locally in your
 browser tab and require WebGPU (such as current Chrome or Edge with hardware
 acceleration enabled). See [Figure](FIGURE.md).
 
@@ -608,7 +617,7 @@ supply context windows, output limits (capping AI tools and sampler limits
 without altering your saved preset), supported reasoning levels, vision
 support, and structured output formats.
 
-Chat, memory, cast, AI Rework, and Atelier image cards require a known context
+Chat, memory, cast, figure extraction, AI Rework, and Atelier image cards require a known context
 window. If your provider does not report one, set it in Settings > Model setup
 > Context (refusal notices link directly to that model's field). By default,
 Ephemera caps prompt context at 131,072 tokens per model (the smaller of the
@@ -659,8 +668,9 @@ Most changes save automatically.
 - Chat sets the default persona, reply model, and reasoning display options.
 - Model setup configures per-model context windows, context limits, and prompt
   post-processing.
-- Memory & cast configures the memory opening toggle, memory and cast models,
-  reasoning effort, timing thresholds, and cast update frequency.
+- Memory & cast configures the memory opening toggle, timing thresholds and
+  cast update frequency. Memory, cast and figure extraction each have their
+  own model and reasoning effort.
 - Pictures sets the image prompt model, ComfyUI server address, and built-in
   or imported workflows.
 - What is kept summarizes saved library data versus transient chat data.

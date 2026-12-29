@@ -106,7 +106,7 @@ output caps, HTTP send count (`httpAttempts`), and reported input, cache read,
 cache write, output, and reasoning tokens. An empty receipt means no model
 call ran.
 
-Narration emits `data-usage`; memory, cast, card, brainstorm, and rework
+Narration emits `data-usage`; memory, cast, figure extraction, card, brainstorm, and rework
 endpoints return `accounting` on completion; cover and scene streams report
 the image-prompt call once. Image generation itself is excluded, and Atelier's
 image-card route keeps accounting server-side only. Shared cast-sheet jobs and

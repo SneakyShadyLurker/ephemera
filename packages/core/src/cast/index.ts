@@ -16,6 +16,7 @@ export {
   castUpdateRequestSchema,
   castUpdateResponseSchema,
 } from "./api.ts";
+export { withCardMeasurements } from "./appearance.ts";
 export {
   applyCastChanges,
   bindSheetIds,

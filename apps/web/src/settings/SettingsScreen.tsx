@@ -2,6 +2,8 @@ import {
   castModelOf,
   castReasoningOf,
   DEFAULT_CONTEXT_LIMIT,
+  figureModelOf,
+  figureReasoningOf,
   MEMORY_LIMITS,
   memoryModelOf,
 } from "@ephemera/core";
@@ -244,6 +246,7 @@ export function SettingsScreen({
             >
               <MemorySettings />
               <CastSettings />
+              <FigureSettings />
             </Panel>
             <Panel section="pictures" phone={phone}>
               <Pictures />
@@ -659,8 +662,8 @@ function CastSettings() {
         labelId={modelLabel}
         about={
           <p>
-            Keeps track of who is in the current scene and how they stand. Uses the memory model
-            unless you pick another.
+            Reads the cast sheet and tracks people in the scene. Uses the memory model unless you
+            pick another.
           </p>
         }
         below={<WindowNote model={castModel} />}
@@ -693,6 +696,64 @@ function CastSettings() {
             label: "Memory's effort",
             chosen: settings.castReasoning === null,
             onChoose: () => save({ reasoning: null }),
+          }}
+          className={ROW_SELECT}
+        />
+      </SettingRow>
+    </SettingGroup>
+  );
+}
+
+function FigureSettings() {
+  const settings = useSettings();
+  const updateSettings = useUpdateSettings();
+  const modelLabel = useId();
+  const effortLabel = useId();
+  const modelOptions = useModelOptions(settings.figureModel);
+  const { efforts, effort } = useEffortChoice(
+    figureModelOf(settings),
+    figureReasoningOf(settings) ?? "provider-default",
+  );
+
+  return (
+    <SettingGroup
+      title="3D figures"
+      lead="Reads each character’s appearance from the card. Use Refresh anatomy on a saved figure to read it again with a new model."
+    >
+      <SettingRow
+        label="Figure extraction model"
+        labelId={modelLabel}
+        about={
+          <p>
+            Uses the cast model unless you pick another. Your choice leaves the cast sheet and scene
+            updates unchanged.
+          </p>
+        }
+        below={<WindowNote model={settings.figureModel} />}
+      >
+        <ModelSelect
+          labelId={modelLabel}
+          options={modelOptions}
+          lead={{ value: "", label: "Same as cast" }}
+          value={settings.figureModel ?? ""}
+          onChange={(model) => updateSettings({ figureModel: model || null })}
+          className={ROW_SELECT}
+        />
+      </SettingRow>
+      <SettingRow
+        label="Figure reasoning effort"
+        labelId={effortLabel}
+        about={<p>How long the model thinks when reading a figure’s measurements and features.</p>}
+      >
+        <ReasoningSelect
+          labelId={effortLabel}
+          efforts={efforts}
+          effort={effort}
+          onChange={(figureReasoning) => updateSettings({ figureReasoning })}
+          follow={{
+            label: "Same as cast",
+            chosen: settings.figureReasoning === null,
+            onChoose: () => updateSettings({ figureReasoning: null }),
           }}
           className={ROW_SELECT}
         />
@@ -769,6 +830,7 @@ const KEPT: { title: string; lines: [lead: string, rest: string][] }[] = [
         ": the finished pictures of its chats and the captions you write, until you delete them. An album is on until you turn it off; then no new pictures are kept, and the ones there stay.",
       ],
       ["Each character's cast sheet", ", read from its card alone."],
+      ["Figure profiles", ", including measurements, adjustments and applied face matches."],
     ],
   },
   {

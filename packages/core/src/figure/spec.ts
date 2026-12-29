@@ -3,12 +3,12 @@ import type { HairCondition, HairStyle } from "./hair.ts";
 
 /*
  * What a figure is built from: numbers a body model takes, read from the words
- * of a cast sheet's fixed record. Character data only, never chat content: a
- * figure shows who the card describes, not what a chat has made of them.
+ * of a cast sheet's fixed record. Saved profiles hold this baseline. Current
+ * story changes apply only to a separate rendering copy in browser memory.
  */
 
-/** Schema version for persisted anatomical profiles so future defaults never drift existing figures. */
-export const FIGURE_PROFILE_VERSION = 2;
+/** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
+export const FIGURE_PROFILE_VERSION = 3;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -336,6 +336,12 @@ export interface FigureSpec {
   age: number;
   /** Runtime only. Established from the current cast entry before age fitting or edits. */
   readonly statedAdult?: boolean;
+  /** Runtime only. Shapes the abdomen separately from overall adiposity. */
+  readonly pregnancyWeeks?: number;
+  /** Stage already reflected in a stated waist. Only the difference is added. */
+  readonly measuredPregnancyWeeks?: number;
+  /** Current-chat shapes belong to this viewing only, never the shared build cache. */
+  readonly liveCast?: true;
   /** Centimetres. */
   height: number;
   /** Kilograms. */

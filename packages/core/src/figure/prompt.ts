@@ -82,11 +82,19 @@ export const figureExtractInstructionsBeforeMeasurements = (): string => BEFORE_
 export const figureExtractInstructionsBeforeAgeCheck = (): string => FIGURE_EXTRACT_INSTRUCTIONS;
 const BEFORE_LARGE_VOLUMES = FIGURE_EXTRACT_INSTRUCTIONS.replace(PREVIOUS_AGE_RULE, AGE_RULE);
 export const figureExtractInstructionsBeforeLargeVolumes = (): string => BEFORE_LARGE_VOLUMES;
-const CURRENT_INSTRUCTIONS = extractionInstructions(
+const BEFORE_IMPLANT_VOLUMES = extractionInstructions(
   "statedBreastMl",
   `  - "statedBreastMl" is the exact volume of ONE breast in mL, including oversized volumes (1 L = 1000 mL), or 0 for an explicitly flat chest. Divide an explicit bilateral total by two. Never estimate mL from appearance or cup size. Copy the original cup letters, band and sizing system as given to "cupSize" (e.g. "EU 75D", "UK 34GG", "GG cup"). "bustCm" measures around the fullest point. "underbustCm" (55 to 125) is a separate stated tape measurement. A bra band is neither girth.`,
   AGE_RULE,
   "65 or more",
+);
+
+/** The last pre-block prompt is part of every saved v2 digest. */
+export const figureExtractInstructionsV2 = (): string => BEFORE_IMPLANT_VOLUMES;
+
+const CURRENT_INSTRUCTIONS = BEFORE_IMPLANT_VOLUMES.replace(
+  "Never estimate mL from appearance or cup size.",
+  "Exclude implant amounts. Never estimate mL from appearance or cup size.",
 );
 
 /** Static system instructions for structured figure anatomy extraction. */

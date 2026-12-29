@@ -158,6 +158,8 @@ export {
   comfyuiWorkflowIdSchema,
   comfyuiWorkflowOptionSchema,
   DEFAULT_SETTINGS,
+  figureModelOf,
+  figureReasoningOf,
   imagePromptModelOf,
   memoryModelOf,
   type PromptProcessingSettings,

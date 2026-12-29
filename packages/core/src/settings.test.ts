@@ -4,6 +4,8 @@ import {
   castReasoningOf,
   comfyuiWorkflowOptionSchema,
   DEFAULT_SETTINGS,
+  figureModelOf,
+  figureReasoningOf,
   imagePromptModelOf,
   settingsPatchSchema,
   settingsSchema,
@@ -31,6 +33,22 @@ describe("cast settings", () => {
     expect(castModelOf({ ...base, model: "reply" })).toBe("reply");
     expect(castModelOf({ ...base, model: "reply", memoryModel: "memory" })).toBe("memory");
     expect(castModelOf({ castModel: "cast", memoryModel: "memory", model: "reply" })).toBe("cast");
+  });
+
+  it("follows the cast until a separate figure model or effort is chosen", () => {
+    const cast = { ...DEFAULT_SETTINGS, castModel: "cast", memoryReasoning: "low" as const };
+    const separate = settingsSchema.parse({
+      ...cast,
+      figureModel: "reader",
+      figureReasoning: "provider-default",
+    });
+    expect(figureModelOf(cast)).toBe("cast");
+    expect(figureReasoningOf(cast)).toBe("low");
+    expect(figureModelOf(separate)).toBe("reader");
+    expect(figureReasoningOf(separate)).toBe("provider-default");
+    expect(castModelOf(separate)).toBe("cast");
+    expect(castReasoningOf(separate)).toBe("low");
+    expect(settingsPatchSchema.safeParse({ figureModel: "" }).success).toBe(false);
   });
 
   it("falls back from the cast effort to memory's, then the model's own", () => {

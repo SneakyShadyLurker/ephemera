@@ -537,10 +537,15 @@ describe("memory prompts", () => {
   });
 
   it("keeps unrelated memory instructions word for word while adding grounded cast context guidance", async () => {
-    const withoutCastContext = (text: string) =>
-      text
+    const guidance =
+      '\n  - Start a confirmed physical change with the full name, e.g. "Rae Lane is 24 weeks pregnant" or "Rae Lane had breast augmentation with 300 mL implants per side". Keep current measurements and distinguish added volume from final size. Rewrite the fact when it changes or ends. Omit plans.';
+    const withoutCastContext = (text: string) => {
+      expect(text).toContain(guidance);
+      return text
+        .replace(guidance, "")
         .replace(/\n\nWhen supplied, cast context is[^\n]+/, "")
         .replace(/\n {2}- Cast holds[^\n]+/, "");
+    };
     const sha256 = async (text: string) =>
       Array.from(
         new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))),

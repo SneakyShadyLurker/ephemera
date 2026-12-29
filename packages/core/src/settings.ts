@@ -129,6 +129,10 @@ export const settingsSchema = z.strictObject({
   castModel: modelIdSchema.nullable(),
   /** The cast calls' reasoning effort; null uses memory's (`castReasoningOf`). */
   castReasoning: reasoningEffortSchema.nullable(),
+  /** The model that reads a card for 3D figures. Null follows the cast model. */
+  figureModel: modelIdSchema.nullable(),
+  /** Reasoning for figure extraction. Null follows the cast effort. */
+  figureReasoning: reasoningEffortSchema.nullable(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 
@@ -160,6 +164,8 @@ export const DEFAULT_SETTINGS: Settings = {
   castFrequency: "every",
   castModel: null,
   castReasoning: null,
+  figureModel: null,
+  figureReasoning: null,
 };
 
 /**
@@ -189,6 +195,16 @@ export const castModelOf = (
 export const castReasoningOf = (
   settings: Pick<Settings, "castReasoning" | "memoryReasoning">,
 ): Settings["castReasoning"] => settings.castReasoning ?? settings.memoryReasoning;
+
+/** Only figure extraction uses these choices. Reading a missing cast sheet
+ * still follows the cast settings. */
+export const figureModelOf = (
+  settings: Pick<Settings, "figureModel" | "castModel" | "memoryModel" | "model">,
+): string | null => settings.figureModel ?? castModelOf(settings);
+
+export const figureReasoningOf = (
+  settings: Pick<Settings, "figureReasoning" | "castReasoning" | "memoryReasoning">,
+): Settings["figureReasoning"] => settings.figureReasoning ?? castReasoningOf(settings);
 
 export const settingsPatchSchema = settingsSchema.partial();
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
