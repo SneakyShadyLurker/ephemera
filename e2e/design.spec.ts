@@ -2086,14 +2086,22 @@ test("scrolling stays anchored while a reply streams", async ({ page }) => {
         }),
     );
     await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
-    const anchor = lastReply(page).locator("p").nth(3);
-    const before = await anchor.boundingBox();
+    // Read in one step inside the page: the finished reply replaces its paragraphs once, and a
+    // paragraph found before that would have no position after it.
+    const place = () =>
+      lastReply(page).evaluate(
+        (reply) => reply.querySelectorAll("p")[3]?.getBoundingClientRect().y ?? Number.NaN,
+      );
+    const before = await place();
     const heightBefore = await thread.evaluate((node) => node.scrollHeight);
     await releaseGate(gateKey);
     await expect
       .poll(() => thread.evaluate((node) => node.scrollHeight))
       .toBeGreaterThan(heightBefore + 100);
-    expect((await anchor.boundingBox())?.y).toBeCloseTo(before?.y ?? Number.NaN, 0);
+    expect(await place()).toBeCloseTo(before, 0);
+    // And once it is complete.
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+    expect(await place()).toBeCloseTo(before, 0);
   } finally {
     await releaseGate(gateKey);
   }
