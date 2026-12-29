@@ -1,4 +1,4 @@
-import type { Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { BUILT_IN_NAMES, ROLE_LABELS } from "../apps/web/src/palettes/roles.ts";
 import {
   type CustomPaletteInput,
@@ -97,7 +97,8 @@ test("the theme follows the system unless overridden", async ({ page }) => {
   await expect.poll(() => canvas(page)).toBe(DARK);
 });
 
-test("route and theme changes run as typed view transitions", async ({ page }) => {
+/** Records the type of every view transition the page starts; returns those since the last call. */
+async function recordTransitions(page: Page): Promise<() => Promise<string[]>> {
   await page.addInitScript(() => {
     const record = window as unknown as { __transitions: string[] };
     record.__transitions = [];
@@ -110,20 +111,21 @@ test("route and theme changes run as typed view transitions", async ({ page }) =
       return start(update);
     }) as typeof document.startViewTransition;
   });
+  return () =>
+    page.evaluate(() => (window as unknown as { __transitions: string[] }).__transitions.splice(0));
+}
+
+test("route and theme changes run as typed view transitions", async ({ page }) => {
+  const taken = await recordTransitions(page);
   await page.goto("/");
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
   // Only transitions caused by the actions below count, not the first load.
-  await page.evaluate(() => {
-    (window as unknown as { __transitions: string[] }).__transitions = [];
-  });
+  await taken();
   await page.getByRole("link", { name: "Presets" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Presets" })).toBeVisible();
   await page.getByRole("button", { name: "Dark" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  const transitions = await page.evaluate(
-    () => (window as unknown as { __transitions: string[] }).__transitions,
-  );
-  expect(transitions).toEqual(["route", "theme"]);
+  expect(await taken()).toEqual(["route", "theme"]);
 });
 
 test("the saved theme is painted onto the app shell, before any script runs", async ({
@@ -698,11 +700,10 @@ test("a custom palette starts from a built-in, warns, saves, paints before scrip
   const own = () => page.getByRole("radiogroup", { name: "Your palettes" });
   const shell = async () => (await page.request.get("/")).text();
   await page.emulateMedia({ colorScheme: "light" });
+  const taken = await recordTransitions(page);
   await page.goto("/settings");
-  // The preload has the Markdown renderer in hand, so the editor's sample
-  // scene opens without a Suspense reveal, a view transition that would
-  // swallow the input typed meanwhile (app/preload.ts).
   await codeArrived(page);
+  await taken();
   await page.getByRole("button", { name: /^Your palettes/ }).click();
   await page.getByRole("button", { name: "New palette" }).click();
   await page.getByRole("menuitem", { name: "Nord" }).click();
@@ -716,6 +717,8 @@ test("a custom palette starts from a built-in, warns, saves, paints before scrip
     editor.getByLabel("Sample scene").locator(".voice-scene p:visible").nth(1),
   ).toBeVisible();
   await viewSettled(page);
+  // React drops what is typed or clicked while a transition starts, so the sample's arrival starts none.
+  expect(await taken()).not.toContain("untyped");
 
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Harbour");
   // Editing Night shows the app by night while the editor is open.
@@ -785,9 +788,6 @@ test("a colour set by hand stays when its key colour changes, and Cancel puts th
 }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/settings");
-  // The preload has the Markdown renderer in hand, so the editor's sample
-  // scene opens without a Suspense reveal, a view transition that would
-  // swallow the input typed meanwhile (app/preload.ts).
   await codeArrived(page);
   await page.getByRole("button", { name: /^Your palettes/ }).click();
   await page.getByRole("button", { name: "New palette" }).click();

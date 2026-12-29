@@ -15,6 +15,9 @@ export default defineConfig({
           name: "web",
           root: "apps/web",
           include: ["src/**/*.test.{ts,tsx}"],
+          // A figure test or its setup works for seconds, several times that on a loaded machine.
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
           // The theme's source text, which a test reads to keep cn's type scale in step.
           css: { include: [/styles\.css\?raw$/] },
         },

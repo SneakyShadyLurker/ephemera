@@ -216,8 +216,8 @@ export function PalettePicker({ labelId }: { labelId: string }) {
 
   return (
     <div className="grid gap-2">
-      {/* The checked swatch changes inside the Transition, which starts React's view transition. */}
-      <ViewTransition>
+      {/* Only a change of theme crossfades. One for the sample's text as it loads would swallow what is typed or clicked meanwhile. */}
+      <ViewTransition update={{ theme: "auto", default: "none" }}>
         {/*
           Two radio groups over one choice, in reading order: the built-ins, the
           row that opens the player's own, then those. The grid holds both, so
