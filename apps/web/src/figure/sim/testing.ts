@@ -1,6 +1,7 @@
 import { applyUserOverrides, type FigureUserOverrides, figureSpecDataSchema } from "@ephemera/core";
+import * as THREE from "three/webgpu";
 import { expect } from "vitest";
-import { sampleMotion } from "../body/motion.ts";
+import { forwardLoad, sampleMotion } from "../body/motion.ts";
 import { atOnce } from "../body/work.ts";
 import { specOf } from "../testing.ts";
 import { coloredCageOf, DynamicTissueCpu } from "./dynamic.ts";
@@ -76,7 +77,7 @@ export const ORIENTED =
  */
 export function keepsCellsOriented(
   engine: Engine,
-  size: { age: number; height: number; weight: number; breast: number },
+  { age, height, weight, breast }: { age: number; height: number; weight: number; breast: number },
   breastShape: Chosen["breastShape"],
   buttShape: Chosen["buttShape"],
 ) {
@@ -95,7 +96,7 @@ export function keepsCellsOriented(
   const { tetNodes, tetCount, baseNodes } = coloredCageOf(model);
   const { spec } = applyUserOverrides(base, [], { intimate: { breastShape, buttShape } });
   spec.intimate.breasts.asymmetry = 0.018;
-  const shape = atOnce(engine.build({ ...spec, seed, ...size }));
+  const shape = atOnce(engine.build({ ...spec, seed, age, height, weight, breast }));
   const dyn = new DynamicTissueCpu(model, shape.rig);
   const region = model.cage.nodes.map((v) => {
     const i = 3 * v;
@@ -120,6 +121,7 @@ export function keepsCellsOriented(
     for (const e of cells) min = Math.min(min, tetJOf(dyn, e));
     expect(min).toBeGreaterThan(0);
   };
+  const load = forwardLoad(model, shape.rig, weight);
   for (const [motion, start, count, hz] of [
     ["bend", 1.33, 6, 60],
     // The arm can pinch the lateral fold as it returns from a deep bend,
@@ -128,13 +130,35 @@ export function keepsCellsOriented(
     ["bend", 2.3, 6, 45],
     ["bend", 2.3, 6, 30],
     ["walk", 0, 72, 60],
+    // A rotating contact patch must not drag the attachment along
+    // with the much larger sideways travel at the free pole.
+    ...(breast >= 100_000 ? [["turn", 0.5, 6, 30] as const] : []),
     // The deep attachment can buckle as the arm swings forward.
     // Seeking directly to the bent pose skips that loading history.
     ...(breastShape === "conical" ? [["bend", 0, 120, 60] as const] : []),
   ] as const) {
-    const pose = (step: number) => sampleMotion(motion, start + step / hz, 0, shape.rig.legLength);
-    dyn.rebase(pose(0));
+    const pose = (step: number) =>
+      sampleMotion(motion, start + step / hz, 0, shape.rig.legLength, "relaxed", load);
+    const startPose = dyn.rebase(pose(0));
     check();
+    if (motion === "bend" && breast === 100_000) {
+      // A forward reach can put the elbow inside a wide overhang
+      // while all the cells remain positively oriented.
+      const point = new THREE.Vector3();
+      for (const name of ["left_elbow", "right_elbow"]) {
+        const elbow = new THREE.Vector3().fromArray(
+          startPose.worldJoints,
+          3 * model.jointNames.indexOf(name),
+        );
+        let clearance = Infinity;
+        for (let i = 0; i < baseNodes; i++) {
+          if (!shape.rig.overhang[i]) continue;
+          point.fromArray(dyn.x, 3 * (2 * baseNodes + i));
+          clearance = Math.min(clearance, elbow.distanceTo(point));
+        }
+        expect(clearance).toBeGreaterThan(shape.rig.radii.arm);
+      }
+    }
     for (let step = 1; step <= count; step++) {
       dyn.step(pose(step), 1 / hz);
       check();

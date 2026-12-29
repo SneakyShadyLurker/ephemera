@@ -1059,7 +1059,7 @@ describe("figure profiles store and API", () => {
         ...sparseAdultAnchor("Mina", "female"),
         height: "168cm",
         weight: "60kg",
-        breasts: "EU 75D, perky",
+        breasts: "EU 75D, perky, 6 L combined",
         ass: "saggy butt",
       },
       known: { age: "early thirties" },
@@ -1077,7 +1077,7 @@ describe("figure profiles store and API", () => {
       subjects: [{ name: "Clara", heightCm: 182, intimate: { breasts: { shape: "bell" } } }],
     }).subjects;
     const [extractedMina] = figureExtractAnswerSchema.parse({
-      subjects: [{ name: "Mina", heightCm: 179 }],
+      subjects: [{ name: "Mina", heightCm: 179, breastMl: 1600 }],
     }).subjects;
     const v1Clara = stripToGenuineV1(
       resolveFigureSubject({ entry: clara, extracted: extractedClara }),
@@ -1108,6 +1108,7 @@ describe("figure profiles store and API", () => {
     expect(view.profile?.subjects[0]?.spec.intimate.butt.projection).toBeLessThan(0.75);
     expect(view.profile?.subjects[1]?.version).toBe(2);
     expect(view.profile?.subjects[1]?.spec.height).toBe(179);
+    expect(view.profile?.subjects[1]?.spec.breast).toBe(3000);
     expect(view.profile?.subjects[1]?.spec.intimate.butt.shape).toBe("saggy");
     expect(view.profile?.subjects[1]?.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
 
@@ -1131,6 +1132,7 @@ describe("figure profiles store and API", () => {
     expect(patched.profile?.subjects[0]?.extracted?.heightCm).toBe(182);
     expect(patched.profile?.subjects[1]?.version).toBe(2);
     expect(patched.profile?.subjects[1]?.spec.height).toBe(179);
+    expect(patched.profile?.subjects[1]?.extracted?.statedBreastMl).toBe(3000);
     expect(patched.profile?.subjects[1]?.spec.intimate.butt).toEqual(
       view.profile?.subjects[1]?.spec.intimate.butt,
     );
@@ -1139,25 +1141,43 @@ describe("figure profiles store and API", () => {
     );
     expect(patched.profile?.subjects[1]?.extracted?.heightCm).toBe(179);
 
-    // POST /analyze cache hit on a fresh genuine v1 row promotes BOTH subjects cleanly without saving v1 defaults.
-    const secondId = stores.characters.create(groupCard);
-    stores.castSheets.put(secondId, {
-      fingerprint: fingerprintOf(groupCard),
-      entries: [clara, mina],
-    });
-    stores.figureProfiles.put(secondId, {
-      appearanceHash: legacyHash,
-      subjects: [v1Clara, v1Mina],
-    });
-    const analyzeRes = await app.request(`/api/figure/${secondId}/analyze`, postJson({}));
-    expect(analyzeRes.status).toBe(200);
-    const analyzed = figureProfileResponseSchema.parse(await analyzeRes.json());
-    expect(analyzed.profile?.appearanceHash).toBe(currentHash);
-    expect(analyzed.profile?.subjects[0]?.spec.intimate.butt.shape).toBe("flat");
-    expect(analyzed.profile?.subjects[0]?.spec.height).toBe(182);
-    expect(analyzed.profile?.subjects[1]?.spec.intimate.butt.shape).toBe("saggy");
-    expect(analyzed.profile?.subjects[1]?.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
-    expect(analyzed.profile?.subjects[1]?.spec.height).toBe(179);
+    // POST promotes a v1 row both directly and after an edit while
+    // another member is waiting for an age reading.
+    for (const editFirst of [false, true]) {
+      const secondId = stores.characters.create(groupCard);
+      const second = stores.figureProfiles.put(secondId, {
+        appearanceHash: legacyHash,
+        subjects: [v1Clara, v1Mina],
+      });
+      if (editFirst) {
+        stores.castSheets.put(secondId, {
+          fingerprint: fingerprintOf(groupCard),
+          entries: [clara, { ...mina, known: { age: mina.anchor.age } }],
+        });
+        const edit = await app.request(
+          `/api/figure/${secondId}/subjects/${clara.id}`,
+          patchJson({ revision: second.revision, patch: { pubic: "none" } }),
+        );
+        expect(figureProfileResponseSchema.parse(await edit.json()).pendingAgeIds).toEqual([
+          mina.id,
+        ]);
+        expect(stores.figureProfiles.get(secondId)?.subjects[1]).toEqual(v1Mina);
+      }
+      stores.castSheets.put(secondId, {
+        fingerprint: fingerprintOf(groupCard),
+        entries: [clara, mina],
+      });
+      const analyzeRes = await app.request(`/api/figure/${secondId}/analyze`, postJson({}));
+      expect(analyzeRes.status).toBe(200);
+      const analyzed = figureProfileResponseSchema.parse(await analyzeRes.json());
+      expect(analyzed.profile?.appearanceHash).toBe(currentHash);
+      expect(analyzed.profile?.subjects[0]?.spec.intimate.butt.shape).toBe("flat");
+      expect(analyzed.profile?.subjects[0]?.spec.height).toBe(182);
+      expect(analyzed.profile?.subjects[1]?.spec.intimate.butt.shape).toBe("saggy");
+      expect(analyzed.profile?.subjects[1]?.spec.intimate.breasts.firmness).toBeGreaterThan(0.75);
+      expect(analyzed.profile?.subjects[1]?.spec.height).toBe(179);
+      expect(analyzed.profile?.subjects[1]?.extracted?.statedBreastMl).toBe(3000);
+    }
   });
 
   it("persists reconstructed portraitFace across anatomy edits, reset, refresh, and cast rereads, and clears it explicitly", async () => {

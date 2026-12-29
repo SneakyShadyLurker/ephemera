@@ -561,8 +561,8 @@ export function FigureEditor({
               <NumberField
                 label={`${person.name} volume per breast in mL`}
                 min={0}
-                max={FIGURE_RANGE.breast[1]}
                 step={25}
+                largeStep={250}
                 value={draft.breast}
                 onValueChange={(v) => {
                   if (v !== null) edit("breast", v);

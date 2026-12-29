@@ -1,7 +1,8 @@
+import { CONTACT_EPSILON } from "../body/anatomy.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import type { EvaluatedPose } from "../body/pose.ts";
 import type { ColoredCage } from "./dynamic.ts";
-import { AXILLARY_TETHER } from "./material.ts";
+import { AXILLARY_TETHER, breastRootDepth } from "./material.ts";
 import type { Tissue } from "./tissue.ts";
 
 type SkinTemplate = Pick<BodyModel, "template" | "skinCount">;
@@ -22,6 +23,7 @@ export function armCapsuleScale(tether: number): number {
 // Keep the fold supported through the last chest contact site. Fading
 // both constraints at once can turn the skin inside out on a bent torso.
 const CHEST_CONTACT_TOP = 1.37;
+const AXILLARY_INNER = 0.105;
 
 /**
  * The shoulder blends two bone rotations into the same few millimetres
@@ -67,7 +69,7 @@ function supportAxilla(
     const ax = Math.abs(x);
     const w =
       0.85 *
-      smooth(0.105, 0.177, ax) *
+      smooth(AXILLARY_INNER, 0.177, ax) *
       smooth(0.27, 0.216, ax) *
       smooth(1.2, 1.26, y) *
       smooth(1.41, CHEST_CONTACT_TOP, y) *
@@ -138,10 +140,9 @@ export function medialPlanes(
  * Cage displacement is smoothed onto the finer skin. Keep this transfer from
  * pulling the rib-side insertion down with the free lobe or smearing opposite
  * inner thighs across one another. The first block stores one vec4 per
- * control point. A second block stores the female shoulder constraints.
- * Positive w tethers the unloaded offset xyz to the loaded rib surface.
- * Negative w limits distance to the medial plane, with y blending from
- * the thigh to the pelvis. Zero leaves the simulation unchanged.
+ * control point. Positive w attaches the lower fold to the ribs. Negative
+ * w separates the thighs and pelvis. The second block holds the shoulder
+ * opening (positive w) and mobile centre contact (negative w).
  */
 export function settleSkin(
   model: SkinTemplate,
@@ -153,8 +154,13 @@ export function settleSkin(
   statureCm: number,
   armRadius: number,
   foldWeight = 1,
+  loadScale: readonly [number, number] = [1, 1],
+  slope = 0,
+  sternumZ = 0,
 ) {
   const { template: T, skinCount } = model;
+  const left = breastRootDepth(loadScale[0]);
+  const right = breastRootDepth(loadScale[1]);
   const skin = rest.slice();
   const bindings = new Float32Array((female ? 8 : 4) * skinCount);
   for (let v = 0; v < skinCount; v++) {
@@ -164,12 +170,13 @@ export function settleSkin(
     const ax = Math.abs(x);
     const y = T[i + 1]!;
     const z = T[i + 2]!;
+    const root = x > 0 ? left : right;
     const fold =
       female && height && y > 1.05 && y < 1.22
         ? foldWeight *
           smooth(1.05, 1.1, y) *
           smooth(1.22, 1.16, y) *
-          smooth(0.02, 0.004, height[v]!) *
+          smooth(root, 0.2 * root, height[v]!) *
           smooth(0.205, 0.172, ax) *
           smooth(0.02, 0.06, z)
         : 0;
@@ -179,6 +186,17 @@ export function settleSkin(
       if (fold > 0) bindings[p + d] = lift[i + d]!;
     }
     bindings[p + 3] = fold;
+    // Smoothing can carry the skin past the opposing lobe between cage
+    // samples. Recover their common tangent without tying the two together.
+    if (female && height && ax < AXILLARY_INNER && height[v]! > 0) {
+      const medial = Math.sign(x) * CONTACT_EPSILON;
+      const weight = smooth(0, 0.005, height[v]!);
+      const q = 4 * skinCount + p;
+      bindings[q] = medial;
+      bindings[q + 3] = -weight;
+      const face = slope * Math.max(0, skin[i + 2]! - sternumZ) + medial;
+      if ((face - skin[i]!) * medial > 0) skin[i] = mix(skin[i]!, face, weight);
+    }
     if (!female || y <= 0.48 || y >= 0.88 || ax >= 0.095 || z >= 0.03) continue;
     const hip =
       smooth(0.48, 0.62, y) *
@@ -347,6 +365,7 @@ export function resolveArmSkin(
 }
 
 export interface HeightField {
+  sternumZ: number;
   x0: number;
   y0: number;
   cell: number;
@@ -362,6 +381,65 @@ export const SKIN_FRICTION = 0.28;
 export const EMPTY_HEIGHT = -1;
 export const MAX_CONTACT_STEP = 0.012;
 
+export const INTERFACE_STEPS = 4;
+
+/** The medial parts of the two lobes share a moving tangent. Each row
+ * contains the outer node, signed tolerance, area and inertial mass.
+ * Include the same 16 cm standing search span as the opposing patches. */
+export function breastSites(tissue: Tissue): Float32Array<ArrayBuffer> {
+  const sites: number[] = [];
+  for (let i = 0; i < tissue.overhang.length; i++) {
+    const node = tissue.n - tissue.overhang.length + i;
+    if (!tissue.overhang[i] || !tissue.free[node] || Math.abs(tissue.x[3 * node]!) > 0.08) continue;
+    sites.push(node, tissue.medial[i]!, tissue.area[i]!, Math.max(1e-4, tissue.mass[node]!));
+  }
+  return Float32Array.from(sites);
+}
+
+/** Solve for the common tangent x = slope * (z - sternumZ). Pivoting
+ * about the insertion lets the free poles sway together without dragging
+ * the roots across the ribs. Balance the moments of just the compressed
+ * points, by area at rest and by mass in motion. An open gap carries no load. */
+export function contactSlope(
+  sites: Float32Array,
+  x: Float32Array | Float64Array,
+  sternumZ: number,
+  toChest?: Float32Array,
+): number {
+  let slope = 0;
+  let left = Infinity,
+    right = -Infinity;
+  for (let step = 0; step <= INTERFACE_STEPS; step++) {
+    let moment = 0,
+      total = 0;
+    for (let k = 0; k < sites.length; k += 4) {
+      const i = 3 * sites[k]!;
+      const side = sites[k + 1]!;
+      const z = toChest
+        ? toChest[2]! * x[i]! + toChest[6]! * x[i + 1]! + toChest[10]! * x[i + 2]! + toChest[14]!
+        : x[i + 2]!;
+      const lever = z - sternumZ;
+      if (lever <= 0) continue;
+      const at =
+        (toChest
+          ? toChest[0]! * x[i]! + toChest[4]! * x[i + 1]! + toChest[8]! * x[i + 2]! + toChest[12]!
+          : x[i]!) - side;
+      if (!step) {
+        if (side > 0) left = Math.min(left, at / lever);
+        else right = Math.max(right, at / lever);
+        continue;
+      }
+      if ((slope * lever - at) * side < 0) continue;
+      const weight = sites[k + (toChest ? 3 : 2)]! * lever;
+      total += weight * lever;
+      moment += weight * at;
+    }
+    if (left >= right) return clamp(0, right, left);
+    slope = step ? moment / total : (left + right) * 0.5;
+  }
+  return slope;
+}
+
 /**
  * Store one tangent plane per raster point, [nx,ny,nz,height]. Missing
  * neighbours contribute no slope. One-sided differences keep planes exact
@@ -374,6 +452,7 @@ export function contactField(
   w: number,
   h: number,
   z: Float32Array,
+  sternumZ = 0,
 ): HeightField {
   const planes = new Float32Array(w * h * 4);
   const slope = (i: number, stride: number, lo: boolean, hi: boolean) => {
@@ -397,7 +476,7 @@ export function contactField(
       planes[4 * p + 1] = -gy * scale;
       planes[4 * p + 2] = scale;
     }
-  return { x0, y0, cell, w, h, planes };
+  return { sternumZ, x0, y0, cell, w, h, planes };
 }
 
 /**

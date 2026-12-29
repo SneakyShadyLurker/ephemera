@@ -1,10 +1,19 @@
-import { type Anatomy, axillaryFascia, type ButtMorph, type Mound } from "../body/anatomy.ts";
+import {
+  type Anatomy,
+  axillaryFascia,
+  type ButtMorph,
+  CONTACT_EPSILON,
+  type Mound,
+} from "../body/anatomy.ts";
 import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
 import type { Composition, Person } from "../body/person.ts";
 import type { Tissue } from "./tissue.ts";
 
 /** Stiffness per unit mass at full attachment (4 ms response). */
 export const AXILLARY_TETHER = 250 ** 2;
+
+/** Thickness of the layer that follows the ribs, in metres. */
+export const breastRootDepth = (stress: number) => 0.02 * Math.cbrt(stress);
 
 const average =
   (field: Float64Array, n: number) => (a: number, b: number, c: number, layer: number) => {
@@ -136,9 +145,22 @@ export function regionalMaterial(
   const density = new Float64Array(2 * n);
   const damping = new Float32Array(n);
   const axillaryTether = new Float32Array(n);
+  const fascialTether = new Float32Array(n);
   const fibreLength = new Float64Array(n);
   const dermis = new Float64Array(n);
   const vertical = new Float64Array(n);
+  // Pressure grows with mass per unit attachment area. More of the load
+  // passes through the deep tissue and the upper skin. Keep the free pole
+  // compliant, with a longer response time as its length increases.
+  const supportFor = (stress: number) => ({
+    bulk: stress,
+    skin: stress ** 0.86,
+    loss: stress ** (-1 / 6),
+    root: breastRootDepth(stress),
+    fold: (205 * (1 - 1 / stress)) ** 2 * Math.cbrt(stress),
+  });
+  const left = supportFor(mound?.loadScale[0] ?? 1);
+  const right = supportFor(mound?.loadScale[1] ?? 1);
   for (let i = 0; i < n; i++) {
     const v = nodes[i]!;
     const tx = T[3 * v]!;
@@ -146,6 +168,7 @@ export function regionalMaterial(
     const y = T[3 * v + 1]!;
     const z = T[3 * v + 2]!;
     const h = mound?.height[v] ?? 0;
+    const scale = tx > 0 ? left : right;
     const glute =
       smooth(-0.035, -0.085, z) *
       smooth(0.71, 0.8, y) *
@@ -162,7 +185,7 @@ export function regionalMaterial(
     // Gravitational stress rises with column thickness. Increase the
     // effective support of a deep implant while retaining finite compliance.
     const implantSupport = implanted ? 1 + 0.8 * smooth(0.025, 0.085, h) : 1;
-    const breastE = gland * (1 + 0.32 * firmness * suspension) * implantSupport;
+    const breastE = gland * (1 + 0.32 * firmness * suspension) * implantSupport * scale.bulk;
     const coverage = h / (h + Math.max(0.004, depth[v]!));
     for (let layer = 0; layer < 2; layer++) {
       const deep = layer === 0;
@@ -195,10 +218,11 @@ export function regionalMaterial(
     const breastLoss = implanted
       ? 45
       : 8.4 + 5.4 * firmness - 1.7 * load - 1.2 * ptosis + 1.1 * adiposity;
-    // Thin tissue follows the ribs. Halve the extra damping at 20 mm of
-    // relief, then fade it quickly so the deeper pole can still rebound.
-    const wallLoss = (100 * chestWeight * anatomy.breast[v]!) / (1 + (h / 0.02) ** 4);
-    damping[i] = mix(mix(base.damping[i]!, gluteLoss, mobile), breastLoss, chest) + wallLoss;
+    // Thin tissue follows the ribs. Scale the 20 mm reference depth
+    // with the linear size of the load, leaving the free pole mobile.
+    const wallLoss = (100 * chestWeight * anatomy.breast[v]!) / (1 + (h / scale.root) ** 4);
+    damping[i] =
+      mix(mix(base.damping[i]!, gluteLoss, mobile), breastLoss * scale.loss, chest) + wallLoss;
     // Skin above the free pole extends first. The same fibres progressively
     // recruit as the load pulls them taut, while the underside can shorten.
     const stretch = mobileBreast * suspension;
@@ -210,7 +234,11 @@ export function regionalMaterial(
     dermis[i] =
       base.dermis[i]! +
       mobile * (0.16 * tone - 0.25 * loose) +
-      chest * (0.22 * firmness - 0.27 * laxity - 0.14 * ptosis);
+      chest *
+        (0.22 * firmness -
+          0.27 * laxity -
+          0.14 * ptosis +
+          (scale.skin - 1) * (0.35 + 0.65 * suspension));
     vertical[i] =
       mobile * (0.12 + 0.55 * upper * tone) +
       chest * (0.16 + 0.94 * suspension * firmness) * (1 - 0.4 * laxity) * (1 - 0.82 * stretch);
@@ -221,9 +249,18 @@ export function regionalMaterial(
     if (person.male < 0.75 && !model.cage.border[i]) {
       axillaryTether[i] = AXILLARY_TETHER * axillaryFascia(ax, y, z) * smooth(0.005, 0.001, h);
     }
+    // The inframammary crease attaches to the chest fascia. Recruit
+    // support at the root as its load increases, fading toward the pole.
+    const fold =
+      smooth(1.24, 1.16, y) *
+      smooth(1.03, 1.12, y) *
+      smooth(0.025, 0.1, z) *
+      smooth(0.185, 0.135, ax);
+    fascialTether[i] =
+      axillaryTether[i]! + (scale.fold * fold) / (1 + (h / (1.85 * scale.root)) ** 2) ** 2;
     tissue.overhang[i] = h > 0.005 ? 1 : 0;
     tissue.medial[i] = 0;
-    if (tissue.overhang[i]) tissue.medial[i] = Math.sign(tx) * 0.002;
+    if (tissue.overhang[i]) tissue.medial[i] = Math.sign(tx) * CONTACT_EPSILON;
     else if (glute > 0 && ax > 0.004 && ax < 0.09) {
       // Preserve the thigh separation where the lower fold overlaps its contact band.
       const gap = y < 0.8 && ax > 0.015 ? 0.0025 : 0.0015 + 0.001 * glute;
@@ -237,6 +274,7 @@ export function regionalMaterial(
     density: average(density, n),
     damping,
     axillaryTether,
+    fascialTether,
     compression: 192 * female,
     slack: (i: number) => fibreLength[i]!,
     // The squared direction cosine increases resistance along the meridian

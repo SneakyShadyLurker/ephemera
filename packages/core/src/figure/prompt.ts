@@ -18,10 +18,14 @@ export const FIGURE_EXTRACT_OPENING =
   "You extract structured 3D anatomical measurements and physical traits for each subject of a character card.";
 
 const PREVIOUS_AGE_RULE = "apparent physical age in years (18 to 90).";
+const AGE_RULE =
+  "apparent physical age in years from the card description, without fitting it to a range.";
 
 const extractionInstructions = (
   volumeField: "breastMl" | "statedBreastMl",
   bustInstructions: string,
+  ageRule = PREVIOUS_AGE_RULE,
+  bustRange = "65 to 165",
 ) => `${FIGURE_EXTRACT_OPENING} Read the card description directly (in any language) and return one compact JSON object with key "subjects": a list containing one entry per listed subject, matched by exact "name".
 
 Rules:
@@ -29,10 +33,10 @@ Rules:
 - Honor negations explicitly: "no freckles" -> skin.freckles: 0, "no bangs" -> hair.fringe: false, "not muscular" -> low activity (0.5 to 1.2), "shaved / no pubic hair" -> pubic: "none", "flat chest / no breasts" -> ${volumeField}: 0.
 - Use metric physical units and bounded normalized scales:
   - "male": 0 female body statistics, 1 male, 0.5 androgynous/unspecified.
-  - "age": ${PREVIOUS_AGE_RULE}
+  - "age": ${ageRule}
   - "heightCm": 145 to 205; "weightKg": exact stated weight in kg; "bmi": 15 to 55 (when weight is unstated but build implies it).
   - "activity": 0 sedentary, 1 light, 2 toned/fit, 3 athletic, 4 heavily muscular/bodybuilder.
-  - "waistCm" (50 to 170), "hipsCm" (70 to 170), "bustCm" (65 to 165): exact stated girths only.
+  - "waistCm" (50 to 170), "hipsCm" (70 to 170), "bustCm" (${bustRange}): exact stated girths only.
   - "waistOffsetCm" (-14 to 24), "hipsOffsetCm" (-12 to 18): shape offsets beside typical when girths are unstated.
 ${bustInstructions}
   - "proportions": optional object of regional SD offsets (-2 to +2, 0 is typical): "shoulders" (-2 narrow to +2 broad), "legRatio" (-2 short legs to +2 long-legged), "thighs" (-2 slender to +2 thick/muscular), "arms" (-2 slender to +2 muscular/thick), "glutes" (-2 flat to +2 prominent/round), "belly" (-2 flat/taut to +2 protruding/potbelly).
@@ -76,9 +80,13 @@ export const figureExtractInstructionsBeforeMeasurements = (): string => BEFORE_
 
 /** Update the age rule independently of the measurement rules saved with earlier cards. */
 export const figureExtractInstructionsBeforeAgeCheck = (): string => FIGURE_EXTRACT_INSTRUCTIONS;
-const CURRENT_INSTRUCTIONS = FIGURE_EXTRACT_INSTRUCTIONS.replace(
-  PREVIOUS_AGE_RULE,
-  "apparent physical age in years from the card description, without fitting it to a range.",
+const BEFORE_LARGE_VOLUMES = FIGURE_EXTRACT_INSTRUCTIONS.replace(PREVIOUS_AGE_RULE, AGE_RULE);
+export const figureExtractInstructionsBeforeLargeVolumes = (): string => BEFORE_LARGE_VOLUMES;
+const CURRENT_INSTRUCTIONS = extractionInstructions(
+  "statedBreastMl",
+  `  - "statedBreastMl" is the exact volume of ONE breast in mL, including oversized volumes (1 L = 1000 mL), or 0 for an explicitly flat chest. Divide an explicit bilateral total by two. Never estimate mL from appearance or cup size. Copy the original cup letters, band and sizing system as given to "cupSize" (e.g. "EU 75D", "UK 34GG", "GG cup"). "bustCm" measures around the fullest point. "underbustCm" (55 to 125) is a separate stated tape measurement. A bra band is neither girth.`,
+  AGE_RULE,
+  "65 or more",
 );
 
 /** Static system instructions for structured figure anatomy extraction. */

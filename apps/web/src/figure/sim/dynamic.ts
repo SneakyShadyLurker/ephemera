@@ -16,6 +16,7 @@ import {
   armCapsuleScale,
   armSites,
   contactPatches,
+  contactSlope,
   type HeightField,
   MAX_CONTACT_STEP,
   medialPlanes,
@@ -23,7 +24,7 @@ import {
   SKIN_FRICTION,
   trunkContact,
 } from "./contact.ts";
-import { midlineAttachment } from "./material.ts";
+import { breastRootDepth, midlineAttachment } from "./material.ts";
 import { Palms, palmRates } from "./palm.ts";
 import {
   COMPRESSION_START,
@@ -70,10 +71,10 @@ export const HIP_FLEXION = { start: 0.25, full: 0.8, near: 0.02, far: 0.08, blen
 // Trigger before a cell collapses. During motion the wall is fixed and only
 // the two mobile layers can respond. Keep a larger reserve of signed volume.
 export const RECOVERY = {
-  // Regularise weak gradients on broad faces on a 15 mm length scale.
+  // Use 15 mm as the reference length for weak gradients on broad faces.
   // Limit each correction so a numerical repair cannot propel mobile
   // tissue through an adjacent layer in the next substep.
-  live: { tau: 0.18, passes: 3, maxStep: 0.0035, regularization: 1 / 0.015 ** 2 },
+  live: { tau: 0.18, passes: 3, maxStep: 0.0035, length: 0.015 },
   pose: { tau: 0.18, jHi: 1.6, wHi: 0.35, kAnchor: 40, h: 0.0008, maxStep: 0.008 },
   // At the hip the front folds while the back stretches. Smooth the
   // penalty over both layer gaps and resist moving the whole attachment
@@ -172,10 +173,12 @@ export interface DynamicRigData {
   readonly relaxation: Float32Array<ArrayBuffer>;
   /** Signed contact response frequency, selecting the left or right palm. */
   readonly palmRate: Float32Array<ArrayBuffer>;
-  /** Fraction of the rear underarm fold carried with the ribs. */
+  /** Fraction of the shoulder fold and breast root carried with the ribs. */
   readonly ribFollow: Float32Array<ArrayBuffer>;
   /** Stiffness per unit mass (1/s²) at the moving shoulder attachment. */
   readonly axillaryTether: Float32Array<ArrayBuffer>;
+  /** Combined shoulder and inframammary attachment, in s⁻². */
+  readonly fascialTether: Float32Array<ArrayBuffer>;
   /** Longitudinal support lost to constraint splitting at MOTION_HZ, in s⁻². */
   readonly breastSupport: Float32Array<ArrayBuffer>;
   readonly compression: number;
@@ -187,9 +190,11 @@ export interface DynamicRigData {
   readonly overhang: Uint8Array<ArrayBuffer>;
   /** Signed contact limit in standing chest or hip coordinates. */
   readonly medial: Float32Array<ArrayBuffer>;
+  /** Opposing medial columns that can share pressure. */
+  readonly breastSites: Float32Array<ArrayBuffer>;
   /** Sparse skin-to-skin contacts in both directions. */
   readonly patches: Float32Array<ArrayBuffer>;
-  /** Rib and hip limits, then female axillary offsets, one vec4 per vertex per block. */
+  /** Rib and hip limits, then shoulder and breast contacts, one vec4 per vertex per block. */
   readonly skinBindings: Float32Array<ArrayBuffer>;
   /** Trunk height field in standing spine_3 space, null for a flat chest. */
   readonly trunkField: HeightField | null;
@@ -213,6 +218,19 @@ export interface DynamicRigData {
   readonly legLength: number;
   /** Exact joint-local sole landmarks (heel, ball, toe tips on both feet) in bone-rest space for floor grounding. */
   readonly soleLandmarks: readonly SoleLandmark[];
+}
+
+/** The volume gradient of a broad cell falls as its altitude grows.
+ * Scale the regularisation length with the unloaded column beyond the
+ * first 10 cm. Preserve the step limit and the no-flip checks. */
+export function recoveryRegularization(rig: DynamicRigData, col: number): number {
+  const { standingCageX: x, overhang } = rig;
+  const length = RECOVERY.live.length;
+  if (!overhang[col]) return 1 / length ** 2;
+  const a = 3 * col;
+  const b = a + 3 * LAYERS * overhang.length;
+  const depth = long(x[b]! - x[a]!, x[b + 1]! - x[a + 1]!, x[b + 2]! - x[a + 2]!);
+  return 1 / (length ** 2 + (0.075 * Math.max(0, depth - 0.1)) ** 2);
 }
 
 const coloredCache = new WeakMap<BodyModel, ColoredCage>();
@@ -744,7 +762,9 @@ export function buildDynamicRigData(params: {
   tissue: Tissue;
   damping: Float32Array<ArrayBuffer>;
   axillaryTether: Float32Array<ArrayBuffer>;
+  fascialTether: Float32Array<ArrayBuffer>;
   fatDepthMm: Float32Array;
+  breastLoad: readonly [number, number] | undefined;
   radii: DynamicRigData["radii"];
 }): DynamicRigData {
   const {
@@ -820,6 +840,14 @@ export function buildDynamicRigData(params: {
     span[b] = Math.min(span[b]!, alt);
     span[c] = Math.min(span[c]!, alt);
   }
+  // As the loaded root grows deeper than the rib wall, recruit the
+  // axillary tail into the same frame. Keep the rear fold mobile.
+  const attachment = (load = 1) => ({
+    load,
+    front: mix(0.09, 0.025, smooth(0.1, 0.165, breastRootDepth(load))),
+  });
+  const left = attachment(params.breastLoad?.[0]);
+  const right = attachment(params.breastLoad?.[1]);
   const ribFollow = new Float32Array(baseNodes);
   for (let i = 0; i < baseNodes; i++) {
     // On the open-arm template this narrow fold spans the transition
@@ -848,7 +876,20 @@ export function buildDynamicRigData(params: {
     // The full hip ring shares the same bound. The front of the hip
     // compresses as the gluteal fold stretches during flexion.
     const patch = params.female && ((y > 1.085 && y < 1.38 && z > 0.01) || (y > 0.71 && y < 0.98));
-    const slip = patch ? Math.min(mobility, (0.28 * span[i]!) / 0.018) : mobility;
+    // The load tightens the deep attachment. Limit glide at the root
+    // without pinning either mobile layer or changing the torso behind it.
+    const { load, front } = model.template[v]! > 0 ? left : right;
+    const root =
+      smooth(1.04, 1.12, y) *
+      smooth(1.395, 1.315, y) *
+      smooth(0.005, front, z) *
+      smooth(0.215, 0.16, x);
+    // Carry the unloaded columns in the same frame as the rib contact
+    // field. Otherwise a spine twist shears the root against its own
+    // obstacle, even with no pressure from the opposing breast.
+    ribFollow[i] = Math.max(ribFollow[i]!, root * (1 - 1 / (load * load)));
+    const restraint = Math.hypot(1, root * (load - 1));
+    const slip = (patch ? Math.min(mobility, (0.28 * span[i]!) / 0.018) : mobility) / restraint;
     nodeSlip[i] = slip;
     // Layer 0 (inner muscle wall) gets soft tangential mobility mass when slip > 0.
     nodeInvMass[i] = slip > 0.02 ? (0.45 * slip) / Math.max(mass[i]!, 1e-4) : 0;
@@ -1092,9 +1133,11 @@ export function buildDynamicRigData(params: {
     nodeInvMass,
     nodeSlip,
     axillaryTether: params.axillaryTether,
+    fascialTether: params.fascialTether,
     breastSupport: new Float32Array(baseNodes),
     overhang: Uint8Array.from(overhang),
     medial: Float32Array.from(tissue.medial),
+    breastSites: tissue.breastSites,
     patches: contactPatches(model, tissue, nodeInvMass, params.female),
     skinBindings: params.skinBindings,
     trunkField,
@@ -1647,6 +1690,7 @@ export class DynamicTissueCpu {
             // affine. Project onto J >= tau, then onto the layer bounds.
             // A smooth average of the star's energies can leave a single
             // inverted sliver behind in a heavily loaded fold.
+            const regularization = recoveryRegularization(this.rig, col);
             for (let pass = 0; pass < RECOVERY.live.passes; pass++) {
               for (let m = 0; m < starN; m++) {
                 const st = 5 * m;
@@ -1656,8 +1700,7 @@ export class DynamicTissueCpu {
                   invG = starBuf[st + 4]!;
                 const gap = tau - starBuf[st]! - gx * dx - gy * dy - gz * dz;
                 const amount =
-                  (Math.max(0, gap) * invG * invG) /
-                  (1 + RECOVERY.live.regularization * invG * invG);
+                  (Math.max(0, gap) * invG * invG) / (1 + regularization * invG * invG);
                 dx += amount * gx;
                 dy += amount * gy;
                 dz += amount * gz;
@@ -2218,7 +2261,7 @@ export class DynamicTissueCpu {
             x[j + 2]! += uz * step;
           }
         }
-        const tether = rig.axillaryTether[i]!;
+        const tether = rig.fascialTether[i]!;
         if (!tether) continue;
         const w = 1 - Math.sqrt(invDt2 / (tether + invDt2));
         // A spring and a viscous attachment in parallel. Apply the
@@ -2369,6 +2412,7 @@ export class DynamicTissueCpu {
       if (allowContact) {
         this.palms.resolve(x, xPrev, wallNormal, rig.palmRate, dt, alpha, 1 / substeps);
         resolvePatches(rig.patches, x, xPrev, this.contactSurface, invDt2, arms);
+        const slope = contactSlope(rig.breastSites, x, trunkField?.sternumZ ?? 0, spine2ToStand);
         const skinBase = LAYERS * baseNodes;
         for (let i = 0; i < baseNodes; i++) {
           if (border[i]) continue;
@@ -2426,9 +2470,13 @@ export class DynamicTissueCpu {
               pushedY += push * ny - stick * ty;
               pushedZ += push * nz - stick * tz;
             }
-            // Medial cleavage plane: prevent left/right breasts from crossing sagittal midline `x = 0`.
-            if ((pushedX - limit) * limit < 0) {
-              pushedX = limit;
+            // Transfer normal momentum across the moving contact patch.
+            const lever = Math.max(0, pushedZ - trunkField.sternumZ);
+            const depthX = slope * lever + limit - pushedX;
+            if (depthX * limit > 0) {
+              const push = lever ? depthX / (1 + slope * slope) : depthX;
+              pushedX += push;
+              if (lever) pushedZ -= slope * push;
               hit = true;
             }
             if (hit) {
@@ -2476,8 +2524,8 @@ export class DynamicTissueCpu {
             }
           }
 
-          // 5c. Belly-to-anterior-thigh fold contact during hip flexion / squat.
-          if ((tag & TAG_BELLY) !== 0) {
+          // 5c. Abdomen and breast overhang against the thighs during flexion.
+          if ((tag & TAG_BELLY) !== 0 || overhang[i]) {
             for (const [leg, knee] of [
               [this.jLLeg, this.jLKnee],
               [this.jRLeg, this.jRKnee],

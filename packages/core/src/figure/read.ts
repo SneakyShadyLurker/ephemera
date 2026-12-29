@@ -26,8 +26,8 @@ import {
   allOf,
   BODY_PART,
   BUILD_WORDS,
-  BUST_WORDS,
   type Build,
+  bustInWords,
   EYE_WORDS,
   FACE_WORDS,
   firstOf,
@@ -452,54 +452,38 @@ export function readWeight(text: string): number | undefined {
   return real(match[1]) * ((match[2] ?? "").toLowerCase().startsWith("k") ? 1 : 0.45359);
 }
 
-const CUPS = ["AA", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"];
-/** US/UK double-letter cup offsets in EU steps (AA=0 .. K=11). */
-const CUP_INDEX: Readonly<Record<string, number>> = {
-  AA: 0,
-  A: 1,
-  B: 2,
-  C: 3,
-  D: 4,
-  DD: 5,
-  E: 5,
-  DDD: 6,
-  EE: 6,
-  F: 6,
-  FF: 7,
-  G: 7,
-  GG: 8,
-  H: 8,
-  HH: 9,
-  I: 9,
-  J: 10,
-  JJ: 11,
-  K: 11,
-};
-/** Complete ordered UK cup progression: DD < E/DDD/EE < F < FF < G < GG < H < HH/I < J < JJ < K. */
-const UK_CUP_INDEX: Readonly<Record<string, number>> = {
-  AA: 0,
-  A: 1,
-  B: 2,
-  C: 3,
-  D: 4,
-  DD: 5,
-  E: 6,
-  DDD: 6,
-  EE: 6,
-  F: 7,
-  FF: 8,
-  G: 9,
-  GG: 10,
-  H: 11,
-  HH: 12,
-  I: 12,
-  J: 13,
-  JJ: 14,
-  K: 15,
-};
+const CUPS = ["AA", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+// UK brands double D, then F onwards, skipping I. In particular a GG
+// without a band or country is a UK cup, the same step as EU J.
+const UK_CUPS = [
+  "AA",
+  "A",
+  "B",
+  "C",
+  "D",
+  "DD",
+  "E",
+  ..."FGHJKLMNOPQRSTUVWXYZ".split("").flatMap((letter) => [letter, letter + letter]),
+];
 /** Upper volume of each cup on a 75 band; a wider band holds more under the same letter. */
+const LAST_CUPS = [2940, 3300] as const;
 const CUP_ML = [
-  100, 150, 215, 300, 400, 520, 660, 820, 1000, 1200, 1430, 1690, 1980, 2280, 2600, 2940, 3300,
+  100,
+  150,
+  215,
+  300,
+  400,
+  520,
+  660,
+  820,
+  1000,
+  1200,
+  1430,
+  1690,
+  1980,
+  2280,
+  2600,
+  ...LAST_CUPS,
 ];
 
 /** Clamps weight to an integer kilogram whose BMI stays strictly within `FIGURE_RANGE.bmi`. */
@@ -522,40 +506,99 @@ export function boundWeightForHeight(
 const estimatedBand = (bmi: number): number =>
   clamp(Math.round((56 + 0.95 * bmi) / 5) * 5, [60, 110]);
 
+/** Extrapolate in length, not mL. Equal increments of cup diameter
+ * add progressively more volume beyond the measured size table. */
+function cupEdge(step: number): number {
+  const measured = CUP_ML[step];
+  if (measured !== undefined) return measured;
+  const last = Math.cbrt(LAST_CUPS[1]);
+  const extra = step - (CUP_ML.length - 1);
+  return Math.round((last + extra * (last - Math.cbrt(LAST_CUPS[0]))) ** 3);
+}
+
+const bandShift = (bandCm: number) => Math.round((bandCm - 75) / 5);
+
 function cupVolume(index: number, bandCm: number): number {
-  const step = clamp(index + 1 + Math.round((bandCm - 75) / 5), [1, CUP_ML.length - 1]);
-  const low = CUP_ML[step - 1] ?? FIGURE_RANGE.breast[0];
-  const high = CUP_ML[step] ?? FIGURE_RANGE.breast[1];
-  return (low + high) / 2;
+  const step = Math.max(1, index + 1 + bandShift(bandCm));
+  return (cupEdge(step - 1) + cupEdge(step)) / 2;
 }
 
 /** Estimates breast volume (ml per side) from a stated bust circumference and EU underband. */
 export function breastFromBustGirth(bustGirthCm: number, bandCm: number): number {
-  const index = clamp(Math.round((bustGirthCm - bandCm - 11) / 2), [0, CUP_ML.length - 2]);
-  return clamp(Math.round(cupVolume(index, bandCm)), FIGURE_RANGE.breast);
+  const steps = (bustGirthCm - bandCm - 11) / 2;
+  const last = CUP_ML.length - 2 - bandShift(bandCm);
+  if (steps > last) {
+    // On the settled model, another cm of cube-root volume adds about
+    // 6 cm to the tape. Extending the cup alphabet here overestimates
+    // projection. Join the last calibrated cup at its centre.
+    const length = Math.cbrt(cupVolume(last, bandCm)) + (2 * (steps - last)) / 6;
+    return clamp(Math.round(length ** 3), FIGURE_RANGE.breast);
+  }
+  const index = Math.max(0, Math.round(steps));
+  return clamp(cupVolume(index, bandCm), FIGURE_RANGE.breast);
 }
 
-const CUP = "(AA|DDD|DD|EE|FF|GG|HH|JJ|[A-K])";
+/** When the ribcage is unknown, the band estimate can understate the
+ * width of a large frame. Leave room for the same chest the fitter would
+ * build without a tape. Only the excess should increase the estimate. */
+function estimatedVolume(
+  bust: number | null,
+  underbust: number | undefined,
+  bmi: number,
+  typicalChest: number,
+): number {
+  const usual = 290 + 26 * (bmi - 21);
+  if (bust === null) return usual;
+  if (underbust !== undefined) return breastFromBustGirth(bust, underbust);
+  const band = estimatedBand(bmi);
+  const step = CUP_ML.findIndex((limit) => usual <= limit);
+  const impliedChest = band + 11 + 2 * (step - 1 - bandShift(band));
+  const frame = Math.max(0, typicalChest - impliedChest);
+  return breastFromBustGirth(bust - frame, band);
+}
+
+// Keep the same grammar for "36GGs", "GG cup", "triple-D" and free text.
+// The alternatives are noncapturing so tape triples keep their group indices.
+const REPEATED = [..."DEFGHJKLMNOPQRSTUVWXYZ"].map((letter) => `${letter}{2,}`).join("|");
+const MULTI_CUP = `(?:AA|${REPEATED}|(?:double|triple)[- ]?[D-HJ-Z])`;
+const CUP = `(${MULTI_CUP}|[A-Z])`;
 const BANDED_CUP = new RegExp(
-  `\\b(?:(EU|UK|US)\\s*)?(\\d{2,3})([ -]?)${CUP}([- ]?cups?)?\\b`,
+  `\\b(?:(EU|UK|US)\\s*)?(\\d{2,3})([ -]?)${CUP}(?:[’']?s)?([- ]?cups?)?\\b`,
   "gi",
 );
 const CUP_SIZE = new RegExp(
-  `\\b(?:(EU|UK|US)\\s*)?(?:${CUP}[- ]?cups?|cup(?: size)?[: ]+${CUP})\\b`,
+  `(?<!\\w['’])\\b(?:(EU|UK|US)\\s*)?(?:${CUP}[- ]?cups?|cup(?: size)?[: ]+${CUP})\\b`,
   "gi",
 );
-const LEADING_CUP = new RegExp(`^(?:(EU|UK|US)\\s*)?${CUP}(?=\\s*[,;.(]|$)`, "i");
+const LEADING_CUP = new RegExp(
+  `^(?:(EU|UK|US)\\s*)?${CUP}(?=\\s*[,;.(]|$|[- ](?:sized?|breasts?|bust|boobs?|tits?)\\b)`,
+  "i",
+);
+
+const FREE_CUP = new RegExp(`(?<!['’])\\b(${MULTI_CUP})(?:[’']?s)?\\b`, "gi");
 
 function sizedCup(words: string, letter: string, band: number, uk: boolean) {
-  const index = (uk ? UK_CUP_INDEX : CUP_INDEX)[letter.toUpperCase()];
-  return index === undefined ? undefined : { ml: cupVolume(index, band), words };
+  const cup = letter
+    .toUpperCase()
+    .replace(/^DOUBLE[- ]?([A-Z])$/, "$1$1")
+    .replace(/^TRIPLE[- ]?([A-Z])$/, "$1$1$1");
+  // DDD and DDDD continue after DD. Use that progression for nonstandard
+  // repetitions too, without changing the order of ordinary UK sizes.
+  const base = cup.slice(0, 2);
+  const index =
+    uk || cup.length > 1
+      ? UK_CUPS.indexOf(base === "EE" ? "E" : base === "I" ? "HH" : base)
+      : CUPS.indexOf(base);
+  if (index < 0) return undefined;
+  return { ml: cupVolume(index + cup.length - base.length, band), words };
 }
 
 /** Search free-form build descriptions only for a plausible band AND cup.
- * A trailing article in "90-60-90 a curvy build" and weights like "100g"
- * must not become measurements. */
+ * Ignore units, decades like "30s", and adjectives after a measurement
+ * such as "90-60-90 V-shaped back". A sizing system or cup suffix is explicit. */
 function bandedBust(text: string) {
-  for (const [words, region, digits, separator, letter, unit] of text.matchAll(BANDED_CUP)) {
+  for (const match of text.matchAll(BANDED_CUP)) {
+    const [words, region, digits, separator, letter, unit] = match;
     if (!letter) continue;
     const number = Number(digits);
     const inches = number >= 26 && number <= 56 && number % 2 === 0;
@@ -563,7 +606,11 @@ function bandedBust(text: string) {
     if (
       !region &&
       !unit &&
-      (letter === "g" || (separator === " " && letter !== letter.toUpperCase()))
+      (/^(?:g|mm|[l-z])$/.test(letter) ||
+        (separator === " " && letter.length === 1 && letter !== letter.toUpperCase()) ||
+        /^-(?!(?:sized?|breasted|chested|busted)\b)[a-z]/i.test(
+          text.slice(match.index + words.length),
+        ))
     )
       continue;
     const band = inches ? number * 2.54 - 10 : number;
@@ -586,10 +633,21 @@ export function readBust(
     return sizedCup(words, letter, usualBand, region?.toUpperCase() === "UK");
   }
   const leading = LEADING_CUP.exec(text.trim());
-  return leading?.[2]
-    ? sizedCup(leading[0], leading[2], usualBand, leading[1]?.toUpperCase() === "UK")
-    : undefined;
+  // "a breast" is an article. Keep looking for a size in the rest of the description.
+  if (leading?.[2] && (leading[1] || !/^a\s+(?:breasts?|bust|boobs?|tits?)\b/i.test(text.trim()))) {
+    return sizedCup(leading[0], leading[2], usualBand, leading[1]?.toUpperCase() === "UK");
+  }
+  // "large GGs", "size GG" and "double G" are common without a cup suffix.
+  for (const [words, letter] of text.matchAll(FREE_CUP)) {
+    if (letter && letter !== "mm") return sizedCup(words, letter, usualBand, true);
+  }
+  return undefined;
 }
+
+const GIRTHS = new RegExp(
+  String.raw`\b(\d{2,}) ?${CUP}? ?[-–/] ?(\d{2,3}) ?[-–/] ?(\d{2,3})(?: ?(?:in )?(cm\b|centimet)| ?(in\b|inch|"|”|″)|(?!\d))`,
+  "i",
+);
 
 /** A bra band in "34DD-25-36" isn't a measurement around the fullest point. */
 function readGirths(text: string): {
@@ -600,16 +658,13 @@ function readGirths(text: string): {
   let underbust: number | undefined;
   let bustGirth: number | null = null;
   const tape =
-    /\b(?:(under[- ]?bust)|(?:over[- ]?)?bust|chest)(?: (?:girth|circumference|measurement))?\s*[:=]?\s*(\d{2,3}(?:[.,]\d+)?)\s*(cm\b|centimet\w*|in\b|inches\b|["”″])/gi;
+    /\b(?:(under[- ]?bust)|(?:over[- ]?)?bust|chest)(?: (?:girth|circumference|measurement))?\s*[:=]?\s*(\d{2,}(?:[.,]\d+)?)\s*(cm\b|centimet\w*|in\b|inches\b|["”″])/gi;
   for (const [, under, value, unit = "cm"] of text.matchAll(tape)) {
     const cm = real(value) * (/^c/i.test(unit) ? 1 : 2.54);
     if (under) underbust = clamp(cm, FIGURE_RANGE.underbustGirth);
     else bustGirth = clamp(cm, FIGURE_RANGE.bustGirth);
   }
-  const match =
-    /\b(\d{2,3}) ?([A-K]{0,3}) ?[-–/] ?(\d{2,3}) ?[-–/] ?(\d{2,3})(?: ?(?:in )?(cm\b|centimet)| ?(in\b|inch|"|”|″)|(?!\d))/i.exec(
-      text,
-    );
+  const match = GIRTHS.exec(text);
   if (match === null) return { girths: null, bustGirth, underbust };
   const metric = match[5] !== undefined || (match[6] === undefined && Number(match[3]) >= 50);
   const scale = metric ? 1 : 2.54;
@@ -624,25 +679,78 @@ function readGirths(text: string): {
   };
 }
 
+// Output rates and milk quantities can appear beside a cup or a volume.
+const MILK_OR_RATE =
+  /^\s*(?:(?:of\s+)?(?:breast\s*)?milk|daily|hourly|weekly|(?:\/\s*|(?:per|an?)\s+)?(?:day|week|hour|hr|24\s*h(?:rs?|ours?)?))\b/i;
+
 /** Model volume is the bilateral mean, before the independent asymmetry split. */
 function statedVolume(text: string): number | undefined {
   // Keep the qualifier with its own amount, in either order. A bare
   // "350 mL" can be followed by "(700 mL total)" or vice versa.
-  const volumes = [
-    ...text.matchAll(
-      /\b(\d{1,4}(?:[.,]\d+)?)\s*(?:ml|cc|cm³)(?!\w)(?:\s*(?:(each|per (?:breast|side))|((?:in )?total|combined|both breasts together))\b)?/gi,
-    ),
-  ];
-  const each = volumes.find((volume) => volume[2] !== undefined);
-  const total = volumes.find((volume) => volume[3] !== undefined);
+  const volumes = [];
+  for (const match of text.matchAll(
+    /(?<!\w)((?:\d{1,3}(?:[, \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d+)?|[.,]\d+)\s*(ml|cc|cm³|millilit(?:re|er)s?|lit(?:re|er)s?|l)(?!\w)(?:\s*(?:(each|per (?:breast|side))|((?:in )?total|combined|both breasts together))\b)?/gi,
+  )) {
+    const [words, amount, unit, each, total] = match;
+    if (!amount || !unit) continue;
+    const suffix = text.slice(match.index + words.length);
+    if (MILK_OR_RATE.test(suffix)) continue;
+    // "34L" and "UK 32L cup" are bra sizes. An explicit qualifier,
+    // a decimal or the word litres disambiguates a volume on the same line.
+    if (
+      unit.length === 1 &&
+      !each &&
+      !total &&
+      /^\d{2,3}$/.test(amount) &&
+      bandedBust(words.toUpperCase())
+    ) {
+      const prefix = text.slice(0, match.index);
+      if (
+        /\b(?:EU|US|UK)\s*$/i.test(prefix) ||
+        /^[- ]?cups?\b/i.test(suffix) ||
+        (unit === "L" && !/\s/.test(words))
+      )
+        continue;
+    }
+    const litres = /^l/i.test(unit);
+    const compact = amount.replaceAll(/\s/g, "");
+    // A single comma in litres is normally a decimal separator.
+    const grouped = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(compact);
+    const digits =
+      grouped && (!litres || /,\d{3}[.,]/.test(compact)) ? compact.replaceAll(",", "") : compact;
+    const ml = real(digits) * (litres ? 1000 : 1);
+    if (Number.isFinite(ml)) volumes.push({ ml, each, total });
+  }
+  const each = volumes.find((volume) => volume.each);
+  const total = volumes.find((volume) => volume.total);
   const match = each ?? total ?? volumes[0];
-  if (match?.[1] === undefined) return undefined;
+  if (!match) return undefined;
   const bilateral =
     each === undefined &&
     (total !== undefined ||
       (volumes.length === 1 && /\b(?:total|combined|both breasts together)\b/i.test(text)));
-  const amount = match[1].replace(/^(\d),(\d{3})$/, "$1$2");
-  return real(amount) / (bilateral ? 2 : 1);
+  return match.ml / (bilateral ? 2 : 1);
+}
+
+/** Older extractions clipped values at these limits. Recover a larger
+ * measurement only when the matching sheet still states it explicitly. */
+export function restoreClippedMeasurements(
+  anchor: Pick<FigureSubject["anchor"], "build" | "breasts">,
+  saved: FigureExtractSubject,
+): FigureExtractSubject {
+  const restored = { ...saved };
+  if ((saved.statedBreastMl ?? saved.breastMl) === 1600) {
+    const ml = statedVolume(anchor.breasts);
+    if (ml !== undefined && ml > 1600) {
+      restored.statedBreastMl = Math.min(ml, FIGURE_RANGE.breast[1]);
+      delete restored.breastMl;
+    }
+  }
+  if (saved.bustCm === 165) {
+    const { bustGirth } = readGirths(`${anchor.build} ${anchor.breasts}`);
+    if (bustGirth !== null && bustGirth > 165) restored.bustCm = bustGirth;
+  }
+  return restored;
 }
 
 // Keep "no breast implants" and "no breast surgery" out of the size vocabulary.
@@ -654,6 +762,7 @@ const FLAT_CHEST = /\b(?:flat[- ]?chest(?:ed)?|no\s+(?:breasts|breast\s+tissue)|
 function readMeasurements(
   anchor: Pick<FigureSubject["anchor"], "build" | "breasts">,
   bmi: number,
+  typicalChest: number,
   extracted?: Measurements,
 ) {
   const {
@@ -664,7 +773,12 @@ function readMeasurements(
   const bustGirth = extracted?.bustCm ?? localBust;
   const underbust = extracted?.underbustCm ?? localUnderbust;
   const band = underbust === undefined ? estimatedBand(bmi) : Math.round(underbust / 5) * 5;
-  const text = withoutNippleClauses(anchor.breasts)
+  const text = withoutNippleClauses(
+    anchor.breasts.replace(
+      NIPPLE_MODIFIERS,
+      (_, prefix: string, adjectives: string) => prefix + adjectives.replaceAll(",", " "),
+    ),
+  )
     .replace(LOCAL_BREAST_POLE_PHRASE, " ")
     .replace(NEGATED_BUILD_DESC, " ");
   // The cast reader converts sizes to EU cups and can round measurements.
@@ -680,10 +794,8 @@ function readMeasurements(
     volume ??
     cup?.ml ??
     (flat ? 0 : extracted?.breastMl) ??
-    firstOf(text, BUST_WORDS) ??
-    (bustGirth === null
-      ? 290 + 26 * (bmi - 21)
-      : breastFromBustGirth(bustGirth, underbust ?? band));
+    bustInWords(text) ??
+    estimatedVolume(bustGirth, underbust, bmi, typicalChest);
   // The smallest cup bounds estimates only. A literal volume can sit
   // anywhere between flat and that cup, just as it can in the editor.
   const breast =
@@ -970,6 +1082,12 @@ function readPubic(raw: string): { pubic: FigurePubic; stated: boolean } {
 
 const LOCAL_NIPPLE_NOUN = /\b(?:nipples?|nips?|areolas?|areolae)\b/i;
 const BODY_OR_BUST_NOUN = /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b/i;
+// Group adjectives after an explicit introduction such as "with tiny,
+// pale pink nipples". In a plain list each comma can start a new feature.
+const NIPPLE_MODIFIERS = new RegExp(
+  String.raw`(\b(?:with|bearing|featuring|having|showing)\s+)((?:(?!${BODY_OR_BUST_NOUN.source}|(?:with|on|bearing|featuring)\b)[a-z-]+(?:,\s*|\s+)){1,8})(?=${LOCAL_NIPPLE_NOUN.source})`,
+  "gi",
+);
 const LOCAL_NIPPLE_PHRASE =
   /\b(?:(?:bearing|having|showing|featuring|(?:topped|capped|tipped)\s+with)\s+(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+)*|(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+){0,8})(?:nipples?|nips?|areolas?|areolae)\b/gi;
 const LOCAL_BREAST_POLE_PHRASE =
@@ -1087,7 +1205,7 @@ export function readFigure(
   const { weight, bmi, clamped: weightClamped } = boundWeightForHeight(rawWeight, height);
   fact("weight", `${weight} kg`, statedWeight !== undefined && !weightClamped);
 
-  const measures = readMeasurements(anchor, bmi, extracted);
+  const measures = readMeasurements(anchor, bmi, typicalGirths(bmi, male, height).chest, extracted);
   const { girths, bustGirth } = measures;
   const waist = clamp(build.waist ?? 0, [-14, 24]);
   const cleanAss = stripNegatedSeatText(anchor.ass);
@@ -1183,7 +1301,7 @@ export function readFigure(
 }
 
 /**
- * Average natural waist and hip girths in centimetres calibrated against the
+ * Average natural torso girths in centimetres calibrated against the
  * 6,066-subject ANSUR II anthropometric survey (height allometry at fixed BMI
  * prevents short people from getting over-wide hips and tall people narrow waists).
  */
@@ -1191,10 +1309,13 @@ export const typicalGirths = (
   bmi: number,
   male: number,
   heightCm?: number,
-): { waist: number; hips: number } => {
+): { waist: number; hips: number; chest: number } => {
   const refH = 163 + 12 * male;
   const dH = (heightCm ?? refH) - refH;
+  const femaleChest = 47.2 + 1.87 * bmi;
+  const maleChest = 53.6 + 1.88 * bmi;
   return {
+    chest: femaleChest + (maleChest - femaleChest) * male + (0.28 + (0.315 - 0.28) * male) * dH,
     waist: (2.36 + 0.01 * male) * bmi + (22.4 + 4.4 * male) + (0.285 + 0.055 * male) * dH,
     hips: (1.83 - 0.13 * male) * bmi + (55.5 - 0.7 * male) + (0.39 - 0.01 * male) * dH,
   };
@@ -1202,7 +1323,7 @@ export const typicalGirths = (
 
 /** The EU cup a volume comes to on a band. */
 export function cupOf(ml: number, band: number): string {
-  const step = CUP_ML.findIndex((most) => ml <= most * 1.001);
-  const at = (step < 0 ? CUP_ML.length - 1 : step) - 1 - Math.round((band - 75) / 5);
-  return `EU ${band}${CUPS[Math.min(CUPS.length - 1, Math.max(0, at))]}`;
+  const shift = bandShift(band);
+  const cup = CUPS.find((_, index) => ml <= cupEdge(Math.max(1, index + 1 + shift)) * 1.001);
+  return cup ? `EU ${band}${cup}` : `${ml} mL per side`;
 }

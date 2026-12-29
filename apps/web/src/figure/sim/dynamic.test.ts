@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { smooth } from "../body/model.ts";
-import { idleStyle, sampleMotion } from "../body/motion.ts";
+import { forwardLoad, idleStyle, sampleMotion } from "../body/motion.ts";
 import { type PoseFrame, Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { Orbit } from "../render/orbit.ts";
@@ -764,10 +764,35 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       expect(1 / (hz * motionSubsteps(1 / hz))).toBeLessThanOrEqual(0.0045);
   });
 
+  it("keeps the loaded lower fold open as Idle twists the ribs away from the hips", () => {
+    const spec = {
+      ...specOf({
+        age: "30",
+        height: "145cm",
+        weight: "115kg",
+        breasts: "25 L each, teardrop breasts",
+        ass: "round butt",
+      }),
+      statedAdult: true,
+    };
+    const { model } = engine;
+    const { rig } = atOnce(engine.build(spec));
+    const dyn = new DynamicTissueCpu(model, rig);
+    const style = idleStyle(spec, model, rig);
+    const load = forwardLoad(model, rig, spec.weight);
+    const pose = (i: number) => sampleMotion("idle", 14.55 + i / 48, 0, rig.legLength, style, load);
+    dyn.rebase(pose(0));
+    for (let i = 1; i <= 8; i++) {
+      dyn.step(pose(i), 1 / 48);
+      expect(dyn.volumeStats().minJ).toBeGreaterThan(0);
+    }
+  });
+
   it("keeps a manually framed group member centred when an edit replaces both rigs", () => {
-    const rig = (half: number) => ({
+    const rig = (rowHalf: number) => ({
       group: { position: { x: 0 } },
-      half,
+      half: 0.2,
+      rowHalf,
       sync() {},
       stand(x: number, mark: number) {
         this.group.position.x = x;
@@ -795,11 +820,13 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       wake() {},
     });
     studio.show(["left", "right"], false);
-    goal.x = figures.get("right")!.group.position.x;
+    const original = figures.get("right")!.group.position.x;
+    goal.x = original;
     studio.hold();
     figures.set("left", rig(0.3));
     figures.set("right", rig(0.2));
     studio.show(["left", "right"], false);
+    expect(goal.x).toBeGreaterThan(original);
     expect(goal.x).toBeCloseTo(figures.get("right")!.group.position.x);
   });
 

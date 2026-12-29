@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type CastAnchor, emptyCastAnchor } from "../cast/register.ts";
-import { cardHasFigures, readFigure } from "./read.ts";
+import { cardHasFigures, cupOf, readFigure } from "./read.ts";
 import type { FigureSpec } from "./spec.ts";
 
 const person = (fields: Partial<CastAnchor>, gender: CastAnchor["gender"] = "female") => ({
@@ -318,6 +318,69 @@ describe("the body", () => {
     expect(ml("400 cc per side, 800 cc combined")).toBe(400);
     expect(ml("350 mL implants (700 mL total)")).toBe(350);
     expect(ml("combined volume: 1,200 cc")).toBe(600);
+    expect(ml("GG cup, 12,500 mL total")).toBe(6250);
+    expect(ml("12500 cc each")).toBe(12500);
+    expect(ml("7.5 litres each (15 L total)")).toBe(7500);
+    expect(ml("2,5 L per side")).toBe(2500);
+    expect(ml("32 L each")).toBe(32000);
+    expect(ml("30 L")).toBe(30000);
+    expect(ml("12 000 cm³ total")).toBe(6000);
+    expect(ml(".5 L each")).toBe(500);
+    expect(ml("EU 85D, heavy, lactating 2 litres a day")).toBe(ml("EU 85D"));
+    expect(ml("500 mL of milk, breast volume 1.5 litres")).toBe(1500);
+    expect(ml("30mm areolae")).toBe(ml(""));
+    expect(ml("she’ll wear a large bra")).toBe(ml("large"));
+    expect(ml("huge")).toBeLessThan(ml("massive"));
+    expect(ml("gigantic")).toBeGreaterThan(ml("massive"));
+    expect(ml("massive breasts, barely contained by her top")).toBe(ml("massive"));
+    for (const phrase of [
+      "massive breasts straining her tiny top",
+      "massive breasts above a flat stomach",
+      "massive breasts on her tiny frame",
+      "tiny frame dwarfed by massive breasts",
+      "a tiny top barely containing massive breasts",
+      "flat stomach below enormous breasts",
+      "massive, heavy breasts with tiny, pink nipples",
+      "massive with tiny, pink nipples",
+      "soft, massive, brown nipples",
+    ]) {
+      expect(ml(phrase)).toBe(ml("massive"));
+    }
+    expect(ml("huge breasts spilling out of a tiny crop top")).toBe(ml("huge"));
+    expect(ml("huge breasts, tiny black bikini")).toBe(ml("huge"));
+    expect(ml("tiny waist accentuating huge breasts")).toBe(ml("huge"));
+    expect(ml("huge, dark nipples")).toBe(ml("huge"));
+    expect(ml("small breasts with large, pink nipples")).toBe(ml("small"));
+    expect(ml("enormous, barely fitting any bra")).toBe(ml("enormous"));
+    for (const phrase of [
+      "tiny perky breasts on a huge frame",
+      "tiny perky",
+      "tiny teardrop shape",
+      "tiny bosom",
+      "flat as a board",
+      "barely there",
+      "barely-there",
+      "barely noticeable",
+      "barely a handful",
+    ]) {
+      expect(ml(phrase)).toBe(ml("tiny"));
+    }
+    expect(ml("the size of watermelons")).toBe(ml("watermelon-sized"));
+    expect(ml("the size of ripe watermelons")).toBe(ml("watermelon-sized"));
+    expect(ml("as big as small watermelons")).toBe(ml("watermelon-sized"));
+    expect(ml("immense")).toBe(ml("massive"));
+    expect(ml("gigantomastia")).toBeGreaterThan(ml("macromastia"));
+    expect(ml("severe gigantomastia with heavy, sagging breasts")).toBe(ml("gigantomastia"));
+    expect(ml("very large breasts from gigantomastia")).toBe(ml("gigantomastia"));
+    expect(ml("macromastia, full and heavy")).toBe(ml("macromastia"));
+    expect(ml("no macromastia")).toBe(ml(""));
+    expect(ml("each the size of a basketball")).toBe(ml("basketball-sized"));
+    expect(ml("larger than a human head")).toBe(ml("basketball-sized"));
+    expect(ml("bigger than basketballs")).toBeGreaterThan(ml("basketball-sized"));
+    expect(ml("as big as beach balls")).toBe(ml("torso-sized"));
+    expect(ml("breasts bigger than her head")).toBe(ml("larger than her head"));
+    expect(ml("bigger than her torso")).toBe(ml("torso-sized"));
+    expect(ml("torso-sized breasts")).toBeGreaterThan(ml("head-sized breasts"));
     expect(ml("large natural breasts, no breast augmentation")).toBe(ml("large"));
     expect(ml("no breasts")).toBe(0);
     expect(ml("no breast tissue")).toBe(0);
@@ -337,13 +400,25 @@ describe("the body", () => {
     expect(drawn({}, "male").breast).toBe(0);
   });
 
-  it("keeps articles and gram weights out of the card's bra measurements", () => {
-    for (const breasts of ["large, spilling out of a cup", "large enough to cup a handful"]) {
+  it("keeps ordinary prose, decades and gram weights out of the card's bra measurements", () => {
+    for (const breasts of [
+      "large, spilling out of a cup",
+      "large enough to cup a handful",
+      "large, spilling over her bra’s cups",
+      "large, straining her bra's cups",
+    ]) {
       expect(drawn({ breasts }).breast).toBe(drawn({ breasts: "large" }).breast);
     }
-    const shape = drawn({ build: "90-60-90 a curvy hourglass", breasts: "small, perky" });
-    expect(shape.breast).toBe(drawn({ breasts: "small" }).breast);
-    expect(from(shape, "bust")).toBe("estimate");
+    for (const build of [
+      "90-60-90 a curvy hourglass",
+      "fit for a woman in her 30s",
+      "built like a 90s supermodel",
+      "90-60-90 V-shaped back",
+    ]) {
+      const shape = drawn({ build, breasts: "small, perky" });
+      expect(shape.breast).toBe(drawn({ breasts: "small" }).breast);
+      expect(from(shape, "bust")).toBe("estimate");
+    }
     for (const breasts of ["400 g each", "100g each"]) {
       expect(from(drawn({ breasts }), "bust")).toBe("estimate");
       const read = readFigure(person({ breasts }), undefined, { cupSize: "EU 75B" });
@@ -1325,8 +1400,30 @@ describe("the looks", () => {
     expect(rawMl("UK 32G")).toBeGreaterThan(rawMl("UK 32FF"));
     expect(rawMl("UK 32GG")).toBeGreaterThan(rawMl("UK 32G"));
     expect(rawMl("UK 32H")).toBeGreaterThan(rawMl("UK 32GG"));
-    expect(rawMl("UK 32HH")).toBeGreaterThanOrEqual(rawMl("UK 32H"));
-    expect(rawMl("UK 32J")).toBeGreaterThanOrEqual(rawMl("UK 32HH"));
+    expect(rawMl("GG cup")).toBe(rawMl("UK 34GG"));
+    expect(rawMl("GG")).toBe(rawMl("EU 75J"));
+    expect(rawMl("large GGs")).toBe(rawMl("GG"));
+    expect(rawMl("double-G cups")).toBe(rawMl("GG"));
+    expect(rawMl("GG-sized breasts")).toBe(rawMl("US 34J"));
+    expect(rawMl("38GG")).toBeGreaterThan(rawMl("36GG"));
+    expect(rawMl("36GG-breasted")).toBe(rawMl("36GG"));
+    expect(rawMl("36DD-chested")).toBe(rawMl("36DD"));
+    expect(rawMl("massive 36GGs")).toBe(rawMl("36GG"));
+    expect(rawMl("UK 34GG’s")).toBe(rawMl("UK 34GG"));
+    expect(rawMl("DDDs")).toBe(rawMl("triple-D cups"));
+    expect(rawMl("36 triple D")).toBe(rawMl("36DDD"));
+    expect(rawMl("triple-D cups")).toBe(rawMl("UK 34E"));
+    expect(rawMl("HHH cup")).toBeGreaterThan(rawMl("HH cup"));
+    expect(rawMl("36DDDDD")).toBeGreaterThan(rawMl("36DDDD"));
+    expect(rawMl("36GG")).toBe(rawMl("34H"));
+    expect(rawMl("UK 32HH")).toBeGreaterThan(rawMl("UK 32H"));
+    expect(rawMl("UK 32J")).toBeGreaterThan(rawMl("UK 32HH"));
+    expect(rawMl("34L")).toBeGreaterThan(rawMl("34KK"));
+    expect(rawMl("UK 34 L cup")).toBe(rawMl("34L"));
+    expect(rawMl("uk 34l cup")).toBe(rawMl("34L"));
+    expect(rawMl("30 mm areolae, large GGs")).toBe(rawMl("GG"));
+    expect(rawMl("UK 34MM")).toBeGreaterThan(rawMl("34L"));
+    expect(cupOf(rawMl("EU 75Q"), 75)).toBe("EU 75Q");
 
     // Paired neither/nor regional negations ignore both halves.
     const neither = drawn({ build: "neither narrow shoulders nor long legs" });
