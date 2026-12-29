@@ -213,6 +213,8 @@ without jumping and survives resizes; Latest, sending, a picture asked for at
 the end, or scrolling back down near the end rejoins without false escapes. A
 return by hand rejoins at `scrollend` and comes only from the reader's wheel,
 touch, scroll keys, or scrollbar, never from anchoring, a deletion, or focus.
+A page zoom does not detach: a changed view width counts as layout, and a wheel
+with Ctrl or a pinch as zooming, not scrolling.
 Safari also moves the view by itself, while a draft grows, when the keyboard
 closes and as a finished reply takes its final render; `KeepTail` puts it back
 before the library reads it as the reader leaving.
