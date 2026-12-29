@@ -1,5 +1,7 @@
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
+import { Anatomy } from "../body/anatomy.ts";
+import { balanceLoad } from "../body/ground.ts";
 import { smooth } from "../body/model.ts";
 import { forwardLoad, idleStyle, sampleMotion } from "../body/motion.ts";
 import { type PoseFrame, Poser } from "../body/pose.ts";
@@ -11,7 +13,7 @@ import { resolvePatches } from "./contact.ts";
 import { coloredCageOf, DynamicTissueCpu, invertRigidMat4, motionSubsteps } from "./dynamic.ts";
 import { Engine, type Shape } from "./engine.ts";
 import { PelvicTissue, pelvicAnchors } from "./pelvic.ts";
-import { curvyAndMale, curvySpec } from "./testing.ts";
+import { curvyAndMale, curvySpec, tetJOf } from "./testing.ts";
 import { LAYERS } from "./tissue.ts";
 
 const neutral: PoseFrame = {
@@ -22,6 +24,17 @@ const neutral: PoseFrame = {
   gazeYaw: 0,
   gazePitch: 0,
 };
+
+function expectPositiveVolume(live: DynamicTissueCpu, frame: string) {
+  const { minJ } = live.volumeStats();
+  const inverted: number[] = [];
+  if (minJ <= 0) {
+    for (let e = 0; e < live.colored.tetCount; e++) {
+      if (live.rig.tetMat[4 * e]! > 0 && tetJOf(live, e) <= 0) inverted.push(e);
+    }
+  }
+  expect(minJ, `${frame}, inverted cells [${inverted.join(", ")}]`).toBeGreaterThan(0);
+}
 
 let engine: Engine;
 let sharedCurvyShape: Shape;
@@ -169,7 +182,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       null,
       rig.floorY,
       undefined,
-      rig.soleLandmarks,
+      rig.ground,
     );
     const hip = model.jointNames.indexOf("hips");
     const matrix = new THREE.Matrix4().fromArray(pose.boneMatrices, 16 * hip);
@@ -199,7 +212,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const { rig } = sharedCurvyShape;
     const poser = new Poser(engine.model);
     const pose = (frame: PoseFrame | null) =>
-      poser.evaluate(rig.joints, rig.standingQuats, frame, rig.floorY, undefined, rig.soleLandmarks)
+      poser.evaluate(rig.joints, rig.standingQuats, frame, rig.floorY, undefined, rig.ground)
         .boneMatrices;
     const standing = pose(null);
     const delta = (name: string) => {
@@ -292,6 +305,27 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const { patches, settledCage, overhang } = rig;
     const { model } = engine;
     const { baseNodes: n, fibreNodes } = coloredCageOf(model);
+    // Equal outward displacements must not shear the centre line to the
+    // side favoured by submillimetre offsets in the scanned template.
+    const T = model.template;
+    const outward = new Float64Array(3 * n);
+    for (let i = 0; i < n; i++) {
+      const x = T[3 * model.cage.nodes[i]!]!;
+      if (Math.abs(x) > 0.0015) outward[3 * i] = 0.01 * Math.sign(x);
+    }
+    const moved = new Anatomy(model).spread(outward);
+    const seam = [0, 0];
+    for (const v of model.cage.soft) {
+      const k = 3 * v;
+      if (Math.abs(T[k]!) > 0.0015) continue;
+      const y = T[k + 1]!,
+        z = T[k + 2]!;
+      const front = y > 1.17 && y < 1.29 && z > 0.03;
+      if (!front && !(y > 0.82 && y < 0.95 && z < -0.07)) continue;
+      seam[front ? 0 : 1]!++;
+      expect(Math.abs(moved[k]!)).toBeLessThan(0.001);
+    }
+    expect(Math.min(...seam)).toBeGreaterThan(4);
     const skin = LAYERS * n;
     const edges = new Set<number>();
     for (let i = 0; i < fibreNodes.length; i += 2) {
@@ -453,7 +487,225 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         }
       }
     }
+    // The pinned edge of the pelvic opening must not pull the adjacent
+    // cheek back to the unloaded shape on the first frame of motion.
+    const start = live.x.slice();
+    live.step(null, 1 / 60);
+    let peak = 0;
+    for (let i = 0; i < n; i++) {
+      const k = 3 * nodes[i]!;
+      if (Math.abs(T[k]!) > 0.06 || T[k + 1]! < 0.79 || T[k + 1]! > 0.88 || T[k + 2]! > -0.1)
+        continue;
+      const a = 3 * (LAYERS * n + i);
+      peak = Math.max(
+        peak,
+        Math.hypot(
+          live.x[a]! - start[a]!,
+          live.x[a + 1]! - start[a + 1]!,
+          live.x[a + 2]! - start[a + 2]!,
+        ),
+      );
+    }
+    expect(peak).toBeLessThan(0.001);
   });
+
+  it("balances a supported layer against weight, area and stiffness until the core takes the load", () => {
+    // Closed form for a horizontal uniform pad. Two unequal patches
+    // must share pressure by area and give the same total indentation.
+    const depth = 0.06,
+      area = 0.04,
+      modulus = 15000;
+    for (const [load, scale] of [
+      [150, 1],
+      [300, 1],
+      [300, 2],
+      [1200, 1],
+    ] as const) {
+      const pads = [-0.09, 0.03].map((arm, i) => ({
+        y: 0,
+        arm,
+        inverseDepth: 1 / depth,
+        force: area * modulus * scale * (i ? 0.75 : 0.25),
+      }));
+      const { height, moment } = balanceLoad(load, pads, 0.04, 0);
+      expect(height).toBeCloseTo(
+        Math.min(0.04, depth * (1 - Math.exp(-load / (area * modulus * scale)))),
+        5,
+      );
+      expect(moment).toBeCloseTo(0, 6);
+    }
+  });
+
+  it("loads the free surface in world gravity through flexion, extension and floor contact", () => {
+    const { model } = engine;
+    const body = specOf({
+      height: "168cm",
+      weight: "60kg",
+      age: "28",
+      breasts: "teardrop breasts",
+      ass: "round butt",
+    });
+    body.intimate.breasts.firmness = 0.1;
+    const { rig, traits } = atOnce(engine.build({ ...body, breast: 1200 }));
+    const live = new DynamicTissueCpu(model, rig);
+    const { nodes } = model.cage;
+    const { template: T } = model;
+    const rad = Math.PI / 180;
+    // A horizontal torso can still stand on vertical legs. The floor
+    // may translate that pose without rotating the pelvis or the feet.
+    const bend = {
+      ...neutral,
+      rotations: new Map<string, [number, number, number]>([
+        ["hips", [80 * rad, 0, 0]],
+        ["left_leg", [-80 * rad, 0, 0]],
+        ["right_leg", [-80 * rad, 0, 0]],
+      ]),
+    };
+    const authored = new Poser(model).evaluate(rig.joints, rig.standingQuats, bend, rig.floorY);
+    const grounded = live.rebase(bend);
+    for (const name of ["hips", "left_foot", "right_foot"]) {
+      const a = 16 * model.jointNames.indexOf(name);
+      expect(grounded.boneMatrices.slice(a, a + 12)).toEqual(
+        authored.boneMatrices.slice(a, a + 12),
+      );
+    }
+    for (const [hip, spine, roll] of [
+      [46, 28, 0],
+      [-14, -24, 0],
+      [-90, 0, 0],
+      [90, 0, 0],
+      [0, 0, -90],
+      [0, 0, 90],
+    ] as const) {
+      const pitch = (hip + spine) * rad;
+      const rotations = new Map<string, [number, number, number]>([
+        ["hips", [hip * rad, 0, roll * rad]],
+        ["spine_1", [0.42 * spine * rad, 0, 0]],
+        ["spine_2", [0.34 * spine * rad, 0, 0]],
+        ["spine_3", [0.24 * spine * rad, 0, 0]],
+      ]);
+      if (spine) {
+        // Stand on the legs and let the arms hang through the bend.
+        for (const side of ["left", "right"]) {
+          rotations.set(`${side}_leg`, [-hip * rad, 0, 0]);
+          rotations.set(`${side}_arm`, [-pitch, 0, side === "left" ? 0.16 : -0.16]);
+        }
+      }
+      const frame = { ...neutral, rotations };
+      const pose = live.rebase(frame);
+      const b = 16 * model.jointNames.indexOf("spine_3");
+      const m = pose.boneMatrices;
+      const measure = () => {
+        let towardFront = 0,
+          alongSpine = 0,
+          down = 0,
+          count = 0,
+          shoulder = Infinity,
+          bottom = Infinity;
+        for (let i = 0; i < nodes.length; i++) {
+          const v = nodes[i]!,
+            j = 3 * (2 * nodes.length + i);
+          const h = traits[4 * v + 2]!;
+          const x0 = T[3 * v]!,
+            y0 = T[3 * v + 1]!,
+            z0 = T[3 * v + 2]!;
+          const seat = z0 < -0.06 && y0 > 0.71 && y0 < 0.96;
+          const sideHip = Math.abs(x0) > 0.14 && y0 > 0.73 && y0 < 0.9;
+          if (Math.abs(x0) > 0.21 && y0 > 1.28) shoulder = Math.min(shoulder, live.x[j + 1]!);
+          if (roll ? sideHip : hip < 0 ? seat : h > 0.005)
+            bottom = Math.min(bottom, live.x[j + 1]!);
+          // Measure the loaded side alone. The free side can fall even
+          // when an arm capsule incorrectly holds the lower side up.
+          if (h < 0.06 || roll * x0 > 0) continue;
+          const x = live.x[j]! - live.borderTarget[j]!;
+          const y = live.x[j + 1]! - live.borderTarget[j + 1]!;
+          const z = live.x[j + 2]! - live.borderTarget[j + 2]!;
+          towardFront += m[b + 8]! * x + m[b + 9]! * y + m[b + 10]! * z;
+          alongSpine += m[b + 4]! * x + m[b + 5]! * y + m[b + 6]! * z;
+          down -= y;
+          count++;
+        }
+        return {
+          towardFront: towardFront / count,
+          alongSpine: alongSpine / count,
+          down: down / count,
+          bottom,
+          shoulder,
+        };
+      };
+      // Lying down cannot inherit the standing sag as a pull towards the feet.
+      if (!spine) expect(Math.abs(measure().alongSpine)).toBeLessThan(0.004);
+      for (let step = 0; step < 20; step++) {
+        live.step(frame, 1 / 60);
+        expectPositiveVolume(live, `hip ${hip}, spine ${spine}, roll ${roll}, step ${step}`);
+      }
+      const { towardFront, bottom, shoulder, down } = measure();
+      if (spine) expect(Math.sign(pitch) * towardFront).toBeGreaterThan(0.003);
+      else {
+        expect(Math.abs(bottom)).toBeLessThan(0.001);
+        expect(towardFront).toBeLessThan(-0.02);
+        if (roll) {
+          expect(Math.abs(shoulder)).toBeLessThan(0.001);
+          expect(down).toBeGreaterThan(0.025);
+        }
+      }
+    }
+
+    // On a thin chest, arching the back and breathing in can move the
+    // ribs past the support samples even with no muscle cushion to yield.
+    const chest = new DynamicTissueCpu(model, sharedMaleShape.rig);
+    const prone: PoseFrame = {
+      ...neutral,
+      breath: 1,
+      rotations: new Map([
+        ["hips", [Math.PI / 2, 0, 0]],
+        ["spine_1", [-8.4 * rad, 0, 0]],
+        ["spine_2", [-6.8 * rad, 0, 0]],
+        ["spine_3", [-4.8 * rad, 0, 0]],
+      ]),
+    };
+    chest.rebase(prone);
+    for (let i = 0; i < 8; i++) chest.step(prone, 1 / 60);
+    expect(chest.volumeStats().minLayerGapMm).toBeGreaterThan(1.5);
+    expectPositiveVolume(chest, "prone inhale");
+  }, 20_000);
+
+  it("transfers support through a roll without levering the feet off the floor", () => {
+    const { model } = engine;
+    const { rig } = atOnce(
+      engine.build({
+        ...specOf({
+          height: "155cm",
+          weight: "95kg",
+          age: "85",
+          breasts: "relaxed breasts",
+          ass: "bubble butt",
+        }),
+        breast: 1600,
+      }),
+    );
+    const live = new DynamicTissueCpu(model, rig);
+    const ankle = 3 * model.jointNames.indexOf("left_foot") + 1;
+    // Supine rotation about X followed by a half turn about the local
+    // spine. Convert their quaternion product to the pose's rotation vector.
+    const roll = (t: number): PoseFrame => {
+      const a = (Math.PI / 2) * smooth(0, 1, t);
+      const c = Math.cos(a) * Math.SQRT1_2,
+        s = Math.sin(a) * Math.SQRT1_2;
+      const k = (2 * Math.acos(c)) / Math.sqrt(1 - c * c);
+      return { ...neutral, rotations: new Map([["hips", [-c * k, s * k, -s * k] as const]]) };
+    };
+    let height = live.rebase(roll(0)).worldJoints[ankle]!;
+    let jump = 0;
+    for (let i = 1; i <= 144; i++) {
+      const pose = live.step(roll(i / 144), 1 / 60);
+      const y = pose.worldJoints[ankle]!;
+      jump = Math.max(jump, Math.abs(y - height));
+      height = y;
+      expectPositiveVolume(live, `roll step ${i}`);
+    }
+    expect(jump).toBeLessThan(0.02);
+  }, 20_000);
 
   it("transmits a one-sided arm press into the breast, then rebounds and damps on release", () => {
     const { model } = engine;

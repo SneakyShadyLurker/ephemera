@@ -30,6 +30,8 @@ export interface Material {
   compression?: number;
   /** Fascial attachment stiffness per unit mass, s⁻². */
   fascialTether?: Float32Array;
+  /** Tension-only connections between dermis and deep fascia, s⁻². */
+  septa?: Float32Array;
   /** Effective mass per unit rest volume, kg/m³. Unloading the scan uses fat. */
   density?: (a: number, b: number, c: number, layer: number) => number;
 }
@@ -101,6 +103,31 @@ export function skinEdges(tris: Uint32Array, nodes: number) {
   return fibres;
 }
 
+/** Tangent of an axial spring: isotropic tension plus a rank-one
+ * stiffness along the fibre. The off-diagonal blocks take the opposite sign. */
+function addSpringBlock(
+  K: Float32Array,
+  o: number,
+  u: number,
+  v: number,
+  w: number,
+  q: number,
+  h: number,
+) {
+  const hu = h * u,
+    hv = h * v,
+    hw = h * w;
+  K[o]! += hu * u + q;
+  K[o + 1]! += hu * v;
+  K[o + 2]! += hu * w;
+  K[o + 3]! += hv * u;
+  K[o + 4]! += hv * v + q;
+  K[o + 5]! += hv * w;
+  K[o + 6]! += hw * u;
+  K[o + 7]! += hw * v;
+  K[o + 8]! += hw * w + q;
+}
+
 export class Tissue {
   /** Nodes, layer by layer: the wall first, the skin last. */
   readonly n: number;
@@ -158,6 +185,13 @@ export class Tissue {
   private readonly step: Float64Array;
   private touching: number[] = [];
   private readonly attachments: { node: number; stiffness: number }[] = [];
+  private readonly septa: {
+    a: number;
+    b: number;
+    rest: number;
+    rate: number;
+    stiffness: number;
+  }[] = [];
   /**
    * The energy's second derivative as a sparse matrix of 3 by 3 blocks between
    * the nodes that move: `heads[r]` to `heads[r + 1]` are the blocks of node
@@ -457,11 +491,19 @@ export class Tissue {
         mass[l * nodes + i]! += this.area[i]! * (l === LAYERS ? 1.8 : 0.2);
     }
     this.attachments.length = 0;
+    this.septa.length = 0;
     let weight = 0;
     for (let r = 0; r < this.movers.length; r++) {
       const node = this.movers[r]!;
       const tether = material.fascialTether?.[node % nodes];
       if (tether) this.attachments.push({ node, stiffness: mass[node]! * tether });
+      const rate = material.septa?.[node % nodes];
+      if (rate && node >= LAYERS * nodes) {
+        const a = 3 * node;
+        const b = 3 * (node % nodes);
+        const rest = long(X[a]! - X[b]!, X[a + 1]! - X[b + 1]!, X[a + 2]! - X[b + 2]!);
+        this.septa.push({ a, b, rest, rate, stiffness: mass[node]! * rate });
+      }
       const mg = mass[node]! * GRAVITY;
       weight += mg * mg;
     }
@@ -490,6 +532,24 @@ export class Tissue {
     }
   }
 
+  /** Rest-volume weighted harmonic modulus for layers compressed in series.
+   * The constrained tangent K + 4μ/3 is λ + μ in this energy. Each group
+   * of three cells spans one prism, with its base in the first three slots. */
+  constrainedModulus(): Float64Array {
+    const volume = new Float64Array(this.nodes);
+    const compliance = new Float64Array(this.nodes);
+    for (let e = 0; e < this.size.length; e += 3) {
+      const dv = this.size[e]! + this.size[e + 1]! + this.size[e + 2]!;
+      const contribution = dv / (this.lambda[e]! + this.mu[e]!);
+      for (let k = 0; k < 3; k++) {
+        const i = this.cells[4 * e + k]! % this.nodes;
+        volume[i]! += dv;
+        compliance[i]! += contribution;
+      }
+    }
+    return volume.map((v, i) => (v > 0 ? v / compliance[i]! : 0));
+  }
+
   /** Permute the actual FEM elements once for conflict-free XPBD batches.
    * Each rig owns its copy. The engine can immediately start the next fit. */
   pack(tetOrder: Uint32Array, fibreOrder: Uint32Array) {
@@ -509,7 +569,13 @@ export class Tissue {
       fibreMaterial[2 * i] = this.rest[e]!;
       fibreMaterial[2 * i + 1] = 1 / this.tension[e]!;
     }
-    return { tetInvRest, tetMat, fibreMaterial };
+    const septa = new Float32Array(this.nodes * 2);
+    for (const { b, rest, rate } of this.septa) {
+      const i = 2 * (b / 3);
+      septa[i] = rest;
+      septa[i + 1] = rate;
+    }
+    return { tetInvRest, tetMat, fibreMaterial, septa };
   }
 
   private touch(
@@ -628,6 +694,23 @@ export class Tissue {
         const delta = x[a]! - this.X[a]!;
         energy += 0.5 * stiffness * delta * delta;
         if (full) this.gradient[a]! += stiffness * delta;
+      }
+    }
+    // The septum can swing around its insertion and buckle in compression.
+    // Only the extension of a taut column carries load back to the wall.
+    for (const { a, b, rest, stiffness } of this.septa) {
+      const dx = x[a]! - this.X[b]!,
+        dy = x[a + 1]! - this.X[b + 1]!,
+        dz = x[a + 2]! - this.X[b + 2]!;
+      const l = long(dx, dy, dz);
+      if (l <= rest) continue;
+      const s = l - rest;
+      energy += 0.5 * stiffness * s * s;
+      if (full) {
+        const q = (stiffness * s) / l;
+        this.gradient[a]! += q * dx;
+        this.gradient[a + 1]! += q * dy;
+        this.gradient[a + 2]! += q * dz;
       }
     }
     if (field === null) return energy;
@@ -1009,19 +1092,7 @@ export class Tissue {
         const o = fibreAt[e4 + j]!;
         if (o < 0) continue;
         const sign = j < 2 ? 1 : -1;
-        const hu = sign * h * u;
-        const hv = sign * h * v;
-        const hw = sign * h * w;
-        const sq = sign * q;
-        K[o]! += hu * u + sq;
-        K[o + 1]! += hu * v;
-        K[o + 2]! += hu * w;
-        K[o + 3]! += hv * u;
-        K[o + 4]! += hv * v + sq;
-        K[o + 5]! += hv * w;
-        K[o + 6]! += hw * u;
-        K[o + 7]! += hw * v;
-        K[o + 8]! += hw * w + sq;
+        addSpringBlock(K, o, u, v, w, sign * q, sign * h);
       }
     }
     const skinBase = LAYERS * this.nodes;
@@ -1030,6 +1101,17 @@ export class Tissue {
       K[o]! += stiffness;
       K[o + 4]! += stiffness;
       K[o + 8]! += stiffness;
+    }
+    for (const { a, b, rest, stiffness } of this.septa) {
+      const dx = x[a]! - this.X[b]!,
+        dy = x[a + 1]! - this.X[b + 1]!,
+        dz = x[a + 2]! - this.X[b + 2]!;
+      const l = long(dx, dy, dz);
+      if (l <= rest) continue;
+      const q = stiffness * (1 - rest / l);
+      const h = (stiffness - q) / (l * l);
+      const o = 9 * this.heads[this.row[a / 3]!]!;
+      addSpringBlock(K, o, dx, dy, dz, q, h);
     }
     const S = this.contact;
     for (let ti = 0; ti < this.touching.length; ti++) {

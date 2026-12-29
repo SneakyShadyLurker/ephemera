@@ -1150,7 +1150,7 @@ describe("high-poly intimate anatomy meshes", () => {
     const mount = hips.clone().multiply(tissue.local);
     const projection = rig.opening!.clone().multiply(mount.clone().invert());
     for (const [pos, idx, transform] of [
-      [coarse, topology.coarseIndex, hips],
+      [fine, topology.coarseIndex, hips],
       [fine, topology.fineIndex, mount],
     ] as const) {
       // The unembossed body has triangles crossing the axis. The depth
@@ -1178,7 +1178,7 @@ describe("high-poly intimate anatomy meshes", () => {
         time === null ? null : sampleMotion("bend", time, 0, rig.legLength),
         rig.floorY,
         undefined,
-        rig.soleLandmarks,
+        rig.ground,
       );
     const stand = evaluate(null);
     const hip = 16 * model.jointNames.indexOf("hips");
@@ -1258,7 +1258,7 @@ describe("high-poly intimate anatomy meshes", () => {
       const coarse = applyLevel3(topology.one, controls, 4);
       let fine = coarse;
       for (const level of topology.extra) fine = applyLevel3(level, fine, 3);
-      assertOpeningClearsSkin(coarse, topology.coarseIndex, projection);
+      assertOpeningClearsSkin(fine, topology.coarseIndex, projection);
       assertOpeningClearsSkin(fine, topology.fineIndex, projection.clone().multiply(tissue.world));
     }
   }, 30000);

@@ -18,7 +18,7 @@ import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { OFF_NAIL } from "./paint.ts";
-import { areolaPlane, cleftSupport, lowerBreastFold, personal, type Relief } from "./surface.ts";
+import { areolaPlane, lowerBreastFold, personal, type Relief } from "./surface.ts";
 import type { AttachedKind, AttachedSite, Site } from "./visible.ts";
 
 const {
@@ -724,11 +724,9 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       );
     });
 
-    // Bare anatomical occlusion deepening in intergluteal fold, infragluteal crease, perianal cleft,
-    // sternal breast cleavage, inframammary crease, and labiocrural/pudendal folds.
+    // The folds between and beneath the moving lobes already affect
+    // traits.w. Fixed masks are reserved for relief below the control mesh.
     const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
-    const cleftOcc = float(0).toVar();
-    const infraglutealOcc = float(0).toVar();
     const paZone = float(0).toVar();
     const paCore = float(0).toVar();
     const paDx = r.x;
@@ -741,28 +739,6 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .and(r.y.greaterThan(0.68))
         .and(r.y.lessThan(0.945)),
       () => {
-        const backOcc = smoothstep(-0.01, -0.052, r.z).mul(trunk).mul(bareMask);
-        const cleftScale = look.buttA.w.clamp(0.6, 1.5);
-        cleftOcc.assign(
-          exp(sq(r.x.div(0.0075)).negate())
-            .mul(0.42)
-            .add(exp(sq(r.x.div(0.0038)).negate()).mul(0.72))
-            .clamp(0, 1)
-            .mul(smoothstep(0.692, 0.728, r.y))
-            .mul(smoothstep(0.935, 0.884, r.y))
-            .mul(cleftScale.mul(0.55).add(0.45))
-            .mul(cleftSupport(r, look.female))
-            .mul(backOcc),
-        );
-        const foldCurve = sq(abs(r.x).sub(0.052).div(0.072)).mul(0.012);
-        const foldY = look.buttB.z.add(foldCurve);
-        infraglutealOcc.assign(
-          exp(sq(r.y.sub(foldY).div(0.0095)).negate())
-            .mul(smoothstep(0.014, 0.038, abs(r.x)))
-            .mul(smoothstep(0.136, 0.092, abs(r.x)))
-            .mul(look.buttA.y.mul(0.65).add(look.buttA.z.mul(0.35)).clamp(0.4, 1.4))
-            .mul(backOcc),
-        );
         const paDz = r.z.add(0.026);
         const paRad = sqrt(
           sq(paDx)
@@ -820,7 +796,6 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     const nipX = isLeftBreast.select(look.nipples.x, look.nipples.z).toVar();
     const nipY = isLeftBreast.select(look.nipples.y, look.nipples.w).toVar();
     const inframammary = float(0).toVar();
-    const cleavageOcc = float(0).toVar();
     If(
       bareMask
         .greaterThan(0)
@@ -831,35 +806,18 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .and(r.y.lessThan(1.36)),
       () => {
         const chestFront = smoothstep(0.045, 0.1, r.z).mul(trunk).mul(look.bust).mul(bareMask);
-        const cleavW = float(0.013).add(look.breastSculpt.x.add(0.45).clamp(0, 1.2).mul(0.005));
-        const closeGain = look.breastSculpt.x
-          .negate()
-          .max(0)
-          .mul(0.16)
-          .add(look.breastSculpt.z.mul(0.09));
-        cleavageOcc.assign(
-          exp(sq(r.x.div(cleavW)).negate())
-            .mul(smoothstep(1.12, 1.175, r.y))
-            .mul(smoothstep(1.335, 1.275, r.y))
-            .mul(float(0.16).add(closeGain))
-            .mul(chestFront),
-        );
         If(traits.z.greaterThan(0.0025), () => {
           inframammary.assign(lowerBreastFold(look, r, nipY, traits.z).mul(chestFront));
         });
       },
     );
-    openness.assign(
-      traits.w
-        .mul(cleftOcc.mul(0.64).clamp(0, 0.8).oneMinus())
-        .mul(infraglutealOcc.mul(0.28).clamp(0, 0.36).oneMinus())
-        .mul(paCore.mul(0.66).oneMinus())
-        .mul(pudendalCleft.mul(0.66).oneMinus())
-        .mul(labioSulcusOcc.mul(0.24).oneMinus())
-        .mul(cleavageOcc.clamp(0, 0.32).oneMinus())
-        .mul(inframammary.mul(look.breastFold.mul(0.2).clamp(0.12, 0.28)).oneMinus())
-        .clamp(0.02, 1),
-    );
+    const localOpen = paCore
+      .mul(0.66)
+      .oneMinus()
+      .mul(pudendalCleft.mul(0.66).oneMinus())
+      .mul(labioSulcusOcc.mul(0.24).oneMinus())
+      .toVar();
+    openness.assign(traits.w.mul(localOpen).clamp(0.02, 1));
     If(look.scalp.greaterThan(0).and(r.y.greaterThan(1.5)), () => {
       const { x: part, y: recession, z: thinning } = look.hairline;
       const temples = smoothstep(0, 0.048, abs(r.x)).mul(smoothstep(0.087, 0.055, abs(r.x)));
@@ -1390,8 +1348,14 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         );
       });
 
+      // On the trunk traits.w describes shadow, not pigmentation.
+      // Retain the scanned cavity tint on the head and hands only.
+      const tintOpen = r.y
+        .greaterThan(1.46)
+        .or(abs(r.x).greaterThan(0.49))
+        .select(openness, localOpen);
       const bare = mix(human, nonHuman, look.tinted)
-        .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, openness)))
+        .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, tintOpen)))
         .mul(mix(vec3(1), vec3(0.81, 0.39, 0.37), wetRim))
         .mul(mix(vec3(1), reflectance, mix(BODY_PIGMENT, 0.82, frontFace)))
         .mul(mix(vec3(1), vec3(0.72, 0.9, 0.97), veins))

@@ -2,7 +2,7 @@ import { CONTACT_EPSILON } from "../body/anatomy.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import type { EvaluatedPose } from "../body/pose.ts";
 import type { ColoredCage } from "./dynamic.ts";
-import { AXILLARY_TETHER, breastRootDepth } from "./material.ts";
+import { AXILLARY_TETHER, breastRootDepth, midlineAttachment } from "./material.ts";
 import type { Tissue } from "./tissue.ts";
 
 type SkinTemplate = Pick<BodyModel, "template" | "skinCount">;
@@ -140,7 +140,7 @@ export function medialPlanes(
  * Cage displacement is smoothed onto the finer skin. Keep this transfer from
  * pulling the rib-side insertion down with the free lobe or smearing opposite
  * inner thighs across one another. The first block stores one vec4 per
- * control point. Positive w attaches the lower fold to the ribs. Negative
+ * control point. Positive w attaches the lower and inner folds to the ribs. Negative
  * w separates the thighs and pelvis. The second block holds the shoulder
  * opening (positive w) and mobile centre contact (negative w).
  */
@@ -171,8 +171,8 @@ export function settleSkin(
     const y = T[i + 1]!;
     const z = T[i + 2]!;
     const root = x > 0 ? left : right;
-    const fold =
-      female && height && y > 1.05 && y < 1.22
+    const lower =
+      height && y > 1.05 && y < 1.22
         ? foldWeight *
           smooth(1.05, 1.1, y) *
           smooth(1.22, 1.16, y) *
@@ -180,6 +180,13 @@ export function settleSkin(
           smooth(0.205, 0.172, ax) *
           smooth(0.02, 0.06, z)
         : 0;
+    // Skin remains continuous over the sternum. Bind only the shallow
+    // insertion. A lobe moving into contact above it must still slide.
+    const inner =
+      height && z > 0 && ax < 0.04
+        ? foldWeight * midlineAttachment(ax, y, z) * smooth(0.5 * root, 0.05 * root, height[v]!)
+        : 0;
+    const fold = Math.max(lower, inner);
     for (let d = 0; d < 3; d++) {
       const delta = sag[i + d]!;
       skin[i + d]! += delta - fold * (delta + lift[i + d]!);
@@ -250,19 +257,19 @@ export function armSites({ skinCount, template: T }: SkinTemplate): Float32Array
       x = Math.abs(T[k]!),
       y = T[k + 1]!,
       z = T[k + 2]!;
-    if (x <= 0.08 || x >= 0.4 || y <= 1.015 || y >= 1.38) continue;
+    if (x <= 0.08 || x >= 0.4 || y <= 0.965 || y >= 1.38) continue;
     const arm = x > 0.196;
     const weight = arm
       ? smooth(0.196, 0.205, x) *
         smooth(0.4, 0.36, x) *
-        smooth(1.015, 1.09, y) *
+        smooth(0.98, 1.055, y) *
         smooth(1.38, 1.32, y) *
         smooth(-0.1, -0.068, z)
       : smooth(0.08, 0.14, x) *
         smooth(0.196, 0.183, x) *
-        smooth(1.07, 1.15, y) *
+        smooth(0.965, 1.055, y) *
         smooth(CHEST_CONTACT_TOP, 1.31, y) *
-        smooth(-0.025, 0.01, z);
+        smooth(-0.095, -0.055, z);
     if (!weight) continue;
     const group = (T[k]! > 0 ? 0 : 2) + (arm ? 1 : 0);
     groups[group]!.push(v, weight, x, group);
@@ -580,9 +587,9 @@ function opposingColumns(
     } else if (female && ax > 0.1 && ax < 0.185 && y > 1.115 && y < 1.334 && z > 0.042) {
       // Include the lateral insertion, even when its relief is below 5 mm.
       region[i] = FLANK;
-      // Only part of a column's footprint is in the contact band at
-      // the lateral insertion. Estimate this fraction on the tangent plane.
-      coverage[i] = Math.min(1, 0.5 + Math.min(z - 0.042, 0.185 - ax) / Math.sqrt(area[i]!));
+      // The flank joins the same continuous fold as the arm. Release
+      // contact over two skin clearances on both sides of that join.
+      coverage[i] = smooth(0, 2 * SKIN_CONTACT.thickness, Math.min(z - 0.042, 0.185 - ax));
     }
     if (region[i]) candidates.push(i);
   }
@@ -616,7 +623,10 @@ function opposingColumns(
       const d = long(x[a]! - x[b]!, x[a + 1]! - x[b + 1]!, x[a + 2]! - x[b + 2]!);
       // Conservative standing search distance includes travel during gait.
       if (d > (arm ? 0.175 : overhang[i] ? 0.16 : 0.115)) continue;
-      const patch = Math.sqrt(area[i]! * area[j]!);
+      // Both the spring area and the integration weight use the
+      // geometric mean of the two participating footprints. Applying
+      // coverage only after solving makes a partial patch too stiff.
+      const patch = Math.sqrt(area[i]! * coverage[i]! * area[j]! * coverage[j]!);
       const width = Math.sqrt(patch);
       // For oriented contact, separation means a physical skin clearance
       // along the radius. A staggered pair's 3D distance includes a tangent
@@ -628,7 +638,7 @@ function opposingColumns(
       // over two skin clearances beyond the end of the fascial tether.
       // Each pair integrates A_i A_j / kernel area, so sampling either
       // surface more densely preserves the load on its neighbour.
-      const weight = arm ? coverage[i]! * coverage[j]! * Math.min(1, patch / ARM_AREA) : 1;
+      const weight = arm ? Math.min(1, patch / ARM_AREA) : 1;
       const limb = arm ? (ri === ARM ? -1 : 1) * (T[ti]! > 0 ? 1 : 2) : 0;
       emit(i, j, gap, CONTACT_MODULUS * Math.max(patch, 1e-6), weight, limb);
     }

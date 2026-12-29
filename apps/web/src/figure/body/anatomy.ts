@@ -25,6 +25,51 @@ function plate(a: Point, b: Point): number {
   return r2 < 1e-12 ? 0 : 0.5 * r2 * Math.log(r2);
 }
 
+/** Skin averaging is separate from movement transfer. A tissue displacement
+ * must not pull the other side of a fold through the anchored midline.
+ * Keep the full ring for strain, surface fitting and geometric normals. */
+export function skinNeighbours(model: BodyModel, sharedEdges?: Uint32Array) {
+  const { skinCount: n, template: T } = model;
+  const edges = sharedEdges ?? edgesOf(model.skinQuads, n);
+  const from = new Uint32Array(n + 1);
+  for (let e = 0; e < edges.length; e++) from[edges[e]! + 1]!++;
+  for (let v = 0; v < n; v++) from[v + 1]! += from[v]!;
+  const at = from.slice(0, n);
+  const to = new Uint32Array(edges.length);
+  for (let e = 0; e < edges.length; e++) to[at[edges[e]!]!++] = edges[e ^ 1]!;
+  const near = new Float32Array(to.length);
+  const motion = new Float32Array(to.length);
+  // The scanned centre line wanders by up to 1.5 mm. It follows the
+  // bone and its own neighbours. Either side can follow that line.
+  const seam = 0.0015;
+  for (let v = 0; v < n; v++) {
+    const x = T[3 * v]!,
+      y = T[3 * v + 1]!,
+      z = T[3 * v + 2]!;
+    const paired =
+      Math.abs(x) < 0.04 &&
+      ((y > 1.06 && y < 1.36 && z > 0.03) || (y > 0.72 && y < 0.96 && z < -0.01));
+    const start = from[v]!,
+      end = from[v + 1]!;
+    let sum = 0,
+      same = 0;
+    for (let j = start; j < end; j++) {
+      const u = 3 * to[j]!;
+      const w = 1 / Math.max(1e-4, long(T[u]! - x, T[u + 1]! - y, T[u + 2]! - z));
+      near[j] = w;
+      sum += w;
+      if (paired && Math.abs(T[u]!) > seam && (Math.abs(x) <= seam || x * T[u]! < 0)) continue;
+      motion[j] = w;
+      same += w;
+    }
+    for (let j = start; j < end; j++) {
+      near[j]! /= sum;
+      motion[j] = same ? motion[j]! / same : near[j]!;
+    }
+  }
+  return { from, to, near, motion };
+}
+
 /** Where things are on the template, and how the skin follows the tissue's cage. */
 export class Anatomy {
   /** 1 where tissue moves, 0 on head, hands and feet. */
@@ -39,6 +84,7 @@ export class Anatomy {
   private readonly from: Uint32Array;
   private readonly to: Uint32Array;
   private readonly near: Float32Array;
+  private readonly motion: Float32Array;
   private bridge: {
     inside: number[];
     blend: number[];
@@ -108,32 +154,11 @@ export class Anatomy {
       }
     }
     this.breastQuads = new Uint32Array(bQuads);
-    const edges = sharedEdges ?? edgesOf(Q, n);
-    this.from = new Uint32Array(n + 1);
-    for (let e = 0; e < edges.length; e++) this.from[edges[e]! + 1]!++;
-    for (let v = 0; v < n; v++) this.from[v + 1]! += this.from[v]!;
-    const at = this.from.slice(0, n);
-    this.to = new Uint32Array(edges.length);
-    for (let e = 0; e < edges.length; e++) this.to[at[edges[e]!]!++] = edges[e ^ 1]!;
-    // Closer neighbours count for more, so uneven mesh spacing does not dent the skin.
-    this.near = new Float32Array(this.to.length);
-    for (let v = 0; v < n; v++) {
-      const vx = T[3 * v]!;
-      const vy = T[3 * v + 1]!;
-      const vz = T[3 * v + 2]!;
-      const start = this.from[v]!;
-      const end = this.from[v + 1]!;
-      let sum = 0;
-      for (let j = start; j < end; j++) {
-        const u = 3 * this.to[j]!;
-        const d = long(T[u]! - vx, T[u + 1]! - vy, T[u + 2]! - vz);
-        const w = 1 / Math.max(1e-4, d);
-        this.near[j] = w;
-        sum += w;
-      }
-      const invSum = 1 / sum;
-      for (let j = start; j < end; j++) this.near[j]! *= invSum;
-    }
+    const neighbours = skinNeighbours(model, sharedEdges);
+    this.from = neighbours.from;
+    this.to = neighbours.to;
+    this.near = neighbours.near;
+    this.motion = neighbours.motion;
   }
 
   /** The local average around a vertex, for one channel of a field. */
@@ -168,10 +193,16 @@ export class Anatomy {
     out[at + 2] = sz;
   }
 
-  blur(f: Float32Array, size: number, passes: number, list: ArrayLike<number>): void {
+  blur(
+    f: Float32Array,
+    size: number,
+    passes: number,
+    list: ArrayLike<number>,
+    weights = this.near,
+  ): void {
     const len = list.length;
     const next = new Float32Array(size * len);
-    const { from, to, near } = this;
+    const { from, to } = this;
     if (size === 3) {
       for (let pass = 0; pass < passes; pass++) {
         for (let i = 0; i < len; i++) {
@@ -182,7 +213,7 @@ export class Anatomy {
           const start = from[v]!;
           const end = from[v + 1]!;
           for (let j = start; j < end; j++) {
-            const w = near[j]!;
+            const w = weights[j]!;
             const u = 3 * to[j]!;
             sx += w * f[u]!;
             sy += w * f[u + 1]!;
@@ -220,7 +251,7 @@ export class Anatomy {
   /** Spreads the cage's displacements over the whole skin, without facets or cross-midline bridging. */
   spread(moved: Float64Array): Float32Array {
     const { soft, corner, bary } = this.cage;
-    const { skinCount, template: T } = this.model;
+    const { skinCount } = this.model;
     const out = new Float32Array(3 * skinCount);
     for (let i = 0; i < soft.length; i++) {
       for (let c = 0; c < 3; c++) {
@@ -229,69 +260,8 @@ export class Anatomy {
         for (let k = 0; k < 3; k++) out[3 * soft[i]! + k]! += w * moved[at + k]!;
       }
     }
-    this.blurPreservingMidlines(out, 3, soft, T);
+    this.blur(out, 3, 3, soft, this.motion);
     return out;
-  }
-
-  /**
-   * Smoothes 3D cage displacements over `list` without bleeding across the anterior sternal
-   * midline (breasts) or posterior intergluteal midline (buttocks) so left and right halves stay separate.
-   */
-  private blurPreservingMidlines(
-    f: Float32Array,
-    passes: number,
-    list: ArrayLike<number>,
-    T: Float32Array,
-  ): void {
-    const len = list.length;
-    const next = new Float32Array(3 * len);
-    const { from, to, near } = this;
-    for (let pass = 0; pass < passes; pass++) {
-      for (let i = 0; i < len; i++) {
-        const v = list[i]!;
-        const v3 = 3 * v;
-        const vx = T[v3]!;
-        const vy = T[v3 + 1]!;
-        const vz = T[v3 + 2]!;
-        const isChestMid = Math.abs(vx) < 0.04 && vy > 1.06 && vy < 1.36 && vz > 0.03;
-        const isButtMid = Math.abs(vx) < 0.04 && vy > 0.72 && vy < 0.96 && vz < -0.01;
-        const guardMid = isChestMid || isButtMid;
-        let sx = 0;
-        let sy = 0;
-        let sz = 0;
-        let wSum = 0;
-        const start = from[v]!;
-        const end = from[v + 1]!;
-        for (let j = start; j < end; j++) {
-          const u = to[j]!;
-          const u3 = 3 * u;
-          if (guardMid && vx * T[u3]! < -1e-6) continue;
-          const w = near[j]!;
-          sx += w * f[u3]!;
-          sy += w * f[u3 + 1]!;
-          sz += w * f[u3 + 2]!;
-          wSum += w;
-        }
-        const o = 3 * i;
-        if (wSum > 1e-6) {
-          const inv = 1 / wSum;
-          next[o] = 0.5 * (f[v3]! + sx * inv);
-          next[o + 1] = 0.5 * (f[v3 + 1]! + sy * inv);
-          next[o + 2] = 0.5 * (f[v3 + 2]! + sz * inv);
-        } else {
-          next[o] = f[v3]!;
-          next[o + 1] = f[v3 + 1]!;
-          next[o + 2] = f[v3 + 2]!;
-        }
-      }
-      for (let i = 0; i < len; i++) {
-        const v3 = 3 * list[i]!;
-        const o = 3 * i;
-        f[v3] = next[o]!;
-        f[v3 + 1] = next[o + 1]!;
-        f[v3 + 2] = next[o + 2]!;
-      }
-    }
   }
 
   /**
@@ -504,6 +474,7 @@ export function breasts(
   P: Float32Array,
   ml: number,
   morph: BreastMorph = DEFAULT_BREAST,
+  fatDepth?: Float32Array,
 ): Mound {
   const { skinCount: n, template: T } = anatomy.model;
   const height = new Float32Array(n);
@@ -669,9 +640,22 @@ export function breasts(
       const bend =
         (1 - 0.36 * mobile * smooth(1.195, 1.128, T[v3 + 1]!)) *
         (1 - anchor * smooth(0.25, 0, relief));
-      const dxOut = mix(raised * ex, dxFree, free) * bend;
-      const dyOut = mix(raised * ey, upFree + forward * (outY - 0.065 * ptosis), free) * bend;
-      const dzOut = mix(raised * ez, forward * outZ, free);
+      const dxBase = mix(raised * ex, dxFree, free) * bend;
+      const dyBase = mix(raised * ey, upFree + forward * (outY - 0.065 * ptosis), free) * bend;
+      const dzBase = mix(raised * ez, forward * outZ, free);
+      // Wrap the underside toward its own root. Preserve the length of
+      // the sweep until it meets the wall, then leave a positive gap for
+      // the two layers. On deep columns limit the arc before it doubles
+      // back through the next column. The volume fit below sees the turn.
+      // The fat over the ribs occupies part of the fold. A sharp turn
+      // on that deeper base would fold the inner layer through itself.
+      const base = Math.hypot(1, (fatDepth?.[v] ?? 0) / (0.75 * radius));
+      const roll =
+        (drape * smooth(0.18, 0.82, -yNorm)) / (base * Math.hypot(1, (stress * stress - 1) / 5));
+      const dyOut = dyBase * Math.cos(roll) - dzBase * Math.sin(roll);
+      const dzOut = Math.max(0.14 * dzBase, dzBase * Math.cos(roll) + dyBase * Math.sin(roll));
+      const returnMedial = smooth(0.24, 0.77, -xNorm) * smooth(0.5, 0.06, spacing);
+      const dxOut = dxBase - (side * 0.43 * returnMedial * dzOut) / stress;
       const lengthOut = long(dxOut, dyOut, dzOut);
       direction[v3] = mask * dxOut;
       direction[v3 + 1] = mask * dyOut;

@@ -36,6 +36,27 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     // across curvy, ordinary male, and lean builds (strict < 3.5% AND strictly better than uncorrected hybrid skinning).
     const anat = new Anatomy(engine.model);
     const restN = anat.normals(engine.model.template);
+    // Through the middle of the upper arm the flesh should follow the
+    // swinging bone, even when the fold at the shoulder follows the ribs.
+    const { template: T, cage, jointNames, boneIndex } = engine.model;
+    const armRing = Array.from(cage.nodes, (v, i) => ({ v, i })).filter(({ v }) => {
+      if (!jointNames[boneIndex[4 * v]!]!.endsWith("_arm")) return false;
+      const x = Math.abs(T[3 * v]!);
+      return Math.abs((x - 0.266) * 0.7 - (T[3 * v + 1]! - 1.279) * 0.714) < 0.02;
+    });
+    expect(armRing.length).toBeGreaterThan(20);
+    const armLag = (live: DynamicTissueCpu, skinned: Float32Array) => {
+      let sum = 0;
+      for (const { v, i } of armRing) {
+        const k = 3 * (LAYERS * cage.nodes.length + i);
+        sum += Math.hypot(
+          live.x[k]! - skinned[3 * v]!,
+          live.x[k + 1]! - skinned[3 * v + 1]!,
+          live.x[k + 2]! - skinned[3 * v + 2]!,
+        );
+      }
+      return sum / armRing.length;
+    };
     const maleSquatShape = sharedMaleShape;
     const leanSquatShape = atOnce(
       engine.build(specOf({ age: "28", height: "168cm", weight: "45kg", build: "slim" })),
@@ -47,7 +68,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         null,
         targetShape.rig.floorY,
         undefined,
-        targetShape.rig.soleLandmarks,
+        targetShape.rig.ground,
       );
       const standP = poser.skinPoints(targetShape.rig.unposedRestSkin, standingEval.dualQuats);
       const dynSquat = new DynamicTissueCpu(engine.model, targetShape.rig);
@@ -83,6 +104,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         corrRest[i + 2]! += tmp[2]!;
       }
       const squatKin = poser.skinPoints(corrRest, squatEval.dualQuats);
+      expect(armLag(dynSquat, squatKin)).toBeLessThan(0.015);
       const skinStart = 3 * LAYERS * dynSquat.colored.baseNodes;
       const disp = new Float64Array(3 * dynSquat.colored.baseNodes);
       for (let i = 0; i < dynSquat.colored.baseNodes; i++) {
@@ -123,7 +145,10 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
 
     // 2. Run live walk on DynamicTissueCpu (rebased onto frame 0 as in Figure.stepMotion) and check momentum, volume, low inversion, and fascial slide.
     const dyn = new DynamicTissueCpu(engine.model, shape.rig);
-    dyn.rebase(sampleMotion("walk", 0, 0, shape.rig.legLength));
+    const start = dyn.rebase(sampleMotion("walk", 0, 0, shape.rig.legLength));
+    expect(armLag(dyn, poser.skinPoints(shape.rig.unposedRestSkin, start.dualQuats))).toBeLessThan(
+      0.01,
+    );
     let maxBreastSpeed = 0;
     let maxSlideMm = 0;
     let maxWalkInvRatio = 0;
@@ -320,14 +345,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(idleStyle(specOf({ age: "30" }), model, rig)).toBe("relaxed");
     expect(idleStyle({ ...curvySpec, male: 1 }, model, sharedMaleShape.rig)).toBe("relaxed");
     const evaluate = (frame: PoseFrame) =>
-      poser.evaluate(
-        rig.joints,
-        rig.standingQuats,
-        frame,
-        rig.floorY,
-        undefined,
-        rig.soleLandmarks,
-      );
+      poser.evaluate(rig.joints, rig.standingQuats, frame, rig.floorY, undefined, rig.ground);
     const channels = (t: number, phase: number) => {
       const frame = sampleMotion("idle", t, phase, rig.legLength, style);
       const pose = evaluate(frame);
@@ -466,7 +484,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         null,
         shape.rig.floorY,
         undefined,
-        shape.rig.soleLandmarks,
+        shape.rig.ground,
       );
       const standBare4 = shape.skin.slice(0, 4 * engine.model.skinCount);
       retractBareFeet(engine.model, standBare4);
@@ -523,6 +541,28 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       const invRF = invertRigidMat4(stand.boneMatrices, jRF);
       const invRT = invertRigidMat4(stand.boneMatrices, jRT);
 
+      const toes = (pose: ReturnType<Poser["evaluate"]>) =>
+        Math.min(
+          evalBareFootMinY(lFootGeo, pose, jLF, jLT, invLF, invLT, lPivot),
+          evalBareFootMinY(rFootGeo, pose, jRF, jRT, invRF, invRT, rPivot),
+        );
+      // When the ankles relax face down, the top of a toe can land first.
+      const prone = poser.evaluate(
+        shape.rig.joints,
+        shape.rig.standingQuats,
+        {
+          rotations: new Map([["hips", [Math.PI / 2, 0, 0]]]),
+          rootOffset: [0, 0, 0],
+          breath: 0,
+          blink: 0,
+          gazeYaw: 0,
+          gazePitch: 0,
+        },
+        shape.rig.floorY,
+        undefined,
+        shape.rig.ground,
+      );
+      expect(toes(prone)).toBeGreaterThan(-0.001);
       for (const motion of ["walk", "bend"] as const) {
         const dur = motion === "walk" ? 1.1 : 4.8;
         const times =
@@ -539,7 +579,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
             frame,
             shape.rig.floorY,
             undefined,
-            shape.rig.soleLandmarks,
+            shape.rig.ground,
           );
           const skinned = poser.skinPoints(unposedBare3, pose.dualQuats);
           let skinMinY = Infinity;
@@ -547,11 +587,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
             const py = skinned[3 * v + 1]!;
             if (py < skinMinY) skinMinY = py;
           }
-          const bareMinY = Math.min(
-            evalBareFootMinY(lFootGeo, pose, jLF, jLT, invLF, invLT, lPivot),
-            evalBareFootMinY(rFootGeo, pose, jRF, jRT, invRF, invRT, rPivot),
-          );
-          const minY = Math.min(skinMinY, bareMinY);
+          const minY = Math.min(skinMinY, toes(pose));
           if (minY < worstSink) worstSink = minY;
           if (minY > worstHover) worstHover = minY;
         }
@@ -576,7 +612,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         sampleMotion("walk", f / 60, 0, femaleShape.rig.legLength),
         femaleShape.rig.floorY,
         undefined,
-        femaleShape.rig.soleLandmarks,
+        femaleShape.rig.ground,
       );
       // Changing support used to reverse a 14 mm drop in a single frame,
       // striking the entire tissue cage at every foot exchange.
@@ -754,7 +790,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         sampleMotion("turn", t, 0, maleShape.rig.legLength),
         maleShape.rig.floorY,
         undefined,
-        maleShape.rig.soleLandmarks,
+        maleShape.rig.ground,
       );
     const pRev1 = evalTurn(0.4);
     const pRev4 = evalTurn(0.4 + 3 * 6.4);

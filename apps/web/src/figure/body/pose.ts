@@ -1,3 +1,4 @@
+import { floorSwing, type GroundSupport, supportPlane } from "./ground.ts";
 import { HIP_FINGERS, HIP_NORMAL, PALM } from "./hand.ts";
 import { type BodyModel, clamp, long, smooth } from "./model.ts";
 
@@ -91,7 +92,7 @@ export interface EvaluatedPose {
   readonly drivers: Float32Array<ArrayBuffer>;
 }
 
-/** Joint-local sole contact sample in bone-rest space used for exact foot-to-floor grounding. */
+/** A point on the fitted support hull, in bone-rest space. */
 export interface SoleLandmark {
   readonly joint: number;
   readonly p: Vec;
@@ -308,6 +309,20 @@ const CURL: Readonly<Record<string, readonly number[]>> = {
 /** Cached procedural 88-joint skinning tables per `BodyModel`. */
 const twistCache = new WeakMap<BodyModel, TwistSkinning>();
 
+/** The arm influence can double over a single triangle in the axilla.
+ * Transfer only the excess to its parent shoulder before splitting twist
+ * weights. The outer deltoid and arm shaft keep their original motion.
+ * Coordinates are in the canonical template, in metres. */
+export function shoulderShare(x: number, y: number, z: number, weight: number) {
+  const limit = smooth(0.145, 0.245, Math.abs(x));
+  return (
+    Math.max(0, weight - limit) *
+    smooth(0.09, 0.015, z) *
+    smooth(1.13, 1.25, y) *
+    smooth(1.46, 1.35, y)
+  );
+}
+
 /**
  * Derives GNM's 24 procedural limb-twist helper skinning weights from the 64-joint
  * template once per `BodyModel`. Each limb splits smoothly across `[0, 0.25, 0.5, 0.75]`
@@ -338,6 +353,8 @@ export function twistSkinningOf(model: BodyModel): TwistSkinning {
     stripOwnTwist: strip,
   }));
 
+  const leftArm = jIdx("left_arm"),
+    rightArm = jIdx("right_arm");
   const byBone = new Map<number, LimbTwistSpec>();
   for (const limb of limbs) byBone.set(limb.bone, limb);
 
@@ -345,9 +362,9 @@ export function twistSkinningOf(model: BodyModel): TwistSkinning {
   const boneIndex = new Uint8Array(4 * n);
   const boneWeight = new Float32Array(4 * n);
 
-  // Per-vertex temporary accumulator (at most 8 entries before top-4 renormalize).
-  const accIdx = new Int32Array(8);
-  const accWt = new Float32Array(8);
+  // Four pairs of twist helpers and one shared shoulder before keeping the top four.
+  const accIdx = new Int32Array(9);
+  const accWt = new Float32Array(accIdx.length);
 
   for (let v = 0; v < n; v++) {
     const px = T[3 * v]!;
@@ -363,7 +380,7 @@ export function twistSkinningOf(model: BodyModel): TwistSkinning {
           return;
         }
       }
-      if (count < 8) {
+      if (count < accIdx.length) {
         accIdx[count] = b;
         accWt[count] = w;
         count++;
@@ -372,8 +389,13 @@ export function twistSkinningOf(model: BodyModel): TwistSkinning {
 
     for (let k = 0; k < 4; k++) {
       const b = srcIdx[4 * v + k]!;
-      const w = srcWt[4 * v + k]!;
+      let w = srcWt[4 * v + k]!;
       if (w <= 0) continue;
+      if (b === leftArm || b === rightArm) {
+        const share = shoulderShare(px, py, pz, w);
+        addWeight(model.parents[b]!, share);
+        w -= share;
+      }
       const limb = byBone.get(b);
       if (limb === undefined) {
         addWeight(b, w);
@@ -815,7 +837,7 @@ export class Poser {
     frame: PoseFrame | null,
     floorY = 0,
     out?: EvaluatedPose,
-    soleLandmarks?: readonly SoleLandmark[],
+    ground?: GroundSupport,
   ): EvaluatedPose {
     const { jointNames, parents } = this.model;
     const count = jointNames.length;
@@ -855,10 +877,64 @@ export class Poser {
       }
     }
 
+    const hips = this.jointMap.get("hips")!;
+    // An unkeyed limb need not brace the entire body in the standing
+    // stance. Let the lower arm settle and the feet relax. Explicit
+    // limb keys, planted steps and gestures always own their joints.
+    const down = quatRotate(quatConj(localQ[hips] ?? IDENTITY_Q), [0, -1, 0]);
+    let lying =
+      frame && ground && !frame.feet && !frame.hipHold ? smooth(0.46, 0, Math.abs(down[1])) : 0;
+    if (lying) {
+      // The pelvis can pitch through horizontal over standing legs.
+      // Project each articulated hip-to-ankle span onto world down
+      // before allowing the floor to rotate the body or relax a limb.
+      for (const side of ["left", "right"]) {
+        const leg = `${side}_leg`,
+          knee = `${side}_knee`;
+        const thigh = sub(this.at(J, knee), this.at(J, leg));
+        const shin = sub(this.at(J, `${side}_foot`), this.at(J, knee));
+        const lower = quatRotate(localQ[this.jointMap.get(knee)!]!, shin);
+        const span = quatRotate(localQ[this.jointMap.get(leg)!]!, offset(thigh, lower, 1));
+        const drop = dot(down, span) / (long(...thigh) + long(...shin));
+        lying = Math.min(lying, smooth(0.7, 0.46, drop));
+      }
+    }
+    if (lying && frame) {
+      const settle = (name: string, delta: Vec) => {
+        const j = this.jointMap.get(name);
+        if (j === undefined || frame.rotations.has(name)) return;
+        localQ[j] = quatMul(quatFromAxisAngleVec(delta), localQ[j]!);
+        deltaAngle[j] = delta;
+      };
+      for (const side of ["left", "right"] as const) {
+        const sign = side === "left" ? 1 : -1;
+        const under = lying * smooth(0.1, 1, sign * down[0]);
+        const prone = lying * smooth(0.1, 1, down[2]);
+        if (
+          !["shoulder", "arm", "elbow", "hand"].some((j) => frame.rotations.has(`${side}_${j}`))
+        ) {
+          // Keep the dependent arm behind the ribs so it can take load
+          // without crossing the falling chest. Ease the elbow and
+          // let the free arm clear the waist.
+          const reach = lying * smooth(0.03, 0.89, sign * down[0]);
+          const swing = under * (1 - 0.15 * smooth(-0.05, -0.85, down[2]));
+          settle(`${side}_shoulder`, [0, sign * 0.16 * swing, 0]);
+          settle(`${side}_arm`, [0.72 * swing, 0, sign * (0.32 * lying - 0.54 * reach)]);
+          settle(`${side}_elbow`, [
+            -0.24 * swing + 0.15 * prone,
+            sign * 0.175 * swing,
+            -sign * 0.06 * swing,
+          ]);
+        }
+        settle(`${side}_leg`, [0, 0, -sign * 0.125 * under]);
+        settle(`${side}_foot`, [0.45 * prone, 0, 0]);
+      }
+    }
+
     const rootDx = frame?.rootOffset[0] ?? 0;
     const rootDy =
       (frame?.feet
-        ? this.plantFeet(J, baseQuats, localQ, deltaAngle, frame, frame.feet, floorY, soleLandmarks)
+        ? this.plantFeet(J, baseQuats, localQ, deltaAngle, frame, frame.feet, floorY, ground?.soles)
         : (frame?.rootOffset[1] ?? 0)) - floorY;
     const rootDz = frame?.rootOffset[2] ?? 0;
 
@@ -899,28 +975,64 @@ export class Poser {
       }
     }
 
-    // 1b. Exact analytical foot-to-floor grounding from fitted sole landmarks (with exact toe-base blend matching visible bare feet).
     let groundShiftY = 0;
-    if (frame !== null && soleLandmarks !== undefined && soleLandmarks.length > 0) {
-      let minY = Infinity;
-      for (let i = 0; i < soleLandmarks.length; i++) {
-        const lm = soleLandmarks[i]!;
-        const q = worldQ[lm.joint]!;
-        const t = worldT[lm.joint]!;
-        const rp = quatRotate(q, lm.p);
-        let wy = rp[1] + t[1];
-        if (lm.toeJoint !== undefined && lm.pToe !== undefined && lm.toeWeight! > 0) {
-          const qt = worldQ[lm.toeJoint]!;
-          const tt = worldT[lm.toeJoint]!;
-          const rpt = quatRotate(qt, lm.pToe);
-          const wyToe = rpt[1] + tt[1];
-          wy += lm.toeWeight! * (wyToe - wy);
+    if (frame && ground) {
+      const point = (j: number, p: Vec, vector = false): Vec => {
+        const d = quatRotate(worldQ[j]!, p);
+        return vector ? d : offset(worldT[j]!, d, 1);
+      };
+      const pivot = point(hips, ground.center);
+      const [x, , z] = quatRotate(worldQ[hips]!, [0, 1, 0]);
+      const len = Math.hypot(x, z) || 1;
+      const axis: Vec = [x / len, 0, z / len];
+      const { height, angle } = supportPlane(ground, point, pivot, axis, lying);
+      if (angle) {
+        const tilt = quatAxisAngle([-axis[2], 0, axis[0]], angle);
+        for (let j = 0; j < count; j++) {
+          worldQ[j] = quatMul(tilt, worldQ[j]!);
+          worldT[j] = offset(pivot, quatRotate(tilt, sub(worldT[j]!, pivot)), 1);
         }
-        if (wy < minY) minY = wy;
       }
-      if (Number.isFinite(minY)) {
-        // Keep the support sole planted flush on y = 0 (eliminating both subterranean sink and hover).
-        groundShiftY = -minY;
+      if (Number.isFinite(height)) groundShiftY = -height;
+      if (lying) {
+        // A forearm taking the load during a roll can lever the feet
+        // off the ground. Let unloaded segments swing at their own
+        // pivots, stopping before they would pick up additional load.
+        const relax = (chains: string[][], range: number) => {
+          if (!range || chains.some((chain) => chain.some((name) => frame.rotations.has(name))))
+            return;
+          const pivots = new Map<number, Vec>();
+          const branches = chains.map((chain) => {
+            const joints = chain.map((name) => this.jointMap.get(name)!);
+            const root = joints[0]!;
+            const origin = point(root, this.at(J, chain[0]!));
+            // The thigh already participates in load-bearing hip contact.
+            for (const j of joints) if (j !== root || range < 0) pivots.set(j, origin);
+            return { joints, root, origin };
+          });
+          const swing = lying * floorSwing(ground, point, pivots, axis, height, range);
+          if (Math.abs(swing) < 1e-6) return;
+          const q = quatAxisAngle([-axis[2], 0, axis[0]], swing);
+          for (const { joints, root, origin } of branches) {
+            for (const j of joints) {
+              worldQ[j] = quatMul(q, worldQ[j]!);
+              worldT[j] = offset(origin, quatRotate(q, sub(worldT[j]!, origin)), 1);
+            }
+            localQ[root] = quatMul(quatConj(worldQ[parents[root]!]!), worldQ[root]!);
+            deltaAngle[root] = rotationVector(quatMul(localQ[root]!, quatConj(baseQuats[root]!)));
+          }
+        };
+        relax(
+          [
+            ["left_leg", "left_knee", "left_foot", "left_toe_base"],
+            ["right_leg", "right_knee", "right_foot", "right_toe_base"],
+          ],
+          0.4,
+        );
+        relax(
+          [["neck", "head", "left_eye", "right_eye"]],
+          -0.55 * smooth(0.42, 1, Math.abs(down[0])),
+        );
       }
     }
     for (let j = 0; j < count; j++) {

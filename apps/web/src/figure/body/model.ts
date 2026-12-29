@@ -392,20 +392,26 @@ export function areas(P: Float32Array, quads: Uint32Array, count: number): Float
   return out;
 }
 
-/** Volume enclosed by the skin, in cubic metres. */
-export function volume(P: Float32Array, quads: Uint32Array): number {
+/** Volume enclosed by the skin, in cubic metres, and optionally its centroid. */
+export function volume(P: Float32Array, quads: Uint32Array, center?: Float64Array): number {
   let v = 0;
+  center?.fill(0);
   for (let q = 0; q < quads.length; q += 4) {
     for (let s = 0; s < 2; s++) {
       const a = 3 * quads[q]!;
       const b = 3 * quads[q + 1 + s]!;
       const c = 3 * quads[q + 2 + s]!;
-      v +=
+      const signed =
         P[a]! * (P[b + 1]! * P[c + 2]! - P[b + 2]! * P[c + 1]!) -
         P[a + 1]! * (P[b]! * P[c + 2]! - P[b + 2]! * P[c]!) +
         P[a + 2]! * (P[b]! * P[c + 1]! - P[b + 1]! * P[c]!);
+      v += signed;
+      // The fourth corner of each signed tetrahedron is the origin.
+      if (center)
+        for (let k = 0; k < 3; k++) center[k]! += signed * (P[a + k]! + P[b + k]! + P[c + k]!);
     }
   }
+  if (center && v) for (let k = 0; k < 3; k++) center[k]! /= 4 * v;
   return Math.abs(v / 6);
 }
 

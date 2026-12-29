@@ -546,7 +546,7 @@ export class Figure {
     );
     const dark = new THREE.MeshBasicNodeMaterial();
     const caster = dark as unknown as Record<string, N>;
-    caster.positionNode = storage(surface.coarse, "vec4").toReadOnly().element(vertexIndex).xyz;
+    caster.positionNode = storage(surface.position, "vec4").toReadOnly().element(vertexIndex).xyz;
     if (opening) {
       // Subdivision retains the original vertex IDs at the start of each level.
       const tx = tsl.varying(
@@ -732,7 +732,7 @@ export class Figure {
       bend,
       rig.floorY,
       undefined,
-      rig.soleLandmarks,
+      rig.ground,
     );
     this.armReach = this.reach;
     for (let i = 0; i < worldJoints.length; i += 3) {
@@ -768,7 +768,7 @@ export class Figure {
       null,
       shape.rig.floorY,
       undefined,
-      shape.rig.soleLandmarks,
+      shape.rig.ground,
     );
     this.standMats.clear();
     this.standInvMats.clear();
@@ -1103,7 +1103,7 @@ export class Figure {
       { ...frame, heading },
       body.rig.floorY,
       undefined,
-      body.rig.soleLandmarks,
+      body.rig.ground,
     );
 
     // 1. Run GPU DQS + correctives + adaptive XPBD soft tissue + strain + GPU nipple frames (rebasing cleanly on discontinuities).

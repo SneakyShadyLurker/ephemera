@@ -46,6 +46,61 @@ export function applyLevel3(level: Level, src: Float32Array): Float32Array<Array
 }
 
 /**
+ * Fold a small final refinement into its parent. Most rows already have
+ * their final weights. Combining the rest once avoids copying every vertex
+ * and allocating full-size GPU scratch for each animated attribute.
+ */
+export function* composeLevels(parent: Level, last: Level): Work<Level> {
+  const { count, quads } = last;
+  const offset = new Uint32Array(count + 1);
+  const seen = new Uint32Array(parent.count);
+  // Count each coarse neighbour only once, even when several paths
+  // through the parent stencil lead to it.
+  for (let v = 0; v < count; v++) {
+    if (v % (4 * BATCH) === 0) yield;
+    const from = last.offset[v]!,
+      end = last.offset[v + 1]!;
+    let size = 0;
+    if (end === from + 1) {
+      const p = last.index[from]!;
+      size = parent.offset[p + 1]! - parent.offset[p]!;
+    } else {
+      for (let i = from; i < end; i++) {
+        const p = last.index[i]!;
+        for (let j = parent.offset[p]!; j < parent.offset[p + 1]!; j++) {
+          const u = parent.index[j]!;
+          if (seen[u] === v + 1) continue;
+          seen[u] = v + 1;
+          size++;
+        }
+      }
+    }
+    offset[v + 1] = offset[v]! + size;
+  }
+  const index = new Uint32Array(offset[count]!);
+  const weight = new Float32Array(index.length);
+  // Reuse the marks as one-based positions in the current output row.
+  const slot = seen.fill(0);
+  for (let v = 0; v < count; v++) {
+    if (v % (4 * BATCH) === 0) yield;
+    const start = offset[v]!;
+    let at = start;
+    for (let i = last.offset[v]!; i < last.offset[v + 1]!; i++) {
+      const p = last.index[i]!;
+      for (let j = parent.offset[p]!; j < parent.offset[p + 1]!; j++) {
+        const u = parent.index[j]!;
+        if (slot[u]! <= start) {
+          index[at++] = u;
+          slot[u] = at;
+        }
+        weight[slot[u]! - 1]! += last.weight[i]! * parent.weight[j]!;
+      }
+    }
+  }
+  return { count, quads, offset, index, weight };
+}
+
+/**
  * Conforming regional Catmull-Clark refinement: subdivides quads with `mask[q] === 1`
  * into 4 child quads while emitting crack-free CCW transition triangles on adjacent
  * unrefined quads. When `allowed` is provided, only quads with `allowed[q] === 1` may

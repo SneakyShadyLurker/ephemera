@@ -6,6 +6,7 @@ import {
   around,
   aroundTris,
   aroundTrisWork,
+  composeLevels,
   type Level,
   subdivide,
   subdivideRegion,
@@ -132,7 +133,11 @@ describe("a refined mesh", () => {
       subdivideRegion(l3.quads, l3.count, selectHalf(l3.quads, p3, 0.45), l3.interiorChild),
     );
 
-    for (const lvl of [l3, l4]) {
+    const combinedStep = atOnce(composeLevels(l3, l4));
+    const direct = applyLevel3(combinedStep, p2);
+    const sequential = applyLevel3(l4, p3);
+    for (let i = 0; i < direct.length; i++) expect(direct[i]).toBeCloseTo(sequential[i]!, 6);
+    for (const lvl of [l3, l4, combinedStep]) {
       expect(lvl.offset).toHaveLength(lvl.count + 1);
       for (let row = 0; row < lvl.count; row++) {
         const own = lvl.index.subarray(lvl.offset[row], lvl.offset[row + 1]);
