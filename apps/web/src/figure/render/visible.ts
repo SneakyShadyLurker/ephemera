@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { attachMottled, type Mottle, unattachMottled, unmottled, unspecked } from "./mottle.ts";
 import { type N, projectNematicTensor, tangentBasis, tsl, type Uniform } from "./nodes.ts";
-import type { Surface, Weave } from "./surface.ts";
+import { type Surface, skinTraits, type Weave } from "./surface.ts";
 
 /*
  * Which triangle of a skin, or which piece of a strand, each pixel shows. Both
@@ -116,11 +116,16 @@ export interface Site {
   headChart: () => { at: N; right: N; below: N };
   /** The way the template's skin faces there. */
   flat: N;
+  /** Fat depth and muscle relief (mm), local thickness (m), openness. */
   traits: N;
   /** Simulated skin surface strain: `(stretch [0..1], compress [0..1], stretchAngleRad [0..π])`. */
   strain: N;
   /** The way the person's own skin faces, of length 1. */
   normal: N;
+  /** Carry a template height gradient onto the posed skin. */
+  poseSlope: (gradient: N) => N;
+  /** Hardware differentials that must run before any regional branches. */
+  derivatives?: readonly N[];
   mottle: Mottle;
   /** How far on the template the next pixel lies, to the right and below. */
   across: N;
@@ -164,7 +169,7 @@ export function mountedMotion(remember?: () => void) {
 }
 
 /** A point on an attached anatomical mesh (nipple, foot, pelvis) as its material reads it. */
-export interface AttachedSite {
+export interface AttachedSite extends Pick<Site, "flat" | "poseSlope" | "derivatives"> {
   motion: N;
   rest: N;
   anat: N;
@@ -305,11 +310,8 @@ export function attachedMeshes(
     const restAttr = attribute("rest", "vec4");
     const rest = varying(restAttr, "vAttachRest");
     const anat = varying(attribute("anat", "vec4"), "vAttachAnat");
-    const xf = transform(
-      position,
-      attribute("normal", "vec3"),
-      needsExtra ? attribute("tangent", "vec4") : null,
-    );
+    const flat = attribute("normal", "vec3");
+    const xf = transform(position, flat, needsExtra ? attribute("tangent", "vec4") : null);
     const normal = normalize(varying(xf.norm!, "vAttachNormal"));
     const uv = needsUv ? varying(attribute("uv", "vec2"), "vAttachUv") : vec2(0);
     const anat2 = needsExtra ? varying(attribute("anat2", "vec4"), "vAttachAnat2") : vec4(0);
@@ -324,6 +326,16 @@ export function attachedMeshes(
       ),
       "vAttachMottle",
     );
+    const across = dFdx(rest.xyz).toVar();
+    const down = dFdy(rest.xyz).toVar();
+    // Both the gradient and the normal are in the mount's local frame.
+    // The model matrix acts on the finished normal only once.
+    const at = varying(xf.pos, "vAttachPosition");
+    const u = dFdx(at).toVar();
+    const v = dFdy(at).toVar();
+    const facing = varying(flat, "vAttachFlat");
+    const uvAcross = needsUv ? dFdx(uv).toVar() : vec2(0);
+    const uvDown = needsUv ? dFdy(uv).toVar() : vec2(0);
     const material = dress({
       motion: motion.drawn(xf.before),
       rest,
@@ -331,12 +343,15 @@ export function attachedMeshes(
       anat2,
       uv,
       tangent,
+      flat: facing,
       normal,
+      poseSlope: poseSlope(facing, normal, across, down, u, v),
       mottle: attachMottle,
-      across: dFdx(rest.xyz).toVar(),
-      down: dFdy(rest.xyz).toVar(),
-      uvAcross: needsUv ? dFdx(uv).toVar() : vec2(0),
-      uvDown: needsUv ? dFdy(uv).toVar() : vec2(0),
+      across,
+      down,
+      uvAcross,
+      uvDown,
+      derivatives: needsUv ? [across, down, u, v, uvAcross, uvDown] : [across, down, u, v],
     });
     if (liveTransform !== undefined) {
       (material as unknown as Record<string, N>).positionNode = xf.pos;
@@ -515,7 +530,16 @@ export function attachedMeshes(
       blendedTan !== null
         ? vec4(normalize(blendedTan.xyz), blendedTan.w).toVar()
         : vec4(1, 0, 0, 1),
+    flat: normU.xyz,
     normal: liveNorm,
+    poseSlope: poseSlope(
+      normU.xyz,
+      liveNorm,
+      restVs[1].xyz.sub(restVs[0].xyz),
+      restVs[2].xyz.sub(restVs[0].xyz),
+      xfCorners[1].pos.sub(xfCorners[0].pos),
+      xfCorners[2].pos.sub(xfCorners[0].pos),
+    ),
     mottle: blend(each(places, (p) => unattachMottled(p.w))).toVar(),
     across: blend(restVs, right).xyz.sub(restV.xyz).toVar(),
     down: blend(restVs, below).xyz.sub(restV.xyz).toVar(),
@@ -638,6 +662,27 @@ const cornerNematicTensor = (nRest: N, unpacked: N): { diag: N; off: N } => {
   };
 };
 
+/**
+ * The height change along either edge must stay the same as the skin moves.
+ * Solve g'·u = g·ru, g'·v = g·rv in the smooth posed tangent plane. The
+ * signed area handles either winding. Limit gain on collapsed triangles.
+ */
+function poseSlope(flat: N, normal: N, ru: N, rv: N, u: N, v: N) {
+  return (gradient: N): N => {
+    const restNormal = normalize(flat).toVar();
+    const g = gradient.sub(restNormal.mul(restNormal.dot(gradient))).toVar();
+    const dualU = v.cross(normal).toVar();
+    const dualV = normal.cross(u);
+    const area = u.dot(dualU).toVar();
+    const slope = dualU
+      .mul(g.dot(ru))
+      .add(dualV.mul(g.dot(rv)))
+      .toVar();
+    const limit = slope.length().mul(0.5).div(g.length().max(1e-6));
+    return slope.mul(area.sign().div(area.abs().max(limit).max(1e-14)));
+  };
+}
+
 /** The skin as the mesh itself is drawn, for a chip that cannot number triangles. */
 function drawnSite(weave: Weave, surface: Surface, place: N, motion: N): Site {
   const at = (from: THREE.StorageBufferAttribute, name: string) =>
@@ -659,6 +704,11 @@ function drawnSite(weave: Weave, surface: Surface, place: N, motion: N): Site {
   // Derivatives must be taken before entering the non-uniform skin regions.
   const right = dFdx(finger.xy).toVar();
   const below = dFdy(finger.xy).toVar();
+  const across = dFdx(rest.xyz).toVar();
+  const down = dFdy(rest.xyz).toVar();
+  const u = dFdx(positionWorld).toVar();
+  const v = dFdy(positionWorld).toVar();
+  const normal = normalize(varying(facing.xyz, "vNormalObject")).toVar();
   return {
     motion,
     rest,
@@ -666,19 +716,21 @@ function drawnSite(weave: Weave, surface: Surface, place: N, motion: N): Site {
     finger: () => finger,
     headChart: () => ({ at: finger, right, below }),
     flat,
-    traits: varying(vec4(rawTraits.xyz, unpacked.x), "vTraits"),
+    traits: varying(vec4(skinTraits(rawTraits), unpacked.x), "vTraits"),
     strain: vec3(
       strainScalar.x,
       strainScalar.y,
       projectNematicTensor(nemDiag, nemOff, fragBasis.tU, fragBasis.tV),
     ).toVar(),
-    normal: normalize(varying(facing.xyz, "vNormalObject")),
+    normal,
+    poseSlope: poseSlope(flat, normal, across, down, u, v),
+    derivatives: [across, down, right, below, u, v],
     mottle: mottle(
       varying(unmottled(place.w), "vMottled"),
       varying(unspecked(facing.w), "vSpecked"),
     ),
-    across: dFdx(rest.xyz).toVar(),
-    down: dFdy(rest.xyz).toVar(),
+    across,
+    down,
   };
 }
 
@@ -734,6 +786,7 @@ function countedSite(
   const fingers = read(weave.finger);
   const rawRestNormals = each(cornered(weave.restNormal), (n) => n.toVar());
   const flat = blend(rawRestNormals).xyz.toVar();
+  const normal = normalize(blend(facing).xyz).toVar();
   const fragBasis = tangentBasis(normalize(flat).toVar());
   const rawTraits = each(cornered(surface.traits), (t) => t.toVar());
   const traitUnpacked = each(rawTraits, (t) => unpackTraitW(t.w).toVar());
@@ -769,13 +822,21 @@ function countedSite(
         return { at, right: delta(vec2(1, 0)), below: delta(vec2(0, 1)) };
       },
       flat,
-      traits: vec4(blend(each(rawTraits, (t) => t.xyz)), blendedExtra.x).toVar(),
+      traits: vec4(blend(each(rawTraits, skinTraits)), blendedExtra.x).toVar(),
       strain: vec3(
         blendedExtra.y,
         blendedExtra.z,
         projectNematicTensor(blendedDiag, blendedOff, fragBasis.tU, fragBasis.tV),
       ).toVar(),
-      normal: normalize(blend(facing).xyz).toVar(),
+      normal,
+      poseSlope: poseSlope(
+        flat,
+        normal,
+        template[1].xyz.sub(template[0].xyz),
+        template[2].xyz.sub(template[0].xyz),
+        places[1].xyz.sub(places[0].xyz),
+        places[2].xyz.sub(places[0].xyz),
+      ),
       mottle: mottle(
         blend(each(places, (p) => unmottled(p.w))).toVar(),
         blend(each(facing, (n) => unspecked(n.w))).toVar(),

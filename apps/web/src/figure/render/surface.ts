@@ -508,10 +508,11 @@ export class Surface {
     ];
     // Static per-person template mottle/speck noise.
     this.mottlePass = Fn(() => {
-      const p = personal(four(weave.rest).element(instanceIndex).xyz, relief).toVar();
+      const rest = four(weave.rest).element(instanceIndex).toVar();
+      const p = personal(rest.xyz, relief).toVar();
       four(this.position)
         .element(instanceIndex)
-        .assign(vec4(0, 0, 0, mottled(p)));
+        .assign(vec4(0, 0, 0, mottled(p, rest)));
       four(this.normal)
         .element(instanceIndex)
         .assign(vec4(0, 0, 0, specked(p)));
@@ -574,8 +575,8 @@ export class Surface {
     }
   }
 
-  /** Cache scalar rest-space relief in traits.y once muscle definition has
-   * been consumed. No additional buffer, and no repeated noise during motion. */
+  /** Keep the muscle contour separate from total displacement so material
+   * highlights follow fitted muscles, never cloth seams or body markings. */
   private heights(weave: Weave, relief: Relief): N {
     const {
       female,
@@ -605,7 +606,8 @@ export class Surface {
       const t = traitsBuf.element(instanceIndex).toVar();
       const bare = clothed.oneMinus();
       const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
-      const h = muscles(r, female).mul(t.y).mul(0.001).toVar();
+      const h = muscles(r, female).mul(t.y.mul(0.001)).toVar();
+      const tissue = packTissue(t.x, h).toVar();
 
       If(r.y.greaterThan(1.46).and(rest.w.lessThan(0.5)), () => {
         h.addAssign(t.z);
@@ -937,7 +939,7 @@ export class Surface {
       });
 
       const openByte = t.w.clamp(0, 1).mul(255).add(0.5).toUint().toFloat();
-      traitsBuf.element(instanceIndex).assign(vec4(t.x, h, t.z, openByte));
+      traitsBuf.element(instanceIndex).assign(vec4(tissue, h, t.z, openByte));
       return undefined;
     })().compute(weave.count);
   }
@@ -1037,6 +1039,23 @@ export class Surface {
       return undefined;
     })().compute(weave.count);
   }
+}
+
+// Only the fragment material needs these after fitting. One exact 24-bit
+// integer carries depth in 1/128 mm and signed contour in 1/16 mm. The
+// separate displacement in traits.y keeps full precision for the mesh.
+function packTissue(depthMm: N, contourMetres: N): N {
+  const fat = depthMm.mul(128).add(0.5).clamp(0, 65535).floor();
+  const height = contourMetres.mul(16000).add(128.5).clamp(0, 255).floor();
+  return fat.add(height.mul(65536));
+}
+
+/** Unpack at the three corners, before either raster path interpolates. */
+export function skinTraits(t: N): N {
+  const value = t.x.toUint().toVar();
+  const depth = value.bitAnd(65535).toFloat().div(128);
+  const contour = value.shiftRight(16).toFloat().sub(128).div(16);
+  return vec3(depth, contour, t.z);
 }
 
 /** Surface anatomy that shows through thin fat, in millimetres on the template. */
