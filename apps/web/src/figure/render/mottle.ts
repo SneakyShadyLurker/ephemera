@@ -1,6 +1,6 @@
 import { type N, tsl } from "./nodes.ts";
 
-const { mx_fractal_noise_float, mx_noise_float, vec3 } = tsl;
+const { mix, mx_fractal_noise_float, mx_noise_float, normalize, smoothstep, vec3 } = tsl;
 
 /*
  * How skin changes from place to place over centimetres: pooled blood, dermal
@@ -34,13 +34,23 @@ const at31 = (p: N): N => p.mul(31).add(3);
 const whole = (v: N, steps: number): N => v.clamp(0, 1).mul(steps).add(0.5).toUint().toFloat();
 
 /** Three of the numbers at a place on the template, shifted by the person's seed, in one float (8+8+8 bits). */
-export function mottled(p: N): N {
+export function mottled(p: N, rest: N): N {
   const drift = vec3(
     mx_noise_float(p.mul(9)),
     mx_noise_float(p.mul(9).add(20)),
     mx_noise_float(p.mul(9).add(40)),
   );
-  const vein = mx_noise_float(p.add(drift.mul(0.03)).mul(vec3(15, 7, 15)));
+  // Stretch the vascular field along the template limb. On the arm the
+  // course turns forwards between the elbow and the base of the thumb.
+  const forearm = smoothstep(0.31, 0.41, rest.x.abs());
+  const axis = normalize(vec3(rest.x.sign(), -1, mix(-0.08, 0.34, forearm)));
+  const fromElbow = rest.xyz.sub(vec3(rest.x.sign().mul(0.356), 1.187, -0.027));
+  const arm = p.sub(axis.mul(axis.dot(fromElbow).mul(0.79))).add(drift.mul(0.013));
+  const vein = mix(
+    mx_noise_float(p.add(drift.mul(0.03)).mul(vec3(15, 7, 15))),
+    mx_noise_float(arm.mul(31)),
+    rest.w.mul(smoothstep(0.19, 0.29, rest.x.abs())),
+  );
   const patch = mx_fractal_noise_float(at31(p), 3, 2, 0.6);
   // A float holds 24 bits exactly.
   return whole(mx_fractal_noise_float(p.mul(7), 3, 2.1, 0.55).mul(0.25).add(0.5), 255)

@@ -657,20 +657,38 @@ nipple papillae anchored to the refined chest limit surface
 (`render/nipples.ts`), and pelvic anatomy (`render/anatomy.ts`) share the
 body's skin shader and screen-space subsurface scattering. The vestibule
 continues into a folded vaginal lining. The surface and shadow passes use
-the same opening projection so the body mesh leaves the entrance clear. Skin
-colour combines melanin, blood, and warm/cool undertone with photographic
-micro-detail, pore, chromophore, canonical head, trunk, areola, and intimate
-skin (`face.avif`, `face-age.avif`, `body.avif`, `areola.avif`,
-`intimate.avif`), and macro iris maps (with corneal refraction parallax, medial caruncle tint,
-and a corneal reflection of the sun), plus screen-space subsurface scattering
-and subtle vellus or textile sheen. Switching **State** updates the relief
-buffers in place. **Clothed** adds knit training clothes and 2×2 ribbed cotton
-crew socks with elastic bands and flatlock seams.
+the same opening projection so the body mesh leaves the entrance clear.
+Switching **State** updates the relief buffers in place. **Clothed** adds
+knit training clothes and 2×2 ribbed cotton crew socks with elastic bands
+and flatlock seams.
 
-Skin detail follows the template as the figure changes shape. Small pigment
-spots vary with exposure and the person's seed. They blend towards average
-coverage when a pixel spans several spots. Forehead relief and fine shading
-follow the same irregular lines. Each iris has its own texture orientation.
+Skin colour combines melanin, blood and warm or cool undertones. Seven
+synthesized maps describe variations on the shared template. Their channels
+are linear data. The person's seed places the detail before shaping or motion.
+
+- **Body.** Two orientations of `detail.avif` carry the slopes and recesses
+  of fine furrows and follicles. Its 1536 samples span 76.8 mm at the finer
+  scale. The three projections blend on the resting skin. `tint.avif` adds
+  pigment variation, fine vessels and tapered hair with visible roots.
+  `body.avif` separates freckle clusters, age spots and vascular marks.
+  Exposure and age change their strength without moving them. Larger moles
+  have independent positions. Arms, legs, neck and fingers have local folds.
+- **Face.** The GNM Head chart locates pigment, warmth and surface oil
+  (`face.avif`). The bake measures distance along both chart axes to set
+  slope strength. The pore maps soften over eyelids and give way to lip
+  furrows. `face-age.avif` adds broken folds around the eyes, brow, cheeks
+  and mouth. Age and expression control their depth. Forehead shading
+  follows the same seeded bends as the mesh.
+- **Light.** The renderer carries height gradients into the posed tangent
+  plane. The fitted muscle relief and local fat depth control the width and
+  strength of highlights, the visibility of veins and the shade between
+  muscles. Fine relief that falls below pixel size broadens the reflections.
+  Screen-space scattering softens diffuse light separately from the surface
+  film and fine hair sheen. Local UV scale, directional arm veins and
+  highlight filtering adapt techniques from humanLab to the GNM mesh.
+
+The separate areola and intimate maps use their own local coordinates.
+Each iris has its own texture orientation and a reflection of the sun.
 The eye shader traces a ray through a spherical surface to the recessed
 iris using a [reduced eye model](https://opg.optica.org/ao/abstract.cfm?uri=AO-46-26-6595).
 
@@ -724,6 +742,9 @@ most of the work is in not shading what nobody sees:
   goosebump papules instead of 27-cell Worley loops. Multi-octave 3D
   Perlin mottling (`render/mottle.ts`) is computed once per vertex (packed into
   24-bit float32 channels and preserved across Bare/Clothed and State toggles).
+  After fitting, `traits.x` packs fat depth and signed muscle relief together.
+  Both paths decode them before interpolation. Total displacement retains
+  full precision in `traits.y`.
   Shadow casters use level-1 smoothed base topology for the body and stride-2
   decimation for attached anatomy and long hair strands.
 - **Indirect light.** Short rays against the visible depth buffer add contact
@@ -768,14 +789,14 @@ user's encrypted SQLite library; heavy meshes, hair buffers, and textures never
 leave tab memory.
 
 Opening a figure loads three.js, the simulation engine, the 9.03 MB
-`assets/body.gnm` model and 2.93 MB of AVIF surface textures through
+`assets/body.gnm` model and 3.13 MB of AVIF surface textures through
 `loader.ts`. `app/preload.ts` never prefetches them.
 
-The first close-up requests `assets/face-hd.avif` (3.73 MB). Its 4096 × 4096
-GNM Head chart encodes two slopes and a cavity channel for synthesized pores,
-lip furrows and fine lines. The studio shares one GPU upload across people
-and switches the existing pore sampler between near and distant views.
-The base material remains available while loading or if decoding fails.
+The first close-up requests `assets/face-hd.avif` (4.11 MB). Its 4096 × 4096
+GNM Head chart and the 512 × 512 base map (`pores.avif`) come from the same
+height field. The studio shares one GPU upload across people and switches
+the existing pore sampler between near and distant views. The base material
+remains available while loading or if decoding fails.
 
 The decoded model, static Catmull-Clark `WeaveTopology`,
 the scans' packed files, and a small LRU of built figures (cleared on
@@ -876,13 +897,15 @@ nearby triangle with a compatible surface normal.
 
 For a face-only rebuild, run `facial.py` against the cached models, then
 pass the existing `body.gnm` in place of `raw.npz` to preserve the original
-body arrays, rig, eyelid basis and simulation cage. Rebuild the optional
-detail map with the existing Python environment and `avifenc` using full
-range and identity matrix coefficients so the three data channels stay separate.
+body arrays, rig, eyelid basis and simulation cage.
+
+Rebuild the seven skin maps from the shipped `body.gnm` with `avifenc` on
+the path. The script encodes full-range 4:4:4 data with identity matrix
+coefficients to keep the channels separate. Supply an output directory
+as the optional argument to compare a bake without replacing the assets.
 
 ```sh
-uv run --no-project scripts/figure/complexion.py face.y4m
-avifenc --cicp 2/2/0 -r full -s 6 -q 70 -j 4 face.y4m apps/web/src/figure/assets/face-hd.avif
+uv run --no-project scripts/figure/complexion.py
 ```
 
 ## Anatomical shape references

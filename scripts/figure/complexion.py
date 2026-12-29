@@ -2,112 +2,401 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "scipy==1.18.1"]
 # ///
-"""Synthesize a linear relief data texture on the cropped GNM Head skin chart.
+"""Bake linear skin material data from the GNM template and independent random fields.
 
-R,G store surface slopes, B stores the signed small-scale height/cavity signal.
-Write raw planar GBR (identity transform). No source images are required.
+All lengths, including the relief itself, are in millimetres. No photographs,
+baked illumination or character data enter these maps. The renderer supplies
+the person's colouring, age, build, pose and position in the tiled fields.
 """
+from functools import cache
+import gzip
+import json
+from pathlib import Path
+import subprocess
 import sys
 
 import numpy as np
+from scipy.interpolate import LinearNDInterpolator
 from scipy.ndimage import gaussian_filter, zoom
+from scipy.spatial import cKDTree
 
 
-SIZE = 4096
-rng = np.random.default_rng(746851)
+ASSETS = Path(__file__).resolve().parents[2] / "apps/web/src/figure/assets"
+# Nominal width of the cropped head chart, about 4 UV thousandths per mm.
+HEAD = 232
 
 
-def field(n):
-    return zoom(rng.standard_normal((n, n), dtype=np.float32), SIZE / n, order=1)
+def bake(directory, name, rgb, quality):
+    """Identity matrix, full-range planar GBR. Preserve independent channels."""
+    red, green, blue = rgb
+    size = red.shape[0]
+    raw = bytearray(f"YUV4MPEG2 W{size} H{size} F1:1 Ip A1:1 C444 XCOLORRANGE=FULL\nFRAME\n".encode())
+    for plane in (green, blue, red):
+        if plane.shape != (size, size) or not np.isfinite(plane).all():
+            raise ValueError(f"Invalid material field for {name}")
+        raw.extend(np.clip(plane * 255 + 0.5, 0, 255).astype(np.uint8).tobytes())
+    target = directory / f"{name}.avif"
+    subprocess.run(
+        ["avifenc", "--cicp", "2/2/0", "-r", "full", "-s", "6",
+         "-q", str(quality), "-j", "4", "--stdin", str(target)],
+        input=raw, check=True, stdout=subprocess.DEVNULL, timeout=180,
+    )
+    print(f"{name}: {size} x {size}, {target.stat().st_size} bytes", flush=True)
 
 
-def bell(d, w):
-    return np.exp(-((d / w)**2))
+def bell(x, width):
+    return np.exp(-((x / width) ** 2))
 
 
-def surface():
-    # Coordinates in thousandths of the original GNM UV square. U grows
-    # towards anatomical left, V towards the hairline, also in the bitmap.
-    axis = (np.arange(SIZE, dtype=np.float32) + 0.5) * (480 / SIZE)
-    u = axis[None, :] - 240
-    v = axis[:, None] + 325
-    a = abs(u)
-    cheek = bell(a - 95, 56) * bell(v - 543, 58)
-    nose = bell(u, 40) * bell(v - 550, 60)
-    lip = bell(a, 37) * bell(v - 472, 13)
-    lid = bell(a - 70, 32) * bell(v - 628, 25)
-    # Pore clusters are sparse and have a shallow, raised rim. Larger and
-    # rounder on the nose and beside it. Avoid puncturing lip and lid tissue.
-    mask = (0.43 + 0.5 * cheek + 0.94 * nose) * (1 - 0.86 * lid) * (1 - lip)
-    mask *= np.clip(1 + .53 * field(58), .28, 1.72)
-    seeds = np.zeros((SIZE, SIZE), np.float32)
-    count = 175000
-    seeds.ravel()[rng.integers(0, SIZE * SIZE, count)] = rng.uniform(.26, 1, count)
-    relief = (gaussian_filter(seeds, 3.8) * 17 - gaussian_filter(seeds, (1.65, 1.52)) * 14) * mask
-    # Wider follicles read as shallow depressions even when the finest pore
-    # rims have fallen below a pixel. Several sizes avoid a regular stipple.
-    sparse = seeds * np.clip((seeds - .62) * 2.7, 0, 1)
-    relief += (gaussian_filter(sparse, 6) * 54 - gaussian_filter(sparse, (3.3, 2.85)) * 47) * mask
-    warp = field(128) * .29 + field(512) * .087
-    # Deflected, short lip furrows. Split the rows at the line of closure.
-    for sign in (-1, 1):
-        across = u + warp + (v - 472) * (u * .008 + sign * .07)
-        row = np.zeros_like(relief)
-        for x in np.arange(-43, 43, 1.6):
-            i = round((x+240) * SIZE/480)
-            strip = slice(i-65, i+65)
-            t = across[:,strip] - x + rng.uniform(-.6,.6)
-            centre = 472 + sign * rng.uniform(2, 11)
-            row[:,strip] -= bell(t, rng.uniform(.24,.62)) * bell(v-centre, rng.uniform(3,8)) * rng.uniform(.23,.82)
-        relief += row * lip
-    # The periorbital folds fan out beyond each lateral canthus. Avoid
-    # mirroring the exact fine paths across the face.
-    x = a - 70
-    jitter = warp + .62 * np.sin(.135*u + .24*warp)
-    for offset, width, gain in ((21, 1.2, .4), (-18, .8, .25), (-22, .58, .14)):
-        arc = offset * (1 - (x/34)**2 * .7) + .11*x
-        relief -= gain * bell(v - 628 - arc + .52*jitter, width) * bell(x, 26)
-    for k in range(5):
-        distance = a - 97
-        fan = 630 + (k-2) * (3 + distance*.31) + .5*jitter
-        relief -= .24 * bell(v - fan, .51) * bell(distance-14, 14)
-    for k in range(5):
-        line = 704 + 11*k + 2.2*np.sin(.043*u+k*.25) + .00087*u*u + jitter
-        relief -= .29 * bell(v-line, .54 + .12*k) * bell(u, 58 + 7*k)
-    # Microrelief on the philtrum, nasal wings and mobile folds by the mouth.
-    relief -= .21 * bell(a-8-.19*(v-493)+.24*jitter, 1.55) * bell(v-496, 9)
-    relief -= .31 * bell(a-41+.036*(v-532)**2+.39*warp, 1.5) * bell(v-530, 15)
-    relief -= .24 * bell(a-48+.41*(v-506)+.62*warp, 1.55) * bell(v-503, 28)
-    # A fine dermal network breaks up the flat spaces between pores.
-    relief += .048 * field(1024) + .060 * field(512) + .035 * field(256)
-    # Short, tapered vellus shafts stream down and outward over the cheeks.
-    for sign in (-1, 1):
-        for i, j in zip(rng.integers(2240, 3370, 6200), rng.integers(480, 1420, 6200)):
-            if sign < 0:
-                i = SIZE - i
-            length = rng.integers(7, 30)
-            path = np.arange(length) / length
-            xs = i + sign * (rng.uniform(-.26,.94) * path - .12 * path**2) * length
-            idx = np.floor(xs).astype(int)
-            ys = j - np.arange(length)
-            strength = rng.uniform(.16,.42) * (1 - path) * bell(abs(u[0,i])-111,64)
-            relief[ys,idx] += strength * (1-(xs-idx))
-            relief[ys,idx+1] += strength * (xs-idx)
-    # Feather towards the hairline, temples and beneath the chin.
-    relief *= np.clip((228-a)/80, 0, 1) * np.clip((v-340)/48, 0, 1) * np.clip((802-v)/30, 0, 1)
-    return relief
+def smooth(lo, hi, x):
+    t = np.clip((x - lo) / (hi - lo), 0, 1)
+    return t * t * (3 - 2 * t)
 
 
-def encode(target):
-    height = surface()
-    dv, du = np.gradient(height)
-    # Negative V is down on the template. The shader constructs its tangent
-    # basis from increasing U and decreasing V.
-    with open(target, "wb") as stream:
-        stream.write(f"YUV4MPEG2 W{SIZE} H{SIZE} F1:1 Ip A1:1 C444 XCOLORRANGE=FULL\nFRAME\n".encode())
-        for plane, gain in ((dv, -352), (height, 155), (du, 352)):
-            np.clip(128 + plane * gain, 0, 255).astype(np.uint8).tofile(stream)
+def noise(rng, size, cells, order=3):
+    """Stationary, wrap-safe field. No duplicated row at the tile boundary."""
+    grid = rng.standard_normal((cells, cells), dtype=np.float32)
+    return zoom(grid, size / cells, order=order, mode="grid-wrap", grid_mode=True)
+
+
+def soften(field, sigma):
+    return gaussian_filter(field, sigma, mode="wrap")
+
+
+def relief(h, width, surface=None, spread=0.36, contrast=10):
+    # Shaders read two signed slopes and a signed recess signal. Row zero
+    # is V=0 in the head chart and the top row on repeating body tiles.
+    step = width / h.shape[0]
+
+    u, v = ((np.roll(h, -1, axis) - np.roll(h, 1, axis)) * 0.625 for axis in (1, 0))
+    if surface is None:
+        u /= step
+        v /= step
+    else:
+        # A texel subtends different lengths at the eyelid and on the nose.
+        # Measure the metric on the template, smoothing triangle boundaries.
+        scale = h.shape[0] / surface[0].shape[0]
+
+        def metric(field):
+            return zoom(soften(field, 2), scale, order=1, mode="nearest", grid_mode=True)
+
+        def axis(i):
+            tangent = np.stack([np.gradient(p, axis=i) for p in surface])
+            length = np.maximum(1e-6, np.linalg.norm(tangent, axis=0))
+            return tangent / length, np.clip(length / scale, step * 0.55, step * 1.65)
+
+        du, dx = axis(1)
+        dv, dy = axis(0)
+        u /= metric(dx)
+        v /= metric(dy)
+        # The shader combines two unit tangents. Invert their Gram matrix
+        # here so even skewed charts give the intended directional slopes.
+        # Limit the gain near pinched triangles on the inner lip border.
+        cosine = metric(np.clip(np.sum(du * dv, axis=0), -0.8, 0.8))
+        area2 = 1 - cosine**2
+        u, v = (u - v * cosine) / area2, (v - u * cosine) / area2
+    return 0.5 + u, 0.5 + v, 0.5 + contrast * (h - soften(h, spread / step))
+
+
+def grain(rng, size, width):
+    """A broken network of intersecting furrows between irregular skin plateaus."""
+    step = width / size
+    # Stretch the cells in one direction. Two scales of drift rotate and
+    # bend neighbouring furrows together instead of embossing a regular grid.
+    period = np.array([width, width * 0.71])
+    tree = cKDTree(rng.random((round(width**2 * 1.75), 2)) * period, boxsize=period)
+    x = 0.30 * noise(rng, size, round(width / 2.4)) + 0.034 * noise(rng, size, round(width / 0.43))
+    y = 0.24 * noise(rng, size, round(width / 2.3)) + 0.030 * noise(rng, size, round(width / 0.45))
+    axis = (np.arange(size, dtype=np.float32) + 0.5) * step
+    x += axis[None, :]
+    y += axis[:, None] * 0.71
+    h = np.empty_like(x)
+    for start in range(0, size, 64):
+        rows = slice(start, start + 64)
+        d, _ = tree.query(np.stack((x[rows], y[rows]), -1), k=2, workers=3)
+        h[rows] = d[..., 1] - d[..., 0]
+    furrow = 0.009 * bell(h, 0.085) + 0.004 * bell(h, 0.21)
+    strength = np.clip(0.8 + 0.46 * noise(rng, size, round(width / 0.94)), 0.12, 1.6)
+    return (0.003 - furrow) * strength + 0.0025 * noise(rng, size, round(width / 0.17), 1)
+
+
+def follicles(rng, size, width, density, radius, depth, aspect):
+    """Pore basins with a low rim. The narrow and wide lobes share one centre."""
+    count = round(density * width**2)
+    centres = np.zeros((size, size), np.float32)
+    np.add.at(centres.ravel(), rng.integers(0, size**2, count), rng.uniform(0.32, 1.15, count))
+    s = radius * size / width
+    narrow = soften(centres, (s * aspect, s))
+    rim = soften(centres, (s * aspect * 1.94, s * 1.94))
+    return (rim - narrow) * (2 * np.pi * aspect * s**2 * depth)
+
+
+def body_relief():
+    # 50 micrometres per sample. Follicles come in loose islands, with
+    # a softer, broader rise around the more isolated openings.
+    rng = np.random.default_rng(8153)
+    size, width = 1536, 76.8
+    h = grain(rng, size, width)
+    patches = np.clip(0.86 + 0.30 * noise(rng, size, 13), 0.24, 1.42)
+    h += patches * follicles(rng, size, width, 1.35, 0.073, 0.031, 1.19)
+    h += patches * follicles(rng, size, width, 0.38, 0.139, 0.061, 0.87)
+    h += patches * follicles(rng, size, width, 0.12, 0.206, 0.049, 1.16)
+    h += 0.006 * noise(rng, size, 139) + 0.003 * noise(rng, size, 326)
+    return relief(h, width)
+
+
+def fine_hair(rng, size):
+    """Coverage of a tapered shaft, root and halo. Each hair follows the local flow."""
+    count = 3210
+    roots = rng.random((2, count, 1), dtype=np.float32) * size
+    root_pixels = tuple(roots.astype(int))
+    direction = noise(rng, size, 6)[root_pixels] * 0.56 + rng.normal(0.21, 0.38, (count, 1))
+    length = rng.uniform(10, 59, (count, 1))
+    density = np.clip(0.73 + noise(rng, size, 13)[root_pixels] * 0.28, 0.22, 1.16)
+    weight = density * rng.uniform(0.21, 0.96, (count, 1))
+    t = np.linspace(0, 1, 96, dtype=np.float32)
+    angle = direction + t * rng.normal(0, 0.31, (count, 1))
+    points = roots + length * t * np.stack((np.cos(angle), np.sin(angle)))
+    shafts = np.zeros((size, size), np.float32)
+    base = np.floor(points).astype(int)
+    dy, dx = points - base
+    ink = weight * (1 - t**1.65) * length / len(t)
+    for i, wi in enumerate((1 - dy, dy)):
+        for j, wj in enumerate((1 - dx, dx)):
+            np.add.at(shafts, ((base[0] + i) % size, (base[1] + j) % size), ink * wi * wj)
+    bulbs = np.zeros_like(shafts)
+    np.add.at(bulbs, root_pixels, weight)
+    return soften(shafts, 0.47) + 3.2 * soften(bulbs, 1.0) + 4.1 * soften(bulbs, 2.25)
+
+
+def pigment():
+    """Optical density variation, fine vessels and independent body hair coverage."""
+    rng = np.random.default_rng(3270)
+    size = 1280
+
+    def field(n):
+        return noise(rng, size, n)
+
+    melanin = 0.037 * field(19) + 0.044 * field(58) + 0.056 * field(168) + 0.068 * field(412)
+    blood = 0.046 * field(14) + 0.064 * field(49) + 0.056 * field(128)
+    blood += 0.14 * bell(field(57) + field(136) * 0.13, 0.14) * smooth(0, 1.15, field(12))
+    return 0.5 + melanin, 0.5 + blood, fine_hair(rng, size)
+
+
+def decals():
+    """Separate masks for freckle clusters, weathering and tiny vascular marks."""
+    rng = np.random.default_rng(51943)
+    size = 1024
+    layers = np.zeros((3, size, size), np.float32)
+    warp = [noise(rng, size, 136) * 0.62 + noise(rng, size, 375) * 0.19 for _ in range(2)]
+
+    def dab(layer, x, y, radius, strength, softness):
+        # Ellipses with feathered, wavy boundaries, wrapped intact over edges.
+        t = rng.uniform(0, np.pi)
+        a, b = np.cos(t), np.sin(t)
+        axis = np.arange(-np.ceil(radius * 1.7 + 4), np.ceil(radius * 1.7 + 4), dtype=int)
+        ix = (round(x) + axis[None, :]) % size
+        iy = (round(y) + axis[:, None]) % size
+        u = axis[None, :] + (round(x) - x) + warp[0][iy, ix]
+        v = axis[:, None] + (round(y) - y) + warp[1][iy, ix]
+        d = np.hypot(u * a + v * b, (u * b - v * a) * rng.uniform(1, 1.62)) / radius
+        mark = smooth(1 + softness, 1 - softness, d) * strength
+        layer[iy, ix] = np.maximum(layer[iy, ix], mark)
+
+    for x, y in rng.random((145, 2)) * size:
+        for _ in range(rng.integers(3, 16)):
+            u, v = rng.normal(0, 24, 2)
+            dab(layers[0], x + u, y + v, rng.uniform(1.7, 7.4), rng.uniform(0.23, 1), 0.43)
+    for x, y in rng.random((228, 2)) * size:
+        radius = rng.uniform(3, 14)
+        force = rng.uniform(0.15, 0.84)
+        for _ in range(rng.integers(2, 6)):
+            u, v = rng.normal(0, 0.38 * radius, 2)
+            dab(layers[1], x + u, y + v, radius * rng.uniform(0.45, 1), force, 0.52)
+    # Single small specks coexist with larger, merging age spots.
+    for x, y in rng.random((650, 2)) * size:
+        dab(layers[1], x, y, rng.uniform(1, 4), rng.uniform(0.13, 0.68), 0.5)
+    for x, y in rng.random((440, 2)) * size:
+        r = rng.uniform(1, 4)
+        dab(layers[2], x, y, r * 2.35, 0.27, 0.87)
+        dab(layers[2], x, y, r, rng.uniform(0.34, 1), 0.55)
+    return tuple(soften(layer, 0.59) for layer in layers)
+
+
+@cache
+def head_surface(size):
+    """Project the shipped Head chart back to the Body template, in mm."""
+    with gzip.open(ASSETS / "body.gnm", "rb") as f:
+        header = json.loads(f.read(int.from_bytes(f.read(4), "little")))
+        data = f.read()
+
+    def part(name, dtype):
+        desc = header["parts"][name]
+        return np.frombuffer(data, dtype, desc["length"], desc["offset"])
+
+    chart = part("faceChart", "<f4").reshape(-1, 3)
+    skin = (chart[:, 2] > 0) & (part("lining", "u1") == 0)
+    ids = part("faceVertices", "<u4")[:len(chart)][skin]
+    xyz = part("template", "<f4").reshape(-1, 3)[ids] * 1000
+    lip_bits = sum(1 << header["regions"].index(name) for name in ("upper_lip", "lower_lip"))
+    lips = (part("regions", "<u4")[ids] & lip_bits) != 0
+    where = LinearNDInterpolator(chart[skin, :2], np.column_stack((xyz, lips)), fill_value=0)
+    axis = (np.arange(size) + 0.5) / size
+    x, y, z, lip = np.moveaxis(where(axis[None, :], axis[:, None]).astype(np.float32), -1, 0)
+    return x, y, z, soften(lip, size / HEAD * 0.6)
+
+
+def face():
+    """Signed melanin, vascular and oil maps. Keep the nose and lip boundaries anatomical."""
+    rng = np.random.default_rng(4137)
+    size = 640
+    x, y, z, lip = head_surface(size)
+    a = abs(x)
+
+    def area(cx, cy, w, h):
+        return bell(a - cx, w) * bell(y - cy, h)
+
+    eye = area(32, 1603, 21, 14)
+    trough = bell(y - 1592 - 0.014 * (a - 30)**2, 6) * bell(a - 32, 17)
+    cheek = area(45, 1572, 26, 19)
+    tip = area(0, 1566, 19, 13) * smooth(131, 153, z)
+    wing = area(15, 1561, 8, 6)
+    bridge = area(0, 1594, 10, 28)
+    chin = area(0, 1508, 21, 15)
+    mouth = area(0, 1534, 30, 10)
+    temple = area(65, 1606, 18, 30)
+    side = smooth(15, 65, z)
+    fleck = 0.57 * noise(rng, size, 17) + 0.27 * noise(rng, size, 55) + 0.16 * noise(rng, size, 159)
+    upper = smooth(1532, 1536, y + 0.003 * x**2)
+    socket = bell(y - 1605 - 8 * np.maximum(0, 1 - ((a - 31) / 15)**2), 1.9) * bell(a - 31, 15)
+    ala = bell(a - 18.7 + 0.04 * (y - 1564)**2, 1.8) * bell(y - 1564, 6)
+    pigment = (0.16 * eye + 0.064 * trough + 0.056 * temple + 0.038 * mouth
+               - 0.018 * bridge - 0.012 * chin + 0.044 * fleck + 0.08 * socket
+               + 0.11 * ala + lip * (0.074 + 0.097 * upper))
+    warmth = (0.23 * cheek + 0.19 * tip + 0.21 * wing + 0.37 * lip
+              + 0.135 * eye - 0.066 * trough - 0.024 * mouth + 0.059 * chin)
+    warmth *= np.clip(1 + 0.22 * noise(rng, size, 26) + 0.22 * fleck, 0.55, 1.48)
+    # Fine capillaries are strongest at the nostrils and over the cheeks.
+    thread = noise(rng, size, 56) + 0.15 * noise(rng, size, 127)
+    warmth += 0.14 * bell(thread, 0.122) * (wing + 0.8 * cheek + 0.48 * tip)
+    oil = (0.27 * tip + 0.18 * bridge + 0.14 * chin + 0.12 * area(0, 1632, 39, 21)
+           + 0.11 * area(30, 1574, 19, 14) - 0.16 * trough - 0.09 * temple)
+    oil += 0.044 * noise(rng, size, 38) + 0.059 * noise(rng, size, 119)
+    return 0.5 + side * pigment, 0.5 + side * warmth, 0.5 + side * oil
+
+
+def folds():
+    """Discontinuous, tapered creases in mobile regions, weighted by age and expression."""
+    rng = np.random.default_rng(9571)
+    size = 1024
+    x, y, z, lip = head_surface(size)
+    a = abs(x)
+    drift = noise(rng, size, 29)
+    wander = drift * 0.28 + noise(rng, size, 104) * 0.14
+    broken = np.clip(0.78 + noise(rng, size, 49) * 0.44 + noise(rng, size, 153) * 0.21, 0.03, 1.2)
+    h = np.zeros_like(x)
+
+    def furrow(distance, width, length, depth):
+        d = (distance + wander) / (width * np.clip(1 + 0.18 * drift, 0.55, 1.54))
+        h[:] += depth * length * (0.24 * bell(d - 1.65, 1.35) - bell(d, 1))
+
+    # Follow the mesh grooves in render/facial.ts. The live forehead warp
+    # affects this layer alone. Shallow branches die away before the temples.
+    for i, centre in enumerate((1636, 1644, 1652)):
+        curve = y - centre + 0.001 * x**2 + 0.34 * np.sin(x * 0.21 + 2.3 * i)
+        furrow(curve, 0.49 + 0.09 * i, bell(x + i * 5 - 4, 32 - i), 0.078)
+        furrow(curve + 1.1 + (0.07 - i * 0.08) * x, 0.31, bell(x - 9 * (i - 1), 13), 0.032)
+    furrow(a - 4.4 - 0.017 * (y - 1620)**2 + 0.55 * np.sin(x + y * 0.32), 0.68, bell(y - 1624, 7), 0.086)
+    furrow(y - 1619 + 0.027 * x**2, 0.42, bell(x, 6), 0.046)
+
+    # Uneven under-eye shelves, with interrupted branches at the outer corner.
+    u = a - 31
+    for level, centre, span, slope, bend, depth in (
+        (1594, -1, 13, 0.12, 0.015, 0.068), (1591, 3, 10, 0.16, 0.011, 0.050),
+        (1588, 8, 7, 0.04, 0.012, 0.031), (1593, -6, 7, -0.07, 0.009, 0.022),
+    ):
+        d = y - level - u * (slope + bend * u) + 0.41 * np.sin(x * 0.43 + level)
+        furrow(d, rng.uniform(0.38, 0.6), bell(u - centre, span), depth)
+    run = a - 46
+    for i, angle in enumerate((-0.73, -0.51, -0.41, -0.20, -0.04, 0.13, 0.34)):
+        fan = 1602 + angle * (run + 3) + 0.64 * np.sin(x * 0.33 + i * 2.27)
+        branch = bell(run - rng.uniform(6, 13), rng.uniform(4.1, 8.3))
+        furrow(y - fan + 0.009 * run**2, rng.uniform(0.32, 0.68), branch, rng.uniform(0.032, 0.075))
+
+    # A wider transition into the cheek with a second, shorter crease.
+    fold = a - 19 + (y - 1560) * 0.36 + 0.006 * (1547 - y)**2
+    furrow(fold, 1.32, bell(y - 1546, 16), 0.129)
+    furrow(fold - 2.8 - 0.05 * (y - 1543), 0.48, bell(y - 1538, 9), 0.045)
+    furrow(a - 24 + 0.28 * (y - 1530), 0.82, bell(y - 1525, 8), 0.068)
+    for i in range(14):
+        line = x - rng.uniform(-20, 20) - (y - 1540) * x * 0.014
+        furrow(line, rng.uniform(0.25, 0.51), bell(y - 1543, 4), rng.uniform(0.023, 0.053))
+    # Secondary cheek creases break the even skin between the major folds.
+    for i in range(22):
+        level = rng.uniform(1520, 1595)
+        line = a - rng.uniform(35, 65) + (y - level) * rng.uniform(-0.2, 0.85)
+        furrow(line + 0.62 * np.sin(y * 0.32 + i), rng.uniform(0.33, 0.72), bell(y - level, 8), 0.028)
+    h *= broken * smooth(53, 102, z) * (1 - lip)
+    return relief(h, HEAD, (x, y, z), spread=0.88, contrast=5.7)
+
+
+def head_relief():
+    """One continuous surface from brow to chin, in the supplied GNM UVs."""
+    rng = np.random.default_rng(74492)
+    size = 4096
+    x, y, z, lip = head_surface(1024)
+    a = abs(x)
+    nose = bell(a, 18) * bell(y - 1574, 23)
+    cheek = bell(a - 32, 19) * bell(y - 1574, 16)
+    chin = bell(a, 16) * bell(y - 1509, 12)
+    lids = bell(a - 31, 19) * bell(y - 1604, 10)
+    fine = (1 - 0.79 * lids) * (1 - lip)
+    forehead = bell(a, 42) * bell(y - 1634, 19)
+    coarse = (0.37 + 0.59 * nose + 0.59 * cheek + 0.39 * chin + 0.18 * forehead) * fine
+
+    def enlarge(field):
+        return zoom(field, 4, order=1, mode="nearest", grid_mode=True)
+
+    # Overlapping sizes give a mix of pinpricks and softer oval openings.
+    h = grain(rng, size, HEAD) * enlarge(0.94 - 0.41 * lip + 0.13 * lids)
+    h += 0.004 * noise(rng, size, 447) + 0.008 * noise(rng, size, 201)
+    h += follicles(rng, size, HEAD, 2.45, 0.068, 0.036, 1.14) * enlarge(fine)
+    h += follicles(rng, size, HEAD, 1.47, 0.107, 0.069, 1.22) * enlarge(coarse)
+    islands = np.clip(0.78 + 0.53 * noise(rng, 1024, 58), 0.06, 1.5)
+    h += follicles(rng, size, HEAD, 0.43, 0.16, 0.085, 0.91) * enlarge(coarse * islands)
+
+    # Narrow lip lines diverge from the seam, tapering before the border.
+    # Work in short strips so the 4K arrays need not be copied for each line.
+    rows, cols = np.nonzero(lip > 0.005)
+    crop = np.s_[rows.min()*4:rows.max()*4+4, cols.min()*4:cols.max()*4+4]
+    u, v, mask = (enlarge(t)[crop] for t in (x, y, lip))
+    warp = enlarge(noise(rng, 1024, 178))[crop] * 0.16
+    for side in (-1, 1):
+        across = u - (v - 1534) * (0.016 * u + side * 0.06) + warp
+        for line in np.arange(-23, 23, 0.84):
+            along = v - 1534 - side * rng.uniform(1, 6)
+            path = across - line + rng.uniform(-0.41, 0.41) + along * rng.uniform(-0.113, 0.127)
+            h[crop] -= (mask * bell(path, rng.uniform(0.105, 0.26))
+                        * bell(along, rng.uniform(1.2, 4.7)) * rng.uniform(0.024, 0.076))
+
+    # Leave unused chart corners flat. Feather before the boundary.
+    h *= enlarge(soften(smooth(15, 75, z), 5))
+    return relief(h, HEAD, (x, y, z), contrast=9)
+
+
+def main(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    bake(directory, "body", decals(), 72)
+    bake(directory, "tint", pigment(), 66)
+    bake(directory, "detail", body_relief(), 60)
+    bake(directory, "face", face(), 81)
+    bake(directory, "face-age", folds(), 79)
+    hd = head_relief()
+    # Box filter slope and recess together, exactly like the first three mips.
+    base = tuple(t.reshape(512, 8, 512, 8).mean(axis=(1, 3)) for t in hd)
+    bake(directory, "pores", base, 75)
+    bake(directory, "face-hd", hd, 48)
 
 
 if __name__ == "__main__":
-    encode(sys.argv[1])
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else ASSETS)

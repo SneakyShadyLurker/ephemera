@@ -459,6 +459,7 @@ export class Figure {
       topped: uniform(this.isTopped ? 1 : 0),
       clothed: uniform(clothed ? 1 : 0),
       // Those that depend on the body are set by `embody`.
+      muscle: uniform(0),
       nipples: uniform(new THREE.Vector4()),
       areolaLeft: uniform(new THREE.Vector4(1, 0, 0, 1)),
       areolaRight: uniform(new THREE.Vector4(1, 0, 0, 1)),
@@ -714,6 +715,7 @@ export class Figure {
     look.areolaRight.value.set(...areolaMetric(nippleAnchors[1], spec, -1));
     look.areolaRadius.value = shape.areolaRadius * spec.intimate.nipples.areolaScale;
     look.bust.value = shape.bust;
+    look.muscle.value = shape.composition.muscle;
     look.scalp.value =
       hair === null ? 0 : spec.hair.style === "Fade" ? 0.065 : spec.hair.sides < 0.008 ? 0.32 : 1;
     this.feel(state);

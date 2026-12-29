@@ -86,11 +86,14 @@ function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
   return out;
 }
 
+/** Outside the chart on the palm side. Remove its share after subdivision. */
+export const OFF_NAIL = 9;
+
 /** Nail coordinates in x and y, the way along the finger in z, the back of the hand in w. */
 function fingers(model: BodyModel): Float32Array<ArrayBuffer> {
   const { template: T, joints: J, skinCount, jointNames, boneIndex } = model;
   const out = new Float32Array(4 * skinCount);
-  for (let v = 0; v < skinCount; v++) out.set([9, 9], 4 * v);
+  for (let v = 0; v < skinCount; v++) out.set([OFF_NAIL, OFF_NAIL], 4 * v);
   const joint = (name: string): Vec => {
     const i = 3 * jointNames.indexOf(name);
     return [J[i]!, J[i + 1]!, J[i + 2]!];
