@@ -6,12 +6,14 @@ import { CLEFT } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { blank } from "./blank.ts";
 import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
+import { foldPatch } from "./folds.ts";
 import { garment } from "./garment.ts";
 import { mottled, specked } from "./mottle.ts";
 import { type N, projectNematicTensor, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import {
   applyLevel3,
   aroundTrisWork,
+  composeLevels,
   type Level,
   subdivide,
   subdivideRegion,
@@ -99,7 +101,7 @@ function mesh(count: number, indices: Uint32Array): THREE.BufferGeometry {
   return geometry;
 }
 
-/** Pure CPU Catmull-Clark topology (2 global + up to 3 conforming regional levels), reusable across Studio instances. */
+/** Pure CPU Catmull-Clark topology, reusable across Studio instances. */
 export interface MeshTopology {
   readonly baseCount: number;
   readonly one: Level;
@@ -166,9 +168,9 @@ function* maskQuads(
 /**
  * Builds the static Catmull-Clark subdivision tables once per tab:
  * - Global L0 -> L1 -> L2 across the full body (~508k vertices).
- * - When `template` is provided, 3 conforming regional Catmull-Clark passes (L3 -> L4 -> L5)
+ * - When `template` is provided, conforming regional Catmull-Clark steps (L3 through L6)
  *   refine facial features, breasts, sternum, buttocks, intergluteal cleft, infragluteal fold, and pelvic/vulvar
- *   anatomy up to 64x denser (sub-millimeter triangles) with zero T-junctions or cracks.
+ *   anatomy up to 256x denser without T-junctions.
  */
 export function* buildMeshTopology(
   quads: Uint32Array,
@@ -181,9 +183,11 @@ export function* buildMeshTopology(
   const extra: Level[] = [two];
   let finalCount = two.count;
   let fineIndex: Uint32Array<ArrayBuffer>;
+  let coarseIndex: Uint32Array<ArrayBuffer>;
 
   if (template !== undefined) {
     const t1 = applyLevel3(one, template);
+    coarseIndex = shadowTriangles(one.quads, t1);
     yield;
     const t2 = applyLevel3(two, t1);
     yield;
@@ -215,9 +219,9 @@ export function* buildMeshTopology(
     // L4 -> L5 (64x L2 = 1024x L0): sub-half-mm precision in intergluteal cleft, perianal, vulva/labia majora & sternum/IMF.
     const mask5 = yield* maskQuads(four.quads, t4, t3, 0.000018, (x, y, z) => {
       const ax = Math.abs(x);
-      const buttCleft = z < -0.015 && y > 0.715 && y < 0.96 && ax < 0.068;
+      const buttCleft = z < -0.015 && y > 0.715 && y < 0.96 && ax < 0.036;
       const groinCore = y > 0.725 && y < 0.86 && ax < 0.072 && z > -0.015;
-      const sternumCore = z > 0.045 && y > 1.095 && y < 1.315 && ax < 0.052;
+      const sternumCore = z > 0.045 && y > 1.095 && y < 1.315 && ax < 0.032;
       // Follow the curved lower attachments without refining the entire trunk a fifth time.
       const gluteFold =
         z < -0.035 && ax < 0.132 && Math.abs(y - 0.75 - 2.3 * (ax - 0.052) ** 2) < 0.024;
@@ -235,79 +239,119 @@ export function* buildMeshTopology(
     const five = yield* subdivideRegion(four.quads, four.count, mask5, four.interiorChild);
     yield;
 
-    extra.push(three, four, five);
-    finalCount = five.count;
-    const leafTris = triangles(five.quads);
-    fineIndex = new Uint32Array(
-      three.frozenTris.length + four.frozenTris.length + five.frozenTris.length + leafTris.length,
-    );
+    // Double the linear sampling on both sides of each attachment.
+    // Each child's first corner is an L4 vertex, so the mask needs no
+    // extra full-resolution copy of the template.
+    const mask6 = new Uint8Array(five.interiorChild.length);
+    for (let q = 0; q < mask6.length; q++) {
+      if (q % 24000 === 0) yield;
+      const p = 3 * five.quads[4 * q]!;
+      const x = Math.abs(t4[p]!),
+        y = t4[p + 1]!,
+        z = t4[p + 2]!;
+      const sternum = x < 0.019 && z > 0.06 && y > 1.14 && y < 1.3;
+      const sacrum = x < 0.009 && z < -0.045 && y > 0.745 && y < 0.92;
+      if (sternum || sacrum) mask6[q] = 1;
+    }
+    const six = yield* subdivideRegion(five.quads, five.count, mask6, five.interiorChild);
+    extra.push(three, four, yield* composeLevels(five, six));
+    finalCount = six.count;
+    const parts = [
+      three.frozenTris,
+      four.frozenTris,
+      five.frozenTris,
+      six.frozenTris,
+      triangles(six.quads),
+    ];
+    fineIndex = new Uint32Array(parts.reduce((sum, part) => sum + part.length, 0));
     let off = 0;
-    for (const part of [three.frozenTris, four.frozenTris, five.frozenTris, leafTris]) {
+    for (const part of parts) {
       fineIndex.set(part, off);
       off += part.length;
     }
   } else {
     fineIndex = triangles(two.quads);
+    coarseIndex = triangles(quads);
   }
 
   yield;
   const near = yield* aroundTrisWork(fineIndex, finalCount);
-  // Base-level quads indexed into level-1 smoothed vertices [0 .. count-1]: exact smooth surface, 4x fewer shadow tris.
-  const coarseIndex = triangles(quads);
   return { baseCount: count, one, extra, finalCount, near, fineIndex, coarseIndex };
+}
+
+/** Use the actual displaced silhouette for the light. Split a shared edge
+ * by its midpoint alone, so the coarse mesh closes around each fine patch. */
+function shadowTriangles(children: Uint32Array, rest: Float32Array): Uint32Array<ArrayBuffer> {
+  const tris: number[] = [];
+  const split = (mid: number) => {
+    const p = 3 * mid;
+    return foldPatch(rest[p]!, rest[p + 1]!, rest[p + 2]!);
+  };
+  for (let q = 0; q < children.length; q += 16) {
+    const centre = children[q + 2]!;
+    let mask = 0;
+    for (let j = 0; j < 4; j++) if (split(children[q + 4 * j + 1]!)) mask |= 1 << j;
+    if (!mask) {
+      tris.push(
+        children[q]!,
+        children[q + 4]!,
+        children[q + 8]!,
+        children[q]!,
+        children[q + 8]!,
+        children[q + 12]!,
+      );
+      continue;
+    }
+    for (let j = 0; j < 4; j++) {
+      const a = children[q + 4 * j]!,
+        b = children[q + 4 * ((j + 1) % 4)]!;
+      const mid = children[q + 4 * j + 1]!;
+      if (mask & (1 << j)) tris.push(a, mid, centre, mid, b, centre);
+      else tris.push(a, b, centre);
+    }
+  }
+  return new Uint32Array(tris);
 }
 
 /**
  * What all skins share: how the mesh refines globally twice and regionally up to
- * five times on high-detail anatomy (breasts, buttocks, and pelvis), and what is
+ * four more times on high-detail anatomy, and what is
  * painted on the template once.
  */
 export class Weave {
   readonly fine: THREE.BufferGeometry;
   readonly caster: THREE.BufferGeometry;
   readonly count: number;
-  readonly coarseCount: number;
   /** Template position, and in w whether it is an arm. */
   readonly rest: THREE.StorageBufferAttribute;
   /** Direction of the template's skin, so textures never smear when it stretches. */
   readonly restNormal: THREE.StorageBufferAttribute;
   readonly paint: THREE.StorageBufferAttribute;
   readonly finger: THREE.StorageBufferAttribute;
-  private readonly one: Matrix;
-  private readonly extra: readonly Matrix[];
+  private readonly levels: readonly Matrix[];
   /** Flat fine triangle indices (`3 * triCount`) matching `fine.index` 1:1 for visibility-buffer & normal passes. */
   readonly tris: THREE.StorageBufferAttribute;
   private readonly from: N;
   private readonly faces: N;
-  /** Shared ping-pong refinement work buffers, one body at a time, before any relief. */
-  private readonly middle: THREE.StorageBufferAttribute;
-  private readonly scratchA: THREE.StorageBufferAttribute;
-  private readonly scratchB: THREE.StorageBufferAttribute;
-  readonly smooth: THREE.StorageBufferAttribute;
-  /** Shared fine scratch buffers for dynamic skin strain `(stretch, compress, mxx, myy)` and `(mxy, myz, mzx, w)`. */
-  readonly strain: THREE.StorageBufferAttribute;
+  private readonly scratch: THREE.StorageBufferAttribute;
+  /** One body at a time. After embossing, the undisplaced position is
+   * dead and its storage can hold the first four strain components. */
+  readonly smoothOrStrain: THREE.StorageBufferAttribute;
   readonly strainDir: THREE.StorageBufferAttribute;
 
   private constructor(topology: WeaveTopology, renderer: THREE.WebGPURenderer) {
-    const { baseCount, one, extra, finalCount, near, fineIndex, coarseIndex } = topology;
+    const { one, extra, finalCount, near, fineIndex, coarseIndex } = topology;
     this.count = finalCount;
-    this.coarseCount = one.count;
     this.fine = mesh(finalCount, fineIndex);
-    this.caster = mesh(baseCount, coarseIndex);
-    this.one = matrix(one);
-    this.extra = extra.map(matrix);
+    this.caster = mesh(one.count, coarseIndex);
+    this.levels = [one, ...extra].map(matrix);
     this.tris = new THREE.StorageBufferAttribute(fineIndex, 1);
     this.from = storage(new THREE.StorageBufferAttribute(near.offset, 1), "uint").toReadOnly();
     this.faces = storage(new THREE.StorageBufferAttribute(near.face, 1), "uint").toReadOnly();
-    this.middle = blank(renderer, one.count);
-    const maxMid = extra.reduce(
-      (hi, lvl, i) => (i < extra.length - 1 ? Math.max(hi, lvl.count) : hi),
-      one.count,
-    );
-    this.scratchA = blank(renderer, maxMid);
-    this.scratchB = blank(renderer, maxMid);
-    this.smooth = blank(renderer, finalCount);
-    this.strain = blank(renderer, finalCount);
+    // Subdivision never removes a vertex. The penultimate matrix sets
+    // the largest intermediate size for both global and regional meshes.
+    this.scratch = blank(renderer, this.levels[this.levels.length - 2]!.count);
+    this.smoothOrStrain = blank(renderer, finalCount);
     this.strainDir = blank(renderer, finalCount);
     this.rest = blank(renderer, finalCount);
     this.restNormal = blank(renderer, finalCount);
@@ -331,17 +375,14 @@ export class Weave {
   }
 
   /** The passes that refine control points to the fine adaptive mesh. */
-  refined(
-    from: THREE.StorageBufferAttribute,
-    to: THREE.StorageBufferAttribute,
-    coarse = this.middle,
-  ): N[] {
-    const passes: N[] = [refine(this.one, from, coarse)];
-    let src = coarse;
-    for (let i = 0; i < this.extra.length; i++) {
-      const last = i === this.extra.length - 1;
-      const dst = last ? to : i % 2 === 0 ? this.scratchA : this.scratchB;
-      passes.push(refine(this.extra[i]!, src, dst));
+  refined(from: THREE.StorageBufferAttribute, to: THREE.StorageBufferAttribute): N[] {
+    // Work back from the final destination. Alternate with one scratch
+    // buffer, including the first pass, without reading and writing in place.
+    const passes: N[] = [];
+    let src = from;
+    for (let i = 0; i < this.levels.length; i++) {
+      const dst = (this.levels.length - i) % 2 === 1 ? to : this.scratch;
+      passes.push(refine(this.levels[i]!, src, dst));
       src = dst;
     }
     return passes;
@@ -473,8 +514,6 @@ export class Surface {
   /** With `specked` in w. */
   readonly normal: THREE.StorageBufferAttribute;
   readonly traits: THREE.StorageBufferAttribute;
-  /** The half-refined mesh, which casts the shadows. */
-  readonly coarse: THREE.StorageBufferAttribute;
   /** Exposed L0 skin and strain control buffers so `GpuDynamics` writes directly with zero copy. */
   readonly skinControl: THREE.StorageBufferAttribute;
   readonly strainControl: THREE.StorageBufferAttribute;
@@ -495,7 +534,6 @@ export class Surface {
     this.position = blank(renderer, 2 * count);
     this.normal = blank(renderer, count);
     this.traits = blank(renderer, count);
-    this.coarse = blank(renderer, weave.coarseCount);
     this.controls = {
       // Skin xyz and indentation in w, followed by the contact plane.
       skin: buffer(model.skinCount + 1),
@@ -523,15 +561,15 @@ export class Surface {
       return undefined;
     })().compute(count);
     this.shapePasses = [
-      ...weave.refined(this.controls.skin, weave.smooth, this.coarse),
-      weave.normals(weave.smooth, this.normal, true),
-      this.emboss(weave, weave.smooth, relief),
+      ...weave.refined(this.controls.skin, weave.smoothOrStrain),
+      weave.normals(weave.smoothOrStrain, this.normal, true),
+      this.emboss(weave, weave.smoothOrStrain, relief),
       weave.normals(this.position, this.normal, true),
     ];
     // Redressing clears the strain bits, so garments need no refinement or packing.
     this.barePasses = [
       ...this.shapePasses,
-      ...weave.refined(this.controls.strain, weave.strain),
+      ...weave.refined(this.controls.strain, weave.smoothOrStrain),
       ...weave.refined(this.controls.strainDir, weave.strainDir),
       this.packStrain(weave),
     ];
@@ -573,8 +611,8 @@ export class Surface {
   /** Gives back what this surface holds on the graphics chip; the weave stays with the studio. */
   dispose(): void {
     for (const pass of this.passes()) pass.dispose();
-    const { position, normal, traits, coarse, controls } = this;
-    for (const held of [position, normal, traits, coarse, ...Object.values(controls)]) {
+    const { position, normal, traits, controls } = this;
+    for (const held of [position, normal, traits, ...Object.values(controls)]) {
       held.dispose();
     }
   }
@@ -1018,6 +1056,9 @@ export class Surface {
           displaced.addAssign(relief.openingAxis.mul(tuck.mul(collar)));
         },
       );
+      // The cage carries pressure. Interpolation and fine relief must
+      // respect the same ground plane as the two mobile layers.
+      displaced.y.assign(max(0, displaced.y));
       posBuf.element(instanceIndex.add(uint(weave.count))).assign(last);
       posBuf.element(instanceIndex).assign(vec4(displaced, last.w));
       return undefined;
@@ -1027,22 +1068,21 @@ export class Surface {
   /**
    * Projects the Catmull-Clark refined 3D symmetric nematic strain tensor into each L2 vertex's
    * canonical rest tangent frame and packs `(openness 8b, stretch 6b, compress 6b, angleBin 4b)`
-   * into `traits.w` (4 storage buffers: `weave.strain`, `weave.strainDir`, `weave.restNormal`, `traits`).
+   * into `traits.w` (two strain fields, the rest normal and traits).
    */
   private packStrain(weave: Weave): N {
     const traitsBuf = four(this.traits);
-    const strainBuf = four(weave.strain).toReadOnly();
+    const strainBuf = four(weave.smoothOrStrain).toReadOnly();
     const strainDirBuf = four(weave.strainDir).toReadOnly();
     const restNormBuf = four(weave.restNormal).toReadOnly();
     return Fn(() => {
       const t = traitsBuf.element(instanceIndex).toVar();
-      const openByte = t.w.toUint().mod(256).toFloat();
       const sA = strainBuf.element(instanceIndex).toVar();
       const sB = strainDirBuf.element(instanceIndex).toVar();
+      const openByte = sB.w.clamp(0, 1).mul(255).add(0.5).toUint().toFloat();
       const nRest = normalize(restNormBuf.element(instanceIndex).xyz).toVar();
       const { tU, tV } = tangentBasis(nRest);
-      const mzz = max(float(0), sB.w.sub(sA.z).sub(sA.w));
-      const ang = projectNematicTensor(vec3(sA.z, sA.w, mzz), sB.xyz, tU, tV);
+      const ang = projectNematicTensor(vec3(sA.z, sA.w, 0), sB.xyz, tU, tV);
       const strQ = sA.x.clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
       const cmpQ = sA.y.clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
       const angQ = ang.div(Math.PI).mul(16).add(0.5).toUint().mod(16).toFloat();

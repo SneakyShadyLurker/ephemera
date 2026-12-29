@@ -727,7 +727,7 @@ export class Engine {
     }
     yield;
     const mound: Mound | null =
-      person.breast > 0 ? breasts(anatomy, rest, person.breast, bMorph) : null;
+      person.breast > 0 ? breasts(anatomy, rest, person.breast, bMorph, depth) : null;
     const envelope = rest.slice();
     // Preserve true breast projection without crushing it via a half-size skin binder:
     // firm/augmented shapes hold taut near 96-100%, natural shapes relax gently at 88-96%.
@@ -1218,6 +1218,7 @@ export class Engine {
     }
     const rig = buildDynamicRigData({
       model,
+      weightKg: person.weight,
       poser: this.poser,
       female,
       joints: standing.joints,

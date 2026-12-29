@@ -146,6 +146,7 @@ export function regionalMaterial(
   const damping = new Float32Array(n);
   const axillaryTether = new Float32Array(n);
   const fascialTether = new Float32Array(n);
+  const septa = new Float32Array(n);
   const fibreLength = new Float64Array(n);
   const dermis = new Float64Array(n);
   const vertical = new Float64Array(n);
@@ -154,6 +155,7 @@ export function regionalMaterial(
   // compliant, with a longer response time as its length increases.
   const supportFor = (stress: number) => ({
     bulk: stress,
+    compliance: 1 / stress ** 2,
     skin: stress ** 0.86,
     loss: stress ** (-1 / 6),
     root: breastRootDepth(stress),
@@ -178,9 +180,10 @@ export function regionalMaterial(
     const chest = smooth(0.003, 0.023, h);
     const suspension = smooth(1.195, 1.31, y);
     const thick = smooth(0.005, 0.045, depth[v]!);
-    const lock = midlineAttachment(ax, y, z);
+    const lock =
+      midlineAttachment(ax, y, z) * mix(1, 1 / (1 + (h / scale.root) ** 4), scale.compliance);
     const mobileBreast = implanted ? 0 : smooth(0.001, 0.012, h) * (1 - lock);
-    shearScale[i] = mix(1, shear, mobileBreast);
+    shearScale[i] = mix(1, shear * (1 - 0.54 * scale.compliance), mobileBreast);
     const gluteE = base.fat * (0.78 + 0.72 * tone + 0.38 * upper);
     // Gravitational stress rises with column thickness. Increase the
     // effective support of a deep implant while retaining finite compliance.
@@ -257,7 +260,10 @@ export function regionalMaterial(
       smooth(0.025, 0.1, z) *
       smooth(0.185, 0.135, ax);
     fascialTether[i] =
-      axillaryTether[i]! + (scale.fold * fold) / (1 + (h / (1.85 * scale.root)) ** 2) ** 2;
+      axillaryTether[i]! +
+      (scale.fold * fold) / (1 + (h / ((1.85 - 0.65 * scale.compliance) * scale.root)) ** 2) ** 2;
+    septa[i] =
+      5400 * mobileBreast * smooth(0.005, 0.025, h) * scale.compliance + 360 * glute * (1 - lock);
     tissue.overhang[i] = h > 0.005 ? 1 : 0;
     tissue.medial[i] = 0;
     if (tissue.overhang[i]) tissue.medial[i] = Math.sign(tx) * CONTACT_EPSILON;
@@ -275,6 +281,7 @@ export function regionalMaterial(
     damping,
     axillaryTether,
     fascialTether,
+    septa,
     compression: 192 * female,
     slack: (i: number) => fibreLength[i]!,
     // The squared direction cosine increases resistance along the meridian

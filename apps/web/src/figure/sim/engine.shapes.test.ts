@@ -329,21 +329,53 @@ describe("a body", () => {
       }
     }
 
-    // Adjacent breast-volume edits stay strictly continuous on the refined production L5 surface.
+    // Measure the refined surface. Pinning just the midline vertices
+    // still permits a broad bridge between the two sides after smoothing.
     const topo = atOnce(
       buildMeshTopology(engine.model.skinQuads, engine.model.skinCount, engine.model.template),
     );
     const refineSkin = (skin4: Float32Array) => {
-      const p0 = new Float32Array(3 * engine.model.skinCount);
-      for (let v = 0; v < engine.model.skinCount; v++) {
-        p0[3 * v] = skin4[4 * v]!;
-        p0[3 * v + 1] = skin4[4 * v + 1]!;
-        p0[3 * v + 2] = skin4[4 * v + 2]!;
-      }
-      let p = applyLevel3(topo.one, p0);
+      let p = applyLevel3(topo.one, positions(skin4));
       for (const lvl of topo.extra) p = applyLevel3(lvl, p);
       return p;
     };
+    const settled = refineSkin(
+      build({
+        ...specOf({
+          height: "168cm",
+          weight: "60kg",
+          age: "28",
+          breasts: "teardrop breasts",
+          ass: "round butt",
+        }),
+        breast: 1200,
+      }).skin,
+    );
+    // Cluster surface crossings through a 3 mm square, excluding the back.
+    const depths = (x: number, y: number) => {
+      const z: number[] = [];
+      for (let i = 0; i < settled.length; i += 3) {
+        if (
+          Math.abs(settled[i]! - x) < 0.0015 &&
+          Math.abs(settled[i + 1]! - y) < 0.0015 &&
+          settled[i + 2]! > 0.065
+        )
+          z.push(settled[i + 2]!);
+      }
+      z.sort((a, b) => a - b);
+      return z.filter((d, i) => !i || d - z[i - 1]! > 0.002);
+    };
+    const sternum = depths(0, 1.169)[0]!;
+    for (const sign of [-1, 1]) {
+      expect(depths(sign * 0.015, 1.169)[0]! - sternum).toBeGreaterThan(0.02);
+      // 10 mm below the fold the ray must pass through the torso,
+      // underside and front, with only a narrow space below the overhang.
+      const crossings = depths(sign * 0.073, 1.114);
+      expect(crossings).toHaveLength(3);
+      expect(crossings[1]! - crossings[0]!).toBeLessThan(0.012);
+    }
+
+    // Adjacent breast-volume edits stay continuous on that same surface.
     const maxRefinedMm = (a: Float32Array, b: Float32Array) => {
       let best = 0;
       for (let v = 0; v < topo.finalCount; v++) {

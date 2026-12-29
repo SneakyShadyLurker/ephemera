@@ -469,6 +469,22 @@ of [displacement under gravity](https://pubmed.ncbi.nlm.nih.gov/27776740/)
 and [skin strain](https://pubmed.ncbi.nlm.nih.gov/28987871/) guide the scale
 and direction of these changes. They do not predict an individual's shape.
 
+The unloaded lower contour turns back towards its own attachment before
+the volume fit. A thicker layer of fat over the ribs makes the turn
+shallower. The inner contours return separately to the sternum. Skin
+is continuous across the bone, but the two lobes do not share a displacement
+average across it. The same separation applies over the sacrum. Each mobile
+column in these regions has a deep insertion. The connecting tissue can
+shorten or rotate freely. Stretching past its unloaded length produces
+tension. The standing solve includes that energy and both motion solvers
+apply the corresponding constraint against the moving insertion.
+
+This separation of attachment, sliding and contact follows the approach
+used in [breast mechanics models](https://pmc.ncbi.nlm.nih.gov/articles/PMC4826386/)
+and [Houdini's tissue solver](https://www.sidefx.com/docs/houdini/muscles/overviewvellum).
+As in [Chaos Flesh](https://dev.epicgames.com/documentation/unreal-engine/chaos-flesh-overview?lang=en-US),
+the volume mesh moves the much finer display surface.
+
 Thin tissue follows the ribs closely. Farther from the chest wall, motion
 persists longer after a step. [Treadmill measurements](https://pubmed.ncbi.nlm.nih.gov/21077006/)
 give a scale check for walking. Augmented profiles keep firm support and
@@ -636,10 +652,10 @@ frame before subdivision.
   in 1/240 s ticks and carries fractional ticks to the next frame. It
   samples the skeleton at most five ticks apart. At 60 Hz each frame
   takes four ticks. Long stalls advance at most 1/15 s per frame.
-  When a motion starts or changes, the two mobile layers of the female
-  cage carry their standing displacement into the new pose. This preserves
-  sag and indentation through the switch. The solver clears the old
-  velocity and lets gravity and contact adjust the load to the new pose.
+  At a motion change each column carries the share of the standing load
+  still aligned with gravity. Turning in place preserves the full load.
+  A horizontal torso starts without a standing pull towards the feet.
+  The solver clears the old velocity and applies gravity in world space.
   A new or rejoining figure runs this reset offscreen. If no tick is due,
   it solves one tick at the current pose without advancing the shared clock.
   The canvas appears after the GPU completes a frame with the entire selected row.
@@ -653,11 +669,13 @@ frame before subdivision.
   relative to that frequency while keeping the volume correction intact.
   Deep overhangs have broad cells whose volume ratio changes slowly
   with displacement. Recovery scales its reference length with unloaded
-  tissue depth and still limits each displacement to 3.5 mm.
+  tissue depth. Each live correction can move a node by up to 3.5 mm,
+  or 5 mm when repairing an inverted cell. The solver checks the
+  neighbouring cells before accepting a correction.
   Each layer damps velocity relative to its own moving attachment.
   The shoulder attachment tapers to zero before the mobile breast and arm.
-  Its springs act in two half
-  steps around the elastic solve. The attachment damps motion relative to
+  Its springs act in two half steps around the elastic solve.
+  The attachment damps motion relative to
   the muscle before contact, with an estimated damping ratio of 0.5.
   During deep flexion the back of the hip uses a larger linear skinning
   contribution. The solver relaxes compressed and overstretched cells in
@@ -671,6 +689,44 @@ frame before subdivision.
   motivates the distinction between rapid and sustained loads. The single
   relaxation time per column and the 30% share of local shear stiffness
   are animation estimates.
+- **Floor support.** The foot samples include the soles and the tops of
+  the articulated toes for face-down contact. If the rest
+  of the body reaches the floor, the pose solver also tests the rigid
+  silhouette, the deep wall and the unloaded tissue columns. It sums the
+  projected contact areas times their estimated pressure until the floor
+  supports the fitted weight. Following the
+  [elastic foundation model](https://artisynth.org/doc/html/modelguide/modelguide.html),
+  a patch of thickness `h` indented by `d` has pressure
+  `-M log(1 - d/h)`, continued along the tangent beyond 90% compression.
+  The two layers act in series. Their constrained moduli `K + 4μ/3` come
+  from the same material as the volume solver. The cage ends at the
+  fascia. Over the shoulder, hip, thigh, calf and waist, an additional
+  muscle layer can yield under pressure. An [MRI study of seated
+  loading](https://cds.ismrm.org/protected/23MProceedings/PDFfiles/2778_XuiTUTQfN.html)
+  shows appreciable deformation beneath the fat. The depth inferred
+  from fitted girths, equal effective modulus and 60% compression limit
+  for that layer are estimates. Rigid contact can carry the remaining
+  weight. A forward bend keeps its stance while the legs support the
+  pelvis. Near horizontal, unkeyed limbs relax and the skeleton can
+  pitch to balance the support moment about the fitted centre of volume,
+  carried with the pelvis. On the side the lower arm can rest behind
+  the ribs. The unkeyed legs can swing together at the hips until a shin
+  or sole touches down. An unkeyed neck can bend towards the floor
+  on the side. Both swings have angular limits. Explicit limb rotations
+  take precedence over these resting poses.
+  The moving cage then resolves contact with the plane and redistributes
+  tissue. The pressure estimate sets the pose, so the cage never receives
+  a second copy of the body weight. Breathing and joint motion still
+  leave room for both tissue layers against the floor, even over rigid
+  ribs. At each step the deep and surface
+  layers can shear relative to their moving attachments. Under pressure
+  their travel parallel to the wall narrows as the pad flattens. This
+  follows the direction of the [increase in shear stiffness under
+  compression](https://pubmed.ncbi.nlm.nih.gov/37276651/). The strain
+  limits and extra damping at high relative speeds are estimates.
+  A cell resting on the floor can recover volume by moving along the
+  plane. The contact solve interpolates the ribs, arms and legs with the
+  same timing as the moving wall.
 - **Hand contact.** The wrist and two outer knuckles define a moving,
   rounded pad on each palm. The solver measures penetration and relative
   motion against the same side of the trunk, hip and thigh. Contact area
@@ -685,6 +741,7 @@ frame before subdivision.
   pairs of skin patches. The solver tests their travel over the substep,
   shares the correction by inverse mass and limits friction by the normal
   reaction. Limb capsules handle deeper arm, thigh and calf contacts.
+  A limb's attached skin is excluded from its own capsule at the joint.
   Overhanging tissue can meet either thigh. During a deep squat the
   forward moment of the settled mass relative to body weight and leg
   length brings the trunk more upright. As the settled chest fills the
@@ -708,12 +765,15 @@ frame before subdivision.
 - **Upper-arm pressure.** Standing and moving contact use the same
   skin patches. The upper arm bone sets the direction of compression.
   The solver measures separation along that direction, with a 5 mm
-  contact envelope. Patch area and distance across the surface weight
-  the pressure. During motion both sides can slide, indent and rebound
+  contact envelope. Contact pressure uses the geometric mean of the
+  participating areas of the two patches and their distance across
+  the surface. During motion both sides can slide, indent and rebound
   without changing the arm pose. The armpit fold scales with stature
-  and arm girth. At the back of the fold, the wall and skin share a
-  portion of ribcage motion to reduce shear as the elbow rises.
-  The pinned shoulder edge resists large corrections around thin cells.
+  and arm girth. In the armpit the shoulder takes a smooth share of
+  arm rotation before twist is distributed along the bone. The upper
+  arm follows the bone and the breast root stays on the ribs. The
+  narrowest wall triangles limit deep shear. At fixed insertions the
+  same strain limit lets the skin travel twice as far sideways.
   The skin follows each joint, with a correction capped
   at 35% of the upper-arm radius. Two passes correct overlap from
   smoothing on the control mesh and a local estimate of the subdivided
@@ -826,11 +886,13 @@ bun --no-install biome format --write apps/web/src/figure/body/combs.json
 
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
 subdivide each skin mesh twice globally and up to five levels around the
-eyes, nose, lips, breast and gluteal folds, midline and groin. Local refinement
+eyes, nose, lips, breast and gluteal folds, midline and groin. A sixth
+level doubles linear sampling along the sternum and gluteal cleft. The last
+two subdivision stencils are composed once for all poses. Local refinement
 also covers the ear and jaw. Between levels the renderer checks how far the
 control points moved along the surface normal. It refines sharply curved
 areas and uses both faces of each shared edge at a resolution boundary.
-The current template produces about 1.60 million vertices and 3.19 million
+The current template produces about 1.69 million vertices and 3.39 million
 triangles. The shared mesh refines the full range of seeded forehead
 grooves, including the shoulders on either side of each groove.
 The renderer caches fixed facial relief in
@@ -930,12 +992,20 @@ most of the work is in not shading what nobody sees:
   After fitting, `traits.x` packs fat depth and signed muscle relief together.
   Both paths decode them before interpolation. Total displacement retains
   full precision in `traits.y`.
-  Shadow casters use level-1 smoothed base topology for the body and stride-2
-  decimation for attached anatomy and long hair strands.
+  The body shadow caster samples the moving, displaced skin at base
+  vertices and adds level-one samples around both pairs of folds. Shared
+  edge midpoints close each refinement boundary. Attached anatomy and
+  long hair strands use stride-2 decimation.
 - **Indirect light.** Short rays against the visible depth buffer add contact
   shadows, ambient occlusion and diffuse colour bounce (`render/transport.ts`).
   They run at half width and height. A depth-aware filter reconstructs their
   contribution before it reaches the full-resolution image.
+  In a fold, the opposite surface may be hidden from the camera.
+  `render/folds.ts` estimates its share of blocked sky with
+  [oriented surface discs](https://developer.nvidia.com/gpugems/gpugems2/part-ii-shading-lighting-and-shadows/chapter-14-dynamic-ambient-occlusion-and).
+  The discs follow the current contact area, orientation and separation.
+  This attenuates indirect light as the surfaces approach each other.
+  The effect fades at the patch boundary and leaves skin pigment unchanged.
 - **Path tracing** starts on. It adds up to two diffuse bounces beyond the
   visible surface. Secondary rays test the floor and moving ellipsoids fitted
   to the skeleton and body measurements (`render/rays.ts`). Each hit checks
@@ -1029,7 +1099,10 @@ pair of synthetic characters in Chromium.
   the hip in Idle. Deep bends can also invert cells near the armpit or
   abdomen. The smoothed skin can overlap in a fold. The mesh has fixed
   resolution. At scales many times larger than the body, thin cells at
-  the attachment can collapse and the surface can extend through the floor.
+  the attachment can collapse. Floor support assumes a firm level plane,
+  assumes uniform density for the centre of mass and solves only height and
+  a limited pitch. It does not simulate a mattress or passive articulation
+  of every joint. An explicitly braced limb can unload nearby tissue.
   The papilla follows the skin and
   has no independent contact solver. Contact is within one body. The palm
   approximates pressure over a patch. Individual fingers and garment

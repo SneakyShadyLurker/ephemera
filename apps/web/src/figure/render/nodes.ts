@@ -6,7 +6,7 @@ import type { MRTNode } from "three/webgpu";
  * and the graph is checked when it compiles, so one shape stands for all.
  */
 
-type Member = "x" | "y" | "z" | "w" | "a" | "r" | "xy" | "xz" | "yz" | "zy" | "xyz" | "rgb";
+type Member = "x" | "y" | "z" | "w" | "a" | "r" | "xy" | "xz" | "yz" | "zy" | "zw" | "xyz" | "rgb";
 type Method =
   | "abs"
   | "add"
