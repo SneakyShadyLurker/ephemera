@@ -55,6 +55,8 @@ export interface PoseFrame {
   readonly rotations: ReadonlyMap<string, Vec>;
   /** Optional unbounded world-Y yaw composed outside local hips pitch/roll so turns keep tilt across revolutions. */
   readonly rootYaw?: number;
+  /** Player's turn about the figure's place on the floor, outside the entire animated pose. */
+  readonly heading?: number;
   /** World-space root translation delta on top of standing floor alignment (metres). */
   readonly rootOffset: Vec;
   /** Left and right footprints about the standing root, in radians and metres. */
@@ -877,8 +879,17 @@ export class Poser {
       const lz = jz - rj[2];
       const parent = parents[j]!;
       if (parent < 0) {
-        worldQ[j] = q;
-        worldT[j] = [lx + rootDx, ly + rootDy, lz + rootDz];
+        // Solve footprints in the clip's frame first. Turn the whole stride,
+        // including its translation, before building any world-space targets.
+        const t: Vec = [lx + rootDx, ly + rootDy, lz + rootDz];
+        if (frame?.heading) {
+          const turn = quatAxisAngle([0, 1, 0], frame.heading);
+          worldQ[j] = quatMul(turn, q);
+          worldT[j] = quatRotate(turn, t);
+        } else {
+          worldQ[j] = q;
+          worldT[j] = t;
+        }
       } else {
         const pq = worldQ[parent]!;
         const pt = worldT[parent]!;

@@ -323,14 +323,22 @@ lighting can skew the samples. Skin edits take priority. If a colour cannot
 be estimated, the figure keeps its existing colour.
 
 The figures stand on a woven rug in a reading room. Sunlight from one tall
-window casts moving shadows across the rug and parquet. As you orbit, the
-near side of the room opens to keep the figures in view.
+window casts moving shadows across the rug and parquet.
 
-Drag to orbit, scroll or pinch to zoom, or use Front, Side, Back, and Face
-buttons. Every figure starts in **Idle**. The 20-second loop combines
+Drag sideways to turn the figures in place. Hair and soft tissue follow
+the turn and settle when you stop. In a group, everyone turns together
+and stays in the same spot. **Turn left** and **Turn right** turn them
+30 degrees at a time.
+
+Drag up or down to change the viewing angle. Scroll or pinch to zoom.
+Use Shift-drag, right-drag or two fingers to pan. **Front**, **Side**,
+**Back** and **Face** turn and frame the figures for you.
+
+Every figure starts in **Idle**. The 20-second loop combines
 breathing, shifts of weight and small changes of expression. Female
 figures also lean forward and step into a side view with a hand on the
-hip. With reduced motion on, everyone keeps both feet planted.
+hip. With reduced motion on, **Idle** skips the steps. You can still
+turn the figures with their feet on the rug.
 Choose **Turn**, **Walk**, or **Bend**
 to change the movement. **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.

@@ -1036,12 +1036,15 @@ export class Figure {
     playback: PlaybackMotion,
     time: number,
     dt: number,
-    display = true,
+    heading: number,
+    phase: "rebase" | "solve" | "display" = "display",
   ): void {
     const { body, gpuDynamics } = this;
     if (body === null || gpuDynamics === null) return;
+    const display = phase === "display";
     const clampedDt = Math.min(1 / 30, Math.max(1 / 240, dt));
     const discontinuous =
+      phase === "rebase" ||
       this.needsMotionSync(playback) ||
       time < this.lastMotionTime ||
       Math.abs(time - this.lastMotionTime - clampedDt) > 0.015;
@@ -1057,7 +1060,7 @@ export class Figure {
     const pose = this.poser.evaluate(
       body.rig.joints,
       body.rig.standingQuats,
-      frame,
+      { ...frame, heading },
       body.rig.floorY,
       undefined,
       body.rig.soleLandmarks,
@@ -1096,7 +1099,7 @@ export class Figure {
     this.blinkUniform.value = frame.blink;
 
     // 3. Transform rigid skeletal mounts (`ΔM = M_live * M_stand⁻¹`) and distal bare toe articulation.
-    const { hips, head, leftEye, rightEye, leftFoot, rightFoot, leftToe, rightToe } = this.jointIdx;
+    const { head, leftEye, rightEye, leftFoot, rightFoot, leftToe, rightToe } = this.jointIdx;
     const dHead = this.deltaBone(pose, head!, this.scratchMatA);
     setMountMatrix(this.headMount, dHead);
     setMountMatrix(this.leftEyeMount, this.deltaBone(pose, leftEye!, this.scratchMatA));
@@ -1124,14 +1127,20 @@ export class Figure {
       this.spec.intimate.anatomy === "male" &&
       (this.state === "relaxed" || this.state === "cold")
     ) {
-      const hPos = this.scratchVecC.set(
-        pose.worldJoints[3 * hips!]!,
-        pose.worldJoints[3 * hips! + 1]!,
-        pose.worldJoints[3 * hips! + 2]!,
+      // The attachment travels around the turn axis. Integrate its inertia in
+      // world space, then resolve the swing along the moving hip's local axes.
+      const pivot = this.scratchVecC.copy(this.pelvisPivot).applyMatrix4(dHips);
+      const sway = stepSpring3(this.pelvisSpring, pivot, clampedDt, 16, 0.34, 0.08, 0.018);
+      const roll = clamp(
+        sway.dot(this.scratchVecC.setFromMatrixColumn(dHips, 0)) * 11,
+        -0.22,
+        0.22,
       );
-      const sway = stepSpring3(this.pelvisSpring, hPos, clampedDt, 16, 0.34, 0.08, 0.018);
-      const roll = clamp(sway.x * 11, -0.22, 0.22);
-      const pitch = clamp(-sway.z * 9, -0.18, 0.18);
+      const pitch = clamp(
+        sway.dot(this.scratchVecC.setFromMatrixColumn(dHips, 2)) * -9,
+        -0.18,
+        0.18,
+      );
       const pMat = this.scratchMatB
         .makeTranslation(this.pelvisPivot.x, this.pelvisPivot.y, this.pelvisPivot.z)
         .multiply(this.scratchMatC.makeRotationFromEuler(new THREE.Euler(pitch, 0, roll)))
@@ -1313,9 +1322,10 @@ export class Figure {
     );
   }
 
-  /** Half the room the figure takes from side to side, in metres. */
+  /** Reserve a full stride between neighbours even when they turn sideways.
+   * The leading and trailing soles together span about one fitted leg length. */
   get half(): number {
-    let most = 0;
+    let most = 0.5 * this.shape.rig.legLength;
     for (let i = 0; i < this.shape.skin.length; i += 4)
       most = Math.max(most, Math.abs(this.shape.skin[i]!));
     return most;

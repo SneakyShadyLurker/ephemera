@@ -1017,8 +1017,8 @@ describe("high-poly intimate anatomy meshes", () => {
     const camZ = -0.2 + lowClearance * Math.cos(lowRise);
     expect(camZ - 0.05).toBeGreaterThan(footBox.maxZ + 0.02);
 
-    // Verify a distant group neighbor does not force an unobstructed close side view past the neighbor,
-    // and that Orbit.update & repeated inward zoom converge across the detached neighbor instead of stalling.
+    // A detached blocker must not force an unobstructed close view past it.
+    // Inward zoom should also converge across a gap between posed body parts.
     const headBox = bodyBoxes[bodyBoxes.length - 1]!;
     const margin = 0.09;
     const intervals: (readonly [number, number])[] = [];
@@ -1039,21 +1039,20 @@ describe("high-poly intimate anatomy meshes", () => {
     const ac = new AbortController();
     const orbit = new Orbit(cam, stubCanvas, () => undefined, ac.signal);
     orbit.clearance = (view, direction, floor) => {
-      const cosR = Math.cos(view.rise);
-      const dx = cosR * Math.sin(view.turn);
       const dy = Math.sin(view.rise);
-      const dz = cosR * Math.cos(view.turn);
+      const dz = Math.cos(view.rise);
       const ivs: (readonly [number, number])[] = [];
-      for (const offsetX of [-0.76, 0, 0.76]) {
+      for (const offsetZ of [-0.76, 0, 0.76]) {
         for (const b of bodyBoxes) {
-          const iv = rayBoxInterval(view.x - offsetX, view.y, view.z, dx, dy, dz, b, margin);
+          const iv = rayBoxInterval(view.x, view.y, view.z - offsetZ, 0, dy, dz, b, margin);
           if (iv !== null) ivs.push(iv);
         }
       }
       return clearRayIntervals(view.distance, ivs, direction, floor);
     };
-    orbit.go({ turn: Math.PI / 2, rise: 0, distance: 1.2, x: 0, y: 1.68, z: 0 }, false);
-    orbit.go({ turn: Math.PI / 2, rise: 0, distance: 0.28, x: 0, y: 1.68, z: 0 }, true);
+    const far = { rise: 0, distance: 1.2, x: 0, y: 1.68, z: 0 };
+    orbit.go(far, false);
+    orbit.go({ ...far, distance: 0.28 }, true);
     let settledFrame = -1;
     for (let f = 1; f <= 120; f++) {
       if (!orbit.update(1 / 60)) {
@@ -1063,10 +1062,20 @@ describe("high-poly intimate anatomy meshes", () => {
     }
     expect(settledFrame).toBeGreaterThan(0);
     expect(settledFrame).toBeLessThan(90);
-    expect(cam.position.x).toBeCloseTo(0.28, 3);
+    expect(cam.position.z).toBeCloseTo(0.28, 3);
 
-    // Repeated Closer clicks from 1.2 m step cleanly across the detached neighbor to 0.28 m.
-    orbit.go({ turn: Math.PI / 2, rise: 0, distance: 1.2, x: 0, y: 1.68, z: 0 }, false);
+    // Turning the subject leaves a clear camera in place.
+    const position = cam.position.clone();
+    orbit.rotate(-Math.PI / 2, 0);
+    for (let i = 0; i < 60; i++) {
+      orbit.stepTurn(4);
+      orbit.update(1 / 60);
+      expect(cam.position.distanceTo(position)).toBeLessThan(1e-6);
+    }
+    expect(orbit.yaw).toBeCloseTo(-Math.PI / 2, 5);
+
+    // Repeated Closer clicks from 1.2 m step cleanly across the detached blocker to 0.28 m.
+    orbit.go(far, false);
     for (let k = 0; k < 6; k++) orbit.zoom(0.8);
     expect(orbit.goal.distance).toBeCloseTo(0.28, 3);
     ac.abort();

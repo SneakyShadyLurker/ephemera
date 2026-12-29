@@ -489,7 +489,7 @@ export class HairDynamics {
     const prior = transform(this.inverse, transform(this.previous, point.add(delta)));
     const difference = turn(tsl.modelWorldMatrix, prior.sub(point)).toVar();
     const valid = this.valid.greaterThan(0).and(difference.dot(difference).lessThan(0.0225));
-    return motionOutput(difference, "historyOnly", valid);
+    return motionOutput(difference, "hair", valid);
   }
 
   update(

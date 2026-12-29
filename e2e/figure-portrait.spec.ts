@@ -121,7 +121,7 @@ test("the first bare figure waits for measurements and idles with path tracing o
   expect(requests).toBe(1);
 });
 
-test("turning a face keeps its resolution and shadows when the camera stops", async ({
+test("turning a face keeps its resolution and shadows as the figure settles", async ({
   page,
   request,
 }) => {
@@ -162,7 +162,7 @@ test("turning a face keeps its resolution and shadows when the camera stops", as
   await page.mouse.down();
   await page.mouse.move(x - 80, y);
   await page.mouse.up();
-  // Finish the camera turn, then let the same pose accumulate another coverage cycle.
+  // Finish the figure turn, then let the same pose accumulate another coverage cycle.
   await drawFrames(page, 7, 100);
   const turning = await size();
   const last = await plate(page).screenshot();
