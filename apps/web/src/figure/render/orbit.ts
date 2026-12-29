@@ -1,11 +1,12 @@
 import type * as THREE from "three/webgpu";
+import { clamp } from "../body/model.ts";
+import { MOTION_HZ } from "../sim/dynamic.ts";
 
 /** Views the studio frames itself. */
 export type Pose = "front" | "turned" | "side" | "back" | "face";
 
 export interface View {
-  /** Radians around the body, 0 from the front, and above the level. */
-  turn: number;
+  /** Camera elevation above the horizontal in radians. */
   rise: number;
   /** Metres from what is looked at. */
   distance: number;
@@ -126,7 +127,6 @@ export function clampFloorRise(y: number, distance: number, rise: number): numbe
   return Math.max(rise, Math.asin(minSin));
 }
 const KEYS = Object.keys({
-  turn: 0,
   rise: 0,
   distance: 0,
   x: 0,
@@ -134,15 +134,23 @@ const KEYS = Object.keys({
   z: 0,
 } satisfies View) as (keyof View)[];
 
-/** Turn, zoom towards the pointer and pan, with a little glide. */
+/** Turn the figures, tilt the camera, zoom towards the pointer and pan. */
 export class Orbit {
-  readonly goal: View = { turn: 0.42, rise: 0.04, distance: 5, x: 0, y: 0.86, z: 0 };
+  readonly goal: View = { rise: 0.04, distance: 5, x: 0, y: 0.86, z: 0 };
   private readonly now: View = { ...this.goal };
+  private targetYaw = 0;
+  private heading = 0;
+  private speed = 0;
+  private manualTurn = false;
+  /** Shared by the row. Positive yaw turns a forward-facing figure to screen right. */
+  get yaw(): number {
+    return this.heading;
+  }
   /** Distance to the point in focus, including while gliding between views. */
   get distance(): number {
     return this.now.distance;
   }
-  /** Whether the view still follows a preset, so a new size may frame it again. */
+  /** Turning in place keeps automatic camera framing until a tilt, pan or zoom. */
   framed = true;
   /** Half the width around the centre that may be looked at. */
   reach = 0.4;
@@ -199,7 +207,7 @@ export class Orbit {
         spread = wide;
         this.pan(dx / 2, dy / 2);
       } else if ((event.buttons & 2) !== 0 || event.shiftKey) this.pan(dx, dy);
-      else this.rotate(-dx * 0.0065, dy * 0.005);
+      else this.rotate(dx * 0.0065, dy * 0.005);
     });
     listen(
       "wheel",
@@ -212,7 +220,7 @@ export class Orbit {
   }
 
   private moved(): void {
-    if (this.framed) this.freed();
+    if (this.framed && !this.manualTurn) this.freed();
     this.framed = false;
     this.wake();
   }
@@ -248,11 +256,48 @@ export class Orbit {
     this.now.distance = this.minSafe(this.now, this.now.distance).distance;
   }
 
-  rotate(turn: number, rise: number): void {
-    this.goal.turn += turn;
-    this.goal.rise = Math.min(1.3, Math.max(-0.52, this.goal.rise + rise));
-    this.goal.distance = this.minSafe(this.goal, this.goal.distance).distance;
-    this.moved();
+  rotate(yaw: number, rise: number): void {
+    // Take over a preset glide at the visible heading. Keep subsequent
+    // pointer deltas and button taps additive between simulation ticks.
+    if (yaw && !this.manualTurn) {
+      if (this.framed) this.freed();
+      this.manualTurn = true;
+      this.targetYaw = this.heading;
+    }
+    this.targetYaw += yaw;
+    if (rise) {
+      this.goal.rise = clamp(this.goal.rise + rise, -0.52, 1.3);
+      this.goal.distance = this.minSafe(this.goal, this.goal.distance).distance;
+      this.moved();
+    } else this.wake();
+  }
+
+  /** Presets take the short way from the current pose, even midway through a drag. */
+  turnTo(yaw: number, glide: boolean): void {
+    this.manualTurn = false;
+    const full = 2 * Math.PI;
+    this.targetYaw = yaw + full * Math.round((this.heading - yaw) / full);
+    if (!glide) {
+      this.heading = this.targetYaw;
+      this.speed = 0;
+    }
+  }
+
+  /** A critically damped turn on the solver clock. Bound both acceleration
+   * and speed so even a coalesced swipe cannot teleport the attachments. */
+  stepTurn(ticks: number): void {
+    const omega = 26;
+    for (let i = 0; i < ticks; i++) {
+      const left = this.targetYaw - this.heading;
+      if (Math.abs(left) < 1e-5 && Math.abs(this.speed) < 0.001) {
+        this.heading = this.targetYaw;
+        this.speed = 0;
+        break;
+      }
+      const acceleration = clamp(omega * (omega * left - 2 * this.speed), -90, 90);
+      this.speed = clamp(this.speed + acceleration / MOTION_HZ, -6, 6);
+      this.heading += this.speed / MOTION_HZ;
+    }
   }
 
   private pan(dx: number, dy: number): void {
@@ -260,9 +305,7 @@ export class Orbit {
     const scale =
       (2 * goal.distance * Math.tan((camera.fov * Math.PI) / 360)) /
       Math.max(1, canvas.clientHeight);
-    const within = (v: number) => Math.min(this.reach, Math.max(-this.reach, v));
-    goal.x = within(goal.x - Math.cos(goal.turn) * dx * scale);
-    goal.z = within(goal.z + Math.sin(goal.turn) * dx * scale);
+    goal.x = clamp(goal.x - dx * scale, -this.reach, this.reach);
     goal.y = Math.min(2, Math.max(FLOOR_Y, goal.y + dy * scale));
     goal.distance = this.minSafe(goal, goal.distance).distance;
     this.moved();
@@ -289,11 +332,9 @@ export class Orbit {
     );
   }
 
-  /** Goes to a view, the short way around. */
+  /** Frames the row independently of the figures' turn. */
   go(view: View, glide: boolean): void {
-    const full = 2 * Math.PI;
-    const turn = view.turn + full * Math.round((this.goal.turn - view.turn) / full);
-    Object.assign(this.goal, view, { turn });
+    Object.assign(this.goal, view);
     this.goal.distance = this.minSafe(this.goal, this.goal.distance).distance;
     if (!glide) Object.assign(this.now, this.goal);
     this.framed = true;
@@ -334,9 +375,9 @@ export class Orbit {
     now.distance = safe.distance;
     const flat = now.distance * Math.cos(safe.rise);
     camera.position.set(
-      now.x + flat * Math.sin(now.turn),
+      now.x,
       Math.max(FLOOR_Y, now.y + now.distance * Math.sin(safe.rise)),
-      now.z + flat * Math.cos(now.turn),
+      now.z + flat,
     );
     camera.lookAt(now.x, now.y, now.z);
     return travelling;

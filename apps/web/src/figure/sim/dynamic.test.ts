@@ -8,6 +8,7 @@ import { correctiveOffset, type PoseFrame, Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { bareFootMesh } from "../render/feet.ts";
 import { createSpring, stepSpring3 } from "../render/figure.ts";
+import { Orbit } from "../render/orbit.ts";
 import { Studio } from "../render/studio.ts";
 import { retractBareFeet } from "../render/surface.ts";
 import { shippedModel, specOf } from "../testing.ts";
@@ -1232,6 +1233,17 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const side = evaluate(idle(13)).boneMatrices;
     expect(side[16 * model.jointNames.indexOf("hips") + 8]).toBeLessThan(-0.94);
     expect(side[16 * model.jointNames.indexOf("head") + 10]).toBeGreaterThan(0.9);
+    // The player's quarter turn carries the whole gesture, including the
+    // hand on the hip, and the forward stride of Walk into the new heading.
+    for (const frame of [idle(13), sampleMotion("walk", 0.21, 0, rig.legLength)]) {
+      const original = evaluate(frame).worldJoints;
+      const turned = evaluate({ ...frame, heading: Math.PI / 2 }).worldJoints;
+      for (let j = 0; j < original.length; j += 3) {
+        expect(turned[j]).toBeCloseTo(original[j + 2]!, 6);
+        expect(turned[j + 1]).toBeCloseTo(original[j + 1]!, 6);
+        expect(turned[j + 2]).toBeCloseTo(-original[j]!, 6);
+      }
+    }
     let prior = idle(0),
       last = evaluate(prior).worldJoints;
     let slip = 0;
@@ -1695,14 +1707,26 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
 
   it("keeps clothed motion in sync across rejoining, refresh rates and wrapped controls", async () => {
     const submitted = Promise.resolve();
+    const camera = new THREE.PerspectiveCamera(24, 800 / 600, 0.05, 50);
+    const canvas = {
+      clientWidth: 800,
+      clientHeight: 600,
+      addEventListener: () => undefined,
+    } as unknown as HTMLCanvasElement;
+    const orbit = new Orbit(camera, canvas, () => undefined, new AbortController().signal);
     const stepCalls: string[] = [];
     const readOrder: string[] = [];
     const makeMockFig = (id: string, needsSync: boolean) => ({
       needsMotionSync: () => needsSync,
-      stepMotion: (_r: unknown, _m: unknown, t: number, dt: number, display = true) => {
-        stepCalls.push(
-          `${id}@${t.toFixed(2)}:${motionSubsteps(dt)}:${display ? "display" : "private"}`,
-        );
+      stepMotion: (
+        _r: unknown,
+        _m: unknown,
+        t: number,
+        dt: number,
+        _yaw: number,
+        phase = "display",
+      ) => {
+        stepCalls.push(`${id}@${t.toFixed(2)}:${motionSubsteps(dt)}:${phase}`);
         readOrder.push(`step:${id}`);
       },
       liveHeadPoint: () => {
@@ -1718,7 +1742,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       compiling: new Set(),
       blocked: false,
       life: new AbortController(),
-      canvas: { clientWidth: 800, clientHeight: 600 },
+      canvas,
       last: 100,
       motion: "idle",
       clothed: true,
@@ -1727,13 +1751,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       motionPrimed: true,
       motionTime: 2.4,
       pose: "face",
-      orbit: {
-        framed: true,
-        goal: { distance: 2 },
-        distance: 2,
-        trackTarget: () => undefined,
-        update: () => false,
-      },
+      orbit,
       figures: new Map([
         ["stay", makeMockFig("stay", false)],
         ["rejoin", makeMockFig("rejoin", true)],
@@ -1746,19 +1764,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         resize: () => false,
         expose: () => readOrder.push("expose"),
       },
-      camera: {
-        aspect: 1,
-        far: 50,
-        near: 0.05,
-        fov: 30,
-        position: { y: 1.5, length: () => 2 },
-        projectionMatrix: new THREE.Matrix4(),
-        matrixWorldInverse: new THREE.Matrix4(),
-        coordinateSystem: THREE.WebGPUCoordinateSystem,
-        setViewOffset: () => undefined,
-        updateProjectionMatrix: () => undefined,
-        updateMatrixWorld: () => undefined,
-      },
+      camera,
       pixel: { value: 0 },
       lightSample: { value: new THREE.Vector2() },
       viewProj: new THREE.Matrix4(),
@@ -1788,7 +1794,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       // 2 ms elapsed (< 1/240 s): only "rejoin" steps, BEFORE liveHeadPoint and expose.
       const studio = fakeStudio as { tick(t: number): void; setMotion: Studio["setMotion"] };
       studio.tick(102);
-      expect(stepCalls).toEqual(["rejoin@2.40:1:private", "rejoin@2.40:1:display"]);
+      expect(stepCalls).toEqual(["rejoin@2.40:1:rebase", "rejoin@2.40:1:display"]);
       expect(fakeStudio.motionTime).toBe(2.4);
       expect(shadow.needsUpdate).toBe(true);
       expect(readOrder.filter((step) => step === "expose")).toHaveLength(1);
@@ -1803,7 +1809,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       stepCalls.length = 0;
       studio.tick(116);
       expect(stepCalls).toEqual([
-        "rejoin@2.40:1:private",
+        "rejoin@2.40:1:rebase",
         "stay@2.41:3:display",
         "rejoin@2.41:3:display",
       ]);
@@ -1813,9 +1819,15 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       // Every display cadence gets the same 240 solver ticks per second,
       // including refresh rates with non-integral or sub-tick intervals.
       const durations: number[] = [];
+      let heading = 0;
       const clockFigure = {
         ...makeMockFig("clock", false),
-        stepMotion: (_r: unknown, _m: unknown, _t: number, dt: number) => durations.push(dt),
+        shape: sharedMaleShape,
+        group: new THREE.Group(),
+        stepMotion: (_r: unknown, _m: unknown, _t: number, dt: number, yaw: number) => {
+          durations.push(dt);
+          heading = yaw;
+        },
       };
       Object.assign(fakeStudio, {
         shown: ["clock"],
@@ -1825,6 +1837,8 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       for (const hz of [15, 30, 45, 59.94, 60, 90, 120, 144, 165, 240, 360]) {
         Object.assign(fakeStudio, { last: 0, motionTime: 0, motionAccum: 0 });
         durations.length = 0;
+        orbit.turnTo(0, false);
+        orbit.rotate(Math.PI / 2, 0);
         const frames = Math.ceil(hz);
         for (let frame = 1; frame <= frames; frame++) {
           studio.tick(Math.min(1000, (1000 * frame) / hz));
@@ -1834,6 +1848,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         expect(durations.every((dt) => dt === motionSubsteps(dt) / 240 && dt <= 1 / 45)).toBe(true);
         expect(fakeStudio.motionTime).toBeCloseTo(1, 9);
         expect(fakeStudio.motionAccum).toBeCloseTo(0, 9);
+        expect(heading).toBeCloseTo(Math.PI / 2, 5);
       }
       // Automatic travel stops on preference changes. An explicit clip
       // still advances without restarting when the preference changes.
@@ -1857,46 +1872,52 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     }
     // Verify Studio.look("face") uses the exact same `free` inset as `setViewOffset` so wrapped touch bars never clip the crown.
     const maleShape = sharedMaleShape;
-    const cam = new THREE.PerspectiveCamera(32, 375 / 384, 0.05, 50);
-    let capturedView: { turn: number; rise: number; distance: number; y: number } | null = null;
-    const faceStudio = Object.create(Studio.prototype);
-    Object.assign(faceStudio, {
+    const subject = (x: number) => ({ shape: maleShape, group: { position: { x } }, half: 0.45 });
+    Object.assign(canvas, { clientWidth: 375, clientHeight: 384 });
+    Object.assign(fakeStudio, {
       pose: "turned",
       posed: () => undefined,
       shown: ["m"],
-      figures: new Map([["m", { shape: maleShape, half: 0.28 }]]),
-      canvas: { clientWidth: 375, clientHeight: 384 },
-      camera: cam,
+      figures: new Map([["m", subject(0)]]),
       bar: 182,
-      orbit: {
-        go: (v: { turn: number; rise: number; distance: number; y: number }) => {
-          capturedView = v;
-        },
-      },
+      motionPrimed: true,
     });
-    (faceStudio as { look(pose: "face", glide: boolean): void }).look("face", false);
-    expect(capturedView).not.toBeNull();
-    const view = capturedView!;
-    cam.position.set(
-      view.distance * Math.cos(view.rise) * Math.sin(view.turn),
-      view.y + view.distance * Math.sin(view.rise),
-      view.distance * Math.cos(view.rise) * Math.cos(view.turn),
-    );
-    cam.lookAt(0, view.y, 0);
-    cam.setViewOffset(375, 384, 0, 182 / 2, 375, 384);
-    cam.updateMatrixWorld();
-    cam.updateProjectionMatrix();
+    (fakeStudio as { look: Studio["look"] }).look("face", false);
+    orbit.update(0);
+    expect(orbit.yaw).toBeCloseTo(-0.3);
+    expect(fakeStudio.motionPrimed).toBe(false);
+    camera.setViewOffset(375, 384, 0, 182 / 2, 375, 384);
+    camera.updateMatrixWorld();
+    camera.updateProjectionMatrix();
     let minYpx = Infinity;
     const p3 = new THREE.Vector3();
     for (let i = 0; i < engine.model.skinCount; i++) {
-      p3.set(
-        maleShape.skin[4 * i]!,
-        maleShape.skin[4 * i + 1]!,
-        maleShape.skin[4 * i + 2]!,
-      ).project(cam);
+      p3.set(maleShape.skin[4 * i]!, maleShape.skin[4 * i + 1]!, maleShape.skin[4 * i + 2]!)
+        .applyAxisAngle(THREE.Object3D.DEFAULT_UP, orbit.yaw)
+        .project(camera);
       const py = (1 - p3.y) * 0.5 * 384;
       if (py < minYpx) minYpx = py;
     }
     expect(minYpx).toBeGreaterThan(15);
+
+    // On a phone, Face should fill the width with both heads, not two whole strides.
+    Object.assign(canvas, { clientWidth: 390, clientHeight: 800 });
+    Object.assign(fakeStudio, {
+      shown: ["left", "right"],
+      figures: new Map([
+        ["left", subject(-0.5)],
+        ["right", subject(0.5)],
+      ]),
+    });
+    (fakeStudio as { look: Studio["look"] }).look("face", false);
+    orbit.update(0);
+    camera.setViewOffset(390, 800, 0, 182 / 2, 390, 800);
+    camera.updateMatrixWorld();
+    for (const x of [-0.5, 0.5]) {
+      const projectX = (dx: number) =>
+        p3.set(x + dx, orbit.goal.y, 0).project(camera).x * (390 / 2);
+      expect(projectX(0.08) - projectX(-0.08)).toBeGreaterThan(42);
+      expect(Math.abs(projectX(Math.sign(x) * 0.1))).toBeLessThan(390 / 2);
+    }
   });
 });

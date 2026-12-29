@@ -103,7 +103,7 @@ function close(renderer: THREE.WebGPURenderer, device: GPUDevice): void {
 /** Any face geometry accepted by `Studio.invite`: sparse landmarks, precomputed head surface, or persisted coefficients. */
 export type PortraitInput = PortraitLandmarks | PortraitCoefficients;
 
-/** A daylight studio with a camera that walks around whoever stands in it. */
+/** A daylight studio where each person turns in place. */
 export class Studio {
   readonly orbit: Orbit;
   private readonly device: GPUDevice;
@@ -435,7 +435,8 @@ export class Studio {
     });
     this.orbit.reach = Math.max(0.4, this.half);
     this.room.arrange(this.orbit.reach);
-    if (anew || this.orbit.framed) this.look(this.pose, false);
+    if (anew) this.look(this.pose, false);
+    else if (this.orbit.framed) this.frameView(false);
     else {
       if (watched && this.shown.includes(watched.id)) {
         this.orbit.follow(this.figures.get(watched.id)!.group.position.x - watched.x);
@@ -447,17 +448,15 @@ export class Studio {
 
   /** Safe distance along `view`'s ray that places the near plane outside every blocking figure. */
   private viewClearance(view: View, direction: "out" | "in" = "out", floor = 0): number {
-    const cosRise = Math.cos(view.rise);
-    const dx = cosRise * Math.sin(view.turn);
     const dy = Math.sin(view.rise);
-    const dz = cosRise * Math.cos(view.turn);
+    const dz = Math.cos(view.rise);
     // Near plane (0.05 m) + worst-case near-frustum corner radius (~0.025 m) + surface embossing margin (0.015 m).
     const margin = NEAR + 0.04;
     const intervals: (readonly [number, number])[] = [];
     for (const id of this.shown) {
       this.figures
         .get(id)
-        ?.clearanceIntervals(view.x, view.y, view.z, dx, dy, dz, margin, intervals);
+        ?.clearanceIntervals(view.x, view.y, view.z, 0, dy, dz, margin, intervals);
     }
     return clearRayIntervals(view.distance, intervals, direction, floor);
   }
@@ -494,10 +493,29 @@ export class Studio {
 
   /** Takes a fixed view, framed to the canvas. */
   look(pose: Pose, glide: boolean): void {
-    if (!glide) this.samples = 0;
     this.pose = pose;
     this.posed(pose);
-    const heights = this.shown.map((id) => this.figures.get(id)!.shape.height / 100);
+    const alone = this.shown.length < 2;
+    const turns = {
+      front: 0,
+      turned: alone ? -0.42 : 0,
+      side: -Math.PI / 2,
+      back: Math.PI,
+      face: alone ? -0.3 : 0,
+    };
+    const before = this.orbit.yaw;
+    this.orbit.turnTo(turns[pose], glide);
+    // A cut (including reduced-motion presets) must never look like an impact.
+    if (this.orbit.yaw !== before) this.motionPrimed = false;
+    this.frameView(glide);
+  }
+
+  /** Resizing or replacing a rig can refit the camera without interrupting a turn. */
+  private frameView(glide: boolean): void {
+    if (!glide) this.samples = 0;
+    const { pose } = this;
+    const row = this.shown.map((id) => this.figures.get(id)!);
+    const heights = row.map((figure) => figure.shape.height / 100);
     const tallest = Math.max(1, ...heights);
     const shortest = Math.min(tallest, ...heights);
     const h = Math.max(1, this.canvas.clientHeight);
@@ -505,22 +523,32 @@ export class Studio {
     const tangent = Math.tan((this.camera.fov * Math.PI) / 360);
     const reserved = Math.min(this.bar, Math.max(0, h - 96));
     const free = Math.max(0.25, 1 - reserved / h);
-    // Several people face the camera: turned, the nearer one would look the larger.
     const alone = this.shown.length < 2;
-    const turns = { front: 0, turned: 0.42, side: Math.PI / 2, back: Math.PI, face: 0.3 };
-    const turn = alone || pose === "side" || pose === "back" ? turns[pose] : 0;
-    const view: View = { turn, rise: 0.035, distance: 0, x: 0, y: tallest * 0.485, z: 0 };
+    const view: View = { rise: 0.035, distance: 0, x: 0, y: tallest * 0.485, z: 0 };
     if (pose === "face") {
       // From the shortest one's chin to the tallest one's crown, using the exact same `free` inset
       // as `Studio.tick`'s `setViewOffset` so wrapped touch controls never clip the crown.
       const span = ((tallest - shortest) * 0.925) / 2;
+      // Allow room for the outer heads, without including their stride in the close-up.
+      const outer = Math.max(0, ...row.map((figure) => Math.abs(figure.group.position.x)));
       view.y = shortest * 0.925 + span;
       view.distance = Math.max(
         (0.18 + span) / (tangent * free),
-        (alone ? 0.15 : this.half) / (tangent * aspect),
+        (outer + 0.15) / (tangent * aspect),
       );
     } else {
-      const wide = !alone ? this.half * Math.abs(Math.cos(turn)) + 0.2 : 0.42;
+      // Frame the swept reach once per clip. On a tall canvas the toes and
+      // outstretched hands can travel well past the standing shoulder width.
+      const reach =
+        this.motion === "bend"
+          ? 0.44
+          : this.motion === "walk" || this.motion === "turn"
+            ? 0.36
+            : 0.29;
+      const wide = Math.max(
+        alone ? 0.42 : this.half + 0.2,
+        ...row.map((figure, i) => Math.abs(figure.group.position.x) + heights[i]! * reach),
+      );
       view.distance =
         Math.max((tallest * 0.545) / (tangent * free), wide / (tangent * aspect)) + 0.2;
     }
@@ -556,6 +584,8 @@ export class Studio {
     this.motionTime = 0;
     this.motionAccum = 0;
     this.motionPrimed = false;
+    if (this.shown.length && this.orbit.framed && this.pose !== "face")
+      this.frameView(!reducedMotion);
     this.wake();
   }
 
@@ -608,7 +638,7 @@ export class Studio {
     if (this.darkroom.resize(clientWidth * ratio, clientHeight * ratio) || this.bar !== bar) {
       this.bar = bar;
       this.samples = 0;
-      if (this.shown.length && this.orbit.framed) this.look(this.pose, false);
+      if (this.shown.length && this.orbit.framed) this.frameView(false);
     }
     return ratio;
   }
@@ -649,8 +679,22 @@ export class Studio {
       // Rebasing transfers the standing preload but runs no dynamic solve.
       // Keep that surface private. Even on a zero-time first frame, solve
       // contact and pressure at the current pose before publishing the skin.
-      figure.stepMotion(this.renderer, this.motion, this.motionTime, 1 / MOTION_HZ, false);
-      if (due === 0) figure.stepMotion(this.renderer, this.motion, this.motionTime, 1 / MOTION_HZ);
+      figure.stepMotion(
+        this.renderer,
+        this.motion,
+        this.motionTime,
+        1 / MOTION_HZ,
+        this.orbit.yaw,
+        "rebase",
+      );
+      if (due === 0)
+        figure.stepMotion(
+          this.renderer,
+          this.motion,
+          this.motionTime,
+          1 / MOTION_HZ,
+          this.orbit.yaw,
+        );
       advanced = true;
     }
     this.motionPrimed = true;
@@ -662,17 +706,26 @@ export class Studio {
       let done = 0;
       for (let s = 0; s < steps; s++) {
         const end = Math.round(((s + 1) * due) / steps);
-        const stepDt = (end - done) / MOTION_HZ;
+        const ticks = end - done;
+        const stepDt = ticks / MOTION_HZ;
         done = end;
         this.motionTime += stepDt;
+        this.orbit.stepTurn(ticks);
         for (const id of this.shown) {
           this.figures
             .get(id)
-            ?.stepMotion(this.renderer, this.motion, this.motionTime, stepDt, s === steps - 1);
+            ?.stepMotion(
+              this.renderer,
+              this.motion,
+              this.motionTime,
+              stepDt,
+              this.orbit.yaw,
+              s === steps - 1 ? "display" : "solve",
+            );
         }
       }
     }
-    // Keep the Face preset framed on live heads during Bend/Walk without overriding manual user orbit/pan.
+    // Keep Face framed on live heads without overriding a manual turn or pan.
     if (this.pose === "face" && this.orbit.framed) {
       let sx = 0;
       let sy = 0;

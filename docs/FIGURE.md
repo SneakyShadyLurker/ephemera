@@ -424,6 +424,15 @@ the full Catmull-Clark surface pass. The solver uses one body in both outfits.
 The dressed surface adds the fitted garment offsets in the current joint
 frame before subdivision.
 
+- **Player turns.** A horizontal drag or a turn button changes the heading
+  of every visible figure. The studio advances one shared angle on the
+  240 Hz clock, limiting angular acceleration and speed. After fitting the
+  footprints, the poser rotates the root and its travel about each person's
+  own place on the rug. A planted sole swivels with the figure. The resulting
+  joints drive contact, skin and hair through the turn and after release.
+  The selected animation keeps playing.
+  An instant preset change carries the standing load into the new orientation
+  without adding an impact.
 - **Idle.** Each 20-second cycle closes the body pose, breathing, gaze,
   blink timing, facial actions and wind. The studio clock keeps running
   across the join so tissue and hair keep their velocities. A small timing
@@ -432,9 +441,9 @@ frame before subdivision.
   step into a side view and glance back with one hand on the hip. The arms
   hang freely in the lean to keep the fold between upper arm and chest open.
   The solver fits each step to the person's leg lengths and soles. The knee
-  bends as the pelvis shifts over the planted ankle. A foot turns only while
-  lifted. With reduced motion on,
-  everyone uses the relaxed Idle. You can still select Turn, Walk or Bend.
+  bends as the pelvis shifts over the planted ankle. The Idle animation
+  turns a foot only while it is lifted. With reduced motion on, everyone
+  uses the relaxed Idle. You can still select Turn, Walk or Bend.
 - **Walk.** Each foot supports the body for 60% of a stride. Both feet
   briefly carry weight as the leading heel lands and the trailing foot
   rolls onto its toes. The solver uses the fitted soles and leg lengths
@@ -735,8 +744,10 @@ most of the work is in not shading what nobody sees:
   independent light samples (`render/samples.ts`). Motion from the last
   displayed surface and camera reprojects the previous full-resolution
   image. Depth checks reject newly exposed areas and nearby colours limit
-  ghosting. Tracing retains more samples where motion permits. Camera cuts,
-  resizes and changes to the subject or materials clear the history.
+  ghosting. When a lock moves, neighbouring hairs can cover the same pixel
+  and share its lighting history. Tracing retains more samples where motion
+  permits. Camera cuts, resizes and changes to the subject or materials
+  clear the history.
 - **Nothing for nothing.** Buffers that only shaders write are made by the
   graphics chip itself (`render/blank.ts`), and not filled with zeros from the
   page.
@@ -745,9 +756,9 @@ most of the work is in not shading what nobody sees:
   hidden or the canvas has zero width.
 
 The page's current theme colours (`render/tone.ts`) tint the room finishes
-and the backdrop beyond the cutaway. Multiple characters stand side by side
-at true relative heights facing the camera so perspective never skews who
-is taller.
+and the backdrop beyond the cutaway. The camera faces the row from the
+front and can tilt, pan and zoom. People stay side by side at true relative
+heights, with space for a sideways stride even in profile.
 
 ## Where it runs
 

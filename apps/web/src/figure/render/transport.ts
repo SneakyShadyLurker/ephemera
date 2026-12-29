@@ -228,7 +228,8 @@ export class Transport {
     If(diffuse(motion.w), () => {
       colour.addAssign(this.denoise(film.light, depth, pixel));
     });
-    const sign = motion.w.equal(MOTION.historyOnly).select(-1, 1);
+    const hair = motion.w.equal(MOTION.hair);
+    const sign = motion.w.equal(MOTION.historyOnly).or(hair).select(-1, 1);
     If(this.history.greaterThan(0).and(motion.w.greaterThan(0)), () => {
       const point = this.world(film.depth, uv()).add(motion.xyz.mul(this.advanced));
       const clip = this.previous.mul(vec4(point, 1)).toVar();
@@ -246,10 +247,13 @@ export class Transport {
       const centre = base.add(split.mul(pixel)).toVar();
       const old = at(film.before, centre).toVar();
       const error = abs(old.w.mul(sign).sub(clip.w));
+      // As a lock turns, adjacent fibres at different depths take turns
+      // covering a pixel. Reuse light across a thin layer of the lock while
+      // keeping the tighter surface test on the face and the rest of the set.
       If(
         inside(q)
           .and(clip.w.greaterThan(0))
-          .and(error.lessThan(clip.w.mul(0.003).add(0.001))),
+          .and(error.lessThan(clip.w.mul(0.003).add(hair.select(0.018, 0.001)))),
         () => {
           const sum = old.rgb.mul(middle.x.mul(middle.y)).toVar();
           for (const [offset, weight] of [

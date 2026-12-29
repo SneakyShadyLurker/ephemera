@@ -75,7 +75,7 @@ export function FigurePlate(props: FigurePlateProps) {
 
 /**
  * The studio's window: whoever is shown, standing side by side at their true
- * sizes, and the ways to walk around them. The heavy code, the body model and
+ * sizes, and the controls for turning them. The heavy code, the body model and
  * the graphics device live only while this is on screen.
  */
 function StudioPlate({
@@ -186,7 +186,7 @@ function StudioPlate({
     const build = async () => {
       // Reframe a newly applied crop once. Opening an already-persisted face
       // keeps the default full-body view, and anatomy or colour edits preserve
-      // the user's chosen preset or manual orbit.
+      // the user's chosen preset or manual framing.
       const focusNewFace =
         focusFace !== null &&
         handledFocus.current !== focusFace.nonce &&
@@ -375,13 +375,13 @@ function StudioPlate({
           </div>
           <div
             role="toolbar"
-            aria-label="Camera"
+            aria-label="Turn and zoom"
             className="pointer-events-auto flex gap-0.5 rounded-lg border border-rush bg-canvas p-0.5"
           >
             {(
               [
-                ["Turn left", TurnLeftIcon, () => studio?.orbit.rotate(TURN, 0)],
-                ["Turn right", TurnRightIcon, () => studio?.orbit.rotate(-TURN, 0)],
+                ["Turn left", TurnLeftIcon, () => studio?.orbit.rotate(-TURN, 0)],
+                ["Turn right", TurnRightIcon, () => studio?.orbit.rotate(TURN, 0)],
                 ["Closer", PlusIcon, () => studio?.orbit.zoom(0.8)],
                 ["Further", MinusIcon, () => studio?.orbit.zoom(1.25)],
               ] as const

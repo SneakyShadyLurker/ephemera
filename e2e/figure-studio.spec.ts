@@ -67,7 +67,8 @@ async function pictureOf(page: Page) {
         await buffer.mapAsync(GPUMapMode.READ);
         const surfaces = new Float16Array(buffer.getMappedRange());
         const half = Math.floor(width / 2);
-        const halves = [0, 1].map(() => ({ covered: 0, top: rows }));
+        const stats = () => ({ covered: 0, top: rows, movingLeft: 0 });
+        const halves = [stats(), stats()] as const;
         let span = 0,
           room = 0,
           dark = 255,
@@ -78,7 +79,8 @@ async function pictureOf(page: Page) {
           let left = width,
             right = -1;
           for (let x = 0; x < width; x++) {
-            const role = surfaces[offset + 4 * Math.floor((x * texture.width) / width) + 3];
+            const pixel = offset + 4 * Math.floor((x * texture.width) / width);
+            const role = surfaces[pixel + 3];
             const i = 4 * (y * width + x);
             const brightest = Math.max(data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0);
             if (role === roles.room) {
@@ -86,8 +88,10 @@ async function pictureOf(page: Page) {
               dark = Math.min(dark, brightest);
               light = Math.max(light, brightest);
             }
-            if (role !== roles.skin && role !== roles.historyOnly) continue;
+            if (role !== roles.skin && role !== roles.historyOnly && role !== roles.hair) continue;
             const side = x < half ? 0 : 1;
+            // Previous minus current world position in metres, independent of the camera.
+            if (role === roles.skin && (surfaces[pixel] ?? 0) > 0.004) halves[side].movingLeft++;
             if (x >= side * half + 20 && x < (side + 1) * half - 20 && brightest > 40)
               counts[side]++;
             if (y >= Math.floor(height * 0.36) && y < Math.floor(height * 0.58) && brightest > 24) {
@@ -387,6 +391,21 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   expect(
     woman && man && woman.covered > 0.05 && man.covered > 0.05 && man.top < woman.top - 10,
   ).toBe(true);
+
+  // Drag the row left. Both bodies should move in the simulation. An orbit
+  // around a stationary row would only show the tiny changes from Idle.
+  const box = await plate(page).locator("canvas").boundingBox();
+  if (!box) throw new Error("Missing figure canvas");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 80, y);
+  await page.mouse.up();
+  await drawFrames(page, 6, 1000 / 60);
+  for (const half of (await pictureOf(page)).halves) {
+    expect(half.movingLeft).toBeGreaterThan(box.width * box.height * 0.005);
+  }
 
   // Verify live builds stay bare with no clothing toggle and State visibly updates pelvic geometry.
   await page.getByRole("button", { name: SHEET_MAN }).click();
