@@ -9,13 +9,15 @@ export const E2E_DIR = new URL("../../.e2e/", import.meta.url).pathname;
 
 /**
  * Synthetic settings shared by the e2e servers and tests. The ports derive
- * from the checkout's path into one of 4,760 slots of eight, above the
+ * from the checkout's path into one of 2,720 slots of eight, above the
  * highest port Chromium refuses to load (10080) and below the ephemeral
- * range, so runs in separate worktrees almost always use separate ports; a
- * port another process holds fails the run at start rather than sharing it.
+ * range (from 32768 on Linux, 49152 on macOS), whose outgoing connections
+ * would take the port of a server a test has stopped. Runs in separate
+ * worktrees almost always use separate ports; a port another process holds
+ * fails the run at start rather than sharing it.
  */
 const PORT_BASE =
-  11_000 + (createHash("sha256").update(E2E_DIR).digest().readUInt32BE() % 4_760) * 8;
+  11_000 + (createHash("sha256").update(E2E_DIR).digest().readUInt32BE() % 2_720) * 8;
 const APP_PORT = PORT_BASE;
 export const UPSTREAM_PORT = PORT_BASE + 1;
 /** The server e2e/restart.spec.ts starts and kills on its own. */

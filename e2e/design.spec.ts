@@ -1931,6 +1931,36 @@ test.describe("where a CSS pixel is not a device pixel", () => {
     await writes.dispose();
   });
 
+  test("a zoom that wraps the story onto more lines keeps its end", async ({ page }) => {
+    const { thread, gap, latest } = await longStory(page);
+    await send(page, `${canary("in")} ${"and on it went ".repeat(40)}`);
+    await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+    // Narrow enough that the zoomed page wraps that line anew.
+    await page.setViewportSize({ width: 811, height: 700 });
+    const slips: boolean[] = [];
+    // Ends a pixel apart: the zoom rounds the position up from some of them, down from others.
+    for (const extra of [0, 1, 2, 3, 4]) {
+      await thread.evaluate(async (node, extra) => {
+        document.documentElement.style.zoom = "";
+        const last = node.querySelector<HTMLElement>("[data-message]:last-of-type");
+        if (last) last.style.paddingBottom = `${extra}px`;
+        for (let frame = 0; frame < 5; frame++)
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+      }, extra);
+      await expect.poll(gap).toBeLessThan(2);
+      slips.push(
+        await thread.evaluate((node) => {
+          const { scrollTop, scrollHeight } = node;
+          document.documentElement.style.zoom = "1.25";
+          return node.scrollTop < scrollTop && node.scrollHeight > scrollHeight;
+        }),
+      );
+      await expect.poll(gap).toBeLessThan(2);
+      await expect(latest).toBeHidden();
+    }
+    expect(slips).toContain(true);
+  });
+
   test("a return to just short of the end settles at once under reduced motion", async ({
     page,
   }) => {

@@ -100,6 +100,7 @@ function KeepTail({
       top: scroller.scrollTop,
       below: below(scroller),
       view: scroller.clientHeight,
+      width: scroller.clientWidth,
     });
     let seen = look();
     const rejoin = () => void scrollToBottom(scrollBehavior());
@@ -163,7 +164,8 @@ function KeepTail({
       const now = look();
       const remaining = now.below;
       const further = remaining > seen.below;
-      const taller = now.view - seen.view;
+      const grown = Math.max(0, now.view - seen.view);
+      const resized = grown > 0 || now.width !== seen.width;
       // The view also moves down by native anchoring, a deletion or focus going to a control, so
       // only the reader's input makes it their return, and the library's near-end margin decides
       // whether they are back.
@@ -189,7 +191,8 @@ function KeepTail({
       // the end with it. Safari says so before any resize observer runs, and the library would hear
       // a reader leaving, so the new end is taken as our own. A reply being written may have moved
       // that end on in the same moment: then the view went up by no more than it grew, give or take
-      // the rounding of both its heights, and goes after it. Past the end it is bouncing: hands off.
+      // the rounding of both its heights, and goes after it. So does a page zoom that wraps the text
+      // onto more lines: it only rounds the position. Past the end it is bouncing: hands off.
       if (
         !escaped.current &&
         state.isAtBottom &&
@@ -197,7 +200,7 @@ function KeepTail({
         top < previous &&
         top !== state.ignoreScrollToTop &&
         (Math.abs(remaining) <= slack() ||
-          (remaining > 0 && taller > 0 && previous - top <= taller + 2 * slack()))
+          (remaining > 0 && resized && previous - top <= grown + 2 * slack()))
       ) {
         restoreScrollTop(remaining > slack() ? scroller.scrollHeight : top);
         return;
