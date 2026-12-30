@@ -1,6 +1,6 @@
 import type { FigureHair } from "@ephemera/core";
 import * as THREE from "three/webgpu";
-import { type GroomedHair, GUIDE_POINTS, isGathered, isWet } from "../body/groom.ts";
+import { type GroomedHair, GUIDE_POINTS, isGathered, isWet, MOBILE } from "../body/groom.ts";
 import { GRAVITY } from "../sim/tissue.ts";
 import { blank } from "./blank.ts";
 import { motionOutput, type N, tsl } from "./nodes.ts";
@@ -15,6 +15,8 @@ const {
   cos,
   exp,
   float,
+  floor,
+  fract,
   instanceIndex,
   int,
   ivec3,
@@ -134,7 +136,7 @@ export class HairDynamics {
     this.rootFade = uniform(Math.min(0.39, 0.006 / hair.length));
     this.cropped = hair.length < 0.03;
     this.gathered = isGathered(hair);
-    this.pinned = spines.every((v, i) => i % 4 !== 3 || v === 0);
+    this.pinned = spines.every((v, i) => i % 4 !== 3 || v % 1 === 0);
     const volume = new HairVolume(bounds);
     this.volume = volume;
     const hold = (attr: THREE.StorageBufferAttribute) => {
@@ -228,7 +230,8 @@ export class HairDynamics {
       const i0 = id.sub(min(j, uint(1))).toVar();
       const i2 = id.add(min(uint(LAST).sub(j), uint(1))).toVar();
       const target = rest.element(id).toVar();
-      const mobility = target.w;
+      const mobility = fract(target.w).div(MOBILE).toVar();
+      const gap = floor(target.w).mul(1e-4).toVar();
       const tail = float(j).div(LAST).toVar();
       const last = rest.element(i0).toVar();
       const length = max(target.xyz.sub(last.xyz).length(), 0.00001).toVar();
@@ -283,6 +286,8 @@ export class HairDynamics {
         .add(tail.oneMinus().pow(3).mul(150))
         .toVar();
       const alpha = smoothstep(0, 0.17, mobility);
+      // Even hair too short to swing gives way to a neck that bends into it.
+      const yields = smoothstep(0, 0.02, mobility);
       if (wind) {
         const gust = sin(this.gustPhase.x.add(old.y.mul(7)))
           .mul(0.65)
@@ -392,9 +397,7 @@ export class HairDynamics {
               .select(vec3(0), limit(sample.sub(prior), frameTime.mul(maxSpeed)))
               .toVar();
             const separation = corrected.sub(sample).add(travel.mul(fraction.oneMinus())).toVar();
-            const penetration = tail
-              .mul(0.004 + 0.006 * curliness)
-              .add(0.003)
+            const penetration = gap
               .sub(separation.dot(away))
               .clamp(0, first.select(float(0.075), float(0.018)));
             If(
@@ -403,7 +406,7 @@ export class HairDynamics {
                 .lessThan(first.select(float(0.0064), float(0.0016)))
                 .and(penetration.greaterThan(0)),
               () => {
-                corrected.addAssign(away.mul(penetration).mul(alpha));
+                corrected.addAssign(away.mul(penetration).mul(yields));
                 slip.assign(0.62);
                 contactVelocity.assign(travel.div(frameTime));
               },

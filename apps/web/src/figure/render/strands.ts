@@ -434,7 +434,7 @@ function buildHairMeshes(
         .copy(centre)
         .applyMatrix4(mesh.matrixWorld)
         .distanceTo(camera.position);
-      const fraction = Math.min(1, Math.max(0.16, 0.0007 / (distance * pixel.value)));
+      const fraction = Math.min(1, Math.max(0.16, 0.00052 / (distance * pixel.value)));
       const show = Math.ceil(count * fraction);
       active.value = show;
       widthScale.value = (count / show) ** 0.91;

@@ -2,6 +2,7 @@ import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
+import { Collider, type Grid } from "../body/collider.ts";
 import { random } from "../body/face.ts";
 import { type GroomedHair, prepareHair } from "../body/groom.ts";
 import { type BodyModel, clamp } from "../body/model.ts";
@@ -96,6 +97,8 @@ export interface Build {
   nippleAnchors: readonly [SurfaceAnchor, SurfaceAnchor];
   hair: GroomedHair | null;
   beard: Strands | null;
+  /** The skin hair was fitted to, where there is any on the head. */
+  skull: Grid | undefined;
   pubic: Strands | null;
 }
 
@@ -182,12 +185,17 @@ function* groomFigure(model: BodyModel, spec: FigureSpec, body: Work<Shape>): Wo
   const { vulva } = spec.intimate;
   let surface: SkinSurfaceData | undefined;
   const getSurface = () => (surface ??= skinSurfaceData(model, shape.skin));
+  const hair = yield* prepareHair(model, shape.skin, spec.hair, spec.seed, getSurface);
+  const beard = yield* growBeard(model, shape.skin, spec.beard, spec.seed, getSurface);
   return {
     spec,
     shape,
     nippleAnchors,
-    hair: yield* prepareHair(model, shape.skin, spec.hair, spec.seed, getSurface),
-    beard: yield* growBeard(model, shape.skin, spec.beard, spec.seed, getSurface),
+    hair,
+    beard,
+    skull:
+      hair?.skull ??
+      (beard ? yield* Collider.create(model, shape.skin, shape.height * 0.0082) : undefined),
     pubic: yield* growPubic(
       model,
       shape.skin,
@@ -698,7 +706,7 @@ export class Figure {
   }
 
   /** The fitted scalp's draw pipelines and live compute passes can now be compiled together. */
-  embody({ shape, nippleAnchors, hair, beard, pubic }: Build) {
+  embody({ shape, nippleAnchors, hair, beard, skull, pubic }: Build) {
     const { spec, look, clothed, state } = this;
     const { renderer, model, dynamics, pixel, counting } = this.shared;
     const isMalePelvis = spec.intimate.anatomy === "male";
@@ -934,7 +942,7 @@ export class Figure {
       addHair(
         hairMeshes(renderer, beard, plain(root.value), pixel, counting, {
           expression: this.look.expression,
-          skull: hair?.skull,
+          skull,
         }),
         this.headMount,
       );

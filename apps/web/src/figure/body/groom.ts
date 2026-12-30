@@ -20,7 +20,9 @@ import type { Work } from "./work.ts";
 export interface GroomedHair {
   count: number;
   points: number;
-  /** Coarse guide nodes (position and mobility). Zero mobility anchors roots, ties and pins. */
+  /** Coarse guide nodes. The fourth number holds two: its fraction is the mobility, where
+   * zero anchors roots, ties and pins, and its whole part is how far the lock around the
+   * node reaches, in tenths of a millimetre, which is what it keeps from the skin. */
   spines: Float32Array<ArrayBuffer>;
   /** Rest lock centres including curl and weave, with the local spread in w. */
   locks: Float32Array<ArrayBuffer>;
@@ -43,6 +45,8 @@ export interface GroomedHair {
 }
 
 export const GUIDE_POINTS = 24;
+/** The most a node's fraction says of its mobility, so that it never rounds up. */
+export const MOBILE = 0.99;
 /** Numbers per strand in `bindings`. */
 export const BINDING = 16;
 const LAST = GUIDE_POINTS - 1;
@@ -56,8 +60,12 @@ export const isGathered = (hair: FigureHair) => hair.tie !== "loose" && hair.sty
 
 /** The nearest few of some places on the scalp, by a grid over the template. */
 class Near {
+  /** What the last search found, nearest first, and how many. */
+  readonly found = new Int32Array(3);
+  readonly away = new Float64Array(3);
+  count = 0;
   private readonly cells = new Map<number, number[]>();
-  private readonly places: Vec[] = [];
+  private readonly places: number[] = [];
   private readonly size: number;
 
   constructor(size: number, places: readonly Vec[] = []) {
@@ -65,42 +73,50 @@ class Near {
     for (const t of places) this.put(t);
   }
 
-  private key(x: number, y: number, z: number): number {
-    return x + 512 + 1024 * (y + 512 + 1024 * (z + 512));
+  put([x, y, z]: Vec): void {
+    const { size, places, cells } = this;
+    const id = places.length / 3;
+    const key = this.key(Math.floor(x / size), Math.floor(y / size), Math.floor(z / size));
+    const cell = cells.get(key);
+    if (cell) cell.push(id);
+    else cells.set(key, [id]);
+    places.push(x, y, z);
   }
 
-  put(t: Vec): void {
-    const [x, y, z] = t.map((v) => Math.floor(v / this.size)) as Vec;
-    const key = this.key(x, y, z);
-    const cell = this.cells.get(key);
-    if (cell) cell.push(this.places.length);
-    else this.cells.set(key, [this.places.length]);
-    this.places.push(t);
-  }
-
-  /** Up to three, nearest first, as index and squared distance. */
-  find([x, y, z]: Vec, fits: (i: number) => boolean, rings = 3): (readonly [number, number])[] {
-    const { size, places } = this;
+  /** Looks for up to `most`, first close by and then `rings` cells away. Says how many there are. */
+  find([x, y, z]: Vec, most: 1 | 3, rings: number, fits?: (i: number) => boolean): number {
+    const { size, places, found, away } = this;
     const [cx, cy, cz] = [Math.floor(x / size), Math.floor(y / size), Math.floor(z / size)];
-    const found: [number, number][] = [];
     for (let ring = 1; ring <= rings; ring++) {
-      found.length = 0;
+      let count = 0;
       for (let k = -ring; k <= ring; k++)
         for (let j = -ring; j <= ring; j++)
           for (let i = -ring; i <= ring; i++) {
-            for (const id of this.cells.get(this.key(cx + i, cy + j, cz + k)) ?? []) {
-              const p = places[id]!;
-              const d = (p[0] - x) ** 2 + (p[1] - y) ** 2 + (p[2] - z) ** 2;
-              if (found.length === 3 && d >= found[2]![1]) continue;
-              if (!fits(id)) continue;
-              found.push([id, d]);
-              found.sort((a, b) => a[1] - b[1]);
-              if (found.length > 3) found.pop();
+            const cell = this.cells.get(this.key(cx + i, cy + j, cz + k));
+            if (cell === undefined) continue;
+            for (const id of cell) {
+              const o = 3 * id;
+              const d =
+                (places[o]! - x) ** 2 + (places[o + 1]! - y) ** 2 + (places[o + 2]! - z) ** 2;
+              if (count === most && d >= away[most - 1]!) continue;
+              if (fits !== undefined && !fits(id)) continue;
+              let at = count < most ? count++ : most - 1;
+              for (; at > 0 && away[at - 1]! > d; at--) {
+                away[at] = away[at - 1]!;
+                found[at] = found[at - 1]!;
+              }
+              away[at] = d;
+              found[at] = id;
             }
           }
-      if (found.length === 3) break;
+      this.count = count;
+      if (count === most) break;
     }
-    return found;
+    return this.count;
+  }
+
+  private key(x: number, y: number, z: number): number {
+    return x + 512 + 1024 * (y + 512 + 1024 * (z + 512));
   }
 }
 
@@ -208,7 +224,7 @@ function squares(roots: readonly Root[], size: number) {
     size,
     guides.map(({ t }) => t),
   );
-  const remap = centres.map(({ t }) => near.find(t, () => true)[0]?.[0] ?? 0);
+  const remap = centres.map(({ t }) => (near.find(t, 1, 3) > 0 ? near.found[0]! : 0));
   return { guides, owner: owner.map((id) => remap[id]!) };
 }
 
@@ -420,7 +436,11 @@ class Groomer {
       if (neck > 0) {
         const level = neck * Math.max(0, g[1]) * smooth(height + 0.05, height + 0.015, near);
         v = add(v, [-0.2 * Math.sign(here[0]), 0.35, 1.9 * front], level);
-        v[2] += (front > 0 ? 0.3 : (-0.24 - 0.42 * smooth(0.02, 0.07, Math.abs(here[0]))) * smooth(-0.095, -0.055, here[2])) * neck;
+        v[2] +=
+          (front > 0
+            ? 0.3
+            : (-0.24 - 0.42 * smooth(0.02, 0.07, Math.abs(here[0]))) *
+              smooth(-0.095, -0.055, here[2])) * neck;
         v[0] -= 1.6 * neck * Math.sign(here[0]) * smooth(0.1, 0.15, Math.abs(here[0]));
       }
       const left = at[1] - hem;
@@ -506,8 +526,7 @@ class Groomer {
     // Round off towards the face and the neck, as it is shaped with the shears.
     const edge = 0.3 + 0.7 * smooth(0, 0.036, margin(t, 0));
     const size =
-      long(...sub(p, middle)) +
-      0.4 * hair.length * edge * (0.97 + 0.07 * this.wander(t, 60, 4));
+      long(...sub(p, middle)) + 0.4 * hair.length * edge * (0.97 + 0.07 * this.wander(t, 60, 4));
     const goal = add(middle, unit([1.03 * out[0], out[1] + 0.16 * edge, out[2]]), size);
     const reach = 1 - 0.36 * next() ** 1.5;
     const bow: Vec = [0.012 * (next() - 0.5), 0.012 * (next() - 0.5), 0.012 * (next() - 0.5)];
@@ -596,8 +615,7 @@ class Groomer {
     }
     middle = unit(middle);
     const { hair, head } = this;
-    const sag =
-      0.0035 * hair.mess * this.wander(t, 85, 6) + (hair.style === "Half-up" ? 0.007 : 0);
+    const sag = 0.0035 * hair.mess * this.wander(t, 85, 6) + (hair.style === "Half-up" ? 0.007 : 0);
     const path: Vec[] = [p];
     for (let i = 1; i < nodes; i++) {
       const u = i / nodes;
@@ -757,7 +775,13 @@ class Groomer {
 
   /** Render the curl around a minimally turning frame. The dynamics solver sees
    * only the smoother centreline, so small helices do not jack up its stiffness. */
-  private trace(guide: Guide, { t: place }: Root, style: Curl, locks: Float32Array, start: number) {
+  private trace(
+    guide: Guide,
+    { t: place }: Root,
+    style: Curl,
+    locks: Float32Array,
+    start: number,
+  ): number {
     const { next, hair } = this;
     const { path, length, pin, braid } = guide;
     const { period, points, radius } = style;
@@ -830,6 +854,9 @@ class Groomer {
       if (i > 0 && length > 0.02) this.clear(lock, 0.0008 + 0.6 * spread);
       locks.set([...lock, spread], start + 4 * i);
     }
+    // How far its hair reaches from its centre.
+    if (braid !== undefined) return rows ? 0.006 : hair.tie === "braids" ? 0.012 : 0.016;
+    return 1.1 * (matted ? 0.0016 : hair.curl > 0.2 ? size : 0) + 0.8 * width;
   }
 
   private section(t: Vec, edge: number): number {
@@ -879,7 +906,7 @@ class Groomer {
     const near = new Near(reach);
     for (const [i, root] of roots.entries()) {
       if (i % 4096 === 0) yield;
-      if (near.find(root.t, () => true, 1).some(([, d]) => d < reach * reach)) continue;
+      if (near.find(root.t, 1, 1) > 0 && near.away[0]! < reach * reach) continue;
       near.put(root.t);
       taken.push(i);
     }
@@ -911,12 +938,23 @@ class Groomer {
       if (i % 32 === 0) yield;
       const guide = this.grow(root, kinds[i]!);
       lines.push(guide);
-      const strength = smooth(0.018, 0.2, guide.length);
+      const strength = smooth(0.01, 0.2, guide.length);
+      const reach = this.trace(guide, root, style, locks, i * points * 4);
+      const layer = 0.002 + 0.3 * styling.body * next();
       for (let j = 0; j < GUIDE_POINTS; j++) {
+        const node = guide.path[j]!;
         const mobility = strength * smooth(guide.pin, guide.pin + 4, j);
-        spines.set([...guide.path[j]!, mobility], 4 * (i * GUIDE_POINTS + j));
+        // Never further than it lies at rest, or it would be pushed out of the cut.
+        const gap = clamp(
+          Math.min(reach * smooth(0, 5, j) + layer, 0.92 * this.skin.read(...node)),
+          0.001,
+          0.025,
+        );
+        spines.set(
+          [...node, Math.round(gap * 1e4) + MOBILE * mobility],
+          4 * (i * GUIDE_POINTS + j),
+        );
       }
-      this.trace(guide, root, style, locks, i * points * 4);
       tones[i] = next();
     }
     // Hair on two sides of a part, or that parts at the shoulder, shares no guide.
@@ -951,10 +989,10 @@ class Groomer {
       const fits = (g: number) =>
         kinds[g] === kind &&
         (!parts || sides[g] === side || (!this.twins && guides[g]!.t[2] < WHORL[2]));
-      let found = near.find(t, fits);
-      if (found.length === 0) found = near.find(t, () => true, 5);
-      const a = found[0]?.[0] ?? 0;
-      return [a, found[1]?.[0] ?? a, found[2]?.[0] ?? a] as const;
+      const count = near.find(t, 3, 3, fits) || near.find(t, 3, 5);
+      const [a, b, c] = near.found;
+      const first = count > 0 ? a! : 0;
+      return [first, count > 1 ? b! : first, count > 2 ? c! : first] as const;
     };
     const weigh = ([a, b, c]: readonly [number, number, number], t: Vec) => {
       const w = [a, b, c].map((g) => {
@@ -971,7 +1009,8 @@ class Groomer {
     };
 
     // Wisps: strands that come together towards their tips around one of them.
-    const leaders = Math.max(1, Math.floor(count / styling.wisp));
+    const wisping = !bundles && styling.cling > 0;
+    const leaders = wisping ? Math.max(1, Math.floor(count / styling.wisp)) : 0;
     const led: {
       guides: readonly [number, number, number];
       weights: readonly [number, number];
@@ -1008,13 +1047,12 @@ class Groomer {
       const kind = sections[i]!;
       const side = this.sideOf(r.t);
       const parts = this.parted && (this.twins || r.t[2] > WHORL[2]);
-      const mine = bundles
-        ? undefined
-        : wisps.find(
-            r.t,
-            (w) => led[w]!.kind === kind && (!parts || led[w]!.side === side),
-            2,
-          )[0]?.[0];
+      const mine =
+        !wisping ||
+        wisps.find(r.t, 1, 2, (w) => led[w]!.kind === kind && (!parts || led[w]!.side === side)) ===
+          0
+          ? undefined
+          : wisps.found[0]!;
       const wisp = mine === undefined ? undefined : led[mine]!;
       const ids = wisp?.guides ?? follow(i);
       const [a, b, c] = ids;
@@ -1147,13 +1185,13 @@ function curlOf(hair: FigureHair): Curl {
     length < 0.02
       ? 5
       : tie === "bun"
-        ? 88
+        ? 64
         : Math.max(18, Math.ceil(length * 74) + 16, samples + (tie === "loose" ? 1 : 12));
   // Tied fibres overlap along the same narrow path, especially at a band.
   const wanted = isGathered(hair)
     ? 39_000
     : length < 0.02
-      ? 125_000
+      ? 110_000
       : length < 0.14
         ? 96_000
         : locks

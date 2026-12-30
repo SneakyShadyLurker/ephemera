@@ -247,7 +247,7 @@ export class HairLighting extends StudioLighting {
       .pow(vec3(0.72))
       .mul(colour.div(luma).pow(through.oneMinus().mul(0.7)))
       .mul(wander)
-      .mul(0.56);
+      .mul(0.5);
     return { glint: surface.add(back).add(behind).toVar(), scattered };
   }
 
@@ -278,7 +278,7 @@ export class HairLighting extends StudioLighting {
       reflectedLight: { indirectSpecular: N };
     };
     reflectedLight.indirectSpecular.addAssign(
-      radiance.mul(open.mul(open)).mul(colour.pow(vec3(0.8)).mul(0.16).add(0.05)),
+      radiance.mul(open.mul(open)).mul(colour.pow(vec3(0.8)).mul(0.16).add(0.032)),
     );
   }
 
