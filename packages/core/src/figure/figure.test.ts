@@ -376,7 +376,7 @@ describe("the body", () => {
       weightKg: 65,
       hipsCm: 105,
       waistCm: 72,
-      proportions: { shoulders: 0.6, thighs: 0.7, legRatio: -1, arms: 1.2 },
+      proportions: { shoulders: 0.6, thighs: 0.7, legRatio: -1, arms: 1.2, hipBreadth: -1 },
       face: { noseWidth: 1.4 },
       hipsOffsetCm: -3,
     };
@@ -392,7 +392,7 @@ describe("the body", () => {
       height: 169,
       weight: 58,
       girths: { waist: 62, hips: 94 },
-      proportions: { thighs: 0.7 },
+      proportions: { thighs: 0.7, hipBreadth: 1 },
     });
     expect(fit.proportions.shoulders).toBeLessThan(0);
     expect(fit.proportions.arms).toBeLessThan(0);
@@ -439,6 +439,33 @@ describe("the body", () => {
   });
 
   it("keeps what is said of one part from the whole body", () => {
+    const shape = "narrow hips, flat belly and full, round glutes";
+    for (const fit of [
+      drawn({ build: shape }),
+      drawn({ ass: shape }),
+      readFigure(person({}), 42, undefined, shape),
+    ]) {
+      expect(fit.weight).toBe(drawn({}).weight);
+      expect(fit.proportions).toMatchObject({ hipBreadth: -1, belly: -1.1, glutes: 1 });
+      expect(fit.intimate.butt.shape).toBe("round");
+    }
+    expect(drawn({ ass: "broad pelvis, 99 cm hips, flat sculpted glutes" })).toMatchObject({
+      girths: { hips: 99 },
+      proportions: { hipBreadth: 1, glutes: -1.3 },
+      intimate: { butt: { shape: "flat" } },
+    });
+    expect(drawn({ ass: "plump" }).weight).toBe(drawn({}).weight);
+    expect(drawn({ build: "skinny with prominent hip bones" }).hips).toBe(0);
+    expect(drawn({ ass: "wide hips, large flat butt" }).proportions.glutes).toBeLessThan(0);
+    const lifted = readFigure(
+      person({ ass: "lifted, no dimples" }),
+      42,
+      undefined,
+      "Round glutes.",
+    );
+    expect(lifted.intimate.butt.shape).toBe("round");
+    expect(lifted.intimate.butt.lift).toBeGreaterThan(0.2);
+    expect(lifted.intimate.butt.dimples).toBeLessThan(0.2);
     expect(drawn({ build: "tall with a tiny waist" }).height).toBeGreaterThan(drawn({}).height);
     expect(drawn({ build: "tall with a tiny waist" }).waist).toBeLessThan(0);
     expect(drawn({ build: "slim with broad hips" })).toMatchObject({
@@ -674,6 +701,59 @@ describe("the body", () => {
 });
 
 describe("the looks", () => {
+  it("keeps local directions when the rest of the silhouette suggests another balance", () => {
+    const pear = readFigure(
+      person({}),
+      42,
+      undefined,
+      "Pear build with narrow hips and a flat seat.",
+    );
+    expect(pear.proportions).toMatchObject({ hipBreadth: -1, glutes: -1.3 });
+    expect(pear.proportions.thighs).toBeGreaterThan(0);
+    expect(pear.proportions.shoulders).toBeLessThan(0);
+    const inverted = drawn({ build: "inverted triangle" });
+    expect(inverted.proportions.shoulders).toBeGreaterThan(0);
+    expect(inverted.hips).toBeLessThan(0);
+    for (const read of [
+      (build: string) => drawn({ build }),
+      (text: string) => readFigure(person({}), 42, undefined, text),
+    ]) {
+      expect(read("slim bottom hourglass figure")).toMatchObject({
+        weight: drawn({ build: "slim" }).weight,
+        hips: 6,
+        proportions: { glutes: 0.8, thighs: 0.6 },
+      });
+      expect(read("muscular V-shaped torso")).toMatchObject({
+        weight: drawn({ build: "muscular" }).weight,
+        proportions: { hipBreadth: inverted.proportions.hipBreadth },
+      });
+    }
+  });
+
+  it("uses a blended starting frame only for missing measurements and proportions", () => {
+    const nordic = drawn({ ethnicity: "Swedish" });
+    const east = drawn({ ethnicity: "Japanese" });
+    const mixed = drawn({ ethnicity: "Swedish-Japanese" });
+    expect(mixed.height).toBeGreaterThan(east.height);
+    expect(mixed.height).toBeLessThan(nordic.height);
+    expect(mixed.proportions.legRatio).toBeCloseTo(
+      (nordic.proportions.legRatio + east.proportions.legRatio) / 2,
+      1,
+    );
+    expect(drawn({ ethnicity: "European and Japanese" }).height).toBeGreaterThan(east.height);
+    const looks = { height: "164cm", weight: "58kg", build: "long torso, short legs, broad hips" };
+    const stated = drawn(looks);
+    for (const ethnicity of ["Kenyan", "Lithuanian", "Brazilian", "Indian", "German"]) {
+      expect(drawn({ ...looks, ethnicity })).toMatchObject({
+        height: 164,
+        weight: 58,
+        proportions: stated.proportions,
+      });
+    }
+    expect(stated.proportions.legRatio).toBeLessThan(0);
+    expect(drawn({ skin: "dark brown", name: "Asia" }).proportions).toEqual(drawn({}).proportions);
+  });
+
   it("reads colours, and falls back to what is typical for the ethnicity", () => {
     expect(drawn({ skin: "deep brown skin" }).skin.tone).toBeGreaterThan(0.8);
     expect(drawn({ skin: "pale, freckled skin with a pink undertone" }).skin).toMatchObject({
@@ -1226,6 +1306,9 @@ describe("the looks", () => {
     // All 9 distinct butt shape archetypes with modifiers & negations.
     const buttCases: readonly (readonly [string, string])[] = [
       ["round apple butt", "round"],
+      ["firm, high, round buttocks", "round"],
+      ["round, sagging buttocks", "saggy"],
+      ["toned but flat glutes", "flat"],
       ["high bubble butt with upper shelf", "bubble"],
       ["heart-shaped peachy butt", "heart"],
       ["pear-shaped heavy bottom", "pear"],
@@ -1269,6 +1352,7 @@ describe("the looks", () => {
       "pear-shaped butt, not a big round or bubble butt",
       "pear-shaped butt, not flat",
       "pear-shaped butt, not wide or prominent",
+      "pear-shaped butt, not protruding or voluminous",
     ]) {
       const negPear = drawn({ ass: negatedAss });
       expect(negPear.intimate.butt.shape).toBe("pear");

@@ -1,4 +1,5 @@
-import { type FigureSpec, typicalGirths } from "@ephemera/core";
+import { DEFAULT_PROPORTIONS, type FigureSpec, typicalFrame, typicalGirths } from "@ephemera/core";
+import type { Fitter, ProportionMeasure, Targets } from "./fit.ts";
 import { clamp, mix, smooth } from "./model.ts";
 
 /*
@@ -90,3 +91,95 @@ export function compose(person: Person): Composition {
 /** Body volume in cubic metres from weight and fatness (Siri), with air in the lungs. */
 export const bodyVolume = (weight: number, fatPercent: number): number =>
   (weight / (495 / (fatPercent + 450)) + 1.3) / 1000;
+
+// A comparatively flat front and the fitted breadth/depth split cease
+// to describe the soft tissue of larger builds. Fall back to the scan.
+export const pelvisConfidence = (bmi: number) => smooth(35, 32, bmi);
+
+/** Soft observations for the second fit. The scan has already satisfied
+ * the person's height, mass and tapes. Keep those constraints throughout. */
+export function frameTargets(
+  person: Person,
+  c: Composition,
+  waist: number,
+  fitter: Fitter,
+  surface: Float32Array,
+  hasOutline: boolean,
+): Targets {
+  const { height, male } = person;
+  const p = person.proportions ?? DEFAULT_PROPORTIONS;
+  const ref = typicalFrame(height, c.bmi, male, c.hips);
+  const targets: Targets = {};
+  // The study and mesh landmarks differ a little. Limit a reference's
+  // influence to half a body-model SD and fade it beyond the sample.
+  const pelvis = pelvisConfidence(c.bmi);
+  const trust = smooth(17, 20, c.bmi) * pelvis;
+  const region = (measure: ProportionMeasure, cue: number, observed?: number) => {
+    const precision = mix(
+      observed === undefined ? 0 : trust / 0.55,
+      1 / 0.28,
+      smooth(0, 0.5, Math.abs(cue)),
+    );
+    if (precision === 0) return;
+    const scale = fitter.proportionSd[measure];
+    const base = fitter.measure(surface, measure);
+    const correction =
+      observed === undefined ? 0 : clamp(observed / 100 - base, -0.5 * scale, 0.5 * scale) * trust;
+    const shift = clamp(cue, -2, 2) * scale * 0.72;
+    targets[measure] = [base + correction + shift, scale / precision];
+  };
+  region("shoulders", p.shoulders, ref.shoulders);
+  region("arm", p.arms, ref.arm);
+  // The survey presses the crotch bar into soft tissue. The surface
+  // hangs lower. Likewise the mesh thigh tape is above mid-thigh.
+  region("legRatio", p.legRatio, ref.inseam - 0.02 * height);
+  region("thigh", p.thighs, ref.thigh + 0.015 * height);
+  if (trust > 0) targets.calf = [(ref.calf + 0.8 * p.thighs) / 100, 0.02 / trust];
+  if (p.glutes) region("glute", p.glutes);
+
+  // Lower abdominal relief is local to the waist, independent of chest
+  // shape. Allow a larger waist to carry volume at the waist itself.
+  if ((!hasOutline && pelvis > 0) || p.belly) {
+    const relief = clamp(0.75 - 1.6 * male - 2 * (waist / c.hips - 0.73), -2, 3);
+    const base = mix(fitter.measure(surface, "belly"), relief / 100, pelvis);
+    const strength = p.belly ? 1 : pelvis;
+    targets.belly = [base + 0.0095 * p.belly, 0.002 / (mix(0.5, 1, trust) * strength)];
+  }
+  // On a pronounced taper the waist and belly can drift forward together
+  // to make room for a deeper seat. Anchor the waist to the lower ribs,
+  // leaving room for a described abdomen and the scan's natural hollow.
+  // Scale by stature. A small waist alone can make the waist-to-hip
+  // ratio low on a slight frame with little actual change in depth.
+  const taper = smooth(0.175, 0.245, (c.hips - waist) / height) * smooth(31, 25, c.bmi);
+  if (!hasOutline && taper > 0) {
+    const inset = Math.min(0, fitter.measure(surface, "waistFront"));
+    targets.waistFront = [inset + 0.004 * Math.max(0, p.belly), 0.0025 / taper];
+  }
+  if (!hasOutline && (pelvis > 0 || p.hipBreadth)) {
+    // On the standing mesh, breadth + depth is about 61% of the tape.
+    // Additional girth favours projection. An explicit width can move it
+    // back to the sides independently of how full the seat is.
+    // An inferred tape already incorporates the adjectives.
+    const measured = person.girths?.hips !== undefined;
+    const extra = measured ? clamp(c.hips - typicalGirths(c.bmi, male, height).hips, -8, 16) : 0;
+    const butt = person.intimate?.butt;
+    const seat = butt ? 1.6 * (butt.width - 1) : 0;
+    const estimate = (0.61 * c.hips * ref.hipShare + seat - 0.72 * p.glutes - 0.16 * extra) / 100;
+    const base =
+      pelvis === 1 ? estimate : mix(fitter.measure(surface, "hipBreadth"), estimate, pelvis);
+    const width = base + 0.012 * (p.hipBreadth ?? 0);
+    // The outline anchor sits a little above the fullest ring. Carry the
+    // remaining breadth into the lower seat rather than a second flare.
+    const upper = width * (1 - 0.035 * pelvis);
+    targets.hipBreadth = [upper, 0.0035 / (p.hipBreadth ? 1 : pelvis)];
+    if (pelvis > 0) {
+      const top = fitter.measure(surface, "waistBreadth");
+      targets.highHipBreadth = [mix(top, upper, 0.55), 0.008 / pelvis];
+      // Lower fullness moves breadth toward the thighs. Enforce it in
+      // the fit so the final tape correction can retain a pear or V.
+      const flare = butt ? 0.009 * (butt.lowerFullness - butt.upperFullness) : 0;
+      targets.lowerHipBreadth = [width + flare, (measured ? 0.004 : 0.006) / pelvis];
+    }
+  }
+  return targets;
+}

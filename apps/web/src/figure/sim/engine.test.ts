@@ -534,6 +534,61 @@ describe("a body", () => {
     ).toBeLessThan(1e-5);
   });
 
+  it("fits a larger hip tape through the seat and keeps breadth independent of the abdomen", () => {
+    const fitter = new Fitter(engine.model);
+    const profile = (hips: number, words = "", ass = "") => {
+      const shape = build(
+        specOf({
+          height: "168 cm",
+          weight: "60 kg",
+          build: `waist 66 cm, hips ${hips} cm, ${words}`,
+          ass,
+        }),
+      );
+      expect(Math.abs(shape.hips - hips)).toBeLessThan(1);
+      expect(Math.abs(shape.waist - 66)).toBeLessThan(1);
+      const skin = positions(shape.skin);
+      // Check the physical tape independently. The widest ring can lie
+      // several centimetres below the outline's hip landmark.
+      const crotch = fitter.floor(skin) + fitter.measure(skin, "legRatio");
+      const top = skin[3 * fitter.front(0.9) + 1]!;
+      let peak = 0;
+      for (let y = crotch; y <= top; y += 0.005) peak = Math.max(peak, fitter.girth(skin, y).value);
+      expect(Math.abs(100 * peak - hips)).toBeLessThan(1);
+      const front = (y: number) => skin[3 * fitter.front(y) + 2]!;
+      // Check the whole lower midline on settled skin, including points
+      // above and below the one used by the fitter.
+      const abdomen = Math.max(...[0.89, 0.92, 0.95, 0.98, 1.01, 1.04].map(front)) - front(1.055);
+      const breadth = fitter.measure(skin, "hipBreadth");
+      let rear = Infinity;
+      const template = engine.model.template;
+      for (let i = 0; i < skin.length; i += 3) {
+        if (template[i + 1]! > 0.78 && template[i + 1]! < 0.93 && Math.abs(template[i]!) < 0.14)
+          rear = Math.min(rear, skin[i + 2]!);
+      }
+      return {
+        abdomen,
+        fromRibs: abdomen + front(1.055) - front(1.145),
+        breadth,
+        lower: fitter.measure(skin, "lowerHipBreadth"),
+        depth: front(1.055) - rear,
+      };
+    };
+    const small = profile(90);
+    const large = profile(110);
+    expect(large.abdomen).toBeLessThan(0.018);
+    expect(large.fromRibs).toBeLessThan(0.025);
+    expect(large.lower / large.breadth).toBeLessThan(1.14);
+    expect(large.breadth - small.breadth).toBeLessThan(0.067);
+    expect(large.depth - small.depth).toBeGreaterThan(0.025);
+    const wide = profile(100, "broad hips", "round glutes");
+    const narrow = profile(100, "narrow hips", "round glutes");
+    expect(wide.breadth - narrow.breadth).toBeGreaterThan(0.012);
+    expect(narrow.depth).toBeGreaterThan(wide.depth);
+    const flat = profile(100, "broad hips", "flat glutes");
+    expect(wide.depth - flat.depth).toBeGreaterThan(0.012);
+  });
+
   it("matches ANSUR II height-allometric hip, chest, and arm proportions across stature and sex", () => {
     const fitter = new Fitter(engine.model);
     // Short vs tall women at identical BMI (~24.1): ANSUR II hip means 95.9 cm (153cm) vs 103.1 cm (172cm).

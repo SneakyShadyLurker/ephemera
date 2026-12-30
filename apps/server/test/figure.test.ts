@@ -182,7 +182,7 @@ describe("figure profiles store and API", () => {
   it("upgrades a saved fit once, preserves identity and refits when only the appearance block changes", async () => {
     const { app, stores, calls } = setup();
     const entry = makeEntry();
-    const text = "29 years old. Height 169cm, 60kg. Waist 63cm, hips 94cm. Legs long.";
+    const text = "29 years old. Height 169cm, 60kg. Waist 63cm, hips 94cm. Narrow hips. Legs long.";
     const source = { ...card, description: `<appearance>${text}</appearance>` };
     const id = stores.characters.create(source);
     const url = `/api/figure/${id}`;
@@ -222,7 +222,12 @@ describe("figure profiles store and API", () => {
         portraitFace,
         overrides,
         extracted,
-        spec: { height: 176, weight: 60, girths: { waist: 63, hips: 94 } },
+        spec: {
+          height: 176,
+          weight: 60,
+          girths: { waist: 63, hips: 94 },
+          proportions: { hipBreadth: -1 },
+        },
       });
       expect(stores.figureProfiles.get(id)?.revision).toBe(row.revision);
       const saved = await analyze();

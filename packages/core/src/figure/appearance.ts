@@ -1,8 +1,10 @@
 import { castFieldLimit } from "../cast/limits.ts";
 import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
+import { isSeatShape } from "./intimate.ts";
 import {
   BUILD_WORDS,
+  bodyTerms,
   bustInWords,
   CURL_WORDS,
   EYE_WORDS,
@@ -12,6 +14,7 @@ import {
   HAIR_LENGTHS,
   PART_WORDS,
   SEAT_GLUTE_WORDS,
+  SEAT_NOUN,
   SEAT_WORDS,
   TIE_WORDS,
   TINT_WORDS,
@@ -83,8 +86,8 @@ const NIPPLE_DEGREE =
 
 const NOUNS = {
   build:
-    /\b(?:build|frame|physique|figure|silhouette|body(?![- ](?:fat|hair|art|paint|language|weight|temperature|mass|piercings?)\b)|woman|man|person|shoulders|waist|hips|thighs|legs|arms|belly|tummy|stomach|abdomen|midriff|abs)\b/i,
-  ass: /\b(?:buttocks?|butt|bottom|backside|glutes|ass|arse|rump)\b/i,
+    /\b(?:build|frame|physique|figure|silhouette|body(?![- ](?:fat|hair|art|paint|language|weight|temperature|mass|piercings?)\b)|woman|man|person|shoulders|waist|hips|thighs|legs|torso|arms|belly|tummy|stomach|abdomen|midriff|abs)\b/i,
+  ass: SEAT_NOUN,
   breasts:
     /\b(?:(?:breast|silicone|saline) implants?|breasts?|bust|chest|(?:montgomery(?:['’]s)?|areolar)\s+(?:glands?|tubercles?|bumps?)|nipples?|nips?|areolas?|areolae)\b/i,
   face: /\b(?:face|features|nose|lips?|mouth|chin|jaw(?:line)?|cheek(?:bones?|s)?|forehead|(?:eye)?brows?|eyelids?|lashes|temples?|ears?|earlobes?|nostrils?|philtrum|hairline|dimples?|skull|teeth)\b/i,
@@ -157,6 +160,7 @@ function describes(field: Field, noun: string, word: string): boolean {
         /^(?:lean|slim|slender|strong|thin|toned|thick|muscular|shapely)$/.test(word)
       )
         return true;
+      if (noun === "torso" && firstOf(word, BUILD_WORDS) !== undefined) return true;
       return WHOLE.test(noun)
         ? firstOf(`${word} ${noun}`, BUILD_WORDS) !== undefined
         : firstOf(`${word} ${noun}`, PART_WORDS) !== undefined;
@@ -164,7 +168,8 @@ function describes(field: Field, noun: string, word: string): boolean {
       return (
         firstOf(word, SEAT_WORDS) !== undefined ||
         firstOf(word, SEAT_GLUTE_WORDS) !== undefined ||
-        /^(?:lifted|tight|high|low|soft|pert|sagging|athletic|compact)$/.test(word)
+        isSeatShape(word) ||
+        /^(?:lifted|high|low|soft|pert|compact)$/.test(word)
       );
     case "breasts":
       if (NIPPLE_APPEARANCE_NOUN.test(noun)) return NIPPLE_CUE_MOD.test(word);
@@ -216,7 +221,8 @@ export interface AppearanceCue {
 /** A partial colour match must not bring an unrelated hyphenated suffix into canon. */
 function compound(field: Field, noun: string, word: string) {
   return (
-    /^(?:(?:bell|pear|diamond|heart|almond|v|cone|bullet)-shaped|(?:close|deep|wide|narrow)-set|nipped-in|high-bridged|heavy-lidded|sun-kissed|dime-sized|silver-dollar|dinner-plate|low-profile|wide-based|soft-edged|barely-raised|pebble-hard|pencil-eraser|grade-i{1,3})$/.test(
+    (field === "ass" && /^(?:high|low)-set$/.test(word)) ||
+    /^(?:(?:bell|pear|apple|oval|spoon|triangle|rectangle|diamond|heart|almond|v|cone|bullet)-shaped|inverted-triangle|(?:top|bottom)-hourglass|(?:close|deep|wide|narrow)-set|nipped-in|high-bridged|heavy-lidded|sun-kissed|dime-sized|silver-dollar|dinner-plate|low-profile|wide-based|soft-edged|barely-raised|pebble-hard|pencil-eraser|grade-i{1,3})$/.test(
       word,
     ) ||
     HAIR_LENGTHS.some(([pattern]) => pattern.exec(word)?.[0] === word) ||
@@ -278,10 +284,12 @@ function standaloneBuild(clause: string): string | undefined {
   )
     return undefined;
   if (
-    !words.some((word) =>
-      /^(?:tall|short|lanky|slim|lean|slender|athletic|lithe|wiry|muscular|toned|waif(?:ish|[-]?like)?|skinny|thin|willowy|petite|stocky|burly|curvy|curvaceous|plump|overweight|obese|stout|portly|hefty|corpulent|heavy|chunky|beefy|bulky|tubby|frail|underweight|skeletal)$/.test(
-        word,
-      ),
+    !words.some(
+      (word) =>
+        firstOf(word, BUILD_WORDS)?.hips !== undefined ||
+        /^(?:tall|short|lanky|slim|lean|slender|athletic|lithe|wiry|muscular|toned|waif(?:ish|[-]?like)?|skinny|thin|willowy|petite|stocky|burly|curvy|curvaceous|plump|overweight|obese|stout|portly|hefty|corpulent|heavy|chunky|beefy|bulky|tubby|frail|underweight|skeletal)$/.test(
+          word,
+        ),
     )
   )
     return undefined;
@@ -292,10 +300,13 @@ function standaloneBuild(clause: string): string | undefined {
  * clause or an unrelated modifier, especially "slim waist, broad hips".
  * Bounded windows keep long imported cards linear in the number of words. */
 export function appearanceCues(source: string): AppearanceCue[] {
-  const text = withoutDeniedMarks(source)
+  const text = bodyTerms(withoutDeniedMarks(source))
     .toLowerCase()
     .replace(/[‐‑‒–—]/g, "-")
-    .replace(/\b(heart|almond|pear|bell|diamond|cone|bullet) shaped\b/g, "$1-shaped")
+    .replace(
+      /\b(heart|almond|pear|apple|oval|spoon|triangle|rectangle|bell|diamond|cone|bullet|v) shaped\b/g,
+      "$1-shaped",
+    )
     .replace(/\b(wide|close|deep|narrow) set\b/g, "$1-set")
     .replace(/\bdime sized\b/g, "dime-sized")
     .replace(/\bsilver dollar\b/g, "silver-dollar")

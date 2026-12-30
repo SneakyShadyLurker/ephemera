@@ -25,6 +25,7 @@ import {
   stripNegatedSeatText,
 } from "./intimate.ts";
 import type { FigureExtractSubject, FigureUserOverrides } from "./profile.ts";
+import { frameReference } from "./references.ts";
 import {
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
@@ -49,6 +50,7 @@ import {
   BODY_PART,
   BUILD_WORDS,
   type Build,
+  bodyTerms,
   bustInWords,
   DECADES,
   digits,
@@ -61,6 +63,7 @@ import {
   HAIR_COLOURS,
   PART_WORDS,
   SEAT_GLUTE_WORDS,
+  SEAT_NOUN,
   SEAT_WORDS,
   TINT_WORDS,
   TONE_WORDS,
@@ -1156,11 +1159,11 @@ export function restoreClippedMeasurements(
 const FLAT_CHEST = /\b(?:flat[- ]?chest(?:ed)?|no\s+(?:breasts|breast\s+tissue)|breastless)\b/i;
 
 function resolvedTapes(
-  anchor: Pick<FigureSubject["anchor"], "build" | "breasts">,
+  anchor: Pick<FigureSubject["anchor"], "build" | "breasts" | "ass">,
   card: ReturnType<typeof cardMeasurements>,
   extracted: Measurements | undefined,
 ) {
-  const local = readGirths(`${anchor.build} ${anchor.breasts}`);
+  const local = readGirths(`${anchor.build} ${anchor.breasts}. ${anchor.ass}`);
   const girths = heldGirths(
     card.waist ?? extracted?.waistCm ?? local.waist,
     card.hips ?? extracted?.hipsCm ?? local.hips,
@@ -1286,6 +1289,17 @@ function unclassifiedFrame(phrase: string): boolean {
   return /\p{L}{3}/u.test(words);
 }
 
+/** Give "hips are wide" and "wide hips" the same owner. */
+function partPhrases(text: string) {
+  return text.replace(
+    /\b(shoulders|waist|hips|thighs|legs|torso|arms|belly|tummy|stomach|abdomen|midriff|abs)(?::\s*|\s+)(?:(?:is|are|look|looks)\s+)?((?:(?:very|slightly|rather|quite)\s+)?[a-z-]+)\b/gi,
+    (match, noun: string, word: string) => {
+      const phrase = `${word} ${noun}`;
+      return firstOf(phrase, PART_WORDS) ? phrase : match;
+    },
+  );
+}
+
 /**
  * What a build's words say together: the first to speak of a value in the text
  * sets it. What is said of one part ("a tiny waist", "thick muscular thighs",
@@ -1294,23 +1308,22 @@ function unclassifiedFrame(phrase: string): boolean {
  */
 function readBuild(text: string): Build {
   const parts: Build[] = [];
-  const cleaned = stripNegatedBuild(text)
-    .replace(/\b(?:breasts?|chest|bust|buttocks?)\s*(?::\s*|\s+(?:is|are)\s+)[a-z -]+/gi, " ")
-    .replace(
-      /\b(?:heavy|full|round|thick|soft|large|big|broad),\s*(?=[a-z-]+ (?:breasts?|chest|hips|thighs|legs|arms|shoulders)\b)/gi,
-      "",
-    )
-    .replace(
-      /\b(shoulders|waist|hips|thighs|legs|arms|belly|tummy|stomach|abdomen|midriff|abs)(?::\s*|\s+)(?:(?:is|are|look|looks)\s+)?((?:(?:very|slightly|rather|quite)\s+)?[a-z-]+)\b/gi,
-      (match, noun: string, word: string) => {
-        const phrase = `${word} ${noun}`;
-        return firstOf(phrase, PART_WORDS) ? phrase : match;
-      },
-    );
+  const cleaned = partPhrases(
+    stripNegatedBuild(bodyTerms(text))
+      .replace(
+        /\b(?:breasts?|chest|bust|buttocks?|butt|glutes?|ass|rear(?: end)?)\s*(?::\s*|\s+(?:is|are)\s+)[a-z -]+/gi,
+        " ",
+      )
+      .replace(
+        /\b(?:heavy|full|round|thick|soft|large|big|broad),\s*(?=[a-z-]+ (?:breasts?|chest|hips|thighs|legs|arms|shoulders)\b)/gi,
+        "",
+      ),
+  );
   const whole = cleaned.replace(
     BODY_PART,
     (phrase, _with, listed?: string, plain?: string, offset = 0, source = "") => {
       const part = listed ?? plain ?? phrase;
+      if (SEAT_NOUN.test(part)) return " ";
       const before = source.slice(Math.max(0, offset - 28), offset);
       if (
         /\b(?:not|never|no|without|neither|nor)\s+(?:an?\s+)?$/i.test(before) ||
@@ -1339,6 +1352,10 @@ function readBuild(text: string): Build {
           );
         parts.push(scaled);
       }
+      // Torso length sets leg balance. The remaining modifiers, such as
+      // "muscular" or "V-shaped", still describe the build.
+      if (/\btorso$/i.test(part))
+        return part.replace(/\b(?:long|elongated|short|compact|torso)\b/gi, " ");
       const activity = firstOf(part, BUILD_WORDS)?.activity;
       if (activity !== undefined && activity > 2) parts.push({ activity });
       return " ";
@@ -1939,6 +1956,7 @@ export function readFigure(
     edits?.age ?? (extracted?.age === undefined ? localAge.age : Math.round(extracted.age));
   const male = edits?.male ?? extracted?.male ?? readMale(anchor);
   const { shares: groups, stated: groupStated } = readGroups(anchor, extracted?.groups);
+  const reference = frameReference(anchor.ethnicity, male);
   const facts: FigureFact[] = [];
   const fact = (key: FigureFact["key"], value: string, stated: boolean) =>
     facts.push({ key, value, from: stated ? "card" : "estimate" });
@@ -1952,15 +1970,39 @@ export function readFigure(
       .map((cue) => cue.phrase)
       .join(", ");
   const direct = readBuild(cardWords("build"));
-  const sheetBuild = readBuild(sheet.build);
+  // A cast can put the whole description in either field. Keep "flat
+  // belly, full glutes" and "broad hips, flat glutes" on their own axes.
+  const adjacent = appearanceCues(sheet.ass);
+  const otherParts = adjacent
+    .filter((cue) => cue.field === "build" && cue.noun !== "build")
+    .map((cue) => cue.phrase);
+  const sheetBuild = readBuild(
+    otherParts.length ? [bodyTerms(sheet.build), ...otherParts].join(", ") : sheet.build,
+  );
+  const cardSeat = cardWords("ass");
+  // Keep the seat's own qualifiers, including exclusions such as "no
+  // dimples". Only remove modifiers that describe another body part.
+  const seatField = otherParts.length
+    ? partPhrases(bodyTerms(sheet.ass)).replace(BODY_PART, (part) =>
+        SEAT_NOUN.test(part) ? part : " ",
+      )
+    : sheet.ass;
+  const seatWords =
+    seatField.trim() ||
+    (SEAT_NOUN.test(sheet.build)
+      ? appearanceCues(sheet.build)
+          .filter((cue) => cue.field === "ass")
+          .map((cue) => cue.phrase)
+          .join(", ")
+      : "");
   const build = { ...sheetBuild, ...direct };
   const statedHeight =
     card.height ??
     (extracted?.heightCm === undefined
       ? readHeight(anchor.height)
       : Math.round(extracted.heightCm));
-  const cleanAss = stripNegatedSeatText(anchor.ass);
-  const seat = firstOf(cardWords("ass"), SEAT_WORDS) ?? firstOf(cleanAss, SEAT_WORDS) ?? 0;
+  const cleanAss = stripNegatedSeatText(seatWords);
+  const seat = firstOf(cardSeat, SEAT_WORDS) ?? firstOf(cleanAss, SEAT_WORDS) ?? 0;
   const waist = clamp(
     measuredOffset(direct.waist, extracted?.waistOffsetCm) ?? build.waist ?? 0,
     [-14, 24],
@@ -1983,6 +2025,7 @@ export function readFigure(
     age,
     male,
     build,
+    referenceHeight: reference?.stature,
     // A waist measured during pregnancy is still a shape constraint,
     // but it is poor evidence of underlying body mass.
     girths:
@@ -2009,7 +2052,7 @@ export function readFigure(
     card,
     tapes,
   );
-  const cardGlutes = firstOf(cardWords("ass"), SEAT_GLUTE_WORDS);
+  const cardGlutes = firstOf(cardSeat, SEAT_GLUTE_WORDS);
   const localGlutes = firstOf(cleanAss, SEAT_GLUTE_WORDS);
   const regional = measuredTraits(
     { ...sheetBuild.proportions, ...(localGlutes === undefined ? {} : { glutes: localGlutes }) },
@@ -2018,6 +2061,7 @@ export function readFigure(
   );
   const proportions: FigureProportions = {
     ...DEFAULT_PROPORTIONS,
+    legRatio: reference?.legRatio ?? DEFAULT_PROPORTIONS.legRatio,
     ...regional,
     bustGirth,
     ...(underbust === undefined ? {} : { underbustGirth: underbust }),
@@ -2102,8 +2146,9 @@ export function readFigure(
         : measures.augmented
           ? `augmented, ${breastsBase}`
           : breastsBase,
-    assText: anchor.ass,
-    buildText: anchor.build,
+    assText: seatWords,
+    cardSeat,
+    buildText: bodyTerms(anchor.build),
     genitalsText: anchor.genitals,
     skinText: anchor.skin,
     negativeAppearanceText: nippleNegativeCues(appearance),

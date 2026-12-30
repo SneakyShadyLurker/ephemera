@@ -834,12 +834,13 @@ export function sculptButtocks(
   P: Float32Array,
   morph: ButtMorph,
   male: number,
-  constrainHips: boolean,
+  tapeConfidence: number,
   hipCm: number,
 ): void {
   const { template: T, skinCount: n } = anatomy.model;
   const female = 1 - male;
-  const hipScale = constrainHips ? 0.55 : 1.0;
+  const hipScale = mix(1, 0.55, tapeConfidence);
+  const posteriorScale = mix(1, 0.76, tapeConfidence);
   const trace = HIP[morph.shape];
   // Retain the fitted pelvis and grade only the added volume by frame size.
   const scale = clamp(hipCm / 96, 0.8, 1.35);
@@ -956,9 +957,11 @@ export function sculptButtocks(
         residual +
         0.017 * (morph.lowerFullness - 1) * inferior +
         0.015 * (morph.upperFullness - 1) * superior;
-      // Keep the medial cushion when reducing posterior projection.
-      const shift = shape < 0 ? shape / (1 - shape / 0.028) : shape;
-      P[v3 + 2]! -= mix(scan, shift * scale * cross * (constrainHips ? 0.76 : 1), female);
+      // Keep the medial cushion when flattening and ease into the upper
+      // pole when fullness and projection both amplify a high seat.
+      const shift =
+        shape < 0 ? shape / (1 - shape / 0.028) : shape / Math.sqrt(1 + (shape / 0.026) ** 2);
+      P[v3 + 2]! -= mix(scan, shift * scale * cross * posteriorScale, female);
       P[v3 + 1]! += mix(
         scanLift,
         cross * 0.018 * morph.lift * (0.45 * superior + inferior),
@@ -1007,7 +1010,11 @@ export function sculptButtocks(
       const breadth = (morph.width - 1) * (0.009 * upperHip + 0.025 * lowerHip);
       const slope = 0.015 * (morph.upperFullness - morph.lowerFullness) * (upperHip - lowerHip);
       const dip = (morph.hipDip - 0.22) * 0.011 * trochanter;
-      const lateral = scale * (0.106 * outline + breadth + slope - dip);
+      // The fit already carries the rise in breadth toward the fold.
+      // Limit additional outward relief to 9 mm per side at a 96 cm
+      // tape so lower fullness and width cannot stack into a ledge.
+      const delta = 0.106 * outline + breadth + slope - dip;
+      const lateral = scale * (delta > 0 ? delta / (1 + delta / 0.009) : delta);
       P[v3]! += side * mix(latDelta, lateral, female) * latZone * hipScale;
     }
   }

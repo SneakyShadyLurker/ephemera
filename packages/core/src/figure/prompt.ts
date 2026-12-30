@@ -109,9 +109,16 @@ const BEFORE_NIPPLE_DETAIL = BEFORE_FACE_DETAIL.replace(
 
 export const figureExtractInstructionsV4 = (): string => BEFORE_NIPPLE_DETAIL;
 
-const CURRENT_INSTRUCTIONS = BEFORE_NIPPLE_DETAIL.replace(
+const BEFORE_HIP_BREADTH = BEFORE_NIPPLE_DETAIL.replace(
   '    - "nipples": { "shape": "classic"|"puffy"|"prominent"|"flat"|"inverted", "areolaScale" (0.62..1.62), "papillaScale" (0.65..1.65), "papillaWidth" (0.72..1.45), "pigmentShift" (-1..1), "roseShift" (-0.5..1), "montgomery" (0.15..1) }.',
   '    - "nipples": { "shape": "classic" (balanced)|"petite" (tiny/button)|"puffy" (domed/swollen areola)|"prominent" (long protruding papilla)|"broad" (thick/wide/bulbous papilla)|"conical" (tapered/pointed cone)|"flat" (flush low papilla)|"inverted" (recessed inward)|"bumpy" (prominent Montgomery glands/pebbled)|"saucer" (very wide silver-dollar areola), "areolaScale" (0.55..1.75, relative diameter, 1=typical), "papillaScale" (0.55..1.75, relative height, 1=typical), "papillaWidth" (0.65..1.55, relative width, 1=typical), "pigmentShift" (-1 pale..+1 deep dark), "roseShift" (-0.5 brown/neutral..+1 pink/rosy), "montgomery" (0.1 smooth..1 prominent glands), "puffiness" (0 flat..1 pillowy domed areola), "borderSoftness" (0.1 crisp..1 feathered), "firmness" (0.1 soft/supple..1 firm/taut), "asymmetry" (-0.35..0.35, +left fuller), "texture" (0.15 smooth..1 pebbled/crinkled), "inversion" (0 none, 0.4 mild/grade I, 0.7 moderate/grade II, 0.95 deep/grade III) }. Pick the stated papilla shape over areola width; omit unstated fields.',
+);
+
+export const figureExtractInstructionsV5 = (): string => BEFORE_HIP_BREADTH;
+
+const CURRENT_INSTRUCTIONS = BEFORE_HIP_BREADTH.replace(
+  /^ {2}- "proportions": .*$/m,
+  '  - "proportions": optional object of regional SD offsets (-2 to +2, 0 is typical): "shoulders" (-2 narrow to +2 broad), "legRatio" (-2 short legs to +2 long-legged), "thighs" (-2 slender to +2 thick/muscular), "arms" (-2 slender to +2 muscular/thick), "hipBreadth" (-2 narrow to +2 broad from the front), "glutes" (-2 flat to +2 projecting/round), "belly" (-2 flat/taut to +2 protruding/potbelly). Give hip breadth and glute projection separately when described. A circumference alone leaves both open.',
 );
 
 /** Static system instructions for structured figure anatomy extraction. */
