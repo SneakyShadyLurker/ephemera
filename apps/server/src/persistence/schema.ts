@@ -449,6 +449,8 @@ export const settings = sqliteTable(
     /** Null choices inherit the model and reasoning used by the cast. */
     figureModel: text(),
     figureReasoning: text().$type<ReasoningEffort>(),
+    figureMotion: text().$type<Settings["figureMotion"]>().notNull().default("idle"),
+    figureView: text().$type<Settings["figureView"]>(),
     updatedAt: integer().notNull(),
   },
   (table) => [check("settings_one_row", sql`${table.id} = 1`)],

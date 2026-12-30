@@ -85,6 +85,8 @@ describe("settings", () => {
       castReasoning: null,
       figureModel: "figure-reader",
       figureReasoning: "medium",
+      figureMotion: "standing",
+      figureView: "side",
     };
     expect(settingsSchema.parse(settings)).toEqual(settings);
     expect(settingsPatchSchema.parse({ theme: "light" })).toEqual({ theme: "light" });
@@ -101,6 +103,8 @@ describe("settings", () => {
     { characterId: "not-a-uuid" },
     { model: "" },
     { castFrequency: "sometimes" },
+    { figureMotion: "relaxedIdle" },
+    { figureView: "turned" },
     { messages: [{ role: "user", content: "canary" }] },
     { draft: "canary" },
     { promptProcessing: { m: "none" } },

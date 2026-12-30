@@ -2,6 +2,8 @@ import {
   castModelOf,
   castReasoningOf,
   DEFAULT_CONTEXT_LIMIT,
+  FIGURE_MOTIONS,
+  FIGURE_VIEWS,
   figureModelOf,
   figureReasoningOf,
   MEMORY_LIMITS,
@@ -17,6 +19,7 @@ import { SCROLL_GUTTERS, ScreenHeader, SETTINGS_FRAME } from "@/app/Screen.tsx";
 import { ThemeSwitch } from "@/app/ThemeSwitch.tsx";
 import {
   ChatIcon,
+  FigureIcon,
   InfoIcon,
   MemoryIcon,
   NextIcon,
@@ -71,6 +74,7 @@ const SECTION_ICONS = {
   chat: ChatIcon,
   setup: SettingsIcon,
   memory: MemoryIcon,
+  "3d": FigureIcon,
   pictures: SceneIcon,
   kept: InfoIcon,
 } as const;
@@ -81,7 +85,7 @@ function SectionIcon({ section }: { section: Section }) {
 }
 
 /**
- * Settings kept on the server, in six categories (`sections.ts`): an index
+ * Settings kept on the server, grouped by category (`sections.ts`): an index
  * beside one open category from tablet up; on phones a list of the
  * categories, each opening on a screen of its own with a back control.
  * Every category stays mounted while Settings is open, so an unfinished
@@ -246,6 +250,9 @@ export function SettingsScreen({
             >
               <MemorySettings />
               <CastSettings />
+            </Panel>
+            <Panel section="3d" phone={phone}>
+              <ViewerSettings />
               <FigureSettings />
             </Panel>
             <Panel section="pictures" phone={phone}>
@@ -704,6 +711,74 @@ function CastSettings() {
   );
 }
 
+function ViewerChoice<T extends string>({
+  label,
+  hint,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  value: T;
+  options: readonly T[];
+  onChange: (choice: T) => void;
+}) {
+  const labelId = useId();
+  const hintId = useId();
+
+  return (
+    <SettingRow label={label} labelId={labelId} hint={hint} hintId={hintId}>
+      <Select
+        value={value}
+        onValueChange={(choice) => {
+          if (choice !== null) onChange(choice);
+        }}
+      >
+        <SelectTrigger
+          aria-labelledby={labelId}
+          aria-describedby={hintId}
+          className={ROW_SELECT}
+          placeholder={label}
+        >
+          {sentence(value)}
+        </SelectTrigger>
+        <SelectContent label={label}>
+          {options.map((choice) => (
+            <SelectItem key={choice} value={choice}>
+              {sentence(choice)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </SettingRow>
+  );
+}
+
+function ViewerSettings() {
+  const { figureMotion, figureView } = useSettings();
+  const updateSettings = useUpdateSettings();
+
+  return (
+    <SettingGroup title="Viewer" lead="Changes you make in the viewer last only until you leave.">
+      <ViewerChoice
+        label="Default pose"
+        hint="The opening animation for individuals and groups."
+        value={figureMotion}
+        options={FIGURE_MOTIONS}
+        onChange={(figureMotion) => updateSettings({ figureMotion })}
+      />
+      <ViewerChoice
+        label="Starting view"
+        hint="Automatic uses each pose’s usual framing, including a front view for Standing."
+        value={figureView ?? "automatic"}
+        options={["automatic", ...FIGURE_VIEWS]}
+        onChange={(view) => updateSettings({ figureView: view === "automatic" ? null : view })}
+      />
+    </SettingGroup>
+  );
+}
+
 function FigureSettings() {
   const settings = useSettings();
   const updateSettings = useUpdateSettings();
@@ -717,8 +792,8 @@ function FigureSettings() {
 
   return (
     <SettingGroup
-      title="3D figures"
-      lead="Reads each character’s appearance from the card. Use Refresh anatomy on a saved figure to read it again with a new model."
+      title="Anatomy"
+      lead="Use Refresh anatomy to read a saved figure’s measurements again with these settings."
     >
       <SettingRow
         label="Figure extraction model"

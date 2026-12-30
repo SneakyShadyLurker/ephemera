@@ -243,9 +243,9 @@ ones.
 View a card's characters in 3D, built from the age, height, weight, build,
 face, and hair described on the card. Groups stand side by side at true
 relative heights. Figure saves each person's measurements and your adjustments
-for reuse. You can choose a separate model to read the card under **Settings >
-Memory & cast > 3D figures**. Rendering runs in your browser and requires
-WebGPU. Figures open bare. The training clothes shown here are
+for reuse. In **Settings > 3D**, choose the default pose, starting view,
+figure extraction model and reasoning effort. Rendering runs in your browser
+and requires WebGPU. Figures open bare. The training clothes shown here are
 available only in development builds.
 
 <p align="center">

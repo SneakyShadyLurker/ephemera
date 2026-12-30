@@ -1,4 +1,4 @@
-import { canShowFigure, type FigureSpec } from "@ephemera/core";
+import { canShowFigure, type FigureMotion, type FigureSpec } from "@ephemera/core";
 import type { DynamicRigData } from "../sim/dynamic.ts";
 import { type EnsemblePart, ensembleIdle, exchange } from "./ensemble.ts";
 import { hipContact } from "./hand.ts";
@@ -14,8 +14,6 @@ import type { PoseFrame, Vec } from "./pose.ts";
  * volume-preserving bends, soft-tissue inertia, fascial sliding, and skin folds.
  */
 
-export const FIGURE_MOTIONS = ["idle", "standing", "turn", "walk", "bend"] as const;
-export type FigureMotion = (typeof FIGURE_MOTIONS)[number];
 /** Separate playback identity so a change of preference rebases even a hidden figure. */
 export type PlaybackMotion = FigureMotion | "relaxedIdle";
 

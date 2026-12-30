@@ -355,8 +355,14 @@ Drag up or down to change the viewing angle. Scroll or pinch to zoom.
 Use Shift-drag, right-drag or two fingers to pan. **Front**, **Side**,
 **Back** and **Face** turn and frame the figures for you.
 
-Every figure starts in **Idle**. A single figure moves in a 24-second
-loop. Female figures dip forward for a shoulder shimmy, sway their hips
+In **Settings > 3D**, choose **Default pose** for the opening animation
+and **Starting view** for the camera. **Automatic** uses the usual framing
+for that pose. Choose **Front**, **Side**, **Back** or **Face** to open
+there instead. These defaults apply to individuals and groups. Changes
+in the viewer last only until you leave.
+
+In **Idle**, the default, a single figure moves in a 24-second loop.
+Female figures dip forward for a shoulder shimmy, sway their hips
 and step around for an over-the-shoulder glance and a playful slap on
 the rear. With several people in view, the group follows a 48-second
 routine. Neighbours trade looks and smiles. The dancers take turns
@@ -364,7 +370,7 @@ leading, each with her own rhythm. Showing one person alone brings back
 the solo loop. With reduced motion on, everyone stays in a relaxed
 stance. You can still turn the figures with their feet on the rug.
 
-Choose **Standing** for a quiet front view. Everyone stands upright,
+Selecting **Standing** in the viewer turns everyone to the front. Each person stands upright,
 breathes and sways gently, shifting weight from one foot to the other
 every 30 seconds. You can still turn the figures or change the view.
 **Turn**, **Walk** and **Bend** offer more movement.
@@ -391,7 +397,7 @@ With a complete, eligible cast sheet, Figure saves each person's measurements,
 individual variation and edits in your encrypted library. It uses the card
 and cast sheet, with a model reading when configured. The figure extraction model
 and reasoning effort each follow the cast setting until you choose another
-under **Settings > Memory & cast > 3D figures**. Reopening a figure with a
+under **Settings > 3D**. Reopening a figure with a
 current reading costs no tokens. A local estimate can gain
 a model reading when one becomes available. **Refresh anatomy** reads the
 card again and keeps your edits. All 3D simulation and rendering run locally in your
@@ -698,9 +704,10 @@ Most changes save automatically.
 - Chat sets the default persona, reply model, and reasoning display options.
 - Model setup configures per-model context windows, context limits, and prompt
   post-processing.
-- Memory & cast configures the memory opening toggle, timing thresholds and
-  cast update frequency. Memory, cast and figure extraction each have their
-  own model and reasoning effort.
+- Memory & cast sets memory openings, timing, cast update frequency and
+  the model and reasoning effort for each feature.
+- 3D sets the viewer's default pose and starting view, plus the model
+  and reasoning effort for figure extraction.
 - Pictures sets the image prompt model, ComfyUI server address, and built-in
   or imported workflows.
 - What is kept summarizes saved library data versus transient chat data.

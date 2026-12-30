@@ -1,4 +1,11 @@
-import { canShowFigure, type FigureSpec, type FigureState, type Rgb } from "@ephemera/core";
+import {
+  canShowFigure,
+  DEFAULT_SETTINGS,
+  type FigureMotion,
+  type FigureSpec,
+  type FigureState,
+  type Rgb,
+} from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { lashes } from "../body/brows.ts";
 import {
@@ -7,7 +14,7 @@ import {
   type PortraitCoefficients,
   synthesizeHead,
 } from "../body/dense.ts";
-import { FIGURE_MOTIONS, type FigureMotion, type PlaybackMotion } from "../body/motion.ts";
+import type { PlaybackMotion } from "../body/motion.ts";
 import { isDensePortrait, type PortraitLandmarks } from "../body/portrait.ts";
 import { paced } from "../body/work.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
@@ -150,7 +157,7 @@ export class Studio {
   private presented: (() => void) | undefined;
   private clothed = false;
   private state: FigureState = "relaxed";
-  private motion: PlaybackMotion = FIGURE_MOTIONS[0];
+  private motion: PlaybackMotion = DEFAULT_SETTINGS.figureMotion;
   private motionTime = 0;
   private motionAccum = 0;
   private motionPrimed = false;

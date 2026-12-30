@@ -53,9 +53,17 @@ five-toe foot anatomy. Pubic hair follows the fitted grooming. A portrait
 or reconstructed face leaves these defaults intact. The studio bar's **State**
 switch (**Relaxed / Cold / Semi / Aroused**) morphs physiological state live
 across nipples, areolae, and pelvic anatomy in every view, including with
-reconstructed faces. Everyone starts in **Idle**. The **Motion** switch
-(**Idle / Standing / Turn / Walk / Bend**) drives the 88-joint skeleton, blinking, small
-eye movements, breathing and soft-tissue dynamics. In local development builds
+reconstructed faces.
+
+**Settings > 3D** sets **Default pose** and **Starting view** for individuals
+and groups. They start at **Idle** and **Automatic**. An explicit view
+(**Front / Side / Back / Face**) overrides the initial framing, including
+Standing's front view. The viewer's **View** and **Motion** switches affect
+only that visit. All five motions (**Idle / Standing / Turn / Walk / Bend**)
+drive the 88-joint skeleton, blinking, small eye movements, breathing
+and soft-tissue dynamics.
+
+In local development builds
 (`import.meta.env.DEV`), a **Bare / Clothed** switch is also available to
 toggle plain training shorts, socks, and (for female or unspecified body types
 with a bust) a sports top (`render/garment.ts`) while keeping the same
@@ -94,7 +102,7 @@ values.
   the portrait version when known and, for two views, the source crop key).
 
 Choose **Figure extraction model** and **Figure reasoning effort** under
-**Settings > Memory & cast > 3D figures**. Each follows its cast setting until
+**Settings > 3D**. Each follows its cast setting until
 you choose a separate value. Reading the cast sheet still uses the cast model.
 Changing a setting leaves saved readings intact. Use **Refresh anatomy**
 to apply the new choice to a saved figure.
@@ -736,7 +744,7 @@ frame before subdivision.
   The solver fits each step to the legs and soles. Only the lifted foot
   turns, with the heel rising first and the toes flexing through the step.
   With reduced motion on, everyone shifts weight between planted feet.
-- **Standing.** Selecting it frames the row from the front once. Both
+- **Standing.** Selecting it in the viewer frames the row from the front once. Both
   soles stay planted as the pelvis sways gently. After 30 seconds and
   every 30 seconds after that, the pelvis shifts across the stance.
   The loaded hip rises, the other knee softens and the spine counters

@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { plainPng } from "../apps/server/test/image-fixtures.ts";
 import { MOTION } from "../apps/web/src/figure/render/nodes.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
+import { patchSettings, readSettings } from "./support/entities.ts";
 import {
   changed,
   controlFrames,
@@ -485,16 +486,27 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   await expect(standing).toHaveAttribute("aria-pressed", "true");
 });
 
-test("motion carries through a state change and returns to a moving idle", async ({
+test("saved pose and framing open the viewer and local changes last one visit", async ({
   page,
   request,
 }) => {
   test.setTimeout(60_000);
+  const defaults = { figureMotion: "standing", figureView: "side" } as const;
+  await patchSettings(request, defaults);
   await openFigure(page, await figureCard(request));
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  for (const name of ["Standing", "Side"]) {
+    await expect(page.getByRole("button", { name, exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  }
   const idle = page.getByRole("button", { name: "Idle", exact: true });
   const walk = page.getByRole("button", { name: "Walk", exact: true });
   const bend = page.getByRole("button", { name: "Bend", exact: true });
+  const front = page.getByRole("button", { name: "Front", exact: true });
+  await front.click();
+  await idle.click();
   await expect(idle).toHaveAttribute("aria-pressed", "true");
   const restShot = await plate(page).screenshot();
 
@@ -522,12 +534,14 @@ test("motion carries through a state change and returns to a moving idle", async
 
   await page.getByRole("button", { name: "Aroused", exact: true }).click();
   await expect(bend).toHaveAttribute("aria-pressed", "true");
+  await expect(front).toHaveAttribute("aria-pressed", "true");
   await idle.click();
   await expect(idle).toHaveAttribute("aria-pressed", "true");
   const arousedPose = await plate(page).screenshot();
   await expect
     .poll(async () => changed(page, arousedPose, await plate(page).screenshot()))
     .toBeGreaterThan(0.005);
+  expect(await readSettings(request)).toMatchObject(defaults);
 });
 
 const portraitUrl = "**/assets/face-hd-*.avif";

@@ -19,7 +19,7 @@ the library versus tab memory.
 | `figure_profiles` | One per character storing appearance hash (card kind, physical cast fields, single Subject appearance block and extraction instructions), up to 8 compact subject profiles (fit version, stable per-subject seed, sparse extraction snapshot, canonical resolved anatomy, user-locked overrides, and optional reconstructed face with 170 weights, portrait version, joint fit source key and selected appearance measurements), and revision. Current story changes stay outside the profile. Never stores chat content, portrait pixels, or mesh/hair buffers. Cascades with the character. |
 | `custom_palettes` | Up to 3 slots (name, base palette, light/dark colours, manual roles). Deleting the active palette atomically falls back to its base or Tokyo Night. |
 | `workflows` | Up to 24 user workflows with ASCII case-insensitive unique names. Stores image family, finalized API graph with `{{prompt}}`, node count, and revision. Deleting the active workflow atomically restores the server default. |
-| Settings | Single row per user. Deleted references clear automatically. `memoryOpening` defaults to true; `castFrequency` defaults to `every` (also `paired`, `off`). A null cast model or effort inherits memory's choice. A null `figureModel` or `figureReasoning` inherits the corresponding cast choice. A null image prompt model uses the screen default. |
+| Settings | One row per user. Deleted references clear automatically. `memoryOpening` defaults to true and `castFrequency` to `every` (also `paired`, `off`). A null cast model or effort inherits memory's choice. A null `figureModel` or `figureReasoning` inherits the corresponding cast choice. A null image prompt model uses the screen default. |
 | Portraits | One owner per row. A character portrait painted by Ephemera carries `origin` (workflow ID, model family, image model files; never a prompt); every replacement rewrites it, an image from elsewhere clears it, and duplicating a character copies it. The ID is a plain string, so deleting the workflow keeps the record. Dimensions, version, thumbnail, and encrypted PNG and medium WebP file references update transactionally with the owner. Encrypted files flush to disk before any database snapshot referencing them. |
 
 ### Optimistic concurrency and migrations
@@ -234,6 +234,10 @@ if the initial load fails (overlaying local edits once the server responds).
 Changes apply optimistically and serialize through one mutation. JSON bodies
 up to 60,000 bytes use fetch `keepalive` to help finish saves across page
 unload; larger writes use standard fetch.
+
+The 3D viewer opens with `figureMotion` and `figureView`. New and upgraded
+accounts start with `idle` and a null view (automatic framing). Only the
+controls in Settings change these defaults.
 
 Each chat turn preserves the persona active when it was sent. Chat reads the
 active model, sampler, and persona at send time; art reads the image prompt

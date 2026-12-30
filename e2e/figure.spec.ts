@@ -13,7 +13,7 @@ import {
   seriousAxeViolations,
 } from "./support/entities.ts";
 import { factsOf, openFigure, plate, withCast } from "./support/figure.ts";
-import { openSettings } from "./support/settings.ts";
+import { openSettings, settingsTab } from "./support/settings.ts";
 import { expect, test, unsafe } from "./support/test.ts";
 
 /*
@@ -216,6 +216,10 @@ test("an unread card uses the cast model for its sheet and the chosen figure mod
 }) => {
   const { id, name } = await cardOf(request, "Subject", false);
   await openSettings(page, "memory");
+  await expect(page.getByRole("combobox", { name: "Figure extraction model" })).toHaveCount(0);
+  await settingsTab(page, "3D").click();
+  await choose(page, "Default pose", "Standing");
+  await choose(page, "Starting view", "Face");
   await choose(page, "Figure extraction model", "mock-fast");
   await choose(page, "Figure reasoning effort", "Low");
   await expect
@@ -225,6 +229,8 @@ test("an unread card uses the cast model for its sheet and the chosen figure mod
       castReasoning: null,
       figureModel: "mock-fast",
       figureReasoning: "low",
+      figureMotion: "standing",
+      figureView: "face",
     });
 
   await openFigure(page, id);
@@ -240,7 +246,10 @@ test("an unread card uses the cast model for its sheet and the chosen figure mod
     { model: "mock-fast", sampling: { reasoning_effort: "low" } },
   ]);
 
-  await openSettings(page, "memory");
+  await openSettings(page, "3d");
+  await expect(page.getByRole("combobox", { name: "Default pose" })).toContainText("Standing");
+  await expect(page.getByRole("combobox", { name: "Starting view" })).toContainText("Face");
+  await choose(page, "Starting view", "Automatic");
   await choose(page, "Figure extraction model", "Same as cast");
   await choose(page, "Figure reasoning effort", "Same as cast");
   await expect
@@ -249,6 +258,8 @@ test("an unread card uses the cast model for its sheet and the chosen figure mod
       castModel: "mock-cast",
       figureModel: null,
       figureReasoning: null,
+      figureMotion: "standing",
+      figureView: null,
     });
   await openFigure(page, id);
   await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");

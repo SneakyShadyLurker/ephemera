@@ -30,6 +30,7 @@ import { currentRegister } from "../chat/cast-slice.ts";
 import { chatStore, useChat } from "../chat/session.ts";
 import { boundedTracker } from "../chat/usage.ts";
 import { currentSettings, settingsQuery, useSetting } from "../settings/settings.ts";
+import { WindowLink } from "../settings/window-link.tsx";
 import { HELP } from "../sheet/fields.ts";
 import {
   type BackTarget,
@@ -489,6 +490,9 @@ function Sitting({
   const [girths, setGirths] = useState<Readonly<Record<string, Girths>>>({});
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const settings = useQuery({ ...settingsQuery, select: figureModelOf });
+  // Read both opening choices once. A late settings retry must not change
+  // the motion or camera while someone is already using the viewer.
+  const [{ figureMotion, figureView }] = useState(currentSettings);
   const [settled, setSettled] = useState<{ key: string; revision: number } | null>(null);
 
   const serverHash = profile?.appearanceHash ?? null;
@@ -794,11 +798,19 @@ function Sitting({
           older estimate cannot supply it.
         </p>
         <p>
-          {!canAnalyze
-            ? "Complete the cast before measuring the group."
-            : model === null
-              ? "Choose a figure extraction model in Settings to read the card."
-              : "Check the apparent age in the card, then retry the reading."}
+          {!canAnalyze ? (
+            "Complete the cast before measuring the group."
+          ) : model === null ? (
+            <>
+              Choose a figure extraction model in{" "}
+              <WindowLink model={null} section="3d">
+                3D settings
+              </WindowLink>{" "}
+              to read the card.
+            </>
+          ) : (
+            "Check the apparent age in the card, then retry the reading."
+          )}
         </p>
       </div>
     ) : null;
@@ -869,6 +881,8 @@ function Sitting({
         <FigurePlate
           sitters={sitters}
           reading={reading}
+          defaultMotion={figureMotion}
+          defaultView={figureView}
           focusFace={focusFace}
           onAvailable={setAvailable}
           label={label}
