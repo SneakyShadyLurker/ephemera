@@ -756,40 +756,62 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(Math.max(...trace.slice(-6).map(Math.abs))).toBeLessThan(-0.2 * rebound);
   }, 60_000);
 
-  it("drives the shimmy through the ribs and releases both hip layers after the palm strike", () => {
+  it("lets the lower breast swing away from the ribs in Idle and releases both hip layers after the palm strike", () => {
     const { model } = engine;
-    const { rig } = sharedCurvyShape;
+    const { rig, traits } = sharedCurvyShape;
     const load = forwardLoad(model, rig, curvySpec.weight);
     const style = idleStyle(curvySpec, model, rig, load);
     const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
     const live = new DynamicTissueCpu(model, rig);
     const n = live.colored.baseNodes;
-    // Measure lateral travel relative to the moving rib cage. A rigid
-    // side-to-side swing alone must not count as a tissue response.
+    // Measure in the rib frame against each point's unloaded pose.
+    // A rigid lean or a side-to-side swing alone cannot open the fold.
     const chest = model.jointNames.indexOf("spine_3");
     const sway: number[] = [];
-    live.rebase(idle(3.95));
-    for (let f = 1; f <= 51; f++) {
-      const pose = live.step(idle(3.95 + f / 60), 1 / 60);
+    const opening: number[] = [];
+    live.rebase(idle(3.5));
+    for (let f = 1; f <= 78; f++) {
+      const time = 3.5 + f / 60;
+      const pose = live.step(idle(time), 1 / 60);
       expect(live.volumeStats().minJ).toBeGreaterThan(0);
+      if (time <= 3.95) continue;
       const m = invertRigidMat4(pose.boneMatrices, chest);
       let sum = 0,
-        mass = 0;
+        mass = 0,
+        lower = 0,
+        lowerMass = 0,
+        rim = 0,
+        rimMass = 0;
       for (let i = 0; i < n; i++) {
+        const v = model.cage.nodes[i]!;
+        const h = traits[4 * v + 2]!;
         const j = 2 * n + i;
-        if (!rig.overhang[i] || !rig.nodeInvMass[j]) continue;
+        if (h <= 0 || !rig.nodeInvMass[j]) continue;
+        const w = 1 / rig.nodeInvMass[j]!;
         const k = 3 * j;
-        const lateral =
-          m[0]! * (live.x[k]! - live.borderTarget[k]!) +
-          m[4]! * (live.x[k + 1]! - live.borderTarget[k + 1]!) +
-          m[8]! * (live.x[k + 2]! - live.borderTarget[k + 2]!);
-        sum += lateral / rig.nodeInvMass[j]!;
-        mass += 1 / rig.nodeInvMass[j]!;
+        const x = live.x[k]! - live.borderTarget[k]!;
+        const y = live.x[k + 1]! - live.borderTarget[k + 1]!;
+        const z = live.x[k + 2]! - live.borderTarget[k + 2]!;
+        const forward = m[2]! * x + m[6]! * y + m[10]! * z;
+        if (rig.overhang[i]) {
+          sum += w * (m[0]! * x + m[4]! * y + m[8]! * z);
+          mass += w;
+        }
+        if (h < 0.005) {
+          rim += w * forward;
+          rimMass += w;
+        } else if (h > 0.025 && model.template[3 * v + 1]! < 1.18) {
+          lower += w * forward;
+          lowerMass += w;
+        }
       }
       sway.push(sum / mass);
+      opening.push(lower / lowerMass - rim / rimMass);
     }
     expect(Math.max(...sway)).toBeGreaterThan(0.002);
     expect(Math.min(...sway)).toBeLessThan(-0.002);
+    expect(Math.min(...opening)).toBeGreaterThan(0.005);
+    expect(Math.max(...opening) - Math.min(...opening)).toBeGreaterThan(0.002);
     const { surface, deep, opposite, released, contactFrames } = measureIdleStrike(
       live,
       idle,

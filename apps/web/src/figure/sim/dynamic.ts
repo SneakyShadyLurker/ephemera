@@ -212,7 +212,7 @@ export interface DynamicRigData {
   readonly axillaryTether: Float32Array<ArrayBuffer>;
   /** Combined shoulder and inframammary attachment, in s⁻². */
   readonly fascialTether: Float32Array<ArrayBuffer>;
-  /** Wall-to-dermis rest length (m) and tensile stiffness per unit mass (s⁻²). */
+  /** Per column: rest length (m), tensile stiffness per mass (s⁻²), insertion rise (m). */
   readonly septa: Float32Array<ArrayBuffer>;
   /** Longitudinal support lost to constraint splitting at MOTION_HZ, in s⁻². */
   readonly breastSupport: Float32Array<ArrayBuffer>;
@@ -2193,7 +2193,7 @@ export class DynamicTissueCpu {
     snapPrev: boolean,
     dtFrame: number,
     preload?: Float32Array,
-  ): Float32Array {
+  ): void {
     this.palms.update(pose, snapPrev);
     if (snapPrev) this.lastPose = pose;
     if (snapPrev) this.relaxedLength.fill(0);
@@ -2521,7 +2521,6 @@ export class DynamicTissueCpu {
       this.wallPrev.set(this.wallTarget);
       this.borderPrev.set(borderTarget);
     }
-    return ribs;
   }
 
   /**
@@ -2550,7 +2549,7 @@ export class DynamicTissueCpu {
     );
     const clampedFrame = clamp(dtFrame, 1e-4, 1 / 30);
     const substeps = options.substeps ?? motionSubsteps(clampedFrame);
-    const nextRibs = this.updateKinematics(pose, false, clampedFrame);
+    this.updateKinematics(pose, false, clampedFrame);
 
     const {
       colored,
@@ -2596,13 +2595,15 @@ export class DynamicTissueCpu {
     // At shorter steps the splitting error falls with dt². Only restore
     // support along the moving torso, leaving transverse shear free.
     const supportScale = Math.min(1, (dt * MOTION_HZ) ** 2);
-    const ux = nextRibs[4]!,
-      uy = nextRibs[5]!,
-      uz = nextRibs[6]!;
     // Split the attachment projection around the elastic solve. Acting
     // only at the end lets a taut tether undo the settled indentation.
     // Two half projections retain exactly 1 / (1 + k dt²) of the offset.
     const halfTether = (alpha: number, damp: boolean) => {
+      // Row Y of world-to-standing is the moving superior axis. Sample
+      // it at the same instant as the wall, including through a turn.
+      const ux = spine2ToStand[1]!,
+        uy = spine2ToStand[5]!,
+        uz = spine2ToStand[9]!;
       for (let i = 0; i < baseNodes; i++) {
         const support = rig.breastSupport[i]! * supportScale;
         if (support > 0) {
@@ -2620,15 +2621,16 @@ export class DynamicTissueCpu {
         }
         // The deep insertion is kinematic. Apply the same tension-only
         // length constraint as the standing solve, leaving rotation free.
-        const rate = rig.septa[2 * i + 1]!;
+        const b = 3 * i;
+        const rate = rig.septa[b + 1]!;
         if (rate > 0) {
-          const b = 3 * i;
+          const rise = rig.septa[b + 2]!;
           const a = 3 * (LAYERS * baseNodes + i);
-          const dx = x[a]! - mix(borderPrev[b]!, borderTarget[b]!, alpha);
-          const dy = x[a + 1]! - mix(borderPrev[b + 1]!, borderTarget[b + 1]!, alpha);
-          const dz = x[a + 2]! - mix(borderPrev[b + 2]!, borderTarget[b + 2]!, alpha);
+          const dx = x[a]! - mix(borderPrev[b]!, borderTarget[b]!, alpha) - rise * ux;
+          const dy = x[a + 1]! - mix(borderPrev[b + 1]!, borderTarget[b + 1]!, alpha) - rise * uy;
+          const dz = x[a + 2]! - mix(borderPrev[b + 2]!, borderTarget[b + 2]!, alpha) - rise * uz;
           const len = long(dx, dy, dz);
-          const rest = rig.septa[2 * i]!;
+          const rest = rig.septa[b]!;
           if (len > rest) {
             const step = (1 - Math.sqrt(invDt2 / (rate + invDt2))) * (1 - rest / len);
             x[a]! -= step * dx;
@@ -2659,6 +2661,7 @@ export class DynamicTissueCpu {
 
     for (let sub = 0; sub < substeps; sub++) {
       const alpha = (sub + 1) / substeps;
+      interpolate(spine2ToStand, oldTrunk, newTrunk, alpha);
       // 1. Predict positions with momentum + gravity + wall-relative sliding velocity.
       for (let i = 0; i < baseNodes; i++) {
         const i3 = 3 * i;
@@ -2785,7 +2788,6 @@ export class DynamicTissueCpu {
 
       // 5. Dynamic multi-region skin-to-skin & self-contact folds.
       if (allowContact) {
-        interpolate(spine2ToStand, oldTrunk, newTrunk, alpha);
         interpolate(planes, oldPlanes, newPlanes, alpha);
         interpolate(wj, previous.worldJoints, pose.worldJoints, alpha);
         arms.set(wj.subarray(3 * this.jLArm, 3 * this.jLArm + 3), 0);

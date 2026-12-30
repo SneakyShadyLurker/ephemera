@@ -30,8 +30,9 @@ export interface Material {
   compression?: number;
   /** Fascial attachment stiffness per unit mass, s⁻². */
   fascialTether?: Float32Array;
-  /** Tension-only connections between dermis and deep fascia, s⁻². */
-  septa?: Float32Array;
+  /** Tension-only connections to deep fascia, with stiffness per mass
+   * (s⁻²) and height of the insertion above the column base (m). */
+  septa?: { rate: Float32Array; rise: Float32Array };
   /** Effective mass per unit rest volume, kg/m³. Unloading the scan uses fat. */
   density?: (a: number, b: number, c: number, layer: number) => number;
 }
@@ -188,6 +189,7 @@ export class Tissue {
   private readonly septa: {
     a: number;
     b: number;
+    rise: number;
     rest: number;
     rate: number;
     stiffness: number;
@@ -495,14 +497,16 @@ export class Tissue {
     let weight = 0;
     for (let r = 0; r < this.movers.length; r++) {
       const node = this.movers[r]!;
-      const tether = material.fascialTether?.[node % nodes];
+      const i = node % nodes;
+      const tether = material.fascialTether?.[i];
       if (tether) this.attachments.push({ node, stiffness: mass[node]! * tether });
-      const rate = material.septa?.[node % nodes];
-      if (rate && node >= LAYERS * nodes) {
+      if (node >= LAYERS * nodes && material.septa?.rate[i]) {
+        const rate = material.septa.rate[i]!;
+        const rise = material.septa.rise[i]!;
         const a = 3 * node;
-        const b = 3 * (node % nodes);
-        const rest = long(X[a]! - X[b]!, X[a + 1]! - X[b + 1]!, X[a + 2]! - X[b + 2]!);
-        this.septa.push({ a, b, rest, rate, stiffness: mass[node]! * rate });
+        const b = 3 * i;
+        const rest = long(X[a]! - X[b]!, X[a + 1]! - X[b + 1]! - rise, X[a + 2]! - X[b + 2]!);
+        this.septa.push({ a, b, rise, rest, rate, stiffness: mass[node]! * rate });
       }
       const mg = mass[node]! * GRAVITY;
       weight += mg * mg;
@@ -569,11 +573,11 @@ export class Tissue {
       fibreMaterial[2 * i] = this.rest[e]!;
       fibreMaterial[2 * i + 1] = 1 / this.tension[e]!;
     }
-    const septa = new Float32Array(this.nodes * 2);
-    for (const { b, rest, rate } of this.septa) {
-      const i = 2 * (b / 3);
-      septa[i] = rest;
-      septa[i + 1] = rate;
+    const septa = new Float32Array(this.nodes * 3);
+    for (const { b, rest, rate, rise } of this.septa) {
+      septa[b] = rest;
+      septa[b + 1] = rate;
+      septa[b + 2] = rise;
     }
     return { tetInvRest, tetMat, fibreMaterial, septa };
   }
@@ -698,9 +702,9 @@ export class Tissue {
     }
     // The septum can swing around its insertion and buckle in compression.
     // Only the extension of a taut column carries load back to the wall.
-    for (const { a, b, rest, stiffness } of this.septa) {
+    for (const { a, b, rise, rest, stiffness } of this.septa) {
       const dx = x[a]! - this.X[b]!,
-        dy = x[a + 1]! - this.X[b + 1]!,
+        dy = x[a + 1]! - this.X[b + 1]! - rise,
         dz = x[a + 2]! - this.X[b + 2]!;
       const l = long(dx, dy, dz);
       if (l <= rest) continue;
@@ -1102,9 +1106,9 @@ export class Tissue {
       K[o + 4]! += stiffness;
       K[o + 8]! += stiffness;
     }
-    for (const { a, b, rest, stiffness } of this.septa) {
+    for (const { a, b, rise, rest, stiffness } of this.septa) {
       const dx = x[a]! - this.X[b]!,
-        dy = x[a + 1]! - this.X[b + 1]!,
+        dy = x[a + 1]! - this.X[b + 1]! - rise,
         dz = x[a + 2]! - this.X[b + 2]!;
       const l = long(dx, dy, dz);
       if (l <= rest) continue;
