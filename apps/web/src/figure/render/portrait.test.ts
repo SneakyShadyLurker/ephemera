@@ -43,7 +43,7 @@ it("keeps supplied landmarks and active cast changes out of the studio's ordinar
     cache,
     guests,
     figures,
-    rehearsed: new Set(["skin"]),
+    rehearsed: new Set([`skin:${spec.intimate.anatomy}`]),
     built,
     scene: { add: vi.fn() },
     compiling: new Set(),

@@ -148,24 +148,35 @@ const OTHER_BODY_NOUN =
 const PRIMARY_MALE_NOUN =
   /\b(?:penis|cock|dick|phallus|shaft|scrotum|testes|testicles|balls|glans)\b/i;
 const PRIMARY_FEMALE_NOUN =
-  /\b(?:vulva|vagina|pussy|labia|majora|minora|clitoris|clit|vestibule|fourchette)\b/i;
+  /\b(?:vulva|vagina|pussy|labia|labium|majora|minora|clitoris|clit|vestibule|fourchette)\b/i;
 const SECONDARY_MALE_HINT =
   /\b(?:foreskin|prepuce|uncircumcised|circumcised|uncut|grower|shower|erect|flaccid)\b/i;
 const SECONDARY_FEMALE_HINT = /\b(?:innie|outie|mound|mons)\b/i;
 
 const ANATOMY_NEG_TERM =
-  "(?:labia\\s+(?:minora|majora)|(?:(?:inner|outer)(?:\\s+(?:and|or)\\s+(?:inner|outer))?)\\s+(?:labia|lips?)|clitoral\\s+(?:hood|glans)|pubic\\s+mound|mons\\s+pubis|penis|cock|dick|phallus|shaft|scrotum|testes|testicles|balls|glans|foreskin|prepuce|uncircumcised|circumcised|uncut|grower|shower|vulva|vagina|pussy|labia|majora|minora|clitoris|clit|innie|outie|mound|mons|vestibule|fourchette)";
+  "(?:labia\\s+(?:minora|majora)|(?:(?:inner|outer)(?:\\s+(?:and|or)\\s+(?:inner|outer))?)\\s+(?:labia|lips?)|clitoral\\s+(?:hood|glans)|pubic\\s+mound|mons\\s+pubis|penis|cock|dick|phallus|shaft|scrotum|testes|testicles|balls|glans|foreskin|prepuce|uncircumcised|circumcised|uncut|grower|shower|vulva|vagina|pussy|labia|labium|majora|minora|clitoris|clit|innie|outie|mound|mons|vestibule|fourchette)";
 const ANATOMY_QUALIFIER =
-  "(?:a|an|any|real|visible|external|internal|intact|functional|prominent|protruding|exposed|hanging|small|large|big|tiny|petite|full|puffy|plump|pubic|male|female)";
+  "(?:a|an|any|real|visible|external|internal|intact|functional|prominent|protruding|exposed|hanging|dangling|pendulous|draped|small|large|big|tiny|petite|full|puffy|plump|pubic|male|female)";
 const QUALIFIED_ANATOMY_NEG_TERM = `(?:${ANATOMY_QUALIFIER}\\s+){0,3}${ANATOMY_NEG_TERM}`;
 const NEGATED_ORGAN_LIST = new RegExp(
   `\\b(?:no|not|neither|without|lacks?|missing|never)\\s+${QUALIFIED_ANATOMY_NEG_TERM}(?:\\s+(?:or|nor)\\s+${QUALIFIED_ANATOMY_NEG_TERM})*\\b|\\b(?:foreskin|prepuce)\\s+(?:removed|gone|absent)\\b`,
   "gi",
 );
 
+function genitalWording(text: string): string {
+  return text
+    .replace(/\binn(?:ie|y|ies)\b/gi, "innie")
+    .replace(/\boutt?(?:ie|y|ies)\b/gi, "outie")
+    .replace(/’/g, "'")
+    .replace(/\b(is|are|do|does|has|have)n't\b/gi, "$1 not")
+    .replace(/\b(?:not|never)\s+have\b/gi, "without");
+}
+
 function resolveAnatomy(genitalsText: string, male: number): "male" | "female" {
   // Strip negated organ and secondary hint mentions ("no penis", "no foreskin", "foreskin removed") first.
-  const positive = genitalsText.replace(NEGATED_ORGAN_LIST, " ");
+  const positive = genitalWording(genitalsText)
+    .replace(NEGATED_ORGAN_LIST, " ")
+    .replace(/\bclitoral\s+glans\b/gi, "clitoris");
   const hasPrimaryMale = PRIMARY_MALE_NOUN.test(positive);
   const hasPrimaryFemale = PRIMARY_FEMALE_NOUN.test(positive);
   if (hasPrimaryMale && !hasPrimaryFemale) return "male";
@@ -2311,65 +2322,157 @@ export function vulvaShapeAsymmetry(shape: VulvaShape, seed: number): number {
   const raw = shape === "asymmetric" ? sign * (0.38 + 0.14 * roll()) : (roll() - 0.5) * 0.42;
   return clamp(raw, -0.55, 0.55);
 }
-const VULVA_ASYM_RE = new RegExp(`\\b(?:${VULVA_ASYM_SRC})\\b`, "i");
 
+// Canonicalize only descriptions of this region. A bare "innie" elsewhere
+// can refer to a navel or nipple, and "lips" can describe a face.
+function vulvaWording(text: string): string {
+  return (
+    genitalWording(text)
+      .replace(/[‐‑‒–—]/g, "-")
+      .replace(
+        /\b(?:cute|dainty|little|pretty)\s+(?=(?:innie|outie|(?:inner |outer )?(?:lips|petals|labia))\b)/gi,
+        "",
+      )
+      .replace(/\blabia[-\s]+minora\b/gi, "inner lips")
+      .replace(/\blabia[-\s]+majora\b/gi, "outer lips")
+      .replace(/\blabium[-\s]+minus\b/gi, "inner lip")
+      .replace(/\blabium[-\s]+majus\b/gi, "outer lip")
+      .replace(/\b(inner|outer)[- ]labia\b/gi, "$1 lips")
+      .replace(/\b(?:dangly|hanging|drooping)\b/gi, "dangling")
+      // Preserve the directional qualifier before moving adjectives before nouns.
+      .replace(/\b(?:open|parted)\s+(?:at\s+the\s+top|anteriorly)\b/gi, "horseshoe")
+      .replace(
+        /\b(?:vulva|vagina|pussy|genitals?)\s+(?:is|are)\s+((?:not |never )?)(puffy|pillowy|plump|closed|open)\b/gi,
+        "$1$2 vulva",
+      )
+      .replace(
+        /\b((?:left|right|one) (?:inner )?(?:lips?|labia|labium|petals?)) (?:hangs?|protrudes?) (?:slightly )?(?:lower|farther|further|more)\b/gi,
+        "$1 longer",
+      )
+      // Keep comparisons between folds distinct from left/right differences.
+      .replace(
+        /\b(?:outer lips (?:fully |completely )?(?:cover|hide|conceal) (?:the |her )?inner lips|inner lips (?:are )?(?:fully |completely )?(?:covered|hidden|concealed) by (?:the |her )?outer lips)\b/gi,
+        "tucked inner lips",
+      )
+      .replace(
+        /\binner lips (?:are )?(?:longer|larger) than (?:the |her )?outer lips\b/gi,
+        "protruding inner lips",
+      )
+      .replace(
+        /\b((?:inner |outer )?(?:lips|labia|petals))\s+(?:(?:that |which )?(?:are|stay|remain)\s+)?((?:not |never |neither )?)(?:neatly |slightly )?(tucked|hidden|visible|prominent|parted|open|closed|puffy|plump|pillowy|flared|winged|ruffled|uneven|dangling|pendulous|draping|draped|short|long|separated|protruding)\b/gi,
+        "$2$3 $1",
+      )
+      .replace(
+        /\b((?:inner )?(?:lips|labia|petals))\s+(?:that |which )?(?:(?:do not|never)\s+)?(hang|dangle|drape|droop|peek|flare|protrude|stick out|extend(?:ing)? (?:past|beyond))\b/gi,
+        (phrase: string, noun: string, verb: string) => {
+          const denied = /\b(?:not|never)\b/i.test(phrase) ? "not " : "";
+          const word = /^(?:hang|dangle|drape|droop)$/i.test(verb)
+            ? "dangling"
+            : /^peek$/i.test(verb)
+              ? "peeking"
+              : /^flare$/i.test(verb)
+                ? "flared"
+                : "protruding";
+          return `${denied}${word} ${noun}`;
+        },
+      )
+      .replace(
+        /\b(?:longer|larger|bigger|fuller)\s+(left|right)\s+((?:inner )?(?:lips?|labia|labium|petals?))\b/gi,
+        "$1 $2 longer",
+      )
+  );
+}
+
+const SIDE_SRC = String.raw`(?:inner\s+)?(?:lips?|labia|labium|petals?)\s+(?:(?:is|are)\s+)?(?:slightly\s+)?(?:longer|larger|bigger|fuller)`;
+const VULVA_ASYM_RE = new RegExp(
+  `\\b(?:${VULVA_ASYM_SRC}|(?:left|right|one)\\s+${SIDE_SRC})\\b`,
+  "i",
+);
+const LONGER_SIDE = new RegExp(`\\b(?:left|right)\\s+${SIDE_SRC}\\b`, "i");
+const GENERIC_TUCKED_RE =
+  /\b(?:innie|(?:neat(?:ly)?\s*)?tucked(?:\s+(?:inner )?(?:labia|lips|petals))?|(?:hidden|small|short|petite)\s*(?:inner )?(?:labia|lips|petals))\b/i;
+const GENERIC_FLUSH_RE = /\b(?:flush|medium\s*(?:inner )?(?:labia|lips))\b/i;
+const GENERIC_PROMINENT_RE =
+  /\b(?:outie|(?:prominent|long|protruding)\s*(?:inner\s*)?(?:labia|lips|petals)|(?:visible|prominent|long|protruding)\s*inner(?:\s*lips)?)\b/i;
+
+// One vocabulary for both direct and negated descriptions. Prefer a named
+// silhouette to a generic description of how much of a margin is visible.
 const VULVA_SHAPE_PATTERNS: readonly (readonly [VulvaShape, RegExp])[] = [
   [
     "butterfly",
-    /\b(?:butterfly|winged\s*(?:labia|lips)|flared\s*(?:labia|lips)|ruffled\s*(?:labia|lips|wings))\b/i,
+    /\b(?:butterfly(?:\s+wings)?|(?:winged|flared|ruffled|frilly|scalloped)\s*(?:inner\s*)?(?:labia|lips|wings|petals))\b/i,
   ],
   [
     "curtain",
-    /\b(?:curtain(?:s)?|draping\s*(?:labia|lips)|hanging\s*(?:labia|lips)|ribbon\s*(?:labia|lips)|long\s*(?:labia|inner|lips))\b/i,
+    /\b(?:curtains?|(?:draping|draped|dangling|pendulous|ribbon(?:[- ]like)?|long)\s*(?:inner\s*)?(?:labia|lips|petals)|long\s*inner)\b/i,
   ],
   [
     "horseshoe",
-    /\b(?:horseshoe|upper[- ]?parted|v[- ]?shaped\s*cleft|anterior\s*(?:labia|lips))\b/i,
+    /\b(?:horse[- ]?shoe|upper[- ]?parted|v[- ]?shaped\s*cleft|anterior\s*(?:labia|lips)|anteriorly\s+(?:parted|open))\b/i,
   ],
-  ["tulip", /\b(?:tulip|flower[- ]?bud|peeking\s*(?:labia|inner|lips|bud)|petal[- ]?bud)\b/i],
+  [
+    "tulip",
+    /\b(?:tulip|(?:flower|petal)[- ]?bud|(?:peeking|peek[- ]?a[- ]?boo)\s*(?:inner\s*)?(?:labia|lips|petals|bud)|peeking\s*inner)\b/i,
+  ],
   [
     "open",
-    /\b(?:open\s*(?:vulva|cleft|majora|outer)|parted\s*(?:outer|majora|lips|cleft)|wide\s*cleft|exposed\s*(?:vestibule|inner))\b/i,
+    /\b(?:(?:open|parted|separated)\s*(?:vulva|vagina|pussy|cleft|majora|outer(?:\s*lips)?)|parted\s*(?:lips|petals)|wide\s*cleft|exposed\s*(?:vestibule|inner))\b/i,
   ],
   [
     "closed",
-    /\b(?:barbie|closed\s*(?:vulva|cleft|slit)|tight\s*slit|innie|tucked|neat(?:ly)?\s*tucked|hidden\s*(?:labia|lips)|small\s*(?:labia|lips)|petite\s*(?:labia|lips))\b/i,
+    new RegExp(
+      `\\b(?:barbie|closed\\s*(?:vulva|vagina|pussy|cleft|slit|outer lips)|tight\\s*slit|closed[- ]bud|${GENERIC_TUCKED_RE.source})\\b`,
+      "i",
+    ),
   ],
   [
     "puffy",
-    /\b(?:puffy\s*(?:vulva|mound|outer|lips)|pillowy\s*(?:vulva|mound|outer|lips)|plump\s*(?:vulva|mound|outer|lips))\b/i,
+    /\b(?:puffy|pillowy|plump|cushiony|full)\s*(?:vulva|mound|outer(?:\s*lips)?|labia|lips|petals)\b/i,
   ],
   ["asymmetric", VULVA_ASYM_RE],
 ];
 
-const PROMINENT_MINORA_SRC =
-  "outie|prominent\\s*(?:labia|inner|lips)|long\\s*(?:labia|inner|lips)|butterfly|curtain(?:s)?|draping\\s*(?:labia|lips)|hanging\\s*(?:labia|lips)|flared\\s*(?:labia|lips)|protruding\\s*(?:labia|lips)|visible\\s*inner(?:\\s*lips)?|winged\\s*(?:labia|lips)|ruffled\\s*(?:labia|lips|wings)";
-const TUCKED_MINORA_SRC =
-  "innie|barbie|closed\\s*(?:vulva|cleft|slit)|tucked|neat(?:ly)?\\s*tucked|hidden\\s*(?:labia|lips)|small\\s*(?:labia|lips)|petite\\s*(?:labia|lips)";
-const FLUSH_MINORA_SRC =
-  "flush|medium\\s*(?:labia|lips)|tulip|horseshoe|peeking\\s*(?:labia|inner|lips)";
-const PROMINENT_MINORA_RE = new RegExp(`\\b(?:${PROMINENT_MINORA_SRC})\\b`, "i");
-const TUCKED_MINORA_RE = new RegExp(`\\b(?:${TUCKED_MINORA_SRC})\\b`, "i");
-const FLUSH_MINORA_RE = new RegExp(`\\b(?:${FLUSH_MINORA_SRC})\\b`, "i");
-const GENERIC_TUCKED_RE =
-  /\b(?:innie|tucked|neat(?:ly)?\s*tucked|hidden\s*(?:labia|lips)|small\s*(?:labia|lips)|petite\s*(?:labia|lips))\b/i;
-const GENERIC_FLUSH_RE = /\b(?:flush|medium\s*(?:labia|lips))\b/i;
-const GENERIC_PROMINENT_RE =
-  /\b(?:outie|prominent\s*(?:labia|inner|lips)|long\s*(?:labia|inner|lips)|protruding\s*(?:labia|lips)|visible\s*inner(?:\s*lips)?)\b/i;
-const VULVA_NEG_ITEM = `(?:${PROMINENT_MINORA_SRC}|${TUCKED_MINORA_SRC}|${FLUSH_MINORA_SRC}|open\\s*(?:vulva|cleft|majora|outer)|parted\\s*(?:outer|majora|lips|cleft)|${VULVA_ASYM_SRC}|puffy\\s*(?:vulva|mound|mons|outer|lips)|pillowy\\s*(?:vulva|mound|mons|outer|lips)|plump\\s*(?:vulva|mound|mons|outer|lips)|puffy|plump|pillowy|fleshy|full\\s*(?:mound|mons|outer|lips|vulva)|slim|lean|delicate|flat\\s*(?:mound|mons)|petite\\s*outer|ruffled|scalloped|frilly|hooded(?:\\s*clit(?:oris)?)?|(?:exposed|visible|covered)\\s*clit(?:oris)?|(?:parted|retracted|deep|snug)\\s*hood|(?:prominent|large|big|swollen|pronounced|tiny|small|petite|hidden)\\s*(?:clit(?:oris)?|hood)|(?:pale|baby|light|soft|bright|dark|deep|very\\s*dark)\\s+(?:pink|rosy|peach|brown|plum|mauve|purple)|pink|rosy|peach|dark|brown|plum|mauve|purple|deep)`;
+const VULVA_TERMS = [
+  ...VULVA_SHAPE_PATTERNS.map(([, pattern]) => pattern.source),
+  GENERIC_PROMINENT_RE.source,
+  GENERIC_FLUSH_RE.source,
+].join("|");
+// A shared noun can be omitted from either side of "neither X nor Y".
+// Consume the same free modifiers that would otherwise change the fit.
+const FLARED_RE = /\b(?:flared|winged|butterfly)\b/i;
+const DRAPED_RE = /\b(?:curtain(?:s)?|draping|draped|dangling|pendulous)\b/i;
+const RUFFLED_RE = /\b(?:ruffled|scalloped|frilly|crinkled|crenulated)\b/i;
+const VULVA_NEG_ITEM = `(?:${VULVA_TERMS}|(?:puffy|pillowy|plump)\\s*mons|puffy|plump|pillowy|fleshy|full\\s*(?:mound|mons|outer|lips|vulva)|slim|lean|delicate|flat\\s*(?:mound|mons)|petite\\s*outer|${FLARED_RE.source}|${DRAPED_RE.source}|${RUFFLED_RE.source}|hooded(?:\\s*clit(?:oris)?)?|(?:exposed|visible|covered)\\s*clit(?:oris)?|(?:parted|retracted|deep|snug)\\s*hood|(?:prominent|large|big|swollen|pronounced|tiny|small|petite|hidden)\\s*(?:clit(?:oris)?|hood)|(?:pale|baby|light|soft|bright|dark|deep|very\\s*dark)\\s+(?:pink|rosy|peach|brown|plum|mauve|purple)|pink|rosy|peach|dark|brown|plum|mauve|purple|deep)`;
 const NEG_VULVA_RE = new RegExp(
-  `\\b(?:not|never|no|without|neither)\\s+(?:an?\\s+)?(?:(?:very|too|really)\\s+)?(${VULVA_NEG_ITEM})(?:\\s+(?:or|nor)\\s+(?:an?\\s+)?(?:(?:very|too|really)\\s+)?(${VULVA_NEG_ITEM}))*\\b`,
+  `\\b(?:not|never|no|without|neither)\\s+(?:an?\\s+)?(?:(?:very|too|really|cute|little)\\s+)?(?:${VULVA_NEG_ITEM})\\b(?:\\s+(?:or|nor)\\s+(?:an?\\s+)?(?:(?:very|too|really|cute|little)\\s+)?(?:${VULVA_NEG_ITEM})\\b)*`,
   "gi",
 );
+
+// A coordinated modifier can borrow the preceding noun, but only when
+// the whole fragment describes a shape. Never carry a cue into new prose.
+const VULVA_PREDICATE = new RegExp(
+  `^(?:(?:an?|is|are|very|slightly|quite|cute|little|pretty|not|no|never|without)\\s+){0,4}(?:${VULVA_TERMS})$`,
+  "i",
+);
+
+export function vulvaContinuation(part: string, subject: string): string {
+  const phrase = vulvaWording(part);
+  if (VULVA_PREDICATE.test(phrase) || !phrase.replace(NEG_VULVA_RE, "").trim()) return part;
+  const noun = /^(?:vagina|pussy|genitals?)$/i.test(subject) ? "vulva" : subject;
+  const complete = vulvaWording(`${part} ${noun}`);
+  return VULVA_PREDICATE.test(complete) ? complete : "";
+}
 
 function readVulva(
   genitalsText: string,
   tone: number,
   groups: Readonly<Record<FigureGroup, number>>,
   bmi: number,
-  rand: () => number,
+  seed: number,
+  suggested?: Partial<FigureIntimate["vulva"]>,
 ): FigureIntimate["vulva"] {
   // Unconditional baseline draws so card overrides never shift unrelated traits.
+  const rand = prng(seed ^ 0x91e4c2a1);
   const rMaj = rand();
   const rMinKind = rand();
   const rMinScale = rand();
@@ -2388,7 +2491,7 @@ function readVulva(
   const rMargin = rand();
   const rAsymSign = rand();
 
-  const text = genitalsText.trim();
+  const text = vulvaWording(genitalsText.trim());
 
   // Strip negated vulva shapes, labia minora kinds, sizes, and colors (including mixed "or"/"nor" lists) in one pass.
   const excludedMinora = new Set<LabiaMinoraKind>();
@@ -2402,26 +2505,31 @@ function readVulva(
       if (re.test(full)) excludedShapes.add(candidate);
     }
     if (/\b(?:puffy|plump|pillowy)\b/i.test(full)) excludedShapes.add("puffy");
+    if (FLARED_RE.test(full)) excludedShapes.add("butterfly");
+    if (DRAPED_RE.test(full)) excludedShapes.add("curtain");
     if (VULVA_ASYM_RE.test(full)) negatedAsym = true;
     return " ";
   });
 
   // 1. Resolve explicit or fallback VulvaShape archetype.
   const hasAsymWord = !negatedAsym && VULVA_ASYM_RE.test(cleanedVulva);
-  const explicitProminent = PROMINENT_MINORA_RE.test(cleanedVulva);
-  const explicitTucked = TUCKED_MINORA_RE.test(cleanedVulva);
-  const explicitFlush = FLUSH_MINORA_RE.test(cleanedVulva);
+  const genericProminent = GENERIC_PROMINENT_RE.test(cleanedVulva);
+  const genericFlush = GENERIC_FLUSH_RE.test(cleanedVulva);
 
   let shape: VulvaShape | undefined;
   for (const [candidate, re] of VULVA_SHAPE_PATTERNS) {
     if (candidate === "asymmetric" || excludedShapes.has(candidate)) continue;
     // Do not let generic "puffy mound" shadow an explicit prominent outie ("prominent outie labia, plump mound").
-    if (candidate === "puffy" && (explicitProminent || explicitFlush)) continue;
+    if (candidate === "puffy" && (genericProminent || genericFlush)) continue;
     if (re.test(cleanedVulva)) {
       shape = candidate;
       break;
     }
   }
+  const explicitProminent = genericProminent || shape === "curtain" || shape === "butterfly";
+  const explicitTucked = shape === "closed" || GENERIC_TUCKED_RE.test(cleanedVulva);
+  const explicitFlush = genericFlush || shape === "tulip" || shape === "horseshoe";
+  const statedShape = shape ?? (hasAsymWord ? "asymmetric" : undefined);
   if (shape === undefined) {
     const generalTable: readonly [number, VulvaShape][] = [
       [0.2, "closed"],
@@ -2498,14 +2606,39 @@ function readVulva(
     }
   }
 
+  // A concrete card description owns the silhouette and laterality. Reject
+  // a conflicting set of fold dimensions together, keeping independent traits.
+  const proposal = suggested?.shape;
+  const statedKind = explicitProminent
+    ? "prominent"
+    : explicitTucked
+      ? "tucked"
+      : explicitFlush
+        ? "flush"
+        : undefined;
+  const conflicts = (kind: LabiaMinoraKind) =>
+    excludedMinora.has(kind) || (statedKind !== undefined && statedKind !== kind);
+  const conflict =
+    (proposal &&
+      (excludedShapes.has(proposal) ||
+        (statedShape && proposal !== statedShape) ||
+        conflicts(VULVA_PRESETS[proposal].minora))) ||
+    (suggested?.minora && conflicts(suggested.minora));
+  const dimensions = conflict ? undefined : suggested;
+  const newShape = dimensions?.shape !== undefined && dimensions.shape !== shape;
+  shape = dimensions?.shape ?? shape;
   const preset = VULVA_PRESETS[shape];
+  const fit = newShape
+    ? { ...preset, asymmetry: vulvaShapeAsymmetry(shape, seed), ...dimensions }
+    : dimensions;
   const bmiShift = clamp((bmi - 22) / 28, -0.18, 0.24);
 
   // 2. Outer majora, mons, spread, and cleft reach with natural per-person variations.
-  let majoraFullness = preset.majoraFullness + (rMaj - 0.5) * 0.2 + bmiShift;
-  let majoraSpread = preset.majoraSpread + (rSpread - 0.5) * 0.16;
-  let monsFullness = preset.monsFullness + (rMons - 0.5) * 0.18 + bmiShift * 0.85;
-  const cleftLength = preset.cleftLength + (rCleft - 0.5) * 0.12;
+  let majoraFullness = fit?.majoraFullness ?? preset.majoraFullness + (rMaj - 0.5) * 0.2 + bmiShift;
+  let majoraSpread = fit?.majoraSpread ?? preset.majoraSpread + (rSpread - 0.5) * 0.16;
+  let monsFullness =
+    fit?.monsFullness ?? preset.monsFullness + (rMons - 0.5) * 0.18 + bmiShift * 0.85;
+  const cleftLength = fit?.cleftLength ?? preset.cleftLength + (rCleft - 0.5) * 0.12;
 
   if (
     /\b(?:puffy|plump|pillowy|fleshy|full\s*(?:mound|mons|outer|lips|vulva))\b/i.test(cleanedVulva)
@@ -2529,12 +2662,12 @@ function readVulva(
   }
 
   // 3. Labia minora presentation & detailed shape variations.
-  let minora: LabiaMinoraKind = preset.minora;
-  let minoraScale = preset.minoraScale + (rMinScale - 0.5) * 0.22;
-  let minoraThickness = preset.minoraThickness + (rThick - 0.5) * 0.2;
-  let minoraRuffle = preset.minoraRuffle + (rRuffle - 0.5) * 0.18;
-  const minoraPeak = preset.minoraPeak + (rPeak - 0.5) * 0.12;
-  let minoraFlare = preset.minoraFlare + (rFlare - 0.5) * 0.16;
+  let minora: LabiaMinoraKind = fit?.minora ?? preset.minora;
+  let minoraScale = fit?.minoraScale ?? preset.minoraScale + (rMinScale - 0.5) * 0.22;
+  let minoraThickness = fit?.minoraThickness ?? preset.minoraThickness + (rThick - 0.5) * 0.2;
+  let minoraRuffle = fit?.minoraRuffle ?? preset.minoraRuffle + (rRuffle - 0.5) * 0.18;
+  const minoraPeak = fit?.minoraPeak ?? preset.minoraPeak + (rPeak - 0.5) * 0.12;
+  let minoraFlare = fit?.minoraFlare ?? preset.minoraFlare + (rFlare - 0.5) * 0.16;
 
   if (explicitProminent) {
     minora = "prominent";
@@ -2547,7 +2680,7 @@ function readVulva(
     minoraScale = clamp(minoraScale, 0.78, 1.16);
   }
 
-  if (/\b(?:ruffled|scalloped|frilly|crinkled|crenulated)\b/i.test(cleanedVulva)) {
+  if (RUFFLED_RE.test(cleanedVulva)) {
     minoraRuffle = Math.max(minoraRuffle, 0.8 + 0.16 * rRuffle);
   } else if (
     /\b(?:smooth\s*(?:inner\s*)?(?:labia|lips|edges?)|sleek\s*(?:labia|lips))\b/i.test(cleanedVulva)
@@ -2559,33 +2692,25 @@ function readVulva(
   } else if (/\b(?:thin|delicate|wafer|fine)\s+(?:inner\s+)?(?:labia|lips)\b/i.test(cleanedVulva)) {
     minoraThickness = Math.min(minoraThickness, 0.74 + 0.08 * rThick);
   }
-  if (/\b(?:flared|winged|butterfly)\b/i.test(cleanedVulva)) {
+  if (FLARED_RE.test(cleanedVulva)) {
     minoraFlare = Math.max(minoraFlare, 0.84 + 0.12 * rFlare);
-  } else if (/\b(?:curtain(?:s)?|draping|hanging)\b/i.test(cleanedVulva)) {
+  } else if (DRAPED_RE.test(cleanedVulva)) {
     minoraFlare = Math.min(minoraFlare, 0.22);
   }
 
   // 4. Natural left/right labial asymmetry (+left fuller, -right fuller).
-  let explicitSide: 1 | -1 | 0 = 0;
-  if (
-    /\bleft\s+(?:labia|lip|inner\s*lip)\s+(?:longer|larger|bigger|fuller)\b/i.test(cleanedVulva)
-  ) {
-    explicitSide = 1;
-  } else if (
-    /\bright\s+(?:labia|lip|inner\s*lip)\s+(?:longer|larger|bigger|fuller)\b/i.test(cleanedVulva)
-  ) {
-    explicitSide = -1;
-  }
+  const side = cleanedVulva.match(LONGER_SIDE)?.[0];
+  const explicitSide = side ? (/^left/i.test(side) ? 1 : -1) : 0;
   const asymSign = explicitSide !== 0 ? explicitSide : rAsymSign < 0.52 ? 1 : -1;
-  const asymmetry =
-    shape === "asymmetric" || hasAsymWord || explicitSide !== 0
-      ? asymSign * (0.38 + 0.14 * rAsym)
-      : negatedAsym
-        ? (rAsym - 0.5) * 0.08
-        : (rAsym - 0.5) * 0.42;
+  const offset = asymSign * (0.38 + 0.14 * rAsym);
+  const asymmetry = hasAsymWord
+    ? offset
+    : negatedAsym
+      ? (rAsym - 0.5) * 0.08
+      : (fit?.asymmetry ?? (shape === "asymmetric" ? offset : (rAsym - 0.5) * 0.42));
 
   // 5. Clitoral hood & glans scale + prepuce coverage.
-  let clitorisScale = 0.86 + 0.3 * rClit;
+  let clitorisScale = suggested?.clitorisScale ?? 0.86 + 0.3 * rClit;
   if (
     /\b(?:prominent|large|big|swollen|pronounced)\s*(?:clit(?:oris)?|hood)\b/i.test(cleanedVulva)
   ) {
@@ -2594,7 +2719,8 @@ function readVulva(
     clitorisScale = 0.74 + 0.08 * rClit;
   }
 
-  let hoodCoverage = preset.hoodCoverage + (rHood - 0.5) * 0.16;
+  let hoodCoverage =
+    suggested?.hoodCoverage ?? fit?.hoodCoverage ?? preset.hoodCoverage + (rHood - 0.5) * 0.16;
   if (
     /\b(?:exposed\s*clit(?:oris)?|parted\s*hood|retracted\s*hood|visible\s*clit(?:oris)?)\b/i.test(
       cleanedVulva,
@@ -2612,20 +2738,23 @@ function readVulva(
   // 6. Phenotype intimate pigmentation + margin melanin gradient (ignoring pubic hair color).
   const vulvaPigText = withoutHairText(cleanedVulva);
   let pigmentShift =
+    suggested?.pigmentShift ??
     -0.1 * groups.white * (1 - tone) +
-    0.1 * groups.asian +
-    0.18 * groups.middleEastern +
-    0.26 * groups.black +
-    (rPig - 0.5) * 0.26;
+      0.1 * groups.asian +
+      0.18 * groups.middleEastern +
+      0.26 * groups.black +
+      (rPig - 0.5) * 0.26;
   if (/\b(?:pale\s*pink|bright\s*pink|pink|rosy|peach)\b/i.test(vulvaPigText)) pigmentShift = -0.48;
   else if (/\b(?:dark|brown|plum|mauve|purple|deep)\b/i.test(vulvaPigText)) pigmentShift = 0.62;
 
   let marginDarkening =
+    suggested?.marginDarkening ??
+    fit?.marginDarkening ??
     preset.marginDarkening +
-    0.24 * tone +
-    0.16 * (groups.middleEastern + groups.black) -
-    0.08 * groups.white * (1 - tone) +
-    (rMargin - 0.5) * 0.22;
+      0.24 * tone +
+      0.16 * (groups.middleEastern + groups.black) -
+      0.08 * groups.white * (1 - tone) +
+      (rMargin - 0.5) * 0.22;
   if (/\b(?:dark(?:er)?\s*(?:edges?|margins?|rims?|tips?)|two[- ]?tone)\b/i.test(cleanedVulva)) {
     marginDarkening = 0.86 + 0.12 * rMargin;
   } else if (/\b(?:uniform\s*pink|even\s*pink|pale\s*pink)\b/i.test(cleanedVulva)) {
@@ -2659,6 +2788,8 @@ export function readIntimate(input: {
   cardSeat?: string;
   buildText?: string;
   genitalsText: string;
+  vulvaText: string;
+  suggestedVulva?: Partial<FigureIntimate["vulva"]> | undefined;
   skinText: string;
   negativeAppearanceText?: string;
   male: number;
@@ -2710,11 +2841,12 @@ export function readIntimate(input: {
       prng(input.seed ^ 0x5c2f81a3),
     ),
     vulva: readVulva(
-      input.genitalsText,
+      input.vulvaText,
       input.tone,
       input.groups,
       input.bmi,
-      prng(input.seed ^ 0x91e4c2a1),
+      input.seed,
+      input.suggestedVulva,
     ),
   };
 }

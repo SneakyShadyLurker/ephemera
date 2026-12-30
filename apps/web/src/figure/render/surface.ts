@@ -1203,6 +1203,17 @@ export function areolaPlane(relief: Relief, left: N, dx: N, dy: N): N {
   return tsl.vec2(m.x.mul(dx).add(m.y.mul(dy)), m.z.mul(dx).add(m.w.mul(dy))).toVar();
 }
 
+/** The body owns only the upper cushions. Use the same support for the
+ * displacement and its region mask, also sampled by majoraZone on the CPU. */
+export function majoraMask(r: N, length: N): N {
+  const lo = float(0.041).sub(length.sub(1).mul(0.008));
+  const hi = float(0.118).add(length.sub(1).mul(0.012));
+  return smoothstep(lo, lo.add(0.032), r.z)
+    .mul(smoothstep(hi, hi.sub(0.018), r.z))
+    .mul(smoothstep(0.764, 0.786, r.y))
+    .mul(smoothstep(0.816, 0.788, r.y));
+}
+
 /** The same lower attachment on the displaced skin and in the fold mask.
  * The material height follows the footprint of each fitted side. */
 export function lowerBreastFold(relief: Relief, r: N, nipY: N, height: N): N {
@@ -1264,9 +1275,6 @@ export interface Relief {
   arousal: Uniform<number>;
   /** Female outer vulva sculpture: (majoraFullness, majoraSpread, monsFullness, cleftLength). */
   vulvaOuter: Uniform<THREE.Vector4>;
-  pelvicWarp: Uniform<THREE.Matrix4>;
-  openingProjection: Uniform<THREE.Matrix4>;
-  openingAxis: Uniform<THREE.Vector3>;
   /** Stable per-person offset so freckles, moles, veins and mottling are unique to each person. */
   seed: Uniform<THREE.Vector3>;
 }
@@ -1782,19 +1790,16 @@ export class Surface {
             h.subAssign(inguinal.mul(mix(0.002, 0.0028, female)).mul(bare));
           });
 
-          // Seamless L5 female bare pelvic anatomy sculpted directly into the body mesh across all 8 vulva
-          // shapes: mons pubis, plump/sleek labia majora cushions, lateral labiocrural sulci separating
-          // majora from inner thighs, and a crisp two-scale recessed pudendal cleft (matched 1:1 with groom.ts).
+          // Fade the upper cushion into the mons. The lower folds are
+          // already on the shell. Extruding the thigh here would carry a
+          // second ridge around the moving crease when its normal turns.
           If(
             femalePelvis.greaterThan(0).and(r.y.lessThan(0.92)).and(r.z.greaterThan(0.002)),
             () => {
               const majFull = vulvaOuter.x;
               const majSpread = vulvaOuter.y;
               const monsFull = vulvaOuter.z;
-              const cleftLen = vulvaOuter.w;
               const spread01 = majSpread.sub(0.55).div(0.9).clamp(0, 1);
-              const zLo = float(0.012).sub(cleftLen.sub(1).mul(0.008));
-              const zHi = float(0.118).add(cleftLen.sub(1).mul(0.012));
               const mons = exp(
                 sq(r.x.div(0.048))
                   .add(sq(r.y.sub(0.828).div(0.035)))
@@ -1802,10 +1807,7 @@ export class Surface {
               )
                 .mul(smoothstep(0.084, 0.118, r.z))
                 .mul(trunk);
-              const vulvaZone = smoothstep(zLo, zLo.add(0.017), r.z)
-                .mul(smoothstep(zHi, zHi.sub(0.018), r.z))
-                .mul(smoothstep(0.816, 0.788, r.y))
-                .mul(trunk);
+              const vulvaZone = majoraMask(r, vulvaOuter.w).mul(trunk);
               const upperPart = smoothstep(0.062, 0.108, r.z).mul(
                 max(float(0), majSpread.sub(0.98)),
               );
@@ -1825,26 +1827,7 @@ export class Surface {
                 .mul(monsFull)
                 .add(labiaMajora.mul(0.0066).mul(majFull))
                 .sub(labioSulcus.mul(sulcusDepth));
-              // The clay mesh carries its own cleft all the way to the
-              // perineum. A second groove would outlast the fourchette.
-              if (relief.vulvaBed) {
-                h.addAssign(cushion.mul(femalePelvis).mul(bare));
-                return;
-              }
-              // Two-scale recessed pudendal cleft: crisp inner edge on L5 0.57 mm triangles.
-              const cleftBroadW = float(0.0046).add(spread01.mul(0.0058)).add(upperPart.mul(0.003));
-              const cleftSharpW = float(0.0024).add(spread01.mul(0.0026));
-              const cleftBroad = exp(sq(r.x.div(cleftBroadW)).negate()).mul(vulvaZone);
-              const cleftSharp = exp(sq(r.x.div(cleftSharpW)).negate()).mul(vulvaZone);
-              const cleftBroadDepth = float(0.0052).add(spread01.mul(0.0042));
-              const cleftSharpDepth = float(0.0036).add(spread01.mul(0.002));
-              h.addAssign(
-                cushion
-                  .sub(cleftBroad.mul(cleftBroadDepth))
-                  .sub(cleftSharp.mul(cleftSharpDepth))
-                  .mul(femalePelvis)
-                  .mul(bare),
-              );
+              h.addAssign(cushion.mul(femalePelvis).mul(bare));
             },
           );
         });
@@ -1884,7 +1867,7 @@ export class Surface {
     })().compute(weave.count, SURFACE_WG);
   }
 
-  /** The normal, animated folds and the opening's live frame follow every displayed pose. */
+  /** The normal, animated folds and fitted attachment follow every displayed pose. */
   private emboss(
     weave: Weave,
     smoothBuf: THREE.StorageBufferAttribute,
@@ -1894,7 +1877,7 @@ export class Surface {
     fullRingMask?: N,
     contactOnly = false,
   ): N {
-    const { femalePelvis, vulvaOuter, clothed, expression } = relief;
+    const { clothed, expression } = relief;
     const smooth = four(smoothBuf).toReadOnly();
     const restBuf = four(weave.rest).toReadOnly();
     const traitsBuf = four(this.traits).toReadOnly();
@@ -1975,46 +1958,7 @@ export class Surface {
           const travel = min(depth, gap).mul(side).mul(free).div(dot(plane.xyz, plane.xyz));
           displaced.subAssign(plane.xyz.mul(travel));
         });
-        if (relief.vulvaBed) {
-          joinVulva(relief.vulvaBed, r, displaced, bare);
-        } else {
-          // Deform only the hairless cleft. The support vanishes before the
-          // lower mons and inside growPubic's density exclusion on both sides.
-          If(
-            femalePelvis
-              .mul(bare)
-              .greaterThan(0)
-              .and(r.y.lessThan(0.798))
-              .and(abs(r.x).lessThan(0.019))
-              .and(r.z.greaterThan(0.006))
-              .and(r.z.lessThan(0.13)),
-            () => {
-              const spread = vulvaOuter.y.sub(0.55).div(0.9).clamp(0, 1);
-              const edge = spread.mul(0.0055).add(0.0132);
-              // Carry the anterior roots with the mount before tapering to zero
-              // at the hairline. Keep the same lateral and superior exclusion.
-              const blend = smoothstep(edge, edge.mul(0.48), abs(r.x))
-                .mul(smoothstep(0.798, 0.788, r.y))
-                .mul(smoothstep(0.006, 0.034, r.z))
-                .mul(smoothstep(0.13, 0.11, r.z))
-                .mul(smoothstep(0.72, 0.76, r.y))
-                .mul(trunk);
-              displaced.assign(
-                mix(displaced, relief.pelvicWarp.mul(vec4(displaced, 1)).xyz, blend),
-              );
-              // Roll the fine skin inward before its masked edge. Slide along
-              // the canal axis so the projected radius stays fixed. Finish
-              // behind the lining and recompute normals on the rounded rim.
-              const local = relief.openingProjection.mul(vec4(displaced, 1)).xyz.toVar();
-              const collar = smoothstep(1.9, 1, local.xz.length())
-                .mul(smoothstep(1, 0.75, abs(local.y)))
-                .mul(blend);
-              const dy = float(0.16).sub(local.y);
-              const tuck = dy.add(sqrt(sq(dy).add(0.0004))).mul(0.5);
-              displaced.addAssign(relief.openingAxis.mul(tuck.mul(collar)));
-            },
-          );
-        }
+        if (relief.vulvaBed) joinVulva(relief.vulvaBed, r, displaced, bare);
         // The cage carries pressure. Interpolation and fine relief must
         // respect the same ground plane as the two mobile layers.
         displaced.y.assign(max(0, displaced.y));

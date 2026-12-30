@@ -2,14 +2,14 @@ import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
-import { PelvicTissue } from "../sim/pelvic.ts";
+import type { PelvicTissue } from "../sim/pelvic.ts";
 import { computeMeshTangents, limitVertex, type TangentScratch, type Vec } from "./nipples.ts";
 
 /*
  * High-poly sculpted external pelvic anatomy for both male and female bodies,
  * anchored to each individual's exact Catmull-Clark posed pelvic landmarks and
  * inner-thigh clearance. Both rigs update their GPU geometry buffers in place
- * in a few milliseconds when switching live physiological states (relaxed,
+ * when switching live physiological states (relaxed,
  * cold, semi, aroused).
  */
 
@@ -1134,13 +1134,7 @@ export function createMalePelvis(
   return { shown, caster, update };
 }
 
-/* ============================================================================
- * FEMALE INTERNAL-CLEFT PELVIC ANATOMY (MINORA PETALS + CLITORAL HOOD/GLANS + VESTIBULE)
- * Outer mons pubis & labia majora are sculpted seamlessly into the main body mesh
- * (surface.ts); this high-poly rig nestles strictly inside the recessed vertical
- * pudendal cleft (y <= 0.793, z = 0.104..0.028) so there is zero outer skin seam.
- * ============================================================================ */
-
+/** Landmarks shared by the fitted outer skin and all the folds. */
 interface FemaleAnchor {
   /** Distinct limit points from the anterior commissure (or lower mons) to the perineum. */
   spine: readonly Vec[];
@@ -1155,13 +1149,13 @@ interface FemaleAnchor {
   phase: number;
 }
 
-/** Evaluates a C1-continuous cubic Hermite pelvic midline position and unit tangent at t in [0, 1]. */
+/** Evaluate the cubic Hermite pelvic midline at t in [0, 1]. */
 export function evalSpine(
   spine: readonly Vec[],
   spineU: readonly number[],
   spineT: readonly Vec[],
   t: number,
-): { p: Vec; T: Vec } {
+): Vec {
   const n = spine.length - 1;
   const tc = clamp(t, 0, 1);
   let i = 0;
@@ -1180,30 +1174,21 @@ export function evalSpine(
   const h10 = u3 - 2 * u2 + u;
   const h01 = -2 * u3 + 3 * u2;
   const h11 = u3 - u2;
-  const p: Vec = [
+  return [
     h00 * a[0] + h10 * segLen * ta[0] + h01 * b[0] + h11 * segLen * tb[0],
     h00 * a[1] + h10 * segLen * ta[1] + h01 * b[1] + h11 * segLen * tb[1],
     h00 * a[2] + h10 * segLen * ta[2] + h01 * b[2] + h11 * segLen * tb[2],
   ];
-  const dh00 = 6 * u2 - 6 * u;
-  const dh10 = 3 * u2 - 4 * u + 1;
-  const dh01 = -6 * u2 + 6 * u;
-  const dh11 = 3 * u2 - 2 * u;
-  const T = unit([
-    dh00 * a[0] + dh10 * segLen * ta[0] + dh01 * b[0] + dh11 * segLen * tb[0],
-    dh00 * a[1] + dh10 * segLen * ta[1] + dh01 * b[1] + dh11 * segLen * tb[1],
-    dh00 * a[2] + dh10 * segLen * ta[2] + dh01 * b[2] + dh11 * segLen * tb[2],
-  ]);
-  return { p, T };
 }
 
 export function measureFemalePelvis(
   model: BodyModel,
   skin: Float32Array,
   spec: FigureSpec,
-  includeMons = false,
 ): FemaleAnchor {
   const waypoints: [number, number, number][] = [
+    [0, 0.815, 0.126],
+    [0, 0.797, 0.114],
     [0, 0.792, 0.109],
     [0, 0.785, 0.101],
     [0, 0.779, 0.091],
@@ -1212,7 +1197,6 @@ export function measureFemalePelvis(
     [0, 0.768, 0.05],
     [0, 0.77, 0.036],
   ];
-  if (includeMons) waypoints.unshift([0, 0.815, 0.126], [0, 0.797, 0.114]);
   const raw = waypoints.map(([x, y, z]) => nearestLimit(model, skin, x, y, z));
   const midX = raw.reduce((s, p) => s + p[0], 0) / raw.length;
   // Deduplicate consecutive identical control vertices so no spine segment ever collapses to zero length.
@@ -1257,904 +1241,138 @@ export function measureFemalePelvis(
   };
 }
 
-export const MIN_RINGS = 145;
-export const MIN_SEGS = 80;
-export const HOOD_RINGS = 72;
-export const HOOD_SEGS = 48;
-export const CLIT_RINGS = 48;
-export const CLIT_SEGS = 40;
-export const VEST_RINGS = 193;
-export const VEST_SEGS = 144;
-const MIN_RING = ringTable(MIN_SEGS);
-const HOOD_RING = ringTable(HOOD_SEGS);
-const CLIT_RING = ringTable(CLIT_SEGS);
-// Concentrate samples on the steep inner and outer walls while preserving
-// exact seam duplication and the cap's circular UV chart.
-const VEST_RING = ringTable(VEST_SEGS);
-const VEST_ANGLES = VEST_RING.phi.map((phi) => phi + 0.3 * Math.sin(2 * phi));
-const VEST_COS = VEST_ANGLES.map(Math.cos);
-const VEST_SIN = VEST_ANGLES.map(Math.sin);
-
-/** Precomputed beta-like envelope peaking at `peak` (in `[0.22, 0.75]`). */
-function makeSkewEnv(peak: number): (s: number) => number {
-  const p = clamp(peak, 0.22, 0.75);
-  const total = 2.6;
-  const a = p * total;
-  const b = (1 - p) * total;
-  const invPeak = 1 / Math.max(p ** a * (1 - p) ** b, 1e-6);
-  return (s: number): number => {
-    const sc = clamp(s, 0, 1);
-    if (sc <= 0 || sc >= 1) return 0;
-    return sc ** a * (1 - sc) ** b * invPeak;
+/** All silhouettes use the same connectivity. Only the UV seams and the
+ * planar caps need separate vertex records. No fitted data lives here. */
+export function pelvicLayout(rings: number, segments: number, center: number, floor: number) {
+  const seams: [number, number][] = [];
+  const groups: number[][] = [];
+  const indices: number[] = [];
+  const tube = pushSeamedTube(indices, seams, groups, 0, rings, segments);
+  // Split UVs at the two roots. The folded lining can span many times
+  // the length of the adjacent cell on the exterior. Only the outside
+  // quads use the copies. Positions and normals remain continuous.
+  const firstCopy = tubeVertCount(rings, segments);
+  const splits: [number, number, number][] = [];
+  for (const side of [-1, 1]) {
+    const column = center + side * floor;
+    const quad = side < 0 ? column - 1 : column;
+    for (let r = 0; r < rings; r++) {
+      const source = r * tube.stride + column;
+      const copy = firstCopy + splits.length;
+      splits.push([source, copy, source + side]);
+      if (r === 0 || r === rings - 1) groups.find((g) => g[0] === source)!.push(copy);
+      else groups.push([source, copy]);
+      if (r === rings - 1) break;
+      const offset = (r * segments + quad) * 6;
+      for (let i = offset; i < offset + 6; i++) {
+        if (indices[i] === source) indices[i] = copy;
+        if (indices[i] === source + tube.stride) indices[i] = copy + 1;
+      }
+    }
+  }
+  const coarse: number[] = [];
+  pushSeamedTubeShadow(coarse, 0, rings, segments);
+  return {
+    tube,
+    count: firstCopy + splits.length,
+    splits,
+    groups,
+    seams,
+    ring: ringTable(segments),
+    faces: Uint32Array.from(indices),
+    shadowFaces: Uint32Array.from(coarse),
   };
 }
 
-/**
- * Builds watertight high-poly sculpted female internal-cleft anatomy across all 8 distinct
- * vulva/labia archetypes (closed, tulip, horseshoe, curtain, butterfly, asymmetric, puffy, open)
- * with continuous variations in petal length, peak locus, lateral wing flare, margin scalloping,
- * thickness, bilateral asymmetry, hood coverage, margin melanin gradient, and vestibule width.
- */
-export function createFemalePelvis(
-  model: BodyModel,
-  skin: Float32Array,
-  spec: FigureSpec,
-  initialState: FigureState,
-  material: THREE.Material,
-): PelvisRig {
-  const anchor = measureFemalePelvis(model, skin, spec);
-  const opening = new THREE.Matrix4();
-  const vSpec = spec.intimate.vulva;
-
-  const minStride = MIN_SEGS + 1;
-  const hoodStride = HOOD_SEGS + 1;
-  const clitStride = CLIT_SEGS + 1;
-  const vestStride = VEST_SEGS + 1;
-
-  const minVerts = tubeVertCount(MIN_RINGS, MIN_SEGS);
-  const hoodVerts = tubeVertCount(HOOD_RINGS, HOOD_SEGS);
-  const clitVerts = tubeVertCount(CLIT_RINGS, CLIT_SEGS);
-  const vestVerts = tubeVertCount(VEST_RINGS, VEST_SEGS);
-
-  const offMinL = 0;
-  const offMinR = offMinL + minVerts;
-  const offHood = offMinR + minVerts;
-  const offClit = offHood + hoodVerts;
-  const offVest = offClit + clitVerts;
-  const totalVerts = offVest + vestVerts;
-
-  const pos = new Float32Array(totalVerts * 3);
-  const rest = new Float32Array(totalVerts * 4);
-  const uv = new Float32Array(totalVerts * 2);
-  const anat = new Float32Array(totalVerts * 4);
-  const anat2 = new Float32Array(totalVerts * 4);
-  const tangent = new Float32Array(totalVerts * 4);
-  const tangentScratch: TangentScratch = {
-    tanU: new Float32Array(totalVerts * 3),
-    tanV: new Float32Array(totalVerts * 3),
-  };
-  const idx: number[] = [];
-  const shadowIdx: number[] = [];
-  const bodySeams: [number, number][] = [];
-  const normalGroups: number[][] = [];
-
-  const minLTube = pushSeamedTube(idx, bodySeams, normalGroups, offMinL, MIN_RINGS, MIN_SEGS);
-  const minRTube = pushSeamedTube(idx, bodySeams, normalGroups, offMinR, MIN_RINGS, MIN_SEGS);
-  const hoodTube = pushSeamedTube(idx, bodySeams, normalGroups, offHood, HOOD_RINGS, HOOD_SEGS);
-  const clitTube = pushSeamedTube(idx, bodySeams, normalGroups, offClit, CLIT_RINGS, CLIT_SEGS);
-  const vestTube = pushSeamedTube(idx, bodySeams, normalGroups, offVest, VEST_RINGS, VEST_SEGS);
-  pushSeamedTubeShadow(shadowIdx, offMinL, MIN_RINGS, MIN_SEGS);
-  pushSeamedTubeShadow(shadowIdx, offMinR, MIN_RINGS, MIN_SEGS);
-  pushSeamedTubeShadow(shadowIdx, offHood, HOOD_RINGS, HOOD_SEGS);
-  pushSeamedTubeShadow(shadowIdx, offClit, CLIT_RINGS, CLIT_SEGS);
-  pushSeamedTubeShadow(shadowIdx, offVest, VEST_RINGS, VEST_SEGS);
-
+/** Separate GPU resources per figure, sharing live positions with its caster. */
+export function pelvicShell(layout: ReturnType<typeof pelvicLayout>, clay: boolean) {
+  const { tube, groups, seams, ring, faces, shadowFaces, splits, count } = layout;
+  const { rings, segs: segments } = tube;
+  const points = new Float32Array(count * 3);
+  const position = new THREE.BufferAttribute(points, 3);
   const geometry = new THREE.BufferGeometry();
-  const posAttr = new THREE.BufferAttribute(pos, 3);
-  const restAttr = new THREE.BufferAttribute(rest, 4);
-  const uvAttr = new THREE.BufferAttribute(uv, 2);
-  const anatAttr = new THREE.BufferAttribute(anat, 4);
-  const anat2Attr = new THREE.BufferAttribute(anat2, 4);
-  const tangentAttr = new THREE.BufferAttribute(tangent, 4);
-  geometry.setAttribute("position", posAttr);
-  geometry.setAttribute("rest", restAttr);
-  geometry.setAttribute("uv", uvAttr);
-  geometry.setAttribute("anat", anatAttr);
-  geometry.setAttribute("anat2", anat2Attr);
-  geometry.setAttribute("tangent", tangentAttr);
-  geometry.setIndex(idx);
+  const shadow = new THREE.BufferGeometry();
+  geometry.setIndex(new THREE.BufferAttribute(faces, 1));
+  geometry.setAttribute("position", position);
+  shadow.setIndex(new THREE.BufferAttribute(shadowFaces, 1));
+  shadow.setAttribute("position", position);
 
-  const casterGeo = new THREE.BufferGeometry();
-  casterGeo.setAttribute("position", posAttr);
-  casterGeo.setIndex(shadowIdx);
-
-  const refOrigin = anchor.spine[0]!;
-  const invScale = 1 / anchor.bodyScale;
-  const midXRef = anchor.midX;
-  const refY = refOrigin[1];
-  const refZ = refOrigin[2];
-  const writeVert = (
-    vi: number,
-    px: number,
-    py: number,
-    pz: number,
-    uCoord: number,
-    vCoord: number,
-    a0: number,
-    a1: number,
-    a2: number,
-    a3: number,
-    b0: number,
-    b1: number,
-    b2: number,
-    b3: number,
-  ) => {
-    const v3 = 3 * vi;
-    pos[v3] = px;
-    pos[v3 + 1] = py;
-    pos[v3 + 2] = pz;
-    const v4 = 4 * vi;
-    rest[v4] = (px - midXRef) * invScale;
-    rest[v4 + 1] = 0.792 + (py - refY) * invScale;
-    rest[v4 + 2] = 0.109 + (pz - refZ) * invScale;
-    rest[v4 + 3] = 0;
-    const v2 = 2 * vi;
-    uv[v2] = uCoord;
-    uv[v2 + 1] = vCoord;
-    anat[v4] = a0;
-    anat[v4 + 1] = a1;
-    anat[v4 + 2] = a2;
-    anat[v4 + 3] = a3;
-    anat2[v4] = b0;
-    anat2[v4 + 1] = b1;
-    anat2[v4 + 2] = b2;
-    anat2[v4 + 3] = b3;
+  const attribute = (name: string, size: number) => {
+    const attr = new THREE.BufferAttribute(new Float32Array(count * size), size);
+    geometry.setAttribute(name, attr);
+    return attr;
   };
-
-  const skewEnv = makeSkewEnv(vSpec.minoraPeak);
-
-  /** Outward pelvic normal along the spine (anteriorly +z/-y, inferiorly -y). */
-  const outwardAt = (T: Vec): Vec => {
-    // T points from anterior commissure toward posterior perineum (Tz < 0), so T x (+x) points outward (-y/+z).
-    return unit(cross(T, [1, 0, 0]));
+  const maps = clay
+    ? undefined
+    : {
+        rest: attribute("rest", 4),
+        uv: attribute("uv", 2),
+        anat: attribute("anat", 4),
+        anat2: attribute("anat2", 4),
+        tangent: attribute("tangent", 4),
+      };
+  const scratch = maps && {
+    tanU: new Float32Array(count * 3),
+    tanV: new Float32Array(count * 3),
   };
-
-  const update = (state: FigureState): void => {
-    const cold = state === "cold" ? 1 : 0;
-    const arousal = state === "aroused" ? 1 : state === "semi" ? 0.48 : 0;
-    const { spine, spineU, spineT, midX, thighHalf, bodyScale, phase } = anchor;
-
-    const spread01 = clamp((vSpec.majoraSpread - 0.55) / 0.9, 0, 1);
-    const cleftLenShift = (vSpec.cleftLength - 1) * 0.06;
-    const isTightSlit = vSpec.shape === "closed" || vSpec.shape === "puffy";
-    const maxLat = Math.min((0.0155 + 0.0038 * spread01) * bodyScale, thighHalf * 0.58);
-    const partBase = 0.0015 * arousal - 0.0003 * cold + 0.002 * spread01;
-
-    // 1. PAIRED LABIA MINORA PETALS (Left = +1, Right = -1)
-    // Tucked barbie/puffy shapes nestle deeper inside the tight outer cushions; prominent
-    // butterfly/curtain/asymmetric petals emerge unmistakably past the sculpted cleft.
-    const rootDepth = (isTightSlit ? -0.0094 : -0.0074 - 0.0006 * spread01) * bodyScale;
-    const edgeRound = mix(0.46, 0.76, clamp((vSpec.minoraThickness - 0.65) / 0.8, 0, 1));
-    const minArousal = clamp(0.22 + 0.78 * arousal, 0, 1);
-    const { cos: mCos, sin: mSin, uFrac: mUFrac } = MIN_RING;
-
-    for (const [side, tube] of [
-      [1, minLTube],
-      [-1, minRTube],
-    ] as const) {
-      const baseOff = tube.base;
-      const asymSide = clamp(1 + side * vSpec.asymmetry * 1.25, 0.34, 1.72);
-      // Nonlinear scale lift keeps tucked petals neatly hidden while giving prominent curtains,
-      // butterflies, and asymmetric wings true anatomical presence and sculptural depth.
-      const scaleCurve =
-        vSpec.minoraScale < 0.75
-          ? 0.0068 * vSpec.minoraScale
-          : 0.0051 + 0.0165 * (vSpec.minoraScale - 0.75) ** 0.92;
-      const petalHeight = scaleCurve * asymSide * (1 + 0.26 * arousal - 0.06 * cold) * bodyScale;
-      const petalThick =
-        (0.0011 + 0.00045 * arousal + 0.00024 * vSpec.minoraScale) *
-        vSpec.minoraThickness *
-        bodyScale;
-      const ruffleGain = vSpec.minoraRuffle * clamp(asymSide, 0.4, 1.45);
-      const rugaeBaseGain = 0.34 + 0.32 * vSpec.minoraRuffle;
-
-      const minCenters: Vec[] = [];
-      const minFrames: { T: Vec; U: Vec; V: Vec }[] = [];
-      const tStart = clamp(0.11 - cleftLenShift * 0.4, 0.07, 0.15);
-      const tEnd = clamp(0.89 + cleftLenShift * 0.6, 0.83, 0.95);
-      for (let r = 0; r < MIN_RINGS; r++) {
-        const s = r / (MIN_RINGS - 1);
-        const tSpine = mix(tStart, tEnd, s);
-        const { p, T } = evalSpine(spine, spineU, spineT, tSpine);
-        const out = outwardAt(T);
-        const arch = skewEnv(s) ** 0.72;
-        const upperSpread = smooth(0.52, 0.08, s) * Math.max(0, vSpec.majoraSpread - 0.98) * 0.003;
-        const latBase =
-          side *
-          Math.min(
-            maxLat,
-            (0.0012 +
-              (0.0022 + 0.0018 * vSpec.minoraFlare + upperSpread) * arch +
-              partBase * Math.sin(s * Math.PI)) *
-              bodyScale,
-          );
-        const rootOff = rootDepth + (isTightSlit ? 0.0008 : 0.0016) * arch * bodyScale;
-        minCenters.push([p[0] + latBase, p[1] + out[1] * rootOff, p[2] + out[2] * rootOff]);
-      }
-      for (let r = 0; r < MIN_RINGS; r++) {
-        const a = minCenters[Math.max(0, r - 1)]!;
-        const c = minCenters[Math.min(MIN_RINGS - 1, r + 1)]!;
-        const T = unit([c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-        const out = outwardAt(T);
-        const proj = dot(out, T);
-        const V = unit([out[0] - proj * T[0], out[1] - proj * T[1], out[2] - proj * T[2]]);
-        const U = unit(cross(V, T));
-        minFrames.push({ T, U, V });
-      }
-
-      for (let r = 0; r < MIN_RINGS; r++) {
-        const s = r / (MIN_RINGS - 1);
-        const c = minCenters[r]!;
-        const { U, V } = minFrames[r]!;
-        const env = skewEnv(s);
-        const endTaper = Math.sin(s * Math.PI);
-        // Small positive floor at embedded endpoints guarantees strictly nonzero cap triangle areas.
-        // Multi-octave organic margin scalloping & delicate transverse mucosal crenulations.
-        const scallop =
-          1 +
-          (0.18 * Math.sin(s * 13 + phase + side * 1.4) +
-            0.105 * Math.cos(s * 23 - phase * 0.8 + side * 0.7) +
-            0.055 * Math.sin(s * 37 + phase * 1.3) +
-            0.028 * Math.cos(s * 57 - phase * 1.1 + side * 0.4)) *
-            ruffleGain *
-            endTaper;
-        // Anterior bifurcation ridge curving smoothly into the clitoral frenulum & lateral prepuce.
-        const antFrenulum = Math.exp(-(((s - 0.14) / 0.085) ** 2)) * 0.14;
-        const profile = Math.hypot(0.08, env ** 0.78 + antFrenulum) * scallop;
-        const hPetal = petalHeight * profile;
-        const edgeWave =
-          (0.00125 * Math.sin(s * 13 + phase * side) +
-            0.00058 * Math.cos(s * 23 - phase) +
-            0.00028 * Math.sin(s * 37 + phase * 0.6) +
-            0.00014 * Math.cos(s * 55 - phase * 0.9)) *
-          ruffleGain *
-          endTaper *
-          bodyScale;
-        // Lateral outward wing sweep (+U on left, -U on right) for butterfly/flared wings vs sleek downward curtains.
-        const flareOut =
-          side * vSpec.minoraFlare * clamp(asymSide, 0.35, 1.45) * 0.0074 * env * bodyScale;
-        const maxWingRoom = Math.max(0.001, thighHalf * 0.72 - Math.abs(c[0] - midX));
-        const clampedFlare = clamp(flareOut, -maxWingRoom, maxWingRoom);
-        const thickBase = petalThick * (0.32 + 0.68 * endTaper);
-        const marginEnv = smooth(0.08, 0.82, env);
-        const marginGain = (0.28 + 0.58 * vSpec.marginDarkening) * marginEnv;
-        const embedScale = 0.003 * bodyScale;
-        const vCoord = s * 3.0;
-        const rowBase = baseOff + r * minStride;
-
-        for (let k = 0; k <= MIN_SEGS; k++) {
-          const cp = mCos[k]!;
-          const sp = mSin[k]!; // +1 free scalloped margin, -1 embedded base inside cleft
-          const tipFactor = smooth(-0.15, 0.95, sp);
-          // Delicate transverse mucosal micro-folds along the outer petal flank.
-          const isOuter = smooth(-0.15, 0.65, cp * side);
-          const transFold =
-            isOuter *
-            smooth(0.15, 0.85, tipFactor) *
-            endTaper *
-            0.00012 *
-            (0.45 + 0.55 * vSpec.minoraRuffle) *
-            Math.sin(s * 92 + sp * 4.5 + phase) *
-            bodyScale;
-          // Fuller rounded velvet rim on tulip/puffy petals, finer supple wafer taper on curtains/butterflies.
-          const thick = thickBase * (0.4 + 0.6 * (1 - tipFactor * (1 - edgeRound)));
-          const ox =
-            cp * thick + transFold * side + edgeWave * tipFactor + clampedFlare * tipFactor ** 1.3;
-          // A common tangent at the root, even for long, thin folds. Interpolate
-          // the derivative from the smaller radius to avoid a local reversal.
-          const radius = sp > 0 ? hPetal : embedScale;
-          const rootSlope = Math.min(hPetal, embedScale);
-          const oy = sp * mix(rootSlope, radius, smooth(0, 0.28, Math.abs(sp)));
-
-          const px = c[0] + ox * U[0] + oy * V[0];
-          const py = c[1] + ox * U[1] + oy * V[1];
-          const pz = c[2] + ox * U[2] + oy * V[2];
-
-          const isInner = smooth(-0.2, 0.65, -cp * side);
-          const marginDark = tipFactor * marginEnv;
-          const pigment = clamp(0.18 + tipFactor * marginGain * (1 - 0.35 * isInner), 0, 1);
-          const glansLike = clamp(0.32 + 0.52 * isInner + 0.14 * arousal, 0, 1);
-          const mucosa = clamp(0.34 + 0.52 * isInner + 0.25 * arousal - 0.22 * marginDark, 0.12, 1);
-          const rugae = rugaeBaseGain * (1 - 0.5 * isInner) * (0.65 + 0.35 * tipFactor);
-          const baseAo = 1 - 0.66 * (1 - smooth(-0.25, 0.48, sp));
-          const openness = clamp(baseAo * (0.72 + 0.28 * tipFactor), 0.14, 0.96);
-
-          writeVert(
-            rowBase + k,
-            px,
-            py,
-            pz,
-            mUFrac[k]!,
-            vCoord,
-            glansLike,
-            pigment,
-            rugae,
-            openness,
-            0,
-            mucosa,
-            minArousal,
-            0,
-          );
-        }
-      }
-      writeCapRim(pos, rest, uv, anat, anat2, baseOff, tube.backRim, MIN_SEGS, MIN_RING, -1);
-      writeCapRim(
-        pos,
-        rest,
-        uv,
-        anat,
-        anat2,
-        baseOff + (MIN_RINGS - 1) * minStride,
-        tube.tipRim,
-        MIN_SEGS,
-        MIN_RING,
-        1,
-      );
-      const m0 = minCenters[0]!;
-      const mT0 = minFrames[0]!.T;
-      const mEnd = minCenters[MIN_RINGS - 1]!;
-      const mTEnd = minFrames[MIN_RINGS - 1]!.T;
-      writeVert(
-        tube.backPole,
-        m0[0] - 0.0008 * mT0[0],
-        m0[1] - 0.0008 * mT0[1],
-        m0[2] - 0.0008 * mT0[2],
-        0.5,
-        0.5,
-        0.4,
-        0.35,
-        0.2,
-        0.22,
-        0,
-        0.55,
-        arousal,
-        0,
-      );
-      writeVert(
-        tube.tipPole,
-        mEnd[0] + 0.0008 * mTEnd[0],
-        mEnd[1] + 0.0008 * mTEnd[1],
-        mEnd[2] + 0.0008 * mTEnd[2],
-        0.5,
-        0.5,
-        0.4,
-        0.35,
-        0.2,
-        0.22,
-        0,
-        0.55,
-        arousal,
-        0,
-      );
+  const cap = (row: number, rim: number, pole: number, side: 1 | -1) => {
+    const start = row * tube.stride;
+    let x = 0,
+      y = 0,
+      z = 0;
+    for (let k = 0; k < segments; k++) {
+      const i = start + k;
+      x += position.getX(i);
+      y += position.getY(i);
+      z += position.getZ(i);
+      if (!maps) position.copyAt(rim + k, position, i);
     }
-
-    // 2. CLITORAL PREPUCE (HOOD) — smoothly nested cowled fold inside the upper commissure
-    // with matte outer labial skin shading (zero detached pale rim) and exact Menger curvature capping.
-    const { p: clitBase, T: clitT } = evalSpine(spine, spineU, spineT, 0.2);
-    const clitOut = outwardAt(clitT);
-    const hoodRetract = 0.016 * arousal + 0.024 * (1 - vSpec.hoodCoverage);
-    const hoodArchDepth = (0.06 + 0.025 * vSpec.hoodCoverage) * vSpec.clitorisScale;
-    const hoodLatSpan = (0.0054 + 0.0014 * spread01) * vSpec.clitorisScale * bodyScale;
-    const hoodBaseDepth = isTightSlit ? -0.011 : -0.0098;
-    const hoodCenters: Vec[] = [];
-    const hoodFrames: { T: Vec; U: Vec; V: Vec }[] = [];
-    for (let r = 0; r < HOOD_RINGS; r++) {
-      const s = r / (HOOD_RINGS - 1);
-      const u = s * 2 - 1;
-      const tArch = clamp(
-        0.13 + 0.025 * vSpec.hoodCoverage + hoodArchDepth * u * u - hoodRetract * (1 - u * u),
-        0.05,
-        0.42,
-      );
-      const { p, T } = evalSpine(spine, spineU, spineT, tArch);
-      const out = outwardAt(T);
-      const asymTilt = vSpec.asymmetry * 0.0006 * (1 - u * u) * bodyScale;
-      const lat = u * hoodLatSpan + asymTilt;
-      const lift =
-        (hoodBaseDepth +
-          (0.0011 + 0.0009 * vSpec.hoodCoverage) * (1 - u * u) * vSpec.clitorisScale) *
-        bodyScale;
-      hoodCenters.push([p[0] + lat, p[1] + out[1] * lift, p[2] + out[2] * lift]);
-    }
-    for (let r = 0; r < HOOD_RINGS; r++) {
-      const a = hoodCenters[Math.max(0, r - 1)]!;
-      const c = hoodCenters[Math.min(HOOD_RINGS - 1, r + 1)]!;
-      const T = unit([c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-      const proj = dot(clitOut, T);
-      const V = unit([
-        clitOut[0] - proj * T[0],
-        clitOut[1] - proj * T[1],
-        clitOut[2] - proj * T[2],
-      ]);
-      const U = unit(cross(V, T));
-      hoodFrames.push({ T, U, V });
-    }
-    const hoodPig = clamp(0.46 + 0.42 * vSpec.marginDarkening, 0.36, 0.92);
-    // Outer clitoral hood is matte external labial skin (NOT wet glossy mucosa -> eliminates bright white Fresnel rim).
-    const hoodMucosa = 0.05 + 0.07 * arousal;
-    const hoodArousal = 0.12 + 0.45 * arousal;
-    const { cos: hCos, sin: hSin, uFrac: hUFrac } = HOOD_RING;
-    for (let r = 0; r < HOOD_RINGS; r++) {
-      const s = r / (HOOD_RINGS - 1);
-      const env = Math.sin(s * Math.PI) ** 0.78;
-      const c = hoodCenters[r]!;
-      const { U, V } = hoodFrames[r]!;
-      const desiredR =
-        (0.00095 + (0.00095 + 0.00035 * vSpec.hoodCoverage) * env) *
-        vSpec.clitorisScale *
-        bodyScale;
-      let maxSafeR = Infinity;
-      if (r > 0 && r < HOOD_RINGS - 1) {
-        const a = hoodCenters[r - 1]!;
-        const b = hoodCenters[r]!;
-        const cPt = hoodCenters[r + 1]!;
-        const d1x = b[0] - a[0];
-        const d1y = b[1] - a[1];
-        const d1z = b[2] - a[2];
-        const d2x = cPt[0] - b[0];
-        const d2y = cPt[1] - b[1];
-        const d2z = cPt[2] - b[2];
-        const l1 = long(d1x, d1y, d1z);
-        const l2 = long(d2x, d2y, d2z);
-        const l3 = long(cPt[0] - a[0], cPt[1] - a[1], cPt[2] - a[2]);
-        const cx = d1y * d2z - d1z * d2y;
-        const cy = d1z * d2x - d1x * d2z;
-        const cz = d1x * d2y - d1y * d2x;
-        const twiceArea = long(cx, cy, cz);
-        if (twiceArea > 1e-12) {
-          const bendRadius = (l1 * l2 * l3) / (2 * twiceArea);
-          maxSafeR = 0.32 * bendRadius;
-        }
-      }
-      const rr = Math.max(0.00035 * bodyScale, Math.min(desiredR, maxSafeR));
-      const openEnv = 0.52 + 0.48 * env;
-      const vCoord = s * 1.4;
-      const rowBase = offHood + r * hoodStride;
-      for (let k = 0; k <= HOOD_SEGS; k++) {
-        const cp = hCos[k]!;
-        const sp = hSin[k]!;
-        const px = c[0] + rr * (cp * 0.95 * U[0] + sp * 0.74 * V[0]);
-        const py = c[1] + rr * (cp * 0.95 * U[1] + sp * 0.74 * V[1]);
-        const pz = c[2] + rr * (cp * 0.95 * U[2] + sp * 0.74 * V[2]);
-        const openness = clamp((0.1 + 0.18 * smooth(-0.35, 0.85, sp)) * openEnv, 0.06, 0.3);
-        writeVert(
-          rowBase + k,
-          px,
-          py,
-          pz,
-          hUFrac[k]!,
-          vCoord,
-          0.18,
-          hoodPig,
-          0.28,
-          openness,
-          0,
-          hoodMucosa,
-          hoodArousal,
-          0,
-        );
-      }
-    }
-    writeCapRim(pos, rest, uv, anat, anat2, offHood, hoodTube.backRim, HOOD_SEGS, HOOD_RING, -1);
+    position.setXYZ(pole, x / segments, y / segments, z / segments);
+    if (!maps) return;
     writeCapRim(
-      pos,
-      rest,
-      uv,
-      anat,
-      anat2,
-      offHood + (HOOD_RINGS - 1) * hoodStride,
-      hoodTube.tipRim,
-      HOOD_SEGS,
-      HOOD_RING,
-      1,
+      points,
+      maps.rest.array as Float32Array,
+      maps.uv.array as Float32Array,
+      maps.anat.array as Float32Array,
+      maps.anat2.array as Float32Array,
+      start,
+      rim,
+      segments,
+      ring,
+      side,
     );
-    const h0 = hoodCenters[0]!;
-    const hT0 = hoodFrames[0]!.T;
-    const hEnd = hoodCenters[HOOD_RINGS - 1]!;
-    const hTEnd = hoodFrames[HOOD_RINGS - 1]!.T;
-    writeVert(
-      hoodTube.backPole,
-      h0[0] - 0.0006 * hT0[0],
-      h0[1] - 0.0006 * hT0[1],
-      h0[2] - 0.0006 * hT0[2],
-      0.5,
-      0.5,
-      0.18,
-      0.4,
-      0.25,
-      0.14,
-      0,
-      0.22,
-      arousal,
-      0,
-    );
-    writeVert(
-      hoodTube.tipPole,
-      hEnd[0] + 0.0006 * hTEnd[0],
-      hEnd[1] + 0.0006 * hTEnd[1],
-      hEnd[2] + 0.0006 * hTEnd[2],
-      0.5,
-      0.5,
-      0.18,
-      0.4,
-      0.25,
-      0.14,
-      0,
-      0.22,
-      arousal,
-      0,
-    );
-
-    // 3. GLANS CLITORIDIS — smooth teardrop bud tucked beneath the hood, emerging with low hoodCoverage & arousal.
-    const clitR = 0.0019 * vSpec.clitorisScale * (1 + 0.34 * arousal - 0.08 * cold) * bodyScale;
-    const clitLen = 0.0036 * vSpec.clitorisScale * (1 + 0.36 * arousal - 0.1 * cold) * bodyScale;
-    const clitTDir = unit([
-      0,
-      clitOut[1] * 0.55 + clitT[1] * 0.83,
-      clitOut[2] * 0.55 + clitT[2] * 0.83,
-    ]);
-    const clitV = unit([
-      clitOut[0] - dot(clitOut, clitTDir) * clitTDir[0],
-      clitOut[1] - dot(clitOut, clitTDir) * clitTDir[1],
-      clitOut[2] - dot(clitOut, clitTDir) * clitTDir[2],
-    ]);
-    const clitU = unit(cross(clitV, clitTDir));
-    const exposeLift = (isTightSlit ? -0.0016 : 0) + 0.0018 * (1 - vSpec.hoodCoverage);
-    const clitRoot: Vec = [
-      midX,
-      clitBase[1] + clitOut[1] * (-0.0086 + exposeLift + 0.0018 * arousal) * bodyScale,
-      clitBase[2] + clitOut[2] * (-0.0086 + exposeLift + 0.0018 * arousal) * bodyScale,
-    ];
-    const clitMucosa = 0.78 + 0.22 * arousal;
-    const clitArousal = 0.35 + 0.65 * arousal;
-    const { cos: cCos, sin: cSin, uFrac: cUFrac } = CLIT_RING;
-    for (let r = 0; r < CLIT_RINGS; r++) {
-      const s = r / (CLIT_RINGS - 1);
-      const dome = Math.sin(s * Math.PI * 0.88 + 0.15) ** 0.75;
-      const rad = clitR * dome;
-      const cx = clitRoot[0] + clitTDir[0] * clitLen * s;
-      const cy = clitRoot[1] + clitTDir[1] * clitLen * s;
-      const cz = clitRoot[2] + clitTDir[2] * clitLen * s;
-      const open = clamp(
-        0.32 + 0.52 * smooth(0.1, 0.7, s) + 0.1 * (1 - vSpec.hoodCoverage),
-        0.18,
-        0.96,
-      );
-      const rowBase = offClit + r * clitStride;
-      for (let k = 0; k <= CLIT_SEGS; k++) {
-        const cp = cCos[k]!;
-        const sp = cSin[k]!;
-        const px = cx + rad * (cp * clitU[0] + sp * 1.1 * clitV[0]);
-        const py = cy + rad * (cp * clitU[1] + sp * 1.1 * clitV[1]);
-        const pz = cz + rad * (cp * clitU[2] + sp * 1.1 * clitV[2]);
-        writeVert(
-          rowBase + k,
-          px,
-          py,
-          pz,
-          cUFrac[k]!,
-          s,
-          1.0,
-          0.14,
-          0,
-          open,
-          0,
-          clitMucosa,
-          clitArousal,
-          0,
-        );
+    maps.uv.setXY(pole, 0.5, 0.5);
+    for (const attr of [maps.rest, maps.anat, maps.anat2]) attr.copyAt(pole, attr, start);
+  };
+  function finish() {
+    cap(0, tube.backRim, tube.backPole, -1);
+    cap(rings - 1, tube.tipRim, tube.tipPole, 1);
+    for (const [source, copy, exterior] of splits) {
+      position.copyAt(copy, position, source);
+      if (maps) {
+        maps.rest.copyAt(copy, maps.rest, source);
+        maps.anat.copyAt(copy, maps.anat, source);
+        maps.anat2.copyAt(copy, maps.anat2, source);
+        maps.uv.setXY(copy, maps.uv.getX(source), maps.uv.getY(exterior));
       }
     }
-    writeCapRim(pos, rest, uv, anat, anat2, offClit, clitTube.backRim, CLIT_SEGS, CLIT_RING, -1);
-    writeCapRim(
-      pos,
-      rest,
-      uv,
-      anat,
-      anat2,
-      offClit + (CLIT_RINGS - 1) * clitStride,
-      clitTube.tipRim,
-      CLIT_SEGS,
-      CLIT_RING,
-      1,
-    );
-    writeVert(
-      clitTube.backPole,
-      clitRoot[0] - 0.0005 * clitTDir[0],
-      clitRoot[1] - 0.0005 * clitTDir[1],
-      clitRoot[2] - 0.0005 * clitTDir[2],
-      0.5,
-      0.5,
-      1,
-      0.15,
-      0,
-      0.22,
-      0,
-      0.82,
-      arousal,
-      0,
-    );
-    writeVert(
-      clitTube.tipPole,
-      clitRoot[0] + clitTDir[0] * (clitLen + 0.0005),
-      clitRoot[1] + clitTDir[1] * (clitLen + 0.0005),
-      clitRoot[2] + clitTDir[2] * (clitLen + 0.0005),
-      0.5,
-      0.5,
-      1,
-      0.14,
-      0,
-      0.92,
-      0,
-      0.92,
-      0.4 + 0.6 * arousal,
-      0,
-    );
-
-    // 4. RECESSED VULVAR VESTIBULE FLOOR — tapered almond mucosal channel + posterior fourchette.
-    const vestCenters: Vec[] = [];
-    const vestFrames: { T: Vec; U: Vec; V: Vec }[] = [];
-    const vestStart = clamp(0.15 - cleftLenShift * 0.35, 0.11, 0.19);
-    const vestEnd = clamp(0.88 + cleftLenShift * 0.5, 0.83, 0.94);
-    for (let r = 0; r < VEST_RINGS; r++) {
-      const s = r / (VEST_RINGS - 1);
-      const tSpine = mix(vestStart, vestEnd, s);
-      const { p, T } = evalSpine(spine, spineU, spineT, tSpine);
-      const out = outwardAt(T);
-      const recess = (isTightSlit ? -0.0116 : -0.0102 + 0.0012 * spread01) * bodyScale;
-      vestCenters.push([midX, p[1] + out[1] * recess, p[2] + out[2] * recess]);
-    }
-    for (let r = 0; r < VEST_RINGS; r++) {
-      const a = vestCenters[Math.max(0, r - 1)]!;
-      const c = vestCenters[Math.min(VEST_RINGS - 1, r + 1)]!;
-      const T = unit([c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-      const out = outwardAt(T);
-      const proj = dot(out, T);
-      const V = unit([out[0] - proj * T[0], out[1] - proj * T[1], out[2] - proj * T[2]]);
-      const U = unit(cross(V, T));
-      vestFrames.push({ T, U, V });
-    }
-    const vestMucosa = 0.88 + 0.12 * arousal;
-    const vestOpenBase = 0.36 + 0.35 * arousal + 0.12 * spread01;
-    const { uFrac: vUFrac } = VEST_RING;
-    // Invaginate both sheets of the same closed surface. The broader outer
-    // envelope leaves material around the lumen, including at the blind end.
-    // These are scaled model dimensions, not individual measurements.
-    const length = (0.068 + 0.008 * arousal) * bodyScale;
-    const aperture = (isTightSlit ? 0.39 : 0.46) + 0.08 * spread01 + 0.04 * arousal;
-    // Project along the canal axis onto the measured rim, leaving a collar
-    // of vestibular tissue outside the opening to back the body cutout.
-    const slope = 0.26;
-    const center = 0.63;
-    const reach = 0.145;
-    const ringAt = (s: number) => vestCenters[Math.round(s * (VEST_RINGS - 1))]!;
-    const projectedZ = (v: Vec) => v[2] + slope * v[1];
-    const rim = ringAt(center);
-    const z0 = projectedZ(rim);
-    const rz =
-      Math.max(
-        0.001,
-        Math.abs(projectedZ(ringAt(center - reach)) - z0),
-        Math.abs(projectedZ(ringAt(center + reach)) - z0),
-      ) * 1.06;
-    const halfWidth = (env: number) =>
-      (0.001 + ((isTightSlit ? 0.0036 : 0.0052) + 0.003 * spread01 + partBase * 0.55) * env) *
-      bodyScale;
-    const rx = halfWidth(Math.sin(center * Math.PI) ** 1.12) * aperture * 1.12;
-    const guard = 0.03 * bodyScale;
-    opening.set(
-      1 / rx,
-      0,
-      0,
-      -midX / rx,
-      0,
-      1 / guard,
-      0,
-      -rim[1] / guard,
-      0,
-      slope / rz,
-      1 / rz,
-      -z0 / rz,
-      0,
-      0,
-      0,
-      1,
-    );
-    for (let r = 0; r < VEST_RINGS; r++) {
-      const s = r / (VEST_RINGS - 1);
-      const env = Math.sin(s * Math.PI) ** 1.12;
-      const c = vestCenters[r]!;
-      const { U, V } = vestFrames[r]!;
-      const halfW = halfWidth(env);
-      const depth = (0.0012 + 0.0029 * env) * bodyScale;
-      const introitus = Math.exp(-(((s - 0.63) / 0.17) ** 2));
-      const introitusRim =
-        Math.exp(-(((s - 0.63) / 0.24) ** 2)) * (1 - 0.75 * Math.exp(-(((s - 0.63) / 0.12) ** 2)));
-      const urethral = Math.exp(-(((s - 0.34) / 0.075) ** 2));
-      const urethralRim =
-        Math.exp(-(((s - 0.34) / 0.11) ** 2)) * (1 - 0.7 * Math.exp(-(((s - 0.34) / 0.055) ** 2)));
-      const fossaNav = Math.exp(-(((s - 0.82) / 0.085) ** 2));
-      const fourchette = Math.exp(-(((s - 0.9) / 0.048) ** 2));
-      const hollowAmp =
-        (0.0014 + 0.0028 * introitus + 0.00068 * urethral + 0.00075 * fossaNav) * env * bodyScale;
-      const shadeAmp = 0.42 + 0.62 * introitus + 0.22 * urethral + 0.24 * fossaNav;
-      const rowBase = offVest + r * vestStride;
-      const chart = smooth(0.29, 0.225, Math.abs(s - 0.63));
-
-      for (let k = 0; k <= VEST_SEGS; k++) {
-        const cp = VEST_COS[k]!;
-        const sp = VEST_SIN[k]!;
-        // Scale hollows & caruncles with `env` so end rings remain strictly convex around the end caps.
-        let centerHollow = 0;
-        let rimCaruncle = 0;
-        if (sp > 0) {
-          const ch = cp / 0.42;
-          centerHollow = Math.exp(-(ch * ch)) * hollowAmp;
-          // Lobulated hymenal caruncles framing the vaginal introitus + subtle periurethral papilla + posterior fourchette ridge.
-          const rimLat = Math.exp(-(((Math.abs(cp) - 0.46) / 0.2) ** 2));
-          const caruncleWave =
-            0.55 +
-            0.3 * Math.sin(s * 68 + phase + cp * 5.2) +
-            0.15 * Math.cos(s * 104 - phase * 0.7);
-          const ureLat = Math.exp(-(((Math.abs(cp) - 0.24) / 0.16) ** 2));
-          rimCaruncle =
-            (introitusRim * rimLat * caruncleWave * 0.00052 +
-              urethralRim * ureLat * 0.00028 +
-              fourchette * Math.exp(-((cp / 0.55) ** 2)) * 0.00045) *
-            env *
-            bodyScale;
-        }
-        // Use the same vertical chart on both sides of the entrance. Offsetting
-        // each ring along its changing normal would make the deep walls cross.
-        const inside = sp > 0;
-        const radial = Math.hypot(
-          cp / (inside ? aperture : 0.87),
-          (s - center) / (inside ? reach : 0.22),
-        );
-        const axial = smooth(1, 0, radial);
-        const recess = axial * (length + (inside ? 0 : 0.003 * bodyScale));
-        // Modulate radius, not axial sampling. Taper relief at both ends
-        // and keep it well inside the thicker enclosing sheet.
-        const folds = inside
-          ? 0.065 * Math.sin(12 * Math.PI * axial + phase) * Math.sin(Math.PI * axial) ** 2
-          : 0;
-        const ox = cp * halfW * (1 + folds);
-        const oy = sp * depth + (rimCaruncle - centerHollow) * smooth(0, 0.48, sp);
-        const px = c[0] + ox * U[0];
-        const py = c[1] + oy * mix(V[1], -1, chart) + recess;
-        const pz =
-          c[2] +
-          oy * V[2] * (1 - chart) -
-          slope * (py - c[1]) * chart +
-          folds * (projectedZ(c) - z0);
-
-        const cs = cp / 0.46;
-        const centerShade = Math.exp(-(cs * cs)) * shadeAmp;
-        const openness =
-          clamp((1 - 0.76 * centerShade) * vestOpenBase, 0.05, 0.78) * Math.exp(-4 * axial);
-        writeVert(
-          rowBase + k,
-          px,
-          py,
-          pz,
-          vUFrac[k]!,
-          0, // V is shared by the row below.
-          0.95,
-          0.12,
-          0.05,
-          openness,
-          0,
-          vestMucosa,
-          clitArousal,
-          0,
-        );
-      }
-      // Accumulate centreline arc length once per row. Integrating each
-      // column separately leaves a permanent shear after the recess.
-      if (r > 0) {
-        const mid = rowBase + VEST_SEGS / 4;
-        const here = 3 * mid;
-        const prev = here - 3 * vestStride;
-        const step = long(
-          pos[here]! - pos[prev]!,
-          pos[here + 1]! - pos[prev + 1]!,
-          pos[here + 2]! - pos[prev + 2]!,
-        );
-        const v = uv[2 * (mid - vestStride) + 1]! + step / (0.034 * bodyScale);
-        for (let k = 0; k <= VEST_SEGS; k++) uv[2 * (rowBase + k) + 1] = v;
-      }
-    }
-    writeCapRim(pos, rest, uv, anat, anat2, offVest, vestTube.backRim, VEST_SEGS, VEST_RING, -1);
-    writeCapRim(
-      pos,
-      rest,
-      uv,
-      anat,
-      anat2,
-      offVest + (VEST_RINGS - 1) * vestStride,
-      vestTube.tipRim,
-      VEST_SEGS,
-      VEST_RING,
-      1,
-    );
-    const v0 = vestCenters[0]!;
-    const vT0 = vestFrames[0]!.T;
-    const vEnd = vestCenters[VEST_RINGS - 1]!;
-    const vTEnd = vestFrames[VEST_RINGS - 1]!.T;
-    writeVert(
-      vestTube.backPole,
-      v0[0] - 0.0007 * vT0[0],
-      v0[1] - 0.0007 * vT0[1],
-      v0[2] - 0.0007 * vT0[2],
-      0.5,
-      0.5,
-      0.9,
-      0.15,
-      0,
-      0.14,
-      0,
-      0.85,
-      arousal,
-      0,
-    );
-    writeVert(
-      vestTube.tipPole,
-      vEnd[0] + 0.0007 * vTEnd[0],
-      vEnd[1] + 0.0007 * vTEnd[1],
-      vEnd[2] + 0.0007 * vTEnd[2],
-      0.5,
-      0.5,
-      0.9,
-      0.15,
-      0,
-      0.14,
-      0,
-      0.85,
-      arousal,
-      0,
-    );
-
-    posAttr.needsUpdate = true;
-    restAttr.needsUpdate = true;
-    uvAttr.needsUpdate = true;
-    anatAttr.needsUpdate = true;
-    anat2Attr.needsUpdate = true;
+    position.needsUpdate = true;
     geometry.computeVertexNormals();
-    const normArr = geometry.getAttribute("normal").array as Float32Array;
-    stitchNormalGroups(normArr, normalGroups);
-    geometry.getAttribute("normal").needsUpdate = true;
-    computeMeshTangents(pos, uv, 2, 0, normArr, idx, tangent, bodySeams, tangentScratch);
-    tangentAttr.needsUpdate = true;
-  };
-
-  update(initialState);
-
-  const shown = new THREE.Mesh(geometry, material);
-  shown.receiveShadow = true;
-  shown.frustumCulled = false;
-
-  const dark = new THREE.MeshBasicNodeMaterial();
-  const caster = new THREE.Mesh(casterGeo, dark);
-  caster.castShadow = true;
-  caster.frustumCulled = false;
-  const { spine, spineU, spineT, clearance, bodyScale } = anchor;
-  const { p } = evalSpine(spine, spineU, spineT, 0.6);
-  const tissue = new PelvicTissue(
-    new THREE.Vector3(...p),
-    clearance,
-    bodyScale,
-    vSpec.majoraFullness,
-    vSpec.minoraThickness,
-  );
-  return { shown, caster, update, tissue, opening };
+    const normals = geometry.getAttribute("normal").array as Float32Array;
+    stitchNormalGroups(normals, groups);
+    if (!maps) return;
+    computeMeshTangents(
+      points,
+      maps.uv.array as Float32Array,
+      2,
+      0,
+      normals,
+      faces,
+      maps.tangent.array as Float32Array,
+      seams,
+      scratch,
+    );
+    for (const attr of Object.values(maps)) attr.needsUpdate = true;
+  }
+  return { geometry, shadow, position, maps, finish };
 }

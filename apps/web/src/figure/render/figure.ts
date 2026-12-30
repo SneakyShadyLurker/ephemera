@@ -26,7 +26,7 @@ import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { nipplePhysicsParams } from "../sim/nipple.ts";
-import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
+import { createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { CLAY, clayMaterial, finishClay } from "./clay.ts";
 
 import { earSite, facePaint } from "./complexion.ts";
@@ -64,13 +64,12 @@ import {
   type AttachedLiveTransform,
   type AttachedSeen,
   attachedMeshes,
-  insideOpening,
   marks,
   type Seen,
   type SkinSeen,
   skinMeshes,
 } from "./visible.ts";
-import { createClayVulva, vulvaBed } from "./vulva.ts";
+import { createFemalePelvis, vulvaBed } from "./vulva.ts";
 
 const { storage, uniform, vertexIndex } = tsl;
 
@@ -526,7 +525,7 @@ export class Figure {
       browFullness: uniform(new THREE.Vector3(...lashes.fullness)),
       female: uniform(1 - spec.male),
       femalePelvis: uniform(isMalePelvis ? 0 : 1),
-      ...(this.clay && !isMalePelvis ? { vulvaBed: vulvaBed(this.pelvisMount.shown.matrix) } : {}),
+      ...(!isMalePelvis ? { vulvaBed: vulvaBed(this.pelvisMount.shown.matrix) } : {}),
       age: uniform(Math.min(1, Math.max(0, (spec.age - 20) / 60))),
       topped: uniform(this.isTopped ? 1 : 0),
       clothed: uniform(clothed ? 1 : 0),
@@ -562,9 +561,6 @@ export class Figure {
       areolaContract: uniform(0),
       cold: uniform(0),
       arousal: uniform(0),
-      pelvicWarp: uniform(new THREE.Matrix4()),
-      openingProjection: uniform(new THREE.Matrix4()),
-      openingAxis: uniform(new THREE.Vector3()),
       vulvaOuter: uniform(
         new THREE.Vector4(
           vulvSpec.majoraFullness,
@@ -602,19 +598,11 @@ export class Figure {
     this.look = look;
     const surface = new Surface(renderer, weave, model, look, this.clay);
     this.surface = surface;
-    const opening = isMalePelvis
-      ? undefined
-      : {
-          projection: look.openingProjection,
-          clothed: look.clothed,
-          templateHalfWidth: look.vulvaBed?.chart.z ?? 0.022,
-        };
     const skin = skinMeshes(
       weave,
       surface,
       counting?.numbers ?? null,
       this.clay ? clayMaterial : (site) => skinMaterial(look, scans, site),
-      opening,
     );
     this.skinSeen = skin;
     this.add(skin);
@@ -623,14 +611,6 @@ export class Figure {
     caster.positionNode = storage(surface.position, "vec4")
       .toReadOnly()
       .element(vertexIndex.add(surface.currOffset)).xyz;
-    if (opening) {
-      // Subdivision retains the original vertex IDs at the start of each level.
-      const tx = tsl.varying(
-        storage(weave.rest, "vec4").toReadOnly().element(vertexIndex).x,
-        "vOpeningX",
-      );
-      caster.maskNode = insideOpening(caster.positionNode, tx, opening).equal(false);
-    }
     this.cast(new THREE.Mesh(weave.caster, dark));
 
     const iris = {
@@ -813,7 +793,6 @@ export class Figure {
   embody({ shape, nippleAnchors, hair, beard, skull, pubic }: Build) {
     const { spec, look, clothed, state } = this;
     const { renderer, model, weave, dynamics, pixel, counting } = this.shared;
-    const isMalePelvis = spec.intimate.anatomy === "male";
     const root = look.hair;
     // Natural body/pubic hair pigment matched to scalp melanin without crushing into flat pitch black.
     const pubicTint = vector(spec.hair.root).multiplyScalar(0.95).clampScalar(0.014, 0.3);
@@ -954,12 +933,17 @@ export class Figure {
       hair === null ? 0 : spec.hair.style === "Fade" ? 0.065 : spec.hair.sides < 0.008 ? 0.32 : 1;
     this.feel(state);
     // High-poly variable male or female external pelvic anatomy bound to `hips` (+ pendulum inertia for male).
-    this.pelvis = isMalePelvis
-      ? createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL)
-      : look.vulvaBed
-        ? createClayVulva(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL, look.vulvaBed)
-        : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
-    this.syncOpening();
+    this.pelvis = look.vulvaBed
+      ? createFemalePelvis(
+          model,
+          shape.skin,
+          spec,
+          state,
+          PLACEHOLDER_MATERIAL,
+          look.vulvaBed,
+          this.clay,
+        )
+      : createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
     this.surface.wear(renderer, shape);
     const livePasses: THREE.ComputeNode[] = [];
     const closure = fitBlink(model, shape.skin, this.shared.lashes);
@@ -1188,14 +1172,6 @@ export class Figure {
     for (const { shelter } of this.understudyStrands) shelter.forget();
   }
 
-  private syncOpening(): void {
-    const { opening } = this.pelvis;
-    if (!opening) return;
-    const inverse = this.scratchMatC.copy(this.pelvisMount.shown.matrix).invert();
-    const projection = this.look.openingProjection.value.multiplyMatrices(opening, inverse);
-    this.look.openingAxis.value.setFromMatrixColumn(inverse.copy(projection).invert(), 1);
-  }
-
   /** Computes `ΔM_joint = M_live * M_stand⁻¹` into `out`. */
   private deltaBone(pose: EvaluatedPose, joint: number, out: THREE.Matrix4): THREE.Matrix4 {
     const inv = this.standInvMats.get(joint);
@@ -1380,9 +1356,8 @@ export class Figure {
         discontinuous,
         this.look.cold.value + this.look.arousal.value,
       );
-      this.look.pelvicWarp.value.copy(tissue.world);
       setMountMatrix(this.pelvisMount, this.scratchMatA.multiplyMatrices(base, tissue.local));
-      this.syncOpening();
+      this.look.vulvaBed?.inverse.value.copy(this.pelvisMount.shown.matrix).invert();
     }
     // Dynamics consumes the control cage. Defer surface & hair display updates until the
     // camera frustum is finalized (`publishDisplay`) so tier/band culling has zero lag.
@@ -1690,7 +1665,6 @@ export class Figure {
       this.leftNipple.update(state);
       this.rightNipple.update(state);
       this.pelvis.update(state);
-      this.syncOpening();
       this.leftNippleSeen.sync(renderer);
       this.rightNippleSeen.sync(renderer);
       this.pelvisSeen.sync(renderer);

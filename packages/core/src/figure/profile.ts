@@ -1654,15 +1654,6 @@ export function resolveFigureSubject(input: {
             ...buttShapePreset(extractedButtShape),
           }
         : spec.intimate.butt;
-    const extractedVulvaShape = extracted.intimate?.vulva?.shape;
-    const vulvaPresetBase =
-      extractedVulvaShape !== undefined && extractedVulvaShape !== spec.intimate.vulva.shape
-        ? {
-            ...spec.intimate.vulva,
-            ...vulvaShapePreset(extractedVulvaShape),
-            asymmetry: vulvaShapeAsymmetry(extractedVulvaShape, seed),
-          }
-        : spec.intimate.vulva;
     const lockedNippleShape = effectiveOverrides?.intimate?.nippleShape;
     const extractedNippleShape =
       extracted.intimate?.nipples?.shape ??
@@ -1717,7 +1708,7 @@ export function resolveFigureSubject(input: {
           Math.min(12, penisErectGirth),
         ),
       },
-      vulva: { ...vulvaPresetBase, ...extracted.intimate?.vulva },
+      vulva: spec.intimate.vulva,
     };
 
     spec = {
