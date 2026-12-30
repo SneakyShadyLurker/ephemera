@@ -904,6 +904,7 @@ class Groomer {
     const { hair } = this;
     const [x, y, z] = t;
     const wide = Math.abs(x);
+    // Locs are drawn up from the temple with the rest.
     const swept = hair.tie !== "loose" || (hair.length < 0.14 && this.styling.flow === "back");
     if (swept && !hair.locks && z > 0.046 && y < 1.605 + 0.004 * this.wander(t, 190, 10))
       return SIDEBURN;
@@ -988,7 +989,8 @@ class Groomer {
       if (i % 32 === 0) yield;
       const guide = this.grow(root, kinds[i]!);
       lines.push(guide);
-      const strength = smooth(0.01, 0.2, guide.length);
+      // A sideburn is too short to swing, and must not wake the solver for a pinned bun.
+      const strength = kinds[i] === SIDEBURN ? 0 : smooth(0.01, 0.2, guide.length);
       const reach = this.trace(guide, root, style, locks, i * points * 4);
       const layer = 0.002 + 0.3 * styling.body * next();
       for (let j = 0; j < GUIDE_POINTS; j++) {

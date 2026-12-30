@@ -144,6 +144,14 @@ describe("hair", () => {
     expect(crown - lowest).toBeLessThan(0.078);
   });
 
+  it("holds every guide of a neat bun, so that it costs nothing to move", () => {
+    const { hair } = specOf({ hair: "chignon" });
+    for (const seed of [1, 5, 9]) {
+      const { spines } = atOnce(prepareHair(model, skin, hair, seed))!;
+      expect(spines.every((v, i) => i % 4 !== 3 || v % 1 === 0)).toBe(true);
+    }
+  });
+
   it("gathers locs into the tail a card asks for", () => {
     const { hair } = specOf({ hair: "dreadlocks in a high ponytail" });
     const { bands, spines } = atOnce(prepareHair(model, skin, hair, 5))!;
