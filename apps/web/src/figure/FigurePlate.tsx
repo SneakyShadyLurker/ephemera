@@ -56,8 +56,6 @@ export interface FaceFocus {
 interface FigurePlateProps {
   sitters: readonly Sitter[];
   reading: boolean;
-  /** Subordinate to `import.meta.env.DEV`: live production builds unconditionally omit the clothing toggle. */
-  allowClothed?: boolean;
   /** Set when the user explicitly applies a new reconstructed face crop to frame that sitter. */
   focusFace?: FaceFocus | null;
   onAvailable: (available: boolean) => void;
@@ -81,7 +79,6 @@ export function FigurePlate(props: FigurePlateProps) {
 function StudioPlate({
   sitters,
   reading,
-  allowClothed = true,
   focusFace = null,
   onAvailable,
   label,
@@ -100,14 +97,14 @@ function StudioPlate({
   const [pose, setPose] = useState<Pose | null>("turned");
   const [requestedClothes, setClothed] = useState(false);
   const matched = sitters.some(({ fit }) => !!fit);
-  // Build-time dead-code elimination guarantees production bundles never expose or toggle Clothed.
-  const showClothingControl = import.meta.env.DEV && allowClothed;
-  const clothed = showClothingControl && requestedClothes;
+  // Clothed and Clay are tools for working on the figures. A production build leaves both controls out.
+  const devTools = import.meta.env.DEV;
+  const clothed = devTools && requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const [motion, setMotion] = useState<FigureMotion>(FIGURE_MOTIONS[0]);
   const [rendering, setRendering] = useState(["trace"]);
   const tracing = rendering.includes("trace");
-  const clay = rendering.includes("clay");
+  const clay = devTools && rendering.includes("clay");
   const reducedMotion = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
@@ -312,7 +309,7 @@ function StudioPlate({
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
-            {showClothingControl && (
+            {devTools && (
               <ToggleGroup
                 aria-label="Clothing"
                 disabled={!standing}
@@ -369,13 +366,15 @@ function StudioPlate({
               value={rendering}
               onValueChange={setRendering}
             >
-              <ToggleGroupItem
-                value="clay"
-                labelled
-                title="Inspect the sculpture in one matte colour, without skin textures or pubic hair."
-              >
-                Clay
-              </ToggleGroupItem>
+              {devTools && (
+                <ToggleGroupItem
+                  value="clay"
+                  labelled
+                  title="Inspect the sculpture in one matte colour, without skin textures or pubic hair."
+                >
+                  Clay
+                </ToggleGroupItem>
+              )}
               <ToggleGroupItem
                 value="trace"
                 labelled
